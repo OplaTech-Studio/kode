@@ -32,7 +32,7 @@ var ownCaches = [][2]string{
 type moduleHome struct {
 	name    string                                             // in the temporary directory of the project
 	refused *regexp.Regexp                                     // what the tool prints when it may not write
-	links   func(env []string) []string                        // what the user has set up and the tool looks for there
+	links   func(env []string) map[string][]string             // what of the user's it finds there, by the directory below name
 	use     func(env []string, dir string) (settings []string) // makes the tool keep modules in dir
 }
 
@@ -40,15 +40,15 @@ var moduleHomes = []moduleHome{
 	{
 		name:    "go",
 		refused: regexp.MustCompile(`(?:/pkg/(?:mod|sumdb)/|/cache/download/|could not create module cache: )[^\n]*: (?:operation not permitted|permission denied)`),
-		links:   func(env []string) []string { return []string{filepath.Join(goPath(env), "bin")} },
+		links:   goLinks,
 		use:     useGoModules,
 	},
 	{
 		name:    "cargo",
 		refused: regexp.MustCompile("/(?:registry|git)/[^\n]*`\\s+Caused by:\\s+(?:Operation not permitted|Permission denied)"),
-		links: func(env []string) []string {
+		links: func(env []string) map[string][]string {
 			home := cmp.Or(envValue(env, "CARGO_HOME"), filepath.Join(envValue(env, "HOME"), ".cargo"))
-			return []string{filepath.Join(home, "config.toml"), filepath.Join(home, "config")}
+			return map[string][]string{".": {filepath.Join(home, "config.toml"), filepath.Join(home, "config")}}
 		},
 		use: func(_ []string, dir string) []string { return []string{"CARGO_HOME=" + dir} },
 	},
@@ -57,7 +57,7 @@ var moduleHomes = []moduleHome{
 // useGoModules takes the modules that the user has from their cache, which needs
 // no network, and only others from where the user gets them.
 func useGoModules(env []string, dir string) []string {
-	have := cmp.Or(GoSetting(env, "GOMODCACHE"), filepath.Join(goPath(env), "pkg", "mod"))
+	have := goModules(env)
 	from := cmp.Or(GoSetting(env, "GOPROXY"), "https://proxy.golang.org,direct")
 	settings := []string{"GOPATH=" + dir, "GOMODCACHE=" + filepath.Join(dir, "pkg", "mod")}
 	if GoSetting(env, "GOPRIVATE")+GoSetting(env, "GONOPROXY") != "" {
@@ -67,10 +67,31 @@ func useGoModules(env []string, dir string) []string {
 	return append(settings, "GOPROXY=file://"+filepath.ToSlash(filepath.Join(have, "cache", "download"))+","+from)
 }
 
+// goLinks are the programs of the user and the versions of Go that they have
+// downloaded: the go command keeps no archive of those, so useGoModules would
+// not find them.
+func goLinks(env []string) map[string][]string {
+	const versions = "cache/download/golang.org/toolchain/@v"
+	unpacked, _ := filepath.Glob(filepath.Join(goModules(env), "golang.org", "toolchain@*"))
+	sums, _ := filepath.Glob(filepath.Join(goModules(env), filepath.FromSlash(versions), "*.ziphash"))
+	return map[string][]string{
+		".":                   {filepath.Join(goPath(env), "bin")},
+		"pkg/mod/golang.org":  unpacked,
+		"pkg/mod/" + versions: sums,
+	}
+}
+
+func goModules(env []string) string {
+	return cmp.Or(GoSetting(env, "GOMODCACHE"), filepath.Join(goPath(env), "pkg", "mod"))
+}
+
 func goPath(env []string) string {
 	first, _, _ := strings.Cut(GoSetting(env, "GOPATH"), string(filepath.ListSeparator))
 	return cmp.Or(first, filepath.Join(envValue(env, "HOME"), "go"))
 }
+
+// cacheWarning is what the go command says when it goes on without its cache.
+var cacheWarning = regexp.MustCompile(`(?m)^go: writing .*$`)
 
 // GiveModuleHome reports whether output is that of a command that failed because
 // it may not write to the user's cache of modules, and gives the project, whose
@@ -82,14 +103,18 @@ func GiveModuleHome(output, projectTmpDir string, env []string) bool {
 	}
 	defer func() { _ = root.Close() }()
 	given := false
+	output = cacheWarning.ReplaceAllString(output, "")
 	for _, home := range moduleHomes {
 		if !home.refused.MatchString(output) || root.Mkdir(home.name, 0o700) != nil {
 			continue // one that is there already does not help
 		}
 		given = true
-		for _, link := range home.links(env) {
-			if _, err := os.Stat(link); err == nil {
-				_ = root.Symlink(link, filepath.Join(home.name, filepath.Base(link)))
+		for dir, links := range home.links(env) {
+			dir = filepath.Join(home.name, filepath.FromSlash(dir))
+			for _, link := range links {
+				if _, err := os.Stat(link); err == nil && root.MkdirAll(dir, 0o700) == nil {
+					_ = root.Symlink(link, filepath.Join(dir, filepath.Base(link)))
+				}
 			}
 		}
 	}

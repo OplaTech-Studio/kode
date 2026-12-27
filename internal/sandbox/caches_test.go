@@ -67,12 +67,16 @@ func TestGiveModuleHome(t *testing.T) {
 		cargoRefused = "error: failed to open `/home/u/.cargo/registry/cache/index/x-1.crate`\n\nCaused by:\n  Permission denied (os error 13)"
 	)
 	home := realTempDir(t)
-	for _, dir := range []string{"go/bin", ".cargo"} {
+	const sum = "go/pkg/mod/cache/download/golang.org/toolchain/@v/v0.0.1-go1.99.ziphash"
+	for _, dir := range []string{"go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(sum)} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(home, ".cargo", "config.toml"), []byte("[net]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, sum), []byte("h1:x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const proxy = "/go/pkg/mod/cache/download,"
@@ -82,11 +86,12 @@ func TestGiveModuleHome(t *testing.T) {
 		want   []string // settings, where TMP and HOME stand for the directories
 		links  []string
 	}{
-		"go":     {output: goRefused, want: []string{"GOPATH=TMP/go", "GOMODCACHE=TMP/go/pkg/mod", "GOPROXY=file://HOME" + proxy + "https://proxy.golang.org,direct"}, links: []string{"go/bin"}},
+		"go":     {output: goRefused, want: []string{"GOPATH=TMP/go", "GOMODCACHE=TMP/go/pkg/mod", "GOPROXY=file://HOME" + proxy + "https://proxy.golang.org,direct"}, links: []string{"go/bin", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", sum}},
 		"go sum": {output: goSum, env: []string{"GOPROXY=https://corp.example"}, want: []string{"GOPROXY=file://HOME" + proxy + "https://corp.example"}},
 		"private modules": {output: goRefused, env: []string{"GOPRIVATE=corp.example/*"},
 			want: []string{"GONOPROXY=none", "GOPROXY=file://HOME" + proxy + "direct"}},
 		"cargo":              {output: cargoRefused, want: []string{"CARGO_HOME=TMP/cargo"}, links: []string{"cargo/config.toml"}},
+		"a warning of go":    {output: "go: writing stat cache: open /home/u/go/pkg/mod/cache/download/x/@v/v0.info1.tmp: operation not permitted"},
 		"a failing test":     {output: "open /home/u/go/pkg/mod/x: no such file or directory\nFAIL"},
 		"a warning of cargo": {output: "warning: failed to write cache, path: /home/u/.cargo/registry/index/x, error: Permission denied (os error 13)"},
 	} {

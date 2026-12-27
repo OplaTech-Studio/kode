@@ -204,6 +204,7 @@ type MCPServerPrompt struct {
 	Variables          []string // the environment variables that the entry refers to
 	APIKeyEnv          string
 	Sandboxed          bool
+	Network            bool // the user has given it the network before
 	DefinitionModified bool
 	ToolsModified      bool
 	Tools              []string
@@ -978,7 +979,9 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (C
 		notes = append(notes, "This server gets the values of these environment variables: "+strings.Join(req.Variables, ", "))
 	}
 	options := yesNoOptions()
-	if req.Sandboxed {
+	if req.Network {
+		notes = append(notes, "It keeps the network access that you gave it; /mcp untrust takes it away.")
+	} else if req.Sandboxed {
 		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.",
 			"A server that npx or uvx starts is downloaded first, and many ask a service on the internet: they need the network.")
 		options = slices.Insert(options, 1, dialogOption{label: "Yes, with network access", choice: ChoiceNetwork})

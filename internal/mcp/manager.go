@@ -535,6 +535,9 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 }
 
 func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModified bool, preview offer) ui.MCPServerPrompt {
+	srv.mu.Lock()
+	network := srv.network
+	srv.mu.Unlock()
 	transport := "stdio"
 	cmdLine := ""
 	rawURL := ""
@@ -570,6 +573,7 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 		Variables:          srv.cfg.Variables(),
 		APIKeyEnv:          srv.cfg.APIKeyEnv,
 		Sandboxed:          srv.source.IsProject() && srv.cfg.IsStdio(),
+		Network:            network,
 		DefinitionModified: defModified,
 		ToolsModified:      toolsModified,
 		Tools:              toolLines,
@@ -875,7 +879,7 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		newPin = candidate.pin(pin)
 	}
 	srv.mu.Lock()
-	srv.network = choice == ui.ChoiceNetwork
+	srv.network = srv.network || choice == ui.ChoiceNetwork
 	srv.mu.Unlock()
 	// Saved first: trust that cannot be saved is not granted.
 	if err := m.persistServerTrust(srv, true, newPin); err != nil {

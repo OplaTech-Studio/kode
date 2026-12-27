@@ -505,7 +505,7 @@ func (a *app) connectProject(ctx context.Context) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted), errors.Is(err, ui.ErrInputInterrupted):
-		return "nothing of this folder goes there: you did not approve its project · /memory connect asks again"
+		return "nothing of this folder goes there: its project is not approved · in a session /memory connect asks"
 	default:
 		return whyNotConnected(serverHost(a.Config.Remote.URL), err)
 	}

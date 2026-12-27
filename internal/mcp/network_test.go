@@ -25,16 +25,8 @@ func TestAProjectServerGetsTheNetworkFromTheUser(t *testing.T) {
 			approveServerFn: func(ui.MCPServerPrompt) (bool, error) { return true, nil },
 		}
 		var network []bool // of each start
-		start := lookupStarter(t)
 		open := func() *mcp.Manager {
-			mgr := newManager(t, env, mcp.ManagerOptions{PromptOnStartup: true, Approver: approver,
-				StdioStarter: func(ctx context.Context, spec mcp.StdioSpec) (io.ReadWriteCloser, error) {
-					network = append(network, spec.Policy.AllowNetwork)
-					if !spec.Policy.AllowNetwork {
-						return nil, io.ErrUnexpectedEOF
-					}
-					return start(ctx, spec)
-				}})
+			mgr := newManager(t, env, mcp.ManagerOptions{PromptOnStartup: true, Approver: approver, StdioStarter: needsNetwork(t, &network)})
 			if err := mgr.DiscoverStartup(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -70,6 +62,20 @@ func TestAProjectServerGetsTheNetworkFromTheUser(t *testing.T) {
 		if _, err := mgr.TrustServer(t.Context(), "repo"); err == nil || network[len(network)-1] {
 			t.Errorf("trusted anew without the network: %v, starts %v", err, network)
 		}
+	}
+}
+
+// needsNetwork starts a server that gives up when its sandbox has no network, and
+// notes for each start whether it had.
+func needsNetwork(t *testing.T, starts *[]bool) mcp.StdioStarter {
+	start := lookupStarter(t)
+	return func(ctx context.Context, spec mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		*starts = append(*starts, spec.Policy.AllowNetwork)
+		transport, err := start(ctx, spec)
+		if err == nil && !spec.Policy.AllowNetwork {
+			err = transport.Close()
+		}
+		return transport, err
 	}
 }
 

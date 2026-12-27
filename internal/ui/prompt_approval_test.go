@@ -568,6 +568,13 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 			t.Errorf("dialog missing %q:\n%s", want, raw)
 		}
 	}
+	again := full
+	again.Network = true
+	kept, out0 := answered("vy", 200)
+	if choice, err := kept.ApproveMCPServer(context.Background(), again); err != nil || choice != ui.ChoiceYes ||
+		!strings.Contains(out0.String(), "It keeps the network access") || strings.Contains(out0.String(), "with network access") {
+		t.Errorf("a server that has the network already: (%v, %v)\n%s", choice, err, out0.String())
+	}
 	online, _ := answered("v2", 200)
 	if choice, err := online.ApproveMCPServer(context.Background(), full); err != nil || choice != ui.ChoiceNetwork {
 		t.Errorf("the second answer = (%v, %v), want trust with the network", choice, err)

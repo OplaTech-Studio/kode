@@ -144,7 +144,7 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	safeMsg := m.scrubAndSafe(err.Error(), 220)
 	if errors.Is(err, context.Canceled) {
 		safeMsg = "stopped while connecting, to try again: /mcp reconnect " + srv.name
-	} else if srv.offline() {
+	} else if client != nil && srv.offline() { // it was started, and did not answer
 		safeMsg = m.scrubAndSafe(err.Error(), 120) + " · its sandbox has no network, to change that: /mcp network " + srv.name
 	}
 	srv.mu.Lock()

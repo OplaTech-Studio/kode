@@ -1,6 +1,7 @@
 package tools_test
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -18,7 +19,8 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	const text = "package a\n\nvar one = 1\n"
 	for _, tc := range []struct {
 		name, command string
-		changes       bool // another program writes the file while the command runs
+		prints        string // the text of the file when empty
+		changes       bool   // another program writes the file while the command runs
 		refused       bool
 	}{
 		{name: "sed", command: "sed -n '1,3p' sub/a.go"},
@@ -26,6 +28,8 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 		{name: "only counted", command: "grep -c one sub/a.go", refused: true},
 		{name: "changed meanwhile", command: "cat sub/a.go", changes: true, refused: true},
 		{name: "another file", command: "cat sub/b.go", refused: true},
+		{name: "grep with the number of the line", command: "grep -n one sub/a.go", prints: "3:var one = 1\n"},
+		{name: "nothing found", command: "grep -n two sub/a.go; echo done", prints: "done\n", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
@@ -48,7 +52,7 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 					if tc.changes {
 						write(file, text+"var two = 2\n")
 					}
-					return procgroup.Result{Stdout: []byte(text)}, nil
+					return procgroup.Result{Stdout: []byte(cmp.Or(tc.prints, text))}, nil
 				}
 			})
 

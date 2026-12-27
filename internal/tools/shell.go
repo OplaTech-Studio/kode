@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -248,8 +249,28 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), policy), hidden)
-	out.Content += t.state.countAsRead(ctx, ac, cmdStr, before)
+	out.Content += t.state.countAsRead(ctx, ac, cmdStr, out.Content, before)
 	return out, nil
+}
+
+// place is what grep, nl and cat -n put before a line.
+var place = regexp.MustCompile(`^(?:[^\s:]+:)?\s*\d+[:\t-]`)
+
+// shows reports whether one of the first lines of output is in text.
+func shows(output string, text []byte) bool {
+	const most = 100
+	n := 0
+	for line := range strings.Lines(output) {
+		for _, l := range []string{line, place.ReplaceAllString(line, "")} {
+			if l = strings.TrimSpace(l); len(l) > 2 && bytes.Contains(text, []byte(l)) {
+				return true
+			}
+		}
+		if n++; n == most {
+			break
+		}
+	}
+	return false
 }
 
 // shownFiles digests the workspace files whose text a command prints.
@@ -267,17 +288,19 @@ func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size
 	return sums
 }
 
-// countAsRead takes the files that a command has shown for read, so the agent
-// may edit them without a read_file of what it has just seen. A file that changed
-// while the command ran is left out: what was shown may be the old text. It
-// returns the rules of the directories that the agent has come to.
-func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, command string, before map[changeTarget][sha256.Size]byte) string {
+// countAsRead takes the files of which output shows something for read, so the
+// agent may edit them without a read_file of what it has just seen. As with
+// read_file, a part of a file is enough. A file that changed while the command ran
+// is left out: what was shown may be the old text. It returns the rules of the
+// directories that the agent has come to.
+func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, command, output string, before map[changeTarget][sha256.Size]byte) string {
 	if len(before) == 0 {
 		return ""
 	}
 	var rules strings.Builder
 	for f, sum := range s.shownFiles(command) {
-		if before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
+		text, _, _, _ := s.readUnderPathLock(f.relPath, f.trackerKey)
+		if before[f] == sum && shows(output, text) && s.hiddenFrom(ac, f.relPath) == "" {
 			ac.ReadTracker.Record(f.trackerKey, sum)
 			rules.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
