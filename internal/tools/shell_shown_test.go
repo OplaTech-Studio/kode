@@ -1,0 +1,70 @@
+package tools_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// A file that a command has shown is read, unless it changed meanwhile.
+func TestAFileShownByACommandMayBeEdited(t *testing.T) {
+	const text = "package a\n\nvar one = 1\n"
+	for _, tc := range []struct {
+		name, command string
+		changes       bool // another program writes the file while the command runs
+		refused       bool
+	}{
+		{name: "sed", command: "sed -n '1,3p' sub/a.go"},
+		{name: "cat after a cd", command: "cd sub && cat a.go && go version"},
+		{name: "only counted", command: "grep -c one sub/a.go", refused: true},
+		{name: "changed meanwhile", command: "cat sub/a.go", changes: true, refused: true},
+		{name: "another file", command: "cat sub/b.go", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
+			file := filepath.Join(env.ws.WorktreeRoot, "sub", "a.go")
+			write := func(path, s string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(file, text)
+			write(filepath.Join(env.ws.WorktreeRoot, "sub", "b.go"), text)
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+				o.SubdirRules = func(_ context.Context, dir string) string { return "rules of " + dir }
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					if tc.changes {
+						write(file, text+"var two = 2\n")
+					}
+					return procgroup.Result{Stdout: []byte(text)}, nil
+				}
+			})
+
+			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command}))
+			if err != nil || out.IsError {
+				t.Fatalf("bash: %+v %v", out, err)
+			}
+			if tc.name == "sed" && !strings.Contains(out.Content, "rules of sub") {
+				t.Errorf("the rules of the directory are missing: %q", out.Content)
+			}
+			out, err = reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{
+				"path": "sub/a.go", "old_text": "var one = 1", "new_text": "var one = 11",
+			}))
+			if err != nil || out.IsError != tc.refused {
+				t.Errorf("edit refused = %v, want %v: %+v %v", out.IsError, tc.refused, out, err)
+			}
+		})
+	}
+}

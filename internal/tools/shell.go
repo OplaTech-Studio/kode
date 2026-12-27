@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -240,11 +242,47 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	defer cancel()
 
 	spec.KeepEnds = true
+	before := t.state.shownFiles(cmdStr)
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return t.state.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden), nil
+	out = t.state.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden)
+	out.Content += t.state.countAsRead(ctx, ac, cmdStr, before)
+	return out, nil
+}
+
+// shownFiles digests the workspace files whose text a command prints.
+func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size]byte {
+	sums := map[changeTarget][sha256.Size]byte{}
+	for _, name := range agent.ShownFiles(command) {
+		rel, key, denied := s.resolveWritableRelPath(name)
+		if denied != nil {
+			continue
+		}
+		if data, _, exists, bad := s.readUnderPathLock(rel, key); exists && bad == nil {
+			sums[changeTarget{relPath: rel, trackerKey: key}] = sha256Bytes(data)
+		}
+	}
+	return sums
+}
+
+// countAsRead takes the files that a command has shown for read, so the agent
+// may edit them without a read_file of what it has just seen. A file that changed
+// while the command ran is left out: what was shown may be the old text. It
+// returns the rules of the directories that the agent has come to.
+func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, command string, before map[changeTarget][sha256.Size]byte) string {
+	if len(before) == 0 {
+		return ""
+	}
+	var rules strings.Builder
+	for f, sum := range s.shownFiles(command) {
+		if before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
+			ac.ReadTracker.Record(f.trackerKey, sum)
+			rules.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
+		}
+	}
+	return rules.String()
 }
 
 func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {
