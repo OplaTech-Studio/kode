@@ -134,6 +134,30 @@ func TestBashesCommandTextViewInspectKillAndTermSafe(t *testing.T) {
 	}
 }
 
+// /tasks is the task list, with what still runs in the background under it.
+func TestTasksCommand(t *testing.T) {
+	t.Parallel()
+	ctrl := &fakeBgController{items: []slash.BackgroundProcessInfo{
+		{ID: "bg_1", Command: "npm run dev", Running: true, StartedAt: time.Now()},
+		{ID: "bg_2", Command: "go test ./...", EndedAt: time.Now()},
+	}}
+	sr := slash.NewRouter(slash.Options{Background: ctrl, Tasks: func() string { return "Todos (1/9)" }})
+	res, err := sr.Dispatch(t.Context(), "/tasks")
+	if err != nil || !strings.HasPrefix(res.Output, "Todos (1/9)\n\nbackground processes (1 running)") || !strings.Contains(res.Output, "npm run dev") || strings.Contains(res.Output, "go test") {
+		t.Errorf("/tasks = %q %v", res.Output, err)
+	}
+	ctrl.items = ctrl.items[1:]
+	if res, err = sr.Dispatch(t.Context(), "/tasks"); err != nil || res.Output != "Todos (1/9)" {
+		t.Errorf("with nothing in the background: %q %v", res.Output, err)
+	}
+	if _, err := sr.Dispatch(t.Context(), "/tasks bg_1"); err == nil || !strings.Contains(err.Error(), "/bashes <id>") {
+		t.Errorf("/tasks bg_1: %v", err)
+	}
+	if _, err := slash.NewRouter(slash.Options{}).Dispatch(t.Context(), "/tasks"); err == nil {
+		t.Error("/tasks without a session gives no error")
+	}
+}
+
 func TestBashesCommandInteractivePickerSupportsKillKeyAndInspect(t *testing.T) {
 	t.Parallel()
 

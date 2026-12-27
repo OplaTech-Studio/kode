@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -20,6 +21,18 @@ func (r *repl) aside(ctx context.Context, question string) (string, error) {
 	defer cancel()
 	answer, err := r.loop.Aside(ctx, question)
 	return ui.TermSafe(answer), err
+}
+
+// showTasks is /tasks while a turn is running.
+func (r *repl) showTasks(ctx context.Context, args string) {
+	go func() {
+		defer crash.Recover()
+		res, err := r.router.Load().Dispatch(ctx, strings.TrimSpace("/"+ui.TasksCommand+" "+args))
+		if err != nil {
+			res.Output = ui.TermSafe(err.Error())
+		}
+		r.activity.Beside(res.Output)
+	}()
 }
 
 // askAside is /btw while a turn is running.

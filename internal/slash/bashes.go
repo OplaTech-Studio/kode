@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,6 +78,25 @@ func (r *Router) handleBashes(ctx context.Context, args string) (string, error) 
 	default:
 		return "", errors.New("usage: /bashes [id|list|kill <id>]")
 	}
+}
+
+// handleTasks shows what kode has to do, and what it left running beside that.
+func (r *Router) handleTasks(_ context.Context, args string) (string, error) {
+	if r.opts.Tasks == nil {
+		return "", errors.New("not available in this session")
+	}
+	if strings.TrimSpace(args) != "" {
+		return "", errors.New("usage: /tasks (/bashes <id> shows one background process)")
+	}
+	text := r.opts.Tasks()
+	if r.opts.Background == nil {
+		return text, nil
+	}
+	running := slices.DeleteFunc(r.opts.Background.ListBackground(), func(p BackgroundProcessInfo) bool { return !p.Running })
+	if len(running) > 0 {
+		text += "\n\n" + formatBashesList(running, time.Now())
+	}
+	return text, nil
 }
 
 func (r *Router) killBashByID(ctx context.Context, id string) (string, error) {

@@ -189,23 +189,29 @@ func (s *editSession) queueLocked() {
 // AsideCommand asks something beside the work.
 const AsideCommand = "btw"
 
-// SetAside has ask called with what is typed after /btw during a turn, at once.
-// It must not wait.
-func (e *Editor) SetAside(ask func(question string)) {
+// TasksCommand shows the whole task list, and what runs in the background.
+const TasksCommand = "tasks"
+
+// SetAtOnce has the commands in run answer at once when they are typed during a
+// turn, each with what stands after it. They must not wait.
+func (e *Editor) SetAtOnce(run map[string]func(args string)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.aside = ask
+	e.atOnce = run
 }
 
-// asideLocked asks what the box holds after /btw, and reports whether it does.
-func (s *editSession) asideLocked() bool {
+// atOnceLocked runs the command in the box that need not wait for the end of the
+// turn, and reports whether there is one.
+func (s *editSession) atOnceLocked() bool {
 	line := strings.TrimSpace(strings.Join(s.clusters, ""))
-	question, ok := strings.CutPrefix(line, "/"+AsideCommand+" ")
-	if !ok || s.bash || s.editor.aside == nil || strings.TrimSpace(question) == "" {
+	name, args, _ := strings.Cut(strings.TrimPrefix(line, "/"), " ")
+	run := s.editor.atOnce[name]
+	args = strings.TrimSpace(expandPastes(args, s.pastes))
+	if run == nil || s.bash || !strings.HasPrefix(line, "/") || name == AsideCommand && args == "" {
 		return false
 	}
 	s.editor.recordHistoryLocked(line, false, s.pastes)
-	s.editor.aside(strings.TrimSpace(expandPastes(question, s.pastes)))
+	run(args)
 	s.clearLocked()
 	return true
 }

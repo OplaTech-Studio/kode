@@ -274,7 +274,7 @@ func TestASideQuestionIsAskedAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 70, 18)
 	asked := make(chan string, 1)
-	r.ed.SetAside(func(question string) { asked <- question })
+	r.ed.SetAtOnce(map[string]func(string){AsideCommand: func(question string) { asked <- question }, TasksCommand: func(string) { asked <- "tasks" }})
 	writeLines(r.scr, 1, 3)
 	r.waitScreen(t, "the box", shows("────"))
 	r.typeKeys(t, "/btw  what is left? \r")
@@ -288,6 +288,10 @@ func TestASideQuestionIsAskedAtOnce(t *testing.T) {
 	}
 	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
 		t.Errorf("%q went into the turn", sent)
+	}
+	r.typeKeys(t, "/tasks\r")
+	if got := <-asked; got != "tasks" {
+		t.Errorf("/tasks gave %q", got)
 	}
 	r.typeKeys(t, "/btw\r")
 	r.waitScreen(t, "the command without a question waits", shows("queued: /btw"))

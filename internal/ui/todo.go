@@ -192,6 +192,7 @@ func PinnedTodoRows(items []TodoItem, styles Styles, cols, maxRows int) []string
 	if hiddenDone > 0 {
 		more += fmt.Sprintf(" (%d completed)", hiddenDone)
 	}
+	more += " · /" + TasksCommand + " shows all"
 	out = append(out, "  "+styles.Dim(ellipsize(more, max(4, width-2))))
 	return out
 }

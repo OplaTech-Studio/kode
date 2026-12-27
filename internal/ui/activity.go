@@ -572,6 +572,18 @@ func (a *Activity) todosText() (text, note string) {
 	return a.printOnce(FormatTodoList(items, a.r.styles, a.r.cols()-1))
 }
 
+// TaskList is the whole task list as plain text, each item in full, however little
+// room the one above the input box has.
+func (a *Activity) TaskList() string {
+	a.mu.Lock()
+	items := slices.Clone(a.todos)
+	a.mu.Unlock()
+	if len(items) == 0 {
+		return noTodosNote
+	}
+	return strings.TrimSpace(FormatTodoList(items, NewStyles(true), 1<<10)) // the longest item has 200 characters
+}
+
 // hold takes the output lock and clears the status zone; the returned func
 // redraws it and releases the lock. Time spent holding (an approval prompt) is
 // not counted as tool time. A nil Activity holds nothing.

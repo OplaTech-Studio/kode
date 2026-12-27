@@ -220,6 +220,8 @@ type Options struct {
 	// Artifacts runs /artifacts with its argument (an artifact name or "");
 	// nil when artifacts are not set up.
 	Artifacts func(ctx context.Context, name string) (string, error)
+	// Tasks is the whole task list as text, or that there is none.
+	Tasks func() string
 	// Conversation acts on the session the user is in.
 	Conversation ConversationCommands
 }
@@ -415,6 +417,10 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[file.md|file.json]",
 		Description: "write this conversation to a file, secrets left out",
 	}, onSession(r.opts.Conversation.Export))
+	r.register(CommandSpec{
+		Name:        ui.TasksCommand,
+		Description: "show all todos and what runs in the background",
+	}, r.handleTasks)
 	r.register(CommandSpec{
 		Name:        "bashes",
 		ArgHint:     "[id|kill <id>]",

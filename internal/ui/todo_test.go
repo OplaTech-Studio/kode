@@ -468,3 +468,27 @@ func TestTodoListsNeverWidenPastANarrowTerminal(t *testing.T) {
 		}
 	}
 }
+
+// /tasks gives every item in full and as plain text, which its printing wraps.
+func TestTaskListIsWhole(t *testing.T) {
+	t.Parallel()
+	a := NewActivity(NewRenderer(&lockedBuffer{}, NewStyles(false)), false, func() int { return 40 })
+	if got := a.TaskList(); got != noTodosNote {
+		t.Errorf("without a list: %q", got)
+	}
+	long := strings.Repeat("word ", 39) + "end"
+	items := []TodoItem{{ID: "0", Content: long, Status: TodoInProgress}}
+	for i := range 20 {
+		items = append(items, TodoItem{ID: strconv.Itoa(i + 1), Content: "part " + strconv.Itoa(i+1), Status: TodoPending})
+	}
+	a.SetTodos(items)
+	got := a.TaskList()
+	for _, want := range []string{"Todos (0/21)", long, "part 1\n", "part 20"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b") {
+		t.Errorf("colors, which the printing shows as text: %q", got)
+	}
+}
