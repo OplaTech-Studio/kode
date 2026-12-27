@@ -421,6 +421,8 @@ type Options struct {
 	Work  *memory.SharedWork
 	Plans WorkPlans
 	Place func(ctx context.Context) memory.WorkMeta
+	// Notes is what the user wants in every project; nil keeps it on this machine.
+	Notes *UserNotes
 	// OnError receives every background sync failure (for the log). It runs
 	// on the background goroutine and must not touch the terminal.
 	OnError func(error)
@@ -442,6 +444,7 @@ type Syncer struct {
 	work      *memory.SharedWork
 	plans     WorkPlans
 	place     func(ctx context.Context) memory.WorkMeta
+	notes     *UserNotes
 	onError   func(error)
 	connected func() // nil once it was called
 	retryBase time.Duration
@@ -460,6 +463,7 @@ type Syncer struct {
 	mu                sync.Mutex
 	ensuredProjectKey string
 	server            ServerInfo
+	notesReady        bool // the server has a project for them
 	resent            bool // this session has sent again what the server failed at
 
 	noSearch moment // see SearchFacts
@@ -502,6 +506,7 @@ func New(opts Options) *Syncer {
 		work:      opts.Work,
 		plans:     opts.Plans,
 		place:     opts.Place,
+		notes:     opts.Notes,
 		onError:   opts.OnError,
 		connected: opts.OnConnected,
 		retryBase: defaultRetryBase,
@@ -940,7 +945,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err := cmp.Or(pushErr, pullErr); err != nil {
 		return err
 	}
-	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.settleLocked(ctx, key, projectID, taken))
+	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx), s.settleLocked(ctx, key, projectID, taken))
 }
 
 // ensureProjectLocked provisions the project row for key on kode server

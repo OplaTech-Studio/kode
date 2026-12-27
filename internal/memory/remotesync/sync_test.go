@@ -455,6 +455,7 @@ type syncFixture struct {
 	work     *memory.SharedWork
 	plans    *artifact.Store
 	place    memory.WorkMeta
+	notes    remotesync.UserNotes
 }
 
 // newSyncFixture builds a repository with originURL, a sync-mode graph whose
@@ -501,6 +502,7 @@ func (f *syncFixture) newSyncer(t *testing.T, serverURL string, timeout time.Dur
 		Work:       f.work,
 		Plans:      f.plans,
 		Place:      func(context.Context) memory.WorkMeta { return f.place },
+		Notes:      &f.notes,
 	})
 	t.Cleanup(func() { _ = s.Close() })
 	return s

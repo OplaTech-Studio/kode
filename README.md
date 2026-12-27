@@ -74,6 +74,7 @@ Coding agents forget everything when a session ends: the decision you made on Mo
 - **Nobody has to ask for it.** The first message of a session searches the memory by itself, and so does each later one that begins a new subject. What matters is in the conversation before the work begins.
 - **It follows the project, not the folder.** Move it, clone it again or open it on another machine: the facts are there. When the repository itself gets a new address, kode offers to take them along.
 - **Start on one machine, go on at the next.** Conversations go along with their task lists and plans. Open kode on your laptop and it says what you left on the desktop a few minutes ago; `/resume` goes on with it, and `/artifacts` shows the plans of both. The files themselves come through git, so kode tells you when some were not committed there. The server needs no LLM for any of it. A later conversation about the same thing is told what the summary of a long one said, on every machine.
+- **It knows you, not only the project.** Tell kode once that you want short answers or commits in English in all projects, and every session of every project starts with that, on all your machines. Take it back anywhere, and it is gone everywhere. The lines are in `~/.kode/MEMORY.md`, for you to read and edit.
 - **It knows your code too.** kode syncs its code index to the server and then finds a function by what it does, not by what it is called.
 - **It is not only for kode.** Claude Code, Cursor, Codex and any other client reach the same memory over MCP.
 

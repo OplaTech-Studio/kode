@@ -436,13 +436,14 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	}
 
 	return reg.RegisterProvider(ctx, memory.NewProvider(memory.ProviderOptions{
-		Engine:     graph,
-		Work:       a.Work,
-		SessionID:  a.openSession,
-		Pinned:     a.PinnedMemory,
-		UserPinned: a.UserMemory,
-		Approver:   approver,
-		PinUnasked: a.pinMemory,
+		Engine:       graph,
+		Work:         a.Work,
+		SessionID:    a.openSession,
+		Pinned:       a.PinnedMemory,
+		UserPinned:   a.UserMemory,
+		OnUserMemory: a.syncSoon,
+		Approver:     approver,
+		PinUnasked:   a.pinMemory,
 		RemoteProvider: func() memory.RemoteSync {
 			if cur := a.currentRemoteSync(); cur != nil {
 				return cur
@@ -490,6 +491,12 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		Work:       a.Work,
 		Plans:      a.Artifacts,
 		Place:      a.place,
+		Notes: &remotesync.UserNotes{
+			Store: a.UserMemory, User: config.GitUserEmail(a.Workspace.UserHomeDir), StatePath: filepath.Join(a.Workspace.HomeDir, "memory-sync.json"),
+			OnArrived: func(n int) {
+				say(fmt.Sprintf("%d %s of what you want in every project came from another machine · /memory", n, plural(n, "line", "lines")))
+			},
+		},
 		// The first failure is shown, the others go to the log. Memory tools
 		// surface them too.
 		OnError: func(err error) {

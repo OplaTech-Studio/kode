@@ -419,6 +419,7 @@ func (r *repl) newRouter() *slash.Router {
 		CopyText:      screenCopier(r.screen),
 		PinnedMemory:  instance.PinnedMemory,
 		UserMemory:    instance.UserMemory,
+		OnUserMemory:  instance.syncSoon,
 		Resumer:       r.resumer,
 		Picker:        loopPrompter{r.prompter, r.pressed},
 		TermWidth:     r.termWidth,

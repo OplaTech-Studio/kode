@@ -27,22 +27,40 @@ func GitExcludeRules(ws WorkspacePaths) []string {
 	return out
 }
 
-// globalExcludesFile resolves core.excludesFile the way git does: the XDG config
-// is read before ~/.gitconfig, so a value in ~/.gitconfig wins, and with no value
-// the default is $XDG_CONFIG_HOME/git/ignore.
-func globalExcludesFile(home string) string {
-	xdg, _ := os.LookupEnv("XDG_CONFIG_HOME")
+// globalGitConfigs are the config files of git for a user, the later one wins, and the
+// XDG directory.
+func globalGitConfigs(home string) (configs []string, xdg string) {
+	xdg, _ = os.LookupEnv("XDG_CONFIG_HOME")
 	xdg = strings.TrimSpace(xdg)
 	if xdg == "" && home != "" {
 		xdg = filepath.Join(home, ".config")
 	}
-	var configs []string
 	if xdg != "" {
 		configs = append(configs, filepath.Join(xdg, "git", "config"))
 	}
 	if home != "" {
 		configs = append(configs, filepath.Join(home, ".gitconfig"))
 	}
+	return configs, xdg
+}
+
+// GitUserEmail is the user.email of the user's own git config, "" without one.
+func GitUserEmail(home string) string {
+	configs, _ := globalGitConfigs(home)
+	email := ""
+	for _, c := range configs {
+		if v, ok := gitConfigValue(c, "user", "email"); ok {
+			email = v
+		}
+	}
+	return email
+}
+
+// globalExcludesFile resolves core.excludesFile the way git does: the XDG config
+// is read before ~/.gitconfig, so a value in ~/.gitconfig wins, and with no value
+// the default is $XDG_CONFIG_HOME/git/ignore.
+func globalExcludesFile(home string) string {
+	configs, xdg := globalGitConfigs(home)
 	value := ""
 	for _, c := range configs {
 		if v, ok := gitConfigValue(c, "core", "excludesfile"); ok {

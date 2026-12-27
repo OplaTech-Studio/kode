@@ -431,14 +431,11 @@ func (t *memoryUpsertTool) executeEverywhere(ctx context.Context, ac tools.Agent
 // otherLines shows what else is kept for every project, as a wish that is taken back
 // often comes as a new one.
 func otherLines(store *PinnedStore, line string) string {
-	all, _, err := store.Load()
-	if err != nil {
+	all, count, err := store.Load()
+	if err != nil || count < 2 {
 		return ""
 	}
 	others := slices.DeleteFunc(strings.Split(all, "\n"), func(l string) bool { return l == line || strings.TrimSpace(l) == "" })
-	if len(others) == 0 {
-		return ""
-	}
 	return "\nThese are kept too. Take back each that no longer holds: everywhere true, and invalidate_id set to the line.\n" + strings.Join(others, "\n")
 }
 
@@ -558,7 +555,12 @@ func pinnedLineFor(rec FactRecord) string {
 	if rec.Detail != "" {
 		line += ": " + rec.Detail
 	}
-	return pinnedFenceRe.ReplaceAllString(oneLineField(ScrubSecrets(line)), "&lt;${1}${2}_memory&gt;")
+	return PinnedLine(ScrubSecrets(line))
+}
+
+// PinnedLine is text as one line that stays inside the fence it has in the system prompt.
+func PinnedLine(text string) string {
+	return pinnedFenceRe.ReplaceAllString(oneLineField(text), "&lt;${1}${2}_memory&gt;")
 }
 
 // syncOff starts the note about a project that does not sync, such as a folder

@@ -43,6 +43,9 @@ func (a *app) openSession() string {
 	return a.sessionID()
 }
 
+// syncSoon starts a sync with the memory server, if there is one.
+func (a *app) syncSoon() { a.currentRemoteSync().Kick() }
+
 // shareWork turns the sharing of conversations and plans on or off for this repository.
 func (a *app) shareWork(ctx context.Context, on bool) error {
 	rs := a.currentRemoteSync()

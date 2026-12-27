@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 )
 
 type fakeWork struct {
+	project   string
 	Seq       int64           `json:"seq"`
 	Kind      string          `json:"kind"`
 	ID        string          `json:"id"`
@@ -33,14 +35,14 @@ func (s *fakeKodeServer) features() []string {
 	if s.noWork.Load() {
 		return []string{"facts"}
 	}
-	return []string{"facts", "work"}
+	return []string{"facts", "work", "notes"}
 }
 
-// handleWork is /projects/{id}/work of the server, for one project, and its search.
+// handleWork is /projects/{id}/work of the server, and its search.
 func (s *fakeKodeServer) handleWork(mux *http.ServeMux, authOK func(http.ResponseWriter, *http.Request) bool) {
 	mux.HandleFunc("POST /memory/search", s.searchFacts)
 	store := func(it fakeWork) {
-		s.work = slices.DeleteFunc(s.work, func(o fakeWork) bool { return o.Kind == it.Kind && o.ID == it.ID })
+		s.work = slices.DeleteFunc(s.work, func(o fakeWork) bool { return o.project == it.project && o.Kind == it.Kind && o.ID == it.ID })
 		s.workSeq++
 		it.Seq, it.UpdatedAt = s.workSeq, time.Now().UTC().Format(time.RFC3339Nano)
 		s.work = append(s.work, it)
@@ -59,7 +61,7 @@ func (s *fakeKodeServer) handleWork(mux *http.ServeMux, authOK func(http.Respons
 		inline, _ := strconv.Atoi(r.URL.Query().Get("inline"))
 		items := []fakeWork{}
 		for _, it := range s.work {
-			if it.Seq > after {
+			if it.Seq > after && it.project == r.PathValue("id") {
 				if it.Content != nil && len(*it.Content) > inline {
 					it.Content = nil
 				}
@@ -84,13 +86,13 @@ func (s *fakeKodeServer) handleWork(mux *http.ServeMux, authOK func(http.Respons
 			http.Error(w, "bad item", http.StatusUnprocessableEntity)
 			return
 		}
-		it.Kind, it.ID = r.PathValue("kind"), r.PathValue("item")
+		it.project, it.Kind, it.ID = r.PathValue("id"), r.PathValue("kind"), r.PathValue("item")
 		store(it)
 		s.puts = append(s.puts, it)
 		_, _ = w.Write([]byte(`{"seq":1}`))
 	})
 	handle("DELETE /projects/{id}/work/{kind}/{item}", func(w http.ResponseWriter, r *http.Request) {
-		store(fakeWork{Kind: r.PathValue("kind"), ID: r.PathValue("item"), Meta: json.RawMessage(`{}`), Deleted: true})
+		store(fakeWork{project: r.PathValue("id"), Kind: r.PathValue("kind"), ID: r.PathValue("item"), Meta: json.RawMessage(`{}`), Deleted: true})
 		_, _ = w.Write([]byte(`{"seq":1}`))
 	})
 }
@@ -102,7 +104,7 @@ func (s *fakeKodeServer) clearSummaries() {
 	for i, it := range slices.Clone(s.work) {
 		if it.Kind == memory.WorkSummary {
 			s.workSeq++
-			s.work[i] = fakeWork{Seq: s.workSeq, Kind: it.Kind, ID: it.ID, Meta: json.RawMessage(`{}`), Deleted: true}
+			s.work[i] = fakeWork{project: it.project, Seq: s.workSeq, Kind: it.Kind, ID: it.ID, Meta: json.RawMessage(`{}`), Deleted: true}
 		}
 	}
 	slices.SortFunc(s.work, func(a, b fakeWork) int { return int(a.Seq - b.Seq) })
@@ -111,6 +113,9 @@ func (s *fakeKodeServer) clearSummaries() {
 func twoMachines(t *testing.T, url string) (a, b *syncFixture) {
 	t.Helper()
 	a, b = newSyncFixture(t, url, shopOrigin, 2*time.Second), newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	for _, m := range []*syncFixture{a, b} {
+		m.notes = remotesync.UserNotes{Store: memory.NewPinnedStore(m.ws.HomeDir), User: "an@example.invalid", StatePath: filepath.Join(m.ws.HomeDir, "memory-sync.json")}
+	}
 	a.place = memory.WorkMeta{Machine: "mac-a", Branch: "fix/login", Changed: 2}
 	b.place = memory.WorkMeta{Machine: "mac-b"}
 	return a, b

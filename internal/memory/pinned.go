@@ -127,38 +127,54 @@ func (s *PinnedStore) Append(entry string) (int, error) {
 	return lines, nil
 }
 
-// Remove takes the first line out that says text, with or without its dash, and returns
-// it; "" when none does.
-func (s *PinnedStore) Remove(text string) (gone string, err error) {
+// Update writes what change makes of the lines, and returns them. Nothing is written
+// when nothing changed.
+func (s *PinnedStore) Update(change func(lines []string) []string) ([]string, error) {
 	if s == nil || strings.TrimSpace(s.path) == "" {
-		return "", nil
+		return nil, errors.New("memory: MEMORY.md path is not configured")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	unlock, err := config.LockFile(s.path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer unlock()
 	existing, _, err := readPinnedUnlocked(s.path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	bare := func(l string) string { return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")) }
-	lines := strings.Split(existing, "\n")
-	i := slices.IndexFunc(lines, func(l string) bool { return bare(l) != "" && bare(l) == bare(text) })
-	if i < 0 {
-		return "", nil
+	var before []string
+	if existing != "" {
+		before = strings.Split(existing, "\n")
 	}
-	gone = lines[i]
-	rest, _, err := normalizeAndValidatePinned(strings.Join(slices.Delete(lines, i, i+1), "\n"))
+	after := change(slices.Clone(before))
+	if slices.Equal(after, before) {
+		return after, nil
+	}
+	text, _, err := normalizeAndValidatePinned(strings.Join(after, "\n"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if rest == "" {
-		return gone, removeIfExists(s.path)
+	if text == "" {
+		return nil, removeIfExists(s.path)
 	}
-	return gone, writePinnedAtomic(s.path, rest)
+	return after, writePinnedAtomic(s.path, text)
+}
+
+// Remove takes the first line out that says text, with or without its dash, and returns
+// it; "" when none does.
+func (s *PinnedStore) Remove(text string) (gone string, err error) {
+	bare := func(l string) string { return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")) }
+	_, err = s.Update(func(lines []string) []string {
+		i := slices.IndexFunc(lines, func(l string) bool { return bare(l) != "" && bare(l) == bare(text) })
+		if i < 0 {
+			return lines
+		}
+		gone = lines[i]
+		return slices.Delete(lines, i, i+1)
+	})
+	return gone, err
 }
 
 // Clear removes MEMORY.md if present.

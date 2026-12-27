@@ -1,0 +1,213 @@
+package remotesync
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+)
+
+const (
+	// featureNotes is a server that keeps the lines of a user for all projects.
+	featureNotes = "notes"
+	workNote     = "note"
+	// maxNoteBytes bounds a line that comes from there: every session reads it.
+	maxNoteBytes = 1000
+)
+
+// UserNotes keeps what a user wants in every project the same on all their machines,
+// line by line: a line that is added on one comes to the others, and one that is taken
+// back goes there too.
+type UserNotes struct {
+	Store *memory.PinnedStore
+	// User tells the user from others who share the server, on every machine alike: the
+	// address in their git config. Only a hash of it goes there. "" keeps the lines here.
+	User string
+	// StatePath is where it stands which lines the server knows.
+	StatePath string
+	// OnArrived is told how many lines came from another machine.
+	OnArrived func(int)
+}
+
+type notesState struct {
+	Source string   `json:"source"`
+	Seq    int64    `json:"seq"`
+	Known  []string `json:"known"` // the ids of the lines that both sides had last time
+}
+
+func noteID(line string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(line)))
+	return hex.EncodeToString(sum[:12])
+}
+
+// syncNotesLocked is one round of that. s.mu is held.
+func (s *Syncer) syncNotesLocked(ctx context.Context) error {
+	n := s.notes
+	if n == nil || n.Store == nil || strings.TrimSpace(n.User) == "" || !slices.Contains(s.server.Features, featureNotes) {
+		return nil
+	}
+	project := ProjectIDForKey("user:" + strings.ToLower(strings.TrimSpace(n.User)))
+	if !s.notesReady {
+		if _, err := s.client.EnsureProject(ctx, project, "What you want in every project"); err != nil && statusCode(err) != http.StatusConflict {
+			return fmt.Errorf("sync the memory of every project: %w", err)
+		}
+		s.notesReady = true
+	}
+	unlock, err := config.LockFile(n.StatePath) // each kode of this machine syncs it
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.exchangeNotes(ctx, project); err != nil {
+		return fmt.Errorf("sync the memory of every project: %w", err)
+	}
+	return nil
+}
+
+func (s *Syncer) exchangeNotes(ctx context.Context, project string) error {
+	n, source := s.notes, s.remote.URL+" "+s.server.Instance
+	st, err := loadNotes(n.StatePath)
+	if err != nil {
+		return err
+	}
+	if st.Source != source {
+		st = notesState{Source: source}
+	}
+	there, gone, err := s.readNotes(ctx, project, &st)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, id := range st.Known {
+		known[id] = true
+	}
+	arrived := 0
+	lines, err := n.Store.Update(func(lines []string) (merged []string) {
+		merged, arrived = mergeNotes(lines, known, gone, there)
+		return merged
+	})
+	if err != nil {
+		return err
+	}
+	if arrived > 0 && n.OnArrived != nil {
+		n.OnArrived(arrived)
+	}
+	if st.Known, err = s.sendNotes(ctx, project, lines, known, gone, there); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return config.AtomicWriteFile(n.StatePath, raw, 0o600)
+}
+
+// mergeNotes takes the lines out that are gone there and adds those that are new, and
+// says how many came. known are those that both sides had last time.
+func mergeNotes(lines []string, known, gone map[string]bool, there map[string]string) (merged []string, arrived int) {
+	have := map[string]bool{}
+	for _, l := range lines {
+		if id := noteID(l); !gone[id] || !known[id] {
+			merged, have[id] = append(merged, l), true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(there)) {
+		if !have[id] && !known[id] { // one that was known has been taken back here
+			merged, arrived = append(merged, there[id]), arrived+1
+		}
+	}
+	return merged, arrived
+}
+
+// sendNotes adds there what only this machine has and deletes what it has taken back,
+// and returns the ids of the lines that both sides have now.
+func (s *Syncer) sendNotes(ctx context.Context, project string, lines []string, known, gone map[string]bool, there map[string]string) (both []string, err error) {
+	for _, l := range lines {
+		id := noteID(l)
+		if strings.TrimSpace(l) == "" || memory.ScrubSecrets(l) != l {
+			continue // a credential stays here
+		}
+		if there[id] == "" && !known[id] {
+			if err := s.client.putWork(ctx, project, memory.WorkItem{Kind: workNote, ID: id, Content: l}); err != nil {
+				return nil, err
+			}
+		}
+		both = append(both, id)
+		delete(there, id)
+		delete(known, id)
+	}
+	for id := range there {
+		known[id] = true
+	}
+	for id := range known { // both sides had it, and it is not here any more
+		if gone[id] {
+			continue
+		}
+		if err := s.client.DoJSON(ctx, http.MethodDelete, workRoute(project, workNote, id), nil, nil); err != nil {
+			return nil, err
+		}
+	}
+	return both, nil
+}
+
+// readNotes returns the lines that were added there since st, by id, and those that
+// are gone, and moves st on.
+func (s *Syncer) readNotes(ctx context.Context, project string, st *notesState) (there map[string]string, gone map[string]bool, err error) {
+	there, gone = map[string]string{}, map[string]bool{}
+	for range maxPagesPerSync {
+		page, err := s.client.listWork(ctx, project, st.Seq)
+		if err != nil {
+			return nil, nil, err
+		}
+		if page.NextAfter < st.Seq { // a backup from before: what it lacks is sent again
+			*st = notesState{Source: st.Source}
+			clear(there)
+			clear(gone)
+			continue
+		}
+		for _, w := range page.Items {
+			line := ""
+			if w.Content != nil {
+				line = strings.TrimSpace(memory.PinnedLine(*w.Content))
+			}
+			delete(there, w.ID)
+			delete(gone, w.ID)
+			switch {
+			case w.Deleted:
+				gone[w.ID] = true
+			case line != "" && len(line) <= maxNoteBytes && noteID(line) == w.ID: // not what somebody made up
+				there[w.ID] = line
+			}
+		}
+		st.Seq = page.NextAfter
+		if !page.HasMore {
+			break
+		}
+	}
+	return there, gone, nil
+}
+
+func loadNotes(path string) (st notesState, err error) {
+	raw, err := config.ReadRegularFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return st, fmt.Errorf("read %s: %s: %w", path, textutil.TruncateUTF8(string(raw), 80), err)
+	}
+	return st, nil
+}

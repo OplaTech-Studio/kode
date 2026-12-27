@@ -42,7 +42,7 @@ internal/
   agent/                        frozen prefix snapshot, ReAct loop, shell AST permissions, 60%/80% budget
   codeindex/                    worktree-scoped stat + SHA-256 change scan, go-tree-sitter AST outline/chunks (files over 12 KiB in a limited `kode __outline` process), FTS5/RRF + remote sync
   memory/                       hierarchical AGENTS.md, sessions (/resume), MEMORY.md, sqlite graph + remote sync
-    remotesync/                 memory outbox push, mirror pull and shared work (conversations, plans, summaries) against `kode server`
+    remotesync/                 memory outbox push, mirror pull shared work (conversations, plans, summaries) and the lines of `~/.kode/MEMORY.md` against `kode server`
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
   browser/                      headless Chrome/Chromium CDP tools over --remote-debugging-pipe (no DevTools TCP port) with isolated 0700 profiles
