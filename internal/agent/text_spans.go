@@ -23,11 +23,11 @@ func TextSpans(command string, keep func(file string) bool) (spans [][2]int) {
 			if doc := copiedDoc(n, keep); doc != nil {
 				text[doc] = true
 			}
-			if call, ok := n.Cmd.(*syntax.CallExpr); ok && slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 && (call.Args[0].Lit() == "echo" || call.Args[0].Lit() == "printf") && slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
 				name, _ := literalText(r.Word)
 				return takesOutput(r) && keep(name)
 			}) {
-				scripts = append(scripts, call.Args...) // echo and printf write one too
+				scripts = append(scripts, call.Args...) // it may write one
 			}
 		case *syntax.CallExpr:
 			if len(n.Args) == 0 {

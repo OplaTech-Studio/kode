@@ -474,6 +474,9 @@ func pathExists(p string) bool {
 func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]bool) (handled bool, nextName string, nextArgs []*syntax.Word) {
 	switch {
 	case cmd == "git" && len(args) > 1:
+		if args = afterGitOptions(args); len(args) < 2 {
+			return false, "", nil
+		}
 		switch args[1].Lit() {
 		case "grep":
 			return false, "grep", args[1:]
@@ -484,6 +487,9 @@ func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]b
 			skipValues(args[2:], skip, "-m -am --message")
 			return true, "", nil
 		}
+	case cmd == "hg", cmd == "npm", cmd == "docker", cmd == "podman":
+		skipValues(args[1:], skip, "-m --message")
+		return true, "", nil
 	case cmd == "gh":
 		skipValues(args[1:], skip, "-t --title -b --body")
 		return true, "", nil
@@ -500,6 +506,18 @@ func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]b
 		return true, "", nil
 	}
 	return false, "", nil
+}
+
+// afterGitOptions is args without what stands between git and its command.
+func afterGitOptions(args []*syntax.Word) []*syntax.Word {
+	i := 1
+	for i < len(args) && strings.HasPrefix(args[i].Lit(), "-") {
+		if isOption("-C -c --git-dir --work-tree", args[i].Lit()) {
+			i++
+		}
+		i++
+	}
+	return append(args[:1:1], args[min(i, len(args)):]...)
 }
 
 func skipValues(args []*syntax.Word, skip map[*syntax.Word]bool, options string) {
