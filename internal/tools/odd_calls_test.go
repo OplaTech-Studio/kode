@@ -226,3 +226,24 @@ func TestAnEmptyAnswerOfABlindCommandIsExplained(t *testing.T) {
 		}
 	}
 }
+
+// A test may open a port in a command without network. A server that goes on in the
+// background has to be reached by later commands, and so has no network of its own.
+func TestWhichCommandsHaveALoopbackOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	var got *sandbox.Policy
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, _ procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			got = p
+			return procgroup.Result{ExitCode: 1, Stderr: []byte("dial tcp 127.0.0.1:5432: connect: connection refused")}, nil
+		}
+	})
+	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "go test ./..."}))
+	if err != nil || got == nil || !got.PrivateLoopback || got.AllowNetwork {
+		t.Errorf("a test runs with %+v: %v", got, err)
+	}
+	if !strings.Contains(out.Content, `"network": true`) {
+		t.Errorf("nothing says why the server of this machine does not answer: %s", out.Content)
+	}
+}

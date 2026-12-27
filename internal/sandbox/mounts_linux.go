@@ -45,13 +45,16 @@ var (
 // mountsAllowed reports whether a child of kode may have mounts of its own. It
 // starts selfExe to find out, once.
 func mountsAllowed(ctx context.Context, selfExe string) bool {
-	mountsOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		res, err := procgroup.Run(ctx, procgroup.Spec{Path: selfExe, Args: []string{HelperSubcommand, probeMounts}, Env: []string{}, OwnMounts: true})
-		mountsWork = err == nil && res.ExitCode == 0
-	})
+	mountsOnce.Do(func() { mountsWork = tryHelper(ctx, selfExe, probeMounts, false) })
 	return mountsWork
+}
+
+// tryHelper reports whether the helper can do what probe names.
+func tryHelper(ctx context.Context, selfExe, probe string, network bool) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	res, err := procgroup.Run(ctx, procgroup.Spec{Path: selfExe, Args: []string{HelperSubcommand, probe}, Env: []string{}, OwnMounts: true, OwnNetwork: network})
+	return err == nil && res.ExitCode == 0
 }
 
 // prepareMounts makes what the helper mounts for policy, and reports whether it can.

@@ -68,8 +68,9 @@ func rule(verdict uint32, when ...fieldIs) []syscall.SockFilter {
 	return append(code, syscall.SockFilter{Code: syscall.BPF_RET | syscall.BPF_K, K: verdict})
 }
 
-// socketFilter is the filter for a command without network.
-func socketFilter(arch uint32, unixSockets bool) []syscall.SockFilter {
+// socketFilter is the filter for a command without network. One with a loopback of its
+// own may use UDP there too.
+func socketFilter(arch uint32, unixSockets, ownLoopback bool) []syscall.SockFilter {
 	var code []syscall.SockFilter
 	add := func(verdict uint32, when ...fieldIs) { code = append(code, rule(verdict, when...)...) }
 
@@ -85,6 +86,10 @@ func socketFilter(arch uint32, unixSockets bool) []syscall.SockFilter {
 	stream := fieldIs{at: dataType, mask: socketTypeMask, value: syscall.SOCK_STREAM}
 	add(seccompAllow, is(dataDomain, syscall.AF_NETLINK)) // the addresses of this machine
 	for _, domain := range []uint32{syscall.AF_INET, syscall.AF_INET6} {
+		if ownLoopback {
+			add(seccompAllow, is(dataDomain, domain))
+			continue
+		}
 		for _, protocol := range []uint32{0, syscall.IPPROTO_TCP} {
 			add(seccompAllow, is(dataDomain, domain), stream, is(dataProtocol, protocol))
 		}
@@ -106,7 +111,7 @@ func closeSockets(policy Policy, landlockABI int) error {
 	if !ok {
 		return fmt.Errorf("no socket filter for %s", runtime.GOARCH)
 	}
-	code := socketFilter(arch, landlockABI >= landlockUnixABI || len(policy.LocalUnixSockets) > 0)
+	code := socketFilter(arch, landlockABI >= landlockUnixABI || len(policy.LocalUnixSockets) > 0, policy.PrivateLoopback)
 	prog := syscall.SockFprog{Len: uint16(len(code)), Filter: &code[0]}
 	_, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetSeccomp, seccompModeFilter, uintptr(unsafe.Pointer(&prog)))
 	runtime.KeepAlive(code)

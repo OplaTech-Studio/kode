@@ -49,6 +49,8 @@ func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Polic
 		return procgroup.Spec{}, err
 	}
 	policy.OwnMounts = prepareMounts(ctx, selfExe, policy)
+	// Root could go back into the network of the machine.
+	policy.PrivateLoopback = policy.PrivateLoopback && !policy.AllowNetwork && policy.OwnMounts && os.Getuid() != 0 && loopbackAllowed(ctx, selfExe)
 	encoded, err := json.Marshal(policy)
 	if err != nil {
 		return procgroup.Spec{}, fmt.Errorf("marshal landlock policy: %w", err)
@@ -59,13 +61,14 @@ func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Polic
 	args = append(args, spec.Args...)
 
 	return procgroup.Spec{
-		Path:      selfExe,
-		Args:      args,
-		Dir:       spec.Dir,
-		Env:       env,
-		Stdin:     spec.Stdin,
-		KeepEnds:  spec.KeepEnds,
-		OwnMounts: policy.OwnMounts,
+		Path:       selfExe,
+		Args:       args,
+		Dir:        spec.Dir,
+		Env:        env,
+		Stdin:      spec.Stdin,
+		KeepEnds:   spec.KeepEnds,
+		OwnMounts:  policy.OwnMounts,
+		OwnNetwork: policy.PrivateLoopback,
 	}, nil
 }
 
@@ -73,8 +76,8 @@ func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Polic
 // and replaces itself with the target binary via syscall.Exec.
 func RunHelper(args []string) (int, error) {
 	runtime.LockOSThread() // mounts and capabilities are those of a thread
-	if len(args) == 1 && args[0] == probeMounts {
-		if err := tryMounts(); err != nil {
+	if len(args) == 1 && probes[args[0]] != nil {
+		if err := probes[args[0]](); err != nil {
 			return 1, err
 		}
 		return 0, nil
@@ -88,6 +91,11 @@ func RunHelper(args []string) (int, error) {
 		return 2, fmt.Errorf("decode sandbox policy: %w", err)
 	}
 
+	if policy.PrivateLoopback {
+		if err := raiseLoopback(); err != nil {
+			return 1, err
+		}
+	}
 	if err := applyLandlock(policy); err != nil {
 		return 1, fmt.Errorf("apply landlock: %w", err)
 	}
@@ -182,7 +190,7 @@ func applyLandlock(policy Policy) error {
 	// One ruleset covers filesystem, network (TCP from ABI 4, UDP from ABI 10)
 	// and IPC scoping (signals and abstract unix sockets, ABI 6+).
 	cfg := landlock.V11
-	if policy.AllowNetwork {
+	if policy.AllowNetwork || policy.PrivateLoopback { // there is only the loopback to reach
 		cfg.HandledAccessNet = 0
 	}
 	return cfg.BestEffort().Restrict(rules...)

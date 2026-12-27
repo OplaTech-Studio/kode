@@ -65,6 +65,9 @@ type Spec struct {
 	// in which it has its user and CAP_SYS_ADMIN. The start fails where the system
 	// does not allow that.
 	OwnMounts bool
+	// OwnNetwork, with OwnMounts, gives the child a network of its own too: nothing
+	// but a loopback device, which is down and which it may bring up.
+	OwnNetwork bool
 }
 
 // Result holds captured output and exit status from a finished one-shot subprocess.

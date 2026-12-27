@@ -61,6 +61,11 @@ type Policy struct {
 	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
 	// directories owned by kode (for example a 0700 DAP transport dir).
 	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
+	// PrivateLoopback asks for a network of the command's own, with nothing but its
+	// loopback: a test can then open a port and connect to it, and still reaches
+	// neither the internet nor what listens on this machine. Wrap takes it back
+	// where the system has no such thing, as macOS.
+	PrivateLoopback bool `json:"private_loopback,omitempty"`
 	// OwnMounts tells the Linux helper that it may mount; Wrap sets it.
 	OwnMounts bool `json:"own_mounts,omitempty"`
 }

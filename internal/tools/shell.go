@@ -227,12 +227,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, env)
 	}
 
-	var policy *sandbox.Policy
-	if t.state.sandboxStatus.Available {
-		policy = t.state.sandboxPolicy(plan.NeedsNetwork)
-		policy.SeeProcesses = !plan.NeedsNetwork && viewsProcesses.MatchString(cmdStr)
-		policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
-	}
+	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
 
 	if args.RunInBackground {
 		return t.startBackground(ctx, args, spec, policy)
@@ -413,12 +408,12 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 // offlineFailure matches what programs print when they cannot reach the
 // network, or open a port for a test. A pipe hides the exit code, so only the
 // text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
 
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
 
-const offlineNote = "[This command had no network access, which a port on this machine needs too. If it needs that, run it again with \"network\": true, also when nobody is there: auto mode decides about it by itself.]"
+const offlineNote = "[This command had no network access, which a server on this machine needs too. If it needs that, run it again with \"network\": true, also when nobody is there: auto mode decides about it by itself.]"
 
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
@@ -472,6 +467,19 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, policy *s
 		out.Content += "\n" + closedRootNote
 	}
 	return out
+}
+
+// commandPolicy is what the sandbox lets a command do, nil where there is none.
+func (t *shellTool) commandPolicy(command string, network, background bool, hidden []string) *sandbox.Policy {
+	if !t.state.sandboxStatus.Available {
+		return nil
+	}
+	policy := t.state.sandboxPolicy(network)
+	policy.SeeProcesses = !network && viewsProcesses.MatchString(command)
+	// Nobody could reach a server that goes on in a network of its own.
+	policy.PrivateLoopback = !network && !background
+	policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
+	return policy
 }
 
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
