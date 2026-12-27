@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -29,7 +28,7 @@ func (m *Manager) noteAttached(connCtx context.Context, ev cdpEvent) {
 		m.attachFrame(connCtx, ev.SessionID, p.SessionID, p.TargetInfo.TargetID)
 	case "page":
 		cdp, _, open := m.activeTab()
-		if tid := p.TargetInfo.TargetID; open && tid != "" && !m.isTab(tid) {
+		if tid := p.TargetInfo.TargetID; open && tid != "" && !m.wasTab(tid) {
 			go func(popupSession string) {
 				defer crash.Recover()
 				// Each call has its own limit: a popup still waiting for its
@@ -45,7 +44,7 @@ func (m *Manager) noteAttached(connCtx context.Context, ev cdpEvent) {
 				call(500*time.Millisecond, popupSession, "Runtime.runIfWaitingForDebugger", nil)
 				// A tab that kode is opening is known once this lock is free.
 				m.newTabMu.Lock()
-				own := m.isTab(tid)
+				own := m.wasTab(tid)
 				m.newTabMu.Unlock()
 				if !own {
 					call(2*time.Second, "", "Target.closeTarget", map[string]any{"targetId": tid})
@@ -72,10 +71,12 @@ func (m *Manager) noteWindow(sessionID string, params json.RawMessage) {
 	}
 }
 
-func (m *Manager) isTab(targetID string) bool {
+// wasTab reports whether kode opened targetID, also when that tab is closed by now:
+// Chrome may tell of a tab later than it is used.
+func (m *Manager) wasTab(targetID string) bool {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
-	return slices.ContainsFunc(m.tabs, func(t *tab) bool { return t.targetID == targetID })
+	return m.opened[targetID]
 }
 
 // maxDialogs is how many dialogs a page may open in one call, or between two.

@@ -112,6 +112,10 @@ func (m *Manager) addTab(t *tab) {
 	m.lastTab++
 	t.number = m.lastTab
 	m.tabs, m.tab = append(m.tabs, t), t
+	if m.opened == nil {
+		m.opened = make(map[string]bool)
+	}
+	m.opened[t.targetID] = true
 }
 
 // newTab opens an empty tab beside the others and makes it the one that calls

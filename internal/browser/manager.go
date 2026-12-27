@@ -75,7 +75,8 @@ type Manager struct {
 	tabs       []*tab
 	tab        *tab // the one of tabs that calls act on, nil while the browser is closed
 	lastTab    int
-	contextID  string // the profile of every tab
+	opened     map[string]bool // the targets of all tabs so far
+	contextID  string          // the profile of every tab
 	profileDir string
 	tmpDir     string
 	// approved holds domains the user approved during this browser session,
