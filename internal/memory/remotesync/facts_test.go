@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	neturl "net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -528,5 +529,38 @@ func TestARepositoryThatGetsItsOldNameBackHasItsFactsOnce(t *testing.T) {
 		if !slices.Equal(there, []string{"Stripe"}) {
 			t.Errorf("project %s has %v, want the fact of the shop once", key, there)
 		}
+	}
+}
+
+// The user takes the trust back in one kode while the question of another is open,
+// whose answer must not bring it back.
+func TestATrustTakenBackDuringAQuestionStaysGone(t *testing.T) {
+	t.Parallel()
+	const key = "github.com/acme/coderepo"
+	fx := newSyncFixture(t, "http://127.0.0.1:1", "https://github.com/acme/coderepo.git", time.Second)
+	if err := remotesync.SaveRemoteTrust(filepath.Join(fx.ws.ProjectStateDir, "remote.yaml"), key, remotesync.ProjectIDForKey(key), "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	fx.confirmer.mu.Lock()
+	fx.confirmer.canAns, fx.confirmer.codeApprove, fx.confirmer.codeDelay = true, true, 400*time.Millisecond
+	fx.confirmer.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.syncer.CodeRepoKey(t.Context(), true)
+		done <- err
+	}()
+	for end := time.Now().Add(10 * time.Second); fx.confirmer.codeSeen() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nobody was asked")
+		}
+	}
+	if err := remotesync.RevokeRemoteTrust(fx.ws.ProjectStateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Error("the code may be uploaded")
+	}
+	if rec, err := remotesync.LoadRemoteTrust(fx.ws.ProjectStateDir); err != nil || rec.Trusted || rec.Code {
+		t.Errorf("the record is %+v, %v", rec, err)
 	}
 }

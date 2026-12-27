@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -144,6 +146,39 @@ func (s *SessionStore) changeOne(ctx context.Context, stmt string, args ...any) 
 	return nil
 }
 
+// foldName is a name in small letters and without accents, as people type it.
+func foldName(name string) string {
+	bare := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsMark(r):
+			return -1
+		case r == '\u0111': // the Vietnamese d with a stroke is one letter
+			return 'd'
+		}
+		return r
+	}, norm.NFD.String(strings.ToLower(name)))
+	return norm.NFC.String(bare)
+}
+
+// sessionsNamed returns the sessions of cwd whose folded name is wanted.
+func sessionsNamed(ctx context.Context, db *sql.DB, cwd string, wanted func(folded string) bool) (ids []string, err error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, name FROM sessions WHERE cwd = ? AND name != '' ORDER BY updated_at DESC;`, cwd)
+	if err != nil {
+		return nil, fmt.Errorf("read the names of the sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("read the name of a session: %w", err)
+		}
+		if wanted(foldName(name)) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
 // Search returns the sessions of cwd whose name or one of whose messages
 // (what the user and the model wrote, not what tools returned) has every word
 // of query, the last used first. A word also finds longer ones it begins.
@@ -158,14 +193,22 @@ func (s *SessionStore) Search(ctx context.Context, cwd, query string, limit int)
 		return nil, err
 	}
 
-	var inMessage, inName []string
-	var messageArgs, nameArgs []any
+	named, err := sessionsNamed(ctx, db, cleanedCWD, func(folded string) bool {
+		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(folded, foldName(w)) })
+	})
+	if err != nil {
+		return nil, err
+	}
+	nameArgs := make([]any, len(named))
+	for i, id := range named {
+		nameArgs[i] = id
+	}
+	var inMessage []string
+	var messageArgs []any
 	var spaced []string
 	unspaced := UnspacedTokens(words)
 	for _, w := range words {
 		like := "%" + EscapeLike(w) + "%"
-		inName = append(inName, `name LIKE ? ESCAPE '\'`)
-		nameArgs = append(nameArgs, like)
 		if slices.Contains(unspaced, w) {
 			// ponytail: this reads every message of cwd; use a trigram index
 			// if searches in Chinese, Japanese or Thai get slow.
@@ -188,7 +231,7 @@ func (s *SessionStore) Search(ctx context.Context, cwd, query string, limit int)
 			WHERE m.session_id = sessions.id AND `+strings.Join(inMessage, " AND ")+`
 			ORDER BY m.seq DESC LIMIT 1), '') AS message
 		FROM sessions
-		WHERE cwd = ? AND (message != '' OR (`+strings.Join(inName, " AND ")+`))
+		WHERE cwd = ? AND (message != '' OR id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(named)), ",")+`))
 		ORDER BY updated_at DESC, id DESC
 		LIMIT ?;`, args...)
 	if err != nil {

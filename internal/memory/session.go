@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -576,7 +579,17 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		return "", err
 	}
 	if len(matches) == 0 {
-		return "", ErrSessionNotFound
+		// SQLite knows only the capitals of ASCII, and no accents.
+		alike, err := sessionsNamed(ctx, db, cwd, func(folded string) bool { return folded == foldName(name) })
+		switch {
+		case err != nil:
+			return "", err
+		case len(alike) == 0:
+			return "", ErrSessionNotFound
+		case len(alike) == 1:
+			return alike[0], nil
+		}
+		return "", fmt.Errorf("%w: %q", ErrAmbiguousSessionPrefix, sel)
 	}
 	if len(matches) == 1 || ranks[0] < ranks[1] {
 		return matches[0], nil
@@ -696,9 +709,13 @@ func deriveSessionTitle(history []llm.Message) string {
 // SessionName is text as the one line, of limited length, that names a session.
 func SessionName(text string) string {
 	collapsed := strings.Join(strings.Fields(text), " ")
-	runes := []rune(collapsed)
-	if len(runes) > maxSessionTitleRunes {
-		return string(runes[:maxSessionTitleRunes]) + "..."
+	whole := 0 // up to where no emoji of several runes is cut
+	for g := uniseg.NewGraphemes(collapsed); g.Next(); {
+		_, to := g.Positions()
+		if utf8.RuneCountInString(collapsed[:to]) > maxSessionTitleRunes {
+			return collapsed[:whole] + "..."
+		}
+		whole = to
 	}
 	return collapsed
 }
@@ -719,7 +736,7 @@ func NewSessionName(text string) (string, error) {
 	return name, nil
 }
 
-const checkpointHeader = "[Session Compaction Checkpoint]"
+const checkpointHeader = ui.CheckpointHeader
 
 // CheckpointSummary returns the compaction summary at the head of a compacted
 // history (the text inside its <checkpoint> fence), or "" when the history

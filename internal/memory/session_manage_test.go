@@ -420,3 +420,26 @@ func TestRemoveWhileTheDatabaseIsRead(t *testing.T) {
 		t.Errorf("the session is still there: %v", err)
 	}
 }
+
+// Names are found as people type them: in any letters and without accents.
+func TestSessionNamesAreFoundHoweverTheyAreTyped(t *testing.T) {
+	t.Parallel()
+	s := newInternalSessionStore(t)
+	names := map[string]string{"01a29c98-0b56-7000-86be-d5c02f1f635e": "Đà Nẵng", "01a29c98-9b56-7000-8e90-6a22a25224e9": "Báo cáo quý"}
+	for id, name := range names {
+		saveMessages(t, s, SaveSessionInput{ID: id, Name: name}, llm.Message{Role: llm.RoleUser, Content: "hi"})
+	}
+	for typed, want := range map[string]string{"đà nẵng": "Đà Nẵng", "ĐÀ NẴNG": "Đà Nẵng", "da nang": "Đà Nẵng", "bao cao quy": "Báo cáo quý"} {
+		if got, err := s.Find(t.Context(), "/w", typed); err != nil || names[got.ID] != want {
+			t.Errorf("/resume %s: %q, %v; want %s", typed, names[got.ID], err, want)
+		}
+	}
+	for query, want := range map[string]int{"bao cao": 1, "BÁO CÁO": 1, "nang": 1, "quy bao": 1, "bao gia": 0} {
+		if got, err := s.Search(t.Context(), "/w", query, 5); err != nil || len(got) != want {
+			t.Errorf("/resume search %s: %d sessions, %v; want %d", query, len(got), err, want)
+		}
+	}
+	if title := SessionName(strings.Repeat("a", 94) + "\U0001F468\u200d\U0001F469\u200d\U0001F467 x"); strings.Contains(title, "\u200d") || !strings.HasSuffix(title, "a...") {
+		t.Errorf("the title ends inside a picture: %q", title[90:])
+	}
+}

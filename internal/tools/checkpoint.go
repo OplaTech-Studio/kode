@@ -664,6 +664,43 @@ func (s *CheckpointStore) DiscardTurnsFrom(sessionID string, fromTurn int) error
 	return nil
 }
 
+// Fork gives the session to a copy of what the session from has, and the turn under way
+// goes on there. from may be open in another kode, which keeps its own.
+func (s *CheckpointStore) Fork(from, to string) error {
+	if s == nil || s.dir == "" || !validCheckpointSessionID(from) || !validCheckpointSessionID(to) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeSession == from {
+		s.activeSession = to
+	}
+	root, err := openCheckpointBaseRoot(s.dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), from, func(name string, d fs.DirEntry, err error) error {
+		switch copied := to + strings.TrimPrefix(name, from); {
+		case errors.Is(err, fs.ErrNotExist): // no file was changed yet
+			return nil
+		case err != nil:
+			return err
+		case d.IsDir():
+			return root.MkdirAll(copied, 0o700)
+		default:
+			data, err := root.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			return root.WriteFile(copied, data, 0o600)
+		}
+	})
+}
+
 // DeleteSession removes every checkpoint of sessionID and the parts of its
 // conversation in the log directory (used when the session itself is deleted, so
 // they cannot outlive it).

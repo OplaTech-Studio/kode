@@ -247,6 +247,8 @@ func (l *pickList) press(ev inputEvent) (key rune, chosen bool) {
 		return 0, len(l.view) > 0
 	case keyText:
 		return l.typed(ev.text)
+	case keyPaste:
+		l.add(ev.text)
 	case keyBackspace:
 		l.filter(l.query[:max(0, len(l.query)-1)])
 		l.filtering = len(l.query) > 0
@@ -270,8 +272,13 @@ func (l *pickList) typed(text string) (key rune, chosen bool) {
 			return r, len(l.view) > 0 && slices.ContainsFunc(l.items[l.view[l.cursor]].Keys, func(k PickKey) bool { return k.Key == r })
 		}
 	}
-	l.filter(append(l.query, slices.DeleteFunc([]rune(text), func(r rune) bool { return !unicode.IsPrint(r) })...))
+	l.add(text)
 	return 0, false
+}
+
+// add puts text at the end of the filter.
+func (l *pickList) add(text string) {
+	l.filter(append(l.query, slices.DeleteFunc([]rune(text), func(r rune) bool { return !unicode.IsPrint(r) })...))
 }
 
 func (l *pickList) filter(query []rune) {

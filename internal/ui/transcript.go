@@ -22,11 +22,18 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 		t.begin()
 		t.b.WriteString("  " + r.styles.Dim(fmt.Sprintf("… %d earlier messages", start)) + "\n")
 	}
-	for _, m := range history[start:] {
+	for i, m := range history[start:] {
+		if at := start + i; at == 1 && strings.HasPrefix(history[0].Content, CheckpointHeader) {
+			continue // the answer to it is kode's, too
+		}
 		t.message(m)
 	}
 	_, _ = io.WriteString(r.out, t.b.String())
 }
+
+// CheckpointHeader opens the message that stands for a conversation once it is
+// summarized. The user has not typed it.
+const CheckpointHeader = "[Session Compaction Checkpoint]"
 
 // transcript writes a restored conversation into its builder, holding the tool
 // results of the reprinted turns, the label and the image budget they share.
@@ -45,7 +52,7 @@ type transcript struct {
 func transcriptStart(history []llm.Message) int {
 	turns := 0
 	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != llm.RoleUser {
+		if history[i].Role != llm.RoleUser || strings.HasPrefix(history[i].Content, CheckpointHeader) {
 			continue
 		}
 		if turns++; turns == transcriptMaxTurns {
@@ -87,6 +94,11 @@ func (t *transcript) message(m llm.Message) {
 // user reprints a user message: each bash-mode run after "! " with its
 // output, then what the user typed after "> ".
 func (t *transcript) user(m llm.Message) {
+	if strings.HasPrefix(m.Content, CheckpointHeader) {
+		t.begin()
+		t.b.WriteString("  " + t.r.styles.Dim("… what came before was summarized") + "\n")
+		return
+	}
 	runs, rest := SplitBashContext(m.Content)
 	for _, run := range runs {
 		t.begin()

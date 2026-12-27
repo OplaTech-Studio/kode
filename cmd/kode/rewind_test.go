@@ -1296,3 +1296,46 @@ func TestRewindFormattersWarnAboutUnrestorableFiles(t *testing.T) {
 		})
 	}
 }
+
+// Another kode has saved the session meanwhile, so this conversation goes on as a new
+// one, with the files of its turns.
+func TestRewindWorksAfterTheSessionWasForked(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	r.runTurn(t, "first", turnWrite{"notes.txt", "one\n"})
+	r.save(t)
+	old := r.active.currentID()
+	if _, err := r.app.Sessions.Save(t.Context(), memory.SaveSessionInput{
+		ID: old, Revision: r.active.revision, CWD: r.app.Workspace.CWD, WorktreeRoot: r.app.Workspace.WorktreeRoot, Prefix: r.sess.Prefix(),
+		History: append(r.sess.History(), llm.Message{Role: llm.RoleUser, Content: "from the other kode"}, llm.Message{Role: llm.RoleAssistant, Content: "done there"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.runTurn(t, "second", turnWrite{"other.txt", "two\n"})
+	r.save(t)
+	if r.active.currentID() == old {
+		t.Fatal("the session was not forked")
+	}
+	turns := r.ui().turns()
+	for i, prompt := range []string{"second", "first"} {
+		at := slices.IndexFunc(turns, func(e rewindTurnEntry) bool { return e.prompt == prompt })
+		if at < 0 || turns[at].changedFiles != 1 {
+			t.Fatalf("%d: %q is listed as %+v", i, prompt, turns)
+		}
+		plan, err := r.app.Tools.PlanRestore(r.active.currentID(), turns[at].turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ui().applyRewind(t.Context(), turns[at], ui.RewindCodeOnly, plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"notes.txt", "other.txt"} {
+		if _, err := os.Stat(filepath.Join(r.repo, name)); err == nil {
+			t.Errorf("%s is still there", name)
+		}
+	}
+	if counts := r.app.Checkpoints.TurnCounts(old); len(counts) == 0 {
+		t.Error("the other kode has lost its files")
+	}
+}

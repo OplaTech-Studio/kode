@@ -860,6 +860,13 @@ func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
 		s.deniedCodeKey = key
 		return ErrCodeUploadNotConsented
 	}
+	// Another kode may have taken the trust back while the question was open.
+	if rec, err = loadRemoteTrust(trustPath); err != nil {
+		return err
+	}
+	if !rec.Trusted || rec.RemoteRepoKey != key {
+		return ErrRemoteRepoNotTrusted
+	}
 	rec.Code, rec.ServerURL = true, s.remote.URL
 	return writeRemoteTrust(trustPath, rec)
 }

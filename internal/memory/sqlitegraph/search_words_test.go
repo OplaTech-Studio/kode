@@ -10,7 +10,7 @@ func TestSearchFindsWordsHoweverTheyAreTyped(t *testing.T) {
 	t.Parallel()
 	g := openTestGraph(t, false)
 	for _, f := range []memory.FactInput{
-		{Subject: "\u0110\u1eb7ng", Relation: "owns", Object: "n\u1ed9i dung"}, {Subject: "MySQLite", Relation: "stores", Object: "Data"},
+		{Subject: "\u0110\u1eb7ng", Relation: "has", Object: "n\u1ed9i dung"}, {Subject: "MySQLite", Relation: "stores", Object: "Data"},
 	} {
 		if _, err := g.UpsertFact(t.Context(), f); err != nil {
 			t.Fatal(err)

@@ -318,7 +318,7 @@ func (u *rewindUI) turns() []rewindTurnEntry {
 	return entries
 }
 
-const sessionCompactionPrefix = "[Session Compaction Checkpoint]"
+const sessionCompactionPrefix = ui.CheckpointHeader
 
 func extractHistoryTurns(hist []llm.Message) []historyTurn {
 	var out []historyTurn

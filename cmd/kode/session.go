@@ -205,6 +205,11 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 	s.id, s.revision = res.ID, res.Revision
 	turns := s.turnCount
 	s.mu.Unlock()
+	if in.ID != "" && in.ID != res.ID {
+		if err := a.Checkpoints.Fork(in.ID, res.ID); err != nil {
+			a.warnOnce("/rewind cannot put back the files of the turns before: " + err.Error())
+		}
+	}
 	if turns > len(extractHistoryTurns(hist)) {
 		if err := a.Checkpoints.KeepTurn(res.ID, turns); err != nil {
 			return fmt.Errorf("keep the number of the turn: %w", err)

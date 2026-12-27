@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func TestEveryQueuedMessageHasARowInANarrowTerminal(t *testing.T) {
@@ -52,5 +54,20 @@ func TestADiffShowsLineEndsOnlyWhereTheyChange(t *testing.T) {
 		if got := strings.Contains(strings.Join(rows, "\n"), `\x0d`); got != shown {
 			t.Errorf("%q shows line ends: %v, want %v", text, got, shown)
 		}
+	}
+}
+
+// The message that stands for a summarized conversation was not typed by the user.
+func TestAResumedConversationShowsNoSummaryAsAPrompt(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	r := NewRenderer(&out, NewStyles(true))
+	r.SetInteractive(func() int { return 80 })
+	r.Transcript([]llm.Message{
+		{Role: llm.RoleUser, Content: CheckpointHeader + "\n<checkpoint>\n## Goal\n- fix the parser\n</checkpoint>"}, {Role: llm.RoleAssistant, Content: "Checkpoint loaded."},
+		{Role: llm.RoleUser, Content: "deploy it"}, {Role: llm.RoleAssistant, Content: "done"},
+	}, nil)
+	if got := out.String(); strings.Contains(got, "heckpoint") || !strings.Contains(got, "what came before was summarized") || !strings.Contains(got, "> deploy it") {
+		t.Errorf("it shows\n%s", got)
 	}
 }

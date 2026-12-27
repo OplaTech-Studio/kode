@@ -176,6 +176,8 @@ func TestPickKeyActsOnTheHighlightedRowWhileTheFilterIsEmpty(t *testing.T) {
 		{"enter has no key", "\r", 0, 0, true},
 		{"once a filter is typed the letters filter", "co\x1b[Hd\r", 1, 0, true},
 		{"after a slash the first letter filters too", "/dee\r", 1, 0, true},
+		{"a key pressed twice at once acts once", "dd", 0, 'd', true},
+		{"a paste is text for the filter", "\x1b[200~deepseek\n\x1b[201~\r", 1, 0, true},
 		{"a slash taken back gives the keys back", "/\x7f\x1b[Bd", 1, 'd', true},
 		{"a row without the key ignores it", "\x1b[B\x1b[Bd\r", 2, 0, true},
 		{"esc cancels", "\x1b", 0, 0, false},
