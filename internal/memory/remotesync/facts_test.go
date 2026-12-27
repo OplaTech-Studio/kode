@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	neturl "net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,5 +376,115 @@ func TestFactsStayWithTheProjectTheyWereLearnedIn(t *testing.T) {
 				t.Errorf("back in the first project it has %v", got)
 			}
 		})
+	}
+}
+
+// The clock of the machine where a fact was forgotten is a little ahead of this one.
+func TestAFactForgottenOnAMachineWithAFastClockIsOver(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	soon, nextMonth := time.Now().UTC().Add(20*time.Second).Format(time.RFC3339), time.Now().UTC().AddDate(0, 1, 0).Format(time.RFC3339)
+	fx.sync(t) // the rest comes as news
+	project := remotesync.ProjectIDForKey(shopKey)
+	server.putServerFact(project, fakeEdge{UUID: "edge-1", Name: "USES", Source: "cache", Target: "Redis", InvalidAt: &soon})
+	server.putServerFact(project, fakeEdge{UUID: "edge-2", Name: "USES", Source: "cache", Target: "Memcached", InvalidAt: &nextMonth})
+	fx.sync(t)
+	if got := fx.recalls(t, "cache"); !slices.Equal(got, []string{"Memcached"}) {
+		t.Errorf("recalls %v, want only what is true for another month", got)
+	}
+}
+
+// The server took a fact, and the connection broke before it could say so. Then the
+// user forgets the fact.
+func TestAFactThatMayHaveArrivedIsForgottenThereToo(t *testing.T) {
+	t.Parallel()
+	_, url := newShopServer(t)
+	target, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lose atomic.Bool
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if lose.Load() && r.Request.URL.Path == "/facts" {
+			panic(http.ErrAbortHandler)
+		}
+		return nil
+	}
+	line := httptest.NewServer(proxy)
+	t.Cleanup(line.Close)
+	a, b := newSyncFixture(t, line.URL, shopOrigin, 2*time.Second), newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	a.sync(t)
+
+	lose.Store(true)
+	stripe := a.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe"})
+	if err := a.syncer.Sync(t.Context()); err == nil {
+		t.Fatal("the broken connection was not noticed")
+	}
+	b.sync(t)
+	if got := b.recalls(t, "checkout"); !slices.Equal(got, []string{"Stripe"}) {
+		t.Fatalf("B recalls %v, so the server has not stored it", got)
+	}
+	if _, err := a.graph.Invalidate(t.Context(), stripe, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	lose.Store(false)
+	a.sync(t)
+	b.sync(t)
+	if got := b.recalls(t, "checkout"); len(got) != 0 {
+		t.Errorf("B still recalls %v", got)
+	}
+
+	// One that surely never left is nobody's business when it is forgotten.
+	line.Close()
+	draft := a.save(t, memory.FactInput{Subject: "release", Relation: "is", Object: "frozen"})
+	if err := a.syncer.Sync(t.Context()); err == nil {
+		t.Fatal("a server that is gone was not noticed")
+	}
+	if _, err := a.graph.Invalidate(t.Context(), draft, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if facts, err := a.graph.UnsentFacts(t.Context(), shopKey, 10); err != nil || len(facts) != 0 {
+		t.Errorf("to send: %+v, %v", facts, err)
+	}
+}
+
+// Two machines learned the same thing on their own. Forgetting it on one is enough.
+func TestAFactThatTwoMachinesLearnedIsForgottenOnce(t *testing.T) {
+	t.Parallel()
+	_, url := newShopServer(t)
+	a, b := newSyncFixture(t, url, shopOrigin, 2*time.Second), newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	id := a.save(t, memory.FactInput{Subject: "db", Relation: "is", Object: "MySQL"})
+	b.save(t, memory.FactInput{Subject: "DB", Relation: "is", Object: "MySQL", Detail: "since 2019"})
+	for _, m := range []*syncFixture{a, b, a} {
+		m.sync(t)
+	}
+	if _, err := a.graph.Invalidate(t.Context(), id, "moved to Postgres"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*syncFixture{a, b, a} {
+		m.sync(t)
+	}
+	for name, m := range map[string]*syncFixture{"A": a, "B": b} {
+		if got := m.recalls(t, "db"); len(got) != 0 {
+			t.Errorf("%s still recalls %v", name, got)
+		}
+	}
+}
+
+// Facts may be long, and there may be many.
+func TestManyLongFactsArrive(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	fx := newSyncFixture(t, url, shopOrigin, 10*time.Second)
+	for i := range 290 {
+		server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{
+			UUID: fmt.Sprintf("edge-%03d", i), Name: "IS", Source: fmt.Sprintf("part %d", i), Target: "long", Fact: strings.Repeat("thanh toán ", 1200),
+		})
+	}
+	fx.sync(t)
+	if st, err := fx.graph.Stats(t.Context()); err != nil || st.ActiveFacts != 290 {
+		t.Errorf("%d facts arrived, %v", st.ActiveFacts, err)
 	}
 }

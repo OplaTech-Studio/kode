@@ -75,6 +75,7 @@ func TestOnlyFactsThatStandOutAnswerAQuestion(t *testing.T) {
 		"none is about it":             {unrelated, nil},
 		"few facts, and one is":        {map[string]float64{"Adyen": 0.52, "months": 0.31}, []string{"Adyen"}},
 		"few facts, and none is":       {map[string]float64{"Adyen": 0.38, "months": 0.31}, nil},
+		"all are about it":             {map[string]float64{"Adyen": 0.66, "months": 0.64, "sessions": 0.63, "five": 0.62, "checksum": 0.61, "Chrome": 0.60, "libvips": 0.59}, []string{"Adyen", "months", "sessions"}},
 		"the server tells no likeness": {nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -252,8 +252,8 @@ func TestFetchSnapshotPageSendsPagingAndMapsFacts(t *testing.T) {
 	mu.Lock()
 	query := got
 	mu.Unlock()
-	if query.Get("limit") != "500" {
-		t.Errorf("limit = %q for a zero limit argument, want the default 500", query.Get("limit"))
+	if query.Get("limit") != "200" {
+		t.Errorf("limit = %q for a zero limit argument, want the default 200", query.Get("limit"))
 	}
 	if query.Get("cursor") != "page-1" {
 		t.Errorf("cursor = %q, want page-1", query.Get("cursor"))
@@ -314,8 +314,8 @@ func TestFetchFeedPageSendsTheAfterPositionAndMapsChanges(t *testing.T) {
 	mu.Lock()
 	query := got
 	mu.Unlock()
-	if query.Get("limit") != "500" {
-		t.Errorf("limit = %q for a zero limit argument, want the default 500", query.Get("limit"))
+	if query.Get("limit") != "200" {
+		t.Errorf("limit = %q for a zero limit argument, want the default 200", query.Get("limit"))
 	}
 	if query.Get("after") != "12" {
 		t.Errorf("after = %q, want 12", query.Get("after"))

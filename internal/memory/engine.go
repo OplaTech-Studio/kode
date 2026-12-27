@@ -198,6 +198,8 @@ type MirrorStore interface {
 	// DropFactEpisodes forgets the sentences that were queued for the same facts.
 	UnsentFacts(ctx context.Context, remoteRepoKey string, limit int) ([]ServerFact, error)
 	FactsSent(ctx context.Context, facts []ServerFact) error
+	// FactsLeave notes that facts are on their way, or that they did not arrive.
+	FactsLeave(ctx context.Context, facts []ServerFact, arrived bool) error
 	DropFactEpisodes(ctx context.Context, remoteRepoKey string) error
 	// ClaimUnkeyedOutbox binds pending rows and local facts that have no key to
 	// remoteRepoKey.

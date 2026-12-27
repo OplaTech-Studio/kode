@@ -223,27 +223,15 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 	if invalidatedAt.Valid {
 		return false, nil
 	}
-	if memory.FactOrigin(origin) == memory.OriginServer {
-		if !g.enableOutbox.Load() {
-			return false, memory.ErrReadOnlyFact
-		}
-		if err := retireFactTx(ctx, tx, id, cleanReason, nowText); err != nil {
-			return false, err
-		}
-		if err := enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: id, Reason: cleanReason}, nowText); err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("commit invalidate fact tx: %w", err)
-		}
-		return true, nil
+	onServer := memory.FactOrigin(origin) == memory.OriginServer
+	if onServer && !g.enableOutbox.Load() {
+		return false, memory.ErrReadOnlyFact
 	}
-
-	if err := retireFactTx(ctx, tx, id, cleanReason, nowText); err != nil {
+	if err := g.endFactTx(ctx, tx, key, id, cleanReason, nowText); err != nil {
 		return false, err
 	}
 
-	if g.enableOutbox.Load() {
+	if !onServer && g.enableOutbox.Load() {
 		msg := factEpisodePrefix + " invalidated] " + factSentence(subject, relation, object) + " is no longer valid"
 		if cleanReason != "" {
 			msg += ": " + cleanReason
@@ -256,7 +244,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit invalidate fact tx: %w", err)
 	}
-	return false, nil
+	return onServer, nil
 }
 
 // RecordEpisode stores a session summary/note in mem_episodes and queues it in
@@ -534,7 +522,7 @@ func (g *Graph) CountOutboxForOtherKeys(ctx context.Context, remoteRepoKey strin
 		SELECT (SELECT COUNT(*) FROM mem_relations WHERE `+unsentFact+` AND remote_repo_key NOT IN ('', ?))
 		     + (SELECT COUNT(*) FROM mem_sync_outbox WHERE state = ? AND remote_repo_key NOT IN ('', ?)
 		          AND NOT (`+aboutFact+`));`,
-		factChanged, factUnsent, remoteRepoKey, outboxStatePending, remoteRepoKey, memory.OutboxOpAddEpisode, factEpisodePrefix+"%",
+		factChanged, factMaybe, factUnsent, remoteRepoKey, outboxStatePending, remoteRepoKey, memory.OutboxOpAddEpisode, factEpisodePrefix+"%",
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count mem_sync_outbox for other keys: %w", err)
 	}
@@ -556,7 +544,7 @@ func (g *Graph) DropOutboxForOtherKeys(ctx context.Context, remoteRepoKey string
 	}
 	if _, err := db.ExecContext(ctx,
 		`UPDATE mem_relations SET sync_state = ? WHERE `+unsentFact+` AND remote_repo_key NOT IN ('', ?);`,
-		factSent, factChanged, factUnsent, remoteRepoKey,
+		factSent, factChanged, factMaybe, factUnsent, remoteRepoKey,
 	); err != nil {
 		return fmt.Errorf("keep the facts of other keys here: %w", err)
 	}
@@ -878,17 +866,39 @@ func (g *Graph) supersedeFactTx(ctx context.Context, tx *sql.Tx, key, oldID, new
 	} else if !active {
 		return old, inactiveFactError(ctx, tx, oldID)
 	}
-	reason := supersededByPrefix + newID
-	if err := retireFactTx(ctx, tx, oldID, reason, nowText); err != nil {
-		return old, err
+	return old, g.endFactTx(ctx, tx, key, oldID, supersededByPrefix+newID, nowText)
+}
+
+// endFactTx ends a current fact, and every other one that says the same: two machines
+// may have learned it, each under an id of its own. The server is told of those that
+// it has.
+func (g *Graph) endFactTx(ctx context.Context, tx *sql.Tx, key, id, reason, nowText string) error {
+	same, err := sameFactsTx(ctx, tx, key, id)
+	if err != nil {
+		return err
 	}
-	if old.Origin == memory.OriginServer {
-		return old, enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: oldID, Reason: reason}, nowText)
+	for _, f := range same {
+		if f.Origin == memory.OriginServer && !g.enableOutbox.Load() {
+			continue
+		}
+		if err := retireFactTx(ctx, tx, f.ID, reason, nowText); err != nil {
+			return err
+		}
+		if f.Origin != memory.OriginServer {
+			continue
+		}
+		if err := enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: f.ID, Reason: reason}, nowText); err != nil {
+			return err
+		}
 	}
-	return old, nil
+	return nil
 }
 
 const supersededByPrefix = "superseded by "
+
+// clockSkew is how far the clock of another machine may be ahead of this one: what
+// was forgotten there a moment ago then ends here in the future.
+const clockSkew = 15 * time.Minute
 
 // inactiveFactError explains why oldID cannot be superseded, naming the fact
 // that replaced it so the caller can supersede that one instead.
@@ -961,7 +971,7 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 	if rel == "" {
 		rel = "RELATES_TO"
 	}
-	if end := sf.InvalidAt; end != nil && end.After(memory.ParseStoredTime(nowText)) {
+	if end := sf.InvalidAt; end != nil && end.After(memory.ParseStoredTime(nowText).Add(clockSkew)) {
 		// It is still true, and nobody tells when the day comes: the reader judges.
 		sf.Fact, sf.InvalidAt = sf.Fact+" (until "+end.UTC().Format(time.DateOnly)+")", nil
 	}

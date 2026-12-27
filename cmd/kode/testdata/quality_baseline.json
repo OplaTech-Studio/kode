@@ -552,7 +552,7 @@
     {
       "rule": "cognitive",
       "key": "internal/memory/remotesync:newFakeKodeServer",
-      "value": 74,
+      "value": 69,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -965,7 +965,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/memory/remotesync:newFakeKodeServer",
-      "value": 39,
+      "value": 37,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1252,7 +1252,7 @@
     {
       "rule": "func-lines",
       "key": "internal/memory/remotesync:newFakeKodeServer",
-      "value": 200,
+      "value": 186,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

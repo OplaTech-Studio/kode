@@ -16,10 +16,12 @@ const (
 	// standsOut is how much more alike than the middle one of them a fact has to
 	// be. A search by meaning always finds something, and how alike unrelated texts
 	// are differs from one embedding model to the next, so the others are the
-	// measure; with fewer than comparable of them, enoughAlike is.
+	// measure; with fewer than comparable of them, enoughAlike is. When most of them
+	// are about the question none stands out, so surelyAlike is enough for any.
 	standsOut   = 0.10
 	comparable  = 6
 	enoughAlike = 0.45
+	surelyAlike = 0.55
 )
 
 type scoredFact struct {
@@ -96,7 +98,7 @@ func outstanding(found []scoredFact) []scoredFact {
 	slices.SortStableFunc(found, func(a, b scoredFact) int { return cmp.Compare(*b.Score, *a.Score) })
 	least := enoughAlike
 	if len(found) >= comparable {
-		least = *found[len(found)/2].Score + standsOut
+		least = min(*found[len(found)/2].Score+standsOut, surelyAlike)
 	}
 	return slices.DeleteFunc(found, func(f scoredFact) bool { return *f.Score < least })
 }

@@ -13,6 +13,7 @@ const (
 	factUnsent  = 0
 	factSent    = 1
 	factChanged = 2 // it ended after it was sent
+	factMaybe   = 3 // it was on its way and no answer came, so the server may have it
 )
 
 // factEpisodePrefix starts the sentence that is queued for a fact, and the one
@@ -57,9 +58,9 @@ func endLocalFactTx(ctx context.Context, tx *sql.Tx, id, reason, at string) erro
 }
 
 // unsentFact is the condition for a local fact that the server does not have as it is
-// now, with factChanged and factUnsent as its arguments. One that ended before it was
-// sent stays here.
-const unsentFact = `origin = 'local' AND (sync_state = ? OR sync_state = ? AND invalidated_at IS NULL)`
+// now, with factChanged, factMaybe and factUnsent as its arguments. One that ended
+// before it was sent stays here.
+const unsentFact = `origin = 'local' AND (sync_state IN (?, ?) OR sync_state = ? AND invalidated_at IS NULL)`
 
 // UnsentFacts returns up to limit local facts of remoteRepoKey, oldest first, that
 // the server does not have as they are now. They leave the machine, so they carry no
@@ -73,7 +74,7 @@ func (g *Graph) UnsentFacts(ctx context.Context, remoteRepoKey string, limit int
 		SELECT id, subject, relation, object, detail, valid_from, invalidated_at FROM mem_relations
 		WHERE `+unsentFact+` AND remote_repo_key = ?
 		ORDER BY rowid_pk LIMIT ?;`,
-		factChanged, factUnsent, remoteRepoKey, limit,
+		factChanged, factMaybe, factUnsent, remoteRepoKey, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query unsent facts: %w", err)
@@ -102,6 +103,55 @@ func (g *Graph) UnsentFacts(ctx context.Context, remoteRepoKey string, limit int
 		return nil, fmt.Errorf("iterate unsent facts: %w", err)
 	}
 	return out, nil
+}
+
+// FactsLeave notes that facts are on their way to the server, and with arrived false
+// that they did not get there after all. In between nobody knows: when one is
+// forgotten then, the server has to hear of that.
+func (g *Graph) FactsLeave(ctx context.Context, facts []memory.ServerFact, arrived bool) error {
+	db, err := g.db(ctx)
+	if err != nil {
+		return err
+	}
+	from, to := factUnsent, factMaybe
+	if !arrived {
+		from, to = to, from
+	}
+	args := []any{to, from}
+	for _, f := range facts {
+		args = append(args, f.UUID)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE mem_relations SET sync_state = ? WHERE sync_state = ? AND id IN (`+makePlaceholders(len(facts))+`);`, args...,
+	); err != nil {
+		return fmt.Errorf("mark facts on their way: %w", err)
+	}
+	return nil
+}
+
+// sameFactsTx returns the current fact with id and the other current ones that say
+// the same, on this machine for the project of key and on the server.
+func sameFactsTx(ctx context.Context, tx *sql.Tx, key, id string) ([]memory.FactRecord, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT other.id, other.origin FROM mem_relations AS this JOIN mem_relations AS other
+			ON other.subject = this.subject COLLATE NOCASE AND other.relation = this.relation COLLATE NOCASE
+			AND other.object = this.object COLLATE NOCASE
+		WHERE this.id = ? AND other.invalidated_at IS NULL
+			AND (other.id = this.id OR other.origin = 'server' OR other.remote_repo_key IN ('', ?));`, id, key,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query facts that say the same as %s: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []memory.FactRecord
+	for rows.Next() {
+		var f memory.FactRecord
+		if err := rows.Scan(&f.ID, &f.Origin); err != nil {
+			return nil, fmt.Errorf("scan a fact that says the same: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // FactsSent notes that the server took facts as they were. One that ended since

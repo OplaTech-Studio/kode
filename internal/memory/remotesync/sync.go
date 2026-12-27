@@ -27,12 +27,13 @@ import (
 const (
 	defaultSyncTimeout = 3 * time.Second
 	maxSyncBodyBytes   = 4 << 20
-	snapshotPageLimit  = 500
-	feedPageLimit      = 500
-	outboxBatchLimit   = 64
-	maxPagesPerSync    = 32
-	defaultRetryBase   = 2 * time.Second
-	maxRetryBackoff    = 5 * time.Minute
+	// A fact has up to 17 KB of text, and an answer up to maxSyncBodyBytes.
+	snapshotPageLimit = 200
+	feedPageLimit     = 200
+	outboxBatchLimit  = 64
+	maxPagesPerSync   = 32
+	defaultRetryBase  = 2 * time.Second
+	maxRetryBackoff   = 5 * time.Minute
 )
 
 // errMissingAPIKey marks a configuration problem that retrying cannot fix.

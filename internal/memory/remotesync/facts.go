@@ -2,7 +2,9 @@ package remotesync
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -74,8 +76,16 @@ func (s *Syncer) pushFactsLocked(ctx context.Context, key, projectID string) err
 // sendFactsLocked sends facts and notes that they are there. One that the server
 // refuses for good stays on this machine and does not keep the others back.
 func (s *Syncer) sendFactsLocked(ctx context.Context, projectID string, facts []memory.ServerFact) error {
+	if err := s.store.FactsLeave(ctx, facts, true); err != nil {
+		return err
+	}
 	err := s.client.AddFacts(ctx, projectID, facts)
 	code := statusCode(err)
+	if err != nil && (neverLeft(err) || code != 0 && code < http.StatusInternalServerError) {
+		if err := s.store.FactsLeave(ctx, facts, false); err != nil {
+			return err
+		}
+	}
 	switch {
 	case err == nil:
 	case code == http.StatusNotFound:
@@ -95,4 +105,10 @@ func (s *Syncer) sendFactsLocked(ctx context.Context, projectID string, facts []
 		s.onError(fmt.Errorf("the memory server refused fact %s: %w", facts[0].UUID, err))
 	}
 	return s.store.FactsSent(ctx, facts)
+}
+
+// neverLeft reports whether err says that no request reached the server.
+func neverLeft(err error) bool {
+	var op *net.OpError
+	return errors.Is(err, errMissingAPIKey) || errors.As(err, &op) && op.Op == "dial"
 }

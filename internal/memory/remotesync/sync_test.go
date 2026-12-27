@@ -232,23 +232,9 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 	})
 
 	mux.HandleFunc("GET /projects/{id}/facts/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if !authOK(w, r) {
-			return
+		if authOK(w, r) {
+			s.snapshot(w, r)
 		}
-		pid := r.PathValue("id")
-		s.mu.Lock()
-		feedAfter := s.nextSeqByProj[pid]
-		var facts []fakeEdge
-		for _, f := range s.factsByProj[pid] {
-			if f.InvalidAt == nil {
-				facts = append(facts, f)
-			}
-		}
-		s.mu.Unlock()
-
-		slices.SortFunc(facts, func(a, b fakeEdge) int { return strings.Compare(a.UUID, b.UUID) })
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "feed_after": feedAfter, "next_cursor": nil, "facts": facts})
 	})
 
 	mux.HandleFunc("GET /projects/{id}/facts/feed", func(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +277,28 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		srv.Close()
 	})
 	return s, srv
+}
+
+// snapshot gives the current facts of a project by the page.
+func (s *fakeKodeServer) snapshot(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	s.mu.Lock()
+	feedAfter := s.nextSeqByProj[pid]
+	var facts []fakeEdge
+	for _, f := range s.factsByProj[pid] {
+		if f.InvalidAt == nil && f.UUID > r.URL.Query().Get("cursor") {
+			facts = append(facts, f)
+		}
+	}
+	s.mu.Unlock()
+
+	slices.SortFunc(facts, func(a, b fakeEdge) int { return strings.Compare(a.UUID, b.UUID) })
+	var next any
+	if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && len(facts) > limit {
+		facts, next = facts[:limit], facts[limit-1].UUID
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "feed_after": feedAfter, "next_cursor": next, "facts": facts})
 }
 
 func (s *fakeKodeServer) invalidateEdge(w http.ResponseWriter, r *http.Request) {
