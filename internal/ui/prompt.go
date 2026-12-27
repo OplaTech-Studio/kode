@@ -1105,7 +1105,7 @@ func (p *Prompter) ApproveCodeUpload(ctx context.Context, req CodeUploadPrompt) 
 		body:  indented(func(w int) []string { return textRows(w, "worktree: "+req.WorktreeRoot) }),
 		notes: []string{
 			"Code chunks of indexed files are sent so semantic_search can run on the server.",
-			"Never sent: secret files (.env*, keys, credentials, keystores, tfstate, kubeconfig, ...) and git-ignored files; credentials inside code are redacted.",
+			"Never sent: secret files (.env, *.env, keys, credentials, keystores, tfstate, kubeconfig, ...) and git-ignored files; credentials inside code are redacted.",
 		},
 		question: "Upload this repository's source code?",
 	})

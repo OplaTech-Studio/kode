@@ -823,6 +823,11 @@ var secretNames = []string{
 	"secrets.yaml", "api.secret", "app.secrets",
 }
 
+// ownSecretNames are names that the server takes and kode does not send.
+var ownSecretNames = []string{
+	"prod.env", "Docker.ENV", "putty.ppk", "office.ovpn", "client_secret_123.json", "service-account-prod.json", "shop-firebase-adminsdk-x1.json", ".my.cnf", ".vault_pass",
+}
+
 type recordingEmbedder struct {
 	mu     sync.Mutex
 	inputs []string
@@ -848,6 +853,9 @@ func TestSecretFilesAreNeverIndexedEmbeddedOrUploaded(t *testing.T) {
 		if fake.rejectReason(name) == "" {
 			t.Errorf("the fake server does not reject %s; the table and its rules disagree", name)
 		}
+		files["cfg/"+name] = "SECRET_MARKER value\n"
+	}
+	for _, name := range ownSecretNames {
 		files["cfg/"+name] = "SECRET_MARKER value\n"
 	}
 	writeTree(t, repo, files)

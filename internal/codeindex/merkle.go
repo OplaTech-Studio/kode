@@ -74,13 +74,16 @@ type candidateFile struct {
 // name. The list is a superset of kode server's, which rejects these names too.
 var secretFilePatterns = []string{
 	".env*", // .env, .env.local, .envrc, .env-sample, .environment
+	"*.env", // prod.env, which docker compose reads
 	"credentials", "credentials.*",
-	"*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.jks", "*.keystore", "*.kdbx",
+	"*.pem", "*.key", "*.ppk", "*.ovpn", "*.p12", "*.pfx", "*.p8", "*.jks", "*.keystore", "*.kdbx",
 	"id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
 	"*.tfstate*", "*.tfvars*",
 	".pgpass", ".htpasswd", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
 	"kubeconfig", "kubeconfig.*", "*.kubeconfig",
 	"secrets", "secrets.*", "*.secret", "*.secrets",
+	"client_secret*.json", "service_account*.json", "service-account*.json", "serviceaccount*.json", "*-adminsdk-*.json", // of Google
+	".my.cnf", ".s3cfg", ".boto", ".dockercfg", ".vault_pass*",
 }
 
 // credentialCodeExts are source extensions both kode and kode server treat as
