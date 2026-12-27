@@ -57,6 +57,35 @@ func endLocalFactTx(ctx context.Context, tx *sql.Tx, id, reason, at string) erro
 	return nil
 }
 
+// clearedReason is why a fact ended that was cleared with the memory of its project.
+const clearedReason = "the memory of this project was cleared on the server"
+
+// endClearedFactsTx ends the local facts of the project of key that the server had
+// when its memory of the project was cleared. What it does not have yet stays.
+func endClearedFactsTx(ctx context.Context, tx *sql.Tx, key, at string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE mem_relations SET sync_state = ?,
+			invalidation_reason = CASE WHEN invalidated_at IS NULL THEN ? ELSE invalidation_reason END,
+			invalidated_at = COALESCE(invalidated_at, ?)
+		WHERE origin = ? AND remote_repo_key = ? AND sync_state IN (?, ?);`,
+		factSent, clearedReason, at, string(memory.OriginLocal), key, factSent, factChanged,
+	); err != nil {
+		return fmt.Errorf("end the facts cleared on the server: %w", err)
+	}
+	return nil
+}
+
+// restoreClearedFactTx makes a local fact current again that got to the server after
+// the memory there was cleared, and before this machine heard of that.
+func restoreClearedFactTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE mem_relations SET invalidated_at = NULL, invalidation_reason = '' WHERE id = ? AND invalidation_reason = ?;`, id, clearedReason,
+	); err != nil {
+		return fmt.Errorf("restore fact %s: %w", id, err)
+	}
+	return nil
+}
+
 // unsentFact is the condition for a local fact that the server does not have as it is
 // now, with factChanged, factMaybe and factUnsent as its arguments. One that ended
 // before it was sent stays here.

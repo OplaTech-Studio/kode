@@ -626,6 +626,9 @@ func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, ch
 			if _, err := tx.ExecContext(ctx, `DELETE FROM mem_relations WHERE origin = ?;`, string(memory.OriginServer)); err != nil {
 				return fmt.Errorf("reset server facts: %w", err)
 			}
+			if err := endClearedFactsTx(ctx, tx, cursor.RemoteRepoKey, nowText); err != nil {
+				return err
+			}
 		case "delete":
 			if strings.TrimSpace(ch.UUID) != "" {
 				id := strings.TrimSpace(ch.UUID)
@@ -985,7 +988,7 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 	err := tx.QueryRowContext(ctx, `SELECT origin FROM mem_relations WHERE id = ?;`, id).Scan(&existingOrigin)
 	if err == nil && memory.FactOrigin(existingOrigin) == memory.OriginLocal {
 		if sf.InvalidAt == nil || sf.InvalidAt.IsZero() {
-			return nil
+			return restoreClearedFactTx(ctx, tx, id)
 		}
 		return endLocalFactTx(ctx, tx, id, "no longer true on the server", memory.FormatStoredTime(*sf.InvalidAt))
 	}

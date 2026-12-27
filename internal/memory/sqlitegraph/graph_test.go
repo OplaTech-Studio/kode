@@ -206,7 +206,7 @@ func TestServerFactsAreReadOnlyLocallyAndIsolatedFromServerReset(t *testing.T) {
 		t.Fatalf("Supersede server fact err = %v, want ErrReadOnlyFact", err)
 	}
 
-	// A server "reset" event clears all origin='server' facts while keeping origin='local' intact.
+	// A server "reset" event clears all origin='server' facts, and leaves alone the local one that never went there.
 	err = g.ApplyFeedBatch(ctx, memory.SyncCursor{
 		RemoteRepoKey: "github.com/org/kode",
 		ProjectID:     "kode-1234",
@@ -224,6 +224,6 @@ func TestServerFactsAreReadOnlyLocallyAndIsolatedFromServerReset(t *testing.T) {
 	}
 	locHits, err := g.Search(ctx, "KodeCLI", 5)
 	if err != nil || len(locHits) != 1 || locHits[0].ID != localFact.ID {
-		t.Fatalf("server reset must not touch local facts, got (%+v, %v)", locHits, err)
+		t.Fatalf("a reset must not touch a fact the server never had, got (%+v, %v)", locHits, err)
 	}
 }

@@ -78,6 +78,15 @@ func (s *fakeKodeServer) recreate(instance string) {
 	s.instance.Store(instance)
 }
 
+// flush clears the memory of a project and keeps the project.
+func (s *fakeKodeServer) flush(projectID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.factsByProj[projectID])
+	s.nextSeqByProj[projectID]++
+	s.feedByProj[projectID] = append(s.feedByProj[projectID], fakeChange{Seq: s.nextSeqByProj[projectID], Op: "reset"})
+}
+
 func (f *syncFixture) save(t *testing.T, in memory.FactInput) string {
 	t.Helper()
 	rec, err := f.graph.UpsertFact(t.Context(), in)
@@ -167,6 +176,49 @@ func TestANewDatabaseAtTheSameAddressGetsEverythingAgain(t *testing.T) {
 		if got := m.recalls(t, "api"); !slices.Equal(got, []string{"Fargate"}) {
 			t.Errorf("%s recalls %v", name, got)
 		}
+	}
+}
+
+// Memory that was cleared on the server is gone on every machine, also on the one
+// that wrote it. What a machine learned since then stays.
+func TestMemoryClearedOnTheServerIsClearedOnEveryMachine(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	a, b := newSyncFixture(t, url, shopOrigin, 2*time.Second), newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	a.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "junk of A"})
+	b.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "junk of B"})
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+
+	server.flush(remotesync.ProjectIDForKey(shopKey))
+	a.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Adyen"}) // A has not heard of it yet
+	a.sync(t)
+	b.sync(t)
+	b.save(t, memory.FactInput{Subject: "checkout", Relation: "ships_with", Object: "DHL"})
+	for range 2 {
+		a.sync(t)
+		b.sync(t)
+	}
+	for name, m := range map[string]*syncFixture{"A": a, "B": b} {
+		if got := m.recalls(t, "checkout"); !slices.Equal(got, []string{"Adyen", "DHL"}) {
+			t.Errorf("%s recalls %v", name, got)
+		}
+		if st, err := m.graph.Stats(t.Context()); err != nil || st.OutboxPending+st.OutboxTaken+st.LocalOnly != 0 {
+			t.Errorf("%s still waits for the server: %+v, %v", name, st, err)
+		}
+	}
+
+	// A new database gets what is true, and not what was cleared.
+	server.recreate("db-2")
+	for _, m := range []*syncFixture{a, b} {
+		_ = m.syncer.Sync(t.Context()) // it finds out that the project is gone
+		m.sync(t)
+	}
+	c := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	c.sync(t)
+	if got := c.recalls(t, "checkout"); !slices.Equal(got, []string{"Adyen", "DHL"}) {
+		t.Errorf("a new machine recalls %v", got)
 	}
 }
 
