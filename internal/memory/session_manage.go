@@ -179,6 +179,12 @@ func sessionsNamed(ctx context.Context, db *sql.DB, cwd string, wanted func(fold
 	return ids, rows.Err()
 }
 
+// HasWords reports whether text has every word of query, however they are accented.
+func HasWords(text, query string) bool {
+	folded, words := foldName(text), strings.Fields(foldName(query))
+	return len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(folded, w) })
+}
+
 // Search returns the sessions of cwd whose name or one of whose messages
 // (what the user and the model wrote, not what tools returned) has every word
 // of query, the last used first. A word also finds longer ones it begins.

@@ -448,6 +448,13 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 			_, _ = fmt.Fprintf(&b, "  its id for other clients of the server: %s\n", ui.TermSafe(id))
 		}
 	}
+	if r.opts.SharesWork != nil {
+		where := "only on this machine; /memory shares them"
+		if r.opts.SharesWork(ctx) {
+			where = "shared with your other machines"
+		}
+		_, _ = fmt.Fprintf(&b, "  conversations and plans: %s\n", where)
+	}
 	if r.opts.IndexStatus != nil {
 		if ist, err := r.opts.IndexStatus(ctx); err == nil && ist.RemoteUpload != "" {
 			_, _ = fmt.Fprintf(&b, "  code index: %s\n", ui.TermSafe(ist.RemoteUpload))
@@ -479,6 +486,10 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 		{Label: "Replace API key", Note: remoteKeyStatus(rem)},
 		{Label: "Disconnect (local only)"},
 	}
+	shares := r.opts.SharesWork != nil && r.opts.SharesWork(ctx)
+	if r.opts.ShareWork != nil {
+		items = append(items, shareItem(shares))
+	}
 	idx, ok, err := r.pick(ctx, "Memory sync · "+ui.TermSafe(providerHost(rem.URL)), items)
 	if err != nil || !ok {
 		return pickCancelled, err
@@ -490,9 +501,28 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 		return r.connectMemoryZone(ctx, "")
 	case 2:
 		return r.replaceRemoteKey(ctx)
+	case 4:
+		return r.shareWork(ctx, !shares)
 	default:
 		return r.disconnectMemoryZone(ctx)
 	}
+}
+
+func shareItem(shares bool) ui.PickItem {
+	if shares {
+		return ui.PickItem{Label: "Stop sharing conversations and plans", Note: "deletes those of this repository on the server; they stay here"}
+	}
+	return ui.PickItem{Label: "Share conversations and plans", Note: "/resume and /artifacts show them on your other machines"}
+}
+
+func (r *Router) shareWork(ctx context.Context, on bool) (string, error) {
+	if err := r.opts.ShareWork(ctx, on); err != nil {
+		return "", err
+	}
+	if on {
+		return "the conversations and plans of this repository go to your other machines from now on", nil
+	}
+	return "the conversations and plans of this repository stay on this machine; those on the server are being deleted", nil
 }
 
 func remoteKeyStatus(rem config.RemoteConfig) string {

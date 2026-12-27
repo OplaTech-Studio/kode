@@ -88,6 +88,8 @@ type Meta struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Status    Status    `json:"status"`
+	// From names the machine that an artifact was made on, when it was not this one.
+	From string `json:"from,omitempty"`
 	// Reason is why a plan was rejected.
 	Reason   string `json:"reason,omitempty"`
 	Revision int    `json:"revision"`
@@ -329,7 +331,7 @@ func (s *Store) Revise(id, content string) (Meta, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.Get(id)
+	m, err := s.own(id)
 	if err != nil {
 		return Meta{}, err
 	}
@@ -412,7 +414,7 @@ func (s *Store) SetStatus(id string, status Status, reason string) (Meta, error)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.Get(id)
+	m, err := s.own(id)
 	if err != nil {
 		return Meta{}, err
 	}
@@ -437,7 +439,7 @@ func (s *Store) Comment(id string, c Comment) (Comment, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.Get(id)
+	m, err := s.own(id)
 	if err != nil {
 		return Comment{}, err
 	}
@@ -510,6 +512,9 @@ func (s *Store) Comments(id string) ([]Comment, error) {
 func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.own(id); err != nil {
+		return err
+	}
 	all, err := s.Comments(id)
 	if err != nil {
 		return err
@@ -535,6 +540,9 @@ func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) erro
 func (s *Store) DeleteComment(id, cid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.own(id); err != nil {
+		return err
+	}
 	all, err := s.Comments(id)
 	if err != nil {
 		return err

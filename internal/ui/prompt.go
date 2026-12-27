@@ -1102,22 +1102,30 @@ func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) 
 	return err == nil && choice != ChoiceNo, err == nil && choice == ChoicePersist, err
 }
 
-// ApproveCodeUpload asks whether the source code of WorktreeRoot may be uploaded
-// to the server for remote semantic_search. It answers false when no one can answer.
-func (p *Prompter) ApproveCodeUpload(ctx context.Context, req CodeUploadPrompt) (bool, error) {
+// ApproveCodeUpload asks whether the source code of WorktreeRoot, and what was said and
+// planned about it, may go to the server; everywhere says that no other repository has to
+// be asked about. It answers false when no one can answer.
+func (p *Prompter) ApproveCodeUpload(ctx context.Context, req CodeUploadPrompt) (share, everywhere bool, err error) {
 	host := req.RemoteURL
 	if u, err := url.Parse(host); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	return p.trust(ctx, &approvalDialog{
-		title: "Upload source code to " + host + " · " + req.RemoteRepoKey,
+	choice, err := p.choose(ctx, &approvalDialog{
+		title: "Share this repository with " + host + " · " + req.RemoteRepoKey,
 		body:  indented(func(w int) []string { return textRows(w, "worktree: "+req.WorktreeRoot) }),
 		notes: []string{
-			"Code chunks of indexed files are sent so semantic_search can run on the server.",
+			"Code of indexed files is sent, so that semantic_search can run on the server.",
+			"Conversations, task lists and plans are sent, so that /resume on another machine goes on where you left off. Whoever has a key of the server can read them.",
 			"Never sent: secret files (.env, *.env, keys, credentials, keystores, tfstate, kubeconfig, ...) and git-ignored files; credentials inside code are redacted.",
 		},
-		question: "Upload this repository's source code?",
+		question: "Share the code and the conversations of this repository?",
+		options: []dialogOption{
+			{label: "Yes", choice: ChoiceYes},
+			{label: "Yes, and those of every other repository too", choice: ChoicePersist},
+			{label: "No", choice: ChoiceNo},
+		},
 	})
+	return err == nil && choice != ChoiceNo, err == nil && choice == ChoicePersist, err
 }
 
 // ApproveDropRemotePending asks whether to drop the memory writes still queued for

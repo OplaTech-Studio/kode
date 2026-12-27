@@ -60,9 +60,12 @@ func endLocalFactTx(ctx context.Context, tx *sql.Tx, id, reason, at string) erro
 // clearedReason is why a fact ended that was cleared with the memory of its project.
 const clearedReason = "the memory of this project was cleared on the server"
 
-// endClearedFactsTx ends the local facts of the project of key that the server had
-// when its memory of the project was cleared. What it does not have yet stays.
-func endClearedFactsTx(ctx context.Context, tx *sql.Tx, key, at string) error {
+// clearFactsTx follows the server where the memory of the project of key was cleared:
+// its facts go, and the local ones that it had end. What it does not have yet stays.
+func clearFactsTx(ctx context.Context, tx *sql.Tx, key, at string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_relations WHERE origin = ?;`, string(memory.OriginServer)); err != nil {
+		return fmt.Errorf("reset server facts: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE mem_relations SET sync_state = ?,
 			invalidation_reason = CASE WHEN invalidated_at IS NULL THEN ? ELSE invalidation_reason END,

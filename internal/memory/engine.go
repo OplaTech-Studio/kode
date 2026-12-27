@@ -487,6 +487,28 @@ const migrationV17MemoryFactsProjectSQL = `
 ALTER TABLE mem_relations ADD COLUMN remote_repo_key TEXT NOT NULL DEFAULT '';
 `
 
+// migrationV18SharedWorkSQL keeps what the machines of a user share beside facts:
+// which own items the server has, as they were in stamp, and what the others have
+// there. taken is the version of a session that this machine has gone on with.
+const migrationV18SharedWorkSQL = `
+CREATE TABLE shared_work (
+	kind       TEXT NOT NULL,
+	id         TEXT NOT NULL,
+	mine       INTEGER NOT NULL,
+	stamp      TEXT NOT NULL DEFAULT '',
+	title      TEXT NOT NULL DEFAULT '',
+	meta_json  TEXT NOT NULL DEFAULT '{}',
+	content    TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL DEFAULT '',
+	taken      TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (kind, id)
+);
+CREATE TABLE shared_work_seen (
+	source TEXT NOT NULL,
+	seq    INTEGER NOT NULL
+);
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by package memory
 // (starting at Version 3 after codeindex's Versions 1 and 2).
 func Migrations() []sqlite.Migration {
@@ -535,6 +557,11 @@ func Migrations() []sqlite.Migration {
 			Version: 17,
 			Name:    "memory_facts_project",
 			SQL:     migrationV17MemoryFactsProjectSQL,
+		},
+		{
+			Version: 18,
+			Name:    "memory_shared_work",
+			SQL:     migrationV18SharedWorkSQL,
 		},
 	}
 }

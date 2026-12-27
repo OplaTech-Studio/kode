@@ -349,6 +349,9 @@ func (u *artifactUI) detail(m artifact.Meta) string {
 			parts = append(parts, fmt.Sprintf("%d new %s", len(open), plural(len(open), "comment", "comments")))
 		}
 	}
+	if m.From != "" {
+		parts = append(parts, "on "+m.From)
+	}
 	return strings.Join(append(parts, ago(m.UpdatedAt, u.now())), " · ")
 }
 

@@ -112,6 +112,7 @@ remote:
   mode: "local" # local | sync
   url: "" # https://..., plain http only for localhost
   api_key_env: "KODE_REMOTE_API_KEY"
+  # share: "all" # code, plans and conversations of every repository; without it kode asks once for each
   sync_timeout: "3s" # memory sync and the code-index sync/diff before a search
   search_timeout: "10s" # one /code/search (the server embeds the query first)
 

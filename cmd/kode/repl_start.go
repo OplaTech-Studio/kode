@@ -451,8 +451,13 @@ func (r *repl) newRouter() *slash.Router {
 		MemoryKey:      instance.memoryRepoKey,
 		MemoryProject:  instance.memoryProject,
 		SyncMemory:     instance.syncMemoryNow,
-		ForgetFact:     instance.forgetFact,
-		ShareNote:      instance.shareNote,
+		ShareWork:      instance.shareWork,
+		SharesWork: func(ctx context.Context) bool {
+			on, _ := instance.currentRemoteSync().SharesWork(ctx)
+			return on
+		},
+		ForgetFact: instance.forgetFact,
+		ShareNote:  instance.shareNote,
 		TellNote: func(note string) {
 			r.session.AddUserContext(ui.ContextBlock("memory_note", "The user pinned this to MEMORY.md, the memory of the project:\n"+note))
 		},

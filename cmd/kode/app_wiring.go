@@ -437,6 +437,8 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 
 	return reg.RegisterProvider(ctx, memory.NewProvider(memory.ProviderOptions{
 		Engine:     graph,
+		Work:       a.Work,
+		SessionID:  a.openSession,
 		Pinned:     a.PinnedMemory,
 		Approver:   approver,
 		PinUnasked: a.pinMemory,
@@ -460,7 +462,14 @@ func (a *app) currentRemoteSync() *remotesync.Syncer {
 
 // newRemoteSyncLocked builds a remotesync.Syncer; caller holds a.remoteMu.
 func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
-	confirmer := remoteConfirmerAdapter{approver: a.remoteApprover, auto: a.autoMode, notify: a.notice}
+	confirmer := remoteConfirmerAdapter{
+		approver: a.remoteApprover, auto: a.autoMode, notify: a.notice,
+		everywhere: func() bool { return a.shareAll.Load() || rem.Share == config.ShareAll },
+		shareAll: func() error {
+			a.shareAll.Store(true)
+			return config.SaveShareAll(a.Workspace.HomeDir)
+		},
+	}
 	say := a.notice
 	if a.remoteApprover == nil {
 		say = func(string) { /* nobody is there to read it with -p */ }
@@ -477,6 +486,9 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		HTTPClient: hc,
 		Store:      a.MemoryGraph,
 		Confirmer:  confirmer,
+		Work:       a.Work,
+		Plans:      a.Artifacts,
+		Place:      a.place,
 		// The first failure is shown, the others go to the log. Memory tools
 		// surface them too.
 		OnError: func(err error) {
@@ -494,6 +506,9 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 				}
 			}
 			say(line)
+			if left := a.leftElsewhere(ctx); left != "" {
+				say(left)
+			}
 		},
 	})
 }

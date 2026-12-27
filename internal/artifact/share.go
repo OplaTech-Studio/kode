@@ -1,0 +1,173 @@
+package artifact
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/memory"
+)
+
+// shareAge is how long after its last change an artifact is still sent to the other
+// machines.
+const shareAge = 90 * 24 * time.Hour
+
+// sharedPlan is an artifact as it goes to other machines: its latest revision and the
+// comments on it.
+type sharedPlan struct {
+	Meta     Meta      `json:"meta"`
+	Text     string    `json:"text"`
+	Comments []Comment `json:"comments,omitempty"`
+}
+
+// own is Get for an artifact that is about to be changed, which only the machine may
+// do that it is from.
+func (s *Store) own(id string) (Meta, error) {
+	m, err := s.Get(id)
+	if err == nil && m.From != "" {
+		err = fmt.Errorf("%q is from %s and can only be read here; /resume its conversation to go on with it", m.Name, m.From)
+	}
+	return m, err
+}
+
+// OwnPlans returns the plans and reports that were made on this machine. Media stays.
+func (s *Store) OwnPlans(ctx context.Context) ([]memory.WorkItem, error) {
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []memory.WorkItem
+	for _, m := range all {
+		if m.From != "" || m.Kind == KindMedia || s.now().Sub(m.UpdatedAt) > shareAge {
+			continue
+		}
+		comments, err := s.Comments(m.ID)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal([]any{m, comments})
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(raw)
+		out = append(out, memory.WorkItem{
+			Kind: memory.WorkPlan, ID: m.ID, Title: memory.ScrubSecrets(m.Name), UpdatedAt: m.UpdatedAt, Stamp: hex.EncodeToString(sum[:8]),
+			Meta: memory.WorkMeta{Session: m.SessionID, CreatedAt: m.CreatedAt},
+		})
+	}
+	return out, nil
+}
+
+// PlanContent packs the artifact id for other machines, without credentials.
+func (s *Store) PlanContent(id string) (string, error) {
+	m, err := s.Get(id)
+	if err != nil {
+		return "", err
+	}
+	text, err := s.Content(id)
+	if err != nil {
+		return "", err
+	}
+	comments, err := s.Comments(id)
+	if err != nil {
+		return "", err
+	}
+	for i, c := range comments {
+		comments[i].Body, comments[i].Quote = memory.ScrubSecrets(c.Body), memory.ScrubSecrets(c.Quote)
+	}
+	m.Name = memory.ScrubSecrets(m.Name)
+	return memory.PackWork(sharedPlan{Meta: m, Text: memory.ScrubSecrets(text), Comments: comments})
+}
+
+// PutPlan keeps an artifact of another machine, to be read here. One of this machine
+// with the same id stays as it is.
+func (s *Store) PutPlan(it memory.WorkItem) error {
+	var p sharedPlan
+	if err := memory.UnpackWork(it.Content, &p); err != nil {
+		return err
+	}
+	name, err := checkName(p.Meta.Name)
+	if err != nil {
+		return err
+	}
+	if !validID(it.ID) || p.Meta.Kind == KindMedia || len(p.Text) > MaxContentBytes || len(p.Comments) > MaxComments {
+		return fmt.Errorf("artifact %q of %s cannot be kept here", name, it.Meta.Machine)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old, err := s.Get(it.ID); err == nil && old.From == "" {
+		return nil
+	}
+	m := p.Meta
+	m.ID, m.Name, m.From, m.MediaFile = it.ID, name, it.Meta.Machine, ""
+	if m.From == "" {
+		m.From = "another machine"
+	}
+	return s.putLocked(m, p.Text, p.Comments)
+}
+
+// putLocked writes an artifact with one revision, whose comments the agent has been
+// given already.
+func (s *Store) putLocked(m Meta, text string, comments []Comment) error {
+	m.Revision, m.Lines, m.Size = 1, CountLines(text), int64(len(text))
+	for i := range comments {
+		comments[i].Revision, comments[i].Delivered = 1, true
+	}
+	dir := filepath.Join(s.dir, m.ID)
+	if err := os.MkdirAll(filepath.Join(dir, "revisions"), 0o700); err != nil {
+		return fmt.Errorf("create artifact: %w", err)
+	}
+	if err := writeAtomic(filepath.Join(dir, "revisions", strconv.Itoa(m.Revision)+".md"), []byte(text)); err != nil {
+		return err
+	}
+	return errors.Join(s.writeCommentsLocked(m.ID, comments), s.writeMetaLocked(m))
+}
+
+// RemovePlan forgets an artifact of another machine.
+func (s *Store) RemovePlan(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m, err := s.Get(id); err != nil || m.From == "" {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(s.dir, id))
+}
+
+// TakePlans copies the artifacts of a conversation of another machine for the session
+// here that goes on with it.
+func (s *Store) TakePlans(ctx context.Context, from, session string) error {
+	all, err := s.List(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range all {
+		if m.From == "" || m.SessionID != from {
+			continue
+		}
+		text, err := s.Content(m.ID)
+		if err != nil {
+			return err
+		}
+		comments, err := s.Comments(m.ID)
+		if err != nil {
+			return err
+		}
+		if m.ID, err = newID(s.now()); err != nil {
+			return err
+		}
+		m.From, m.SessionID = "", session
+		if err := s.putLocked(m, text, comments); err != nil {
+			return err
+		}
+	}
+	return nil
+}

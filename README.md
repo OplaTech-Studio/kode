@@ -73,7 +73,8 @@ Coding agents forget everything when a session ends: the decision you made on Mo
 - **It never stands in your way.** kode writes to a graph on your machine first and syncs in the background. When the server is down, you work on, and what is waiting goes out later.
 - **Nobody has to ask for it.** The first message of a session searches the memory by itself, and so does each later one that begins a new subject. What matters is in the conversation before the work begins.
 - **It follows the project, not the folder.** Move it, clone it again or open it on another machine: the facts are there. When the repository itself gets a new address, kode offers to take them along.
-- **It knows your code too.** kode syncs its code index to the server, after asking you once for each repository (auto mode does not ask), and then finds a function by what it does, not by what it is called.
+- **Start on one machine, go on at the next.** Conversations go along with their task lists and plans. Open kode on your laptop and it says what you left on the desktop a few minutes ago; `/resume` goes on with it, and `/artifacts` shows the plans of both. The files themselves come through git, so kode tells you when some were not committed there. The server needs no LLM for any of it. A later conversation about the same thing is told what the summary of a long one said, on every machine.
+- **It knows your code too.** kode syncs its code index to the server and then finds a function by what it does, not by what it is called.
 - **It is not only for kode.** Claude Code, Cursor, Codex and any other client reach the same memory over MCP.
 
 <p align="center">
@@ -82,7 +83,7 @@ Coding agents forget everything when a session ends: the decision you made on Mo
 
 <p align="center"><sub>The dashboard of Memory Zone, here with its demo project: every entity the agents know, and for each fact the conversation it came from.</sub></p>
 
-Start the server with Docker Compose as [its README](https://github.com/OplaTech-Studio/memory-zone#quickstart) shows, then type `/memory connect` in kode. Without a server, all of it stays in the graph on your machine. Either way you can look at it in the terminal with `/memory graph`:
+Start the server with Docker Compose as [its README](https://github.com/OplaTech-Studio/memory-zone#quickstart) shows, then type `/memory connect` in kode, once: every repository you open after that has its memory there. Code and conversations wait for your yes, for one repository or for all of them (auto mode does not ask), and `/memory` turns the sharing of conversations off again. Secret files are never sent, and credentials are taken out of what is. Without a server, all of it stays in the graph on your machine. Either way you can look at it in the terminal with `/memory graph`:
 
 <p align="center">
   <img src="assets/readme/memory-graph.png" width="880" alt="kode's /memory graph in the terminal: a 3D braille graph of a project's memory, with local facts, facts synced from Memory Zone and entities known to both marked differently, plus the legend, the node count and the selected entity's facts.">

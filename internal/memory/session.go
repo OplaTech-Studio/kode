@@ -54,6 +54,10 @@ type SessionSummary struct {
 	Usage        SessionUsage
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	// From names the machine of a session that is not on this one (SharedSessions),
+	// and Left is the state in which it was left there.
+	From string
+	Left WorkMeta
 }
 
 // StoredSession holds the full persisted prefix snapshot and message history of a session.

@@ -15,6 +15,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -129,6 +130,9 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	err := s.save(parentCtx, a, sess)
 	if err != nil {
 		a.warnOnce("session not saved: " + err.Error())
+	}
+	if err == nil {
+		a.currentRemoteSync().WorkChanged(remotesync.DuringTurn)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -364,7 +368,7 @@ func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, 
 	}
 	list, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 21)
 	open := r.active.currentID()
-	return slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open }), err
+	return r.withShared(ctx, slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open })), err
 }
 
 func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string, error) {
@@ -374,6 +378,12 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	found, err := r.Find(ctx, selector)
 	if err != nil {
 		return "", err
+	}
+	elsewhere := ""
+	if found.From != "" {
+		if found.ID, elsewhere, err = r.takeOver(ctx, found); err != nil {
+			return "", err
+		}
 	}
 	if err := r.app.holdTranscript(ctx, found.ID); err != nil {
 		return "", err
@@ -397,6 +407,10 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
 	}
 	r.session.Restore(prefix, res.Session.History)
+	if elsewhere != "" {
+		res.Notice = elsewhere
+		r.session.AddUserContext(ui.ContextBlock("moved_here", "This conversation "+elsewhere+". Read a file again before you rely on what was said about it."))
+	}
 	for _, text := range agent.KeptWords(res.Session.History) {
 		r.app.Authorizer.UserSaid(ui.TypedText(text))
 	}

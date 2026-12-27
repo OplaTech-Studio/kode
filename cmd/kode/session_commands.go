@@ -23,7 +23,17 @@ import (
 )
 
 func (r *appSessionResumer) Search(ctx context.Context, words string) ([]memory.SessionMatch, error) {
-	return r.app.Sessions.Search(ctx, r.app.Workspace.CWD, words, 20)
+	found, err := r.app.Sessions.Search(ctx, r.app.Workspace.CWD, words, 20)
+	if err != nil {
+		return nil, err
+	}
+	// Of those on other machines only the title is here.
+	for _, s := range r.withShared(ctx, nil) {
+		if memory.HasWords(s.Title, words) {
+			found = append(found, memory.SessionMatch{SessionSummary: s})
+		}
+	}
+	return found, nil
 }
 
 func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.SessionSummary, error) {
@@ -33,7 +43,15 @@ func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.S
 			return list[n-1], nil
 		}
 	}
-	return r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
+	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
+	if errors.Is(err, memory.ErrSessionNotFound) {
+		for _, s := range r.withShared(ctx, nil) {
+			if sel := strings.TrimSpace(selector); sel != "" && (strings.HasPrefix(s.ID, sel) || strings.EqualFold(s.Title, sel)) {
+				return s, nil
+			}
+		}
+	}
+	return found, err
 }
 
 // Remove deletes a saved session with the file snapshots /rewind kept for it and
@@ -42,9 +60,15 @@ func (r *appSessionResumer) Remove(ctx context.Context, id string) error {
 	if r.active != nil && id == r.active.currentID() {
 		return errors.New("this is the session you are in; /clear starts another one first")
 	}
+	for _, s := range r.withShared(ctx, nil) {
+		if s.ID == id {
+			return errors.New("this session is on " + s.From + "; delete it there")
+		}
+	}
 	if err := r.app.Sessions.Remove(ctx, r.app.Workspace.CWD, id); err != nil {
 		return err
 	}
+	r.app.currentRemoteSync().Kick()
 	return r.app.Checkpoints.DeleteSession(id)
 }
 

@@ -190,13 +190,14 @@ func TestDoctorMemoryLineShowsDeadLettersAndSingularCounts(t *testing.T) {
 
 type fakeRemoteApprover struct {
 	trust, drop, renamed bool
+	everywhere           bool
 	prompts              []ui.RemoteRepoPrompt
 	codePrompts          []ui.CodeUploadPrompt
 }
 
-func (f *fakeRemoteApprover) ApproveCodeUpload(_ context.Context, req ui.CodeUploadPrompt) (bool, error) {
+func (f *fakeRemoteApprover) ApproveCodeUpload(_ context.Context, req ui.CodeUploadPrompt) (share, everywhere bool, err error) {
 	f.codePrompts = append(f.codePrompts, req)
-	return f.trust, nil
+	return f.trust, f.everywhere, nil
 }
 
 func (f *fakeRemoteApprover) CanAnswer() bool { return true }

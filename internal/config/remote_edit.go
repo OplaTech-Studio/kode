@@ -14,6 +14,22 @@ import (
 // DefaultRemoteAPIKeyEnv is the .env variable that holds the memory-zone key.
 const DefaultRemoteAPIKeyEnv = "KODE_REMOTE_API_KEY"
 
+// ShareAll is the remote.share that asks about no repository.
+const ShareAll = "all"
+
+// SaveShareAll sets remote.share to ShareAll in <homeDir>/config.yaml.
+func SaveShareAll(homeDir string) error {
+	path := filepath.Join(homeDir, "config.yaml")
+	_, err := editConfigRoot(path, "remote config", func(root *yaml.Node, _ Config) error {
+		remote, err := mappingSection(root, "remote", path)
+		if err == nil {
+			setScalar(remote, "share", "!!str", ShareAll)
+		}
+		return err
+	}, nil)
+	return err
+}
+
 // RemoteInput holds the memory-zone settings saved by /memory connect,
 // /memory disconnect, or onboarding.
 type RemoteInput struct {
@@ -93,6 +109,11 @@ func SaveRemote(homeDir string, in RemoteInput) (keyEnv string, err error) {
 	path := filepath.Join(homeDir, "config.yaml")
 	change := &envChange{}
 	saved, err := editConfigRoot(path, "remote config", func(root *yaml.Node, old Config) error {
+		if !SameBaseURL(old.Remote.URL, in.URL) {
+			if remote, err := mappingSection(root, "remote", path); err == nil {
+				removeKey(remote, "share") // it was said about another server
+			}
+		}
 		in = in.withOwnKeyEnv(old)
 		if in.SetKey {
 			envName := in.APIKeyEnv

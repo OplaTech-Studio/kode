@@ -61,7 +61,15 @@ type remoteTrustRecord struct {
 	// Code records the separate consent to upload source code for
 	// RemoteRepoKey to ServerURL. Files written before it existed read as false.
 	Code bool `yaml:"code,omitempty"`
+	// Work is whether the conversations and plans are shared too: workOn, workOff,
+	// or "" while nobody has decided.
+	Work string `yaml:"work,omitempty"`
 }
+
+const (
+	workOn  = "shared"
+	workOff = "private"
+)
 
 // ProjectIDForKey hashes remoteRepoKey into a Graphiti-safe project_id ([a-z0-9-], no "__").
 func ProjectIDForKey(remoteRepoKey string) string {
@@ -552,7 +560,7 @@ func RevokeRemoteTrust(projectStateDir string) error {
 	if err != nil || rec.RemoteRepoKey == "" {
 		return err
 	}
-	rec.Trusted, rec.Code = false, false
+	rec.Trusted, rec.Code, rec.Work = false, false, ""
 	return writeRemoteTrust(trustPath, rec)
 }
 

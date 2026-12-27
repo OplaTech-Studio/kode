@@ -170,6 +170,8 @@ type app struct {
 	SubdirRules  *memory.SubdirTracker
 	PinnedMemory *memory.PinnedStore
 	Sessions     *memory.SessionStore
+	Work         *memory.SharedWork
+	shareAll     atomic.Bool   // the user has just said to share every repository
 	sessionID    func() string // of the conversation that is open; nil before there is one
 	MemoryGraph  *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
@@ -333,6 +335,7 @@ func newApp(opts cliOptions) (*app, error) {
 		PinnedMemory:      pinnedMem,
 		Sessions:          sessionStore,
 		MemoryGraph:       memGraph,
+		Work:              memory.NewSharedWork(stateDB),
 		Artifacts:         artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
 		RepoKeys:          repoKeys,
 		Logger:            logger,
@@ -467,6 +470,11 @@ func (a *app) Close() error {
 	a.RemoteSync = nil
 	a.remoteMu.Unlock()
 	if rs != nil {
+		if a.remoteApprover != nil { // someone was here, who may go on elsewhere
+			ctx, cancel := context.WithTimeout(context.Background(), leaveTimeout)
+			rs.Leave(ctx)
+			cancel()
+		}
 		errs = append(errs, rs.Close())
 	}
 	if a.StateDB != nil {
@@ -851,9 +859,9 @@ type remoteRepoApprover interface {
 	// ApproveDropRemotePending asks whether to drop memory writes still queued for
 	// another remote_repo_key (keep = they stay bound to that key).
 	ApproveDropRemotePending(ctx context.Context, req ui.RemoteRepoPrompt) (bool, error)
-	// ApproveCodeUpload asks, separately from memory trust, whether source code
-	// may be uploaded to the server for remote semantic_search.
-	ApproveCodeUpload(ctx context.Context, req ui.CodeUploadPrompt) (bool, error)
+	// ApproveCodeUpload asks, separately from memory trust, whether source code and
+	// conversations may go to the server, and whether to ask about other repositories.
+	ApproveCodeUpload(ctx context.Context, req ui.CodeUploadPrompt) (share, everywhere bool, err error)
 }
 
 // remoteConfirmerAdapter answers the memory syncer's trust questions. In
@@ -866,6 +874,22 @@ type remoteConfirmerAdapter struct {
 	approver remoteRepoApprover // nil in -p
 	auto     func() bool
 	notify   func(string)
+	// everywhere reports whether the user shares every repository, and shareAll keeps
+	// that they do.
+	everywhere func() bool
+	shareAll   func() error
+}
+
+func (r remoteConfirmerAdapter) unasked() bool {
+	return r.isAuto() || r.everywhere != nil && r.everywhere()
+}
+
+func (r remoteConfirmerAdapter) ShareUnasked(remoteURL string) bool {
+	if !r.unasked() {
+		return false
+	}
+	r.notice("conversations and plans of this repository are shared with your machines through " + serverHost(remoteURL) + " · /memory changes that")
+	return true
 }
 
 func (r remoteConfirmerAdapter) canAsk() bool {
@@ -883,22 +907,32 @@ func (r remoteConfirmerAdapter) notice(text string) {
 }
 
 func (r remoteConfirmerAdapter) CanAnswer() bool {
-	return r.canAsk() || r.isAuto()
+	return r.canAsk() || r.unasked()
 }
 
 func (r remoteConfirmerAdapter) ConfirmCodeUpload(ctx context.Context, req remotesync.CodeUploadRequest) (bool, error) {
-	if r.isAuto() {
-		r.notice("code index: uploading to " + serverHost(req.RemoteURL) + " (auto mode); secret files never sent")
+	if r.unasked() {
+		why := ""
+		if r.isAuto() {
+			why = " (auto mode)"
+		}
+		r.notice("code index: uploading to " + serverHost(req.RemoteURL) + why + "; secret files never sent")
 		return true, nil
 	}
 	if !r.canAsk() {
 		return false, nil
 	}
-	return r.approver.ApproveCodeUpload(ctx, ui.CodeUploadPrompt{
+	share, everywhere, err := r.approver.ApproveCodeUpload(ctx, ui.CodeUploadPrompt{
 		WorktreeRoot:  req.WorktreeRoot,
 		RemoteURL:     req.RemoteURL,
 		RemoteRepoKey: req.RemoteRepoKey,
 	})
+	if everywhere && err == nil && r.shareAll != nil {
+		if err := r.shareAll(); err != nil {
+			r.notice("the answer is kept for this repository only: " + err.Error())
+		}
+	}
+	return share, err
 }
 
 func (r remoteConfirmerAdapter) ConfirmRemoteRepo(ctx context.Context, req remotesync.ConfirmRequest) (remotesync.ConfirmDecision, error) {

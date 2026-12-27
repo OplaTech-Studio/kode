@@ -52,16 +52,22 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		facts = facts[:min(len(facts), laterLimit)]
 	}
 	clipFacts(facts)
-	content := formatMemorySearchOutput(query, facts, "")
+	var talks []PastTalk
+	if rec.Known == nil {
+		if talks, err = t.pastTalks(ctx, query); err != nil {
+			return tools.CallOutput{}, err
+		}
+	}
+	content := formatMemorySearchOutput(query, facts, "") + formatPastTalks(talks)
 	for len(facts) > 1 && len(content) > recallMaxBytes {
 		facts = facts[:len(facts)-1]
-		content = formatMemorySearchOutput(query, facts, "")
+		content = formatMemorySearchOutput(query, facts, "") + formatPastTalks(talks)
 	}
-	rec.Facts = len(facts)
+	rec.Facts = len(facts) + len(talks)
 	tell(ctx, facts)
 	return tools.CallOutput{
 		Content: ScrubSecrets(recallHeader + "\n" + content),
-		Summary: plural(len(facts), "fact"),
+		Summary: foundSummary(facts, talks),
 	}, nil
 }
 

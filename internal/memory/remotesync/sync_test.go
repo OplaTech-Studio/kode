@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/artifact"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -66,6 +67,12 @@ type fakeKodeServer struct {
 	invalidateStatus atomic.Int32
 	alike            map[string]float64 // see searchFacts
 	asked            []string
+
+	// See handleWork.
+	noWork  atomic.Bool // as a server from before there was shared work
+	work    []fakeWork
+	workSeq int64
+	puts    []fakeWork
 }
 
 type ingestedJob struct {
@@ -142,7 +149,7 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 			}
 		})
 	}
-	mux.HandleFunc("POST /memory/search", s.searchFacts)
+	s.handleWork(mux, authOK)
 	mux.HandleFunc("POST /projects", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(w, r) {
 			return
@@ -179,7 +186,7 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		}
 		answer := map[string]any{"id": req.ID, "name": name, "created_at": "2026-12-15T08:00:00Z"}
 		if instance, _ := s.instance.Load().(string); instance != "" {
-			answer["instance"], answer["features"] = instance, []string{"facts"}
+			answer["instance"], answer["features"] = instance, s.features()
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
@@ -382,6 +389,8 @@ type fakeConfirmer struct {
 	codeDelay    time.Duration
 	codeErr      error
 	codeRequests []remotesync.CodeUploadRequest
+
+	unasked atomic.Bool // conversations are shared without a question
 }
 
 func (c *fakeConfirmer) ConfirmCodeUpload(_ context.Context, req remotesync.CodeUploadRequest) (bool, error) {
@@ -392,6 +401,8 @@ func (c *fakeConfirmer) ConfirmCodeUpload(_ context.Context, req remotesync.Code
 	time.Sleep(delay)
 	return approve, err
 }
+
+func (c *fakeConfirmer) ShareUnasked(string) bool { return c.unasked.Load() }
 
 func (c *fakeConfirmer) codeSeen() int {
 	c.mu.Lock()
@@ -439,6 +450,11 @@ type syncFixture struct {
 	keys      *remotesync.KeyResolver
 	confirmer *fakeConfirmer
 	syncer    *remotesync.Syncer
+
+	sessions *memory.SessionStore
+	work     *memory.SharedWork
+	plans    *artifact.Store
+	place    memory.WorkMeta
 }
 
 // newSyncFixture builds a repository with originURL, a sync-mode graph whose
@@ -462,6 +478,8 @@ func newSyncFixture(t *testing.T, serverURL, originURL string, timeout time.Dura
 	f.lazyDB = sqlite.NewLazy(ws.StateDBPath, append(slices.Clone(codeindex.Migrations()), memory.Migrations()...))
 	t.Cleanup(func() { _ = f.lazyDB.Close() })
 	f.graph = sqlitegraph.New(sqlitegraph.Options{DB: f.lazyDB, EnableOutbox: true, OutboxKey: f.keys.KeyOrEmpty})
+	f.sessions, f.work = memory.NewSessionStore(f.lazyDB), memory.NewSharedWork(f.lazyDB)
+	f.plans = artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts"))
 	f.syncer = f.newSyncer(t, serverURL, timeout)
 	return f
 }
@@ -480,6 +498,9 @@ func (f *syncFixture) newSyncer(t *testing.T, serverURL string, timeout time.Dur
 		Store:      f.graph,
 		Confirmer:  f.confirmer,
 		Keys:       f.keys,
+		Work:       f.work,
+		Plans:      f.plans,
+		Place:      func(context.Context) memory.WorkMeta { return f.place },
 	})
 	t.Cleanup(func() { _ = s.Close() })
 	return s

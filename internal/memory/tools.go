@@ -55,6 +55,10 @@ type ProviderOptions struct {
 	Remote         RemoteSync
 	RemoteProvider func() RemoteSync
 	OnSyncWarning  func(string)
+	// Work finds the summaries of earlier conversations, but that of SessionID, which
+	// is open now.
+	Work      *SharedWork
+	SessionID func() string
 }
 
 func (o ProviderOptions) remoteSync() RemoteSync {
@@ -167,10 +171,39 @@ func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}
 	tell(ctx, facts)
 
+	talks, err := t.pastTalks(ctx, args.Query)
+	if err != nil {
+		return tools.CallOutput{}, err
+	}
 	return tools.CallOutput{
-		Content: formatMemorySearchOutput(strings.TrimSpace(args.Query), facts, syncNote),
-		Summary: plural(len(facts), "fact"),
+		Content: formatMemorySearchOutput(strings.TrimSpace(args.Query), facts, syncNote) + formatPastTalks(talks),
+		Summary: foundSummary(facts, talks),
 	}, nil
+}
+
+// pastTalks is PastTalks where shared work is kept. What it cannot read is not worth
+// losing the facts for.
+func (t *memorySearchTool) pastTalks(ctx context.Context, query string) ([]PastTalk, error) {
+	if t.opts.Work == nil {
+		return nil, nil
+	}
+	open := ""
+	if t.opts.SessionID != nil {
+		open = t.opts.SessionID()
+	}
+	talks, err := t.opts.Work.PastTalks(ctx, query, open)
+	if err != nil && t.opts.OnSyncWarning != nil && ctx.Err() == nil {
+		t.opts.OnSyncWarning("earlier conversations not searched: " + err.Error())
+	}
+	return talks, ctx.Err()
+}
+
+func foundSummary(facts []FactRecord, talks []PastTalk) string {
+	out := plural(len(facts), "fact")
+	if len(talks) > 0 {
+		out += " · " + plural(len(talks), "earlier conversation")
+	}
+	return out
 }
 
 type memoryUpsertArgs struct {

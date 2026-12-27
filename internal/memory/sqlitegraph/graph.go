@@ -623,10 +623,7 @@ func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, ch
 	for _, ch := range changes {
 		switch ch.Op {
 		case "reset":
-			if _, err := tx.ExecContext(ctx, `DELETE FROM mem_relations WHERE origin = ?;`, string(memory.OriginServer)); err != nil {
-				return fmt.Errorf("reset server facts: %w", err)
-			}
-			if err := endClearedFactsTx(ctx, tx, cursor.RemoteRepoKey, nowText); err != nil {
+			if err := clearFactsTx(ctx, tx, cursor.RemoteRepoKey, nowText); err != nil {
 				return err
 			}
 		case "delete":

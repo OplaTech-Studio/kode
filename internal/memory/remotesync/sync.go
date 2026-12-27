@@ -83,7 +83,11 @@ var ErrCodeUploadNotConsented = errors.New("source code upload to kode server is
 type Confirmer interface {
 	CanAnswer() bool
 	ConfirmRemoteRepo(ctx context.Context, req ConfirmRequest) (ConfirmDecision, error)
+	// ConfirmCodeUpload asks about the code and the conversations of a repository.
 	ConfirmCodeUpload(ctx context.Context, req CodeUploadRequest) (bool, error)
+	// ShareUnasked reports whether conversations may go to the server at remoteURL
+	// without a question, and tells the user when they do.
+	ShareUnasked(remoteURL string) bool
 }
 
 // Client speaks the kode_rest_v1 HTTP/JSON protocol exposed by memory-zone.
@@ -93,6 +97,7 @@ type Client struct {
 	apiKeyEnv  string
 	httpClient *httpclient.Client
 	timeout    time.Duration
+	maxBody    int // of an answer; 0 is maxSyncBodyBytes
 }
 
 // ClientOptions configures a kode_rest_v1 HTTP client.
@@ -378,11 +383,12 @@ func (c *Client) DoJSON(ctx context.Context, method, route string, reqBody, resp
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSyncBodyBytes+1))
+	limit := cmp.Or(c.maxBody, maxSyncBodyBytes)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
-	if len(data) > maxSyncBodyBytes {
+	if len(data) > limit {
 		return httpclient.ErrBodyTooLarge
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -410,6 +416,11 @@ type Options struct {
 	// Keys resolves the workspace remote_repo_key; nil builds one for the
 	// project root. Share it with the graph's outbox binding.
 	Keys *KeyResolver
+	// Work and Plans are what is shared beside facts; nil shares no such thing. Place
+	// describes this machine and the state of the worktree.
+	Work  *memory.SharedWork
+	Plans WorkPlans
+	Place func(ctx context.Context) memory.WorkMeta
 	// OnError receives every background sync failure (for the log). It runs
 	// on the background goroutine and must not touch the terminal.
 	OnError func(error)
@@ -428,6 +439,9 @@ type Syncer struct {
 	store     memory.MirrorStore
 	confirmer Confirmer
 	keys      *KeyResolver
+	work      *memory.SharedWork
+	plans     WorkPlans
+	place     func(ctx context.Context) memory.WorkMeta
 	onError   func(error)
 	connected func() // nil once it was called
 	retryBase time.Duration
@@ -460,7 +474,9 @@ type Syncer struct {
 	closed      bool
 	failures    int
 	nextAttempt time.Time
-	lastRun     time.Time // when a sync ended, however it did
+	lastRun     time.Time   // when a sync ended, however it did
+	workTimer   *time.Timer // see WorkChanged
+	workDue     time.Time
 	lastErr     error
 }
 
@@ -483,6 +499,9 @@ func New(opts Options) *Syncer {
 		store:     opts.Store,
 		confirmer: opts.Confirmer,
 		keys:      keys,
+		work:      opts.Work,
+		plans:     opts.Plans,
+		place:     opts.Place,
 		onError:   opts.OnError,
 		connected: opts.OnConnected,
 		retryBase: defaultRetryBase,
@@ -600,6 +619,9 @@ func (s *Syncer) Close() error {
 	}
 	s.runMu.Lock()
 	s.closed = true
+	if s.workTimer != nil {
+		s.workTimer.Stop()
+	}
 	cancel := s.bgCancel
 	s.runMu.Unlock()
 	if cancel != nil {
@@ -867,6 +889,9 @@ func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
 		return ErrRemoteRepoNotTrusted
 	}
 	rec.Code, rec.ServerURL = true, s.remote.URL
+	if rec.Work == "" {
+		rec.Work = workOn
+	}
 	return writeRemoteTrust(trustPath, rec)
 }
 
@@ -915,7 +940,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err := cmp.Or(pushErr, pullErr); err != nil {
 		return err
 	}
-	return s.settleLocked(ctx, key, projectID, taken)
+	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.settleLocked(ctx, key, projectID, taken))
 }
 
 // ensureProjectLocked provisions the project row for key on kode server

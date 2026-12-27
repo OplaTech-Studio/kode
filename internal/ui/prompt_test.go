@@ -757,18 +757,18 @@ func TestApproveLanguageServersExplainsTheRisk(t *testing.T) {
 func TestCodeUploadDialogNamesServerRepoAndExclusions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		in   string
-		want bool
-	}{{"y", true}, {"n", false}} {
+		in              string
+		want, wantOther bool
+	}{{"y", true, false}, {"n", false, false}, {"2\n", true, true}} {
 		p, out := answered(tc.in, 200)
-		got, err := p.ApproveCodeUpload(context.Background(), ui.CodeUploadPrompt{
+		got, other, err := p.ApproveCodeUpload(context.Background(), ui.CodeUploadPrompt{
 			WorktreeRoot: "/w", RemoteURL: "https://user:pw@kode.example:8443/base", RemoteRepoKey: "github.com/o/repo\x1b[2J",
 		})
-		if err != nil || got != tc.want {
-			t.Fatalf("answer %q: got %v, %v", tc.in, got, err)
+		if err != nil || got != tc.want || other != tc.wantOther {
+			t.Fatalf("answer %q: got %v, for other repositories %v, %v", tc.in, got, other, err)
 		}
 		text := out.String()
-		for _, want := range []string{"Upload source code to kode.example:8443 · github.com/o/repo", "secret files", "git-ignored files", "redacted"} {
+		for _, want := range []string{"Share this repository with kode.example:8443 · github.com/o/repo", "secret files", "git-ignored files", "redacted"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("dialog missing %q:\n%s", want, text)
 			}
@@ -778,8 +778,8 @@ func TestCodeUploadDialogNamesServerRepoAndExclusions(t *testing.T) {
 		}
 	}
 	quiet := ui.NewPrompter(ui.PrompterOptions{In: strings.NewReader("y"), Out: io.Discard, NonInteractive: true})
-	if ok, err := quiet.ApproveCodeUpload(context.Background(), ui.CodeUploadPrompt{}); ok || err != nil {
-		t.Fatalf("non-interactive prompter answered %v, %v; want no without asking", ok, err)
+	if ok, other, err := quiet.ApproveCodeUpload(context.Background(), ui.CodeUploadPrompt{}); ok || other || err != nil {
+		t.Fatalf("non-interactive prompter answered %v, %v, %v; want no without asking", ok, other, err)
 	}
 }
 

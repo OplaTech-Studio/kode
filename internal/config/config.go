@@ -264,9 +264,12 @@ func (p ModelPricing) For(inputTokens int, at time.Time) ModelPricing {
 // SQLite state as the source of truth and syncs it with the server, so kode
 // keeps working offline and catches up when the server is reachable again.
 type RemoteConfig struct {
-	Mode        string   `yaml:"mode"`
-	URL         string   `yaml:"url"`
-	APIKeyEnv   string   `yaml:"api_key_env"`
+	Mode      string `yaml:"mode"`
+	URL       string `yaml:"url"`
+	APIKeyEnv string `yaml:"api_key_env"`
+	// Share is ShareAll when the code, the plans and the conversations of every
+	// repository go to the server. Otherwise each repository is asked about once.
+	Share       string   `yaml:"share,omitempty"`
 	SyncTimeout Duration `yaml:"sync_timeout"`
 	// SearchTimeout bounds one /code/search: the server embeds the query
 	// before it searches, which takes longer than a sync round trip.
@@ -1376,6 +1379,9 @@ func ReadRegularFileMax(path string, maxBytes int) ([]byte, error) {
 func (r RemoteConfig) validate() []error {
 	if !slices.Contains(validRemoteModes, r.Mode) {
 		return []error{fmt.Errorf("remote.mode %q must be one of %v", r.Mode, validRemoteModes)}
+	}
+	if r.Share != "" && r.Share != ShareAll {
+		return []error{fmt.Errorf("remote.share %q must be %s, or left out", r.Share, ShareAll)}
 	}
 	if r.SearchTimeout <= 0 {
 		return []error{fmt.Errorf("remote.search_timeout %s must be greater than zero", r.SearchTimeout.Std())}

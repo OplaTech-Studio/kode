@@ -15,6 +15,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -446,6 +447,7 @@ func executeInteractiveChatTurn(
 	r.activity.Finish()
 	_ = streams.flush()
 	saved := r.active.saveBestEffort(ctx, r.app, r.session)
+	r.app.currentRemoteSync().WorkChanged(remotesync.AfterTurn)
 	r.app.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
