@@ -239,7 +239,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 
 	timeout := defaultShellTimeout
 	if args.TimeoutMs > 0 {
-		timeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxShellTimeout)
+		timeout = atMost(args.TimeoutMs, time.Millisecond, maxShellTimeout)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -255,6 +255,11 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	out.Content += t.state.countAsRead(ctx, ac, out.Content, before)
 	rewritten()
 	return out, nil
+}
+
+// atMost is n units, or most when that is less; a huge n must not overflow.
+func atMost(n int, unit, most time.Duration) time.Duration {
+	return time.Duration(min(n, int(most/unit))) * unit
 }
 
 // inPlace matches a command that writes into files it names: sed -i, gofmt -w,
@@ -373,7 +378,7 @@ func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output
 func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {
 	var bgTimeout time.Duration
 	if args.TimeoutMs > 0 {
-		bgTimeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxBackgroundTimeout)
+		bgTimeout = atMost(args.TimeoutMs, time.Millisecond, maxBackgroundTimeout)
 	}
 	id, err := t.state.bg.Start(ctx, args.Command, spec, policy, bgTimeout)
 	if errors.Is(err, errBackgroundLimitReached) {
@@ -540,7 +545,7 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 		if plan.Decision == agent.DecisionDeny {
 			return 0, "", errors.New("command denied by policy: " + plan.Reason)
 		}
-		if c.Network = false; plan.Decision == agent.DecisionAsk {
+		if plan.Decision == agent.DecisionAsk {
 			denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, false)
 			if denied != nil {
 				err = errors.New(denied.Content)

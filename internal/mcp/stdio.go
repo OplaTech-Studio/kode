@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -213,6 +215,9 @@ func (c *stdioClient) readLoop() {
 	defer close(c.done)
 	for {
 		line, err := readBoundedJSONLine(c.reader, MaxMCPFrameBytes)
+		if errors.Is(err, errFrameTooLarge) && c.failOne(line, err) {
+			continue
+		}
 		if err != nil {
 			c.failAllPending(err)
 			return
@@ -311,23 +316,45 @@ func (c *stdioClient) failAllPending(err error) {
 	}
 }
 
+// frameHead finds what a message is for at its start: the call that it answers, or
+// that it is a notification.
+var frameHead = regexp.MustCompile(`^\s*\{(?:\s*"jsonrpc"\s*:\s*"2\.0"\s*,)?\s*"(?:id"\s*:\s*(\d+)|method"\s*:)`)
+
+// failOne ends the call that a message too long to read belongs to, and reports
+// false when nobody can tell which one that is.
+func (c *stdioClient) failOne(start []byte, err error) bool {
+	m := frameHead.FindSubmatch(start)
+	if m == nil {
+		return false
+	}
+	id, _ := strconv.ParseInt(string(m[1]), 10, 64) // 0 for a notification, which nobody waits for
+	c.pendingMu.Lock()
+	ch := c.pending[id]
+	delete(c.pending, id)
+	c.pendingMu.Unlock()
+	if ch != nil {
+		ch <- rpcReply{err: err}
+	}
+	return true
+}
+
+// readBoundedJSONLine reads one line. Of one over maxBytes it returns the start and
+// errFrameTooLarge, and the next line is read after it.
 func readBoundedJSONLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	var buf bytes.Buffer
+	tooLarge := false
 	for {
 		frag, err := r.ReadSlice('\n')
-		if len(frag) > 0 {
-			if buf.Len()+len(frag) > maxBytes {
-				return nil, errFrameTooLarge
-			}
+		if tooLarge = tooLarge || buf.Len()+len(frag) > maxBytes; !tooLarge {
 			buf.Write(frag)
+		}
+		if err == nil && tooLarge {
+			return buf.Bytes(), errFrameTooLarge
 		}
 		if err == nil {
 			return buf.Bytes(), nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
-			if buf.Len() >= maxBytes {
-				return nil, errFrameTooLarge
-			}
 			continue
 		}
 		if errors.Is(err, io.EOF) && buf.Len() > 0 {

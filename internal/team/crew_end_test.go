@@ -470,6 +470,9 @@ func TestTheLeadIsToldThatNobodyWorksYet(t *testing.T) {
 	r.end()
 	r.start()
 	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	if res, err := lead.Execute(t.Context(), "task_create", []byte(`{"tasks":[]}`)); err != nil || !res.IsError {
+		t.Errorf("no task was made: %+v, %v", res, err)
+	}
 	for _, resumed := range []bool{false, true} {
 		if resumed {
 			r.crew.Resume()

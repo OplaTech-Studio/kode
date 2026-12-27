@@ -635,7 +635,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		re = compiled
 	}
 
-	wait := min(time.Duration(max(0, args.WaitSeconds))*time.Second, maxOutputWait)
+	wait := atMost(max(0, args.WaitSeconds), time.Second, maxOutputWait)
 	snap, ok, err := t.state.bg.await(ctx, id, re, wait)
 	if err != nil {
 		return CallOutput{}, err

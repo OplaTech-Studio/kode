@@ -623,15 +623,19 @@ func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, 
 		if n == 0 {
 			continue
 		}
-		b.WriteString("\n" + text)
-		taken += n
 		ids := make([]string, n)
 		for i, c := range p.Comments[:n] {
 			ids[i] = c.ID
 		}
 		if err := s.MarkDelivered(p.Meta.ID, ids); err != nil {
-			return "", 0, err
+			if taken == 0 {
+				return "", 0, err
+			}
+			waiting += n // the next message tries again; those before are marked and must go out
+			continue
 		}
+		b.WriteString("\n" + text)
+		taken += n
 	}
 	if waiting > 0 {
 		fmt.Fprintf(&b, "\n(%d more comments come with the next messages)", waiting)

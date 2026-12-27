@@ -448,6 +448,9 @@ func startedNote(started []string) error {
 }
 
 func (c *Crew) createAll(ctx context.Context, a createArgs) (string, error) {
+	if len(a.Tasks) == 0 {
+		return "", errors.New("name at least one task")
+	}
 	var ids []string
 	for _, t := range a.Tasks {
 		id, err := c.store.CreateTask(ctx, c.run.ID, Lead, NewTask{

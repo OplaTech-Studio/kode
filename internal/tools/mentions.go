@@ -369,13 +369,18 @@ func (s *sharedFSState) attachDirectory(m mention, display string) (block string
 // attachPreview attaches the start of a file that is too big to read.
 func attachPreview(m mention, c mentionContent) (block string, notice MentionNotice, reason string) {
 	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(trimTrailingPartialUTF8(c.data)), m.tok.startLine, m.tok.endLine)
+	shown := countLabel(linesShown, "line", "lines") + ", truncated"
+	if linesShown == 0 && m.tok.hasRange {
+		shown = "too big to show these lines"
+		formatted = fmt.Sprintf("file: %s (the lines asked for are not in its first %d KiB, all that a mention of so big a file shows; read_file reads them)", m.rel, len(c.data)>>10)
+	}
 	formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — use grep or read_file]",
 		c.size, maxReadableFileBytes>>20)
 	path := m.rel
 	if m.tok.hasRange {
 		path = m.tok.rawDisplay
 	}
-	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: countLabel(linesShown, "line", "lines") + ", truncated"}, ""
+	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: shown}, ""
 }
 
 // attachFile attaches a file that was read whole, with the rules of the

@@ -502,7 +502,8 @@ func cutLine(line string, limit int) (string, bool) {
 	if len(line) <= limit {
 		return line, false
 	}
-	return fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, limit), limit, len(line)), true
+	shown := textutil.TruncateUTF8(line, limit)
+	return fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", shown, len(shown), len(line)), true
 }
 
 // holdsNUL reports whether content is that of a binary file, by its start.

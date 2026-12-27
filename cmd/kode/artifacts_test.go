@@ -237,8 +237,8 @@ func TestPrintModePlanSubmit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ mode, want string }{
 		// An explicit plan-mode start keeps the plan tools; nobody can
-		// approve, and the plan stays saved as an artifact.
-		{"plan", "no one can approve in -p mode"},
+		// approve, and the plan is what was asked for.
+		{"plan", "nobody to approve it"},
 		// Other headless modes do not offer the plan tools at all.
 		{"auto", `unknown tool "plan_submit"`},
 	} {

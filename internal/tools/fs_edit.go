@@ -25,8 +25,8 @@ import (
 var atomicTmpSeq atomic.Uint64
 
 type writeFileArgs struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path    string  `json:"path"`
+	Content *string `json:"content"` // nil when the call has none, which must not empty a file
 }
 
 type editFileTool struct {
@@ -197,6 +197,9 @@ func (t *writeFileTool) check(ctx context.Context, raw json.RawMessage) (args wr
 	if args, denied = decodeToolArgs[writeFileArgs](raw, "write_file"); denied != nil {
 		return args, target, denied
 	}
+	if args.Content == nil {
+		return args, target, &CallOutput{Content: "content is required; send \"\" for an empty file", IsError: true}
+	}
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
 	target, denied = t.state.resolveChange(ctx, ac, args.Path)
 	return args, target, denied
@@ -231,7 +234,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	}
 
 	if target.ask {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "write_file", Path: relPath, OldContent: string(preBytes), NewContent: args.Content})
+		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "write_file", Path: relPath, OldContent: string(preBytes), NewContent: *args.Content})
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -250,7 +253,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		if !diskExists {
 			perm = 0o644
 		}
-		return args.Content, perm, nil
+		return *args.Content, perm, nil
 	})
 }
 

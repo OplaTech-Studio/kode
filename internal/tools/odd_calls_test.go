@@ -1,0 +1,104 @@
+package tools_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// A call without content is a mistake of the model and must not empty the file.
+func TestWriteFileWithoutContentChangesNothing(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "notes.md", "keep these words\n")
+	execToolOK(t, reg, "read_file", map[string]any{"path": "notes.md"})
+	for _, args := range []map[string]any{{"path": "notes.md"}, {"path": "notes.md", "content": nil}, {"path": "notes.md", "contents": "x"}} {
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, args))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, "content is required") {
+			t.Errorf("%v: %+v, %v", args, out, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "notes.md")); err != nil || string(got) != "keep these words\n" {
+		t.Errorf("the file holds %q, %v", got, err)
+	}
+	execToolOK(t, reg, "write_file", map[string]any{"path": "notes.md", "content": ""})
+}
+
+// Of a file too big to read a mention shows the start, and does not say of lines
+// further down that they do not exist.
+func TestAMentionOfLinesDeepInAHugeFileSaysHowToReadThem(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "huge.log", strings.Repeat(strings.Repeat("x", 100)+"\n", 105_000))
+	exp := reg.ExpandMentions(t.Context(), "explain @huge.log#L50000-50002 please")
+	if len(exp.Notices) != 1 || exp.Notices[0].Refused || strings.Contains(exp.Notices[0].Detail, "0 lines") {
+		t.Errorf("notices = %+v", exp.Notices)
+	}
+	if strings.Contains(exp.Prompt, "past EOF") || !strings.Contains(exp.Prompt, "read_file reads them") {
+		t.Errorf("the model is told\n%s", exp.Prompt)
+	}
+}
+
+func TestACutLineSaysHowMuchOfItIsShown(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	// The third byte of the letter is the first one over the limit.
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "wide.txt", strings.Repeat("a", 1998)+"\u1ebf"+strings.Repeat("b", 50)+"\n")
+	if out := execToolOK(t, reg, "read_file", map[string]any{"path": "wide.txt"}); !strings.Contains(out.Content, "[line truncated: 1998 of 2051 bytes shown]") {
+		t.Errorf("read_file says %q", out.Content[len(out.Content)-80:])
+	}
+}
+
+// Numbers far over a limit mean the limit.
+func TestHugeWaitsAreTheLongestOnes(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	var left time.Duration
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			end, _ := ctx.Deadline()
+			left = time.Until(end)
+			return procgroup.Result{Stdout: []byte("ok\n")}, ctx.Err()
+		}
+	})
+	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "go test ./...", "timeout_ms": 10_000_000_000_000}))
+	if err != nil || out.IsError || left < 9*time.Minute {
+		t.Errorf("the command had %s: %+v, %v", left, out, err)
+	}
+
+	_, bg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
+	if out, err := bg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": "go test ./...", "run_in_background": true})); err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	out, err = bg.Execute(ctx, "bash_output", mustJSON(t, map[string]any{"id": "bg_1", "filter": "^WARN", "wait_seconds": 10_000_000_000}))
+	if err != nil || !strings.Contains(out.Content, "WARN slow query") {
+		t.Errorf("it did not wait for the line: %+v, %v", out, err)
+	}
+}
+
+// A check that may use the network keeps it when a rule of the user allows its
+// command, so that nobody is asked.
+func TestACheckKeepsTheNetworkItMayUse(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits") // its rules allow "go test"
+	var got *sandbox.Policy
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, _ procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
+			got = policy
+			return procgroup.Result{}, nil
+		}
+	})
+	for _, network := range []bool{true, false} {
+		check := tools.CheckCommand{Command: "go test ./...", Workspace: env.ws, Network: network, Timeout: time.Minute, Asker: &tools.AgentContext{Name: "checks", IsSubagent: true, Authorizer: env.authorizer}}
+		if _, _, err := reg.RunCheck(t.Context(), check); err != nil || got == nil || got.AllowNetwork != network {
+			t.Errorf("network %v: %+v, %v", network, got, err)
+		}
+	}
+}

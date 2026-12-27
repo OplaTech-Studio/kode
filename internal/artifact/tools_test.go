@@ -221,7 +221,7 @@ func TestPlanSubmitRefusals(t *testing.T) {
 		r := newToolRig(t, "plan", nil)
 		r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
 		out := r.call(t, "plan_submit", map[string]any{"name": "p.md"})
-		if !out.IsError || !strings.Contains(out.Content, "no one can approve in -p mode") || r.auth.Mode() != agent.ModePlan {
+		if m, _ := r.store.Find(t.Context(), "p.md"); out.IsError || !strings.Contains(out.Content, "is handed in") || m.Status != StatusSubmitted || r.auth.Mode() != agent.ModePlan {
 			t.Fatalf("plan_submit = %+v, mode %s", out, r.auth.Mode())
 		}
 	})

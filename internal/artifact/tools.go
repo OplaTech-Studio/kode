@@ -342,6 +342,29 @@ func (t *submitTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOut
 	return &out
 }
 
+// unattended is what becomes of plan m in a session in which nobody can approve it.
+func (t *submitTool) unattended(m Meta, auth *agent.Authorizer) tools.CallOutput {
+	if auth != nil && auth.Mode() == agent.ModePlan { // kode -p --permission-mode plan asks for no more
+		if _, err := t.opts.Store.SetStatus(m.ID, StatusSubmitted, ""); err != nil {
+			return failErr("plan_submit", err)
+		}
+		return tools.CallOutput{
+			Content: fmt.Sprintf("plan %q (revision %d) is handed in, and the work ends here: kode was started to make a plan, and nobody is there to approve it. Give the plan in your final answer.", m.Name, m.Revision),
+			Summary: "handed in · nobody to approve it",
+		}
+	}
+	if auth == nil || auth.Mode() != agent.ModeAuto {
+		return failure("plan_submit: no one can approve in -p mode; the plan is saved as an artifact (run with --permission-mode auto to accept plans without asking)")
+	}
+	if _, err := t.opts.Store.SetStatus(m.ID, StatusApproved, ""); err != nil {
+		return failErr("plan_submit", err)
+	}
+	return tools.CallOutput{
+		Content: fmt.Sprintf("plan %q (revision %d) was approved automatically: kode runs non-interactively with --permission-mode auto, so no one reviews plans. Continue in auto mode and implement it.", m.Name, m.Revision),
+		Summary: "approved automatically · auto mode",
+	}
+}
+
 func (t *submitTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -365,16 +388,7 @@ func (t *submitTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Ca
 	auth := ac.Authorizer
 	rv := t.opts.Reviewer
 	if rv == nil || !rv.CanAnswer() {
-		if auth == nil || auth.Mode() != agent.ModeAuto {
-			return failure("plan_submit: no one can approve in -p mode; the plan is saved as an artifact (run with --permission-mode auto to accept plans without asking)"), nil
-		}
-		if _, err := st.SetStatus(m.ID, StatusApproved, ""); err != nil {
-			return failErr("plan_submit", err), nil
-		}
-		return tools.CallOutput{
-			Content: fmt.Sprintf("plan %q (revision %d) was approved automatically: kode runs non-interactively with --permission-mode auto, so no one reviews plans. Continue in auto mode and implement it.", m.Name, m.Revision),
-			Summary: "approved automatically · auto mode",
-		}, nil
+		return t.unattended(m, auth), nil
 	}
 	if m, err = st.SetStatus(m.ID, StatusSubmitted, ""); err != nil {
 		return failErr("plan_submit", err), nil

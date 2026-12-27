@@ -162,7 +162,9 @@ func (m *Manager) closeTab(ctx context.Context, cdp *cdpClient, t *tab) error {
 // from a snapshot of either page end: they would name elements of the other.
 func (m *Manager) showTab(ctx context.Context, cdp *cdpClient, t *tab) error {
 	m.stateMu.Lock()
-	m.tab.refs, t.refs = nil, nil
+	if m.tab != t {
+		m.tab.refs, t.refs = nil, nil
+	}
 	m.tab = t
 	m.stateMu.Unlock()
 	// A page behind another gets no frames to draw.

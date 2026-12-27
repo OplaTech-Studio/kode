@@ -502,12 +502,15 @@ func (s *Store) Launched(ctx context.Context, id string) error {
 // TurnStopped notes that the user stopped the turn of a session whose process could
 // not say so itself. It does nothing once another process is up.
 func (s *Store) TurnStopped(ctx context.Context, id string) error {
+	if s.held(id) {
+		return nil
+	}
 	db, err := s.open(ctx)
 	if err != nil {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE sessions SET in_turn = 0, state = ?, waiting = '', question = '', question_id = '',
-		summary = 'stopped by you' WHERE id = ? AND in_turn = 1 AND pid = 0;`, Stopped, id)
+		summary = 'stopped by you' WHERE id = ? AND in_turn = 1;`, Stopped, id)
 	return err
 }
 

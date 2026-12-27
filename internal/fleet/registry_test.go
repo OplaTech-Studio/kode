@@ -603,3 +603,29 @@ func TestADeadProcessHasNoWorkBeside(t *testing.T) {
 		t.Errorf("dead it is %s: %s", n.State, n.Summary)
 	}
 }
+
+// kode stop kills a process that does not answer, which then has not said that its
+// turn is over.
+func TestAKilledTurnIsNotedAsStopped(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 2)
+	addSession(t, stores[0], "a1", "one", "do it")
+	release := hold(t, stores[0], "a1")
+	if err := stores[0].Up(t.Context(), "a1", Process{PID: 4242, Birth: "1", Socket: "/nonexistent/s", Key: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores[0].Publish(t.Context(), "a1", Report{State: Working, InTurn: true, Summary: "Editing guide.md"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, alive := range []bool{true, false} {
+		if !alive {
+			release()
+		}
+		if err := stores[1].TurnStopped(t.Context(), "a1"); err != nil {
+			t.Fatal(err)
+		}
+		if row := find(t, stores[1], "a1"); row.InTurn != alive || (row.Summary == "stopped by you") == alive {
+			t.Errorf("process alive %v: in a turn %v, %q", alive, row.InTurn, row.Summary)
+		}
+	}
+}
