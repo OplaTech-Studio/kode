@@ -19,6 +19,10 @@ const (
 // for its end.
 const factEpisodePrefix = "[kode fact"
 
+// aboutFact is the condition for an outbox row that holds such a sentence, with
+// OutboxOpAddEpisode and factEpisodePrefix with a % as its arguments.
+const aboutFact = `op = ? AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.message') LIKE ? ELSE 0 END`
+
 func isActiveFactTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var active bool
 	if err := tx.QueryRowContext(ctx, `SELECT invalidated_at IS NULL FROM mem_relations WHERE id = ?;`, id).Scan(&active); err != nil {
@@ -52,19 +56,24 @@ func endLocalFactTx(ctx context.Context, tx *sql.Tx, id, reason, at string) erro
 	return nil
 }
 
-// UnsentFacts returns up to limit local facts, oldest first, that the server
-// does not have as they are now. One that ended before it was sent stays here.
-// They leave the machine, so they carry no credentials.
-func (g *Graph) UnsentFacts(ctx context.Context, limit int) ([]memory.ServerFact, error) {
+// unsentFact is the condition for a local fact that the server does not have as it is
+// now, with factChanged and factUnsent as its arguments. One that ended before it was
+// sent stays here.
+const unsentFact = `origin = 'local' AND (sync_state = ? OR sync_state = ? AND invalidated_at IS NULL)`
+
+// UnsentFacts returns up to limit local facts of remoteRepoKey, oldest first, that
+// the server does not have as they are now. They leave the machine, so they carry no
+// credentials.
+func (g *Graph) UnsentFacts(ctx context.Context, remoteRepoKey string, limit int) ([]memory.ServerFact, error) {
 	db, err := g.db(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, subject, relation, object, detail, valid_from, invalidated_at FROM mem_relations
-		WHERE origin = ? AND (sync_state = ? OR sync_state = ? AND invalidated_at IS NULL)
+		WHERE `+unsentFact+` AND remote_repo_key = ?
 		ORDER BY rowid_pk LIMIT ?;`,
-		string(memory.OriginLocal), factChanged, factUnsent, limit,
+		factChanged, factUnsent, remoteRepoKey, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query unsent facts: %w", err)
@@ -134,9 +143,8 @@ func (g *Graph) DropFactEpisodes(ctx context.Context, remoteRepoKey string) erro
 	}
 	if _, err := db.ExecContext(ctx, `
 		DELETE FROM mem_sync_outbox
-		WHERE remote_repo_key = ? AND op = ? AND state IN (?, ?)
-		  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.message') LIKE ? END;`,
-		remoteRepoKey, memory.OutboxOpAddEpisode, outboxStatePending, outboxStateTaken, factEpisodePrefix+"%",
+		WHERE remote_repo_key = ? AND state IN (?, ?) AND `+aboutFact+`;`,
+		remoteRepoKey, outboxStatePending, outboxStateTaken, memory.OutboxOpAddEpisode, factEpisodePrefix+"%",
 	); err != nil {
 		return fmt.Errorf("drop the queued sentences about facts: %w", err)
 	}

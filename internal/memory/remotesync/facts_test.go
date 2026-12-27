@@ -2,6 +2,7 @@ package remotesync_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -315,5 +316,61 @@ func TestAMachineWithOnlyItsOwnFactsTakesThemAlongOnce(t *testing.T) {
 	facts := server.factsByProj[remotesync.ProjectIDForKey(newKey)]
 	if _, same := facts[own[0].ID]; len(facts) != 1 || !same || own[0].ID == written {
 		t.Errorf("the new project has %+v, want the fact once and with its derived id", facts)
+	}
+}
+
+// A directory comes to hold another repository. What was learned in the first one is
+// nobody's business in the project of the second, sent or not, and it waits for its
+// own.
+func TestFactsStayWithTheProjectTheyWereLearnedIn(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("drop=%v", drop), func(t *testing.T) {
+			t.Parallel()
+			server, url := newShopServer(t)
+			fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+			on := func(origin string) []string {
+				server.mu.Lock()
+				defer server.mu.Unlock()
+				var there []string
+				for _, f := range server.factsByProj[remotesync.ProjectIDForKey(origin)] {
+					there = append(there, f.Target)
+				}
+				slices.Sort(there)
+				return there
+			}
+			const clientKey = "github.com/acme/client"
+			fx.save(t, memory.FactInput{Subject: "shop", Relation: "uses", Object: "Stripe"})
+			fx.sync(t)
+			fx.save(t, memory.FactInput{Subject: "customer", Relation: "is", Object: "Initech"})
+			fx.save(t, memory.FactInput{Subject: "editor", Relation: "is", Object: "vim"})
+
+			writeGitOriginConfig(t, fx.repoDir, "https://github.com/acme/client.git")
+			fx.confirmer.set(true, drop)
+			if err := fx.syncer.Confirm(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if asked := fx.confirmer.seen(); asked[len(asked)-1].PendingForPreviousKey != 2 {
+				t.Errorf("asked about %+v, want the two facts that wait", asked[len(asked)-1])
+			}
+			fx.sync(t)
+			if got := on(clientKey); len(got) != 0 {
+				t.Errorf("the other project got %v", got)
+			}
+			fx.save(t, memory.FactInput{Subject: "editor", Relation: "is", Object: "vim"}) // true here as well
+			fx.sync(t)
+			if got := on(clientKey); !slices.Equal(got, []string{"vim"}) {
+				t.Errorf("the other project has %v, want what was learned in it", got)
+			}
+
+			writeGitOriginConfig(t, fx.repoDir, shopOrigin)
+			if err := fx.syncer.Confirm(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fx.sync(t)
+			if got := on(shopKey); !drop && !slices.Equal(got, []string{"Initech", "Stripe", "vim"}) || !slices.Contains(got, "Stripe") {
+				t.Errorf("back in the first project it has %v", got)
+			}
+		})
 	}
 }

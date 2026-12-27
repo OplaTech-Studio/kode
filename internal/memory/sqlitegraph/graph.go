@@ -121,8 +121,9 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 			SELECT id, valid_from FROM mem_relations
 			WHERE origin = ? AND invalidated_at IS NULL
 			  AND subject = ? AND relation = ? AND object = ? AND detail = ?
+			  AND (? = '' OR remote_repo_key IN ('', ?))
 			LIMIT 1;`,
-			string(memory.OriginLocal), subject, relation, object, detail,
+			string(memory.OriginLocal), subject, relation, object, detail, key, key,
 		).Scan(&existingID, &validFrom)
 		switch {
 		case err == nil:
@@ -155,9 +156,9 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO mem_relations (
-			id, subject_id, subject, relation, object_id, object, detail, origin, valid_from, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-		factID, subID, subject, relation, objID, object, detail, string(memory.OriginLocal), nowText, nowText,
+			id, subject_id, subject, relation, object_id, object, detail, origin, valid_from, created_at, remote_repo_key
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+		factID, subID, subject, relation, objID, object, detail, string(memory.OriginLocal), nowText, nowText, key,
 	); err != nil {
 		return memory.FactRecord{}, fmt.Errorf("insert mem_relations: %w", err)
 	}
@@ -497,7 +498,7 @@ func (g *Graph) DeadLetterOutbox(ctx context.Context, seq int64, reason string) 
 	return nil
 }
 
-// ClaimUnkeyedOutbox binds pending rows queued without a remote_repo_key.
+// ClaimUnkeyedOutbox binds pending rows and local facts without a remote_repo_key.
 func (g *Graph) ClaimUnkeyedOutbox(ctx context.Context, remoteRepoKey string) error {
 	if strings.TrimSpace(remoteRepoKey) == "" {
 		return nil
@@ -512,26 +513,36 @@ func (g *Graph) ClaimUnkeyedOutbox(ctx context.Context, remoteRepoKey string) er
 	); err != nil {
 		return fmt.Errorf("bind unkeyed mem_sync_outbox rows: %w", err)
 	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE mem_relations SET remote_repo_key = ? WHERE remote_repo_key = '' AND origin = ?;`,
+		remoteRepoKey, string(memory.OriginLocal),
+	); err != nil {
+		return fmt.Errorf("bind unkeyed facts: %w", err)
+	}
 	return nil
 }
 
-// CountOutboxForOtherKeys counts pending rows bound to another remote_repo_key.
+// CountOutboxForOtherKeys counts what waits for another remote_repo_key: facts, and
+// pending rows but for the sentences about facts.
 func (g *Graph) CountOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) (int, error) {
 	db, err := g.db(ctx)
 	if err != nil {
 		return 0, err
 	}
 	var n int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM mem_sync_outbox WHERE state = ? AND remote_repo_key NOT IN ('', ?);`,
-		outboxStatePending, remoteRepoKey,
+	if err := db.QueryRowContext(ctx, `
+		SELECT (SELECT COUNT(*) FROM mem_relations WHERE `+unsentFact+` AND remote_repo_key NOT IN ('', ?))
+		     + (SELECT COUNT(*) FROM mem_sync_outbox WHERE state = ? AND remote_repo_key NOT IN ('', ?)
+		          AND NOT (`+aboutFact+`));`,
+		factChanged, factUnsent, remoteRepoKey, outboxStatePending, remoteRepoKey, memory.OutboxOpAddEpisode, factEpisodePrefix+"%",
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count mem_sync_outbox for other keys: %w", err)
 	}
 	return n, nil
 }
 
-// DropOutboxForOtherKeys deletes pending rows bound to another remote_repo_key.
+// DropOutboxForOtherKeys forgets what waits for another remote_repo_key. The facts
+// stay on this machine, as ones that the server need not hear of.
 func (g *Graph) DropOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) error {
 	db, err := g.db(ctx)
 	if err != nil {
@@ -542,6 +553,12 @@ func (g *Graph) DropOutboxForOtherKeys(ctx context.Context, remoteRepoKey string
 		outboxStatePending, remoteRepoKey,
 	); err != nil {
 		return fmt.Errorf("drop mem_sync_outbox for other keys: %w", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE mem_relations SET sync_state = ? WHERE `+unsentFact+` AND remote_repo_key NOT IN ('', ?);`,
+		factSent, factChanged, factUnsent, remoteRepoKey,
+	); err != nil {
+		return fmt.Errorf("keep the facts of other keys here: %w", err)
 	}
 	return nil
 }
@@ -714,6 +731,9 @@ func (g *Graph) AdoptServerFacts(ctx context.Context, newKey string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE mem_sync_outbox SET remote_repo_key = ?;`, newKey); err != nil {
 		return fmt.Errorf("take the outbox along: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET remote_repo_key = ? WHERE origin = ?;`, newKey, string(memory.OriginLocal)); err != nil {
+		return fmt.Errorf("take the local facts along: %w", err)
+	}
 	return tx.Commit()
 }
 
@@ -746,6 +766,7 @@ func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {
 	if err != nil {
 		return memory.GraphStats{}, err
 	}
+	key := g.currentOutboxKey(ctx)
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return memory.GraphStats{}, fmt.Errorf("begin memory stats tx: %w", err)
@@ -773,8 +794,9 @@ func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {
 			(SELECT COUNT(*) FROM mem_sync_outbox WHERE state != ? AND last_error != ''),
 			COALESCE((SELECT last_error FROM mem_sync_outbox WHERE state != ? AND last_error != '' ORDER BY seq DESC LIMIT 1), ''),
 			(SELECT MAX(updated_at) FROM mem_sync_cursor),
-			(SELECT COUNT(*) FROM mem_relations WHERE origin = 'local' AND invalidated_at IS NULL AND sync_state != ?);`,
-		outboxStatePending, outboxStateDead, outboxStateTaken, outboxStateDead, outboxStateDead, factSent,
+			(SELECT COUNT(*) FROM mem_relations WHERE origin = 'local' AND invalidated_at IS NULL AND sync_state != ?
+				AND (? = '' OR remote_repo_key IN ('', ?)));`,
+		outboxStatePending, outboxStateDead, outboxStateTaken, outboxStateDead, outboxStateDead, factSent, key, key,
 	).Scan(&st.OutboxPending, &st.DeadLetter, &st.OutboxTaken, &st.OutboxFailed, &st.OutboxError, &lastPull, &st.LocalOnly); err != nil {
 		return memory.GraphStats{}, fmt.Errorf("read memory sync stats: %w", err)
 	}

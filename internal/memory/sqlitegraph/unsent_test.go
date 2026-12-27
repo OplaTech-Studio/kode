@@ -24,7 +24,7 @@ func saveFact(t *testing.T, g *sqlitegraph.Graph, in memory.FactInput) memory.Fa
 // unsent returns the ids of the facts that wait for the server.
 func unsent(t *testing.T, g *sqlitegraph.Graph) []string {
 	t.Helper()
-	facts, err := g.UnsentFacts(t.Context(), 100)
+	facts, err := g.UnsentFacts(t.Context(), "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func unsent(t *testing.T, g *sqlitegraph.Graph) []string {
 
 func sendAll(t *testing.T, g *sqlitegraph.Graph) {
 	t.Helper()
-	facts, err := g.UnsentFacts(t.Context(), 100)
+	facts, err := g.UnsentFacts(t.Context(), "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestTheServerGetsEachStateOfALocalFactOnce(t *testing.T) {
 	if _, err := g.Invalidate(t.Context(), draft.ID, "not any more"); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := g.UnsentFacts(t.Context(), 100)
+	facts, err := g.UnsentFacts(t.Context(), "", 100)
 	if err != nil || len(facts) != 1 || facts[0].UUID != stripe.ID || facts[0].InvalidAt != nil {
 		t.Fatalf("to send: %+v, %v; want the current fact only", facts, err)
 	}

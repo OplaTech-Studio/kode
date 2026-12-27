@@ -601,7 +601,7 @@ func TestAfterAPurgeEndedFactsAreSentAgain(t *testing.T) {
 	}
 	send := func() (names []string) {
 		t.Helper()
-		facts, err := g.UnsentFacts(ctx, 10)
+		facts, err := g.UnsentFacts(ctx, "", 10)
 		if err == nil {
 			err = g.FactsSent(ctx, facts)
 		}

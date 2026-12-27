@@ -49,7 +49,7 @@ func (s *Syncer) takesFacts() bool { return slices.Contains(s.server.Features, f
 // pushLocked brings the server up to date. s.mu is held.
 func (s *Syncer) pushLocked(ctx context.Context, key, projectID string) error {
 	if s.takesFacts() {
-		if err := s.pushFactsLocked(ctx, projectID); err != nil {
+		if err := s.pushFactsLocked(ctx, key, projectID); err != nil {
 			return err
 		}
 		if err := s.store.DropFactEpisodes(ctx, key); err != nil {
@@ -59,9 +59,9 @@ func (s *Syncer) pushLocked(ctx context.Context, key, projectID string) error {
 	return s.pushOutboxLocked(ctx, key, projectID)
 }
 
-func (s *Syncer) pushFactsLocked(ctx context.Context, projectID string) error {
+func (s *Syncer) pushFactsLocked(ctx context.Context, key, projectID string) error {
 	for {
-		facts, err := s.store.UnsentFacts(ctx, factsPerPush)
+		facts, err := s.store.UnsentFacts(ctx, key, factsPerPush)
 		if err != nil || len(facts) == 0 {
 			return err
 		}
