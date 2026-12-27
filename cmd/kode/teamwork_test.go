@@ -306,6 +306,25 @@ func TestACommandUsesWhatItNames(t *testing.T) {
 	}
 }
 
+func TestTheUserTalksToAnAgentOfARunAndStopsIt(t *testing.T) {
+	t.Parallel()
+	crew := newTeamworkCrew(newTeamworkForTest(t).app, nil, nil, func() {})
+	ctx, _, leave := crew.enter(t.Context(), "m1-t1-worker")
+	defer leave()
+	if !crew.tell("m1-t1-worker", "mind the names") || crew.tell("m2-t1-worker", "hello") {
+		t.Error("only an agent at work can be told something")
+	}
+	if got := crew.takeTold("m1-t1-worker"); !slices.Equal(got, []string{"mind the names"}) || len(crew.takeTold("m1-t1-worker")) != 0 {
+		t.Errorf("it hears %q, and once", got)
+	}
+	if crew.stop("m2-t1-worker") || ctx.Err() != nil {
+		t.Error("another agent was stopped")
+	}
+	if !crew.stop("m1-t1-worker") || ctx.Err() == nil {
+		t.Error("it works on")
+	}
+}
+
 func TestTheClockStandsStillWhenAllAtWorkWait(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)

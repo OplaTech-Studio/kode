@@ -726,7 +726,7 @@ func TestSlashMemoryAndResumeCommands(t *testing.T) {
 
 	// 1. /memory add appends and warns about active frozen prefix invariance.
 	addRes, err := sr.Dispatch(ctx, "/memory add use PostgreSQL 17 for billing")
-	if err != nil || !addRes.Handled || !strings.Contains(addRes.Output, "takes effect in a new session or after /clear") && !strings.Contains(addRes.Output, "take effect in a new session or after /clear") {
+	if err != nil || !addRes.Handled || !strings.Contains(addRes.Output, "counts from the next one on, or after /clear") {
 		t.Fatalf("/memory add = (%+v, %v)", addRes, err)
 	}
 	showRes, err := sr.Dispatch(ctx, "/memory")

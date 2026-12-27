@@ -501,6 +501,34 @@ func TestMemoryUpsertPinAsksForTheExactLineEvenInAcceptEdits(t *testing.T) {
 	}
 }
 
+func TestAFactThatIsOverIsNotRecalled(t *testing.T) {
+	t.Parallel()
+	f := newMemoryToolsFixture(t, nil, nil)
+	ctx := modeContext(t, f.ws, "default")
+	fact, err := f.graph.UpsertFact(ctx, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := func(id string) tools.CallOutput {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"invalidate_id": id, "reason": "moved to Adyen"})
+		out, err := f.upsert.Execute(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := end(fact.ID); out.IsError || !strings.Contains(out.Content, "invalidated fact "+fact.ID) || !strings.HasPrefix(out.Summary, "invalidated ") {
+		t.Errorf("the end of a fact: %+v", out)
+	}
+	if hits, err := f.graph.Search(ctx, "checkout", 5); err != nil || len(hits) != 0 {
+		t.Errorf("it is recalled all the same: %+v, %v", hits, err)
+	}
+	if out := end("no-such-fact"); !out.IsError {
+		t.Errorf("the end of a fact that nobody knows: %+v", out)
+	}
+}
+
 func TestMemoryUpsertPinRefusedStillRecordsTheFact(t *testing.T) {
 	t.Parallel()
 

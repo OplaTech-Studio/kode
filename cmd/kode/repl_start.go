@@ -457,8 +457,11 @@ func (r *repl) newRouter() *slash.Router {
 		SyncMemory:    instance.syncMemoryNow,
 		ForgetFact:    instance.forgetFact,
 		ShareNote:     instance.shareNote,
-		GraphView:     r.prompter,
-		Artifacts:     r.artifacts.command,
+		TellNote: func(note string) {
+			r.session.AddUserContext(ui.ContextBlock("memory_note", "The user pinned this to MEMORY.md, the memory of the project:\n"+note))
+		},
+		GraphView: r.prompter,
+		Artifacts: r.artifacts.command,
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,

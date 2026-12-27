@@ -112,7 +112,13 @@ func (r *Router) addPinned(ctx context.Context, note string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	added := fmt.Sprintf("added to MEMORY.md (%d/%d lines); %s", lines, memory.MaxPinnedLines, memory.PinnedCacheNote)
+	added := fmt.Sprintf("added to MEMORY.md (%d/%d lines); ", lines, memory.MaxPinnedLines)
+	if r.opts.TellNote != nil {
+		r.opts.TellNote(note)
+		added += "kode knows it from your next message on, and in every later session"
+	} else {
+		added += memory.PinnedCacheNote
+	}
 	if r.opts.ShareNote == nil || r.opts.Config.Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
 		return added, nil
 	}
@@ -237,7 +243,10 @@ func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) 
 		if query != "" {
 			return fmt.Sprintf("no current facts match %q", query), nil
 		}
-		return "no facts in memory yet; kode keeps one when the model calls memory_upsert", nil
+		if _, notes, err := r.opts.PinnedMemory.Load(); err == nil && notes > 0 {
+			return "no facts yet: kode keeps them by itself as it works. What you noted yourself is in MEMORY.md, which /memory shows", nil
+		}
+		return "no facts yet: kode keeps them by itself as it works, and /memory add notes one of yours", nil
 	}
 	facts = slices.Clone(facts)
 	slices.SortStableFunc(facts, func(a, b memory.GraphEdge) int { return b.ValidFrom.Compare(a.ValidFrom) })

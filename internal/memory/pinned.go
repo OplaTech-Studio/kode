@@ -19,7 +19,7 @@ const (
 	MaxPinnedLines  = agent.MaxPinnedMemoryLines
 	maxPinnedBytes  = agent.MaxPinnedMemoryBytes
 	pinnedFileName  = "MEMORY.md"
-	PinnedCacheNote = "changes to MEMORY.md take effect in a new session or after /clear (active prefix stays frozen for prompt cache)"
+	PinnedCacheNote = "it is read when a session begins, so a change counts from the next one on, or after /clear"
 )
 
 // ErrPinnedLineLimit is returned when a Save or Append would push MEMORY.md past 150 lines.

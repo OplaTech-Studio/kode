@@ -181,7 +181,7 @@ func TestMemoryFactsListBounds(t *testing.T) {
 		t.Parallel()
 		sr, _ := newMemoryRouter(t, slash.Options{MemoryGraph: &fakeGraphReader{}})
 		res, err := sr.Dispatch(ctx, "/memory facts")
-		if err != nil || !strings.Contains(res.Output, "no facts in memory yet; kode keeps one when the model calls memory_upsert") {
+		if err != nil || !strings.Contains(res.Output, "no facts yet: kode keeps them by itself as it works") {
 			t.Fatalf("/memory facts on an empty graph = (%+v, %v)", res, err)
 		}
 	})
@@ -249,7 +249,7 @@ func TestMemoryHubFactsAndGraphRows(t *testing.T) {
 	picker := &scriptPicker{picks: []int{1}}
 	sr, _ := newMemoryRouter(t, slash.Options{Picker: picker, MemoryGraph: &fakeGraphReader{}})
 	res, err := sr.Dispatch(ctx, "/memory")
-	if err != nil || !strings.Contains(res.Output, "no facts in memory yet") {
+	if err != nil || !strings.Contains(res.Output, "no facts yet") {
 		t.Fatalf("hub Facts row = (%+v, %v)", res, err)
 	}
 	picker.picks = []int{2}

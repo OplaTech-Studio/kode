@@ -192,6 +192,9 @@ type Options struct {
 	// MemoryGraph reads the temporal memory graph for /memory; nil when it
 	// is off.
 	MemoryGraph memory.GraphReader
+	// TellNote gives a note that the user pins to the conversation under way, which
+	// has read MEMORY.md already.
+	TellNote func(note string)
 	// ShareNote saves a note that the user pins as a fact too, which the memory
 	// server brings to their other machines.
 	ShareNote func(ctx context.Context, note string) error
