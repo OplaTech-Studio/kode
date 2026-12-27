@@ -32,6 +32,11 @@ const (
 	// request and the prompt cache.
 	minTurnShare = 0.20
 
+	// minPruneGain is the part that a prune below CompactionThreshold has to free of
+	// what follows the first shortened result: all of that is sent again for the full
+	// price instead of a tenth to a fiftieth of it.
+	minPruneGain = 0.5
+
 	minPrunableToolBytes       = 320
 	prunedToolStubHeaderPrefix = "[pruned tool_result ("
 	compactionCheckpointHeader = "[Session Compaction Checkpoint]"
@@ -279,6 +284,9 @@ func (b *BudgetTracker) MaybeMaintain(
 		if pruneDisarmed {
 			return history, none, nil
 		}
+		if !worthPruning(history, turnStart) {
+			return history, none, nil
+		}
 		out, action := b.prune(history, turnStart, ratio)
 		return out, action, nil
 	}
@@ -405,7 +413,21 @@ func (b *BudgetTracker) autoCompact(ctx context.Context, c Compaction, part shor
 	return nil, why, nil
 }
 
-// worthCompacting reports whether the turns before turnStart hold something to
+// worthPruning reports whether shortening the tool results before end frees enough
+// for what it costs, see minPruneGain.
+func worthPruning(history []llm.Message, end int) bool {
+	pruned, count, saved := BatchPruneToolResults(history, end)
+	if count == 0 {
+		return false
+	}
+	first := 0
+	for pruned[first].Content == history[first].Content {
+		first++
+	}
+	return float64(saved)/4 >= minPruneGain*float64(EstimateMessagesTokens(pruned[first:]))
+}
+
+// worthCompacting reports whether the turns before turnStart hold enough to
 // summarize besides an earlier checkpoint, and whether the retained current
 // turn alone fits below the compaction threshold (otherwise compacting would
 // repeat at every step without freeing enough).
@@ -416,7 +438,9 @@ func worthCompacting(prefix PrefixSnapshot, history []llm.Message, turnStart, co
 	if turnStart == 2 && isCheckpoint(history) {
 		return false
 	}
-	return usageOf(prefix, history[turnStart:], contextWindow) < CompactionThreshold
+	const enough = 0.1 // of the conversation, or sending the rest again costs more than it saves
+	return usageOf(prefix, history[turnStart:], contextWindow) < CompactionThreshold &&
+		float64(EstimateMessagesTokens(history[:turnStart])) >= enough*float64(EstimateMessagesTokens(history))
 }
 
 // usageOf estimates the part of the context window that history alone takes.

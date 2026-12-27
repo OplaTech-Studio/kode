@@ -285,6 +285,11 @@ func toolResultMsg(id string) llm.Message {
 	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: bigToolOutput(id)}
 }
 
+// longResultMsg is worth a prune although the results of other calls follow it.
+func longResultMsg(id string) llm.Message {
+	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: strings.Repeat(bigToolOutput(id), 8)}
+}
+
 func isPrunedStub(s string) bool {
 	return strings.HasPrefix(s, "[pruned tool_result (")
 }
@@ -313,6 +318,39 @@ func assertToolPairsIntact(t *testing.T, hist []llm.Message) {
 	}
 }
 
+// A long turn after a short one: to shorten or to summarize what came before frees
+// next to nothing, and has the provider read all of the long turn anew.
+func TestBudgetLeavesAShortTurnBeforeALongOneAlone(t *testing.T) {
+	t.Parallel()
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "old turn"}, toolCallMsg("o1"), toolResultMsg("o1"), {Role: llm.RoleAssistant, Content: "done"},
+		{Role: llm.RoleUser, Content: "current turn"},
+	}
+	for _, id := range []string{"c1", "c2", "c3", "c4", "c5"} {
+		history = append(history, toolCallMsg(id), longResultMsg(id))
+	}
+	summaries := 0
+	compactor := agent.Compaction{Provider: newFakeModelRouter(&dynamicTurnClient{handler: func(llm.ChatRequest) llm.ChatResponse {
+		summaries++
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal"}}
+	}}, nil, 10000)}
+	for _, tc := range []struct{ input, pruned int }{{6400, 0}, {8500, 5}} { // the old one and all but the last
+		bt := agent.NewBudgetTracker()
+		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: tc.input}, true)
+		out, action, err := bt.MaybeMaintain(t.Context(), snap, history, 10000, compactor)
+		if err != nil || action.PrunedTools != tc.pruned || summaries != 0 {
+			t.Errorf("at %d of 10000: %+v, %v, %d summaries", tc.input, action, err, summaries)
+		}
+		if tc.pruned == 0 && !slices.EqualFunc(out, history, func(a, b llm.Message) bool { return a.Content == b.Content }) {
+			t.Error("the history was changed")
+		}
+	}
+}
+
 func TestBudgetPruneKeepsCurrentTurnAndWaitsForANewThresholdCrossing(t *testing.T) {
 	t.Parallel()
 	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
@@ -321,7 +359,7 @@ func TestBudgetPruneKeepsCurrentTurnAndWaitsForANewThresholdCrossing(t *testing.
 	}
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "old turn"},
-		toolCallMsg("o1"), toolResultMsg("o1"),
+		toolCallMsg("o1"), longResultMsg("o1"),
 		{Role: llm.RoleAssistant, Content: "done"},
 		{Role: llm.RoleUser, Content: "current turn"},
 		toolCallMsg("c1"), toolResultMsg("c1"),
@@ -870,7 +908,7 @@ func TestBudgetKeepsTheWholeRunningTurn(t *testing.T) {
 			t.Parallel()
 			history := append([]llm.Message{
 				{Role: llm.RoleUser, Content: "old turn"},
-				toolCallMsg("o1"), toolResultMsg("o1"),
+				toolCallMsg("o1"), longResultMsg("o1"),
 				{Role: llm.RoleAssistant, Content: "done"},
 				{Role: llm.RoleUser, Content: "current turn"},
 				toolCallMsg("c1"), toolResultMsg("c1"),

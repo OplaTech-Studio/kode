@@ -1191,7 +1191,7 @@ func TestLoopCompactionKeepsTheRunningTurnsPrompt(t *testing.T) {
 		{name: "first turn"},
 		{name: "after a finished turn", earlier: []llm.Message{
 			{Role: llm.RoleUser, Content: "port the lexer"},
-			{Role: llm.RoleAssistant, Content: "ported"},
+			{Role: llm.RoleAssistant, Content: strings.Repeat("ported, with the tests. ", 40)},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
