@@ -391,6 +391,131 @@ func checkEmptySessionReadings(t *testing.T, reg *tools.Registry, cp *tools.Chec
 	}
 }
 
+// A turn that changed no file still takes its number: after a compaction the
+// history no longer says how many turns came before, so the turns after it
+// would otherwise be numbered over the files of earlier ones.
+func TestKeepTurnNumbersATurnThatChangedNothing(t *testing.T) {
+	t.Parallel()
+	env, reg, cp := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+	root := env.ws.WorktreeRoot
+	for _, name := range []string{"a.txt", "b.txt"} {
+		writeWorktreeFile(t, root, name, "v0\n")
+	}
+	const sess = "kept-session"
+	writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
+
+	if err := cp.KeepTurn(sess, 4); err != nil {
+		t.Fatalf("KeepTurn(4): %v", err)
+	}
+	if got := cp.MaxTurn(sess); got != 4 {
+		t.Fatalf("MaxTurn = %d, want 4: the turn that changed nothing counts", got)
+	}
+	if got := cp.TurnFileCount(sess, 4); got != 0 {
+		t.Errorf("the kept turn has %d files, want none", got)
+	}
+	if got, want := cp.TurnCounts(sess), map[int]int{1: 1, 4: 0}; !equalCounts(got, want) {
+		t.Errorf("TurnCounts = %v, want %v", got, want)
+	}
+	if err := cp.KeepTurn("quiet-session", 3); err != nil {
+		t.Fatalf("KeepTurn on a session with no turn yet: %v", err)
+	}
+	if got := cp.MaxTurn("quiet-session"); got != 3 {
+		t.Errorf("MaxTurn of the session kept before it changed a file = %d, want 3", got)
+	}
+
+	// The turn that follows is numbered after the kept one, and rewinding it
+	// leaves the kept number in place.
+	writeInTurn(t, reg, sess, 5, "b.txt", "v1\n")
+	if got := cp.MaxTurn(sess); got != 5 {
+		t.Fatalf("MaxTurn after turn 5 = %d, want 5", got)
+	}
+	plan, err := reg.PlanRestore(sess, 5)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+	if _, err := reg.ExecuteRestore(t.Context(), plan, true); err != nil {
+		t.Fatalf("ExecuteRestore: %v", err)
+	}
+	if got := cp.MaxTurn(sess); got != 4 {
+		t.Errorf("MaxTurn after rewinding turn 5 = %d, want the kept 4", got)
+	}
+	if got, rErr := os.ReadFile(filepath.Join(root, "b.txt")); rErr != nil || string(got) != "v0\n" {
+		t.Errorf("b.txt = %q, %v, want the bytes from before turn 5", got, rErr)
+	}
+}
+
+// Keeping a turn the store cannot address changes nothing, and a store path the
+// store cannot use answers with an error instead of a turn number.
+func TestKeepTurnRefusesWhatItCannotStore(t *testing.T) {
+	t.Parallel()
+
+	t.Run("names and turn numbers the store cannot address", func(t *testing.T) {
+		t.Parallel()
+		env, reg, cp := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+		writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", "v0\n")
+		const sess = "kept-session"
+		writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
+
+		var nilStore *tools.CheckpointStore
+		if err := nilStore.KeepTurn(sess, 2); err != nil {
+			t.Errorf("nil store KeepTurn: %v", err)
+		}
+		disabled := tools.NewCheckpointStore(tools.CheckpointOptions{})
+		if err := disabled.KeepTurn(sess, 2); err != nil {
+			t.Errorf("store without a directory KeepTurn: %v", err)
+		}
+		for _, tc := range []struct {
+			id   string
+			turn int
+		}{
+			{"bad name", 2},
+			{"", 2},
+			{strings.Repeat("s", 129), 2},
+			{sess, 0},
+			{sess, -1},
+		} {
+			if err := cp.KeepTurn(tc.id, tc.turn); err != nil {
+				t.Errorf("KeepTurn(%q, %d) = %v, want nothing stored", tc.id, tc.turn, err)
+			}
+		}
+		if got := cp.MaxTurn(sess); got != 1 {
+			t.Errorf("MaxTurn after the refused calls = %d, want 1", got)
+		}
+		if got, want := cp.TurnCounts(sess), map[int]int{1: 1}; !equalCounts(got, want) {
+			t.Errorf("TurnCounts after the refused calls = %v, want %v", got, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, base string)
+	}{
+		{"the store path is a regular file", func(t *testing.T, base string) {
+			writeWorktreeFile(t, filepath.Dir(base), filepath.Base(base), "x")
+		}},
+		{"the session path is a regular file", func(t *testing.T, base string) {
+			writeWorktreeFile(t, base, "kept-session", "x")
+		}},
+		{"the turn path is a regular file", func(t *testing.T, base string) {
+			writeWorktreeFile(t, filepath.Join(base, "kept-session"), "2", "x")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := filepath.Join(t.TempDir(), "checkpoints")
+			tc.prepare(t, base)
+			store := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+
+			if err := store.KeepTurn("kept-session", 2); err == nil {
+				t.Error("KeepTurn reported success where it could not store the turn")
+			}
+			if got := store.MaxTurn("kept-session"); got != 0 {
+				t.Errorf("MaxTurn after the refused KeepTurn = %d, want 0", got)
+			}
+		})
+	}
+}
+
 // storeOverFile returns a store whose directory is a regular file.
 func storeOverFile(t *testing.T) *tools.CheckpointStore {
 	t.Helper()
@@ -876,6 +1001,64 @@ func TestCheckpointSessionBudgetEvictsTheOldestTurns(t *testing.T) {
 	}
 }
 
+// Evicting a turn gives up the snapshots it holds, not the entries of the files
+// it created: a rewind can still delete those while it reports the changed ones
+// as gone.
+func TestCheckpointEvictionKeepsTheCreatedFilesOfTheTurn(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	var warns warningLog
+	cp := tools.NewCheckpointStore(tools.CheckpointOptions{
+		Dir:             filepath.Join(env.ws.ProjectStateDir, "checkpoints"),
+		MaxSessionBytes: 1000,
+		OnWarning:       warns.add,
+	})
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Checkpoints = cp })
+	root := env.ws.WorktreeRoot
+	const sess = "evict-session"
+	writeWorktreeFile(t, root, "a.txt", strings.Repeat("A", 600))
+
+	reg.BeginTurn(sess, 1)
+	execToolOK(t, reg, "read_file", map[string]any{"path": "a.txt"})
+	execToolOK(t, reg, "write_file", map[string]any{"path": "a.txt", "content": "v1\n"})
+	execToolOK(t, reg, "write_file", map[string]any{"path": "b.txt", "content": "created\n"})
+	reg.EndTurn()
+
+	writeWorktreeFile(t, root, "c.txt", strings.Repeat("C", 600))
+	writeInTurn(t, reg, sess, 2, "c.txt", "v2\n")
+
+	if got := warns.text(); !strings.Contains(got, "evicted turn 1 snapshot to stay within 1000 bytes session limit") {
+		t.Errorf("warnings = %q, want turn 1's snapshot evicted under a 1000-byte limit", got)
+	}
+	if got := cp.TurnFileCount(sess, 1); got != 2 {
+		t.Errorf("turn 1 has %d entries, want 2: eviction drops the snapshot, not the entry", got)
+	}
+	plan, err := reg.PlanRestore(sess, 1)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+	reasons := unreachableReasons(plan.Files)
+	if reasons["a.txt"] != "checkpoint evicted (session size limit)" {
+		t.Errorf("a.txt = %q, want it reported as evicted", reasons["a.txt"])
+	}
+	if reasons["b.txt"] != "" {
+		t.Errorf("b.txt = %q, want the file turn 1 created still restorable", reasons["b.txt"])
+	}
+	out, err := reg.ExecuteRestore(t.Context(), plan, true)
+	if err != nil {
+		t.Fatalf("ExecuteRestore: %v", err)
+	}
+	if !slices.Equal(out.Deleted, []string{"b.txt"}) || len(out.Skipped) != 1 {
+		t.Errorf("outcome = %+v, want b.txt deleted and a.txt skipped", out)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
+		t.Errorf("the file turn 1 created is still there: %v", err)
+	}
+	if got, rErr := os.ReadFile(filepath.Join(root, "a.txt")); rErr != nil || string(got) != "v1\n" {
+		t.Errorf("a.txt = %q, %v, want the turn's bytes left alone", got, rErr)
+	}
+}
+
 // A snapshot file the user removed from the store still counts at the size the
 // manifest recorded, so the budget stays honest.
 func TestCheckpointMissingSnapshotCountsAtItsRecordedSize(t *testing.T) {
@@ -914,31 +1097,54 @@ func TestCheckpointMissingSnapshotCountsAtItsRecordedSize(t *testing.T) {
 	}
 }
 
-// An older turn kode cannot open is left out of the accounting instead of
+// An older turn kode cannot read is left out of the accounting instead of
 // blocking the new snapshot.
 func TestCheckpointUnreadableOlderTurnDoesNotBlockANewSnapshot(t *testing.T) {
 	t.Parallel()
-	env := setupTestSuiteEnv(t, "acceptEdits")
-	var warns warningLog
-	cp := tools.NewCheckpointStore(tools.CheckpointOptions{
-		Dir:             filepath.Join(env.ws.ProjectStateDir, "checkpoints"),
-		MaxSessionBytes: 1000,
-		OnWarning:       warns.add,
-	})
-	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Checkpoints = cp })
-	const sess = "closed-session"
-	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", strings.Repeat("A", 400))
-	writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
-	chmodDir(t, filepath.Join(cp.Dir(), sess, "1"), 0o000)
 
-	writeWorktreeFile(t, env.ws.WorktreeRoot, "b.txt", strings.Repeat("B", 400))
-	writeInTurn(t, reg, sess, 2, "b.txt", "v2\n")
+	for _, tc := range []struct {
+		name   string
+		damage func(t *testing.T, turnDir string)
+	}{
+		{"the turn directory cannot be opened", func(t *testing.T, turnDir string) {
+			chmodDir(t, turnDir, 0o000)
+		}},
+		{"the manifest is not a record", func(t *testing.T, turnDir string) {
+			writeWorktreeFile(t, turnDir, "manifest.json", "{not json")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			var warns warningLog
+			cp := tools.NewCheckpointStore(tools.CheckpointOptions{
+				Dir:             filepath.Join(env.ws.ProjectStateDir, "checkpoints"),
+				MaxSessionBytes: 1000,
+				OnWarning:       warns.add,
+			})
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Checkpoints = cp })
+			const sess = "closed-session"
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", strings.Repeat("A", 400))
+			writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
+			tc.damage(t, filepath.Join(cp.Dir(), sess, "1"))
 
-	if got := cp.TurnFileCount(sess, 2); got != 1 {
-		t.Errorf("turn 2 file count = %d, want 1", got)
-	}
-	if got := warns.text(); strings.Contains(got, "evicted") || strings.Contains(got, "skipped snapshotting b.txt") {
-		t.Errorf("warnings = %q, want the new snapshot stored without eviction", got)
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "b.txt", strings.Repeat("B", 400))
+			writeInTurn(t, reg, sess, 2, "b.txt", "v2\n")
+
+			if got := cp.TurnFileCount(sess, 2); got != 1 {
+				t.Errorf("turn 2 file count = %d, want 1", got)
+			}
+			if got := warns.text(); strings.Contains(got, "evicted") || strings.Contains(got, "skipped snapshotting b.txt") {
+				t.Errorf("warnings = %q, want the new snapshot stored without eviction", got)
+			}
+			plan, err := reg.PlanRestore(sess, 2)
+			if err != nil {
+				t.Fatalf("PlanRestore: %v", err)
+			}
+			if reason := unreachableReasons(plan.Files)["b.txt"]; reason != "" {
+				t.Errorf("b.txt = %q, want the new snapshot still restorable", reason)
+			}
+		})
 	}
 }
 

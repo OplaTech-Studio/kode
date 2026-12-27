@@ -316,6 +316,8 @@ func TestRewindAcceptsAManifestItDidNotWrite(t *testing.T) {
 		map[string]any{"rel_path": absInside, "pre_state": "present"},
 		map[string]any{"rel_path": "ghost.txt", "pre_state": "weird"},
 		map[string]any{"rel_path": "noblob.txt", "pre_state": "present", "blob_file": "notes.txt"},
+		// A name with a NUL byte is not a file of the workspace.
+		map[string]any{"rel_path": "bad\x00name.txt", "pre_state": "absent"},
 	)
 	edited, err := json.Marshal(manifest)
 	if err != nil {
@@ -566,6 +568,47 @@ func TestRewindStillRestoresWhenTheStoreIsGoneOrDamaged(t *testing.T) {
 			}
 			if got, rErr := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.txt")); rErr != nil || string(got) != "v0\n" {
 				t.Errorf("a.txt = %q, %v, want the bytes from before the turn", got, rErr)
+			}
+		})
+	}
+}
+
+// A rewind whose plan does not name a turn or session the store can address
+// still puts the workspace back, and clears no checkpoint it did not plan for.
+func TestRewindWithAnUnusablePlanKeepsTheCheckpoints(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		change func(plan *tools.RestorePlan)
+	}{
+		{"the plan names no turn", func(plan *tools.RestorePlan) { plan.FromTurn = 0 }},
+		{"the plan names a session the store cannot address", func(plan *tools.RestorePlan) { plan.SessionID = "bad name" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, reg, cp := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", "v0\n")
+			const sess = "odd-plan"
+			writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
+			plan, err := reg.PlanRestore(sess, 1)
+			if err != nil || plan.RestorableCount() != 1 {
+				t.Fatalf("PlanRestore = %+v, %v, want one restorable file", plan.Files, err)
+			}
+			tc.change(&plan)
+
+			out, err := reg.ExecuteRestore(t.Context(), plan, false)
+			if err != nil {
+				t.Fatalf("ExecuteRestore: %v", err)
+			}
+			if !slices.Equal(out.Restored, []string{"a.txt"}) || len(out.Skipped) != 0 {
+				t.Errorf("outcome = %+v, want a.txt restored", out)
+			}
+			if got, rErr := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.txt")); rErr != nil || string(got) != "v0\n" {
+				t.Errorf("a.txt = %q, %v, want the bytes from before the turn", got, rErr)
+			}
+			if got, want := cp.TurnCounts(sess), map[int]int{1: 1}; !equalCounts(got, want) {
+				t.Errorf("TurnCounts after the restore = %v, want %v: the plan cleared checkpoints it does not address", got, want)
 			}
 		})
 	}
