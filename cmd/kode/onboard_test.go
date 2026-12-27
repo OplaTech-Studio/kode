@@ -27,6 +27,7 @@ func waitForLockedBuf(t *testing.T, buf *lockedTestBuf, substr string) {
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Contains(buf.String(), substr) {
+			time.Sleep(50 * time.Millisecond) // keys that come before a dialog is painted are dropped
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
