@@ -429,8 +429,12 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 	}
 	// Outside the home directory no ~ form is given.
 	outside := t.TempDir()
-	if o := capture(outside); !strings.Contains(o, "Working directory: "+outside+"\n") {
+	if o := capture(outside); !strings.Contains(o, "Working directory: "+outside+"\nGit repository: none\n") {
 		t.Errorf("working directory outside home:\n%s", o)
+	}
+	mustMkdir(t, filepath.Join(outside, ".git"))
+	if o := capture(outside); strings.Contains(o, "repository") {
+		t.Errorf("a repository is said to be none:\n%s", o)
 	}
 }
 

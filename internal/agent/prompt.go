@@ -205,7 +205,8 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 // environmentSection tells the model where it runs, so it does not guess
 // paths. It holds only what is fixed for the session (no clock, no git state),
 // keeping the prefix byte-identical across turns. The shell is the one that
-// runs commands, whatever the user's login shell is.
+// runs commands, whatever the user's login shell is. That there is no repository
+// is said because models begin with git status.
 func environmentSection(workDir, home string, addedDirs []string) string {
 	if workDir == "" {
 		return ""
@@ -214,6 +215,9 @@ func environmentSection(workDir, home string, addedDirs []string) string {
 	b.WriteString("<environment>\nWorking directory: " + workDir)
 	if t := tildePath(workDir, home); t != "" {
 		b.WriteString(" (" + t + ")")
+	}
+	if _, err := os.Lstat(filepath.Join(workDir, ".git")); err != nil {
+		b.WriteString("\nGit repository: none")
 	}
 	if home != "" {
 		b.WriteString("\nHome directory: " + home + " (~)")
