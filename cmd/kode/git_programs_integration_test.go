@@ -193,7 +193,7 @@ func TestIntegrationGitFetchesNothing(t *testing.T) {
 	log := programLog{t, t.TempDir()}
 	blob := strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD:README.md"))
 	gitDir := strings.TrimSpace(r.git(r.repo, "rev-parse", "--absolute-git-dir"))
-	if err := os.Rename(filepath.Join(gitDir, "objects", blob[:2]), filepath.Join(log.dir, "gone")); err != nil {
+	if err := os.Rename(filepath.Join(gitDir, "objects", blob[:2], blob[2:]), filepath.Join(log.dir, "gone")); err != nil {
 		t.Fatal(err)
 	}
 	for key, value := range map[string]string{
