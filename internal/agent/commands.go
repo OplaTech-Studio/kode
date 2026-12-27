@@ -17,6 +17,7 @@ type cmdSpec struct {
 	// of grep is; none of them when one of the options textIn gives that text.
 	texts  int
 	textIn string
+	noDirs bool // an operand may not be a directory, where the command would follow links
 }
 
 // editCmds run without asking in acceptEdits mode when every operand is a

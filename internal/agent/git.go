@@ -61,7 +61,7 @@ var gitReadOnlySubs = map[string]cmdSpec{
 	"branch": {opts: gitOpts("arv", "all", "remotes", "verbose", "show-current", "list", "no-color", "color::",
 		"contains::", "merged::", "no-merged::"), noOperands: true},
 	"remote": {opts: gitOpts("v", "verbose"), noOperands: true},
-	"tag":    {opts: gitOpts("n::", "list", "sort:", "contains::", "merged::", "no-merged::", "column::", "no-column"), noOperands: true},
+	"tag":    {opts: gitOpts("ln::", "list", "sort:", "contains::", "merged::", "no-merged::", "column::", "no-column"), noOperands: true},
 	"blame": {opts: gitOpts("bceflMnpstw"+"L:C::", "porcelain", "line-porcelain", "show-email", "show-name", "show-number",
 		"date:", "abbrev::", "root")},
 	"describe": {opts: gitOpts("", "all", "tags", "always", "long", "dirty::", "broken::", "abbrev::", "exact-match", "first-parent", "match:")},

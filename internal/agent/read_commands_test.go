@@ -30,7 +30,7 @@ func TestReadingCommandsRunWithoutAQuestion(t *testing.T) {
 		"sed -n '1,20p' main.go", "sed -n 5p main.go", "sed -n '/^func a/,/^}/p' main.go", "sed 's/a/b/g' a.txt", "sed -n -e 1p -e '$p' a.txt", `sed -n '/[a-z]\/x/p;3q' a.txt`,
 		`echo "hi there"`, "echo ---; ls", `printf '%s\n' hi`, "test -f a.txt && echo yes", "[ -d sub ] && ls sub", "[ ! -f a.txt ]", "du -sh .", "stat a.txt", "file a.txt", "tree -L 2", "id", "date +%s",
 		"basename sub/c.go .go", "dirname /etc/x", "realpath .", "readlink -f a.txt", "node --version", "python3 --version", "go list ./...", "go list -m -json all", "go doc -all fmt.Println",
-		"git grep -n x", "git blame -L 1,5 a.txt", "git remote -v", "git tag", "git describe --tags --always", "git ls-tree -r HEAD --name-only",
+		"git grep -n x", "git blame -L 1,5 a.txt", "git remote -v", "git tag -l", "git describe --tags --always", "git ls-tree -r HEAD --name-only",
 	))
 	runShellCases(t, f, ask(
 		// They write.
@@ -38,9 +38,10 @@ func TestReadingCommandsRunWithoutAQuestion(t *testing.T) {
 		"tree -o out", "file -C -m a.txt", "find . -fprint out", "git tag v1", "git remote add x y", `printf -v x hi`, "echo hi > a.txt", "date 0101", "go list -mod=mod ./...",
 		// They start a program.
 		"rg --pre ./x.sh a", "rg --hostname-bin=./x a", "sort --compress-program=./x a.txt", "sort --comp ./x a.txt", "find . -exec id +", "diff -l a.txt b.txt", "git grep -Oless x", "sed '1e id' a.txt", "go list -toolexec=x ./...", "go vet ./...",
+		"yarn --version", "cargo --version", "node --version x",
 		"awk 'BEGIN{system(1)}' a.txt",
 		// They read elsewhere.
-		"grep x o/secret.txt", "grep -rn x ~", "grep -f a.txt b.txt", "grep -R x .", "grep -e x o/secret.txt", "grep --regexp=x o/secret.txt", "rg x {wt}/o", "rg -L x", "find {wt}/o", "find -L .", "find . -newer a.txt",
+		"grep x o/secret.txt", "grep -rn x ~", "grep -f a.txt b.txt", "grep -R x .", "grep -e x o/secret.txt", "grep --regexp=x o/secret.txt", "rg x {wt}/o", "rg --files {wt}/o", `jq -n 'import "s" as $s {search: "/etc"}; $s'`, `jq 'include "s" {search:"/etc"}; .' a.txt`, "diff sub .", "cd sub; diff ../o ../sub", "rg -L x", "find {wt}/o", "find -L .", "find . -newer a.txt",
 		"find . -files0-from a.txt", "sort --files0-from=a.txt", "diff a.txt o/secret.txt", "diff -r sub linkdir-target", "jq . o/secret.txt", "jq -f a.txt b.txt", "sed -n p o/secret.txt", "sed -n 'r x' a.txt", "test -f ~/.ssh/id_rsa",
 		"wc -l ../*", "cat o/*.txt", "git blame o/secret.txt", "git grep x -- {wt}/o",
 		// kode cannot tell what they are.

@@ -51,7 +51,7 @@ var readOnlyCmds = map[string]cmdSpec{
 		"after-context:", "before-context:", "context:", "max-count:", "max-depth:", "max-columns:", "glob:", "iglob:",
 		"type:", "type-not:", "files", "hidden", "no-ignore", "no-ignore-vcs", "multiline", "multiline-dotall", "pcre2", "replace:",
 		"sort:", "sortr:", "stats", "trim", "json", "color:", "quiet", "no-messages", "text", "unrestricted"),
-		texts: 1, textIn: patternOpts},
+		texts: 1, textIn: patternOpts + " --files"},
 
 	"sort": {opts: withDanger(opts("bdfghiMnRrsuVcz"+"k:t:", "reverse", "numeric-sort", "unique", "key:", "field-separator:", "version-sort",
 		"human-numeric-sort", "ignore-case", "stable", "check::"), "output", "compress-program", "files0-from", "temporary-directory", "random-source")},
@@ -64,7 +64,7 @@ var readOnlyCmds = map[string]cmdSpec{
 	"jq": {opts: opts("cenrjsSCMa", "compact-output", "raw-output", "null-input", "slurp", "sort-keys", "exit-status",
 		"join-output", "raw-input", "tab"), texts: 1},
 	"diff": {opts: opts("abBdeEiNpqstTuwy"+"C:U:W:", "brief", "unified::", "context::", "ignore-all-space", "ignore-space-change",
-		"ignore-blank-lines", "ignore-case", "side-by-side", "color::", "text", "report-identical-files", "width:")},
+		"ignore-blank-lines", "ignore-case", "side-by-side", "color::", "text", "report-identical-files", "width:"), noDirs: true},
 	"cmp": {opts: opts("bls", "print-bytes", "verbose", "quiet", "silent")},
 	"du": {opts: opts("achHkmsx0"+"d:", "all", "total", "human-readable", "summarize", "max-depth:", "apparent-size", "bytes",
 		"one-file-system")},
@@ -86,12 +86,12 @@ func withDanger(s optSpec, long ...string) optSpec {
 }
 
 // versionCmds are tools that are often asked for their version, which is all
-// they do then.
+// they do then. Not among them are those that let a repository name the program
+// that answers, as cargo, yarn and dotnet do.
 var versionCmds = map[string]bool{
-	"node": true, "npm": true, "yarn": true, "pnpm": true, "bun": true, "deno": true, "python": true, "python3": true,
-	"pip": true, "pip3": true, "uv": true, "ruby": true, "java": true, "javac": true, "cargo": true, "rustc": true,
-	"gcc": true, "clang": true, "cmake": true, "make": true,
-	"tsc": true, "rg": true, "jq": true, "php": true, "perl": true, "swift": true, "dotnet": true,
+	"node": true, "npm": true, "bun": true, "deno": true, "python": true, "python3": true, "pip": true, "pip3": true,
+	"ruby": true, "java": true, "javac": true, "php": true, "perl": true, "gcc": true, "clang": true, "cmake": true, "make": true,
+	"rg": true, "jq": true,
 }
 
 // shellOwn are commands that zsh runs itself, and in a way of its own: its echo
@@ -156,6 +156,10 @@ func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
 			return 0, false
 		}
 		args = args[:len(args)-1]
+	case "jq": // a filter may load a file from any directory
+		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "import") || strings.Contains(a, "include") }) {
+			return 0, false
+		}
 	case "date":
 		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "+") {
 			args = args[:n-1] // how to write it
@@ -184,6 +188,11 @@ func (e *evaluation) specOK(spec cmdSpec, args []string) (int, bool) {
 		operands = operands[min(spec.texts, len(operands)):]
 	}
 	words := append(operands, paths...)
+	if spec.noDirs && slices.ContainsFunc(operands, func(o string) bool {
+		return !e.paths.everywhere(o, func(p string) bool { return !isDir(e.paths.landsAt(p)) })
+	}) {
+		return 0, false
+	}
 	return len(words), e.paths.allReadable(words)
 }
 
