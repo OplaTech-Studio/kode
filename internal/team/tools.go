@@ -491,5 +491,8 @@ func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, err
 	if err != nil {
 		return "", err
 	}
+	if strings.Contains(result, " /worktrees ") {
+		result += ". The commands are for the user: neither you nor your commands can open that worktree any more"
+	}
 	return strings.TrimSpace("the team has ended. " + result), nil
 }

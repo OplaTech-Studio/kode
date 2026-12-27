@@ -349,7 +349,9 @@ func (h *teamHost) Over(ctx context.Context) string {
 		return "the team changed no files"
 	}
 	name := filepath.Base(dir)
-	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, /worktrees apply %s puts it into your checkout", name, name, name)
+	apply := "/worktrees apply " + name
+	h.app.nextCommand.Store(&apply)
+	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, %s puts it into your checkout", name, name, apply)
 }
 
 // suspend lets go of the worktrees for the next process, and takes the members

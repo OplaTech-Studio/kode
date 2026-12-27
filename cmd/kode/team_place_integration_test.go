@@ -566,7 +566,11 @@ func TestATeamGoesOnInTheNextProcess(t *testing.T) {
 			t.Errorf("%s leaves: %v", name, err)
 		}
 	}
-	if said := h.Over(t.Context()); !strings.Contains(said, "what the team changed is in the worktree team-x1-result") {
+	said := h.Over(t.Context())
+	if next := h.app.nextCommand.Load(); next == nil || *next != "/worktrees apply team-x1-result" {
+		t.Errorf("the user is offered %v", next)
+	}
+	if !strings.Contains(said, "what the team changed is in the worktree team-x1-result") {
 		t.Errorf("at the end the user is told %q", said)
 	}
 	if got := r.read(result, "api/a.txt") + r.read(result, "stray.txt"); got != "by both\n(none)" || !strings.Contains(out.String(), "stray.txt") {

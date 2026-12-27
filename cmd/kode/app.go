@@ -161,6 +161,7 @@ type app struct {
 	wake         *backgroundWake            // nil without a session that can be woken
 	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
 	goalWaits    atomic.Bool                // a /goal goes on after a turn that broke off
+	nextCommand  atomic.Pointer[string]     // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	// openBoard shows the board of a kind over the conversation, and reports

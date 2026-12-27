@@ -42,6 +42,11 @@ func (s *suggester) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
 		s.told = true
 		s.editor.SetNotice("suggested messages are paused, as the model gives none · /config sets them again")
 	}
+	if next := s.app.nextCommand.Load(); next != nil && s.mode != config.SuggestionsOff && s.screen {
+		s.app.nextCommand.Store(nil)
+		s.editor.Suggest(ctx, func(context.Context) string { return *next })
+		return
+	}
 	if !s.wanted(outcome) {
 		return
 	}
