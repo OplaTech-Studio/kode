@@ -469,7 +469,7 @@ func executeInteractiveChatTurn(
 // turnHooks are what the turn reports to the terminal: tool lines, the
 // streaming answer, its usage and the messages the user sends into the turn.
 func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentNow, streams *turnStreams) agent.TurnHooks {
-	hooks := activityHooks(r.activity, "")
+	hooks := activityHooks(r.activity)
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
 		if r.blocks.enter(blockTools) {

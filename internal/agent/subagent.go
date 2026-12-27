@@ -622,9 +622,10 @@ func (r *childReport) tell(kind SubagentEventKind, text string) {
 // on its own goroutine before the turn returns, so r needs no lock.
 func (r *childReport) hooks(progress TurnHooks) TurnHooks {
 	return TurnHooks{
-		OnToolStart:    progress.OnToolStart,
-		OnToolDone:     progress.OnToolDone,
-		OnBudgetAction: progress.OnBudgetAction,
+		OnToolStart: progress.OnToolStart,
+		OnToolDone:  progress.OnToolDone,
+		// In its own view: between the lines of the conversation it said nothing of whose it was.
+		OnBudgetAction: func(act BudgetAction) { r.tell(SubagentSaid, act.Summary) },
 		OnUsage: func(u llm.TokenUsage, costUSD float64) {
 			r.total += max(0, u.InputTokens) + max(0, u.OutputTokens)
 			r.tell(SubagentProgress, "")

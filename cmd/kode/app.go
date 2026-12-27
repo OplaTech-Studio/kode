@@ -692,9 +692,7 @@ func (a *app) confirmSubagentHookAsk(approver tools.Approver) func(context.Conte
 const compactingLine = "Compacting the conversation…"
 
 // activityHooks reports tool progress and budget actions through activity.
-// budgetTag prefixes budget lines; sub-agents pass a tag because a
-// BudgetAction does not name its agent.
-func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
+func activityHooks(activity *ui.Activity) agent.TurnHooks {
 	call := func(ev agent.ToolEvent) ui.ToolCall {
 		label := ev.Summary
 		if strings.TrimSpace(label) == "" {
@@ -723,7 +721,7 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 		OnCompacting: func() { activity.Detail(compactingLine) },
 		OnBudgetAction: func(act agent.BudgetAction) {
 			if act.Summary != "" {
-				activity.Info(budgetTag + act.Summary)
+				activity.Info(act.Summary)
 			}
 		},
 		OnSubagent: func(ev agent.SubagentEvent) {

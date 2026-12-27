@@ -322,7 +322,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		})
 		instance.Tools.WakesOnEnd()
 	}
-	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity, "[sub-agent] ")); err != nil {
+	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity)); err != nil {
 		return err
 	}
 	r.active = newActiveSession()

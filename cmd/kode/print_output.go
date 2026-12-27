@@ -782,7 +782,7 @@ func runStructuredOneShotPrint(
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
 
-	hooks := activityHooks(run.activity, "")
+	hooks := activityHooks(run.activity)
 	var deltas *assistantDeltaStream
 	var orderer *streamToolOrderer
 
