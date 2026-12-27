@@ -131,7 +131,7 @@ func TestASessionWithMemoryZone(t *testing.T) {
 	k := startKode(t, home, r.repo)
 	k.sees("memory: connected to " + strings.TrimPrefix(server.URL, "http://") + " · 1 fact about this project")
 	k.say("how do we pay at the checkout?")
-	k.sees("Upload this repository's source code?")
+	k.sees("Share the code and the conversations of this repository?")
 	z.has(t, "the fact that was learned here", func() bool {
 		return slices.ContainsFunc(z.facts, func(f map[string]any) bool { return f["subject"] == "webhook" && f["object"] == "five times" })
 	})

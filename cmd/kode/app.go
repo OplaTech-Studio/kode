@@ -471,7 +471,7 @@ func (a *app) Close() error {
 	a.remoteMu.Unlock()
 	if rs != nil {
 		if a.remoteApprover != nil { // someone was here, who may go on elsewhere
-			ctx, cancel := context.WithTimeout(context.Background(), leaveTimeout)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(a.remoteCtx), leaveTimeout)
 			rs.Leave(ctx)
 			cancel()
 		}
