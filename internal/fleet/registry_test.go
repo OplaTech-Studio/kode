@@ -444,6 +444,19 @@ func TestNoMessageGoesToAProcessThatEnds(t *testing.T) {
 	if ok, err := stores[0].Rest(t.Context(), "s0"); ok || err != nil {
 		t.Errorf("a pinned session rests: %v, %v", ok, err)
 	}
+
+	// The process took one after it had looked whether it is idle.
+	addSession(t, stores[0], "b1", "one", "do it")
+	takeAll(t, stores[0], "b1", 0)
+	if ok, err := stores[0].Rest(t.Context(), "b1"); ok || err != nil {
+		t.Errorf("a session rests while it works on a message: %v, %v", ok, err)
+	}
+	if err := stores[0].Settle(t.Context(), "b1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := stores[0].Rest(t.Context(), "b1"); !ok || err != nil {
+		t.Errorf("a session does not rest although all is done: %v, %v", ok, err)
+	}
 }
 
 func TestAQuestionIsAnsweredOnce(t *testing.T) {
