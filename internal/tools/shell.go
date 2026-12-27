@@ -244,13 +244,53 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 
 	spec.KeepEnds = true
 	before := t.state.shownFiles(cmdStr)
+	rewritten := t.state.rewritten(ac, cmdStr)
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), policy), hidden)
 	out.Content += t.state.countAsRead(ctx, ac, cmdStr, out.Content, before)
+	rewritten()
 	return out, nil
+}
+
+// inPlace matches a command that writes into files it names: sed -i, gofmt -w,
+// a script with open(...).write, a redirection.
+var inPlace = regexp.MustCompile(`\s-[iw]\b|\s--(?:write|fix|in-place)\b|\bwrite|[^0-9&]>`)
+
+// rewritten returns what to call after command has run: the files that the agent
+// knew and that its own command names and changes are still known to it, so it need
+// not read them again, or send a whole file twice. A file that somebody else has
+// changed before is not known, and stays so.
+func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
+	var known []changeTarget
+	digest := func(f changeTarget) (sum [sha256.Size]byte, ok bool) {
+		data, _, exists, bad := s.readUnderPathLock(f.relPath, f.trackerKey)
+		return sha256Bytes(data), exists && bad == nil
+	}
+	if inPlace.MatchString(command) {
+		for key := range ac.ReadTracker.Snapshot() {
+			if !strings.Contains(command, filepath.Base(key)) {
+				continue
+			}
+			rel, key, denied := s.resolveWritableRelPath(key)
+			f := changeTarget{relPath: rel, trackerKey: key}
+			if denied != nil {
+				continue
+			}
+			if sum, ok := digest(f); ok && ac.ReadTracker.Matches(key, sum) {
+				known = append(known, f)
+			}
+		}
+	}
+	return func() {
+		for _, f := range known {
+			if sum, ok := digest(f); ok {
+				ac.ReadTracker.Record(f.trackerKey, sum)
+			}
+		}
+	}
 }
 
 // place is what grep, nl and cat -n put before a line.

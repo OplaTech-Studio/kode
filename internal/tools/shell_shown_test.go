@@ -73,6 +73,60 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	}
 }
 
+// A file that the agent knew stays known when its own command rewrites it; what
+// another program changes meanwhile, or changed before, is to be read again.
+func TestAFileRewrittenByAnOwnCommandStaysKnown(t *testing.T) {
+	const text = "package a\n\nvar one = 1\n"
+	for _, tc := range []struct {
+		name, command string
+		changedBefore bool
+		refused       bool
+	}{
+		{name: "sed", command: "sed -i '' 's/two/2/' sub/a.go"},
+		{name: "a formatter, then the tests", command: "gofmt -w sub/a.go && go test ./sub"},
+		{name: "a script", command: "python3 - <<'EOF'\np=open('a.go').read()\nopen('a.go','w').write(p)\nEOF"},
+		{name: "a redirection", command: "echo '// end' >> sub/a.go"},
+		{name: "a command that only reads", command: "go vet sub/a.go 2>&1", refused: true},
+		{name: "another file", command: "gofmt -w sub/b.go", refused: true},
+		{name: "changed by somebody before", command: "gofmt -w sub/a.go", changedBefore: true, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
+			file := filepath.Join(env.ws.WorktreeRoot, "sub", "a.go")
+			write := func(s string) {
+				t.Helper()
+				if err := os.WriteFile(file, []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(text)
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					write(text + "var two = 2\n")
+					return procgroup.Result{}, nil
+				}
+			})
+			if out := readFile(t, reg, map[string]any{"path": "sub/a.go"}); out.IsError {
+				t.Fatalf("read_file: %+v", out)
+			}
+			if tc.changedBefore {
+				write(text + "var three = 3\n")
+			}
+			if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command})); err != nil || out.IsError {
+				t.Fatalf("bash: %+v %v", out, err)
+			}
+			out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "sub/a.go", "content": "package a\n"}))
+			if err != nil || out.IsError != tc.refused {
+				t.Errorf("write refused = %v, want %v: %+v %v", out.IsError, tc.refused, out, err)
+			}
+		})
+	}
+}
+
 // What a tool prints about a place that the sandbox closes does not say what to do.
 func TestClosedPlacesAreExplained(t *testing.T) {
 	for _, tc := range []struct {
