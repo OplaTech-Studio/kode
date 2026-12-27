@@ -301,6 +301,30 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	}
 }
 
+// Nothing moved for minutes while the model wrote a long file.
+func TestActivityShowsWhatTheModelWrites(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	a := NewActivity(NewRenderer(&out, NewStyles(true)), true, func() int { return 80 })
+	line := func() string { a.mu.Lock(); defer a.mu.Unlock(); _, l, _ := a.zoneLocked(); return l }
+	a.Thinking(2)
+	a.Streaming()
+	for tool, want := range map[string]string{
+		"write_file": "Writing a file… 12 KB", "artifact_write": "Writing a document… 12 KB", "bash": "Writing a command… 12 KB",
+		"task": "Writing a task for a sub-agent… 12 KB", "mcp__x__y": "Writing a call of mcp__x__y… 12 KB",
+	} {
+		a.Writing(tool, 12<<10+5)
+		if got := line(); !strings.Contains(got, want) || !strings.Contains(got, "step 2") {
+			t.Errorf("line = %q, want %q", got, want)
+		}
+	}
+	a.Start(ToolCall{Agent: "main", Label: "write_file a.go", Step: 2, Count: 1})
+	if got := line(); strings.Contains(got, "KB") || !strings.Contains(got, "a.go") {
+		t.Errorf("line of the call itself = %q", got)
+	}
+	a.Finish()
+}
+
 func TestActivityDetailReplacesRunningLabelUntilDone(t *testing.T) {
 	t.Parallel()
 

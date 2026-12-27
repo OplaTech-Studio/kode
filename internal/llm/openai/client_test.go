@@ -65,6 +65,7 @@ func TestStreamChatAssemblesTextReasoningToolCallsAndUsage(t *testing.T) {
 	})
 
 	var streamedText strings.Builder
+	var written []string
 	var streamedReasoning strings.Builder
 
 	resp, err := client.StreamChat(context.Background(), llm.ChatRequest{
@@ -86,6 +87,9 @@ func TestStreamChatAssemblesTextReasoningToolCallsAndUsage(t *testing.T) {
 	}, func(ev llm.StreamEvent) error {
 		streamedText.WriteString(ev.TextDelta)
 		streamedReasoning.WriteString(ev.ReasoningDelta)
+		if ev.ToolName != "" {
+			written = append(written, fmt.Sprint(ev.ToolName, " ", ev.ToolBytes))
+		}
 		return nil
 	})
 	if err != nil {
@@ -115,6 +119,9 @@ func TestStreamChatAssemblesTextReasoningToolCallsAndUsage(t *testing.T) {
 	}
 	if streamedReasoning.String() != "think-1 think-2" || resp.Message.ReasoningContent != "think-1 think-2" {
 		t.Errorf("reasoning = %q", resp.Message.ReasoningContent)
+	}
+	if !slices.Equal(written, []string{"read_file 8", "read_file 18"}) {
+		t.Errorf("while the call was written: %q", written)
 	}
 	if len(resp.Message.ToolCalls) != 1 {
 		t.Fatalf("ToolCalls = %+v", resp.Message.ToolCalls)

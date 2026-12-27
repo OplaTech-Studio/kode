@@ -109,6 +109,10 @@ func ImageMediaType(data []byte) string {
 type StreamEvent struct {
 	TextDelta      string
 	ReasoningDelta string
+	// ToolName is set while the model writes a call of that tool, and ToolBytes is
+	// how much of its arguments has come. A long file takes minutes.
+	ToolName  string
+	ToolBytes int
 }
 
 // TokenUsage holds normalized token and optional gateway-reported cost metrics.

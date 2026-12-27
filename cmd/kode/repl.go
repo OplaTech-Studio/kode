@@ -441,7 +441,7 @@ func executeInteractiveChatTurn(
 			r.editor.Ring()
 		}
 	}()
-	streams := &turnStreams{renderer: r.renderer}
+	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
@@ -531,6 +531,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 // retry notice share it and each new answer starts a new stream.
 type turnStreams struct {
 	renderer *ui.Renderer
+	activity *ui.Activity
 	mu       sync.Mutex
 	active   *ui.StreamSession
 }
@@ -562,8 +563,17 @@ func (s *turnStreams) flush() error {
 	return nil
 }
 
-// writeDelta writes a piece of the answer as it streams in.
+// writeDelta writes a piece of the answer as it streams in. Of a tool call it says
+// how much has come once that is more than a moment's work.
 func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
+	if ev.ToolName != "" {
+		if ev.ToolBytes < 1<<10 {
+			return nil
+		}
+		err := s.flush()
+		s.activity.Writing(ev.ToolName, ev.ToolBytes)
+		return err
+	}
 	stream := s.ensure()
 	if ev.ReasoningDelta != "" {
 		if err := stream.WriteReasoning(ev.ReasoningDelta); err != nil {

@@ -212,6 +212,9 @@ func (a *Activity) Start(c ToolCall) {
 		return
 	}
 	a.beginLocked()
+	if a.phase != phaseTools {
+		a.detail = "" // it was about the answer that asked for c
+	}
 	a.running[key] = runningCall{label: toolHead(c.Agent, c.Label), started: a.now()}
 	a.noteTurn(a.running[key].label, true)
 	a.setPhaseLocked(phaseTools)
@@ -267,6 +270,36 @@ func (a *Activity) Detail(text string) {
 	}
 	a.detail = text
 	a.noteTurn(text, false)
+}
+
+// Writing shows that the model writes a long call of tool, n bytes so far: a file or
+// a plan takes minutes, and nothing else moves until it is whole.
+func (a *Activity) Writing(tool string, n int) {
+	what := "a call of " + tool
+	switch tool {
+	case "write_file", "edit_file":
+		what = "a file"
+	case "artifact_write":
+		what = "a document"
+	case "bash":
+		what = "a command"
+	case "task":
+		what = "a task for a sub-agent"
+	}
+	text := fmt.Sprintf("Writing %s… %d KB", what, n>>10)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.detail == text {
+		return
+	}
+	a.beginLocked()
+	a.detail = text
+	a.noteTurn(text, false)
+	if a.phase != phaseThinking {
+		a.setPhaseLocked(phaseThinking)
+		a.clearLocked()
+		a.drawLocked()
+	}
 }
 
 // Done records c's result and prints every done entry whose earlier calls in

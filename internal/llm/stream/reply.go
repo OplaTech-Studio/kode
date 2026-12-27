@@ -91,7 +91,11 @@ func (r *Reply) AddToolCall(d ToolCallDelta) error {
 		r.FinishReason, r.State = "length", nil
 		return errLoops
 	}
-	return err
+	if err != nil || r.onEvent == nil {
+		return err
+	}
+	call := r.toolCalls.latest[d.Index]
+	return r.onEvent(llm.StreamEvent{ToolName: call.name, ToolBytes: call.args.Len()})
 }
 
 // Grow counts n bytes that the answer keeps. Each frame has its own cap; this
