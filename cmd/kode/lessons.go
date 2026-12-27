@@ -9,11 +9,12 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 const (
-	lessonsHead = "Found out while working here, by kode itself (/memory changes it):"
-	maxLessons  = 12
+	lessonMark = "- (kode) " // begins each note of its own in MEMORY.md
+	maxLessons = 12
 
 	// Short work finds out nothing that is worth a line in every session after it.
 	lessonCalls    = 25
@@ -68,13 +69,12 @@ func (l *learner) learn(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	_, known, _ := splitLessons(strings.Split(text, "\n"))
-	add, gone, err := l.loop.Lessons(ctx, known)
+	add, gone, err := l.loop.Lessons(ctx, lessonsIn(strings.Split(text, "\n")))
 	if err != nil || len(add)+len(gone) == 0 {
 		return // it was worth one try
 	}
 	for i := range add {
-		add[i] = scrubSecretsOnly(add[i])
+		add[i] = memory.PinnedLine(scrubSecretsOnly(add[i]))
 	}
 	if _, err := l.app.PinnedMemory.Update(func(lines []string) []string { return withLessons(lines, add, gone) }); err != nil {
 		l.app.warnOnce("not noted for the next session: " + err.Error())
@@ -90,29 +90,33 @@ func (l *learner) learn(ctx context.Context) {
 	l.app.activity.Beside(strings.Join(said, "\n"))
 }
 
-// splitLessons finds the lessons in the lines of MEMORY.md, without their dash.
-func splitLessons(lines []string) (before, lessons, after []string) {
-	at := slices.Index(lines, lessonsHead)
-	if at < 0 {
-		return lines, nil, nil
+// lessonsIn are the notes of kode among the lines of MEMORY.md, without their mark.
+// Every other line belongs to the user or to a fact that was pinned.
+func lessonsIn(lines []string) (lessons []string) {
+	for _, line := range lines {
+		if text, ok := strings.CutPrefix(line, lessonMark); ok {
+			lessons = append(lessons, text)
+		}
 	}
-	end := at + 1
-	for ; end < len(lines) && strings.HasPrefix(lines[end], "- "); end++ {
-		lessons = append(lessons, lines[end][2:])
-	}
-	return lines[:at], lessons, lines[end:]
+	return lessons
 }
 
-// withLessons is lines with add in the list and without gone. The oldest make room.
+// withLessons is lines with the notes add, each once, and without gone. The oldest
+// notes make room.
 func withLessons(lines, add, gone []string) []string {
-	before, lessons, after := splitLessons(lines)
-	lessons = slices.DeleteFunc(append(lessons, add...), func(l string) bool { return slices.Contains(gone, l) })
-	out := slices.Clone(before)
-	if len(lessons) > 0 {
-		out = append(out, lessonsHead)
+	lines = slices.Clone(lines)
+	for _, text := range add {
+		if line := lessonMark + text; !slices.Contains(lines, line) {
+			lines = append(lines, line)
+		}
 	}
-	for _, l := range lessons[max(0, len(lessons)-maxLessons):] {
-		out = append(out, "- "+l)
-	}
-	return append(out, after...)
+	over := len(lessonsIn(lines)) - maxLessons
+	return slices.DeleteFunc(lines, func(line string) bool {
+		text, ok := strings.CutPrefix(line, lessonMark)
+		if !ok {
+			return false
+		}
+		over--
+		return over >= 0 || slices.Contains(gone, text)
+	})
 }

@@ -1000,10 +1000,15 @@ var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comme
 // type. The text may quote files and other people, so it cannot end the block or
 // begin another one.
 func ContextBlock(tag, text string) string {
+	return "<" + tag + ">\n" + EscapeContext(text) + "\n</" + tag + ">"
+}
+
+// EscapeContext is text as it stands in such a block.
+func EscapeContext(text string) string {
 	for _, name := range contextTags {
 		text = textutil.EscapeTag(text, name)
 	}
-	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
+	return text
 }
 
 // StripContextBlocks removes those blocks from a user message.

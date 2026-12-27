@@ -68,8 +68,10 @@ func without(lines, others []string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return slices.Contains(others, l) })
 }
 
+// userMemoryLines are the lines of text as they stand in the history: one that names a
+// tag of kode is written another way there.
 func userMemoryLines(text string) (lines []string) {
-	for l := range strings.SplitSeq(text, "\n") {
+	for l := range strings.SplitSeq(ui.EscapeContext(text), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			lines = append(lines, l)
 		}

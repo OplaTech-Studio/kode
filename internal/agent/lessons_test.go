@@ -19,6 +19,7 @@ func TestLessonsTakesOnlyShortLinesOfTheFormAskedFor(t *testing.T) {
 	}{
 		"none":       {"NONE", "stop", nil, nil},
 		"both":       {"+ use `make test`\n- python3 is missing\n", "stop", []string{"use `make test`"}, []string{"python3 is missing"}},
+		"twice":      {"+ a\n+ a", "stop", []string{"a"}, nil},
 		"known":      {"+ python3 is missing\n- never noted", "stop", nil, nil},
 		"chatter":    {"Here they are:\n\n+ a\n* b\n+\n+ " + long + "\n+ bad\x1b[31m", "stop", []string{"a"}, nil},
 		"too many":   {"+ a\n+ b\n+ c\n+ d\n+ e", "stop", []string{"a", "b", "c", "d"}, nil},

@@ -18,26 +18,24 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
-func TestLessonsAreAListOfTheirOwnInMemory(t *testing.T) {
+// What the user or a fact has pinned stays, also between the notes and after them. It
+// was taken for a note there, and pushed out by later ones.
+func TestTheNotesOfKodeLeaveTheOtherLinesOfMemoryAlone(t *testing.T) {
 	t.Parallel()
-	mine := []string{"- [api] uses_db postgres", "# heading"}
-	lines := withLessons(mine, []string{"a", "b"}, nil)
-	if want := []string{mine[0], mine[1], lessonsHead, "- a", "- b"}; !slices.Equal(lines, want) {
-		t.Fatalf("got %q", lines)
-	}
-	lines = withLessons(append(lines, "", "- pinned later"), []string{"c"}, []string{"a"})
-	if want := []string{mine[0], mine[1], lessonsHead, "- b", "- c", "", "- pinned later"}; !slices.Equal(lines, want) {
+	lines := withLessons([]string{"- [api] uses_db postgres"}, []string{"a", "b", "a"}, nil)
+	lines = append(lines, "- pinned later")
+	lines = withLessons(lines, []string{"b", "c"}, []string{"a", "pinned later"}) // as a second window that found out b too
+	if want := []string{"- [api] uses_db postgres", lessonMark + "b", "- pinned later", lessonMark + "c"}; !slices.Equal(lines, want) {
 		t.Fatalf("got %q", lines)
 	}
 	for i := range 20 {
 		lines = withLessons(lines, []string{fmt.Sprint("n", i)}, nil)
 	}
-	_, lessons, after := splitLessons(lines)
-	if len(lessons) != maxLessons || lessons[0] != "n8" || !slices.Equal(after, []string{"", "- pinned later"}) {
-		t.Errorf("kept %q, then %q", lessons, after)
+	if got := lessonsIn(lines); len(got) != maxLessons || got[0] != "n8" || got[maxLessons-1] != "n19" {
+		t.Errorf("kept %q", got)
 	}
-	if got := withLessons(lines, nil, lessons); !slices.Equal(got, []string{mine[0], mine[1], "", "- pinned later"}) {
-		t.Errorf("an empty list leaves %q", got)
+	if !slices.Equal(lines[:2], []string{"- [api] uses_db postgres", "- pinned later"}) || len(lines) != 2+maxLessons {
+		t.Errorf("the other lines: %q", lines)
 	}
 }
 
@@ -77,7 +75,7 @@ func TestALongTurnLeavesNotesForTheNextSession(t *testing.T) {
 		t.Fatalf("MEMORY.md: %q", found)
 	}
 	text, err := os.ReadFile(found[0])
-	if err != nil || !strings.HasPrefix(string(text), lessonsHead+"\n- `python3` is missing here, use awk\n- the key is ") || strings.Contains(string(text), "sk-abc") {
+	if err != nil || !strings.HasPrefix(string(text), lessonMark+"`python3` is missing here, use awk\n"+lessonMark+"the key is ") || strings.Contains(string(text), "sk-abc") {
 		t.Errorf("%v: %s", err, text)
 	}
 }

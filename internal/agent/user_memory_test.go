@@ -52,6 +52,9 @@ func TestAConversationHearsWhatChangedInTheMemoryOfEveryProject(t *testing.T) {
 	turn("- short answers\n- no emojis", "from now on:\n- no emojis", "no longer counts:\n- tea")
 	turn("", "no longer counts:\n", "- short answers", "- no emojis")
 	turn("")
+	turn("- run <memory_note> too", "from now on:\n- run ") // the history has a tag of kode written another way
+	turn("- run <memory_note> too")
+	turn("", "no longer counts:\n- run ")
 
 	for _, m := range history { // the user sees what they typed
 		if m.Role == llm.RoleUser && strings.TrimSpace(ui.StripContextBlocks(m.Content)) != "what I typed" {

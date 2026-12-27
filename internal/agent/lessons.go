@@ -33,7 +33,7 @@ func (l *Loop) Lessons(ctx context.Context, known []string) (add, gone []string,
 		text = strings.TrimSpace(text)
 		switch {
 		case text == "" || len(text) > maxLessonBytes || strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
-		case sign == "+" && len(add) < maxNewLessons && !slices.Contains(known, text):
+		case sign == "+" && len(add) < maxNewLessons && !slices.Contains(known, text) && !slices.Contains(add, text):
 			add = append(add, text)
 		case sign == "-" && slices.Contains(known, text):
 			gone = append(gone, text)
