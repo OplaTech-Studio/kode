@@ -282,7 +282,7 @@ models:
   main:
     provider: "nonexistent"
     model: "gpt-4.1"
-    context_window: 0
+    context_window: -1
 remote:
   mode: "online"
 permissions:

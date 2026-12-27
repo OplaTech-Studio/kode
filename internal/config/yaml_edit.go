@@ -51,6 +51,9 @@ func parseConfigDoc(raw []byte, path string) (*yaml.Node, *yaml.Node, error) {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
 	root := doc.Content[0]
+	if root.Tag == "!!null" { // comments only, or "---"
+		*root = yaml.Node{Kind: yaml.MappingNode, HeadComment: root.HeadComment, FootComment: root.FootComment}
+	}
 	if doc.Kind != yaml.DocumentNode || root.Kind != yaml.MappingNode {
 		return nil, nil, fmt.Errorf("config %s: top level is not a mapping", path)
 	}

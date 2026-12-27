@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -617,6 +618,9 @@ func WithEnvLookup(fn EnvLookupFunc) Option {
 	}
 }
 
+// defaultContextWindow is that of a main model of which nothing is known.
+const defaultContextWindow = 128000
+
 // DefaultConfig returns baseline configuration values before YAML and env overlays.
 func DefaultConfig() Config {
 	provider := ProviderConfig{BaseURL: OpenAIBaseURL, APIKeyEnv: "KODE_API_KEY"}.withDefaults()
@@ -627,7 +631,7 @@ func DefaultConfig() Config {
 			Main: ModelSpec{
 				Provider:      "default",
 				Model:         "gpt-4.1",
-				ContextWindow: 128000,
+				ContextWindow: defaultContextWindow,
 			},
 			Strong: ModelSpec{
 				Provider: "default",
@@ -681,6 +685,7 @@ func Load(opts ...Option) (Config, error) {
 	}
 
 	cfg := DefaultConfig()
+	cfg.Models.Main.ContextWindow = 0 // finishLoad fills what the user leaves out
 
 	if o.globalPath != "" {
 		if err := overlayYAMLFile(o.globalPath, &cfg); err != nil {
@@ -753,6 +758,7 @@ func finishLoad(cfg Config, getEnv func(string) (string, bool)) (Config, error) 
 // without a project file or environment.
 func loadConfigBytes(raw []byte, path string) (Config, error) {
 	cfg := DefaultConfig()
+	cfg.Models.Main.ContextWindow = 0 // finishLoad fills what the user leaves out
 	if err := overlayYAML(raw, &cfg, path); err != nil {
 		return Config{}, err
 	}
@@ -851,7 +857,7 @@ type projectModel struct {
 // a cloned repository must not be able to start on its own.
 func (p projectModel) apply(role string, spec *ModelSpec, models ModelsConfig) string {
 	name := strings.TrimSpace(p.Model)
-	if strings.TrimSpace(spec.Model) == "" || name == "" || name == spec.Model {
+	if strings.TrimSpace(spec.Model) == "" || name == "" || strings.EqualFold(name, spec.Model) {
 		return ""
 	}
 	if !models.pick(role, spec, name) {
@@ -980,6 +986,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 		cfg.Providers[name] = p
 	}
 	cfg.fillKnownModel(&cfg.Models.Main)
+	cfg.Models.Main.ContextWindow = cmp.Or(cfg.Models.Main.ContextWindow, defaultContextWindow)
 	cfg.fillKnownModel(&cfg.Models.Strong)
 	cfg.fillKnownModel(&cfg.Models.Fast)
 	for i := range cfg.Models.Choices {
