@@ -262,6 +262,52 @@ func TestAPathAfterTheFirstCdIsSeenFromThere(t *testing.T) {
 	))
 }
 
+// A command that makes a directory, works in it and goes back never leaves the
+// workspace, although its last cd would from the root.
+func TestTheDirectoryOfEachPartOfACommandIsFollowed(t *testing.T) {
+	t.Parallel()
+	f := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig})
+	runShellCases(t, f, allow(
+		"mkdir -p a/b && cd a/b && echo x > y && cd .. && rm -rf b",
+		"mkdir new && cd new && touch x; cd .. && rm -rf new",
+		"mkdir -p sub/x; cd sub/x; cat > main.go <<'E'\npackage main\nE\ngo run main.go; cd ../..; rm -rf sub/x",
+		"cd sub && cat ../a.txt; cat ../a.txt; cd ..; cat a.txt",
+		"cd sub || exit 1; cat ../a.txt",
+		"cd maybe && cat ../a.txt",
+		"(cd sub && cat ../a.txt) && cat a.txt",
+		"{ cd sub && cat ../a.txt; }",
+		`cd "$PWD" && ls`, `cd $PWD/sub && cat ../a.txt`, `cd "${PWD}"; cat a.txt`,
+		"cd sub && for f in x y; do echo $f; cat ../a.txt; done",
+		"cd sub && echo $(cat ../a.txt)",
+		"cd sub && bash -c 'cat ../a.txt'",
+		"cd {wt}/sub && cat ../a.txt",
+		"mkdir -p sub/y && cd sub/y || exit 1; cat ../../a.txt",
+		`echo "$HOME"`, "echo $HOME/go; ls", `printf '%s\n' ~/.x && ls`,
+	))
+	runShellCases(t, f, ask(
+		"cd .. && cat outside/private.txt",
+		"cd sub; cd ../..; cat outside/private.txt",
+		"cd maybe; cat ../outside/private.txt",
+		"if true; then cd sub; fi; cat ../outside/private.txt",
+		"f() { cd sub; }; f; cat ../outside/private.txt",
+		"cd sub &\ncat ../outside/private.txt",
+		"echo x | cd sub; cat ../outside/private.txt",
+		"! cd sub; cat ../outside/private.txt",
+		"cd sub; popd; cat ../outside/private.txt",
+		`PWD=/etc; cd "$PWD" && cat passwd`,
+		"cd sub/data && cat private.txt",
+		"cd sub/data/.. && cat private.txt",
+		"cd sub && bash -c 'cat ../../outside/private.txt'",
+		"cd sub && echo $(cat ../../outside/private.txt)",
+		"mkdir -p x && cd x && cd .. && rm -rf ../outside",
+		"echo ~/x | xargs cat", "cat $(echo ~/x)", "echo ~/*", "echo x > ~/x", `echo "$(cat ~/x)"`, "cat <(echo ~/x)",
+	))
+	runShellCases(t, f, deny(
+		"mkdir -p a && cd a && cat ../.env",
+		`cd "$PWD" && cat .env`,
+	))
+}
+
 // zsh decodes $'...' before it runs the command, so the path checks and the
 // shell scripts kode reads must see the decoded text.
 func TestShellChecksSeeDecodedDollarQuotedText(t *testing.T) {

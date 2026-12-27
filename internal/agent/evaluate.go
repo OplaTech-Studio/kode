@@ -123,7 +123,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	if e.paths != nil {
-		e.paths.entered = e.paths.entersFirst(prog)
+		e.paths.trace(prog, e.paths.worktree)
 	}
 	return e
 }
@@ -393,6 +393,7 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	outer := e.separators
 	defer func() { e.separators = outer }()
 	e.separators = separators(prog, depth > 0 || e.shell != "zsh")
+	skipPrinted(prog, depth, skip)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
@@ -477,6 +478,9 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	if word != nil {
 		skip[word] = true
 	}
+	if e.paths != nil && e.paths.at[st] != "" {
+		e.paths.trace(sub, e.paths.at[st])
+	}
 	if why, network := e.review(sub, depth+1); why != "" {
 		return why, network
 	}
@@ -512,7 +516,8 @@ func runsQualifier(inside string) bool {
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	if _, ok := cdsToTmp(call); ok || cdsToTop(call) {
+	_, toTmp := cdsBelow(call, "TMPDIR")
+	if _, stays := cdsBelow(call, "PWD"); toTmp || cdsToTop(call) || stays && e.paths != nil && !e.paths.pwdSet {
 		return "", false
 	}
 	rules := e.hasRules()
@@ -704,11 +709,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	for _, text := range texts {
 		for _, p := range pathCandidates(e.paths.named(text)) {
 			through := ""
-			from := e.paths.from
-			if use != useChdir {
-				from = e.paths.seen
-			}
-			if !slices.ContainsFunc(from(p), func(q string) bool {
+			if !slices.ContainsFunc(e.paths.seenBy(w, p), func(q string) bool {
 				if e.paths.outside(q) {
 					return !e.paths.systemReadOK(q, use, partial)
 				}

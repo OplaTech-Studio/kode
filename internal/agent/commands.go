@@ -271,7 +271,12 @@ func cdTarget(view []string) (target string, ok bool) {
 	if len(args) != 1 || args[0] == "" || args[0][0] == '-' || args[0][0] == '+' {
 		return "", false
 	}
-	return args[0], !strings.Contains(args[0]+"/", "/../")
+	parts := strings.Split(args[0], "/")
+	up := func(name string) bool { return name == ".." }
+	for len(parts) > 0 && up(parts[0]) {
+		parts = parts[1:]
+	}
+	return args[0], !slices.ContainsFunc(parts, up)
 }
 
 func isCdOption(a string) bool {

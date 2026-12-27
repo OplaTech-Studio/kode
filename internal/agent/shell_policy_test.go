@@ -59,11 +59,21 @@ func newFixture(t testing.TB, permCfg config.PermissionsConfig, sandboxAvailable
 		HomeKodeDir:         kodeHome,
 		PermissionsFilePath: permFile,
 		SandboxAvailable:    sandboxAvailable,
+		PackageDirs:         config.PackageDirs(userHome(t)),
 	})
 	if err != nil {
 		t.Fatalf("NewAuthorizer: %v", err)
 	}
 	return fixture{auth: auth, worktree: worktree, kodeHome: kodeHome, permFile: permFile}
+}
+
+func userHome(t testing.TB) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home
 }
 
 type shellCase struct {

@@ -39,6 +39,7 @@ func newPlainAuthorizer(t testing.TB, cfg config.PermissionsConfig, sandbox bool
 		HomeKodeDir:         kodeHome,
 		PermissionsFilePath: permFile,
 		SandboxAvailable:    sandbox,
+		PackageDirs:         config.PackageDirs(userHome(t)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +114,7 @@ var secretOrWriteUses = []reasonCase{
 	{"cat /usr/$(cat x)", "outside the workspace"},
 	{"cat /proc/$(cat x)", "outside the workspace"},
 	{"x=cd; $x && cat other/notes.txt", "outside the workspace"},
-	{"x=cd; d=$(cat x); builtin $x -q $d && cat other/notes.txt", "outside the workspace"},
+	{"x=cd; d=$(cat x); builtin $x -q $d && cat other/notes.txt", "used with options that require approval"},
 }
 
 func TestShellAutoModeLetsTheSandboxReadSystemFiles(t *testing.T) {

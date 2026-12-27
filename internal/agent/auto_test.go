@@ -102,6 +102,9 @@ func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", base)
+	for _, name := range []string{"GOPATH", "GOMODCACHE", "CARGO_HOME"} {
+		t.Setenv(name, "")
+	}
 	module := filepath.Join(base, "go", "pkg", "mod", "example.com", "x@v1")
 	worktree := filepath.Join(base, "repo")
 	for _, dir := range []string{module, worktree} {
@@ -112,7 +115,7 @@ func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
 	mustSymlink(t, base, filepath.Join(module, "out"))
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: worktree,
-		HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true,
+		HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true, PackageDirs: config.PackageDirs(base),
 	})
 	if err != nil {
 		t.Fatal(err)

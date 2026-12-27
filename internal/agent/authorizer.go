@@ -84,10 +84,13 @@ type ShellPlan struct {
 
 // AuthorizerOptions configures a frozen session Authorizer.
 type AuthorizerOptions struct {
-	Config              config.PermissionsConfig
-	WorktreeRoot        string
-	AddedDirs           []string // config.WorkspacePaths.AddedDirs
-	HomeKodeDir         string
+	Config       config.PermissionsConfig
+	WorktreeRoot string
+	AddedDirs    []string // config.WorkspacePaths.AddedDirs
+	HomeKodeDir  string
+	// PackageDirs hold the downloaded source of dependencies, which auto mode lets
+	// a command read (config.PackageDirs).
+	PackageDirs         []string
 	PermissionsFilePath string
 	SandboxAvailable    bool
 	Shell               string // what runs the commands; "" is procgroup.DefaultShell
@@ -116,6 +119,7 @@ type Authorizer struct {
 	addedDirs        []string // inside the workspace like the worktree
 	homeKodeDir      string
 	userHome         string // what "~" and $HOME expand to
+	packageDirs      []string
 	projectTmp       string // ~/.kode/projects/<id>/tmp, the sandbox's TMPDIR
 	sandboxAvailable bool
 	isSubagent       bool
@@ -286,6 +290,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		addedDirs:        slices.Clone(opts.AddedDirs),
 		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
 		userHome:         userHome,
+		packageDirs:      opts.PackageDirs,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
 		sandboxAvailable: opts.SandboxAvailable,
 		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),

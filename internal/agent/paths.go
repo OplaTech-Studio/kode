@@ -29,15 +29,17 @@ type pathChecker struct {
 	homeKodeDir   string
 	allowReadDirs []string
 	skillDirOf    func(p string) string
+	packageDirs   []string
 	tmp           *pathguard.Guard // project tmp dir; nil while it does not exist
 	tmpDir        string           // what $TMPDIR is for a command
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
 	lost bool
-	// entered is set when the command begins with a cd to a directory of the
-	// workspace that is there: the rest of it does not run in the root.
-	entered bool
+	// at is where each word and statement runs, as far as trace can tell.
+	at map[syntax.Node]string
+	// pwdSet is set when the command gives PWD, HOME or TMPDIR a value of its own.
+	pwdSet bool
 	// searched is set when the command may set CDPATH, which zsh searches for
 	// a cd target before it takes it for a directory here.
 	searched bool
@@ -67,6 +69,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 		syntax.Walk(prog, func(node syntax.Node) bool {
 			switch n := node.(type) {
 			case *syntax.Assign:
+				c.pwdSet = c.pwdSet || n.Name != nil && slices.Contains([]string{"PWD", "HOME", "TMPDIR"}, n.Name.Value)
 				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
 				// zsh's options array, and bash's list that also matches dot files.
 				c.reread = c.reread || n.Name != nil && (n.Name.Value == "options" || n.Name.Value == "GLOBIGNORE")
@@ -87,51 +90,15 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 	}
 }
 
-// entersFirst reports whether prog begins with a cd that cannot fail, alone or
-// before "&&".
-func (c *pathChecker) entersFirst(prog *syntax.File) bool {
-	if c == nil || c.searched || len(prog.Stmts) == 0 {
-		return false
-	}
-	st, after := prog.Stmts[0], syntax.AndStmt // after is the operator that follows st
-	for {
-		if st.Negated || st.Background || st.Coprocess || st.Disown || !safeRedirs(st) {
-			return false
-		}
-		and, ok := st.Cmd.(*syntax.BinaryCmd)
-		if !ok {
-			break
-		}
-		if after = and.Op; after != syntax.AndStmt && after != syntax.OrStmt {
-			return false
-		}
-		st = and.X
-	}
-	if after != syntax.AndStmt {
-		return false
-	}
-	call, ok := st.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Assigns) > 0 {
-		return false
-	}
-	words := readCall(call.Args)
-	if words.nameHidden() || words.inexact() || len(words.known) == 0 || words.known[0] != "cd" {
-		return false
-	}
-	target, ok := cdTarget(words.known)
-	if !ok || !c.inside(target) {
-		return false
-	}
-	dir, err := os.Open(c.landsAt(target) + "/.") // fails for one that nobody may enter
-	if err != nil {
-		return false
-	}
-	return dir.Close() == nil
-}
-
 func (c *pathChecker) followCall(call *syntax.CallExpr) {
-	if below, ok := cdsToTmp(call); ok {
+	if below, ok := cdsBelow(call, "TMPDIR"); ok {
 		c.enter(c.tmpDir + below)
+		return
+	}
+	if below, ok := cdsBelow(call, "PWD"); ok && !c.pwdSet {
+		if below != "" {
+			c.enter("." + below)
+		}
 		return
 	}
 	if cdsToTop(call) {
@@ -377,6 +344,7 @@ func newPathChecker(a *Authorizer) *pathChecker {
 		homeKodeDir:   a.homeKodeDir,
 		allowReadDirs: readDirs,
 		skillDirOf:    a.SkillDirOf,
+		packageDirs:   a.packageDirs,
 	}
 	if c.guard = c.addRoot(a.worktreeRoot, a.homeKodeDir); c.guard == nil {
 		return nil
@@ -520,16 +488,6 @@ func (c *pathChecker) from(p string) []string {
 		out = append(out, d+"/"+p)
 	}
 	return out
-}
-
-// seen is from as the command itself sees p: not from the root when it has left that
-// before all else. What may never be read is checked from everywhere all the same.
-func (c *pathChecker) seen(p string) []string {
-	from := c.from(p)
-	if c != nil && c.entered && len(from) > 1 {
-		return from[1:]
-	}
-	return from
 }
 
 // everywhere reports whether ok holds for p from every directory the command

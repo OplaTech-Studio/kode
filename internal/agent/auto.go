@@ -27,9 +27,9 @@ func notNamed(workspace string) string {
 // writeItPlainly ends the reason for refusing what kode cannot check.
 const writeItPlainly = "; auto mode does not ask about that. Write the command another way, with plain words and paths"
 
-// cdsToTmp reports whether call is cd "$TMPDIR", which kode sets to a place of
-// the sandbox and tells the model to use, or to a directory below it.
-func cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
+// cdsBelow reports whether call is cd "$name" or to a directory below that: TMPDIR,
+// which kode sets to a place of the sandbox and tells the model to use, or PWD.
+func cdsBelow(call *syntax.CallExpr, name string) (below string, ok bool) {
 	if len(call.Args) != 2 || call.Args[0].Lit() != "cd" {
 		return "", false
 	}
@@ -41,7 +41,7 @@ func cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
 		return "", false
 	}
 	v, ok := parts[0].(*syntax.ParamExp)
-	if !ok || v.Param == nil || v.Param.Value != "TMPDIR" || v.Excl || v.Length || v.Index != nil || v.Slice != nil || v.Repl != nil || v.Exp != nil {
+	if !ok || v.Param == nil || v.Param.Value != name || v.Excl || v.Length || v.Index != nil || v.Slice != nil || v.Repl != nil || v.Exp != nil {
 		return "", false
 	}
 	for _, p := range parts[1:] {
@@ -146,17 +146,13 @@ func hasWord(text, word string) bool {
 	}
 }
 
-// packageTrees hold the downloaded source of dependencies, below the home
-// directory.
-var packageTrees = []string{"go/pkg/mod", ".cargo/registry"}
-
 func (c *pathChecker) inPackages(s string) bool {
 	at, err := c.guard.Locate(s) // a relative s starts in the workspace
 	if err != nil {
 		return false
 	}
-	return slices.ContainsFunc(packageTrees, func(tree string) bool {
-		g, err := pathguard.New(filepath.Join(c.home, tree), "")
+	return slices.ContainsFunc(c.packageDirs, func(tree string) bool {
+		g, err := pathguard.New(tree, "")
 		if err != nil {
 			return false
 		}
@@ -373,6 +369,32 @@ var patternCmds = map[string]patternCmd{
 
 // textCmds work on their operands as text and open none.
 var textCmds = map[string]bool{"tr": true, "basename": true, "dirname": true}
+
+// skipPrinted marks what echo and printf only show, such as "$HOME": a text and no
+// file. Not where another command gets it, as in "echo /etc/x | xargs cat", nor a
+// pattern, which lists files.
+func skipPrinted(prog *syntax.File, depth int, skip map[*syntax.Word]bool) {
+	if depth > 0 { // who gets the output of a shell in a shell stands outside
+		return
+	}
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			return false
+		case *syntax.BinaryCmd:
+			return n.Op == syntax.AndStmt || n.Op == syntax.OrStmt
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 || n.Args[0].Lit() != "echo" && n.Args[0].Lit() != "printf" {
+				return true
+			}
+			for _, w := range n.Args[1:] {
+				_, pattern := zshExpands(w)
+				skip[w] = skip[w] || !pattern
+			}
+		}
+		return true
+	})
+}
 
 // skipPattern marks the pattern of a search command as no path: "/api/v1" and
 // "/start/,/end/p" are not files.

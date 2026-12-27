@@ -287,6 +287,7 @@ func newApp(opts cliOptions) (*app, error) {
 		WorktreeRoot:        ws.WorktreeRoot,
 		AddedDirs:           ws.AddedDirs,
 		HomeKodeDir:         ws.HomeDir,
+		PackageDirs:         config.PackageDirs(ws.UserHomeDir),
 		PermissionsFilePath: ws.PermissionsFilePath,
 		SandboxAvailable:    sbStatus.Available,
 		GlobalConfigPath:    filepath.Join(ws.HomeDir, "config.yaml"),

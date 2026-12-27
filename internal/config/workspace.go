@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -57,6 +58,23 @@ type WorkspacePaths struct {
 	// holds or lies inside the worktree, another one, or anything private: a
 	// command may write in each, so it could swap what lies below for a link.
 	AddedDirs []string
+}
+
+// PackageDirs are where go and cargo keep the source of the dependencies that they
+// have downloaded, below home unless the environment names another place.
+func PackageDirs(home string) (dirs []string) {
+	goPath, cargo := filepath.Join(home, "go"), filepath.Join(home, ".cargo")
+	if set := os.Getenv("GOPATH"); set != "" {
+		goPath = filepath.SplitList(set)[0] // where go downloads to
+	}
+	if set := os.Getenv("CARGO_HOME"); set != "" {
+		cargo = set
+	}
+	modules := filepath.Join(goPath, "pkg", "mod")
+	if set := os.Getenv("GOMODCACHE"); set != "" {
+		modules = set
+	}
+	return slices.DeleteFunc([]string{modules, filepath.Join(cargo, "registry")}, func(dir string) bool { return !filepath.IsAbs(dir) })
 }
 
 // DefaultHomeDir returns KODE_HOME if set, otherwise ~/.kode.
