@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// maxThoughts is how many passages of thinking ctrl+o can still show.
-const maxThoughts = 8
+// maxThoughts is how many passages of thinking and outputs of commands ctrl+o can
+// still show.
+const maxThoughts = 16
 
 // foldedThought collects what the model thinks before it answers. In a session
 // only a line saying how long it took is printed, and ctrl+o shows the text.

@@ -703,6 +703,7 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 					summary += ": " + firstLineSummary(note, 120)
 				}
 			}
+			c.Printed = res.Printed
 			activity.Done(c, summary, res.IsError)
 		},
 		OnBudgetAction: func(act agent.BudgetAction) {

@@ -24,6 +24,8 @@ type ToolCall struct {
 	Count int
 	// Declined, passed to Done, marks a call whose approval the user declined.
 	Declined bool
+	// Printed, passed to Done, is what a command printed. Its last lines are shown.
+	Printed string
 }
 
 const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -299,7 +301,7 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		}
 		entry = a.endRunLocked(run)
 	} else {
-		entry = a.r.toolEntry(c.Agent, c.Label, result, outcomeOf(c, isError), elapsed)
+		entry = a.r.toolEntry(c.Agent, c.Label, result, outcomeOf(c, isError), elapsed) + a.outputRows(c)
 	}
 
 	st := a.steps[sk]
@@ -334,6 +336,29 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		a.pendingDebugText = ""
 	}
 	a.afterChangeLocked()
+}
+
+// shownOutputLines is how many of the lines that a command printed stand under it: the
+// last ones, where the result of a test run and the reason of a failure are.
+const shownOutputLines = 3
+
+// outputRows is the end of what the command of c printed. ctrl+o shows the rest.
+func (a *Activity) outputRows(c ToolCall) string {
+	lines := strings.Split(strings.Trim(TermSafe(c.Printed), "\n"), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
+	var b strings.Builder
+	row := func(text string) {
+		b.WriteString(toolResultPad + a.r.styles.Dim(ellipsize(text, max(4, a.r.cols()-1-toolResultCols))) + "\n")
+	}
+	if more := len(lines) - shownOutputLines; more > 0 {
+		a.keepThought(toolHead(c.Agent, c.Label) + "\n" + c.Printed)
+		row("… " + countOf(more, "line", "lines") + " before (ctrl+o to show)")
+		lines = lines[more:]
+	}
+	for _, l := range lines {
+		row(strings.ReplaceAll(l, "\t", "    "))
+	}
+	return b.String()
 }
 
 // writeEntryLocked prints a finished tool call, one blank line after another.

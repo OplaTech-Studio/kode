@@ -699,6 +699,7 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	out = a.reg.withScreenNote(ctx, name, args, out)
 	res := agent.ToolResult{
 		Content:      out.Content,
+		Printed:      out.Printed,
 		Images:       out.Images,
 		Summary:      out.Summary,
 		IsError:      out.IsError,

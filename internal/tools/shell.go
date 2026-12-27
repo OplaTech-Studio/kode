@@ -661,6 +661,9 @@ func (t *shellTool) approveShellCommand(
 	return nil, nil
 }
 
+// maxPrintedBytes is how much of the output of a command is kept for ctrl+o.
+const maxPrintedBytes = 64 << 10
+
 func executeShellSpec(
 	runCtx context.Context,
 	timeout time.Duration,
@@ -671,11 +674,13 @@ func executeShellSpec(
 	started := time.Now()
 	res, runErr := runner(runCtx, spec, policy)
 	elapsed := time.Since(started)
+	printed := textutil.TailUTF8(combineProcessStreams(res, ""), maxPrintedBytes)
 
 	if runErr != nil {
 		if runCtx.Err() != nil {
 			return CallOutput{
 				Content: combineProcessStreams(res, fmt.Sprintf("command timed out after %s", timeout)),
+				Printed: printed,
 				Summary: fmt.Sprintf("timeout, %.1fs", elapsed.Seconds()),
 				IsError: true,
 			}
@@ -695,6 +700,7 @@ func executeShellSpec(
 	if res.ExitCode != 0 {
 		return CallOutput{
 			Content: fmt.Sprintf("exit code %d\n%s", res.ExitCode, body),
+			Printed: printed,
 			Summary: fmt.Sprintf("exit %d, %.1fs", res.ExitCode, elapsed.Seconds()),
 			IsError: true,
 		}
@@ -704,6 +710,7 @@ func executeShellSpec(
 	}
 	return CallOutput{
 		Content: body,
+		Printed: printed,
 		Summary: fmt.Sprintf("pass, %.1fs", elapsed.Seconds()),
 	}
 }

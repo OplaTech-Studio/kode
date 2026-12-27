@@ -724,3 +724,30 @@ func TestActivityShowsADetailWhileTheModelIsAsked(t *testing.T) {
 	}
 	a.Finish()
 }
+
+// Under a command stand the last lines that it printed, and ctrl+o shows the rest.
+func TestTheEndOfWhatACommandPrintedIsShown(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	a := NewActivity(NewRenderer(&out, NewStyles(true)), false, func() int { return 60 })
+	call := func(printed string, isError bool) string {
+		before := len(out.String())
+		c := ToolCall{Label: "bash: go test ./...", Step: 1, Count: 1}
+		a.Start(c)
+		c.Printed = printed
+		a.Done(c, "pass, 0.1s", isError)
+		return out.String()[before:]
+	}
+	if got := call("ok a\n\nok b\nFAIL c\tone\nexit \x1b[31mred\n", false); !strings.HasSuffix(got, "\n     … 1 line before (ctrl+o to show)\n     ok b\n     FAIL c    one\n     exit \\x1b[31mred\n") {
+		t.Errorf("five lines: %q", got)
+	}
+	if got := call("curl: (6) Could not resolve host: example.com", false); !strings.HasSuffix(got, "\n     curl: (6) Could not resolve host: example.com\n") || strings.Contains(got, "ctrl+o") {
+		t.Errorf("one line: %q", got)
+	}
+	if got := call("", false); strings.Count(got, "\n") > 3 {
+		t.Errorf("no output: %q", got)
+	}
+	if text := a.thoughtText(a.thoughts); !strings.Contains(text, "Bash(go test ./...)") || !strings.Contains(text, "ok a") {
+		t.Errorf("ctrl+o shows %q", text)
+	}
+}
