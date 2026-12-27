@@ -363,6 +363,7 @@ type fakeConfirmer struct {
 	canAns   bool
 	approve  bool
 	drop     bool
+	renamed  bool
 	requests []remotesync.ConfirmRequest
 
 	trustErr error
@@ -398,7 +399,7 @@ func (c *fakeConfirmer) ConfirmRemoteRepo(_ context.Context, req remotesync.Conf
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.requests = append(c.requests, req)
-	return remotesync.ConfirmDecision{Trust: c.approve, DropPrevious: c.drop}, c.trustErr
+	return remotesync.ConfirmDecision{Trust: c.approve, DropPrevious: c.drop, Renamed: c.approve && c.renamed}, c.trustErr
 }
 
 func (c *fakeConfirmer) set(approve, drop bool) {

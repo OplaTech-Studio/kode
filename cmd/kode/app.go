@@ -837,7 +837,7 @@ func (a *app) toolCallLabel(name, args string) string {
 
 type remoteRepoApprover interface {
 	CanAnswer() bool
-	ApproveRemoteRepo(ctx context.Context, req ui.RemoteRepoPrompt) (bool, error)
+	ApproveRemoteRepo(ctx context.Context, req ui.RemoteRepoPrompt) (trust, renamed bool, err error)
 	// ApproveDropRemotePending asks whether to drop memory writes still queued for
 	// another remote_repo_key (keep = they stay bound to that key).
 	ApproveDropRemotePending(ctx context.Context, req ui.RemoteRepoPrompt) (bool, error)
@@ -899,6 +899,7 @@ func (r remoteConfirmerAdapter) ConfirmRemoteRepo(ctx context.Context, req remot
 		PreviousKey:   req.PreviousKey,
 
 		PendingForPreviousKey: req.PendingForPreviousKey,
+		ServerFacts:           req.ServerFacts,
 	}
 	if prompt.PreviousKey == "" && prompt.PendingForPreviousKey > 0 {
 		// Rows queued before keys were recorded: the old key is unknown.
@@ -914,12 +915,12 @@ func (r remoteConfirmerAdapter) ConfirmRemoteRepo(ctx context.Context, req remot
 			prompt.PreviousKey + " before; confirm in an interactive session")
 		return remotesync.ConfirmDecision{}, nil
 	}
-	trust, err := r.approver.ApproveRemoteRepo(ctx, prompt)
+	trust, renamed, err := r.approver.ApproveRemoteRepo(ctx, prompt)
 	if err != nil || !trust {
 		return remotesync.ConfirmDecision{}, err
 	}
-	decision := remotesync.ConfirmDecision{Trust: true}
-	if req.PendingForPreviousKey > 0 {
+	decision := remotesync.ConfirmDecision{Trust: true, Renamed: renamed}
+	if req.PendingForPreviousKey > 0 && !renamed {
 		drop, err := r.approver.ApproveDropRemotePending(ctx, prompt)
 		if err != nil {
 			return remotesync.ConfirmDecision{}, err

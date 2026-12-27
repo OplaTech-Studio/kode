@@ -435,11 +435,17 @@ func (r *repl) newRouter() *slash.Router {
 			_, err := instance.StateDB.DB(checkCtx)
 			return err
 		},
-		IndexStatus:   instance.Index.Status,
-		MemoryStatus:  instance.memoryDoctorStatus,
-		Setup:         r.setUpAgain,
-		CheckKey:      r.opts.checkKey,
-		CheckRemote:   r.opts.checkRemote,
+		IndexStatus:  instance.Index.Status,
+		MemoryStatus: instance.memoryDoctorStatus,
+		Setup:        r.setUpAgain,
+		CheckKey:     r.opts.checkKey,
+		CheckRemote:  r.opts.checkRemote,
+		ConnectProject: func(ctx context.Context) string {
+			if err := instance.currentRemoteSync().Connect(ctx); err != nil {
+				return whyNotConnected(serverHost(instance.Config.Remote.URL), err)
+			}
+			return ""
+		},
 		ChatGPT:       instance.chatGPT,
 		OpenSignIn:    instance.openSignIn,
 		Reload:        func() (config.Config, error) { return instance.reloadProviders(r.opts) },

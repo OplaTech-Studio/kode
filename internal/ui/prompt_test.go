@@ -663,6 +663,26 @@ func TestStatusLinesWaitWhileApprovalDialogIsOpen(t *testing.T) {
 	}
 }
 
+func TestARenamedRepositoryMayTakeItsFactsAlong(t *testing.T) {
+	t.Parallel()
+	req := ui.RemoteRepoPrompt{WorktreeRoot: "/w", RemoteURL: "https://zone.example", RemoteRepoKey: "github.com/new/shop", PreviousKey: "github.com/old/shop", ServerFacts: 3}
+	for keys, want := range map[string][2]bool{"1": {true, true}, "2": {true, false}, "3": {}, "\x1b": {}} {
+		p, out := answered(keys, 100)
+		trust, renamed, err := p.ApproveRemoteRepo(t.Context(), req)
+		if err != nil || trust != want[0] || renamed != want[1] {
+			t.Errorf("%q: trust=%v renamed=%v, %v", keys, trust, renamed, err)
+		}
+		if !strings.Contains(out.String(), "Yes, it has a new name: take its 3 facts along") {
+			t.Errorf("the dialog does not offer it:\n%s", out)
+		}
+	}
+	req.ServerFacts = 0
+	p, _ := answered("1", 100)
+	if trust, renamed, err := p.ApproveRemoteRepo(t.Context(), req); err != nil || !trust || renamed {
+		t.Errorf("with nothing to take along: trust=%v renamed=%v, %v", trust, renamed, err)
+	}
+}
+
 func TestRemoteKeyChangeDialogsCountAndDropOrKeepPendingWrites(t *testing.T) {
 	t.Parallel()
 
@@ -670,7 +690,7 @@ func TestRemoteKeyChangeDialogsCountAndDropOrKeepPendingWrites(t *testing.T) {
 	// answering one at a time would give it.
 	ask := func(trustKeys, dropKeys string, req ui.RemoteRepoPrompt) (string, bool, bool) {
 		p1, out1 := answered(trustKeys, 100)
-		trusted, err := p1.ApproveRemoteRepo(context.Background(), req)
+		trusted, _, err := p1.ApproveRemoteRepo(context.Background(), req)
 		if err != nil {
 			t.Fatalf("ApproveRemoteRepo: %v", err)
 		}
@@ -690,7 +710,7 @@ func TestRemoteKeyChangeDialogsCountAndDropOrKeepPendingWrites(t *testing.T) {
 	if !trusted || !drop {
 		t.Fatalf("trusted=%v drop=%v, want both true", trusted, drop)
 	}
-	for _, want := range []string{"Asking because: critical: this checkout synced memory", "3 queued memory writes belong to github.com/o/old", "Drop the 3 queued writes for github.com/o/old?", "1. Drop them", "2. Keep them (esc)"} {
+	for _, want := range []string{"Asking because: this folder kept its memory under github.com/o/old", "3 memory writes still wait for github.com/o/old", "Drop the 3 queued writes for github.com/o/old?", "1. Drop them", "2. Keep them (esc)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dialog missing %q:\n%s", want, out)
 		}

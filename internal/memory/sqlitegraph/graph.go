@@ -681,6 +681,64 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	return tx.Commit()
 }
 
+// AdoptServerFacts makes the current facts that the server has facts of this machine
+// that are not sent yet, so that they go to the project newKey: the repository has a
+// new name. The project with the old name keeps its own, so these get other ids.
+// They follow from the old ones, and a second machine that does the same adds
+// nothing. Writes that wait for the old name go along, but for ends of facts it has.
+func (g *Graph) AdoptServerFacts(ctx context.Context, newKey string) error {
+	db, err := g.db(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin adopt server facts tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ids, err := sharedFactIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET id = ?, origin = ?, sync_state = ? WHERE id = ?;`,
+			memory.DerivedUUID(newKey+"\n"+id), string(memory.OriginLocal), factUnsent, id,
+		); err != nil {
+			return fmt.Errorf("adopt server fact %s: %w", id, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_sync_outbox WHERE op = ? AND remote_repo_key != ?;`, string(memory.OutboxOpInvalidateEdge), newKey); err != nil {
+		return fmt.Errorf("drop ends of facts under the old name: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mem_sync_outbox SET remote_repo_key = ?;`, newKey); err != nil {
+		return fmt.Errorf("take the outbox along: %w", err)
+	}
+	return tx.Commit()
+}
+
+// sharedFactIDs returns the current facts that the server has, wherever they came
+// from.
+func sharedFactIDs(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM mem_relations WHERE invalidated_at IS NULL AND (origin = ? OR sync_state = ?);`,
+		string(memory.OriginServer), factSent,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query shared facts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan shared fact: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // Stats returns fact, entity and outbox counts plus the last mirror pull time,
 // read in one snapshot without touching the network.
 func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {

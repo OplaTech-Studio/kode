@@ -595,12 +595,17 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 	if zone.setKey {
 		note = r.keyNote(savedKeyEnv, zone.key)
 	}
+	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
+	if err == nil && len(zone.notes) == 0 && r.canAsk() && r.opts.ConnectProject != nil {
+		if why := r.opts.ConnectProject(ctx); why != "" {
+			zone.notes = append(zone.notes, why)
+		}
+	}
 	what := "connected to memory-zone at "
 	if len(zone.notes) > 0 {
 		what = "saved, but not connected to memory-zone at "
 	}
 	lines := append([]string{what + ui.TermSafe(redactURL(zone.url)) + note}, zone.notes...)
-	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
 	if err != nil {
 		return strings.Join(lines, "\n"), err
 	}

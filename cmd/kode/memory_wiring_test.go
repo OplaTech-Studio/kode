@@ -189,9 +189,9 @@ func TestDoctorMemoryLineShowsDeadLettersAndSingularCounts(t *testing.T) {
 }
 
 type fakeRemoteApprover struct {
-	trust, drop bool
-	prompts     []ui.RemoteRepoPrompt
-	codePrompts []ui.CodeUploadPrompt
+	trust, drop, renamed bool
+	prompts              []ui.RemoteRepoPrompt
+	codePrompts          []ui.CodeUploadPrompt
 }
 
 func (f *fakeRemoteApprover) ApproveCodeUpload(_ context.Context, req ui.CodeUploadPrompt) (bool, error) {
@@ -201,9 +201,9 @@ func (f *fakeRemoteApprover) ApproveCodeUpload(_ context.Context, req ui.CodeUpl
 
 func (f *fakeRemoteApprover) CanAnswer() bool { return true }
 
-func (f *fakeRemoteApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRepoPrompt) (bool, error) {
+func (f *fakeRemoteApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRepoPrompt) (trust, renamed bool, err error) {
 	f.prompts = append(f.prompts, req)
-	return f.trust, nil
+	return f.trust, f.renamed, nil
 }
 
 func (f *fakeRemoteApprover) ApproveDropRemotePending(_ context.Context, req ui.RemoteRepoPrompt) (bool, error) {
@@ -285,7 +285,7 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 	}
 	for err, want := range map[error]string{
 		remotesync.ErrNoRemoteRepoKey:      "facts stay on this machine",
-		remotesync.ErrRemoteRepoNotTrusted: "kode asks when it next uses memory",
+		remotesync.ErrRemoteRepoNotTrusted: "/memory connect",
 	} {
 		if got := whyNotConnected("zone.example", err); !strings.Contains(got, want) {
 			t.Errorf("%v: %q", err, got)

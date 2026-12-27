@@ -222,3 +222,57 @@ func TestFactsWaitForAServerThatCannotStoreThem(t *testing.T) {
 		t.Errorf("afterwards: %+v, %v", st, err)
 	}
 }
+
+// The owner of a repository moved it, so its address is another one. What the old
+// project knew goes along once, whoever of the team does it and wherever a fact was
+// written, and the old project keeps its own.
+func TestARenamedRepositoryTakesItsFactsAlong(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	const newOrigin, newKey = "https://github.com/newowner/shop.git", "github.com/newowner/shop"
+	oldProject, newProject := remotesync.ProjectIDForKey(shopKey), remotesync.ProjectIDForKey(newKey)
+	first, second := newSyncFixture(t, url, shopOrigin, 2*time.Second), newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	first.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe"})
+	first.sync(t)
+	second.sync(t)
+	second.save(t, memory.FactInput{Subject: "webhook", Relation: "retries", Object: "five times"})
+	second.sync(t)
+	first.sync(t)
+
+	known := func(project string) (texts []string) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		for _, f := range server.factsByProj[project] {
+			texts = append(texts, f.Source+" "+f.Target)
+		}
+		slices.Sort(texts)
+		return texts
+	}
+	want := []string{"checkout Stripe", "webhook five times"}
+	for _, f := range []*syncFixture{first, second} {
+		writeGitOriginConfig(t, f.repoDir, newOrigin)
+		f.confirmer.set(false, false)
+		if err := f.syncer.Confirm(t.Context()); err == nil {
+			t.Fatal("connected although the user said no")
+		}
+		f.confirmer.set(true, false)
+		f.confirmer.renamed = true
+		if err := f.syncer.Connect(t.Context()); err != nil {
+			t.Fatalf("whoever asks for it is not asked again: %v", err)
+		}
+		asked := f.confirmer.seen()
+		if last := asked[len(asked)-1]; len(asked) != 2 || last.PreviousKey != shopKey || last.ServerFacts != 1 {
+			t.Errorf("asked %+v", asked)
+		}
+		f.sync(t)
+		if got := known(newProject); !slices.Equal(got, want) {
+			t.Errorf("the project with the new name knows %q, want %q", got, want)
+		}
+		if st, err := f.graph.Stats(t.Context()); err != nil || st.ActiveFacts != 2 {
+			t.Errorf("this machine knows %+v, %v", st, err)
+		}
+	}
+	if got := known(oldProject); !slices.Equal(got, want) {
+		t.Errorf("the project with the old name knows %q, want %q", got, want)
+	}
+}

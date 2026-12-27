@@ -64,6 +64,7 @@ Coding agents forget everything when a session ends: the decision you made on Mo
 - **It keeps the history of a fact.** One that is contradicted is expired with a date, never silently overwritten, so an agent sees what is true now, what was true before, and since when.
 - **It never stands in your way.** kode writes to a graph on your machine first and syncs in the background. When the server is down, you work on, and what is waiting goes out later.
 - **Nobody has to ask for it.** The first message of a session searches the memory by itself, and so does each later one that begins a new subject. What matters is in the conversation before the work begins.
+- **It follows the project, not the folder.** Move it, clone it again or open it on another machine: the facts are there. When the repository itself gets a new address, kode offers to take them along.
 - **It knows your code too.** kode syncs its code index to the server, after asking you once for each repository (auto mode does not ask), and then finds a function by what it does, not by what it is called.
 - **It is not only for kode.** Claude Code, Cursor, Codex and any other client reach the same memory over MCP.
 

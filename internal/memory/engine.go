@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
@@ -211,6 +212,8 @@ type MirrorStore interface {
 	ApplySnapshotPage(ctx context.Context, cursor SyncCursor, facts []ServerFact) error
 	ApplyFeedBatch(ctx context.Context, cursor SyncCursor, changes []FeedChange) error
 	PurgeServerFacts(ctx context.Context) error
+	// AdoptServerFacts takes the facts of another key along to newKey.
+	AdoptServerFacts(ctx context.Context, newKey string) error
 	Stats(ctx context.Context) (GraphStats, error)
 }
 
@@ -546,6 +549,14 @@ var (
 	uuidLastMS  uint64
 	uuidCounter uint16
 )
+
+// DerivedUUID is an RFC 9562 Version 8 UUID that follows from what: the same one
+// on every machine.
+func DerivedUUID(what string) string {
+	sum := sha256.Sum256([]byte(what))
+	sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
 
 // NewUUIDv7 generates an RFC 9562 Version 7 UUID ordered monotonically even across
 // calls within the same millisecond.

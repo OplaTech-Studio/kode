@@ -495,7 +495,7 @@ func whyNotConnected(host string, err error) string {
 	case errors.Is(err, remotesync.ErrNoRemoteRepoKey):
 		return "facts stay on this machine: this folder has no git origin or commit"
 	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted):
-		return "not connected, kode asks when it next uses memory: other project than before, or revoked"
+		return "not connected: the repository had another address before, or you revoked it · /memory connect"
 	}
 	if at, ok := errors.AsType[*url.Error](err); ok {
 		err = at.Err

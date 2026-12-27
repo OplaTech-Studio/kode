@@ -172,6 +172,9 @@ type Options struct {
 	// CheckKey asks a provider for its models once, to see whether it accepts
 	// its key; nil skips the check.
 	CheckKey func(ctx context.Context, p config.ProviderConfig) ui.KeyCheck
+	// ConnectProject asks about the project of this folder where that has to be, and
+	// says why it is not connected to the memory-zone server, "" when it is.
+	ConnectProject func(ctx context.Context) string
 	// CheckRemote probes a memory-zone server once with key; nil skips the check.
 	CheckRemote func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
 	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where

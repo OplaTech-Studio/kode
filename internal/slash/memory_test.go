@@ -545,6 +545,17 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 		t.Fatalf("connect to another server with the saved key = (%+v, %v), want a refusal", res, err)
 	}
 
+	// Connected is only said when the project of this folder is.
+	for why, want := range map[string]string{"": "connected to memory-zone at https://zone.example", "you said no": "saved, but not connected to memory-zone at https://zone.example"} {
+		asked := slash.NewRouter(slash.Options{
+			PinnedMemory: memory.NewPinnedStore(t.TempDir()), Workspace: config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir}, Config: cfg,
+			Picker: &scriptPicker{secrets: []string{"rk-1"}}, Reload: loadCfg, ConnectProject: func(context.Context) string { return why },
+		})
+		if res, err := asked.Dispatch(t.Context(), "/memory connect https://zone.example"); err != nil || !strings.HasPrefix(res.Output, want) || !strings.Contains(res.Output, why) {
+			t.Errorf("connect with %q = (%+v, %v)", why, res, err)
+		}
+	}
+
 	picker := &scriptPicker{secrets: []string{"rk-1"}}
 	shadowed := slash.NewRouter(slash.Options{
 		PinnedMemory: memory.NewPinnedStore(t.TempDir()),

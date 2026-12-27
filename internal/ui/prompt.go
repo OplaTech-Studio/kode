@@ -232,6 +232,8 @@ type RemoteRepoPrompt struct {
 	// PendingForPreviousKey counts memory writes still queued for PreviousKey. They are never
 	// sent to the new key's project.
 	PendingForPreviousKey int
+	// ServerFacts counts the facts known from the project of PreviousKey.
+	ServerFacts int
 }
 
 // CodeUploadPrompt describes the first upload of a repository's source code to
@@ -702,15 +704,21 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 // trust shows a yes/no dialog and reports a yes. No one to answer, Esc, Ctrl+D
 // or the end of the input mean no; Ctrl+C returns ErrInputInterrupted.
 func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
+	choice, err := p.choose(ctx, d)
+	return err == nil && choice == ChoiceYes, err
+}
+
+// choose is the answer to d, ChoiceNo when no one can give one.
+func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (Choice, error) {
 	if !CanAsk(ctx, p) {
-		return false, nil
+		return ChoiceNo, nil
 	}
 	defer p.begin("")()
 	if d.options == nil {
 		d.options = yesNoOptions()
 	}
 	choice, _, err := p.editor.runDialog(ctx, d)
-	return err == nil && choice == ChoiceYes, err
+	return choice, err
 }
 
 // ApproveProjectHooks shows every hook from the project's .kode.yaml and asks for trust.
@@ -1043,16 +1051,17 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 }
 
 // ApproveRemoteRepo asks whether to associate WorktreeRoot with RemoteRepoKey on
-// kode server (persisted in remote.yaml once confirmed).
-func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) (bool, error) {
+// kode server (persisted in remote.yaml once confirmed). renamed is the answer that
+// PreviousKey is its old name.
+func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) (trust, renamed bool, err error) {
 	serverLabel := req.RemoteURL
 	if u, err := url.Parse(serverLabel); err == nil && u.Host != "" {
 		serverLabel = u.Redacted()
 	}
 	body := func(w int) []string {
-		rows := textRows(w, "server:          "+serverLabel, "remote_repo_key: "+req.RemoteRepoKey)
+		rows := textRows(w, "server:  "+serverLabel, "project: "+req.RemoteRepoKey)
 		if prev := strings.TrimSpace(req.PreviousKey); prev != "" {
-			for _, r := range wrapWords(oneLine("repository key changed from "+prev), w) {
+			for _, r := range wrapWords(oneLine("it was "+prev+" before"), w) {
 				rows = append(rows, p.styles.Warn(r))
 			}
 		}
@@ -1062,19 +1071,26 @@ func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) 
 	if prev := strings.TrimSpace(req.PreviousKey); prev != "" {
 		// Auto mode trusts a first key without asking; a changed key is the
 		// case it still asks about.
-		notes = askingBecause("critical: this checkout synced memory with " + prev +
-			" before; trusting a new key could mix two projects' memory")
+		notes = askingBecause("this folder kept its memory under " + prev + "; a renamed repository should keep it, another project should not")
 	}
 	if n := req.PendingForPreviousKey; n > 0 && strings.TrimSpace(req.PreviousKey) != "" {
-		notes = append(notes, fmt.Sprintf("%d queued memory %s belong to %s and will not be sent to the new key",
-			n, plural(n, "write", "writes"), req.PreviousKey))
+		notes = append(notes, fmt.Sprintf("%d memory %s still %s for %s", n, plural(n, "write", "writes"), plural(n, "waits", "wait"), req.PreviousKey))
 	}
-	return p.trust(ctx, &approvalDialog{
-		title:    "Remote memory sync · " + req.WorktreeRoot,
+	d := &approvalDialog{
+		title:    "Memory Zone · " + req.WorktreeRoot,
 		body:     indented(body),
 		notes:    notes,
-		question: "Trust and sync memory with this remote_repo_key?",
-	})
+		question: "Keep the memory of this folder in this project of the server?",
+	}
+	if req.PreviousKey != "" && req.ServerFacts > 0 {
+		d.options = []dialogOption{
+			{label: fmt.Sprintf("Yes, it has a new name: take its %d %s along", req.ServerFacts, plural(req.ServerFacts, "fact", "facts")), choice: ChoicePersist},
+			{label: "Yes, it is another project: only what the server has for it", choice: ChoiceYes},
+			{label: "No", choice: ChoiceNo},
+		}
+	}
+	choice, err := p.choose(ctx, d)
+	return err == nil && choice != ChoiceNo, err == nil && choice == ChoicePersist, err
 }
 
 // ApproveCodeUpload asks whether the source code of WorktreeRoot may be uploaded

@@ -136,9 +136,9 @@ func (h *headlessApprover) ApproveProjectHooks(_ context.Context, req ui.Project
 	return false, nil
 }
 
-func (h *headlessApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRepoPrompt) (bool, error) {
+func (h *headlessApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRepoPrompt) (bool, bool, error) {
 	h.notice("skipped remote memory sync for %s (%s not confirmed; confirm once in interactive mode)", oneLine(req.WorktreeRoot), oneLine(req.RemoteRepoKey))
-	return false, nil
+	return false, false, nil
 }
 
 func (h *headlessApprover) AskUser(_ context.Context, _ ui.AskPrompt) (ui.AskResult, error) {

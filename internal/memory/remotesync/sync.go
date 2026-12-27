@@ -47,11 +47,16 @@ type ConfirmRequest struct {
 	// PendingForPreviousKey counts queued memory writes bound to another key;
 	// they are never sent to RemoteRepoKey.
 	PendingForPreviousKey int
+	// ServerFacts counts the facts known from the project of PreviousKey.
+	ServerFacts int
 }
 
 // ConfirmDecision is the user's answer to a ConfirmRequest.
 type ConfirmDecision struct {
 	Trust bool
+	// Renamed says that PreviousKey is the same project under its old name: what
+	// it knew goes along.
+	Renamed bool
 	// DropPrevious deletes the PendingForPreviousKey rows; otherwise they stay
 	// queued for their own key.
 	DropPrevious bool
@@ -543,6 +548,18 @@ func (s *Syncer) Confirm(ctx context.Context) error {
 	return nil
 }
 
+// Connect is Confirm for a user who asked for it: a project that was declined
+// before is asked about again.
+func (s *Syncer) Connect(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	s.trustMu.Lock()
+	s.deniedRepoKey = ""
+	s.trustMu.Unlock()
+	return s.Confirm(ctx)
+}
+
 // Kick starts a background sync unless one is running, in which case that run
 // repeats once when it ends. It never blocks.
 func (s *Syncer) Kick() {
@@ -729,12 +746,17 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		// Trust for this key was revoked: re-trusting it changes no key.
 		prevKey = ""
 	}
+	stats, err := s.store.Stats(ctx)
+	if err != nil {
+		return false, err
+	}
 	decision, err := s.confirmer.ConfirmRemoteRepo(ctx, ConfirmRequest{
 		WorktreeRoot:          s.ws.WorktreeRoot,
 		RemoteURL:             s.remote.URL,
 		RemoteRepoKey:         key,
 		PreviousKey:           prevKey,
 		PendingForPreviousKey: pending,
+		ServerFacts:           stats.ServerFacts,
 	})
 	if err != nil {
 		return false, err
@@ -744,6 +766,11 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		return false, ErrRemoteRepoNotTrusted
 	}
 	s.deniedRepoKey = ""
+	if decision.Renamed {
+		if err := s.store.AdoptServerFacts(ctx, key); err != nil {
+			return false, err
+		}
+	}
 	if decision.DropPrevious && pending > 0 {
 		if err := s.store.DropOutboxForOtherKeys(ctx, key); err != nil {
 			return false, err
