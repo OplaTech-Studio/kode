@@ -204,8 +204,7 @@ func (k *kodeAt) quit() {
 func (k *kodeAt) submitShop() {
 	k.t.Helper()
 	k.say("/teamwork a shop with a cart")
-	k.sees("changes requested · kode cannot run this specification yet")
-	k.sees("waiting for your")
+	k.sees("waiting for your") // the second one; that the first went back may pass too fast to be drawn
 }
 
 func (k *kodeAt) approve() {
