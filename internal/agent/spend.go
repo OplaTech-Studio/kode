@@ -20,6 +20,7 @@ type turnSpend struct {
 	sent, limit int
 	shared      *subagentSpend // nil in the main agent
 	repeated    repeatedSteps
+	alone       loneSteps
 }
 
 // subagentSpend is what the sub-agents of one turn of the main agent sent.

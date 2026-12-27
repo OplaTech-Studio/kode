@@ -1069,7 +1069,7 @@ func TestToolDoneEventShowsArgumentsRewrittenByAHook(t *testing.T) {
 func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 	t.Parallel()
 
-	okTool := simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+	okTool := simpleTool("explore_codebase", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 		return agent.ToolResult{Content: "body"}, nil
 	})
 	for _, tc := range []struct {
@@ -1086,9 +1086,9 @@ func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 			t.Parallel()
 			steps := make([]scriptedStep, tc.maxSteps)
 			for i := range steps {
-				steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "read_file", Arguments: fmt.Sprintf(`{"start_line":%d}`, i+1)})
+				steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "explore_codebase", Arguments: fmt.Sprintf(`{"start_line":%d}`, i+1)})
 			}
-			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": okTool}}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"explore_codebase": okTool}}
 			sess, loop := newTestLoop(t, &scriptedLoopClient{steps: steps}, exec,
 				agent.LoopOptions{MaxSteps: tc.maxSteps, BudgetNotices: !tc.disable})
 			if _, err := loop.RunTurn(context.Background(), "do it", agent.TurnHooks{}); err != nil {

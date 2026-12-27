@@ -160,7 +160,7 @@ func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpe
 	}
 	if action == batchContinue { // after the appends: the provider's token count includes the reply
 		note, stuck := r.spend.repeated.add(assistantMsg.ToolCalls, toolMsgs)
-		r.history[len(r.history)-1].Content += note + r.l.stepNote(step, r.spend.sent, r.l.session.budget.UsageRatio(r.prefix, r.history, r.l.window(spec)))
+		r.history[len(r.history)-1].Content += note + r.spend.alone.add(assistantMsg.ToolCalls) + r.l.stepNote(step, r.spend.sent, r.l.session.budget.UsageRatio(r.prefix, r.history, r.l.window(spec)))
 		action = stuck
 	}
 	if note := action.endNote(); note != "" {

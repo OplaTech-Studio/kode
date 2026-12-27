@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -53,4 +55,43 @@ func (r *repeatedSteps) add(calls []llm.ToolCall, results []llm.Message) (note s
 		next = batchRepeated
 	}
 	return fmt.Sprintf("\n\n[kode: this call gave the same result %d times in a row. If you are waiting for something, wait longer before the next check. Otherwise do something else, or say what is missing.]", r.count), next
+}
+
+const (
+	loneStepsNoted = 3 // steps in a row before the model is told
+	loneStepsAgain = 8 // and before it is told once more
+)
+
+// loneSteps counts steps in a row with a single call that could have had company.
+type loneSteps struct{ count int }
+
+// looksAround matches a command that only reads.
+var looksAround = regexp.MustCompile(`^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:sed -n|grep|rg|cat|head|tail|ls|find|wc|git (?:log|show|diff|status|blame|grep))\b`)
+
+func couldHaveCompany(c llm.ToolCall) bool {
+	switch c.Name {
+	case "read_file", "grep", "glob", "edit_file", "write_file":
+		return true
+	case "bash":
+		var args struct {
+			Command string `json:"command"`
+		}
+		return json.Unmarshal([]byte(c.Arguments), &args) == nil && looksAround.MatchString(args.Command)
+	}
+	return false
+}
+
+// add takes the calls of a finished step and returns a note for the model, or "". Each
+// step sends the whole conversation again, and models that can send several calls at
+// once mostly send one.
+func (l *loneSteps) add(calls []llm.ToolCall) string {
+	if len(calls) != 1 || !couldHaveCompany(calls[0]) {
+		l.count = 0
+		return ""
+	}
+	l.count++
+	if l.count < loneStepsNoted || (l.count-loneStepsNoted)%loneStepsAgain != 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n\n[kode: your last %d steps had one call each. Send calls that do not need each other's results together in one step: all the reads and searches you can already name, all the edits you have already decided on.]", l.count)
 }
