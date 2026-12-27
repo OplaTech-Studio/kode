@@ -81,7 +81,12 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		j.count(allow)
 	}
 	if allow {
-		j.app.activity.Info(ui.ClipOneLine("auto mode allows it: "+reason, maxWarningRunes))
+		line := ui.ClipOneLine("auto mode allows it: "+reason, maxWarningRunes)
+		if main {
+			j.app.activity.Info(line)
+		} else { // in its own view: those of a team buried the conversation
+			j.app.activity.SubagentSaid(req.Agent, line)
+		}
 		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, true
 	}
 	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "auto mode refuses this: " + reason +

@@ -51,9 +51,14 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	if err := inst.Authorizer.SetMode(agent.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	if res, ok := decide(); !ok || !res.Approved || !strings.Contains(shown.String(), "auto mode allows it: declared dependencies") {
-		t.Errorf("a yes gives %+v, %v, and shows %q", res, ok, shown.String())
+	for agent, want := range map[string]int{"main": 1, "ann": 0} { // hers is in her own view
+		req.Agent = agent
+		before := len(shown.String())
+		if res, ok := decide(); !ok || !res.Approved || strings.Count(shown.String()[before:], "auto mode allows it: declared dependencies") != want {
+			t.Errorf("a yes for %s gives %+v, %v, and shows %q", agent, res, ok, shown.String()[before:])
+		}
 	}
+	req.Agent = "ann"
 	reader := &autoJudge{app: inst, auth: func(context.Context) *agent.Authorizer { return inst.Authorizer.NarrowChild(true, nil) }, ask: j.ask}
 	if res, ok := reader.decide(t.Context(), req); !ok || !res.Approved {
 		t.Errorf("for an agent that only reads it leaves the question to a person: %+v, %v", res, ok)
