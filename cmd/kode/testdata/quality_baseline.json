@@ -1259,7 +1259,7 @@
     {
       "rule": "func-lines",
       "key": "internal/slash:TestSkillsDiscoverySortingArgumentsAndPrefixInvariance",
-      "value": 165,
+      "value": 162,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -148,6 +148,9 @@ func (s *skillScan) notef(format string, args ...any) {
 // over a later one, and a user skill over a project skill.
 func (s *skillScan) add(entry skillEntry) {
 	if existing, ok := s.byName[entry.name]; ok {
+		if existing.displayPath() == entry.displayPath() { // one file, named by a link or in two dirs
+			return
+		}
 		s.notef("skill %q: %s ignored, already defined by %s", entry.name, entry.displayPath(), existing.displayPath())
 		return
 	}
@@ -155,7 +158,8 @@ func (s *skillScan) add(entry skillEntry) {
 }
 
 // LoadSkillsCatalog discovers standalone SKILL.md files from ~/.kode/skills/,
-// user config skills.dirs, ./.kode/skills/, and confined project skills.dirs.
+// user config skills.dirs, ~/.agents/skills/, ./.kode/skills/, and confined project
+// skills.dirs.
 func LoadSkillsCatalog(opts SkillsOptions) (*Catalog, error) {
 	c := &Catalog{
 		opts:   opts,
@@ -205,6 +209,18 @@ func (c *Catalog) Reload() error {
 		}
 	}
 
+	if home := c.opts.Workspace.UserHomeDir; home != "" {
+		dir := filepath.Join(home, sharedSkillsDir)
+		shared, err := os.Stat(dir)
+		named := func(d string) bool {
+			info, err := os.Stat(d)
+			return err == nil && os.SameFile(info, shared)
+		}
+		if err == nil && !slices.ContainsFunc(userDirs, named) {
+			userDirs = append(userDirs, dir) // last: the user's dirs for kode win
+		}
+	}
+
 	projectRelDirs = append([]string{defaultProjectSkillsDir}, projectRelDirs...)
 	projectRelDirs = append(projectRelDirs, c.opts.Config.ProjectSkills.Dirs...)
 
@@ -249,7 +265,12 @@ func (c *Catalog) Reload() error {
 	return nil
 }
 
-const defaultProjectSkillsDir = ".kode/skills"
+const (
+	defaultProjectSkillsDir = ".kode/skills"
+	// sharedSkillsDir is where agents of several makers look for the skills of the
+	// user, in the home directory.
+	sharedSkillsDir = ".agents/skills"
+)
 
 // selectAutoSummaries picks the skills listed in <available_skills> within the
 // count and byte budgets: user skills first, then project skills, each in name

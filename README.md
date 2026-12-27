@@ -201,7 +201,7 @@ Any OpenAI-compatible endpoint works, a model on `localhost` included. kode also
 
 Use up to three of them at once, each from a provider of its own. The main model writes the code. A `strong` one makes the plans, and challenges and audits a `/teamwork` run: few requests that all others depend on. A `fast` one searches, does small chores and judges in auto mode. `s` and `f` in `/model` set them. When one cannot answer, the main model does its work and kode tries again ten minutes later.
 
-`AGENTS.md`, `SKILL.md` skills with the scripts they bring, MCP servers as you wrote them for other clients, hooks and sub-agents of your own fit in as they are, and `kode -p` answers once for scripts and CI, with JSON that follows your schema.
+`AGENTS.md`, `SKILL.md` skills with the scripts they bring, also those your other agents keep in `~/.agents/skills`, MCP servers as you wrote them for other clients, hooks and sub-agents of your own fit in as they are, and `kode -p` answers once for scripts and CI, with JSON that follows your schema.
 
 <p align="center">
   <picture>
