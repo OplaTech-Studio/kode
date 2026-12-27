@@ -552,6 +552,48 @@ func ParseSlash(line string) (name, args string, ok bool) {
 	return name, args, true
 }
 
+// atOnce names the commands that ask no model and change nothing that a running
+// turn works with, each with the arguments for which that is so.
+var atOnce = map[string]func(args string) bool{
+	"help": anyArgs, "cost": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
+	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
+	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows, "mascot": onlyShows,
+}
+
+func anyArgs(string) bool { return true }
+
+func onlyShows(args string) bool { return args == "" || args == "list" || args == "status" }
+
+// NeedNotWait reports whether line is a command that can answer while a turn runs.
+func NeedNotWait(line string) bool {
+	name, args, ok := ParseSlash(line)
+	may := atOnce[canonicalName(name)]
+	return ok && may != nil && may(args)
+}
+
+// DispatchBeside runs such a command beside a turn. It asks nothing: what would be
+// a list to choose from is text.
+func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
+	opts := r.opts
+	opts.Picker = nil
+	return NewRouter(opts).Dispatch(ctx, line)
+}
+
+// canonicalName is the name of the command that name is a second name of, or name.
+func canonicalName(name string) string {
+	switch name {
+	case permissionAlias:
+		return "permissions"
+	case artifactAlias:
+		return "artifacts"
+	case agentAlias:
+		return "agents"
+	case backgroundAlias:
+		return "bg"
+	}
+	return name
+}
+
 // Dispatch executes line if it starts with "/". Normal chat lines return Handled=false.
 func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	name, args, ok := ParseSlash(line)
@@ -565,19 +607,7 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	if name == "quit" || name == exitAlias {
 		return Result{Handled: true, Quit: true}, nil
 	}
-	if name == permissionAlias {
-		name = "permissions"
-	}
-	if name == artifactAlias {
-		name = "artifacts"
-	}
-	if name == agentAlias {
-		name = "agents"
-	}
-	if name == backgroundAlias {
-		name = "bg"
-	}
-
+	name = canonicalName(name)
 	entry, ok := r.commands[name]
 	if !ok {
 		if r.opts.MCP != nil && strings.HasPrefix(name, mcpPromptPrefix) {

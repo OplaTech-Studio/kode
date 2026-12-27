@@ -51,7 +51,8 @@ func (m *busyModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // What the user types while kode works goes in at the next step, with the files
-// that it names, and /btw is answered at once and beside the work.
+// that it names. /btw, and every command that only shows something, is answered at
+// once and beside the work.
 func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	model := &busyModel{asked: make(chan struct{}), release: make(chan struct{})}
 	srv := httptest.NewServer(model)
@@ -66,6 +67,10 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	<-model.asked
 	k.say("/btw how far are you?")
 	k.sees("half way through")
+	for command, want := range map[string]string{"/btw": "usage: /btw <question>", "/cost": "session usage", "/help": "show commands and keys", "/doctor": "kode diagnostics", "/tasks": "no todos", "/mcp": "MCP servers", "/memory": "MEMORY.md", "/permissions": "auto"} {
+		k.say(command)
+		k.sees(want)
+	}
 	k.say("mind the names @names.txt ")
 	k.sees("queued: mind the names @names.txt")
 	close(model.release)

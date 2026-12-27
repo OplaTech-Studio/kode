@@ -43,10 +43,12 @@ func (e *Editor) goesLocked(q queuedLine) bool {
 }
 
 // sendNowAction is the action on the row of a message that waits;
-// sendingNowNote is on that of one that goes.
+// sendingNowNote is on that of one that goes, and waitingNote on that of what no
+// turn can take, a command or a line for the shell.
 const (
 	sendNowAction  = "ctrl+x send now"
 	sendingNowNote = "sending at the next step"
+	waitingNote    = "runs after this turn"
 )
 
 // editQueuedHint is drawn in the empty box while messages are queued.
@@ -192,26 +194,22 @@ const AsideCommand = "btw"
 // TasksCommand shows the whole task list, and what runs in the background.
 const TasksCommand = "tasks"
 
-// SetAtOnce has the commands in run answer at once when they are typed during a
-// turn, each with what stands after it. They must not wait.
-func (e *Editor) SetAtOnce(run map[string]func(args string)) {
+// SetAtOnce has run answer the commands typed during a turn that need not wait for
+// its end. It reports whether line is one, and must not wait for the answer.
+func (e *Editor) SetAtOnce(run func(line string) bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.atOnce = run
 }
 
-// atOnceLocked runs the command in the box that need not wait for the end of the
-// turn, and reports whether there is one.
+// atOnceLocked runs the command in the box if it need not wait, and reports
+// whether it did.
 func (s *editSession) atOnceLocked() bool {
 	line := strings.TrimSpace(strings.Join(s.clusters, ""))
-	name, args, _ := strings.Cut(strings.TrimPrefix(line, "/"), " ")
-	run := s.editor.atOnce[name]
-	args = strings.TrimSpace(expandPastes(args, s.pastes))
-	if run == nil || s.bash || !strings.HasPrefix(line, "/") || name == AsideCommand && args == "" {
+	if s.bash || s.editor.atOnce == nil || !strings.HasPrefix(line, "/") || !s.editor.atOnce(expandPastes(line, s.pastes)) {
 		return false
 	}
 	s.editor.recordHistoryLocked(line, false, s.pastes)
-	run(args)
 	s.clearLocked()
 	return true
 }
@@ -368,7 +366,7 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 		if q.bash {
 			text = BashPrefix + " " + text
 		}
-		action := ""
+		action := waitingNote
 		switch {
 		case s.editor.goesLocked(q):
 			action = sendingNowNote
@@ -376,14 +374,10 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 			action = sendNowAction
 		}
 		row++
-		if action == "" {
-			frame.WriteString("\r\n" + s.editor.styles.Dim(ellipsize("  queued: "+oneLine(text), width)))
-			continue
-		}
 		aw := uniseg.StringWidth(action)
 		head := ellipsize("  queued: "+oneLine(text), max(12, width-aw-3)) + " · "
 		frame.WriteString("\r\n" + s.editor.styles.Dim(head))
-		if action == sendingNowNote {
+		if action != sendNowAction {
 			frame.WriteString(s.editor.styles.Dim(action))
 			continue
 		}

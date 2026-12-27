@@ -374,7 +374,7 @@ type Editor struct {
 	queueSeq      int // number of the last message queued
 	lastPrompt    string
 	suggested     suggestion
-	atOnce        map[string]func(args string) // see SetAtOnce
+	atOnce        func(line string) bool // see SetAtOnce
 }
 
 // attachedImage is an image in the current edit and its "[Image #N]" placeholder.

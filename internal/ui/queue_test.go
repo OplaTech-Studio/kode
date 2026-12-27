@@ -268,33 +268,37 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 	}
 }
 
-// A question after /btw does not wait for the end of the turn, nor does it go
-// into it.
-func TestASideQuestionIsAskedAtOnce(t *testing.T) {
+// A command that need not wait for the end of the turn runs as it is typed, and
+// neither goes into the turn nor holds up a message behind it. One that has to
+// wait says so.
+func TestACommandDuringATurnIsAnsweredAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 70, 18)
 	asked := make(chan string, 1)
-	r.ed.SetAtOnce(map[string]func(string){AsideCommand: func(question string) { asked <- question }, TasksCommand: func(string) { asked <- "tasks" }})
+	r.ed.SetAtOnce(func(line string) bool {
+		if line != "/clear" {
+			asked <- line
+		}
+		return line != "/clear"
+	})
 	writeLines(r.scr, 1, 3)
 	r.waitScreen(t, "the box", shows("────"))
 	r.typeKeys(t, "/btw  what is left? \r")
 	select {
 	case got := <-asked:
-		if got != "what is left?" {
+		if got != "/btw  what is left?" {
 			t.Errorf("asked %q", got)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("nothing was asked")
 	}
-	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
+	r.typeKeys(t, "use the other file\r")
+	r.waitScreen(t, "the message", shows("queued: use the other file · "+sendingNowNote))
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 || sent[0].Text != "use the other file" {
 		t.Errorf("%q went into the turn", sent)
 	}
-	r.typeKeys(t, "/tasks\r")
-	if got := <-asked; got != "tasks" {
-		t.Errorf("/tasks gave %q", got)
-	}
-	r.typeKeys(t, "/btw\r")
-	r.waitScreen(t, "the command without a question waits", shows("queued: /btw"))
+	r.typeKeys(t, "/clear\r")
+	r.waitScreen(t, "the command that waits", shows("queued: /clear · "+waitingNote))
 }
 
 // What comes while a reply is printed stands after it.

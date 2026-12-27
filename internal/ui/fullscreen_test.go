@@ -626,8 +626,11 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 				box := "no box"
 				for _, row := range rows {
 					if text, ok := strings.CutPrefix(row, "  queued: "); ok {
-						text = strings.TrimSuffix(strings.TrimRight(text, " "), " · "+sendNowAction)
-						queued = append(queued, strings.TrimSuffix(text, " · "+sendingNowNote))
+						text = strings.TrimRight(text, " ")
+						for _, when := range []string{sendNowAction, sendingNowNote, waitingNote} {
+							text = strings.TrimSuffix(text, " · "+when)
+						}
+						queued = append(queued, text)
 					} else if text, ok := strings.CutPrefix(row, ">"); ok {
 						box = strings.TrimSpace(text)
 					}

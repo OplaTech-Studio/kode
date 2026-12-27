@@ -158,6 +158,29 @@ func TestTasksCommand(t *testing.T) {
 	}
 }
 
+// What only shows something answers during a turn, as text, since a list to choose
+// from would take the keys from what the user types to the model.
+func TestCommandsThatNeedNotWait(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string]bool{
+		"/cost": true, "/help": true, "/tasks": true, "/btw": true, "/btw why?": true, "/bashes kill bg_1": true,
+		"/mcp": true, "/mcp list": true, "/mcp disable gh": false, "/permissions": true, "/permissions cycle": false,
+		"/memory": true, "/memory clear": false, "/clear": false, "/compact": false, "/model": false, "/quit": false,
+		"/nothing": false, "cost": false, "/tmp/cost": false,
+	} {
+		if got := slash.NeedNotWait(line); got != want {
+			t.Errorf("NeedNotWait(%q) = %v, want %v", line, got, want)
+		}
+	}
+	picker := &fakeBashesPicker{pickOK: true}
+	ctrl := &fakeBgController{items: []slash.BackgroundProcessInfo{{ID: "bg_1", Command: "npm run dev", Running: true, StartedAt: time.Now()}}}
+	sr := slash.NewRouter(slash.Options{Background: ctrl, Picker: picker})
+	res, err := sr.DispatchBeside(t.Context(), "/bashes")
+	if err != nil || !strings.Contains(res.Output, "npm run dev") || picker.seenItems != nil {
+		t.Errorf("/bashes beside a turn = %q %v, and asked with %v", res.Output, err, picker.seenItems)
+	}
+}
+
 func TestBashesCommandInteractivePickerSupportsKillKeyAndInspect(t *testing.T) {
 	t.Parallel()
 

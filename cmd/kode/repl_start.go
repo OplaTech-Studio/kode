@@ -362,10 +362,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil, mode: instance.Config.UI.PromptSuggestions}
-	r.editor.SetAtOnce(map[string]func(string){
-		ui.AsideCommand: func(question string) { r.askAside(ctx, question) },
-		ui.TasksCommand: func(args string) { r.showTasks(ctx, args) },
-	})
+	r.editor.SetAtOnce(func(line string) bool { return r.answerBeside(ctx, line) })
 	if r.tui != nil {
 		r.tui.history, r.tui.label = r.session.History, instance.toolCallLabel
 	}
