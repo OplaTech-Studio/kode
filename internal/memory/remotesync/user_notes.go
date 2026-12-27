@@ -119,7 +119,7 @@ func (s *Syncer) exchangeNotes(ctx context.Context, project string) error {
 func mergeNotes(lines []string, known, gone map[string]bool, there map[string]string) (merged, came, left []string) {
 	have := map[string]bool{}
 	for _, l := range lines {
-		if id := noteID(l); gone[id] && known[id] {
+		if id := noteID(l); gone[id] { // also when it is not known what both sides had
 			left = append(left, l)
 		} else {
 			merged, have[id] = append(merged, l), true

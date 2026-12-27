@@ -147,7 +147,9 @@ func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note st
 	r.userMemoryChanged(store)
 	added := fmt.Sprintf("added to %s (%d/%d lines); ", r.storeName(store), lines, memory.MaxPinnedLines)
 	if r.opts.TellNote != nil {
-		r.opts.TellNote(note)
+		if store != r.opts.UserMemory { // of that one each turn hears by itself
+			r.opts.TellNote(note)
+		}
 		added += "kode knows it from your next message on, and in every later session"
 	} else {
 		added += memory.PinnedCacheNote

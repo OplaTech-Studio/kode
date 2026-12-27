@@ -200,6 +200,18 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	}, nil
 }
 
+const (
+	userMemoryOpen  = "<user_memory>\nWhat the user wants in every project:\n"
+	userMemoryClose = "\n</user_memory>"
+)
+
+// UserMemory is the memory of every project as it was when s was made, "" for none.
+func (s PrefixSnapshot) UserMemory() string {
+	_, rest, _ := strings.Cut(s.SystemMessage.Content, userMemoryOpen)
+	block, _, _ := strings.Cut(rest, userMemoryClose)
+	return block
+}
+
 // everyProjectSections are the rules and the memory of the user for all projects.
 func everyProjectSections(homeKodeDir string) (sections []string, err error) {
 	if homeKodeDir == "" {
@@ -218,7 +230,7 @@ func everyProjectSections(homeKodeDir string) (sections []string, err error) {
 	}
 	user, cut := capPinnedMemory(user)
 	if user != "" {
-		user = "<user_memory>\nWhat the user wants in every project:\n" + user + "\n</user_memory>"
+		user = userMemoryOpen + user + userMemoryClose
 		if cut {
 			user += "\n" + pinnedMemoryCutNotice
 		}

@@ -197,7 +197,7 @@ func (s *Syncer) WorkChanged(every time.Duration) {
 // Leave sends what is not there yet before kode ends, for as long as ctx lets it. A
 // server that did not answer last time is not waited for.
 func (s *Syncer) Leave(ctx context.Context) {
-	if !s.Enabled() || s.work == nil || s.LastError() != nil {
+	if last := s.LastError(); !s.Enabled() || s.work == nil || last != nil && !onlyFacts(last) {
 		return
 	}
 	if on, _ := s.SharesWork(ctx); !on {
@@ -206,7 +206,7 @@ func (s *Syncer) Leave(ctx context.Context) {
 	if unsent, err := s.work.UnsentSessions(ctx, s.ws.WorktreeRoot); err != nil || len(unsent) == 0 {
 		return
 	}
-	if err := s.Sync(ctx); err != nil && s.onError != nil {
+	if err := s.Sync(ctx); err != nil && !onlyFacts(err) && s.onError != nil {
 		s.onError(err)
 	}
 }

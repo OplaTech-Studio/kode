@@ -155,4 +155,20 @@ func TestWorkAndWishesDoNotWaitForTheEmbedder(t *testing.T) {
 	if got := b.wishes(t); !slices.Equal(got, []string{"- short answers"}) {
 		t.Errorf("B has %q", got)
 	}
+
+	// Without its record B does not bring back what A took back.
+	if _, err := a.notes.Store.Remove("short answers"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.syncer.Sync(t.Context()); err == nil {
+		t.Error("the facts went out")
+	}
+	if err := os.Remove(b.notes.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	b.sync(t)
+	_ = a.syncer.Sync(t.Context())
+	if got := append(a.wishes(t), b.wishes(t)...); len(got) != 0 {
+		t.Errorf("it is back: %q", got)
+	}
 }

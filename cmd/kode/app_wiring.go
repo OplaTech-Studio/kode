@@ -436,14 +436,19 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	}
 
 	return reg.RegisterProvider(ctx, memory.NewProvider(memory.ProviderOptions{
-		Engine:       graph,
-		Work:         a.Work,
-		SessionID:    a.openSession,
-		Pinned:       a.PinnedMemory,
-		UserPinned:   a.UserMemory,
-		OnUserMemory: a.syncSoon,
-		Approver:     approver,
-		PinUnasked:   a.pinMemory,
+		Engine:     graph,
+		Work:       a.Work,
+		SessionID:  a.openSession,
+		Pinned:     a.PinnedMemory,
+		UserPinned: a.UserMemory,
+		OnUserMemory: func() {
+			if now, _, err := a.UserMemory.Load(); err == nil {
+				a.wishes.heard(now)
+			}
+			a.syncSoon()
+		},
+		Approver:   approver,
+		PinUnasked: a.pinMemory,
 		RemoteProvider: func() memory.RemoteSync {
 			if cur := a.currentRemoteSync(); cur != nil {
 				return cur
@@ -494,7 +499,6 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		Notes: &remotesync.UserNotes{
 			Store: a.UserMemory, User: config.GitUserEmail(a.Workspace.UserHomeDir), StatePath: filepath.Join(a.Workspace.HomeDir, "memory-sync.json"),
 			OnChanged: func(came, gone []string) {
-				a.wishes.add(came, gone)
 				say(fmt.Sprintf("what you want in every project changed on another machine: %d new, %d taken back · /memory", len(came), len(gone)))
 			},
 		},

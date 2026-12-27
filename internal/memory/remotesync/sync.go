@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -33,6 +34,7 @@ const (
 	maxPagesPerSync   = 32
 	defaultRetryBase  = 2 * time.Second
 	maxRetryBackoff   = 5 * time.Minute
+	maxFactsBackoff   = time.Minute
 )
 
 // errMissingAPIKey marks a configuration problem that retrying cannot fix.
@@ -605,6 +607,17 @@ func (s *Syncer) Kick() {
 	go s.run()
 }
 
+// factsError says that only the facts did not come through.
+type factsError struct{ err error }
+
+func (e *factsError) Error() string { return e.err.Error() }
+func (e *factsError) Unwrap() error { return e.err }
+
+func onlyFacts(err error) bool {
+	var fe *factsError
+	return errors.As(err, &fe)
+}
+
 // LastError reports the last background sync failure, nil after a success.
 // Untrusted or unresolvable keys are not reported here: Confirm returns them.
 func (s *Syncer) LastError() error {
@@ -689,7 +702,11 @@ func (s *Syncer) recordLocked(err error) bool {
 	}
 	s.lastErr = err
 	s.failures++
-	s.nextAttempt = s.now().Add(retryBackoff(s.retryBase, s.failures))
+	wait := retryBackoff(s.retryBase, s.failures)
+	if onlyFacts(err) {
+		wait = min(wait, maxFactsBackoff) // the rest goes on
+	}
+	s.nextAttempt = s.now().Add(wait)
 	return isRetryable(err)
 }
 
@@ -944,10 +961,11 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 	if err := cmp.Or(pushErr, pullErr); err != nil {
 		// A server without its embedder takes no facts, but it does take what needs none.
-		if statusCode(err) != 0 {
-			return cmp.Or(err, s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx))
+		var down *net.OpError
+		if ctx.Err() != nil || errors.As(err, &down) && down.Op == "dial" {
+			return err
 		}
-		return err
+		return cmp.Or(s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx), error(&factsError{err}))
 	}
 	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx), s.settleLocked(ctx, key, projectID, taken))
 }
