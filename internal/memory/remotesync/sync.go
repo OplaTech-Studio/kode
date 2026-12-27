@@ -943,6 +943,10 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		pullErr = s.pullMirrorLocked(ctx, projectID, cursor)
 	}
 	if err := cmp.Or(pushErr, pullErr); err != nil {
+		// A server without its embedder takes no facts, but it does take what needs none.
+		if statusCode(err) != 0 {
+			return cmp.Or(err, s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx))
+		}
 		return err
 	}
 	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx), s.settleLocked(ctx, key, projectID, taken))

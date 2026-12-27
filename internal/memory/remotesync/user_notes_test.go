@@ -2,10 +2,13 @@ package remotesync_test
 
 import (
 	"cmp"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 func (f *syncFixture) wishes(t *testing.T) []string {
@@ -127,5 +130,24 @@ func TestALineThatDoesNotFitItsIDStaysOut(t *testing.T) {
 	b.sync(t)
 	if got := b.wishes(t); len(got) != 0 {
 		t.Errorf("B took %q", got)
+	}
+}
+
+// A server whose embedder is down takes no facts. What needs none goes on.
+func TestWorkAndWishesDoNotWaitForTheEmbedder(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	a, b := twoMachines(t, url)
+	a.sync(t)
+	b.sync(t)
+	a.wish(t, "- short answers")
+	a.save(t, memory.FactInput{Subject: "db", Relation: "is", Object: "MySQL"})
+	server.factStatus.Store(http.StatusServiceUnavailable)
+	if err := a.syncer.Sync(t.Context()); err == nil {
+		t.Error("nothing says that the fact did not go out")
+	}
+	b.sync(t)
+	if got := b.wishes(t); !slices.Equal(got, []string{"- short answers"}) {
+		t.Errorf("B has %q", got)
 	}
 }
