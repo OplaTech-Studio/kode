@@ -534,7 +534,7 @@ How to lead it:
 5. When a task is blocked or failed, change it, hand it to another member, or cancel it and say why.
 6. At the end look at what they handed in and run the tests on it (team_result): your own checkout does not have it. Check what they say against its evidence. Then end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
 
-Every message and every member costs tokens.`, goal, l.Members)
+Every message and every member costs tokens. %s`, goal, l.Members, ui.MyLanguage)
 }
 
 // tellAgent sends what the user typed in the view of a sub-agent or a member to

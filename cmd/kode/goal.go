@@ -160,7 +160,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	return slash.Result{
 		Output: fmt.Sprintf("%s · %d turns at most · ctrl+c or /goal stop ends it%s", line, g.most, asks),
 		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: " + how +
-			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided.",
+			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided. " + ui.MyLanguage,
 	}, nil
 }
 

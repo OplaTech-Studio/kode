@@ -1060,6 +1060,10 @@ const (
 	ChallengeOpening = "I want this looked at with fresh eyes, and you see to it:"
 	TeamworkOpening  = "I want to hand a longer project to a teamwork run:"
 	ReviseOpening    = "Change the specification of the teamwork run "
+
+	// MyLanguage is for all of them: kode writes these messages in English, and the
+	// model answered in English who had written the goal in another language.
+	MyLanguage = "Write to me, also your questions and the documents for me, in the language that I wrote in myself, not in that of these lines."
 )
 
 // typedTeam is the command line behind such a message, or content itself.
