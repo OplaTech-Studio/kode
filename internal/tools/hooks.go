@@ -782,6 +782,9 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 	return out
 }
 
+// hookDecides finds a decision in an answer of a hook that is too long to read.
+var hookDecides = regexp.MustCompile(`updated_?[iI]nput|"decision"|permissionDecision|"continue"`)
+
 func (h *hookExecutor) executeLifecycleHook(
 	parentCtx context.Context,
 	ev config.HookEvent,
@@ -806,8 +809,8 @@ func (h *hookExecutor) executeLifecycleHook(
 
 	var policy *sandbox.Policy
 	if forceSandbox {
-		p := sandbox.DefaultPolicy(h.state.ws, false)
-		policy = &p
+		policy = h.state.projectHookPolicy(parentCtx)
+		policy.AddedDirs = nil // it looks at calls and changes nothing
 	}
 
 	res, runErr := h.state.runner(runCtx, spec, policy)
@@ -848,8 +851,7 @@ func (h *hookExecutor) executeLifecycleHook(
 	}
 	if res.Truncated || len(trimmedOut) > maxHookJSONStdoutBytes {
 		h.emitWarning(fmt.Sprintf("hook %s (%s) stdout exceeded %d KiB cap", label, ev, maxHookJSONStdoutBytes>>10))
-		head := trimmedOut[:min(len(trimmedOut), 4096)]
-		if ev == config.HookPreToolUse && (bytes.Contains(head, []byte("updated_input")) || bytes.Contains(head, []byte("updatedInput")) || bytes.Contains(head, []byte(`"decision"`)) || bytes.Contains(head, []byte("permissionDecision"))) {
+		if ev == config.HookPreToolUse && hookDecides.Match(trimmedOut) {
 			msg := fmt.Sprintf("PreToolUse hook %s stdout exceeded %d KiB JSON cap", label, maxHookJSONStdoutBytes>>10)
 			return h.failClosedPreToolUse(label, msg), nil
 		}
@@ -1079,7 +1081,7 @@ func (h *hookExecutor) executeSingleHook(
 
 	var policy *sandbox.Policy
 	if forceSandbox {
-		policy = h.state.sandboxPolicy(false)
+		policy = h.state.projectHookPolicy(ctx)
 	}
 
 	ranLabel, hookNotice := runHookProcess(hookCtx, h.state.runner, spec, policy, label)

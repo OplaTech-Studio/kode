@@ -561,6 +561,8 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 	spec := procgroup.DefaultShell().Spec(c.Command, c.Workspace.WorktreeRoot, childEnv(st.cfg, c.Workspace))
 	spec.KeepEnds = true
 	policy := sandbox.DefaultPolicy(c.Workspace, c.Network)
+	policy.AddedDirs = c.Workspace.AddedDirs
+	policy.ReadOnlyPaths = append(policy.ReadOnlyPaths, st.defaultAuth.SkillDirs()...)
 	res, err := st.runner(ctx, spec, &policy)
 	output = strings.TrimSpace(string(res.Stdout) + "\n" + string(res.Stderr))
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

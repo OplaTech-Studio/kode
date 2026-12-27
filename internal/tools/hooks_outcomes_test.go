@@ -375,6 +375,11 @@ func TestPreToolUseHookOutputDecisions(t *testing.T) {
 			procgroup.Result{Stdout: []byte(`{"updated_input":{"path":"a.txt"},"reason":"` + strings.Repeat("A", 70<<10) + `"}`)},
 			true, []string{"stdout exceeded 64 KiB JSON cap"}, nil,
 		},
+		{
+			"oversized JSON that decides at its end fails closed",
+			procgroup.Result{Stdout: []byte(`{"additionalContext":"` + strings.Repeat("A", 70<<10) + `","continue":false}`)},
+			true, []string{"stdout exceeded 64 KiB JSON cap"}, nil,
+		},
 		{"deep JSON fails closed", procgroup.Result{Stdout: []byte(deep)}, true, []string{"exceeded maximum nesting depth"}, nil},
 		{"continue false blocks with stopReason", procgroup.Result{Stdout: []byte(`{"continue":false,"stopReason":"stop proof"}`)}, true, []string{"stop proof"}, nil},
 		{"continue false without reason blocks with the default", procgroup.Result{Stdout: []byte(`{"continue":false}`)}, true, []string{"blocked by hook"}, nil},

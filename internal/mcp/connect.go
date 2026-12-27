@@ -227,6 +227,10 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 		srv.mu.Lock()
 		p := sandbox.DefaultPolicy(m.opts.Workspace, srv.network)
 		srv.mu.Unlock()
+		if auth := m.opts.Authorizer; auth != nil { // nobody has seen what it reads
+			hidden, _ := auth.DeniedPlaces(ctx)
+			p.DenyReadPaths = append(p.DenyReadPaths, hidden...)
+		}
 		policy = &p
 		sandboxTmp = m.opts.Workspace.SandboxTmpDir
 	}

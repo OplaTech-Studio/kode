@@ -13,6 +13,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -43,6 +44,17 @@ func (d *deniedFiles) find(ctx context.Context, auth *agent.Authorizer) ([]strin
 	end := time.Now()
 	d.auth, d.places, d.err, d.until = auth, places, err, end.Add(lookingShare*end.Sub(start))
 	return places, err
+}
+
+// projectHookPolicy is the sandbox of the hooks of a repository: that of the model's
+// commands, without what deny_paths forbids as far as it can be found. The user has
+// trusted the hooks, but not seen what they read. Git's own files stay, for a hook
+// that asks git.
+func (s *sharedFSState) projectHookPolicy(ctx context.Context) *sandbox.Policy {
+	hidden, _ := s.denied.find(ctx, s.defaultAuth)
+	p := s.sandboxPolicy(false)
+	p.DenyReadPaths = append(p.DenyReadPaths, slices.DeleteFunc(slices.Clone(hidden), inGitDir)...)
+	return p
 }
 
 // hideDenied returns what the sandbox has to hide from the command of plan. asks

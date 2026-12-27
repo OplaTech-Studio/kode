@@ -4,13 +4,17 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // A call without content is a mistake of the model and must not empty the file.
@@ -99,6 +103,61 @@ func TestACheckKeepsTheNetworkItMayUse(t *testing.T) {
 		check := tools.CheckCommand{Command: "go test ./...", Workspace: env.ws, Network: network, Timeout: time.Minute, Asker: &tools.AgentContext{Name: "checks", IsSubagent: true, Authorizer: env.authorizer}}
 		if _, _, err := reg.RunCheck(t.Context(), check); err != nil || got == nil || got.AllowNetwork != network {
 			t.Errorf("network %v: %+v, %v", network, got, err)
+		}
+	}
+}
+
+// deniedKeyEnv is a session whose workspace has key.pem, which deny_paths forbids, and
+// that may write in the added directory lib.
+func deniedKeyEnv(t *testing.T, hooks config.HooksConfig) (env *testSuiteEnv, key, lib string) {
+	t.Helper()
+	env = setupTestSuiteEnv(t, "auto")
+	lib = filepath.Join(filepath.Dir(env.ws.WorktreeRoot), "lib")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env.ws.AddedDirs, env.cfg.Permissions.DenyPaths, env.cfg.ProjectHooks = []string{lib}, []string{"*.pem"}, hooks
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, AddedDirs: env.ws.AddedDirs, HomeKodeDir: env.ws.HomeDir,
+		PermissionsFilePath: env.ws.PermissionsFilePath, SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.authorizer = auth
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "key.pem", "SECRET\n")
+	return env, filepath.Join(env.ws.WorktreeRoot, "key.pem"), lib
+}
+
+// Hooks of a repository are trusted once, and nobody sees what they read. Checks and
+// hooks work where the session does.
+func TestHooksAndChecksSeeWhatCommandsSee(t *testing.T) {
+	t.Parallel()
+	env, key, lib := deniedKeyEnv(t, config.HooksConfig{
+		PostEdit:   []config.PostEditHook{{Name: "format", Glob: "*.go", Command: []string{"format", "{file}"}}},
+		PreToolUse: []config.LifecycleHook{{Name: "guard", Matcher: "write_file", Command: []string{"guard"}}},
+	})
+	seen := map[string]*sandbox.Policy{}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			seen[filepath.Base(spec.Path)] = p
+			return procgroup.Result{}, nil
+		}
+		o.Approver = &fakeApprover{interactive: true, onHooks: func(ui.ProjectHooksPrompt) (bool, error) { return true, nil }}
+	})
+	execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "package a\n"})
+	for name, writes := range map[string][]string{"format": {lib}, "guard": nil} {
+		if p := seen[name]; p == nil || !slices.Contains(p.DenyReadPaths, key) || !slices.Equal(p.AddedDirs, writes) {
+			t.Errorf("the hook %s runs with %+v", name, p)
+		}
+	}
+	clear(seen)
+	if _, _, err := reg.RunCheck(t.Context(), tools.CheckCommand{Command: "make", Workspace: env.ws, Timeout: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range seen {
+		if p == nil || !slices.Equal(p.AddedDirs, []string{lib}) {
+			t.Errorf("the check runs with %+v", p)
 		}
 	}
 }
