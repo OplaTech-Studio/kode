@@ -91,6 +91,9 @@ func RunHelper(args []string) (int, error) {
 	if err := applyLandlock(policy); err != nil {
 		return 1, fmt.Errorf("apply landlock: %w", err)
 	}
+	if err := closeSockets(policy, queryLandlockABI()); err != nil {
+		return 1, err
+	}
 
 	target := args[2]
 	resolvedTarget, err := exec.LookPath(target)
@@ -161,6 +164,11 @@ func applyLandlock(policy Policy) error {
 	if len(rwDirs) > 0 {
 		// Without "refer" nothing can be moved from one directory to another.
 		rules = append(rules, landlock.RWDirs(rwDirs...).WithRefer().IgnoreIfMissing())
+	}
+	if sockets, err := canonicalPaths(policy.LocalUnixSockets); err != nil {
+		return err
+	} else if len(sockets) > 0 {
+		rules = append(rules, landlock.RWDirs(sockets...).WithResolveUnix().IgnoreIfMissing())
 	}
 	rwFiles = append(rwFiles, "/dev/null")
 	rules = append(rules, landlock.RWFiles(rwFiles...).IgnoreIfMissing())

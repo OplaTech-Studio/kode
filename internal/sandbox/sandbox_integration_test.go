@@ -20,7 +20,18 @@ import (
 // TestMain lets the test binary stand in for kode as the Linux sandbox helper:
 // Wrap re-executes its selfExe argument with the helper subcommand, which
 // applies Landlock and then execs the command.
+// testCommands are what the test binary does instead of testing, by its first
+// argument, when a test runs it in the sandbox.
+var testCommands = map[string]func(args []string) error{}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && testCommands[os.Args[1]] != nil {
+		code := 0
+		if testCommands[os.Args[1]](os.Args[2:]) != nil {
+			code = 1
+		}
+		os.Exit(code)
+	}
 	if len(os.Args) > 1 && os.Args[1] == sandbox.HelperSubcommand {
 		code, err := sandbox.RunHelper(os.Args[2:])
 		if err != nil {

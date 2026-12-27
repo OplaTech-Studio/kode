@@ -26,13 +26,13 @@ func landlockStatus(abi int) Status {
 			Coverage: fmt.Sprintf("landlock ABI %d: filesystem only, network NOT isolated", abi),
 		}
 	}
-	network := "TCP blocked, UDP NOT isolated (needs ABI 10)"
-	if abi >= 10 {
-		network = "TCP and UDP blocked"
+	sockets := "all unix sockets closed too, but in a debug session (needs ABI 9)"
+	if abi >= 9 {
+		sockets = "unix sockets of other programs closed too"
 	}
-	ipc := "signals and abstract unix sockets NOT scoped (needs ABI 6)"
+	signals := "signals NOT scoped (needs ABI 6)"
 	if abi >= 6 {
-		ipc = "signals and abstract unix sockets scoped to the sandbox"
+		signals = "signals scoped to the sandbox"
 	}
 	return Status{
 		Available: true,
@@ -40,7 +40,7 @@ func landlockStatus(abi int) Status {
 		Detail:    fmt.Sprintf("Landlock ABI v%d", abi),
 		Coverage: fmt.Sprintf("landlock ABI %d: writes limited to the worktree and project tmp "+
 			"(git hooks/config read-only; git add/commit fail); credential dirs unreadable; "+
-			"network off unless a command needs it: %s, Multipath TCP NOT isolated; %s", abi, network, ipc),
+			"network off unless a command needs it, %s; %s", abi, sockets, signals),
 	}
 }
 

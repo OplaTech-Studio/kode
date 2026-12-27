@@ -382,7 +382,7 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 // offlineFailure matches what programs print when they cannot reach the
 // network, or open a port for a test. A pipe hides the exit code, so only the
 // text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after|\b(?:bind|listen|connect)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
 
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
