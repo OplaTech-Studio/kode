@@ -279,10 +279,12 @@ func (e *Endpoint) streamOnce(
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
+	defer watchdog.Stop()
 	if !isSuccess(resp) {
 		// The whole bounded body: apiError parses the message out of it and
 		// logs it; a cut body is no longer valid JSON.
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		body, _ := io.ReadAll(io.LimitReader(watchdog, maxErrorBodyBytes))
 		return e.statusError(resp, body)
 	}
 	if err := verifyContentType(resp, httpReq.Header.Get("Accept")); err != nil {
@@ -290,9 +292,6 @@ func (e *Endpoint) streamOnce(
 	}
 	reply.taken = true
 	e.answered.Store(true)
-
-	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
-	defer watchdog.Stop()
 	return decode(watchdog, reply)
 }
 

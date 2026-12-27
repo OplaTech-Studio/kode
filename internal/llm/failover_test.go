@@ -202,3 +202,28 @@ func TestMainDoesTheWorkOfATierForAWhile(t *testing.T) {
 		}
 	})
 }
+
+// Nothing of a configuration that /setup has replaced comes back when the new
+// provider is not there for a moment.
+func TestAFailOverForgetsTheConfigurationBefore(t *testing.T) {
+	t.Parallel()
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{name: "old"}}, config.ModelsConfig{
+		Main:    config.ModelSpec{Provider: "default", Model: "old-main", Fallbacks: []string{"old-backup"}},
+		Choices: []config.ModelSpec{{Provider: "default", Model: "old-main"}, {Provider: "default", Model: "old-backup"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, old, err := r.Main()
+	if err != nil || !r.FailOver(old, apiStatus(429), false) {
+		t.Fatalf("no failover to the backup: %v", err)
+	}
+	next := config.ModelSpec{Provider: "newp", Model: "new-main"}
+	if err := r.Reconfigure(map[string]llm.Client{"newp": &fakeClient{name: "new"}}, config.ModelsConfig{Main: next, Choices: []config.ModelSpec{next}}); err != nil {
+		t.Fatal(err)
+	}
+	r.FailOver(next, apiStatus(503), false)
+	if _, spec, err := r.Main(); err != nil || !llm.SameModel(spec, next) {
+		t.Errorf("the main model is %+v, %v", spec, err)
+	}
+}

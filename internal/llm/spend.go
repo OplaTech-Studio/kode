@@ -18,7 +18,7 @@ func (r *Router) SetSpendCap(usd float64) error {
 	r.mu.Lock()
 	r.spendCap = usd
 	r.mu.Unlock()
-	for _, role := range []func() (Client, config.ModelSpec, error){r.Main, r.Fast, r.Compact} {
+	for _, role := range []func() (Client, config.ModelSpec, error){r.Main, r.Strong, r.Fast, r.Compact} {
 		if _, _, err := role(); err != nil {
 			return err
 		}

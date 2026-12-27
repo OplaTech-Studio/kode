@@ -168,7 +168,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 	defer r.mu.Unlock()
 	r.clients = nextClients
 	r.models = models
-	r.down = nil
+	r.down, r.failed = nil, nil
 	return nil
 }
 

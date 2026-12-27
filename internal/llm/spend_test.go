@@ -110,6 +110,7 @@ func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 		"main":          {Main: config.ModelSpec{Model: "m"}},
 		"only an input": {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1}}},
 		"fast":          {Main: config.ModelSpec{Model: "m", Pricing: priced}, Fast: config.ModelSpec{Model: "f"}},
+		"strong":        {Main: config.ModelSpec{Model: "m", Pricing: priced}, Strong: config.ModelSpec{Model: "s"}},
 		"compact":       {Main: config.ModelSpec{Model: "m", Pricing: priced}, Compact: config.ModelSpec{Model: "c"}},
 		"not a number":  {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: math.NaN(), OutputPer1M: 1}}},
 	} {
