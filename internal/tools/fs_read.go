@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -22,10 +23,13 @@ import (
 const (
 	defaultReadLineWindow = 200
 	maxReadLineWindow     = 500
-	maxReadOutputBytes    = 64 << 10 // per call, so one minified file cannot flood the context
-	maxReadLineBytes      = 2000
-	maxReadableFileBytes  = 10 << 20 // 10 MiB
-	binarySniffBytes      = 8192
+	// smallReadBytes is up to where lines are shown however many they are: a model that
+	// got the first 200 lines of such a file read on to its end in three more calls.
+	smallReadBytes       = 24 << 10
+	maxReadOutputBytes   = 64 << 10 // per call, so one minified file cannot flood the context
+	maxReadLineBytes     = 2000
+	maxReadableFileBytes = 10 << 20 // 10 MiB
+	binarySniffBytes     = 8192
 
 	// readFileErrorPrefix names the tool at the start of what a read_file
 	// call is refused with.
@@ -63,7 +67,7 @@ func (t *readFileTool) Spec() llm.ToolSpec {
     },
     "end_line": {
       "type": "integer",
-      "description": "1-based inclusive ending line number (default: start_line + 199, max window 500 lines)."
+      "description": "Last line, inclusive (default: to the end of a small file, else 200 lines; max 500)."
     }
   },
   "required": ["path"]
@@ -80,11 +84,10 @@ func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	}
 	if a.StartLine > 0 || a.EndLine > 0 {
 		start := max(1, a.StartLine)
-		end := a.EndLine
-		if end < start {
-			end = start + defaultReadLineWindow - 1
+		label = fmt.Sprintf("%s:%d-", label, start)
+		if a.EndLine >= start {
+			label += strconv.Itoa(a.EndLine)
 		}
-		label = fmt.Sprintf("%s:%d-%d", label, start, end)
 	}
 	return RiskReadOnly, "read_file " + label
 }
@@ -513,6 +516,18 @@ func holdsNUL(content string) bool {
 	return strings.IndexByte(content[:min(len(content), binarySniffBytes)], 0) >= 0
 }
 
+// areSmall reports whether lines, cut at lineBytes and numbered, are within
+// smallReadBytes.
+func areSmall(lines []string, lineBytes int) bool {
+	size := 0
+	for _, line := range lines {
+		if size += len("     1\t\n") + min(len(line), lineBytes); size > smallReadBytes {
+			return false
+		}
+	}
+	return true
+}
+
 // NumberedLines shows the lines of content from reqStart to reqEnd as read_file
 // does, within its limits, and says how to read on. Lines over lineBytes are cut,
 // where 0 leaves them whole up to the limit of one call. first and last are the
@@ -533,17 +548,13 @@ func NumberedLines(displayPath, content string, reqStart, reqEnd, lineBytes int)
 		return fmt.Sprintf("file: %s (total %d lines; start_line %d is past EOF)", displayPath, total, start), 0, 0, total
 	}
 
-	end := reqEnd
-	if end <= 0 {
-		end = start + defaultReadLineWindow - 1
+	end, window := min(max(reqEnd, start), total), maxReadLineWindow
+	if reqEnd <= 0 {
+		end, window = total, defaultReadLineWindow
 	}
-	if end < start {
-		end = start
+	if !areSmall(lines[start-1:end], lineBytes) {
+		end = min(end, start+window-1)
 	}
-	if end-start+1 > maxReadLineWindow {
-		end = start + maxReadLineWindow - 1
-	}
-	end = min(end, total)
 
 	var body strings.Builder
 	cutLines, budgetHit := false, false

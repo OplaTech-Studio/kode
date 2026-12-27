@@ -278,6 +278,36 @@ func TestExternalReadFileOnlyGrantsNoDirectory(t *testing.T) {
 	}
 }
 
+// Who reads the start of a small file reads on to its end, so it comes at once.
+func TestASmallFileIsShownWhole(t *testing.T) {
+	t.Parallel()
+	file := func(lines, width int) string { return strings.Repeat(strings.Repeat("x", width)+"\n", lines) }
+	for _, tc := range []struct {
+		name            string
+		content         string
+		start, end      int
+		first, last, of int
+	}{
+		{"short lines", file(1800, 4), 0, 0, 1, 1800, 1800},
+		{"a page of a large file", file(1800, 40), 0, 0, 1, 200, 1800},
+		{"the rest of a large file", file(1800, 40), 1500, 0, 1500, 1800, 1800},
+		{"many short lines asked for", file(1800, 4), 10, 1000, 10, 1000, 1800},
+		{"many long lines asked for", file(1800, 40), 10, 1000, 10, 509, 1800},
+		{"the end before the start", file(1800, 4), 10, 5, 10, 10, 1800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text, first, last, of := tools.NumberedLines("a", tc.content, tc.start, tc.end, 0)
+			if first != tc.first || last != tc.last || of != tc.of {
+				t.Errorf("lines %d-%d of %d", first, last, of)
+			}
+			if more := strings.Contains(text, "more lines; pass start_line="); more != (last < of) {
+				t.Errorf("says that there is more: %v", more)
+			}
+		})
+	}
+}
+
 func TestReadFileByteBudgetAndLineCap(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "default")

@@ -313,7 +313,7 @@ func TestLongArtifactsAreReadInParts(t *testing.T) {
 	r := newToolRig(t, "plan", nil)
 	var text strings.Builder
 	for i := range 800 {
-		fmt.Fprintf(&text, "step %d\n", i+1)
+		fmt.Fprintf(&text, "%s step %d\n", strings.Repeat("-", 30), i+1)
 	}
 	r.call(t, "artifact_write", map[string]any{"name": "long.md", "kind": "plan", "content": text.String()})
 	m, err := r.store.Find(context.Background(), "long.md")
@@ -330,9 +330,9 @@ func TestLongArtifactsAreReadInParts(t *testing.T) {
 		args        map[string]any
 		want, avoid []string
 	}{
-		{"the start", nil, []string{"\tstep 1\n", "\tstep 500\n", "pass start_line=501", "about step 10\n", "(2 comments on other lines)"}, []string{"step 501\n", "about step 700"}},
-		{"the rest", map[string]any{"start_line": 501}, []string{"\tstep 501\n", "\tstep 800\n", "about step 700", "about step 800", "(1 comment on other lines)"}, []string{"about step 10\n"}},
-		{"a few lines", map[string]any{"start_line": 20, "end_line": 22}, []string{"\tstep 22\n", "(3 comments on other lines)"}, []string{"step 23", "about step"}},
+		{"the start", nil, []string{" step 1\n", " step 500\n", "pass start_line=501", "about step 10\n", "(2 comments on other lines)"}, []string{"step 501\n", "about step 700"}},
+		{"the rest", map[string]any{"start_line": 501}, []string{" step 501\n", " step 800\n", "about step 700", "about step 800", "(1 comment on other lines)"}, []string{"about step 10\n"}},
+		{"a few lines", map[string]any{"start_line": 20, "end_line": 22}, []string{" step 22\n", "(3 comments on other lines)"}, []string{"step 23", "about step"}},
 		{"past the end", map[string]any{"start_line": 900}, []string{"past EOF", "(3 comments on other lines)"}, []string{"about step"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
