@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	greps     = regexp.MustCompile(`(?:^|[;|&(\n]|\b(?:xargs|sudo|git|time)\s)\s*(?:[\w./-]*/)?(?:grep|egrep|fgrep|rg)\s`)
+	greps     = regexp.MustCompile(`(?:^|[;|&(\n])\s*(?:\w+=\S*\s+|(?:xargs|sudo|git|time|nice|env|command)\s+(?:-\S+\s+(?:[^\s-]\S*\s+)??)*)*(?:[\w./-]*/)?(?:grep|egrep|fgrep|rg)\s`)
 	goTests   = regexp.MustCompile(`\bgo\s+test\b`)
 	matchLine = regexp.MustCompile(`^([^\s:]+):\d+:`)
 	bareLine  = regexp.MustCompile(`^\d+[:-]`)
@@ -84,11 +84,12 @@ func pathsOnce(printed string, least int) string {
 		for _, line := range lines[i:end] {
 			out = append(out, line[len(m[1])+1:])
 		}
-		if i = end; i < len(lines) && bareLine.MatchString(lines[i]) {
+		if i = end; i < len(lines) && bareLine.MatchString(lines[i]) && !matchLine.MatchString(lines[i]) {
 			out = append(out, "") // of another command, and so of another file
 		}
 	}
-	if once := strings.Join(out, "\n"); len(out) < defaultMaxInlineLines && len(once) < defaultMaxInlineBytes {
+	// Notes and the exit code come after it, and count too.
+	if once := strings.Join(out, "\n"); len(out) < defaultMaxInlineLines-10 && len(once) < defaultMaxInlineBytes-2<<10 {
 		return once
 	}
 	return printed

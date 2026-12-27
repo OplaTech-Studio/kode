@@ -110,7 +110,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	case args == "":
 		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
 	case args == "stop":
-		g.sessionID = g.active.currentID()
+		if g.goal == "" { // one from before, of the conversation that is open
+			g.sessionID = g.active.currentID()
+		}
 		g.forget()
 		return slash.Result{Output: g.end(goalStopped)}, nil
 	}

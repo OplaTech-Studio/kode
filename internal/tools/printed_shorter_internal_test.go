@@ -16,6 +16,9 @@ func TestTheNameOfAFileIsWrittenOnceAboveItsMatches(t *testing.T) {
 		{"grep -c x *.go", "a.go:1\na.go:2\na.go:3", "a.go:1\na.go:2\na.go:3"},
 		{"grep x a", "", ""},
 		{`cat "my grep notes.txt"`, "a.go:1:x\na.go:2:x\na.go:3:x", "a.go:1:x\na.go:2:x\na.go:3:x"},
+		{"LC_ALL=C nice -n 5 grep -n x a", "a.go:1:x\na.go:2:x\na.go:3:x", "a.go\n1:x\n2:x\n3:x"},
+		{"sudo cat grep notes", "a.go:1:x\na.go:2:x\na.go:3:x", "a.go:1:x\na.go:2:x\na.go:3:x"},
+		{"grep -rn x .", "a.go:1:x\na.go:2:x\na.go:3:x\n2024-notes.md:5:x", "a.go\n1:x\n2:x\n3:x\n2024-notes.md:5:x"},
 		{"find . | xargs /usr/bin/grep -n x", "a.go:1:x\na.go:2:x\na.go:3:x", "a.go\n1:x\n2:x\n3:x"},
 	} {
 		if got := shorter(tc.command, tc.printed); got != tc.want {
