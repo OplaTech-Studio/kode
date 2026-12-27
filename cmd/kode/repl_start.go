@@ -472,7 +472,8 @@ func (r *repl) settings() []slash.Setting {
 	if r.tui == nil || r.opts.Background != nil {
 		return nil
 	}
-	return []slash.Setting{r.tui.setting(), r.suggest.setting()}
+	return append([]slash.Setting{r.tui.setting(), r.suggest.setting()},
+		newToolSettings(r.prompter, r.app.Config, r.app.Workspace).settings()...)
 }
 
 // setUpAgain is /setup.

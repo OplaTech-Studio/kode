@@ -193,7 +193,7 @@ By default every edit shows its diff and waits. Press `esc` twice to rewind the 
 - **A browser of its own.** Your installed Chrome or Chromium, headless and with a fresh profile: it clicks through your page, reads the console and the requests, and takes screenshots.
 - **A fast index.** Checking a repository of 5,000 files for changes takes about 25.8 ms on an Apple M4. Outlines come from tree-sitter, search from full text and, if you want, embeddings.
 
-The debugger and the browser are off until you turn them on, so that nobody pays for tools they do not use.
+The debugger and the browser are off until you turn them on in `/config`, so that nobody pays for tools they do not use. The same place connects web search: Brave, Tavily or a SearXNG server of your own.
 
 ## Your model, your tools
 

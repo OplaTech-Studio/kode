@@ -837,6 +837,8 @@ func (r *Router) providerDoctorLines() []string {
 		default:
 			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
 		}
+	} else if slices.Contains(r.opts.Config.Tools.Packs, config.PackWeb) {
+		lines = append(lines, "  [ok] web search: off, so the agent opens pages but cannot look for them · /config")
 	}
 	return lines
 }
