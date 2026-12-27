@@ -131,6 +131,7 @@ func newDAPEnv(t *testing.T, mode agent.Mode, sandboxAvail bool) *dapEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws.UserHomeDir = base // the temporary directory may be below the real ~/.kode
 	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
 	if err != nil {
 		t.Fatal(err)
