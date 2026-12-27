@@ -148,7 +148,7 @@ func numberLines(lines []string, first, last int) string {
 	out := make([]string, 0, last-first+1)
 	for n := first; n <= last; n++ {
 		line, _ := cutLine(lines[n-1], maxReadLineBytes)
-		out = append(out, fmt.Sprintf("%6d\t%s", n, line))
+		out = append(out, fmt.Sprintf("%d\t%s", n, line))
 	}
 	return strings.Join(out, "\n")
 }

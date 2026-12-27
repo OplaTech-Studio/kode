@@ -353,8 +353,8 @@ func TestMentionExpansionLineRangesDirectoriesEmailsAndReadTracker(t *testing.T)
 	resRange := reg.ExpandMentions(context.Background(), `check @"docs/a b.txt"#L2-3 and @pkg/hello.go#L4 and @pkg/`)
 	for _, want := range []string{
 		`file: docs/a b.txt (lines 2-3 of 4)`,
-		"     2\tbeta",
-		"     3\tgamma",
+		"2\tbeta",
+		"3\tgamma",
 		`file: pkg/hello.go (lines 4-4 of 5)`,
 		`return "new"`,
 		"directory: pkg/",
@@ -365,7 +365,7 @@ func TestMentionExpansionLineRangesDirectoriesEmailsAndReadTracker(t *testing.T)
 			t.Errorf("range/dir expansion missing %q:\n%s", want, resRange.Prompt)
 		}
 	}
-	if strings.Contains(resRange.Prompt, "     1\talpha") || strings.Contains(resRange.Prompt, "     4\tdelta") {
+	if strings.Contains(resRange.Prompt, "1\talpha") || strings.Contains(resRange.Prompt, "4\tdelta") {
 		t.Errorf("line range leaked lines outside 2-3:\n%s", resRange.Prompt)
 	}
 }

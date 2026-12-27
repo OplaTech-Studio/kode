@@ -320,14 +320,15 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64*1024), maxGrepFileSize+1024)
-	lineNo := 0
+	lineNo, heading := 0, relSlash+"\n" // before the first match only, as rg does
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Text()
 		if at := re.FindStringIndex(line); at != nil {
 			*totalMatches++
 			if len(*matches) < maxGrepMatches {
-				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
+				*matches = append(*matches, fmt.Sprintf("%s%d:%s", heading, lineNo, grepExcerpt(line, at)))
+				heading = ""
 			}
 		}
 	}

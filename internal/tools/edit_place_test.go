@@ -47,7 +47,7 @@ func TestARefusedEditShowsTheLinesItIsAbout(t *testing.T) {
 			if err != nil || !out.IsError {
 				t.Fatalf("%+v, %v", out, err)
 			}
-			for _, want := range []string{"    49\tline 49\n", "    52\t\t\treturn nil\n", "    56\tline 56\n...\n    77\tline 77\n", "    83\tline 83", "what is known about f"} {
+			for _, want := range []string{"49\tline 49\n", "52\t\t\treturn nil\n", "56\tline 56\n...\n77\tline 77\n", "83\tline 83", "what is known about f"} {
 				if !strings.Contains(out.Content, want) {
 					t.Errorf("no %q in:\n%s", want, out.Content)
 				}
@@ -96,8 +96,8 @@ func TestAnEditThatDoesNotMatchShowsWhatLooksLikeIt(t *testing.T) {
 	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", numbered())
 	execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
 	for old, want := range map[string]string{
-		"func fifty() error {\n    if ready {\n        return nil": "    51\t\tif ready {\n",
-		"\treturn errSoon\n}\nline 56":                             "    56\tline 56\n",
+		"func fifty() error {\n    if ready {\n        return nil": "51\t\tif ready {\n",
+		"\treturn errSoon\n}\nline 56":                             "56\tline 56\n",
 		"nothing like it":                                          "",
 	} {
 		out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": old, "new_text": "x"}))

@@ -299,7 +299,8 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
-	out.Content += t.state.countAsRead(ctx, ac, out.Content, before)
+	read := t.state.countAsRead(ctx, ac, out.Content, before)
+	out.Content = pathsOnce(cmdStr, out.Content) + read
 	rewritten()
 	return out, nil
 }

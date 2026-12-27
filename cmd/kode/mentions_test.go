@@ -226,7 +226,7 @@ ui:
 	mu.Lock()
 	gotUser := lastUserMsg
 	mu.Unlock()
-	if !strings.Contains(gotUser, "     2\tL2\n     3\tL3") || strings.Contains(gotUser, "     1\tL1") {
+	if !strings.Contains(gotUser, "2\tL2\n3\tL3") || strings.Contains(gotUser, "1\tL1") {
 		t.Errorf("expected only lines 2-3 attached in -p user message:\n%s", gotUser)
 	}
 	for _, secret := range []string{"FORBIDDEN_SECRET", "secret=git", "OUTSIDE_DATA", "root:"} {

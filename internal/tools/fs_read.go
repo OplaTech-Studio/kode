@@ -521,7 +521,7 @@ func holdsNUL(content string) bool {
 func areSmall(lines []string, lineBytes int) bool {
 	size := 0
 	for _, line := range lines {
-		if size += len("     1\t\n") + min(len(line), lineBytes); size > smallReadBytes {
+		if size += len("100\t\n") + min(len(line), lineBytes); size > smallReadBytes {
 			return false
 		}
 	}
@@ -562,7 +562,7 @@ func NumberedLines(displayPath, content string, reqStart, reqEnd, lineBytes int)
 	for lineNo := start; lineNo <= end; lineNo++ {
 		line, cut := cutLine(lines[lineNo-1], lineBytes)
 		cutLines = cutLines || cut
-		entry := fmt.Sprintf("%6d\t%s", lineNo, line)
+		entry := fmt.Sprintf("%d\t%s", lineNo, line)
 		if lineNo > start && body.Len()+1+len(entry) > maxReadOutputBytes {
 			budgetHit = true
 			break

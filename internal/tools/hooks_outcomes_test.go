@@ -654,7 +654,7 @@ func TestFormatterRewriteShowsTheUpdatedRegion(t *testing.T) {
 	if !strings.Contains(content, "file reformatted by hook (rewrite)") || !strings.Contains(content, "(file is now empty)") {
 		t.Errorf("result = %q, want the empty-file notice", content)
 	}
-	if content := write("grow.txt", ""); !strings.Contains(content, "     1\tnew") {
+	if content := write("grow.txt", ""); !strings.Contains(content, "1\tnew") {
 		t.Errorf("result = %q, want the numbered new line", content)
 	}
 	var original strings.Builder

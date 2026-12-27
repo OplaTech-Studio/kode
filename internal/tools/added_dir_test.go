@@ -120,8 +120,8 @@ func TestFilesOfAnAddedDirectory(t *testing.T) {
 	}{
 		{"glob", map[string]any{"pattern": "**/*.go", "path": lib}, filepath.Join(lib, "main.go") + "\n" + filepath.Join(lib, "new", "deep", "b.go") + "\n" + filepath.Join(lib, "util", "a.go")},
 		{"glob", map[string]any{"pattern": "*.go", "path": filepath.Join(lib, "util")}, filepath.Join(lib, "util", "a.go")},
-		{"grep", map[string]any{"pattern": "there", "path": lib, "include": "*.go"}, filepath.Join(lib, "util", "a.go") + ":1:package util // there"},
-		{"grep", map[string]any{"pattern": "deep", "path": filepath.Join("..", "lib", "new", "deep", "b.go")}, filepath.Join(lib, "new", "deep", "b.go") + ":1:package deep"},
+		{"grep", map[string]any{"pattern": "there", "path": lib, "include": "*.go"}, filepath.Join(lib, "util", "a.go") + "\n1:package util // there"},
+		{"grep", map[string]any{"pattern": "deep", "path": filepath.Join("..", "lib", "new", "deep", "b.go")}, filepath.Join(lib, "new", "deep", "b.go") + "\n1:package deep"},
 	} {
 		if out := execToolOK(t, reg, tc.tool, tc.args); out.Content != tc.want {
 			t.Errorf("%s %v gave\n%s\nwant\n%s", tc.tool, tc.args, out.Content, tc.want)
@@ -212,7 +212,7 @@ func TestAnAddedDirectoryHasTheLimitsOfTheWorktree(t *testing.T) {
 		}
 	}
 	refused(t, reg, "glob", "."+string(filepath.Separator)+filepath.Join("..", "outside"))
-	if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "SECRET", "path": lib}); !strings.HasPrefix(out.Content, at("ok")+":1:SECRET\n(") {
+	if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "SECRET", "path": lib}); !strings.HasPrefix(out.Content, at("ok")+"\n1:SECRET\n(") {
 		t.Errorf("grep found %s", out.Content)
 	}
 	for _, name := range []string{at(".env"), at("out/f"), at(".git/config"), filepath.Join(base, "lib-other", "f")} {

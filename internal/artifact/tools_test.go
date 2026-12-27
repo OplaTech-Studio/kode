@@ -103,7 +103,7 @@ func TestArtifactWriteAndReadThroughTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = r.call(t, "artifact_read", map[string]any{"name": "cache-plan.md"})
-	for _, want := range []string{"revision 2, status draft", "    3\t1. add cache", "lines 3-4", "split step 2"} {
+	for _, want := range []string{"revision 2, status draft", "3\t1. add cache", "lines 3-4", "split step 2"} {
 		if !strings.Contains(out.Content, want) {
 			t.Errorf("read lacks %q:\n%s", want, out.Content)
 		}

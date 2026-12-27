@@ -980,14 +980,14 @@ func TestSearchGlobAndGrepConfinedToOSRoot(t *testing.T) {
 	if err != nil || grepOut.IsError {
 		t.Fatalf("grep failed: %+v %v", grepOut, err)
 	}
-	if !strings.Contains(grepOut.Content, "internal/svc/order.go:2:") {
+	if !strings.Contains(grepOut.Content, "internal/svc/order.go\n2:") {
 		t.Errorf("grep missed order.go match:\n%s", grepOut.Content)
 	}
 	if strings.Contains(grepOut.Content, "in worktree") {
 		t.Errorf("grep searched a sub-agent worktree:\n%s", grepOut.Content)
 	}
 	if strings.Contains(grepOut.Content, "needle_secret") || strings.Contains(grepOut.Content, "needle_target outside") ||
-		strings.Contains(grepOut.Content, "escaped.go:") {
+		strings.Contains(grepOut.Content, "escaped.go\n") {
 		t.Errorf("grep leaked .git or symlinked outside file:\n%s", grepOut.Content)
 	}
 }

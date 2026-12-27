@@ -76,7 +76,7 @@ func TestToolsReadTheFilesOfASkill(t *testing.T) {
 	}
 	for _, dir := range []string{home, extra} {
 		guide := filepath.Join(dir, "references", "guide.md")
-		if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "GUIDE", "path": dir}); out.Content != guide+":1:GUIDE" {
+		if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "GUIDE", "path": dir}); out.Content != guide+"\n1:GUIDE" {
 			t.Errorf("grep found %s", out.Content)
 		}
 		if out := execToolOK(t, reg, "glob", map[string]any{"pattern": "**/*.md", "path": dir}); out.Content != filepath.Join(dir, "SKILL.md")+"\n"+guide {

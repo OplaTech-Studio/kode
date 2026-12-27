@@ -34,7 +34,7 @@ func TestGrepShowsTheMatchInALongLine(t *testing.T) {
 	if !utf8.ValidString(out.Content) {
 		t.Errorf("the output is not valid UTF-8: %q", out.Content)
 	}
-	for _, want := range []string{"start.txt:1:needle=1 ", "needle=2", "needle=3", "needle=4", "needle=5"} {
+	for _, want := range []string{"start.txt\n1:needle=1 ", "needle=2", "needle=3", "needle=4", "needle=5"} {
 		if !strings.Contains(out.Content, want) {
 			t.Errorf("grep does not show %q:\n%s", want, out.Content)
 		}
@@ -45,7 +45,7 @@ func TestGrepShowsTheMatchInALongLine(t *testing.T) {
 		}
 	}
 	whole := execToolOK(t, reg, "grep", map[string]any{"pattern": "begin.*"})
-	if !strings.Contains(whole.Content, "huge.txt:1:begin bbb") {
+	if !strings.Contains(whole.Content, "huge.txt\n1:begin bbb") {
 		t.Errorf("a match longer than the excerpt is not shown from its start:\n%s", whole.Content)
 	}
 }

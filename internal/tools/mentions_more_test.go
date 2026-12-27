@@ -319,19 +319,19 @@ func TestMentionLineRangesAttachTheRequestedLines(t *testing.T) {
 	}{
 		{
 			name: "single quoted line", prompt: `see @"range.txt"#L4`, path: "range.txt#L4", detail: "1 line",
-			wantLines: []string{"     4\tl4"}, denyLines: []string{"l3", "l5"},
+			wantLines: []string{"4\tl4"}, denyLines: []string{"l3", "l5"},
 		},
 		{
 			name: "a lowercase l is a range too", prompt: `see @"range.txt"#l2`, path: "range.txt#L2", detail: "1 line",
-			wantLines: []string{"     2\tl2"}, denyLines: []string{"l1", "l3"},
+			wantLines: []string{"2\tl2"}, denyLines: []string{"l1", "l3"},
 		},
 		{
 			name: "range closed with another L", prompt: `see @"range.txt"#L2-L4`, path: "range.txt#L2-4", detail: "3 lines",
-			wantLines: []string{"     2\tl2", "     4\tl4"}, denyLines: []string{"l1", "l5"},
+			wantLines: []string{"2\tl2", "4\tl4"}, denyLines: []string{"l1", "l5"},
 		},
 		{
 			name: "unquoted range", prompt: "see @range.txt#L2-3", path: "range.txt#L2-3", detail: "2 lines",
-			wantLines: []string{"     2\tl2", "     3\tl3"}, denyLines: []string{"l1", "l4"},
+			wantLines: []string{"2\tl2", "3\tl3"}, denyLines: []string{"l1", "l4"},
 		},
 	}
 	for _, tc := range cases {
@@ -497,7 +497,7 @@ func TestMentionHugeFilePreviewKeepsTheLineRange(t *testing.T) {
 	if res.Notices[0].Path != "big.txt#L2-3" || res.Notices[0].Detail != "2 lines, truncated" {
 		t.Fatalf("notice = %+v, want the range path and a truncated 2-line detail", res.Notices[0])
 	}
-	for _, want := range []string{"     2\t", "     3\t", "exceeds 10 MiB full-read limit; truncated preview shown"} {
+	for _, want := range []string{"2\t", "3\t", "exceeds 10 MiB full-read limit; truncated preview shown"} {
 		if !strings.Contains(res.Prompt, want) {
 			t.Errorf("preview is missing %q:\n%s", want, res.Prompt[:min(len(res.Prompt), 600)])
 		}

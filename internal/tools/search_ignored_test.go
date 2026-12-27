@@ -37,11 +37,11 @@ func TestSearchLeavesOutWhatGitIgnores(t *testing.T) {
 		want       string // the lines of the output, sorted by path
 	}{
 		{"grep", "grep", map[string]any{"pattern": "handler"},
-			"keep.log:1:handler kept|other/local.js:1:handler|src/app.js:1:handler|sub/code.js:1:handler"},
-		{"grep below a directory applies the rules above it", "grep", map[string]any{"pattern": "handler", "path": "sub"}, "sub/code.js:1:handler"},
+			"keep.log\n1:handler kept|other/local.js\n1:handler|src/app.js\n1:handler|sub/code.js\n1:handler"},
+		{"grep below a directory applies the rules above it", "grep", map[string]any{"pattern": "handler", "path": "sub"}, "sub/code.js\n1:handler"},
 		{"grep in an ignored directory", "grep", map[string]any{"pattern": "handler", "path": "deps/one"},
-			"deps/one/index.mjs:1:handler|deps/one/trace.log:1:handler"},
-		{"grep in an ignored file", "grep", map[string]any{"pattern": "zebra", "path": "debug.log"}, "debug.log:1:handler only here: zebra"},
+			"deps/one/index.mjs\n1:handler|deps/one/trace.log\n1:handler"},
+		{"grep in an ignored file", "grep", map[string]any{"pattern": "zebra", "path": "debug.log"}, "debug.log\n1:handler only here: zebra"},
 		{"grep without a match names what it skipped", "grep", map[string]any{"pattern": "zebra"},
 			"no matches found for pattern zebra|(skipped, as git ignores them: debug.log, deps/, sub/local.js, sub/out/; to search one, give it as path)"},
 		{"glob", "glob", map[string]any{"pattern": "**/*.js"}, "other/local.js|src/app.js|sub/code.js"},

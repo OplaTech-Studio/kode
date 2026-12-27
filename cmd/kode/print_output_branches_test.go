@@ -583,7 +583,7 @@ func TestStreamJSONBoundsLargeReadFileResult(t *testing.T) {
 		t.Fatalf("runApp: %v (stderr %s)", run.err, run.stderr)
 	}
 	events, _ := decodeNDJSONLines(t, run.stdout)
-	assertBoundedToolResult(t, toolResultOf(t, events, "call_big").Content, "\n     1\t")
+	assertBoundedToolResult(t, toolResultOf(t, events, "call_big").Content, "\n1\t")
 }
 
 func TestStreamJSONBoundsLargeSubagentAnswer(t *testing.T) {
