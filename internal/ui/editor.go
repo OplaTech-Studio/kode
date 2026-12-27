@@ -111,10 +111,10 @@ var HelpKeys = []HelpKey{
 	{Keys: "enter", Does: "send, or run the highlighted command; during a turn kode gets it at the next step"},
 	{Keys: "shift+enter / alt+enter", Does: "new line"},
 	{Keys: "\\ then enter", Does: "new line in any terminal, tmux included"},
-	{Keys: "↑/↓", Does: "move in the command menu, or browse input history"},
+	{Keys: "↑/↓", Does: "browse input history, or move in the command menu"},
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
-	{Keys: "esc", Does: "close the command menu, leave bash mode, or stop the running turn"},
+	{Keys: "esc", Does: "stop the running turn, close the command menu, or leave bash mode"},
 	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers"},
@@ -130,7 +130,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: running or last"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
-	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
+	{Keys: "↑/↓", Does: "browse input history, edit queued messages, or move in the command menu"},
 	{Keys: "↓ in an empty box", Does: "sub-agents: enter opens one to read and message it, x stops it"},
 	{Keys: "ctrl+x", Does: "send a message that waits behind a queued command now (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
@@ -185,7 +185,7 @@ func FormatHelp(items []SlashItem, keys []HelpKey, width int) string {
 }
 
 // FormatKeyList lays out keys in two columns for the "?" list, one key per
-// row, cut to width.
+// row, cut to width; /help has the rest.
 func FormatKeyList(keys []HelpKey, width int) string {
 	keys = mergeKeys(keys)
 	nameW := 0
@@ -194,7 +194,7 @@ func FormatKeyList(keys []HelpKey, width int) string {
 	}
 	lines := make([]string, len(keys))
 	for i, k := range keys {
-		row := "  " + k.Keys + strings.Repeat(" ", nameW-uniseg.StringWidth(k.Keys)) + k.Does
+		row := "  " + k.Keys + strings.Repeat(" ", nameW-uniseg.StringWidth(k.Keys)) + shorten(k.Does, width-2-nameW)
 		lines[i] = ellipsize(TermSafe(row), max(1, width))
 	}
 	return strings.Join(lines, "\n")
@@ -217,7 +217,7 @@ func formatHelpColumns(rows [][2]string, nameW, width int) string {
 			continue
 		}
 		pad := strings.Repeat(" ", descCol)
-		for j, ln := range strings.Split(WrapPlainWords(desc, descW), "\n") {
+		for j, ln := range wrapPlainLine(desc, descW, 0) {
 			if j > 0 {
 				b.WriteString("\n" + pad)
 			}
@@ -2141,7 +2141,7 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 		pad := strings.Repeat(" ", nameW-uniseg.StringWidth(label))
 		desc := ""
 		if descW := cols - 1 - 2 - nameW; descW > 1 {
-			desc = ellipsize(strings.Join(strings.Fields(TermSafe(m.Description)), " "), descW)
+			desc = shorten(strings.Join(strings.Fields(TermSafe(m.Description)), " "), descW)
 		}
 		// Same look as the session picker: the highlighted row in the
 		// accent color, other rows with the name plain and the

@@ -141,7 +141,7 @@ func (r *Router) savedSessions(ctx context.Context) ([]memory.SessionMatch, erro
 func (r *Router) listSessions(list []memory.SessionMatch) string {
 	cwdLabel := r.shortPath(r.opts.Workspace.CWD)
 	if len(list) == 0 {
-		return "no saved sessions for " + cwdLabel
+		return "no other saved session for " + cwdLabel
 	}
 	var b strings.Builder
 	b.WriteString("saved sessions for " + cwdLabel + ":")

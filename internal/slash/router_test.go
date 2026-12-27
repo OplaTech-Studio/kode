@@ -848,7 +848,7 @@ func TestSlashResumeWithoutArgumentOpensThePicker(t *testing.T) {
 		picker := &fakePicker{canAnswer: true}
 		sr := slash.NewRouter(slash.Options{Resumer: &fakeResumer{}, Picker: picker, Workspace: config.WorkspacePaths{CWD: "/repo"}})
 		res, err := sr.Dispatch(context.Background(), "/resume")
-		if err != nil || !strings.Contains(res.Output, "no saved sessions") || picker.items != nil {
+		if err != nil || !strings.Contains(res.Output, "no other saved session") || picker.items != nil {
 			t.Fatalf("/resume = (%+v, %v), picker rows %v", res, err, picker.items)
 		}
 	})

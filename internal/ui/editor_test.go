@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -559,6 +560,32 @@ func TestEditorSlashMenuMarksProjectSkillsInTheNameColumn(t *testing.T) {
 			if w := uniseg.StringWidth(row); w >= 50 {
 				t.Errorf("menu row is %d columns on a 50-column terminal: %q", w, row)
 			}
+		}
+	}
+}
+
+// At 80 columns no key loses the end of a word, and "…" sends to /help.
+func TestTheKeyListEndsWhereASentenceDoes(t *testing.T) {
+	t.Parallel()
+	rows := strings.Split(ui.FormatKeyList(slices.Concat(ui.HelpKeys, ui.FullscreenHelpKeys), 80), "\n")
+	for _, want := range []string{
+		"  esc                      stop the running turn, close the command menu…",
+		"  shift+tab                cycle mode: default, accept edits, auto, plan…",
+		"  @                        mention files and directories…",
+		"  ctrl+l                   redraw the screen",
+	} {
+		if !slices.Contains(rows, want) {
+			t.Errorf("no row %q in\n%s", want, strings.Join(rows, "\n"))
+		}
+	}
+	for text, want := range map[string]string{
+		"commit the current changes, with a message":   "commit the current changes…",
+		"one two three four five six seven eight nine": "one two three four five six…",
+		"mộtchữrấtdàikhôngcócáchnàongắtrađượcởđâucả":   "mộtchữrấtdàikhôngcócáchnàong…",
+		"fits": "fits",
+	} {
+		if got := ui.FormatKeyList([]ui.HelpKey{{Keys: "x", Does: text}}, 34); got != "  x  "+want {
+			t.Errorf("%q became %q, want %q", text, got, want)
 		}
 	}
 }

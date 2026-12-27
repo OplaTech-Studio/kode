@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -104,17 +105,13 @@ func TestRendererTurnFooterFormatting(t *testing.T) {
 
 	var buf bytes.Buffer
 	r := ui.NewRenderer(&buf, ui.NewStyles(true))
-	r.TurnFooter(llm.TokenUsage{
-		InputTokens:       2410,
-		CachedInputTokens: 1890,
-		OutputTokens:      215,
-	}, 128000)
+	before := llm.UsageSummary{Turns: 3, InputTokens: 1000, CachedInputTokens: 900, OutputTokens: 50, TotalCostUSD: 0.01, HasCostUSD: true}
+	after := llm.UsageSummary{Turns: 5, InputTokens: 3410, CachedInputTokens: 2790, OutputTokens: 265, TotalCostUSD: 0.0355, HasCostUSD: true}
+	r.TurnFooter(after.Since(before), 83*time.Second, 2)
 
 	got := strings.TrimSpace(buf.String())
-	for _, want := range []string{"in 2,410", "cached 1,890 · 78%", "out 215", "ctx 2%"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("footer %q missing %q", got, want)
-		}
+	if want := "in 2.4k (78% cached) · out 215 · $0.0255 · 1m23s · ctx 2%"; got != want {
+		t.Errorf("footer %q, want %q", got, want)
 	}
 }
 

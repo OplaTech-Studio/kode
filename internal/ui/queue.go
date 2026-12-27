@@ -340,6 +340,8 @@ func (s *editSession) hintText(mode string) string {
 		return BashPrefix + " bash mode · esc to exit"
 	case len(s.clusters) > 0 && s.editor.agents.view == "":
 		return ""
+	case s.background && s.editor.onInterrupt != nil && mode != "":
+		mode = "esc to stop" // see escapeLocked
 	}
 	return s.agentHint(mode)
 }

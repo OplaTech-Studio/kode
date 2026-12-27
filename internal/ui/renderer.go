@@ -317,6 +317,29 @@ func ellipsize(s string, w int) string {
 	return truncateCells(s, w-1) + "…"
 }
 
+// shorten is ellipsize for a sentence: it ends where a part of the sentence does,
+// or at least a word, so that what is left can be read.
+func shorten(s string, w int) string {
+	if uniseg.StringWidth(s) <= w {
+		return s
+	}
+	cut := truncateCells(s, w-1)
+	if open := strings.LastIndex(cut, " ("); open > strings.LastIndex(cut, ")") {
+		cut = cut[:open] + " ("
+	}
+	end := 0
+	for _, sep := range []string{" (", "; ", ": ", ", ", " · ", ". "} {
+		end = max(end, strings.LastIndex(cut, sep))
+	}
+	if end < len(cut)/2 {
+		end = strings.LastIndex(cut, " ")
+	}
+	if end < len(cut)/2 {
+		return ellipsize(s, w)
+	}
+	return cut[:end] + "…"
+}
+
 // ShortenPath replaces homeDir with "~" and, when maxCols > 0 and the path is
 // still wider, truncates from the left ("…/parent/project") so the tail stays visible.
 func ShortenPath(p, homeDir string, maxCols int) string {
@@ -1070,25 +1093,21 @@ func ContextPercent(usage llm.TokenUsage, contextWindow int) int {
 	return max(1, int(math.Round((float64(usage.InputTokens)/float64(contextWindow))*100.0)))
 }
 
-// TurnFooter prints the compact one-line token, cache-hit, and context-window summary.
-func (r *Renderer) TurnFooter(usage llm.TokenUsage, contextWindow int) {
-	cachePct := 0
-	if usage.InputTokens > 0 {
-		cachePct = int(math.Round((float64(usage.CachedInputTokens) / float64(usage.InputTokens)) * 100.0))
-	}
+// TurnFooter prints in one line what a turn used, all its steps and sub-agents
+// together, how long it took, and how full the context window is.
+func (r *Renderer) TurnFooter(used llm.UsageSummary, took time.Duration, contextPercent int) {
 	parts := []string{
-		fmt.Sprintf("in %s (cached %s · %d%%)",
-			FormatInt(usage.InputTokens),
-			FormatInt(usage.CachedInputTokens),
-			cachePct,
-		),
-		fmt.Sprintf("out %s", FormatInt(usage.OutputTokens)),
+		fmt.Sprintf("in %s (%.0f%% cached)", FormatTokens(used.InputTokens), used.CacheHitRatio()),
+		"out " + FormatTokens(used.OutputTokens),
 	}
-	if ctxPct := ContextPercent(usage, contextWindow); ctxPct > 0 {
-		parts = append(parts, fmt.Sprintf("ctx %d%%", ctxPct))
+	if used.HasCostUSD {
+		parts = append(parts, fmt.Sprintf("$%.4f", used.TotalCostUSD))
 	}
-	line := "  " + strings.Join(parts, " · ")
-	_, _ = io.WriteString(r.out, r.styles.Dim(line)+"\n")
+	parts = append(parts, formatElapsed(took))
+	if contextPercent > 0 {
+		parts = append(parts, fmt.Sprintf("ctx %d%%", contextPercent))
+	}
+	_, _ = io.WriteString(r.out, r.styles.Dim("  "+strings.Join(parts, " · "))+"\n")
 }
 
 // BeginStream starts a stateful UTF-8 streaming session that safely reassembles

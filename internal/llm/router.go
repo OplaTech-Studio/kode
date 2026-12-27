@@ -26,6 +26,17 @@ type UsageSummary struct {
 	HasCostUSD        bool
 }
 
+// Since is what was used after before was taken.
+func (s UsageSummary) Since(before UsageSummary) UsageSummary {
+	s.Turns -= before.Turns
+	s.InputTokens -= before.InputTokens
+	s.CachedInputTokens -= before.CachedInputTokens
+	s.OutputTokens -= before.OutputTokens
+	s.EmbeddingTokens -= before.EmbeddingTokens
+	s.TotalCostUSD -= before.TotalCostUSD
+	return s
+}
+
 // CacheHitRatio returns the percentage (0..100) of input tokens served from prompt cache.
 func (s UsageSummary) CacheHitRatio() float64 {
 	if s.InputTokens <= 0 {

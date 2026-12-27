@@ -429,7 +429,7 @@ func executeInteractiveChatTurn(
 	r.app.currentRemoteSync().Refresh()
 	r.app.turnsRunning.Add(1)
 	defer r.app.turnsRunning.Add(-1)
-	began := r.now()
+	began, before := r.now(), r.app.LLMRouter.Summary()
 	defer func() {
 		if r.now().Sub(began) >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
 			r.editor.Ring()
@@ -454,7 +454,7 @@ func executeInteractiveChatTurn(
 		return outcome, false
 	}
 
-	r.showTurnOutcome(outcome)
+	r.showTurnOutcome(outcome, r.app.LLMRouter.Summary().Since(before), r.now().Sub(began))
 	return outcome, true
 }
 
@@ -581,7 +581,7 @@ func (r *repl) showTurnError(ctx context.Context, err error) {
 }
 
 // showTurnOutcome prints how the turn ended and what the model used.
-func (r *repl) showTurnOutcome(outcome agent.TurnOutcome) {
+func (r *repl) showTurnOutcome(outcome agent.TurnOutcome, used llm.UsageSummary, took time.Duration) {
 	if outcome.Notice != "" {
 		r.renderer.Info(outcome.Notice)
 	}
@@ -590,8 +590,9 @@ func (r *repl) showTurnOutcome(outcome agent.TurnOutcome) {
 		r.renderer.Info("stopped")
 	}
 	if outcome.HasUsage {
-		r.renderer.TurnFooter(outcome.LastUsage, outcome.ContextWindow)
-		if msg := r.ctxWarn.check(ui.ContextPercent(outcome.LastUsage, outcome.ContextWindow)); msg != "" {
+		full := ui.ContextPercent(outcome.LastUsage, outcome.ContextWindow)
+		r.renderer.TurnFooter(used, took, full)
+		if msg := r.ctxWarn.check(full); msg != "" {
 			r.renderer.Info(msg)
 		}
 	}

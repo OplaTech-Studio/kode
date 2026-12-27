@@ -698,7 +698,6 @@ func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	sum := r.opts.Models.Summary()
 	cachePct := int(math.Round(sum.CacheHitRatio()))
 
-	// The same "(cached N · P%)" form as the footer under each answer.
 	var b strings.Builder
 	b.WriteString("session usage:")
 	row := func(label, value string) { _, _ = fmt.Fprintf(&b, "\n  %-17s%s", label, value) }
