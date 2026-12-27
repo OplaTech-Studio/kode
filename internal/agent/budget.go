@@ -285,10 +285,7 @@ func (b *BudgetTracker) MaybeMaintain(
 
 	turnStart := currentTurnStart(history)
 	if ratio < CompactionThreshold {
-		if pruneDisarmed {
-			return history, none, nil
-		}
-		if !worthPruning(history, turnStart) {
+		if pruneDisarmed || !worthPruning(history, turnStart) {
 			return history, none, nil
 		}
 		out, action := b.prune(history, turnStart, ratio)
@@ -311,6 +308,9 @@ func (b *BudgetTracker) MaybeMaintain(
 	// Tool results after the last assistant message are the ones the model has
 	// not seen yet; everything before it may go.
 	lastStep := lastIndexOfRole(history, llm.RoleAssistant)
+	if out, action := b.dropImages(prefix, history, lastStep, contextWindow, ratio); action.Kind != BudgetActionNone {
+		return out, action, nil
+	}
 	out, action := b.prune(history, lastStep, ratio)
 
 	// What the turn wrote itself, such as whole files in its calls, stays when
@@ -345,6 +345,33 @@ func (b *BudgetTracker) MaybeMaintain(
 		action.Summary = strings.TrimPrefix(action.Summary+"\n[context: could not compact the conversation: "+why+"]", "\n")
 	}
 	return out, action, nil
+}
+
+// dropImages takes the pictures before index end out when it is they that fill the
+// window: some gateways count the bytes of a picture as text, so that two are enough,
+// and then each step lost the results of the one before.
+func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message, end, contextWindow int, ratio float64) ([]llm.Message, BudgetAction) {
+	none := BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
+	if usageOf(prefix, history, contextWindow) >= BatchPruneThreshold {
+		return history, none
+	}
+	out, dropped := slices.Clone(history), 0
+	for i := range out[:max(0, end)] {
+		if n := len(out[i].Images); n > 0 {
+			dropped += n
+			out[i].Images = nil
+			out[i].Content += AgedImagesNote
+		}
+	}
+	if dropped == 0 {
+		return history, none
+	}
+	b.forgetTokens(dropped * imageTokenEstimate)
+	return out, BudgetAction{
+		Kind:        BudgetActionPruned,
+		RatioBefore: ratio,
+		Summary:     fmt.Sprintf("[context: earlier pictures (%d) are no longer attached, at %d%% budget]", dropped, int(math.Round(ratio*100))),
+	}
 }
 
 // runningTurnTail returns what stays of a running turn when a summary replaces

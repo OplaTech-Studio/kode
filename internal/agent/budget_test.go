@@ -447,6 +447,38 @@ func TestBudgetCompactionOnFirstTurnKeepsThePromptAndPrunesInstead(t *testing.T)
 	assertToolPairsIntact(t, out)
 }
 
+// A gateway that counts a picture by its bytes reports a full window for two of them.
+// Those that were looked at go first, and the results of the last steps stay.
+func TestBudgetDropsSeenPicturesBeforeResults(t *testing.T) {
+	t.Parallel()
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture := []llm.Image{{MediaType: "image/png", Data: []byte("x")}}
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "design it"},
+		toolCallMsg("a1"), toolResultMsg("a1"), {Role: llm.RoleUser, Content: "[Image #1]", Images: picture},
+		toolCallMsg("a2"), toolResultMsg("a2"), {Role: llm.RoleUser, Content: "[Image #1] [Image #2]", Images: append(picture, picture...)},
+	}
+	tracker := agent.NewBudgetTracker()
+	tracker.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 870_000}, true)
+	out, action, err := tracker.MaybeMaintain(context.Background(), snap, history, 1_000_000, agent.Compaction{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out[3].Images) != 0 || !strings.Contains(out[3].Content, "no longer attached") || len(out[6].Images) != 2 || len(history[3].Images) != 1 {
+		t.Errorf("pictures: %d seen, %d new, %d in the original", len(out[3].Images), len(out[6].Images), len(history[3].Images))
+	}
+	if out[2].Content != bigToolOutput("a1") || !strings.Contains(action.Summary, "earlier pictures (1) are no longer attached, at 87% budget") {
+		t.Errorf("%+v, result %.40q", action, out[2].Content)
+	}
+	// Without one the results are next.
+	if out, action, err = tracker.MaybeMaintain(context.Background(), snap, out, 1_000_000, agent.Compaction{}); err != nil || !isPrunedStub(out[2].Content) {
+		t.Errorf("%+v, %v", action, err)
+	}
+}
+
 // Files the model writes stay in its calls, which pruning leaves alone, so a
 // long turn has its earlier steps summarized.
 func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) {

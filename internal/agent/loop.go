@@ -804,6 +804,7 @@ func (l *Loop) openTurn(ctx context.Context, userPrompt string, images []llm.Ima
 			userPrompt += "\n\n" + dec.Context
 		}
 	}
+	images = llm.LightImages(images)
 	if n > 0 && history[n-1].Role == llm.RoleUser {
 		// Context added between turns (AddUserContext) was never sent; the
 		// prompt follows it in the same message.
@@ -811,7 +812,7 @@ func (l *Loop) openTurn(ctx context.Context, userPrompt string, images []llm.Ima
 		last.Content += "\n\n" + userPrompt
 		last.Images = append(last.Images, images...)
 	} else {
-		history = append(history, llm.Message{Role: llm.RoleUser, Content: userPrompt, Images: slices.Clone(images)})
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: userPrompt, Images: images})
 	}
 	l.forgetOldImages(history)
 	return history, "", nil
@@ -868,7 +869,7 @@ func messageBetweenSteps(said []string, images []llm.Image, spec config.ModelSpe
 			texts = append(texts, text)
 		}
 	}
-	return llm.Message{Role: llm.RoleUser, Content: strings.Join(texts, "\n\n"), Images: images}, len(texts) > 0
+	return llm.Message{Role: llm.RoleUser, Content: strings.Join(texts, "\n\n"), Images: llm.LightImages(images)}, len(texts) > 0
 }
 
 // takeImages moves the images out of the tool results of a step, in call order:
