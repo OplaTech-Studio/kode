@@ -1,0 +1,56 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestEveryQueuedMessageHasARowInANarrowTerminal(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 28, 16)
+	r.typeKeys(t, "one\rtwo\r")
+	r.settle(t)
+	rows := strings.Join(r.waitScreen(t, "the last message", shows("queued: two")), "\n")
+	if !strings.Contains(rows, "queued: one") {
+		t.Errorf("the box shows\n%s", rows)
+	}
+}
+
+// The box is empty once the mark of a paste is deleted, and enter in an empty box
+// sends nothing.
+func TestEnterAfterAPasteWasDeletedSendsNothing(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 16)
+	ch := r.readLine()
+	r.waitPrompt(t)
+	r.typeKeys(t, pasteStartSeq+strings.Repeat("line\n", 40)+pasteEndSeq)
+	r.settle(t)
+	r.typeKeys(t, "\x15")
+	r.settle(t)
+	r.typeKeys(t, "\r")
+	r.settle(t)
+	r.typeKeys(t, "hello\r")
+	select {
+	case line := <-ch:
+		if line != "hello" {
+			t.Errorf("it sent %q", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing was sent")
+	}
+}
+
+// Line ends of Windows are no text of the line, but a change of them is shown.
+func TestADiffShowsLineEndsOnlyWhereTheyChange(t *testing.T) {
+	t.Parallel()
+	for text, shown := range map[string]bool{
+		"@@ -1,2 +1,2 @@\n func main() {\r\n-\told()\r\n+\tnew()\r\n": false,
+		"@@ -1 +1 @@\n-old\n+old\r\n":                                 true,
+	} {
+		rows, _, _ := layoutDiff(NewStyles(true), text, 60)
+		if got := strings.Contains(strings.Join(rows, "\n"), `\x0d`); got != shown {
+			t.Errorf("%q shows line ends: %v, want %v", text, got, shown)
+		}
+	}
+}

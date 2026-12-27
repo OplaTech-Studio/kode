@@ -725,8 +725,10 @@ func (m *markdownStream) emitCodeLine(rawLine string) error {
 		spans = highlightCodeLine(m.codeLang, expanded)
 	}
 
-	pad := strings.Repeat(" ", m.codeIndent)
-	for _, row := range wrapCodeSpans(spans, max(8, m.innerWidth()-m.codeIndent)) {
+	const least = 8 // columns of code in a row
+	indent := min(m.codeIndent, max(0, m.innerWidth()-least))
+	pad := strings.Repeat(" ", indent)
+	for _, row := range wrapCodeSpans(spans, max(least, m.innerWidth()-indent)) {
 		if err := m.emitCodeRow(pad + m.renderSpans(row)); err != nil {
 			return err
 		}

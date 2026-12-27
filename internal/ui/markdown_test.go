@@ -235,3 +235,13 @@ func TestEditorCtrlLMenuAlignmentAndShadedPrompt(t *testing.T) {
 		t.Errorf("expected shaded user prompt on submit when color is enabled")
 	}
 }
+
+func TestCodeInAListFitsANarrowTerminal(t *testing.T) {
+	t.Parallel()
+	indent := strings.Repeat(" ", 12)
+	for _, row := range strings.Split(renderMD("- item\n"+indent+"```\n"+indent+strings.Repeat("x", 60)+"\n"+indent+"```\n", true, 24, 0), "\n") {
+		if w := uniseg.StringWidth(row); w > 23 {
+			t.Errorf("a row of %d columns: %q", w, row)
+		}
+	}
+}

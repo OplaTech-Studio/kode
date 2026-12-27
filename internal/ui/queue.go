@@ -375,7 +375,11 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 		}
 		row++
 		aw := uniseg.StringWidth(action)
-		head := ellipsize("  queued: "+oneLine(text), max(12, width-aw-3)) + " · "
+		if width-aw-3 < 12 { // only one of the two has room
+			frame.WriteString("\r\n" + s.editor.styles.Dim(ellipsize("  queued: "+oneLine(text), width)))
+			continue
+		}
+		head := ellipsize("  queued: "+oneLine(text), width-aw-3) + " · "
 		frame.WriteString("\r\n" + s.editor.styles.Dim(head))
 		if action != sendNowAction {
 			frame.WriteString(s.editor.styles.Dim(action))

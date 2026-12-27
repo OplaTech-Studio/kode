@@ -1565,7 +1565,7 @@ func (s *editSession) navigateHistory(delta int) {
 		s.pastes = s.draftPastes
 		s.takeQueuedLocked(0, delta) // the history is older than the queue
 	} else {
-		s.setEntry(hist[target].text, hist[target].bash)
+		s.setEntry(withoutImages(hist[target].text), hist[target].bash)
 		s.pastes = maps.Clone(hist[target].pastes)
 	}
 }
@@ -1693,7 +1693,7 @@ func (s *editSession) findMatch(from int) bool {
 		}
 		if strings.Contains(strings.ToLower(shown), q) {
 			sr.match = i
-			s.setEntry(h.text, h.bash)
+			s.setEntry(withoutImages(h.text), h.bash)
 			s.pastes = maps.Clone(h.pastes)
 			s.menuDismissed = true
 			return true

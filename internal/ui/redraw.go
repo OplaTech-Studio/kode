@@ -305,7 +305,7 @@ func (s *editSession) drawSubmittedLocked(frame *bytes.Buffer, width, prefix int
 			frame.WriteString("\r\n")
 			prefix = cont
 		}
-		frame.WriteString(s.editor.styles.UserPrompt(" " + prefix + ln + " "))
+		frame.WriteString(s.editor.styles.UserPrompt(" " + prefix + expandTabs(ln) + " "))
 	}
 	s.renderedCursorRow = len(rows) - 1
 	s.frameRows = len(rows)

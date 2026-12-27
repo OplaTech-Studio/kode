@@ -4,6 +4,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -124,6 +125,13 @@ func (s *editSession) ctrlCLocked() (done bool, line string, err error) {
 	return true, "", ErrInputInterrupted
 }
 
+// imageMark is the placeholder of an attached image.
+var imageMark = regexp.MustCompile(`\[Image #\d+\] ?`)
+
+// withoutImages is a line of the history, which keeps no images, without their marks:
+// the model would be told of a picture that nobody sends.
+func withoutImages(line string) string { return imageMark.ReplaceAllString(line, "") }
+
 // enterLocked sends the line, or does what enter means where the cursor is.
 func (s *editSession) enterLocked() (done bool, line string, err error) {
 	switch {
@@ -134,7 +142,7 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		s.recombineAroundCursor()
 		s.redrawLocked(true)
 		return false, "", nil
-	case !s.transient && len(s.pastes) == 0 && strings.TrimSpace(strings.Join(s.clusters, "")) == "":
+	case !s.transient && strings.TrimSpace(strings.Join(s.clusters, "")) == "":
 		// An empty main prompt ignores Enter instead of leaving a bare "> "
 		// row in the scrollback; transient prompts still accept an empty answer.
 		return false, "", nil

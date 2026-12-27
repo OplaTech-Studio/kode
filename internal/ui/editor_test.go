@@ -893,9 +893,9 @@ func TestEditorCtrlVAttachesClipboardImagesInPlaceholderOrder(t *testing.T) {
 		t.Errorf("history entry = %+v, want only the placeholder text", saved)
 	}
 
-	// A recalled history entry carries the placeholder text, not the images.
+	// The history keeps no images, and a recalled line must not claim one.
 	recalled, err := ed.ReadLine(context.Background(), "> ")
-	if err != nil || recalled != line {
+	if err != nil || strings.Contains(recalled, "[Image") {
 		t.Fatalf("recall = %q, %v", recalled, err)
 	}
 	if imgs := ed.TakeImages(); len(imgs) != 0 {

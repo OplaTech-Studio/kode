@@ -19,7 +19,15 @@ const maxDiffLineRunes = 2000
 // layoutDiff is layoutArtifact for a diff: each line is a unit of its own. A
 // line that no hunk can hold heads a file.
 func layoutDiff(st Styles, text string, width int) (rows []string, rowUnit []int, units []artifactUnit) {
-	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	// Line ends of Windows show only where a change is about them.
+	windows := !slices.ContainsFunc(lines, func(l string) bool {
+		return l != "" && strings.ContainsRune(" +-", rune(l[0])) && !strings.HasPrefix(l, "+++ ") && !strings.HasPrefix(l, "--- ") && !strings.HasSuffix(l, "\r")
+	})
+	for i, line := range lines {
+		if windows {
+			line = strings.TrimSuffix(line, "\r")
+		}
 		style := st.Bold
 		switch {
 		case line == "" || strings.HasPrefix(line, " "), strings.HasPrefix(line, `\`):

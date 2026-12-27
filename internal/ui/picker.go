@@ -266,7 +266,7 @@ func (l *pickList) typed(text string) (key rune, chosen bool) {
 	if r, n := utf8.DecodeRuneInString(text); !l.filtering && len(l.reserved) > 0 {
 		if r == '/' {
 			l.filtering, text = true, text[n:]
-		} else if n == len(text) && l.reserved[r] {
+		} else if strings.ReplaceAll(text, text[:n], "") == "" && l.reserved[r] { // pressed once or more
 			return r, len(l.view) > 0 && slices.ContainsFunc(l.items[l.view[l.cursor]].Keys, func(k PickKey) bool { return k.Key == r })
 		}
 	}
