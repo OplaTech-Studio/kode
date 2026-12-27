@@ -85,6 +85,7 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 			homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
 			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 			send("/goal the docs name every flag\r")
+			waitForOutput(t, out, "shift+tab to auto lets it go on alone") // as a session starts in default mode
 			waitForOutput(t, out, tc.ends)
 			send("/goal\r")
 			waitForOutput(t, out, "there is no goal")

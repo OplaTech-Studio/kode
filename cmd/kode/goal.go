@@ -153,8 +153,12 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 			"\nMake it pass by doing the work, never by changing what it checks"
 		line = "kode goes on until this passes: " + ui.TermSafe(g.check)
 	}
+	asks := ""
+	if !g.app.autoMode() { // who leaves now finds it at its first question
+		asks = "\nIt stops at each question about a command or a file: shift+tab to auto lets it go on alone"
+	}
 	return slash.Result{
-		Output: fmt.Sprintf("%s · %d turns at most · ctrl+c or /goal stop ends it", line, g.most),
+		Output: fmt.Sprintf("%s · %d turns at most · ctrl+c or /goal stop ends it%s", line, g.most, asks),
 		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: " + how +
 			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided.",
 	}, nil
