@@ -73,12 +73,12 @@ var (
 	colonPairRe  = lazily(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
 	pairBelowRe  = lazily(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
 	tokenCountRe = lazily(`(?i)tokens[ \t]*=\s*$`)
-	numberRe     = lazily(`^[0-9]{1,9}[.:)]?$`)
+	numberRe     = lazily(`^(?:[0-9]{1,9}|[0-9]{1,3}(?:_[0-9]{3})+)[.:)]?$`)
 	// inCodeRe matches a bare value that code holds and no password is: the
-	// placeholder of a query, a constant, a number with separators, a call, and
-	// an exported field such as opts.Remote.APIKey.
-	inCodeRe = lazily(`^(?:\?|(?i:true|false|nil|null|none|undefined)|[0-9]{1,3}(?:_[0-9]{3})+|` +
-		`[A-Za-z][A-Za-z_]*(?:\.[A-Za-z_]+)*\(.*|[a-z][A-Za-z]*(?:\.[A-Za-z]+)*\.[A-Z][A-Za-z]*)$`)
+	// placeholder of a query, a constant, a call, and an exported field that is
+	// named as a secret itself, such as opts.Remote.APIKey.
+	inCodeRe = lazily(`^(?:\?|(?i:true|false|nil|null|none|undefined)|[A-Za-z][A-Za-z_]*(?:\.[A-Za-z_]+)*\(.*|` +
+		`[a-z][A-Za-z]*(?:\.[A-Za-z]+)*\.(?:[A-Z][A-Za-z]*)?(?:Key|Token|Secret|Auth|Password|Credential)[A-Za-z]*)$`)
 	// authorRe matches the name of who wrote something, which begins as "auth" does.
 	authorRe = lazily(`(?i)authors?(?:_?(?:name|id))?["']?[ \t]*:?[=:][ \t]*$`)
 	// plainWordRe matches a word, a number or a duration such as 30-day.

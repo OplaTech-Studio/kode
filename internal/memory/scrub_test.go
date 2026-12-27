@@ -83,7 +83,7 @@ func TestScrubKeepsCodeThatHandlesSecrets(t *testing.T) {
 			t.Errorf("%q becomes %q", code, got)
 		}
 	}
-	for _, secret := range []string{"password=Tr0ub4dor.Horse", "api_key: abc.def.ghi", "authorization = c2VjcmV0", "password: 12345678", "secret=hunter2(x", "token = null0"} {
+	for _, secret := range []string{"password=Tr0ub4dor.Horse", "api_key: abc.def.ghi", "authorization = c2VjcmV0", "password: 12345678", "secret=hunter2(x", "token = null0", "password=correct.Horse", "secret=123_456_789"} {
 		if got := memory.ScrubSecrets(secret); !strings.Contains(got, "[redacted]") {
 			t.Errorf("%q is left as it is", secret)
 		}
