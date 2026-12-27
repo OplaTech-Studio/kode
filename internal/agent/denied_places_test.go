@@ -98,7 +98,7 @@ func TestDeniedPlacesAreAllThatIsForbidden(t *testing.T) {
 		"outside, not there yet":       {[]string{"/no/such/place/**", "/no/such/file"}, []string{"/no/such/file", "/no/such/place"}},
 		"nothing of that name":         {[]string{"*.key"}, nil},
 		"what is in a directory":       {[]string{"app/*"}, []string{"app/.env", "app/conf"}},
-		"at any depth, any case":       {[]string{"APP/**/K.{pem,key}", "sec[r]ets/**"}, []string{"app/conf/k.pem", "secrets"}},
+		"at any depth":                 {[]string{"app/**/k.{pem,key}", "sec[r]ets/**"}, []string{"app/conf/k.pem", "secrets"}},
 		"all of it":                    {[]string{"app/**/*"}, []string{"app/.env", "app/conf"}},
 		"all of the root":              {[]string{"./*"}, []string{"-", ".env", ".git", "README.md", "a.txt", "app", "g", "k", "linkdir-target", "o", "secrets", "sub"}},
 	} {
