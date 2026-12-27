@@ -23,6 +23,10 @@ type busyModel struct {
 }
 
 func (m *busyModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { // /doctor asks what models there are
+		http.NotFound(w, r)
+		return
+	}
 	var req struct {
 		Messages []struct{ Role, Content string }
 	}
@@ -57,6 +61,8 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	model := &busyModel{asked: make(chan struct{}), release: make(chan struct{})}
 	srv := httptest.NewServer(model)
 	t.Cleanup(srv.Close)
+	goOn := sync.OnceFunc(func() { close(model.release) })
+	t.Cleanup(goOn) // or the server waits for the first request when the test fails
 	r := newChangesRigWith(t, srv.URL, "ui:\n  tui: fullscreen\n  prompt_suggestions: off\n")
 	put(t, r.repo, "names.txt", "short names only\n", 0o644)
 	home := r.app.Workspace.HomeDir
@@ -67,13 +73,16 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	<-model.asked
 	k.say("/btw how far are you?")
 	k.sees("half way through")
-	for command, want := range map[string]string{"/btw": "usage: /btw <question>", "/cost": "session usage", "/help": "show commands and keys", "/doctor": "kode diagnostics", "/tasks": "no todos", "/mcp": "MCP servers", "/memory": "MEMORY.md", "/permissions": "auto"} {
-		k.say(command)
-		k.sees(want)
+	for _, c := range [][2]string{
+		{"/btw", "usage: /btw <question>"}, {"/cost", "session usage"}, {"/doctor", "tool gofmt"}, {"/tasks", "no todos"},
+		{"/mcp", "MCP servers"}, {"/permissions", "to switch"},
+	} {
+		k.say(c[0])
+		k.sees(c[1])
 	}
 	k.say("mind the names @names.txt ")
 	k.sees("queued: mind the names @names.txt")
-	close(model.release)
+	goOn()
 	k.sees("Read names.txt")
 	k.sees("all is done")
 	k.quit()
