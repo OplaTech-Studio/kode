@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -737,6 +738,9 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 				continue
 			}
 			e.refuse = !e.userNamed(p)
+			if e.paths != nil && e.paths.lost && !filepath.IsAbs(p) && e.paths.inside(p) {
+				through = " after a cd that kode cannot follow"
+			}
 			switch use {
 			case useWrite:
 				return "writes " + p + outsideWorkspaceSuffix + through

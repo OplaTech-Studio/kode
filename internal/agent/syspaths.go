@@ -208,14 +208,24 @@ func (c *pathChecker) inHome(abs string) bool {
 	if err != nil {
 		return true
 	}
-	for dir := home; ; dir = filepath.Dir(dir) {
-		if info, err := os.Stat(dir); err == nil && os.SameFile(info, target) {
-			return true
-		}
+	return upwards(home, sameAs(target))
+}
+
+func sameAs(file os.FileInfo) func(p string) bool {
+	return func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && os.SameFile(info, file)
+	}
+}
+
+// upwards reports whether is holds for dir or a directory above it.
+func upwards(dir string, is func(string) bool) bool {
+	for ; !is(dir); dir = filepath.Dir(dir) {
 		if filepath.Dir(dir) == dir {
 			return false
 		}
 	}
+	return true
 }
 
 func isDir(p string) bool {

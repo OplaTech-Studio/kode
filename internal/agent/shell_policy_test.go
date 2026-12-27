@@ -800,6 +800,7 @@ var outsideCommands = []reasonCase{
 	{"sh -c 'cat ~/.zsh_history'", "reads ~/.zsh_history outside the workspace"},
 	{"cd && cat .zsh_history", "changes to a directory outside the workspace"},
 	{"cd - && cat x", "changes to a directory outside the workspace"},
+	{"for d in ./sub; do (cd $d && ls); done", "reads ./sub outside the workspace after a cd that kode cannot follow"},
 	{"printenv", "dumps the environment"},
 	{"printenv OPENAI_API_KEY", "dumps the environment"},
 	{"env", `"env"`},

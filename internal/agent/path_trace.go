@@ -16,11 +16,12 @@ import (
 // cannot be told, as after a cd in a branch, it notes nothing, and pathChecker.from
 // answers with every directory that is possible.
 type tracer struct {
-	c       *pathChecker
-	at      map[syntax.Node]string
-	made    map[string]bool // directories that the command makes
-	removed bool            // it may have removed one that was there
-	pushed  bool            // it has used pushd, so popd leads somewhere
+	c      *pathChecker
+	at     map[syntax.Node]string
+	made   map[string]bool // directories that the command makes
+	gone   []string        // what it takes away
+	lost   bool            // it takes away what kode cannot tell
+	pushed bool            // it has used pushd, so popd leads somewhere
 }
 
 // place is where a command goes on: a directory, "" for nobody knows. It is only
@@ -153,28 +154,54 @@ func (t *tracer) note(node syntax.Node, in place) {
 		case *syntax.Word, *syntax.Stmt:
 			t.at[n] = in.dir
 		case *syntax.CallExpr:
-			if slices.ContainsFunc(ruleViews(readCall(n.Args).known), removes) {
-				t.removed = true
-				clear(t.made)
+			words := readCall(n.Args)
+			for _, view := range ruleViews(words.known) {
+				t.remove(in.dir, view, words.inexact())
 			}
 		}
 		return true
 	})
 }
 
-// removes reports whether a command may take a directory away.
-func removes(view []string) bool {
+// remove notes what a command takes away. A switch of branches is not one: it
+// seldom takes a directory, and whatever happens the sandbox keeps writes inside.
+func (t *tracer) remove(dir string, view []string, inexact bool) {
+	args := view[1:]
+	names := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") })
 	switch name := normCmd(view[0]); name {
-	case "mv":
-		return true
+	case "rm":
+		if !slices.ContainsFunc(args, func(a string) bool {
+			return a == "--recursive" || a == "--dir" || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a, "rRd")
+		}) {
+			return // it leaves directories alone
+		}
+	case "mv", "rmdir", "srm", "trash":
 	case "find":
-		return findRisks(view)
+		inexact, names = findRisks(view), nil
 	case "git":
-		i, ok := gitSubcommand(view[1:])
-		return !isGitReadOnly(view[1:]) && (!ok || !slices.Contains([]string{"add", "commit", "fetch", "push"}, view[1+i]))
+		i, ok := gitSubcommand(args)
+		inexact, names = ok && slices.Contains([]string{"rm", "mv", "clean"}, args[i]), nil
 	default:
-		return deleters[name]
+		return
 	}
+	t.lost = t.lost || inexact || names != nil && len(names) == 0 // xargs reads them
+	for _, a := range names {
+		t.gone = append(t.gone, t.join(dir, a))
+	}
+	maps.DeleteFunc(t.made, func(made string, _ bool) bool { return t.isGone(made) })
+}
+
+// isGone reports whether the command may have taken dir away, or one above it.
+func (t *tracer) isGone(dir string) bool {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return t.lost || slices.ContainsFunc(t.gone, func(gone string) bool {
+		if info, err := os.Stat(gone); err == nil {
+			return upwards(dir, sameAs(info))
+		}
+		return upwards(dir, func(p string) bool { return p == gone })
+	})
 }
 
 // mark returns a function for a part that may not have run: it forgets the
@@ -253,7 +280,7 @@ func (t *tracer) make(dir string, args []string) (fine bool) {
 		made = append(made, p)
 	}
 	for _, p := range made {
-		if t.removed || !isDir(p) {
+		if !isDir(p) || t.isGone(p) {
 			t.made[p] = true
 		}
 	}
@@ -283,7 +310,7 @@ func (t *tracer) enter(dir string, in place) place {
 
 // there reports whether a cd to dir works.
 func (t *tracer) there(dir string) bool {
-	if t.made[dir] || t.removed {
+	if t.made[dir] || t.isGone(dir) {
 		return t.made[dir]
 	}
 	open, err := os.Open(dir + "/.") // fails for one that is not there and for one nobody may enter
