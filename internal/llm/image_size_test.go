@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -23,6 +24,12 @@ func pngOf(t *testing.T, w, h int, at func(x, y int) color.Color) Image {
 		t.Fatal(err)
 	}
 	return Image{MediaType: "image/png", Data: b.Bytes()}
+}
+
+// moving is a PNG with the chunk that says it is an animation.
+func moving(png []byte) []byte {
+	const head = 8 + 25 // the signature and IHDR
+	return slices.Concat(png[:head], []byte("\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00\xf3\x8d\x93\x70"), png[head:])
 }
 
 func TestAPictureIsSentLight(t *testing.T) {
@@ -45,6 +52,7 @@ func TestAPictureIsSentLight(t *testing.T) {
 		{name: "a drawing", in: pngOf(t, 4096, 40, clear), w: 2048, h: 20, wantsMedia: "image/png"},
 		{name: "small", in: pngOf(t, 60, 40, noise), same: true},
 		{name: "no picture", in: Image{MediaType: "image/webp", Data: []byte("RIFF....WEBPVP8 ")}, same: true},
+		{name: "one that moves", in: Image{MediaType: "image/png", Data: moving(pngOf(t, 3000, 300, noise).Data)}, same: true},
 		{name: "cut off", in: Image{MediaType: "image/png", Data: pngOf(t, 3000, 10, noise).Data[:60]}, same: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

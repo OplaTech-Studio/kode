@@ -18,7 +18,7 @@ const (
 	// all pictures again, and some gateways count their bytes as text.
 	lightImageBytes = 200 << 10
 	// maxImagePixels bounds the memory to scale a picture in.
-	maxImagePixels = 100 << 20
+	maxImagePixels = 64 << 20
 	imageQuality   = 80
 )
 
@@ -26,8 +26,9 @@ const (
 // itself when nothing is to be gained or the format cannot be read here.
 func (m Image) Light() Image {
 	head, format, err := image.DecodeConfig(bytes.NewReader(m.Data))
-	if err != nil || format == "gif" || head.Width*head.Height > maxImagePixels {
-		return m // a GIF may move
+	moves := format == "gif" || bytes.Contains(m.Data[:min(len(m.Data), 4<<10)], []byte("acTL")) // of a PNG
+	if err != nil || moves || int64(head.Width)*int64(head.Height) > maxImagePixels {
+		return m
 	}
 	side, most := max(head.Width, head.Height), maxImageSide
 	if format == "jpeg" {

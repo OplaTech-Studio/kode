@@ -351,10 +351,6 @@ func (b *BudgetTracker) MaybeMaintain(
 // window: some gateways count the bytes of a picture as text, so that two are enough,
 // and then each step lost the results of the one before.
 func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message, end, contextWindow int, ratio float64) ([]llm.Message, BudgetAction) {
-	none := BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
-	if usageOf(prefix, history, contextWindow) >= BatchPruneThreshold {
-		return history, none
-	}
 	out, dropped := slices.Clone(history), 0
 	for i := range out[:max(0, end)] {
 		if n := len(out[i].Images); n > 0 {
@@ -363,8 +359,8 @@ func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message,
 			out[i].Content += AgedImagesNote
 		}
 	}
-	if dropped == 0 {
-		return history, none
+	if dropped == 0 || usageOf(prefix, out, contextWindow) >= BatchPruneThreshold {
+		return history, BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
 	}
 	b.forgetTokens(dropped * imageTokenEstimate)
 	return out, BudgetAction{

@@ -281,7 +281,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	}
 
 	var b strings.Builder
-	b.WriteString(strings.Join(matches, "\n"))
+	b.WriteString(pathsOnce(strings.Join(matches, "\n"), 1))
 	if totalMatches > len(matches) {
 		_, _ = fmt.Fprintf(&b, "\n... (%d more matches omitted; narrow path or include filter)", totalMatches-len(matches))
 	}
@@ -320,15 +320,14 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64*1024), maxGrepFileSize+1024)
-	lineNo, heading := 0, relSlash+"\n" // before the first match only, as rg does
+	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Text()
 		if at := re.FindStringIndex(line); at != nil {
 			*totalMatches++
 			if len(*matches) < maxGrepMatches {
-				*matches = append(*matches, fmt.Sprintf("%s%d:%s", heading, lineNo, grepExcerpt(line, at)))
-				heading = ""
+				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
 			}
 		}
 	}
