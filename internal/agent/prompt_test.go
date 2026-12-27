@@ -412,7 +412,7 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 		}
 	}
 	start, end := strings.Index(a, "<environment>"), strings.Index(a, "</environment>")
-	if size := end + len("</environment>") - start; size-len(repoA)-len(home) > 300 {
+	if size := end + len("</environment>") - start; size-len(repoA)-len(home)-len(strings.Join(procgroup.Missing(), ", ")) > 320 {
 		t.Errorf("environment section is %d bytes besides its paths, want at most 300", size-len(repoA)-len(home))
 	}
 

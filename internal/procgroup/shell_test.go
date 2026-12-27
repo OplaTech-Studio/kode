@@ -29,3 +29,16 @@ func TestFindShellPrefersZsh(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingNamesWhatModelsReachFor(t *testing.T) {
+	t.Parallel()
+	got := missing(func(name string) (string, error) {
+		if name == "rg" || name == "python3" {
+			return "", errors.New("not found")
+		}
+		return "/bin/" + name, nil
+	})
+	if !slices.Equal(got, []string{"python3", "rg"}) {
+		t.Errorf("missing: %q", got)
+	}
+}

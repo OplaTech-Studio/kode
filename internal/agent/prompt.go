@@ -260,6 +260,9 @@ func environmentSection(workDir, home string, addedDirs []string) string {
 		b.WriteString("\nHome directory: " + home + " (~)")
 	}
 	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: " + procgroup.DefaultShell().Name + "\n")
+	if missing := procgroup.Missing(); len(missing) > 0 {
+		b.WriteString("Not installed: " + strings.Join(missing, ", ") + "\n")
+	}
 	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n")
 	if len(addedDirs) > 0 {
 		b.WriteString("The user added these directories to it: " + strings.Join(addedDirs, ", ") +

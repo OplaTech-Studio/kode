@@ -27,6 +27,21 @@ func FindShell(lookPath func(string) (string, error)) Shell {
 	return Shell{Name: "zsh"}
 }
 
+// habits are programs that models reach for without looking whether they are there.
+var habits = []string{"git", "python3", "node", "rg", "jq", "curl", "make"}
+
+// Missing is which of those are not on this machine, looked up once.
+var Missing = sync.OnceValue(func() []string { return missing(exec.LookPath) })
+
+func missing(lookPath func(string) (string, error)) (names []string) {
+	for _, name := range habits {
+		if _, err := lookPath(name); err != nil {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // Spec runs cmd the way a policy read it: the shell sources no startup files,
 // takes no functions from the environment (bash -p, which also ignores
 // BASH_ENV) and does not turn "=cmd" into a program path (zsh). A pattern that

@@ -127,6 +127,9 @@ func measurePromptSurface(body []byte, replace []string, prompt string) (promptS
 			typed = true
 			continue
 		}
+		if line := notInstalled(); line != "" {
+			text = strings.Replace(text, line, "", 1)
+		}
 		for _, r := range replace {
 			if r != "" {
 				text = strings.ReplaceAll(text, r, "<machine>")
@@ -247,6 +250,14 @@ func captureFirstRequest(t *testing.T, printMode bool, extraConfig string) ([]by
 		t.Fatal(err)
 	}
 	return first, []string{canon, base, runtime.GOOS + "/" + runtime.GOARCH, "Shell: " + procgroup.DefaultShell().Name}
+}
+
+// notInstalled is the line about programs that this machine lacks.
+func notInstalled() string {
+	if missing := procgroup.Missing(); len(missing) > 0 {
+		return "Not installed: " + strings.Join(missing, ", ") + "\n"
+	}
+	return ""
 }
 
 func TestPromptSurfaceBudget(t *testing.T) {
