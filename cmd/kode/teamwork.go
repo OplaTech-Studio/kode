@@ -468,7 +468,7 @@ func (t *teamworkUI) pause(ctx context.Context, st teamwork.Status, _ string) (s
 		run.cancel() // it has not begun yet
 		err = nil
 	}
-	return st.ID + " stops after what its agents are at", err
+	return st.ID + " stops now; what its agents have not handed in is done again after /teamwork resume", err
 }
 
 func (t *teamworkUI) resume(_ context.Context, st teamwork.Status, _ string) (string, error) {
@@ -498,6 +498,9 @@ func (t *teamworkUI) mode(st teamwork.Status) (agent.Mode, error) {
 }
 
 func (t *teamworkUI) accept(ctx context.Context, st teamwork.Status, reason string) (string, error) {
+	if reason == "" {
+		return "", errors.New("say why the fault may stay: /teamwork accept <reason>")
+	}
 	mode, err := t.mode(st)
 	if err != nil {
 		return "", err

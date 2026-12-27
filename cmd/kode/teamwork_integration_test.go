@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,8 @@ budget: {usd: 5, tokens: 5000000, minutes: 60}
 ---
 A shop.
 `
+
+var teamworkRunID = regexp.MustCompile(`tw-[0-9a-z]+`)
 
 // projectModel plays everyone in a teamwork run: a lead that first submits a
 // specification with a fault, workers that try more than they may, and a critic
@@ -95,19 +98,28 @@ func (m *projectModel) next(who, last string, step int) (call, answer string) {
 	switch {
 	case who == "lead" && strings.Contains(last, "hand a longer project to a teamwork run"):
 		return write(strings.Replace(shopSpec, "budget:", "budgte:", 1)), ""
+	case who == "lead" && strings.Contains(last, "Write the whole changed document"):
+		name := teamworkRunID.FindString(last)
+		return toolCallJSON(0, "artifact_write", map[string]string{"name": "teamwork " + name, "kind": "plan",
+			"content": strings.Replace(shopSpec, "The names are good", "The names are short", 1)}), ""
+	case who == "lead" && strings.HasPrefix(last, `saved plan artifact "teamwork tw-`):
+		return toolCallJSON(0, "plan_submit", map[string]string{"name": "teamwork " + teamworkRunID.FindString(last)}), ""
 	case who == "lead" && strings.Contains(last, "budgte"):
 		return write(shopSpec), ""
 	case who == "lead" && strings.Contains(last, "teamwork shop") && !strings.Contains(last, "approved plan"):
 		return toolCallJSON(0, "plan_submit", map[string]string{"name": "teamwork shop"}), ""
 	case who == "lead":
 		return "", "the lead has nothing to do"
+	case strings.HasPrefix(who, "plan-v2"): // the cart is there already
+		return "", `{"milestones":[
+			{"id":"M1","goal":"the checkout has short names","depends_on":[],"requirements":["R2","R3"],"commands":["test -s checkout/checkout.txt"]}],"decisions":[]}`
 	case strings.HasPrefix(who, "plan-"):
 		return "", `{"milestones":[
 			{"id":"M1","goal":"the cart is there","depends_on":[],"requirements":["R1"],"commands":["test -s cart/cart.txt"]},
 			{"id":"M2","goal":"the checkout is there","depends_on":["M1"],"requirements":["R2","R3"],"commands":["test -s checkout/checkout.txt"]}],"decisions":[]}`
 	case who == "m1-orchestrator":
 		return "", `{"tasks":[{"id":"T1","title":"the cart","instructions":"write it","owned_paths":["cart"],"depends_on":[],"explore":""}],"decisions":[]}`
-	case who == "m2-orchestrator":
+	case who == "m2-orchestrator", who == "m3-orchestrator":
 		return "", `{"tasks":[{"id":"T1","title":"the checkout","instructions":"write it","owned_paths":["checkout"],"depends_on":[],"explore":"what is in the cart?"}],"decisions":[]}`
 	case strings.HasSuffix(who, "-explorer"):
 		if step == 0 {
@@ -185,7 +197,13 @@ func (k *kodeAt) say(line string) { _, _ = io.WriteString(k.in, line+"\r") }
 
 func (k *kodeAt) sees(text string) {
 	k.t.Helper()
-	for end := time.Now().Add(60 * time.Second); !strings.Contains(k.out.String(), text); time.Sleep(5 * time.Millisecond) {
+	k.seesAgain(text, 1)
+}
+
+// seesAgain waits until text was drawn n times.
+func (k *kodeAt) seesAgain(text string, n int) {
+	k.t.Helper()
+	for end := time.Now().Add(60 * time.Second); strings.Count(k.out.String(), text) < n; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			seen := ui.TermSafe(k.out.String())
 			k.t.Fatalf("kode never showed %q; the end of what it did:\n%s", text, seen[max(0, len(seen)-4000):])
@@ -328,6 +346,40 @@ func savedConversations(t *testing.T, home string) (n int) {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// The user stops a run, changes what it is to build, and lets it go on.
+func TestATeamworkRunIsPausedAndRevised(t *testing.T) {
+	model, home, repo, _ := newShop(t)
+	model.block = make(chan struct{})
+	k := startKode(t, home, repo)
+	k.submitShop()
+	k.approve()
+	model.waits(t, "m2-t1-worker", 2)
+	k.say("/teamwork revise shorter names")
+	k.sees("pause it first: /teamwork pause")
+	k.say("/teamwork pause")
+	k.sees("stops now; what its agents have not handed in is done again")
+	close(model.block)
+	k.sees("paused by the user")
+	k.say("/teamwork accept")
+	k.sees("say why the fault may stay")
+	k.say("/teamwork revise")
+	k.sees("say what to change: /teamwork revise <what>")
+	k.say("/teamwork revise shorter names")
+	k.sees("The names are short")
+	_, _ = io.WriteString(k.in, "a")
+	k.seesAgain("It starts at once: up to $5.00, 60 minutes", 2)
+	_, _ = io.WriteString(k.in, "2")
+	k.sees("the report is /artifacts")
+	k.quit()
+	reports, _ := filepath.Glob(filepath.Join(home, "projects", "*", "teamwork", "*", "final-report.md"))
+	if len(reports) != 1 {
+		t.Fatalf("reports: %q", reports)
+	}
+	if raw, _ := os.ReadFile(reports[0]); !bytes.Contains(raw, []byte("The names are short")) {
+		t.Errorf("the report is about the old requirements:\n%s", raw)
+	}
 }
 
 func TestATeamworkRunThatIsCancelledKeepsWhatWasHandedIn(t *testing.T) {
