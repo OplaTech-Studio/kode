@@ -14,7 +14,25 @@ import (
 // parseShell parses cmd as bash. zsh runs the command, so every word is later
 // held to the safe-literal rules below, which keep the two from disagreeing.
 func parseShell(cmd string) (*syntax.File, error) {
-	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return nil, err
+	}
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		if p, ok := node.(*syntax.ParamExp); ok && defaultsToTmp(p) {
+			p.Exp = nil
+		}
+		return true
+	})
+	return prog, nil
+}
+
+// defaultsToTmp reports whether p is "${TMPDIR:-/tmp}", as scripts write it. Every
+// command of kode has a TMPDIR, so that is "$TMPDIR"; one that unsets it gets to
+// /tmp and no further, where the sandbox lets it write nothing.
+func defaultsToTmp(p *syntax.ParamExp) bool {
+	return p.Param != nil && p.Param.Value == "TMPDIR" && p.Exp != nil && p.Exp.Word != nil &&
+		(p.Exp.Op == syntax.DefaultUnset || p.Exp.Op == syntax.DefaultUnsetOrNull) && p.Exp.Word.Lit() == "/tmp"
 }
 
 // parseCommand is parseShell for a command that shell will run. It fails when
