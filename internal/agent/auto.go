@@ -421,7 +421,7 @@ func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
 	if !ok {
 		return
 	}
-	given, options := cmd.onlyFiles, true
+	given, options := cmd.onlyFiles || slices.ContainsFunc(args, func(w *syntax.Word) bool { return w.Lit() == "--files" }), true
 	for i := 1; i < len(args); i++ {
 		text, ok := literalText(args[i])
 		switch {
@@ -480,7 +480,13 @@ func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]b
 		case "log", "show", "rev-list":
 			skipValues(args[2:], skip, "--grep -S -G")
 			return true, "", nil
+		case "commit", "tag", "merge", "stash", "notes":
+			skipValues(args[2:], skip, "-m -am --message")
+			return true, "", nil
 		}
+	case cmd == "gh":
+		skipValues(args[1:], skip, "-t --title -b --body")
+		return true, "", nil
 	case cmd == "go" && len(args) > 1 && args[1].Lit() == "test":
 		skipValues(args[2:], skip, "-run -skip -bench -fuzz")
 		return true, "", nil

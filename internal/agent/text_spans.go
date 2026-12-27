@@ -1,11 +1,10 @@
 package agent
 
 import (
+	"slices"
+
 	"mvdan.cc/sh/v3/syntax"
 )
-
-// textOpts are options whose value is a message in most commands that have them.
-const textOpts = "-m -am --message --body --title"
 
 // TextSpans are the parts of command, each from one byte to another, that it takes for
 // text and not for the name of a file: what echo shows, a pattern, a message, and the
@@ -16,7 +15,7 @@ func TextSpans(command string, keep func(file string) bool) (spans [][2]int) {
 	if err != nil {
 		return nil
 	}
-	text := map[*syntax.Word]bool{}
+	text, scripts := map[*syntax.Word]bool{}, []*syntax.Word(nil)
 	skipPrinted(prog, text, map[*syntax.Stmt]bool{})
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		switch n := node.(type) {
@@ -24,11 +23,16 @@ func TextSpans(command string, keep func(file string) bool) (spans [][2]int) {
 			if doc := copiedDoc(n, keep); doc != nil {
 				text[doc] = true
 			}
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok && slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
+				name, _ := literalText(r.Word)
+				return takesOutput(r) && keep(name)
+			}) {
+				scripts = append(scripts, call.Args...) // echo and printf write one too
+			}
 		case *syntax.CallExpr:
 			if len(n.Args) == 0 {
 				return true
 			}
-			skipValues(n.Args[1:], text, textOpts)
 			if name := normCmd(n.Args[0].Lit()); patternCmds[name].valued != "-F -v" { // a program of awk writes files
 				skipPattern(n, text)
 			}
@@ -36,7 +40,7 @@ func TextSpans(command string, keep func(file string) bool) (spans [][2]int) {
 		return true
 	})
 	for w := range text {
-		if !runsSomething(w) {
+		if !runsSomething(w) && !slices.Contains(scripts, w) {
 			spans = append(spans, [2]int{int(w.Pos().Offset()), int(w.End().Offset())})
 		}
 	}
@@ -48,7 +52,12 @@ func copiedDoc(s *syntax.Stmt, keep func(file string) bool) (doc *syntax.Word) {
 	copies, files := false, []*syntax.Word(nil)
 	if call, ok := s.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
 		name := call.Args[0].Lit()
-		if copies = textFilters[name] || name == "tee"; name == "tee" {
+		if name == "git" { // commit -F -
+			keep = func(string) bool { return false }
+			files = call.Args[:1]
+			copies = slices.ContainsFunc(call.Args, func(w *syntax.Word) bool { return w.Lit() == "commit" || w.Lit() == "tag" })
+		}
+		if copies = copies || textFilters[name] || name == "tee"; name == "tee" {
 			files = call.Args[1:]
 		}
 	}

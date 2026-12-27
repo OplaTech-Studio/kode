@@ -17,3 +17,17 @@ func TestTheNameOfAFileIsWrittenOnceAboveItsMatches(t *testing.T) {
 		}
 	}
 }
+
+// A person is asked about the command as it will run, and what is in quotes for another
+// program stays theirs.
+func TestWhereATmpPathBeginsAWord(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]bool{
+		"cat > /tmp/kode-none-q": true, "sh </tmp/kode-none-q": true, "cp /tmp/kode-none-q x": true,
+		`python3 -c 'open("/tmp/kode-none-q")'`: false, "make test ARGS=/tmp/kode-none-q": false,
+	} {
+		if moved, _, words := tmpInside(command, "/d"); words != want || moved == command {
+			t.Errorf("%s: %s, %v", command, moved, words)
+		}
+	}
+}

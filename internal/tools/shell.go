@@ -140,10 +140,10 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
-	if moved, made := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && call.ac.Authorizer.SandboxAvailable() {
+	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && call.ac.Authorizer.SandboxAvailable() {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
 		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
-			plan.Decision == agent.DecisionAsk && call.plan.Decision != agent.DecisionAllow {
+			plan.Decision == agent.DecisionAsk && (call.plan.Decision == agent.DecisionDeny || call.plan.Decision == agent.DecisionAsk && words) {
 			call.args.Command, call.plan, call.movedTmp = moved, plan, true
 		}
 	}
@@ -168,10 +168,12 @@ var (
 // /tmp, which models write to by habit. A command that names something that is in /tmp
 // already means that, and stays as it is, and so does what is only text. made reports that an earlier command has
 // left something there under one of the names.
-func tmpInside(command, dir string) (moved string, made bool) {
+// words is that each place begins a word, and is not inside of code or data in quotes.
+func tmpInside(command, dir string) (moved string, made, words bool) {
 	if !plainPath.MatchString(dir) {
-		return command, false
+		return command, false, false
 	}
+	words = true
 	text := agent.TextSpans(command, func(file string) bool { return tmpPath.MatchString(file) })
 	done := 0
 	var b strings.Builder
@@ -181,14 +183,15 @@ func tmpInside(command, dir string) (moved string, made bool) {
 		}
 		name := command[m[4]:m[5]]
 		if _, err := os.Lstat(filepath.Join("/tmp", name)); err == nil {
-			return command, false
+			return command, false, false
 		}
 		_, err := os.Lstat(filepath.Join(dir, name))
 		made = made || err == nil
+		words = words && strings.Trim(command[m[2]:m[3]], " \t\n<>") == ""
 		b.WriteString(command[done:m[3]] + dir + "/" + name)
 		done = m[5]
 	}
-	return b.String() + command[done:], made
+	return b.String() + command[done:], made, words
 }
 
 // Deny implements Denier.
