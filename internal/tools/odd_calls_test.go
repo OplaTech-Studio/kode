@@ -281,12 +281,24 @@ func TestACommandForTmpRunsInTheTmpDirOfTheProject(t *testing.T) {
 		{"grep -rn '/tmp/kode-none-a' .", " /tmp/kode-none-a", false},
 		{"echo x > " + there + "/y", "", false}, // it is somebody's
 		{"ls && cat /tmp/kode-none-r.txt", inside + "r.txt", true},
+		{"cat </tmp/kode-none-r.txt", "<" + inside + "r.txt", true},
+		// Text stays what it is, also when there is such a file.
+		{"echo see /tmp/kode-none-r.txt", "see /tmp/kode-none-r.txt", false},
+		{"grep -rn /tmp/kode-none-r.txt .", "-rn /tmp/kode-none-r.txt .", false},
+		{"git commit -m 'read /tmp/kode-none-r.txt'", "'read /tmp/kode-none-r.txt'", false},
+		{"cat > notes.md <<'EOF'\nsee /tmp/kode-none-r.txt\nEOF", "\nsee /tmp/kode-none-r.txt\n", false},
+		{"cat > notes.md <<'EOF' && cat /tmp/kode-none-r.txt\nsee /tmp/kode-none-r.txt\nEOF", "cat " + inside + "r.txt\nsee /tmp/kode-none-r.txt\n", true},
+		{"echo \"$(cat /tmp/kode-none-r.txt)\"", "$(cat " + inside + "r.txt)", true},
 	} {
 		ran = ""
 		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command}))
 		if err != nil || !strings.Contains(ran, tc.wants) || (tc.wants == "") != (ran == "") || strings.Contains(out.Content, "/tmp is closed") != tc.moved {
 			t.Errorf("%q ran as %q: %+v, %v", tc.command, ran, out, err)
 		}
+	}
+	// Nobody is there to say yes, so it did not run.
+	if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "python3 /tmp/kode-none-r.txt"})); err != nil || !out.IsError || strings.Contains(out.Content, "This one ran") {
+		t.Errorf("without a yes: %+v, %v", out, err)
 	}
 	if out, err := reg.Execute(t.Context(), "read_file", mustJSON(t, map[string]any{"path": "/tmp/kode-none-r.txt"})); err != nil || !strings.Contains(out.Content, "left by a command") {
 		t.Errorf("read_file: %+v, %v", out, err)

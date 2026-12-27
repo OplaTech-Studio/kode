@@ -120,6 +120,7 @@ type shellCall struct {
 	plan        agent.ShellPlan
 	asksNetwork bool // the model says so, and the command does not show it
 	movedTmp    bool // see tmpInside
+	approved    bool // nothing keeps it from running any more
 }
 
 func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
@@ -139,10 +140,10 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
-	if moved, made := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command {
+	if moved, made := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && call.ac.Authorizer.SandboxAvailable() {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
 		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
-			plan.Decision == agent.DecisionAsk && call.plan.Decision == agent.DecisionDeny {
+			plan.Decision == agent.DecisionAsk && call.plan.Decision != agent.DecisionAllow {
 			call.args.Command, call.plan, call.movedTmp = moved, plan, true
 		}
 	}
@@ -159,26 +160,35 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 }
 
 var (
-	tmpPath   = regexp.MustCompile(`(^|[\s"'=(:>,])(?:/private|/var)?/tmp/([\w.@+-]+)`)
+	tmpPath   = regexp.MustCompile(`(^|[\s"'=(:<>,;&])(?:/private|/var)?/tmp/([\w.@+-]+)`)
 	plainPath = regexp.MustCompile(`^[\w./@+-]+$`)
 )
 
 // tmpInside is command with the temporary directory dir of the project in place of
 // /tmp, which models write to by habit. A command that names something that is in /tmp
-// already means that, and stays as it is. made reports that an earlier command has
+// already means that, and stays as it is, and so does what is only text. made reports that an earlier command has
 // left something there under one of the names.
 func tmpInside(command, dir string) (moved string, made bool) {
 	if !plainPath.MatchString(dir) {
 		return command, false
 	}
-	for _, m := range tmpPath.FindAllStringSubmatch(command, -1) {
-		if _, err := os.Lstat(filepath.Join("/tmp", m[2])); err == nil {
+	text := agent.TextSpans(command, func(file string) bool { return tmpPath.MatchString(file) })
+	done := 0
+	var b strings.Builder
+	for _, m := range tmpPath.FindAllStringSubmatchIndex(command, -1) {
+		if slices.ContainsFunc(text, func(s [2]int) bool { return s[0] <= m[4] && m[4] < s[1] }) {
+			continue
+		}
+		name := command[m[4]:m[5]]
+		if _, err := os.Lstat(filepath.Join("/tmp", name)); err == nil {
 			return command, false
 		}
-		_, err := os.Lstat(filepath.Join(dir, m[2]))
+		_, err := os.Lstat(filepath.Join(dir, name))
 		made = made || err == nil
+		b.WriteString(command[done:m[3]] + dir + "/" + name)
+		done = m[5]
 	}
-	return tmpPath.ReplaceAllString(command, "${1}"+dir+"/${2}"), made
+	return b.String() + command[done:], made
 }
 
 // Deny implements Denier.
@@ -195,14 +205,14 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if denied != nil {
 		return *denied, nil
 	}
-	out, err := t.run(ctx, call)
-	if call.movedTmp && err == nil {
+	out, err := t.run(ctx, &call)
+	if call.movedTmp && call.approved && err == nil {
 		out.Content += "\n[/tmp is closed to your commands. This one ran with " + t.state.ws.SandboxTmpDir + " in its place, which is $TMPDIR: use that.]"
 	}
 	return out, err
 }
 
-func (t *shellTool) run(ctx context.Context, call shellCall) (CallOutput, error) {
+func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error) {
 	args, ac, plan := call.args, call.ac, call.plan
 	cmdStr := args.Command
 	if args.RunInBackground && t.state.bg.AtCapacity() {
@@ -254,6 +264,7 @@ func (t *shellTool) run(ctx context.Context, call shellCall) (CallOutput, error)
 		}
 	}
 
+	call.approved = true
 	env := childEnv(t.state.cfg, t.state.ws)
 	var spec procgroup.Spec
 	if useDirectArgv {
