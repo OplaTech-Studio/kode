@@ -229,7 +229,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 
 // filesUnderDir lists the indexable files of slashDir from the workspace walk.
 func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard.Guard, slashDir string) ([]string, error) {
-	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	files, cut, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), t.idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +237,11 @@ func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard
 	for i, f := range files {
 		candidates[i] = f.rel
 	}
-	return underDir(candidates, dirPrefix(slashDir)), nil
+	found := underDir(candidates, dirPrefix(slashDir))
+	if len(found) == 0 && cut > 0 {
+		return nil, fmt.Errorf("the repository has more than the %d files that kode looks through, and %s comes after them; use glob, grep and read_outline of a file there", cut, t.idx.name(slashDir))
+	}
+	return found, nil
 }
 
 // dirPrefix is the path prefix the files of slashDir share; "" for the

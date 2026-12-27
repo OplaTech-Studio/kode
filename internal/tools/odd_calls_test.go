@@ -161,3 +161,24 @@ func TestHooksAndChecksSeeWhatCommandsSee(t *testing.T) {
 		}
 	}
 }
+
+// A second name of a file of ~/.kode in the workspace is still a file of ~/.kode.
+func TestGrepReadsNoFileOfKodesUnderAnotherName(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	secret := filepath.Join(env.ws.HomeDir, "MEMORY.md")
+	if err := os.WriteFile(secret, []byte("a secret word\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(secret, filepath.Join(env.ws.WorktreeRoot, "leak.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "own.md", "no secret here\n")
+	if err := os.Link(filepath.Join(env.ws.WorktreeRoot, "own.md"), filepath.Join(env.ws.WorktreeRoot, "own-too.md")); err != nil {
+		t.Fatal(err)
+	}
+	out := execToolOK(t, reg, "grep", map[string]any{"pattern": "secret"})
+	if strings.Contains(out.Content, "a secret word") || strings.Count(out.Content, "no secret here") != 2 {
+		t.Errorf("grep shows\n%s", out.Content)
+	}
+}

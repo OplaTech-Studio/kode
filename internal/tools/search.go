@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -309,7 +310,11 @@ func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walk
 // grepSingleFile collects the matching lines of one file. It returns why the
 // file was not searched, or "".
 func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) string {
-	data, why := readGrepTarget(t.state.at(filepath.FromSlash(relSlash)))
+	root, rel := t.state.at(filepath.FromSlash(relSlash))
+	data, why := readGrepTarget(root, rel, func() bool {
+		loc, err := t.state.locate(filepath.FromSlash(relSlash))
+		return err != nil || loc.InKodeHome
+	})
 	if why != "" {
 		return why
 	}
@@ -348,7 +353,7 @@ func grepExcerpt(line string, at []int) string {
 }
 
 // readGrepTarget returns the text of a file grep can search, or why it cannot.
-func readGrepTarget(root *os.Root, relOS string) (data []byte, why string) {
+func readGrepTarget(root *os.Root, relOS string, isKodes func() bool) (data []byte, why string) {
 	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, "unreadable"
@@ -361,6 +366,9 @@ func readGrepTarget(root *os.Root, relOS string) (data []byte, why string) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, notRegular
+	}
+	if pathguard.HasSecondName(info) && isKodes() {
+		return nil, "a file of ~/.kode"
 	}
 	// One byte past the limit tells a file that is too large from one that
 	// just fits, whatever size it reported.

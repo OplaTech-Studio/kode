@@ -40,6 +40,7 @@ type gitChanges struct {
 	// unshown counts the files that text only names, and unread the new files
 	// that it leaves out because kode may not read them.
 	unshown, unread int
+	submodules      int // with files, where kode does not let git look
 }
 
 // changedFile is a file of a patch and the line of the shown text that is its
@@ -70,10 +71,14 @@ func (c gitChanges) summary() string {
 
 // leftOut says how many new files kode could not read, or returns "".
 func (c gitChanges) leftOut() string {
-	if c.unread == 0 {
-		return ""
+	note := ""
+	if c.unread > 0 {
+		note = fmt.Sprintf(" · %d %s that cannot be read", c.unread, plural(c.unread, "file", "files"))
 	}
-	return fmt.Sprintf(" · %d %s that cannot be read", c.unread, plural(c.unread, "file", "files"))
+	if c.submodules > 0 {
+		note += fmt.Sprintf(" · kode does not look into %d %s", c.submodules, plural(c.submodules, "submodule", "submodules"))
+	}
+	return note
 }
 
 // checkPatch returns an error when there is no patch with all changes.

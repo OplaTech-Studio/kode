@@ -125,3 +125,17 @@ func TestReadOutlineCapsLargeOutline(t *testing.T) {
 		t.Fatalf("capped outline has no truncation note:\n...%s", out.Content[max(0, len(out.Content)-300):])
 	}
 }
+
+// Behind the files that kode looks through a directory is not empty.
+func TestReadOutlineSaysWhatItDidNotLookThrough(t *testing.T) {
+	t.Parallel()
+	ws, idx := setupTestIndexer(t, nil, nil, nil)
+	writeRepoFile(t, ws.WorktreeRoot, "a/one.go", "package a\n")
+	writeRepoFile(t, ws.WorktreeRoot, "z/last.go", "package z\n")
+	codeindex.SetMaxFiles(idx, 1)
+	tl := readOutlineTool(t, idx)
+	out, err := tl.Execute(t.Context(), []byte(`{"path":"z"}`))
+	if said := out.Content + fmt.Sprint(err); !strings.Contains(said, "more than the 1 files that kode looks through") {
+		t.Errorf("%+v, %v", out, err)
+	}
+}

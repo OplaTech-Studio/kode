@@ -153,7 +153,7 @@ func TestIntegrationGitRunsNothingInSubmodules(t *testing.T) {
 	put(t, sub, "README.md", "dirty\n", 0o644)
 	log.ran()
 
-	if out, err := r.diff(t.Context(), ""); err != nil || out != "no uncommitted changes" {
+	if out, err := r.diff(t.Context(), ""); err != nil || out != "no uncommitted changes · kode does not look into 1 submodule" {
 		t.Errorf("/diff = %q, %v", out, err)
 	}
 	if st, _, err := r.app.gitStatus(t.Context()); err != nil || st.Changed != 0 {
