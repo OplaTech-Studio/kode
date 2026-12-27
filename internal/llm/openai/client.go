@@ -153,6 +153,11 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
 	}
 	if chunk.Usage != nil {
 		usage := normalizeWireUsage(*chunk.Usage)
+		if had := reply.Usage; had != nil { // some gateways send it in parts
+			usage.InputTokens, usage.CachedInputTokens = max(usage.InputTokens, had.InputTokens), max(usage.CachedInputTokens, had.CachedInputTokens)
+			usage.OutputTokens = max(usage.OutputTokens, had.OutputTokens)
+			usage.ReportedCostUSD, usage.HasReportedCost = max(usage.ReportedCostUSD, had.ReportedCostUSD), usage.HasReportedCost || had.HasReportedCost
+		}
 		reply.Usage = &usage
 	}
 	for _, choice := range chunk.Choices {

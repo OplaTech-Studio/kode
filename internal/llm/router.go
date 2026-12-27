@@ -34,6 +34,7 @@ func (s UsageSummary) Since(before UsageSummary) UsageSummary {
 	s.OutputTokens -= before.OutputTokens
 	s.EmbeddingTokens -= before.EmbeddingTokens
 	s.TotalCostUSD -= before.TotalCostUSD
+	s.HasCostUSD = s.HasCostUSD && s.TotalCostUSD > 0 // the model of now may have no price
 	return s
 }
 

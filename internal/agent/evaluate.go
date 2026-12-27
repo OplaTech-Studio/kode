@@ -340,8 +340,8 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
-		return leafVerdict{reason: matchesAsk(argv),
-			persist: suggestCommandPrefix(inner), network: network, review: true}
+		// An allow rule would change nothing, so none is offered.
+		return leafVerdict{reason: matchesAsk(argv), unsafe: true, network: network, review: true}
 	}
 	if network {
 		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}

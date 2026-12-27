@@ -77,3 +77,12 @@ func TestAPlaceIsNamedInEitherSpellingOfItsAccents(t *testing.T) {
 		t.Errorf("AutoRead = %v, %q; want the user to decide about a place they have named", allow, refusal)
 	}
 }
+
+// An ask rule asks each time, so "don't ask again" is not offered for it.
+func TestAnAskRuleOffersNoRuleThatWouldNotHold(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{AskCommands: []string{"git push"}}, true)
+	if plan := f.auth.EvaluateShell("git push origin main"); plan.Decision != agent.DecisionAsk || plan.CanPersistPrefix || len(f.auth.PersistPreview(plan)) != 0 {
+		t.Errorf("%+v", plan)
+	}
+}

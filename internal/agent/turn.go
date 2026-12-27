@@ -132,6 +132,9 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 			r.whole = r.history
 			return false, nil
 		}
+		if stopDec.Blocked {
+			notice = "[ended although a Stop hook objects: " + stopDec.Reason + "]"
+		}
 	}
 	if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
 		notice, finalMsg.Content, finalMsg.State = emptyReplyNote, emptyReplyNote, nil

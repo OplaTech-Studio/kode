@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -554,7 +555,7 @@ func (s *SubagentExecutor) bindScope(scope SubagentScope) func(context.Context) 
 func childResult(agentName string, out childOutcome, summary string) ToolResult {
 	res := childAnswer(agentName, out, summary)
 	if len(out.told) > 0 && !res.UserRejected {
-		res.Content += fmt.Sprintf("\n[while it worked, the user told %s: %s]", agentName, truncateStringBytes(strings.Join(out.told, " / "), maxToldBytes))
+		res.Content += fmt.Sprintf("\n[while it worked, the user told %s: %s]", agentName, textutil.Cut(strings.Join(out.told, " / "), maxToldBytes, " [cut; the user said more]"))
 	}
 	return res
 }

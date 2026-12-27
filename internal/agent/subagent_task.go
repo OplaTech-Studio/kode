@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -156,8 +157,10 @@ func (c *changedFiles) taskFooter(name string, readOnly bool) string {
 	case n > 0:
 		changes = "changed " + strings.Join(paths, ", ")
 	}
-	return fmt.Sprintf("\n[%s %s; resume %q to follow up]", name, ui.TermSafe(changes), name)
+	return fmt.Sprintf("\n[%s %s", name, ui.TermSafe(changes)) + resumeHint(name)
 }
+
+func resumeHint(name string) string { return fmt.Sprintf("; resume %q to follow up]", name) }
 
 // taskPlace is where a task works: the tools it uses there and the skills
 // they offer.
@@ -338,9 +341,15 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (To
 // progress to hooks.
 func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskPlace, hooks TurnHooks) (res ToolResult, err error) {
 	run, prompt := job.run, job.prompt
-	defer job.drop()
 	defer func() {
-		switch cErr := place.close(run.changed.list()); {
+		_, before := os.Stat(place.dir)
+		cErr := place.close(run.changed.list())
+		if _, after := os.Stat(place.dir); before == nil && after != nil {
+			res.Content = strings.Replace(res.Content, resumeHint(run.name), "; its worktree held no changes and is removed, so start a new task to follow up]", 1)
+		} else {
+			job.drop()
+		}
+		switch {
 		case cErr == nil:
 		case err != nil:
 			err = errors.Join(err, cErr)

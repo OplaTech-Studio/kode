@@ -43,7 +43,8 @@ func TestStreamChatAssemblesTextReasoningToolCallsAndUsage(t *testing.T) {
 			`data: {"choices":[{"delta":{"reasoning_content":"think-2","content":"Xin "}}]}`,
 			`data: {"choices":[{"delta":{"content":"chào","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}`,
 			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"main.go\"}"}}]},"finish_reason":"tool_calls"}]}`,
-			`data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":85,"prompt_tokens_details":{"cached_tokens":900}}}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":1200,"prompt_tokens_details":{"cached_tokens":900}}}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":85}}`, // some gateways send it in parts
 			`data: [DONE]`,
 		}
 		for _, c := range chunks {

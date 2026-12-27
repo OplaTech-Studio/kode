@@ -223,3 +223,24 @@ func TestTokenCapsCountTheWholeSession(t *testing.T) {
 		})
 	}
 }
+
+// The footer of a turn shows no cost when the model has no price, although the
+// session has had one before.
+func TestATurnWithoutAPriceHasNoCost(t *testing.T) {
+	t.Parallel()
+	priced := config.ModelSpec{Model: "priced", Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{}}, config.ModelsConfig{Main: priced})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		spec config.ModelSpec
+		cost bool
+	}{{priced, true}, {config.ModelSpec{Model: "free"}, false}, {priced, true}} {
+		before := r.Summary()
+		r.RecordUsage(tc.spec, llm.TokenUsage{InputTokens: 50_000})
+		if turn := r.Summary().Since(before); turn.HasCostUSD != tc.cost || turn.InputTokens != 50_000 {
+			t.Errorf("%s: %+v", tc.spec.Model, turn)
+		}
+	}
+}

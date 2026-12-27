@@ -369,3 +369,21 @@ func TestTaskForAModelOfTheUser(t *testing.T) {
 		t.Errorf("an unknown model gives %+v", res)
 	}
 }
+
+// A task that changed nothing leaves no worktree behind, and cannot go on without it.
+func TestATaskWhoseWorktreeIsGoneIsNotOfferedToGoOn(t *testing.T) {
+	t.Parallel()
+	r := newTaskRunner(t, func(o *agent.SubagentOptions) {
+		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
+			dir := t.TempDir()
+			return &fakeToolExecutor{}, dir, func([]string) error { return os.RemoveAll(dir) }, nil
+		}
+	})
+	first := r.run(t, map[string]any{"prompt": "look", "worktree": true}, textResp("nothing to change"))
+	if strings.Contains(first.Content, "resume") || !strings.Contains(first.Content, "is removed, so start a new task") {
+		t.Errorf("the main agent is told %q", first.Content)
+	}
+	if again := r.run(t, map[string]any{"prompt": "go on", "resume": "task-1"}); !again.IsError || strings.Contains(again.Content, "there is task-1") {
+		t.Errorf("to go on with it: %+v", again)
+	}
+}
