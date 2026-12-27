@@ -26,7 +26,8 @@ const (
 // itself when nothing is to be gained or the format cannot be read here.
 func (m Image) Light() Image {
 	head, format, err := image.DecodeConfig(bytes.NewReader(m.Data))
-	moves := format == "gif" || bytes.Contains(m.Data[:min(len(m.Data), 4<<10)], []byte("acTL")) // of a PNG
+	beforePixels, _, _ := bytes.Cut(m.Data, []byte("IDAT"))
+	moves := format == "gif" || format == "png" && bytes.Contains(beforePixels, []byte("acTL"))
 	if err != nil || moves || int64(head.Width)*int64(head.Height) > maxImagePixels {
 		return m
 	}

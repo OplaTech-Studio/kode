@@ -155,8 +155,12 @@ func (d *decoder) itemAdded(ev event) error {
 }
 
 func (d *decoder) argumentsDelta(ev event) error {
-	d.call(ev.OutputIndex).arguments.WriteString(ev.Delta)
-	return d.reply.Grow(len(ev.Delta))
+	c := d.call(ev.OutputIndex)
+	c.arguments.WriteString(ev.Delta)
+	if err := d.reply.Grow(len(ev.Delta)); err != nil || c.name == "" {
+		return err
+	}
+	return d.reply.Writes(c.name, c.arguments.Len())
 }
 
 func (d *decoder) argumentsDone(ev event) error {

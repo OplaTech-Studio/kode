@@ -2,6 +2,8 @@ package llm
 
 import (
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -28,8 +30,10 @@ func pngOf(t *testing.T, w, h int, at func(x, y int) color.Color) Image {
 
 // moving is a PNG with the chunk that says it is an animation.
 func moving(png []byte) []byte {
-	const head = 8 + 25 // the signature and IHDR
-	return slices.Concat(png[:head], []byte("\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00\xf3\x8d\x93\x70"), png[head:])
+	const head = 8 + 25                                                                        // the signature and IHDR
+	text := slices.Concat([]byte("\x00\x00\x13\x88tEXt"), bytes.Repeat([]byte("k\x00"), 2500)) // of 5000 bytes, before it
+	text = binary.BigEndian.AppendUint32(text, crc32.ChecksumIEEE(text[4:]))
+	return slices.Concat(png[:head], text, []byte("\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00\xf3\x8d\x93\x70"), png[head:])
 }
 
 func TestAPictureIsSentLight(t *testing.T) {

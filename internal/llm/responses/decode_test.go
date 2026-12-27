@@ -163,6 +163,7 @@ func call(index, id, name, arguments string) string {
 
 func TestParallelCallsComeInOutputOrder(t *testing.T) {
 	t.Parallel()
+	var written []int // of read_file, while it comes
 	resp, err := ask(t, sse(
 		`{"type":"response.output_item.added","output_index":300,"item":{"type":"function_call","id":"fc_300","call_id":"c300","name":"glob","arguments":""}}`,
 		`{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_2","call_id":"c2","name":"read_file","arguments":""}}`,
@@ -176,9 +177,17 @@ func TestParallelCallsComeInOutputOrder(t *testing.T) {
 		call("1", "c1", "ls", "{}"),
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_0","summary":[],"encrypted_content":"gAAA"}}`,
 		completed,
-	), nil)
+	), func(ev llm.StreamEvent) error {
+		if ev.ToolName == "read_file" {
+			written = append(written, ev.ToolBytes)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(written, []int{7, 9, 10}) {
+		t.Errorf("told at %v bytes", written)
 	}
 	want := []llm.ToolCall{
 		{ID: "c1", Name: "ls", Arguments: "{}"},

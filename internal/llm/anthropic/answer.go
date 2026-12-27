@@ -236,6 +236,11 @@ func (a *answer) extend(index int, raw json.RawMessage) error {
 	}
 	b.Signature += delta.Signature
 	b.arguments.WriteString(delta.JSON)
+	if delta.JSON != "" && b.Type == "tool_use" {
+		if err := a.reply.Writes(b.Name, b.arguments.Len()); err != nil {
+			return err
+		}
+	}
 	if err := a.addText(b, delta.Text); err != nil {
 		return err
 	}

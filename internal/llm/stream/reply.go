@@ -91,11 +91,20 @@ func (r *Reply) AddToolCall(d ToolCallDelta) error {
 		r.FinishReason, r.State = "length", nil
 		return errLoops
 	}
-	if err != nil || r.onEvent == nil {
+	if err != nil {
 		return err
 	}
 	call := r.toolCalls.latest[d.Index]
-	return r.onEvent(llm.StreamEvent{ToolName: call.name, ToolBytes: call.args.Len()})
+	return r.Writes(call.name, call.args.Len())
+}
+
+// Writes tells that n bytes of the arguments of a call of tool have come. A protocol
+// that adds its calls only when they are whole says so for each part.
+func (r *Reply) Writes(tool string, n int) error {
+	if r.onEvent == nil {
+		return nil
+	}
+	return r.onEvent(llm.StreamEvent{ToolName: tool, ToolBytes: n})
 }
 
 // Grow counts n bytes that the answer keeps. Each frame has its own cap; this

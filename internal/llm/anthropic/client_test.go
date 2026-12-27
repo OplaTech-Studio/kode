@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,19 @@ func TestToolInput(t *testing.T) {
 		if len(calls) != 1 || calls[0] != (llm.ToolCall{ID: "toolu_1", Name: "list_dir", Arguments: tc.want}) {
 			t.Errorf("%s: %+v, want %s", tc.name, calls, tc.want)
 		}
+	}
+
+	// A long one takes minutes, and what has come is told meanwhile.
+	client, _ := answering(t, sse(started(`{}`), toolStart, part(`{"pa`), part(`th":"a"}`), ended("tool_use", `{}`)))
+	var written []int
+	_, err := client.StreamChat(t.Context(), hi(opus), func(ev llm.StreamEvent) error {
+		if ev.ToolName == "list_dir" {
+			written = append(written, ev.ToolBytes)
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(written, []int{4, 12, 12}) {
+		t.Errorf("told at %v bytes, %v", written, err)
 	}
 }
 
