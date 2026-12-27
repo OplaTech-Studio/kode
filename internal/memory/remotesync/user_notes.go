@@ -206,8 +206,9 @@ func loadNotes(path string) (st notesState, err error) {
 	if err != nil {
 		return st, err
 	}
-	if json.Unmarshal(raw, &st) != nil {
-		return notesState{}, nil // damaged: as on a new machine, both sides are looked through again
+	// Damaged, it is as on a new machine: both sides are looked through again.
+	if read := (notesState{}); json.Unmarshal(raw, &read) == nil {
+		st = read
 	}
 	return st, nil
 }
