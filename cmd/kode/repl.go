@@ -256,6 +256,9 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
+	if news := r.app.wishes.take(); news != "" {
+		r.session.AddUserContext(news)
+	}
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {

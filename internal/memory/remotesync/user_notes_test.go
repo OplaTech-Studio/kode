@@ -34,8 +34,9 @@ func TestWhatTheUserWantsIsTheSameOnEveryMachine(t *testing.T) {
 	t.Parallel()
 	server, url := newShopServer(t)
 	a, b := twoMachines(t, url)
-	arrived := 0
-	b.notes.OnArrived = func(n int) { arrived += n }
+	var news []string
+	b.notes.OnChanged = func(came, gone []string) { news = append(news, strings.Join(came, "")+"/"+strings.Join(gone, "")) }
+	a.notes.OnChanged = b.notes.OnChanged
 	a.wish(t, "- short answers")
 	a.wish(t, "- the key is "+fakeKey) // typed into the file by hand
 	b.wish(t, "- commit in English")
@@ -53,9 +54,10 @@ func TestWhatTheUserWantsIsTheSameOnEveryMachine(t *testing.T) {
 		}
 	}
 	both("- commit in English", "- short answers")
-	if arrived != 1 {
-		t.Errorf("B was told of %d lines", arrived)
+	if want := []string{"- short answers/", "- commit in English/"}; !slices.Equal(news, want) {
+		t.Errorf("told of %q", news)
 	}
+	news = nil
 
 	// Taken back on the machine that did not write it, while the other adds one.
 	if _, err := b.notes.Store.Remove("short answers"); err != nil {
@@ -63,6 +65,9 @@ func TestWhatTheUserWantsIsTheSameOnEveryMachine(t *testing.T) {
 	}
 	a.wish(t, "- no emojis")
 	both("- commit in English", "- no emojis")
+	if want := []string{"- no emojis/", "/- short answers"}; !slices.Equal(news, want) {
+		t.Errorf("told of %q", news)
+	}
 
 	// A machine that is new gets them, and what nobody changed is not sent again.
 	sent := len(server.puts)

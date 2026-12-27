@@ -111,3 +111,24 @@ func TestSharingEveryRepositoryIsAskedOnce(t *testing.T) {
 		t.Errorf("notices %q", notices)
 	}
 }
+
+// A conversation that is open learns with the next message what the user said on another
+// machine, once.
+func TestAnOpenConversationHearsOfNewWishes(t *testing.T) {
+	t.Parallel()
+	var w wishNews
+	if got := w.take(); got != "" {
+		t.Errorf("no news is %q", got)
+	}
+	w.add([]string{"- short answers"}, nil)
+	w.add(nil, []string{"- commit in English"})
+	got := w.take()
+	for _, want := range []string{"from now on", "- short answers", "took this back", "- commit in English"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
+	}
+	if again := w.take(); again != "" {
+		t.Errorf("told twice: %q", again)
+	}
+}

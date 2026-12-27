@@ -461,7 +461,7 @@ func (r *repl) newRouter() *slash.Router {
 		ForgetFact: instance.forgetFact,
 		ShareNote:  instance.shareNote,
 		TellNote: func(note string) {
-			r.session.AddUserContext(ui.ContextBlock("memory_note", "The user pinned this to MEMORY.md, the memory of the project:\n"+note))
+			r.session.AddUserContext(ui.ContextBlock("memory_note", "The user pinned this to a MEMORY.md, so it counts from now on:\n"+note))
 		},
 		GraphView: r.prompter,
 		Artifacts: r.artifacts.command,

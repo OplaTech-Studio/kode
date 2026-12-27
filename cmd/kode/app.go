@@ -170,6 +170,7 @@ type app struct {
 	SubdirRules  *memory.SubdirTracker
 	PinnedMemory *memory.PinnedStore
 	UserMemory   *memory.PinnedStore // what the user wants in every project
+	wishes       wishNews
 	Sessions     *memory.SessionStore
 	Work         *memory.SharedWork
 	shareAll     atomic.Bool   // the user has just said to share every repository

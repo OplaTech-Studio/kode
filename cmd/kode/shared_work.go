@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
@@ -125,4 +126,35 @@ func (r *appSessionResumer) filesThere(ctx context.Context, from memory.SessionS
 		note += ": " + strings.Join(parts, "; ")
 	}
 	return note
+}
+
+// wishNews is what changed on another machine in the memory of every project, until the
+// conversation that is open hears of it: a session reads that memory only as it begins.
+type wishNews struct {
+	mu         sync.Mutex
+	came, gone []string
+}
+
+func (w *wishNews) add(came, gone []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.came, w.gone = append(w.came, came...), append(w.gone, gone...)
+}
+
+// take returns the news for the model, or "" when there is none, and forgets it.
+func (w *wishNews) take() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var b strings.Builder
+	if len(w.came) > 0 {
+		b.WriteString("The user wants this in every project from now on, as they said on another machine:\n" + strings.Join(w.came, "\n") + "\n")
+	}
+	if len(w.gone) > 0 {
+		b.WriteString("They took this back there:\n" + strings.Join(w.gone, "\n") + "\n")
+	}
+	w.came, w.gone = nil, nil
+	if b.Len() == 0 {
+		return ""
+	}
+	return ui.ContextBlock("memory_note", strings.TrimSpace(b.String()))
 }

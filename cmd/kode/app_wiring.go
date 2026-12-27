@@ -493,8 +493,9 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		Place:      a.place,
 		Notes: &remotesync.UserNotes{
 			Store: a.UserMemory, User: config.GitUserEmail(a.Workspace.UserHomeDir), StatePath: filepath.Join(a.Workspace.HomeDir, "memory-sync.json"),
-			OnArrived: func(n int) {
-				say(fmt.Sprintf("%d %s of what you want in every project came from another machine · /memory", n, plural(n, "line", "lines")))
+			OnChanged: func(came, gone []string) {
+				a.wishes.add(came, gone)
+				say(fmt.Sprintf("what you want in every project changed on another machine: %d new, %d taken back · /memory", len(came), len(gone)))
 			},
 		},
 		// The first failure is shown, the others go to the log. Memory tools

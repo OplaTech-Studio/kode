@@ -35,8 +35,9 @@ type UserNotes struct {
 	User string
 	// StatePath is where it stands which lines the server knows.
 	StatePath string
-	// OnArrived is told how many lines came from another machine.
-	OnArrived func(int)
+	// OnChanged gets the lines that came from another machine, and those that were taken
+	// back there.
+	OnChanged func(came, gone []string)
 }
 
 type notesState struct {
@@ -92,16 +93,16 @@ func (s *Syncer) exchangeNotes(ctx context.Context, project string) error {
 	for _, id := range st.Known {
 		known[id] = true
 	}
-	arrived := 0
+	var came, left []string
 	lines, err := n.Store.Update(func(lines []string) (merged []string) {
-		merged, arrived = mergeNotes(lines, known, gone, there)
+		merged, came, left = mergeNotes(lines, known, gone, there)
 		return merged
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", n.Store.Path(), err)
 	}
-	if arrived > 0 && n.OnArrived != nil {
-		n.OnArrived(arrived)
+	if len(came)+len(left) > 0 && n.OnChanged != nil {
+		n.OnChanged(came, left)
 	}
 	if st.Known, err = s.sendNotes(ctx, project, lines, known, gone, there); err != nil {
 		return err
@@ -114,20 +115,22 @@ func (s *Syncer) exchangeNotes(ctx context.Context, project string) error {
 }
 
 // mergeNotes takes the lines out that are gone there and adds those that are new, and
-// says how many came. known are those that both sides had last time.
-func mergeNotes(lines []string, known, gone map[string]bool, there map[string]string) (merged []string, arrived int) {
+// returns both apart too. known are those that both sides had last time.
+func mergeNotes(lines []string, known, gone map[string]bool, there map[string]string) (merged, came, left []string) {
 	have := map[string]bool{}
 	for _, l := range lines {
-		if id := noteID(l); !gone[id] || !known[id] {
+		if id := noteID(l); gone[id] && known[id] {
+			left = append(left, l)
+		} else {
 			merged, have[id] = append(merged, l), true
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(there)) {
 		if !have[id] && !known[id] { // one that was known has been taken back here
-			merged, arrived = append(merged, there[id]), arrived+1
+			merged, came = append(merged, there[id]), append(came, there[id])
 		}
 	}
-	return merged, arrived
+	return merged, came, left
 }
 
 // sendNotes adds there what only this machine has and deletes what it has taken back,
