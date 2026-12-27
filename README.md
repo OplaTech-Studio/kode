@@ -33,7 +33,15 @@
 
 ## Install
 
-kode runs on macOS and Linux, on arm64 and amd64. You need [Go](https://go.dev/dl/) and a C compiler:
+kode runs on macOS and Linux, on arm64 and amd64. Take the binary of a [release](https://github.com/OplaTech-Studio/kode/releases):
+
+```sh
+v=v0.1.0 os=darwin arch=arm64   # or os=linux, arch=amd64
+curl -fsSL https://github.com/OplaTech-Studio/kode/releases/download/$v/kode_${v}_${os}_${arch}.tar.gz | tar xz kode
+sudo mv kode /usr/local/bin/
+```
+
+Or build it yourself, with [Go](https://go.dev/dl/) and a C compiler:
 
 ```sh
 go install github.com/OplaTech-Studio/kode/cmd/kode@latest
