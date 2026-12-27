@@ -18,9 +18,18 @@ var (
 		"extended-regexp", "fixed-strings", "basic-regexp", "perl-regexp", "regexp:", "ignore-case", "no-ignore-case",
 		"invert-match", "word-regexp", "line-regexp", "count", "color::", "files-with-matches", "files-without-match",
 		"max-count:", "only-matching", "quiet", "silent", "no-messages", "with-filename", "no-filename", "line-number",
-		"after-context:", "before-context:", "context:", "text", "binary-files:", "recursive", "include:", "exclude:", "exclude-dir:",
+		"after-context:", "before-context:", grepContext(), "text", "binary-files:", "recursive", "include:", "exclude:", "exclude-dir:",
 	}
 )
+
+// grepContext is the option --context of grep, which takes the next word for its
+// number in GNU's and leaves it alone in BSD's.
+func grepContext() string {
+	if runtime.GOOS == "linux" {
+		return "context:"
+	}
+	return "context::"
+}
 
 // readOnlyCmds run without asking in every mode when every operand is a
 // readable path inside the worktree. An option is left out when it writes a file,
@@ -127,12 +136,17 @@ func (e *evaluation) readsMatches(args []*syntax.Word) ([]string, bool) {
 		}
 		argv[i] = text
 	}
-	if !patterns || argv[0] == "uniq" { // a second file is where uniq writes to
+	if !patterns || placesMatter[normCmd(argv[0])] {
 		return nil, false
 	}
 	_, ok := e.readOnlyOK(normCmd(argv[0]), argv)
 	return argv, ok
 }
+
+// placesMatter are the commands to which a file is something else at another place,
+// and which a pattern may give more or other files than it seems: uniq writes to its
+// second one, jq runs its first one, and diff goes through two directories.
+var placesMatter = map[string]bool{"uniq": true, "jq": true, "diff": true}
 
 // namesFiles matches a relative pattern of plain wildcards.
 var namesFiles = regexp.MustCompile(`^(?:[A-Za-z0-9_.][A-Za-z0-9_./-]*)?[*?](?:[A-Za-z0-9_./?-]|\*[A-Za-z0-9_./-])*\*?$`)
@@ -241,6 +255,9 @@ var findTests = map[string]bool{
 }
 
 func (e *evaluation) findReadOnlyOK(args []string) (int, bool) {
+	for len(args) > 0 && slices.Contains([]string{"-E", "-X", "-d", "-s", "-x"}, args[0]) && findTests[args[0]] {
+		args = args[1:] // BSD find takes these before the directories
+	}
 	starts := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") || a == "!" || a == "(" })
 	if starts < 0 {
 		starts = len(args)
@@ -310,13 +327,17 @@ func (e *evaluation) goReadOnlyOK(args []string) (int, bool) {
 		}
 	}
 	switch args[0] {
-	case "version", "env": // but "go env -w", see goRisk
+	case "env": // but "go env -w", see goRisk
 		return 0, true
+	case "version": // of programs too
+		files := slices.DeleteFunc(slices.Clone(args[1:]), func(a string) bool { return strings.HasPrefix(a, "-") })
+		return len(files), e.paths.allReadable(files)
 	case "list":
 		return e.specOK(goListSpec, long)
 	case "doc":
-		_, _, ok := goDocOpts.parse(long)
-		return 0, ok
+		names, _, ok := goDocOpts.parse(long)
+		paths := slices.DeleteFunc(names, func(n string) bool { return !strings.HasPrefix(n, "/") && !strings.HasPrefix(n, ".") })
+		return len(paths), ok && e.paths.allReadable(paths)
 	}
 	return 0, false
 }

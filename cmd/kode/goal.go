@@ -166,6 +166,9 @@ func (g *goalLoop) turnFailed(err error) {
 	case endsTheRest(err) || g.failed >= len(g.retries):
 		g.say(g.end(goalStopped))
 		return
+	case g.spentAll() != "":
+		g.say(g.end(g.spentAll()))
+		return
 	}
 	wait := g.retries[g.failed]
 	g.failed++
@@ -220,16 +223,25 @@ func (g *goalLoop) enough(next string, outcome agent.TurnOutcome) string {
 	if g.idle++; outcome.Steps > 1 {
 		g.idle = 0
 	}
-	spent := g.app.LLMRouter.Summary().TotalCostUSD - g.spent
 	switch {
 	case g.same >= goalPatience, g.idle >= goalPatience:
 		return fmt.Sprintf("given up: %d turns in a row changed nothing", goalPatience)
 	case g.turns >= g.most:
 		return "not reached"
-	case g.usd > 0 && spent >= g.usd:
-		return fmt.Sprintf("not reached for $%.2f", spent)
 	}
-	return ""
+	return g.spentAll()
+}
+
+// spentAll says that the money for the goal is gone, or "".
+func (g *goalLoop) spentAll() string {
+	if g.usd == 0 {
+		return ""
+	}
+	spent := g.app.LLMRouter.Summary().TotalCostUSD - g.spent
+	if spent < g.usd {
+		return ""
+	}
+	return fmt.Sprintf("not reached for $%.2f", spent)
 }
 
 // look reports how the goal stands: why it is over, or what the next turn begins

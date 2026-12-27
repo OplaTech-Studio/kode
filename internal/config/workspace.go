@@ -182,18 +182,26 @@ func ResolveWorkspace(cwd, homeDir string) (WorkspacePaths, error) {
 	}, nil
 }
 
+// isEmptyDir reports whether dir holds nothing. Git takes an empty .git for none, and
+// a kode that works beside it may have made it (sandbox.holdGitDir).
+func isEmptyDir(dir string) bool {
+	inside, err := os.ReadDir(dir)
+	return err == nil && len(inside) == 0
+}
+
 func detectGitRoots(resolvedCWD string) (projectRoot, worktreeRoot string, err error) {
 	dir := resolvedCWD
 	for {
 		dotGit := filepath.Join(dir, ".git")
 		info, statErr := os.Stat(dotGit)
 		if statErr == nil {
-			if info.IsDir() {
+			switch {
+			case !info.IsDir():
+				return resolveGitFileProjectRoot(dir), dir, nil
+			case !isEmptyDir(dotGit):
 				return dir, dir, nil
 			}
-			return resolveGitFileProjectRoot(dir), dir, nil
-		}
-		if !errors.Is(statErr, fs.ErrNotExist) {
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
 			return "", "", fmt.Errorf("stat %s: %w", dotGit, statErr)
 		}
 

@@ -282,7 +282,13 @@ func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block str
 	case c.dir:
 		return s.attachDirectory(m, m.rel+"/")
 	}
-	if mt := llm.ImageMediaType(c.data); mt != "" {
+	mt := llm.ImageMediaType(c.data)
+	switch isPDF := bytes.HasPrefix(c.data, pdfMagic); {
+	case mt != "" && c.size > llm.MaxImageBytes:
+		return "", MentionNotice{}, fmt.Sprintf("an image of %d bytes; %d MiB is the most", c.size, llm.MaxImageBytes>>20)
+	case isPDF && c.size > maxReadableFileBytes:
+		return "", MentionNotice{}, fmt.Sprintf("a PDF of %d bytes; %d MiB is the most", c.size, maxReadableFileBytes>>20)
+	case mt != "":
 		// read_file shows it to a model that takes images, also in a running turn.
 		return formatAttachedFile(m.rel, fmt.Sprintf("an image (%s, %d bytes); look at it with read_file", mt, c.size)),
 			MentionNotice{Path: m.rel, Detail: "image"}, ""

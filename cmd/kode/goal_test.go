@@ -193,6 +193,11 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	if g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2}); strings.Contains(g.next, "broke off") {
 		t.Errorf("after a turn that worked the model hears %q", g.next)
 	}
+	g = goal()
+	g.usd, g.spent = 3, -5 // the session has cost nothing, 5 more than before
+	if g.turnFailed(errors.New("HTTP 500: overloaded")); g.goal != "" || !strings.Contains(said[len(said)-1], "not reached for $5.00") {
+		t.Errorf("a goal without money goes on: %q", said[len(said)-1])
+	}
 	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap), fmt.Errorf("turn: %w", llm.ErrNoAPIKey)} {
 		g = goal()
 		if g.turnFailed(end); g.goal != "" {

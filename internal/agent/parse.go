@@ -18,6 +18,9 @@ func parseShell(cmd string) (*syntax.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if namesTmpDir.MatchString(cmd) {
+		return prog, nil
+	}
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if p, ok := node.(*syntax.ParamExp); ok && defaultsToTmp(p) {
 			p.Exp = nil
@@ -27,9 +30,12 @@ func parseShell(cmd string) (*syntax.File, error) {
 	return prog, nil
 }
 
+// namesTmpDir matches a command that has TMPDIR other than to read it, and so may
+// set or unset it.
+var namesTmpDir = regexp.MustCompile(`(?:^|[^${])TMPDIR`)
+
 // defaultsToTmp reports whether p is "${TMPDIR:-/tmp}", as scripts write it. Every
-// command of kode has a TMPDIR, so that is "$TMPDIR"; one that unsets it gets to
-// /tmp and no further, where the sandbox lets it write nothing.
+// command of kode has a TMPDIR, so that is "$TMPDIR".
 func defaultsToTmp(p *syntax.ParamExp) bool {
 	return p.Param != nil && p.Param.Value == "TMPDIR" && p.Exp != nil && p.Exp.Word != nil &&
 		(p.Exp.Op == syntax.DefaultUnset || p.Exp.Op == syntax.DefaultUnsetOrNull) && p.Exp.Word.Lit() == "/tmp"

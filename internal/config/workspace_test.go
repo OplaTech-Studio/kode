@@ -80,6 +80,26 @@ func TestRepoID(t *testing.T) {
 	})
 }
 
+// A kode that works in a directory without a repository makes an empty .git there on
+// Linux. For git that is none, and for a second kode further down as well.
+func TestAnEmptyGitDirectoryIsNoRepository(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := filepath.Join(base, "notes", "today")
+	for _, dir := range []string{below, filepath.Join(base, "notes", ".git")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := config.ResolveWorkspace(below, filepath.Join(base, ".kode"))
+	if err != nil || ws.WorktreeRoot != below {
+		t.Errorf("the workspace is %q, %v; want %q", ws.WorktreeRoot, err, below)
+	}
+}
+
 func TestResolveWorkspace(t *testing.T) {
 	t.Parallel()
 
@@ -116,7 +136,7 @@ func TestResolveWorkspace(t *testing.T) {
 		home := filepath.Join(base, "kode-home")
 		repoRoot := filepath.Join(base, "myrepo")
 		subDir := filepath.Join(repoRoot, "internal", "agent")
-		if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(repoRoot, ".git", "refs"), 0o755); err != nil {
 			t.Fatalf("MkdirAll .git: %v", err)
 		}
 		if err := os.MkdirAll(subDir, 0o755); err != nil {

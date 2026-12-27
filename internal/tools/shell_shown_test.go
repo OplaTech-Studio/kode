@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -29,6 +30,8 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 		{name: "changed meanwhile", command: "cat sub/a.go", changes: true, refused: true},
 		{name: "another file", command: "cat sub/b.go", refused: true},
 		{name: "grep with the number of the line", command: "grep -n one sub/a.go", prints: "3:var one = 1\n"},
+		{name: "only the other file", command: "cat sub/b.go sub/a.go | head -2", prints: "package a\n", refused: true},
+		{name: "a part of a line", command: "sed -n '1,3p' sub/a.go", prints: "one = 1\n", refused: true},
 		{name: "nothing found", command: "grep -n two sub/a.go; echo done", prints: "done\n", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,12 +83,14 @@ func TestAFileRewrittenByAnOwnCommandStaysKnown(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
 		changedBefore bool
+		later         time.Duration // when the file changes, after the start
 		refused       bool
 	}{
 		{name: "sed", command: "sed -i '' 's/two/2/' sub/a.go"},
 		{name: "a formatter, then the tests", command: "gofmt -w sub/a.go && go test ./sub"},
 		{name: "a script", command: "python3 - <<'EOF'\np=open('a.go').read()\nopen('a.go','w').write(p)\nEOF"},
 		{name: "a redirection", command: "echo '// end' >> sub/a.go"},
+		{name: "the user saves it while the tests run", command: "gofmt -w sub/a.go && go test ./sub", later: 10 * time.Second, refused: true},
 		{name: "a command that only reads", command: "go vet sub/a.go 2>&1", refused: true},
 		{name: "another file", command: "gofmt -w sub/b.go", refused: true},
 		{name: "changed by somebody before", command: "gofmt -w sub/a.go", changedBefore: true, refused: true},
@@ -107,7 +112,8 @@ func TestAFileRewrittenByAnOwnCommandStaysKnown(t *testing.T) {
 				o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
 				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
 					write(text + "var two = 2\n")
-					return procgroup.Result{}, nil
+					at := time.Now().Add(tc.later)
+					return procgroup.Result{}, os.Chtimes(file, at, at)
 				}
 			})
 			if out := readFile(t, reg, map[string]any{"path": "sub/a.go"}); out.IsError {

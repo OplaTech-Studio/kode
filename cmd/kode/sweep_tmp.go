@@ -88,7 +88,8 @@ func trimGoCache(dir string, most int64, now time.Time) {
 	}
 	slices.SortFunc(entries, func(a, b entry) int { return a.used.Compare(b.used) })
 	for _, e := range entries {
-		if total <= most/4*3 || now.Sub(e.used) < sweepEvery { // a build may be using it
+		// A build may be using it. Go notes a use only when the last note is an hour old.
+		if total <= most/4*3 || now.Sub(e.used) < 3*time.Hour {
 			return
 		}
 		if root.Remove(e.name) == nil {

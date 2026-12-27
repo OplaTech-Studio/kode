@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -250,7 +252,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), policy), hidden)
-	out.Content += t.state.countAsRead(ctx, ac, cmdStr, out.Content, before)
+	out.Content += t.state.countAsRead(ctx, ac, out.Content, before)
 	rewritten()
 	return out, nil
 }
@@ -263,7 +265,12 @@ var inPlace = regexp.MustCompile(`\s-[iw]\b|\s--(?:write|fix|in-place)\b|\bwrite
 // knew and that its own command names and changes are still known to it, so it need
 // not read them again, or send a whole file twice. A file that somebody else has
 // changed before is not known, and stays so.
+//
+// The change has to come within ownChange of the start: the user may save the file
+// while the tests behind a gofmt run, and that is news to the agent.
 func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
+	const ownChange = 3 * time.Second
+	started := time.Now()
 	var known []changeTarget
 	digest := func(f changeTarget) (sum [sha256.Size]byte, ok bool) {
 		data, _, exists, bad := s.readUnderPathLock(f.relPath, f.trackerKey)
@@ -286,7 +293,8 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 	}
 	return func() {
 		for _, f := range known {
-			if sum, ok := digest(f); ok {
+			info, err := os.Stat(f.trackerKey)
+			if sum, ok := digest(f); ok && err == nil && info.ModTime().Sub(started) < ownChange {
 				ac.ReadTracker.Record(f.trackerKey, sum)
 			}
 		}
@@ -296,21 +304,32 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 // place is what grep, nl and cat -n put before a line.
 var place = regexp.MustCompile(`^(?:[^\s:]+:)?\s*\d+[:\t-]`)
 
-// shows reports whether one of the first lines of output is in text.
-func shows(output string, text []byte) bool {
+// showsOf returns which of texts output shows something of: one of its first lines is
+// a line of that text and of no other.
+func showsOf(output string, texts map[changeTarget][]byte) map[changeTarget]bool {
 	const most = 100
+	owners := map[string][]changeTarget{}
+	for f, text := range texts {
+		for l := range bytes.Lines(text) {
+			l := string(bytes.TrimSpace(l))
+			if len(l) > 2 && !slices.Contains(owners[l], f) {
+				owners[l] = append(owners[l], f)
+			}
+		}
+	}
+	shown := map[changeTarget]bool{}
 	n := 0
 	for line := range strings.Lines(output) {
 		for _, l := range []string{line, place.ReplaceAllString(line, "")} {
-			if l = strings.TrimSpace(l); len(l) > 2 && bytes.Contains(text, []byte(l)) {
-				return true
+			if of := owners[strings.TrimSpace(l)]; len(of) == 1 {
+				shown[of[0]] = true
 			}
 		}
 		if n++; n == most {
 			break
 		}
 	}
-	return false
+	return shown
 }
 
 // shownFiles digests the workspace files whose text a command prints.
@@ -333,14 +352,17 @@ func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size
 // read_file, a part of a file is enough. A file that changed while the command ran
 // is left out: what was shown may be the old text. It returns the rules of the
 // directories that the agent has come to.
-func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, command, output string, before map[changeTarget][sha256.Size]byte) string {
+func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output string, before map[changeTarget][sha256.Size]byte) string {
 	if len(before) == 0 {
 		return ""
 	}
+	texts := map[changeTarget][]byte{}
+	for f := range before {
+		texts[f], _, _, _ = s.readUnderPathLock(f.relPath, f.trackerKey)
+	}
 	var rules strings.Builder
-	for f, sum := range s.shownFiles(command) {
-		text, _, _, _ := s.readUnderPathLock(f.relPath, f.trackerKey)
-		if before[f] == sum && shows(output, text) && s.hiddenFrom(ac, f.relPath) == "" {
+	for f := range showsOf(output, texts) {
+		if sum := sha256Bytes(texts[f]); before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
 			ac.ReadTracker.Record(f.trackerKey, sum)
 			rules.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
