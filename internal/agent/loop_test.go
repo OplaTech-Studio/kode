@@ -1214,13 +1214,17 @@ func TestLoopCompactionKeepsTheRunningTurnsPrompt(t *testing.T) {
 			loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
 
 			pending := []string{"also run gofmt"}
-			hooks := agent.TurnHooks{TakeUserMessages: func() []string {
+			began := 0
+			hooks := agent.TurnHooks{OnCompacting: func() { began++ }, TakeUserMessages: func() []string {
 				out := pending
 				pending = nil
 				return out
 			}}
 			if _, err := loop.RunTurn(context.Background(), prompt, hooks); err != nil {
 				t.Fatal(err)
+			}
+			if (began == 1) != (tc.earlier != nil) {
+				t.Errorf("the user is told %d times that the conversation is compacted", began)
 			}
 			var hasPrompt, hasCheckpoint bool
 			last := client.reqs[len(client.reqs)-1].Messages

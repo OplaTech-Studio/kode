@@ -109,6 +109,9 @@ type Compaction struct {
 	// which its provider still has in the cache.
 	Prefix PrefixSnapshot
 	Model  config.ModelSpec
+	// Begins is told that the summary is being written, which may take minutes; nil
+	// for nobody.
+	Begins func()
 }
 
 // shortening says which part of a conversation a summary takes the place of.
@@ -676,6 +679,9 @@ func (c Compaction) compact(ctx context.Context, part shortening) (compacted []l
 	client, spec, err := c.Provider.Compact()
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve compact model: %w", err)
+	}
+	if c.Begins != nil {
+		c.Begins()
 	}
 
 	resp, err := c.ask(ctx, client, spec, part)

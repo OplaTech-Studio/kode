@@ -139,6 +139,26 @@ func TestFailoverEnds(t *testing.T) {
 	}
 }
 
+// A strong model that sees no pictures leaves a plan about one to the main model, and a
+// picture that a model cannot see keeps no other one from taking over.
+func TestAPlanAboutAPictureIsMadeByAModelThatSeesIt(t *testing.T) {
+	t.Parallel()
+	for _, sees := range []bool{true, false} {
+		client := &downClient{}
+		loop, _ := failoverLoop(t, client, config.ModelsConfig{
+			Main:   config.ModelSpec{Vision: true},
+			Strong: config.ModelSpec{Model: "wise", ContextWindow: 100_000, Vision: sees},
+		}, agent.LoopOptions{Planning: func() bool { return true }})
+		want := []string{"main"}
+		if sees {
+			want = []string{"wise"}
+		}
+		if _, err := loop.RunTurnWithImages(t.Context(), "what is this?", []llm.Image{testPNG}, agent.TurnHooks{}); err != nil || !slices.Equal(client.asked, want) {
+			t.Errorf("the strong model sees pictures: %v; asked %v, %v", sees, client.asked, err)
+		}
+	}
+}
+
 func TestTheTiersOfALoop(t *testing.T) {
 	t.Parallel()
 

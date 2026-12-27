@@ -138,6 +138,8 @@ type TurnHooks struct {
 	OnToolStart    func(ev ToolEvent)
 	OnToolDone     func(ev ToolEvent, res ToolResult)
 	OnBudgetAction func(action BudgetAction)
+	// OnCompacting is called when the conversation is about to be summarized.
+	OnCompacting func()
 	// OnUsage reports what each model request of the turn used, those that shorten
 	// the conversation included, and its cost where the price is known.
 	OnUsage func(usage llm.TokenUsage, costUSD float64)
@@ -625,7 +627,7 @@ func chatRequest(router any, prefix PrefixSnapshot, history []llm.Message, spec 
 		Messages:        prefix.MessagesWithHistory(historyForModel(history, spec.Vision)),
 		Tools:           prefix.ToolsClone(),
 		ReasoningEffort: spec.ReasoningEffort,
-		HasFallback:     hasFallback(router, spec, hasImages(history)),
+		HasFallback:     hasFallback(router, spec, spec.Vision && hasImages(history)),
 		Patient:         !isTier(router, spec),
 	}
 }
@@ -1062,7 +1064,7 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 		return history, false, nil
 	}
 	shorter, action, err := l.session.budget.MaybeMaintain(ctx, prefix, history, l.window(spec), Compaction{
-		Provider: countingProvider{l.router, hooks.OnUsage}, Hooks: l.lifecycle, Keeper: l.session.keeper, Subagent: l.isSubagent, Model: spec,
+		Provider: countingProvider{l.router, hooks.OnUsage}, Hooks: l.lifecycle, Keeper: l.session.keeper, Subagent: l.isSubagent, Model: spec, Begins: hooks.OnCompacting,
 	})
 	if err != nil {
 		return history, false, err
@@ -1104,14 +1106,15 @@ func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
 }
 
 // resolveFor is resolveModel with the strong model for a plan. A conversation
-// that would lose something in its smaller window stays with the main one.
+// that would lose something with it, in a smaller window or a picture that it cannot
+// see, stays with the main one.
 func (l *Loop) resolveFor(prefix PrefixSnapshot, history []llm.Message) (llm.Client, config.ModelSpec, error) {
 	cr, ok := l.router.(ChoiceModelRouter)
 	if !ok || l.planning == nil || !l.planning() {
 		return l.resolveModel()
 	}
 	client, spec, err := cr.Choice(llm.TierStrong)
-	if err != nil || l.session.budget.UsageRatio(prefix, history, l.window(spec)) >= BatchPruneThreshold {
+	if err != nil || !spec.Vision && hasImages(history) || l.session.budget.UsageRatio(prefix, history, l.window(spec)) >= BatchPruneThreshold {
 		return l.resolveModel()
 	}
 	return client, spec, nil

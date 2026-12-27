@@ -444,7 +444,10 @@ type sessionCompactorAdapter struct {
 
 func (s sessionCompactorAdapter) Compact(ctx context.Context, focus string) (string, error) {
 	before := agent.EstimateMessagesTokens(s.session.History())
+	s.app.activity.Thinking(0)
+	s.app.activity.Detail(compactingLine)
 	said, err := s.session.Compact(ctx, s.router, focus)
+	s.app.activity.Finish()
 	if err != nil {
 		return "", err
 	}
