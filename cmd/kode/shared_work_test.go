@@ -4,13 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
@@ -113,48 +110,4 @@ func TestSharingEveryRepositoryIsAskedOnce(t *testing.T) {
 	if len(notices) != 2 || !strings.Contains(notices[1], "mz.example") {
 		t.Errorf("notices %q", notices)
 	}
-}
-
-// A conversation hears with the next message what changed in the memory of every project
-// since its prompt was made, whoever changed it, and each thing once.
-func TestAnOpenConversationHearsOfNewWishes(t *testing.T) {
-	t.Parallel()
-	home := t.TempDir()
-	prompt := func(memory string) agent.PrefixSnapshot {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(home, "MEMORY.md"), []byte(memory), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		p, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "sys", HomeKodeDir: home})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	old := prompt("- commit in English\n- no emojis\n")
-	var w wishNews
-	step := func(p agent.PrefixSnapshot, now string, want ...string) {
-		t.Helper()
-		got := w.take(p, now)
-		if (got == "") != (len(want) == 0) {
-			t.Errorf("with %q: %q", now, got)
-		}
-		at := 0
-		for _, part := range want {
-			i := strings.Index(got[at:], part)
-			if i < 0 {
-				t.Fatalf("%q lacks %q in its place", got, part)
-			}
-			at += i
-		}
-	}
-	step(old, "- commit in English\n- no emojis")
-	step(old, "- no emojis\n- short answers\n", "from now on:\n- short answers\n", "no longer counts:\n- commit in English")
-	step(old, "- no emojis\n- short answers\n")
-	w.heard("- no emojis") // the conversation took it back itself
-	step(old, "- no emojis")
-	step(old, "", "no longer counts:\n- no emojis")
-	// A session that is resumed knows what its own prompt says, and a cleared one has a new prompt.
-	step(prompt("- short answers"), "- short answers\n- tea", "from now on:\n- tea")
-	step(prompt(""), "")
 }

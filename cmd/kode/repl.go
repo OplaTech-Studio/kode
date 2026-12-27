@@ -257,7 +257,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
 	if now, _, err := r.app.UserMemory.Load(); err == nil {
-		if news := r.app.wishes.take(r.session.Prefix(), now); news != "" {
+		if news := agent.UserMemoryNews(r.session.Prefix(), r.session.History(), now); news != "" {
 			r.session.AddUserContext(news)
 		}
 	}

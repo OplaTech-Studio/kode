@@ -9,10 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -127,57 +125,4 @@ func (r *appSessionResumer) filesThere(ctx context.Context, from memory.SessionS
 		note += ": " + strings.Join(parts, "; ")
 	}
 	return note
-}
-
-// wishNews tells an open conversation what changed in the memory of every project since
-// its system prompt was made: a session may be open for days or be resumed after weeks,
-// and another machine, another kode or the user themselves may change that memory.
-type wishNews struct {
-	mu    sync.Mutex
-	of    string   // the prompt that known is about
-	known []string // what the conversation has heard
-}
-
-// take returns what the model has to hear before its next turn, "" for nothing. now is
-// that memory as it is.
-func (w *wishNews) take(prompt agent.PrefixSnapshot, now string) string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.of != prompt.SystemSHA256 {
-		w.of, w.known = prompt.SystemSHA256, wishLines(prompt.UserMemory())
-	}
-	before, lines := w.known, wishLines(now)
-	w.known = lines
-	var b strings.Builder
-	for _, part := range []struct {
-		title       string
-		lines, less []string
-	}{
-		{"The user wants this in every project from now on:\n", lines, before},
-		{"The user took this back, so it no longer counts:\n", before, lines},
-	} {
-		if news := slices.DeleteFunc(slices.Clone(part.lines), func(l string) bool { return slices.Contains(part.less, l) }); len(news) > 0 {
-			b.WriteString(part.title + strings.Join(news, "\n") + "\n")
-		}
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return ui.ContextBlock("memory_note", strings.TrimSpace(b.String()))
-}
-
-// heard notes that the conversation itself made that memory what it is now.
-func (w *wishNews) heard(now string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.known = wishLines(now)
-}
-
-func wishLines(text string) (lines []string) {
-	for l := range strings.SplitSeq(text, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			lines = append(lines, l)
-		}
-	}
-	return lines
 }
