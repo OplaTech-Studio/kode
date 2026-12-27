@@ -886,6 +886,17 @@ func (c *Crew) Stop(name string) bool {
 	return s != nil
 }
 
+// stopAll ends every member and reports whether there was one. The team goes on.
+func (c *Crew) stopAll() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.members {
+		s.leaving = true
+		s.stop(errStopped)
+	}
+	return len(c.members) > 0
+}
+
 // End ends the run and every member, waits for them, and says where the result
 // is.
 func (c *Crew) End(ctx context.Context, why string) (string, error) {

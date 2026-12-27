@@ -491,6 +491,11 @@ func (c *Crew) unfinished(ctx context.Context) (string, error) {
 	return "", nil
 }
 
+func (c *Crew) anyDone(ctx context.Context) (bool, error) {
+	tasks, err := c.store.Tasks(ctx, c.run.ID)
+	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskCompleted }), err
+}
+
 func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, error) {
 	if name = strings.TrimPrefix(name, "@"); name != "" {
 		if !c.Stop(name) {
@@ -500,6 +505,10 @@ func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, err
 	}
 	if why, err := c.unfinished(ctx); err != nil || why != "" && !all {
 		return "", cmp.Or(err, fmt.Errorf("the team was not ended: %s. Only the user can start another. To change a member, end it by its name and start it again with team_spawn. To end the team all the same, set all", why))
+	}
+	// Often it only wants to start them another way, and it could not start a team again.
+	if done, err := c.anyDone(ctx); err != nil || !done && c.stopAll() {
+		return "every member has ended. No task was completed yet, so the team is still there: start its members again with team_spawn. To end it for good, call this once more", err
 	}
 	result, err := c.End(ctx, "the lead ended it")
 	if err != nil {

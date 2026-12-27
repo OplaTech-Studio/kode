@@ -410,7 +410,12 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 	if said := do("team_shutdown", `{}`, true); !strings.Contains(said, "has had no task yet") || !strings.Contains(said, "end it by its name") {
 		t.Errorf("the end of an idle team: %q", said)
 	}
-	// The place and the name are free as soon as the lead asks for them again.
+	// The place and the name are free as soon as the lead asks for them again, also when
+	// it has ended all of them at once.
+	if said := do("team_shutdown", `{"all":true}`, false); !strings.Contains(said, "the team is still there") {
+		t.Errorf("the end of all members that did nothing: %q", said)
+	}
+	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false)
 	do("team_shutdown", `{"name":"ann"}`, false)
 	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":["parser"]}]}`, false); strings.Contains(said, "change no file") {
 		t.Errorf("a member that owns files is started with %q", said)
@@ -427,9 +432,13 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 		t.Errorf("the end of a team that is done: %q", said)
 	}
 
-	early := newCrewRig(t, team.Limits{}, dutiful)
-	r = early
+	r = newCrewRig(t, team.Limits{}, dutiful)
+	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false)
 	do("team_shutdown", `{"all":true}`, false)
+	r.waitFor("ann to leave", func() bool { return r.crew.Size() == 0 })
+	if said := do("team_shutdown", `{"all":true}`, false); !strings.Contains(said, "the team has ended") {
+		t.Errorf("the second time: %q", said)
+	}
 }
 
 // A disk that is full for a moment must not leave a member at work that is gone.
