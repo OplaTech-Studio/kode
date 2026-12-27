@@ -75,6 +75,33 @@ func TestSpendCapStopsEveryChatRole(t *testing.T) {
 	}
 }
 
+// A goal has a limit of its own, and the lower one of the two holds.
+func TestAGoalHasItsOwnSpendCap(t *testing.T) {
+	t.Parallel()
+	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{usage: &llm.TokenUsage{}}}, config.ModelsConfig{Main: config.ModelSpec{Model: "main", Pricing: priced}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RecordUsage(config.ModelSpec{Pricing: priced}, llm.TokenUsage{InputTokens: 500_000}) // $0.50
+	for _, tc := range []struct {
+		session, goal float64
+		stops         bool
+	}{{0, 0.4, true}, {0.4, 2, true}, {2, 0.4, true}, {2, 0.6, false}, {0, 0, false}} {
+		if err := r.SetSpendCap(tc.session); err != nil {
+			t.Fatal(err)
+		}
+		r.SetGoalCap(tc.goal)
+		c, spec, err := r.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); errors.Is(err, llm.ErrSpendCap) != tc.stops {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 	t.Parallel()
 

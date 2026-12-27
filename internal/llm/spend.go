@@ -31,6 +31,14 @@ func (r *Router) SetSpendCap(usd float64) error {
 	return nil
 }
 
+// SetGoalCap stops chat requests, beside SetSpendCap, once the usage recorded so far
+// costs usd or more; 0 is no cap.
+func (r *Router) SetGoalCap(usd float64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.goalCap = usd
+}
+
 // SetTokenCaps stops chat requests once the usage recorded so far has that many
 // input or output tokens; 0 is no cap.
 func (r *Router) SetTokenCaps(input, output int) {
@@ -87,12 +95,16 @@ func (r *Router) checkCap() error {
 	case r.outputCap > 0 && out >= r.outputCap:
 		return fmt.Errorf("%w: %d output tokens of %d", ErrSpendCap, out, r.outputCap)
 	}
+	limit := r.spendCap
+	if limit <= 0 || r.goalCap > 0 && r.goalCap < limit {
+		limit = r.goalCap
+	}
 	switch spent := r.summary.TotalCostUSD; {
-	case r.spendCap <= 0:
+	case limit <= 0:
 	case r.unmetered:
 		return fmt.Errorf("%w: the provider reports no token usage, so the cost cannot be counted", ErrSpendCap)
-	case spent >= r.spendCap:
-		return fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, r.spendCap)
+	case spent >= limit:
+		return fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, limit)
 	}
 	return nil
 }

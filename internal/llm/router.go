@@ -56,6 +56,7 @@ type Router struct {
 	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
 	// a response under a cap came without usage.
 	spendCap float64
+	goalCap  float64 // the same for a goal of the session, beside spendCap
 	// inputCap and outputCap are SetTokenCaps; 0 is no cap.
 	inputCap, outputCap int
 	unmetered           bool

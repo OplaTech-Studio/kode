@@ -127,29 +127,44 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	g := &goalLoop{app: instance, goal: "g", check: "make", most: 100}
 	why := ""
 	for i := range goalPatience {
-		why = g.enough(fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), agent.TurnOutcome{Steps: 9})
+		why = g.enough(fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), agent.TurnOutcome{Steps: 9}, false)
+	}
+	if why := g.enough("exit code 1: FAIL pkg 9s", agent.TurnOutcome{Steps: 9}, true); why != "" {
+		t.Errorf("given up while a command runs that it may wait for: %q", why)
 	}
 	if !strings.Contains(why, "changed nothing") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
 	}
 	g = &goalLoop{app: instance, goal: "g", check: "make", most: 100}
 	for i := range 2 * goalPatience {
-		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}); why != "" {
+		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}, false); why != "" {
 			t.Errorf("given up although the failure changes: %q", why)
 		}
 	}
 }
 
-// waitsForTheBackground checks a goal of a, in which something runs beside the
-// conversation: its turn counts, and what ends wakes it however often it has.
+// waitsForTheBackground checks a goal of a, in which a command runs beside the
+// conversation: its turn counts, and what ends wakes it however often it has. A
+// server has no end, so the goal goes on by itself after a while.
 func waitsForTheBackground(t *testing.T, a *app) {
 	t.Helper()
 	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} })
-	g := &goalLoop{app: a, active: &activeSession{}, goal: "g", check: "make", most: 100}
+	g := &goalLoop{
+		app: a, active: &activeSession{}, goal: "g", most: 100, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ },
+		retries: []time.Duration{20 * time.Millisecond, time.Hour},
+	}
 	for i := range 2 * maxWakes {
 		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
-		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || g.next != "" {
-			t.Fatalf("after turn %d: woken %v, %d turns, next %q", i+1, woken, g.turns, g.next)
+		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || !a.goalWaits.Load() {
+			t.Fatalf("after turn %d: woken %v, %d turns, waits %v", i+1, woken, g.turns, a.goalWaits.Load())
+		}
+		select {
+		case <-g.Ready():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the goal waits for ever for a command that has no end")
+		}
+		if line, ok := g.Take(); !ok || !strings.Contains(line.text, "Go through the goal once more") {
+			t.Fatalf("after the wait: %+v, %v", line, ok)
 		}
 	}
 }
@@ -210,7 +225,7 @@ func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 	t.Parallel()
 	var said []string
 	active := &activeSession{id: "one"}
-	g := &goalLoop{app: &app{}, active: active, sessionID: "one", goal: "g", next: "go on", most: 9, say: func(line string) { said = append(said, line) }}
+	g := &goalLoop{app: &app{LLMRouter: &llm.Router{}}, active: active, sessionID: "one", goal: "g", next: "go on", most: 9, say: func(line string) { said = append(said, line) }}
 	if line, ok := g.Take(); !ok || !line.fromTeam || !strings.Contains(line.text, "go on") {
 		t.Fatalf("the next turn is %+v, %v", line, ok)
 	}

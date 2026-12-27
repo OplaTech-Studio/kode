@@ -119,6 +119,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	g.goal, g.check, g.most, g.usd = set.goal, set.check, set.most, set.usd
 	g.turns, g.same, g.idle, g.last, g.next, g.asked = 0, 0, 0, "", "", false
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD
+	if g.usd > 0 { // also within a turn, and for what its sub-agents send
+		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
+	}
 	g.showStatus()
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
@@ -163,21 +166,26 @@ func (g *goalLoop) turnFailed(err error) {
 	switch {
 	case g.goal == "", g.movedOn():
 		return
-	case endsTheRest(err) || g.failed >= len(g.retries):
-		g.say(g.end(goalStopped))
-		return
 	case g.spentAll() != "":
 		g.say(g.end(g.spentAll()))
+		return
+	case endsTheRest(err) || g.failed >= len(g.retries):
+		g.say(g.end(goalStopped))
 		return
 	}
 	wait := g.retries[g.failed]
 	g.failed++
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
-	g.app.goalWaits.Store(true)
-	g.due = time.Now().Add(wait)
-	time.AfterFunc(wait, g.wake)
+	g.wait(wait)
 	g.say(fmt.Sprintf("the goal goes on in %s, and with your next message at once · /goal stop ends it", wait))
+}
+
+// wait has the next turn begin after d.
+func (g *goalLoop) wait(d time.Duration) {
+	g.app.goalWaits.Store(true)
+	g.due = time.Now().Add(d)
+	time.AfterFunc(d, g.wake)
 }
 
 func (g *goalLoop) wake() {
@@ -195,13 +203,16 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	g.turns++
 	g.next, g.failed, g.due = "", 0, time.Time{} // what broke off before is over
 	g.app.goalWaits.Store(false)
-	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 && g.turns < g.most {
+	tasks, commands := g.app.atWork()
+	if len(tasks)+len(commands) > 0 {
 		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
+	}
+	if len(tasks) > 0 && g.turns < g.most {
 		return
 	}
 	why, next := g.look(ctx, outcome)
 	if why == "" {
-		why = g.enough(next, outcome)
+		why = g.enough(next, outcome, len(commands) > 0)
 	}
 	if why != "" {
 		g.say(g.end(why))
@@ -209,11 +220,19 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	g.next = next
 	g.showStatus()
+	if len(commands) > 0 {
+		// The turn may wait for its end, or it is a server, which has none.
+		wait := g.retries[min(max(g.same, g.idle), len(g.retries))-1]
+		g.wait(wait)
+		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", wait, ui.TermSafe(commands[0])))
+		return
+	}
 	g.wake()
 }
 
-// enough says why the goal is given up although it is not reached, or "".
-func (g *goalLoop) enough(next string, outcome agent.TurnOutcome) string {
+// enough says why the goal is given up although it is not reached, or "". While a
+// command runs in the background, a turn may change nothing as it waits for that.
+func (g *goalLoop) enough(next string, outcome agent.TurnOutcome, waiting bool) string {
 	failure := anyNumber.ReplaceAllString(next, "0") // but for the time that a test took
 	if g.check == "" || failure != g.last {
 		g.same = 0
@@ -224,7 +243,7 @@ func (g *goalLoop) enough(next string, outcome agent.TurnOutcome) string {
 		g.idle = 0
 	}
 	switch {
-	case g.same >= goalPatience, g.idle >= goalPatience:
+	case !waiting && max(g.same, g.idle) >= goalPatience:
 		return fmt.Sprintf("given up: %d turns in a row changed nothing", goalPatience)
 	case g.turns >= g.most:
 		return "not reached"
@@ -289,6 +308,7 @@ func (g *goalLoop) showStatus() {
 func (g *goalLoop) end(how string) string {
 	turns := g.turns
 	g.goal, g.next, g.failed, g.due = "", "", 0, time.Time{}
+	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goalWaits.Store(false)
 	return fmt.Sprintf("goal %s · %d %s", how, turns, plural(turns, "turn", "turns"))
