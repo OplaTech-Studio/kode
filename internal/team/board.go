@@ -211,8 +211,14 @@ func (s *Store) UpdateTask(ctx context.Context, runID string, id int, by string,
 			}
 			owner, state = in.Owner, TaskPending
 		}
-		if _, err := c.exec(`UPDATE team_tasks SET state = ?, owner = ?, note = CASE ? WHEN '' THEN note ELSE ? END, updated_at = ? WHERE run_id = ? AND id = ?`,
-			state, owner, in.Note, c.scrub(in.Note), c.at, runID, id); err != nil {
+		note := t.Note
+		if in.Note != "" {
+			note = c.scrub(in.Note)
+		} else if state == TaskInProgress && t.State != TaskInProgress {
+			note = "" // why it lay is over once somebody works on it
+		}
+		if _, err := c.exec(`UPDATE team_tasks SET state = ?, owner = ?, note = ?, updated_at = ? WHERE run_id = ? AND id = ?`,
+			state, owner, note, c.at, runID, id); err != nil {
 			return err
 		}
 		if err := c.log("task_"+string(state), by, id, in.Note); err != nil {

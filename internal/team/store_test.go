@@ -226,6 +226,14 @@ func TestTasksOfAMemberThatEndsGoBackToTheBoard(t *testing.T) {
 	if tasks[0].Note != "it was stopped" {
 		t.Errorf("the note is %q", tasks[0].Note)
 	}
+	// It stood there while the next one had long been at work.
+	must(t, s.UpdateTask(t.Context(), runID, 1, team.Lead, team.TaskChange{Owner: "b"}))
+	must(t, s.UpdateTask(t.Context(), runID, 1, "b", team.TaskChange{State: team.TaskInProgress}))
+	tasks, err = s.Tasks(t.Context(), runID)
+	must(t, err)
+	if tasks[0].Note != "" {
+		t.Errorf("the note of the task under way is %q", tasks[0].Note)
+	}
 }
 
 func TestAMessageArrivesOnce(t *testing.T) {
