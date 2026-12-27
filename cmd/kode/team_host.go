@@ -44,7 +44,7 @@ const memberSaves = time.Minute
 
 // nowAndThen has save called for a step when the last time was long enough ago.
 func nowAndThen(every time.Duration, save func(*agent.Member)) func(*agent.Member) {
-	last := time.Now()
+	var last time.Time // the first call saves
 	return func(m *agent.Member) {
 		if time.Since(last) >= every {
 			save(m)

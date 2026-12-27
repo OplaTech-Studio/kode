@@ -42,6 +42,7 @@ type goalLoop struct {
 	interrupt func(ctx context.Context) (context.Context, func()) // ends when the user presses Ctrl+C
 	say       func(line string)
 	ready     chan struct{}
+	terminal  bool // whether the session stays open after a turn
 
 	goal, check string // no goal when goal is ""
 	sessionID   string
@@ -112,6 +113,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	set, err := parseGoal(args)
 	if err != nil {
 		return slash.Result{}, err
+	}
+	if !g.terminal {
+		return slash.Result{}, errors.New("/goal needs a terminal, where the session stays open for its next turns; kode bg works on by itself")
 	}
 	if g.app.loopStatus.Load() != nil {
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
@@ -287,7 +291,8 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 }
 
 func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
-	last := strings.TrimSpace(answer[strings.LastIndexByte(strings.TrimSpace(answer), '\n')+1:])
+	answer = strings.TrimSpace(answer)
+	last := answer[strings.LastIndexByte(answer, '\n')+1:]
 	last = strings.Trim(last, "*_`# ")
 	switch {
 	case g.asked && strings.HasPrefix(last, goalNotReached):
@@ -317,7 +322,7 @@ func (g *goalLoop) end(how string) string {
 // newGoalLoop is /goal for r.
 func newGoalLoop(r *repl) *goalLoop {
 	return &goalLoop{
-		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: goalRetries,
+		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: goalRetries, terminal: r.tty.IsTerminal(),
 		interrupt: func(ctx context.Context) (context.Context, func()) {
 			return withInterruptCancel(ctx, r.opts.InterruptCh)
 		},

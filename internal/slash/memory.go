@@ -263,7 +263,7 @@ func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) 
 				_, _ = fmt.Fprintf(&b, "\n  … %d more", len(facts)-i)
 				break
 			}
-			_, _ = fmt.Fprintf(&b, "\n  %s  %s %s %s  [%s]", factDate(f), names[f.From], f.Relation, names[f.To], f.Origin)
+			_, _ = fmt.Fprintf(&b, "\n  %s  %s %s %s  [%s]", factDate(f), ui.TermSafe(names[f.From]), ui.TermSafe(f.Relation), ui.TermSafe(names[f.To]), f.Origin)
 		}
 		return b.String(), nil
 	}

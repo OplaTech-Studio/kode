@@ -260,7 +260,7 @@ func TestMailIsUnreadUntilTheSessionIsSaved(t *testing.T) {
 // last the night, and kode may be killed in it.
 func TestASessionIsSavedInTheMiddleOfATurn(t *testing.T) {
 	t.Parallel()
-	for every, want := range map[time.Duration]int{time.Nanosecond: 3, time.Hour: 0} {
+	for every, want := range map[time.Duration]int{time.Nanosecond: 3, time.Hour: 1} { // what the user said at once
 		var steps, saved atomic.Int32
 		var r *swarmRig
 		r = newSwarmRig(t, "classic", func(string, string) (calls, text string) {

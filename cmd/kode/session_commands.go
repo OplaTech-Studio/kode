@@ -27,6 +27,12 @@ func (r *appSessionResumer) Search(ctx context.Context, words string) ([]memory.
 }
 
 func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.SessionSummary, error) {
+	// A number is that of the list, which leaves the open session out.
+	if n, err := strconv.Atoi(strings.TrimSpace(selector)); err == nil && n > 0 {
+		if list, err := r.List(ctx); err == nil && n <= len(list) {
+			return list[n-1], nil
+		}
+	}
 	return r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
 }
 

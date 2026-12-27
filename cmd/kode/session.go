@@ -136,6 +136,10 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	return err == nil
 }
 
+// sessionSaves is how often a turn at work is saved, so that a kill loses no more: the
+// files that it has changed stay changed.
+const sessionSaves = 10 * time.Second
+
 // whileWorking is a hook for BeforeStep that saves the session in the middle of a
 // turn: one in auto mode may last the night, and kode may be killed in it. A save
 // writes only what is new.
@@ -362,7 +366,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.app == nil || r.app.Sessions == nil || r.session == nil {
 		return "", errors.New("session store is not initialized")
 	}
-	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
+	found, err := r.Find(ctx, selector)
 	if err != nil {
 		return "", err
 	}

@@ -390,7 +390,7 @@ func TestWhichConversationsAreNotGoneOnWith(t *testing.T) {
 
 func TestAConversationIsSavedNowAndThen(t *testing.T) {
 	t.Parallel()
-	for every, want := range map[time.Duration]int{0: 3, time.Hour: 0} {
+	for every, want := range map[time.Duration]int{0: 3, time.Hour: 1} { // the first step always
 		saved := 0
 		step := nowAndThen(every, func(*agent.Member) { saved++ })
 		for range 3 {

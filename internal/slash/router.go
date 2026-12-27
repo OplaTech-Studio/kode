@@ -567,7 +567,7 @@ func onlyShows(args string) bool { return args == "" || args == "list" || args =
 // NeedNotWait reports whether line is a command that can answer while a turn runs.
 func NeedNotWait(line string) bool {
 	name, args, ok := ParseSlash(line)
-	may := atOnce[canonicalName(name)]
+	may := atOnce[canonicalName(strings.ToLower(name))]
 	return ok && may != nil && may(args)
 }
 

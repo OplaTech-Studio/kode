@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -1169,7 +1170,7 @@ func findMatchingEntityIDs(ctx context.Context, db *sql.DB, tokens []string, lim
 	if len(tokens) == 0 {
 		return nil, nil
 	}
-	capped := tokens[:min(len(tokens), 8)]
+	capped := tokens[:min(len(tokens), maxQueryTokens)]
 	conds := make([]string, 0, len(capped))
 	args := make([]any, 0, len(capped)+1)
 	for _, tok := range capped {
@@ -1381,6 +1382,15 @@ func buildMemoryFTS5Query(tokens []string) string {
 		clean := strings.ReplaceAll(tok, `"`, "")
 		if clean != "" {
 			terms = append(terms, `"`+clean+`"*`)
+			// The index takes the marks off letters, but the Vietnamese đ is one letter,
+			// and a word has it only at its start.
+			if r, n := utf8.DecodeRuneInString(clean); strings.ContainsRune("dDđĐ", r) {
+				twin := "đ"
+				if n > 1 {
+					twin = "d"
+				}
+				terms = append(terms, `"`+twin+clean[n:]+`"*`)
+			}
 		}
 	}
 	return strings.Join(terms, " OR ")

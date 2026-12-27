@@ -114,7 +114,7 @@ type cliOptions struct {
 	// for tests; nil starts it.
 	LaunchSession func(ctx context.Context, row fleet.Session) error
 	GitWritePaths []string // see config.WorkspacePaths
-	// SaveEvery replaces memberSaves for the session itself, for tests.
+	// SaveEvery replaces sessionSaves, for tests.
 	SaveEvery time.Duration
 	after     *afterwards
 }
@@ -210,7 +210,7 @@ type app struct {
 	agentsWaiting  atomic.Int32
 	// handOver ends a turn of a session on a terminal between two steps.
 	handOver  func() bool
-	saveEvery time.Duration // see memberSaves
+	saveEvery time.Duration // see sessionSaves
 }
 
 func newApp(opts cliOptions) (*app, error) {
@@ -319,7 +319,7 @@ func newApp(opts cliOptions) (*app, error) {
 		disallowed = append(slices.Clone(disallowed), "ask_user") // nobody is there to answer
 	}
 	return &app{
-		saveEvery: cmp.Or(opts.SaveEvery, memberSaves),
+		saveEvery: cmp.Or(opts.SaveEvery, sessionSaves),
 
 		Config:            cfg,
 		Workspace:         ws,

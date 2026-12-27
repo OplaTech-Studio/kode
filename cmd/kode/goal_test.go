@@ -221,6 +221,27 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	}
 }
 
+func TestTheLastLineSaysWhetherTheGoalIsReached(t *testing.T) {
+	t.Parallel()
+	for answer, reached := range map[string]bool{
+		"I ran the tests.\nGOAL REACHED": true, "I ran the tests.\n\n**GOAL REACHED**\n": true, "\n\nI ran the tests.\nGOAL REACHED": true,
+		"  I ran go test.\nGOAL REACHED": true, "GOAL REACHED": true, "GOAL REACHED\nnot quite": false,
+	} {
+		g := &goalLoop{goal: "g", most: 9, asked: true}
+		if over, _ := g.lookAtAnswer(answer); (over != "") != reached {
+			t.Errorf("%q: %q, want reached %v", answer, over, reached)
+		}
+	}
+}
+
+func TestAGoalNeedsASessionThatStaysOpen(t *testing.T) {
+	t.Parallel()
+	g := &goalLoop{app: &app{LLMRouter: &llm.Router{}}, active: &activeSession{}}
+	if _, err := g.command(t.Context(), "all tests pass"); err == nil || !strings.Contains(err.Error(), "needs a terminal") || g.goal != "" {
+		t.Errorf("%v, goal %q", err, g.goal)
+	}
+}
+
 func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 	t.Parallel()
 	var said []string

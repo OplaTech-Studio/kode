@@ -573,3 +573,16 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 		t.Fatalf("shadowed connect = (%+v, %v)", res, err)
 	}
 }
+
+// The names of facts come from a model or from a server.
+func TestMemoryFactsShowsControlCharactersAsEscapes(t *testing.T) {
+	t.Parallel()
+	sr, _ := newMemoryRouter(t, slash.Options{MemoryGraph: &fakeGraphReader{graph: memory.Graph{
+		Nodes: []memory.GraphNode{{ID: "1", Name: "kode\x1b[2J"}, {ID: "2", Name: "alice\u202egnp.exe"}},
+		Edges: []memory.GraphEdge{{ID: "10", From: "2", To: "1", Relation: "works\x07on", Origin: memory.OriginServer}},
+	}}})
+	res, err := sr.Dispatch(t.Context(), "/memory facts")
+	if err != nil || strings.ContainsAny(res.Output, "\x1b\u202e\x07") || !strings.Contains(res.Output, "kode") {
+		t.Errorf("%q, %v", res.Output, err)
+	}
+}
