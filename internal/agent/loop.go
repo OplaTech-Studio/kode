@@ -1187,6 +1187,10 @@ func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks
 		res, err = l.executor.Execute(context.WithValue(ctx, toolEventKey{}, ev), tc.Name, json.RawMessage(tc.Arguments))
 	}()
 	if err != nil {
+		if hooks.OnToolDone != nil {
+			res.IsError, res.Summary = true, cmp.Or(res.Summary, "stopped")
+			hooks.OnToolDone(ev, res)
+		}
 		return res, err
 	}
 	if res.RewrittenArguments != "" {

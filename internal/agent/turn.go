@@ -22,6 +22,17 @@ type turnRun struct {
 	subagentsLeft  int
 	stopBlocks     int
 	stopHookActive bool
+	said           string // what has come of the answer under way
+}
+
+// listen keeps what the model says, for a turn that is stopped in the middle of it.
+func (r *turnRun) listen() {
+	if show := r.hooks.OnStreamDelta; show != nil {
+		r.hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
+			r.said += ev.TextDelta
+			return show(ev)
+		}
+	}
 }
 
 // recallMemory adds what memory recalls about the prompt to the history.
@@ -38,6 +49,7 @@ func (r *turnRun) recallMemory(prompt string) error {
 // steps asks the model until the turn ends. The final step always returns:
 // hasTools is false once step reaches maxSteps.
 func (r *turnRun) steps() (TurnOutcome, error) {
+	r.listen()
 	for step := 1; ; step++ {
 		r.out.Steps = step
 		if err := r.ctx.Err(); err != nil {
@@ -79,6 +91,7 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	r.said = "" // it is in resp
 
 	r.l.count(resp, spec, r.spend, &r.out, r.hooks)
 
@@ -90,7 +103,9 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 	}
 
 	if resp.HasUsage {
-		r.l.session.budget.RecordTurnUsage(len(r.history)+1, resp.Usage, true)
+		sent := resp.Usage // most providers do not get the thoughts back
+		sent.OutputTokens = min(sent.OutputTokens, EstimateMessagesTokens([]llm.Message{resp.Message}))
+		r.l.session.budget.RecordTurnUsage(len(r.history)+1, sent, true)
 	}
 
 	if !hasTools {
@@ -188,7 +203,7 @@ func (r *turnRun) fail(err error) (TurnOutcome, error) {
 		r.handOver()
 		return r.out, nil
 	}
-	r.finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
+	r.finish(llm.Message{Role: llm.RoleAssistant, Content: strings.TrimLeft(strings.TrimSpace(r.said)+"\n\n"+interruptedNote, "\n")}, interruptedNote, err)
 	return r.out, err
 }
 

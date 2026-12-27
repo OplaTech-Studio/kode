@@ -243,10 +243,10 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 		}
 	}
 
-	// The interrupted turn got no answer, so turn 2 sends its prompt, that it
-	// was stopped, and the new prompt in one message.
-	if len(seenMessageCounts) != 2 || seenMessageCounts[1] != seenMessageCounts[0] {
-		t.Errorf("seenMessageCounts = %v, want turn 2 to carry turn 1's prompt in its own message", seenMessageCounts)
+	// Turn 2 has the prompt of the interrupted turn, what had come of its answer,
+	// and its own prompt; both prompts are one message when nothing had come yet.
+	if len(seenMessageCounts) != 2 || !slices.Contains([]int{0, 2}, seenMessageCounts[1]-seenMessageCounts[0]) {
+		t.Errorf("seenMessageCounts = %v, want turn 2 to have what turn 1 had said", seenMessageCounts)
 	}
 }
 
