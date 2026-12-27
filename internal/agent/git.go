@@ -105,11 +105,8 @@ func isGitReadOnly(args []string) bool {
 }
 
 func (e *evaluation) gitReadOnlyOK(args []string) (int, bool) {
-	i := 0
-	for i < len(args) && (args[i] == "--no-pager" || args[i] == "-P") {
-		i++
-	}
-	if i == len(args) {
+	i, ok := gitSubcommand(args)
+	if !ok {
 		return 0, false
 	}
 	spec, ok := gitReadOnlySubs[args[i]]

@@ -241,8 +241,10 @@ func dumpsEnv(cmd string, view []string, last bool) bool {
 		return true
 	case "env":
 		return last
-	case "export", "set", "declare", "typeset":
-		return len(view) == 1 || (len(view) == 2 && (view[1] == "-p" || view[1] == "-x"))
+	case "set":
+		return len(view) == 1 || len(view) == 2 && (view[1] == "-p" || view[1] == "-x")
+	case "export", "declare", "typeset":
+		return !slices.ContainsFunc(view[1:], func(a string) bool { return !strings.HasPrefix(a, "-") })
 	}
 	return false
 }
@@ -355,6 +357,12 @@ func dangerousUse(cmd string, argv []string) string {
 }
 
 func goRisk(args []string) string {
+	switch { // go -C <dir> comes before the subcommand
+	case len(args) > 1 && (args[0] == "-C" || args[0] == "--C"):
+		args = args[2:]
+	case len(args) > 0 && (strings.HasPrefix(args[0], "-C=") || strings.HasPrefix(args[0], "--C=")):
+		args = args[1:]
+	}
 	if len(args) > 0 && args[0] == "env" && slices.ContainsFunc(args[1:], func(a string) bool {
 		return a == "-w" || a == "-u" || strings.HasPrefix(a, "-w=") || strings.HasPrefix(a, "-u=")
 	}) {

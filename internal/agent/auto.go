@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -122,6 +124,7 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 // the way to it as a word of its own. The home directory, which every path
 // below it shares, does not count.
 func userNamed(said, path, home string) bool {
+	said, home, path = norm.NFC.String(said), norm.NFC.String(home), norm.NFC.String(path) // an accent is one letter or two
 	if rel, ok := pathguard.LexicalRel(home, filepath.Clean(path)); ok && filepath.IsAbs(path) {
 		path = rel
 	}
@@ -322,7 +325,7 @@ func startsRisk(name string) bool { return deleters[normCmd(name)] || interprete
 
 func findRisks(argv []string) bool {
 	for i, a := range argv[1:] {
-		if a == "-delete" || strings.HasPrefix(argv[i], "-exec") && startsRisk(a) {
+		if a == "-delete" || (strings.HasPrefix(argv[i], "-exec") || strings.HasPrefix(argv[i], "-ok")) && startsRisk(a) {
 			return true
 		}
 	}
