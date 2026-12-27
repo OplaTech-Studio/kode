@@ -225,6 +225,7 @@ type fakeMCPApprover struct {
 	canAnswer       bool
 	approveFolderFn func(ui.MCPProjectPrompt) (bool, error)
 	approveServerFn func(ui.MCPServerPrompt) (bool, error)
+	giveNetwork     bool
 	approveToolFn   func(ui.MCPToolPrompt) (ui.ApprovalResult, error)
 }
 
@@ -237,11 +238,18 @@ func (f *fakeMCPApprover) ApproveMCPProject(_ context.Context, req ui.MCPProject
 	return false, nil
 }
 
-func (f *fakeMCPApprover) ApproveMCPServer(_ context.Context, req ui.MCPServerPrompt) (bool, error) {
-	if f.approveServerFn != nil {
-		return f.approveServerFn(req)
+func (f *fakeMCPApprover) ApproveMCPServer(_ context.Context, req ui.MCPServerPrompt) (ui.Choice, error) {
+	if f.approveServerFn == nil {
+		return ui.ChoiceNo, nil
 	}
-	return false, nil
+	switch ok, err := f.approveServerFn(req); {
+	case !ok:
+		return ui.ChoiceNo, err
+	case f.giveNetwork:
+		return ui.ChoiceNetwork, err
+	default:
+		return ui.ChoiceYes, err
+	}
 }
 
 func (f *fakeMCPApprover) ApproveMCPTool(_ context.Context, req ui.MCPToolPrompt) (ui.ApprovalResult, error) {

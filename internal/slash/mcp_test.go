@@ -45,6 +45,11 @@ func (f *fakeMCPController) TrustServer(_ context.Context, name string) (string,
 	return "trusted", nil
 }
 
+func (f *fakeMCPController) AllowNetwork(_ context.Context, name string) (string, error) {
+	f.calls = append(f.calls, "network "+name)
+	return "connected", nil
+}
+
 func (f *fakeMCPController) UntrustServer(name string) (string, error) {
 	f.calls = append(f.calls, "untrust "+name)
 	return "untrusted", nil
@@ -145,12 +150,12 @@ func TestMCPCommandListsServersAndDispatchesActions(t *testing.T) {
 		t.Fatalf("/mcp tools gh = (%q, %v)", res.Output, err)
 	}
 
-	for _, line := range []string{"/mcp reconnect gh", "/mcp reconnect", "/mcp disable gh", "/mcp enable gh", "/mcp trust gh", "/mcp untrust gh", "/mcp login gh", "/mcp logout gh"} {
+	for _, line := range []string{"/mcp reconnect gh", "/mcp reconnect", "/mcp disable gh", "/mcp enable gh", "/mcp trust gh", "/mcp untrust gh", "/mcp network gh", "/mcp login gh", "/mcp logout gh"} {
 		if _, err := sr.Dispatch(ctx, line); err != nil {
 			t.Fatalf("%s: %v", line, err)
 		}
 	}
-	want := []string{"tools gh", "reconnect gh", "reconnect ", "disable gh", "enable gh", "trust gh", "untrust gh", "login gh", "logout gh"}
+	want := []string{"tools gh", "reconnect gh", "reconnect ", "disable gh", "enable gh", "trust gh", "untrust gh", "network gh", "login gh", "logout gh"}
 	if strings.Join(ctrl.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q, want %q", ctrl.calls, want)
 	}
@@ -168,10 +173,11 @@ func TestMCPCommandListsServersAndDispatchesActions(t *testing.T) {
 func TestMCPPickerOffersTheSignIn(t *testing.T) {
 	t.Parallel()
 	http := mcp.ServerStatus{Name: "gh", Transport: "http", Enabled: true, Trust: mcp.TrustTrusted, State: mcp.ConnError, TakesSignIn: true}
-	signedIn, untrusted, stdio := http, http, http
+	signedIn, untrusted, stdio, offline := http, http, http, http
 	signedIn.AuthSummary = "signed in"
 	untrusted.Trust = mcp.TrustUntrusted
 	stdio.TakesSignIn = false
+	offline.TakesSignIn, offline.Offline = false, true
 	for _, tc := range []struct {
 		status mcp.ServerStatus
 		labels []string
@@ -181,6 +187,7 @@ func TestMCPPickerOffersTheSignIn(t *testing.T) {
 		{signedIn, []string{"Sign in again", "Sign out"}, "login gh|logout gh"},
 		{untrusted, nil, ""},
 		{stdio, nil, ""},
+		{offline, []string{"Allow network access"}, "network gh"},
 	} {
 		ctrl := &fakeMCPController{statuses: []mcp.ServerStatus{tc.status}}
 		var labels []string
@@ -193,7 +200,7 @@ func TestMCPPickerOffersTheSignIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			actions := picker.items[1]
-			if strings.HasPrefix(actions[i].Label, "Sign") {
+			if strings.HasPrefix(actions[i].Label, "Sign") || strings.HasPrefix(actions[i].Label, "Allow") {
 				labels = append(labels, actions[i].Label)
 			} else {
 				ctrl.calls = ctrl.calls[:calls]

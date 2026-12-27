@@ -18,6 +18,7 @@ type MCPController interface {
 	Reconnect(ctx context.Context, name string) (string, error)
 	SetEnabled(ctx context.Context, name string, enabled bool) (string, error)
 	TrustServer(ctx context.Context, name string) (string, error)
+	AllowNetwork(ctx context.Context, name string) (string, error)
 	UntrustServer(name string) (string, error)
 	Login(ctx context.Context, name string) (string, error)
 	Logout(name string) (string, error)
@@ -52,7 +53,7 @@ func (r *Router) runMCPPrompt(ctx context.Context, name, args string) (Result, e
 	return Result{Handled: true, Output: "prompt loaded from its MCP server", AgentPrompt: text}, nil
 }
 
-const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <server> | disable <server> | trust <server> | untrust <server> | login <server> | logout <server>]"
+const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <server> | disable <server> | trust <server> | untrust <server> | network <server> | login <server> | logout <server>]"
 
 func (r *Router) handleMCP(ctx context.Context, args string) (string, error) {
 	if r.opts.MCP == nil {
@@ -109,6 +110,8 @@ func (r *Router) mcpServerCommand(ctx context.Context, sub string) func(server s
 		return func(server string) (string, error) { return c.SetEnabled(ctx, server, sub == "enable") }
 	case "trust":
 		return func(server string) (string, error) { return c.TrustServer(ctx, server) }
+	case "network":
+		return func(server string) (string, error) { return c.AllowNetwork(ctx, server) }
 	case "untrust", "revoke":
 		return c.UntrustServer
 	case "login", "auth":
@@ -295,6 +298,7 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		actEnable
 		actDisable
 		actTrust
+		actNetwork
 		actUntrust
 		actLogin
 		actLogout
@@ -324,6 +328,9 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		actions = append(actions, actionItem{kind: actDisable, label: "Disable", note: "disconnects immediately"})
 	} else {
 		actions = append(actions, actionItem{kind: actEnable, label: "Enable", note: "connects if trusted"})
+	}
+	if st.Offline {
+		actions = append(actions, actionItem{kind: actNetwork, label: "Allow network access", note: "its sandbox has none"})
 	}
 	if st.Trust == mcp.TrustTrusted {
 		actions = append(actions, actionItem{kind: actUntrust, label: "Revoke trust", note: "disconnects and blocks calls"})
@@ -357,6 +364,8 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		return r.opts.MCP.SetEnabled(ctx, st.Name, false)
 	case actTrust:
 		return r.opts.MCP.TrustServer(ctx, st.Name)
+	case actNetwork:
+		return r.opts.MCP.AllowNetwork(ctx, st.Name)
 	case actUntrust:
 		return r.opts.MCP.UntrustServer(st.Name)
 	case actLogin:

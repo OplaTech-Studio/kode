@@ -90,6 +90,7 @@ type ServerStatus struct {
 	State       ConnState
 	Error       string
 	TakesSignIn bool
+	Offline     bool // trusted, but its sandbox has no network
 	Tools       []ToolInfo
 	Prompts     []PromptInfo
 }

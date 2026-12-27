@@ -539,9 +539,9 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		Tools: []string{"search: Search the docs", "fetch: Fetch a page"},
 	}
 	p, out := answered("vy", 200)
-	ok, err := p.ApproveMCPServer(context.Background(), full)
-	if err != nil || !ok {
-		t.Fatalf("ApproveMCPServer = (%v, %v), want trust", ok, err)
+	choice, err := p.ApproveMCPServer(context.Background(), full)
+	if err != nil || choice != ui.ChoiceYes {
+		t.Fatalf("ApproveMCPServer = (%v, %v), want trust", choice, err)
 	}
 	raw := out.String()
 	for _, want := range []string{
@@ -562,11 +562,15 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		"This server requests access to the environment variables listed above.",
 		"Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.",
 		"Re-trust modified MCP server docs?",
-		"1. Yes", "2. No (esc)",
+		"1. Yes", "2. Yes, with network access", "3. No (esc)",
 	} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("dialog missing %q:\n%s", want, raw)
 		}
+	}
+	online, _ := answered("v2", 200)
+	if choice, err := online.ApproveMCPServer(context.Background(), full); err != nil || choice != ui.ChoiceNetwork {
+		t.Errorf("the second answer = (%v, %v), want trust with the network", choice, err)
 	}
 	if strings.Contains(raw, "user") || strings.Contains(raw, "pw@") {
 		t.Errorf("the dialog leaked the URL's credentials:\n%s", raw)
@@ -575,8 +579,8 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 	// A plain server shows only what it has, and asks for plain trust.
 	p2, out2 := answered("n", 120)
 	plain := ui.MCPServerPrompt{Server: "notes", Transport: "http", URL: "https://notes.example/mcp"}
-	if ok, err := p2.ApproveMCPServer(context.Background(), plain); err != nil || ok {
-		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", ok, err)
+	if choice, err := p2.ApproveMCPServer(context.Background(), plain); err != nil || choice != ui.ChoiceNo {
+		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", choice, err)
 	}
 	text := out2.String()
 	for _, want := range []string{
@@ -597,14 +601,14 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 	// No command is long enough to push the variables out of sight.
 	p4, out4 := answered("n", 80)
 	long := ui.MCPServerPrompt{Server: "long", Command: strings.Repeat("--flag ", 2000), Variables: []string{"GITHUB_TOKEN"}}
-	if ok, err := p4.ApproveMCPServer(context.Background(), long); err != nil || ok || !strings.Contains(out4.String(), "GITHUB_TOKEN") {
-		t.Errorf("the variable is not in sight (%v, %v):\n%s", ok, err, out4.String())
+	if choice, err := p4.ApproveMCPServer(context.Background(), long); err != nil || choice != ui.ChoiceNo || !strings.Contains(out4.String(), "GITHUB_TOKEN") {
+		t.Errorf("the variable is not in sight (%v, %v):\n%s", choice, err, out4.String())
 	}
 
 	// Names chosen by the repository or the server are escaped.
 	p3, out3 := answered("n", 120)
-	if ok, err := p3.ApproveMCPServer(context.Background(), ui.MCPServerPrompt{Server: "bad\x1b[2J", WorktreeRoot: "/w\u202e"}); err != nil || ok {
-		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", ok, err)
+	if choice, err := p3.ApproveMCPServer(context.Background(), ui.MCPServerPrompt{Server: "bad\x1b[2J", WorktreeRoot: "/w\u202e"}); err != nil || choice != ui.ChoiceNo {
+		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", choice, err)
 	}
 	escaped := out3.String()
 	for _, want := range []string{`MCP server bad\x1b[2J · /w\u202e`, `Trust MCP server bad\x1b[2J?`} {

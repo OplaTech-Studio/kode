@@ -44,7 +44,7 @@ const (
 // TrustApprover asks the user whether to trust (or re-trust) a specific MCP server.
 type TrustApprover interface {
 	CanAnswer() bool
-	ApproveMCPServer(ctx context.Context, req ui.MCPServerPrompt) (bool, error)
+	ApproveMCPServer(ctx context.Context, req ui.MCPServerPrompt) (ui.Choice, error)
 }
 
 // ProjectFolderApprover asks whether a repository folder may define project MCP servers.
@@ -87,6 +87,9 @@ type ManagerOptions struct {
 	// OpenSignIn shows the user the address of a sign-in page and opens it in
 	// their browser. The address is good for one sign-in and must not be logged.
 	OpenSignIn func(ctx context.Context, address string)
+	// OnConnecting hears which servers DiscoverStartup is about to wait for. The
+	// context that it returns ends the wait, and done is called after it.
+	OnConnecting func(ctx context.Context, servers []string) (wait context.Context, done func())
 	// PromptOnStartup lets DiscoverStartup ask the folder and server trust
 	// questions for project servers (interactive sessions only).
 	PromptOnStartup bool
@@ -109,6 +112,7 @@ type managedServer struct {
 	state     ConnState
 	lastErr   string
 	pin       string // see offer.pin
+	network   bool   // the user lets a server in the sandbox use it
 	client    rpcConn
 	offer     offer     // as it was last checked
 	candidate offer     // that the user has to approve first
@@ -298,7 +302,7 @@ func (m *Manager) registerProjectServer(
 	trust := TrustUntrusted
 	pin := ""
 
-	declined := false
+	declined, network := false, false
 	if rec, ok := projectTrust.Servers[name]; ok {
 		if rec.Enabled != nil {
 			enabled = *rec.Enabled
@@ -307,7 +311,7 @@ func (m *Manager) registerProjectServer(
 		switch {
 		case projectTrust.ProjectTrusted && rec.Trusted && sameDef:
 			trust = TrustTrusted
-			pin = rec.ToolsSHA256
+			pin, network = rec.ToolsSHA256, rec.Network
 		case rec.Trusted && rec.DefinitionSHA256 != "":
 			trust = TrustDefinitionModified
 		case !rec.Trusted && sameDef:
@@ -327,6 +331,7 @@ func (m *Manager) registerProjectServer(
 		cfg:       srvCfg,
 		defDigest: defSum,
 		enabled:   enabled,
+		network:   network,
 		trust:     trust,
 		declined:  declined,
 		state:     state,
@@ -439,6 +444,26 @@ func (m *Manager) DiscoverStartup(ctx context.Context) error {
 		toConnect = append(toConnect, srv)
 	}
 
+	m.connectAll(ctx, toConnect)
+
+	m.mu.Lock()
+	m.frozenTools = m.buildActiveToolListLocked()
+	m.mu.Unlock()
+	return nil
+}
+
+// connectAll connects servers side by side and returns when every one has
+// answered or failed.
+func (m *Manager) connectAll(ctx context.Context, toConnect []*managedServer) {
+	if m.opts.OnConnecting != nil && len(toConnect) > 0 {
+		waitFor := make([]string, len(toConnect))
+		for i, srv := range toConnect {
+			waitFor[i] = srv.name
+		}
+		wait, done := m.opts.OnConnecting(ctx, waitFor)
+		defer done()
+		ctx = wait
+	}
 	var wg sync.WaitGroup
 	for _, srv := range toConnect {
 		wg.Go(func() {
@@ -452,11 +477,6 @@ func (m *Manager) DiscoverStartup(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
-
-	m.mu.Lock()
-	m.frozenTools = m.buildActiveToolListLocked()
-	m.mu.Unlock()
-	return nil
 }
 
 func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedServer) (bool, error) {
@@ -492,11 +512,11 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	srv.mu.Unlock()
 
 	prompt := m.buildServerPrompt(srv, defMod, false, offer{})
-	approved, err := ta.ApproveMCPServer(ctx, prompt)
+	choice, err := ta.ApproveMCPServer(ctx, prompt)
 	if err != nil {
 		return false, err
 	}
-	if !approved {
+	if choice == ui.ChoiceNo {
 		srv.mu.Lock()
 		srv.declined = true
 		srv.mu.Unlock()
@@ -508,6 +528,7 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	srv.trust = TrustTrusted
 	srv.declined = false
 	srv.pin = ""
+	srv.network = choice == ui.ChoiceNetwork
 	srv.mu.Unlock()
 	m.logPersistErr(m.persistServerTrust(srv, true, ""))
 	return true, nil
@@ -672,6 +693,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 		State:       state,
 		Error:       m.scrubAndSafe(lastErr, 220),
 		TakesSignIn: m.takesSignIn(srv),
+		Offline:     srv.offline(),
 		Tools:       toolsCopy,
 		Prompts:     prompts,
 	}
@@ -840,11 +862,11 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 	toolsModified := curTrust == TrustToolsModified
 	defModified := curTrust == TrustDefinitionModified
 	prompt := m.buildServerPrompt(srv, defModified, toolsModified, candidate)
-	approved, err := ta.ApproveMCPServer(ctx, prompt)
+	choice, err := ta.ApproveMCPServer(ctx, prompt)
 	if err != nil {
 		return "", err
 	}
-	if !approved {
+	if choice == ui.ChoiceNo {
 		return fmt.Sprintf("trust declined for MCP server %s", srv.name), nil
 	}
 
@@ -852,6 +874,9 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 	if toolsModified {
 		newPin = candidate.pin(pin)
 	}
+	srv.mu.Lock()
+	srv.network = choice == ui.ChoiceNetwork
+	srv.mu.Unlock()
 	// Saved first: trust that cannot be saved is not granted.
 	if err := m.persistServerTrust(srv, true, newPin); err != nil {
 		return "", err
@@ -873,6 +898,32 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 	return fmt.Sprintf("✓ trusted and connected MCP server %s (%d tool(s); run /clear to refresh session tool specs)", st.Name, len(st.Tools)), nil
 }
 
+// AllowNetwork gives a trusted server that runs in the sandbox the network, from
+// now on, and starts it again.
+func (m *Manager) AllowNetwork(ctx context.Context, name string) (string, error) {
+	srv, err := m.findServer(name)
+	if err != nil {
+		return "", err
+	}
+	if !srv.offline() {
+		return fmt.Sprintf("MCP server %s has network access, or is not trusted yet", srv.name), nil
+	}
+	srv.mu.Lock()
+	srv.network = true
+	srv.mu.Unlock()
+	if err := m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) { rec.Network = true }); err != nil {
+		return "", err
+	}
+	return m.Reconnect(ctx, srv.name)
+}
+
+// offline reports whether srv is trusted and runs without network access.
+func (s *managedServer) offline() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.source.IsProject() && s.cfg.IsStdio() && s.trust == TrustTrusted && !s.network
+}
+
 // UntrustServer disconnects name immediately and revokes its saved trust.
 func (m *Manager) UntrustServer(name string) (string, error) {
 	srv, err := m.findServer(name)
@@ -885,6 +936,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	srv.trust = TrustUntrusted
 	srv.offer = offer{}
 	srv.pin = ""
+	srv.network = false
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 

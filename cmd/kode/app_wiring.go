@@ -193,7 +193,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err := a.attachBrowserTools(ctx, reg, approver); err != nil {
 		return fail(err)
 	}
-	mcpMgr, err := a.attachMCP(ctx, reg, approver)
+	mcpMgr, err := a.attachMCP(ctx, reg, approver, activity)
 	if err != nil {
 		return fail(err)
 	}
@@ -227,9 +227,9 @@ func (a *app) mcpController() slash.MCPController {
 // about (folder, then each server) only when a person can answer; with -p
 // they are skipped with a notice. Without any MCP server configured it does
 // no work.
-func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools.Approver) (*mcp.Manager, error) {
+func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools.Approver, activity *ui.Activity) (*mcp.Manager, error) {
 	_, interactive := approver.(*ui.Prompter)
-	mgr, err := mcp.NewManager(mcp.ManagerOptions{
+	opts := mcp.ManagerOptions{
 		Config:           a.Config,
 		Workspace:        a.Workspace,
 		WorkspaceRoot:    a.WorkspaceRoot,
@@ -244,7 +244,16 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		OnSecret:         reg.AddHookSecrets,
 		OpenSignIn:       a.openSignIn,
 		PromptOnStartup:  interactive,
-	})
+	}
+	if activity != nil {
+		defer activity.Finish()
+		opts.OnConnecting = func(ctx context.Context, servers []string) (context.Context, func()) {
+			activity.Thinking(0)
+			activity.Detail("connecting to MCP " + strings.Join(servers, ", "))
+			return withInterruptCancel(ctx, a.interrupts)
+		}
+	}
+	mgr, err := mcp.NewManager(opts)
 	if err != nil {
 		return nil, err
 	}

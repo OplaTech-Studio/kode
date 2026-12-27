@@ -142,6 +142,7 @@ type app struct {
 	toolSelection *tools.Selection
 	Tools         *tools.Registry
 	toolsRef      atomic.Pointer[tools.Registry]
+	interrupts    <-chan os.Signal // esc and ctrl+c of the user, nil when no one is there
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.

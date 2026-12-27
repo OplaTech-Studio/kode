@@ -142,6 +142,11 @@ func (m *Manager) openClient(ctx context.Context, srv *managedServer) (rpcConn, 
 // yet.
 func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) error {
 	safeMsg := m.scrubAndSafe(err.Error(), 220)
+	if errors.Is(err, context.Canceled) {
+		safeMsg = "stopped while connecting, to try again: /mcp reconnect " + srv.name
+	} else if srv.offline() {
+		safeMsg = m.scrubAndSafe(err.Error(), 120) + " · its sandbox has no network, to change that: /mcp network " + srv.name
+	}
 	srv.mu.Lock()
 	if srv.client == client {
 		srv.client = nil
@@ -156,7 +161,7 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	switch {
 	case errors.As(err, new(refusedOffer)):
 		m.emitNoticeOnce(fmt.Sprintf("mcp server %q rejected: %s", srv.name, safeMsg))
-	case errors.As(err, new(signInNeeded)):
+	default:
 		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is off: %s", srv.name, safeMsg))
 	}
 	return errors.New(safeMsg)
@@ -214,7 +219,9 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 	sandboxTmp := ""
 	var policy *sandbox.Policy
 	if srv.source.IsProject() {
-		p := sandbox.DefaultPolicy(m.opts.Workspace, false)
+		srv.mu.Lock()
+		p := sandbox.DefaultPolicy(m.opts.Workspace, srv.network)
+		srv.mu.Unlock()
 		policy = &p
 		sandboxTmp = m.opts.Workspace.SandboxTmpDir
 	}

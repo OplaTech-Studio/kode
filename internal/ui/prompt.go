@@ -32,6 +32,7 @@ const (
 	ChoiceYes
 	ChoiceAutoEdit // yes, and allow every edit this session
 	ChoicePersist  // yes, and don't ask again for this command's scope
+	ChoiceNetwork  // yes, and with network access
 )
 
 // ApprovalResult captures the user's approval decision and optional directional feedback.
@@ -930,8 +931,9 @@ func (p *Prompter) ApproveMCPSignIn(ctx context.Context, req MCPSignInPrompt) (b
 	})
 }
 
-// ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server.
-func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (bool, error) {
+// ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server, and
+// one in the sandbox with ChoiceYes or with ChoiceNetwork.
+func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (Choice, error) {
 	var rows []string
 	if strings.TrimSpace(req.Source) != "" {
 		rows = append(rows, "source:    "+req.Source)
@@ -975,8 +977,11 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 	if len(req.Variables) > 0 {
 		notes = append(notes, "This server gets the values of these environment variables: "+strings.Join(req.Variables, ", "))
 	}
+	options := yesNoOptions()
 	if req.Sandboxed {
-		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.")
+		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.",
+			"A server that npx or uvx starts is downloaded first, and many ask a service on the internet: they need the network.")
+		options = slices.Insert(options, 1, dialogOption{label: "Yes, with network access", choice: ChoiceNetwork})
 	} else {
 		notes = append(notes, "Every tool call exposed by this server still goes through kode's permission checks.")
 	}
@@ -989,11 +994,12 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 	if req.ToolsModified {
 		question = "Re-trust modified MCP server " + TermSafe(req.Server) + "?"
 	}
-	return p.trust(ctx, &approvalDialog{
+	return p.choose(ctx, &approvalDialog{
 		title:    title,
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    notes,
 		question: question,
+		options:  options,
 	})
 }
 

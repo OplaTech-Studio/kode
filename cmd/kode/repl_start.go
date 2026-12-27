@@ -308,6 +308,7 @@ func (r *repl) greet() {
 // commands. The caller forgets the background tasks when it ends.
 func (r *repl) openSession(ctx context.Context) (err error) {
 	instance := r.app
+	instance.interrupts = r.opts.InterruptCh
 	if err := instance.attachTools(ctx, r.prompter, r.activity); err != nil {
 		return err
 	}

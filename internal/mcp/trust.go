@@ -139,8 +139,11 @@ func (m *Manager) recordDeclinedProjectServers() {
 
 // persistServerTrust records the user's decision about srv.
 func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, pin string) error {
+	srv.mu.Lock()
+	network := srv.network
+	srv.mu.Unlock()
 	return m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) {
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = trusted, srv.defDigest, pin
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256, rec.Network = trusted, srv.defDigest, pin, network
 	})
 }
 

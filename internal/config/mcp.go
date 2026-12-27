@@ -550,6 +550,7 @@ type MCPServerTrust struct {
 	DefinitionSHA256 string `yaml:"definition_sha256,omitempty"`
 	ToolsSHA256      string `yaml:"tools_sha256,omitempty"`
 	Enabled          *bool  `yaml:"enabled,omitempty"`
+	Network          bool   `yaml:"network,omitempty"` // for a server in the sandbox
 }
 
 // MCPTrustPath returns <ProjectStateDir>/mcp-trust.yaml, or "" without a state dir.
