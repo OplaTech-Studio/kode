@@ -113,6 +113,14 @@ func RemovePlaceholders() {
 // guardByMounts closes, in the mounts of this process, what is denied below roots
 // and the parts of their .git that Landlock would keep closed.
 func guardByMounts(policy Policy, roots, canonDenies []string) error {
+	keep, err := canonicalPaths(slices.Concat([]string{policy.ProjectTmpDir}, policy.ReadOnlyPaths, policy.ExtraWritePaths))
+	if err != nil {
+		return err
+	}
+	covered, err := toCover(roots, canonDenies, append(keep, roots...))
+	if err != nil {
+		return err
+	}
 	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("keep mounts private: %w", err)
 	}
@@ -121,26 +129,67 @@ func guardByMounts(policy Policy, roots, canonDenies []string) error {
 			return err
 		}
 	}
-	tmp, err := CanonicalPath(policy.ProjectTmpDir)
+	// What is mounted on can be neither moved nor removed. Without that a command
+	// could move the directory of a denied file away and put another in its place.
+	for _, dir := range parentsBelow(roots, covered) {
+		if err := bindSelf(dir); err != nil {
+			return err
+		}
+	}
+	beside := filepath.Dir(keep[0])
+	for _, denied := range covered {
+		if err := coverUp(beside, denied); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func coverUp(beside, denied string) error {
+	info, err := os.Lstat(denied)
 	if err != nil {
 		return err
 	}
-	beside, covered := filepath.Dir(tmp), []string(nil)
+	cover := closedFile
+	if info.IsDir() {
+		cover = closedDir
+	}
+	if err := syscall.Mount(filepath.Join(beside, cover), denied, "", syscall.MS_BIND, ""); err != nil {
+		return fmt.Errorf("cover %s: %w", denied, err)
+	}
+	return makeReadOnly(denied)
+}
+
+// toCover returns the denied paths below roots, without those in another one. It
+// fails when one does not exist, so that a command could create it, or when
+// something that a command needs is in it: both happen when somebody works in
+// their home directory.
+func toCover(roots, canonDenies, keep []string) (covered []string, err error) {
 	for _, denied := range slices.Sorted(slices.Values(canonDenies)) {
-		info, err := os.Lstat(denied)
-		if err != nil || underAny(denied, covered) || slices.Contains(roots, denied) || !underAny(denied, roots) {
+		if underAny(denied, covered) || slices.Contains(roots, denied) || !underAny(denied, roots) {
 			continue
 		}
-		cover := closedFile
-		if info.IsDir() {
-			cover = closedDir
+		if _, err := os.Lstat(denied); err != nil {
+			return nil, err
 		}
-		if err := bindReadOnly(filepath.Join(beside, cover), denied); err != nil {
-			return err
+		if slices.ContainsFunc(keep, func(k string) bool { return underAny(k, []string{denied}) }) {
+			return nil, fmt.Errorf("%s holds what commands need", denied)
 		}
 		covered = append(covered, denied)
 	}
-	return dropCapabilities()
+	return covered, nil
+}
+
+// parentsBelow returns the directories between roots and paths, outer ones first.
+func parentsBelow(roots, paths []string) []string {
+	var dirs []string
+	for _, p := range paths {
+		for dir := filepath.Dir(p); !slices.Contains(roots, dir) && !slices.Contains(dirs, dir); dir = filepath.Dir(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
 }
 
 // guardGitDir mounts git over itself: read-only, but for what a command may write
@@ -158,18 +207,19 @@ func guardGitDir(git string, canonDenies []string) error {
 		addGitDirWritePaths(git, canonDenies, &dirs, &files)
 	}
 	for _, p := range slices.Concat([]string{git}, dirs, files) {
-		if err := syscall.Mount(p, p, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
-			return fmt.Errorf("mount %s: %w", p, err)
+		if err := bindSelf(p); err != nil {
+			return err
 		}
 	}
 	return makeReadOnly(git)
 }
 
-func bindReadOnly(source, at string) error {
-	if err := syscall.Mount(source, at, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
-		return fmt.Errorf("cover %s: %w", at, err)
+// bindSelf makes a mount point of path.
+func bindSelf(path string) error {
+	if err := syscall.Mount(path, path, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
+		return fmt.Errorf("mount %s: %w", path, err)
 	}
-	return makeReadOnly(at)
+	return nil
 }
 
 // makeReadOnly closes the mount at path for writing. What it was mounted with
@@ -214,7 +264,8 @@ func dropCapabilities() error {
 func tryMounts() error {
 	return errors.Join(
 		syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""),
-		bindReadOnly(os.DevNull, os.DevNull),
+		bindSelf(os.DevNull),
+		makeReadOnly(os.DevNull),
 		dropCapabilities(),
 	)
 }

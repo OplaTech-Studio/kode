@@ -154,22 +154,9 @@ func applyLandlock(policy Policy) error {
 		rules = append(rules, landlock.ROFiles(roFiles...).IgnoreIfMissing())
 	}
 
-	roots, err := canonicalPaths(append([]string{policy.WorktreeRoot}, policy.AddedDirs...))
+	rwDirs, rwFiles, err := writablePaths(policy, canonDenies)
 	if err != nil {
 		return err
-	}
-	whole := policy.OwnMounts && guardByMounts(policy, roots, canonDenies) == nil
-	rwDirs, err := canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...))
-	if err != nil {
-		return err
-	}
-	var rwFiles []string
-	for _, root := range roots {
-		dirs, files := []string{root}, []string(nil)
-		if !whole {
-			dirs, files = landlockWritablePaths(root, canonDenies)
-		}
-		rwDirs, rwFiles = append(rwDirs, dirs...), append(rwFiles, files...)
 	}
 	if len(rwDirs) > 0 {
 		// Without "refer" nothing can be moved from one directory to another.
@@ -191,6 +178,32 @@ func applyLandlock(policy Policy) error {
 		cfg.HandledAccessNet = 0
 	}
 	return cfg.BestEffort().Restrict(rules...)
+}
+
+// writablePaths returns what a command may write to: the roots as a whole when
+// mounts guard what is closed in them, else landlockWritablePaths of each.
+func writablePaths(policy Policy, canonDenies []string) (dirs, files []string, err error) {
+	roots, err := canonicalPaths(append([]string{policy.WorktreeRoot}, policy.AddedDirs...))
+	if err != nil {
+		return nil, nil, err
+	}
+	if dirs, err = canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...)); err != nil {
+		return nil, nil, err
+	}
+	if policy.OwnMounts {
+		guarded := guardByMounts(policy, roots, canonDenies) == nil
+		if err := dropCapabilities(); err != nil {
+			return nil, nil, err
+		}
+		if guarded {
+			return append(dirs, roots...), nil, nil
+		}
+	}
+	for _, root := range roots {
+		d, f := landlockWritablePaths(root, canonDenies)
+		dirs, files = append(dirs, d...), append(files, f...)
+	}
+	return dirs, files, nil
 }
 
 // readableBelow grants the reading of dir where part of it is denied. dir is

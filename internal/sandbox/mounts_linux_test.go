@@ -105,7 +105,7 @@ func TestTheRootOfTheWorktreeOnLinux(t *testing.T) {
 	for _, command := range []string{
 		"echo x >> .git/config", "rm .git/config", "mv .git/config .git/c", "echo x > .git/hooks/post-checkout", "rm -r .git/hooks",
 		"mv .git/hooks .git/h", "echo .. > .git/commondir", "echo x > .git/config.worktree", "mkdir .git/modules", "mv .git git2", "rm -rf .git/info",
-		"ln -s /tmp .git/x", "echo x > .env", "rm -f .env", "mv .env e", "ln .env e2 && cat e2", "rm -f conf/deep/key.pem",
+		"ln -s /tmp .git/x", "echo x > .env", "rm -f .env", "mv .env e", "ln .env e2 && cat e2", "rm -f conf/deep/key.pem", "mv conf/deep conf/old", "mv conf old",
 		"cat .env", "cat conf/deep/key.pem", "umount .git", "umount .env", "mount -o remount,rw .git", "mount --bind a.go .git/config",
 		"unshare -Urm umount .git", "unshare -Urm mount -o remount,rw,bind .git", "echo x > ../outside", "mkdir ../outside.d", "mv a.go ../outside",
 	} {
@@ -153,6 +153,24 @@ func TestADirectoryWithoutARepositoryOnLinux(t *testing.T) {
 	}
 	if slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".git" }) {
 		t.Errorf("left behind: %v", entries)
+	}
+}
+
+// In a home directory not all that is denied is there to be covered, and the
+// directory of kode is in it: there the old rules hold, whatever the system allows.
+func TestAHomeDirectoryAsTheWorktreeOnLinux(t *testing.T) {
+	box := newLinuxBox(t, map[string]string{"a.txt": "a", "src/b.txt": "b"})
+	box.policy.DenyReadPaths = append(box.policy.DenyReadPaths, filepath.Join(box.worktree, ".aws"))
+	for _, command := range []string{"mkdir .aws && echo x > .aws/config", "echo x > new"} {
+		if res := box.run(command); res.ExitCode == 0 {
+			t.Errorf("%s: it worked", command)
+		}
+	}
+	if res := box.run(`echo c > src/c.txt && echo t > "$TMPDIR/f" && cat src/c.txt a.txt "$TMPDIR/f"`); res.ExitCode != 0 {
+		t.Errorf("exit %d: %s", res.ExitCode, res.Stderr)
+	}
+	if res := box.run("grep CapEff /proc/self/status"); os.Getuid() != 0 && !strings.Contains(string(res.Stdout), "0000000000000000") {
+		t.Errorf("a command has capabilities: %s", res.Stdout)
 	}
 }
 
