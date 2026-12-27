@@ -165,8 +165,22 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	g.turns = 9
 	g.end("not reached")
 	g = goal()
-	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 0 || g.spent != 0 {
-		t.Errorf("with its turns used up: %+v, %v", g, err)
+	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 0 || g.spent != -1.5 {
+		t.Errorf("with its turns used up, but not its money: %+v, %v", g, err)
+	}
+	g.turns, g.spent = 3, -4
+	g.end("not reached for $4.00")
+	g = goal()
+	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 3 || g.spent != 0 {
+		t.Errorf("with its money used up, but not its turns: %+v, %v", g, err)
+	}
+	g.end(goalStopped) // esc, and then kode is started again
+	g = goal()
+	if _, err := g.command(t.Context(), "stop"); err != nil {
+		t.Errorf("a goal from before cannot be stopped: %v", err)
+	}
+	if _, err := g.command(t.Context(), goalResume); err == nil {
+		t.Error("it is still there")
 	}
 }
 

@@ -105,11 +105,12 @@ func parseGoal(args string) (g goalLoop, err error) {
 // command is /goal.
 func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error) {
 	switch args = strings.TrimSpace(args); {
-	case args == "" && g.goal == "", args == "stop" && g.goal == "":
+	case g.goal == "" && (args == "" || args == "stop" && !g.app.hasGoal(g.active.currentID())):
 		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "":
 		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
 	case args == "stop":
+		g.sessionID = g.active.currentID()
 		g.forget()
 		return slash.Result{Output: g.end(goalStopped)}, nil
 	}
@@ -125,8 +126,12 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	if err != nil {
 		return slash.Result{}, err
 	}
-	if before.Turns >= set.most || set.usd > 0 && before.Spent >= set.usd {
-		before = savedGoal{} // who goes on with one that had used up its limit gives it that once more
+	// Who goes on with a goal that had used up a limit gives it that one once more.
+	if before.Turns >= set.most {
+		before.Turns = 0
+	}
+	if set.usd > 0 && before.Spent >= set.usd {
+		before.Spent = 0
 	}
 	if !g.terminal {
 		return slash.Result{}, errors.New("/goal needs a terminal, where the session stays open for its next turns; kode bg works on by itself")
@@ -334,7 +339,7 @@ func (g *goalLoop) showStatus() {
 
 func (g *goalLoop) end(how string) string {
 	turns, later := g.turns, ""
-	if _, err := g.app.loadGoal(g.sessionID); err == nil {
+	if g.app.hasGoal(g.sessionID) {
 		if strings.HasPrefix(how, "reached") {
 			g.forget()
 		} else {

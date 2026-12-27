@@ -34,6 +34,11 @@ func (a *app) loadGoal(sessionID string) (s savedGoal, err error) {
 	return s, json.Unmarshal(raw, &s)
 }
 
+func (a *app) hasGoal(sessionID string) bool {
+	_, err := a.loadGoal(sessionID)
+	return err == nil
+}
+
 // save keeps the goal for /goal resume.
 func (g *goalLoop) save() {
 	path := g.app.goalFile(g.sessionID)
