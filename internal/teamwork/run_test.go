@@ -220,7 +220,7 @@ func TestFailedReviewGoesBackToTheWorkerWhoOwnsTheFile(t *testing.T) {
 	if st.Milestones[0].Round != 1 {
 		t.Errorf("M1 passed in round %d, want 1", st.Milestones[0].Round)
 	}
-	has(t, "report", p.state(id).report(), "M1, passed after 1 repair round:", "minor, critic: cart/add/T1.txt: a long line")
+	has(t, "report", p.state(id).report(), "M1, passed after 1 repair round:", "Minor, from the reviews", "- M1, critic: cart/add/T1.txt: a long line")
 	has(t, "handoff", w.job("M2.orchestrator").Prompt, "a long line")
 }
 
@@ -257,7 +257,7 @@ func TestAPassCountsOnlyForTheFilesItWasGivenOn(t *testing.T) {
 		t.Errorf("M1 passed in round %d, want 2", st.Milestones[0].Round)
 	}
 	// A later review of a part does not wipe out what the first one noted.
-	has(t, "report", p.state(id).report(), "minor, critic: cart/add/T1.txt: a long line")
+	has(t, "report", p.state(id).report(), "- M1, critic: cart/add/T1.txt: a long line")
 	critic := w.job("M1.critic.r1").Prompt
 	has(t, "second critic", critic, "passed an earlier state", "a hasty repair")
 	hasNot(t, "second critic", critic, "+good") // what it had passed is not shown again

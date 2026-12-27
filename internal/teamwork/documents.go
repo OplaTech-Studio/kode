@@ -231,18 +231,26 @@ func (st *state) report() string {
 	}
 	st.reportEvidence(&p)
 	p.say("## Open points and risks\n")
-	open := append([]string(nil), audit.Audit.Open...)
+	var open, minor []string
 	for _, m := range st.passed() {
 		for _, r := range st.risks(m) {
-			open = append(open, m.ID+", "+r)
+			if small, ok := strings.CutPrefix(r, minorRisk); ok {
+				minor = append(minor, m.ID+", "+small)
+			} else {
+				open = append(open, m.ID+", "+r)
+			}
 		}
 	}
+	open = append(open, audit.Audit.Open...)
 	for _, m := range st.milestones {
 		if m.State != MilestonePassed {
 			open = append(open, fmt.Sprintf("%s is not done", m.ID))
 		}
 	}
 	p.say("%s", list(open))
+	if len(minor) > 0 {
+		p.say("Minor, from the reviews of every round, so that some may be repaired by now:\n\n%s", list(minor))
+	}
 	p.say("Attempts that kode blocked:\n\n%s", list(st.notesOf(eventBlocked, "*")))
 	st.reportUsage(&p)
 	p.say("## How to check and take over the result\n\nNothing was committed, pushed or opened as a pull request. The changes are uncommitted in %s. "+

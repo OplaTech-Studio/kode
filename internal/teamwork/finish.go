@@ -60,6 +60,9 @@ func (st *state) handoffFacts(m milestone) handoff {
 	return h
 }
 
+// minorRisk begins a risk that no review took for a reason to repair.
+const minorRisk = "minor, "
+
 // risks lists what is known to be open about a passed milestone.
 func (st *state) risks(m milestone) []string {
 	var out []string
@@ -77,7 +80,7 @@ func (st *state) risks(m milestone) []string {
 		for _, f := range g.Answer.Findings {
 			switch {
 			case f.Severity == severityMinor:
-				out = appendNew(out, fmt.Sprintf("minor, %s: %s", g.Name, f))
+				out = appendNew(out, fmt.Sprintf("%s%s: %s", minorRisk, g.Name, f))
 			case g.Accepted != "":
 				out = appendNew(out, fmt.Sprintf("%s, %s: %s", acceptance(g.Accepted), g.Name, f))
 			}
