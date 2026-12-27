@@ -143,11 +143,15 @@ func TestMemoryHubRows(t *testing.T) {
 			picker := &scriptPicker{picks: []int{-1}}
 			cfg := config.Config{}
 			cfg.Remote.Mode = tc.mode
-			sr, pinned := newMemoryRouter(t, slash.Options{Picker: picker, Config: cfg, MemoryGraph: &fakeGraphReader{stats: stats}})
+			user := memory.NewPinnedStore(t.TempDir())
+			sr, pinned := newMemoryRouter(t, slash.Options{Picker: picker, Config: cfg, MemoryGraph: &fakeGraphReader{stats: stats}, UserMemory: user})
 			for _, note := range []string{"- one", "- two"} {
 				if _, err := pinned.Append(note); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if _, err := user.Append("- short answers"); err != nil {
+				t.Fatal(err)
 			}
 			res, err := sr.Dispatch(context.Background(), "/memory")
 			if err != nil || res.Output != "cancelled" {
@@ -162,6 +166,7 @@ func TestMemoryHubRows(t *testing.T) {
 				"Facts | 12 current · 4 from server · 3 superseded",
 				"Graph | 3D overview · node explorer · timeline",
 				"Sync | " + tc.sync,
+				"In every project | 1 line about how you like it",
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -584,5 +589,30 @@ func TestMemoryFactsShowsControlCharactersAsEscapes(t *testing.T) {
 	res, err := sr.Dispatch(t.Context(), "/memory facts")
 	if err != nil || strings.ContainsAny(res.Output, "\x1b\u202e\x07") || !strings.Contains(res.Output, "kode") {
 		t.Errorf("%q, %v", res.Output, err)
+	}
+}
+
+// What the user wants in every project has its own row, and is no fact of this one.
+func TestMemoryOfEveryProjectIsShownAndCleared(t *testing.T) {
+	t.Parallel()
+	user := memory.NewPinnedStore(t.TempDir())
+	changed, shared := 0, 0
+	picker := &scriptPicker{picks: []int{4, 1, 4, 0, 4, 2}, lines: []string{"commit in English"}}
+	cfg := config.Config{}
+	cfg.Remote.Mode = "sync"
+	sr, pinned := newMemoryRouter(t, slash.Options{
+		Picker: picker, Config: cfg, MemoryGraph: &fakeGraphReader{}, UserMemory: user, OnUserMemory: func() { changed++ },
+		ShareNote: func(context.Context, string) error { shared++; return nil },
+	})
+	for i, want := range []string{"/MEMORY.md (1/150 lines)", "  - commit in English", "/MEMORY.md cleared"} {
+		res, err := sr.Dispatch(t.Context(), "/memory")
+		if err != nil || !strings.Contains(res.Output, want) {
+			t.Fatalf("step %d: %q, %v, want %q", i, res.Output, err, want)
+		}
+	}
+	_, here, _ := pinned.Load()
+	_, left, _ := user.Load()
+	if here != 0 || left != 0 || changed != 2 || shared != 0 {
+		t.Errorf("project %d lines, user %d, told %d times, shared %d", here, left, changed, shared)
 	}
 }

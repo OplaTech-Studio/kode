@@ -418,6 +418,7 @@ func (r *repl) newRouter() *slash.Router {
 		GitStatus:     instance.gitStatus,
 		CopyText:      screenCopier(r.screen),
 		PinnedMemory:  instance.PinnedMemory,
+		UserMemory:    instance.UserMemory,
 		Resumer:       r.resumer,
 		Picker:        loopPrompter{r.prompter, r.pressed},
 		TermWidth:     r.termWidth,

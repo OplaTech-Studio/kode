@@ -39,9 +39,9 @@ func (r *Router) handleMemory(ctx context.Context, args string) (string, error) 
 		}
 		return r.memoryText(ctx)
 	case strings.EqualFold(trimmed, "clear"):
-		return r.clearPinned()
+		return r.clearPinned(r.opts.PinnedMemory)
 	case strings.HasPrefix(strings.ToLower(trimmed), "add "):
-		return r.addPinned(ctx, trimmed[len("add "):])
+		return r.addPinned(ctx, r.opts.PinnedMemory, trimmed[len("add "):])
 	case strings.EqualFold(sub, "graph"):
 		return r.memoryGraph(ctx, ui.MemoryGraphQuery{FocusName: rest})
 	case strings.EqualFold(sub, "facts"):
@@ -60,14 +60,14 @@ func (r *Router) canPick() bool {
 	return r.opts.Picker != nil && r.opts.Picker.CanAnswer()
 }
 
-// pinnedText is MEMORY.md as /memory has always shown it.
-func (r *Router) pinnedText() (string, error) {
-	content, lines, err := r.opts.PinnedMemory.Load()
+// pinnedText is a MEMORY.md as /memory has always shown it.
+func (r *Router) pinnedText(store PinnedMemoryStore) (string, error) {
+	content, lines, err := store.Load()
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "pinned memory: %s (%d/%d lines)\n", r.shortPath(r.opts.PinnedMemory.Path()), lines, memory.MaxPinnedLines)
+	_, _ = fmt.Fprintf(&b, "pinned memory: %s (%d/%d lines)\n", r.shortPath(store.Path()), lines, memory.MaxPinnedLines)
 	if lines == 0 {
 		b.WriteString("  (empty)\n")
 	} else {
@@ -82,7 +82,12 @@ func (r *Router) pinnedText() (string, error) {
 // memoryText is /memory without a picker: MEMORY.md, then one line of graph
 // and sync counts when the memory graph is on.
 func (r *Router) memoryText(ctx context.Context) (string, error) {
-	out, err := r.pinnedText()
+	out, err := r.pinnedText(r.opts.PinnedMemory)
+	if err == nil && r.userLines() > 0 {
+		var user string
+		user, err = r.pinnedText(r.opts.UserMemory)
+		out = user + "\n\n" + out
+	}
 	if err != nil || r.opts.MemoryGraph == nil {
 		return out, err
 	}
@@ -93,14 +98,41 @@ func (r *Router) memoryText(ctx context.Context) (string, error) {
 	return out + "\nfacts: " + factsNote(st) + " · sync: " + r.syncNote(st, time.Now()), nil
 }
 
-func (r *Router) clearPinned() (string, error) {
-	if err := r.opts.PinnedMemory.Clear(); err != nil {
-		return "", err
+// userLines is how much is kept about the user for every project.
+func (r *Router) userLines() int {
+	if r.opts.UserMemory == nil {
+		return 0
 	}
-	return "MEMORY.md cleared; " + memory.PinnedCacheNote, nil
+	_, lines, err := r.opts.UserMemory.Load()
+	if err != nil {
+		return 0
+	}
+	return lines
 }
 
-func (r *Router) addPinned(ctx context.Context, note string) (string, error) {
+func (r *Router) clearPinned(store PinnedMemoryStore) (string, error) {
+	if err := store.Clear(); err != nil {
+		return "", err
+	}
+	r.userMemoryChanged(store)
+	return r.storeName(store) + " cleared; " + memory.PinnedCacheNote, nil
+}
+
+// storeName is what the user knows a MEMORY.md by.
+func (r *Router) storeName(store PinnedMemoryStore) string {
+	if store == r.opts.UserMemory {
+		return r.shortPath(store.Path())
+	}
+	return "MEMORY.md"
+}
+
+func (r *Router) userMemoryChanged(store PinnedMemoryStore) {
+	if store == r.opts.UserMemory && r.opts.OnUserMemory != nil {
+		r.opts.OnUserMemory()
+	}
+}
+
+func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note string) (string, error) {
 	note = strings.TrimSpace(note)
 	if note == "" {
 		return "", errors.New("usage: /memory add <note>")
@@ -108,18 +140,19 @@ func (r *Router) addPinned(ctx context.Context, note string) (string, error) {
 	if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "#") {
 		note = "- " + note
 	}
-	lines, err := r.opts.PinnedMemory.Append(note)
+	lines, err := store.Append(note)
 	if err != nil {
 		return "", err
 	}
-	added := fmt.Sprintf("added to MEMORY.md (%d/%d lines); ", lines, memory.MaxPinnedLines)
+	r.userMemoryChanged(store)
+	added := fmt.Sprintf("added to %s (%d/%d lines); ", r.storeName(store), lines, memory.MaxPinnedLines)
 	if r.opts.TellNote != nil {
 		r.opts.TellNote(note)
 		added += "kode knows it from your next message on, and in every later session"
 	} else {
 		added += memory.PinnedCacheNote
 	}
-	if r.opts.ShareNote == nil || r.opts.Config.Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
+	if store != r.opts.PinnedMemory || r.opts.ShareNote == nil || r.opts.Config.Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
 		return added, nil
 	}
 	if err := r.opts.ShareNote(ctx, strings.TrimPrefix(note, "- ")); err != nil {
@@ -156,46 +189,52 @@ func (r *Router) memoryHub(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	items := memoryHubItems(st, r.syncNote(st.Graph, time.Now()))
+	items := memoryHubItems(st, r.userLines(), r.syncNote(st.Graph, time.Now()))
 	idx, ok, err := r.pick(ctx, "Memory", items)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
 	switch idx {
 	case 0:
-		return r.pinnedMenu(ctx, st.PinnedLines)
+		return r.pinnedMenu(ctx, r.opts.PinnedMemory, "Pinned memory", st.PinnedLines)
 	case 1:
 		return r.memoryFacts(ctx, "")
 	case 2:
 		return r.memoryGraph(ctx, ui.MemoryGraphQuery{})
+	case 4:
+		return r.pinnedMenu(ctx, r.opts.UserMemory, "What you want in every project", r.userLines())
 	}
 	return r.syncMenu(ctx, st.Graph)
 }
 
-func memoryHubItems(st memory.MenuStats, syncNote string) []ui.PickItem {
+func memoryHubItems(st memory.MenuStats, userLines int, syncNote string) []ui.PickItem {
 	return []ui.PickItem{
 		{Label: "Pinned (MEMORY.md)", Note: fmt.Sprintf("%d/%d lines", st.PinnedLines, memory.MaxPinnedLines)},
 		{Label: "Facts", Note: factsNote(st.Graph)},
 		{Label: "Graph", Note: "3D overview · node explorer · timeline"},
 		{Label: "Sync", Note: syncNote},
+		{Label: "In every project", Note: fmt.Sprintf("%d %s about how you like it", userLines, pluralWord(userLines, "line", "lines"))},
 	}
 }
 
 // pinnedMenu shows MEMORY.md, or adds to or clears it as /memory add and
 // /memory clear do.
-func (r *Router) pinnedMenu(ctx context.Context, lines int) (string, error) {
+func (r *Router) pinnedMenu(ctx context.Context, store PinnedMemoryStore, title string, lines int) (string, error) {
+	if store == nil {
+		return "", errors.New("nothing is kept for every project here")
+	}
 	items := []ui.PickItem{
 		{Label: "Show MEMORY.md"},
 		{Label: "Add a note"},
 		{Label: "Clear MEMORY.md"},
 	}
-	idx, ok, err := r.pick(ctx, fmt.Sprintf("Pinned memory · %d/%d lines", lines, memory.MaxPinnedLines), items)
+	idx, ok, err := r.pick(ctx, fmt.Sprintf("%s · %d/%d lines", title, lines, memory.MaxPinnedLines), items)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
 	switch idx {
 	case 0:
-		return r.pinnedText()
+		return r.pinnedText(store)
 	case 1:
 		note, ok, err := r.opts.Picker.AskLine(ctx, "Note for MEMORY.md", "")
 		if cancelledByUser(err) || (err == nil && (!ok || strings.TrimSpace(note) == "")) {
@@ -204,7 +243,7 @@ func (r *Router) pinnedMenu(ctx context.Context, lines int) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return r.addPinned(ctx, note)
+		return r.addPinned(ctx, store, note)
 	}
 	yes, err := r.opts.Picker.Confirm(ctx, "Clear MEMORY.md? Every pinned line is removed.")
 	if cancelledByUser(err) || (err == nil && !yes) {
@@ -213,7 +252,7 @@ func (r *Router) pinnedMenu(ctx context.Context, lines int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return r.clearPinned()
+	return r.clearPinned(store)
 }
 
 // memoryFacts lists the current facts, newest first, matching query when

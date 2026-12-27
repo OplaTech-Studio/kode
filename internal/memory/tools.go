@@ -41,6 +41,10 @@ type RemoteSync interface {
 type ProviderOptions struct {
 	Engine Engine
 	Pinned *PinnedStore
+	// UserPinned holds what the user wants in every project, and OnUserMemory is told
+	// when it changed.
+	UserPinned   *PinnedStore
+	OnUserMemory func()
 	// Approver asks before a fact is pinned to MEMORY.md, except in auto mode
 	// and with PinUnasked.
 	Approver   tools.Approver
@@ -59,6 +63,12 @@ type ProviderOptions struct {
 	// is open now.
 	Work      *SharedWork
 	SessionID func() string
+}
+
+func (o ProviderOptions) userMemoryChanged() {
+	if o.OnUserMemory != nil {
+		o.OnUserMemory()
+	}
 }
 
 func (o ProviderOptions) remoteSync() RemoteSync {
@@ -215,6 +225,7 @@ type memoryUpsertArgs struct {
 	InvalidateID  string `json:"invalidate_id,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	PinToMemoryMD bool   `json:"pin_to_memory_md,omitempty"`
+	Everywhere    bool   `json:"everywhere,omitempty"`
 }
 
 type memoryUpsertTool struct {
@@ -259,6 +270,10 @@ func (t *memoryUpsertTool) Spec() llm.ToolSpec {
     "pin_to_memory_md": {
       "type": "boolean",
       "description": "When true, also append a 1-line summary to MEMORY.md (<= 150 lines; takes effect in new sessions or after /clear)."
+    },
+    "everywhere": {
+      "type": "boolean",
+      "description": "True for what the user wants in every project, not only this one: every session reads it. With invalidate_id set to such a line, it is taken back."
     }
   }
 }`),
@@ -309,6 +324,9 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 		return tools.CallOutput{}, err
 	}
 
+	if args.Everywhere {
+		return t.executeEverywhere(ctx, ac, args)
+	}
 	if invID := strings.TrimSpace(args.InvalidateID); invID != "" {
 		return t.executeInvalidate(ctx, invID, args.Reason, syncNote)
 	}
@@ -331,7 +349,7 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	var notes []string
 	if args.PinToMemoryMD {
 		line := pinnedLineFor(rec)
-		note, pinned, pinErr := t.pin(ctx, ac, line)
+		note, pinned, pinErr := t.pin(ctx, ac, t.opts.Pinned, pinnedFileName, line)
 		if pinErr != nil {
 			return tools.CallOutput{}, pinErr
 		}
@@ -372,6 +390,58 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}, nil
 }
 
+// executeEverywhere keeps what the user wants in every project in the MEMORY.md of
+// ~/.kode, or takes it back. It is no fact of this project.
+func (t *memoryUpsertTool) executeEverywhere(ctx context.Context, ac tools.AgentContext, args memoryUpsertArgs) (tools.CallOutput, error) {
+	store, name := t.opts.UserPinned, "~/.kode/"+pinnedFileName
+	if store == nil {
+		return tools.CallOutput{Content: "memory_upsert: nothing keeps memory for every project here", IsError: true}, nil
+	}
+	if line := strings.TrimSpace(args.InvalidateID); line != "" {
+		gone, err := store.Remove(line)
+		switch {
+		case err != nil:
+			return formatToolFailure("memory_upsert", err), nil
+		case gone == "":
+			return tools.CallOutput{Content: "memory_upsert: no line of " + name + " says that; <user_memory> has them", IsError: true}, nil
+		}
+		t.opts.userMemoryChanged()
+		return tools.CallOutput{Content: "taken back in every project: " + gone, Summary: "taken back in every project"}, nil
+	}
+	if strings.TrimSpace(args.Subject+args.Relation+args.Object) == "" {
+		return tools.CallOutput{Content: "memory_upsert: subject, relation and object are required", IsError: true}, nil
+	}
+	line := pinnedLineFor(FactRecord{Subject: args.Subject, Relation: args.Relation, Object: args.Object, Detail: args.Detail})
+	note, pinned, err := t.pin(ctx, ac, store, name, line)
+	if err != nil {
+		return tools.CallOutput{}, err
+	}
+	if !pinned {
+		return tools.CallOutput{Content: "not kept: " + strings.TrimSuffix(note, "; the fact is still recorded"), Summary: "not kept", IsError: true}, nil
+	}
+	if old := strings.TrimSpace(args.SupersedesID); old != "" {
+		if _, err := store.Remove(old); err != nil {
+			return formatToolFailure("memory_upsert", err), nil
+		}
+	}
+	t.opts.userMemoryChanged()
+	return tools.CallOutput{Content: "kept for every project. [note: " + note + "]" + otherLines(store, line), Summary: "kept for every project"}, nil
+}
+
+// otherLines shows what else is kept for every project, as a wish that is taken back
+// often comes as a new one.
+func otherLines(store *PinnedStore, line string) string {
+	all, _, err := store.Load()
+	if err != nil {
+		return ""
+	}
+	others := slices.DeleteFunc(strings.Split(all, "\n"), func(l string) bool { return l == line || strings.TrimSpace(l) == "" })
+	if len(others) == 0 {
+		return ""
+	}
+	return "\nThese are kept too. Take back each that no longer holds: everywhere true, and invalidate_id set to the line.\n" + strings.Join(others, "\n")
+}
+
 func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason, syncNote string) (tools.CallOutput, error) {
 	serverQueued, err := t.opts.Engine.Invalidate(ctx, factID, reason)
 	if err != nil {
@@ -406,8 +476,8 @@ func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason
 // run, the line is written without asking and shown through OnAutoPin, so the user can undo it with /memory. The line
 // is scrubbed and the 150-line cap holds in every mode; the fact itself stays
 // recorded either way.
-func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line string) (note string, pinned bool, err error) {
-	if t.opts.Pinned == nil {
+func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, store *PinnedStore, name, line string) (note string, pinned bool, err error) {
+	if store == nil {
 		return "not pinned: MEMORY.md is not configured; the fact is still recorded", false, nil
 	}
 	auto := t.opts.PinUnasked || ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
@@ -415,16 +485,16 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 	if !auto && !ui.CanAsk(ctx, ap) {
 		return "pin refused: pinning to MEMORY.md needs the user's approval and no one can approve here; the fact is still recorded", false, nil
 	}
-	existing, failNote := loadPinned(t.opts.Pinned)
+	existing, failNote := loadPinned(store)
 	if failNote != "" {
 		return failNote, false, nil
 	}
 	if slices.Contains(strings.Split(existing, "\n"), line) {
 		// Same line already pinned: nothing to ask, nothing to write.
-		return "already pinned in MEMORY.md", true, nil
+		return "already pinned in " + name, true, nil
 	}
 	if auto {
-		note, pinned = appendPinned(t.opts.Pinned, line)
+		note, pinned = appendPinned(store, name, line)
 		if pinned && t.opts.OnAutoPin != nil {
 			t.opts.OnAutoPin(line)
 		}
@@ -435,14 +505,14 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 		proposed = existing + "\n" + line
 	}
 	if t.opts.OnApprovalNeeded != nil {
-		t.opts.OnApprovalNeeded(ctx, "pin to "+pinnedFileName+" requires approval")
+		t.opts.OnApprovalNeeded(ctx, "pin to "+name+" requires approval")
 	}
 	res, err := ap.ApproveEdit(ctx, ui.EditPrompt{
 		AgentName: ac.Name,
 		// Hides the auto-accept choice: every pin is asked, even in acceptEdits.
 		NoAutoEdit: true,
 		Operation:  "pin to",
-		Path:       pinnedFileName,
+		Path:       name,
 		OldContent: existing,
 		NewContent: proposed,
 	})
@@ -457,7 +527,7 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 		}
 		return note, false, nil
 	}
-	note, pinned = appendPinned(t.opts.Pinned, line)
+	note, pinned = appendPinned(store, name, line)
 	return note, pinned, nil
 }
 
@@ -470,15 +540,15 @@ func loadPinned(store *PinnedStore) (content, failNote string) {
 	return content, ""
 }
 
-func appendPinned(store *PinnedStore, line string) (note string, pinned bool) {
+func appendPinned(store *PinnedStore, name, line string) (note string, pinned bool) {
 	lines, err := store.Append(line)
 	if err != nil {
 		return "MEMORY.md not updated: " + err.Error(), false
 	}
-	return fmt.Sprintf("pinned to MEMORY.md (%d/%d lines); %s", lines, MaxPinnedLines, PinnedCacheNote), true
+	return fmt.Sprintf("pinned to %s (%d/%d lines); %s", name, lines, MaxPinnedLines, PinnedCacheNote), true
 }
 
-var pinnedFenceRe = regexp.MustCompile(`(?i)<\s*(/?)\s*pinned_memory\s*>`)
+var pinnedFenceRe = regexp.MustCompile(`(?i)<\s*(/?)\s*(pinned|user)_memory\s*>`)
 
 // pinnedLineFor renders rec as one MEMORY.md line with credentials redacted.
 // MEMORY.md is wrapped in a <pinned_memory> fence in the system prompt, so
@@ -488,7 +558,7 @@ func pinnedLineFor(rec FactRecord) string {
 	if rec.Detail != "" {
 		line += ": " + rec.Detail
 	}
-	return pinnedFenceRe.ReplaceAllString(oneLineField(ScrubSecrets(line)), "&lt;${1}pinned_memory&gt;")
+	return pinnedFenceRe.ReplaceAllString(oneLineField(ScrubSecrets(line)), "&lt;${1}${2}_memory&gt;")
 }
 
 // syncOff starts the note about a project that does not sync, such as a folder

@@ -138,15 +138,11 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 		sections = append(sections, env)
 	}
 
-	if opts.HomeKodeDir != "" {
-		globalRules, readErr := readOptionalRegularText(filepath.Join(opts.HomeKodeDir, "AGENTS.md"))
-		if readErr != nil {
-			return PrefixSnapshot{}, fmt.Errorf("read global AGENTS.md: %w", readErr)
-		}
-		if globalRules != "" {
-			sections = append(sections, "<global_rules>\n"+globalRules+"\n</global_rules>")
-		}
+	everywhere, err := everyProjectSections(opts.HomeKodeDir)
+	if err != nil {
+		return PrefixSnapshot{}, err
 	}
+	sections = append(sections, everywhere...)
 
 	if opts.WorktreeRoot != "" {
 		rootRules, sourceName, readErr := readRootWorkspaceRules(opts)
@@ -202,6 +198,28 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 		ToolSpecsSHA256: toolsHash,
 		SystemSHA256:    hex.EncodeToString(sysSum[:]),
 	}, nil
+}
+
+// everyProjectSections are the rules and the memory of the user for all projects.
+func everyProjectSections(homeKodeDir string) (sections []string, err error) {
+	if homeKodeDir == "" {
+		return nil, nil
+	}
+	rules, err := readOptionalRegularText(filepath.Join(homeKodeDir, "AGENTS.md"))
+	if err != nil {
+		return nil, fmt.Errorf("read global AGENTS.md: %w", err)
+	}
+	if rules != "" {
+		sections = append(sections, "<global_rules>\n"+rules+"\n</global_rules>")
+	}
+	user, err := readOptionalRegularText(filepath.Join(homeKodeDir, "MEMORY.md"))
+	if err != nil {
+		return nil, fmt.Errorf("read the MEMORY.md of every project: %w", err)
+	}
+	if user, _ = capPinnedMemory(user); user != "" {
+		sections = append(sections, "<user_memory>\nWhat the user wants in every project:\n"+user+"\n</user_memory>")
+	}
+	return sections, nil
 }
 
 // environmentSection tells the model where it runs, so it does not guess

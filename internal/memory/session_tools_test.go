@@ -409,6 +409,7 @@ type memoryToolsFixture struct {
 	ws       config.WorkspacePaths
 	graph    *sqlitegraph.Graph
 	pinned   *memory.PinnedStore
+	user     *memory.PinnedStore
 	upsert   tools.Tool
 	search   tools.Tool
 	warnings []string
@@ -422,10 +423,12 @@ func newMemoryToolsFixture(t *testing.T, approver tools.Approver, remote memory.
 		ws:     ws,
 		graph:  sqlitegraph.New(sqlitegraph.Options{DB: openMemoryTestDB(t, ws.StateDBPath), EnableOutbox: remote != nil}),
 		pinned: memory.NewPinnedStore(ws.ProjectStateDir),
+		user:   memory.NewPinnedStore(ws.HomeDir),
 	}
 	opts := memory.ProviderOptions{
 		Engine:        f.graph,
 		Pinned:        f.pinned,
+		UserPinned:    f.user,
 		Approver:      approver,
 		OnSyncWarning: func(w string) { f.warnings = append(f.warnings, w) },
 		OnAutoPin:     func(line string) { f.autoPins = append(f.autoPins, line) },

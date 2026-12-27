@@ -440,6 +440,7 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		Work:       a.Work,
 		SessionID:  a.openSession,
 		Pinned:     a.PinnedMemory,
+		UserPinned: a.UserMemory,
 		Approver:   approver,
 		PinUnasked: a.pinMemory,
 		RemoteProvider: func() memory.RemoteSync {

@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1673,
-      "tool_schema_bytes": 13130,
+      "tool_schema_bytes": 13325,
       "tools": 22,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory; it says what kode is for and how to answer who it is (202 bytes), without which 3 of 3 Vietnamese answers in its own repository took the description of the project for the one of the agent"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory; it says what kode is for and how to answer who it is (202 bytes), without which 3 of 3 Vietnamese answers in its own repository took the description of the project for the one of the agent; memory_upsert keeps what the user wants in every project (195 bytes), without which kode said that it would remember a wish for all projects and did not know it in the next one"
     },
     {
       "mode": "interactive",
       "system_bytes": 1875,
-      "tool_schema_bytes": 15360,
+      "tool_schema_bytes": 15555,
       "tools": 25,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory; it says what kode is for and how to answer who it is (202 bytes), without which 3 of 3 Vietnamese answers in its own repository took the description of the project for the one of the agent"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory; it says what kode is for and how to answer who it is (202 bytes), without which 3 of 3 Vietnamese answers in its own repository took the description of the project for the one of the agent; memory_upsert keeps what the user wants in every project (195 bytes), without which kode said that it would remember a wish for all projects and did not know it in the next one"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13386,
+      "tool_schema_bytes": 13581,
       "tools": 21,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; memory_upsert keeps what the user wants in every project (195 bytes), without which kode said that it would remember a wish for all projects and did not know it in the next one"
     },
     {
       "pack": "web",

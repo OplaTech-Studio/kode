@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -124,6 +125,40 @@ func (s *PinnedStore) Append(entry string) (int, error) {
 		return 0, err
 	}
 	return lines, nil
+}
+
+// Remove takes the first line out that says text, with or without its dash, and returns
+// it; "" when none does.
+func (s *PinnedStore) Remove(text string) (gone string, err error) {
+	if s == nil || strings.TrimSpace(s.path) == "" {
+		return "", nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, err := config.LockFile(s.path)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	existing, _, err := readPinnedUnlocked(s.path)
+	if err != nil {
+		return "", err
+	}
+	bare := func(l string) string { return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")) }
+	lines := strings.Split(existing, "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return bare(l) != "" && bare(l) == bare(text) })
+	if i < 0 {
+		return "", nil
+	}
+	gone = lines[i]
+	rest, _, err := normalizeAndValidatePinned(strings.Join(slices.Delete(lines, i, i+1), "\n"))
+	if err != nil {
+		return "", err
+	}
+	if rest == "" {
+		return gone, removeIfExists(s.path)
+	}
+	return gone, writePinnedAtomic(s.path, rest)
 }
 
 // Clear removes MEMORY.md if present.

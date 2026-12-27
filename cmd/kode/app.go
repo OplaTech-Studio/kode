@@ -169,6 +169,7 @@ type app struct {
 	openBoard    func(ctx context.Context, kind string) (shown bool, err error)
 	SubdirRules  *memory.SubdirTracker
 	PinnedMemory *memory.PinnedStore
+	UserMemory   *memory.PinnedStore // what the user wants in every project
 	Sessions     *memory.SessionStore
 	Work         *memory.SharedWork
 	shareAll     atomic.Bool   // the user has just said to share every repository
@@ -333,6 +334,7 @@ func newApp(opts cliOptions) (*app, error) {
 		Todos:             tools.NewTodoStore(nil),
 		SubdirRules:       subdirRules,
 		PinnedMemory:      pinnedMem,
+		UserMemory:        memory.NewPinnedStore(ws.HomeDir),
 		Sessions:          sessionStore,
 		MemoryGraph:       memGraph,
 		Work:              memory.NewSharedWork(stateDB),

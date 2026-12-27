@@ -16,7 +16,7 @@ func TestMktempIsWrittenByManyAtOnce(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				env, dir, err := withMktemp([]string{"HOME=/h", "PATH=/bin"}, tmp)
+				env, dir, err := withMktemp([]string{"HOME=/h", "PATH=/nowhere"}, tmp)
 				if err != nil || !strings.HasPrefix(env[1], "PATH="+dir+":") {
 					t.Errorf("%q, %v", env, err)
 				}
