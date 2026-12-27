@@ -316,9 +316,9 @@ func atMost(n int, unit, most time.Duration) time.Duration {
 	return time.Duration(min(n, int(most/unit))) * unit
 }
 
-// inPlace matches a command that writes into files it names: sed -i, gofmt -w,
-// a script with open(...).write, a redirection.
-var inPlace = regexp.MustCompile(`\s-[iw]\b|\s--(?:write|fix|in-place)\b|\bwrite|[^0-9&]>`)
+// inPlace matches a command that writes into files it names: sed -i, perl -0pi,
+// gofmt -w, a script with open(...).write, a redirection, cp.
+var inPlace = regexp.MustCompile(`\s-\w*[iw]\b|\s--(?:write|fix|in-place)\b|\bwrite|[^0-9&]>|(?:^|[\s;|&(])(?:tee|cp|mv|patch|git (?:checkout|restore))\s`)
 
 // rewritten returns what to call after command has run: the files that the agent
 // knew and that its own command names and changes are still known to it, so it need

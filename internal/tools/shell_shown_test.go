@@ -87,6 +87,10 @@ func TestAFileRewrittenByAnOwnCommandStaysKnown(t *testing.T) {
 		refused       bool
 	}{
 		{name: "sed", command: "sed -i '' 's/two/2/' sub/a.go"},
+		{name: "perl", command: "perl -0pi -e 's/two/2/' sub/a.go"},
+		{name: "options of sed in one word", command: "sed -Ei 's/two/2/' sub/a.go"},
+		{name: "a copy", command: "cp sub/b.go sub/a.go"},
+		{name: "one that looks for it", command: "ls sub/a.go | grep a", refused: true},
 		{name: "a formatter, then the tests", command: "gofmt -w sub/a.go && go test ./sub"},
 		{name: "a script", command: "python3 - <<'EOF'\np=open('a.go').read()\nopen('a.go','w').write(p)\nEOF"},
 		{name: "a redirection", command: "echo '// end' >> sub/a.go"},
