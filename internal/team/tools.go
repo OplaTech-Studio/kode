@@ -191,7 +191,8 @@ var (
 		func(ctx context.Context, d desk, a updateArgs) (string, error) {
 			change := TaskChange{State: a.State, Note: a.Note}
 			if a.Owner != nil {
-				change.Owner, change.Free = *a.Owner, *a.Owner == ""
+				change.Owner = strings.TrimPrefix(*a.Owner, "@")
+				change.Free = change.Owner == ""
 			}
 			err := d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, Lead, change)
 			d.crew.boardChanged()
