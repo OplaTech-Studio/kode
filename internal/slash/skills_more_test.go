@@ -208,6 +208,48 @@ func TestSkillFileProblemsAfterScanReachTheCaller(t *testing.T) {
 	}
 }
 
+// Several agents share the skills of a user in one place, and each has a link to
+// them in its own directory.
+func TestASkillThatTheUserLinkedFromAnotherPlace(t *testing.T) {
+	t.Parallel()
+
+	f := newSkillsFixture(t)
+	shared := filepath.Join(f.base, "agents", "skills")
+	writeSkillFile(t, filepath.Join(shared, "pdf", "SKILL.md"), "---\ndescription: read PDF files\n---\nRun ${CLAUDE_SKILL_DIR}/read.py\n")
+	writeSkillFile(t, filepath.Join(shared, "foreign", "SKILL.md"), "---\ndescription: foreign\n---\nFOREIGN BODY\n")
+	writeSkillFile(t, filepath.Join(f.home, "SKILL.md"), "---\ndescription: home\n---\nHOME BODY\n")
+	for link, to := range map[string]string{
+		filepath.Join(f.home, "skills", "pdf"):             filepath.Join(shared, "pdf"),
+		filepath.Join(f.home, "skills", "config"):          f.home,
+		filepath.Join(f.home, "skills", "gone"):            filepath.Join(shared, "nothing"),
+		filepath.Join(f.repo, ".kode", "skills", "borrow"): filepath.Join(shared, "foreign"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat := f.load(t)
+	call := func(name string) string {
+		out, err := cat.NewTool().Execute(context.Background(), json.RawMessage(`{"name":"`+name+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Content
+	}
+	dir := realPath(t, filepath.Join(shared, "pdf"))
+	if got := call("pdf"); !strings.Contains(got, "Run "+dir+"/read.py") || !slices.Contains(cat.Dirs(), dir) {
+		t.Errorf("the linked skill gives %q, and commands may read %v", got, cat.Dirs())
+	}
+	for name, body := range map[string]string{"config": "HOME BODY", "borrow": "FOREIGN BODY"} {
+		if got := call(name); strings.Contains(got, body) {
+			t.Errorf("skill %s was followed to where it must not lead: %q", name, got)
+		}
+	}
+}
+
 // Swapping a scanned skill for a link out of its directory is refused when it
 // is loaded, so the secret it points at never reaches the prompt.
 func TestSkillLinksOutOfPlaceAreRefusedAtLoadTime(t *testing.T) {

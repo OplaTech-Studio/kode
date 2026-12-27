@@ -601,8 +601,28 @@ func (c *Catalog) scanSkillDir(d skillDir, fallbackName string, scan *skillScan)
 	}
 	c.tryRegisterSkill(d, filepath.Join(d.rel, skillFileName), fallbackName, scan)
 	for _, name := range names {
-		c.tryRegisterSkill(d, filepath.Join(d.rel, name, skillFileName), name, scan)
+		if d.tier != tierUser || !c.scanLinkedSkill(d, name, scan) {
+			c.tryRegisterSkill(d, filepath.Join(d.rel, name, skillFileName), name, scan)
+		}
 	}
+}
+
+// scanLinkedSkill registers a skill whose directory the user has linked from
+// another place, such as the one where several agents share theirs. A link in a
+// repository is nobody's word for what it leads to, and d.root refuses it.
+func (c *Catalog) scanLinkedSkill(d skillDir, name string, scan *skillScan) (linked bool) {
+	at := filepath.Join(d.userRootDir, name)
+	target, err := filepath.EvalSymlinks(at)
+	if err != nil || target == at {
+		return false
+	}
+	root, err := os.OpenRoot(target)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	c.tryRegisterSkill(skillDir{tier: tierUser, root: root, userRootDir: target}, skillFileName, name, scan)
+	return true
 }
 
 // listSkillDir returns the sorted, non-hidden entry names of a skill directory.
