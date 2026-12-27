@@ -746,8 +746,17 @@ func (l *Loop) checkTurnStart(ctx context.Context, images []llm.Image) error {
 	if len(images) == 0 {
 		return nil
 	}
-	return l.checkImages(images)
+	if err := l.checkImages(images); err != nil {
+		return NotSentError{err}
+	}
+	return nil
 }
+
+// NotSentError is why a turn was refused before anything was sent. The same turn
+// would be refused again.
+type NotSentError struct{ error }
+
+func (e NotSentError) Unwrap() error { return e.error }
 
 // askStopHooks asks the hooks whether the agent may end its turn with answer.
 func (l *Loop) askStopHooks(ctx context.Context, active bool, answer string) (HookDecision, error) {

@@ -24,6 +24,7 @@ const (
 	// goalPatience is how many turns in a row may end the same way before kode
 	// gives up: with the same failure of the check, or without a single tool call.
 	goalPatience     = 3
+	goalStopped      = "stopped"
 	goalCheckTimeout = 30 * time.Minute
 	goalOutputBytes  = 4 << 10
 
@@ -45,12 +46,20 @@ type goalLoop struct {
 	goal, check string // no goal when goal is ""
 	sessionID   string
 	turns, most int
-	usd, spent  float64 // the limit, and what the session had cost before
-	asked       bool    // the model was asked to go through the goal
-	same, idle  int     // turns in a row with the same failure of the check, and with one answer only
-	last        string  // how the turn before ended
-	next        string  // what the next turn begins with
+	usd, spent  float64   // the limit, and what the session had cost before
+	asked       bool      // the model was asked to go through the goal
+	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
+	last        string    // how the turn before ended
+	next        string    // what the next turn begins with
+	due         time.Time // when the next turn may begin, after one that broke off
+	failed      int       // turns in a row that broke off
+	retries     []time.Duration
 }
+
+// goalRetries are how long a goal waits after each of the turns in a row that broke
+// off with an error, so that a provider that fails for some hours of the night does
+// not end it. A request that fails costs nothing.
+var goalRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour, time.Hour, time.Hour}
 
 var anyNumber = regexp.MustCompile(`\d+(\.\d+)?`)
 
@@ -98,7 +107,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	case args == "":
 		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
 	case args == "stop":
-		return slash.Result{Output: g.end("stopped")}, nil
+		return slash.Result{Output: g.end(goalStopped)}, nil
 	}
 	set, err := parseGoal(args)
 	if err != nil {
@@ -130,11 +139,12 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goalLoop) Take() (sentLine, bool) {
-	if g.goal == "" || g.next == "" || g.movedOn() {
+	if g.goal == "" || g.next == "" || time.Now().Before(g.due) || g.movedOn() {
 		return sentLine{}, false
 	}
 	text := g.next
 	g.next = ""
+	g.app.goalWaits.Store(false)
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
 }
 
@@ -147,10 +157,30 @@ func (g *goalLoop) movedOn() bool {
 	return true
 }
 
-// turnFailed ends the goal after a turn that was interrupted or failed.
-func (g *goalLoop) turnFailed() {
-	if g.goal != "" {
-		g.say(g.end("stopped"))
+// turnFailed ends the goal after a turn that the user interrupted or that would fail
+// again. After any other error it goes on later.
+func (g *goalLoop) turnFailed(err error) {
+	switch {
+	case g.goal == "":
+		return
+	case endsTheRest(err) || g.failed >= len(g.retries):
+		g.say(g.end(goalStopped))
+		return
+	}
+	wait := g.retries[g.failed]
+	g.failed++
+	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
+		". See how much of it is done, and go on with the goal."
+	g.app.goalWaits.Store(true)
+	g.due = time.Now().Add(wait)
+	time.AfterFunc(wait, g.wake)
+	g.say(fmt.Sprintf("the goal goes on in %s, and with your next message at once · /goal stop ends it", wait))
+}
+
+func (g *goalLoop) wake() {
+	select {
+	case g.ready <- struct{}{}:
+	default:
 	}
 }
 
@@ -160,6 +190,8 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	g.turns++
+	g.failed, g.due = 0, time.Time{}
+	g.app.goalWaits.Store(false)
 	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 && g.turns < g.most {
 		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
 		return
@@ -174,10 +206,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	g.next = next
 	g.showStatus()
-	select {
-	case g.ready <- struct{}{}:
-	default:
-	}
+	g.wake()
 }
 
 // enough says why the goal is given up although it is not reached, or "".
@@ -215,7 +244,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	code, output, err := g.app.Tools.RunCheck(ctx, tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout})
 	switch {
 	case ctx.Err() != nil:
-		return "stopped", ""
+		return goalStopped, ""
 	case err != nil:
 		return "stopped, as the check cannot run: " + err.Error(), ""
 	case code == 0:
@@ -247,15 +276,16 @@ func (g *goalLoop) showStatus() {
 
 func (g *goalLoop) end(how string) string {
 	turns := g.turns
-	g.goal, g.next = "", ""
+	g.goal, g.next, g.failed, g.due = "", "", 0, time.Time{}
 	g.app.loopStatus.Store(nil)
+	g.app.goalWaits.Store(false)
 	return fmt.Sprintf("goal %s · %d %s", how, turns, plural(turns, "turn", "turns"))
 }
 
 // newGoalLoop is /goal for r.
 func newGoalLoop(r *repl) *goalLoop {
 	return &goalLoop{
-		app: r.app, active: r.active, ready: make(chan struct{}, 1),
+		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: goalRetries,
 		interrupt: func(ctx context.Context) (context.Context, func()) {
 			return withInterruptCancel(ctx, r.opts.InterruptCh)
 		},

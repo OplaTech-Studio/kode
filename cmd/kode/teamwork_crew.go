@@ -151,11 +151,16 @@ func (c *teamworkCrew) keep(ctx context.Context, name string, m *agent.Member, c
 
 // lasting marks an error that trying again would not mend.
 func lasting(err error) error {
-	_, refused := errors.AsType[*llm.APIError](err)
-	if refused && !httpclient.IsRetryableError(err) || errors.Is(err, llm.ErrSpendCap) {
+	if lasts(err) {
 		return teamwork.LastingError{Err: err}
 	}
 	return err
+}
+
+func lasts(err error) bool {
+	_, refused := errors.AsType[*llm.APIError](err)
+	_, unsent := errors.AsType[agent.NotSentError](err)
+	return refused && !httpclient.IsRetryableError(err) || unsent || errors.Is(err, llm.ErrSpendCap)
 }
 
 // agentLabel is a job's name as the list of sub-agents and the rules for names

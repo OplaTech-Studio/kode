@@ -262,16 +262,29 @@ func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
 	}
 	if l.isRun {
-		l.turnFailed()
+		l.stop()
 	}
 }
 
-// turnFailed stops the loop after a turn that the user interrupted or that
-// ended in an error, such as a spent budget.
-func (l *promptLoop) turnFailed() {
+func (l *promptLoop) stop() {
 	if l.prompt != "" {
 		l.say(l.end("stopped"))
 	}
+}
+
+// turnFailed stops the loop after a turn that the user interrupted or that would
+// fail again. After any other error, such as a provider that is overloaded, the next
+// run comes when it is due.
+func (l *promptLoop) turnFailed(err error) {
+	if endsTheRest(err) {
+		l.stop()
+	}
+}
+
+// endsTheRest reports whether err, with which a turn ended, ends what kode does by
+// itself after it, too: the user stopped it, or trying again does not mend it.
+func endsTheRest(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) || lasts(err)
 }
 
 // lineDone stops the loop when the user pressed Ctrl+C during the line before
@@ -280,7 +293,7 @@ func (l *promptLoop) turnFailed() {
 func (l *promptLoop) lineDone() bool {
 	pressed := l.interrupted()
 	if pressed {
-		l.turnFailed()
+		l.stop()
 	}
 	return pressed
 }

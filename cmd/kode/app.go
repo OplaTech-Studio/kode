@@ -159,6 +159,7 @@ type app struct {
 	taskEnded    atomic.Bool                // a task in the background ended by itself, see backgroundWake
 	wake         *backgroundWake            // nil without a session that can be woken
 	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
+	goalWaits    atomic.Bool                // a /goal goes on after a turn that broke off
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	// openBoard shows the board of a kind over the conversation, and reports

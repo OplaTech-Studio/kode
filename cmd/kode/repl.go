@@ -68,7 +68,7 @@ func runInteractiveREPL(
 // betweenLines is what is due once a line was dealt with and before the next one.
 func (r *repl) betweenLines(ctx context.Context) {
 	if r.loopCmd.lineDone() {
-		r.goal.turnFailed()
+		r.goal.turnFailed(context.Canceled)
 	}
 	r.opts.Background.atPrompt(ctx)
 	if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
@@ -255,11 +255,11 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
-	outcome, ok := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
+	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
-	if !ok {
-		r.loopCmd.turnFailed()
-		r.goal.turnFailed()
+	if err != nil {
+		r.loopCmd.turnFailed(err)
+		r.goal.turnFailed(err)
 		return
 	}
 	r.renderer.BlankLine()
@@ -422,7 +422,7 @@ func executeInteractiveChatTurn(
 	// sendNow takes the queued messages the user chose to send into this
 	// turn; nil sends none.
 	sendNow func() []ui.SentNow,
-) (outcome agent.TurnOutcome, ok bool) {
+) (outcome agent.TurnOutcome, err error) {
 	turnCtx, stopTurn := withInterruptCancel(ctx, r.opts.InterruptCh)
 	defer stopTurn()
 
@@ -441,7 +441,7 @@ func executeInteractiveChatTurn(
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
 	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
-	outcome, err := r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
+	outcome, err = r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
 	endTurn()
 	r.activity.Finish()
 	_ = streams.flush()
@@ -451,11 +451,11 @@ func executeInteractiveChatTurn(
 	// other ending leaves it to the caller.
 	if err != nil {
 		r.showTurnError(ctx, err)
-		return outcome, false
+		return outcome, err
 	}
 
 	r.showTurnOutcome(outcome, r.app.LLMRouter.Summary().Since(before), r.now().Sub(began))
-	return outcome, true
+	return outcome, nil
 }
 
 // turnHooks are what the turn reports to the terminal: tool lines, the

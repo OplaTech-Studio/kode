@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func TestParseGoal(t *testing.T) {
@@ -146,6 +150,47 @@ func waitsForTheBackground(t *testing.T, a *app) {
 		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
 		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || g.next != "" {
 			t.Fatalf("after turn %d: woken %v, %d turns, next %q", i+1, woken, g.turns, g.next)
+		}
+	}
+}
+
+// A provider that fails for a while in the night does not end the goal; the user
+// and a limit do.
+func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
+	t.Parallel()
+	var said []string
+	a := &app{LLMRouter: &llm.Router{}}
+	goal := func() *goalLoop {
+		return &goalLoop{app: a, active: &activeSession{}, goal: "g", most: 9, ready: make(chan struct{}, 1), retries: []time.Duration{50 * time.Millisecond, 60 * time.Millisecond}, say: func(line string) { said = append(said, line) }}
+	}
+	g := goal()
+	for i := range g.retries {
+		g.turnFailed(errors.New("HTTP 500: overloaded"))
+		if !a.agentsAtWork() {
+			t.Error("the computer may fall asleep while the goal waits")
+		}
+		if line, ok := g.Take(); ok { // another source has woken the session
+			t.Errorf("it does not wait: %+v", line)
+		}
+		<-g.Ready()
+		if line, ok := g.Take(); !ok || !strings.Contains(line.text, "HTTP 500: overloaded") || !strings.Contains(line.text, "go on with the goal") || a.agentsAtWork() {
+			t.Fatalf("after failure %d the next turn is %+v, %v", i+1, line, ok)
+		}
+	}
+	g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2}) // one that works is a new start
+	if g.failed != 0 || g.goal == "" {
+		t.Errorf("after a turn that worked: %+v", g)
+	}
+	for range len(g.retries) + 1 {
+		g.turnFailed(errors.New("HTTP 500: overloaded"))
+	}
+	if g.goal != "" || a.agentsAtWork() || !strings.HasPrefix(said[len(said)-1], "goal stopped") {
+		t.Errorf("it never gives up: %q", said)
+	}
+	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap)} {
+		g = goal()
+		if g.turnFailed(end); g.goal != "" {
+			t.Errorf("the goal goes on after %v", end)
 		}
 	}
 }
