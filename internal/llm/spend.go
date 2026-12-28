@@ -130,7 +130,7 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		return ChatResponse{}, err
 	}
 	ctx = context.WithValue(ctx, failedUsageKey{}, func(usage TokenUsage) error {
-		r.RecordUsage(c.spec, usage)
+		r.countUsage(c.spec, usage)
 		return r.checkCap()
 	})
 	var began time.Time

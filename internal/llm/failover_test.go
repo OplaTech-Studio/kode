@@ -233,12 +233,23 @@ func TestTheChosenModelComesBack(t *testing.T) {
 	})
 }
 
+// stallingClient tells its usage and then nothing more.
+type stallingClient struct{ llm.Client }
+
+func (stallingClient) StreamChat(ctx context.Context, _ llm.ChatRequest, _ func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, errors.Join(llm.ErrStreamIdleTimeout, llm.CountFailedAnswer(ctx, llm.TokenUsage{InputTokens: 9}))
+}
+
 // In a turn that lasts for hours the backup fails long after the first model is well again.
 func TestTheFirstModelTakesOverFromTheLastBackup(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := failoverRouter(t)
-		r.SetFallbacks([]string{"b"})
+		r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}, "other": stallingClient{}}, config.ModelsConfig{
+			Main: config.ModelSpec{Model: "a", Fallbacks: []string{"b"}}, Choices: []config.ModelSpec{{Model: "a"}, {Provider: "other", Model: "b"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		fail := func(over bool, model string) {
 			t.Helper()
 			if got := r.FailOver(mainModel(t, r), apiStatus(503), false); got != over || mainModel(t, r).Model != model {
@@ -257,6 +268,17 @@ func TestTheFirstModelTakesOverFromTheLastBackup(t *testing.T) {
 		fail(false, "a")
 		time.Sleep(20 * time.Minute)
 		fail(true, "b")
+		time.Sleep(20 * time.Minute)
+		fail(false, "a")
+		fail(true, "b")
+		client, _, err := r.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An answer that stalls after the provider has told its usage is none.
+		if _, err := client.StreamChat(t.Context(), llm.ChatRequest{}, nil); err == nil {
+			t.Fatal("the backup answers")
+		}
 		time.Sleep(20 * time.Minute)
 		fail(false, "a")
 		fail(true, "b")

@@ -408,14 +408,21 @@ func CostUSD(spec config.ModelSpec, usage TokenUsage) float64 {
 
 // RecordUsage updates cumulative session token and cost counters.
 func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
+	r.mu.Lock()
+	if r.left == modelKey(spec) { // it answers again
+		r.left = ""
+	}
+	r.mu.Unlock()
+	r.countUsage(spec, usage)
+}
+
+// countUsage is RecordUsage for an answer that did not come to its end.
+func (r *Router) countUsage(spec config.ModelSpec, usage TokenUsage) {
 	in := max(0, usage.InputTokens)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.left == modelKey(spec) {
-		r.left = ""
-	}
 	r.summary.Turns++
 	if in > 0 {
 		r.summary.LastPromptTokens = in
