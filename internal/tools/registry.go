@@ -456,16 +456,23 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	}
 
 	if r.fsState == nil || r.fsState.hooks == nil || agent.MemoryRecallFromContext(ctx) != nil || inHookExecution(ctx) {
-		out, err := t.Execute(ctx, args)
-		if err != nil {
-			return out, err
-		}
-		if name != "read_file" && r.truncator != nil {
-			out.Content = r.truncator.Truncate(name, out.Content)
-		}
-		return out, nil
+		return r.executeWithoutHooks(ctx, t, name, args)
 	}
+	return r.executeWithHooks(ctx, t, name, args)
+}
 
+func (r *Registry) executeWithoutHooks(ctx context.Context, t Tool, name string, args json.RawMessage) (CallOutput, error) {
+	out, err := t.Execute(ctx, args)
+	if err != nil {
+		return out, err
+	}
+	if name != "read_file" && r.truncator != nil {
+		out.Content = r.truncator.Truncate(name, out.Content)
+	}
+	return out, nil
+}
+
+func (r *Registry) executeWithHooks(ctx context.Context, t Tool, name string, args json.RawMessage) (CallOutput, error) {
 	// 1. Evaluate non-interactive deny rules BEFORE PreToolUse: a hook can never
 	// widen permissions or override a deny rule.
 	if denied := denial(ctx, t, args); denied != nil {
@@ -487,52 +494,27 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 			IsError: true,
 		}, nil
 	}
-	// markRewritten reports the arguments that actually ran when a hook
-	// replaced them, both to the UI (tool line) and to the model and the
-	// saved history (a note in the tool result).
-	markRewritten := func(out CallOutput) CallOutput {
-		if len(preDec.UpdatedInput) == 0 {
-			return out
-		}
-		out.RewrittenArgs = args
-		note := "[PreToolUse hook rewrote the arguments; the call ran with: " + ui.ClipOneLine(string(args), maxRewrittenArgsNote) + "]"
-		out.Content = note + "\n" + out.Content
-		return out
-	}
-	if len(preDec.UpdatedInput) > 0 {
-		args = preDec.UpdatedInput
-		// Re-validate and re-check deny rules on updated_input immediately;
-		// t.Execute will also re-evaluate Authorizer and show the updated
-		// arguments in any approval dialog.
-		if denied := denial(ctx, t, args); denied != nil {
-			return markRewritten(*denied), nil
-		}
+	args, refused := reauthorizeUpdatedInput(ctx, t, args, preDec.UpdatedInput)
+	if refused != nil {
+		return markRewrittenCall(*refused, args, preDec.UpdatedInput), nil
 	}
 
 	if preDec.ForceAsk != "" && !handlesHookAsk(name) {
-		if refused, err := r.confirmHookAsk(ctx, name, args, preDec.ForceAsk); err != nil || refused != nil {
-			if err != nil {
-				return CallOutput{}, err
-			}
-			return markRewritten(*refused), nil
+		refused, err := r.confirmHookAsk(ctx, name, args, preDec.ForceAsk)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		if refused != nil {
+			return markRewrittenCall(*refused, args, preDec.UpdatedInput), nil
 		}
 	}
 
-	// The tool's own dialog sees the hook's ask; a generic confirmation above
-	// already answered it for every other tool.
-	execCtx := ctx
-	if handlesHookAsk(name) {
-		execCtx = withHookForceAsk(ctx, preDec.ForceAsk)
-	}
-	out, err := t.Execute(execCtx, args)
+	out, err := r.runToolWithHookAsk(ctx, t, name, args, preDec.ForceAsk)
 	if err != nil {
 		return out, err
 	}
-	if !boundsOwnOutput(name) {
-		out.Content = r.truncator.Truncate(name, out.Content)
-	}
 	if out.UserRejected || out.Summary == "denied" || out.Summary == "approval required" {
-		return markRewritten(out), nil
+		return markRewrittenCall(out, args, preDec.UpdatedInput), nil
 	}
 
 	// 3. Run PostToolUse hooks (holding per-path lock for edit_file/write_file so
@@ -542,18 +524,68 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		return CallOutput{}, postErr
 	}
 
-	var extras []string
-	if preDec.Context != "" {
-		extras = append(extras, preDec.Context)
-	}
-	if postCtx != "" {
-		extras = append(extras, postCtx)
-	}
+	extras := hookContextExtras(preDec.Context, postCtx)
 	if len(extras) > 0 {
 		out.Content = strings.TrimRight(out.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
 	out.Content += r.fsState.todos.reminder(ac, name)
-	return markRewritten(out), nil
+	return markRewrittenCall(out, args, preDec.UpdatedInput), nil
+}
+
+// markRewrittenCall reports the arguments that actually ran when a hook
+// replaced them, both to the UI (tool line) and to the model and the
+// saved history (a note in the tool result).
+func markRewrittenCall(out CallOutput, args, updatedInput json.RawMessage) CallOutput {
+	if len(updatedInput) == 0 {
+		return out
+	}
+	out.RewrittenArgs = args
+	note := "[PreToolUse hook rewrote the arguments; the call ran with: " + ui.ClipOneLine(string(args), maxRewrittenArgsNote) + "]"
+	out.Content = note + "\n" + out.Content
+	return out
+}
+
+// reauthorizeUpdatedInput applies hook-supplied arguments and re-checks deny
+// rules immediately; t.Execute will also re-evaluate Authorizer and show the
+// updated arguments in any approval dialog.
+func reauthorizeUpdatedInput(ctx context.Context, t Tool, args, updatedInput json.RawMessage) (json.RawMessage, *CallOutput) {
+	if len(updatedInput) == 0 {
+		return args, nil
+	}
+	if denied := denial(ctx, t, updatedInput); denied != nil {
+		return updatedInput, denied
+	}
+	return updatedInput, nil
+}
+
+// runToolWithHookAsk executes the tool, handing a hook's ask to a tool that
+// has its own dialog and truncating output unless the tool bounds it itself.
+func (r *Registry) runToolWithHookAsk(ctx context.Context, t Tool, name string, args json.RawMessage, forceAsk string) (CallOutput, error) {
+	// The tool's own dialog sees the hook's ask; a generic confirmation above
+	// already answered it for every other tool.
+	execCtx := ctx
+	if handlesHookAsk(name) {
+		execCtx = withHookForceAsk(ctx, forceAsk)
+	}
+	out, err := t.Execute(execCtx, args)
+	if err != nil {
+		return out, err
+	}
+	if !boundsOwnOutput(name) {
+		out.Content = r.truncator.Truncate(name, out.Content)
+	}
+	return out, nil
+}
+
+func hookContextExtras(preContext, postContext string) []string {
+	var extras []string
+	if preContext != "" {
+		extras = append(extras, preContext)
+	}
+	if postContext != "" {
+		extras = append(extras, postContext)
+	}
+	return extras
 }
 
 // boundsOwnOutput names the tools whose output has a limit of its own, and is as

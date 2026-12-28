@@ -221,55 +221,15 @@ func (s *CheckpointStore) recordPreWriteLocked(
 	if err != nil {
 		return nil, append(warnings, "checkpoint: manifest unreadable: "+err.Error())
 	}
-	if i := slices.IndexFunc(tm.Entries, func(e checkpointEntry) bool { return e.RelPath == slashRel }); i >= 0 {
-		// Already captured the pre-turn state before an earlier write in this same turn.
-		return nil, append(warnings, markForeignEdit(turnRoot, tm, i, preBytes, existed)...)
-	}
-	if len(tm.Entries) >= maxCheckpointEntriesPerTurn {
-		return nil, append(warnings, fmt.Sprintf("checkpoint: turn %d reached %d-file snapshot cap", turn, maxCheckpointEntriesPerTurn))
+	if handled, existingWarnings := checkpointEntryAlreadyHandled(turnRoot, tm, turn, slashRel, preBytes, existed); handled {
+		return nil, append(warnings, existingWarnings...)
 	}
 
-	entry := checkpointEntry{
-		RelPath: slashRel,
+	entry, captureWarnings, err := s.captureCheckpointEntry(turnRoot, sessRoot, turn, &tm, slashRel, preBytes, prePerm, existed)
+	if err != nil {
+		return nil, append(append(warnings, captureWarnings...), "checkpoint: write snapshot failed: "+err.Error())
 	}
-	if !existed {
-		entry.PreState = CheckpointPreAbsent
-	} else {
-		size := int64(len(preBytes))
-		perm := prePerm.Perm()
-		if perm == 0 {
-			perm = 0o644
-		}
-		entry.PreMode = uint32(perm)
-		entry.PreSize = size
-		entry.PreSHA256 = sha256Hex(preBytes)
-
-		switch {
-		case size > s.maxFileBytes:
-			entry.PreState = CheckpointPreSkippedLarge
-			warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (%d bytes exceeds %d-byte file limit)", slashRel, size, s.maxFileBytes))
-		case size > s.maxSessionBytes:
-			entry.PreState = CheckpointPreSkippedLarge
-			warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (%d bytes exceeds %d-byte session limit)", slashRel, size, s.maxSessionBytes))
-		default:
-			canStore, evictedTurns := s.ensureSessionBudgetLocked(sessRoot, turn, size)
-			if len(evictedTurns) > 0 {
-				warnings = append(warnings, formatEvictionWarning(evictedTurns, s.maxSessionBytes))
-			}
-			if !canStore {
-				entry.PreState = CheckpointPreSkippedLarge
-				warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (turn snapshots reached %d-byte session limit)", slashRel, s.maxSessionBytes))
-			} else {
-				blobName := strconv.Itoa(tm.NextSeq) + ".blob"
-				tm.NextSeq++
-				if wErr := writeAtomicInRoot(turnRoot, blobName, preBytes); wErr != nil {
-					return nil, append(warnings, "checkpoint: write snapshot failed: "+wErr.Error())
-				}
-				entry.PreState = CheckpointPrePresent
-				entry.BlobFile = blobName
-			}
-		}
-	}
+	warnings = append(warnings, captureWarnings...)
 
 	tm.Entries = append(tm.Entries, entry)
 	if err := saveTurnManifest(turnRoot, tm); err != nil {
@@ -280,39 +240,111 @@ func (s *CheckpointStore) recordPreWriteLocked(
 	}
 
 	blobToUndo := entry.BlobFile
-	undo := func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		bRoot, bErr := openCheckpointBaseRoot(s.dir, false)
-		if bErr != nil {
-			return
-		}
-		defer func() { _ = bRoot.Close() }()
-		sRoot, sErr := openCheckpointChildRoot(bRoot, sessID, false)
-		if sErr != nil {
-			return
-		}
-		defer func() { _ = sRoot.Close() }()
-		tRoot, tErr := openCheckpointChildRoot(sRoot, turnStr, false)
-		if tErr != nil {
-			return
-		}
-		defer func() { _ = tRoot.Close() }()
-		cur, lErr := loadTurnManifest(tRoot, turn)
-		if lErr != nil {
-			return
-		}
-		idx := slices.IndexFunc(cur.Entries, func(e checkpointEntry) bool { return e.RelPath == slashRel && e.PostSHA256 == "" })
-		if idx < 0 {
-			return
-		}
-		if blobToUndo != "" {
-			_ = tRoot.Remove(blobToUndo)
-		}
-		cur.Entries = slices.Delete(cur.Entries, idx, idx+1)
-		_ = saveTurnManifest(tRoot, cur)
-	}
+	undo := func() { s.removeRecordedCheckpoint(sessID, turn, slashRel, blobToUndo) }
 	return undo, warnings
+}
+
+func checkpointEntryAlreadyHandled(
+	turnRoot *os.Root,
+	tm turnManifest,
+	turn int,
+	slashRel string,
+	preBytes []byte,
+	existed bool,
+) (bool, []string) {
+	if i := slices.IndexFunc(tm.Entries, func(e checkpointEntry) bool { return e.RelPath == slashRel }); i >= 0 {
+		// Already captured the pre-turn state before an earlier write in this same turn.
+		return true, markForeignEdit(turnRoot, tm, i, preBytes, existed)
+	}
+	if len(tm.Entries) >= maxCheckpointEntriesPerTurn {
+		return true, []string{fmt.Sprintf("checkpoint: turn %d reached %d-file snapshot cap", turn, maxCheckpointEntriesPerTurn)}
+	}
+	return false, nil
+}
+
+func (s *CheckpointStore) captureCheckpointEntry(
+	turnRoot, sessRoot *os.Root,
+	turn int,
+	tm *turnManifest,
+	slashRel string,
+	preBytes []byte,
+	prePerm os.FileMode,
+	existed bool,
+) (checkpointEntry, []string, error) {
+	entry := checkpointEntry{RelPath: slashRel}
+	if !existed {
+		entry.PreState = CheckpointPreAbsent
+		return entry, nil, nil
+	}
+	var warnings []string
+	size := int64(len(preBytes))
+	perm := prePerm.Perm()
+	if perm == 0 {
+		perm = 0o644
+	}
+	entry.PreMode = uint32(perm)
+	entry.PreSize = size
+	entry.PreSHA256 = sha256Hex(preBytes)
+
+	switch {
+	case size > s.maxFileBytes:
+		entry.PreState = CheckpointPreSkippedLarge
+		warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (%d bytes exceeds %d-byte file limit)", slashRel, size, s.maxFileBytes))
+	case size > s.maxSessionBytes:
+		entry.PreState = CheckpointPreSkippedLarge
+		warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (%d bytes exceeds %d-byte session limit)", slashRel, size, s.maxSessionBytes))
+	default:
+		canStore, evictedTurns := s.ensureSessionBudgetLocked(sessRoot, turn, size)
+		if len(evictedTurns) > 0 {
+			warnings = append(warnings, formatEvictionWarning(evictedTurns, s.maxSessionBytes))
+		}
+		if !canStore {
+			entry.PreState = CheckpointPreSkippedLarge
+			warnings = append(warnings, fmt.Sprintf("checkpoint: skipped snapshotting %s (turn snapshots reached %d-byte session limit)", slashRel, s.maxSessionBytes))
+		} else {
+			blobName := strconv.Itoa(tm.NextSeq) + ".blob"
+			tm.NextSeq++
+			if wErr := writeAtomicInRoot(turnRoot, blobName, preBytes); wErr != nil {
+				return entry, warnings, wErr
+			}
+			entry.PreState = CheckpointPrePresent
+			entry.BlobFile = blobName
+		}
+	}
+	return entry, warnings, nil
+}
+
+func (s *CheckpointStore) removeRecordedCheckpoint(sessID string, turn int, slashRel, blobToUndo string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bRoot, bErr := openCheckpointBaseRoot(s.dir, false)
+	if bErr != nil {
+		return
+	}
+	defer func() { _ = bRoot.Close() }()
+	sRoot, sErr := openCheckpointChildRoot(bRoot, sessID, false)
+	if sErr != nil {
+		return
+	}
+	defer func() { _ = sRoot.Close() }()
+	tRoot, tErr := openCheckpointChildRoot(sRoot, strconv.Itoa(turn), false)
+	if tErr != nil {
+		return
+	}
+	defer func() { _ = tRoot.Close() }()
+	cur, lErr := loadTurnManifest(tRoot, turn)
+	if lErr != nil {
+		return
+	}
+	idx := slices.IndexFunc(cur.Entries, func(e checkpointEntry) bool { return e.RelPath == slashRel && e.PostSHA256 == "" })
+	if idx < 0 {
+		return
+	}
+	if blobToUndo != "" {
+		_ = tRoot.Remove(blobToUndo)
+	}
+	cur.Entries = slices.Delete(cur.Entries, idx, idx+1)
+	_ = saveTurnManifest(tRoot, cur)
 }
 
 // markForeignEdit flags entry i when the file about to be written no longer

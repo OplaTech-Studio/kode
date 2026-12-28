@@ -142,6 +142,7 @@ func (s *CheckpointStore) loadChainsFrom(sessionID string, fromTurn int, maxFile
 
 	turns := listTurnNumbersInRoot(sessRoot)
 	chains := make(map[string][]loadedChainEntry)
+	blobLimit := max(maxFileBytes, s.maxFileBytes)
 	for _, t := range turns {
 		if t < fromTurn {
 			continue
@@ -150,38 +151,48 @@ func (s *CheckpointStore) loadChainsFrom(sessionID string, fromTurn int, maxFile
 		if err != nil {
 			return nil, fmt.Errorf("open turn %d checkpoint: %w", t, err)
 		}
-		tm, err := loadTurnManifest(tRoot, t)
+		err = loadTurnChains(tRoot, t, chains, blobLimit)
+		_ = tRoot.Close()
 		if err != nil {
-			_ = tRoot.Close()
 			return nil, fmt.Errorf("read turn %d manifest: %w", t, err)
 		}
-		for _, e := range tm.Entries {
-			slashRel := normalizeCheckpointRelPath(e.RelPath)
-			if slashRel == "" {
-				continue
-			}
-			e.RelPath = slashRel
-			item := loadedChainEntry{turn: t, entry: e}
-			if len(chains[slashRel]) == 0 && e.PreState == CheckpointPrePresent {
-				if e.BlobFile == "" || !validBlobFilename(e.BlobFile) {
-					item.blobErr = "checkpoint snapshot missing"
-				} else {
-					raw, rErr := readRegularInRoot(tRoot, e.BlobFile, max(maxFileBytes, s.maxFileBytes))
-					switch {
-					case rErr != nil:
-						item.blobErr = "checkpoint snapshot unreadable: " + rErr.Error()
-					case e.PreSHA256 != "" && sha256Hex(raw) != e.PreSHA256:
-						item.blobErr = "checkpoint snapshot digest mismatch"
-					default:
-						item.preBytes = raw
-					}
-				}
-			}
-			chains[slashRel] = append(chains[slashRel], item)
-		}
-		_ = tRoot.Close()
 	}
 	return chains, nil
+}
+
+func loadTurnChains(tRoot *os.Root, turn int, chains map[string][]loadedChainEntry, blobLimit int64) error {
+	tm, err := loadTurnManifest(tRoot, turn)
+	if err != nil {
+		return err
+	}
+	for _, e := range tm.Entries {
+		slashRel := normalizeCheckpointRelPath(e.RelPath)
+		if slashRel == "" {
+			continue
+		}
+		e.RelPath = slashRel
+		item := loadedChainEntry{turn: turn, entry: e}
+		if len(chains[slashRel]) == 0 && e.PreState == CheckpointPrePresent {
+			item.preBytes, item.blobErr = readChainSnapshot(tRoot, e.BlobFile, e.PreSHA256, blobLimit)
+		}
+		chains[slashRel] = append(chains[slashRel], item)
+	}
+	return nil
+}
+
+func readChainSnapshot(tRoot *os.Root, blobFile, wantSHA string, maxBytes int64) ([]byte, string) {
+	if blobFile == "" || !validBlobFilename(blobFile) {
+		return nil, "checkpoint snapshot missing"
+	}
+	raw, err := readRegularInRoot(tRoot, blobFile, maxBytes)
+	switch {
+	case err != nil:
+		return nil, "checkpoint snapshot unreadable: " + err.Error()
+	case wantSHA != "" && sha256Hex(raw) != wantSHA:
+		return nil, "checkpoint snapshot digest mismatch"
+	default:
+		return raw, ""
+	}
 }
 
 // PlanRestore computes the workspace restoration plan back to before fromTurn.
