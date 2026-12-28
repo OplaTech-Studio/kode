@@ -242,6 +242,9 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 		}
 		return place{}
 	}
+	if blockCd(words.known) {
+		return place{}
+	}
 	for _, view := range ruleViews(words.known) {
 		switch name := normCmd(view[0]); {
 		case runsHere[name], name == "popd" && t.pushed:
@@ -251,7 +254,7 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 		case chdirCmds[name]:
 			t.pushed = t.pushed || name == "pushd"
 			target, ok := cdTarget(view)
-			if !ok || words.inexact() || len(call.Assigns) > 0 {
+			if !ok || words.inexact() || len(call.Assigns) > 0 || t.c.throughLink(target) {
 				return place{}
 			}
 			return t.enter(t.join(in.dir, target), in)
@@ -260,6 +263,12 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 		}
 	}
 	return stays
+}
+
+// blockCd reports whether words are "{cd ..", where zsh takes the brace for the beginning
+// of a block.
+func blockCd(words []string) bool {
+	return len(words) > 0 && strings.HasPrefix(words[0], "{") && chdirCmds[words[0][1:]]
 }
 
 // runsHere are the commands that run a text as if it stood in their place.

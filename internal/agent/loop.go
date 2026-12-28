@@ -455,10 +455,21 @@ func (s *Session) AddUserContext(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.history); n > 0 && s.history[n-1].Role == llm.RoleUser {
-		s.history[n-1].Content += "\n" + text
+		followUser(&s.history[n-1], "\n", text)
 		return
 	}
 	s.history = append(s.history, llm.Message{Role: llm.RoleUser, Content: text})
+}
+
+// followUser puts text behind what the user has said in last, or in the place of a message
+// with which kode sent the model on in a turn that never came to an end: joined to that, it
+// would count as kode's.
+func followUser(last *llm.Message, between, text string) {
+	if ui.SaidByKode(last.Content) {
+		last.Content = text
+		return
+	}
+	last.Content += between + text
 }
 
 // ClearHistory resets conversation history and refreshes the Frozen Prefix Snapshot
@@ -812,7 +823,7 @@ func (l *Loop) openTurn(ctx context.Context, userPrompt string, images []llm.Ima
 		// Context added between turns (AddUserContext) was never sent; the
 		// prompt follows it in the same message.
 		last := &history[n-1]
-		last.Content += "\n\n" + userPrompt
+		followUser(last, "\n\n", userPrompt)
 		last.Images = append(last.Images, images...)
 	} else {
 		history = append(history, llm.Message{Role: llm.RoleUser, Content: userPrompt, Images: images})

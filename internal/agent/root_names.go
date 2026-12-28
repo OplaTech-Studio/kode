@@ -25,6 +25,7 @@ func NamesInRoot(cmd, root string) (dirs, files []string) {
 type rootNames struct {
 	root        string
 	dirs, files []string
+	strict      bool // set -u is on, so a variable without a value ends the command
 }
 
 // stmts reads list and reports whether what stands behind it may be read too.
@@ -34,11 +35,10 @@ func (n *rootNames) stmts(list []*syntax.Stmt) bool {
 
 func (n *rootNames) stmt(st *syntax.Stmt) bool {
 	call, _ := st.Cmd.(*syntax.CallExpr)
-	if _, function := st.Cmd.(*syntax.FuncDecl); function || call != nil && readsForWords(call) {
+	if _, function := st.Cmd.(*syntax.FuncDecl); function || call != nil && n.readsForWords(call) || !n.redirs(st.Redirs) {
 		return false
 	}
-	n.redirs(st.Redirs)
-	blind := !st.Background && !st.Coprocess && !st.Negated && !runsInside(st.Redirs)
+	blind := !st.Background && !st.Coprocess && !st.Negated && !mayFail(st.Redirs, n.strict)
 	switch cmd := st.Cmd.(type) {
 	case nil:
 	case *syntax.Block:
@@ -48,6 +48,15 @@ func (n *rootNames) stmt(st *syntax.Stmt) bool {
 		case syntax.AndStmt:
 			return n.stmt(cmd.X) && n.stmt(cmd.Y) && blind
 		case syntax.Pipe, syntax.PipeAll: // both begin at the same time
+			reads := false
+			syntax.Walk(cmd.X, func(node syntax.Node) bool {
+				call, ok := node.(*syntax.CallExpr)
+				reads = reads || ok && n.readsForWords(call)
+				return !reads
+			})
+			if reads {
+				return false
+			}
 			x, y := n.stmt(cmd.X), n.stmt(cmd.Y)
 			return x && y && blind
 		}
@@ -55,24 +64,33 @@ func (n *rootNames) stmt(st *syntax.Stmt) bool {
 		return false
 	case *syntax.CallExpr:
 		return n.call(cmd) && blind
+	case *syntax.DeclClause:
+		return effectOf(cmd) == quiet && !mayFail(cmd.Args, n.strict) && blind
 	default:
 		return false
 	}
 	return blind
 }
 
-// redirs reads the files that the shell opens before the command begins.
-func (n *rootNames) redirs(redirs []*syntax.Redirect) {
+// redirs reads the files that the shell opens before the command begins, and reports
+// whether it can open them all. Without one, neither the next nor the command comes.
+func (n *rootNames) redirs(redirs []*syntax.Redirect) bool {
 	for _, r := range redirs {
 		switch r.Op {
 		case syntax.RdrIn, syntax.RdrInOut:
-			return // it may not be there, and then nothing behind it is opened
+			return false // it may not be there
 		case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll:
-			if name, deeper := n.name(plainWord(r.Word.Parts)); name != "" && !deeper {
+			target := plainWord(r.Word.Parts)
+			switch name, deeper := n.name(target); {
+			case target == "/dev/null":
+			case name == "" || deeper && !slices.Contains(n.dirs, filepath.Dir(filepath.Clean(target))):
+				return false
+			case !deeper:
 				n.files = append(n.files, name)
 			}
 		}
 	}
+	return true
 }
 
 // call reports whether call neither looks at root nor can fail, and leaves the shell there.
@@ -81,11 +99,16 @@ func (n *rootNames) call(call *syntax.CallExpr) bool {
 		return true
 	}
 	switch call.Args[0].Lit() {
-	case "echo", "printf", ":", "true", "pwd":
+	case "echo", ":", "true":
 		return true
+	case "printf":
+		return callEffect(call) == quiet // it fails for a number that is none
 	case "set":
-		return callSetsNothing(call)
-	case "cat":
+		n.strict = n.strict || slices.ContainsFunc(call.Args, func(w *syntax.Word) bool {
+			return w.Lit() == "nounset" || strings.HasPrefix(w.Lit(), "-") && strings.Contains(w.Lit(), "u")
+		})
+		return callEffect(call) == quiet
+	case "cat", "pwd":
 		return len(call.Args) == 1
 	case "cd":
 		if len(call.Args) != 2 {
@@ -100,9 +123,9 @@ func (n *rootNames) call(call *syntax.CallExpr) bool {
 }
 
 // readsForWords reports whether the shell reads a directory, or runs something, to know the
-// words of call.
-func readsForWords(call *syntax.CallExpr) bool {
-	return runsInside(call.Args) || runsInside(call.Assigns) || slices.ContainsFunc(call.Args, func(w *syntax.Word) bool {
+// words of call, or may end there because a variable has no value.
+func (n *rootNames) readsForWords(call *syntax.CallExpr) bool {
+	return mayFail(call.Args, n.strict) || mayFail(call.Assigns, n.strict) || slices.ContainsFunc(call.Args, func(w *syntax.Word) bool {
 		return slices.ContainsFunc(w.Parts, func(p syntax.WordPart) bool {
 			lit, ok := p.(*syntax.Lit)
 			return ok && strings.ContainsAny(lit.Value, "*?[")
@@ -110,13 +133,16 @@ func readsForWords(call *syntax.CallExpr) bool {
 	})
 }
 
-// runsInside reports whether nodes hold a command substitution or the like.
-func runsInside[N syntax.Node](nodes []N) (found bool) {
+// mayFail reports whether nodes hold a command substitution or the like, "${key:?}", or
+// with strict any variable.
+func mayFail[N syntax.Node](nodes []N, strict bool) (found bool) {
 	for _, n := range nodes {
 		syntax.Walk(n, func(node syntax.Node) bool {
-			switch node.(type) {
+			switch v := node.(type) {
 			case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ExtGlob:
 				found = true
+			case *syntax.ParamExp:
+				found = found || strict || v.Exp != nil && (v.Exp.Op == syntax.ErrorUnset || v.Exp.Op == syntax.ErrorUnsetOrNull)
 			}
 			return !found
 		})

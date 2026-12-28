@@ -186,6 +186,28 @@ func TestAStopHookSeesAllPartsOfAnAnswer(t *testing.T) {
 	}
 }
 
+// What the user says after a turn that ended right behind a message of kode's is the user's.
+func TestTheUserIsHeardAfterAMessageOfKode(t *testing.T) {
+	t.Parallel()
+	half := textResp("Half")
+	half.resp.FinishReason = "length"
+	client := &scriptedLoopClient{steps: []scriptedStep{half, textResp("done")}}
+	sess, loop := newTestLoop(t, client, &fakeToolExecutor{}, agent.LoopOptions{})
+	steps := 0
+	out, err := loop.RunTurn(t.Context(), "write it", agent.TurnHooks{BeforeStep: func() bool { steps++; return steps == 2 }})
+	if err != nil || !out.HandedOver {
+		t.Fatalf("turn = %+v, %v; want it given up", out, err)
+	}
+	sess.AddUserContext("ran go vet")
+	if _, err := loop.RunTurn(t.Context(), "use tabs", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	history := sess.History()
+	if i := len(history) - 2; history[i].Content != "ran go vet\n\nuse tabs" || !agent.OpensTurn(history, i) {
+		t.Errorf("the conversation is\n%s", roleTexts(history))
+	}
+}
+
 func roleTexts(messages []llm.Message) string {
 	var sb strings.Builder
 	for _, m := range messages {

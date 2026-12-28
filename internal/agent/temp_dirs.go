@@ -51,21 +51,22 @@ func redefines(prog *syntax.File) (found bool) {
 		switch n := node.(type) {
 		case *syntax.FuncDecl:
 			found = true
-		case *syntax.Assign:
-			found = found || n.Name != nil && slices.Contains([]string{"TMPDIR", "PATH", "path"}, n.Name.Value)
 		case *syntax.CallExpr:
 			found = found || len(n.Args) > 0 && slices.Contains([]string{"alias", "hash", "eval", "source", "."}, n.Args[0].Lit())
 		}
+		found = found || slices.ContainsFunc(namesSet(node), func(name string) bool { return meanings[name] })
 		return !found
 	})
 	return found
 }
 
+// meanings are the variables behind the place, mktemp and cd.
+var meanings = words("TMPDIR PATH path functions aliases galiases commands builtins options")
+
 // tempWalk follows a command in the order in which it runs.
 type tempWalk struct {
 	newDirs
-	// lost is set at the first thing that may give a variable a value unseen. From there
-	// on none is trusted: a trap, for one, may run at any later moment.
+	// lost is set at the first thing that may give a variable a value at any later moment.
 	lost bool
 }
 
@@ -74,54 +75,47 @@ type tempWalk struct {
 func (n *tempWalk) run(stmts []*syntax.Stmt, fresh map[string]tempDir) {
 	for _, st := range stmts {
 		if st.Background || st.Coprocess {
-			clear(fresh)
-			continue
+			continue // in a process of its own
 		}
-		before := maps.Clone(fresh)
 		n.stmt(st, fresh)
-		// Behind this statement nobody knows whether it came to a path in the middle of it.
-		always := firstAssigns(st)
-		maps.DeleteFunc(fresh, func(v string, d tempDir) bool { return d.below != "" && d != before[v] && !always[v] })
+		// Behind this statement nobody knows how far it came.
+		drop(fresh, assignedIn(st, surely(st)))
 	}
 }
 
-// firstAssigns are the variables that st gives a value in any case: "a=1 && b=2" only a.
-func firstAssigns(st *syntax.Stmt) map[string]bool {
-	names := map[string]bool{}
+// surely is the part of st that ran in any case: "a=1" of "a=1 && b=2".
+func surely(st *syntax.Stmt) syntax.Node {
 	for {
-		switch cmd := st.Cmd.(type) {
-		case *syntax.BinaryCmd:
-			st = cmd.X
-			continue
-		case *syntax.CallExpr:
-			for _, as := range cmd.Assigns {
-				names[as.Name.Value] = true
-			}
-		case *syntax.DeclClause:
-			for _, as := range cmd.Args {
-				if as.Name != nil {
-					names[as.Name.Value] = true
-				}
-			}
+		b, chain := st.Cmd.(*syntax.BinaryCmd)
+		if !chain || b.Op == syntax.Pipe || b.Op == syntax.PipeAll {
+			break
 		}
-		return names
+		st = b.X
+	}
+	if _, compound := st.Cmd.(*syntax.CallExpr); len(st.Redirs) > 0 || !compound {
+		if _, export := st.Cmd.(*syntax.DeclClause); len(st.Redirs) > 0 || !export {
+			return nil // a file that cannot be opened stops it too
+		}
+	}
+	return st.Cmd
+}
+
+func drop(fresh map[string]tempDir, names []string) {
+	for _, name := range names {
+		delete(fresh, name)
 	}
 }
 
 func (n *tempWalk) stmt(st *syntax.Stmt, fresh map[string]tempDir) {
-	if slices.ContainsFunc(st.Redirs, func(r *syntax.Redirect) bool { return !setsNothing(r) }) {
-		n.lost = true
-	}
-	if n.lost {
-		clear(fresh)
-		return
+	for _, r := range st.Redirs {
+		n.note(effectOf(r), fresh)
 	}
 	switch cmd := st.Cmd.(type) {
 	case nil:
 	case *syntax.CallExpr:
 		n.call(cmd, fresh)
 	case *syntax.DeclClause:
-		if n.lost = !setsNothing(cmd); !n.lost {
+		if n.note(effectOf(cmd), fresh) == quiet {
 			assign(cmd.Args, fresh)
 		}
 	case *syntax.Subshell:
@@ -130,8 +124,8 @@ func (n *tempWalk) stmt(st *syntax.Stmt, fresh map[string]tempDir) {
 	case *syntax.BinaryCmd:
 		n.binary(cmd, fresh)
 	default:
-		n.lost = !setsNothing(cmd)
-		clear(fresh)
+		n.note(effectOf(cmd), fresh)
+		drop(fresh, assignedIn(cmd, nil))
 	}
 	if n.lost {
 		clear(fresh)
@@ -145,24 +139,33 @@ func (n *tempWalk) binary(cmd *syntax.BinaryCmd, fresh map[string]tempDir) {
 		n.stmt(cmd.Y, fresh)
 	case cmd.Op == syntax.OrStmt && end != nil && len(end.Args) > 0 && slices.Contains([]string{"exit", "return"}, end.Args[0].Lit()):
 		n.stmt(cmd.X, fresh)
-	case cmd.Op == syntax.Pipe:
-		after := maps.Clone(fresh)
-		n.stmt(cmd.X, after)
-		n.stmt(cmd.Y, after)
-		if !maps.Equal(after, fresh) {
-			clear(fresh)
-		}
-	default:
-		n.lost = !setsNothing(cmd)
+	case cmd.Op == syntax.OrStmt:
+		n.note(effectOf(cmd), fresh)
+		drop(fresh, assignedIn(cmd, nil))
+	default: // both sides begin at the same time, and zsh runs the last one itself
+		x, y := maps.Clone(fresh), maps.Clone(fresh)
+		n.stmt(cmd.X, x)
+		n.stmt(cmd.Y, y)
+		n.note(effectOf(cmd.Y), fresh)
+		drop(fresh, assignedIn(cmd.Y, nil))
+	}
+}
+
+// note takes the value of all variables for unknown when a command may have set any.
+func (n *tempWalk) note(e effect, fresh map[string]tempDir) effect {
+	if e != quiet {
 		clear(fresh)
 	}
+	n.lost = n.lost || e == later
+	return e
 }
 
 // call notes where a cd goes, and what call assigns to the variables in fresh.
 func (n *tempWalk) call(call *syntax.CallExpr, fresh map[string]tempDir) {
-	if n.lost = !setsNothing(call); n.lost {
+	if n.note(effectOf(call), fresh) != quiet {
 		return
 	}
+	drop(fresh, namesSet(call))
 	if len(call.Args) == 0 {
 		assign(call.Assigns, fresh)
 		return
@@ -201,104 +204,6 @@ func assign(assigns []*syntax.Assign, fresh map[string]tempDir) {
 			fresh[as.Name.Value] = tempDir{below}
 		}
 	}
-}
-
-// setsNothing reports whether node, run by zsh, bash or sh, gives no variable a value but
-// by an assignment that is seen, and arranges for nothing that would do so later. What a
-// subshell does stays there.
-func setsNothing(node syntax.Node) (ok bool) {
-	ok = true
-	syntax.Walk(node, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.CmdSubst, *syntax.Subshell, *syntax.ProcSubst:
-			return false
-		case *syntax.FuncDecl, *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.LetClause, *syntax.CStyleLoop, *syntax.CoprocClause:
-			ok = false // arithmetic assigns, also with the text that a variable holds
-		case *syntax.BinaryTest:
-			ok = ok && !slices.Contains([]syntax.BinTestOperator{syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr}, n.Op)
-		case *syntax.UnaryTest:
-			ok = ok && n.Op != syntax.TsVarSet && n.Op != syntax.TsRefVar
-		case *syntax.DeclClause:
-			ok = ok && n.Variant.Value == "export" && !slices.ContainsFunc(n.Args, func(as *syntax.Assign) bool { return as.Name == nil })
-		case *syntax.Assign:
-			ok = ok && n.Index == nil && (n.Name == nil || !ownVars[n.Name.Value])
-		case *syntax.WordIter:
-			ok = ok && !ownVars[n.Name.Value]
-		case *syntax.ParamExp:
-			ok = ok && n.Index == nil && n.Slice == nil && !n.Excl && (n.Exp == nil || n.Exp.Op != syntax.AssignUnset && n.Exp.Op != syntax.AssignUnsetOrNull)
-		case *syntax.Redirect:
-			ok = ok && (n.N == nil || strings.Trim(n.N.Value, "0123456789") == "") // {fd}> sets fd
-		case *syntax.CallExpr:
-			ok = ok && callSetsNothing(n)
-		}
-		return ok
-	})
-	return ok
-}
-
-// words is the set of the words in s.
-func words(s string) map[string]bool {
-	set := map[string]bool{}
-	for w := range strings.FieldsSeq(s) {
-		set[w] = true
-	}
-	return set
-}
-
-// ownVars are variables that the shells give a value or a meaning themselves.
-var ownVars = words(`_ argv status pipestatus path PATH fpath FPATH cdpath CDPATH manpath MANPATH mailpath MAILPATH module_path MODULE_PATH
-	fignore FIGNORE psvar PSVAR prompt PROMPT IFS PWD OLDPWD HOME TMPDIR TMPPREFIX SECONDS RANDOM SRANDOM LINENO EPOCHSECONDS EPOCHREALTIME
-	BASH BASHPID BASHOPTS SHELLOPTS BASH_ENV BASH_ARGV0 BASH_COMMAND BASH_SUBSHELL BASH_LINENO BASH_REMATCH BASH_COMPAT ENV COLUMNS LINES
-	HISTCMD HISTSIZE SAVEHIST HISTCHARS histchars DIRSTACK DIRSTACKSIZE dirstack FUNCNAME FUNCNEST GROUPS PIPESTATUS SHLVL UID EUID GID EGID
-	PPID USERNAME OPTIND OPTARG OPTERR ERRNO KEYTIMEOUT LISTMAX LOGCHECK MAILCHECK TTYIDLE TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT ZSH_SUBSHELL
-	REPORTTIME REPORTMEMORY MATCH MBEGIN MEND match mbegin mend REPLY reply options commands functions aliases galiases saliases parameters
-	signals widgets builtins modules nameddirs userdirs NULLCMD READNULLCMD ZDOTDIR`)
-
-// quietBuiltins are the builtins that set no variable, and ownBuiltins the others of zsh,
-// bash and dash. Any other command runs in a process of its own.
-var (
-	quietBuiltins = words(": bg break cd continue dirs echo exit false fg jobs kill pwd return times true type ulimit umask whence where which [ printf set test trap wait")
-	ownBuiltins   = words(`. alias autoload bind bindkey builtin bye caller chdir command compadd compgen complete compopt compset declare disable
-		disown echotc echoti emulate enable eval exec export fc float functions getcap getln getopts hash help history integer let limit local
-		log logout mapfile nocorrect noglob popd print private pushd pushln read readarray readonly rehash sched setcap setopt shift shopt source
-		strftime suspend sysopen sysread sysseek syswrite syserror ttyctl typeset unalias unfunction unhash unlimit unset unsetopt vared zcompile
-		zformat zftp zle zmodload zparseopts zprof zpty zregexparse zselect zsocket zstat zstyle zsystem ztcp -`)
-	quietOptions = words("-e -eu -eux -euo -euxo -ex -exo -eo -u -ux -uo -x -xe -o pipefail errexit nounset xtrace +e +u +x")
-	quietTests   = words("-d -e -f -h -L -n -r -s -w -x -z")
-)
-
-func callSetsNothing(call *syntax.CallExpr) bool {
-	if len(call.Args) == 0 {
-		return true
-	}
-	name, ok := literalText(call.Args[0])
-	switch {
-	case !ok:
-		return runsAFile(call.Args)
-	case ownBuiltins[name], len(call.Assigns) > 0 && quietBuiltins[name]: // to sh, "x=1 :" goes on being so
-		return false
-	}
-	args := make([]string, 0, len(call.Args))
-	for _, w := range call.Args[1:] {
-		text, _ := literalText(w)
-		args = append(args, text)
-	}
-	option := func(allowed map[string]bool) func(string) bool {
-		return func(a string) bool { return strings.HasPrefix(a, "-") && !allowed[a] }
-	}
-	switch name {
-	case "trap":
-		return len(args) == 2 && args[1] == "EXIT"
-	case "set":
-		return !slices.ContainsFunc(args, func(a string) bool { return !quietOptions[a] })
-	case "printf":
-		return len(args) > 0 && args[0] != "" && args[0][0] != '-' // -v names a variable
-	case "test", "[":
-		return !slices.ContainsFunc(args, option(quietTests)) // -eq and the like are arithmetic
-	case "wait":
-		return !slices.ContainsFunc(args, option(nil))
-	}
-	return true
 }
 
 // plainVar is the variable that parts stand for and nothing else, or "".

@@ -43,6 +43,7 @@ type pathChecker struct {
 	pwdSet bool
 	// tmpSet is set when the command may give TMPDIR another value or none.
 	tmpSet bool
+	links  []string // what linksOf found
 	// searched is set when the command may set CDPATH, which zsh searches for
 	// a cd target before it takes it for a directory here.
 	searched bool
@@ -71,13 +72,15 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 	if depth == 0 {
 		c.newDirs = findNewDirs(prog)
 	}
+	c.links = append(c.links, linksOf(prog)...)
 	for range 2 { // a function body may run after a later cd
 		syntax.Walk(prog, func(node syntax.Node) bool {
+			for _, name := range namesSet(node) {
+				c.assigned(name)
+			}
 			switch n := node.(type) {
-			case *syntax.Assign:
-				if n.Name != nil {
-					c.assigned(n.Name.Value)
-				}
+			case *syntax.DeclClause:
+				c.declared(n)
 			case *syntax.ExtGlob:
 				// The D qualifier of "*(D)" matches dot files too.
 				c.dots = c.dots || n.Pattern != nil && strings.Contains(n.Pattern.Value, "D")
@@ -88,15 +91,69 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 					}
 				}
 			case *syntax.CallExpr:
-				c.tmpSet = c.tmpSet || !callSetsNothing(n) && slices.ContainsFunc(n.Args, func(w *syntax.Word) bool {
-					text, _ := literalText(w)
-					return strings.Contains(text, "TMPDIR")
-				})
+				if setsByName(n) {
+					c.pwdSet, c.tmpSet = true, true
+				}
 				c.followCall(n)
 			}
 			return true
 		})
 	}
+}
+
+// declared notes what "export "$x"" and "local PWD" may do to the places.
+func (c *pathChecker) declared(decl *syntax.DeclClause) {
+	for _, as := range decl.Args {
+		switch text, ok := "", true; {
+		case as.Name != nil && decl.Variant.Value != "export":
+			c.assigned(as.Name.Value)
+		case as.Name == nil && as.Value != nil:
+			text, ok = literalText(as.Value)
+			if name, _, given := strings.Cut(text, "="); given {
+				c.assigned(name)
+			}
+			if !ok {
+				c.pwdSet, c.tmpSet = true, true
+			}
+		}
+	}
+}
+
+// setsByName reports whether call gives a variable a value whose name cannot be read, as
+// in "read $n".
+func setsByName(call *syntax.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	name, _ := literalText(call.Args[0])
+	return namingBuiltins[name] && slices.ContainsFunc(call.Args[1:], func(w *syntax.Word) bool { _, ok := literalText(w); return !ok })
+}
+
+// linksOf are the names that the command gives to symbolic links. A cd through one goes
+// somewhere else than its path says.
+func linksOf(prog *syntax.File) (names []string) {
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 2 || call.Args[0].Lit() != "ln" {
+			return true
+		}
+		for _, w := range call.Args[1:] {
+			if text, ok := literalText(w); !ok {
+				names = append(names, "") // any
+			} else if !strings.HasPrefix(text, "-") {
+				names = append(names, filepath.Base(text))
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// throughLink reports whether target may lead through a link that the command makes.
+func (c *pathChecker) throughLink(target string) bool {
+	return slices.ContainsFunc(c.links, func(link string) bool {
+		return link == "" || slices.Contains(strings.Split(target, "/"), link)
+	})
 }
 
 // assigned notes that the command gives the variable name a value.
@@ -142,10 +199,11 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 		}
 		return
 	}
+	c.lost = c.lost || blockCd(words.known)
 	for _, view := range ruleViews(words.known) {
 		if chdirCmds[normCmd(view[0])] {
 			target, ok := cdTarget(view)
-			c.lost = c.lost || c.searched || !ok || words.inexact()
+			c.lost = c.lost || c.searched || !ok || words.inexact() || c.throughLink(target)
 			c.enter(target)
 		}
 	}

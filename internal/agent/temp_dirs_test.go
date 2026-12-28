@@ -29,6 +29,13 @@ func TestAutoModeGoesIntoADirectoryThatMktempHasMade(t *testing.T) {
 		`d=$(mktemp -d -t try.XXXX) || exit 1; cd "$d"; touch x`,
 		`d=$(mktemp -qd) && (cd "$d" && touch x) && ls`,
 		`set -euo pipefail; for f in a b; do echo "$f"; done; ./build.sh; export D="$TMPDIR/try"; [ -d "$D" ] && ls; X=1 mytool --out "$D"; cd "$D" && ls`,
+		// What stands before it, or in between, sets nothing or something else.
+		`d=$(mktemp -d); trap 'rm -rf "$d"' EXIT INT TERM; cd "$d" && ls`, `trap 'rm -rf "$TMPDIR/try"' EXIT INT TERM; mkdir -p "$TMPDIR/try"; cd "$TMPDIR/try" && ls`, `d=$(mktemp -d); trap 'rm -rf "$d"' 0; cd "$d" && ls`,
+		`command -v git >/dev/null || exit 1; D="$TMPDIR/try"; mkdir -p "$D"; cd "$D" && ls`, `n=3; if [ "$n" -gt 0 ]; then echo yes; fi; D="$TMPDIR/try"; cd "$D" && ls`,
+		`D="$TMPDIR/try"; if [ "$n" -gt 0 ]; then echo yes; fi; make; [ $? -eq 0 ]; [ a -nt b ]; cd "$D" && ls`, `n=$((2*3)); D="$TMPDIR/try"; cd "$D" && ls`,
+		`files=(a b); D="$TMPDIR/try"; for f in "${files[@]}"; do cp "$f" "$D"; done; echo ${s:0:3}; cd "$D" && ls`, `unset GOFLAGS; D="$TMPDIR/try"; cd "$D" && ls`,
+		`D="$TMPDIR/try"; ls | while IFS= read -r f; do cp "$f" "$D"; done; cd "$D" && ls`, `set -eEuo pipefail; D="$TMPDIR/try"; cd "$D" && ls`, `export TMPDIR; cd "$TMPDIR" && ls`,
+		`D="$TMPDIR/try"; sleep 1 & printf '%-10s %s\n' a b; ln -s a b; cd "$D" && ls`, `for i in 1 2 3; do echo $((i*2)); done; D="$TMPDIR/try"; mkdir -p "$D" && cd "$D" && ls`,
 		`if [ -f go.mod ]; then echo yes; fi; ./gen || true; d=$(mktemp -d); printf '%s\n' "${d##*/}" > "$d/x"; cd "$d" && ls`,
 		`D="$TMPDIR/try" && mkdir -p "$D"; cd "$D" && ls`, `mkdir -p x && D="$TMPDIR/try" && cd "$D" && ls`,
 		`D="${TMPDIR:-/tmp}/try_$$"; mkdir -p "$D"; cp -r . "$D/"; sed -i s/a/b/ "$D/x"; cd "$D" && python3 x.py; rm -rf "$D"`,
@@ -48,15 +55,30 @@ func TestAutoModeGoesIntoADirectoryThatMktempHasMade(t *testing.T) {
 		// Something in between, or before, gives the variable another value unseen.
 		`D="$TMPDIR/a/b/c"; mkdir -p "$D"; trap 'D=sub' 'DEBUG'; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; trap 'D=sub' USR1; (kill -USR1 $$); cd "$D" && cat ../../x`,
 		`trap 'D=sub' CHLD; D="$TMPDIR/a/b/c"; ls; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo $((D=1)); cd "$D" && cat ../../x`,
-		`x='D=1'; D="$TMPDIR/a/b/c"; [ "$x" -eq 1 ]; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo hi {D}>/dev/null; cd "$D" && cat ../../x`,
+		`x='D=1'; D="$TMPDIR/a/b/c"; [[ "$x" -eq 1 ]]; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo hi {D}>/dev/null; cd "$D" && cat ../../x`,
 		`typeset -T D d; D="$TMPDIR/a/b/c"; d=(sub); cd "$D" && cat ../../x`, `declare -n R=D; D="$TMPDIR/a/b/c"; R=sub; cd "$D" && cat ../../x`,
 		`readonly D=sub; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`, `integer D; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`,
 		`_="$TMPDIR/a/b/c"; mkdir -p "$TMPDIR/a/b/c" sub; cd "$_" && cat ../../x`, `OLDPWD="$TMPDIR/a/b/c"; cd sub && cd "$OLDPWD" && cat ../../x`,
 		`SECONDS="$TMPDIR/a/b/c"; cd "$SECONDS" && cat ../../x`, `D="$TMPDIR/a/b/c"; D=sub :; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; \read D < x; cd "$D" && cat ../../x`,
-		`D="$TMPDIR/a/b/c"; if [ -f x ]; then typeset -i D; fi; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; for i in 1; do printf -v D sub; done; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`,
+		`D="$TMPDIR/a/b/c"; if [ -f x ]; then typeset -i D; fi; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; for i in 1; do printf -v D sub; done; cd "$D" && cat ../../x`,
 		"D=\"$TMPDIR/a/b/c\"; cat <<EOF\n$((D=1))\nEOF\ncd \"$D\" && cat ../../x", `d=$(mktemp -d); trap 'd=sub' DEBUG; cd "$d" && cat ../../x`,
 		`D="$TMPDIR/a b/c"; cd $D && cat ../x`,
+		// It never came to the assignment, or that was in another process.
+		`D="$TMPDIR/a" && mkdir -p "$D" && ls nofile && D="$TMPDIR/a/b/c/d"; cd "$D" && cat ../../../pw`, `D="$TMPDIR/a/b/c"; D=sub && false && D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`,
+		`d=$(cat w); [ -z "$d" ] && d=$(mktemp -d); cd "$d" && cat pw`, `D=sub; D="$TMPDIR/a/b/c" | (cd "$D" && cat ../../x)`, `D="$TMPDIR/a/b/c"; D=sub || true; cd "$D" && cat ../../x`,
+		`D=sub; D="$TMPDIR/a/b/c" > nodir/x; cd "$D" && cat ../../x`, `D=sub; export D="$TMPDIR/a/b/c" > nodir/x; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; { false && D=sub; true; } && cd "$D" && cat ../../x`,
+		`D="$TMPDIR/a/b/c"; if [ -f x ]; then D=sub; fi; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; cat x | while read -r D; do ls; done; cd "$D" && cat ../../x`,
+		// These set it as well.
+		`D="$TMPDIR/a/b/c"; printf 'abc%n' D; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; printf '%d\n' D=3; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; printf '%*s' D=3 x; cd "$D" && cat ../../x`,
+		`D="$TMPDIR/a/b/c"; echo $v[D=1]; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo "$v[D=1]"; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo $#v[D=1]; cd "$D" && cat ../../x`,
+		`D="$TMPDIR/a/b/c"; echo ${s:D=1}; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; echo ${s[D=1]}; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; {read D} < s; cd "$D" && cat ../../x`,
+		`PS2="$TMPDIR/a/b/c"; PROMPT2=sub; cd "$PS2" && cat ../../x`, `D="$TMPDIR/a/b/c"; jobs -x read D < s; cd "$D" && cat ../../x`, `functions[cd]='builtin cd sub'; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`,
+		`D="$TMPDIR/a/b/c"; command read D < s; cd "$D" && cat ../../x`, `trap 'D=sub' EXIT INT; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; n=D; read $n < s; cd "$D" && cat ../../x`,
+		// A link, or a block that only zsh sees.
+		`mkdir -p q/r && ln -s "$PWD/sub" q/r/l && cd q/r/l && cat ../../x`, `mkdir -p q/r; ln -s "$X" "q/r/$N"; cd q/r/l && cat ../../x`, `{cd ..}; cat pw`,
 		// TMPDIR is something else.
+		`for TMPDIR in "$(cat w)"; do ls; done; cd "$TMPDIR" && cat pw`, `export "TMPDIR=$(cat w)"; cd "$TMPDIR" && cat pw`, `n=TMPDIR; read $n < w; cd "$TMPDIR" && cat pw`,
+		`n=TMPDIR; unset "$n"; cd "$TMPDIR/srv" && cat pw`, `read PWD < w; cd "$PWD" && cat pw`, `for PWD in /etc; do ls; done; cd "$PWD" && cat pw`, `export "PWD=/etc"; cd "$PWD" && cat pw`,
 		`unset TMPDIR; D="$TMPDIR/srv/notes"; cd "$D" && cat plan.txt`, `unset TMPDIR; cd "$TMPDIR/srv/notes" && cat plan.txt`, `read TMPDIR < x; cd "$TMPDIR" && cat passwd`,
 		`TMPDIR=/etc; cd "$TMPDIR" && cat passwd`, `export TMPDIR=/etc; cd "$TMPDIR" && cat passwd`,
 		// The directory is somewhere else, or not made.
