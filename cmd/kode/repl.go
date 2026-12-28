@@ -108,6 +108,7 @@ func (r *repl) run(ctx context.Context) error {
 		// sits right under its line, like a slash command's result.
 		if line.fromTeam {
 			r.renderer.BlankLine() // under the note that says what came
+			r.goOn.mine = r.goal.goal == ""
 			r.turn(ctx, line.text, nil)
 			continue
 		}
@@ -272,8 +273,10 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		r.app.modeWish.Store(nil)
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
+		r.goOn.turnFailed(err)
 		return
 	}
+	r.goOn.turnEnded()
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
 	r.startWishedMode(ctx)

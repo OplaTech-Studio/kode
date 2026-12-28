@@ -164,7 +164,8 @@ type app struct {
 	taskEnded    atomic.Bool            // a task in the background ended by itself, see backgroundWake
 	wake         *backgroundWake        // nil without a session that can be woken
 	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
-	goalWaits    atomic.Bool            // a /goal goes on after a turn that broke off
+	goalWaits    atomic.Bool            // a turn that broke off goes on later, see goalLoop and goOn
+	teamworkOver func()                 // a /goal that waits for the run goes on
 	nextCommand  atomic.Pointer[string] // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()

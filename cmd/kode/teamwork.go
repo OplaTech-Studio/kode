@@ -296,6 +296,9 @@ func (t *teamworkUI) ended(run *teamworkRun, st teamwork.Status, err error) {
 	}
 	t.mu.Unlock()
 	defer t.app.background.teamsChanged(fmt.Sprintf("teamwork %s is %s", run.id, cmp.Or(string(st.State), "stopped")))
+	if t.app.teamworkOver != nil {
+		defer t.app.teamworkOver()
+	}
 	switch {
 	case t.ctx.Err() != nil: // kode ends
 		return

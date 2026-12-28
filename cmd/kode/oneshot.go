@@ -66,6 +66,7 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 	// cannot be taken back when an answer breaks off and is asked for again.
 	var step strings.Builder
 	var told sync.Once
+	ctx = llm.WithQuotaWait(ctx, run.instance.autoMode)
 	ctx = llm.WithRetryNotice(ctx, func(attempt, _ int, _ time.Duration, err error) {
 		step.Reset()
 		if attempt == 0 {

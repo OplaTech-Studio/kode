@@ -47,6 +47,7 @@ type repl struct {
 	changes   *changesUI
 	loopCmd   *promptLoop
 	goal      *goalLoop
+	goOn      *goOn
 	rewind    *rewindUI
 	suggest   *suggester
 	learn     *learner
@@ -321,7 +322,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if err := instance.attachTools(ctx, r.prompter, r.activity); err != nil {
 		return err
 	}
-	instance.wake = newBackgroundWake(instance.backgroundNews)
+	instance.wake = newBackgroundWake(instance.backgroundNews, instance.taskEnded.Load, instance.notice)
 	instance.footerChanged = r.editor.RefreshFooter
 	if instance.Tools != nil {
 		instance.Tools.SetOnBackgroundChange(func() {
@@ -364,10 +365,12 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.changes = newChangesUI(r.artifacts)
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
 	r.goal = newGoalLoop(r)
+	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: goalRetries, say: r.goal.say}
+	instance.teamworkOver = r.goal.wake
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm(), instance.wake, r.goal}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+		sources: append([]wakeSource{instance.swarm(), instance.wake, r.goal, r.goOn}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver

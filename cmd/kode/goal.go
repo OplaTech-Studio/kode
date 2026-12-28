@@ -59,6 +59,7 @@ type goalLoop struct {
 	next        string    // what the next turn begins with
 	due         time.Time // when the next turn may begin, after one that broke off
 	failed      int       // turns in a row that broke off
+	beside      bool      // it waits for agents beside the conversation
 	retries     []time.Duration
 }
 
@@ -177,7 +178,13 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goalLoop) Take() (sentLine, bool) {
-	if g.goal == "" || g.movedOn() || g.next == "" || time.Now().Before(g.due) {
+	if g.goal == "" || g.movedOn() {
+		return sentLine{}, false
+	}
+	if tasks, _ := g.app.atWork(); g.next == "" && g.beside && len(tasks) == 0 {
+		g.next = "This is from kode, not a message from the user. What you left at work is over. Look at what came of it, and go on with the goal."
+	}
+	if g.next == "" || time.Now().Before(g.due) {
 		return sentLine{}, false
 	}
 	text := g.next
@@ -236,13 +243,14 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	g.turns++
-	g.next, g.failed, g.due = "", 0, time.Time{} // what broke off before is over
+	g.next, g.failed, g.due, g.beside = "", 0, time.Time{}, false // what broke off before is over
 	g.app.goalWaits.Store(false)
 	tasks, commands := g.app.atWork()
 	if len(tasks)+len(commands) > 0 {
 		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
 	}
 	if len(tasks) > 0 && g.turns < g.most {
+		g.beside = true
 		return
 	}
 	why, next := g.look(ctx, outcome)
@@ -408,7 +416,7 @@ func (g *goalLoop) end(how string) string {
 			later = " · /goal resume goes on with it"
 		}
 	}
-	g.goal, g.next, g.failed, g.due = "", "", 0, time.Time{}
+	g.goal, g.next, g.failed, g.due, g.beside = "", "", 0, time.Time{}, false
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goalWaits.Store(false)
