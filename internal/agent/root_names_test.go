@@ -24,10 +24,31 @@ func TestNamesInRoot(t *testing.T) {
 		"cd sub && mkdir -p out; echo x > a.txt":             {},
 		"eval \"$X\"; mkdir -p out":                          {},
 		"if [ ! -e a.txt ]; then echo x > a.txt; fi":         {},
-		"[ -d out ] || mkdir -p out; echo x > a.txt":         {nil, {"a.txt"}},
-		"mkdir -p out || cd /; echo x > a.txt":               {{"out"}, nil},
-		"(cd sub && echo x > a.txt)":                         {},
-		"echo 'unterminated":                                 {},
+		"[ -d out ] || mkdir -p out; echo x > a.txt":         {},
+		// What is there too early changes what a command does.
+		"[ ! -f data.json ] && curl -s u > data.json":            {},
+		"[ -f .env ] || cp .env.example .env; echo A=1 >> .env":  {},
+		"go vet ./... && cat > util.go <<EOF\npackage x\nEOF":    {},
+		"test -d dist && exit 0; mkdir -p dist && npm run build": {},
+		"cat *.md > all.md":                                        {},
+		"echo \"$(ls)\" > list.txt":                                {},
+		"echo $(ls) x; echo y > a.txt":                             {},
+		"set -C; echo x > a.txt":                                   {},
+		"umask 077; echo x > key.pem":                              {},
+		"python3 -m http.server > web.log & curl -s u > page.html": {nil, {"web.log"}},
+		// Or it is left behind when the command does not come to it.
+		"test -f go.mod && echo yes > flag.txt; echo done": {},
+		"cat missing.txt && echo x > a.txt":                {},
+		"sort < missing.txt > a.txt":                       {},
+		"f() { echo x; } > a.txt":                          {},
+		// A mode is for what mkdir makes itself.
+		"mkdir -p -m 700 .secrets": {},
+		"mkdir -pm 700 .secrets":   {},
+		"cd /w/app && set -e && mkdir -p out && cat > a.py <<'EOF'\nx = '$(ls) *'\nEOF\npython3 a.py > a.log": {{"out"}, {"a.py", "a.log"}},
+		"mkdir -p out || cd /; echo x > a.txt":       {{"out"}, nil},
+		"grep x a | sort -u > b.txt; echo x > c.txt": {nil, {"b.txt"}},
+		"(cd sub && echo x > a.txt)":                 {},
+		"echo 'unterminated":                         {},
 	} {
 		dirs, files := agent.NamesInRoot(cmd, "/w/app")
 		if !slices.Equal(dirs, want[0]) || !slices.Equal(files, want[1]) {

@@ -285,9 +285,8 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 
 	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
 	closedRoot := policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
-	var made []string
 	if closedRoot {
-		made = t.state.makeInRoot(cmdStr)
+		t.state.makeInRoot(cmdStr)
 	}
 
 	if args.RunInBackground {
@@ -305,9 +304,6 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	before := t.state.shownFiles(cmdStr)
 	rewritten := t.state.rewritten(ac, cmdStr)
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
-	if out.IsError {
-		t.state.removeEmpty(made)
-	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}

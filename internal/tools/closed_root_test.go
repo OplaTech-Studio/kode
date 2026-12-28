@@ -36,7 +36,8 @@ func TestACommandMakesWhatItNamesInAClosedRoot(t *testing.T) {
 		after        string
 	}{
 		"a folder and a file":         {"closed", "mkdir -p out && go version > log.txt", 0, "log.txt out", "log.txt out"},
-		"a failed command":            {"closed", "go version && echo x > log.txt", 1, "log.txt", ""},
+		"behind what may fail":        {"closed", "go version && echo x > log.txt", 1, "", ""},
+		"a failed command":            {"closed", "go version > log.txt", 1, "log.txt", "log.txt"},
 		"a system without the gap":    {"", "mkdir -p out && go version > log.txt", 0, "", ""},
 		"a file that is there stays":  {"closed", "go version > old.txt", 1, "old.txt", "old.txt"},
 		"a command that is not asked": {"closed", "ls", 0, "", ""},

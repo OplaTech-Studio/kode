@@ -16,7 +16,7 @@ const closedRootKey = "\x00root"
 // closedRootNote comes with the first command and with each that failed for this reason.
 // A model that did not know wrote a program of 700 lines twice.
 const closedRootNote = "[On this system the programs that you run cannot create anything directly in the root of the project, only below the directories that are there; " +
-	"\"mkdir -p\" and \">\" can. Make what else has to be there with write_file first, such as node_modules/.keep or an empty go.sum.]"
+	"\"mkdir -p\" and \">\" can at the start of a command. Make what else has to be there with write_file first, such as node_modules/.keep or an empty go.sum.]"
 
 // firstTime reports whether the agent of ctx has not been told yet what key stands for.
 func firstTime(ctx context.Context, key string) bool {
@@ -25,26 +25,16 @@ func firstTime(ctx context.Context, key string) bool {
 }
 
 // makeInRoot makes the directories and the files that command, which has been allowed,
-// is about to make directly in the root of the project, and returns the files it made.
-func (s *sharedFSState) makeInRoot(command string) (made []string) {
+// is about to make directly in the root of the project.
+func (s *sharedFSState) makeInRoot(command string) {
 	dirs, files := agent.NamesInRoot(command, s.ws.WorktreeRoot)
 	for _, name := range dirs {
 		_ = s.wsRoot.Mkdir(name, 0o755) // when it fails, the command does too and says why
 	}
 	for _, name := range files {
 		f, err := s.wsRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil && f.Close() == nil {
-			made = append(made, name)
-		}
-	}
-	return made
-}
-
-// removeEmpty takes away the files of makeInRoot that a failed command did not get to.
-func (s *sharedFSState) removeEmpty(made []string) {
-	for _, name := range made {
-		if info, err := s.wsRoot.Lstat(name); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
-			_ = s.wsRoot.Remove(name)
+		if err == nil {
+			_ = f.Close()
 		}
 	}
 }
