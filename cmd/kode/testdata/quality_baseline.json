@@ -281,7 +281,7 @@
     {
       "rule": "cognitive",
       "key": "internal/config:TestResolveWorkspace",
-      "value": 83,
+      "value": 81,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -701,7 +701,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/config:TestResolveWorkspace",
-      "value": 42,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -981,7 +981,7 @@
     {
       "rule": "func-lines",
       "key": "internal/config:TestResolveWorkspace",
-      "value": 205,
+      "value": 202,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -30,8 +30,8 @@ type pathChecker struct {
 	allowReadDirs []string
 	skillDirOf    func(p string) string
 	packageDirs   []string
-	tmp           *pathguard.Guard // project tmp dir; nil while it does not exist
-	tmpDir        string           // what $TMPDIR is for a command
+	tmp           []*pathguard.Guard // the two tmp dirs of the project, once they exist
+	tmpDir        string             // what $TMPDIR is for a command
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
@@ -363,9 +363,10 @@ func newPathChecker(a *Authorizer) *pathChecker {
 			c.added = append(c.added, g)
 		}
 	}
-	if a.projectTmp != "" {
-		if t, err := pathguard.New(a.projectTmp, ""); err == nil {
-			c.tmp, c.tmpDir = t, filepath.Join(a.projectTmp, "sandbox")
+	c.tmpDir = a.sandboxTmp
+	for _, dir := range []string{a.projectTmp, a.sandboxTmp} {
+		if t, err := pathguard.New(dir, ""); dir != "" && err == nil {
+			c.tmp = append(c.tmp, t)
 		}
 	}
 	return c
@@ -431,15 +432,14 @@ func (c *pathChecker) inside(p string) bool {
 	if c.passes(p, (*pathguard.Guard).CheckRead) {
 		return true
 	}
-	if c.tmp == nil {
+	if len(c.tmp) == 0 {
 		return false
 	}
 	loc, err := c.guard.Locate(p)
-	if err != nil {
-		return false
-	}
-	t, err := c.tmp.Locate(loc.Abs)
-	return err == nil && t.InWorktree
+	return err == nil && slices.ContainsFunc(c.tmp, func(tmp *pathguard.Guard) bool {
+		t, err := tmp.Locate(loc.Abs)
+		return err == nil && t.InWorktree
+	})
 }
 
 // passes reports whether check lets p through for the worktree or, when it

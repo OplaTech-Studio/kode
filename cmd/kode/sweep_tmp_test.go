@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,7 +72,10 @@ func TestTheGoCacheHasALimit(t *testing.T) {
 	now := time.Now()
 	home := t.TempDir()
 	put := func(project string, ages map[string]time.Duration) (dir string) {
-		dir = filepath.Join(home, "projects", project, "tmp", "sandbox", "go-build")
+		dir = filepath.Join(home, "t", project, "s", "go-build")
+		if before, ok := strings.CutPrefix(project, "before-"); ok { // where it was in earlier versions
+			dir = filepath.Join(home, "projects", before, "tmp", "sandbox", "go-build")
+		}
 		for name, age := range ages {
 			path := filepath.Join(dir, name[:2], name)
 			if name == "trim.txt" {
@@ -113,13 +117,18 @@ func TestTheGoCacheHasALimit(t *testing.T) {
 
 	abandoned := put("abandoned", map[string]time.Duration{"aa-x": 20 * day, "trim.txt": 20 * day})
 	resting := put("resting", map[string]time.Duration{"aa-x": 9 * day, "trim.txt": 9 * day})
+	moved := put("before-busy", map[string]time.Duration{"aa-x": day, "bb-now": time.Minute})
+	old := put("before-abandoned", map[string]time.Duration{"aa-x": 20 * day, "trim.txt": 20 * day})
 	a := &app{Workspace: config.WorkspacePaths{
-		ProjectStateDir: filepath.Join(home, "projects", "busy"), TmpDir: filepath.Join(home, "projects", "busy", "tmp", "logs"),
-		SandboxTmpDir: filepath.Join(home, "projects", "busy", "tmp", "sandbox"),
+		HomeDir: home, ProjectStateDir: filepath.Join(home, "projects", "busy"), TmpDir: filepath.Join(home, "projects", "busy", "tmp", "logs"),
+		SandboxTmpDir: filepath.Join(home, "t", "busy", "s"),
 	}}
 	a.sweep(now)
 	if got, rests := left(abandoned), left(resting); len(got) != 0 || len(rests) != 1 {
 		t.Errorf("abandoned: %q, resting: %q", got, rests)
+	}
+	if got, gone := left(moved), left(old); !slices.Equal(got, []string{"bb-now"}) || len(gone) != 0 {
+		t.Errorf("of the place in earlier versions %q and %q are left", got, gone)
 	}
 }
 

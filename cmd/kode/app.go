@@ -292,6 +292,7 @@ func newApp(opts cliOptions) (*app, error) {
 	selfExe, _ := os.Executable()
 	sbStatus := sandbox.Detect(selfExe)
 
+	_ = os.MkdirAll(ws.SandboxTmpDir, 0o700) // a command names it before the sandbox makes it
 	authorizer, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
@@ -299,6 +300,7 @@ func newApp(opts cliOptions) (*app, error) {
 		HomeKodeDir:         ws.HomeDir,
 		PackageDirs:         config.PackageDirs(ws.UserHomeDir),
 		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxTmpDir:       ws.SandboxTmpDir,
 		SandboxAvailable:    sbStatus.Available,
 		GlobalConfigPath:    filepath.Join(ws.HomeDir, "config.yaml"),
 		RepoRules:           cfg.RepoPermissions,

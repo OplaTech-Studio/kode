@@ -133,6 +133,7 @@ func setupTestSuiteEnv(t *testing.T, mode string) *testSuiteEnv {
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxTmpDir:       ws.SandboxTmpDir,
 		SandboxAvailable:    true,
 	})
 	if err != nil {
@@ -1030,6 +1031,7 @@ func TestKodeHomeBlockedEvenWhenWorkspaceIsUserHomeAndPlanBlocksEdits(t *testing
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxTmpDir:       ws.SandboxTmpDir,
 	})
 	if err != nil {
 		t.Fatal(err)

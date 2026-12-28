@@ -140,6 +140,7 @@ func deniedKeyEnv(t *testing.T, hooks config.HooksConfig) (env *testSuiteEnv, ke
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, AddedDirs: env.ws.AddedDirs, HomeKodeDir: env.ws.HomeDir,
 		PermissionsFilePath: env.ws.PermissionsFilePath, SandboxAvailable: true,
+		SandboxTmpDir: env.ws.SandboxTmpDir,
 	})
 	if err != nil {
 		t.Fatal(err)

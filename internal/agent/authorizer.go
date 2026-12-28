@@ -92,6 +92,7 @@ type AuthorizerOptions struct {
 	// a command read (config.PackageDirs).
 	PackageDirs         []string
 	PermissionsFilePath string
+	SandboxTmpDir       string // config.WorkspacePaths.SandboxTmpDir
 	SandboxAvailable    bool
 	Shell               string // what runs the commands; "" is procgroup.DefaultShell
 	// GlobalConfigPath is ~/.kode/config.yaml, where /permissions saves rules
@@ -120,7 +121,8 @@ type Authorizer struct {
 	homeKodeDir      string
 	userHome         string // what "~" and $HOME expand to
 	packageDirs      []string
-	projectTmp       string // ~/.kode/projects/<id>/tmp, the sandbox's TMPDIR
+	projectTmp       string // ~/.kode/projects/<id>/tmp, with the logs
+	sandboxTmp       string // the sandbox's TMPDIR
 	sandboxAvailable bool
 	isSubagent       bool
 	readOnly         bool
@@ -292,6 +294,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		userHome:         userHome,
 		packageDirs:      opts.PackageDirs,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
+		sandboxTmp:       absOrEmpty(opts.SandboxTmpDir),
 		sandboxAvailable: opts.SandboxAvailable,
 		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
 		session:          session,

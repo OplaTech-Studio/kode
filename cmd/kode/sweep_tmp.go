@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
@@ -49,9 +50,14 @@ func (a *app) sweep(now time.Time) {
 	sweepTmp(a.Workspace.SandboxTmpDir, tmpAge, now)
 	sweepTmp(a.Workspace.TmpDir, logAge, now)
 	trimGoCache(filepath.Join(a.Workspace.SandboxTmpDir, goCacheName), maxGoCache, now)
+	// Earlier versions had it here, and one may still run.
+	before := filepath.Join(a.Workspace.ProjectStateDir, "tmp", "sandbox")
+	sweepTmp(before, goLeftoverAge, now)
+	trimGoCache(filepath.Join(before, goCacheName), 0, now)
 	// Where nobody works any more no go command clears its cache.
-	caches, _ := filepath.Glob(filepath.Join(filepath.Dir(a.Workspace.ProjectStateDir), "*", "tmp", filepath.Base(a.Workspace.SandboxTmpDir), goCacheName))
-	for _, dir := range caches {
+	caches, _ := filepath.Glob(filepath.Join(a.Workspace.HomeDir, config.SandboxTmpRoot, "*", filepath.Base(a.Workspace.SandboxTmpDir), goCacheName))
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(a.Workspace.ProjectStateDir), "*", "tmp", "sandbox", goCacheName))
+	for _, dir := range slices.Concat(caches, old) {
 		if used, err := os.Stat(filepath.Join(dir, "trim.txt")); err == nil && now.Sub(used.ModTime()) > goCacheAge {
 			trimGoCache(dir, 0, now)
 		}

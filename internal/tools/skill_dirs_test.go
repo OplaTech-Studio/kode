@@ -44,6 +44,7 @@ func setupSkills(t *testing.T, mode string, denyPaths ...string) (env *testSuite
 	env.authorizer, err = agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, HomeKodeDir: env.ws.HomeDir,
 		PermissionsFilePath: env.ws.PermissionsFilePath, SandboxAvailable: true, Shell: "zsh",
+		SandboxTmpDir: env.ws.SandboxTmpDir,
 	})
 	if err != nil {
 		t.Fatal(err)

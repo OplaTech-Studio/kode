@@ -241,6 +241,7 @@ func TestIntegrationFlockHelperProcess(t *testing.T) {
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxTmpDir:       ws.SandboxTmpDir,
 	})
 	if err != nil {
 		t.Fatalf("NewAuthorizer: %v", err)

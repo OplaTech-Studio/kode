@@ -164,12 +164,9 @@ func TestResolveWorkspace(t *testing.T) {
 			t.Errorf("StateDBPath = %q", ws.StateDBPath)
 		}
 		// The sandbox writes only its own tmp dir; kode's logs and the task
-		// worktrees sit next to it, out of the sandbox's reach.
+		// worktrees are out of its reach.
 		if ws.TmpDir != filepath.Join(wantStateDir, "tmp", "logs") {
 			t.Errorf("TmpDir = %q", ws.TmpDir)
-		}
-		if ws.SandboxTmpDir != filepath.Join(wantStateDir, "tmp", "sandbox") {
-			t.Errorf("SandboxTmpDir = %q", ws.SandboxTmpDir)
 		}
 		if ws.WorktreesDir != filepath.Join(wantStateDir, "worktrees") {
 			t.Errorf("WorktreesDir = %q", ws.WorktreesDir)
@@ -304,4 +301,25 @@ func TestResolveWorkspace(t *testing.T) {
 			t.Errorf("expected submodule RepoID %q to differ from parent RepoID %q", subWS.RepoID, parentWS.RepoID)
 		}
 	})
+}
+
+// A unix socket has 103 bytes for its whole path, whatever the project is called.
+func TestTheTmpDirOfCommandsLeavesRoomForASocket(t *testing.T) {
+	t.Parallel()
+	home, seen := t.TempDir(), map[string]bool{}
+	for _, name := range []string{"shop", strings.Repeat("a-long-name", 9)} {
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ws, err := config.ResolveWorkspace(dir, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if below, err := filepath.Rel(home, ws.SandboxTmpDir); err != nil || !filepath.IsLocal(below) || len(below) > 16 || seen[below] {
+			t.Errorf("%s has %q, %v", name, ws.SandboxTmpDir, err)
+		} else {
+			seen[below] = true
+		}
+	}
 }

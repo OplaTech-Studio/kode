@@ -58,6 +58,7 @@ func newFixture(t testing.TB, permCfg config.PermissionsConfig, sandboxAvailable
 		WorktreeRoot:        worktree,
 		HomeKodeDir:         kodeHome,
 		PermissionsFilePath: permFile,
+		SandboxTmpDir:       filepath.Join(kodeHome, "t", "1a2b3c4d5e", "s"),
 		SandboxAvailable:    sandboxAvailable,
 		PackageDirs:         config.PackageDirs(userHome(t)),
 	})
@@ -940,7 +941,7 @@ func TestShellDenyRulesHoldInsideShellStringsInEveryMode(t *testing.T) {
 func TestShellAutoModeDoesNotAskWhatItCanDecide(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
-	if err := os.MkdirAll(filepath.Join(f.kodeHome, "projects", "-repo", "tmp", "sandbox", "sub"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.kodeHome, "t", "1a2b3c4d5e", "s", "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	runShellCases(t, f, allow(

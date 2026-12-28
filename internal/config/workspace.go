@@ -37,7 +37,7 @@ type WorkspacePaths struct {
 	// read it but not write it, so they cannot plant symlinks there.
 	TmpDir string
 	// SandboxTmpDir is TMPDIR (and the Go build cache) for shell commands and
-	// hooks: the one part of the project state dir a sandboxed command may write.
+	// hooks: the one place in ~/.kode that a sandboxed command may write.
 	SandboxTmpDir string
 	// WorktreesDir holds the git worktrees of task sub-agents, outside the
 	// repository so a cloned tree cannot plant one.
@@ -117,6 +117,17 @@ func RepoID(projectRoot string) string {
 	return sanitized[:min(len(sanitized), maxRepoIDPrefixLen)] + "-" + hex.EncodeToString(sum[:])[:12]
 }
 
+// SandboxTmpRoot is the directory in ~/.kode with the SandboxTmpDir of every project.
+// A program that opens a unix socket in $TMPDIR, such as the managers and the workers of
+// Python's multiprocessing, has 103 bytes for its whole path, so that one is short.
+const SandboxTmpRoot = "t"
+
+// shortID stands for repoID where the length of a path counts.
+func shortID(repoID string) string {
+	sum := sha256.Sum256([]byte(repoID))
+	return hex.EncodeToString(sum[:5])
+}
+
 // ResolveWorkspace determines ProjectRoot, WorktreeRoot, and RepoID purely via
 // filesystem reads (never spawning git, preserving <30ms cold startup).
 func ResolveWorkspace(cwd, homeDir string) (WorkspacePaths, error) {
@@ -177,7 +188,7 @@ func ResolveWorkspace(cwd, homeDir string) (WorkspacePaths, error) {
 		TrustFilePath:       filepath.Join(projectStateDir, "trust.yaml"),
 		WriteLockPath:       filepath.Join(projectStateDir, "write.lock"),
 		TmpDir:              filepath.Join(projectStateDir, "tmp", "logs"),
-		SandboxTmpDir:       filepath.Join(projectStateDir, "tmp", "sandbox"),
+		SandboxTmpDir:       filepath.Join(homeDir, SandboxTmpRoot, shortID(repoID), "s"),
 		WorktreesDir:        filepath.Join(projectStateDir, "worktrees"),
 	}, nil
 }

@@ -91,6 +91,7 @@ func setupSandboxedBackgroundRegistry(t *testing.T) (config.WorkspacePaths, stri
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxTmpDir:       ws.SandboxTmpDir,
 		SandboxAvailable:    true,
 	})
 	if err != nil {
