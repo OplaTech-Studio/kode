@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +123,8 @@ func TestAReplyThatLedNowhereIsNotTheEndOfTheTurn(t *testing.T) {
 		"cut off":                  {[]scriptedStep{reply("Half", "length"), reply(" and the rest", "")}, "Half and the rest", "cut off at the output token limit] Go on exactly", ""},
 		"cut off while it thought": {[]scriptedStep{reply("", "length"), reply("done", "")}, "done", "before it said anything]", ""},
 		"going round in circles":   {[]scriptedStep{reply(strings.Repeat("the the ", 200), llm.FinishRepeated), reply("done", "")}, "done", "repeated itself and was stopped]", ""},
+		"it repeats the note":      {[]scriptedStep{reply("", ""), reply("[the reply was empty]", ""), reply("done", "")}, "done", "was empty]", ""},
+		"cut off, then circles":    {[]scriptedStep{reply("Half", "length"), reply(strings.Repeat("the the ", 200), llm.FinishRepeated), reply("done", "")}, "done", "cut off at", ""},
 		"empty again and again":    {[]scriptedStep{reply("", ""), reply("", ""), reply("", "")}, "[the reply was empty]", "was empty]", "the reply was empty"},
 		"empty now and then":       {[]scriptedStep{reply("", ""), reply("", ""), work, reply("", ""), reply("", ""), reply("done", "")}, "done", "was empty]", ""},
 	} {
@@ -150,6 +153,36 @@ func TestAReplyThatLedNowhereIsNotTheEndOfTheTurn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// objects blocks the first stop and keeps the answers it was asked about.
+type objects struct {
+	agent.LifecycleHooks
+	answers []string
+}
+
+func (o *objects) UserPromptSubmit(context.Context, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+func (o *objects) Notify(context.Context, string, string) error { return nil }
+func (o *objects) Stop(_ context.Context, _ bool, answer string) (agent.HookDecision, error) {
+	o.answers = append(o.answers, answer)
+	return agent.HookDecision{Blocked: len(o.answers) == 1, Reason: "shorter"}, nil
+}
+
+// A Stop hook judges the whole of an answer that came in two parts, and what it refused is
+// no part of the next one.
+func TestAStopHookSeesAllPartsOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	half := textResp("First half")
+	half.resp.FinishReason = "length"
+	hook := &objects{}
+	_, loop := newTestLoop(t, &scriptedLoopClient{steps: []scriptedStep{half, textResp(" and the rest."), textResp("One line.")}},
+		&fakeToolExecutor{}, agent.LoopOptions{LifecycleHooks: hook})
+	out, err := loop.RunTurn(t.Context(), "explain it", agent.TurnHooks{})
+	if err != nil || out.FinalMessage.Content != "One line." || !slices.Equal(hook.answers, []string{"First half and the rest.", "One line."}) {
+		t.Errorf("the answer is %q, %v; the hook saw %q", out.FinalMessage.Content, err, hook.answers)
 	}
 }
 

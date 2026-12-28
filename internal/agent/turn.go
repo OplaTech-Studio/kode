@@ -8,6 +8,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // turnRun is one turn in flight: the history grows by whole steps (an assistant
@@ -127,14 +128,15 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 		return false, nil
 	}
 	if notice == "" && r.l.lifecycle != nil {
-		stopDec, stopErr := r.l.askStopHooks(r.ctx, r.stopHookActive, finalMsg.Content)
+		stopDec, stopErr := r.l.askStopHooks(r.ctx, r.stopHookActive, r.begun+finalMsg.Content)
 		if stopErr != nil {
 			return false, stopErr
 		}
 		if stopDec.Blocked && r.stopBlocks < maxStopHookBlocksPerTurn && step < r.l.maxSteps {
 			r.stopBlocks++
 			r.stopHookActive = true
-			feedback := stopFeedbackHeader + stopDec.Reason
+			r.begun = ""
+			feedback := ui.StopFeedbackHeader + stopDec.Reason
 			r.history = append(r.history, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
 			r.whole = r.history
 			return false, nil
@@ -157,7 +159,8 @@ const maxSentOn = 2
 // circles, and reports whether it did. Such a reply says nothing about the task, which
 // may have run for hours with nobody there to say "go on".
 func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
-	blank := strings.TrimSpace(reply.Content) == ""
+	text := strings.TrimSpace(reply.Content)
+	blank := text == "" || text == emptyReplyNote || text == cutOffNote // it has repeated what stands for one
 	var say string
 	switch {
 	case notice == cutOffNote && blank:
@@ -177,11 +180,12 @@ func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
 	case blank:
 		reply.Content, reply.State = cmp.Or(notice, emptyReplyNote), nil
 	case notice == repeatedNote:
+		r.begun = ""
 		reply.Content, reply.State = textutil.Cut(reply.Content, 500, "..."), nil
 	default:
 		r.begun += reply.Content
 	}
-	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: sentOnHeader + say})
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say})
 	r.whole = r.history
 	return true
 }

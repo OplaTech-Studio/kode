@@ -400,7 +400,7 @@ func runningTurnTail(w weight, prefix PrefixSnapshot, history []llm.Message, tur
 func withLaterMessages(turn []llm.Message) llm.Message {
 	first := cloneMessage(turn[0])
 	for _, m := range turn[1:] {
-		if m.Role != llm.RoleUser {
+		if m.Role != llm.RoleUser || ui.SaidByKode(m.Content) {
 			continue
 		}
 		first.Content += "\n\n[said while you worked on it]\n" + m.Content

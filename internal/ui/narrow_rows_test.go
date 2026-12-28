@@ -65,9 +65,10 @@ func TestAResumedConversationShowsNoSummaryAsAPrompt(t *testing.T) {
 	r.SetInteractive(func() int { return 80 })
 	r.Transcript([]llm.Message{
 		{Role: llm.RoleUser, Content: CheckpointHeader + "\n<checkpoint>\n## Goal\n- fix the parser\n</checkpoint>"}, {Role: llm.RoleAssistant, Content: "Checkpoint loaded."},
-		{Role: llm.RoleUser, Content: "deploy it"}, {Role: llm.RoleAssistant, Content: "done"},
+		{Role: llm.RoleUser, Content: "deploy it"}, {Role: llm.RoleAssistant, Content: "I will"},
+		{Role: llm.RoleUser, Content: SentOnHeader + "was cut off] Go on"}, {Role: llm.RoleAssistant, Content: "done"},
 	}, nil)
-	if got := out.String(); strings.Contains(got, "heckpoint") || !strings.Contains(got, "what came before was summarized") || !strings.Contains(got, "> deploy it") {
+	if got := out.String(); strings.Contains(got, "heckpoint") || strings.Contains(got, "cut off") || !strings.Contains(got, "what came before was summarized") || !strings.Contains(got, "> deploy it") {
 		t.Errorf("it shows\n%s", got)
 	}
 }

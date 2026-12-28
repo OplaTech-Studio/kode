@@ -75,11 +75,9 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 		syntax.Walk(prog, func(node syntax.Node) bool {
 			switch n := node.(type) {
 			case *syntax.Assign:
-				c.pwdSet = c.pwdSet || n.Name != nil && slices.Contains([]string{"PWD", "HOME", "TMPDIR"}, n.Name.Value)
-				c.tmpSet = c.tmpSet || n.Name != nil && n.Name.Value == "TMPDIR"
-				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
-				// zsh's options array, and bash's list that also matches dot files.
-				c.reread = c.reread || n.Name != nil && (n.Name.Value == "options" || n.Name.Value == "GLOBIGNORE")
+				if n.Name != nil {
+					c.assigned(n.Name.Value)
+				}
 			case *syntax.ExtGlob:
 				// The D qualifier of "*(D)" matches dot files too.
 				c.dots = c.dots || n.Pattern != nil && strings.Contains(n.Pattern.Value, "D")
@@ -99,6 +97,15 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 			return true
 		})
 	}
+}
+
+// assigned notes that the command gives the variable name a value.
+func (c *pathChecker) assigned(name string) {
+	c.pwdSet = c.pwdSet || slices.Contains([]string{"PWD", "HOME", "TMPDIR"}, name)
+	c.tmpSet = c.tmpSet || name == "TMPDIR"
+	c.dots = c.dots || name == "options"
+	// zsh's options array, and bash's list that also matches dot files.
+	c.reread = c.reread || name == "options" || name == "GLOBIGNORE"
 }
 
 func (c *pathChecker) followCall(call *syntax.CallExpr) {

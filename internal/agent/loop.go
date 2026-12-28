@@ -13,6 +13,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -35,11 +36,6 @@ const (
 	repeatedNote              = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
 	filteredNote              = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
 	emptyReplyNote            = "[the reply was empty]"
-	// stopFeedbackHeader starts the user message that carries a Stop hook's
-	// feedback. Saved sessions hold it, so its bytes must not change.
-	stopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
-	// sentOnHeader starts the user message that sends the model on, see turnRun.sendOn.
-	sentOnHeader = "[kode: the last reply "
 	// The first line of a message with the images that tools returned ends or
 	// begins with these.
 	toolImageNote     = "[untrusted image returned by tool]"
@@ -903,7 +899,7 @@ func takeImages(results []llm.Message) []llm.Image {
 func OpensTurn(history []llm.Message, i int) bool {
 	return history[i].Role == llm.RoleUser &&
 		(i == 0 || history[i-1].Role != llm.RoleTool) &&
-		!strings.HasPrefix(history[i].Content, stopFeedbackHeader) && !strings.HasPrefix(history[i].Content, sentOnHeader)
+		!ui.SaidByKode(history[i].Content)
 }
 
 // currentTurnStart returns the index where the newest turn starts, or -1.

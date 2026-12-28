@@ -35,6 +35,19 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 // summarized. The user has not typed it.
 const CheckpointHeader = "[Session Compaction Checkpoint]"
 
+// These open the messages with which kode sends the model on in the middle of a turn: with
+// what a Stop hook objects to, and after a reply that led nowhere. Saved sessions hold
+// them, so their bytes must not change.
+const (
+	StopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
+	SentOnHeader       = "[kode: the last reply "
+)
+
+// SaidByKode reports whether text, of a user message, is not from the user but such a message.
+func SaidByKode(text string) bool {
+	return strings.HasPrefix(text, StopFeedbackHeader) || strings.HasPrefix(text, SentOnHeader)
+}
+
 // transcript writes a restored conversation into its builder, holding the tool
 // results of the reprinted turns, the label and the image budget they share.
 type transcript struct {
@@ -52,7 +65,7 @@ type transcript struct {
 func transcriptStart(history []llm.Message) int {
 	turns := 0
 	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != llm.RoleUser || strings.HasPrefix(history[i].Content, CheckpointHeader) {
+		if history[i].Role != llm.RoleUser || strings.HasPrefix(history[i].Content, CheckpointHeader) || SaidByKode(history[i].Content) {
 			continue
 		}
 		if turns++; turns == transcriptMaxTurns {
@@ -97,6 +110,9 @@ func (t *transcript) user(m llm.Message) {
 	if strings.HasPrefix(m.Content, CheckpointHeader) {
 		t.begin()
 		t.b.WriteString("  " + t.r.styles.Dim("… what came before was summarized") + "\n")
+		return
+	}
+	if SaidByKode(m.Content) {
 		return
 	}
 	runs, rest := SplitBashContext(m.Content)

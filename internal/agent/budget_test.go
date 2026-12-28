@@ -515,6 +515,13 @@ func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) 
 				call := toolCallMsg(fmt.Sprint("w", step))
 				call.ToolCalls[0].Arguments = `{"path":"a.go","content":"` + strings.Repeat("x := 1; ", 500) + `"}`
 				history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote a.go"})
+				switch step {
+				case 1: // kode's own words are no order of the user
+					history = append(history, llm.Message{Role: llm.RoleAssistant, Content: "I'll"},
+						llm.Message{Role: llm.RoleUser, Content: "[kode: the last reply was cut off at the output token limit] Go on exactly where it stopped"})
+				case 2:
+					history = append(history, llm.Message{Role: llm.RoleUser, Content: "use tabs"})
+				}
 				var err error
 				if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider}); err != nil {
 					t.Fatal(err)
@@ -528,7 +535,7 @@ func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) 
 				t.Errorf("%d summaries for 40 steps, want a few", n)
 			}
 			if !strings.Contains(history[0].Content, "wrote the first files") || !strings.Contains(history[0].Content, "do not start over") ||
-				history[2].Content != "write forty files" {
+				history[2].Content != "write forty files\n\n[said while you worked on it]\nuse tabs" {
 				t.Errorf("want the summary, then the running turn's request: %+v", history[:3])
 			}
 		})
