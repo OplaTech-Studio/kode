@@ -444,8 +444,12 @@ func executeInteractiveChatTurn(
 	defer r.app.turnsRunning.Add(-1)
 	began, before := r.now(), r.app.LLMRouter.Summary()
 	defer func() {
-		if r.now().Sub(began) >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
-			r.editor.Ring()
+		if took := r.now().Sub(began); took >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
+			how := "Done"
+			if err != nil {
+				how = "Stopped by an error"
+			}
+			r.editor.Ring(how + " after " + took.Round(time.Second).String() + ": " + prompt)
 		}
 	}()
 	streams := &turnStreams{renderer: r.renderer, activity: r.activity}

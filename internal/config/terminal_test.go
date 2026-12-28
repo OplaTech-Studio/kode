@@ -58,6 +58,25 @@ func TestTerminalImagesPicksTheProtocol(t *testing.T) {
 	}
 }
 
+func TestTerminalNotices(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		env              map[string]string
+		notify, progress bool
+	}{
+		{map[string]string{"TERM_PROGRAM": "ghostty"}, true, true},
+		{map[string]string{"TERM_PROGRAM": "iTerm.app"}, true, false},
+		{map[string]string{"TERM": "xterm-kitty"}, true, false},
+		{map[string]string{"TERM_PROGRAM": "Apple_Terminal", "TERM": "xterm-256color"}, false, false},
+		{map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "/tmp/x"}, false, false},
+	} {
+		notify, progress := terminalNotices(func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok })
+		if notify != tc.notify || progress != tc.progress {
+			t.Errorf("%v: notify %v, progress %v", tc.env, notify, progress)
+		}
+	}
+}
+
 func TestTerminalEditorPrefersVisualThenEditor(t *testing.T) {
 	t.Parallel()
 

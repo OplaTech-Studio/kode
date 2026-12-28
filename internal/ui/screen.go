@@ -113,15 +113,18 @@ type Screen struct {
 	// row, for double and triple clicks. toast is a short notice drawn on
 	// the bottom row until toastTimer clears it. copyText writes the system
 	// clipboard. now is the clock (tests replace it).
-	sel         selection
-	clicks      int
-	lastPress   time.Time
-	lastPressAt selPoint
-	toast       string
-	toastTimer  *time.Timer
-	copyText    func(text string) error
-	now         func() time.Time
-	bell        atomic.Bool
+	sel              selection
+	clicks           int
+	lastPress        time.Time
+	lastPressAt      selPoint
+	toast            string
+	toastTimer       *time.Timer
+	copyText         func(text string) error
+	now              func() time.Time
+	bell             atomic.Bool
+	notify, progress atomic.Bool
+	turnOver         chan struct{} // closed when the turn that the bar follows is over
+	waiting          bool
 
 	// banner follows the welcome banner's mascot in classic mode (in
 	// fullscreen its vt rows are tagged); intro is its greeting while it
@@ -370,6 +373,14 @@ func (s *Screen) SetTurnRunning(running bool) {
 		return
 	}
 	s.turnRunning = running
+	if s.turnOver != nil {
+		close(s.turnOver)
+		s.turnOver = nil
+	}
+	if running && s.progress.Load() {
+		s.turnOver = make(chan struct{})
+		go s.followTurn(s.turnOver)
+	}
 	if running {
 		s.todoShowIdle = false
 		s.todoOld = todoCompletedCount(s.todos) == len(s.todos)

@@ -87,6 +87,27 @@ func terminalImageCells(lookup func(string) (string, bool)) bool {
 	return program != "WezTerm" && terminalImages(lookup) == "kitty"
 }
 
+// TerminalNotices reports whether the terminal turns OSC 9 into a notification of
+// the system, and whether it shows the progress of OSC 9;4 in its tab or window. A
+// terminal that knows only the first would show the numbers of the second as text.
+func TerminalNotices() (notify, progress bool) {
+	return terminalNotices(os.LookupEnv)
+}
+
+func terminalNotices(lookup func(string) (string, bool)) (notify, progress bool) {
+	if _, inTmux := lookup("TMUX"); inTmux {
+		return false, false
+	}
+	switch program, _ := lookup("TERM_PROGRAM"); program {
+	case "ghostty", "WezTerm":
+		return true, true
+	case "iTerm.app":
+		return true, false
+	}
+	term, _ := lookup("TERM")
+	return strings.Contains(term, "kitty") || strings.Contains(term, "ghostty"), strings.Contains(term, "ghostty")
+}
+
 // ConfiguredEditor returns the user's explicitly configured editor command
 // ($VISUAL, else $EDITOR), split into words, or nil when neither is set.
 func ConfiguredEditor() []string {

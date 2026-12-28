@@ -361,8 +361,14 @@ func (p *Prompter) begin(agentName string) (release func()) {
 	p.asking.add(agentName, 1)
 	p.queueMu.Lock()
 	hold := p.activity.hold()
-	p.editor.Ring()
+	who := "kode"
+	if agentName != "" {
+		who = "The agent " + agentName
+	}
+	p.editor.Ring(who + " waits for your answer")
+	p.editor.setWaiting(true)
 	return func() {
+		p.editor.setWaiting(false)
 		hold()
 		p.queueMu.Unlock()
 		p.asking.add(agentName, -1)
