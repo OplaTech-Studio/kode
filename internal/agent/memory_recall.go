@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // recallToolName is the tool the loop calls by itself on a message of the user,
@@ -32,7 +33,13 @@ type MemoryRecall struct {
 	// fact with this id. The tool leaves those out and returns only a few that are
 	// clearly about the message: most messages go on with what is under way.
 	Known func(id string) bool
+	// Question is what the user wrote, for a search by meaning: that finds more with a
+	// whole sentence than with its words.
+	Question string
 }
+
+// maxRecallQuestion bounds it: the beginning of a long message says what it is about.
+const maxRecallQuestion = 600
 
 type memoryRecallKey struct{}
 
@@ -55,8 +62,8 @@ const minLaterWords = 3
 // recallMemory runs memory_search with the user's message as the query before
 // the model gets it, and returns the call and its result to append right after the
 // user message: the frozen prefix never changes and the history reads as if the
-// model had searched. After the first message of a conversation only what is new
-// and clearly about the message counts. The call lands at the end of history,
+// model had searched. Once a conversation has got something, only what is new and
+// clearly about the message counts. The call lands at the end of history,
 // whose length makes its tool_call_id unique and replayable. It returns nothing
 // when the message is not a request (a slash command), memory_search is not
 // offered, or nothing matched.
@@ -87,6 +94,7 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	if err != nil {
 		return nil, fmt.Errorf("encode memory recall arguments: %w", err)
 	}
+	rec.Question = textutil.TruncateUTF8(recallQuestion(withoutFiles(cmp.Or(goal, prompt))), maxRecallQuestion)
 	call := llm.ToolCall{ID: fmt.Sprintf("auto_recall_%d", len(history)), Name: recallToolName, Arguments: string(args)}
 	_, summary := l.executor.Risk(recallToolName, args)
 	ev := ToolEvent{AgentName: l.agentName, ToolName: recallToolName, Summary: summary, CallID: call.ID, Arguments: call.Arguments, Count: 1}
@@ -96,8 +104,10 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	if err != nil {
 		return nil, err
 	}
-	l.session.markRecalled()
 	found := !res.IsError && !res.UserRejected && rec.Facts > 0
+	if found { // until then each message is the first one that memory has something for
+		l.session.markRecalled()
+	}
 	if !found && !res.IsError {
 		return nil, nil
 	}
@@ -136,11 +146,11 @@ var recallStopwords = func() map[string]bool {
 		more most much many few about after before over under again once same both
 		like out off per via yes etc too now does did done doing get got let lets
 		please need needs want wants make makes made add adds help try sure thanks
-		thank hello okay i'm it's don't can't isn't
+		thank hello hey okay i'm it's don't can't isn't
 		cho tôi mình bạn xem của không được trong này kia đây với một các những như
 		thì vào lên xuống làm giúp hãy cần muốn rồi nữa cũng đang bởi nếu khi nào sao
 		thế vậy đâu sau trước lại hay hoặc còn phải nên chưa nhé giờ theo bằng tại thử
-		tiếp tục xin cái việc`) {
+		tiếp tục xin cái việc chào cảm buổi`) {
 		m[w] = true
 	}
 	return m
@@ -151,14 +161,27 @@ var recallStopwords = func() map[string]bool {
 // expanded into its <skill> block, and for a message without content words.
 // The name of the project is not in it: every fact has that.
 func recallQuery(prompt string) string {
-	if idx := strings.Index(prompt, "\n\n<attached_files"); idx >= 0 {
-		prompt = prompt[:idx]
-	}
-	prompt = strings.TrimSpace(prompt)
+	prompt = withoutFiles(prompt)
 	if prompt == "" || strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "<skill ") {
 		return ""
 	}
 	return strings.Join(recallWords(prompt, maxRecallQueryWords), " ")
+}
+
+// recallQuestion is the first sentence of a message, which says what it is about more
+// often than what follows does: how the answer shall look. One that says too little,
+// such as a greeting, leaves the whole message.
+func recallQuestion(message string) string {
+	if end := strings.IndexAny(message, ".?!\n"); end > 0 && len(recallWords(message[:end], minLaterWords)) == minLaterWords {
+		return message[:end+1]
+	}
+	return message
+}
+
+// withoutFiles is a prompt without the files that are attached to it.
+func withoutFiles(prompt string) string {
+	prompt, _, _ = strings.Cut(prompt, "\n\n<attached_files")
+	return strings.TrimSpace(prompt)
 }
 
 // recallWords returns up to limit distinct content words of s, keeping their

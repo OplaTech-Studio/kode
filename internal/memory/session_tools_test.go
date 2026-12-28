@@ -404,7 +404,7 @@ func (f *fakeRemote) Settle(context.Context) {
 
 func (f *fakeRemote) LastError() error { return f.lastErr }
 
-func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int) ([]memory.FactRecord, error) {
+func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int, _ bool) ([]memory.FactRecord, error) {
 	if f.silent {
 		<-ctx.Done()
 		return nil, ctx.Err()

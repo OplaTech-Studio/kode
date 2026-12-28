@@ -12,14 +12,16 @@ const (
 	// meaningLimit is how many facts a search takes from the memory server, whose
 	// best ones are the ones that count.
 	meaningLimit = 3
-	// meaningWait is how long a search waits for them.
-	meaningWait = 1500 * time.Millisecond
+	// meaningWait is how long a search waits for them. A server that has a provider make
+	// the embedding of the question took one second, and 1.5 for one in ten.
+	meaningWait = 2500 * time.Millisecond
 )
 
 // byMeaning asks the memory server which facts mean what query asks for, in other
 // words or another language, while the caller searches here. The func waits for
-// the answer: none without a server, and none when it is late or away.
-func (t *memorySearchTool) byMeaning(ctx context.Context, query string) func() []FactRecord {
+// the answer: none without a server, and none when it is late or away. sure leaves out
+// those that are not clearly about it.
+func (t *memorySearchTool) byMeaning(ctx context.Context, query string, sure bool) func() []FactRecord {
 	rs := t.opts.remoteSync()
 	if rs == nil || strings.TrimSpace(query) == "" {
 		return func() []FactRecord { return nil }
@@ -29,7 +31,7 @@ func (t *memorySearchTool) byMeaning(ctx context.Context, query string) func() [
 	go func() {
 		defer crash.Recover()
 		defer cancel()
-		facts, err := rs.SearchFacts(ctx, query, meaningLimit)
+		facts, err := rs.SearchFacts(ctx, query, meaningLimit, sure)
 		if err != nil {
 			facts = nil // the search here has its own result
 		}

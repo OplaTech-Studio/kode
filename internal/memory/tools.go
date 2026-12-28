@@ -36,8 +36,8 @@ type RemoteSync interface {
 	// LastError reports the last background sync failure (nil after success).
 	LastError() error
 	// SearchFacts asks the server for up to limit current facts that mean what
-	// query asks for, the best first.
-	SearchFacts(ctx context.Context, query string, limit int) ([]FactRecord, error)
+	// query asks for, the best first. sure leaves out those that may only be near it.
+	SearchFacts(ctx context.Context, query string, limit int, sure bool) ([]FactRecord, error)
 }
 
 // ProviderOptions configures kode's memory_search and memory_upsert tools.
@@ -173,7 +173,7 @@ func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}
 	limit = min(limit, maxToolSearchLimit)
 
-	alike := t.byMeaning(ctx, args.Query)
+	alike := t.byMeaning(ctx, args.Query, false)
 	facts, err := t.opts.Engine.Search(ctx, args.Query, limit)
 	facts = mergeFacts(limit, alike(), facts)
 	if err != nil {

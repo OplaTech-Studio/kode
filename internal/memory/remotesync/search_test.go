@@ -52,7 +52,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 
 func (f *syncFixture) means(t *testing.T, query string) []string {
 	t.Helper()
-	facts, err := f.syncer.SearchFacts(t.Context(), query, 3)
+	facts, err := f.syncer.SearchFacts(t.Context(), query, 3, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +97,25 @@ func TestOnlyFactsThatStandOutAnswerAQuestion(t *testing.T) {
 	}
 }
 
+// A question and a fact in two languages are less alike than what stands out, and the
+// first message of a conversation gets the nearest all the same.
+func TestTheNearestFactsAnswerAQuestionInAnotherLanguage(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	server.alike = map[string]float64{"14 days": 0.31, "Leipzig": 0.24, "port 8443": 0.22, "Redis": 0.21}
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	for object := range server.alike {
+		server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
+	}
+	facts, err := fx.syncer.SearchFacts(t.Context(), "Khách được hoàn tiền trong bao lâu?", 3, false)
+	if err != nil || len(facts) != 3 || facts[0].Object != "14 days" || facts[1].Object != "Leipzig" {
+		t.Errorf("found %+v, %v", facts, err)
+	}
+	if got := fx.means(t, "Khách được hoàn tiền trong bao lâu?"); got != nil {
+		t.Errorf("in the middle of a conversation: %v", got)
+	}
+}
+
 func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
 	t.Parallel()
 	server, url := newShopServer(t)
@@ -108,7 +127,7 @@ func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
 	if _, err := fx.graph.Invalidate(t.Context(), stripe, "moved"); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := fx.syncer.SearchFacts(t.Context(), "payments, key sk-abcdefghijklmnopqrstuv", 3)
+	facts, err := fx.syncer.SearchFacts(t.Context(), "payments, key sk-abcdefghijklmnopqrstuv", 3, true)
 	if err != nil || len(facts) != 1 || facts[0].Object != "Fargate" || facts[0].Detail != "my own words" || facts[0].Origin != memory.OriginLocal {
 		t.Errorf("found %+v, %v", facts, err)
 	}

@@ -64,7 +64,7 @@ func (c *Client) searchFacts(ctx context.Context, projectID, query string) ([]sc
 // about trust, and has nothing from a server that does not say how alike they are.
 // After a failure it leaves the server alone for searchPause, or until a sync works
 // again: whoever searches waits for it.
-func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]memory.FactRecord, error) {
+func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure bool) ([]memory.FactRecord, error) {
 	query = memory.ScrubSecrets(strings.TrimSpace(query))
 	if !s.Enabled() || query == "" || s.now().Before(s.noSearch.until()) {
 		return nil, nil
@@ -81,7 +81,10 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]me
 		s.noSearch.set(s.now().Add(searchPause))
 		return nil, err
 	}
-	found = outstanding(found)
+	found = nearest(found)
+	if sure {
+		found = outstanding(found)
+	}
 	ids := make([]string, len(found))
 	for i, f := range found {
 		ids[i] = f.UUID
@@ -111,10 +114,17 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]me
 	return out, nil
 }
 
-// outstanding keeps the facts that are about the question, the best first.
-func outstanding(found []scoredFact) []scoredFact {
+// nearest are the facts with a score, the best first. The server leaves out what has
+// nothing to do with the question. A question in one language and a fact in another are
+// 0.2 to 0.45 alike where they belong together, less than what outstanding wants.
+func nearest(found []scoredFact) []scoredFact {
 	found = slices.DeleteFunc(found, func(f scoredFact) bool { return f.Score == nil })
 	slices.SortStableFunc(found, func(a, b scoredFact) int { return cmp.Compare(*b.Score, *a.Score) })
+	return found
+}
+
+// outstanding keeps of the nearest facts those that are clearly about the question.
+func outstanding(found []scoredFact) []scoredFact {
 	least := enoughAlike
 	if len(found) >= comparable {
 		least = min(*found[len(found)/2].Score+standsOut, surelyAlike)

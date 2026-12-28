@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -36,7 +37,7 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	if query == "" {
 		return tools.CallOutput{Content: "memory_search: empty recall query", IsError: true}, nil
 	}
-	alike := t.byMeaning(ctx, query)
+	alike := t.byMeaning(ctx, cmp.Or(rec.Question, query), rec.Known != nil)
 	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
 	named := alike()
 	if err != nil {

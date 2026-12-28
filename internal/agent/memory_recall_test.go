@@ -19,6 +19,7 @@ type recallFixture struct {
 	mu      sync.Mutex
 	facts   int // facts an automatic recall returns; -1 fails
 	queries []string
+	asked   []agent.MemoryRecall
 	client  *dynamicTurnClient
 	reqs    []llm.ChatRequest
 	exec    *fakeToolExecutor
@@ -48,6 +49,7 @@ func newRecallFixture(t *testing.T, facts int, disable bool) *recallFixture {
 					return agent.ToolResult{Content: "model search"}, nil
 				}
 				f.queries = append(f.queries, a.Query)
+				f.asked = append(f.asked, *rec)
 				if f.facts < 0 {
 					return agent.ToolResult{Content: "memory_search failed: disk I/O error", IsError: true}, nil
 				}
@@ -210,6 +212,28 @@ func TestAutoRecallInjectsNothingWhenItShouldNot(t *testing.T) {
 				t.Fatalf("recall ran = %v, want %v", ran, tc.ran)
 			}
 		})
+	}
+}
+
+// Whoever begins with a greeting asks the real question second. Memory answers it like
+// a first one, and gets it as it was written.
+func TestTheFirstRecallIsTheFirstThatFindsSomething(t *testing.T) {
+	t.Parallel()
+	f := newRecallFixture(t, 0, false)
+	f.run(t, "Chào bạn nhé", agent.TurnHooks{})
+	if len(f.queries) != 0 {
+		t.Fatalf("a greeting was looked up: %q", f.queries)
+	}
+	f.run(t, "sửa lỗi chính tả trong README", agent.TurnHooks{})
+	f.facts = 1
+	const question = "Khách được hoàn tiền trong bao lâu?"
+	f.run(t, question+"\n\n<attached_files>\nnotes", agent.TurnHooks{})
+	f.run(t, "làm tròn số tiền của hóa đơn", agent.TurnHooks{})
+	if len(f.asked) != 3 || f.asked[0].Known != nil || f.asked[1].Known != nil || f.asked[2].Known == nil {
+		t.Fatalf("asked %+v, want the last one only to be a later recall", f.asked)
+	}
+	if got := f.asked[1].Question; got != question {
+		t.Errorf("the question is %q", got)
 	}
 }
 
