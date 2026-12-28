@@ -1,0 +1,61 @@
+package tools
+
+import (
+	"context"
+	"os"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+)
+
+// On a system where kode may not mount, the sandbox lets no command create anything
+// directly in the root of the project, see sandbox.Status.Gap.
+
+const closedRootKey = "\x00root"
+
+// closedRootNote comes with the first command and with each that failed for this reason.
+// A model that did not know wrote a program of 700 lines twice.
+const closedRootNote = "[On this system the programs that you run cannot create anything directly in the root of the project, only below the directories that are there; " +
+	"\"mkdir -p\" and \">\" can. Make what else has to be there with write_file first, such as node_modules/.keep or an empty go.sum.]"
+
+// firstTime reports whether the agent of ctx has not been told yet what key stands for.
+func firstTime(ctx context.Context, key string) bool {
+	told := agent.DeliveredRulesFromContext(ctx)
+	return told != nil && len(told.Claim([]string{key})) > 0
+}
+
+// makeInRoot makes the directories and the files that command, which has been allowed,
+// is about to make directly in the root of the project, and returns the files it made.
+func (s *sharedFSState) makeInRoot(command string) (made []string) {
+	dirs, files := agent.NamesInRoot(command, s.ws.WorktreeRoot)
+	for _, name := range dirs {
+		_ = s.wsRoot.Mkdir(name, 0o755) // when it fails, the command does too and says why
+	}
+	for _, name := range files {
+		f, err := s.wsRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil && f.Close() == nil {
+			made = append(made, name)
+		}
+	}
+	return made
+}
+
+// removeEmpty takes away the files of makeInRoot that a failed command did not get to.
+func (s *sharedFSState) removeEmpty(made []string) {
+	for _, name := range made {
+		if info, err := s.wsRoot.Lstat(name); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+			_ = s.wsRoot.Remove(name)
+		}
+	}
+}
+
+// refusedInRoot reports whether output names a file directly in root that could not be
+// made. The exit code does not tell it when the command ends in "| tail".
+func refusedInRoot(output, root string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if _, name, ok := strings.Cut(line, root+"/"); ok && notAllowed.MatchString(line) && !strings.Contains(name, "/") {
+			return true
+		}
+	}
+	return false
+}

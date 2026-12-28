@@ -26,7 +26,7 @@ const (
 // and did not see that a title was cut off in the middle of its cross fade.
 const filmNote = "[This is kode, about the film, said once. Single frames do not show how it moves. When it is rendered, make one picture of the ten frames " +
 	"around each cut, and of the first and the last second (ffmpeg with select and tile), and look at it: a fade ends before its scene does, nothing jumps, " +
-	"stands still or covers something else by mistake. Add nothing that was not asked for, such as sound, a slogan or a name.]"
+	"stands still or covers something else by mistake. Add nothing that was not asked for, such as sound, a slogan, a name or a shade over the picture.]"
 
 // withScreenNote adds what makes a good screen, or a good film, to the result of the
 // first call of an agent that writes a part of one or takes a picture of it. It helps

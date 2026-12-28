@@ -282,6 +282,11 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 
 	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
+	closedRoot := policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
+	var made []string
+	if closedRoot {
+		made = t.state.makeInRoot(cmdStr)
+	}
 
 	if args.RunInBackground {
 		return t.startBackground(ctx, args, spec, policy)
@@ -298,10 +303,13 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	before := t.state.shownFiles(cmdStr)
 	rewritten := t.state.rewritten(ac, cmdStr)
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
+	if out.IsError {
+		t.state.removeEmpty(made)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
+	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden)
 	read := t.state.countAsRead(ctx, ac, out.Content, before)
 	out.Content = shorter(cmdStr, out.Content) + read
 	if agent.LeavesRunning(cmdStr) {
@@ -516,20 +524,6 @@ const nestedSandboxNote = "[Your commands run in a sandbox already, so this prog
 // systems none may in the root of the project, see sandbox.Status.Gap.
 var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
 
-const closedRootNote = "[On this system your commands cannot create anything directly in the root of the project, only below the directories that are there. " +
-	"If that is why: make what is missing with write_file first, such as node_modules/.keep or an empty go.sum, and run the command again.]"
-
-// refusedInRoot reports whether output names a file directly in root that could not be
-// made. The exit code does not tell it when the command ends in "| tail".
-func refusedInRoot(output, root string) bool {
-	for line := range strings.SplitSeq(output, "\n") {
-		if _, name, ok := strings.Cut(line, root+"/"); ok && notAllowed.MatchString(line) && !strings.Contains(name, "/") {
-			return true
-		}
-	}
-	return false
-}
-
 // officeCommand starts LibreOffice, which ends or hangs without a word.
 var officeCommand = regexp.MustCompile(`\b(?:soffice|libreoffice|lowriter|localc|limpress)\b`)
 
@@ -538,8 +532,7 @@ const officeNote = "[LibreOffice cannot start in the sandbox of your commands: i
 
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
-func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string) CallOutput {
-	gap := t.state.sandboxStatus.Gap
+func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string, closedRoot bool) CallOutput {
 	switch {
 	case policy == nil:
 	case nestedSandbox.MatchString(out.Content):
@@ -550,7 +543,7 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
 	case out.IsError && officeCommand.MatchString(command) && !strings.Contains(out.Content, "not found"):
 		out.Content += "\n" + officeNote
-	case gap != nil && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot)) && gap(ctx) != "":
+	case closedRoot && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
 		out.Content += "\n" + closedRootNote
 	}
 	return out
