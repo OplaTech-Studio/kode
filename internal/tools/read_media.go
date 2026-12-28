@@ -30,12 +30,17 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 	}
 	content := string(data)
 	switch mt := llm.ImageMediaType(data); {
-	case mt != "" && len(data) > llm.MaxImageBytes:
-		return refuse(fmt.Sprintf("%d bytes is over the %d MiB of an image; scale it down first", len(data), llm.MaxImageBytes>>20))
 	case mt != "":
+		img := llm.Image{MediaType: mt, Data: data}
+		if len(data) > llm.MaxImageBytes {
+			img = img.Light()
+		}
+		if len(img.Data) > llm.MaxImageBytes {
+			return refuse(fmt.Sprintf("%d bytes is over the %d MiB of an image, and kode cannot scale it down", len(data), llm.MaxImageBytes>>20))
+		}
 		return CallOutput{
 			Content: fmt.Sprintf("file: %s (%s, %d bytes), attached as an image", path, mt, len(data)),
-			Images:  []llm.Image{{MediaType: mt, Data: data}},
+			Images:  []llm.Image{img},
 			Summary: "1 image",
 		}
 	case bytes.HasPrefix(data, pdfMagic):

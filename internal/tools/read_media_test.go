@@ -1,9 +1,13 @@
 package tools_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"image"
+	"image/png"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +47,19 @@ func TestReadFileShowsImages(t *testing.T) {
 	}
 	if out := readFile(t, reg, map[string]any{"path": "big.png"}); !out.IsError || !strings.Contains(out.Content, "over the 5 MiB") {
 		t.Errorf("a large image: %.300s", out.Content)
+	}
+	photo := image.NewRGBA(image.Rect(0, 0, 1500, 1500)) // noise, which no format makes small
+	r := rand.New(rand.NewPCG(1, 2))
+	for i := range photo.Pix {
+		photo.Pix[i] = byte(r.Uint32() | uint32(i%4/3*0xff))
+	}
+	var file bytes.Buffer
+	if err := png.Encode(&file, photo); err != nil || file.Len() <= llm.MaxImageBytes {
+		t.Fatalf("a picture of %d bytes, %v", file.Len(), err)
+	}
+	writeWorktreeFile(t, root, "photo.png", file.String())
+	if out := readFile(t, reg, map[string]any{"path": "photo.png"}); out.IsError || len(out.Images) != 1 || len(out.Images[0].Data) > llm.MaxImageBytes || llm.ImageMediaType(out.Images[0].Data) != out.Images[0].MediaType {
+		t.Errorf("a large picture that can be scaled down: %.300s", out.Content)
 	}
 	if out := readFile(t, reg, map[string]any{"path": "fake.png"}); out.IsError || !strings.Contains(out.Content, "not an image") {
 		t.Errorf("text named .png: %+v", out)

@@ -284,8 +284,8 @@ func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block str
 	}
 	mt := llm.ImageMediaType(c.data)
 	switch isPDF := bytes.HasPrefix(c.data, pdfMagic); {
-	case mt != "" && c.size > llm.MaxImageBytes:
-		return "", MentionNotice{}, fmt.Sprintf("an image of %d bytes; %d MiB is the most", c.size, llm.MaxImageBytes>>20)
+	case mt != "" && c.size > maxReadableFileBytes:
+		return "", MentionNotice{}, fmt.Sprintf("an image of %d bytes; %d MiB is the most", c.size, maxReadableFileBytes>>20)
 	case isPDF && c.size > maxReadableFileBytes:
 		return "", MentionNotice{}, fmt.Sprintf("a PDF of %d bytes; %d MiB is the most", c.size, maxReadableFileBytes>>20)
 	case mt != "":
