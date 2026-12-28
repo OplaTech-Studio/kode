@@ -44,7 +44,7 @@ func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Polic
 	if !st.Available {
 		return procgroup.Spec{}, errors.New(st.Detail)
 	}
-	env, err := withSandboxTmpDir(spec.Env, policy.ProjectTmpDir)
+	env, err := withSandboxTmpDir(spec.Env, policy)
 	if err != nil {
 		return procgroup.Spec{}, err
 	}

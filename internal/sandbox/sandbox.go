@@ -526,7 +526,7 @@ kill -9 -1`
 // profile, behind seatbeltReaper, and sets TMPDIR to policy.ProjectTmpDir when
 // configured.
 func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
-	env, err := withSandboxTmpDir(spec.Env, policy.ProjectTmpDir)
+	env, err := withSandboxTmpDir(spec.Env, policy)
 	if err != nil {
 		return procgroup.Spec{}, err
 	}
@@ -565,7 +565,12 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 	}, nil
 }
 
-func withSandboxTmpDir(env []string, projectTmpDir string) ([]string, error) {
+// offlineSettings make package managers say at once that there is no network. npm tries
+// for a minute.
+var offlineSettings = []string{"npm_config_fetch_retries=0", "PIP_RETRIES=0"}
+
+func withSandboxTmpDir(env []string, policy Policy) ([]string, error) {
+	projectTmpDir := policy.ProjectTmpDir
 	if strings.TrimSpace(projectTmpDir) == "" {
 		return slices.Clone(env), nil
 	}
@@ -580,6 +585,9 @@ func withSandboxTmpDir(env []string, projectTmpDir string) ([]string, error) {
 	settings, err := cacheSettings(env, canonTmp)
 	if err != nil {
 		return nil, fmt.Errorf("prepare sandbox caches: %w", err)
+	}
+	if !policy.AllowNetwork {
+		settings = append(settings, offlineSettings...)
 	}
 	// zsh ignores TMPDIR for here-documents and writes them under TMPPREFIX
 	// (default /tmp/zsh), which the sandbox does not allow.

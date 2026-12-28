@@ -305,36 +305,40 @@ func mutatesPaths(cmd string, argv []string) bool {
 	return pathMutators[cmd]
 }
 
+// networkUses are the subcommands, of one word or two, that need the network. A tool
+// without any here always needs it.
+var networkUses = map[string][]string{
+	"curl": nil, "wget": nil, "nc": nil, "ncat": nil, "socat": nil, "scp": nil, "rsync": nil, "uvx": nil, "pipx": nil,
+	"go":  {"get", "mod download"},
+	"npm": nodeUses, "pnpm": nodeUses, "yarn": nodeUses, "bun": nodeUses,
+	"pip": {"install", "download", "index"}, "pip3": {"install", "download", "index"},
+	"uv":     {"sync", "add", "lock", "tool", "pip install", "pip sync", "pip compile", "python install"},
+	"poetry": {"install", "add", "update", "lock"}, "bundle": {"install", "add", "update", "lock"},
+	"cargo": {"fetch", "install"},
+	"git":   {"clone", "fetch", "pull", "push", "ls-remote"},
+}
+
+var nodeUses = []string{"install", "i", "ci", "add", "update", "up", "upgrade", "outdated", "view", "info", "show", "search", "dlx"}
+
 func isNetworkCommand(cmd string, argv []string) bool {
+	uses, known := networkUses[cmd]
+	if !known || len(uses) == 0 {
+		return known
+	}
 	if globals := subcommandTools[cmd]; len(globals) > 0 {
 		argv = append([]string{cmd}, argv[min(afterGlobals(globals, argv), len(argv)):]...)
 	}
-	switch cmd {
-	case "curl", "wget", "nc", "ncat", "socat", "scp", "rsync":
-		return true
-	case "go":
-		return len(argv) >= 2 && (argv[1] == "get" || (len(argv) >= 3 && argv[1] == "mod" && argv[2] == "download"))
-	case "npm", "pnpm", "yarn", "bun":
-		if len(argv) == 1 && cmd == "yarn" {
-			return true
-		}
-		return len(argv) >= 2 && slices.Contains([]string{"install", "i", "ci", "add", "update"}, argv[1])
-	case "pip", "pip3":
-		return len(argv) >= 2 && argv[1] == "install"
-	case "uvx", "pipx":
-		return true
-	case "uv":
-		return len(argv) >= 2 && slices.Contains([]string{"sync", "add", "lock", "tool"}, argv[1]) ||
-			len(argv) >= 3 && slices.Contains([]string{"pip install", "pip sync", "pip compile", "python install"}, argv[1]+" "+argv[2])
-	case "poetry", "bundle":
-		return len(argv) >= 2 && slices.Contains([]string{"install", "add", "update", "lock"}, argv[1])
-	case "cargo":
-		return len(argv) >= 2 && slices.Contains([]string{"fetch", "install"}, argv[1])
-	case "git":
-		return len(argv) >= 2 && slices.Contains([]string{"clone", "fetch", "pull", "push", "ls-remote"}, argv[1])
-	default:
-		return false
+	if len(argv) == 1 {
+		return cmd == "yarn"
 	}
+	two := ""
+	if len(argv) > 2 {
+		two = argv[1] + " " + argv[2]
+		if (argv[1] == "create" || argv[1] == "init") && slices.Equal(uses, nodeUses) && !strings.HasPrefix(argv[2], "-") {
+			return true // npm create vite, but not npm init -y
+		}
+	}
+	return slices.Contains(uses, argv[1]) || slices.Contains(uses, two)
 }
 
 // dangerousUse names options that run another program or write files, which

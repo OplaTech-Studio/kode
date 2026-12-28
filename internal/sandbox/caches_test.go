@@ -44,7 +44,7 @@ func TestCachesOfTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off")
-	for _, want := range []string{"npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "HOME=/home/u"} {
+	for _, want := range []string{"npm_config_fetch_retries=0", "npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "HOME=/home/u"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("%s is missing in %q", want, env)
 		}

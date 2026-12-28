@@ -424,7 +424,7 @@ func TestShellWrapperKeepsTheProgramsRisksWhenAVariableVanishes(t *testing.T) {
 	t.Parallel()
 	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
 	for _, prefix := range []string{`timeout $O "$T" `, "timeout $O $T ", `nice -n $N "$M" `, `stdbuf $A "$B" `} {
-		for cmd, network := range map[string]bool{"git push origin main": true, "npm install": true, "find . -delete": false, "sudo ls": false} {
+		for cmd, network := range map[string]bool{"git push origin main": true, "npm install": true, "npm view react version": true, "npm create vite@latest app": true, "pip download six": true, "find . -delete": false, "sudo ls": false} {
 			plan := auto.auth.EvaluateShell(prefix + cmd)
 			if plan.Decision != agent.DecisionAsk || plan.NeedsNetwork != network {
 				t.Errorf("%q = %v network=%v (%s), want Ask network=%v", prefix+cmd, plan.Decision, plan.NeedsNetwork, plan.Reason, network)
