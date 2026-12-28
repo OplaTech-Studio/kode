@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	defaultExploreMaxSteps = 20  // with 10, two of eleven explorations ended without an answer
-	defaultTaskMaxSteps    = 100 // its tokens are limited too; a reviewer was cut off at 25 before it had cleaned up
+	defaultExploreMaxSteps = 40  // with 10, two of eleven explorations ended without an answer
+	defaultTaskMaxSteps    = 300 // its tokens are limited too; one that wrote a chapter took 50, a reviewer was cut off at 25
 	maxExploreSummaryBytes = 16 << 10
 	maxToldBytes           = 2 << 10
 
@@ -922,7 +922,7 @@ func readOnlyExcludedTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill":
+	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "start_mode", "web_fetch", "web_search", "bash_output", "bash_kill":
 		return true
 	default:
 		return false

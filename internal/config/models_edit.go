@@ -152,6 +152,7 @@ func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) er
 	if err := overlayYAML(raw, &old, path); err != nil {
 		return false, err
 	}
+	old.Tools.deferTheRest()
 	doc, root, err := parseConfigDoc(raw, path)
 	if err != nil {
 		return false, err

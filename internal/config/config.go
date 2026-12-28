@@ -141,7 +141,7 @@ type AgentConfig struct {
 	// (the current local HEAD). Empty means "default".
 	WorktreeBaseRef string `yaml:"worktree_base_ref"`
 	// BackgroundTasks lets the model start tasks that go on in the background
-	// of an interactive session, which spends tokens nobody waits for.
+	// of an interactive session. It is on unless the user turns it off.
 	BackgroundTasks bool `yaml:"background_tasks"`
 	// KeepAwake keeps the computer from falling asleep while agents work.
 	KeepAwake bool `yaml:"keep_awake"`
@@ -669,6 +669,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 			KeepAwake:          true,
+			BackgroundTasks:    true,
 			MaxContextTokens:   defaultMaxContextTokens,
 		},
 		Team:   defaultTeamConfig(),
@@ -698,6 +699,7 @@ func Load(opts ...Option) (Config, error) {
 			return Config{}, err
 		}
 	}
+	cfg.Tools.deferTheRest()
 	if o.projectPath != "" {
 		if err := overlayProjectFile(o.projectPath, &cfg); err != nil {
 			return Config{}, err

@@ -73,7 +73,7 @@ func TestIntegrationCtrlCInTheViewerKeepsTheComments(t *testing.T) {
 			}
 			waitForOutput(t, out, "comment saved")
 			if tui == "classic" { // the dialog opens again
-				pressUntil(t, send, out, keys.ready, keys.shows)
+				pressUntil(t, send, out, keys.ready, "> 2. Send 1 comment to kode")
 			}
 			send("\x03")
 			waitForOutput(t, out, "1 comment for kode with your next message")

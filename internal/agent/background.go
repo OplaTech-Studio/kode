@@ -15,7 +15,7 @@ import (
 
 const (
 	// maxBackgroundTasks is how many tasks may run in the background at once.
-	maxBackgroundTasks = 3
+	maxBackgroundTasks = 10
 	// maxEndedBackgroundTasks is how many of those that ended stay listed.
 	maxEndedBackgroundTasks = 8
 	// maxRecentCalls is how many of its latest tool calls a task lists.

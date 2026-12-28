@@ -155,6 +155,8 @@ type app struct {
 	Subagents    *agent.SubagentExecutor
 	swarmRef     atomic.Pointer[swarm]      // see swarm()
 	teamworkRef  atomic.Pointer[teamworkUI] // see teamwork()
+	modeWish     atomic.Pointer[string]     // the command that the model asks for with start_mode
+	modeStarted  atomic.Bool                // it has got one since the user last wrote
 	tasksRunning atomic.Int32               // the tasks in the background
 	turnsRunning atomic.Int32               // the turns of the conversation, 0 or 1
 	taskEnded    atomic.Bool                // a task in the background ended by itself, see backgroundWake

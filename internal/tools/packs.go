@@ -22,7 +22,7 @@ var packTools = map[string][]string{
 	config.PackCore: {
 		"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "explore_codebase", "glob", "grep",
 		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
-		"skill", "task", "todo_write", "write_file",
+		"skill", "start_mode", "task", "todo_write", "write_file",
 	},
 	config.PackWeb: {"web_fetch", "web_search"},
 	config.PackBrowser: {
@@ -70,9 +70,12 @@ type Selection struct {
 // NewSelection returns the selection of a loaded config, narrowed by the names
 // given to --allowed-tools, which replace the packs, and --disallowed-tools.
 func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selection {
+	if cfg.DeferredByDefault && len(allowed) > 0 {
+		cfg.Deferred = nil // who names the tools of a session gets them outright
+	}
 	return &Selection{
 		packs: slices.Concat(cfg.Packs, cfg.Deferred), deferred: cfg.Deferred, projectOff: cfg.ProjectOff,
-		allowed: allowed, disallowed: disallowed, chosen: cfg.Deferred != nil,
+		allowed: allowed, disallowed: disallowed, chosen: cfg.Deferred != nil && !cfg.DeferredByDefault,
 	}
 }
 

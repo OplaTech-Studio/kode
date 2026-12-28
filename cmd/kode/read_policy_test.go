@@ -60,6 +60,7 @@ var readOnlyWithoutWorkspaceFiles = map[string]string{
 	"bash_output":   "returns the output of the agent's own background commands, which the shell rules cover",
 	"memory_search": "returns stored facts",
 	"skill":         "returns an installed skill's instructions, chosen by name",
+	"tool_search":   "returns the schemas of tools",
 	"web_fetch":     "reads the web",
 	"web_search":    "reads the web",
 }

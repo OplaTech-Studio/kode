@@ -176,7 +176,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err := reg.RegisterProvider(ctx, dap.NewProvider(dapMgr)); err != nil {
 		return fail(err)
 	}
-	if err := reg.Register(skillsCat.NewTool()); err != nil {
+	if err := errors.Join(reg.Register(skillsCat.NewTool()), a.offerStartMode(reg, approver)); err != nil {
 		return fail(err)
 	}
 	idx, err := a.attachCodeIndex(ctx, reg, a.Workspace, a.WorkspaceRoot, subdirFn, approver, true)

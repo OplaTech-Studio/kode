@@ -1,0 +1,119 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// startModeTool is start_mode: the commands that begin work, for the model. Without it a
+// model that was asked for a swarm took sub-agents and told the user that kode has none.
+type startModeTool struct{ app *app }
+
+// The modes are the names of the commands.
+var startModes = []string{"swarm", "teamwork", "goal", "loop", "challenge"}
+
+// offerStartMode registers it where somebody can watch the work.
+func (a *app) offerStartMode(reg *tools.Registry, approver tools.Approver) error {
+	if _, somebody := approver.(*ui.Prompter); !somebody {
+		return nil
+	}
+	return reg.Register(startModeTool{a})
+}
+
+func (startModeTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name: "start_mode",
+		Description: `Work in one of kode's own modes. It begins once your turn has ended: call this first, before you look or work, and end the turn.
+swarm: a team of agents side by side who write to each other, on a board that the user sees (/swarm board). For work with parts for several agents, and always when the user asks for a swarm or a team; task is for a part that you need yourself.
+teamwork: a long project in milestones with independent reviews, at four to six times the time.
+goal: turn after turn until check passes, or all of the goal holds.
+loop: the same message again and again.
+challenge: somebody else tries to break what was changed.`,
+		Parameters: json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string","enum":["swarm","teamwork","goal","loop","challenge"]},` +
+			`"goal":{"type":"string","description":"All that the user wants, with paths and what is done already"},` +
+			`"check":{"type":"string","description":"goal: a shell command"},"every":{"type":"string","description":"loop: such as 10m"}},"required":["mode","goal"]}`),
+	}
+}
+
+func (startModeTool) Risk(json.RawMessage) (tools.RiskLevel, string) {
+	return tools.RiskReadOnly, "start_mode" // the user is asked once the turn has ended
+}
+
+func (t startModeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	line, refused := t.command(ctx, raw)
+	if refused != "" {
+		return tools.CallOutput{Content: refused, IsError: true}, nil
+	}
+	t.app.modeWish.Store(&line)
+	return tools.CallOutput{Content: "It begins as soon as your turn has ended. End it now with one sentence, and leave the work to that mode."}, nil
+}
+
+// command is the line that the user would type, or why it cannot be.
+func (t startModeTool) command(ctx context.Context, raw json.RawMessage) (line, refused string) {
+	var in struct{ Mode, Goal, Check, Every string }
+	if err := json.Unmarshal(raw, &in); err != nil || !slices.Contains(startModes, in.Mode) || strings.TrimSpace(in.Goal) == "" {
+		return "", "start_mode needs a mode, one of " + strings.Join(startModes, ", ") + ", and a goal"
+	}
+	crew := t.app.swarm().Crew()
+	switch {
+	case tools.AgentFromContext(ctx, nil, nil).IsSubagent:
+		return "", "only the main agent changes the mode"
+	case t.app.modeStarted.Load():
+		return "", "you have started a mode for this message already; for another one ask the user"
+	case crew != nil && !crew.Ended():
+		return "", "this session has a team already: team_spawn adds a member"
+	case t.app.loopStatus.Load() != nil:
+		return "", "a goal or a loop is at work: go on with it, and give parts of it to sub-agents with task"
+	}
+	// A goal that begins like a sub-command, such as "stop ...", is still a goal.
+	goal := strings.TrimSpace(in.Goal)
+	first, n := utf8.DecodeRuneInString(goal)
+	goal = string(unicode.ToUpper(first)) + goal[n:]
+	switch {
+	case in.Mode == "goal" && in.Check != "":
+		// kode runs it by itself in the sandbox, where only a rule against it is left to ask.
+		if plan := t.app.Authorizer.EvaluateShell(in.Check); plan.Decision == agent.DecisionDeny {
+			return "", "the check is denied by policy: " + plan.Reason
+		}
+		goal = `check="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(in.Check) + `" ` + goal
+	case in.Mode == "loop":
+		goal = cmp.Or(in.Every, "10m") + " " + goal
+	}
+	return "/" + in.Mode + " " + goal, ""
+}
+
+// startWishedMode has the next line be the command that the model has asked for, once
+// the user agrees; in auto mode nobody is asked.
+func (r *repl) startWishedMode(ctx context.Context) {
+	wish := r.app.modeWish.Swap(nil)
+	if wish == nil {
+		return
+	}
+	if !r.app.autoMode() {
+		name, goal, _ := strings.Cut(*wish, " ")
+		choice, ok, err := r.prompter.Pick(ctx, fmt.Sprintf("Start %s for this?", name), []ui.PickItem{
+			{Label: "Yes", Note: oneLine(goal)},
+			{Label: "No, go on without it"},
+		})
+		if err != nil || !ok {
+			return
+		}
+		if choice != 0 {
+			r.pending = "Not with " + name + ", please. Go on without it."
+			return
+		}
+	}
+	r.app.modeStarted.Store(true)
+	r.pending = *wish
+}

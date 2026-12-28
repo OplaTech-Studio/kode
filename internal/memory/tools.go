@@ -108,7 +108,7 @@ type memorySearchTool struct {
 func (t *memorySearchTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "memory_search",
-		Description: "Search kode's persistent memory: architectural facts, project decisions and user preferences saved in earlier sessions (local SQLite FTS5 + 1-2 hop entity relations, including mirrored server facts).",
+		Description: "Search kode's persistent memory: architectural facts, project decisions and user preferences from earlier sessions, and what was said in those conversations.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

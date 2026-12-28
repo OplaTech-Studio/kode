@@ -31,9 +31,22 @@ type ToolsConfig struct {
 	// model finds them with tool_search and calls them with use_tool, at the
 	// price of a search first. They need not be in Packs.
 	Deferred []string `yaml:"deferred"`
+	// DeferredByDefault says that the user has not chosen Deferred.
+	DeferredByDefault bool `yaml:"-"`
 	// ProjectOff are the packs of the two lists above that the project's
 	// .kode.yaml left out.
 	ProjectOff []string `yaml:"-"`
+}
+
+// deferTheRest has the model find the packs that the user neither offers outright nor
+// has said anything about: one that does not hear of the browser tells the user that
+// there is none.
+func (t *ToolsConfig) deferTheRest() {
+	if t.Deferred != nil {
+		return
+	}
+	t.DeferredByDefault = true
+	t.Deferred = slices.DeleteFunc([]string{PackBrowser, PackDebug}, func(p string) bool { return slices.Contains(t.Packs, p) })
 }
 
 func (t ToolsConfig) validate() []error {

@@ -182,18 +182,18 @@ func TestBackgroundTaskIsRefusedWhereItMayNotRun(t *testing.T) {
 	if tasks := r.exec.BackgroundTasks(); len(tasks) != 0 {
 		t.Errorf("refused tasks are listed: %+v", tasks)
 	}
-	for i := range 3 {
+	for i := range 10 {
 		if res := r.start(t, reviewTask("p")); res.IsError {
 			t.Fatalf("task %d = %+v", i, res)
 		}
 	}
-	refused(r, reviewTask("p"), "3 tasks run in the background already")
+	refused(r, reviewTask("p"), "10 tasks run in the background already")
 	r.answers <- textResp("one is done")
 	ended := r.ended(t).Name
 	if res := r.start(t, reviewTask("p")); res.IsError {
 		t.Errorf("after one ended: %+v", res)
 	}
-	refused(r, map[string]any{"prompt": "more", "resume": ended}, "3 tasks run in the background already")
+	refused(r, map[string]any{"prompt": "more", "resume": ended}, "10 tasks run in the background already")
 	if i := slices.IndexFunc(r.exec.BackgroundTasks(), func(b agent.BackgroundTask) bool { return b.Name == ended }); i < 0 {
 		t.Errorf("%s is no longer listed, as it could not go on now", ended)
 	}

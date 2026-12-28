@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,32 +73,6 @@ func signalOn(ch chan struct{}) func() {
 		default:
 		}
 	}
-}
-
-// aboutSwarm is a message that speaks of a swarm, and not of the one of Docker.
-var (
-	aboutSwarm  = regexp.MustCompile(`(?i)\bswarm\b`)
-	dockerSwarm = regexp.MustCompile(`(?i)\bdocker[ -]swarm\b`)
-)
-
-// teamOfferTime is how long the question stays: who has left gets an answer as before.
-const teamOfferTime = 30 * time.Second
-
-// wantsTeam asks whether a message that speaks of a swarm is the goal of one. The model
-// cannot start a team: it would take sub-agents, which share no board, and the user
-// would look for the team in vain. A no holds for the session.
-func (r *repl) wantsTeam(ctx context.Context, message string) bool {
-	if r.noTeam || !aboutSwarm.MatchString(dockerSwarm.ReplaceAllString(message, "")) || r.app.swarm().Crew() != nil || !r.prompter.CanAnswer() {
-		return false
-	}
-	asking, cancel := context.WithTimeout(ctx, teamOfferTime)
-	defer cancel()
-	choice, ok, err := loopPrompter{r.prompter, r.pressed}.Pick(asking, "Start a team for this?", []ui.PickItem{
-		{Label: "Yes, start a swarm", Note: "several agents with one board, your message is their goal"},
-		{Label: "No, just answer"},
-	})
-	r.noTeam = err != nil || !ok || choice != 0
-	return !r.noTeam
 }
 
 // open makes run the team of the session.

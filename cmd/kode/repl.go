@@ -112,6 +112,9 @@ func (r *repl) run(ctx context.Context) error {
 			continue
 		}
 		r.app.wake.inRow = 0
+		if !line.pending {
+			r.app.modeStarted.Store(false)
+		}
 		if line.bash {
 			runBashMode(ctx, r, line.text)
 			r.app.Files.Invalidate()
@@ -120,12 +123,6 @@ func (r *repl) run(ctx context.Context) error {
 		}
 		res, err := r.loopCmd.dispatch(ctx, r.router.Load(), trimmed)
 		switch {
-		case !res.Handled && r.wantsTeam(ctx, trimmed):
-			if res, err = r.loopCmd.dispatch(ctx, r.router.Load(), "/swarm "+trimmed); err != nil {
-				r.loopCmd.commandFailed(ctx, err)
-				break
-			}
-			r.finishCommand(ctx, "/swarm", res, line.images)
 		case !res.Handled:
 			r.sendMessage(ctx, line)
 		case res.Quit:
@@ -154,6 +151,7 @@ type sentLine struct {
 	bash   bool // sent from bash mode
 	// fromTeam marks mail of the members of a team, which is no line of the user.
 	fromTeam bool
+	pending  bool // nobody typed it now, see repl.pending
 	// resume stands for no line: the turn that the conversation ends in goes on.
 	resume bool
 }
@@ -163,7 +161,7 @@ type sentLine struct {
 func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 	prompt := promptForMode(r.app.Authorizer.Mode())
 	if r.pending != "" {
-		line.text, r.pending = r.pending, ""
+		line.text, line.pending, r.pending = r.pending, true, ""
 		r.editor.Submit(prompt, line.text)
 		return line, true, nil
 	}
@@ -270,13 +268,15 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
+		r.app.modeWish.Store(nil)
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
 		return
 	}
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
-	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" {
+	r.startWishedMode(ctx)
+	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" && r.pending == "" {
 		r.suggest.afterTurn(ctx, outcome)
 	}
 }

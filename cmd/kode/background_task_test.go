@@ -245,16 +245,16 @@ func TestResumingAnotherSessionStopsBackgroundTasks(t *testing.T) {
 	end()
 }
 
-func TestBackgroundTasksAreOnlyForSessionsThatTurnThemOn(t *testing.T) {
+func TestBackgroundTasksAreNotForSessionsThatTurnThemOffOrPrint(t *testing.T) {
 	t.Parallel()
 	srv := newTaskServer(t)
-	offHome, offRepo := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	offHome, offRepo := newTUITestRepo(t, srv.URL, "agent:\n  background_tasks: false\nui:\n  tui: classic\n")
 	send, shown, end := openSession(t, cliOptions{CWD: offRepo, HomeDir: offHome, PermissionMode: "plan"})
 	send("start\r")
 	waitForAnswer(t, shown, 1)
 	end()
 	if got := srv.lastMain(); !strings.Contains(got, "tasks cannot run in the background in this session") {
-		t.Errorf("by default the task call returned %q", got)
+		t.Errorf("turned off, the task call returned %q", got)
 	}
 
 	homeDir, repoDir := newTUITestRepo(t, srv.URL, "agent:\n  background_tasks: true\n")

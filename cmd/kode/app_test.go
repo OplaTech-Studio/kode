@@ -466,8 +466,8 @@ func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	if err := instance.attachTools(context.Background(), nil, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 21 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 21 tools (13 core + 2 codeindex + 2 memory + 1 artifact + 2 lsp + 1 skill; browser and debug are off by default and headless attach omits artifact_write and plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 23 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 23 tools (13 core + 2 codeindex + 2 memory + 1 artifact + 2 lsp + 1 skill + 2 that find browser and debug; headless attach omits artifact_write and plan_submit)", got)
 	}
 	if _, statErr := os.Stat(instance.Workspace.StateDBPath); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Fatalf("StateDBPath must remain uncreated until first index/memory call, stat err = %v", statErr)

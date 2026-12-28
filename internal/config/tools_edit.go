@@ -25,7 +25,7 @@ func SaveToolPack(path, pack string, on bool) (saved bool, err error) {
 			packs = append(packs, pack)
 		}
 		setList(tools, "packs", packs)
-		if !on && slices.Contains(old.Tools.Deferred, pack) {
+		if !on { // or it would be back as one that the model finds
 			setList(tools, "deferred", without(old.Tools.Deferred, pack))
 		}
 		return nil
