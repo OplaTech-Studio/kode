@@ -27,12 +27,8 @@ func newDAPClientLink(t *testing.T, spec dap.AdapterSpec) (*dap.Client, *fakeDAP
 	return cl, peer
 }
 
-func TestDAPClientAnswersCallsAndEvents(t *testing.T) {
-	t.Parallel()
-
-	cl, peer := newDAPClientLink(t, dap.AdapterSpec{})
-	seen := make(chan json.RawMessage, 4)
-	go peer.serve(func(cmd string, args json.RawMessage) {
+func dapClientEdgeHandler(peer *fakeDAPPeer, seen chan json.RawMessage) func(string, json.RawMessage) {
+	return func(cmd string, args json.RawMessage) {
 		seq := peer.lastReqSeq()
 		switch cmd {
 		case "initialize":
@@ -55,7 +51,15 @@ func TestDAPClientAnswersCallsAndEvents(t *testing.T) {
 		default:
 			peer.replyOK(seq, cmd, map[string]any{})
 		}
-	})
+	}
+}
+
+func TestDAPClientCallsUseDefaultsAndReportBadAnswers(t *testing.T) {
+	t.Parallel()
+
+	cl, peer := newDAPClientLink(t, dap.AdapterSpec{})
+	seen := make(chan json.RawMessage, 4)
+	go peer.serve(dapClientEdgeHandler(peer, seen))
 
 	if err := cl.Initialize(t.Context(), ""); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -93,8 +97,15 @@ func TestDAPClientAnswersCallsAndEvents(t *testing.T) {
 	if err := cl.Step(t.Context(), "sideways", 1); err == nil || !strings.Contains(err.Error(), "unknown step kind") {
 		t.Errorf("Step with an unknown kind = %v", err)
 	}
+}
 
-	// A malformed frame payload is skipped; the next event is still handled.
+func TestDAPClientEventsSurviveBadFramesAndWaitersStop(t *testing.T) {
+	t.Parallel()
+
+	cl, peer := newDAPClientLink(t, dap.AdapterSpec{})
+	seen := make(chan json.RawMessage, 4)
+	go peer.serve(dapClientEdgeHandler(peer, seen))
+
 	peer.sendRawFrame([]byte("not json"))
 	peer.event("stopped", map[string]any{"reason": "breakpoint", "threadId": 7})
 	st, err := cl.WaitStateSince(t.Context(), 0)
@@ -112,7 +123,6 @@ func TestDAPClientAnswersCallsAndEvents(t *testing.T) {
 		t.Errorf("WaitStateSince on a terminated state = %+v, %v; want it returned at once", again, err)
 	}
 
-	// A launch reply with an error ends the wait for initialized.
 	launchCh, cleanup, err := cl.AsyncCall(t.Context(), "launch-fail", nil)
 	if err != nil {
 		t.Fatal(err)

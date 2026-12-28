@@ -25,67 +25,88 @@ func TestLSPStdioHelperProcess(t *testing.T) {
 	_, _ = os.Stderr.WriteString("lsp helper up\n")
 	in := bufio.NewReader(os.Stdin)
 	out := bufio.NewWriter(os.Stdout)
-	write := func(v any) {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			os.Exit(1)
-		}
-		_, _ = fmt.Fprintf(out, "Content-Length: %d\r\n\r\n", len(raw))
-		_, _ = out.Write(raw)
-		_ = out.Flush()
-	}
 	for {
-		contentLen := -1
-		for {
-			line, err := in.ReadString('\n')
-			if err != nil {
-				os.Exit(0)
-			}
-			line = strings.TrimSpace(line)
-			if line == "" {
-				break
-			}
-			if after, ok := strings.CutPrefix(strings.ToLower(line), "content-length:"); ok {
-				n, err := strconv.Atoi(strings.TrimSpace(after))
-				if err != nil {
-					os.Exit(1)
-				}
-				contentLen = n
-			}
+		msg, code, ok := readHelperFrame(in)
+		if !ok {
+			os.Exit(code)
 		}
-		if contentLen < 0 {
-			os.Exit(1)
-		}
-		buf := make([]byte, contentLen)
-		if _, err := io.ReadFull(in, buf); err != nil {
-			os.Exit(0)
-		}
-		var msg map[string]json.RawMessage
-		if err := json.Unmarshal(buf, &msg); err != nil {
-			continue
-		}
-		var method string
-		_ = json.Unmarshal(msg["method"], &method)
-		id, hasID := msg["id"]
-		if !hasID {
-			if method == "exit" {
-				os.Exit(0)
-			}
-			continue
-		}
-		switch method {
-		case "initialize":
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"capabilities": map[string]any{
-				"textDocumentSync": 1, "definitionProvider": true,
-			}}})
-		case "shutdown":
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
-		case "textDocument/definition":
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
-		default:
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32601, "message": "no such method"}})
+		code, ok = answerHelperMessage(out, msg)
+		if !ok {
+			os.Exit(code)
 		}
 	}
+}
+
+func readHelperFrame(in *bufio.Reader) (map[string]json.RawMessage, int, bool) {
+	contentLen := -1
+	for {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return nil, 0, false
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break
+		}
+		if after, ok := strings.CutPrefix(strings.ToLower(line), "content-length:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(after))
+			if err != nil {
+				return nil, 1, false
+			}
+			contentLen = n
+		}
+	}
+	if contentLen < 0 {
+		return nil, 1, false
+	}
+	buf := make([]byte, contentLen)
+	if _, err := io.ReadFull(in, buf); err != nil {
+		return nil, 0, false
+	}
+	var msg map[string]json.RawMessage
+	if err := json.Unmarshal(buf, &msg); err != nil {
+		return map[string]json.RawMessage{}, 0, true
+	}
+	return msg, 0, true
+}
+
+func answerHelperMessage(out *bufio.Writer, msg map[string]json.RawMessage) (int, bool) {
+	var method string
+	_ = json.Unmarshal(msg["method"], &method)
+	id, hasID := msg["id"]
+	if !hasID {
+		if method == "exit" {
+			return 0, false
+		}
+		return 0, true
+	}
+	var result any
+	if method == "initialize" {
+		result = map[string]any{"capabilities": map[string]any{"textDocumentSync": 1, "definitionProvider": true}}
+	} else if method != "shutdown" && method != "textDocument/definition" {
+		if err := writeHelperFrame(out, map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32601, "message": "no such method"}}); err != nil {
+			return 1, false
+		}
+		return 0, true
+	}
+	if err := writeHelperFrame(out, map[string]any{"jsonrpc": "2.0", "id": id, "result": result}); err != nil {
+		return 1, false
+	}
+	return 0, true
+}
+
+func writeHelperFrame(out *bufio.Writer, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Content-Length: %d\r\n\r\n", len(raw)); err != nil {
+		return err
+	}
+	if _, err := out.Write(raw); err != nil {
+		return err
+	}
+	return out.Flush()
 }
 
 func testLSPConfig() config.Config {

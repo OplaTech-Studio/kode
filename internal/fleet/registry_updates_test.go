@@ -8,13 +8,11 @@ import (
 
 // Every field a later process reads back is written through its setter and
 // seen again on the session.
-func TestStoreUpdatesTheSessionFields(t *testing.T) {
+func TestStoreUpdatesSessionPlaceAndSettings(t *testing.T) {
 	t.Parallel()
-	stores := openStores(t, 1)
-	s := stores[0]
+	s := openStores(t, 1)[0]
 	ctx := t.Context()
 	addSession(t, s, "a1", "one", "do it")
-	addSession(t, s, "a2", "two", "do it too")
 
 	found, ok, err := s.OfTranscript(ctx, "transcript-a1")
 	if err != nil || !ok || found.ID != "a1" {
@@ -23,7 +21,6 @@ func TestStoreUpdatesTheSessionFields(t *testing.T) {
 	if _, ok, err := s.OfTranscript(ctx, "no-such-transcript"); err != nil || ok {
 		t.Errorf("OfTranscript of an unknown transcript = %v, %v", ok, err)
 	}
-
 	limits := Limits{Steps: 12, InputTokens: 345, OutputTokens: 67, CostUSD: 1.5}
 	if err := s.SetLimits(ctx, "a1", limits); err != nil {
 		t.Fatal(err)
@@ -37,21 +34,6 @@ func TestStoreUpdatesTheSessionFields(t *testing.T) {
 	if err := s.SetSettings(ctx, "a1", "openai", "gpt-x", "high", "acceptEdits"); err != nil {
 		t.Fatal(err)
 	}
-	launch := json.RawMessage(`{"resume":"new-transcript"}`)
-	if err := s.SetLaunch(ctx, "a1", launch, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Launched(ctx, "a1"); err != nil {
-		t.Fatal(err)
-	}
-	started := find(t, s, "a1")
-	if started.Started.IsZero() {
-		t.Error("Launched did not note a start time")
-	}
-	if err := s.NotLaunched(ctx, "a1"); err != nil {
-		t.Fatal(err)
-	}
-
 	got := find(t, s, "a1")
 	if got.SessionID != "new-transcript" || got.CWD != "/work/a1" || got.Worktree != "/work/a1-wt" || got.Branch != "feature/x" {
 		t.Errorf("transcript/place = %+v", got)
@@ -59,13 +41,35 @@ func TestStoreUpdatesTheSessionFields(t *testing.T) {
 	if got.Provider != "openai" || got.Model != "gpt-x" || got.Effort != "high" || got.Mode != "acceptEdits" {
 		t.Errorf("settings = %+v", got)
 	}
-	if string(got.Launch) != string(launch) || !got.Unwatched || !got.Started.IsZero() {
-		t.Errorf("launch = %s unwatched=%v started=%v", got.Launch, got.Unwatched, got.Started)
-	}
 	if got.Limits.Steps != 12 || got.Limits.InputTokens != 345 || got.Limits.OutputTokens != 67 || got.Limits.CostUSD != 1.5 {
 		t.Errorf("limits = %+v", got.Limits)
 	}
+}
 
+func TestStoreUpdatesLaunchAndRejectsMissingSessions(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	ctx := t.Context()
+	addSession(t, s, "a1", "one", "do it")
+	addSession(t, s, "a2", "two", "do it too")
+
+	launch := json.RawMessage(`{"resume":"new-transcript"}`)
+	if err := s.SetLaunch(ctx, "a1", launch, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Launched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if started := find(t, s, "a1"); started.Started.IsZero() {
+		t.Error("Launched did not note a start time")
+	}
+	if err := s.NotLaunched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	got := find(t, s, "a1")
+	if string(got.Launch) != string(launch) || !got.Unwatched || !got.Started.IsZero() {
+		t.Errorf("launch = %s unwatched=%v started=%v", got.Launch, got.Unwatched, got.Started)
+	}
 	if err := s.Swap(ctx, "a1", "a2"); err != nil {
 		t.Fatal(err)
 	}

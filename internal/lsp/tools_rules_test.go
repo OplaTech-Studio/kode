@@ -43,9 +43,8 @@ func TestLSPToolsDescribeTheirRisk(t *testing.T) {
 	}
 }
 
-func TestLSPToolsRefuseBadArgumentsAndDeniedPaths(t *testing.T) {
-	t.Parallel()
-
+func lspRuleEnv(t *testing.T) (*lspTestEnv, []tools.Tool, *agent.Authorizer) {
+	t.Helper()
 	env := newLSPTestEnv(t, lspEnvOptions{})
 	env.writeFile(t, "open.go", "package main\n")
 	env.writeFile(t, "secret/k.go", "package secret\n")
@@ -56,7 +55,13 @@ func TestLSPToolsRefuseBadArgumentsAndDeniedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := toolsOf(t, env.mgr, auth)
+	return env, toolsOf(t, env.mgr, auth), auth
+}
+
+func TestLSPToolsRefuseBadArguments(t *testing.T) {
+	t.Parallel()
+
+	_, list, _ := lspRuleEnv(t)
 	query, edit := list[0], list[1]
 	queryDeny := query.(tools.Denier)
 	editDeny := edit.(tools.Denier)
@@ -67,6 +72,25 @@ func TestLSPToolsRefuseBadArgumentsAndDeniedPaths(t *testing.T) {
 	if out := editDeny.Deny(t.Context(), json.RawMessage(`{`)); out == nil || !out.IsError || !strings.Contains(out.Content, "invalid lsp_edit arguments") {
 		t.Errorf("edit Deny of bad JSON = %+v", out)
 	}
+	if out, err := query.Execute(t.Context(), json.RawMessage(`{`)); err != nil || !out.IsError || !strings.Contains(out.Content, "invalid lsp_query arguments") {
+		t.Errorf("query Execute with bad JSON = %+v, %v", out, err)
+	}
+	if out, err := edit.Execute(t.Context(), json.RawMessage(`{"action":"rename","path":"open.go","line":1}`)); err != nil || !out.IsError {
+		t.Errorf("edit Execute without new_name = %+v, %v", out, err)
+	}
+	if out, err := edit.Execute(t.Context(), json.RawMessage(`{`)); err != nil || !out.IsError || !strings.Contains(out.Content, "invalid lsp_edit arguments") {
+		t.Errorf("edit Execute with bad JSON = %+v, %v", out, err)
+	}
+}
+
+func TestLSPToolsRefuseDeniedPathsAndPlanModeEdits(t *testing.T) {
+	t.Parallel()
+
+	env, list, _ := lspRuleEnv(t)
+	query, edit := list[0], list[1]
+	queryDeny := query.(tools.Denier)
+	editDeny := edit.(tools.Denier)
+
 	if out := queryDeny.Deny(t.Context(), json.RawMessage(`{"action":"diagnostics","path":"secret/k.go"}`)); out == nil || !out.IsError {
 		t.Errorf("query Deny of a denied file = %+v", out)
 	}
@@ -88,7 +112,13 @@ func TestLSPToolsRefuseBadArgumentsAndDeniedPaths(t *testing.T) {
 	if out := planEdit.Deny(t.Context(), json.RawMessage(`{"action":"rename","path":"open.go","line":1,"new_name":"y"}`)); out == nil || !strings.Contains(out.Content, "blocked in plan/read-only mode") {
 		t.Errorf("edit Deny in plan mode = %+v", out)
 	}
+}
 
+func TestLSPToolsStopOnCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	_, list, _ := lspRuleEnv(t)
+	query, edit := list[0], list[1]
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if out, err := query.Execute(canceled, json.RawMessage(`{"action":"diagnostics","path":"open.go"}`)); !errors.Is(err, context.Canceled) || out.IsError || out.Content != "" {
@@ -96,15 +126,6 @@ func TestLSPToolsRefuseBadArgumentsAndDeniedPaths(t *testing.T) {
 	}
 	if out, err := edit.Execute(canceled, json.RawMessage(`{"action":"rename","path":"open.go","line":1,"new_name":"y"}`)); !errors.Is(err, context.Canceled) || out.IsError || out.Content != "" {
 		t.Errorf("edit Execute with canceled context = %+v, %v", out, err)
-	}
-	if out, err := query.Execute(t.Context(), json.RawMessage(`{`)); err != nil || !out.IsError || !strings.Contains(out.Content, "invalid lsp_query arguments") {
-		t.Errorf("query Execute with bad JSON = %+v, %v", out, err)
-	}
-	if out, err := edit.Execute(t.Context(), json.RawMessage(`{"action":"rename","path":"open.go","line":1}`)); err != nil || !out.IsError {
-		t.Errorf("edit Execute without new_name = %+v, %v", out, err)
-	}
-	if out, err := edit.Execute(t.Context(), json.RawMessage(`{`)); err != nil || !out.IsError || !strings.Contains(out.Content, "invalid lsp_edit arguments") {
-		t.Errorf("edit Execute with bad JSON = %+v, %v", out, err)
 	}
 }
 
