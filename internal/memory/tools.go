@@ -651,12 +651,27 @@ func factList(facts []FactRecord) string {
 		if !f.ValidFrom.IsZero() {
 			_, _ = fmt.Fprintf(&b, " (valid_from %s)", f.ValidFrom.Local().Format(time.DateOnly))
 		}
-		if f.Detail != "" {
-			_, _ = fmt.Fprintf(&b, " detail: %s", oneLineField(f.Detail))
+		if detail := ownDetail(f); detail != "" {
+			_, _ = fmt.Fprintf(&b, " detail: %s", oneLineField(detail))
 		}
 	}
 	b.WriteString("\n</memory_facts>")
 	return b.String()
+}
+
+// ownDetail is the detail of f without the fact itself, with which the sentence that a
+// server stores begins.
+func ownDetail(f FactRecord) string {
+	spaced := func(s string) string { return strings.ReplaceAll(s, "_", " ") } // as long as before
+	said := f.Subject + " " + f.Relation + " " + f.Object
+	if len(f.Detail) < len(said) || !strings.EqualFold(spaced(f.Detail[:len(said)]), spaced(said)) {
+		return f.Detail
+	}
+	rest := f.Detail[len(said):]
+	if own := strings.TrimLeft(rest, ":. "); own != rest || rest == "" {
+		return own
+	}
+	return f.Detail // the word goes on
 }
 
 func formatToolFailure(toolName string, err error) tools.CallOutput {

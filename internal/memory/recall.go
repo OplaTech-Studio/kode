@@ -46,9 +46,11 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	}
 	server, cancel := context.WithTimeout(ctx, meaningWait) // for all that is waited for
 	defer cancel()
-	alike := t.byMeaning(server, cmp.Or(rec.Question, query), rec.Known != nil)
+	named, judged := t.byMeaning(server, cmp.Or(rec.Question, query), rec.Known != nil)()
+	if rs := t.opts.remoteSync(); rs != nil && rec.Known == nil {
+		rs.Settle(server) // what another machine has replaced is on its way, and would be shown as true
+	}
 	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
-	named, judged := alike()
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -113,7 +115,7 @@ func (t *memorySearchTool) fewFacts(ctx, server context.Context) (few []FactReco
 func clipFacts(facts []FactRecord) {
 	for i, f := range facts {
 		facts[i].Object = ScrubFactObject(f.Subject, f.Relation, f.Object)
-		facts[i].Detail = ScrubSecrets(f.Detail)
+		facts[i].Detail = ScrubSecrets(ownDetail(f))
 		if len(facts[i].Detail) > recallDetailBytes {
 			facts[i].Detail = textutil.TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
 		}

@@ -302,6 +302,38 @@ func TestALaterRecallShowsOnlyWhatIsNewAndClearlyMeant(t *testing.T) {
 	}
 }
 
+// Another machine has replaced a fact, and the sync that brings that runs while the user
+// sends the first message.
+func TestTheFirstRecallWaitsForWhatIsOnItsWay(t *testing.T) {
+	t.Parallel()
+	remote := &fakeRemote{}
+	f := newMemoryToolsFixture(t, nil, remote)
+	old := upsertFact(t, f.graph, memory.FactInput{Subject: "payments", Relation: "uses_db", Object: "MySQL"})
+	otherFacts(t, f.graph)
+	remote.arrive = func() {
+		upsertFact(t, f.graph, memory.FactInput{Subject: "payments", Relation: "uses_db", Object: "PostgreSQL", SupersedesID: old.ID})
+	}
+	if out, _ := recallSearch(t, f, "payments database"); strings.Contains(out.Content, "MySQL") || !strings.Contains(out.Content, "PostgreSQL") {
+		t.Errorf("the replaced fact is shown:\n%s", out.Content)
+	}
+}
+
+func TestAFactOfTheServerIsNotSaidTwice(t *testing.T) {
+	t.Parallel()
+	for detail, want := range map[string]string{
+		"payments uses db PostgreSQL: since October": "PostgreSQL detail: since October",
+		"Payments USES_DB PostgreSQL":                "PostgreSQL\n",
+		"payments uses db PostgreSQLite once":        "PostgreSQL detail: payments uses db PostgreSQLite once",
+		"since October":                              "PostgreSQL detail: since October",
+	} {
+		fact := memory.FactRecord{ID: "srv-1", Subject: "payments", Relation: "USES_DB", Object: "PostgreSQL", Detail: detail, Origin: memory.OriginServer}
+		f := newMemoryToolsFixture(t, nil, &fakeRemote{alike: []memory.FactRecord{fact}})
+		if out, _ := recallSearch(t, f, "payments"); !strings.Contains(out.Content, want) {
+			t.Errorf("%q is shown as\n%s", detail, out.Content)
+		}
+	}
+}
+
 func TestALaterRecallKnowsWhatAMessageIsAbout(t *testing.T) {
 	t.Parallel()
 	f := newMemoryToolsFixture(t, nil, nil)
