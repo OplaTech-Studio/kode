@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -62,9 +63,11 @@ func SavePlainSetting(path, key, value string) (saved bool, err error) {
 // edit that keeps comments; empty source yields an empty mapping.
 func parseConfigDoc(raw []byte, path string) (*yaml.Node, *yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	var values any // refuses an alias within what it stands for
+	if err := errors.Join(yaml.Unmarshal(raw, &doc), yaml.Unmarshal(raw, &values)); err != nil {
 		return nil, nil, fmt.Errorf("decode config %s: %w", path, err)
 	}
+	doc = *spelledOut(&doc)
 	if doc.Kind == 0 {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
@@ -76,6 +79,21 @@ func parseConfigDoc(raw []byte, path string) (*yaml.Node, *yaml.Node, error) {
 		return nil, nil, fmt.Errorf("config %s: top level is not a mapping", path)
 	}
 	return &doc, root, nil
+}
+
+// spelledOut is a copy of n in which each alias is what it stands for: an edit of the
+// one place would otherwise change the other, too.
+func spelledOut(n *yaml.Node) *yaml.Node {
+	c := *n
+	if n.Kind == yaml.AliasNode {
+		c = *n.Alias
+		c.HeadComment, c.LineComment, c.FootComment = n.HeadComment, n.LineComment, n.FootComment
+	}
+	c.Anchor, c.Content = "", slices.Clone(c.Content)
+	for i, child := range c.Content {
+		c.Content[i] = spelledOut(child)
+	}
+	return &c
 }
 
 // encodeConfigDoc encodes an edited node tree parsed from raw, keeping the

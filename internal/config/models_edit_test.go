@@ -291,3 +291,39 @@ func TestProjectMayPickAnAddedModelOnly(t *testing.T) {
 		t.Fatalf("added project model: main %+v, notices %q", cfg.Models.Main, cfg.Notices)
 	}
 }
+
+// Two roles that share one entry through a YAML alias are two models once one of them
+// is changed.
+func TestSavingOneModelLeavesItsAliasAlone(t *testing.T) {
+	t.Parallel()
+	for name, fast := range map[string]string{"alias": "*m", "merged": "{<<: *m, model: small}"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			text := "models:\n  main: &m {model: big, context_window: 1000} # daily\n  fast: " + fast + "\n"
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			load := func() config.ModelsConfig {
+				cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(string) (string, bool) { return "", false }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg.Models
+			}
+			before := load().Fast
+			if _, err := config.SaveMainModel(path, config.ModelSpec{Model: "new", ContextWindow: 2000}); err != nil {
+				t.Fatal(err)
+			}
+			if got := load(); got.Main.Model != "new" || got.Fast.Model != before.Model || got.Fast.ContextWindow != before.ContextWindow {
+				t.Errorf("main %+v, fast %+v; fast was %+v", got.Main, got.Fast, before)
+			}
+			if _, err := config.SaveTierModel(path, "fast", config.ModelSpec{Model: "quick", ContextWindow: 3000}); err != nil {
+				t.Fatal(err)
+			}
+			if got := load(); got.Main.Model != "new" || got.Fast.Model != "quick" {
+				t.Errorf("main %+v, fast %+v", got.Main, got.Fast)
+			}
+		})
+	}
+}

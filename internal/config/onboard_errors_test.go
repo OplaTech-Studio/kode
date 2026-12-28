@@ -154,12 +154,12 @@ func homeWithConfig(t *testing.T, src string) string {
 	return home
 }
 
-// A YAML alias decodes fine, so kode loads the file, but the section the
-// wizard would edit is then not the mapping it knows how to rewrite.
-func TestSaveOnboardingRefusesASectionGivenAsAYAMLAlias(t *testing.T) {
+// A section may be a YAML alias of another one. The wizard gives it its own entries and
+// leaves the other as it was.
+func TestSaveOnboardingWritesASectionGivenAsAYAMLAlias(t *testing.T) {
 	t.Parallel()
 
-	in := config.OnboardingInput{BaseURL: "https://api.openai.com/v1", Model: "gpt-4.1", FastModel: "gpt-4.1-mini"}
+	in := config.OnboardingInput{BaseURL: "https://api.openai.com/v1", Model: "gpt-4.1", FastModel: "gpt-4.1-mini", ContextWindow: 128000}
 	withRemote := in
 	withRemote.Remote = &config.RemoteInput{Mode: "local"}
 	for _, tc := range []struct {
@@ -170,22 +170,22 @@ func TestSaveOnboardingRefusesASectionGivenAsAYAMLAlias(t *testing.T) {
 		{"providers", "permissions: &empty {}\nproviders: *empty\n", in},
 		{"providers.default", "providers:\n  second: &p\n    base_url: \"https://api.openai.com/v1\"\n    api_key_env: \"KODE_API_KEY\"\n  default: *p\n", in},
 		{"models", "providers: &empty {}\nmodels: *empty\n", in},
-		{"models.main", "models:\n  strong: &s\n    provider: \"default\"\n    model: \"gpt-4.1\"\n  main: *s\n", in},
+		{"models.main", "models:\n  strong: &s\n    provider: \"default\"\n    model: \"o3\"\n    context_window: 200000\n  main: *s\n", in},
 		{"models.fast", "models:\n  main: &m\n    provider: \"default\"\n    model: \"gpt-4.1\"\n    context_window: 128000\n  fast: *m\n", in},
 		{"remote", "ui: &e {}\nremote: *e\n", withRemote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			home := homeWithConfig(t, tc.src)
-			if _, err := config.SaveOnboarding(home, tc.in); err == nil {
-				t.Fatal("SaveOnboarding rewrote a section it cannot address")
+			if _, err := config.SaveOnboarding(home, tc.in); err != nil {
+				t.Fatal(err)
 			}
-			raw, err := os.ReadFile(filepath.Join(home, "config.yaml"))
+			cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(home, "config.yaml")), config.WithEnvLookup(func(string) (string, bool) { return "", false }))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(raw) != tc.src {
-				t.Fatalf("config.yaml changed after a refused save:\n%s", raw)
+			if m := cfg.Models; m.Main.Model != "gpt-4.1" || m.Fast.Model != "gpt-4.1-mini" || strings.Contains(tc.src, "strong") && m.Strong.Model != "o3" {
+				t.Errorf("saved %+v", m)
 			}
 		})
 	}
