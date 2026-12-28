@@ -106,12 +106,11 @@ func TestValidateTodoItemsRejectsInvalidAndOversizedInputs(t *testing.T) {
 			wantErr: "invalid status",
 		},
 		{
-			name: "two in_progress items rejected",
+			name: "two at work side by side",
 			in: []TodoItem{
 				{ID: "1", Content: "first", Status: TodoInProgress},
 				{ID: "2", Content: "second", Status: TodoInProgress},
 			},
-			wantErr: "at most one",
 		},
 	}
 

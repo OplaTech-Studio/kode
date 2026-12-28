@@ -185,7 +185,6 @@ func TestTodoWriteRejectsAbusePayloadsWithoutMutatingExistingList(t *testing.T) 
 		{"duplicate IDs", json.RawMessage(`{"items":[{"id":"a","content":"one","status":"pending"},{"id":"a","content":"two","status":"pending"}]}`)},
 		{"empty content", json.RawMessage(`{"items":[{"id":"a","content":"   ","status":"pending"}]}`)},
 		{"unknown status", json.RawMessage(`{"items":[{"id":"a","content":"one","status":"blocked"}]}`)},
-		{"two in_progress items", json.RawMessage(`{"items":[{"id":"1","content":"one","status":"in_progress"},{"id":"2","content":"two","status":"in_progress"}]}`)},
 	}
 
 	for _, tc := range badCases {

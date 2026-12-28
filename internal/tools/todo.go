@@ -150,7 +150,7 @@ type todoWriteArgs struct {
 func (*todoWriteTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "todo_write",
-		Description: "Replace the current task checklist to track progress on multi-step work. Keep at most one item in_progress and mark items completed as you finish them.",
+		Description: "Replace the current task checklist to track progress on multi-step work. Set in_progress what runs now, and mark items completed as you finish them.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -172,7 +172,7 @@ func (*todoWriteTool) Spec() llm.ToolSpec {
           "status": {
             "type": "string",
             "enum": ["pending", "in_progress", "completed"],
-            "description": "Current item status; at most one item may be in_progress."
+            "description": "Current item status."
           }
         },
         "required": ["id", "content", "status"]

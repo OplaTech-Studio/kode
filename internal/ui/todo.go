@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -36,7 +35,8 @@ type TodoItem struct {
 
 // ValidateTodoItems checks todo_write constraints without silently truncating:
 // at most 50 items, non-empty unique IDs (<= 200 runes), non-empty content
-// (<= 200 runes), valid status, and at most one item in_progress.
+// (<= 200 runes) and valid status. Sub-agents work side by side, so more than one may
+// be in_progress.
 func ValidateTodoItems(items []TodoItem) ([]TodoItem, error) {
 	if len(items) > MaxTodoItems {
 		return nil, fmt.Errorf("todo list accepts at most %d items (got %d)", MaxTodoItems, len(items))
@@ -47,7 +47,6 @@ func ValidateTodoItems(items []TodoItem) ([]TodoItem, error) {
 
 	out := make([]TodoItem, len(items))
 	seen := make(map[string]bool, len(items))
-	inProgress := 0
 
 	for i, it := range items {
 		if n := utf8.RuneCountInString(it.ID); n > MaxTodoItemRunes {
@@ -70,12 +69,7 @@ func ValidateTodoItems(items []TodoItem) ([]TodoItem, error) {
 		}
 
 		switch it.Status {
-		case TodoPending, TodoCompleted:
-		case TodoInProgress:
-			inProgress++
-			if inProgress > 1 {
-				return nil, errors.New("at most one item may have status in_progress")
-			}
+		case TodoPending, TodoInProgress, TodoCompleted:
 		default:
 			return nil, fmt.Errorf("item %q has invalid status %q (must be pending, in_progress, or completed)", TermSafe(id), TermSafe(string(it.Status)))
 		}
