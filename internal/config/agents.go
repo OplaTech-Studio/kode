@@ -104,12 +104,17 @@ func SaveAgentsGroupBy(path string, byDirectory bool) (saved bool, err error) {
 
 // saveChoice sets one word in a section of the user's config.
 func saveChoice(path, section, key, value string) (saved bool, err error) {
+	return saveScalar(path, section, key, yamlStrTag, value)
+}
+
+// saveScalar is saveChoice for a value of any YAML tag.
+func saveScalar(path, section, key, tag, value string) (saved bool, err error) {
 	return editConfigRoot(path, "setting "+section+"."+key, func(root *yaml.Node, _ Config) error {
 		node, err := mappingSection(root, section, path)
 		if err != nil {
 			return err
 		}
-		setScalar(node, key, "!!str", value)
+		setScalar(node, key, tag, value)
 		return nil
 	}, nil)
 }

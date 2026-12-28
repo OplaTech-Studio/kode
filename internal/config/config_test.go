@@ -1074,6 +1074,35 @@ func TestSaveTUIKeepsTheRestOfTheConfig(t *testing.T) {
 	}
 }
 
+func TestSavePlainSetting(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("# mine\nui:\n  bell: true # loud\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"ui.bell": "false", "agent.keep_awake": "false", "agents.open_by_default": "true", "permissions.default_mode": "auto"} {
+		if saved, err := config.SavePlainSetting(path, key, value); err != nil || !saved {
+			t.Errorf("%s=%s: %v, %v", key, value, saved, err)
+		}
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(string) (string, bool) { return "", false }))
+	if err != nil || cfg.UI.Bell || cfg.Agent.KeepAwake || !cfg.Agents.OpenByDefault || cfg.Permissions.DefaultMode != "auto" {
+		t.Errorf("reload: %+v, %v", cfg, err)
+	}
+	before, _ := os.ReadFile(path)
+	if !strings.Contains(string(before), "# mine") || !strings.Contains(string(before), "bell: false # loud") {
+		t.Errorf("the file lost its comments:\n%s", before)
+	}
+	for key, value := range map[string]string{"permissions.default_mode": "yolo", "ui.bell": "loud", "permissions.allow_commands": "rm"} {
+		if _, err := config.SavePlainSetting(path, key, value); err == nil {
+			t.Errorf("%s=%s was saved", key, value)
+		}
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Errorf("a refused value changed the file:\n%s", after)
+	}
+}
+
 func TestSaveTUIEdgeCases(t *testing.T) {
 	t.Parallel()
 

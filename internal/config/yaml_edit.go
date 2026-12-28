@@ -30,14 +30,32 @@ func SavePromptSuggestions(path, mode string) (saved bool, err error) {
 }
 
 func saveUISetting(path, key, value string) (saved bool, err error) {
-	return editConfigRoot(path, "setting ui."+key, func(root *yaml.Node, _ Config) error {
-		ui, err := mappingSection(root, "ui", path)
-		if err != nil {
-			return err
-		}
-		setScalar(ui, key, "!!str", value)
-		return nil
-	}, nil)
+	return saveChoice(path, "ui", key, value)
+}
+
+const (
+	yamlStrTag  = "!!str"
+	yamlBoolTag = "!!bool"
+)
+
+// plainSettings are the settings of one word that SavePlainSetting changes, with
+// their YAML tag.
+var plainSettings = map[string]string{
+	"permissions.default_mode": yamlStrTag,
+	"ui.bell":                  yamlBoolTag,
+	"agent.keep_awake":         yamlBoolTag,
+	"agents.open_by_default":   yamlBoolTag,
+}
+
+// SavePlainSetting sets one of plainSettings, such as ui.bell, like SaveTUI does ui.tui.
+// The result has to load, which refuses a value that the setting does not have.
+func SavePlainSetting(path, key, value string) (saved bool, err error) {
+	section, name, _ := strings.Cut(key, ".")
+	tag, known := plainSettings[key]
+	if !known {
+		return false, fmt.Errorf("%s is not changed here", key)
+	}
+	return saveScalar(path, section, name, tag, value)
 }
 
 // parseConfigDoc decodes config source raw into a YAML node tree for an
