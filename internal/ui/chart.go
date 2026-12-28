@@ -1,0 +1,505 @@
+package ui
+
+import (
+	"errors"
+	"image"
+	"image/color"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
+
+// A ```chart block is drawn as bars or lines. The model writes one row for each
+// value along the bottom, with a number for each series:
+//
+//	type: line
+//	title: Tokens
+//	series: in, out
+//	Mon: 12, 3
+//	Tue: 18, 5
+//
+// or a formula: x = 0..10 and y = sin(x), one y for each line.
+const chartLang = "chart"
+
+const (
+	maxChartRows   = 2000
+	maxChartSeries = 6
+	maxChartCols   = 100
+	chartHeight    = 14
+	maxBarCols     = 8
+	maxBarLabel    = 28
+	chartCurveRes  = 400
+	// The pixels of a cell in the picture of a chart.
+	chartCellW, chartCellH = 12, 24
+)
+
+var chartColors = [maxChartSeries]color.RGBA{
+	{74, 158, 236, 255}, {240, 158, 66, 255}, {70, 196, 134, 255}, {226, 108, 184, 255}, {150, 124, 246, 255}, {208, 180, 84, 255},
+}
+
+// Without colors the series differ by how dense their bars are.
+var chartFills = [maxChartSeries]string{"█", "▓", "▒", "░", "▚", "▞"}
+
+type chart struct {
+	title  string
+	bars   bool
+	series []string
+	labels []string
+	values [][]float64 // for each series, a value for each label; NaN for none
+	lo, hi float64
+	// xs are the ticks of a formula in place of labels.
+	xs []float64
+}
+
+var errChart = errors.New("nothing to chart")
+
+func parseChart(lines []string) (*chart, error) {
+	c := &chart{}
+	kind := ""
+	var x *plotRange
+	var ys []plotDef
+	for _, line := range splitDefs(lines) {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		if name, value, ok := strings.Cut(line, "="); ok && !strings.Contains(name, ":") {
+			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+			if from, to, ok := strings.Cut(value, ".."); ok {
+				r, err := parseRange(name, from, to)
+				if err != nil {
+					return nil, err
+				}
+				x = &r
+				continue
+			}
+			ys = append(ys, plotDef{name: name, text: value})
+			continue
+		}
+		at := strings.LastIndex(line, ":")
+		if at < 0 {
+			return nil, errChart
+		}
+		key, value := strings.TrimSpace(line[:at]), strings.TrimSpace(line[at+1:])
+		switch strings.ToLower(key) {
+		case "type":
+			kind = strings.ToLower(value)
+		case "title":
+			c.title = value
+		case "series":
+			for name := range strings.SplitSeq(value, ",") {
+				c.series = append(c.series, strings.TrimSpace(name))
+			}
+		default:
+			if err := c.addRow(key, value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if x != nil {
+		if err := c.sample(*x, ys); err != nil {
+			return nil, err
+		}
+	}
+	if len(c.values) == 0 || len(c.values) > maxChartSeries || len(c.labels) > maxChartRows {
+		return nil, errChart
+	}
+	c.scale(kind)
+	return c, nil
+}
+
+func (c *chart) addRow(label, value string) error {
+	nums := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ';' })
+	if len(nums) == 0 || len(c.labels) > 0 && len(nums) != len(c.values) {
+		return errChart
+	}
+	for i, s := range nums {
+		s = strings.TrimSpace(s)
+		v, err := strconv.ParseFloat(strings.TrimRight(strings.TrimLeft(strings.ReplaceAll(s, "_", ""), "$€"), "%"), 64)
+		if s == "-" || s == "" {
+			v, err = math.NaN(), nil
+		}
+		if err != nil || math.IsInf(v, 0) {
+			return errChart
+		}
+		if len(c.labels) == 0 {
+			c.values = append(c.values, nil)
+		}
+		c.values[i] = append(c.values[i], v)
+	}
+	c.labels = append(c.labels, label)
+	return nil
+}
+
+// sample turns formulas of x into lines.
+func (c *chart) sample(x plotRange, ys []plotDef) error {
+	if len(c.labels) > 0 || len(ys) == 0 {
+		return errChart
+	}
+	if err := compile(ys, []plotRange{x}); err != nil {
+		return err
+	}
+	env := map[string]float64{}
+	names := len(c.series) == len(ys)
+	for i, y := range ys {
+		line := make([]float64, chartCurveRes+1)
+		for j := range line {
+			env[x.name] = x.from + (x.to-x.from)*float64(j)/chartCurveRes
+			if line[j] = y.f(env); math.IsInf(line[j], 0) {
+				line[j] = math.NaN()
+			}
+		}
+		c.values = append(c.values, line)
+		if !names {
+			c.series = append(c.series[:i], y.name+" = "+y.text)
+		}
+	}
+	c.labels = make([]string, chartCurveRes+1)
+	c.xs = []float64{x.from, x.to}
+	return nil
+}
+
+// scale finds the values at the bottom and at the top. Bars begin at zero.
+func (c *chart) scale(kind string) {
+	var all []float64
+	for _, s := range c.values {
+		for _, v := range s {
+			if !math.IsNaN(v) {
+				all = append(all, v)
+			}
+		}
+	}
+	if len(all) == 0 {
+		all = []float64{0}
+	}
+	slices.Sort(all)
+	lo, hi := all[0], all[len(all)-1]
+	if low, high := all[len(all)/50], all[len(all)-1-len(all)/50]; c.xs != nil && high > low && hi-lo > 6*(high-low) {
+		lo, hi = low, high // a pole does not flatten the rest
+	}
+	c.bars = lo >= 0 && c.xs == nil && (kind == "bar" || kind == "" && len(c.labels) <= 24)
+	if c.bars || lo > 0 && lo < (hi-lo)/2 {
+		lo = 0
+	}
+	c.lo, c.hi = widen(lo, hi)
+	if steps := ticks(c.lo, c.hi); len(steps) > 1 {
+		step := steps[1] - steps[0]
+		c.hi = math.Ceil(c.hi/step-1e-9) * step
+		c.lo = math.Floor(c.lo/step+1e-9) * step
+	}
+}
+
+// drawChart shows c in rows of text, with a picture for its lines where the
+// terminal has them.
+func (m *markdownStream) drawChart(c *chart) error {
+	width := min(m.termWidth()-4, maxChartCols)
+	if c.title != "" {
+		if err := m.emitWrappedSpans([]styledSpan{{text: c.title, style: spanBold}}, "", 0, "", 0); err != nil {
+			return err
+		}
+	}
+	var rows []string
+	switch {
+	case !c.bars:
+		rows = m.lineRows(c, width)
+	default:
+		if rows = c.columnRows(m.styles, width); rows == nil {
+			rows = c.barRows(m.styles, width)
+		}
+	}
+	if len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil) {
+		var names []string
+		for i, name := range c.series {
+			names = append(names, chartTint(m.styles, i, chartFill(m.styles, i))+" "+TermSafe(name))
+		}
+		rows = append(rows, clipStyled(strings.Join(names, "   "), width))
+	}
+	for _, row := range rows {
+		if err := m.emitPrefixed(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chartTint(st Styles, series int, s string) string {
+	if st.NoColor() {
+		return s
+	}
+	c := chartColors[series]
+	return "\x1b[38;2;" + strconv.Itoa(int(c.R)) + ";" + strconv.Itoa(int(c.G)) + ";" + strconv.Itoa(int(c.B)) + "m" + s + sgrReset
+}
+
+func chartNumber(v float64) string {
+	if math.IsNaN(v) {
+		return ""
+	}
+	return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64)
+}
+
+// barRows are bars from left to right, one below the other, for long labels.
+func (c *chart) barRows(st Styles, width int) []string {
+	labelW, numW := 0, 0
+	top := 0.0 // the longest bar takes all the room
+	for _, l := range c.labels {
+		labelW = max(labelW, min(maxBarLabel, uniseg.StringWidth(l)))
+	}
+	for _, s := range c.values {
+		for _, v := range s {
+			numW = max(numW, len(chartNumber(v)))
+			if v > top {
+				top = v
+			}
+		}
+	}
+	room := float64(max(4, width-labelW-numW-3))
+	var rows []string
+	for i, label := range c.labels {
+		for k, s := range c.values {
+			head := ""
+			if k == 0 {
+				head = ellipsize(TermSafe(label), labelW)
+			}
+			eighths := 0
+			if s[i] > 0 {
+				eighths = int(math.Round(s[i] / top * room * 8))
+			}
+			bar := strings.Repeat(chartFill(st, k), eighths/8)
+			if rest := eighths % 8; rest > 0 && !st.NoColor() {
+				bar += string([]rune("▏▎▍▌▋▊▉")[rest-1])
+			}
+			pad := strings.Repeat(" ", labelW-uniseg.StringWidth(head))
+			rows = append(rows, st.Dim(pad+head)+" "+chartTint(st, k, bar)+" "+chartNumber(s[i]))
+		}
+	}
+	return rows
+}
+
+func chartFill(st Styles, series int) string {
+	if st.NoColor() {
+		return chartFills[series]
+	}
+	return "█"
+}
+
+// columnRows are bars that stand side by side, or nil when there is no room for
+// them or for their labels.
+func (c *chart) columnRows(st Styles, width int) []string {
+	axis, axisW := c.axis(chartHeight)
+	slot := (width - axisW) / len(c.labels)
+	barW := min(maxBarCols, (slot-1)/len(c.values))
+	labelW := 0
+	for _, l := range c.labels {
+		labelW = max(labelW, uniseg.StringWidth(l))
+	}
+	if barW < 1 || labelW >= max(barW*len(c.values)+1, slot) {
+		return nil
+	}
+	slot = min(slot, max(barW*len(c.values)+3, labelW+2))
+	var rows []string
+	for r := range chartHeight {
+		var b strings.Builder
+		b.WriteString(axis[r])
+		for i := range c.labels {
+			b.WriteString(strings.Repeat(" ", (slot-barW*len(c.values))/2))
+			for k, s := range c.values {
+				eighths := 0
+				if !math.IsNaN(s[i]) {
+					eighths = int(math.Round((s[i]-c.lo)/(c.hi-c.lo)*chartHeight*8)) - (chartHeight-1-r)*8
+				}
+				cell := " "
+				switch {
+				case eighths >= 8:
+					cell = chartFill(st, k)
+				case eighths > 0 && !st.NoColor():
+					cell = string([]rune("▁▂▃▄▅▆▇")[eighths-1])
+				}
+				b.WriteString(chartTint(st, k, strings.Repeat(cell, barW)))
+			}
+			b.WriteString(strings.Repeat(" ", slot-barW*len(c.values)-(slot-barW*len(c.values))/2))
+		}
+		rows = append(rows, b.String())
+	}
+	var foot strings.Builder
+	foot.WriteString(strings.Repeat(" ", axisW))
+	for _, l := range c.labels {
+		l = TermSafe(l)
+		left := (slot - uniseg.StringWidth(l)) / 2
+		foot.WriteString(strings.Repeat(" ", left) + l + strings.Repeat(" ", max(0, slot-left-uniseg.StringWidth(l))))
+	}
+	return append(rows, st.Dim(strings.TrimRight(foot.String(), " ")))
+}
+
+// axis is the left edge of each of h rows, with the round values on it.
+func (c *chart) axis(h int) (rows []string, width int) {
+	steps := ticks(c.lo, c.hi)
+	texts := make(map[int]string, len(steps))
+	for _, v := range steps {
+		row := min(h-1, int(math.Floor((c.hi-v)/(c.hi-c.lo)*float64(h))))
+		texts[row] = tickText(v, steps)
+		width = max(width, len(texts[row]))
+	}
+	for r := range h {
+		mark := " │"
+		if texts[r] != "" {
+			mark = " ┤"
+		}
+		rows = append(rows, strings.Repeat(" ", width-len(texts[r]))+texts[r]+mark)
+	}
+	return rows, width + 2
+}
+
+// lineRows are lines over an axis, with labels below as many as have room.
+func (m *markdownStream) lineRows(c *chart, width int) []string {
+	axis, axisW := c.axis(chartHeight)
+	cols := max(8, width-axisW)
+	var area []string
+	if m.links.imagesOn() && m.links.inCells {
+		cols = min(cols, len(cellMarks))
+		if data := encodeFast(c.linePicture(cols, chartHeight)); *m.imgBudget >= len(data) {
+			*m.imgBudget -= len(data)
+			area = kittyCells(data, cols, chartHeight)
+		}
+	}
+	if area == nil {
+		area = c.brailleRows(m.styles, cols, chartHeight)
+	}
+	rows := make([]string, 0, chartHeight+1)
+	for i, row := range area {
+		// The picture is given to the terminal before the first row, not within it.
+		rows = append(rows, m.styles.Dim(axis[i])+row)
+	}
+	return append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
+}
+
+// bottom is the row of labels under cols columns.
+func (c *chart) bottom(cols int) string {
+	type mark struct {
+		at   int
+		text string
+	}
+	var marks []mark
+	if c.xs != nil {
+		steps := ticks(c.xs[0], c.xs[1])
+		for _, v := range steps {
+			marks = append(marks, mark{int((v - c.xs[0]) / (c.xs[1] - c.xs[0]) * float64(cols-1)), tickText(v, steps)})
+		}
+	} else {
+		for i, l := range c.labels {
+			marks = append(marks, mark{i * (cols - 1) / max(1, len(c.labels)-1), TermSafe(l)})
+		}
+	}
+	var b strings.Builder
+	used := 0
+	for _, k := range marks {
+		w := uniseg.StringWidth(k.text)
+		at := min(max(0, k.at-w/2), cols-w)
+		if at < used || at < 0 {
+			continue
+		}
+		b.WriteString(strings.Repeat(" ", at-used) + k.text)
+		used = at + w + 2
+		b.WriteString("  ")
+	}
+	return strings.TrimRight(b.String(), " ")
+}
+
+// points are the places of series k on a field of w x h.
+func (c *chart) points(k int, w, h float64) []spot {
+	out := make([]spot, len(c.values[k]))
+	for i, v := range c.values[k] {
+		out[i] = spot{x: float64(i) / float64(max(1, len(out)-1)) * w, y: (c.hi - v) / (c.hi - c.lo) * h}
+	}
+	return out
+}
+
+func (s spot) shown(h float64) bool { return !math.IsNaN(s.y) && s.y >= -1 && s.y <= h+1 }
+
+// linePicture draws the lines smooth, over a grid, with a shade under one alone.
+func (c *chart) linePicture(cols, rows int) *image.RGBA {
+	const smooth = 2
+	w, h := cols*chartCellW*smooth, rows*chartCellH*smooth
+	p := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w, h)), pen: 2 * smooth}
+	for _, v := range ticks(c.lo, c.hi) {
+		y := min(float64(h-1), (c.hi-v)/(c.hi-c.lo)*float64(h))
+		p.line(spot{y: y}, spot{x: float64(w), y: y}, 1, color.RGBA{70, 74, 84, 255})
+	}
+	inset := float64(3 * smooth) // so that a line at the very top keeps its width
+	for k := range c.values {
+		pts := c.points(k, float64(w)-2*inset, float64(h)-2*inset)
+		for i := range pts {
+			pts[i].x, pts[i].y = pts[i].x+inset, pts[i].y+inset
+		}
+		if len(c.values) == 1 {
+			p.shade(pts, h, chartColors[k])
+		}
+		for i := range len(pts) - 1 {
+			if pts[i].shown(float64(h)) && pts[i+1].shown(float64(h)) {
+				p.line(pts[i], pts[i+1], 2.2*p.pen/2, chartColors[k])
+			}
+		}
+		if len(pts) <= 40 {
+			for _, s := range pts {
+				if s.shown(float64(h)) {
+					p.disc(s, 1.9*p.pen, chartColors[k])
+				}
+			}
+		}
+	}
+	return downscale(p.img, w/smooth, h/smooth)
+}
+
+// shade colors what is under a line, less the deeper it is.
+func (c *plotCanvas) shade(pts []spot, h int, col color.RGBA) {
+	for i := range len(pts) - 1 {
+		a, b := pts[i], pts[i+1]
+		if math.IsNaN(a.y) || math.IsNaN(b.y) {
+			continue
+		}
+		for x := int(a.x); x < int(b.x); x++ {
+			top := a.y + (b.y-a.y)*(float64(x)-a.x)/(b.x-a.x)
+			for y := max(0, int(top)); y < h; y++ {
+				alpha := 0.34 * (1 - float64(y)/float64(h))
+				c.set(x, y, color.RGBA{uint8(float64(col.R) * alpha), uint8(float64(col.G) * alpha), uint8(float64(col.B) * alpha), uint8(255 * alpha)})
+			}
+		}
+	}
+}
+
+// brailleRows draws the lines with dots, two by four in a cell.
+func (c *chart) brailleRows(st Styles, cols, rows int) []string {
+	dots, owner := make([]uint8, cols*rows), make([]int, cols*rows)
+	w, h := cols*2, rows*4
+	for k := range c.values {
+		pts := c.points(k, float64(w-1), float64(h-1))
+		for i := range len(pts) - 1 {
+			a, b := pts[i], pts[i+1]
+			if !a.shown(float64(h)) || !b.shown(float64(h)) {
+				continue
+			}
+			n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
+			for j := range n + 1 {
+				t := float64(j) / float64(n)
+				x, y := int(math.Round(a.x+(b.x-a.x)*t)), min(h-1, max(0, int(math.Round(a.y+(b.y-a.y)*t))))
+				dots[y/4*cols+x/2] |= brailleBit[y&3][x&1]
+				owner[y/4*cols+x/2] = k
+			}
+		}
+	}
+	out := make([]string, rows)
+	for r := range out {
+		var b strings.Builder
+		for i := r * cols; i < (r+1)*cols; i++ {
+			if dots[i] == 0 {
+				b.WriteByte(' ')
+				continue
+			}
+			b.WriteString(chartTint(st, owner[i], string(0x2800+rune(dots[i]))))
+		}
+		out[r] = strings.TrimRight(b.String(), " ")
+	}
+	return out
+}

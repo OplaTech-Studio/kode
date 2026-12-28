@@ -34,7 +34,7 @@ const (
 	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
 
 	// plotRule stands only where answers are drawn, which -p does not do.
-	plotRule = "- A 3D graph goes straight into the answer, without a script: a ```plot3d block is drawn as one that the user can turn. A line each: x = -3..3, y = -3..3, z = sin(x)*cos(y). One range (t) with x, y, z of it is a curve, two (u, v) a shape, lines of three numbers are points."
+	plotRule = "- Asked for a graph, answer with it at once: no script, no file, no question. A ```chart block: type: bar or line, title: and series: a, b, then a line for each value such as Mon: 12, 3; or x = 0..10 and y = sin(x). A ```plot3d block, which the user can turn: x = -3..3, y = -3..3 and z = sin(x)*cos(y), a line each; one range (t) with x, y, z of it is a curve, two (u, v) a shape, lines of three numbers are points."
 
 	// DefaultSystemPrompt is kode's baseline system prompt (zero emojis). It says what
 	// to answer to "who are you", or in kode's own repository the model takes the

@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,7 +59,7 @@ func parsePlot(lines []string) (*plot, error) {
 	p := &plot{size: vec3{1, 1, 0.75}}
 	var ranges []plotRange
 	var defs []plotDef
-	for _, line := range lines {
+	for _, line := range splitDefs(lines) {
 		line = strings.TrimSpace(line)
 		if title, ok := strings.CutPrefix(line, "title:"); ok {
 			p.title = strings.TrimSpace(title)
@@ -107,6 +108,23 @@ func parsePlot(lines []string) (*plot, error) {
 		p.size = vec3{max(0.1, dx/longest), max(0.1, dy/longest), max(0.1, dz/longest)}
 	}
 	return p, nil
+}
+
+// moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2.
+var moreDefs = regexp.MustCompile(`[,;]\s*[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=`)
+
+// splitDefs gives each definition a line of its own.
+func splitDefs(lines []string) []string {
+	var out []string
+	for _, line := range lines {
+		from := 0
+		for _, at := range moreDefs.FindAllStringIndex(line, -1) {
+			out = append(out, line[from:at[0]])
+			from = at[0] + 1
+		}
+		out = append(out, line[from:])
+	}
+	return out
 }
 
 func parseRange(name, from, to string) (plotRange, error) {

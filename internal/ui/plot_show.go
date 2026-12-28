@@ -35,9 +35,13 @@ func (p *shownPlot) turn(cols, rows int) {
 }
 
 func (p *plot) png(v plotView, smooth int) []byte {
+	return encodeFast(p.draw(v, plotWidthPx, plotHeightPx, smooth))
+}
+
+func encodeFast(img image.Image) []byte {
 	var b bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	_ = enc.Encode(&b, p.draw(v, plotWidthPx, plotHeightPx, smooth)) // a Buffer takes everything
+	_ = enc.Encode(&b, img) // a Buffer takes everything
 	return b.Bytes()
 }
 

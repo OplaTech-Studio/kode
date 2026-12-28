@@ -61,6 +61,7 @@ func TestParsePlot(t *testing.T) {
 		"shape":        {"u = 0..2pi\nv = 0..pi\nx = sin(v)cos(u)\ny = sin(v)sin(u)\nz = cos(v)", 1, 0, 0, "x = sin(v)cos(u), y = sin(v)sin(u), z = cos(v)"},
 		"curve":        {"title: A spring\nt = 0..6pi\nx = cos(t)\ny = sin(t)\nz = t", 0, 1, 0, "A spring"},
 		"points":       {"# measured\n1 2 3\n(4, 5, 6)\n7;8;9", 0, 0, 3, ""},
+		"on one line":  {"u = 0..3.14, v = 0..6.28\nx = sin(u)*cos(v), y = max(u, v); z = cos(u)", 1, 0, 0, "x = sin(u)*cos(v), y = max(u, v), z = cos(u)"},
 		"helper":       {"x = -8..8\ny = -8..8\nr = hypot(x, y)\nz = sin(r)/r", 1, 0, 0, "z = sin(r)/r"},
 	}
 	for name, tt := range good {

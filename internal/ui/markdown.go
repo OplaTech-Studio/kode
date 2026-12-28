@@ -717,7 +717,7 @@ func (m *markdownStream) codeLine(line string) error {
 		line = line[1:]
 	}
 	line = strings.ReplaceAll(line, "\t", codeTabSpaces)
-	if m.codeLang == plotLang && len(m.drawing) < maxPlotLines {
+	if (m.codeLang == plotLang || m.codeLang == chartLang) && len(m.drawing) < maxPlotLines {
 		m.drawing = append(m.drawing, line)
 		return nil
 	}
@@ -736,6 +736,11 @@ func (m *markdownStream) codeLine(line string) error {
 func (m *markdownStream) flushDrawing() error {
 	lines := m.drawing
 	m.drawing, m.drawingOpen = nil, 0
+	if m.codeLang == chartLang {
+		if c, err := parseChart(lines); err == nil {
+			return m.drawChart(c)
+		}
+	}
 	if m.codeLang == plotLang && m.plots() {
 		if p, err := parsePlot(lines); err == nil {
 			return m.drawPlot(p)
