@@ -548,7 +548,7 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + moduleHomeNote
 	case gitRefused.MatchString(out.Content):
 		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
-	case out.IsError && officeCommand.MatchString(command):
+	case out.IsError && officeCommand.MatchString(command) && !strings.Contains(out.Content, "not found"):
 		out.Content += "\n" + officeNote
 	case gap != nil && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot)) && gap(ctx) != "":
 		out.Content += "\n" + closedRootNote

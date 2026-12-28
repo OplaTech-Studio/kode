@@ -146,6 +146,7 @@ func TestClosedPlacesAreExplained(t *testing.T) {
 	}{
 		{"a sandbox in the sandbox", "sandbox-exec: sandbox_apply: Operation not permitted\n", "", "--disable-sandbox", 1, "go version"},
 		{"LibreOffice", "", "", "python-docx", 1, "soffice --headless --convert-to pdf a.docx"},
+		{"no LibreOffice", "sh: soffice: command not found\n", "", "", 127, "soffice --version"},
 		{"LibreOffice that worked", "", "", "", 0, "soffice --version"},
 		{"the closed root behind a pipe", "npm error Error: EACCES: permission denied, mkdir 'ROOT/deps'\n", "no mounts", "write_file first", 0, "go version 2>&1 | tail"},
 		{"another directory behind a pipe", "npm error Error: EACCES: permission denied, mkdir 'ROOT/a/deps'\n", "no mounts", "", 0, "go version 2>&1 | tail"},
