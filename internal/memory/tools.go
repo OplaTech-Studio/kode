@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -591,7 +592,10 @@ func remoteNote(ctx context.Context, opts ProviderOptions) (string, error) {
 		}
 		msg = syncOff + err.Error()
 	} else if lastErr := rs.LastError(); lastErr != nil {
-		msg = "remote sync failing, retrying in the background: " + lastErr.Error()
+		if at, ok := errors.AsType[*url.Error](lastErr); ok {
+			lastErr = at.Err // without the request that got no answer
+		}
+		msg = "what is new waits on this machine until the memory server answers: " + lastErr.Error()
 	}
 	if msg == "" {
 		return "", nil
