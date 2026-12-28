@@ -384,7 +384,8 @@ type fakeRemote struct {
 	kicks      int
 	alike      []memory.FactRecord // what SearchFacts finds
 	searchErr  error
-	silent     bool // it does not answer SearchFacts in time
+	silent     bool   // it does not answer SearchFacts in time
+	arrive     func() // what the sync that runs brings
 }
 
 func (f *fakeRemote) Confirm(context.Context) error { return f.confirmErr }
@@ -393,6 +394,12 @@ func (f *fakeRemote) Kick() {
 	f.mu.Lock()
 	f.kicks++
 	f.mu.Unlock()
+}
+
+func (f *fakeRemote) Settle(context.Context) {
+	if f.arrive != nil {
+		f.arrive()
+	}
 }
 
 func (f *fakeRemote) LastError() error { return f.lastErr }

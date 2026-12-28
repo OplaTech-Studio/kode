@@ -607,6 +607,29 @@ func (s *Syncer) Kick() {
 	go s.run()
 }
 
+// Settle waits until the background sync that runs now is over, or ctx ends.
+// ponytail: it looks every settleStep; a channel for each run if somebody waits often.
+func (s *Syncer) Settle(ctx context.Context) {
+	if !s.Enabled() {
+		return
+	}
+	for s.syncing() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settleStep):
+		}
+	}
+}
+
+const settleStep = 20 * time.Millisecond
+
+func (s *Syncer) syncing() bool {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.running
+}
+
 // factsError says that only the facts did not come through.
 type factsError struct{ err error }
 

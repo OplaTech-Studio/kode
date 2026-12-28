@@ -29,7 +29,8 @@ const (
 // first message of a session. It reads the local graph (server facts already
 // mirrored there included) and what the memory server finds by meaning, never
 // asks the user anything, keeps of the first the facts that share a word with the
-// query, and scrubs credentials, because the model did not ask for this text.
+// query, and scrubs credentials, because the model did not ask for this text. The
+// first message of a project with only a few facts gets all of them.
 func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.MemoryRecall) (tools.CallOutput, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -45,7 +46,7 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		return formatToolFailure("memory_search", err), nil
 	}
 	if rec.Known == nil {
-		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1))
+		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1), t.fewFacts(ctx))
 	} else {
 		facts = mergeFacts(len(named)+len(facts), named, relevantFacts(query, facts, len(facts), laterTerms))
 		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
@@ -69,6 +70,25 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		Content: ScrubSecrets(recallHeader + "\n" + content),
 		Summary: foundSummary(facts, talks),
 	}, nil
+}
+
+// fewFacts returns all facts of a project that has no more than a recall shows, or
+// none. A search by words misses what the question asks for in other words or in
+// another language, and a server that knows better may be away; that costs more than
+// some lines too many. On a machine that is new to the project they are on their way
+// from the server, which is waited for a moment.
+func (t *memorySearchTool) fewFacts(ctx context.Context) []FactRecord {
+	all, err := t.opts.Engine.Search(ctx, "", recallLimit+1)
+	if rs := t.opts.remoteSync(); err == nil && len(all) == 0 && rs != nil {
+		wait, cancel := context.WithTimeout(ctx, meaningWait)
+		rs.Settle(wait)
+		cancel()
+		all, err = t.opts.Engine.Search(ctx, "", recallLimit+1)
+	}
+	if err != nil || len(all) > recallLimit {
+		return nil
+	}
+	return all
 }
 
 // clipFacts makes facts ready for a model that did not ask for them. They are

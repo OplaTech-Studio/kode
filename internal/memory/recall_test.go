@@ -48,6 +48,7 @@ func TestAutoRecallKeepsCurrentMatchingFactsAndScrubsSecrets(t *testing.T) {
 	upsertFact(t, f.graph, memory.FactInput{Subject: "payments", Relation: "requires_rule", Object: "decimal amounts",
 		Detail: "staging api_key=hunter2hunter2 and sk-abcdefghijklmnopqrstuv"})
 	upsertFact(t, f.graph, memory.FactInput{Subject: "frontend", Relation: "uses", Object: "React"})
+	otherFacts(t, f.graph) // more than are shown whatever the question is
 	if err := f.graph.ApplySnapshotPage(ctx, memory.SyncCursor{RemoteRepoKey: "k", ProjectID: "p", SnapshotDone: true},
 		[]memory.ServerFact{{UUID: "srv-1", Source: "payments", Relation: "DEPLOYED_ON", Target: "Fly", Fact: "payments runs on Fly",
 			ValidAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}}); err != nil {
@@ -74,6 +75,43 @@ func TestAutoRecallKeepsCurrentMatchingFactsAndScrubsSecrets(t *testing.T) {
 
 	if _, n := recallSearch(t, f, "kubernetes ingress"); n != 0 {
 		t.Fatalf("unrelated query recalled %d facts", n)
+	}
+}
+
+// otherFacts makes the project one with more than a few facts.
+func otherFacts(t *testing.T, g *sqlitegraph.Graph) {
+	t.Helper()
+	for i := range 9 {
+		upsertFact(t, g, memory.FactInput{Subject: fmt.Sprintf("module%d", i), Relation: "written_in", Object: "Rust"})
+	}
+}
+
+// The words of a question need not be those of the facts, which may even be in
+// another language. A project with only a few facts shows them all.
+func TestAFewFactsAreAllShownFirst(t *testing.T) {
+	t.Parallel()
+	port := memory.FactInput{Subject: "shop service", Relation: "listens_on", Object: "8443"}
+	for name, tc := range map[string]struct {
+		prepare func(f *memoryToolsFixture, remote *fakeRemote)
+		facts   int
+	}{
+		"a few":         {func(f *memoryToolsFixture, _ *fakeRemote) { upsertFact(t, f.graph, port) }, 1},
+		"many":          {func(f *memoryToolsFixture, _ *fakeRemote) { upsertFact(t, f.graph, port); otherFacts(t, f.graph) }, 0},
+		"none anywhere": {func(*memoryToolsFixture, *fakeRemote) { /* nothing is known */ }, 0},
+		"on their way from the server": {func(f *memoryToolsFixture, remote *fakeRemote) {
+			remote.arrive = func() { upsertFact(t, f.graph, port) }
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			remote := &fakeRemote{}
+			f := newMemoryToolsFixture(t, nil, remote)
+			tc.prepare(f, remote)
+			out, n := recallSearch(t, f, "dịch vụ nghe cổng")
+			if n != tc.facts || strings.Contains(out.Content, "8443") != (tc.facts > 0) {
+				t.Errorf("%d facts, want %d:\n%s", n, tc.facts, out.Content)
+			}
+		})
 	}
 }
 
