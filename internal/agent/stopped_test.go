@@ -102,6 +102,57 @@ func TestLoopBlanksANoteTheModelRepeated(t *testing.T) {
 	}
 }
 
+// A task may have run for hours when a reply comes to nothing, and nobody is there to
+// say "go on".
+func TestAReplyThatLedNowhereIsNotTheEndOfTheTurn(t *testing.T) {
+	t.Parallel()
+	reply := func(text, why string) scriptedStep {
+		s := textResp(text)
+		s.resp.FinishReason = why
+		return s
+	}
+	work := toolResp(llm.ToolCall{ID: "a", Name: "read_file", Arguments: "{}"})
+	for name, tc := range map[string]struct {
+		steps  []scriptedStep
+		answer string
+		told   string // the model, with its second request
+		notice string
+	}{
+		"empty":                    {[]scriptedStep{reply("", ""), work, reply("done", "")}, "done", "was empty]", ""},
+		"cut off":                  {[]scriptedStep{reply("Half", "length"), reply(" and the rest", "")}, "Half and the rest", "cut off at the output token limit] Go on exactly", ""},
+		"cut off while it thought": {[]scriptedStep{reply("", "length"), reply("done", "")}, "done", "before it said anything]", ""},
+		"going round in circles":   {[]scriptedStep{reply(strings.Repeat("the the ", 200), llm.FinishRepeated), reply("done", "")}, "done", "repeated itself and was stopped]", ""},
+		"empty again and again":    {[]scriptedStep{reply("", ""), reply("", ""), reply("", "")}, "[the reply was empty]", "was empty]", "the reply was empty"},
+		"empty now and then":       {[]scriptedStep{reply("", ""), reply("", ""), work, reply("", ""), reply("", ""), reply("done", "")}, "done", "was empty]", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{
+				"read_file": simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					return agent.ToolResult{Content: "body"}, nil
+				}),
+			}}
+			client := &scriptedLoopClient{steps: tc.steps}
+			sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+			out, err := loop.RunTurn(t.Context(), "migrate it", agent.TurnHooks{})
+			if err != nil || out.FinalMessage.Content != tc.answer || !strings.Contains(out.Notice, tc.notice) || out.Incomplete != (tc.notice != "") {
+				t.Fatalf("turn = %+v, %v; want the answer %q", out, err, tc.answer)
+			}
+			sent := client.reqs[1].Messages
+			if last := sent[len(sent)-1]; last.Role != llm.RoleUser || !strings.Contains(last.Content, tc.told) || len(sent[len(sent)-2].Content) > 600 {
+				t.Errorf("the model was told\n%s", roleTexts(sent))
+			}
+			history := sess.History()
+			assertValidHistory(t, history)
+			for i := 1; i < len(history); i++ {
+				if agent.OpensTurn(history, i) {
+					t.Errorf("message %d counts as one of the user: %q", i, history[i].Content)
+				}
+			}
+		})
+	}
+}
+
 func roleTexts(messages []llm.Message) string {
 	var sb strings.Builder
 	for _, m := range messages {
@@ -110,8 +161,8 @@ func roleTexts(messages []llm.Message) string {
 	return sb.String()
 }
 
-// An answer cut for repeating itself ends the turn with a note, runs none of
-// its calls, and leaves the user free to go on.
+// A model that goes on repeating itself ends the turn with a note; none of its calls
+// runs, and the user is free to go on.
 func TestLoopEndsTheTurnOfAModelThatRepeatsItself(t *testing.T) {
 	t.Parallel()
 	exec := &fakeToolExecutor{tools: map[string]fakeTool{
@@ -120,12 +171,10 @@ func TestLoopEndsTheTurnOfAModelThatRepeatsItself(t *testing.T) {
 			return agent.ToolResult{}, nil
 		}),
 	}}
-	client := &scriptedLoopClient{steps: []scriptedStep{
-		{resp: llm.ChatResponse{FinishReason: llm.FinishRepeated, Message: llm.Message{
-			Role: llm.RoleAssistant, Content: "I'll output.", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: "{}"}},
-		}}},
-		textResp("ok"),
-	}}
+	circling := scriptedStep{resp: llm.ChatResponse{FinishReason: llm.FinishRepeated, Message: llm.Message{
+		Role: llm.RoleAssistant, Content: "I'll output.", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: "{}"}},
+	}}}
+	client := &scriptedLoopClient{steps: []scriptedStep{circling, circling, circling, textResp("ok")}}
 	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
 	out, err := loop.RunTurn(context.Background(), "save two facts", agent.TurnHooks{})
 	if err != nil || !out.Incomplete || !strings.Contains(out.Notice, "kept repeating itself") {

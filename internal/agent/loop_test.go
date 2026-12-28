@@ -814,9 +814,9 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 		},
 		{
 			name:       "reply cut off",
-			steps:      []scriptedStep{cutOff},
+			steps:      []scriptedStep{cutOff, cutOff, cutOff},
 			wantNotice: "cut off",
-			wantLen:    2,
+			wantLen:    6,
 		},
 		{
 			name:       "the calls of a withheld reply do not run",

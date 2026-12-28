@@ -160,7 +160,7 @@ func endsTurn(m llm.Message) bool {
 // agents send to a sub-agent is its work, so that stays.
 func (c Compaction) wordsOf(m llm.Message) string {
 	text := m.Content
-	if m.Role != llm.RoleUser || strings.HasPrefix(text, stopFeedbackHeader) {
+	if m.Role != llm.RoleUser || strings.HasPrefix(text, stopFeedbackHeader) || strings.HasPrefix(text, sentOnHeader) {
 		return ""
 	}
 	if head, said, _ := strings.Cut(text, "\n\n"); strings.HasSuffix(head, toolImageNote) || strings.HasPrefix(head, toolImagesLeftOut) {

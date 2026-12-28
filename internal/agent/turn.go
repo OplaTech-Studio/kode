@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // turnRun is one turn in flight: the history grows by whole steps (an assistant
@@ -23,6 +25,8 @@ type turnRun struct {
 	stopBlocks     int
 	stopHookActive bool
 	said           string // what has come of the answer under way
+	sentOn         int    // how often in a row the model was sent on after a reply that led nowhere
+	begun          string // the text of replies that were cut off, which the next one goes on with
 }
 
 // listen keeps what the model says, for a turn that is stopped in the middle of it.
@@ -119,6 +123,9 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err error) {
 	notice := r.l.cutShortNote(resp, r.spend)
 	finalMsg := withoutCalls(resp.Message, notice)
+	if r.sendOn(step, finalMsg, notice) {
+		return false, nil
+	}
 	if notice == "" && r.l.lifecycle != nil {
 		stopDec, stopErr := r.l.askStopHooks(r.ctx, r.stopHookActive, finalMsg.Content)
 		if stopErr != nil {
@@ -143,9 +150,46 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 	return true, nil
 }
 
+// maxSentOn is how often in a row the model is sent on.
+const maxSentOn = 2
+
+// sendOn asks the model to go on after a reply that was empty, cut off or going round in
+// circles, and reports whether it did. Such a reply says nothing about the task, which
+// may have run for hours with nobody there to say "go on".
+func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
+	blank := strings.TrimSpace(reply.Content) == ""
+	var say string
+	switch {
+	case notice == cutOffNote && blank:
+		say = "was cut off at the output token limit before it said anything] Think less at once: take the next step with a tool, or give the answer."
+	case notice == cutOffNote:
+		say = "was cut off at the output token limit] Go on exactly where it stopped and repeat nothing. Write a long file in several parts."
+	case notice == repeatedNote:
+		say = "repeated itself and was stopped] Take the next step of the task another way, or give the answer in a few sentences."
+	case notice == "" && blank:
+		say = "was empty] Go on with the task: take the next step with a tool, or, when everything that was asked for is done, say so."
+	}
+	if say == "" || r.sentOn == maxSentOn || step >= r.l.maxSteps || r.spend.stopNote() != "" {
+		return false
+	}
+	r.sentOn++
+	switch {
+	case blank:
+		reply.Content, reply.State = cmp.Or(notice, emptyReplyNote), nil
+	case notice == repeatedNote:
+		reply.Content, reply.State = textutil.Cut(reply.Content, 500, "..."), nil
+	default:
+		r.begun += reply.Content
+	}
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: sentOnHeader + say})
+	r.whole = r.history
+	return true
+}
+
 // runTools runs the tool calls of one step, adds the step to the history and
 // reports whether the turn ends there.
 func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpec) (finished bool, err error) {
+	r.sentOn, r.begun = 0, ""
 	assistantMsg := cloneMessage(resp.Message)
 	toolMsgs, action, batchErr := r.l.executeToolBatch(r.ctx, step, directCalls(r.prefix.Tools, assistantMsg.ToolCalls), &r.subagentsLeft, r.hooks)
 	toolImages := takeImages(toolMsgs)
@@ -193,6 +237,7 @@ func (r *turnRun) finish(msg llm.Message, notice string, err error) {
 	r.history = append(r.history, msg)
 	r.l.session.setHistory(r.history)
 	r.out.FinalMessage = msg
+	r.out.FinalMessage.Content = r.begun + msg.Content
 	r.out.Notice = notice
 	r.out.Incomplete = notice != ""
 	if !r.l.isSubagent && r.l.lifecycle != nil && err == nil && r.ctx.Err() == nil {

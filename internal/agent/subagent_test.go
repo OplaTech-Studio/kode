@@ -1155,8 +1155,8 @@ func TestSubagentThatDidNotFinishSaysSo(t *testing.T) {
 		last.resp.Message.Content = text
 		return []scriptedStep{toolResp(call), last}
 	}
-	cut := textResp("Half of the answ")
-	cut.resp.FinishReason = "length"
+	cut, more := textResp("Half of"), textResp(" the answ")
+	cut.resp.FinishReason, more.resp.FinishReason = "length", "length"
 
 	for _, tool := range []string{"task", "explore_codebase"} {
 		for _, tc := range []struct {
@@ -1167,8 +1167,8 @@ func TestSubagentThatDidNotFinishSaysSo(t *testing.T) {
 			{"step cap with text", capped("Now I will update the callers."), []string{"Now I will update the callers.", "maximum 2 steps"}},
 			{"step cap without text", capped(""), []string{"maximum 2 steps"}},
 			{"long reply at the step cap", capped(strings.Repeat("x", 20<<10)), []string{"maximum 2 steps"}},
-			{"reply cut off", []scriptedStep{cut}, []string{"Half of the answ", "cut off"}},
-			{"empty reply", []scriptedStep{textResp("")}, []string{"the reply was empty"}},
+			{"reply cut off", []scriptedStep{cut, more}, []string{"Half of the answ", "cut off"}},
+			{"empty reply", []scriptedStep{textResp(""), textResp("")}, []string{"the reply was empty"}},
 		} {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1212,7 +1212,7 @@ func TestSubagentResultFollowsHowTheChildEnded(t *testing.T) {
 	}
 	t.Run("task in a worktree", func(t *testing.T) {
 		t.Parallel()
-		res := runChildScript(t, "task", `{"description":"d","prompt":"p","worktree":true}`, agent.ToolResult{}, textResp(""))
+		res := runChildScript(t, "task", `{"description":"d","prompt":"p","worktree":true}`, agent.ToolResult{}, textResp(""), textResp(""))
 		if !res.IsError || !strings.HasPrefix(res.Content, "[worktree: /wt]\n[the reply was empty]\n") {
 			t.Fatalf("result = %+v, want the worktree line first", res)
 		}
