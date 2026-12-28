@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -669,6 +670,12 @@ func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, start child
 	out, err := s.runTurns(ctx, loop, start.name, start.prompt, r.hooks(progress))
 	out.lastSaid = r.said
 	r.finish(out, err, false)
+	if err != nil && !start.background && ctx.Err() == nil && !errors.Is(err, llm.ErrSpendCap) {
+		// Its own failure: the agent that started it goes on, and so do those beside it.
+		out.Incomplete, out.Notice = true, "[it failed: "+err.Error()+"]"
+		out.FinalMessage.Content = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(out.FinalMessage.Content), interruptedNote))
+		return out, nil
+	}
 	return out, err
 }
 

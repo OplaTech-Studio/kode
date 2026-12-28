@@ -337,6 +337,9 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (To
 	return s.runJob(ctx, job, place, s.opts.Hooks)
 }
 
+// ownWorktreeNote is for a task whose worktree goes when it is done.
+const ownWorktreeNote = "\n\n[You work in a git worktree of your own. What git ignores in it goes with it when you are done: write results that matter where git sees them, or give them in your answer.]"
+
 // runJob runs the turn of a task in place, which it closes, and reports its
 // progress to hooks.
 func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskPlace, hooks TurnHooks) (res ToolResult, err error) {
@@ -357,6 +360,9 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 			res.Content += "\n[" + cErr.Error() + "]"
 		}
 	}()
+	if place.dir != "" && run.session == nil {
+		prompt += ownWorktreeNote
+	}
 	setup, refused := s.setUpTask(job.def, place, job.readOnly, job.auth)
 	if refused != "" {
 		return taskRefused(refused), nil

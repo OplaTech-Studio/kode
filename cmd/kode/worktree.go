@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -469,11 +470,34 @@ func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, changed [
 	if why != "" {
 		return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %s", wt.dir, wt.branch, why))
 	}
+	lost := a.ignoredResults(ctx, wt)
 	if err := a.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
 		return errors.Join(closeErr, err)
 	}
 	a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
+	if lost != "" {
+		return errors.Join(closeErr, errors.New("gone with the worktree, as git ignores it: "+lost))
+	}
 	return closeErr
+}
+
+// caches are what programs make again by themselves.
+var caches = regexp.MustCompile(`(?i)(?:^|/)(?:node_modules|vendor|target|build|dist|bin|obj|\.venv|venv|[^/]*cache[^/]*|\.next|\.turbo|\.gradle|\.idea|\.vscode|\.ds_store|coverage|[^/]*\.(?:pyc|o|class|egg-info))/?$`)
+
+// ignoredResults names what git ignores in wt and is no cache: a script may have written
+// the results of hours there.
+func (a *app) ignoredResults(ctx context.Context, wt taskWorktree) string {
+	status, err := a.runGitIn(ctx, wt, "status", gitPorcelain, "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for line := range strings.Lines(status) {
+		if name, ignored := strings.CutPrefix(strings.TrimSpace(line), "!! "); ignored && !caches.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	return ui.ClipOneLine(ui.TermSafe(strings.Join(names, ", ")), 300)
 }
 
 // workLeftIn says what would be lost with the worktree, or returns "".

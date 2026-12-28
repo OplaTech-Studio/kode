@@ -170,6 +170,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 		work    func(r *changesRig, dir string)
 		changed []string
 		why     string // "" when it is removed
+		gone    string // what is told then
 		listed  string
 		applied string
 	}{
@@ -182,6 +183,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 		"ignored files of a shell command": {
 			work:    func(_ *changesRig, dir string) { put(t, dir, "out/cache.bin", "c\n", 0o644) },
 			changed: []string{"README.md"},
+			gone:    "gone with the worktree, as git ignores it: out/",
 		},
 		"an ignored file that is gone again": {
 			work:    func(*changesRig, string) {},
@@ -217,7 +219,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 			tc.work(r, dir)
 			err = cleanup(tc.changed)
 			if tc.why == "" {
-				if _, statErr := os.Stat(dir); err != nil || statErr == nil {
+				if _, statErr := os.Stat(dir); (err != nil) != (tc.gone != "") || err != nil && err.Error() != tc.gone || statErr == nil {
 					t.Errorf("clean-up = %v, and the worktree is still there: %v", err, statErr == nil)
 				}
 				return

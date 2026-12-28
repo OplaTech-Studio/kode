@@ -1169,6 +1169,7 @@ func TestSubagentThatDidNotFinishSaysSo(t *testing.T) {
 			{"long reply at the step cap", capped(strings.Repeat("x", 20<<10)), []string{"maximum 2 steps"}},
 			{"reply cut off", []scriptedStep{cut, more}, []string{"Half of the answ", "cut off"}},
 			{"empty reply", []scriptedStep{textResp(""), textResp("")}, []string{"the reply was empty"}},
+			{"failed request", []scriptedStep{{err: errors.New("status 500: overloaded")}}, []string{"it failed: ", "status 500: overloaded"}},
 		} {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()

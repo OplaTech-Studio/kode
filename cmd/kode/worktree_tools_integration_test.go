@@ -36,7 +36,8 @@ func TestIntegrationWorktreeSubagentKeepsTheToolFlags(t *testing.T) {
 		for _, tl := range body.Tools {
 			names = append(names, tl.Function.Name)
 		}
-		offered[last.Role+" "+last.Content] = strings.Join(names, " ")
+		said, _, _ := strings.Cut(last.Content, "\n\n[You work in a git worktree") // which only a task is told
+		offered[last.Role+" "+said] = strings.Join(names, " ")
 		delta := `{"content":"done"}`
 		if last.Role == "user" && last.Content == "delegate" {
 			delta = toolCallDelta([3]string{"parent", "task", `{"description":"look","prompt":"look","worktree":true}`})
