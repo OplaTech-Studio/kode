@@ -174,7 +174,8 @@ func TestValidToolArgumentsAcceptsOnlyCompleteJSONObjects(t *testing.T) {
 func TestRetryNoticeAndQuotaWaitTravelInContext(t *testing.T) {
 	t.Parallel()
 
-	if llm.RetryNoticeFromContext(nil) != nil {
+	var noContext context.Context
+	if llm.RetryNoticeFromContext(noContext) != nil {
 		t.Error("RetryNoticeFromContext(nil) returned a function")
 	}
 	plain := t.Context()
