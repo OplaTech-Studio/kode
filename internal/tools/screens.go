@@ -37,9 +37,11 @@ func aboutScreens(name string, args json.RawMessage) bool {
 		return true
 	case "write_file", "edit_file":
 		var a struct {
-			Path string `json:"path"`
+			Path    string `json:"path"`
+			Content string `json:"content"`
 		}
-		return json.Unmarshal(args, &a) == nil && screenFiles[strings.ToLower(filepath.Ext(a.Path))]
+		// The components of a film have no window, no dark mode and nothing to click.
+		return json.Unmarshal(args, &a) == nil && screenFiles[strings.ToLower(filepath.Ext(a.Path))] && !strings.Contains(a.Content, "remotion")
 	}
 	return false
 }
