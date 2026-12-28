@@ -86,7 +86,7 @@ func (n *mathNode) spaced(i int, kids []*mathNode) string {
 }
 
 // mathOpenEnd is a script that has no small characters and no brackets.
-var mathOpenEnd = textutil.Lazily(`[_^][\pL\d]+$`)
+var mathOpenEnd = textutil.Lazily(`[_^][\pL\pM\d]+$`)
 
 func (n *mathNode) firstLetter() string {
 	r, _ := utf8.DecodeRuneInString(n.inline())
@@ -206,7 +206,8 @@ func mathShift(n *mathNode, table map[rune]rune, mark string) string {
 		return small
 	}
 	s = strings.ReplaceAll(s, " ", "")
-	if uniseg.GraphemeClusterCount(s) > 1 && !mathOpenEnd.Get().MatchString("_"+s) {
+	bracketed := strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")
+	if uniseg.GraphemeClusterCount(s) > 1 && !bracketed && !mathOpenEnd.Get().MatchString("_"+s) {
 		s = "(" + s + ")"
 	}
 	return mark + s
@@ -231,7 +232,7 @@ func mathMarked(s, mark string) string {
 	g := uniseg.NewGraphemes(s)
 	for i := 0; g.Next(); i++ {
 		b.WriteString(g.Str())
-		if i == 0 || mark == "\u0304" || mark == "\u0332" {
+		if i == 0 || strings.Contains("\u0304\u0332\u0336", mark) {
 			b.WriteString(mark)
 		}
 	}

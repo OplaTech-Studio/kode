@@ -34,9 +34,12 @@ func TestFormulasInOneRow(t *testing.T) {
 		`S_{xy} z + S_{xy}^2`:              "S_xy z + S_xy²",
 		`a \xrightarrow{n = 3} b`:          "a\u00a0────→ⁿ⁼³ b",
 		`\Gamma\!\left(\frac{1}{2}\right)`: "Γ(1/2)",
-		`\binom{n}{k}`:                     "(n; k)",
-		`\overline{AB}`:                    "A\u0304B\u0304",
-		`\left. x \right|_{0}`:             "x|₀",
+		`\operatorname*{arg\,max}_{x} f \not= \not\in A`:             "argmaxₓ f ≠ ∉ A",
+		`a \equiv b \pmod{n} \Longrightarrow W^{[l]}`:                "a ≡ b\u00a0(mod n) ⟹ W^[l]",
+		`\underbrace{a+b}_{n} \textcolor{red}{x} \nabla_{\hat{y}} L`: "(a + b)ₙ x∇_y\u0302 L",
+		`\binom{n}{k}`:         "(n; k)",
+		`\overline{AB}`:        "A\u0304B\u0304",
+		`\left. x \right|_{0}`: "x|₀",
 	} {
 		if got := strings.TrimSpace(parseMath(in).inline()); got != strings.ReplaceAll(want, "″", "′′") {
 			t.Errorf("%s\n got %s\nwant %s", in, got, want)

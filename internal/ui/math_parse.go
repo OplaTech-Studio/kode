@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -243,64 +244,35 @@ func (p *mathParser) known(name string) *mathNode {
 		n.text = s
 		return n
 	}
+	if n, ok := p.dressed(name); ok {
+		return n
+	}
 	switch name {
 	case "frac", "dfrac", "tfrac", "cfrac":
 		return mathOf(mathFrac, p.argument(), p.argument())
-	case "binom":
+	case "binom", "dbinom", "tbinom":
 		n := &mathNode{kind: mathGrid, rows: [][]*mathNode{{p.argument()}, {p.argument()}}}
 		return &mathNode{kind: mathFence, text: "(", shut: ")", kids: []*mathNode{n}}
 	case "sqrt":
-		var degree *mathNode
-		if rest, ok := strings.CutPrefix(p.s, "["); ok {
-			if in, after, ok := strings.Cut(rest, "]"); ok {
-				degree, p.s = parseMath(in), after
-			}
-		}
+		degree := p.option()
 		return mathOf(mathRoot, p.argument(), degree)
 	case "text", "textbf", "textit", "textrm", "texttt", "mbox", "mathrm", "operatorname", "mathtt", "mathsf":
+		limits := false
+		if name == "operatorname" {
+			p.s, limits = strings.CutPrefix(p.s, "*")
+		}
 		s := p.raw()
 		if s == "" {
 			return p.argument()
 		}
-		return &mathNode{kind: mathText, text: strings.NewReplacer(`\_`, "_", `\ `, " ", `\%`, "%", `\&`, "&").Replace(s), word: name == "operatorname"}
-	case "mathbf", "boldsymbol", "bm", "mathit", "mathnormal", "displaystyle", "textstyle", "boxed", "underbrace", "overbrace", "phantom":
-		if name == "displaystyle" || name == "textstyle" {
-			return nil
-		}
-		return p.argument()
+		limits = limits || name == "operatorname" && mathLimits[s]
+		return &mathNode{kind: mathText, text: strings.NewReplacer(`\,`, "", `\!`, "", `\_`, "_", `\ `, " ", `\%`, "%", `\&`, "&").Replace(s), word: name == "operatorname", big: limits}
 	case "mathbb", "mathcal", "mathscr", "mathfrak":
 		return p.lettering(name)
-	case "xrightarrow", "xleftarrow":
-		var below *mathNode
-		if rest, ok := strings.CutPrefix(p.s, "["); ok {
-			if in, after, ok := strings.Cut(rest, "]"); ok {
-				below, p.s = parseMath(in), after
-			}
-		}
-		above := p.argument()
-		line := strings.Repeat("─", above.tight().w+1)
-		arrow := &mathNode{kind: mathText, text: line + "→", big: true}
-		if name == "xleftarrow" {
-			arrow.text = "←" + line
-		}
-		// A space at the start of a row would be cut off, but for one that does not break.
-		return mathOf(mathRow, &mathNode{kind: mathText, text: "\u00a0"}, mathOf(mathScript, arrow, below, above))
-	case "overset", "stackrel", "underset":
-		script, base := p.argument(), p.argument()
-		on := &mathNode{kind: mathText, text: strings.TrimSpace(base.inline()), big: true}
-		if name == "underset" {
-			return mathOf(mathScript, on, script, nil)
-		}
-		return mathOf(mathScript, on, nil, script)
 	case "left":
 		return p.fence()
 	case "begin":
 		return p.environment()
-	case "tag", "label":
-		p.raw()
-		return nil
-	case "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "middle", "limits", "nolimits", "nonumber", "hline":
-		return nil
 	case "\\":
 		return &mathNode{kind: mathText, text: "  "}
 	}
@@ -308,6 +280,85 @@ func (p *mathParser) known(name string) *mathNode {
 		return &mathNode{kind: mathText, text: name, word: true, big: mathLimits[name]}
 	}
 	return &mathNode{kind: mathText, text: name}
+}
+
+// dressed are the commands that change how something looks or stands, and those that show
+// nothing here.
+func (p *mathParser) dressed(name string) (n *mathNode, known bool) {
+	switch name {
+	case "not":
+		return p.struckOut(), true
+	case "pmod":
+		return mathOf(mathRow, &mathNode{kind: mathText, text: "\u00a0(mod "}, p.argument(), &mathNode{kind: mathText, text: ")"}), true
+	case "textcolor":
+		p.raw()
+		return p.argument(), true
+	case "color", "hspace", "vspace", "phantom", "vphantom", "hphantom":
+		p.s = strings.TrimPrefix(p.s, "*")
+		p.raw()
+		return nil, true
+	case "substack":
+		n := &mathNode{kind: mathGrid, text: "matrix"}
+		for row := range strings.SplitSeq(p.raw(), `\\`) {
+			n.rows = append(n.rows, []*mathNode{parseMath(row)})
+		}
+		return n, true
+	case "underbrace", "overbrace":
+		return &mathNode{kind: mathText, text: p.argument().grouped(), big: true}, true
+	case "displaystyle", "textstyle":
+		return nil, true
+	case "mathbf", "boldsymbol", "bm", "mathit", "mathnormal", "boxed", "smash", "mathop", "mathrel", "mathbin":
+		return p.argument(), true
+	case "xrightarrow", "xleftarrow":
+		below := p.option()
+		above := p.argument()
+		line := strings.Repeat("─", above.tight().w+1)
+		arrow := &mathNode{kind: mathText, text: line + "→", big: true}
+		if name == "xleftarrow" {
+			arrow.text = "←" + line
+		}
+		// A space at the start of a row would be cut off, but for one that does not break.
+		return mathOf(mathRow, &mathNode{kind: mathText, text: "\u00a0"}, mathOf(mathScript, arrow, below, above)), true
+	case "overset", "stackrel", "underset":
+		script, base := p.argument(), p.argument()
+		on := &mathNode{kind: mathText, text: strings.TrimSpace(base.inline()), big: true}
+		if name == "underset" {
+			return mathOf(mathScript, on, script, nil), true
+		}
+		return mathOf(mathScript, on, nil, script), true
+	case "tag", "label":
+		p.raw()
+		return nil, true
+	case "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "middle", "limits", "nolimits", "nonumber", "hline":
+		return nil, true
+	}
+	return nil, false
+}
+
+// struckOut is the sign behind \not.
+func (p *mathParser) struckOut() *mathNode {
+	sign := ""
+	if p.s = strings.TrimLeft(p.s, " "); strings.HasPrefix(p.s, `\`) {
+		sign = p.command()
+	} else if p.s != "" {
+		_, w := utf8.DecodeRuneInString(p.s)
+		sign, p.s = p.s[:w], p.s[w:]
+	}
+	if s, ok := mathNot[sign]; ok {
+		return &mathNode{kind: mathText, text: s}
+	}
+	return &mathNode{kind: mathText, text: "¬" + cmp.Or(mathSigns[sign], sign)}
+}
+
+// option is what stands in [ ] behind a command, or nil.
+func (p *mathParser) option() *mathNode {
+	if rest, ok := strings.CutPrefix(p.s, "["); ok {
+		if in, after, ok := strings.Cut(rest, "]"); ok {
+			p.s = after
+			return parseMath(in)
+		}
+	}
+	return nil
 }
 
 // lettering are letters of another alphabet, as far as there are characters for them.

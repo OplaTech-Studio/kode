@@ -17,6 +17,12 @@ var mathSigns = map[string]string{
 	"le": " ≤ ", "leq": " ≤ ", "leqslant": " ≤ ", "ge": " ≥ ", "geq": " ≥ ", "geqslant": " ≥ ", "ne": " ≠ ", "neq": " ≠ ", "ll": " ≪ ", "gg": " ≫ ",
 	"approx": " ≈ ", "equiv": " ≡ ", "sim": " ∼ ", "simeq": " ≃ ", "cong": " ≅ ", "propto": " ∝ ", "coloneqq": " ≔ ", "triangleq": " ≜ ",
 	"in": " ∈ ", "notin": " ∉ ", "ni": " ∋ ", "subset": " ⊂ ", "subseteq": " ⊆ ", "supset": " ⊃ ", "supseteq": " ⊇ ", "perp": " ⊥ ", "parallel": " ∥ ", "mid": " ∣ ",
+	"varpi": "ϖ", "coprod": "∐", "therefore": " ∴ ", "because": " ∵ ", "wp": "℘", "degree": "°", "dagger": "†", "ddagger": "‡", "checkmark": "✓",
+	"blacksquare": "■", "Box": "□", "diamond": "⋄", "Diamond": "◇", "dotsc": "…", "dotsb": "⋯", "colon": ": ",
+	"ominus": " ⊖ ", "sqcup": " ⊔ ", "amalg": " ⨿ ", "prec": " ≺ ", "succ": " ≻ ", "preceq": " ⪯ ", "succeq": " ⪰ ", "nmid": " ∤ ", "models": " ⊨ ", "vdash": " ⊢ ",
+	"lesssim": " ≲ ", "gtrsim": " ≳ ", "doteq": " ≐ ", "coloneq": " ≔ ", "eqqcolon": " ≕ ", "bmod": " mod ",
+	"longleftarrow": " ⟵ ", "Longrightarrow": " ⟹ ", "Longleftarrow": " ⟸ ", "longleftrightarrow": " ⟷ ", "Longleftrightarrow": " ⟺ ", "longmapsto": " ⟼ ", "impliedby": " ⟸ ",
+	"Uparrow": "⇑", "Downarrow": "⇓", "nearrow": "⇗", "searrow": "⇘", "swarrow": "⇙", "nwarrow": "⇖", "hookrightarrow": " → ", "rightleftharpoons": " ⇌ ",
 	"to": " → ", "rightarrow": " → ", "longrightarrow": " ⟶ ", "leftarrow": " ← ", "gets": " ← ", "leftrightarrow": " ⟷ ", "mapsto": " ↦ ",
 	"Rightarrow": " ⇒ ", "implies": " ⇒ ", "Leftarrow": " ⇐ ", "Leftrightarrow": " ⇔ ", "iff": " ⇔ ", "uparrow": "↑", "downarrow": "↓",
 	"ldots": "…", "dots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱", "prime": "′",
@@ -28,6 +34,7 @@ var mathSigns = map[string]string{
 // mathMarks are the accents, as combining characters.
 var mathMarks = map[string]string{
 	"hat": "\u0302", "widehat": "\u0302", "bar": "\u0304", "overline": "\u0304", "tilde": "\u0303", "widetilde": "\u0303",
+	"check": "\u030C", "breve": "\u0306", "acute": "\u0301", "grave": "\u0300", "mathring": "\u030A", "overrightarrow": "\u20D7", "cancel": "\u0336",
 	"vec": "\u20D7", "dot": "\u0307", "ddot": "\u0308", "underline": "\u0332",
 }
 
@@ -35,8 +42,11 @@ var mathNames = map[string]bool{
 	"log": true, "ln": true, "lg": true, "exp": true, "sin": true, "cos": true, "tan": true, "cot": true, "sec": true, "csc": true,
 	"arcsin": true, "arccos": true, "arctan": true, "sinh": true, "cosh": true, "tanh": true, "max": true, "min": true, "sup": true, "inf": true,
 	"lim": true, "limsup": true, "liminf": true, "argmax": true, "argmin": true, "det": true, "dim": true, "ker": true, "deg": true, "gcd": true,
-	"rank": true, "tr": true, "Pr": true, "arg": true, "diag": true, "softmax": true, "sgn": true,
+	"rank": true, "tr": true, "Pr": true, "arg": true, "diag": true, "softmax": true, "sgn": true, "hom": true,
 }
+
+// mathNot are the signs that \not strikes out.
+var mathNot = map[string]string{"=": " ≠ ", "in": " ∉ ", "subset": " ⊄ ", "subseteq": " ⊈ ", "equiv": " ≢ ", "exists": "∄", "mid": " ∤ ", "sim": " ≁ ", "approx": " ≉ ", "<": " ≮ ", ">": " ≯ "}
 
 // mathLimits are the names that have what is below them right under them.
 var mathLimits = map[string]bool{"max": true, "min": true, "sup": true, "inf": true, "lim": true, "limsup": true, "liminf": true, "argmax": true, "argmin": true}
