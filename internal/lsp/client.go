@@ -23,6 +23,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/jsonrpc"
 )
 
 const (
@@ -31,9 +32,6 @@ const (
 	maxHeaderLineLen = 4096
 	defaultCallWait  = 10 * time.Second
 	defaultDiagWait  = 1500 * time.Millisecond
-	// writeQueueFrames bounds frames waiting for the writer goroutine. A server
-	// that stops reading stdin fills it, and senders then give up with their ctx.
-	writeQueueFrames = 64
 )
 
 var errClientClosed = errors.New("lsp client is closed")
@@ -123,15 +121,9 @@ type rpcReply struct {
 type Client struct {
 	transport io.ReadWriteCloser
 	reader    *bufio.Reader
-
-	writeCh    chan []byte
-	writerDone chan struct{}
-	nextID     atomic.Int64
-
-	pendingMu sync.Mutex
-	pending   map[int64]chan rpcReply
-	closed    bool
-	closeErr  error
+	// Conn owns the write queue and the calls waiting for an answer.
+	*jsonrpc.Conn[rpcReply]
+	nextID atomic.Int64
 
 	// syncMu covers a document's version bump and the queueing of its frame,
 	// so didOpen/didChange reach the server in version order.
@@ -148,31 +140,28 @@ type Client struct {
 	diagNotify chan struct{}
 
 	closeOnce sync.Once
-	done      chan struct{}
 }
 
 // NewClient wraps transport and starts its frame reader and writer goroutines.
 func NewClient(transport io.ReadWriteCloser) *Client {
 	c := &Client{
-		transport:  transport,
-		reader:     bufio.NewReaderSize(transport, 32*1024),
-		writeCh:    make(chan []byte, writeQueueFrames),
-		writerDone: make(chan struct{}),
-		pending:    make(map[int64]chan rpcReply),
+		transport: transport,
+		reader:    bufio.NewReaderSize(transport, 32*1024),
+		Conn: jsonrpc.NewConn[rpcReply](transport, encodeFrame, errClientClosed,
+			func(err error) rpcReply { return rpcReply{err: err} }),
 		docs:       make(map[string]*docState),
 		diagsByURI: make(map[string]diagSnapshot),
 		diagNotify: make(chan struct{}),
-		done:       make(chan struct{}),
 	}
 	go c.readLoop()
-	go c.writeLoop()
+	go c.WriteLoop()
 	return c
 }
 
 // Dead reports whether the underlying JSON-RPC stream has terminated.
 func (c *Client) Dead() bool {
 	select {
-	case <-c.done:
+	case <-c.Done():
 		return true
 	default:
 		return false
@@ -274,7 +263,7 @@ func (c *Client) syncDocument(ctx context.Context, uri, languageID, content stri
 			},
 		})
 	}
-	if err := c.send(ctx, msg); err != nil {
+	if err := c.Send(ctx, msg); err != nil {
 		if opened {
 			// The version is spent; a later sync resends the full content as version+1.
 			doc.ticket.version = next.version
@@ -352,7 +341,7 @@ func (c *Client) waitDiagnostics(ctx context.Context, uri string, t docTicket, w
 		}
 		select {
 		case <-ch:
-		case <-c.done:
+		case <-c.Done():
 			return nil, false
 		case <-timer.C:
 			return nil, false
@@ -386,27 +375,13 @@ func (c *Client) locations(ctx context.Context, method string, params any) ([]Lo
 // ends first, the server is told to stop working on it with $/cancelRequest.
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
 	id := c.nextID.Add(1)
-	replyCh := make(chan rpcReply, 1)
-
-	c.pendingMu.Lock()
-	if c.closed {
-		err := c.closeErr
-		c.pendingMu.Unlock()
-		if err == nil {
-			err = errClientClosed
-		}
+	replyCh, err := c.Await(id)
+	if err != nil {
 		return err
 	}
-	c.pending[id] = replyCh
-	c.pendingMu.Unlock()
+	defer c.Forget(id)
 
-	defer func() {
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-	}()
-
-	if err := c.send(ctx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
+	if err := c.Send(ctx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
 		return err
 	}
 
@@ -422,14 +397,14 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		}
 		return nil
 	case <-ctx.Done():
-		c.trySend(notification("$/cancelRequest", map[string]any{"id": id}))
+		c.TrySend(notification("$/cancelRequest", map[string]any{"id": id}))
 		return ctx.Err()
 	}
 }
 
 // Notify sends a one-way JSON-RPC 2.0 notification (no id).
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
-	return c.send(ctx, notification(method, params))
+	return c.Send(ctx, notification(method, params))
 }
 
 // Close closes the transport, wakes any blocked callers, and waits for the
@@ -438,9 +413,9 @@ func (c *Client) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		err = c.transport.Close()
-		c.failAllPending(errClientClosed)
-		<-c.done
-		<-c.writerDone
+		c.FailAll(errClientClosed)
+		<-c.Done()
+		<-c.WriterDone()
 	})
 	return err
 }
@@ -468,62 +443,13 @@ func encodeFrame(msg any) ([]byte, error) {
 	return append(frame, payload...), nil
 }
 
-// send queues msg for the writer goroutine, giving up when ctx ends or the
-// stream is gone.
-func (c *Client) send(ctx context.Context, msg any) error {
-	frame, err := encodeFrame(msg)
-	if err != nil {
-		return err
-	}
-	select {
-	case c.writeCh <- frame:
-		return nil
-	case <-c.writerDone:
-		return errClientClosed
-	case <-c.done:
-		return errClientClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// trySend queues msg only if the queue has room; it never blocks.
-func (c *Client) trySend(msg any) {
-	frame, err := encodeFrame(msg)
-	if err != nil {
-		return
-	}
-	select {
-	case c.writeCh <- frame:
-	default:
-	}
-}
-
-func (c *Client) writeLoop() {
-	defer crash.Recover()
-	defer close(c.writerDone)
-	for {
-		select {
-		case frame := <-c.writeCh:
-			if _, err := c.transport.Write(frame); err != nil {
-				// A peer that takes no more requests is gone: ending the
-				// stream fails every waiting call and marks the client dead.
-				_ = c.transport.Close()
-				return
-			}
-		case <-c.done:
-			return
-		}
-	}
-}
-
 func (c *Client) readLoop() {
 	defer crash.Recover()
-	defer close(c.done)
+	defer c.FinishRead()
 	for {
 		payload, err := readOneLSPFrame(c.reader)
 		if err != nil {
-			c.failAllPending(err)
+			c.FailAll(err)
 			return
 		}
 		var env rpcEnvelope
@@ -548,12 +474,7 @@ func (c *Client) dispatchResponse(env rpcEnvelope) {
 	if err := json.Unmarshal(env.ID, &id); err != nil {
 		return
 	}
-	c.pendingMu.Lock()
-	ch, ok := c.pending[id]
-	if ok {
-		delete(c.pending, id)
-	}
-	c.pendingMu.Unlock()
+	ch, ok := c.Take(id)
 	if !ok {
 		return
 	}
@@ -589,11 +510,7 @@ func (c *Client) handleServerRequest(env rpcEnvelope) {
 	if err != nil {
 		return
 	}
-	select {
-	case c.writeCh <- frame:
-	case <-c.writerDone:
-	case <-c.done:
-	}
+	c.Enqueue(frame)
 }
 
 func (c *Client) handlePublishDiagnostics(rawParams json.RawMessage) {
@@ -620,21 +537,6 @@ func (c *Client) handlePublishDiagnostics(rawParams json.RawMessage) {
 
 	close(oldCh)
 }
-func (c *Client) failAllPending(err error) {
-	c.pendingMu.Lock()
-	c.closed = true
-	if c.closeErr == nil {
-		c.closeErr = err
-	}
-	pending := c.pending
-	c.pending = make(map[int64]chan rpcReply)
-	c.pendingMu.Unlock()
-
-	for _, ch := range pending {
-		ch <- rpcReply{err: err}
-	}
-}
-
 func readOneLSPFrame(r *bufio.Reader) ([]byte, error) {
 	contentLen := -1
 	terminated := false

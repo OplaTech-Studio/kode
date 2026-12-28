@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/jsonrpc"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -31,7 +32,6 @@ const (
 	maxDAPHeaderLineLen = 4096
 	defaultCallWait     = 10 * time.Second
 	defaultLaunchWait   = 30 * time.Second
-	writeQueueFrames    = 64
 
 	maxCapturedOutputLines = 64
 	maxCapturedOutputBytes = 16 << 10
@@ -212,16 +212,10 @@ type outputTail struct {
 type Client struct {
 	transport io.ReadWriteCloser
 	reader    *bufio.Reader
-
-	writeCh    chan []byte
-	writerDone chan struct{}
-	nextSeq    atomic.Int64
-	caps       Capabilities // set by Initialize, before the client is shared
-
-	pendingMu sync.Mutex
-	pending   map[int64]chan dapReply
-	closed    bool
-	closeErr  error
+	// conn owns the write queue and the calls waiting for an answer.
+	*jsonrpc.Conn[dapReply]
+	nextSeq atomic.Int64
+	caps    Capabilities // set by Initialize, before the client is shared
 
 	initOnce      sync.Once
 	initializedCh chan struct{}
@@ -243,7 +237,6 @@ type Client struct {
 	children chan childSession
 
 	closeOnce sync.Once
-	done      chan struct{}
 }
 
 // NewClient wraps transport and starts its DAP frame reader and writer goroutines.
@@ -251,14 +244,12 @@ type Client struct {
 // of the two is one.
 func NewClient(transport io.ReadWriteCloser, spec AdapterSpec, parent *Client) *Client {
 	c := &Client{
-		transport:     transport,
-		reader:        bufio.NewReaderSize(transport, 32*1024),
-		writeCh:       make(chan []byte, writeQueueFrames),
-		writerDone:    make(chan struct{}),
-		pending:       make(map[int64]chan dapReply),
+		transport: transport,
+		reader:    bufio.NewReaderSize(transport, 32*1024),
+		Conn: jsonrpc.NewConn[dapReply](transport, encodeDAPFrame, errClientClosed,
+			func(err error) dapReply { return dapReply{err: err} }),
 		initializedCh: make(chan struct{}),
 		stateNotify:   make(chan struct{}),
-		done:          make(chan struct{}),
 		out:           &outputTail{},
 		placed:        make(map[int]bool),
 		evalContext:   spec.EvalContext,
@@ -271,15 +262,14 @@ func NewClient(transport io.ReadWriteCloser, spec AdapterSpec, parent *Client) *
 		c.children = make(chan childSession, 1)
 	}
 	go c.readLoop()
-	go c.writeLoop()
+	go c.WriteLoop()
 	return c
 }
 
 // Dead reports whether the underlying DAP stream has closed.
 func (c *Client) Dead() bool {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	return c.closed // set before a waiting call returns, and done only after
+	// closed is set before a waiting call returns, and Done only after.
+	return c.Closed()
 }
 
 // State returns a snapshot of the target's latest stop/termination state.
@@ -376,7 +366,7 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 				}
 				sawExit = true
 			}
-		case <-c.done:
+		case <-c.Done():
 			c.stateMu.Lock()
 			final := c.state
 			c.stateMu.Unlock()
@@ -466,24 +456,13 @@ func (c *Client) Initialize(ctx context.Context, adapterID string) error {
 // setBreakpoints + configurationDone) before completing the launch response.
 func (c *Client) AsyncCall(ctx context.Context, command string, arguments any) (<-chan dapReply, func(), error) {
 	seq := c.nextSeq.Add(1)
-	replyCh := make(chan dapReply, 1)
-
-	c.pendingMu.Lock()
-	if c.closed {
-		err := c.closeErr
-		c.pendingMu.Unlock()
-		if err == nil {
-			err = errClientClosed
-		}
+	replyCh, err := c.Await(seq)
+	if err != nil {
 		return nil, func() { /* no request was queued */ }, err
 	}
-	c.pending[seq] = replyCh
-	c.pendingMu.Unlock()
 
 	cleanup := func() {
-		c.pendingMu.Lock()
-		delete(c.pending, seq)
-		c.pendingMu.Unlock()
+		c.Forget(seq)
 	}
 
 	req := map[string]any{
@@ -494,7 +473,7 @@ func (c *Client) AsyncCall(ctx context.Context, command string, arguments any) (
 	if arguments != nil {
 		req["arguments"] = arguments
 	}
-	if err := c.send(ctx, req); err != nil {
+	if err := c.Send(ctx, req); err != nil {
 		cleanup()
 		return nil, func() { /* the request was never sent, so nothing is pending */ }, err
 	}
@@ -517,7 +496,7 @@ func (c *Client) WaitInitialized(ctx context.Context, launchReplyCh <-chan dapRe
 			// the launch reply and continue waiting for initialized.
 			earlyLaunch = &rep
 			launchReplyCh = nil
-		case <-c.done:
+		case <-c.Done():
 			return earlyLaunch, c.streamErr()
 		case <-ctx.Done():
 			return earlyLaunch, ctx.Err()
@@ -685,21 +664,15 @@ func (c *Client) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		err = c.transport.Close()
-		c.failAllPending(errClientClosed)
-		<-c.done
-		<-c.writerDone
+		c.FailAll(errClientClosed)
+		<-c.Done()
+		<-c.WriterDone()
 	})
 	return err
 }
 
 func (c *Client) streamErr() error {
-	c.pendingMu.Lock()
-	err := c.closeErr
-	c.pendingMu.Unlock()
-	if err == nil {
-		return errClientClosed
-	}
-	return err
+	return c.CloseErr()
 }
 
 func encodeDAPFrame(msg any) ([]byte, error) {
@@ -715,48 +688,13 @@ func encodeDAPFrame(msg any) ([]byte, error) {
 	return append(frame, payload...), nil
 }
 
-func (c *Client) send(ctx context.Context, msg any) error {
-	frame, err := encodeDAPFrame(msg)
-	if err != nil {
-		return err
-	}
-	select {
-	case c.writeCh <- frame:
-		return nil
-	case <-c.writerDone:
-		return errClientClosed
-	case <-c.done:
-		return errClientClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (c *Client) writeLoop() {
-	defer crash.Recover()
-	defer close(c.writerDone)
-	for {
-		select {
-		case frame := <-c.writeCh:
-			if _, err := c.transport.Write(frame); err != nil {
-				// A peer that takes no more requests is gone: ending the
-				// stream fails every waiting call and marks the client dead.
-				_ = c.transport.Close()
-				return
-			}
-		case <-c.done:
-			return
-		}
-	}
-}
-
 func (c *Client) readLoop() {
 	defer crash.Recover()
-	defer close(c.done)
+	defer c.FinishRead()
 	for {
 		payload, err := readOneDAPFrame(c.reader)
 		if err != nil {
-			c.failAllPending(err)
+			c.FailAll(err)
 			c.wakeStateWaiters()
 			return
 		}
@@ -776,12 +714,7 @@ func (c *Client) readLoop() {
 }
 
 func (c *Client) dispatchResponse(msg Message) {
-	c.pendingMu.Lock()
-	ch, ok := c.pending[msg.RequestSeq]
-	if ok {
-		delete(c.pending, msg.RequestSeq)
-	}
-	c.pendingMu.Unlock()
+	ch, ok := c.Take(msg.RequestSeq)
 	if !ok {
 		return
 	}
@@ -950,11 +883,7 @@ func (c *Client) answerAdapterRequest(msg Message) {
 	if err != nil {
 		return
 	}
-	select {
-	case c.writeCh <- frame:
-	case <-c.writerDone:
-	case <-c.done:
-	}
+	c.Enqueue(frame)
 }
 
 func (c *Client) wakeStateWaiters() {
@@ -963,21 +892,6 @@ func (c *Client) wakeStateWaiters() {
 	c.stateNotify = make(chan struct{})
 	c.stateMu.Unlock()
 	close(oldCh)
-}
-
-func (c *Client) failAllPending(err error) {
-	c.pendingMu.Lock()
-	c.closed = true
-	if c.closeErr == nil {
-		c.closeErr = err
-	}
-	pending := c.pending
-	c.pending = make(map[int64]chan dapReply)
-	c.pendingMu.Unlock()
-
-	for _, ch := range pending {
-		ch <- dapReply{err: err}
-	}
 }
 
 func readOneDAPFrame(r *bufio.Reader) ([]byte, error) {

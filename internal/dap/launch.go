@@ -266,7 +266,7 @@ func (c *Client) awaitChild(ctx context.Context) (childSession, error) {
 		case want := <-c.children:
 			return want, nil
 		case <-changed:
-		case <-c.done:
+		case <-c.Done():
 			return childSession{}, c.streamErr()
 		case <-ctx.Done():
 			return childSession{}, fmt.Errorf("the target did not start: %w", ctx.Err())

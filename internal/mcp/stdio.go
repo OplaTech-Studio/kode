@@ -14,11 +14,10 @@ import (
 	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/jsonrpc"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
-
-const stdioWriteQueueFrames = 64
 
 // StdioSpec describes a stdio MCP subprocess launch request.
 type StdioSpec struct {
@@ -38,39 +37,30 @@ type stdioClient struct {
 	reader    *bufio.Reader
 	onChanged func()
 	scrub     func(string) string
-
-	writeCh    chan []byte
-	writerDone chan struct{}
-	nextID     atomic.Int64
-
-	pendingMu sync.Mutex
-	pending   map[int64]chan rpcReply
-	closed    bool
-	closeErr  error
+	// Conn owns the write queue and the calls waiting for an answer.
+	*jsonrpc.Conn[rpcReply]
+	nextID atomic.Int64
 
 	closeOnce sync.Once
-	done      chan struct{}
 }
 
 func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(string) string) *stdioClient {
 	c := &stdioClient{
-		transport:  transport,
-		reader:     bufio.NewReaderSize(transport, 32*1024),
-		onChanged:  onChanged,
-		scrub:      scrub,
-		writeCh:    make(chan []byte, stdioWriteQueueFrames),
-		writerDone: make(chan struct{}),
-		pending:    make(map[int64]chan rpcReply),
-		done:       make(chan struct{}),
+		transport: transport,
+		reader:    bufio.NewReaderSize(transport, 32*1024),
+		onChanged: onChanged,
+		scrub:     scrub,
+		Conn: jsonrpc.NewConn[rpcReply](transport, encodeStdioLine, errClientClosed,
+			func(err error) rpcReply { return rpcReply{err: err} }),
 	}
 	go c.readLoop()
-	go c.writeLoop()
+	go c.WriteLoop()
 	return c
 }
 
 func (c *stdioClient) Dead() bool {
 	select {
-	case <-c.done:
+	case <-c.Done():
 		return true
 	default:
 		return false
@@ -79,27 +69,13 @@ func (c *stdioClient) Dead() bool {
 
 func (c *stdioClient) call(ctx context.Context, method string, params any, out any) error {
 	id := c.nextID.Add(1)
-	replyCh := make(chan rpcReply, 1)
-
-	c.pendingMu.Lock()
-	if c.closed {
-		err := c.closeErr
-		c.pendingMu.Unlock()
-		if err == nil {
-			err = errClientClosed
-		}
+	replyCh, err := c.Await(id)
+	if err != nil {
 		return err
 	}
-	c.pending[id] = replyCh
-	c.pendingMu.Unlock()
+	defer c.Forget(id)
 
-	defer func() {
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-	}()
-
-	if err := c.send(ctx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
+	if err := c.Send(ctx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
 		return err
 	}
 
@@ -115,7 +91,7 @@ func (c *stdioClient) call(ctx context.Context, method string, params any, out a
 		}
 		return nil
 	case <-ctx.Done():
-		c.trySend(rpcOutgoing{
+		c.TrySend(rpcOutgoing{
 			JSONRPC: "2.0",
 			Method:  "notifications/cancelled",
 			Params:  map[string]any{"requestId": id, "reason": "request cancelled or timed out"},
@@ -125,16 +101,16 @@ func (c *stdioClient) call(ctx context.Context, method string, params any, out a
 }
 
 func (c *stdioClient) notify(ctx context.Context, method string, params any) error {
-	return c.send(ctx, rpcOutgoing{JSONRPC: "2.0", Method: method, Params: params})
+	return c.Send(ctx, rpcOutgoing{JSONRPC: "2.0", Method: method, Params: params})
 }
 
 func (c *stdioClient) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		err = c.transport.Close()
-		c.failAllPending(errClientClosed)
-		<-c.done
-		<-c.writerDone
+		c.FailAll(errClientClosed)
+		<-c.Done()
+		<-c.WriterDone()
 	})
 	return err
 }
@@ -164,62 +140,16 @@ func encodeStdioLine(msg any) ([]byte, error) {
 	return line, nil
 }
 
-func (c *stdioClient) send(ctx context.Context, msg any) error {
-	frame, err := encodeStdioLine(msg)
-	if err != nil {
-		return err
-	}
-	select {
-	case c.writeCh <- frame:
-		return nil
-	case <-c.writerDone:
-		return errClientClosed
-	case <-c.done:
-		return errClientClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (c *stdioClient) trySend(msg any) {
-	frame, err := encodeStdioLine(msg)
-	if err != nil {
-		return
-	}
-	select {
-	case c.writeCh <- frame:
-	default:
-	}
-}
-
-func (c *stdioClient) writeLoop() {
-	defer crash.Recover()
-	defer close(c.writerDone)
-	for {
-		select {
-		case frame := <-c.writeCh:
-			if _, err := c.transport.Write(frame); err != nil {
-				// A peer that takes no more requests is gone: ending the
-				// stream fails every waiting call and marks the client dead.
-				_ = c.transport.Close()
-				return
-			}
-		case <-c.done:
-			return
-		}
-	}
-}
-
 func (c *stdioClient) readLoop() {
 	defer crash.Recover()
-	defer close(c.done)
+	defer c.FinishRead()
 	for {
 		line, err := readBoundedJSONLine(c.reader, MaxMCPFrameBytes)
 		if errors.Is(err, errFrameTooLarge) && c.failOne(line, err) {
 			continue
 		}
 		if err != nil {
-			c.failAllPending(err)
+			c.FailAll(err)
 			return
 		}
 		trimmed := bytes.TrimSpace(line)
@@ -243,7 +173,7 @@ func (c *stdioClient) handleMessage(env rpcEnvelope) {
 	case len(env.ID) > 0 && env.Method != "":
 		// Never block the read loop: a server that floods requests while
 		// not reading its stdin gets its excess replies dropped.
-		c.trySend(serverRequestReply(env))
+		c.TrySend(serverRequestReply(env))
 	case isOfferChange(env.Method):
 		if c.onChanged != nil {
 			c.onChanged()
@@ -269,12 +199,7 @@ func (c *stdioClient) dispatchResponse(env rpcEnvelope) {
 	if !ok {
 		return
 	}
-	c.pendingMu.Lock()
-	ch, found := c.pending[id]
-	if found {
-		delete(c.pending, id)
-	}
-	c.pendingMu.Unlock()
+	ch, found := c.Take(id)
 	if !found {
 		return
 	}
@@ -301,21 +226,6 @@ func serverRequestReply(env rpcEnvelope) map[string]any {
 	return reply
 }
 
-func (c *stdioClient) failAllPending(err error) {
-	c.pendingMu.Lock()
-	c.closed = true
-	if c.closeErr == nil {
-		c.closeErr = err
-	}
-	pending := c.pending
-	c.pending = make(map[int64]chan rpcReply)
-	c.pendingMu.Unlock()
-
-	for _, ch := range pending {
-		ch <- rpcReply{err: err}
-	}
-}
-
 // frameHead finds what a message is for at its start: the call that it answers, or
 // that it is a notification.
 var frameHead = regexp.MustCompile(`^\s*\{(?:\s*"jsonrpc"\s*:\s*"2\.0"\s*,)?\s*"(?:id"\s*:\s*(\d+)|method"\s*:)`)
@@ -328,11 +238,7 @@ func (c *stdioClient) failOne(start []byte, err error) bool {
 		return false
 	}
 	id, _ := strconv.ParseInt(string(m[1]), 10, 64) // 0 for a notification, which nobody waits for
-	c.pendingMu.Lock()
-	ch := c.pending[id]
-	delete(c.pending, id)
-	c.pendingMu.Unlock()
-	if ch != nil {
+	if ch, ok := c.Take(id); ok {
 		ch <- rpcReply{err: err}
 	}
 	return true

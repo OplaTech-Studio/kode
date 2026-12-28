@@ -514,7 +514,7 @@ func stopServer(t stopTarget) error {
 		ctx, cancel := context.WithTimeout(t.procCtx, shutdownWait)
 		if t.client.Call(ctx, "shutdown", nil, nil) == nil && t.client.Notify(ctx, "exit", nil) == nil {
 			select {
-			case <-t.client.done:
+			case <-t.client.Done():
 			case <-ctx.Done():
 			}
 		}
