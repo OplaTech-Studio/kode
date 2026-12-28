@@ -110,7 +110,7 @@ func TestASessionWithMemoryZone(t *testing.T) {
 		mu.Unlock()
 		delta := `{"content":"that is all"}`
 		switch {
-		case strings.Contains(last, "checkout uses Stripe"): // what is known comes with the message
+		case strings.Contains(last, "checkout -[uses]-> Stripe"): // what is known comes with the message
 			delta = `{"tool_calls":[` + toolCallJSON(0, "memory_upsert", map[string]string{"subject": "webhook", "relation": "retries", "object": "five times"}) + `]}`
 		case strings.Contains(last, "recorded fact"), strings.Contains(last, "where do we wait longer"):
 			delta = `{"tool_calls":[` + toolCallJSON(0, "semantic_search", map[string]string{"query": "waiting longer after each failure"}) + `]}`
