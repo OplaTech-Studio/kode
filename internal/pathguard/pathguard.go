@@ -168,6 +168,9 @@ func HasSecondName(fi os.FileInfo) bool {
 
 const maxKodeHomeScan = 5000
 
+// kodeHomeTmp is config.SandboxTmpRoot, the directory with the $TMPDIR of every project.
+const kodeHomeTmp = "t"
+
 // isHardLinkIntoKodeHome reports whether abs is a second name (hard link) for
 // a file inside ~/.kode. Only files with more than one link are compared, so
 // the scan almost never runs. Project tmp dirs (truncated logs, the sandbox's
@@ -185,7 +188,7 @@ func (g *Guard) isHardLinkIntoKodeHome(abs string) bool {
 		return false
 	}
 	found, seen := false, 0
-	_ = filepath.WalkDir(g.kodeHome, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(g.kodeHome, func(path string, d fs.DirEntry, err error) error {
 		seen++
 		if err != nil || seen > maxKodeHomeScan {
 			found = true
@@ -194,7 +197,7 @@ func (g *Guard) isHardLinkIntoKodeHome(abs string) bool {
 		if d.IsDir() {
 			// Project tmp dirs and task worktrees hold no secrets, and a
 			// worktree file would otherwise match itself.
-			if d.Name() == "tmp" || d.Name() == "worktrees" {
+			if d.Name() == "tmp" || d.Name() == "worktrees" || d.Name() == kodeHomeTmp && filepath.Dir(path) == g.kodeHome {
 				return filepath.SkipDir
 			}
 			return nil

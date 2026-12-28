@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
@@ -449,5 +451,37 @@ func TestHasParentStep(t *testing.T) {
 		if got := pathguard.HasParentStep(p); got != want {
 			t.Errorf("%q: %t", p, got)
 		}
+	}
+}
+
+// Commands leave what they like in $TMPDIR: a virtual environment has thousands of files.
+// They hold no secret of kode, and do not make every file with two names look like one.
+func TestFilesOfCommandsDoNotCountAsKodeHome(t *testing.T) {
+	t.Parallel()
+	base := evalTemp(t)
+	wt, kode := filepath.Join(base, "repo"), filepath.Join(base, "home", ".kode")
+	left := filepath.Join(kode, config.SandboxTmpRoot, "project", "s", "venv")
+	mkdir(t, wt)
+	mkdir(t, left)
+	for i := range 5100 {
+		f, err := os.Create(filepath.Join(left, strconv.Itoa(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	program := filepath.Join(base, "program")
+	if err := os.WriteFile(program, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(program, filepath.Join(base, "program again")); err != nil {
+		t.Fatal(err)
+	}
+	g, err := pathguard.New(wt, kode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc, err := g.Locate(program); err != nil || loc.InKodeHome {
+		t.Errorf("Locate = %+v, %v, want a file outside of kode home", loc, err)
 	}
 }
