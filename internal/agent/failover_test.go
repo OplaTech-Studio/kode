@@ -103,6 +103,25 @@ func TestFailoverCompactsForTheSmallerModel(t *testing.T) {
 	}
 }
 
+// /compact goes through the same change of models, once.
+func TestASummaryIsMadeByTheFallback(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ down, asked []string }{
+		"main answers": {nil, []string{"main"}},
+		"main is down": {[]string{"main"}, []string{"main", "small"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := &downClient{down: tc.down}
+			_, router := failoverLoop(t, client, config.ModelsConfig{}, agent.LoopOptions{})
+			history := []llm.Message{{Role: llm.RoleUser, Content: "fix the bug"}, {Role: llm.RoleAssistant, Content: "fixed"}}
+			if _, _, err := agent.NewBudgetTracker().ForceCompact(t.Context(), history, agent.Compaction{Provider: router}); err != nil || !slices.Equal(client.asked, tc.asked) {
+				t.Errorf("asked %v, error %v; want %v", client.asked, err, tc.asked)
+			}
+		})
+	}
+}
+
 func TestFailoverNeverAnswersAnImageItCannotSee(t *testing.T) {
 	t.Parallel()
 

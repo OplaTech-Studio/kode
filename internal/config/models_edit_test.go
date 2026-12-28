@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +109,35 @@ func TestRemoveModelChoice(t *testing.T) {
 	if _, err := config.RemoveModelChoice(path, "m2"); err == nil {
 		t.Error("removing a model that is not listed succeeded")
 	}
+}
+
+func TestSaveFallbacks(t *testing.T) {
+	t.Parallel()
+
+	path := writeConfig(t, modelsSrc)
+	extra := config.ModelSpec{Provider: "default", Model: "extra", ContextWindow: 5000}
+	if saved, err := config.SaveFallbacks(path, []string{"extra", "m2"}, extra); err != nil || !saved {
+		t.Fatalf("SaveFallbacks = %v, %v", saved, err)
+	}
+	models := loadModels(t, path)
+	if _, listed := models.FindChoice("extra"); !listed || !slices.Equal(models.Main.Fallbacks, []string{"extra", "m2"}) {
+		t.Errorf("models = %+v", models)
+	}
+	// One that is taken off the list is no fallback either: the file would not load.
+	if _, err := config.RemoveModelChoice(path, "EXTRA"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadModels(t, path).Main.Fallbacks; !slices.Equal(got, []string{"m2"}) {
+		t.Errorf("fallbacks = %v", got)
+	}
+	if _, err := config.SaveFallbacks(path, nil, config.ModelSpec{Model: "m2"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "fallbacks") {
+		t.Errorf("an empty list stays:\n%s", raw)
+	}
+	mustContain(t, raw, "# daily driver", "\n\nlog:")
 }
 
 func TestSaveTierModel(t *testing.T) {

@@ -55,10 +55,11 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 	})
 }
 
-// RemoveModelChoice drops model (any case) from models.choices in the
-// config.yaml at path; a model that is not listed is an error.
+// RemoveModelChoice drops model (any case) from models.choices, and from the
+// fallbacks of models.main, in the config.yaml at path; a model that is not listed is
+// an error.
 func RemoveModelChoice(path, model string) (saved bool, err error) {
-	return editConfigFile(path, "removing "+model+" from models.choices", func(models *yaml.Node, _ Config) error {
+	return editConfigFile(path, "removing "+model+" from models.choices", func(models *yaml.Node, old Config) error {
 		seq, err := choicesSeq(models, path)
 		if err != nil {
 			return err
@@ -68,8 +69,36 @@ func RemoveModelChoice(path, model string) (saved bool, err error) {
 			return fmt.Errorf("%s is not in models.choices", model)
 		}
 		seq.Content = slices.Delete(seq.Content, i, i+1)
-		return nil
+		left := slices.DeleteFunc(slices.Clone(old.Models.Main.Fallbacks), func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), model) })
+		if len(left) == len(old.Models.Main.Fallbacks) {
+			return nil
+		}
+		return setFallbacks(models, path, left)
 	})
+}
+
+// SaveFallbacks makes names the fallbacks of models.main. spec, the one that is new
+// among them, joins models.choices when it is not there: only those can be one.
+func SaveFallbacks(path string, names []string, spec ModelSpec) (saved bool, err error) {
+	return editConfigFile(path, "setting models.main.fallbacks", func(models *yaml.Node, old Config) error {
+		if _, listed := old.Models.FindChoice(spec.Model); !listed {
+			seq, err := choicesSeq(models, path)
+			if err != nil {
+				return err
+			}
+			seq.Content = append(seq.Content, newModelNode(spec))
+		}
+		return setFallbacks(models, path, names)
+	})
+}
+
+func setFallbacks(models *yaml.Node, path string, names []string) error {
+	main, err := mappingSection(models, "main", path)
+	if err != nil {
+		return err
+	}
+	setStrings(main, "fallbacks", names)
+	return nil
 }
 
 // SaveTierModel points models.<tier>, strong or fast, at spec.
@@ -234,20 +263,25 @@ func setModelFields(n *yaml.Node, spec ModelSpec) {
 	} else {
 		removeKey(n, "reasoning_effort")
 	}
-	if len(spec.Efforts) > 0 {
-		efforts := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
-		for _, e := range spec.Efforts {
-			efforts.Content = append(efforts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: e})
-		}
-		*mappingValue(n, "efforts", yaml.SequenceNode) = *efforts
-	} else {
-		removeKey(n, "efforts")
-	}
+	setStrings(n, "efforts", spec.Efforts)
 	if spec.Vision {
 		setScalar(n, "vision", "!!bool", "true")
 	} else {
 		removeKey(n, "vision")
 	}
+}
+
+// setStrings makes key of n the list of values, and leaves it out when there is none.
+func setStrings(n *yaml.Node, key string, values []string) {
+	if len(values) == 0 {
+		removeKey(n, key)
+		return
+	}
+	list := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+	for _, v := range values {
+		list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v})
+	}
+	*mappingValue(n, key, yaml.SequenceNode) = *list
 }
 
 func pricingNode(p ModelPricing) *yaml.Node {

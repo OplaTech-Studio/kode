@@ -163,6 +163,22 @@ func TestWhoIsNotWaitedFor(t *testing.T) {
 	}
 }
 
+// Where another model takes over, nobody waits as long as the provider asks for.
+func TestALongPauseIsNoReasonToWaitBesideAnotherModel(t *testing.T) {
+	t.Parallel()
+	for retryAfter, want := range map[string]int{"30": 1, "0": 3} {
+		asked := 0
+		e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			asked++
+			w.Header().Set("Retry-After", retryAfter)
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		if _, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: true}, nil, build, readText); err == nil || asked != want {
+			t.Errorf("Retry-After %s: %d requests and %v, want %d", retryAfter, asked, err, want)
+		}
+	}
+}
+
 // A plan has a window, such as five hours. Whoever left kode at work wants it to
 // go on when the next one begins.
 func TestAUsedUpQuotaIsWaitedForWhenNobodyIsThere(t *testing.T) {

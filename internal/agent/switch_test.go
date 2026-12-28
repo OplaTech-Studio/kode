@@ -3,12 +3,14 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -133,5 +135,35 @@ func TestStoppingATurnIsNotASwitch(t *testing.T) {
 	}
 	if _, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router}).RunTurn(ctx, "hello", agent.TurnHooks{}); !errors.Is(err, context.Canceled) || len(client.asked) != 1 {
 		t.Fatalf("%v after asking %v, want the turn canceled", err, client.asked)
+	}
+}
+
+// A backup that is set while the provider keeps the request waiting helps that
+// request, too.
+func TestABackupHelpsTheRequestThatWaits(t *testing.T) {
+	t.Parallel()
+	var router *llm.Router
+	client := &slowClient{}
+	client.slow = func(ctx context.Context, _ func(llm.StreamEvent) error) error {
+		if len(client.asked) == 1 {
+			router.SetFallbacks([]string{"small"})
+			return untilStopped(ctx)
+		}
+		return llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusTooManyRequests}, "main")
+	}
+	router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+		Main:    config.ModelSpec{Model: "main", ContextWindow: 100_000},
+		Choices: []config.ModelSpec{{Model: "small", ContextWindow: 100_000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := agent.NewSession(agent.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router}).RunTurn(t.Context(), "hello", agent.TurnHooks{})
+	if want := []string{"main", "main", "small"}; err != nil || out.FinalMessage.Content != "answer from small" || !slices.Equal(client.asked, want) {
+		t.Fatalf("%q, %v, asked %v; want an answer from %v", out.FinalMessage.Content, err, client.asked, want)
 	}
 }

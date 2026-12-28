@@ -79,6 +79,8 @@ type Router struct {
 	// one, which is first.
 	failed map[string]bool
 	first  config.ModelSpec
+	// comeBack is when first may be asked again, see ComeBack.
+	comeBack time.Time
 	// down says until when the main model does the work of a tier that could not
 	// answer.
 	down       map[string]time.Time

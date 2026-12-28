@@ -40,6 +40,7 @@ type ModelController interface {
 	SetMain(spec config.ModelSpec) error
 	SetChoices(choices []config.ModelSpec)
 	SetTier(tier string, spec config.ModelSpec)
+	SetFallbacks(names []string)
 	ListModels(ctx context.Context, provider string) ([]llm.ModelInfo, error)
 	Balance(ctx context.Context) (string, error)
 	Summary() llm.UsageSummary

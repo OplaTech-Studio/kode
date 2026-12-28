@@ -723,6 +723,7 @@ func (c Compaction) askForSummary(ctx context.Context, client llm.Client, spec c
 			},
 			MaxTokens:       limit,
 			ReasoningEffort: spec.ReasoningEffort,
+			HasFallback:     hasFallback(c.Provider, spec, false),
 		}, nil)
 		if resp.HasUsage {
 			c.Provider.RecordUsage(spec, resp.Usage)

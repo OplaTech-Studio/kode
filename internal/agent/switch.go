@@ -12,7 +12,7 @@ import (
 )
 
 // errModelSwitched ends a request that nothing has come of yet, because the user
-// has chosen another model for it.
+// has chosen another model for it, or one that takes over from it.
 var errModelSwitched = errors.New("the user switched to another model")
 
 // SwitchRouter is optionally implemented by LoopModelRouter to tell when the user
@@ -22,9 +22,10 @@ type SwitchRouter interface {
 }
 
 // switchable is the client of spec for a request that ends with errModelSwitched
-// when resolve gives another model before any of the answer is there. A provider
-// that keeps one waiting is what one switches away from, and its next try may be
-// minutes off. An answer that is on its way has been paid for and is let finish.
+// when resolve gives another model before any of the answer is there, or when one
+// takes over from it now: the request is made again then, with less patience. A
+// provider that keeps one waiting is what one switches away from, and its next try
+// may be minutes off. An answer that is on its way has been paid for and is let finish.
 type switchable struct {
 	llm.Client
 	router  any
@@ -40,12 +41,20 @@ func (c switchable) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent
 	waiting, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var answers atomic.Bool
+	switched := sr.Switched() // before the model is looked at: no choice falls in between
+	backedUp := func(spec config.ModelSpec) bool {
+		return hasFallback(c.router, spec, spec.Vision && hasImages(req.Messages))
+	}
+	hadBackup := backedUp(c.spec)
 	leave := func() {
-		if _, next, err := c.resolve(); err == nil && !llm.SameModel(next, c.spec) && !answers.Load() {
+		if answers.Load() {
+			return
+		}
+		_, next, err := c.resolve()
+		if err == nil && (!llm.SameModel(next, c.spec) || !hadBackup && backedUp(next)) {
 			cancel(errModelSwitched)
 		}
 	}
-	switched := sr.Switched() // before the model is looked at: no choice falls in between
 	go func() {
 		defer crash.Recover()
 		for {

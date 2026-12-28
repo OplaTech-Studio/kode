@@ -30,7 +30,7 @@ func modelErrorHint(err error) string {
 		return "the provider refused the key — set it with /provider"
 	}
 	if ok && slices.Contains(busyStatuses, apiErr.StatusCode) {
-		return "the provider could not take the request — try again in a while, or pick another model with /model"
+		return "the provider could not take the request — try again in a while, or pick another model with /model, where b sets a backup that takes over by itself"
 	}
 	if !ok || !apiErr.ModelUnavailable {
 		return ""

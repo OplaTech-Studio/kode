@@ -34,6 +34,9 @@ type afterwards struct {
 // runTurn has the model answer prompt. An empty one goes on with the turn that
 // the conversation ends in.
 func (a *app) runTurn(ctx context.Context, loop *agent.Loop, prompt string, images []llm.Image, hooks agent.TurnHooks) (agent.TurnOutcome, error) {
+	if m, back := a.LLMRouter.ComeBack(); back && a.activity != nil {
+		a.activity.Info(m.Model + " is asked again")
+	}
 	if a.background != nil {
 		return a.background.runTurn(ctx, loop, prompt, images, hooks)
 	}

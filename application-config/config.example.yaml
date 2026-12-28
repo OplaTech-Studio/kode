@@ -80,17 +80,18 @@ models:
   # provider serves (GET {base_url}/models; with several providers it asks
   # which one first) and saves the one you pick here, with its provider and
   # the context window and prices the provider reports. In the picker,
-  # d removes a model and f makes it models.fast; "Make default" rewrites
-  # models.main and keeps the previous one listed here.
+  # d removes a model, f makes it models.fast and b one of the fallbacks below;
+  # "Make default" rewrites models.main and keeps the previous one listed here.
   # reasoning_effort (minimal | low | medium | high) is sent only when set;
   # efforts lists the levels /model offers for that model.
   # vision: true lets prompts carry images (Ctrl+V or a pasted image path);
   # only models.main and models.choices may set it.
-  # models.main.fallbacks lists models from here that take over, in order, for
-  # the rest of the session when the provider of the main model still answers
-  # 429 or 5xx after the retries, for example fallbacks: ["gpt-5"]. kode says
-  # so, because the prompt cache starts anew. fast and compact models of their
-  # own have no fallback.
+  # models.main.fallbacks lists models from here that take over, in order, when
+  # the provider of the main model still answers 429 or 5xx after three tries or
+  # asks for a wait of more than ten seconds, for example fallbacks: ["gpt-5"].
+  # kode says so, because the prompt cache starts anew and the conversation goes
+  # to the provider of that model. Ten minutes later your next message goes to
+  # the main model again. For strong, fast and compact the main model takes over.
   choices:
     - provider: "default"
       model: "gpt-4.1"

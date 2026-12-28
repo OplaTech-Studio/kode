@@ -332,12 +332,13 @@ type appSessionResumer struct {
 	opener *opener
 }
 
-// mainModelOf is the model in use as /model takes it: its name, and its level.
+// mainModelOf is the model that the user chose as /model takes it: its name, and its
+// level.
 func mainModelOf(r *llm.Router) string {
 	if r == nil {
 		return ""
 	}
-	m := r.ModelsSnapshot().Main
+	m := r.Chosen()
 	return strings.TrimSpace(m.Model + " " + m.ReasoningEffort)
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,7 +188,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if env.dlg.titles[0] != "Select a model" || len(rows) != 3 {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 4 {
+	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 5 {
 		t.Errorf("main row = %+v", r)
 	}
 	if r := rows[1]; r.Label != "gpt-5" || r.Current || r.Note != "400k context · $1.25/$10 per 1M · medium" {
@@ -196,7 +197,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if r := rows[2]; r.Label != "+ Add model…" || r.Keys != nil || r.Current {
 		t.Errorf("last row = %+v", r)
 	}
-	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 'm', Label: "set main"}) || k[1] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[2] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[3] != (ui.PickKey{Key: 'd', Label: "remove"}) {
+	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 'm', Label: "set main"}) || k[1] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[2] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[3] != (ui.PickKey{Key: 'b', Label: "backup"}) || k[4] != (ui.PickKey{Key: 'd', Label: "remove"}) {
 		t.Errorf("row keys = %+v", k)
 	}
 
@@ -393,6 +394,38 @@ func TestSlashModelSetsTheStrongModel(t *testing.T) {
 	env.run(t, "/model")
 	if note := env.dlg.items[2][1].Note; !strings.HasPrefix(note, "strong · ") {
 		t.Errorf("strong row note = %q", note)
+	}
+}
+
+func TestSlashModelSetsABackup(t *testing.T) {
+	t.Parallel()
+	b, onMain, remove := pickAnswer{idx: 1, key: 'b'}, pickAnswer{idx: 0, key: 'b'}, pickAnswer{idx: 1, key: 'd'}
+	for name, tc := range map[string]struct {
+		picks  []pickAnswer
+		backup []string
+		says   string
+	}{
+		"on":                    {[]pickAnswer{b}, []string{"gpt-5"}, "backup model set to gpt-5 (saved to "},
+		"on and off again":      {[]pickAnswer{b, b}, nil, "gpt-5 is no backup any more"},
+		"the model in use":      {[]pickAnswer{onMain}, nil, "gpt-4.1 is the model in use"},
+		"removed from the list": {[]pickAnswer{b, remove}, nil, "removed gpt-5 from your models"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newModelEnv(t, "", &scriptDialogs{picks: tc.picks, confirms: []bool{true}})
+			if out := env.run(t, "/model"); !strings.Contains(out, tc.says) {
+				t.Errorf("%q does not say %q", out, tc.says)
+			}
+			for where, m := range map[string]config.ModelSpec{"file": env.saved(t).Main, "session": env.models.ModelsSnapshot().Main} {
+				if !slices.Equal(m.Fallbacks, tc.backup) || m.Model != "gpt-4.1" {
+					t.Errorf("%s: %+v, want the backups %v", where, m, tc.backup)
+				}
+			}
+			last := env.dlg.items[len(env.dlg.items)-1]
+			if note := last[1].Note; strings.HasPrefix(note, "backup · ") != (tc.backup != nil) {
+				t.Errorf("row note = %q", note)
+			}
+		})
 	}
 }
 

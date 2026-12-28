@@ -45,6 +45,9 @@ const (
 	// has answered yet, for embeddings, and for an answer that breaks off, which
 	// costs its tokens each time.
 	fewAttempts = 3
+	// maxPauseBeside is the longest wait a provider may ask for where another model
+	// takes over. A short one is better than a prompt cache lost.
+	maxPauseBeside = 10 * time.Second
 	// maxOutage is how long a provider that has answered before is waited for: the
 	// network comes back, and a run may last all night.
 	maxOutage = 2 * time.Hour
@@ -230,6 +233,9 @@ func (p *patience) usedUp(status *httpclient.StatusError) bool {
 // pause is how long to wait before the next try.
 func (p *patience) pause(delay time.Duration, err error) (time.Duration, bool) {
 	asked, ok := httpclient.PauseFor(delay, err)
+	if status, refused := errors.AsType[*httpclient.StatusError](err); refused && p.hasFallback {
+		return asked, ok && status.RetryAfter <= maxPauseBeside
+	}
 	if p.quota.IsZero() {
 		return asked, ok
 	}

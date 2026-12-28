@@ -19,7 +19,7 @@ import (
 const addModelLabel = "+ Add model…"
 
 // modelKeys are the keys a configured model row answers to in the picker.
-var modelKeys = []ui.PickKey{{Key: 'm', Label: "set main"}, {Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'd', Label: "remove"}}
+var modelKeys = []ui.PickKey{{Key: 'm', Label: "set main"}, {Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'b', Label: "backup"}, {Key: 'd', Label: "remove"}}
 
 const (
 	defaultContextWindow = "128k"
@@ -96,8 +96,8 @@ func findModel(models []config.ModelSpec, name string) (config.ModelSpec, bool) 
 
 // pickModel lists the configured models and a final "+ Add model…" row. On a
 // model row m, s and f make it the main, the strong and the fast model from now
-// on, and d removes it from models.choices. The list stays open after a key, as
-// one seldom sets a single tier.
+// on, b a backup of the main one, and d removes it from models.choices. The list
+// stays open after a key, as one seldom sets a single tier.
 func (r *Router) pickModel(ctx context.Context) (string, error) {
 	var done []string
 	for title, start := "Select a model", ""; ; {
@@ -158,6 +158,8 @@ func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model 
 		out, err = r.setTier(ctx, llm.TierStrong, snap.Strong, m)
 	case 'f':
 		out, err = r.setTier(ctx, llm.TierFast, snap.Fast, m)
+	case 'b':
+		out, err = r.toggleBackup(snap, m)
 	default:
 		out, err = r.useModel(ctx, m, "", true)
 	}
@@ -308,6 +310,9 @@ func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m co
 		return "", err
 	}
 	r.setChoices(slices.DeleteFunc(slices.Clone(snap.Choices), func(c config.ModelSpec) bool { return strings.EqualFold(c.Model, m.Model) }))
+	if i := backupIndex(snap, m); i >= 0 {
+		r.opts.Models.SetFallbacks(slices.Delete(slices.Clone(snap.Main.Fallbacks), i, i+1))
+	}
 	return "removed " + safe + " from your models" + note, nil
 }
 
@@ -627,6 +632,13 @@ func tiersOf(snap config.ModelsConfig, m config.ModelSpec) string {
 		if t.spec.Model != "" && strings.EqualFold(t.spec.Model, m.Model) {
 			out = joinNote(out, t.name)
 		}
+	}
+	if i := backupIndex(snap, m); i >= 0 {
+		name := "backup"
+		if len(snap.Main.Fallbacks) > 1 {
+			name += " " + strconv.Itoa(i+1)
+		}
+		out = joinNote(out, name)
 	}
 	return out
 }

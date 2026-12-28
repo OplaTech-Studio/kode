@@ -203,6 +203,35 @@ func TestMainDoesTheWorkOfATierForAWhile(t *testing.T) {
 	})
 }
 
+func TestTheChosenModelComesBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := failoverRouter(t)
+		if _, back := r.ComeBack(); back || !r.FailOver(mainModel(t, r), apiStatus(429), false) {
+			t.Fatal("nothing has failed yet, and then the first one does")
+		}
+		time.Sleep(9 * time.Minute)
+		if _, back := r.ComeBack(); back || mainModel(t, r).Model != "b" || r.Chosen().Model != "a" {
+			t.Errorf("after nine minutes main is %s and chosen %s, back %v", mainModel(t, r).Model, r.Chosen().Model, back)
+		}
+		r.SetFallbacks([]string{"c"})
+		time.Sleep(2 * time.Minute)
+		if spec, back := r.ComeBack(); !back || spec.Model != "a" || mainModel(t, r).Model != "a" {
+			t.Errorf("came back %v to %s", back, spec.Model)
+		}
+		if r.FailOver(mainModel(t, r), apiStatus(429), false); mainModel(t, r).Model != "c" {
+			t.Errorf("main = %s: the backup set meanwhile is lost", mainModel(t, r).Model)
+		}
+		if _, _, err := r.SelectMain("d", ""); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		if _, back := r.ComeBack(); back || r.Chosen().Model != "d" {
+			t.Errorf("the choice of the user does not stay: %s", r.Chosen().Model)
+		}
+	})
+}
+
 // Nothing of a configuration that /setup has replaced comes back when the new
 // provider is not there for a moment.
 func TestAFailOverForgetsTheConfigurationBefore(t *testing.T) {

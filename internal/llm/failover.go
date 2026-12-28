@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,8 +18,8 @@ const (
 	TierFast   = "fast"
 )
 
-// tierRetry is how long the main model does the work of a tier that could not
-// answer. A quota or an outage passes, and a run may last all night.
+// tierRetry is how long another model does the work of one that could not answer.
+// A quota or an outage passes, and a run may last all night.
 const tierRetry = 10 * time.Minute
 
 // OnFailOver sets who is told that FailOver replaced a model, and why. tier is
@@ -35,8 +36,8 @@ var ErrNoAPIKey = errors.New("API key is missing")
 // FailOver replaces the main model with the next of models.main.fallbacks when
 // err says that the provider of failed, after its own retries, is overloaded
 // or broken. With images, a fallback that cannot see them is passed over. The
-// new model stays: going back would lose the prompt cache again. Only when the
-// last one fails too does the first come back, for the next request to try.
+// new model stays until ComeBack: every change loses the prompt cache. Only when
+// the last one fails too does the first come back, for the next request to try.
 // The result reports whether the main model is another one now, also when a
 // sub-agent beside the caller has already replaced it. Such an error comes in
 // place of an answer, so nothing was streamed.
@@ -77,7 +78,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 	next, found := r.nextFallbackLocked(images)
 	if found {
 		next.Fallbacks = r.models.Main.Fallbacks
-		r.models.Main = next
+		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry)
 	} else {
 		r.models.Main, r.failed = r.first, nil
 	}
@@ -87,6 +88,38 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 		notify("", failed, next, err)
 	}
 	return found
+}
+
+// ComeBack makes the model that the user chose the main one again when FailOver
+// replaced it a while ago, and returns it. It is for the beginning of a turn: in the
+// middle of one, two models would do a piece of work by halves.
+func (r *Router) ComeBack() (spec config.ModelSpec, back bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failed == nil || time.Now().Before(r.comeBack) {
+		return config.ModelSpec{}, false
+	}
+	r.models.Main, r.failed = r.first, nil
+	return r.first, true
+}
+
+// Chosen is the main model that the user chose, also while another one does its work.
+func (r *Router) Chosen() config.ModelSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.failed != nil {
+		return r.first
+	}
+	return r.models.Main
+}
+
+// SetFallbacks has the models.choices of these names take over from the main model,
+// in order. A request that waits for its provider without one gets it, too.
+func (r *Router) SetFallbacks(names []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.models.Main.Fallbacks, r.first.Fallbacks = slices.Clone(names), slices.Clone(names)
+	r.tellSwitchedLocked()
 }
 
 // tierOfLocked is the tier that spec is the model of, "" for none and for the
