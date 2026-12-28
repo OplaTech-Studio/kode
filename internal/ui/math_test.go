@@ -17,23 +17,26 @@ func TestFormulasInOneRow(t *testing.T) {
 		`-\sum_{i} y_i \log \hat{y}_i`:                                      "−∑ᵢ yᵢ log y\u0302ᵢ",
 		`\frac{a+b}{c}, \frac{1}{\frac{a}{b}}`:                              "(a + b)/c, 1/(a/b)",
 		`\begin{bmatrix} 1 & 2 \\ 3 & -4 \end{bmatrix}`:                     "[1, 2; 3, −4]",
-		`e^{-x^2}`:                    "e^(−x²)",
-		`x \in \mathbb{R}^{n}`:        "x ∈ ℝⁿ",
-		`f'(x) = 2x`:                  "f′(x) = 2x",
-		`f''^2`:                       "f″²",
-		`\|x\|_2^2`:                   "‖x‖₂²",
-		`\sqrt[3]{x+1}`:               "³√(x + 1)",
-		`\det(A) \neq 0`:              "det(A) ≠ 0",
-		`x_0 = 1.5`:                   "x₀ = 1.5",
-		`a_{ij}^{(k)}`:                "aᵢⱼ⁽ᵏ⁾",
-		`\theta_{\text{new}}`:         "θ_(new)",
-		`\unknown{x} + \foo`:          "unknownx + foo",
-		`50\% \cdot \$3`:              "50% · $3",
-		`\lim_{h \to 0} f(h)`:         "lim_(h→0) f(h)",
-		`\mathbf{w}^T \mathbf{x} + b`: "wᵀx + b",
-		`\binom{n}{k}`:                "(n; k)",
-		`\overline{AB}`:               "A\u0304B\u0304",
-		`\left. x \right|_{0}`:        "x|₀",
+		`e^{-x^2}`:                         "e^(−x²)",
+		`x \in \mathbb{R}^{n}`:             "x ∈ ℝⁿ",
+		`f'(x) = 2x`:                       "f′(x) = 2x",
+		`f''^2`:                            "f″²",
+		`\|x\|_2^2`:                        "‖x‖₂²",
+		`\sqrt[3]{x+1}`:                    "³√(x + 1)",
+		`\det(A) \neq 0`:                   "det(A) ≠ 0",
+		`x_0 = 1.5`:                        "x₀ = 1.5",
+		`a_{ij}^{(k)}`:                     "aᵢⱼ⁽ᵏ⁾",
+		`\theta_{\text{new}}`:              "θ_new",
+		`\unknown{x} + \foo`:               "unknownx + foo",
+		`50\% \cdot \$3`:                   "50% · $3",
+		`\lim_{h \to 0} f(h)`:              "lim_(h→0) f(h)",
+		`\mathbf{w}^T \mathbf{x} + b`:      "wᵀx + b",
+		`S_{xy} z + S_{xy}^2`:              "S_xy z + S_xy²",
+		`a \xrightarrow{n = 3} b`:          "a\u00a0────→ⁿ⁼³ b",
+		`\Gamma\!\left(\frac{1}{2}\right)`: "Γ(1/2)",
+		`\binom{n}{k}`:                     "(n; k)",
+		`\overline{AB}`:                    "A\u0304B\u0304",
+		`\left. x \right|_{0}`:             "x|₀",
 	} {
 		if got := strings.TrimSpace(parseMath(in).inline()); got != strings.ReplaceAll(want, "″", "′′") {
 			t.Errorf("%s\n got %s\nwant %s", in, got, want)
@@ -61,6 +64,10 @@ a = b + c
 		{`A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}`, `
 A = ⎛ a  b ⎞
     ⎝ c  d ⎠`},
+		{`a \xrightarrow[k]{n = 3} b`, `
+   n=3
+a ────→ b
+    k`},
 		{`\sqrt{\frac{a}{b}}`, `
   ┌────
   │ a
@@ -70,7 +77,7 @@ A = ⎛ a  b ⎞
 	} {
 		var rows []string
 		for _, row := range parseMath(tt.in).box().rows {
-			rows = append(rows, strings.TrimRight(row, " "))
+			rows = append(rows, strings.ReplaceAll(strings.TrimRight(row, " "), "\u00a0", " "))
 		}
 		if got := "\n" + strings.Join(rows, "\n"); got != tt.want {
 			t.Errorf("%s\ngot%s\nwant%s", tt.in, got, tt.want)
@@ -145,11 +152,17 @@ func TestFormulasInAnAnswer(t *testing.T) {
 		`$$x$$ is the input`:                                       "x is the input",
 		"- first $x_1$\n  $$y = x_1^2$$\n- second":                 "y = x₁²",
 		"### Hàm $f(x)$":                                           "Hàm f(x)",
+		`$SSE = 2{,}4$, $SST = 6{,}0$ nên $R^2 = 0{,}6$`:           "SSE = 2,4, SST = 6,0 nên R² = 0,6",
+		`giảm $MSE$ thì $loss$ giảm, $HOME$PATH thì không`:         "giảm MSE thì loss giảm, $HOME$PATH thì không",
 		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`:         "Loss = 3, η lớn thì ‖w‖ nổ",
 	} {
 		if got := show(in, 80); !strings.Contains(got, want) {
 			t.Errorf("%s\n got %q\nwant %q", in, got, want)
 		}
+	}
+	parts := show(`$$f(x) = \frac{\text{a long word of the first part}}{2} = \text{another long word of the second part} = \text{the third}$$`, 60)
+	if want := "\n          = another long word of the second part\n          = the third\n"; !strings.Contains(parts, want) || !strings.Contains(parts, "────") {
+		t.Errorf("a long formula does not go on in the next line:\n%s", parts)
 	}
 	long := `$$` + strings.Repeat(`\frac{a}{b} + `, 30) + `c$$`
 	for _, row := range strings.Split(show(long, 60), "\n") {

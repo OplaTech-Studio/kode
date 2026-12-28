@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
@@ -21,8 +21,10 @@ var (
 	// mathMarksIn are what only a formula has.
 	mathMarksIn = textutil.Lazily(`[\\^_=<>+]`)
 	mathWord    = textutil.Lazily(`[\pL]{3,}`)
-	// shellName is a variable, as in $HOME/bin/$NAME.
-	shellName = textutil.Lazily(`^[A-Z_][A-Z0-9_]{2,}\b`)
+	// shellName is a variable, as in $HOME/bin/$NAME. An equation may begin with such a
+	// name: $SSE = 2$.
+	shellName = textutil.Lazily(`^[A-Z_][A-Z0-9_]{2,}\s*[^\sA-Z0-9_=^\\]`)
+	mathName  = textutil.Lazily(`^\pL+\d*$`)
 )
 
 // mathSpan finds a formula that begins s: $…$, $$…$$, \(…\) or \[…\]. A dollar sign is
@@ -57,6 +59,9 @@ func mathSpan(s string) (formula string, length int, ok bool) {
 	if isSpaceByte(formula[0]) || isSpaceByte(formula[at-1]) || length < len(s) && s[length] >= '0' && s[length] <= '9' {
 		return "", 0, false
 	}
+	if r, _ := utf8.DecodeRuneInString(s[length:]); at > 2 && isWordRune(r) { // $HOME$PATH
+		return "", 0, false
+	}
 	return formula, length, looksLikeMath(formula)
 }
 
@@ -64,7 +69,7 @@ func looksLikeMath(s string) bool {
 	if shellName.Get().MatchString(s) {
 		return false
 	}
-	return strings.Contains(s, `\`) || !mathWord.Get().MatchString(s) || mathMarksIn.Get().MatchString(s) && !strings.Contains(s, " and ")
+	return strings.Contains(s, `\`) || mathName.Get().MatchString(s) || !mathWord.Get().MatchString(s) || mathMarksIn.Get().MatchString(s) && !strings.Contains(s, " and ")
 }
 
 // mathMayOpen reports whether a formula may begin at the dollar sign in front of s and end
@@ -149,10 +154,24 @@ func (m *markdownStream) emitFormula(formula, after string, indent int) error {
 	if after != "" {
 		box = beside(box, mathLine(after))
 	}
-	if box.w+indent > m.innerWidth() || slices.ContainsFunc(box.rows, func(r string) bool { return uniseg.StringWidth(r) > box.w }) {
+	rows := box.rows
+	if room := m.innerWidth() - indent; box.w > room {
+		rows = nil
+		lines := node.lines(room - uniseg.StringWidth(after))
+		for i, b := range lines {
+			if i > 0 && !(b.flat() && lines[i-1].flat()) {
+				rows = append(rows, "")
+			}
+			if i == len(lines)-1 && after != "" {
+				b = beside(b, mathLine(after))
+			}
+			rows = append(rows, b.rows...)
+		}
+	}
+	if rows == nil {
 		return m.emitWrappedSpans([]styledSpan{{text: TermSafe(strings.TrimSpace(node.inline()) + after)}}, pad, indent, pad, indent)
 	}
-	for _, row := range box.rows {
+	for _, row := range rows {
 		if err := m.emitCodeRow(pad + strings.TrimRight(TermSafe(row), " ")); err != nil {
 			return err
 		}

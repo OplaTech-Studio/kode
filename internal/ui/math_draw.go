@@ -2,8 +2,11 @@ package ui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // inline is the formula in one row.
@@ -76,8 +79,53 @@ func (n *mathNode) spaced(i int, kids []*mathNode) string {
 		}
 	case n.kind == mathFrac && i+1 < len(kids) && !kids[i+1].closes():
 		s += " "
+	case n.kind == mathScript && i+1 < len(kids) && mathOpenEnd.Get().MatchString(s) && mathOpenEnd.Get().MatchString("_"+kids[i+1].firstLetter()):
+		s += " " // S_xy z is not S_xyz
 	}
 	return s
+}
+
+// mathOpenEnd is a script that has no small characters and no brackets.
+var mathOpenEnd = textutil.Lazily(`[_^][\pL\d]+$`)
+
+func (n *mathNode) firstLetter() string {
+	r, _ := utf8.DecodeRuneInString(n.inline())
+	return string(r)
+}
+
+// relation reports whether a long formula may go on in a new line in front of n.
+func (n *mathNode) relation() bool {
+	s := strings.TrimSpace(n.text)
+	return n.kind == mathText && (s == "" && len(n.text) > 1 || s != "" && strings.Contains("=≈≤≥≡∝⟶→⇒⟹⇔⟺≔", s)) ||
+		n.kind == mathRow && len(n.kids) > 0 && n.kids[0].relation()
+}
+
+// lines are the boxes of a formula that is wider than w, one below the other, or nothing
+// when it cannot be parted.
+func (n *mathNode) lines(w int) []mathBox {
+	var out []mathBox
+	for from := 0; from < len(n.kids); {
+		var fits mathBox
+		to := 0
+		for i := from + 1; i <= len(n.kids); i++ {
+			if i < len(n.kids) && !n.kids[i].relation() {
+				continue
+			}
+			b := mathOf(mathRow, n.kids[from:i]...).box()
+			if from > 0 {
+				b = beside(mathLine("    "), b)
+			}
+			if b.w > w {
+				break
+			}
+			fits, to = b, i
+		}
+		if to == 0 {
+			return nil
+		}
+		out, from = append(out, fits), to
+	}
+	return out
 }
 
 // closes reports whether n stands right at what is before it, as a comma does.
@@ -158,7 +206,7 @@ func mathShift(n *mathNode, table map[rune]rune, mark string) string {
 		return small
 	}
 	s = strings.ReplaceAll(s, " ", "")
-	if uniseg.GraphemeClusterCount(s) > 1 {
+	if uniseg.GraphemeClusterCount(s) > 1 && !mathOpenEnd.Get().MatchString("_"+s) {
 		s = "(" + s + ")"
 	}
 	return mark + s

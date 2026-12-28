@@ -46,7 +46,7 @@ type mathParser struct {
 
 // parseMath reads a formula. What it does not know stays as the letters it is made of.
 func parseMath(s string) *mathNode {
-	p := &mathParser{s: s}
+	p := &mathParser{s: strings.ReplaceAll(s, "{,}", ",")} // 2{,}4 is a decimal comma
 	row := p.row("")
 	for p.s != "" { // a bracket or an end too many
 		if p.s[0] == '\\' {
@@ -236,7 +236,7 @@ func (p *mathParser) command() string {
 // known is what a command stands for, nil for one that shows nothing.
 func (p *mathParser) known(name string) *mathNode {
 	if s, ok := mathSigns[name]; ok {
-		return &mathNode{kind: mathText, text: s, big: strings.Contains("∑∏⋃⋂⨁⨂", s)}
+		return &mathNode{kind: mathText, text: s, big: s != "" && strings.Contains("∑∏⋃⋂⨁⨂", s)}
 	}
 	if s, ok := mathMarks[name]; ok {
 		n := mathOf(mathAccent, p.argument())
@@ -270,6 +270,28 @@ func (p *mathParser) known(name string) *mathNode {
 		return p.argument()
 	case "mathbb", "mathcal", "mathscr", "mathfrak":
 		return p.lettering(name)
+	case "xrightarrow", "xleftarrow":
+		var below *mathNode
+		if rest, ok := strings.CutPrefix(p.s, "["); ok {
+			if in, after, ok := strings.Cut(rest, "]"); ok {
+				below, p.s = parseMath(in), after
+			}
+		}
+		above := p.argument()
+		line := strings.Repeat("─", above.tight().w+1)
+		arrow := &mathNode{kind: mathText, text: line + "→", big: true}
+		if name == "xleftarrow" {
+			arrow.text = "←" + line
+		}
+		// A space at the start of a row would be cut off, but for one that does not break.
+		return mathOf(mathRow, &mathNode{kind: mathText, text: "\u00a0"}, mathOf(mathScript, arrow, below, above))
+	case "overset", "stackrel", "underset":
+		script, base := p.argument(), p.argument()
+		on := &mathNode{kind: mathText, text: strings.TrimSpace(base.inline()), big: true}
+		if name == "underset" {
+			return mathOf(mathScript, on, script, nil)
+		}
+		return mathOf(mathScript, on, nil, script)
 	case "left":
 		return p.fence()
 	case "begin":
