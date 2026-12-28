@@ -59,6 +59,9 @@ const (
 	// remoteFailuresToReport consecutive failed background passes replace the
 	// "uploading" note with the cause.
 	remoteFailuresToReport = 3
+	// maxEmbeddingRetries passes in a row, about ten minutes with the backoff,
+	// wait for a server that has the files but no vectors for all of them.
+	maxEmbeddingRetries = 9
 )
 
 // RemoteUploadRequestTimeout bounds each background upload request: the
@@ -70,6 +73,7 @@ var (
 	errRemoteNoAPIKey       = errors.New("remote API key is unset")
 	errRemoteCatchingUp     = errors.New("remote code index is uploading in the background")
 	errRemoteNotConverging  = errors.New("remote code index does not converge with kode server")
+	errRemoteNoVectors      = errors.New("kode server has every file but no embeddings for some of them")
 	errRemoteKeyUnavailable = errors.New("remote code index is not confirmed")
 )
 
@@ -163,6 +167,7 @@ type RemoteSyncer struct {
 	lastErr     error
 	nextAttempt time.Time
 	lastLogged  string
+	resumed     bool
 }
 
 // NewRemoteSyncer constructs a RemoteSyncer when cfg.Remote.Mode == "sync",
@@ -495,6 +500,12 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if !resp.InSync && resp.ServerRootHash == p.root && resp.PendingEmbeddings > 0 {
+		// The server's embedder failed on these files: only sending them again
+		// gets them their vectors, and /code/diff names them.
+		r.needDiff = true
+		return fmt.Errorf("%w (%d files)", errRemoteNoVectors, resp.PendingEmbeddings)
+	}
 	if !resp.InSync {
 		return fmt.Errorf("%w (client root %.12s, server root %.12s, %d files waiting for embeddings)",
 			errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
@@ -770,9 +781,7 @@ func (r *RemoteSyncer) kick(ctx context.Context) {
 	if r.closed {
 		return
 	}
-	if r.bgCtx == nil {
-		r.bgCtx, r.bgCancel = context.WithCancel(context.WithoutCancel(ctx))
-	}
+	r.openLocked(ctx)
 	if r.running {
 		r.rerun = true
 		return
@@ -780,6 +789,52 @@ func (r *RemoteSyncer) kick(ctx context.Context) {
 	r.running = true
 	r.wg.Add(1)
 	go r.run()
+}
+
+// openLocked makes the context that every background upload runs in.
+func (r *RemoteSyncer) openLocked(ctx context.Context) {
+	if r.bgCtx == nil {
+		r.bgCtx, r.bgCancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
+}
+
+// resume brings a checkout that is on kode server already up to date in the
+// background, once per syncer: scan reads what changed here, then the upload
+// starts. A checkout that never went there waits for its first search, which
+// is what asks for the consent.
+func (r *RemoteSyncer) resume(ctx context.Context, scan func(context.Context) error) {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+	if r.closed || r.resumed || r.running {
+		return
+	}
+	r.resumed, r.running = true, true
+	r.openLocked(ctx)
+	r.wg.Add(1)
+	go func() {
+		defer crash.Recover()
+		if !r.sentBefore(r.bgCtx) || scan(r.bgCtx) != nil {
+			r.runMu.Lock()
+			asked := r.rerun // by a search meanwhile
+			r.running = asked
+			r.runMu.Unlock()
+			if !asked {
+				r.wg.Done()
+				return
+			}
+		}
+		r.run()
+	}()
+}
+
+// sentBefore reports whether this checkout has a tree on kode server.
+func (r *RemoteSyncer) sentBefore(ctx context.Context) bool {
+	repoKey, err := r.repoKeyFn(ctx, false)
+	if err != nil {
+		return false
+	}
+	trees, err := r.store.remoteTrees(ctx, r.baseURL, repoKey)
+	return err == nil && trees[r.worktreeRoot] != ""
 }
 
 func (r *RemoteSyncer) run() {
@@ -845,6 +900,9 @@ func (r *RemoteSyncer) recordLocked(err error) bool {
 	if errors.Is(err, errRemoteNotConverging) {
 		return false
 	}
+	if errors.Is(err, errRemoteNoVectors) {
+		return r.failures < maxEmbeddingRetries
+	}
 	// Network errors, timeouts, 5xx, 408 and 429 may pass on their own.
 	var se *httpclient.StatusError
 	if errors.As(err, &se) {
@@ -897,6 +955,8 @@ func (r *RemoteSyncer) uploadCause(err error) string {
 		return "TLS error talking to kode server"
 	case errors.Is(err, errRemoteNotConverging):
 		return "the server's index does not match this checkout"
+	case errors.Is(err, errRemoteNoVectors):
+		return "kode server's embedding service fails"
 	case errors.As(err, &ne):
 		return "cannot reach kode server"
 	}

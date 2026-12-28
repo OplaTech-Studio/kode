@@ -426,6 +426,9 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	if rs != nil {
 		// Session-start sync; Close or reconfigureRemote stops it.
 		rs.Start(ctx)
+		if ra != nil && a.Index != nil { // with -p only a search is worth the scan
+			a.Index.ResumeRemote(ctx)
+		}
 	}
 
 	var onSyncWarn func(string)
@@ -606,6 +609,9 @@ func (a *app) reconfigureRemote(prev config.RemoteConfig) {
 	}
 	if next != nil && startCtx != nil {
 		next.Start(startCtx)
+		if a.Index != nil && a.remoteApprover != nil {
+			a.Index.ResumeRemote(startCtx)
+		}
 	}
 }
 

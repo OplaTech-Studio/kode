@@ -219,6 +219,25 @@ func (idx *Indexer) Close() error {
 // deleted files for this worktree_root. Work is committed every
 // syncBatchFiles files, so a cancelled first index keeps what it finished.
 func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
+	return idx.sync(ctx, idx.onProgress)
+}
+
+// ResumeRemote brings the index of this checkout on kode server up to date in
+// the background when an earlier session has sent it there. Without it the
+// server keeps what it had until the model searches the code again.
+func (idx *Indexer) ResumeRemote(ctx context.Context) {
+	remote := idx.remote.Load()
+	if remote == nil || idx.wsRoot == nil || idx.store == nil {
+		return
+	}
+	remote.resume(ctx, func(ctx context.Context) error {
+		_, err := idx.sync(ctx, nil)
+		return err
+	})
+}
+
+// sync is Sync with its progress told to onProgress, nil for nobody.
+func (idx *Indexer) sync(ctx context.Context, onProgress func(done, total int)) (SyncStats, error) {
 	if idx.wsRoot == nil || idx.store == nil {
 		return SyncStats{}, errors.New("codeindex: Indexer requires WorkspaceRoot and Store")
 	}
@@ -230,6 +249,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
+	run.onProgress = onProgress
 	if err := run.readChanged(ctx); err != nil {
 		return SyncStats{}, err
 	}
@@ -248,6 +268,8 @@ type syncRun struct {
 	model     string
 	stats     SyncStats
 	changed   bool
+
+	onProgress func(done, total int)
 }
 
 // beginSync purges missing worktrees, walks the workspace and plans which
@@ -332,8 +354,8 @@ func (r *syncRun) commitChunk(ctx context.Context, chunk []string, start int) er
 		if err := r.idx.addToBatch(ctx, &batch, hf, r.stored[hf.file.RelPath]); err != nil {
 			return err
 		}
-		if r.idx.onProgress != nil {
-			r.idx.onProgress(start+i+1, len(r.toRead))
+		if r.onProgress != nil {
+			r.onProgress(start+i+1, len(r.toRead))
 		}
 	}
 	r.dropUnread(chunk, gotRead)

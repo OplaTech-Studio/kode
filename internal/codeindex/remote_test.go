@@ -91,6 +91,8 @@ type fakeFile struct {
 	SHA256   string      `json:"sha256"`
 	Language string      `json:"language"`
 	Chunks   []fakeChunk `json:"chunks"`
+
+	noVectors bool
 }
 
 type fakeSyncReq struct {
@@ -120,6 +122,7 @@ type strictCodeServer struct {
 
 	rejectExtra  string // one more path the server rejects, as a stricter server would
 	brokenRoot   bool   // the server's root never matches
+	noVectors    int    // for how many files its embedder fails from now on
 	gate         chan struct{}
 	searchStatus int
 	searchDelay  time.Duration // how long /code/search takes, like a server embedding the query
@@ -351,22 +354,16 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 				rejected = append(rejected, map[string]string{"rel_path": up.RelPath, "reason": reason})
 				continue
 			}
-			for _, c := range up.Chunks {
-				sum := sha256.Sum256([]byte(c.Content))
-				if sha := hex.EncodeToString(sum[:]); !f.embedded[sha] {
-					f.embedded[sha] = true
-					f.embedCalls++
-				}
-			}
-			tree[up.RelPath] = up
+			f.storeLocked(tree, up)
 		}
+		waiting := waitingForVectors(tree)
 		root := f.rootLocked(tree)
 		resp := map[string]any{
-			"in_sync":            root == req.ClientRootHash,
+			"in_sync":            root == req.ClientRootHash && waiting == 0,
 			"server_root_hash":   root,
 			"indexed_files":      len(tree),
 			"rejected_paths":     rejected,
-			"pending_embeddings": 0,
+			"pending_embeddings": waiting,
 		}
 		hang := f.hangAfterCommit > 0
 		if hang {
@@ -400,7 +397,7 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 			client[e.RelPath] = true
 			if reason := f.rejectReason(e.RelPath); reason != "" {
 				rejected = append(rejected, map[string]string{"rel_path": e.RelPath, "reason": reason})
-			} else if tree[e.RelPath].SHA256 != e.SHA256 {
+			} else if !tree[e.RelPath].holds(e.SHA256) {
 				missing = append(missing, e.RelPath)
 			}
 		}

@@ -391,7 +391,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:strictCodeServer.handle",
-      "value": 89,
+      "value": 83,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -895,7 +895,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/codeindex:strictCodeServer.handle",
-      "value": 53,
+      "value": 52,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1175,7 +1175,7 @@
     {
       "rule": "func-lines",
       "key": "internal/codeindex:strictCodeServer.handle",
-      "value": 180,
+      "value": 174,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

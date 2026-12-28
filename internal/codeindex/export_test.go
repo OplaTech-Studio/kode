@@ -12,7 +12,8 @@ func SetRemoteRetryBase(idx *Indexer, d time.Duration) {
 	idx.remote.Load().retryBase = d
 }
 
-// RemoteIdle reports whether the background upload to kode server has stopped.
+// RemoteIdle reports whether the background upload to kode server has stopped,
+// a scan before it included.
 func RemoteIdle(idx *Indexer) bool {
 	idx.remote.Load().runMu.Lock()
 	defer idx.remote.Load().runMu.Unlock()
