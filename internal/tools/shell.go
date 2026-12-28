@@ -528,7 +528,9 @@ var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
 var officeCommand = regexp.MustCompile(`\b(?:soffice|libreoffice|lowriter|localc|limpress)\b`)
 
 const officeNote = "[LibreOffice cannot start in the sandbox of your commands: it wants to write to /tmp and to open a socket. Do not try it again. " +
-	"Check the file with a library, such as python-docx, openpyxl or python-pptx, and tell the user that nobody has looked at its pages.]"
+	"Check the file with a library, such as python-docx, openpyxl or python-pptx, and tell the user that nobody has looked at its pages. " +
+	"openpyxl does not calculate, and a value that you wrote beside a formula says nothing about the formula: work the formulas out as they stand in the file, " +
+	"with the Python package formulas or an evaluator of your own, and look for errors such as #N/A.]"
 
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
