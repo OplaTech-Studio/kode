@@ -80,7 +80,7 @@ func parseChart(lines []string) (*chart, error) {
 			continue
 		}
 		// A label may have the sign too: lr = 0.1: 3, 4
-		if name, value, ok := strings.Cut(line, "="); ok && isDef(line) {
+		if name, value, ok := cutDef(line); ok {
 			name, _, _ = strings.Cut(name, "(")
 			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 			if from, to, ok := strings.Cut(value, ".."); ok {
@@ -237,6 +237,24 @@ func (c *chart) addRow(label, value string) error {
 // isDef reports whether a line with a "=" defines something. A label may have the sign
 // too, as in "lr = 0.1: 3, 4", but a formula has a ":" only behind a "?".
 func isDef(line string) bool { return !strings.Contains(line, ":") || strings.Contains(line, "?") }
+
+// cutDef parts a definition at its "=", which is not one in brackets: Huber (d = 1) = x^2.
+func cutDef(line string) (name, value string, ok bool) {
+	depth := 0
+	for i, r := range line {
+		switch r {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case '=':
+			if depth <= 0 {
+				return line[:i], line[i+1:], isDef(line)
+			}
+		}
+	}
+	return line, "", false
+}
 
 // helps reports whether the i-th definition is there for the others and no line of its
 // own: beside a y, or as a number that another one names.

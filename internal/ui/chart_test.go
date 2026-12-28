@@ -195,6 +195,7 @@ func TestCurvesAreWhatTheySay(t *testing.T) {
 		"slope = 1 - tanh^2\ntanh = tanh(x)":         math.Tanh(1), // which slope needs first
 		"gamma = 3\ny = gamma(x+1)":                  6,
 		"y = a*s\ns = b + x\nb = 2\na = 10":          30,
+		"Huber (d = 1) = 0.5x^2":                     0.5,
 		"exp: exp(-x)":                               math.Exp(-1),
 		"max = max(x, 0.5)\nmin = min(x, 0.5) + max": 1,
 	} {

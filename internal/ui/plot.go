@@ -73,8 +73,8 @@ func parsePlot(lines []string) (*plot, error) {
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		name, value, ok := strings.Cut(line, "=")
-		if !ok || !isDef(line) {
+		name, value, ok := cutDef(line)
+		if !ok {
 			if err := p.addPoint(line); err != nil {
 				return nil, err
 			}
