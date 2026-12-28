@@ -124,12 +124,11 @@ func (r *Renderer) SetLinks(opts LinkOptions) {
 	r.links = newLinker(opts)
 }
 
-// SetInlineImages turns drawing inline images on or off (they are off in
-// fullscreen, where the [image: alt] label shows instead). It changes
-// nothing when SetLinks found no image protocol.
-func (r *Renderer) SetInlineImages(on bool) {
+// SetFullscreen says whether a Screen draws the output, which changes how images are
+// shown: in cells of text, or as their [image: alt] label where the terminal cannot.
+func (r *Renderer) SetFullscreen(on bool) {
 	if r.links != nil {
-		r.links.imagesOff.Store(!on)
+		r.links.fullscreen.Store(on)
 	}
 }
 

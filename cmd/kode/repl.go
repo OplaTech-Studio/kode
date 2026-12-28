@@ -352,11 +352,11 @@ func (t *tuiSwitch) Renderer() string {
 	return config.TUIClassic
 }
 
-// set turns fullscreen on or off; inline images draw only in classic.
+// set turns fullscreen on or off.
 func (t *tuiSwitch) set(on bool) error {
-	t.renderer.SetInlineImages(!on)
+	t.renderer.SetFullscreen(on)
 	if err := t.editor.SetFullscreen(t.ctx, on); err != nil {
-		t.renderer.SetInlineImages(true)
+		t.renderer.SetFullscreen(false)
 		return err
 	}
 	return nil

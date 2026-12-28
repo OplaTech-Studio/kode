@@ -84,7 +84,7 @@ func (lk *linker) image(ref string) *imageData {
 	}
 	d := lk.cachedImage(abs)
 	if d == nil {
-		d = lk.cacheImage(abs, loadImage(abs, lk.images))
+		d = lk.cacheImage(abs, lk.load(abs))
 	}
 	if !d.ok {
 		return nil
@@ -135,7 +135,7 @@ func (lk *linker) cacheImage(abs string, d *imageData) *imageData {
 // JPEG or GIF by its magic bytes. An image larger than it can be drawn is
 // scaled down and sent as PNG; kitty takes only PNG, so other formats are
 // re-encoded for it.
-func loadImage(abs string, proto ImageProtocol) *imageData {
+func loadImage(abs string, proto ImageProtocol, maxW, maxH int) *imageData {
 	bad := &imageData{}
 	if st, err := os.Lstat(abs); err != nil || !st.Mode().IsRegular() || st.Size() > maxImageFileBytes {
 		return bad
@@ -160,7 +160,7 @@ func loadImage(abs string, proto ImageProtocol) *imageData {
 	if err != nil || got != format || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxImagePixels {
 		return bad
 	}
-	w, h := fitPixels(cfg.Width, cfg.Height, maxImageWidthPx, maxImageHeightPx)
+	w, h := fitPixels(cfg.Width, cfg.Height, maxW, maxH)
 	scale := w != cfg.Width || h != cfg.Height
 	if !scale && (format == "png" || proto == ImageITerm2) {
 		return &imageData{ok: true, w: w, h: h, data: raw}
@@ -254,9 +254,9 @@ func imageCells(w, h, maxCols, maxRows int) (cols, rows int) {
 
 // kittyImage is the kitty graphics command that shows a PNG over cols x rows
 // cells: base64 chunks of at most 4096 bytes, m=1 on all but the last. Only
-// the first chunk carries the keys; q=2 keeps the terminal from replying.
-// The cursor ends on the image's last row, right of it.
-func kittyImage(pngData []byte, cols, rows int) string {
+// the first chunk carries the keys, more of them included; q=2 keeps the terminal
+// from replying. The cursor ends on the image's last row, right of it.
+func kittyImage(pngData []byte, more string, cols, rows int) string {
 	enc := base64.StdEncoding.EncodeToString(pngData)
 	var b strings.Builder
 	for first := true; first || enc != ""; first = false {
@@ -265,7 +265,7 @@ func kittyImage(pngData []byte, cols, rows int) string {
 		enc = enc[n:]
 		b.WriteString("\x1b_G")
 		if first {
-			fmt.Fprintf(&b, "a=T,f=100,c=%d,r=%d,q=2,", cols, rows)
+			fmt.Fprintf(&b, "a=T,%sf=100,c=%d,r=%d,q=2,", more, cols, rows)
 		}
 		if enc != "" {
 			b.WriteString("m=1;")
@@ -282,6 +282,28 @@ func kittyImage(pngData []byte, cols, rows int) string {
 func iterm2Image(data []byte, cols, rows int) string {
 	return fmt.Sprintf("\x1b]1337;File=inline=1;size=%d;width=%d;height=%d;preserveAspectRatio=1:%s\a",
 		len(data), cols, rows, base64.StdEncoding.EncodeToString(data))
+}
+
+// load reads the image at abs in the size that it is drawn in at the moment.
+func (lk *linker) load(abs string) *imageData {
+	if lk.fullscreen.Load() {
+		return loadImage(abs, lk.images, maxCellImageWidthPx, maxCellImageHeightPx)
+	}
+	return loadImage(abs, lk.images, maxImageWidthPx, maxImageHeightPx)
+}
+
+// draw returns the lines that show d in at most width columns, and how many rows of the
+// terminal it takes below them.
+func (lk *linker) draw(d *imageData, width int) (lines []string, below int) {
+	if lk.fullscreen.Load() {
+		cols, rows := imageCells(d.w, d.h, min(width, maxCellImageCols), maxCellImageRows)
+		return kittyCells(d.data, cols, rows), 0
+	}
+	cols, rows := imageCells(d.w, d.h, min(width, maxImageCols), maxImageRows)
+	if lk.images == ImageKitty {
+		return []string{kittyImage(d.data, "", cols, rows)}, rows - 1
+	}
+	return []string{iterm2Image(d.data, cols, rows)}, rows - 1
 }
 
 // drawImages draws the local images of the line just printed, each on its
@@ -312,16 +334,14 @@ func (m *markdownStream) drawImage(im inlineImage) error {
 		return m.emitWrappedSpans([]styledSpan{{text: imageLabel(im.alt), style: style, link: target}}, "", 0, "", 0)
 	}
 	*m.imgBudget -= len(d.data)
-	cols, rows := imageCells(d.w, d.h, min(m.termWidth()-4, maxImageCols), maxImageRows)
-	seq := iterm2Image(d.data, cols, rows)
-	if m.links.images == ImageKitty {
-		seq = kittyImage(d.data, cols, rows)
-	}
-	if err := m.emitPrefixed(seq); err != nil {
-		return err
+	lines, below := m.links.draw(d, m.termWidth()-4)
+	for _, line := range lines {
+		if err := m.emitPrefixed(line); err != nil {
+			return err
+		}
 	}
 	if m.onImageRows != nil {
-		m.onImageRows(rows - 1)
+		m.onImageRows(below)
 	}
 	caption := im.alt
 	if strings.TrimSpace(caption) == "" {
@@ -331,14 +351,13 @@ func (m *markdownStream) drawImage(im inlineImage) error {
 }
 
 // ImageFile draws the local image at abs inline, with name as a dim caption,
-// when the terminal shows images and fullscreen is off; it reports whether
-// it drew it. abs is a file kode itself keeps (an artifact), not a path
+// when the terminal shows images here; it reports whether it drew it. abs is a file kode itself keeps (an artifact), not a path
 // from the model.
 func (r *Renderer) ImageFile(abs, name string) bool {
 	if !r.links.imagesOn() {
 		return false
 	}
-	d := loadImage(abs, r.links.images)
+	d := r.links.load(abs)
 	if !d.ok {
 		return false
 	}
@@ -348,12 +367,8 @@ func (r *Renderer) ImageFile(abs, name string) bool {
 			width = w
 		}
 	}
-	cols, rows := imageCells(d.w, d.h, min(width-4, maxImageCols), maxImageRows)
-	seq := iterm2Image(d.data, cols, rows)
-	if r.links.images == ImageKitty {
-		seq = kittyImage(d.data, cols, rows)
-	}
-	_, _ = io.WriteString(r.out, "  "+seq+"\n  "+r.styles.Dim(oneLine(name))+"\n")
-	r.rows.add(rows - 1)
+	lines, below := r.links.draw(d, width-4)
+	_, _ = io.WriteString(r.out, "  "+strings.Join(lines, "\n  ")+"\n  "+r.styles.Dim(oneLine(name))+"\n")
+	r.rows.add(below)
 	return true
 }

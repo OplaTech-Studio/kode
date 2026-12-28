@@ -22,6 +22,9 @@ type LinkOptions struct {
 	ResolvePath func(ref string) (absPath string, ok bool)
 	// Images is the terminal's inline image protocol for local images.
 	Images ImageProtocol
+	// ImagesInCells says that it can show them as text, too (kitty's Unicode
+	// placeholders), as fullscreen needs it.
+	ImagesInCells bool
 }
 
 const (
@@ -41,8 +44,9 @@ type linker struct {
 	links   bool
 	images  ImageProtocol
 	resolve func(string) (string, bool)
-	// imagesOff stops drawing images while fullscreen is on.
-	imagesOff atomic.Bool
+	inCells bool
+	// fullscreen is on: images are drawn in cells, or not at all.
+	fullscreen atomic.Bool
 
 	mu        sync.Mutex
 	paths     map[string]string // file reference -> absolute path, "" when unresolved
@@ -58,12 +62,12 @@ func newLinker(opts LinkOptions) *linker {
 	if !opts.Enabled && opts.Images == ImageNone {
 		return nil
 	}
-	return &linker{links: opts.Enabled, images: opts.Images, resolve: opts.ResolvePath}
+	return &linker{links: opts.Enabled, images: opts.Images, inCells: opts.ImagesInCells, resolve: opts.ResolvePath}
 }
 
 func (lk *linker) linksOn() bool { return lk != nil && lk.links }
 func (lk *linker) imagesOn() bool {
-	return lk != nil && lk.images != ImageNone && !lk.imagesOff.Load()
+	return lk != nil && lk.images != ImageNone && (lk.inCells || !lk.fullscreen.Load())
 }
 
 // safeLinkURL validates raw as a hyperlink target: http, https or file

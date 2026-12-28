@@ -129,6 +129,7 @@ func (s *Screen) reenter() {
 	defer s.mu.Unlock()
 	if s.on {
 		_, _ = io.WriteString(s.out, enterAltScreen)
+		s.sendImagesLocked()
 	}
 }
 

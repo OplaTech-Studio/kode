@@ -52,6 +52,9 @@ func TestTerminalImagesPicksTheProtocol(t *testing.T) {
 		if got := terminalImages(lookup); got != tc.want {
 			t.Errorf("terminalImages(%v) = %q, want %q", tc.env, got, tc.want)
 		}
+		if got, want := terminalImageCells(lookup), tc.want == "kitty" && tc.env["TERM_PROGRAM"] != "WezTerm"; got != want {
+			t.Errorf("terminalImageCells(%v) = %v, want %v", tc.env, got, want)
+		}
 	}
 }
 

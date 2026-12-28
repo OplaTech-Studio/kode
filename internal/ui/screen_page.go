@@ -53,6 +53,7 @@ func (s *Screen) showPage(text string) {
 	if p.vt == nil || text != s.pageText {
 		s.pageText = text
 		p.vt = newVT(s.cols, s.rows, maxScreenLines)
+		p.vt.passthrough = s.passOnLocked
 		p.vt.write([]byte(text))
 		s.scheduleLocked()
 	}

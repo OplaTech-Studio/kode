@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -18,7 +19,8 @@ import (
 // them. It understands what kode writes: CR, LF (as CR LF, like a terminal
 // with ONLCR), BS, TAB, CSI A B C D G H f J K m, OSC 8 hyperlinks, autowrap
 // and wide graphemes. The terminal modes kode sets (bracketed paste, keyboard
-// reporting) are handed to passthrough; every other sequence is dropped.
+// reporting) and the images it shows in cells (kittyCells) are handed to passthrough;
+// every other sequence is dropped.
 //
 // A row the cursor can no longer reach is frozen into a compact string (see
 // freezeCells), which takes about a byte per ASCII column instead of a cell's
@@ -49,6 +51,7 @@ type vt struct {
 	frozenTo int
 
 	state       vtState
+	apc         bool   // the string being read is an APC
 	seq         []byte // parameters of the sequence being read
 	text        []byte // printable bytes not yet placed
 	passthrough func(seq []byte)
@@ -78,7 +81,7 @@ const (
 	vtCSI
 	vtOSC
 	vtOSCEsc
-	vtString // DCS, APC, PM, SOS: ignored up to ST
+	vtString // DCS, APC, PM, SOS: read up to ST
 	vtStringEsc
 )
 
@@ -206,7 +209,7 @@ func (t *vt) escByte(b byte) {
 	case ']':
 		t.state = vtOSC
 	case 'P', '_', '^', 'X':
-		t.state = vtString
+		t.state, t.apc = vtString, b == '_'
 	case 0x1b:
 	default:
 		t.state = vtGround
@@ -282,12 +285,15 @@ func (t *vt) oscEscByte(b byte) {
 	t.escByte(b)
 }
 
-// stringBytes drops a DCS, APC, PM or SOS string: its bytes are ignored up to
-// ESC, CAN or SUB, and returns how many it read.
+// stringBytes reads a DCS, APC, PM or SOS string up to ESC, CAN or SUB and returns how
+// many bytes it took. Only what an APC says is kept.
 func (t *vt) stringBytes(p []byte) int {
 	i := 0
 	for i < len(p) && p[i] != 0x1b && p[i] != 0x18 && p[i] != 0x1a {
 		i++
+	}
+	if t.apc {
+		t.appendSeq(p[:i])
 	}
 	if i == len(p) {
 		return i
@@ -304,8 +310,12 @@ func (t *vt) stringBytes(p []byte) int {
 // other byte goes back to dropping the string.
 func (t *vt) stringEscByte(b byte) {
 	t.state = vtString
-	if b == '\\' {
-		t.state = vtGround
+	if b != '\\' {
+		return
+	}
+	t.state = vtGround
+	if t.apc && t.passthrough != nil && len(t.seq) < maxVTSeqBytes && (bytes.HasPrefix(t.seq, []byte("Ga=T,U=1,")) || bytes.HasPrefix(t.seq, []byte("Gm="))) {
+		t.passthrough(slices.Concat([]byte("\x1b_"), t.seq, []byte("\x1b\\")))
 	}
 }
 

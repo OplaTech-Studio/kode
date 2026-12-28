@@ -305,7 +305,7 @@ func TestLargeImagesAreScaledDownBeforeEncoding(t *testing.T) {
 	smallData := writeImage(t, small, 160, 80, pngEnc)
 
 	for _, proto := range []ImageProtocol{ImageKitty, ImageITerm2} {
-		d := loadImage(big, proto)
+		d := loadImage(big, proto, maxImageWidthPx, maxImageHeightPx)
 		if !d.ok || d.w != 800 || d.h != 533 {
 			t.Fatalf("protocol %d: loaded %dx%d (ok %v), want 800x533", proto, d.w, d.h, d.ok)
 		}
@@ -314,7 +314,7 @@ func TestLargeImagesAreScaledDownBeforeEncoding(t *testing.T) {
 			t.Errorf("protocol %d: sent %dx%d PNG (%v), want 800x533", proto, cfg.Width, cfg.Height, err)
 		}
 	}
-	if d := loadImage(small, ImageKitty); !d.ok || !bytes.Equal(d.data, smallData) {
+	if d := loadImage(small, ImageKitty, maxImageWidthPx, maxImageHeightPx); !d.ok || !bytes.Equal(d.data, smallData) {
 		t.Errorf("a small PNG should be sent as is")
 	}
 

@@ -75,6 +75,18 @@ func terminalImages(lookup func(string) (string, bool)) string {
 	return "none"
 }
 
+// TerminalImageCells reports whether the terminal shows an image in cells of text
+// (kitty's Unicode placeholders): Ghostty and Kitty do, WezTerm knows only the rest of
+// the protocol.
+func TerminalImageCells() bool {
+	return terminalImageCells(os.LookupEnv)
+}
+
+func terminalImageCells(lookup func(string) (string, bool)) bool {
+	program, _ := lookup("TERM_PROGRAM")
+	return program != "WezTerm" && terminalImages(lookup) == "kitty"
+}
+
 // ConfiguredEditor returns the user's explicitly configured editor command
 // ($VISUAL, else $EDITOR), split into words, or nil when neither is set.
 func ConfiguredEditor() []string {

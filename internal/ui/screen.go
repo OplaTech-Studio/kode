@@ -130,6 +130,11 @@ type Screen struct {
 	intro    *bannerIntro
 	introBuf []cell
 
+	// images are those that the terminal has for the cells of the conversation, and
+	// imageKnown says that it had the one that the stream has begun to send.
+	images     []sentImage
+	imageKnown bool
+
 	// overlay, while overlayOn, is a view that takes the whole screen (the
 	// memory graph): its rows are drawn instead of the conversation, the
 	// live region and the input box, which come back when it is cleared.
@@ -201,7 +206,7 @@ func (s *Screen) ClearConversation() bool {
 	defer s.onConversationLocked()()
 	s.syncSizeLocked()
 	s.vt = newVT(s.cols, s.rows, maxScreenLines)
-	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
+	s.vt.passthrough = s.passOnLocked
 	s.live, s.follow, s.topAbs, s.newBlocks, s.lastTool, s.prev = 0, true, 0, 0, false, nil
 	s.sel = selection{}
 	s.scheduleLocked()
@@ -499,11 +504,12 @@ func (s *Screen) enter() error {
 	s.keepMargin(true)
 	s.cols, s.rows = s.size()
 	s.vt = newVT(s.cols, s.rows, maxScreenLines)
-	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
+	s.vt.passthrough = s.passOnLocked
 	s.dock = newVT(s.cols, s.rows, maxDockLines)
 	s.on, s.live, s.follow, s.newBlocks, s.lastTool, s.prev = true, 0, true, 0, false, nil
 	s.dockRows, s.dockBoxTop = 0, 0
 	s.onFlag.Store(true)
+	s.images = nil
 	_, _ = io.WriteString(s.out, enterAltScreen)
 	s.watchSignalsLocked()
 	s.renderLocked()
@@ -540,8 +546,9 @@ func (s *Screen) exitLocked() {
 		s.toastTimer = nil
 	}
 	s.sel, s.toast = selection{}, ""
+	_, _ = io.WriteString(s.out, leaveAltScreen)
+	s.sendImagesLocked() // for the rows that follow
 	var b bytes.Buffer
-	b.WriteString(leaveAltScreen)
 	t := s.vt
 	if t.dropped > 0 {
 		b.WriteString("  " + s.styles.Dim("… "+FormatInt(t.dropped)+" earlier lines not shown (see /resume)") + "\r\n")
@@ -678,6 +685,7 @@ func (s *Screen) suspend() {
 		back()
 	}
 	_, _ = io.WriteString(s.out, enterAltScreen)
+	s.sendImagesLocked()
 	s.prev = nil
 	s.renderLocked()
 }
@@ -718,6 +726,7 @@ func (s *Screen) pause() (resume func()) {
 		}
 		s.keepMargin(true)
 		_, _ = io.WriteString(s.out, enterAltScreen)
+		s.sendImagesLocked()
 		s.prev = nil
 		s.renderLocked()
 	}

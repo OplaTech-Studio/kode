@@ -84,9 +84,10 @@ func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles u
 	r.renderer.SetInteractive(r.termWidth)
 	if isTerminalWriter(stdout) {
 		r.renderer.SetLinks(ui.LinkOptions{
-			Enabled:     config.TerminalHyperlinks(),
-			ResolvePath: workspaceLinkResolver(instance.Workspace),
-			Images:      imageProtocol(config.TerminalImages()),
+			Enabled:       config.TerminalHyperlinks(),
+			ResolvePath:   workspaceLinkResolver(instance.Workspace),
+			Images:        imageProtocol(config.TerminalImages()),
+			ImagesInCells: config.TerminalImageCells(),
 		})
 	}
 

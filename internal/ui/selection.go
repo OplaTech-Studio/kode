@@ -255,7 +255,7 @@ func (s *Screen) selectedTextLocked() string {
 		}
 		var row strings.Builder
 		for _, c := range cells[c0:c1] {
-			if c.w > 0 {
+			if c.w > 0 && !strings.HasPrefix(c.ch, imageCell) {
 				row.WriteString(c.ch)
 			}
 		}

@@ -41,7 +41,7 @@ func TestKittyImageChunksPayload(t *testing.T) {
 	t.Parallel()
 
 	data := bytes.Repeat([]byte{0xab, 0x01, 0x7f}, 2000) // 8000 base64 bytes
-	seq := kittyImage(data, 12, 5)
+	seq := kittyImage(data, "", 12, 5)
 	parts := strings.SplitAfter(seq, "\x1b\\")
 	if parts[len(parts)-1] == "" {
 		parts = parts[:len(parts)-1]
@@ -69,7 +69,7 @@ func TestKittyImageChunksPayload(t *testing.T) {
 		t.Errorf("payload does not decode to the image: %v", err)
 	}
 
-	if one := kittyImage([]byte("x"), 1, 1); one != "\x1b_Ga=T,f=100,c=1,r=1,q=2,m=0;eA==\x1b\\" {
+	if one := kittyImage([]byte("x"), "", 1, 1); one != "\x1b_Ga=T,f=100,c=1,r=1,q=2,m=0;eA==\x1b\\" {
 		t.Errorf("single chunk: %q", one)
 	}
 }
@@ -182,7 +182,7 @@ func TestLocalImageDrawsWithKittyAndITerm2(t *testing.T) {
 	src := "![a diagram](img/d.png)\n"
 
 	got := renderImages(src, 80, 0, LinkOptions{Enabled: true, ResolvePath: resolve, Images: ImageKitty})
-	want := "⏺ " + kittyImage(data, 20, 5) + "\n  " + osc8Open(fileURL) + "a diagram" + osc8Close + "\n"
+	want := "⏺ " + kittyImage(data, "", 20, 5) + "\n  " + osc8Open(fileURL) + "a diagram" + osc8Close + "\n"
 	if got != want {
 		t.Errorf("kitty:\ngot  %.200q\nwant %.200q", got, want)
 	}
