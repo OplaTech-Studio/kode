@@ -101,8 +101,11 @@ func (s *Syncer) sendFactsLocked(ctx context.Context, projectID string, facts []
 			}
 		}
 		return nil
-	case s.onError != nil:
-		s.onError(fmt.Errorf("the memory server refused fact %s: %w", facts[0].UUID, err))
+	default:
+		if s.onError != nil {
+			s.onError(fmt.Errorf("the memory server refused fact %s: %w", facts[0].UUID, err))
+		}
+		return s.store.FactsRefused(ctx, facts)
 	}
 	return s.store.FactsSent(ctx, facts)
 }

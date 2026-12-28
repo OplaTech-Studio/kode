@@ -97,11 +97,11 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 	if sure {
 		if judged = answer.judged(); judged {
 			found = slices.DeleteFunc(found, func(f scoredFact) bool { return f.Sure == nil || !*f.Sure })
-			unsent, err := s.store.UnsentFacts(ctx, key, 1)
+			own, err := s.store.OnlyHere(ctx, key)
 			if err != nil {
 				return nil, false, err
 			}
-			judged = len(unsent) == 0
+			judged = !own
 		} else {
 			found = outstanding(found)
 		}

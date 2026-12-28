@@ -680,7 +680,7 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	// A server restored from a backup may still have as current what ended since then.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE mem_relations SET sync_state = CASE WHEN invalidated_at IS NULL THEN ? ELSE ? END
-		WHERE sync_state = ?;`, factUnsent, factChanged, factSent,
+		WHERE sync_state IN (?, ?);`, factUnsent, factChanged, factSent, factRefused,
 	); err != nil {
 		return fmt.Errorf("mark the local facts unsent: %w", err)
 	}

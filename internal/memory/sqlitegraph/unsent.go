@@ -14,6 +14,7 @@ const (
 	factSent    = 1
 	factChanged = 2 // it ended after it was sent
 	factMaybe   = 3 // it was on its way and no answer came, so the server may have it
+	factRefused = 4 // the server will not take it as it is
 )
 
 // factEpisodePrefix starts the sentence that is queued for a fact, and the one
@@ -248,6 +249,38 @@ func (g *Graph) FactsSent(ctx context.Context, facts []memory.ServerFact) error 
 		return fmt.Errorf("commit facts sent tx: %w", err)
 	}
 	return nil
+}
+
+// FactsRefused notes that the server will never take facts as they are. They stay here.
+func (g *Graph) FactsRefused(ctx context.Context, facts []memory.ServerFact) error {
+	db, err := g.db(ctx)
+	if err != nil {
+		return err
+	}
+	for _, f := range facts {
+		if _, err := db.ExecContext(ctx, `UPDATE mem_relations SET sync_state = ? WHERE id = ?;`, factRefused, f.UUID); err != nil {
+			return fmt.Errorf("mark fact %s refused: %w", f.UUID, err)
+		}
+	}
+	return nil
+}
+
+// OnlyHere reports whether this machine has a current fact of remoteRepoKey that the
+// server may not know.
+func (g *Graph) OnlyHere(ctx context.Context, remoteRepoKey string) (found bool, err error) {
+	db, err := g.db(ctx)
+	if err != nil {
+		return false, err
+	}
+	err = db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM mem_relations
+		WHERE origin = 'local' AND invalidated_at IS NULL AND sync_state != ? AND remote_repo_key IN ('', ?));`,
+		factSent, remoteRepoKey,
+	).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look for facts that only this machine has: %w", err)
+	}
+	return found, nil
 }
 
 // DropFactEpisodes forgets the sentences about facts that wait for a server or

@@ -198,6 +198,10 @@ type MirrorStore interface {
 	// DropFactEpisodes forgets the sentences that were queued for the same facts.
 	UnsentFacts(ctx context.Context, remoteRepoKey string, limit int) ([]ServerFact, error)
 	FactsSent(ctx context.Context, facts []ServerFact) error
+	// FactsRefused notes that it will never take them, and OnlyHere reports whether
+	// there is a current fact that it may not know.
+	FactsRefused(ctx context.Context, facts []ServerFact) error
+	OnlyHere(ctx context.Context, remoteRepoKey string) (bool, error)
 	// FactsLeave notes that facts are on their way, or that they did not arrive.
 	FactsLeave(ctx context.Context, facts []ServerFact, arrived bool) error
 	DropFactEpisodes(ctx context.Context, remoteRepoKey string) error

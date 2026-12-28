@@ -197,14 +197,13 @@ func TestTheServerJudgesOnlyWhatItHas(t *testing.T) {
 	judges(false)
 	server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-Redis", Name: "IS", Source: "it", Target: "Redis", Fact: "it is Redis"})
 	judges(true)
-	if _, err := fx.graph.UpsertFact(t.Context(), memory.FactInput{Subject: "ledger", Relation: "rounds", Object: "half even"}); err != nil {
-		t.Fatal(err)
-	}
+	fx.save(t, memory.FactInput{Subject: "ledger", Relation: "rounds", Object: "half even"})
 	judges(false)
-	if err := fx.syncer.SyncNow(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	fx.sync(t)
 	judges(true)
+	fx.save(t, memory.FactInput{Subject: "ledger", Relation: "is", Object: refusedWord}) // the server will not take it
+	fx.sync(t)
+	judges(false)
 }
 
 func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
