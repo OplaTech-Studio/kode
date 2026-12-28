@@ -31,6 +31,7 @@ func TestUnixSocketsOnlyInTheTmpDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
+	dialer := net.Dialer{Timeout: time.Second}
 	const socket = "zmodload zsh/net/socket\n"
 	if res := f.sh(t, socket+`zsocket -l "$TMPDIR/own" && zsocket "$TMPDIR/own" && echo connected`); string(res.Stdout) != "connected\n" {
 		t.Errorf("its own socket: %q %q", res.Stdout, res.Stderr)
@@ -48,7 +49,7 @@ func TestUnixSocketsOnlyInTheTmpDir(t *testing.T) {
 			t.Errorf("%s: %q %q", name, res.Stdout, res.Stderr)
 		}
 	}
-	if conn, err := net.DialTimeout("unix", outside, time.Second); err != nil {
+	if conn, err := dialer.DialContext(t.Context(), "unix", outside); err != nil {
 		t.Errorf("the other program's socket is gone: %v", err)
 	} else {
 		_ = conn.Close()
@@ -57,7 +58,7 @@ func TestUnixSocketsOnlyInTheTmpDir(t *testing.T) {
 	if res := f.sh(t, socket+`(zsocket -l "$TMPDIR/left"; sleep 60) &!`+"\nuntil [[ -S $TMPDIR/left ]]; do sleep 0.05; done; echo up"); string(res.Stdout) != "up\n" {
 		t.Fatalf("a server in the background: %q %q", res.Stdout, res.Stderr)
 	}
-	if conn, err := net.DialTimeout("unix", filepath.Join(short, "s", "left"), time.Second); err == nil {
+	if conn, err := dialer.DialContext(t.Context(), "unix", filepath.Join(short, "s", "left")); err == nil {
 		_ = conn.Close()
 		t.Error("it still listens after its command")
 	}
