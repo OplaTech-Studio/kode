@@ -112,6 +112,9 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	if marks > 0 {
 		low, high = lo.y-(hi.y-lo.y)/3, hi.y+(hi.y-lo.y)/3
 	}
+	if marks == 0 {
+		low, high = c.together()
+	}
 	for _, line := range c.values {
 		for _, v := range line {
 			if !math.IsNaN(v) {
@@ -125,6 +128,30 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 		c.evenScale(xGiven, yGiven, float64(planeCols*chartCellW)/float64(planeRows*chartCellH))
 	}
 	return nil
+}
+
+// together are the ends between which all lines can be seen. One that shoots up, at a pole
+// or as a polynomial beside the sine that it stands for, would press the others flat.
+func (c *chart) together() (low, high float64) {
+	const most = 12 // times as high as the flattest line
+	low, high = math.Inf(1), math.Inf(-1)
+	least, from, to := math.Inf(1), 0.0, 0.0
+	for _, line := range c.values {
+		line = slices.DeleteFunc(slices.Clone(line), math.IsNaN)
+		if len(line) == 0 {
+			continue
+		}
+		slices.Sort(line)
+		lo, hi := steady(line)
+		low, high = min(low, lo), max(high, hi)
+		if hi > lo && hi-lo < least {
+			least, from, to = hi-lo, lo, hi
+		}
+	}
+	if high-low > most*least {
+		return max(low, from-least*most/6), min(high, to+least*most/6)
+	}
+	return low, high
 }
 
 // mapOf makes c a map of z over x and y.

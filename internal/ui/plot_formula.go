@@ -67,6 +67,8 @@ const maxFormulaDepth = 100
 type formulaParser struct {
 	rest  string
 	known func(string) bool
+	// curve reports a known name that stands for a curve and not for a number.
+	curve func(string) bool
 	depth int
 }
 
@@ -80,7 +82,13 @@ var formulaSigns = []string{
 // names that known accepts. "2x" and "2(x+1)" multiply; "x if x > 0 else 0" and
 // "x > 0 ? x : 0" choose.
 func parseFormula(s string, known func(string) bool) (formula, error) {
-	p := &formulaParser{rest: strings.NewReplacer(formulaSigns...).Replace(s), known: known}
+	return parseFormulaBeside(s, known, func(string) bool { return false })
+}
+
+// parseFormulaBeside is parseFormula among curves that may have the name of a function: in
+// sin = sin(x) the second one is the function.
+func parseFormulaBeside(s string, known, curve func(string) bool) (formula, error) {
+	p := &formulaParser{curve: curve, rest: strings.NewReplacer(formulaSigns...).Replace(s), known: known}
 	f, err := p.choice()
 	if err == nil && p.peek() != 0 {
 		err = errFormula
@@ -265,7 +273,7 @@ func (p *formulaParser) atom() (formula, error) {
 	}
 	name := p.rest[:end]
 	p.rest = p.rest[end:]
-	if p.known(name) {
+	if p.known(name) && (!p.curve(name) || !strings.HasPrefix(p.rest, "(") || !isFunction(name)) {
 		return func(env map[string]float64) float64 { return env[name] }, nil
 	}
 	if v, ok := formulaConsts[strings.ToLower(name)]; ok {
@@ -283,6 +291,11 @@ func (p *formulaParser) atom() (formula, error) {
 		return p.letters(name)
 	}
 	return p.call(strings.ToLower(name))
+}
+
+func isFunction(name string) bool {
+	name = strings.ToLower(name)
+	return formulaFuncs[name] != nil || formulaFuncs2[name] != nil || formulaFuncs3[name] != nil
 }
 
 // letters is a product of names of one letter: xy, πx.

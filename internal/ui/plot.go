@@ -147,20 +147,39 @@ func parseRange(name, from, to string) (plotRange, error) {
 	return plotRange{name: name, from: lo, to: hi}, nil
 }
 
-// compile parses the formulas, which may use each other's names.
+// compile parses the formulas, which may use each other's names, and puts each behind
+// those that it uses.
 func compile(defs []plotDef, ranges []plotRange) error {
 	known := func(s string) bool {
 		return slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s }) ||
 			slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == s })
 	}
 	for i, d := range defs {
-		f, err := parseFormula(d.text, known)
+		f, err := parseFormulaBeside(d.text, known, func(s string) bool {
+			return slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s && !d.isNumber() })
+		})
 		if err != nil {
 			return err
 		}
 		defs[i].f = f
 	}
+	left := slices.Clone(defs)
+	for i := range defs {
+		next := slices.IndexFunc(left, func(d plotDef) bool {
+			return !slices.ContainsFunc(left, func(other plotDef) bool { return d.uses(other.name) })
+		})
+		if next < 0 { // they go round in a circle
+			return errPlot
+		}
+		defs[i] = left[next]
+		left = slices.Delete(left, next, next+1)
+	}
 	return nil
+}
+
+// uses reports whether the formula of d has name in it, other than as a function.
+func (d plotDef) uses(name string) bool {
+	return d.name != name && slices.Contains(formulaNames.Get().FindAllString(d.text, -1), name)
 }
 
 func constant(s string) (float64, error) {
@@ -334,14 +353,25 @@ func (p *plot) fit() error {
 	slices.Sort(xs)
 	slices.Sort(ys)
 	slices.Sort(zs)
-	low, high := zs[len(zs)/50], zs[len(zs)-1-len(zs)/50]
-	if all := zs[len(zs)-1] - zs[0]; len(p.points)+len(p.paths)+len(p.arrows) > 0 || high <= low || all < 6*(high-low) {
-		low, high = zs[0], zs[len(zs)-1]
+	low, high := zs[0], zs[len(zs)-1]
+	if len(p.points)+len(p.paths)+len(p.arrows) == 0 {
+		low, high = steady(zs)
 	}
 	p.lo.x, p.hi.x = widen(xs[0], xs[len(xs)-1])
 	p.lo.y, p.hi.y = widen(ys[0], ys[len(ys)-1])
 	p.lo.z, p.hi.z = widen(low, high)
 	return nil
+}
+
+// steady are the ends of nearly all of the sorted values, or of all when the rest does not
+// go far beyond.
+func steady(sorted []float64) (low, high float64) {
+	n := len(sorted)
+	low, high = sorted[n/50], sorted[n-1-n/50]
+	if all := sorted[n-1] - sorted[0]; high <= low || all < 6*(high-low) {
+		return sorted[0], sorted[n-1]
+	}
+	return low, high
 }
 
 func widen(lo, hi float64) (float64, float64) {

@@ -186,3 +186,47 @@ func TestCurvesHaveNames(t *testing.T) {
 		}
 	}
 }
+
+// A wrong curve is worse than none: what a chart shows is what its formula says.
+func TestCurvesAreWhatTheySay(t *testing.T) {
+	for src, want := range map[string]float64{ // the first curve at x = 1
+		"sin = sin(x)\nT3 = x - x^3/3!":              math.Sin(1),
+		"tanh = tanh(x)\nslope = 1 - tanh^2":         math.Tanh(1),
+		"slope = 1 - tanh^2\ntanh = tanh(x)":         math.Tanh(1), // which slope needs first
+		"gamma = 3\ny = gamma(x+1)":                  6,
+		"y = a*s\ns = b + x\nb = 2\na = 10":          30,
+		"exp: exp(-x)":                               math.Exp(-1),
+		"max = max(x, 0.5)\nmin = min(x, 0.5) + max": 1,
+	} {
+		c, err := parseChart(append([]string{"x = 0..2"}, strings.Split(src, "\n")...))
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		if got := c.values[0][chartCurveRes/2]; math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s\n is %v at 1, want %v", src, got, want)
+		}
+	}
+	for _, src := range []string{"a = b + x\nb = a + 1", "y = foo(x)", "y = sin"} {
+		if _, err := parseChart(append([]string{"x = 0..2"}, strings.Split(src, "\n")...)); err == nil {
+			t.Errorf("%s was drawn", src)
+		}
+	}
+}
+
+func TestNoCurveIsPressedFlat(t *testing.T) {
+	for src, want := range map[string][2]float64{
+		"x = -6.28..6.28\nsin = sin(x)\nT5 = x - x^3/3! + x^5/5!": {5, 8},
+		"x = -5..5\ny = 1/x": {4, 8},
+		"x = -6..6\nsigmoid = 1/(1+exp(-x))\ntanh = tanh(x)\nReLU = max(0,x)": {6, 7},
+		"x = 0..10\ny = x^2": {100, 110},
+	} {
+		c, err := parseChart(strings.Split(src, "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.hi < want[0] || c.hi > want[1] {
+			t.Errorf("%s\n goes up to %v, want between %v", src, c.hi, want)
+		}
+	}
+}

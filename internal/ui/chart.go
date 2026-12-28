@@ -142,7 +142,7 @@ func (c *chart) fill(kind string, ranges []plotRange, defs []plotDef, rows []str
 		})
 	}
 	switch {
-	case kind == "scatter" || c.joined || len(ranges) == 2 || kind == "contour":
+	case kind == "scatter" || c.joined || len(ranges) == 2 || kind == "contour" || len(ranges) == 1 && len(rows) == 0:
 		for _, row := range rows {
 			if err := c.addPoint(row); err != nil {
 				return err
@@ -269,7 +269,7 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 	lines := make([][]float64, len(ys))
 	for j := range chartCurveRes + 1 {
 		env[x.name] = x.from + (x.to-x.from)*float64(j)/chartCurveRes
-		for i, y := range ys {
+		for i, y := range ys { // each behind those that it uses
 			v := y.f(env)
 			env[y.name] = v
 			if math.IsInf(v, 0) {
@@ -349,7 +349,7 @@ func (m *markdownStream) chartRows(c *chart, width int) []string {
 	switch {
 	case c.heat:
 		return c.heatRows(m.styles, width)
-	case c.field != nil || c.points != nil || c.arrows != nil:
+	case c.xs != nil:
 		return m.planeRows(c, width)
 	case !c.bars:
 		return m.lineRows(c, width)
