@@ -70,7 +70,7 @@ func (*openTool) Spec() llm.ToolSpec {
   "properties": {
     "url": {
       "type": "string",
-      "description": "Absolute HTTPS URL to open; HTTP only on this machine, such as http://127.0.0.1:8080."
+      "description": "Absolute HTTPS URL to open; HTTP only on this machine, such as http://127.0.0.1:8080. Or a file of the workspace, such as site/index.html."
     },
     "new_tab": {"type": "boolean", "description": "Keep the current page open and use a new tab."}
   },
@@ -100,7 +100,12 @@ func (t *openTool) check(ctx context.Context, raw json.RawMessage) (args openArg
 	if args.URL = strings.TrimSpace(args.URL); args.URL == "" {
 		return args, ac, &tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}
 	}
-	if err := t.mgr.refusedAddress(ac, t.name, args.URL); err != nil {
+	address, err := t.mgr.fileAddress(args.URL)
+	if err == nil {
+		args.URL = address
+		err = t.mgr.refusedAddress(ac, t.name, address)
+	}
+	if err != nil {
 		out, _ := blockedResult(ctx, t.name, "browser_open blocked", err)
 		return args, ac, &out
 	}

@@ -35,6 +35,7 @@ type egressProxy struct {
 	dialer    *httpclient.WebClient
 	allow     func(addr string) error
 	onBlocked func(host string, err error)
+	own       func(*http.Request) *http.Response // answers what kode answers itself
 	ctx       context.Context
 	cancel    context.CancelFunc
 	slots     chan struct{}
@@ -47,7 +48,7 @@ type egressProxy struct {
 
 // startEgressProxy listens on a random loopback port. The proxy outlives the
 // tool call that starts it, so only ctx's values are kept, not its deadline.
-func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow func(addr string) error, onBlocked func(host string, err error)) (*egressProxy, error) {
+func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow func(addr string) error, onBlocked func(host string, err error), own func(*http.Request) *http.Response) (*egressProxy, error) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -59,6 +60,7 @@ func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow f
 		dialer:    dialer,
 		allow:     allow,
 		onBlocked: onBlocked,
+		own:       own,
 		ctx:       ctx,
 		cancel:    cancel,
 		slots:     make(chan struct{}, maxProxyConns),
@@ -294,6 +296,14 @@ func (p *egressProxy) forward(client net.Conn, req *http.Request) {
 	if u == nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" || u.User != nil {
 		writeProxyStatus(client, http.StatusBadRequest)
 		return
+	}
+	if p.own != nil {
+		if resp := p.own(req); resp != nil {
+			defer func() { _ = resp.Body.Close() }()
+			_ = client.SetDeadline(time.Time{})
+			_ = resp.Write(client)
+			return
+		}
 	}
 	host := u.Hostname()
 	if !httpclient.IsLoopbackHost(host) {

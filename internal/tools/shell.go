@@ -65,7 +65,7 @@ func (t *shellTool) Spec() llm.ToolSpec {
     },
     "network": {
       "type": "boolean",
-      "description": "Ask for network access; without it only known commands such as curl or npm install get it."
+      "description": "Ask for network access, also to serve on a port; without it only known commands such as curl or npm install get it."
     }
   },
   "required": ["command"]

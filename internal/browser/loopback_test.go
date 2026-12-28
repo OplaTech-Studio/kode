@@ -44,7 +44,7 @@ func TestEgressProxyReachesLocalhostOnEitherLoopbackAddress(t *testing.T) {
 					return near, nil
 				},
 			})
-			p, err := startEgressProxy(context.Background(), client, func(string) error { return nil }, nil)
+			p, err := startEgressProxy(context.Background(), client, func(string) error { return nil }, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

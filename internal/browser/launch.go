@@ -38,12 +38,14 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 		"--disable-sync",
 		"--disable-background-networking",
 		"--disable-popup-blocking",
-		// With either of these on, a dialog raised while a page is being left
+		// With either of the first two on, a dialog raised while a page is being left
 		// cannot be answered ("Not attached to an active page") and the page
 		// stops for good: the old page's pagehide runs after it stopped being
 		// the active one, and an ongoing navigation moves the DevTools session
 		// to the next document while the old one can still raise a dialog.
-		"--disable-features=BackForwardCache,RenderDocument",
+		// On macOS the third copies all of Chrome into a temporary directory at each
+		// start, over a thousand files, which stay there when Chrome is killed.
+		"--disable-features=BackForwardCache,RenderDocument,MacAppCodeSignClone",
 		// A frame from another origin can share the process the page is about
 		// to move into, and a dialog it raises then cannot be answered either.
 		// Such a frame gets no dialog at all, the same answer kode would give.

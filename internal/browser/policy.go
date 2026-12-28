@@ -84,6 +84,9 @@ func (m *Manager) validateTargetURL(ctx context.Context, rawURL string) (*url.UR
 // validateOpenURL checks an address given to browser_open. It may be one of this
 // machine, where the server of the project at work runs: that is asked for.
 func (m *Manager) validateOpenURL(ctx context.Context, rawURL string) (*url.URL, error) {
+	if u, err := url.Parse(rawURL); err == nil && m.isFiles(u) {
+		return u, nil
+	}
 	return httpclient.ValidateWebTargetURL(ctx, rawURL, true, m.opts.Config.Web.AllowPrivate, m.opts.LookupAddr)
 }
 
@@ -98,7 +101,7 @@ func portOf(u *url.URL) string {
 // there: the page at work is no reason to reach the database beside it. It is ""
 // for any other address, and with web.allow_private, which opens them all.
 func (m *Manager) localPort(host, port string) string {
-	if m.opts.Config.Web.AllowPrivate || !httpclient.IsLoopbackHost(host) {
+	if m.opts.Config.Web.AllowPrivate || host == m.filesHost || !httpclient.IsLoopbackHost(host) {
 		return ""
 	}
 	return "localhost:" + port
@@ -120,13 +123,13 @@ func (m *Manager) refusedAddress(ac tools.AgentContext, toolName, rawURL string)
 	if err != nil {
 		return err
 	}
-	_, _, _, err = judgeDomain(ac, toolName, target)
+	_, _, _, err = m.judgeDomain(ac, toolName, target)
 	return err
 }
 
 // judgeDomain is what the mode and the rules say about the domain of target. A
 // denied one is an error.
-func judgeDomain(ac tools.AgentContext, toolName string, target *url.URL) (domain string, dec agent.Decision, reason string, err error) {
+func (m *Manager) judgeDomain(ac tools.AgentContext, toolName string, target *url.URL) (domain string, dec agent.Decision, reason string, err error) {
 	refuse := func(reason string) (string, agent.Decision, string, error) {
 		return "", agent.DecisionDeny, "", &policyDeniedError{reason: reason}
 	}
@@ -137,6 +140,8 @@ func judgeDomain(ac tools.AgentContext, toolName string, target *url.URL) (domai
 		return refuse("permission authorizer is not configured")
 	case ac.Authorizer.Mode() == agent.ModePlan:
 		return refuse(toolName + " is blocked in plan/read-only mode")
+	case m.isFiles(target):
+		return m.filesHost, agent.DecisionAllow, "", nil
 	}
 	if domain, err = config.NormalizeDomain(target.Hostname()); err != nil {
 		return refuse(err.Error())
@@ -156,7 +161,7 @@ func (m *Manager) authorizeDomain(
 	interactive bool,
 	hookAsk string,
 ) error {
-	domain, dec, reason, err := judgeDomain(ac, toolName, target)
+	domain, dec, reason, err := m.judgeDomain(ac, toolName, target)
 	if err != nil {
 		return err
 	}

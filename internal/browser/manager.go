@@ -79,6 +79,7 @@ type Manager struct {
 	contextID  string          // the profile of every tab
 	profileDir string
 	tmpDir     string
+	filesHost  string // see files.go
 	// approved holds domains the user approved during this browser session,
 	// so the egress proxy admits their WebSocket and worker connections.
 	approved map[string]bool
@@ -97,8 +98,9 @@ func NewManager(opts ManagerOptions) *Manager {
 		opts.CallTimeout = defaultCallTimeout
 	}
 	return &Manager{
-		opts:     opts,
-		fetchSem: make(chan struct{}, fetchWorkerLimit),
+		opts:      opts,
+		fetchSem:  make(chan struct{}, fetchWorkerLimit),
+		filesHost: newFilesHost(),
 	}
 }
 
@@ -276,7 +278,7 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
 		AllowPrivate:  m.opts.Config.Web.AllowPrivate,
 		LookupAddr:    m.opts.LookupAddr,
 		DialContext:   m.opts.DialContext,
-	}), m.proxyAllow, m.proxyBlocked)
+	}), m.proxyAllow, m.proxyBlocked, m.serveFile)
 	if err != nil {
 		removeDirs()
 		return nil, nil, fmt.Errorf("start browser egress proxy: %w", err)
