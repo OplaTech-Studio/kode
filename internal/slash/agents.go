@@ -409,29 +409,35 @@ func (r *Router) prepareWritableAgentDir(name string, projectScope bool) (dirPat
 	if err := agent.ValidateAgentName(name); err != nil {
 		return "", "", err
 	}
+	if projectScope {
+		return r.prepareProjectAgentDir(name)
+	}
+	return r.prepareUserAgentDir(name)
+}
 
-	if !projectScope {
-		home := strings.TrimSpace(r.opts.Workspace.HomeDir)
-		if home == "" {
-			return "", "", errors.New("kode home directory is not configured")
-		}
-		if err := ensureRealDir(home, 0o700); err != nil {
-			return "", "", fmt.Errorf("kode home %s: %w", r.shortPath(home), err)
-		}
-		dir := filepath.Join(home, "agents")
-		if err := ensureRealDir(dir, 0o700); err != nil {
-			return "", "", fmt.Errorf("user agents dir %s: %w", r.shortPath(dir), err)
-		}
-		if r.opts.Workspace.WorktreeRoot != "" {
-			if g, gErr := pathguard.New(r.opts.Workspace.WorktreeRoot, home); gErr == nil {
-				if loc, locErr := g.Locate(dir); locErr != nil || loc.InGitMetadata {
-					return "", "", errors.New("user agents directory resolves into git metadata")
-				}
+func (r *Router) prepareUserAgentDir(name string) (string, string, error) {
+	home := strings.TrimSpace(r.opts.Workspace.HomeDir)
+	if home == "" {
+		return "", "", errors.New("kode home directory is not configured")
+	}
+	if err := ensureRealDir(home, 0o700); err != nil {
+		return "", "", fmt.Errorf("kode home %s: %w", r.shortPath(home), err)
+	}
+	dir := filepath.Join(home, "agents")
+	if err := ensureRealDir(dir, 0o700); err != nil {
+		return "", "", fmt.Errorf("user agents dir %s: %w", r.shortPath(dir), err)
+	}
+	if r.opts.Workspace.WorktreeRoot != "" {
+		if g, gErr := pathguard.New(r.opts.Workspace.WorktreeRoot, home); gErr == nil {
+			if loc, locErr := g.Locate(dir); locErr != nil || loc.InGitMetadata {
+				return "", "", errors.New("user agents directory resolves into git metadata")
 			}
 		}
-		return dir, filepath.Join(dir, name+".md"), nil
 	}
+	return dir, filepath.Join(dir, name+".md"), nil
+}
 
+func (r *Router) prepareProjectAgentDir(name string) (string, string, error) {
 	wt := strings.TrimSpace(r.opts.Workspace.WorktreeRoot)
 	if wt == "" {
 		return "", "", errors.New("workspace worktree root is not configured")

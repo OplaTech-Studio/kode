@@ -413,13 +413,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/slash:Router.prepareWritableAgentDir",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/slash:TestPermissionsPickerEditsRules",
       "value": 37,
       "reason": "existing debt when the quality gates were added",
