@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	// searchedFacts is how many facts are compared with each other for a question.
-	searchedFacts = 20
+	// searchedFacts is how many facts are compared with each other for a question. With
+	// 20, more of those that stand out were wrong and hardly more were right.
+	searchedFacts = 10
 	// standsOut is how much more alike than the middle one of them a fact has to
 	// be. A search by meaning always finds something, and how alike unrelated texts
 	// are differs from one embedding model to the next, so the others are the
@@ -46,22 +47,28 @@ type scoredFact struct {
 	Score *float64 `json:"score"`
 }
 
+// foundFacts is the answer to a search. An older server does not say that its order
+// is the best one: there the scores tell more.
+type foundFacts struct {
+	Facts     []scoredFact `json:"raw_edges"`
+	BestFirst bool         `json:"best_first"`
+}
+
 // searchFacts asks for the current facts nearest in meaning (POST /memory/search).
-func (c *Client) searchFacts(ctx context.Context, projectID, query string) ([]scoredFact, error) {
-	var wire struct {
-		Facts []scoredFact `json:"raw_edges"`
-	}
+func (c *Client) searchFacts(ctx context.Context, projectID, query string) (foundFacts, error) {
+	var wire foundFacts
 	patient := *c
 	patient.timeout = max(c.timeout, searchTimeout) // the server embeds the question first
 	err := patient.DoJSON(ctx, http.MethodPost, "/memory/search", map[string]any{
-		"project_id": projectID, "query": query, "limit": searchedFacts, "current_only": true,
+		"project_id": projectID, "query": query, "num_results": searchedFacts, "current_only": true,
 	}, &wire)
-	return wire.Facts, err
+	return wire, err
 }
 
 // SearchFacts returns up to limit current facts that mean what query asks for,
 // the best first, also in another language and in other words. It asks nobody
-// about trust, and has nothing from a server that does not say how alike they are.
+// about trust. From a server that does not say how alike they are, it has only what is
+// not sure, and only when the best are first.
 // After a failure it leaves the server alone for searchPause, or until a sync works
 // again: whoever searches waits for it.
 func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure bool) ([]memory.FactRecord, error) {
@@ -76,12 +83,15 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 	if _, err := s.trust(ctx, key, false); err != nil {
 		return nil, err
 	}
-	found, err := s.client.searchFacts(ctx, ProjectIDForKey(key), query)
+	answer, err := s.client.searchFacts(ctx, ProjectIDForKey(key), query)
 	if err != nil {
 		s.noSearch.set(s.now().Add(searchPause))
 		return nil, err
 	}
-	found = nearest(found)
+	found := answer.Facts
+	if !answer.BestFirst {
+		found = nearest(found)
+	}
 	if sure {
 		found = outstanding(found)
 	}
@@ -123,11 +133,12 @@ func nearest(found []scoredFact) []scoredFact {
 	return found
 }
 
-// outstanding keeps of the nearest facts those that are clearly about the question.
+// outstanding keeps of the facts found those that are clearly about the question, in
+// their order.
 func outstanding(found []scoredFact) []scoredFact {
 	least := enoughAlike
-	if len(found) >= comparable {
-		least = min(*found[len(found)/2].Score+standsOut, surelyAlike)
+	if near := nearest(slices.Clone(found)); len(near) >= comparable {
+		least = min(*near[len(near)/2].Score+standsOut, surelyAlike)
 	}
-	return slices.DeleteFunc(found, func(f scoredFact) bool { return *f.Score < least })
+	return slices.DeleteFunc(found, func(f scoredFact) bool { return f.Score == nil || *f.Score < least })
 }

@@ -66,6 +66,7 @@ type fakeKodeServer struct {
 	factStatus       atomic.Int32 // what POST /facts answers when it is not 0
 	invalidateStatus atomic.Int32
 	alike            map[string]float64 // see searchFacts
+	bestFirst        []string           // the order of the answers, which the server then vouches for
 	asked            []string
 
 	// See handleWork.

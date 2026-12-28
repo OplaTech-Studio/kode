@@ -19,6 +19,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 		ProjectID   string `json:"project_id"`
 		Query       string `json:"query"`
 		CurrentOnly bool   `json:"current_only"`
+		NumResults  int    `json:"num_results"`
 	}
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if s.hang.Load() {
@@ -26,7 +27,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	time.Sleep(time.Duration(s.embeds.Load()))
-	if err != nil || !req.CurrentOnly || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
+	if err != nil || !req.CurrentOnly || req.NumResults != 10 || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
 		http.Error(w, `{"detail":"bad request"}`, http.StatusUnprocessableEntity)
 		return
 	}
@@ -47,7 +48,12 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 			out = append(out, e)
 		}
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "raw_edges": out})
+	answer := map[string]any{"status": "success", "raw_edges": out}
+	if s.bestFirst != nil {
+		answer["best_first"] = true
+		slices.SortFunc(out, func(a, b edge) int { return slices.Index(s.bestFirst, a.Target) - slices.Index(s.bestFirst, b.Target) })
+	}
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 func (f *syncFixture) means(t *testing.T, query string) []string {
@@ -113,6 +119,40 @@ func TestTheNearestFactsAnswerAQuestionInAnotherLanguage(t *testing.T) {
 	}
 	if got := fx.means(t, "Khách được hoàn tiền trong bao lâu?"); got != nil {
 		t.Errorf("in the middle of a conversation: %v", got)
+	}
+}
+
+// A server that knows words and meaning puts the best first, which its scores, for the
+// meaning only, do not say. While it knows words only it has no scores.
+func TestTheOrderOfAServerThatPutsTheBestFirstIsKept(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		alike       map[string]float64
+		found, sure []string
+	}{
+		"words and meaning": {map[string]float64{"Redis": 0.40, "Leipzig": 0.62, "port 8443": 0.58, "14 days": 0.2}, []string{"Redis", "port 8443", "Leipzig"}, []string{"port 8443", "Leipzig"}},
+		"words only":        {nil, []string{"Redis", "port 8443", "Leipzig"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, url := newShopServer(t)
+			server.alike, server.bestFirst = tc.alike, []string{"Redis", "port 8443", "Leipzig", "14 days"}
+			fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+			for _, object := range server.bestFirst {
+				server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
+			}
+			facts, err := fx.syncer.SearchFacts(t.Context(), "fix_queue", 3, false)
+			var found []string
+			for _, f := range facts {
+				found = append(found, f.Object)
+			}
+			if err != nil || !slices.Equal(found, tc.found) {
+				t.Errorf("found %v, %v, want %v", found, err, tc.found)
+			}
+			if got := fx.means(t, "fix_queue"); !slices.Equal(got, tc.sure) {
+				t.Errorf("surely about it: %v, want %v", got, tc.sure)
+			}
+		})
 	}
 }
 
