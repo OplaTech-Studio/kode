@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
@@ -334,4 +336,73 @@ func TestMemoryIsConnectedAfterATaskHasEnded(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the server was never asked; last error: %v", instance.currentRemoteSync().LastError())
 	}
+}
+
+// personAtTheServer says yes to a server and is asked nothing else.
+type personAtTheServer struct {
+	tools.Approver
+	*fakeRemoteApprover
+}
+
+func (personAtTheServer) CanAnswer() bool { return true }
+
+// A checkout that is on the server gets its changes there when a session opens,
+// not only when the model searches the code.
+func TestASessionSendsTheCodeThatChangedSinceTheLastOne(t *testing.T) {
+	t.Parallel()
+	synced := make(chan string, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/code/sync" {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		synced <- string(body)
+		_, _ = w.Write([]byte(`{"in_sync":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	first := newMemoryTestApp(t, "remote:\n  mode: sync\n  url: "+srv.URL+"\n")
+	setOrigin(t, first, "https://example.invalid/demo/shop.git")
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(first.Workspace.WorktreeRoot, "shop.go"), []byte("package shop\n\nfunc "+name+"() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(instance *app) {
+		if err := instance.attachTools(t.Context(), personAtTheServer{fakeRemoteApprover: &fakeRemoteApprover{trust: true}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(want string) {
+		t.Helper()
+		for {
+			select {
+			case body := <-synced:
+				if strings.Contains(body, want) {
+					return
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s never reached the server", want)
+			}
+		}
+	}
+
+	write("Before")
+	open(first)
+	if _, err := first.Index.Search(t.Context(), codeindex.SearchRequest{Query: "Before"}); err != nil {
+		t.Fatal(err)
+	}
+	wait("Before")
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	write("After")
+	next, err := newApp(cliOptions{CWD: first.Workspace.WorktreeRoot, HomeDir: first.Workspace.HomeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = next.Close() })
+	open(next)
+	wait("After")
 }
