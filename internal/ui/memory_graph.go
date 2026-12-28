@@ -1145,7 +1145,9 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 	readerDone := make(chan struct{})
 	resized := make(chan struct{}, 1)
 	answers := make(chan memoryGraphAnswer)
-	var queries *memoryGraphQueries
+	slow := time.NewTimer(time.Hour)
+	slow.Stop()
+	queries := newMemoryGraphQueries(viewCtx, v, src, answers, slow)
 	started := false
 	defer func() {
 		cancel()
@@ -1167,13 +1169,10 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 	anim.Stop()
 	debounce := time.NewTimer(time.Hour)
 	debounce.Stop()
-	slow := time.NewTimer(time.Hour)
-	slow.Stop()
 	defer anim.Stop()
 	defer debounce.Stop()
 	defer slow.Stop()
 
-	queries = newMemoryGraphQueries(viewCtx, v, src, answers, slow)
 	animating := false
 
 	e.paintMemoryGraph(v)
