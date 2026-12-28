@@ -452,6 +452,7 @@ func (r *repl) newRouter() *slash.Router {
 		CheckKey:       r.opts.checkKey,
 		CheckRemote:    r.opts.checkRemote,
 		ConnectProject: instance.connectProject,
+		ProjectWaits:   instance.projectWaits,
 		ChatGPT:        instance.chatGPT,
 		OpenSignIn:     instance.openSignIn,
 		Reload:         func() (config.Config, error) { return instance.reloadProviders(r.opts) },

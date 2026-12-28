@@ -648,6 +648,12 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		return "", err
 	}
 	cur := r.opts.Config.Remote
+	if strings.TrimSpace(rawURL) == "" && r.canAsk() && r.opts.ProjectWaits != nil && r.opts.ProjectWaits(ctx) {
+		if why := r.opts.ConnectProject(ctx); why != "" {
+			return why, nil
+		}
+		return "connected to memory-zone at " + ui.TermSafe(redactURL(cur.URL)), nil
+	}
 	envName := remoteAPIKeyEnv(cur)
 	zone := zoneAnswer{url: strings.TrimSpace(rawURL)}
 	if r.canAsk() {

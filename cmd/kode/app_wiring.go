@@ -547,6 +547,17 @@ func (a *app) connectProject(ctx context.Context) string {
 	}
 }
 
+// projectWaits reports whether only the word of the user keeps the project of this
+// folder from the server.
+func (a *app) projectWaits(ctx context.Context) bool {
+	rs := a.currentRemoteSync()
+	if !rs.Enabled() {
+		return false
+	}
+	_, err := rs.CodeRepoKey(ctx, false)
+	return errors.Is(err, remotesync.ErrRemoteRepoNotTrusted)
+}
+
 // whyNotConnected says first what it means for the user: a notice is one line.
 func whyNotConnected(host string, err error) string {
 	switch {

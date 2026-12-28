@@ -176,6 +176,9 @@ type Options struct {
 	// ConnectProject asks about the project of this folder where that has to be, and
 	// says why it is not connected to the memory-zone server, "" when it is.
 	ConnectProject func(ctx context.Context) string
+	// ProjectWaits reports whether the server is set up and only the word of the user
+	// about the project of this folder is missing, as after its address has changed.
+	ProjectWaits func(ctx context.Context) bool
 	// CheckRemote probes a memory-zone server once with key; nil skips the check.
 	CheckRemote func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
 	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where

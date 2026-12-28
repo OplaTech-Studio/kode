@@ -561,6 +561,18 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 		}
 	}
 
+	// A folder whose address has changed only has to be asked about: the server and
+	// its key are known.
+	for why, want := range map[string]string{"": "connected to memory-zone at https://old.example", "you said no": "you said no"} {
+		renamed := slash.NewRouter(slash.Options{
+			PinnedMemory: memory.NewPinnedStore(t.TempDir()), Workspace: config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir}, Config: withKey,
+			Picker: &scriptPicker{}, ConnectProject: func(context.Context) string { return why }, ProjectWaits: func(context.Context) bool { return true },
+		})
+		if res, err := renamed.Dispatch(t.Context(), "/memory connect"); err != nil || res.Output != want {
+			t.Errorf("connect of a renamed folder = (%+v, %v), want %q", res, err, want)
+		}
+	}
+
 	picker := &scriptPicker{secrets: []string{"rk-1"}}
 	shadowed := slash.NewRouter(slash.Options{
 		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
