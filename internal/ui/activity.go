@@ -424,46 +424,26 @@ func (a *Activity) UserMessage(shown string) {
 }
 
 // Info prints a dim notice between status lines, laid out like Renderer.Info.
-func (a *Activity) Info(text string) {
+func (a *Activity) Info(text string) { a.print(a.r.notice(text, a.r.styles.Dim)) }
+
+// print prints rows between status lines.
+func (a *Activity) print(rows string) {
 	a.mu.Lock()
 	above := a.aboveInput
 	a.mu.Unlock()
 	// Without mu: the editor may hold its own lock while it waits for mu.
-	if above != nil && above(a.r.notice(text, a.r.styles.Dim)) {
+	if above != nil && above(rows) {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.afterEntry = false
 	a.clearLocked()
-	if strings.TrimSpace(text) != "" {
+	if strings.TrimSpace(rows) != "" {
 		markBlock(a.r.statusOut(), false)
 	}
-	_, _ = io.WriteString(a.r.out, a.r.notice(text, a.r.styles.Dim))
+	_, _ = io.WriteString(a.r.out, rows)
 	a.drawLocked()
-}
-
-// Beside prints text as Info does, once the reply that is being printed is whole.
-func (a *Activity) Beside(text string) {
-	a.mu.Lock()
-	wait := a.phase == phaseStreaming
-	if wait {
-		a.beside = append(a.beside, text)
-	}
-	a.mu.Unlock()
-	if !wait {
-		a.Info(text)
-	}
-}
-
-// printBesideLocked prints what Beside kept back.
-func (a *Activity) printBesideLocked() {
-	for _, text := range a.beside {
-		a.clearLocked()
-		markBlock(a.r.statusOut(), false)
-		_, _ = io.WriteString(a.r.out, a.r.notice(text, a.r.styles.Dim))
-	}
-	a.beside = nil
 }
 
 // Address prints hint as Info does and address below it as it is: a line break of

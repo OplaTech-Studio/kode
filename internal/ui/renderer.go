@@ -417,6 +417,10 @@ func CommandResultWidth(cols int) int {
 // kept and continuation rows under their text.
 func (r *Renderer) CommandResult(text string) {
 	markBlock(r.rows.w, false)
+	_, _ = io.WriteString(r.out, r.commandResult(text))
+}
+
+func (r *Renderer) commandResult(text string) string {
 	lines := r.layoutPlain(TermSafe(strings.TrimRight(text, "\n")), CommandResultWidth(r.cols()))
 	var b strings.Builder
 	for i, ln := range lines {
@@ -429,7 +433,7 @@ func (r *Renderer) CommandResult(text string) {
 			b.WriteString(strings.Repeat(" ", commandResultIndent) + ln + "\n")
 		}
 	}
-	_, _ = io.WriteString(r.out, b.String())
+	return b.String()
 }
 
 // diagnosticBadges maps the text badges of /doctor and /lsp lines to the
@@ -794,6 +798,7 @@ var toolDisplayNames = map[string]string{
 	"glob":               "Glob",
 	"explore_codebase":   "Explore",
 	"task":               "Task",
+	"start_mode":         "Start",
 	"artifact_write":     "Artifact",
 	"artifact_read":      "ReadArtifact",
 	"plan_submit":        "SubmitPlan",

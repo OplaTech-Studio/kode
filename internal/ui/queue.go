@@ -211,6 +211,9 @@ func (s *editSession) atOnceLocked() bool {
 	}
 	s.editor.recordHistoryLocked(line, false, s.pastes)
 	s.clearLocked()
+	if strings.HasPrefix(line, "/"+AsideCommand+" ") {
+		s.notice = "kode answers that beside its work" // the model takes a while
+	}
 	return true
 }
 

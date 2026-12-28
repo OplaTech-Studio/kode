@@ -116,10 +116,7 @@ func (t *transcript) user(m llm.Message) {
 func (t *transcript) assistant(m llm.Message) {
 	if text, more := capLines(m.Content); text != "" {
 		t.begin()
-		md := newMarkdownStream(&t.b, t.r.styles, t.r.widthFn, t.r.links, &t.imgBudget)
-		md.onImageRows = t.r.rows.add
-		_ = md.Write(TermSafe(text))
-		_ = md.Flush()
+		t.r.markdown(&t.b, text, &t.imgBudget)
 		if more > 0 {
 			t.b.WriteString("  " + t.r.styles.Dim(fmt.Sprintf("… %d more lines", more)) + "\n")
 		}

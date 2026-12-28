@@ -63,7 +63,7 @@ func (l *Loop) askBeside(ctx context.Context, text string, onEvent func(llm.Stre
 	return resp, err
 }
 
-const asidePrompt = "[This is kode.] While the work goes on the user asks you something beside it. Answer from this conversation alone, in a few plain sentences without markup, in the language of the question. " +
+const asidePrompt = "[This is kode.] While the work goes on the user asks you something beside it. Answer from this conversation and what you know, in the language of the question and in at most 120 words: the answer first, in one sentence, then short paragraphs or a list. " +
 	"Call no tool; when you would need one to know, say so. Neither the question nor your answer stays in the conversation, so promise nothing.\n\n"
 
 // Aside answers a question of the user about the conversation without becoming
