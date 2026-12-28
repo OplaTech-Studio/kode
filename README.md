@@ -145,7 +145,7 @@ A run stops at the budget you gave it in dollars, tokens and minutes. It is save
 
 ### Agent View: every session on one screen
 
-Start work, close the terminal, come back later. `kode agents` lists the sessions that go on in the background, with those that need you on top, and `/bg` sends the one you are in there, even in the middle of a turn.
+Start work, close the terminal, come back later. `kode agents` lists the sessions that go on in the background, with those that need you on top, and `/bg` sends the one you are in there, even in the middle of a turn. `/resume` brings it back.
 
 <p align="center">
   <img src="assets/readme/agent-view.png" width="880" alt="Agent View in the terminal, with nine sessions of one project. Two need input: one asks where the refund of an expired gift card goes, one asks for permission to run a command. Three are working: one edits a guide, one writes a file, one runs go test. Four are completed, each with its result in one line. Every line ends with the directory, the model, the cost and the age. Under the list, the panel of the first session shows its question with three answers to choose from, its branch and worktree, and what it has used.">

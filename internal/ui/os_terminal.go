@@ -11,10 +11,10 @@ import (
 
 // OSTerminal implements Terminal against real OS file descriptors using golang.org/x/term.
 type OSTerminal struct {
-	inFD     int
-	outFD    int
-	hasInFD  bool
-	indented atomic.Bool // see setIndent
+	*Margin
+	inFD    int
+	outFD   int
+	hasInFD bool
 }
 
 // indentCols is the blank left and right of the fullscreen view: text at the very
@@ -25,21 +25,37 @@ const (
 	indentFrom = 70
 )
 
+// Margin is the size of a terminal that can keep those columns free.
+type Margin struct {
+	full func() (cols, rows int, err error)
+	on   atomic.Bool
+}
+
+// NewMargin takes the size of the whole terminal.
+func NewMargin(full func() (cols, rows int, err error)) *Margin { return &Margin{full: full} }
+
 // setIndent has Size leave out those columns from now on, so that everything is
 // laid out between them. Who draws puts it behind the left ones.
-func (t *OSTerminal) setIndent(on bool) { t.indented.Store(on) }
+func (m *Margin) setIndent(on bool) { m.on.Store(on) }
 
 // indent is how many columns are left blank on the left now.
-func (t *OSTerminal) indent() int {
-	if w, _, _ := t.fullSize(); t.indented.Load() && w >= indentFrom {
+func (m *Margin) indent() int {
+	if w, _, _ := m.full(); m.on.Load() && w >= indentFrom {
 		return indentCols
 	}
 	return 0
 }
 
+// Size is what there is to draw in.
+func (m *Margin) Size() (cols, rows int, err error) {
+	cols, rows, err = m.full()
+	return cols - 2*m.indent(), rows, err
+}
+
 // NewOSTerminal inspects in and out for OS file descriptors.
 func NewOSTerminal(in io.Reader, out io.Writer) *OSTerminal {
 	t := &OSTerminal{inFD: -1, outFD: -1}
+	t.Margin = NewMargin(t.fullSize)
 	if f, ok := in.(interface{ Fd() uintptr }); ok {
 		t.inFD = int(f.Fd())
 		t.hasInFD = true
@@ -156,11 +172,6 @@ func (t *OSTerminal) FlushInput() int {
 		return 0
 	}
 	return flushTTYInput(t.inFD)
-}
-
-func (t *OSTerminal) Size() (cols, rows int, err error) {
-	cols, rows, err = t.fullSize()
-	return cols - 2*t.indent(), rows, err
 }
 
 func (t *OSTerminal) fullSize() (cols, rows int, err error) {

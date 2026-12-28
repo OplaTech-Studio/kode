@@ -28,6 +28,7 @@ type afterwards struct {
 	// the user leaves the list, they are back in session.
 	view    bool
 	session string
+	attach  string // the background session to open, "" for none
 }
 
 // runTurn has the model answer prompt. An empty one goes on with the turn that

@@ -50,7 +50,7 @@ func runInteractiveREPL(
 		instance.leaveConversation(ctx)
 		instance.teamwork().leave()
 	}()
-	if err := r.openSession(ctx); err != nil {
+	if err := r.openSession(ctx); err != nil || r.mover.moved {
 		return err
 	}
 	instance.startStayingAwake(ctx)

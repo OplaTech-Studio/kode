@@ -328,6 +328,8 @@ type appSessionResumer struct {
 	// keepsMode puts the user back in the permission mode of the session, and
 	// keepsModel gives them the model they had there.
 	keepsMode, keepsModel bool
+	// opener opens a session that runs in the background; nil where nobody can see it.
+	opener *opener
 }
 
 // mainModelOf is the model in use as /model takes it: its name, and its level.
@@ -385,7 +387,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 			return "", err
 		}
 	}
-	if err := r.app.holdTranscript(ctx, found.ID); err != nil {
+	if opens, err := r.hold(ctx, found.ID); err != nil || opens {
 		return "", err
 	}
 	// The session is resumed with the tools it had, which may be those of the

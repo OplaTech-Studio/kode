@@ -5,36 +5,24 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// marginTTY keeps a margin of two columns like OSTerminal.
+// marginTTY keeps a margin like OSTerminal.
 type marginTTY struct {
 	*resizableTTY
-	on atomic.Bool
+	*Margin
 }
 
-func (t *marginTTY) setIndent(on bool) { t.on.Store(on) }
-
-func (t *marginTTY) indent() int {
-	if t.on.Load() {
-		return indentCols
-	}
-	return 0
-}
-
-func (t *marginTTY) Size() (cols, rows int, err error) {
-	cols, rows, err = t.resizableTTY.Size()
-	return cols - 2*t.indent(), rows, err
-}
+func (t marginTTY) Size() (cols, rows int, err error) { return t.Margin.Size() }
 
 func TestFullscreenKeepsAMarginOnBothSides(t *testing.T) {
 	t.Parallel()
-	const cols, rows = 60, 14
+	const cols, rows = indentFrom, 14
 	pr, pw := io.Pipe()
-	buf, tty := &syncBuf{}, &marginTTY{resizableTTY: newResizableTTY(cols, rows)}
+	whole := newResizableTTY(cols, rows)
+	buf, tty := &syncBuf{}, marginTTY{whole, NewMargin(whole.Size)}
 	scr := NewScreen(buf, tty, NewStyles(true))
 	copied := make(chan string, 1)
 	scr.SetClipboard(func(text string) error { copied <- text; return nil })
@@ -48,7 +36,7 @@ func TestFullscreenKeepsAMarginOnBothSides(t *testing.T) {
 		_ = ed.SetFullscreen(ctx, false)
 		_ = pw.Close()
 	})
-	r := &fullscreenRig{ed: ed, scr: scr, buf: buf, tty: tty.resizableTTY, in: pw, ctx: ctx}
+	r := &fullscreenRig{ed: ed, scr: scr, buf: buf, tty: whole, in: pw, ctx: ctx}
 	writeLines(scr, 1, 30)
 	_, _ = io.WriteString(scr, "\n"+strings.Repeat("wide ", 30)+"\nlast line\n")
 	read := make(chan string, 1)

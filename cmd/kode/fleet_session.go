@@ -205,10 +205,18 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 	}
 	opts.Background, opts.WakeSources, opts.InterruptCh = b, []wakeSource{b}, b.term.Interrupts()
 	opts.Interrupt = b.term.Interrupt
-	opts.Terminal, opts.OutputTerminal = b.term, true
+	opts.Terminal, opts.OutputTerminal = bgTerminal{b.term, ui.NewMargin(b.term.Size)}, true
 	b.look()
 	return opts, nil
 }
+
+// bgTerminal has the margin of a terminal that a user sits at.
+type bgTerminal struct {
+	*fleet.Terminal
+	*ui.Margin
+}
+
+func (t bgTerminal) Size() (cols, rows int, err error) { return t.Margin.Size() }
 
 // over publishes how the session ended.
 func (b *bgSession) over(ctx context.Context, err error) {

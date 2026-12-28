@@ -184,6 +184,9 @@ func (r *repl) printResumeHint() {
 	if r.active == nil {
 		return
 	}
+	if r.opts.after.attach != "" {
+		return // it opens next
+	}
 	if id := r.mover.id; id != "" {
 		_, _ = io.WriteString(r.stdout, r.styles.Dim("This session goes on in the background. Open it with: kode attach "+id)+"\n")
 	} else if id, ok := r.active.savedID(); ok {
@@ -345,6 +348,9 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.Tools.SetSession(r.active.currentID)
 	instance.sessionID = r.active.currentID
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
+	if r.tty.IsTerminal() && r.opts.Background == nil {
+		r.resumer.opener = &opener{r}
+	}
 	r.artifacts = &artifactUI{
 		app: instance, store: instance.Artifacts, prompter: r.prompter, renderer: r.renderer,
 		session: r.session, active: r.active, now: r.now, next: &r.pending,
@@ -370,7 +376,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	startSource := "startup"
 	if strings.TrimSpace(r.opts.ResumeSession) != "" {
-		if err := r.resumer.resumeAtStart(ctx, r.opts); err != nil {
+		if err := r.resumer.resumeAtStart(ctx, r.opts); err != nil || r.mover.moved {
 			return err
 		}
 		startSource = "resume"
