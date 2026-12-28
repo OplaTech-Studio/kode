@@ -33,10 +33,11 @@ type changesUI struct {
 	session  *agent.Session
 	active   *activeSession
 	now      func() time.Time
+	next     *string // that of artifactUI
 }
 
 func newChangesUI(u *artifactUI) *changesUI {
-	return &changesUI{app: u.app, prompter: u.prompter, session: u.session, active: u.active, now: u.now}
+	return &changesUI{app: u.app, prompter: u.prompter, session: u.session, active: u.active, now: u.now, next: u.next}
 }
 
 const worktreesUsage = "usage: /worktrees [name | apply <name> | commits <name> | remove <name>]"
@@ -291,7 +292,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		said = "what git ignores is not shown; it is in " + ui.TermSafe(wt.dir)
 	}
 	if len(changes.files) > 0 {
-		if said, err = u.show(ctx, "worktree "+wt.name, changes); err != nil || !u.prompter.CanAnswer() {
+		if said, err = u.show(ctx, "worktree "+wt.name, changes); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
 			return said, err
 		}
 	}
@@ -331,13 +332,15 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 }
 
 // show opens changes in the viewer; without a terminal it returns them as
-// text. The comments the user leaves go to the agent with the next message.
+// text. The comments the user leaves go to the agent with the next message, or at
+// once when they are sent.
 func (u *changesUI) show(ctx context.Context, name string, changes gitChanges) (string, error) {
 	if !u.prompter.CanAnswer() {
 		return ui.TermSafe(name+" · "+changes.summary()) + "\n\n" + ui.TermSafe(changes.text), nil
 	}
 	src := ui.NewDiffSource(name, changes.summary(), changes.text)
-	if _, err := u.prompter.ViewArtifact(ctx, src, false); err != nil {
+	dec, err := u.prompter.ViewArtifact(ctx, src, false)
+	if err != nil {
 		return "", ignoreInterrupt(err)
 	}
 	comments, err := src.Comments()
@@ -357,7 +360,11 @@ func (u *changesUI) show(ctx context.Context, name string, changes gitChanges) (
 		return "", nil
 	}
 	u.tell(ctx, "diff_comments", fmt.Sprintf("The user commented on the diff of %s:%s", name, b.String()))
-	return fmt.Sprintf("%d %s for kode with your next message", n, plural(n, "comment", "comments")), nil
+	if dec.Action == ui.ArtifactSendComments {
+		*u.next = "Address my comments on the diff of " + name + "."
+		return "", nil
+	}
+	return waitingComments(n), nil
 }
 
 func indentLines(s, indent string) string {

@@ -62,6 +62,8 @@ const (
 	ArtifactApprove
 	ArtifactReject
 	ArtifactRequestChanges
+	// ArtifactSendComments has kode work on the comments at once.
+	ArtifactSendComments
 	// ArtifactUnanswered is for a review in auto mode that nobody answered in time.
 	ArtifactUnanswered
 )
@@ -106,6 +108,7 @@ var ArtifactViewerKeys = []HelpKey{
 	{Keys: "enter", Does: "open the thread on the line: r resolve · e edit · d delete"},
 	{Keys: "pgup/pgdn · wheel · g/G", Does: "scroll · top / end"},
 	{Keys: "a · r · s", Does: "plans: approve · reject · request changes with the comments"},
+	{Keys: "s", Does: "documents and diffs: send the comments, and kode starts on them"},
 	{Keys: "v", Does: "switch revisions"},
 	{Keys: "q · esc", Does: "close"},
 }
@@ -276,6 +279,23 @@ func newArtifactView(st Styles, src ArtifactSource, review bool) (*artifactView,
 }
 
 func (v *artifactView) isPlan() bool { return v.info.Kind == "plan" }
+
+// waits says that the artifact is a plan which the user has not decided on, so that
+// comments are the changes it needs. review means that kode stands still until then.
+func (i ArtifactInfo) waits(review bool) bool {
+	return i.Kind == "plan" && (review || i.Status != "approved" && i.Status != "rejected")
+}
+
+// unseen counts the unresolved comments of the user that kode has not been given.
+func unseen(comments []ArtifactComment) int {
+	n := 0
+	for _, c := range comments {
+		if !c.Resolved && !c.Delivered && c.Author != "agent" {
+			n++
+		}
+	}
+	return n
+}
 
 // load shows revision rev and reloads the comments.
 func (v *artifactView) load(rev int) error {
@@ -451,16 +471,18 @@ func (v *artifactView) marker(u int) (open, all int) {
 	return open, all
 }
 
-// openCount is the unresolved comments the agent has not been given; s
-// sends them.
-func (v *artifactView) openCount() int {
-	n := 0
-	for _, c := range v.comments {
-		if !c.Resolved && !c.Delivered && c.Author != "agent" {
-			n++
-		}
+// send gives kode the comments it has not seen: as the changes that a plan needs, or
+// as work to start on.
+func (v *artifactView) send() (closes bool) {
+	if unseen(v.comments) == 0 {
+		v.notice = "no open comments to send: select lines and press c first"
+		return false
 	}
-	return n
+	v.decision = ArtifactDecision{Action: ArtifactSendComments}
+	if v.info.waits(v.review) {
+		v.decision.Action = ArtifactRequestChanges
+	}
+	return true
 }
 
 // jumpComment moves to the next (dir 1) or previous commented unit.
@@ -577,23 +599,16 @@ func (v *artifactView) typed(r rune) bool {
 		if v.info.Kind != ArtifactDiff {
 			v.panel, v.pick = panelRevisions, 0
 		}
-	case 'a', 'r', 's':
-		if !v.isPlan() {
+	case 's':
+		return v.send()
+	case 'a', 'r':
+		switch {
+		case !v.isPlan():
 			v.notice = "only plans are approved; c comments on this document"
-			return false
-		}
-		switch r {
-		case 'a':
+		case r == 'a':
 			v.panel, v.pick = panelApprove, v.mode
-		case 'r':
+		default:
 			v.panel, v.input = panelReject, textField{}
-		case 's':
-			if v.openCount() == 0 {
-				v.notice = "no open comments to send: select lines and press c first"
-				return false
-			}
-			v.decision = ArtifactDecision{Action: ArtifactRequestChanges}
-			return true
 		}
 	}
 	return false
@@ -925,8 +940,15 @@ func (v *artifactView) actionBar(w int) string {
 	key := func(k, label string) string { return st.Accent(k) + " " + label }
 	var parts []string
 	if v.isPlan() {
-		parts = append(parts, key("a", "approve"), key("r", "reject"),
-			key("s", fmt.Sprintf("request changes (%d %s)", v.openCount(), plural(v.openCount(), "comment", "comments"))))
+		parts = append(parts, key("a", "approve"), key("r", "reject"))
+	}
+	n := unseen(v.comments)
+	comments := fmt.Sprintf("%d %s", n, plural(n, "comment", "comments"))
+	switch {
+	case v.info.waits(v.review):
+		parts = append(parts, key("s", "request changes ("+comments+")"))
+	case n > 0:
+		parts = append(parts, key("s", "send "+comments))
 	}
 	parts = append(parts, key("c", "comment"))
 	if v.info.Kind != ArtifactDiff {

@@ -43,7 +43,7 @@ func newArtifactRig(t *testing.T) (*app, *artifactUI) {
 	active := newActiveSession()
 	inst.Artifacts.SetSession(active.currentID)
 	u := &artifactUI{
-		app: inst, store: inst.Artifacts, session: sess, active: active, now: time.Now,
+		app: inst, store: inst.Artifacts, session: sess, active: active, now: time.Now, next: new(string),
 		prompter: ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)}),
 	}
 	return inst, u

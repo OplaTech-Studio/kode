@@ -54,7 +54,7 @@ type repl struct {
 
 	mover          *mover
 	ctxWarn        *contextWarning
-	pending        string // the first message, given on the command line
+	pending        string // a message to send at once: from the command line, or of a command
 	lastEmptyCtrlC time.Time
 }
 
@@ -347,7 +347,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
 	r.artifacts = &artifactUI{
 		app: instance, store: instance.Artifacts, prompter: r.prompter, renderer: r.renderer,
-		session: r.session, active: r.active, now: r.now,
+		session: r.session, active: r.active, now: r.now, next: &r.pending,
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
 	r.changes = newChangesUI(r.artifacts)

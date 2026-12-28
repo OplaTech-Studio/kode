@@ -28,6 +28,7 @@ type scriptedChanges struct {
 	picks     []string
 	yes       bool
 	commentOn string
+	send      bool // the comment, instead of closing the viewer
 	asked     []string
 	shown     string
 }
@@ -63,6 +64,9 @@ func (s *scriptedChanges) ViewArtifact(_ context.Context, src ui.ArtifactSource,
 				break
 			}
 		}
+	}
+	if s.send {
+		return ui.ArtifactDecision{Action: ui.ArtifactSendComments}, err
 	}
 	return ui.ArtifactDecision{}, err
 }
@@ -109,7 +113,7 @@ func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
 	}
 	term := &scriptedChanges{yes: true}
 	return &changesRig{
-		changesUI: &changesUI{app: inst, prompter: term, session: sess, active: newActiveSession(), now: time.Now},
+		changesUI: &changesUI{app: inst, prompter: term, session: sess, active: newActiveSession(), now: time.Now, next: new(string)},
 		t:         t, term: term, repo: repoDir, git: git,
 	}
 }
@@ -473,6 +477,12 @@ func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.term.asked, func(q string) bool { return strings.Contains(q, "Apply it") && !strings.Contains(q, "Take its") }) {
 		t.Errorf("asked %q", r.term.asked)
+	}
+
+	// Sent, it starts the work, and nothing is asked about the worktree before.
+	r.term.send, r.term.asked = true, nil
+	if out := r.run(name); out != "" || len(r.term.asked) > 0 || *r.next != "Address my comments on the diff of worktree "+name+"." {
+		t.Errorf("answer = %q, asked %q, %q is sent", out, r.term.asked, *r.next)
 	}
 }
 

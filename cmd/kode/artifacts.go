@@ -104,6 +104,8 @@ type artifactUI struct {
 	openFile    func(ctx context.Context, path string) error
 	// editor is the editor command; nil reads $VISUAL / $EDITOR.
 	editor []string
+	// next is the message that the REPL sends once the command is over, "" for none.
+	next *string
 }
 
 // command is /artifacts [name].
@@ -113,7 +115,11 @@ func (u *artifactUI) command(ctx context.Context, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return u.open(ctx, m)
+		note, err := u.open(ctx, m)
+		if err != nil || note != "" {
+			return note, err
+		}
+		return u.unsent(ctx), nil
 	}
 	list, err := u.store.List(ctx)
 	if err != nil {
@@ -139,6 +145,9 @@ func (u *artifactUI) listAtTerminal(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if done {
+			if s.left {
+				s.add(u.unsent(ctx))
+			}
 			return strings.Join(s.notes, "\n"), nil
 		}
 	}
@@ -153,10 +162,17 @@ type artifactListSession struct {
 	list   []artifact.Meta
 	rows   []ui.ArtifactRow
 	notes  []string
+	left   bool // an artifact was opened and closed without a decision
+}
+
+func (s *artifactListSession) add(note string) {
+	if note != "" {
+		s.notes = append(s.notes, note)
+	}
 }
 
 // round shows the list as the store has it now and applies the action the
-// user picks on it; done says the user left the list.
+// user picks on it; done says the user left the list, or sent kode to work.
 func (s *artifactListSession) round(ctx context.Context) (bool, error) {
 	list, err := s.u.store.List(ctx)
 	if err != nil {
@@ -178,10 +194,9 @@ func (s *artifactListSession) round(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if note != "" {
-		s.notes = append(s.notes, note)
-	}
-	return false, nil
+	s.add(note)
+	s.left = s.left || act == ui.ArtifactOpen && note == ""
+	return *s.u.next != "", nil
 }
 
 // options is the list the dialog shows: the rows of the artifacts last read,
@@ -282,9 +297,31 @@ func (u *artifactUI) open(ctx context.Context, m artifact.Meta) (string, error) 
 	return u.apply(ctx, m, dec)
 }
 
+// unsent says, once the viewer is closed, how many comments wait for the next message,
+// unless they are being sent.
+func (u *artifactUI) unsent(ctx context.Context) string {
+	pending, err := u.store.Undelivered(ctx)
+	if err != nil || *u.next != "" {
+		return "" // the next message says why it does not have them
+	}
+	n := 0
+	for _, p := range pending {
+		n += len(p.Comments)
+	}
+	return waitingComments(n)
+}
+
+// waitingComments is the line that says when kode gets n comments, "" for none.
+func waitingComments(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d %s for kode with your next message", n, plural(n, "comment", "comments"))
+}
+
 // apply records a decision made in /artifacts, outside plan_submit: the
 // status, the mode for an approval, and a note the agent reads with the
-// next message.
+// next message. Comments that are sent are the next message.
 func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.ArtifactDecision) (string, error) {
 	var status artifact.Status
 	var note, shown string
@@ -309,6 +346,9 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 		status = artifact.StatusChangesRequested
 		note = fmt.Sprintf("The user requested changes to plan %q (revision %d): revise it with artifact_write and call plan_submit again.", m.Name, m.Revision)
 		shown = "changes requested on " + name
+	case ui.ArtifactSendComments:
+		*u.next = fmt.Sprintf("Address my comments on the artifact %q and write a new revision of it.", m.Name)
+		return "", nil
 	default:
 		return "", nil
 	}

@@ -15,12 +15,13 @@ const (
 	choicePlanMode Choice = 16 + iota // + index into PlanModeChoices
 	choiceComment  Choice = 32
 	choiceChanges  Choice = 33
+	choiceSend     Choice = 34
 )
 
 // classicArtifact prints the artifact with line numbers and its comments,
 // then asks in a dialog: for a plan, approve in one of the three modes, add
 // a comment by line number, request changes or say why not; for a document,
-// add a comment or close.
+// add a comment, send those that kode has not seen, or close.
 func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, review bool) (ArtifactDecision, error) {
 	info, err := src.Info()
 	if err != nil {
@@ -37,33 +38,16 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 	p.printArtifact(info, text, comments)
 	isPlan := info.Kind == "plan"
 	for {
-		open := 0
-		for _, c := range comments {
-			if !c.Resolved && !c.Delivered && c.Author != "agent" {
-				open++
-			}
-		}
-		var opts []dialogOption
+		open := unseen(comments)
 		question, start := "Comment on this document?", 0
 		if isPlan {
 			start = p.planMode()
 			question = strings.TrimSpace("Approve this plan? " + info.Approving)
-			for i, c := range PlanModeChoices {
-				opts = append(opts, dialogOption{label: c.Label, choice: choicePlanMode + Choice(i)})
-			}
-		}
-		opts = append(opts, dialogOption{label: "Add a comment (by line number)", choice: choiceComment})
-		if isPlan {
-			opts = append(opts,
-				dialogOption{label: fmt.Sprintf("Request changes (%d %s)", open, plural(open, "comment", "comments")), choice: choiceChanges},
-				dialogOption{label: "No, keep planning (tell kode why)", choice: ChoiceNo, feedback: true})
-		} else {
-			opts = append(opts, dialogOption{label: "Done", choice: ChoiceNo})
 		}
 		choice, feedback, err := p.editor.runDialog(ctx, &approvalDialog{
 			title:    "Artifact · " + info.Name + " · " + info.facts(info.Revision),
 			question: question,
-			options:  opts,
+			options:  classicArtifactOptions(info, review, open),
 			start:    start,
 		})
 		if err != nil {
@@ -81,6 +65,8 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 				continue
 			}
 			return ArtifactDecision{Action: ArtifactRequestChanges}, nil
+		case choice == choiceSend:
+			return ArtifactDecision{Action: ArtifactSendComments}, nil
 		case choice == choiceComment:
 			if err := p.classicComment(ctx, src, info, text); err != nil {
 				return ArtifactDecision{}, err
@@ -95,6 +81,27 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		}
 		return ArtifactDecision{Action: ArtifactClosed}, nil
 	}
+}
+
+// classicArtifactOptions are the answers for an artifact with open comments that kode
+// has not seen.
+func classicArtifactOptions(info ArtifactInfo, review bool, open int) (opts []dialogOption) {
+	last := dialogOption{label: "Done", choice: ChoiceNo}
+	if info.Kind == "plan" {
+		for i, c := range PlanModeChoices {
+			opts = append(opts, dialogOption{label: c.Label, choice: choicePlanMode + Choice(i)})
+		}
+		last = dialogOption{label: "No, keep planning (tell kode why)", choice: ChoiceNo, feedback: true}
+	}
+	opts = append(opts, dialogOption{label: "Add a comment (by line number)", choice: choiceComment})
+	comments := fmt.Sprintf("%d %s", open, plural(open, "comment", "comments"))
+	switch {
+	case info.waits(review):
+		opts = append(opts, dialogOption{label: "Request changes (" + comments + ")", choice: choiceChanges})
+	case open > 0:
+		opts = append(opts, dialogOption{label: "Send " + comments + " to kode", choice: choiceSend})
+	}
+	return append(opts, last)
 }
 
 // classicComment asks for a line range and the comment, and saves it.
