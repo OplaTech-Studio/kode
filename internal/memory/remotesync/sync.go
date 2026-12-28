@@ -720,7 +720,7 @@ func (s *Syncer) recordLocked(err error) bool {
 		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
 		return false
 	}
-	if s.bgCtx.Err() != nil || errors.Is(err, ErrRemoteRepoNotTrusted) || errors.Is(err, ErrNoRemoteRepoKey) {
+	if s.bgCtx != nil && s.bgCtx.Err() != nil || errors.Is(err, ErrRemoteRepoNotTrusted) || errors.Is(err, ErrNoRemoteRepoKey) {
 		return false
 	}
 	s.lastErr = err
