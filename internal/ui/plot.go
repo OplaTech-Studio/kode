@@ -17,7 +17,8 @@ import (
 //	z = sin(x) * cos(y)
 //
 // One name with a range draws a curve, two draw a surface, any other name is a
-// helper, a second z is a second surface, and a row of three numbers is a point.
+// helper, a second z is a second surface, and a row of three numbers is a point. The
+// points after the line "path" are joined, and one of two numbers lies on the surface.
 const plotLang = "plot3d"
 
 const (
@@ -34,6 +35,7 @@ type plot struct {
 	grids    [][][]vec3 // surfaces: rows of points
 	curves   [][]vec3
 	points   []vec3
+	paths    [][]vec3 // points that are joined
 	lo, hi   vec3
 	// size is how far the box reaches from its middle along each axis.
 	size vec3
@@ -71,11 +73,9 @@ func parsePlot(lines []string) (*plot, error) {
 		}
 		name, value, ok := strings.Cut(line, "=")
 		if !ok {
-			pt, err := parsePoint(line)
-			if err != nil {
+			if err := p.addPoint(line); err != nil {
 				return nil, err
 			}
-			p.points = append(p.points, pt)
 			continue
 		}
 		name, _, _ = strings.Cut(name, "(") // z(x, y) = ...
@@ -111,8 +111,9 @@ func parsePlot(lines []string) (*plot, error) {
 	return p, nil
 }
 
-// moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2.
-var moreDefs = textutil.Lazily(`[,;]\s*[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=`)
+// moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2, or
+// type: line, title: Tokens.
+var moreDefs = textutil.Lazily(`[,;]\s*(?:[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=|(?:type|title|series)\s*:)`)
 
 // splitDefs gives each definition a line of its own.
 func splitDefs(lines []string) []string {
@@ -120,6 +121,9 @@ func splitDefs(lines []string) []string {
 	for _, line := range lines {
 		from := 0
 		for _, at := range moreDefs.Get().FindAllStringIndex(line, -1) {
+			if strings.HasPrefix(strings.TrimSpace(line[from:at[0]]), "title:") && line[at[1]-1] == '=' {
+				continue // a title may say x = 3
+			}
 			out = append(out, line[from:at[0]])
 			from = at[0] + 1
 		}
@@ -167,13 +171,34 @@ func constant(s string) (float64, error) {
 	return 0, errPlot
 }
 
+// addPoint reads a row of numbers, or the line after which they are a path.
+func (p *plot) addPoint(line string) error {
+	if after, ok := strings.CutPrefix(line, "path"); ok {
+		p.paths = append(p.paths, nil)
+		if line = strings.Trim(after, ": "); line == "" {
+			return nil
+		}
+	}
+	pt, err := parsePoint(line)
+	if err != nil {
+		return err
+	}
+	if n := len(p.paths); n > 0 {
+		p.paths[n-1] = append(p.paths[n-1], pt)
+	} else {
+		p.points = append(p.points, pt)
+	}
+	return nil
+}
+
+// parsePoint reads x, y and z. Without a z it is not a number until lift finds it.
 func parsePoint(line string) (vec3, error) {
 	f := strings.FieldsFunc(strings.Trim(line, "()[]"), func(r rune) bool { return r == ' ' || r == ',' || r == '\t' || r == ';' })
-	if len(f) != 3 {
+	if len(f) != 2 && len(f) != 3 {
 		return vec3{}, errPlot
 	}
-	var v [3]float64
-	for i := range v {
+	v := [3]float64{2: math.NaN()}
+	for i := range f {
 		n, err := strconv.ParseFloat(f[i], 64)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return vec3{}, errPlot
@@ -191,7 +216,7 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
 			zs++
 		}
 	}
-	if zs == 0 && len(p.points) > 0 && len(ranges) == 0 {
+	if zs == 0 && len(p.points)+len(p.paths) > 0 && len(ranges) == 0 {
 		return nil
 	}
 	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 {
@@ -229,8 +254,25 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
 			grid[i] = row(ranges[1], plotSurfaceRes)
 		}
 		p.grids = append(p.grids, grid)
+		if nth == 0 && ranges[0].name+ranges[1].name == "xy" {
+			p.lift(func(x, y float64) float64 {
+				env["x"], env["y"] = x, y
+				return at().z
+			})
+		}
 	}
 	return nil
+}
+
+// lift puts the points without a z on the surface.
+func (p *plot) lift(z func(x, y float64) float64) {
+	for _, pts := range append([][]vec3{p.points}, p.paths...) {
+		for i, v := range pts {
+			if math.IsNaN(v.z) {
+				pts[i].z = z(v.x, v.y)
+			}
+		}
+	}
 }
 
 func (v vec3) finite() bool {
@@ -257,6 +299,9 @@ func (p *plot) fit() error {
 	for _, c := range p.curves {
 		add(c)
 	}
+	for _, pts := range p.paths {
+		add(pts)
+	}
 	add(p.points)
 	if len(zs) == 0 {
 		return errPlot
@@ -265,7 +310,7 @@ func (p *plot) fit() error {
 	slices.Sort(ys)
 	slices.Sort(zs)
 	low, high := zs[len(zs)/50], zs[len(zs)-1-len(zs)/50]
-	if all := zs[len(zs)-1] - zs[0]; len(p.points) > 0 || high <= low || all < 6*(high-low) {
+	if all := zs[len(zs)-1] - zs[0]; len(p.points)+len(p.paths) > 0 || high <= low || all < 6*(high-low) {
 		low, high = zs[0], zs[len(zs)-1]
 	}
 	p.lo.x, p.hi.x = widen(xs[0], xs[len(xs)-1])

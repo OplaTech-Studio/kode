@@ -34,7 +34,13 @@ const (
 	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
 
 	// plotRule stands only where answers are drawn, which -p does not do.
-	plotRule = "- Asked for a graph, answer with it at once: no script, no file, no question. A ```chart block: type: bar or line, title: and series: a, b, then a line for each value such as Mon: 12, 3; or x = 0..10 and y = sin(x). A ```plot3d block, which the user can turn: x = -3..3, y = -3..3 and z = sin(x)*cos(y), a line each; one range (t) with x, y, z of it is a curve, two (u, v) a shape, lines of three numbers are points. A diagram is a ```mermaid block, drawn as well: flowchart, sequenceDiagram or stateDiagram-v2."
+	plotRule = "- The terminal draws graphs, diagrams and LaTeX ($x_i$, $$...$$) in your answer. Asked for a graph, write such a block at once, without a script or a file for the drawing:\n" +
+		"```chart\ntype: bar\ntitle: Sales\nseries: a, b\nMon: 12, 3\n```\n" +
+		"(or type: line; heatmap, the series its columns, a row of values for each label; histogram, rows of values only)\n" +
+		"```chart\ntype: scatter\nx = 0..5\ny = 2x + 1\n1, 3.2\n2, 4.9\n```\n(points, curves or both)\n```plot3d\n" +
+		"x = -3..3\ny = -3..3\nz = x^2 + 3y^2\npath\n2.5, 2\n2, 0.8\n```\n" +
+		"(a surface, which the user can turn, and a path of points on it; the same lines in a ```chart block are a contour map)\n" +
+		"In plot3d one range (t) with x, y, z of it is a curve, two (u, v) a shape, and rows of x, y, z are points. ```mermaid draws flowchart, sequenceDiagram and stateDiagram-v2. What these cannot show, draw with a script and show the image."
 
 	// DefaultSystemPrompt is kode's baseline system prompt (zero emojis). It says what
 	// to answer to "who are you", or in kode's own repository the model takes the

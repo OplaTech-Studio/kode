@@ -159,7 +159,7 @@ func (m *markdownStream) emitFormula(formula, after string, indent int) error {
 		rows = nil
 		lines := node.lines(room - uniseg.StringWidth(after))
 		for i, b := range lines {
-			if i > 0 && !(b.flat() && lines[i-1].flat()) {
+			if i > 0 && (!b.flat() || !lines[i-1].flat()) {
 				rows = append(rows, "")
 			}
 			if i == len(lines)-1 && after != "" {

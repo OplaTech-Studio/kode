@@ -21,7 +21,9 @@ import (
 //	Mon: 12, 3
 //	Tue: 18, 5
 //
-// or a formula: x = 0..10 and y = sin(x), one y for each line.
+// or a formula: x = 0..10 and y = sin(x), one y for each line. A heatmap has its columns
+// in series; a scatter has x and y in each row, a histogram only values. With two ranges
+// and z the block is a map.
 const chartLang = "chart"
 
 const (
@@ -50,8 +52,13 @@ type chart struct {
 	labels []string
 	values [][]float64 // for each series, a value for each label; NaN for none
 	lo, hi float64
-	// xs are the ticks of a formula in place of labels.
+	// xs are the ends of the x axis when it is one of numbers, in place of labels.
 	xs []float64
+
+	points []planePoint
+	joined bool                       // the points are a path
+	field  func(x, y float64) float64 // the height of a map
+	heat   bool                       // the values are a matrix
 }
 
 var errChart = errors.New("nothing to chart")
@@ -59,32 +66,31 @@ var errChart = errors.New("nothing to chart")
 func parseChart(lines []string) (*chart, error) {
 	c := &chart{}
 	kind := ""
-	var x *plotRange
-	var ys []plotDef
+	var ranges []plotRange
+	var defs []plotDef
+	var rows []string
 	for _, line := range splitDefs(lines) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			continue
 		}
 		if name, value, ok := strings.Cut(line, "="); ok && !strings.Contains(name, ":") {
+			name, _, _ = strings.Cut(name, "(")
 			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 			if from, to, ok := strings.Cut(value, ".."); ok {
 				r, err := parseRange(name, from, to)
 				if err != nil {
 					return nil, err
 				}
-				x = &r
+				ranges = append(ranges, r)
 				continue
 			}
-			ys = append(ys, plotDef{name: name, text: value})
+			defs = append(defs, plotDef{name: name, text: value})
 			continue
 		}
-		at := strings.LastIndex(line, ":")
-		if at < 0 {
-			return nil, errChart
-		}
-		key, value := strings.TrimSpace(line[:at]), strings.TrimSpace(line[at+1:])
-		switch strings.ToLower(key) {
+		key, value, _ := strings.Cut(line, ":")
+		value = strings.TrimSpace(value)
+		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "type":
 			kind = strings.ToLower(value)
 		case "title":
@@ -93,22 +99,91 @@ func parseChart(lines []string) (*chart, error) {
 			for name := range strings.SplitSeq(value, ",") {
 				c.series = append(c.series, strings.TrimSpace(name))
 			}
-		default:
-			if err := c.addRow(key, value); err != nil {
-				return nil, err
+		case "path":
+			c.joined = true
+			if value != "" {
+				rows = append(rows, value)
 			}
+		default:
+			rows = append(rows, line)
 		}
 	}
-	if x != nil {
-		if err := c.sample(*x, ys); err != nil {
-			return nil, err
-		}
-	}
-	if len(c.values) == 0 || len(c.values) > maxChartSeries || len(c.labels) > maxChartRows {
+	if len(rows) > maxChartRows {
 		return nil, errChart
 	}
-	c.scale(kind)
-	return c, nil
+	return c, c.fill(kind, ranges, defs, rows)
+}
+
+// fill makes the chart of kind from what the block says.
+func (c *chart) fill(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
+	switch {
+	case kind == "scatter" || c.joined || len(ranges) == 2 || kind == "contour":
+		for _, row := range rows {
+			if err := c.addPoint(row); err != nil {
+				return err
+			}
+		}
+		return c.plane(ranges, defs)
+	case kind == "histogram":
+		values, err := numbers(rows)
+		if err == nil {
+			err = c.histogram(values)
+		}
+		if err == nil {
+			c.scale("bar")
+		}
+		return err
+	}
+	return c.table(kind, ranges, defs, rows)
+}
+
+// numbers are all that stand in rows, which may have a name each.
+func numbers(rows []string) ([]float64, error) {
+	var values []float64
+	for _, row := range rows {
+		_, after, named := strings.Cut(row, ":")
+		if !named {
+			after = row
+		}
+		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, errChart
+			}
+			values = append(values, v)
+		}
+	}
+	return values, nil
+}
+
+// table takes a label and its values from each row, or the values of a formula.
+func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
+	for _, row := range rows {
+		at := strings.LastIndex(row, ":")
+		if at < 0 {
+			return errChart
+		}
+		if err := c.addRow(strings.TrimSpace(row[:at]), strings.TrimSpace(row[at+1:])); err != nil {
+			return err
+		}
+	}
+	if len(ranges) == 1 {
+		if err := c.sample(ranges[0], defs); err != nil {
+			return err
+		}
+	}
+	c.heat = kind == "heatmap"
+	most := maxChartSeries
+	if c.heat {
+		most = maxHeatCols
+	}
+	if len(c.values) == 0 || len(c.values) > most {
+		return errChart
+	}
+	if !c.heat {
+		c.scale(kind)
+	}
+	return nil
 }
 
 func (c *chart) addRow(label, value string) error {
@@ -201,23 +276,48 @@ func (m *markdownStream) drawChart(c *chart) error {
 			return err
 		}
 	}
-	var rows []string
+	return m.emitRows(append(m.chartRows(c, width), c.legend(m.styles, width)...))
+}
+
+func (m *markdownStream) chartRows(c *chart, width int) []string {
 	switch {
+	case c.heat:
+		return c.heatRows(m.styles, width)
+	case c.field != nil || c.points != nil:
+		return m.planeRows(c, width)
 	case !c.bars:
-		rows = m.lineRows(c, width)
-	default:
-		if rows = c.columnRows(m.styles, width); rows == nil {
-			rows = c.barRows(m.styles, width)
+		return m.lineRows(c, width)
+	}
+	if rows := c.columnRows(m.styles, width); rows != nil {
+		return rows
+	}
+	return c.barRows(m.styles, width)
+}
+
+// legend is the row that says which color is which.
+func (c *chart) legend(st Styles, width int) []string {
+	var names []string
+	add := func(i int, mark, name string) {
+		names = append(names, chartTint(st, i%maxChartSeries, mark)+" "+TermSafe(name))
+	}
+	if groups := c.groups(); len(groups) > 1 || len(groups) == 1 && groups[0] != "" {
+		for i, name := range groups {
+			add(i, "●", name)
 		}
 	}
-	if len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil) {
-		var names []string
+	first := 0 // the lines among points have the colors after the first
+	if c.points != nil {
+		first = 1
+	}
+	if !c.heat && len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil && c.field == nil) {
 		for i, name := range c.series {
-			names = append(names, chartTint(m.styles, i, chartFill(m.styles, i))+" "+TermSafe(name))
+			add(i+first, chartFill(st, i), name)
 		}
-		rows = append(rows, clipStyled(strings.Join(names, "   "), width))
 	}
-	return m.emitRows(rows)
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{clipStyled(strings.Join(names, "   "), width)}
 }
 
 func chartTint(st Styles, series int, s string) string {
@@ -402,8 +502,8 @@ func (c *chart) bottom(cols int) string {
 	return strings.TrimRight(b.String(), " ")
 }
 
-// points are the places of series k on a field of w x h.
-func (c *chart) points(k int, w, h float64) []spot {
+// curve are the places of series k on a field of w x h.
+func (c *chart) curve(k int, w, h float64) []spot {
 	out := make([]spot, len(c.values[k]))
 	for i, v := range c.values[k] {
 		out[i] = spot{x: float64(i) / float64(max(1, len(out)-1)) * w, y: (c.hi - v) / (c.hi - c.lo) * h}
@@ -424,7 +524,7 @@ func (c *chart) linePicture(cols, rows int) *image.RGBA {
 	}
 	inset := float64(3 * smooth) // so that a line at the very top keeps its width
 	for k := range c.values {
-		pts := c.points(k, float64(w)-2*inset, float64(h)-2*inset)
+		pts := c.curve(k, float64(w)-2*inset, float64(h)-2*inset)
 		for i := range pts {
 			pts[i].x, pts[i].y = pts[i].x+inset, pts[i].y+inset
 		}
@@ -464,35 +564,55 @@ func (c *plotCanvas) shade(pts []spot, h int, col color.RGBA) {
 	}
 }
 
-// brailleRows draws the lines with dots, two by four in a cell.
+// brailleRows draws the lines with dots, two by four in a cell, and the points as they are.
 func (c *chart) brailleRows(st Styles, cols, rows int) []string {
-	dots, owner := make([]uint8, cols*rows), make([]int, cols*rows)
+	dots, owner, marks := make([]uint8, cols*rows), make([]int, cols*rows), make([]bool, cols*rows)
 	w, h := cols*2, rows*4
+	first := 0
+	if c.points != nil {
+		first = 1
+	}
+	stroke := func(a, b spot, of int) {
+		if !a.shown(float64(h)) || !b.shown(float64(h)) {
+			return
+		}
+		n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
+		for j := range n + 1 {
+			t := float64(j) / float64(n)
+			x := min(w-1, max(0, int(math.Round(a.x+(b.x-a.x)*t))))
+			y := min(h-1, max(0, int(math.Round(a.y+(b.y-a.y)*t))))
+			dots[y/4*cols+x/2] |= brailleBit[y&3][x&1]
+			owner[y/4*cols+x/2] = of
+		}
+	}
 	for k := range c.values {
-		pts := c.points(k, float64(w-1), float64(h-1))
+		pts := c.curve(k, float64(w-1), float64(h-1))
 		for i := range len(pts) - 1 {
-			a, b := pts[i], pts[i+1]
-			if !a.shown(float64(h)) || !b.shown(float64(h)) {
-				continue
-			}
-			n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
-			for j := range n + 1 {
-				t := float64(j) / float64(n)
-				x, y := int(math.Round(a.x+(b.x-a.x)*t)), min(h-1, max(0, int(math.Round(a.y+(b.y-a.y)*t))))
-				dots[y/4*cols+x/2] |= brailleBit[y&3][x&1]
-				owner[y/4*cols+x/2] = k
-			}
+			stroke(pts[i], pts[i+1], (k+first)%maxChartSeries)
+		}
+	}
+	names := c.groups()
+	for i, p := range c.points {
+		at := c.placed(p, float64(w-1), float64(h-1))
+		if c.joined && i > 0 {
+			stroke(c.placed(c.points[i-1], float64(w-1), float64(h-1)), at, 0)
+		}
+		if x, y := int(at.x), int(at.y); x >= 0 && x < w && y >= 0 && y < h {
+			marks[y/4*cols+x/2], owner[y/4*cols+x/2] = true, slices.Index(names, p.of)%maxChartSeries
 		}
 	}
 	out := make([]string, rows)
 	for r := range out {
 		var b strings.Builder
 		for i := r * cols; i < (r+1)*cols; i++ {
-			if dots[i] == 0 {
+			switch {
+			case marks[i]:
+				b.WriteString(chartTint(st, owner[i], "●"))
+			case dots[i] == 0:
 				b.WriteByte(' ')
-				continue
+			default:
+				b.WriteString(chartTint(st, owner[i], string(0x2800+rune(dots[i]))))
 			}
-			b.WriteString(chartTint(st, owner[i], string(0x2800+rune(dots[i]))))
 		}
 		out[r] = strings.TrimRight(b.String(), " ")
 	}

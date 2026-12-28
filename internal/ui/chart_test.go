@@ -89,3 +89,46 @@ func TestALineChartIsAPictureInFullscreen(t *testing.T) {
 		t.Errorf("%d rows of the picture stand at the axis", cells)
 	}
 }
+
+func TestChartsOfDataAndFunctions(t *testing.T) {
+	show := func(src string) string { return stripSGR(showChart(t, src, false, 90)) }
+	for name, tt := range map[string]struct {
+		src  string
+		want []string
+	}{
+		"matrix":                {"type: heatmap\ntitle: Attention\nseries: a, b\na: 0.9, 0.1\nb: 0.25, 0.75", []string{"Attention", "a     b", "a  0.90  0.10", "b  0.25  0.75", "0.1 ", " 0.9"}},
+		"points and their line": {"type: scatter\nx = 0..5\ny = 2x + 1\nA: 1, 3.2\nB: 4, 8.8", []string{"●", "● A   ● B", "y = 2x + 1", "10 ┤"}},
+		"keys in one line, a value for each series": {"type: scatter, title: Điểm: giờ học, series: dữ liệu, dự đoán\n1: 2, 2.8\n2: 4, 3.4", []string{"Điểm: giờ học\n", "● dữ liệu   ● dự đoán"}},
+		"the ends of both axes":                     {"type: scatter\nx = 0..7\ny = 40..80\ny = 4.9x + 46.4\n1, 52\n6, 75", []string{"●", "80 ┤", "40 ┤", "y = 4.9x + 46.4"}},
+		"points alone":                              {"type: scatter\n1, 1\n2, 3\n(3, 2)", []string{"●", "3.0 ┤"}},
+		"histogram":                                 {"type: histogram\nseries: marks\n5, 6, 6, 7, 7, 7, 8, 8, 9", []string{"3 ┤", "5", "9"}},
+		"map":                                       {"x = -3..3\ny = -2..2\nz = x^2 + y^2\npath\n2, 1\n1, 0.5\n0, 0", []string{"z = x^2 + y^2", "▀", "-2 ┤", "13"}},
+	} {
+		got := show(tt.src)
+		for _, want := range tt.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q is missing in\n%s", name, want, got)
+			}
+		}
+	}
+	for _, src := range []string{"type: scatter\n1, 2, 3", "type: scatter", "type: histogram\n1", "type: histogram\na, b", "x = 0..1\ny = 0..1", "type: heatmap\na: x", "type: heatmap"} {
+		if got := show(src); !strings.Contains(got, strings.Split(src, "\n")[0]) {
+			t.Errorf("%q is not shown as it was written:\n%s", src, got)
+		}
+	}
+}
+
+func TestHistogramCountsEachValueOnce(t *testing.T) {
+	c := &chart{}
+	values := []float64{0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1}
+	if err := c.histogram(values); err != nil {
+		t.Fatal(err)
+	}
+	sum := 0.0
+	for _, n := range c.values[0] {
+		sum += n
+	}
+	if int(sum) != len(values) || len(c.labels) != len(c.values[0]) {
+		t.Errorf("%v values in %v at %v", sum, c.values[0], c.labels)
+	}
+}

@@ -31,7 +31,14 @@ var plotColors = []color.RGBA{
 var (
 	plotGrid = color.RGBA{128, 134, 146, 255}
 	plotInk  = color.RGBA{150, 156, 168, 255}
+	// pathColor is none of the colors of a height.
+	pathColor = color.RGBA{255, 84, 84, 255}
+	pathEdge  = color.RGBA{60, 16, 24, 255}
 )
+
+// plotNear is how much nearer than it is a point counts, or the surface that it lies on
+// would hide half of it.
+const plotNear = 0.12
 
 func plotColor(t float64) color.RGBA {
 	t = min(1, max(0, t)) * float64(len(plotColors)-1)
@@ -69,6 +76,14 @@ func (p *plot) draw(v plotView, w, h, smooth int) *image.RGBA {
 	for _, s := range shapes {
 		c.shape(s)
 	}
+	for _, s := range shapes { // what is behind the surface shows as a thin line
+		switch {
+		case s.path && len(s.at) == 2:
+			c.line(s.at[0], s.at[1], 1.3*c.pen, pathColor)
+		case s.path:
+			c.disc(s.at[0], 2*c.pen, pathColor)
+		}
+	}
 	if smooth == 1 {
 		return c.img
 	}
@@ -92,25 +107,35 @@ type plotShape struct {
 	at    []spot
 	far   float64
 	color color.RGBA
+	path  bool
+	end   bool // the first or the last point of a path
+}
+
+// placed is the shape between the points at, if all of them are within the box.
+func (p *plot) placed(c *plotCanvas, shade float64, at []vec3) (s plotShape, ok bool) {
+	height := 0.0
+	for _, v := range at {
+		u := p.unit(v)
+		if !v.finite() || math.Abs(u.z) > 1.0001 {
+			return s, false
+		}
+		sp := c.spot(u)
+		s.at = append(s.at, sp)
+		s.far += sp.far / float64(len(at))
+		height += u.z / float64(len(at))
+	}
+	s.color = mixColor(color.RGBA{}, plotColor((height+1)/2), shade)
+	return s, true
 }
 
 func (p *plot) shapes(c *plotCanvas) []plotShape {
 	var out []plotShape
-	add := func(shade float64, at ...vec3) {
-		s := plotShape{}
-		height := 0.0
-		for _, v := range at {
-			u := p.unit(v)
-			if !v.finite() || math.Abs(u.z) > 1.0001 {
-				return
-			}
-			sp := c.spot(u)
-			s.at = append(s.at, sp)
-			s.far += sp.far / float64(len(at))
-			height += u.z / float64(len(at))
+	add := func(shade float64, at ...vec3) bool {
+		s, ok := p.placed(c, shade, at)
+		if ok {
+			out = append(out, s)
 		}
-		s.color = mixColor(color.RGBA{}, plotColor((height+1)/2), shade)
-		out = append(out, s)
+		return ok
 	}
 	for _, g := range p.grids {
 		for i := range len(g) - 1 {
@@ -126,7 +151,21 @@ func (p *plot) shapes(c *plotCanvas) []plotShape {
 		}
 	}
 	for _, v := range p.points {
-		add(1, v)
+		if add(1, v) {
+			out[len(out)-1].far -= plotNear
+		}
+	}
+	for _, line := range p.paths {
+		for i, v := range line {
+			if i > 0 && add(1, line[i-1], v) {
+				s := &out[len(out)-1]
+				s.path, s.far = true, s.far-plotNear
+			}
+			if add(1, v) {
+				s := &out[len(out)-1] // over the lines that it joins
+				s.path, s.end, s.far = true, i == 0 || i == len(line)-1, s.far-1.25*plotNear
+			}
+		}
 	}
 	return out
 }
@@ -145,6 +184,10 @@ func (p *plot) light(a, b, c, d vec3) float64 {
 }
 
 func (c *plotCanvas) shape(s plotShape) {
+	if s.path {
+		c.path(s)
+		return
+	}
 	switch len(s.at) {
 	case 1:
 		c.disc(s.at[0], 6*c.pen, mixColor(color.RGBA{}, s.color, 0.55))
@@ -158,6 +201,21 @@ func (c *plotCanvas) shape(s plotShape) {
 		c.line(s.at[0], s.at[1], 0.7*c.pen, edge)
 		c.line(s.at[0], s.at[3], 0.7*c.pen, edge)
 	}
+}
+
+// path draws a piece of a path or a point on it.
+func (c *plotCanvas) path(s plotShape) {
+	if len(s.at) == 2 {
+		c.line(s.at[0], s.at[1], 5*c.pen, pathEdge)
+		c.line(s.at[0], s.at[1], 3.2*c.pen, pathColor)
+		return
+	}
+	r := 3.6 * c.pen
+	if s.end {
+		r = 6 * c.pen
+	}
+	c.disc(s.at[0], r+1.2*c.pen, pathEdge)
+	c.disc(s.at[0], r, pathColor)
 }
 
 func (c *plotCanvas) set(x, y int, col color.RGBA) {

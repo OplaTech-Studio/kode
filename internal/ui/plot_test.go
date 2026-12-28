@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,5 +222,27 @@ func TestADragTurnsAPlot(t *testing.T) {
 	streamImages(out, wavePlot, 0)
 	if again := all(); len(again) != n {
 		t.Errorf("sent again: %d, before %d", len(again), n)
+	}
+}
+
+func TestPathLiesOnTheSurface(t *testing.T) {
+	p, err := parsePlot(strings.Split("x = -3..3\ny = -3..3\nz = x^2 + 3y^2\n1, 1, 9\npath\n2, 1\n1, 0\n0 0", "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.points) != 1 || len(p.paths) != 1 || !slices.Equal(p.paths[0], []vec3{{2, 1, 7}, {1, 0, 1}, {0, 0, 0}}) {
+		t.Fatalf("points %v, paths %v", p.points, p.paths)
+	}
+	red := 0
+	img := p.draw(plotFront, 300, 200, 1)
+	for y := range 200 {
+		for x := range 300 {
+			if img.RGBAAt(x, y) == pathColor {
+				red++
+			}
+		}
+	}
+	if red < 40 {
+		t.Errorf("only %d dots of the path can be seen", red)
 	}
 }
