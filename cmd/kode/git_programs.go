@@ -102,6 +102,16 @@ func (a *app) spawnGit(ctx context.Context, dir string, args []string, stdin []b
 	})
 }
 
+// initRepo makes the worktree a repository. Without a template it gets no hooks.
+func (a *app) initRepo(ctx context.Context, branch string) error {
+	args := []string{"init", "-q", "--template="}
+	if branch != "" {
+		args = append(args, "--initial-branch="+branch)
+	}
+	_, err := a.runGit(ctx, args...)
+	return err
+}
+
 // rawGit runs git with stdin and more environment, and returns its output as
 // it is. args may begin with options of git itself, each one argument.
 func (a *app) rawGit(ctx context.Context, dir string, args []string, stdin []byte, env ...string) (procgroup.Result, error) {

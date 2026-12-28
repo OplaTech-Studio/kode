@@ -143,6 +143,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		SubdirRules:         subdirFn,
 		FileNotes:           a.factsOfFile,
 		ScreenNote:          screenNote,
+		InitRepo:            a.initRepo,
 		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})
@@ -440,7 +441,7 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	var onSyncWarn func(string)
 	if act := a.activity; act != nil {
 		onSyncWarn = func(w string) {
-			a.notices.show(act, "memory sync: "+oneLine(w))
+			a.notices.show(act, "memory: "+oneLine(w))
 		}
 	}
 
@@ -550,7 +551,7 @@ func (a *app) connectProject(ctx context.Context) string {
 func whyNotConnected(host string, err error) string {
 	switch {
 	case errors.Is(err, remotesync.ErrNoRemoteRepoKey):
-		return "facts stay on this machine: this folder has no git origin or commit"
+		return "facts stay on this machine: " + remotesync.ErrNoRemoteRepoKey.Error()
 	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted):
 		return "not connected: the repository had another address before, or you revoked it · /memory connect"
 	}

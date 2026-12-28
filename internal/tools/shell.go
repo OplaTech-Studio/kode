@@ -301,7 +301,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
+	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
 	read := t.state.countAsRead(ctx, ac, out.Content, before)
 	out.Content = shorter(cmdStr, out.Content) + read
 	if agent.LeavesRunning(cmdStr) {
@@ -517,7 +517,7 @@ const closedRootNote = "[On this system your commands cannot create anything dir
 
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
-func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, policy *sandbox.Policy, env []string) CallOutput {
+func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string) CallOutput {
 	gap := t.state.sandboxStatus.Gap
 	switch {
 	case policy == nil:
@@ -525,6 +525,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, policy *s
 		out.Content += "\n" + nestedSandboxNote
 	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
 		out.Content += "\n" + moduleHomeNote
+	case gitRefused.MatchString(out.Content):
+		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
 	case out.IsError && gap != nil && notAllowed.MatchString(out.Content) && gap(ctx) != "":
 		out.Content += "\n" + closedRootNote
 	}

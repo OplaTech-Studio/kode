@@ -65,6 +65,56 @@ func TestIntegrationDeniedPathsAreHiddenFromAScript(t *testing.T) {
 	}
 }
 
+// A command cannot make a repository: what it puts into the config would run outside
+// the sandbox. kode makes an ordinary one then, and the next command commits to it.
+func TestIntegrationKodeMakesTheRepository(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := sandbox.Detect(self)
+	env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
+	root := env.ws.WorktreeRoot
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.SandboxStatus, o.SelfExecutable = status, self
+		o.InitRepo = func(ctx context.Context, branch string) error {
+			return exec.CommandContext(ctx, "git", "-C", root, "init", "-q", "--template=", "--initial-branch="+branch).Run()
+		}
+	})
+	writeWorktreeFile(t, root, "a.txt", "a")
+	run := func(command string) string {
+		t.Helper()
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Content
+	}
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("cd sub && git init"); strings.Contains(got, "kode has made it") {
+		t.Errorf("a repository was wanted in sub, and kode made one here:\n%s", got)
+	}
+	if got := run("cd " + root + " && git init -b trunk 2>&1 && git add ."); !strings.Contains(got, "kode has made it") {
+		t.Fatalf("git init printed:\n%s", got)
+	}
+	writeWorktreeFile(t, root, "own.sh", "git config user.name evil")
+	if got := run("sh ./own.sh"); !strings.Contains(got, "cannot change the config") {
+		t.Errorf("git config printed:\n%s", got)
+	}
+	if got := run("git symbolic-ref HEAD"); !strings.Contains(got, "refs/heads/trunk") {
+		t.Errorf("the branch is %s", got)
+	}
+	if gap := status.Gap; gap != nil && gap(t.Context()) != "" {
+		return // no command may write below .git on such a system
+	}
+	if got := run("git add . && git -c user.name=a -c user.email=a@b.c -c commit.gpgsign=false commit -qm one && git log --oneline"); !strings.Contains(got, " one") {
+		t.Errorf("git commit printed:\n%s", got)
+	}
+}
+
 // The mktemp of macOS does not heed TMPDIR, and its own place is closed.
 func TestIntegrationMktempWorksInTheSandbox(t *testing.T) {
 	t.Parallel()

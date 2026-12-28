@@ -277,6 +277,7 @@ type CoreOptions struct {
 	FileNotes          func(ctx context.Context, name string) string // what is known about a file that is read
 	ScreenNote         string                                        // told once to an agent that makes something people see
 	SessionID          func() string
+	InitRepo           func(ctx context.Context, branch string) error // makes the worktree a git repository
 	OnHookWarning      func(string)
 	// PostEditDiagnostics receives the post-hook content of a written file after
 	// the write locks are released. It returns text for the model and the number
@@ -318,6 +319,7 @@ type sharedFSState struct {
 
 	subdirRules         func(ctx context.Context, relDir string) string
 	fileNotes           func(ctx context.Context, name string) string
+	initRepo            func(ctx context.Context, branch string) error
 	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
 
 	pathLocks pathLockTable
@@ -396,6 +398,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		searchClient:        searchClient,
 		subdirRules:         opts.SubdirRules,
 		fileNotes:           opts.FileNotes,
+		initRepo:            opts.InitRepo,
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),
 	}
