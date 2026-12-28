@@ -107,7 +107,7 @@ func TestACheckKeepsTheNetworkItMayUse(t *testing.T) {
 	}
 
 	// One that has to ask for it needs somebody who can say yes.
-	check := tools.CheckCommand{Command: "go test ./...", Workspace: env.ws, AsksNetwork: true, Timeout: time.Minute, Asker: &tools.AgentContext{Name: "main", Authorizer: env.authorizer}}
+	check := tools.CheckCommand{Command: "go test ./...", Workspace: env.ws, AsksNetwork: "it opens a port", Timeout: time.Minute, Asker: &tools.AgentContext{Name: "main", Authorizer: env.authorizer}}
 	got = nil
 	if _, _, err := reg.RunCheck(t.Context(), check); err == nil || got != nil {
 		t.Errorf("it ran without an answer: %+v, %v", got, err)
@@ -120,8 +120,8 @@ func TestWhichFailuresAskForTheNetwork(t *testing.T) {
 		"httptest: failed to listen on a port: listen tcp6 [::1]:0: bind: operation not permitted": true,
 		"--- FAIL: TestSum (0.00s)\n    sum_test.go:9: got 3, want 4\nFAIL":                        false,
 	} {
-		if got := tools.FailedOffline(output); got != want {
-			t.Errorf("%q: %v", output, got)
+		if got := tools.OfflineFailure(output); (got != "") != want {
+			t.Errorf("%q: %q", output, got)
 		}
 	}
 }

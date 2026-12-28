@@ -331,11 +331,13 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 func (g *goalLoop) runCheck(ctx context.Context) (code int, output string, err error) {
 	check := tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout, Network: g.network == goalOnline}
 	code, output, err = g.app.Tools.RunCheck(ctx, check)
-	if err != nil || code == 0 || check.Network || !tools.FailedOffline(output) {
+	why := tools.OfflineFailure(output)
+	if err != nil || code == 0 || check.Network || why == "" {
 		return code, output, err
 	}
 	if g.network == "" {
-		check.AsksNetwork, check.Asker = true, &tools.AgentContext{Name: "main", Authorizer: g.app.Authorizer}
+		check.AsksNetwork = "it is the check that kode runs after each turn of the goal, and without network it ended with \"" + oneLine(scrubSecretsOnly(why)) + "\""
+		check.Asker = &tools.AgentContext{Name: "main", Authorizer: g.app.Authorizer}
 		online, printed, asked := g.app.Tools.RunCheck(ctx, check)
 		if asked == nil {
 			g.network = goalOnline
