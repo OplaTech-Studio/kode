@@ -69,7 +69,8 @@ func (c *Client) searchFacts(ctx context.Context, projectID, query string) (foun
 // SearchFacts returns up to limit current facts that mean what query asks for,
 // the best first, also in another language and in other words. It asks nobody
 // about trust. sure leaves those that the server is sure of, or where it does not judge
-// those that stand out by their scores.
+// those that stand out by their scores. judged reports that the server has said so of all
+// facts there are: this machine has none that it does not know.
 // After a failure it leaves the server alone for searchPause, or until a sync works
 // again: whoever searches waits for it.
 func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure bool) (facts []memory.FactRecord, judged bool, err error) {
@@ -96,6 +97,11 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 	if sure {
 		if judged = answer.judged(); judged {
 			found = slices.DeleteFunc(found, func(f scoredFact) bool { return f.Sure == nil || !*f.Sure })
+			unsent, err := s.store.UnsentFacts(ctx, key, 1)
+			if err != nil {
+				return nil, false, err
+			}
+			judged = len(unsent) == 0
 		} else {
 			found = outstanding(found)
 		}
@@ -131,7 +137,7 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 
 // judged reports whether the server says of its facts which are sure.
 func (a foundFacts) judged() bool {
-	return a.BestFirst && !slices.ContainsFunc(a.Facts, func(f scoredFact) bool { return f.Sure == nil })
+	return a.BestFirst && len(a.Facts) > 0 && !slices.ContainsFunc(a.Facts, func(f scoredFact) bool { return f.Sure == nil })
 }
 
 // nearest are the facts with a score, the best first. The server leaves out what has

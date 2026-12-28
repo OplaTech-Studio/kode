@@ -1,6 +1,7 @@
 package remotesync_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,6 +44,20 @@ func TestSyncNowAndRefreshRunAUserAskedSync(t *testing.T) {
 	fx.syncer.Settle(ctx)
 	if after := fakeSrv.httpRequests.Load(); after != before {
 		t.Errorf("Refresh right after a sync sent %d more requests", after-before)
+	}
+}
+
+// A message to the model waits for a sync that runs, not for the next try of one that failed.
+func TestNobodyWaitsForTheNextTryOfASync(t *testing.T) {
+	t.Parallel()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	fx := newSyncFixture(t, closed.URL, "https://github.com/acme/away.git", 2*time.Second)
+	fx.syncer.Start(t.Context())
+	wait, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if fx.syncer.Settle(wait) || wait.Err() != nil || fx.syncer.LastError() == nil {
+		t.Errorf("a sync that waits for its next try was waited for (%v) or counts as over; its error is %v", wait.Err(), fx.syncer.LastError())
 	}
 }
 

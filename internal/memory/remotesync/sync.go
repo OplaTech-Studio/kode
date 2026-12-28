@@ -476,6 +476,7 @@ type Syncer struct {
 
 	runMu       sync.Mutex
 	running     bool
+	resting     bool // until nextAttempt
 	rerun       bool
 	closed      bool
 	failures    int
@@ -608,28 +609,31 @@ func (s *Syncer) Kick() {
 }
 
 // Settle waits until the background sync that runs now is over, or ctx ends, and reports
-// whether it is over.
+// whether it is over. One that failed and waits for its next try is not waited for.
 // ponytail: it looks every settleStep; a channel for each run if somebody waits often.
 func (s *Syncer) Settle(ctx context.Context) bool {
 	if !s.Enabled() {
 		return true
 	}
-	for s.syncing() {
+	for {
+		running, resting := s.syncing()
+		if !running || resting {
+			return !running
+		}
 		select {
 		case <-ctx.Done():
 			return false
 		case <-time.After(settleStep):
 		}
 	}
-	return true
 }
 
 const settleStep = 20 * time.Millisecond
 
-func (s *Syncer) syncing() bool {
+func (s *Syncer) syncing() (running, resting bool) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	return s.running
+	return s.running, s.resting
 }
 
 // factsError says that only the facts did not come through.
@@ -681,10 +685,14 @@ func (s *Syncer) run() {
 		s.runMu.Lock()
 		s.rerun = false
 		wait := s.nextAttempt.Sub(s.now())
+		s.resting = wait > 0
 		s.runMu.Unlock()
 
 		if wait > 0 {
 			s.sleep(s.bgCtx, wait)
+			s.runMu.Lock()
+			s.resting = false
+			s.runMu.Unlock()
 		}
 		var err error
 		if s.bgCtx.Err() == nil {

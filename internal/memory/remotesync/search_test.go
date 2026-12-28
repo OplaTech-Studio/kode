@@ -181,6 +181,32 @@ func TestOnlyWhatTheServerIsSureOfAnswersUnasked(t *testing.T) {
 	}
 }
 
+// What the server cannot know it does not judge: a fact that waits to be sent, and all of
+// them when it has found none.
+func TestTheServerJudgesOnlyWhatItHas(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	server.alike, server.bestFirst, server.sure = map[string]float64{"Redis": 0.40}, []string{"Redis"}, "none"
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	judges := func(want bool) {
+		t.Helper()
+		if facts, judged, err := fx.syncer.SearchFacts(t.Context(), "fix_queue", 3, true); err != nil || judged != want || len(facts) != 0 {
+			t.Errorf("found %+v, judged %v, %v; want %v", facts, judged, err, want)
+		}
+	}
+	judges(false)
+	server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-Redis", Name: "IS", Source: "it", Target: "Redis", Fact: "it is Redis"})
+	judges(true)
+	if _, err := fx.graph.UpsertFact(t.Context(), memory.FactInput{Subject: "ledger", Relation: "rounds", Object: "half even"}); err != nil {
+		t.Fatal(err)
+	}
+	judges(false)
+	if err := fx.syncer.SyncNow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	judges(true)
+}
+
 func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
 	t.Parallel()
 	server, url := newShopServer(t)
