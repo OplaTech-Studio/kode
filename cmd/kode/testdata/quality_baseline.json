@@ -133,13 +133,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/agent:CustomAgentsCatalog.scanUserAgents",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/agent:FuzzEvaluateShell",
       "value": 31,
       "reason": "existing debt when the quality gates were added",

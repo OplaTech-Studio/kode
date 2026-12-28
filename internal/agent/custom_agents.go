@@ -634,80 +634,119 @@ func selectBoundedActiveAgents(candidates []CustomAgent, notef func(string, ...a
 	return out
 }
 
+type userAgentScan struct {
+	canonDir string
+	root     *os.Root
+	files    []string
+	guards   []*pathguard.Guard
+	models   config.ModelsConfig
+	notef    func(string, ...any)
+}
+
+func newUserAgentScan(
+	c *CustomAgentsCatalog,
+	guards []*pathguard.Guard,
+	models config.ModelsConfig,
+	notef func(string, ...any),
+) (*userAgentScan, bool) {
+	if strings.TrimSpace(c.opts.Workspace.HomeDir) == "" {
+		return nil, false
+	}
+	rawDir := filepath.Clean(filepath.Join(c.opts.Workspace.HomeDir, "agents"))
+	if _, err := os.Lstat(rawDir); errors.Is(err, fs.ErrNotExist) {
+		return nil, false
+	}
+	canonDir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		notef(userAgentsDirNote, rawDir, err)
+		return nil, false
+	}
+	info, err := os.Stat(canonDir)
+	if err != nil || !info.IsDir() {
+		notef("user agents dir %s skipped: not a directory", rawDir)
+		return nil, false
+	}
+	for _, g := range guards {
+		if loc, locErr := g.Locate(canonDir); locErr != nil || loc.InGitMetadata {
+			notef("user agents dir %s skipped: resolves into git metadata", rawDir)
+			return nil, false
+		}
+	}
+	root, err := os.OpenRoot(canonDir)
+	if err != nil {
+		notef(userAgentsDirNote, rawDir, err)
+		return nil, false
+	}
+	files, err := listAgentMarkdownFiles(root, ".")
+	if err != nil {
+		notef(userAgentsDirNote, rawDir, err)
+		_ = root.Close()
+		return nil, false
+	}
+	return &userAgentScan{
+		canonDir: canonDir,
+		root:     root,
+		files:    files,
+		guards:   guards,
+		models:   models,
+		notef:    notef,
+	}, true
+}
+
+func (s *userAgentScan) close() { _ = s.root.Close() }
+
+func (s *userAgentScan) loadAgent(fname string) (CustomAgent, bool) {
+	absFile := filepath.Join(s.canonDir, fname)
+	resolved, evalErr := filepath.EvalSymlinks(absFile)
+	if evalErr != nil || resolved == s.canonDir || !pathguard.LexicallyWithin(s.canonDir, resolved) {
+		s.notef("user agent %s skipped: symlink resolves outside %s", absFile, s.canonDir)
+		return CustomAgent{}, false
+	}
+	for _, g := range s.guards {
+		if loc, locErr := g.Locate(resolved); locErr != nil || loc.InGitMetadata {
+			resolved = ""
+			break
+		}
+	}
+	if resolved == "" {
+		s.notef("user agent %s skipped: resolves into git metadata", absFile)
+		return CustomAgent{}, false
+	}
+	rawBytes, readErr := readBoundedAgentBytes(s.root, fname)
+	if readErr != nil {
+		s.notef("user agent %s skipped: %v", absFile, readErr)
+		return CustomAgent{}, false
+	}
+	def, warnings, parseErr := ParseCustomAgentMarkdown(string(rawBytes), strings.TrimSuffix(fname, ".md"), s.models)
+	if parseErr != nil {
+		s.notef("user agent %s skipped: %v", absFile, parseErr)
+		return CustomAgent{}, false
+	}
+	for _, w := range warnings {
+		s.notef("user agent %q (%s): %s", def.Name, absFile, w)
+	}
+	return def, true
+}
+
 func (c *CustomAgentsCatalog) scanUserAgents(
 	guards []*pathguard.Guard,
 	models config.ModelsConfig,
 	notef func(string, ...any),
 ) ([]CustomAgent, map[string]CustomAgent) {
 	byName := make(map[string]CustomAgent)
-	if strings.TrimSpace(c.opts.Workspace.HomeDir) == "" {
+	scan, ok := newUserAgentScan(c, guards, models, notef)
+	if !ok {
 		return nil, byName
 	}
-	rawDir := filepath.Clean(filepath.Join(c.opts.Workspace.HomeDir, "agents"))
-	if _, err := os.Lstat(rawDir); errors.Is(err, fs.ErrNotExist) {
-		return nil, byName
-	}
-	canonDir, err := filepath.EvalSymlinks(rawDir)
-	if err != nil {
-		notef(userAgentsDirNote, rawDir, err)
-		return nil, byName
-	}
-	info, err := os.Stat(canonDir)
-	if err != nil || !info.IsDir() {
-		notef("user agents dir %s skipped: not a directory", rawDir)
-		return nil, byName
-	}
-	for _, g := range guards {
-		if loc, locErr := g.Locate(canonDir); locErr != nil || loc.InGitMetadata {
-			notef("user agents dir %s skipped: resolves into git metadata", rawDir)
-			return nil, byName
-		}
-	}
-
-	dirRoot, err := os.OpenRoot(canonDir)
-	if err != nil {
-		notef(userAgentsDirNote, rawDir, err)
-		return nil, byName
-	}
-	defer func() { _ = dirRoot.Close() }()
-
-	files, err := listAgentMarkdownFiles(dirRoot, ".")
-	if err != nil {
-		notef(userAgentsDirNote, rawDir, err)
-		return nil, byName
-	}
+	defer scan.close()
 
 	var out []CustomAgent
-	for _, fname := range files {
-		absFile := filepath.Join(canonDir, fname)
-		resolved, evalErr := filepath.EvalSymlinks(absFile)
-		if evalErr != nil || resolved == canonDir || !pathguard.LexicallyWithin(canonDir, resolved) {
-			notef("user agent %s skipped: symlink resolves outside %s", absFile, canonDir)
+	for _, fname := range scan.files {
+		def, loaded := scan.loadAgent(fname)
+		if !loaded {
 			continue
 		}
-		for _, g := range guards {
-			if loc, locErr := g.Locate(resolved); locErr != nil || loc.InGitMetadata {
-				resolved = ""
-				break
-			}
-		}
-		if resolved == "" {
-			notef("user agent %s skipped: resolves into git metadata", absFile)
-			continue
-		}
-		rawBytes, readErr := readBoundedAgentBytes(dirRoot, fname)
-		if readErr != nil {
-			notef("user agent %s skipped: %v", absFile, readErr)
-			continue
-		}
-		def, warnings, parseErr := ParseCustomAgentMarkdown(string(rawBytes), strings.TrimSuffix(fname, ".md"), models)
-		if parseErr != nil {
-			notef("user agent %s skipped: %v", absFile, parseErr)
-			continue
-		}
-		for _, w := range warnings {
-			notef("user agent %q (%s): %s", def.Name, absFile, w)
-		}
+		absFile := filepath.Join(scan.canonDir, fname)
 		if existing, dup := byName[def.Name]; dup {
 			notef("user agent %q (%s) ignored: already defined by %s", def.Name, absFile, existing.DisplayPath)
 			continue
