@@ -534,6 +534,7 @@ func runsQualifier(inside string) bool {
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
 	_, toTmp := cdsBelow(call, "TMPDIR")
+	toTmp = toTmp || e.paths != nil && e.paths.newDirs[call]
 	if _, stays := cdsBelow(call, "PWD"); toTmp || cdsToTop(call) || stays && e.paths != nil && !e.paths.pwdSet {
 		return "", false
 	}

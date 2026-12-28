@@ -35,7 +35,17 @@ func cdsBelow(call *syntax.CallExpr, name string) (below string, ok bool) {
 	if len(call.Args) != 2 || call.Args[0].Lit() != "cd" {
 		return "", false
 	}
-	parts := call.Args[1].Parts
+	return belowVar(call.Args[1], name)
+}
+
+// isPlain reports whether v is "$name" or "${name}", without anything done to it.
+func isPlain(v *syntax.ParamExp) bool {
+	return v.Param != nil && !v.Excl && !v.Length && v.Index == nil && v.Slice == nil && v.Repl == nil && v.Exp == nil
+}
+
+// belowVar reports whether w is "$name" or a path below it.
+func belowVar(w *syntax.Word, name string) (below string, ok bool) {
+	parts := w.Parts
 	if q, quoted := parts[0].(*syntax.DblQuoted); quoted && len(parts) == 1 {
 		parts = q.Parts
 	}
@@ -43,7 +53,7 @@ func cdsBelow(call *syntax.CallExpr, name string) (below string, ok bool) {
 		return "", false
 	}
 	v, ok := parts[0].(*syntax.ParamExp)
-	if !ok || v.Param == nil || v.Param.Value != name || v.Excl || v.Length || v.Index != nil || v.Slice != nil || v.Repl != nil || v.Exp != nil {
+	if !ok || !isPlain(v) || v.Param.Value != name {
 		return "", false
 	}
 	for _, p := range parts[1:] {
