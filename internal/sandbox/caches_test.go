@@ -114,7 +114,7 @@ func TestGiveModuleHome(t *testing.T) {
 		"cargo": {output: cargoRefused, want: []string{"CARGO_HOME=TMP/cargo"}, links: []string{"cargo/config.toml"}},
 		"playwright": {output: "Error: EACCES: permission denied, mkdir '/home/u/.cache/ms-playwright/chromium-1'",
 			want: []string{"PLAYWRIGHT_BROWSERS_PATH=TMP/ms-playwright"}, links: []string{"ms-playwright/chromium-1"}},
-		"puppeteer": {output: "[Error: EPERM: operation not permitted, mkdir '/Users/u/Library/Caches/puppeteer/chrome']",
+		"puppeteer": {output: "[Error: EPERM: operation not permitted, mkdir '/Users/me/Library/Caches/puppeteer/chrome']",
 			want: []string{"PUPPETEER_CACHE_DIR=TMP/puppeteer"}, links: []string{"puppeteer/chrome/mac-1"}},
 		"hugging face": {output: "OSError: PermissionError at /home/u/.cache/huggingface/hub when downloading a/b",
 			want: []string{"HF_HOME=TMP/huggingface"}, links: []string{"huggingface/hub/models--a--b"}},
