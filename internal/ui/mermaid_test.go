@@ -162,3 +162,32 @@ func TestMermaidThatStaysText(t *testing.T) {
 		t.Errorf("a flowchart in an answer: %q", got)
 	}
 }
+
+// The subgraphs of a neural network are its layers.
+func TestNodesOfAGroupStandSideBySide(t *testing.T) {
+	got := showBlock(t, "mermaid", `flowchart LR
+  subgraph IN[in]
+    x1["x1"]; x2["x2"]
+  end
+  subgraph HID[hidden]
+    h1((h1)); h2((h2))
+  end
+  x1 -->|"w11"| h1; x2 --> h1
+  x1 --> h2`, true, 100)
+	column := func(s string) int {
+		for row := range strings.SplitSeq(got, "\n") {
+			if at := strings.Index(row, s); at >= 0 {
+				return len([]rune(row[:at]))
+			}
+		}
+		return -1
+	}
+	if a, b := column("h1"), column("h2"); a < 0 || a != b {
+		t.Errorf("h1 is in column %d, h2 in %d:\n%s", a, b, got)
+	}
+	// Groups that lead to each other cannot, and are still drawn.
+	got = showBlock(t, "mermaid", "flowchart TD\nsubgraph A\na1; a2\nend\nsubgraph B\nb1\nend\na1 --> b1\nb1 --> a2", true, 100)
+	if !strings.Contains(got, "a2") || strings.Contains(got, "subgraph") {
+		t.Errorf("not drawn:\n%s", got)
+	}
+}

@@ -211,8 +211,11 @@ func (f *flow) statement(line string, group int) error {
 				f.edges = append(f.edges, &e)
 			}
 		}
-		if strings.TrimSpace(rest) == "" {
+		if rest = strings.TrimSpace(rest); rest == "" {
 			return nil
+		}
+		if next, ok := strings.CutPrefix(rest, ";"); ok { // more than one in a line
+			return f.statement(next, group)
 		}
 		text, end := "", ""
 		m := flowLink.Get().FindStringSubmatch(rest)

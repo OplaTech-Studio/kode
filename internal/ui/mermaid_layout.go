@@ -161,7 +161,22 @@ func (l *flowLayout) rank() {
 		n.layer = 0
 	}
 	slices.Reverse(order)
-	for range len(order) { // back edges run the other way, so once is not always enough
+	l.lower(nil)
+	before := make([]int, len(l.nodes))
+	for i, n := range l.nodes {
+		before[i] = n.layer
+	}
+	if !l.lower(l.level()) { // two groups each want to be below the other
+		for i, n := range l.nodes {
+			n.layer = before[i]
+		}
+	}
+}
+
+// lower moves nodes down until each is below those that lead to it and all of a row are in
+// one layer. It reports whether that came to an end.
+func (l *flowLayout) lower(rows [][]*flowNode) bool {
+	for range len(l.nodes) + 1 { // back edges run the other way, so once is not always enough
 		moved := false
 		for _, e := range l.edges {
 			a, b := e.ends()
@@ -169,10 +184,38 @@ func (l *flowLayout) rank() {
 				b.layer, moved = a.layer+gap, true
 			}
 		}
+		for _, row := range rows {
+			lowest := 0
+			for _, n := range row {
+				lowest = max(lowest, n.layer)
+			}
+			for _, n := range row {
+				moved = moved || n.layer != lowest
+				n.layer = lowest
+			}
+		}
 		if !moved {
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// level are the subgraphs without a link inside, such as the layers of a neural network:
+// their nodes stand side by side.
+func (l *flowLayout) level() [][]*flowNode {
+	rows := make([][]*flowNode, len(l.groups)+1)
+	for _, n := range l.nodes {
+		if n.group > 0 {
+			rows[n.group] = append(rows[n.group], n)
+		}
+	}
+	for _, e := range l.edges {
+		if e.from.group == e.to.group {
+			rows[e.from.group] = nil
+		}
+	}
+	return rows
 }
 
 // ends are the nodes of e in the order of the layers.
