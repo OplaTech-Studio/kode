@@ -3,6 +3,8 @@ package memory
 import (
 	"slices"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -17,7 +19,7 @@ const (
 
 // blockRule redacts what a header line opens: the lines indented beyond it.
 type blockRule struct {
-	header   *lazyRegexp // group 1 is the indent the block is deeper than
+	header   *textutil.LazyRegexp // group 1 is the indent the block is deeper than
 	items    []func(line string) string
 	atHeader bool // list items may sit at the header's indent
 	text     bool // the block is one string, with no headers inside it
@@ -43,81 +45,81 @@ var blockRules = []blockRule{
 	// password: | and the lines of the block.
 	{header: blockHeaderRe, items: []func(string) string{redactWholeLine}, text: true},
 	// secrets = {, apiTokens := map[string]string{ and the entries inside.
-	{header: lazily(bracketName + secretsName + bracketOpens),
+	{header: textutil.Lazily(bracketName + secretsName + bracketOpens),
 		items: []func(string) string{redactStringLine, redactMapEntry}},
 	// API_TOKEN = [, SECRET_KEY = (, and the strings inside. A singular name
 	// can be a form field, whose other settings stay.
-	{header: lazily(bracketName + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + bracketOpens),
+	{header: textutil.Lazily(bracketName + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + bracketOpens),
 		items: []func(string) string{redactStringLine}},
 	// passwords: and the list or map below it. A plain "secrets:" lists names.
-	{header: lazily(`(?i)` + yamlKey + `(?:(?:passw(?:or)?d|passphrase|pwd|` + qualifiedToken +
+	{header: textutil.Lazily(`(?i)` + yamlKey + `(?:(?:passw(?:or)?d|passphrase|pwd|` + qualifiedToken +
 		`|(?:api|secret|access|private|signing|encryption|master|license|client|shared|storage)[_.-]?key)s|(?:passw(?:or)?d|token)[_.-]?list)` +
 		mappingHeader),
 		items: []func(string) string{redactListItem, redactMapEntry}, atHeader: true},
 	// secrets: and the entries of its map.
-	{header: lazily(`(?i)` + yamlKey + secretsName + mappingHeader),
+	{header: textutil.Lazily(`(?i)` + yamlKey + secretsName + mappingHeader),
 		items: []func(string) string{redactDefault, redactMapEntry}},
 	// DBPassword: with its Type and Default, as CloudFormation writes it.
-	{header: lazily(`(?i)` + yamlKey + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + mappingHeader),
+	{header: textutil.Lazily(`(?i)` + yamlKey + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + mappingHeader),
 		items: []func(string) string{redactDefault}},
 }
 
 var (
 	// flowRe matches a list or map of secrets written on one line; group 2 is
 	// what is between its brackets.
-	flowRe = lazily(`(?i)((?:` + secretsPlural + `|` + secretKeyName + `|` + qualifiedToken + `)["']?[ \t]*[:=][ \t]*[\[{])([^\[\]{}\n]*)([\]}])`)
+	flowRe = textutil.Lazily(`(?i)((?:` + secretsPlural + `|` + secretKeyName + `|` + qualifiedToken + `)["']?[ \t]*[:=][ \t]*[\[{])([^\[\]{}\n]*)([\]}])`)
 	// flowOpenings are how every match of flowRe opens, squeezed as for
 	// gatedRe.
 	flowOpenings = []string{":[", ":{", "=[", "={"}
 	// flowItemRe splits an item of flowRe into its key, value and the space
 	// after it.
-	flowItemRe = lazily(`^([ \t]*(?:["']?([A-Za-z0-9_.-]+)["']?[ \t]*[:=][ \t]*)?)(.*?)([ \t]*)$`)
+	flowItemRe = textutil.Lazily(`^([ \t]*(?:["']?([A-Za-z0-9_.-]+)["']?[ \t]*[:=][ \t]*)?)(.*?)([ \t]*)$`)
 	// tripleQuoteRe matches password = """; group 1 is the closing quotes.
-	tripleQuoteRe = lazily(`(?i)(?:` + secretKeyName + `|` + qualifiedToken + `|credentials?)s?["']?[ \t]*(?::[^=\n]*)?=[ \t]*[rbfu]{0,2}("""|''')`)
+	tripleQuoteRe = textutil.Lazily(`(?i)(?:` + secretKeyName + `|` + qualifiedToken + `|credentials?)s?["']?[ \t]*(?::[^=\n]*)?=[ \t]*[rbfu]{0,2}("""|''')`)
 
 	// heredocRe matches password = <<EOT; group 1 is the closing word, which
 	// a placeholder such as <<YOUR_KEY>> or << parameters.key >> does not end.
-	heredocRe = lazily(`(?i)` + secretWord + `["']?[ \t]*=[ \t]*<<[-~]?[ \t]*["']?([a-z_][a-z0-9_]*)["']?[ \t\r]*(?:[;)#,|].*)?$`)
+	heredocRe = textutil.Lazily(`(?i)` + secretWord + `["']?[ \t]*=[ \t]*<<[-~]?[ \t]*["']?([a-z_][a-z0-9_]*)["']?[ \t\r]*(?:[;)#,|].*)?$`)
 
-	stringLineRe = lazily("^([ \\t]*[\"'`])([^\"'`\\n]*)([\"'`][ \\t]*,?[ \\t]*(?:[\\])}]+[;,]?)?[ \\t]*(?://.*|#.*)?)$")
-	listItemRe   = lazily(`^([ \t]*-[ \t]+["']?)([^\s"'\[\]{}#&*!<|>:]+)(["']?[ \t]*(?:#.*)?)$`)
-	defaultRe    = lazily(`^([ \t]*[Dd]efault[ \t]*:[ \t]*)[^\s#|>].*$`)
+	stringLineRe = textutil.Lazily("^([ \\t]*[\"'`])([^\"'`\\n]*)([\"'`][ \\t]*,?[ \\t]*(?:[\\])}]+[;,]?)?[ \\t]*(?://.*|#.*)?)$")
+	listItemRe   = textutil.Lazily(`^([ \t]*-[ \t]+["']?)([^\s"'\[\]{}#&*!<|>:]+)(["']?[ \t]*(?:#.*)?)$`)
+	defaultRe    = textutil.Lazily(`^([ \t]*[Dd]efault[ \t]*:[ \t]*)[^\s#|>].*$`)
 	// mapEntryRe matches key: value, key = value and 'key' => value; group 2
 	// is the key and group 3 the value.
-	mapEntryRe = lazily("(?i)^([ \\t]*(?:-[ \\t]+)?[\"'`]?([a-z0-9_.-]+)[\"'`]?[ \\t]*(?::|=>|=)[ \\t]*)(" +
+	mapEntryRe = textutil.Lazily("(?i)^([ \\t]*(?:-[ \\t]+)?[\"'`]?([a-z0-9_.-]+)[\"'`]?[ \\t]*(?::|=>|=)[ \\t]*)(" +
 		quoted + "|" + bare + ")([ \\t\\r]*[,;]?[ \\t\\r]*(?://.*|#.*)?)$")
 	// describingKeyRe names an entry that says where a secret is or how it is
 	// handled, not what it is.
-	describingKeyRe = lazily(`(?i)(?:name|file|path|dir|directory|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
+	describingKeyRe = textutil.Lazily(`(?i)(?:name|file|path|dir|directory|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
 		`url|uri|endpoint|region|format|encoding|mode|source|target|id|pattern|ttl|expir(?:y|es|ation)|expires[_-]?(?:in|at)|` +
 		`lifetime|length|algorithm|alg|mechanism|rotation|timeout|interval|age|label|description|title|placeholder|autocomplete|` +
 		`hint|example)$`)
 	// shortNumberRe matches a number too short to be a secret: a port, a mode
 	// or a count.
-	shortNumberRe = lazily(`^[0-9]{1,5}$`)
+	shortNumberRe = textutil.Lazily(`^[0-9]{1,5}$`)
 	// referenceRe matches an unquoted value that reads it from elsewhere: a
 	// variable, a template or a name or call in code.
-	referenceRe = lazily(`(?i)^(?:\$|\{\{|~$|arn:|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
+	referenceRe = textutil.Lazily(`(?i)^(?:\$|\{\{|~$|arn:|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
 
 	// A Kubernetes Secret holds nothing but secrets under data and stringData,
 	// which sit in the column of its "kind", in YAML, JSON or a List.
-	secretKindRe = lazily(`(?m)^([ \t]*(?:-[ \t]+)?)["']?kind["']?[ \t]*:[ \t]*["']?Secret["']?[ \t\r]*,?[ \t\r]*$`)
-	secretDataRe = lazily(`^([ \t]*(?:-[ \t]+)?)["']?(?:data|stringData)["']?[ \t]*:[ \t]*\{?[ \t\r]*(?:#.*)?$`)
-	secretPairRe = lazily(`^([ \t]*["']?[A-Za-z0-9_./-]+["']?[ \t]*:[ \t]*)(.*)$`)
-	documentRe   = lazily(`(?m)^---`)
+	secretKindRe = textutil.Lazily(`(?m)^([ \t]*(?:-[ \t]+)?)["']?kind["']?[ \t]*:[ \t]*["']?Secret["']?[ \t\r]*,?[ \t\r]*$`)
+	secretDataRe = textutil.Lazily(`^([ \t]*(?:-[ \t]+)?)["']?(?:data|stringData)["']?[ \t]*:[ \t]*\{?[ \t\r]*(?:#.*)?$`)
+	secretPairRe = textutil.Lazily(`^([ \t]*["']?[A-Za-z0-9_./-]+["']?[ \t]*:[ \t]*)(.*)$`)
+	documentRe   = textutil.Lazily(`(?m)^---`)
 
 	// <string name="api_key">value</string>, and <key>ApiSecret</key> with its
 	// <string> below; group 1 stays.
-	markupSecretRes = []*lazyRegexp{
-		lazily(`(?i)(<[a-z][a-z0-9-]*[ \t][^<>\n]*(?:name|key)=["'][a-z0-9_.-]*?` + secretWord + `["'][^<>\n]*>)([^<\n]+)`),
-		lazily(`(?i)(<key>[^<\n]*?` + secretWord + `</key>\s*<string>)([^<\n]+)`),
+	markupSecretRes = []*textutil.LazyRegexp{
+		textutil.Lazily(`(?i)(<[a-z][a-z0-9-]*[ \t][^<>\n]*(?:name|key)=["'][a-z0-9_.-]*?` + secretWord + `["'][^<>\n]*>)([^<\n]+)`),
+		textutil.Lazily(`(?i)(<key>[^<\n]*?` + secretWord + `</key>\s*<string>)([^<\n]+)`),
 	}
 )
 
 // looksSecret tells a value from a label such as "Password" or a name such as
 // DATABASE_URL: it has no space and holds what neither does.
 func looksSecret(v string) bool {
-	return !strings.ContainsAny(v, " \t") && secretShapeRe.get().MatchString(v)
+	return !strings.ContainsAny(v, " \t") && secretShapeRe.Get().MatchString(v)
 }
 
 func redactWholeLine(line string) string {
@@ -125,8 +127,8 @@ func redactWholeLine(line string) string {
 }
 
 // redactShaped redacts group 2 of re in line when it looks like a secret.
-func redactShaped(re *lazyRegexp, line string) string {
-	m := re.get().FindStringSubmatch(line)
+func redactShaped(re *textutil.LazyRegexp, line string) string {
+	m := re.Get().FindStringSubmatch(line)
 	if m == nil || !looksSecret(m[2]) {
 		return line
 	}
@@ -139,7 +141,7 @@ func redactListItem(line string) string { return redactShaped(listItemRe, line) 
 
 // redactMapEntry redacts the value of an entry of a map of secrets.
 func redactMapEntry(line string) string {
-	m := mapEntryRe.get().FindStringSubmatch(line)
+	m := mapEntryRe.Get().FindStringSubmatch(line)
 	if m == nil || !secretEntry(m[2], m[3]) {
 		return line
 	}
@@ -150,8 +152,8 @@ func redactMapEntry(line string) string {
 // with the key "", holds a secret.
 func secretEntry(key, raw string) bool {
 	value := strings.Trim(raw, "\"'`")
-	return !describingKeyRe.get().MatchString(key) && looksSecret(value) && !shortNumberRe.get().MatchString(value) && !describes(value) &&
-		(value != raw || !referenceRe.get().MatchString(value))
+	return !describingKeyRe.Get().MatchString(key) && looksSecret(value) && !shortNumberRe.Get().MatchString(value) && !describes(value) &&
+		(value != raw || !referenceRe.Get().MatchString(value))
 }
 
 // redactFlow redacts the secrets of lists and maps written on one line.
@@ -159,11 +161,11 @@ func redactFlow(s string) string {
 	if !containsAny(squeezer.Replace(strings.ToLower(s)), flowOpenings) {
 		return s
 	}
-	return flowRe.get().ReplaceAllStringFunc(s, func(match string) string {
-		m := flowRe.get().FindStringSubmatch(match)
+	return flowRe.Get().ReplaceAllStringFunc(s, func(match string) string {
+		m := flowRe.Get().FindStringSubmatch(match)
 		items := strings.Split(m[2], ",")
 		for i, item := range items {
-			if p := flowItemRe.get().FindStringSubmatch(item); p != nil && secretEntry(p[2], p[3]) {
+			if p := flowItemRe.Get().FindStringSubmatch(item); p != nil && secretEntry(p[2], p[3]) {
 				items[i] = p[1] + redacted + p[4]
 			}
 		}
@@ -172,11 +174,11 @@ func redactFlow(s string) string {
 }
 
 func redactDefault(line string) string {
-	return defaultRe.get().ReplaceAllString(line, "${1}"+redacted)
+	return defaultRe.Get().ReplaceAllString(line, "${1}"+redacted)
 }
 
 func redactSecretData(line string) string {
-	m := secretPairRe.get().FindStringSubmatch(line)
+	m := secretPairRe.Get().FindStringSubmatch(line)
 	switch {
 	case m == nil: // a line of a block value
 		return redactWholeLine(line)
@@ -189,13 +191,13 @@ func redactSecretData(line string) string {
 // secretColumns gives, for each line of s, the columns at which its YAML
 // document says "kind: Secret".
 func secretColumns(s string) [][]int {
-	if !strings.Contains(s, "Secret") || !secretKindRe.get().MatchString(s) {
+	if !strings.Contains(s, "Secret") || !secretKindRe.Get().MatchString(s) {
 		return nil
 	}
 	var lines [][]int
-	for i, doc := range documentRe.get().Split(s, -1) {
+	for i, doc := range documentRe.Get().Split(s, -1) {
 		var columns []int
-		for _, m := range secretKindRe.get().FindAllStringSubmatch(doc, -1) {
+		for _, m := range secretKindRe.Get().FindAllStringSubmatch(doc, -1) {
 			columns = append(columns, len(m[1]))
 		}
 		n := strings.Count(doc, "\n")
@@ -212,7 +214,7 @@ func secretColumns(s string) [][]int {
 // openBlock returns the rule whose block line opens, and that block's indent.
 func openBlock(line string, secretAt [][]int, i int) (*blockRule, int) {
 	if i < len(secretAt) {
-		if m := secretDataRe.get().FindStringSubmatch(line); m != nil && slices.Contains(secretAt[i], len(m[1])) {
+		if m := secretDataRe.Get().FindStringSubmatch(line); m != nil && slices.Contains(secretAt[i], len(m[1])) {
 			return &blockRule{items: []func(string) string{redactSecretData}}, len(m[1])
 		}
 	}
@@ -220,7 +222,7 @@ func openBlock(line string, secretAt [][]int, i int) (*blockRule, int) {
 		return nil, 0
 	}
 	for i := range blockRules {
-		if m := blockRules[i].header.get().FindStringSubmatch(line); m != nil {
+		if m := blockRules[i].header.Get().FindStringSubmatch(line); m != nil {
 			return &blockRules[i], len(m[1])
 		}
 	}
@@ -257,11 +259,11 @@ func textOpens(line string, below []string) (kept, until string) {
 	if !containsAny(line, textMarks) || !namesSecret(line) {
 		return line, ""
 	}
-	if m := heredocRe.get().FindStringSubmatch(line); m != nil &&
+	if m := heredocRe.Get().FindStringSubmatch(line); m != nil &&
 		slices.ContainsFunc(below, func(l string) bool { return strings.TrimSpace(l) == m[1] }) {
 		return line, m[1]
 	}
-	m := tripleQuoteRe.get().FindStringSubmatchIndex(line)
+	m := tripleQuoteRe.Get().FindStringSubmatchIndex(line)
 	if m == nil {
 		return line, ""
 	}
@@ -340,8 +342,8 @@ func redactMarkup(s string) string {
 		return s
 	}
 	for _, re := range markupSecretRes {
-		s = re.get().ReplaceAllStringFunc(s, func(match string) string {
-			m := re.get().FindStringSubmatch(match)
+		s = re.Get().ReplaceAllStringFunc(s, func(match string) string {
+			m := re.Get().FindStringSubmatch(match)
 			if !looksSecret(m[2]) {
 				return match
 			}
@@ -355,21 +357,21 @@ func redactMarkup(s string) string {
 // connection strings and READMEs give with no name=value around them; group 1
 // stays. A variable or placeholder stays too.
 var commandSecretRes = []gatedRe{
-	{[]string{"requirepass", "masterauth"}, lazily(`(?m)((?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)(?:[ \t]+|=)["']?)[^\s"'$<{][^\s"']*`)},
-	{[]string{"dockerlogin"}, lazily(`(docker[ \t]+login\b[^\n]*?[ \t](?:-p|--password)(?:[ \t]+|=)["']?)[^\s"'$<{-][^\s"']*`)},
+	{[]string{"requirepass", "masterauth"}, textutil.Lazily(`(?m)((?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)(?:[ \t]+|=)["']?)[^\s"'$<{][^\s"']*`)},
+	{[]string{"dockerlogin"}, textutil.Lazily(`(docker[ \t]+login\b[^\n]*?[ \t](?:-p|--password)(?:[ \t]+|=)["']?)[^\s"'$<{-][^\s"']*`)},
 	// curl -u user:password, also after a line continuation.
-	{[]string{"curl"}, lazily(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`)},
-	{[]string{"sshpass"}, lazily(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`)},
-	{[]string{"mysql", "mariadb"}, lazily(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?[ \t]-p["']?)[^\s"'$<{][^\s"']*`)},
+	{[]string{"curl"}, textutil.Lazily(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`)},
+	{[]string{"sshpass"}, textutil.Lazily(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`)},
+	{[]string{"mysql", "mariadb"}, textutil.Lazily(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?[ \t]-p["']?)[^\s"'$<{][^\s"']*`)},
 	// SQL: IDENTIFIED BY, in capitals or after CREATE, ALTER or GRANT, as
 	// prose says "identified by" too.
-	{[]string{"identified"}, lazily(`((?:\bIDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY|(?i:\b(?:create|alter|grant)\b[^\n]*?\bidentified(?:[ \t]+with[ \t]+\S+)?[ \t]+by))[ \t]+)` +
+	{[]string{"identified"}, textutil.Lazily(`((?:\bIDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY|(?i:\b(?:create|alter|grant)\b[^\n]*?\bidentified(?:[ \t]+with[ \t]+\S+)?[ \t]+by))[ \t]+)` +
 		`(?:'[^'\n%$<{][^'\n]*'|"[^"\n%$<{][^"\n]*")`)},
 	// user:password@tcp(host), as the Go MySQL driver writes it.
-	{[]string{"@tcp(", "@udp(", "@unix("}, lazily("([A-Za-z0-9_.-]+:)(?:[^\\s\"'`%$<{/]|/[^\\s\"'`/])[^\\s\"'`]*(@(?:tcp|udp|unix)\\()")},
-	{[]string{"auth("}, lazily("(?i)(\\b(?:set|http)?basic_?auth\\([^,\n]*,[ \t]*)(?:\"[^\"\n]+\"|'[^'\n]+')")},
+	{[]string{"@tcp(", "@udp(", "@unix("}, textutil.Lazily("([A-Za-z0-9_.-]+:)(?:[^\\s\"'`%$<{/]|/[^\\s\"'`/])[^\\s\"'`]*(@(?:tcp|udp|unix)\\()")},
+	{[]string{"auth("}, textutil.Lazily("(?i)(\\b(?:set|http)?basic_?auth\\([^,\n]*,[ \t]*)(?:\"[^\"\n]+\"|'[^'\n]+')")},
 	// - **Password**: value
-	{[]string{"**"}, lazily("(?im)^([ \t]*(?:[-*+][ \t]+)?\\*\\*[^*\n]*(?:" + secretWord + "|(?:api|access|secret)[ \t]key)[^*\n]*(?::\\*\\*|\\*\\*[ \t]*:)[ \t]*)" +
+	{[]string{"**"}, textutil.Lazily("(?im)^([ \t]*(?:[-*+][ \t]+)?\\*\\*[^*\n]*(?:" + secretWord + "|(?:api|access|secret)[ \t]key)[^*\n]*(?::\\*\\*|\\*\\*[ \t]*:)[ \t]*)" +
 		"(?:`[^`\n]+`|\"[^\"\n]+\"|[^\\s\"'`*\\[<(]\\S*)([ \t]*(?:\\([^)\n]*\\))?[ \t\r]*$)")},
 }
 

@@ -3,9 +3,10 @@ package ui
 import (
 	"cmp"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Models answer with Mermaid when they are asked for a diagram. kode draws the
@@ -101,13 +102,13 @@ func drawMermaid(lines []string, st Styles, width int) ([]string, error) {
 	return nil, errMermaid
 }
 
-var pieSlice = regexp.MustCompile(`^"([^"]*)"\s*:\s*([\d.]+)$`)
+var pieSlice = textutil.Lazily(`^"([^"]*)"\s*:\s*([\d.]+)$`)
 
 // drawPie shows a pie as bars, which are easier to compare.
 func drawPie(body []string, st Styles, width int) ([]string, error) {
 	c := &chart{}
 	for i, line := range body {
-		if m := pieSlice.FindStringSubmatch(line); m != nil {
+		if m := pieSlice.Get().FindStringSubmatch(line); m != nil {
 			if err := c.addRow(plainLabel(m[1]), m[2]); err != nil {
 				return nil, err
 			}
@@ -137,16 +138,16 @@ func (f *flow) node(id string) *flowNode {
 }
 
 var (
-	flowID = regexp.MustCompile(`^\s*([\pL\pN_][\pL\pN_.]*(?:-[\pL\pN_.]+)*)`)
+	flowID = textutil.Lazily(`^\s*([\pL\pN_][\pL\pN_.]*(?:-[\pL\pN_.]+)*)`)
 	// A link with its text behind it, and one with its text inside.
-	flowLink  = regexp.MustCompile(`^\s*(<)?(-{3,}|-{2,}[>ox]|={3,}|={2,}[>ox]|-\.+-[>ox]?)(?:\|([^|]*)\|)?`)
-	flowTexed = regexp.MustCompile(`^\s*(<)?(--|==|-\.)\s*([^-=.>\s].*?)\s*(-{2,}>|-{3,}|={2,}>|={3,}|\.+->?)`)
-	flowClass = regexp.MustCompile(`^:::[\w-]+`)
-	flowBreak = regexp.MustCompile(`(?i)<br\s*/?>|\\n`)
-	flowTag   = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+	flowLink  = textutil.Lazily(`^\s*(<)?(-{3,}|-{2,}[>ox]|={3,}|={2,}[>ox]|-\.+-[>ox]?)(?:\|([^|]*)\|)?`)
+	flowTexed = textutil.Lazily(`^\s*(<)?(--|==|-\.)\s*([^-=.>\s].*?)\s*(-{2,}>|-{3,}|={2,}>|={3,}|\.+->?)`)
+	flowClass = textutil.Lazily(`^:::[\w-]+`)
+	flowBreak = textutil.Lazily(`(?i)<br\s*/?>|\\n`)
+	flowTag   = textutil.Lazily(`</?[a-zA-Z][^<>]*>`)
 	// Lines that only change the looks.
-	flowLooks = regexp.MustCompile(`^(classDef|class|style|linkStyle|click|direction|accTitle|accDescr)\b`)
-	flowGroup = regexp.MustCompile(`^subgraph\s+(.*)$`)
+	flowLooks = textutil.Lazily(`^(classDef|class|style|linkStyle|click|direction|accTitle|accDescr)\b`)
+	flowGroup = textutil.Lazily(`^subgraph\s+(.*)$`)
 )
 
 // flowShapes are the brackets around the text of a node, the longer ones first.
@@ -163,8 +164,8 @@ func parseFlow(lines []string) (*flow, error) {
 	var open []int // the subgraphs that the line is in
 	for _, line := range lines {
 		line = strings.TrimRight(line, "; ")
-		switch m := flowGroup.FindStringSubmatch(line); {
-		case flowLooks.MatchString(line):
+		switch m := flowGroup.Get().FindStringSubmatch(line); {
+		case flowLooks.Get().MatchString(line):
 		case m != nil:
 			name := m[1]
 			if at := strings.IndexByte(name, '['); at >= 0 {
@@ -214,10 +215,10 @@ func (f *flow) statement(line string, group int) error {
 			return nil
 		}
 		text, end := "", ""
-		m := flowLink.FindStringSubmatch(rest)
+		m := flowLink.Get().FindStringSubmatch(rest)
 		if m != nil {
 			text, end = m[3], m[2]
-		} else if m = flowTexed.FindStringSubmatch(rest); m != nil {
+		} else if m = flowTexed.Get().FindStringSubmatch(rest); m != nil {
 			text, end = m[3], m[4]
 		} else {
 			return errMermaid
@@ -232,7 +233,7 @@ func (f *flow) statement(line string, group int) error {
 
 func (f *flow) nodeList(line string, group int) (nodes []*flowNode, rest string, err error) {
 	for {
-		m := flowID.FindStringSubmatch(line)
+		m := flowID.Get().FindStringSubmatch(line)
 		if m == nil {
 			return nil, "", errMermaid
 		}
@@ -254,7 +255,7 @@ func (f *flow) nodeList(line string, group int) (nodes []*flowNode, rest string,
 			line = inner[end+len(s.shut):]
 			break
 		}
-		line = strings.TrimPrefix(line, flowClass.FindString(line))
+		line = strings.TrimPrefix(line, flowClass.Get().FindString(line))
 		nodes = append(nodes, n)
 		next, ok := strings.CutPrefix(strings.TrimLeft(line, " "), "&")
 		if !ok {
@@ -284,7 +285,7 @@ func textEnd(s, shut string) int {
 // plainLabel is a label without its quotes and tags, a line break for each <br>.
 func plainLabel(s string) string {
 	s = strings.Trim(strings.TrimSpace(s), `"`)
-	s = flowTag.ReplaceAllString(flowBreak.ReplaceAllString(s, "\n"), "")
+	s = flowTag.Get().ReplaceAllString(flowBreak.Get().ReplaceAllString(s, "\n"), "")
 	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`, "#quot;", `"`, "**", "", "`", "").Replace(s)
 	var out []string
 	for part := range strings.SplitSeq(s, "\n") {
@@ -294,11 +295,11 @@ func plainLabel(s string) string {
 }
 
 var (
-	stateLink = regexp.MustCompile(`^(\[\*\]|[\pL\pN_.-]+?)\s*-->\s*(\[\*\]|[\pL\pN_.-]+)\s*(?::\s*(.*))?$`)
-	stateName = regexp.MustCompile(`^state\s+"([^"]*)"\s+as\s+([\pL\pN_.-]+)$`)
-	stateKind = regexp.MustCompile(`^state\s+([\pL\pN_.-]+)\s+<<(choice|fork|join)>>$`)
-	stateText = regexp.MustCompile(`^([\pL\pN_.-]+)\s*:\s*(.+)$`)
-	stateOpen = regexp.MustCompile(`^state\s+(?:"([^"]*)"\s+as\s+)?([\pL\pN_.-]+)\s*\{$`)
+	stateLink = textutil.Lazily(`^(\[\*\]|[\pL\pN_.-]+?)\s*-->\s*(\[\*\]|[\pL\pN_.-]+)\s*(?::\s*(.*))?$`)
+	stateName = textutil.Lazily(`^state\s+"([^"]*)"\s+as\s+([\pL\pN_.-]+)$`)
+	stateKind = textutil.Lazily(`^state\s+([\pL\pN_.-]+)\s+<<(choice|fork|join)>>$`)
+	stateText = textutil.Lazily(`^([\pL\pN_.-]+)\s*:\s*(.+)$`)
+	stateOpen = textutil.Lazily(`^state\s+(?:"([^"]*)"\s+as\s+)?([\pL\pN_.-]+)\s*\{$`)
 )
 
 func parseStates(lines []string) (*flow, error) {
@@ -325,20 +326,20 @@ func parseStates(lines []string) (*flow, error) {
 	}
 	for _, line := range lines {
 		line = strings.TrimRight(line, "; ")
-		if m := stateLink.FindStringSubmatch(line); m != nil {
+		if m := stateLink.Get().FindStringSubmatch(line); m != nil {
 			f.edges = append(f.edges, &flowEdge{from: state(m[1], "start"), to: state(m[2], "end"), label: plainLabel(m[3]), head: true})
-		} else if m := stateName.FindStringSubmatch(line); m != nil {
+		} else if m := stateName.Get().FindStringSubmatch(line); m != nil {
 			state(m[2], "").text = plainLabel(m[1])
-		} else if m := stateKind.FindStringSubmatch(line); m != nil {
+		} else if m := stateKind.Get().FindStringSubmatch(line); m != nil {
 			state(m[1], "").shape = flowChoice
-		} else if m := stateOpen.FindStringSubmatch(line); m != nil {
+		} else if m := stateOpen.Get().FindStringSubmatch(line); m != nil {
 			f.groups = append(f.groups, plainLabel(cmp.Or(m[1], m[2])))
 			open = append(open, len(f.groups))
-		} else if m := stateText.FindStringSubmatch(line); m != nil {
+		} else if m := stateText.Get().FindStringSubmatch(line); m != nil {
 			state(m[1], "").text = plainLabel(m[2])
 		} else if line == "}" && len(open) > 0 {
 			open = open[:len(open)-1]
-		} else if !flowLooks.MatchString(line) && !strings.HasPrefix(line, "note ") && line != "end note" && line != "--" {
+		} else if !flowLooks.Get().MatchString(line) && !strings.HasPrefix(line, "note ") && line != "end note" && line != "--" {
 			return nil, errMermaid
 		}
 	}

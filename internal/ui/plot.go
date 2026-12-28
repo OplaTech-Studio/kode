@@ -3,10 +3,11 @@ package ui
 import (
 	"errors"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // A ```plot3d block is drawn as a picture. The model writes what to draw:
@@ -111,14 +112,14 @@ func parsePlot(lines []string) (*plot, error) {
 }
 
 // moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2.
-var moreDefs = regexp.MustCompile(`[,;]\s*[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=`)
+var moreDefs = textutil.Lazily(`[,;]\s*[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=`)
 
 // splitDefs gives each definition a line of its own.
 func splitDefs(lines []string) []string {
 	var out []string
 	for _, line := range lines {
 		from := 0
-		for _, at := range moreDefs.FindAllStringIndex(line, -1) {
+		for _, at := range moreDefs.Get().FindAllStringIndex(line, -1) {
 			out = append(out, line[from:at[0]])
 			from = at[0] + 1
 		}

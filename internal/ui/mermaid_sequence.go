@@ -1,12 +1,13 @@
 package ui
 
 import (
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // sequence is a sequence diagram: who takes part, and what happens in order.
@@ -33,11 +34,11 @@ type sequenceEvent struct {
 }
 
 var (
-	sequenceSays  = regexp.MustCompile(`^([^:]+?)\s*(<<)?(--?)(>>|>|x|\))\s*[+-]?\s*([^:]+?)\s*(?::\s*(.*))?$`)
-	sequenceWho   = regexp.MustCompile(`^(?:create\s+)?(?:participant|actor)\s+(\S.*?)(?:\s+as\s+(.+))?$`)
-	sequenceNotes = regexp.MustCompile(`(?i)^note\s+(?:over|left of|right of)\s+([^:,]+?)\s*(?:,\s*([^:]+?)\s*)?:\s*(.*)$`)
-	sequencePart  = regexp.MustCompile(`^(loop|alt|else|opt|par|and|critical|option|break|rect)\b\s*(.*)$`)
-	sequenceSkip  = regexp.MustCompile(`^(activate|deactivate|destroy|title|links?|acc\w+)\b`)
+	sequenceSays  = textutil.Lazily(`^([^:]+?)\s*(<<)?(--?)(>>|>|x|\))\s*[+-]?\s*([^:]+?)\s*(?::\s*(.*))?$`)
+	sequenceWho   = textutil.Lazily(`^(?:create\s+)?(?:participant|actor)\s+(\S.*?)(?:\s+as\s+(.+))?$`)
+	sequenceNotes = textutil.Lazily(`(?i)^note\s+(?:over|left of|right of)\s+([^:,]+?)\s*(?:,\s*([^:]+?)\s*)?:\s*(.*)$`)
+	sequencePart  = textutil.Lazily(`^(loop|alt|else|opt|par|and|critical|option|break|rect)\b\s*(.*)$`)
+	sequenceSkip  = textutil.Lazily(`^(activate|deactivate|destroy|title|links?|acc\w+)\b`)
 )
 
 func (s *sequence) person(id string) int {
@@ -71,13 +72,13 @@ func parseSequence(lines []string) (*sequence, error) {
 
 // read takes one line, and reports false when it does not know it.
 func (s *sequence) read(line string) bool {
-	if m := sequenceWho.FindStringSubmatch(line); m != nil {
+	if m := sequenceWho.Get().FindStringSubmatch(line); m != nil {
 		if i := s.person(m[1]); m[2] != "" {
 			s.names[i] = plainLabel(m[2])
 		}
 		return true
 	}
-	if m := sequenceNotes.FindStringSubmatch(line); m != nil {
+	if m := sequenceNotes.Get().FindStringSubmatch(line); m != nil {
 		e := sequenceEvent{kind: sequenceNote, from: s.person(m[1]), text: plainLabel(m[3])}
 		if e.to = e.from; m[2] != "" {
 			e.to = s.person(m[2])
@@ -85,7 +86,7 @@ func (s *sequence) read(line string) bool {
 		s.events = append(s.events, e)
 		return true
 	}
-	if m := sequencePart.FindStringSubmatch(line); m != nil || strings.HasPrefix(line, "box") || line == "end" {
+	if m := sequencePart.Get().FindStringSubmatch(line); m != nil || strings.HasPrefix(line, "box") || line == "end" {
 		s.part(line, m)
 		return true
 	}
@@ -93,10 +94,10 @@ func (s *sequence) read(line string) bool {
 		s.numbered = true
 		return true
 	}
-	if sequenceSkip.MatchString(line) {
+	if sequenceSkip.Get().MatchString(line) {
 		return true
 	}
-	m := sequenceSays.FindStringSubmatch(line)
+	m := sequenceSays.Get().FindStringSubmatch(line)
 	if m == nil {
 		return false
 	}
