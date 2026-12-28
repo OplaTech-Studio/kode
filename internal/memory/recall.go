@@ -90,14 +90,15 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 // none for sure.
 func (t *memorySearchTool) fewFacts(ctx, server context.Context) (few []FactRecord, empty bool) {
 	all, err := t.opts.Engine.Search(ctx, "", recallLimit+1)
+	settled := true
 	if rs := t.opts.remoteSync(); err == nil && len(all) == 0 && rs != nil {
-		rs.Settle(server)
+		settled = rs.Settle(server)
 		all, err = t.opts.Engine.Search(ctx, "", recallLimit+1)
 	}
 	if err != nil || len(all) > recallLimit {
 		return nil, false
 	}
-	return all, len(all) == 0 && server.Err() == nil
+	return all, len(all) == 0 && settled
 }
 
 // clipFacts makes facts ready for a model that did not ask for them. They are

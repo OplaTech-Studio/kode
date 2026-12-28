@@ -397,10 +397,11 @@ func (f *fakeRemote) Kick() {
 	f.mu.Unlock()
 }
 
-func (f *fakeRemote) Settle(context.Context) {
+func (f *fakeRemote) Settle(context.Context) bool {
 	if f.arrive != nil {
 		f.arrive()
 	}
+	return true
 }
 
 func (f *fakeRemote) LastError() error { return f.lastErr }

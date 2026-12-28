@@ -31,8 +31,9 @@ type RemoteSync interface {
 	Confirm(ctx context.Context) error
 	// Kick starts a background sync unless one is already running.
 	Kick()
-	// Settle waits until the sync that runs now is over, or ctx ends.
-	Settle(ctx context.Context)
+	// Settle waits until the sync that runs now is over, or ctx ends, and reports
+	// whether it is over.
+	Settle(ctx context.Context) bool
 	// LastError reports the last background sync failure (nil after success).
 	LastError() error
 	// SearchFacts asks the server for up to limit current facts that mean what

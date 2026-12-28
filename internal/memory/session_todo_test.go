@@ -114,19 +114,19 @@ func TestSessionStorePersistsAndRestoresTodosAndRejectsTamperedRows(t *testing.T
 		t.Fatalf("expected empty Todos after clear, got %+v", resumed3.Session.Todos)
 	}
 
-	// Red-team: tampering with todos_json in SQLite (two in_progress items) fails closed on Resume.
+	// Red-team: tampering with todos_json in SQLite (an unknown status) fails closed on Resume.
 	db, err := lazyDB.DB(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx,
 		`UPDATE sessions SET todos_json = ? WHERE id = ?;`,
-		`[{"id":"1","content":"a","status":"in_progress"},{"id":"2","content":"b","status":"in_progress"}]`,
+		`[{"id":"1","content":"a","status":"in_progress"},{"id":"2","content":"b","status":"blocked"}]`,
 		sessID,
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessions.Resume(ctx, ws.WorktreeRoot, sessID, prefixOpts); err == nil || !strings.Contains(err.Error(), "in_progress") {
+	if _, err := sessions.Resume(ctx, ws.WorktreeRoot, sessID, prefixOpts); err == nil || !strings.Contains(err.Error(), "invalid status") {
 		t.Fatalf("expected Resume to reject tampered todos_json, got err=%v", err)
 	}
 }

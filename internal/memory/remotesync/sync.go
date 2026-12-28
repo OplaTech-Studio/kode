@@ -607,19 +607,21 @@ func (s *Syncer) Kick() {
 	go s.run()
 }
 
-// Settle waits until the background sync that runs now is over, or ctx ends.
+// Settle waits until the background sync that runs now is over, or ctx ends, and reports
+// whether it is over.
 // ponytail: it looks every settleStep; a channel for each run if somebody waits often.
-func (s *Syncer) Settle(ctx context.Context) {
+func (s *Syncer) Settle(ctx context.Context) bool {
 	if !s.Enabled() {
-		return
+		return true
 	}
 	for s.syncing() {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(settleStep):
 		}
 	}
+	return true
 }
 
 const settleStep = 20 * time.Millisecond
