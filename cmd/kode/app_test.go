@@ -1479,3 +1479,16 @@ func TestBuiltinToolArgumentNamesAreLowerCaseASCII(t *testing.T) {
 		}
 	}
 }
+
+// What kode says of itself is not cut in the middle: how to change it stands at the end.
+func TestANoticeIsShownToItsEnd(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	r := ui.NewRenderer(&out, ui.NewStyles(true))
+	r.SetInteractive(func() int { return 200 })
+	a := &app{activity: ui.NewActivity(r, false, nil)}
+	remoteConfirmerAdapter{auto: func() bool { return true }, notify: a.notice}.ShareUnasked("https://memory.example.com")
+	if got := out.String(); !strings.Contains(got, "through memory.example.com · /memory changes that") {
+		t.Errorf("shown: %q", got)
+	}
+}

@@ -396,7 +396,7 @@ func (a *app) autoMode() bool {
 // transcript, or on stderr with -p.
 func (a *app) notice(text string) {
 	if a.activity != nil {
-		a.activity.Info(oneLine(text))
+		a.activity.Info(oneLineMax(text, 300)) // it wraps at the window
 	}
 }
 
