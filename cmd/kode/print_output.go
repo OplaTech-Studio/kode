@@ -721,6 +721,176 @@ func writeStartupErrorJSON(stdout io.Writer, startedAt time.Time, nowFn func() t
 	})
 }
 
+// oneShotReporter writes the result event of a structured print run.
+type oneShotReporter struct {
+	instance   *app
+	schema     *answerSchema
+	scrubber   *eventScrubber
+	enc        *jsonLineWriter
+	activeSess *activeSession
+	startedAt  time.Time
+	nowFn      func() time.Time
+}
+
+// writeFinal reports the turn's result. Model text keeps its wording
+// (CleanModelText); an error string also gets the header, query and
+// NAME=value heuristics, since it may echo an upstream request.
+func (r *oneShotReporter) writeFinal(subtype, resultText string, steps int, isErr bool) error {
+	clean := r.scrubber.Clean(resultText)
+	if !isErr {
+		clean = r.scrubber.CleanModelText(resultText)
+	}
+	var sum llm.UsageSummary
+	if r.instance.LLMRouter != nil {
+		sum = r.instance.LLMRouter.Summary()
+	}
+	clean, structured := r.schema.output(clean, resultText, isErr)
+	return r.enc.Write(printResultEvent{
+		Type:      "result",
+		Subtype:   subtype,
+		Result:    clean,
+		SessionID: r.activeSess.currentID(),
+		Usage: printTokenUsage{
+			Input:  sum.InputTokens,
+			Cached: sum.CachedInputTokens,
+			Output: sum.OutputTokens,
+		},
+		CostUSD:    sum.TotalCostUSD,
+		NumTurns:   steps,
+		IsError:    isErr,
+		DurationMS: max(0, r.nowFn().Sub(r.startedAt).Milliseconds()),
+
+		StructuredOutput: structured,
+	})
+}
+
+func (r *oneShotReporter) fail(subtype, msg string, steps int, origErr error) error {
+	_ = r.writeFinal(subtype, msg, steps, true)
+	return wrapScrubbedError(r.scrubber, origErr)
+}
+
+// failStart ends a run that failed before the turn began.
+func (r *oneShotReporter) failStart(err error) error {
+	return r.fail(resultSubtypeForError(err), err.Error(), 0, err)
+}
+
+// enableStructuredStream installs the stream-json hooks that report the init
+// event, assistant text deltas and ordered tool events. It returns nil streams
+// for any other output format.
+func enableStructuredStream(
+	format string,
+	run oneShotRun,
+	sess *agent.Session,
+	activeSess *activeSession,
+	scrubber *eventScrubber,
+	enc *jsonLineWriter,
+	hooks *agent.TurnHooks,
+) (*assistantDeltaStream, *streamToolOrderer, error) {
+	if format != outputFormatStreamJSON {
+		return nil, nil, nil
+	}
+	prefix := sess.Prefix()
+	toolNames := make([]string, len(prefix.Tools))
+	for i, sp := range prefix.Tools {
+		toolNames[i] = scrubber.Clean(sp.Name)
+	}
+	slices.Sort(toolNames)
+	initEv := streamSystemInitEvent{
+		Type:           "system",
+		Subtype:        "init",
+		SessionID:      activeSess.currentID(),
+		Model:          scrubber.Clean(run.instance.LLMRouter.ModelsSnapshot().Main.Model),
+		CWD:            scrubber.Clean(run.instance.Workspace.CWD),
+		Tools:          toolNames,
+		PermissionMode: scrubber.Clean(string(run.instance.Authorizer.Mode())),
+	}
+	if err := enc.Write(initEv); err != nil {
+		return nil, nil, err
+	}
+
+	deltas := newAssistantDeltaStream(scrubber)
+	orderer := newStreamToolOrderer(enc, scrubber)
+	baseStart, baseDone := hooks.OnToolStart, hooks.OnToolDone
+
+	hooks.OnStepStart = func(_ int) {
+		orderer.Flush()
+	}
+	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
+		if ev.TextDelta == "" {
+			return nil
+		}
+		chunk := deltas.Push(ev.TextDelta)
+		if chunk == "" {
+			return nil
+		}
+		return enc.Write(streamAssistantEvent{Type: "assistant", Delta: chunk})
+	}
+	hooks.OnStepComplete = func(_ int, _ bool) error {
+		if rest := deltas.Flush(); rest != "" {
+			return enc.Write(streamAssistantEvent{Type: "assistant", Delta: rest})
+		}
+		return nil
+	}
+	hooks.OnToolStart = func(ev agent.ToolEvent) {
+		if baseStart != nil {
+			baseStart(ev)
+		}
+		orderer.OnStart(ev)
+	}
+	hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
+		if baseDone != nil {
+			baseDone(ev, res)
+		}
+		orderer.OnDone(ev, res)
+	}
+	return deltas, orderer, nil
+}
+
+// flushStructuredStream writes what the delta stream still holds and what the
+// tool orderer is waiting to report.
+func flushStructuredStream(enc *jsonLineWriter, deltas *assistantDeltaStream, orderer *streamToolOrderer) {
+	if deltas != nil {
+		if rest := deltas.Flush(); rest != "" {
+			_ = enc.Write(streamAssistantEvent{Type: "assistant", Delta: rest})
+		}
+	}
+	if orderer != nil {
+		orderer.Flush()
+	}
+}
+
+// finishStructuredTurn reports a failed run, or the turn's final answer.
+func finishStructuredTurn(
+	enc *jsonLineWriter,
+	report *oneShotReporter,
+	activity *ui.Activity,
+	outcome agent.TurnOutcome,
+	runErr error,
+) error {
+	if runErr != nil {
+		if errors.Is(runErr, enc.Err()) && enc.Err() != nil {
+			return runErr
+		}
+		return report.fail(resultSubtypeForError(runErr), runErr.Error(), outcome.Steps, runErr)
+	}
+	if wErr := enc.Err(); wErr != nil {
+		return wErr
+	}
+
+	notice, resErr := oneShotResult(outcome)
+	if notice != "" {
+		activity.Info(notice)
+	}
+	if resErr != nil {
+		errText := resErr.Error()
+		if body := strings.TrimSpace(outcome.FinalMessage.Content); body != "" && body != strings.TrimSpace(outcome.Notice) {
+			errText = body + "\n" + errText
+		}
+		return report.fail(resultSubtypeForIncomplete(outcome), errText, outcome.Steps, resErr)
+	}
+	return report.writeFinal("success", outcome.FinalMessage.Content, outcome.Steps, false)
+}
+
 func runStructuredOneShotPrint(
 	ctx context.Context,
 	run oneShotRun,
@@ -733,114 +903,32 @@ func runStructuredOneShotPrint(
 	run.in.schema.redactWith(scrubber.CleanModelText)
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
-
-	// writeFinal reports the turn's result. Model text keeps its wording
-	// (CleanModelText); an error string also gets the header, query and
-	// NAME=value heuristics, since it may echo an upstream request.
-	writeFinal := func(subtype, resultText string, steps int, isErr bool) error {
-		clean := scrubber.Clean(resultText)
-		if !isErr {
-			clean = scrubber.CleanModelText(resultText)
-		}
-		var sum llm.UsageSummary
-		if run.instance.LLMRouter != nil {
-			sum = run.instance.LLMRouter.Summary()
-		}
-		clean, structured := run.in.schema.output(clean, resultText, isErr)
-		return enc.Write(printResultEvent{
-			Type:      "result",
-			Subtype:   subtype,
-			Result:    clean,
-			SessionID: activeSess.currentID(),
-			Usage: printTokenUsage{
-				Input:  sum.InputTokens,
-				Cached: sum.CachedInputTokens,
-				Output: sum.OutputTokens,
-			},
-			CostUSD:    sum.TotalCostUSD,
-			NumTurns:   steps,
-			IsError:    isErr,
-			DurationMS: max(0, nowFn().Sub(startedAt).Milliseconds()),
-
-			StructuredOutput: structured,
-		})
-	}
-	failWith := func(subtype, msg string, steps int, origErr error) error {
-		_ = writeFinal(subtype, msg, steps, true)
-		return wrapScrubbedError(scrubber, origErr)
+	report := &oneShotReporter{
+		instance:   run.instance,
+		schema:     run.in.schema,
+		scrubber:   scrubber,
+		enc:        enc,
+		activeSess: activeSess,
+		startedAt:  startedAt,
+		nowFn:      nowFn,
 	}
 
 	if err := run.instance.attachTools(ctx, run.approver, run.activity); err != nil {
-		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
+		return report.failStart(err)
 	}
 	sess, loop, err := openPrintSession(ctx, run.instance, run.approver, run.activity, activeSess, run.resume)
 	if err != nil {
-		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
+		return report.failStart(err)
 	}
 	resolvedPrompt, err := run.in.expand(ctx, run.instance, run.status, run.activity)
 	if err != nil {
-		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
+		return report.failStart(err)
 	}
 
 	hooks := activityHooks(run.activity)
-	var deltas *assistantDeltaStream
-	var orderer *streamToolOrderer
-
-	if format == outputFormatStreamJSON {
-		prefix := sess.Prefix()
-		toolNames := make([]string, len(prefix.Tools))
-		for i, sp := range prefix.Tools {
-			toolNames[i] = scrubber.Clean(sp.Name)
-		}
-		slices.Sort(toolNames)
-		initEv := streamSystemInitEvent{
-			Type:           "system",
-			Subtype:        "init",
-			SessionID:      activeSess.currentID(),
-			Model:          scrubber.Clean(run.instance.LLMRouter.ModelsSnapshot().Main.Model),
-			CWD:            scrubber.Clean(run.instance.Workspace.CWD),
-			Tools:          toolNames,
-			PermissionMode: scrubber.Clean(string(run.instance.Authorizer.Mode())),
-		}
-		if err := enc.Write(initEv); err != nil {
-			return err
-		}
-
-		deltas = newAssistantDeltaStream(scrubber)
-		orderer = newStreamToolOrderer(enc, scrubber)
-		baseStart, baseDone := hooks.OnToolStart, hooks.OnToolDone
-
-		hooks.OnStepStart = func(_ int) {
-			orderer.Flush()
-		}
-		hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-			if ev.TextDelta == "" {
-				return nil
-			}
-			chunk := deltas.Push(ev.TextDelta)
-			if chunk == "" {
-				return nil
-			}
-			return enc.Write(streamAssistantEvent{Type: "assistant", Delta: chunk})
-		}
-		hooks.OnStepComplete = func(_ int, _ bool) error {
-			if rest := deltas.Flush(); rest != "" {
-				return enc.Write(streamAssistantEvent{Type: "assistant", Delta: rest})
-			}
-			return nil
-		}
-		hooks.OnToolStart = func(ev agent.ToolEvent) {
-			if baseStart != nil {
-				baseStart(ev)
-			}
-			orderer.OnStart(ev)
-		}
-		hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
-			if baseDone != nil {
-				baseDone(ev, res)
-			}
-			orderer.OnDone(ev, res)
-		}
+	deltas, orderer, err := enableStructuredStream(format, run, sess, activeSess, scrubber, enc, &hooks)
+	if err != nil {
+		return err
 	}
 
 	hooks.BeforeStep = activeSess.whileWorking(ctx, run.instance, sess)
@@ -848,37 +936,8 @@ func runStructuredOneShotPrint(
 	outcome, runErr := run.in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
 	run.activity.Finish()
-	if deltas != nil {
-		if rest := deltas.Flush(); rest != "" {
-			_ = enc.Write(streamAssistantEvent{Type: "assistant", Delta: rest})
-		}
-	}
-	if orderer != nil {
-		orderer.Flush()
-	}
+	flushStructuredStream(enc, deltas, orderer)
 	activeSess.saveBestEffort(ctx, run.instance, sess)
 
-	if runErr != nil {
-		if errors.Is(runErr, enc.Err()) && enc.Err() != nil {
-			return runErr
-		}
-		return failWith(resultSubtypeForError(runErr), runErr.Error(), outcome.Steps, runErr)
-	}
-	if wErr := enc.Err(); wErr != nil {
-		return wErr
-	}
-
-	notice, resErr := oneShotResult(outcome)
-	if notice != "" {
-		run.activity.Info(notice)
-	}
-	if resErr != nil {
-		errText := resErr.Error()
-		if body := strings.TrimSpace(outcome.FinalMessage.Content); body != "" && body != strings.TrimSpace(outcome.Notice) {
-			errText = body + "\n" + errText
-		}
-		return failWith(resultSubtypeForIncomplete(outcome), errText, outcome.Steps, resErr)
-	}
-
-	return writeFinal("success", outcome.FinalMessage.Content, outcome.Steps, false)
+	return finishStructuredTurn(enc, report, run.activity, outcome, runErr)
 }

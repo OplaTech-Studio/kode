@@ -208,13 +208,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 41,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/agent:CustomAgentsCatalog.scanUserAgents",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -1029,13 +1022,6 @@
       "rule": "func-lines",
       "key": "cmd/kode:TestStructuredPrintScrubsSecretsAcrossAllEventsAndErrors",
       "value": 182,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 161,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
