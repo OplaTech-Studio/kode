@@ -139,7 +139,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		In:       stdin,
 		Out:      r.out,
 		Styles:   r.styles,
-		Terminal: r.opts.Terminal, DialogQuiet: r.opts.DialogQuiet,
+		Terminal: r.tty, DialogQuiet: r.opts.DialogQuiet,
 		Screen:      r.screen,
 		Pet:         instance.Pet,
 		OnShiftTab:  func() string { return promptForMode(instance.Authorizer.CycleMode()) },

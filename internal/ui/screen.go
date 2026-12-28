@@ -89,6 +89,7 @@ type Screen struct {
 	dockBoxTop int
 	cols       int
 	rows       int
+	left       int      // the blank columns before each row
 	prev       []string // the rows the last frame drew
 	pill       pillRect
 	timer      *time.Timer
@@ -495,6 +496,7 @@ func (s *Screen) enter() error {
 	// view starts without it.
 	s.stopIntroLocked()
 	s.banner = classicBanner{}
+	s.keepMargin(true)
 	s.cols, s.rows = s.size()
 	s.vt = newVT(s.cols, s.rows, maxScreenLines)
 	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
@@ -524,6 +526,7 @@ func (s *Screen) exitLocked() {
 	s.closePageLocked()
 	s.on = false
 	s.onFlag.Store(false)
+	s.keepMargin(false)
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
@@ -693,6 +696,7 @@ func (s *Screen) pause() (resume func()) {
 		return func() { /* fullscreen is off, so the terminal was never left */ }
 	}
 	s.suspended = true
+	s.keepMargin(false) // who has the terminal meanwhile draws in all of it
 	var back func()
 	if sv, ok := s.tty.(stateSaver); ok {
 		back, _ = sv.SaveState()
@@ -712,6 +716,7 @@ func (s *Screen) pause() (resume func()) {
 		if back != nil {
 			back()
 		}
+		s.keepMargin(true)
 		_, _ = io.WriteString(s.out, enterAltScreen)
 		s.prev = nil
 		s.renderLocked()
@@ -752,8 +757,24 @@ func jobControlled() bool {
 	return err == nil && psid == sid
 }
 
+// indenter is a Terminal that can keep a margin free on both sides, see OSTerminal.
+type indenter interface {
+	setIndent(on bool)
+	indent() int
+}
+
+func (s *Screen) keepMargin(on bool) {
+	if in, ok := s.tty.(indenter); ok {
+		in.setIndent(on)
+	}
+}
+
+// size also takes the margin, which goes with the width.
 func (s *Screen) size() (int, int) {
 	cols, rows, _ := s.tty.Size()
+	if in, ok := s.tty.(indenter); ok {
+		s.left = in.indent()
+	}
 	if cols < 20 {
 		cols = defaultTermWidth
 	}
@@ -950,8 +971,8 @@ func pillLabel(newBlocks int) string {
 
 // appendPill draws the pill centred on a row of its own: on a cleared row
 // in color, as a rule across the row without colors, so it never reads as
-// conversation. It returns the label's columns.
-func appendPill(b *bytes.Buffer, label string, cols int, noColor bool) (c0, c1 int) {
+// conversation. It returns the label's columns, counted from left, where the row begins.
+func appendPill(b *bytes.Buffer, label string, left, cols int, noColor bool) (c0, c1 int) {
 	label = " " + label + " "
 	w := uniseg.StringWidth(label)
 	c0 = max(0, (cols-1-w)/2)
@@ -959,7 +980,7 @@ func appendPill(b *bytes.Buffer, label string, cols int, noColor bool) (c0, c1 i
 		b.WriteString(strings.Repeat("─", c0) + label + strings.Repeat("─", max(0, cols-1-c0-w)))
 		return c0, c0 + w
 	}
-	b.WriteString("\x1b[K\x1b[" + strconv.Itoa(c0+1) + "G" + sgrPill + label + sgrReset)
+	b.WriteString("\x1b[K\x1b[" + strconv.Itoa(left+c0+1) + "G" + sgrPill + label + sgrReset)
 	return c0, c0 + w
 }
 
@@ -1110,7 +1131,7 @@ func (f *screenFrame) writeRow(out *bytes.Buffer, i int) {
 		return
 	}
 	s.prev[i] = text
-	out.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H")
+	out.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H" + strings.Repeat(" ", s.left))
 	out.Write(f.row.Bytes())
 }
 
@@ -1122,7 +1143,7 @@ func (f *screenFrame) drawRow(i int) int {
 	case i == s.rows-1 && s.toast != "": // over the footer of the input box
 		f.row.WriteString("  " + s.styles.Dim(s.toast))
 	case i == f.pillRow:
-		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.cols, s.styles.NoColor())
+		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.left, s.cols, s.styles.NoColor())
 		s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
 		return s.cols - 1
 	case i >= f.dockTop:
@@ -1178,7 +1199,7 @@ func (f *screenFrame) writeCursor(out *bytes.Buffer) {
 	if !show || crow < 0 || crow >= s.rows || crow == f.pillRow {
 		return
 	}
-	out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)
+	out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(s.left+min(ccol, s.cols-1)+1) + "H" + showCursor)
 }
 
 // cursorRow is where the cursor goes and whether it is shown at all.
@@ -1212,6 +1233,7 @@ func (s *Screen) renderOverlayLocked() {
 			out.WriteString("\x1b[")
 			out.Write(strconv.AppendInt(num[:0], int64(i+1), 10))
 			out.WriteString(";1H")
+			out.WriteString("    "[:s.left])
 			out.WriteString(row)
 			out.WriteString(sgrReset + "\x1b[K")
 		}

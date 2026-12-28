@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -10,9 +11,30 @@ import (
 
 // OSTerminal implements Terminal against real OS file descriptors using golang.org/x/term.
 type OSTerminal struct {
-	inFD    int
-	outFD   int
-	hasInFD bool
+	inFD     int
+	outFD    int
+	hasInFD  bool
+	indented atomic.Bool // see setIndent
+}
+
+// indentCols is the blank left and right of the fullscreen view: text at the very
+// edge of a window is tiring to read. A terminal narrower than indentFrom needs
+// all of its columns.
+const (
+	indentCols = 2
+	indentFrom = 70
+)
+
+// setIndent has Size leave out those columns from now on, so that everything is
+// laid out between them. Who draws puts it behind the left ones.
+func (t *OSTerminal) setIndent(on bool) { t.indented.Store(on) }
+
+// indent is how many columns are left blank on the left now.
+func (t *OSTerminal) indent() int {
+	if w, _, _ := t.fullSize(); t.indented.Load() && w >= indentFrom {
+		return indentCols
+	}
+	return 0
 }
 
 // NewOSTerminal inspects in and out for OS file descriptors.
@@ -137,6 +159,11 @@ func (t *OSTerminal) FlushInput() int {
 }
 
 func (t *OSTerminal) Size() (cols, rows int, err error) {
+	cols, rows, err = t.fullSize()
+	return cols - 2*t.indent(), rows, err
+}
+
+func (t *OSTerminal) fullSize() (cols, rows int, err error) {
 	fd := t.outFD
 	if fd < 0 {
 		fd = t.inFD
