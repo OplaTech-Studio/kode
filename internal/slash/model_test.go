@@ -457,7 +457,9 @@ func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 	if !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
 		t.Fatalf("/model b = %q", out)
 	}
-	is := func(m config.ModelSpec, provider string) bool { return m.Same(config.ModelSpec{Provider: provider, Model: "gpt-4.1"}) }
+	is := func(m config.ModelSpec, provider string) bool {
+		return m.Same(config.ModelSpec{Provider: provider, Model: "gpt-4.1"})
+	}
 	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
 		if !is(m.Main, "default") || len(m.Choices) != 2 || !is(m.Choices[0], "other") || !slices.Equal(m.Main.Fallbacks, []string{"gpt-4.1"}) {
 			t.Errorf("%s: %+v", where, m)
