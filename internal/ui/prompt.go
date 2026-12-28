@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -297,6 +298,7 @@ type Prompter struct {
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
 	queueMu        sync.Mutex
 	asking         askingAgents
+	modernGraph    atomic.Bool
 }
 
 // NewPrompter constructs a Prompter sharing opts.Editor's input buffer when provided.

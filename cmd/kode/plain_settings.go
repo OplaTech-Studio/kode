@@ -24,8 +24,21 @@ func (r *repl) plainSettings() []slash.Setting {
 		Value: func() string { return cfg.Permissions.DefaultMode },
 	}
 	mode.Set = r.savePlain(mode, func(v string) { cfg.Permissions.DefaultMode = v }, nextStart+"; shift+tab changes this session")
+	graph := slash.Setting{
+		Key: "ui.memory_graph", Label: "Memory graph",
+		Choices: []slash.SettingChoice{
+			{Value: config.MemoryGraphClassic, Does: "is drawn with characters, with the names of most entities"},
+			{Value: config.MemoryGraphModern, Does: "is a picture of balls and lines, where the terminal shows pictures"},
+		},
+		Value: func() string { return cfg.UI.MemoryGraph },
+	}
+	graph.Set = r.savePlain(graph, func(v string) {
+		cfg.UI.MemoryGraph = v
+		r.prompter.SetModernGraph(v == config.MemoryGraphModern)
+	}, "")
 	return []slash.Setting{
 		mode,
+		graph,
 		r.switchSetting("ui.bell", "Bell", "rings when a long turn is over or a question is open, and you are not at the keyboard",
 			"never rings", &cfg.UI.Bell, func() string { r.screen.SetBell(cfg.UI.Bell); return "" }),
 		r.switchSetting("agent.keep_awake", "Keep the computer awake", "while agents work",

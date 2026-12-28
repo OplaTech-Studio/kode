@@ -557,3 +557,45 @@ func TestShowMemoryGraphPrintsAStillFrameInClassic(t *testing.T) {
 		t.Fatalf("still frame (%d lines):\n%s", len(lines), out.String())
 	}
 }
+
+// The memory graph is one of characters, also where the terminal shows pictures, until the
+// user asks for the other look.
+func TestTheMemoryGraphIsAPictureOnlyWhenAskedFor(t *testing.T) {
+	t.Parallel()
+	_, resolve := imageWorkspace(t)
+	for _, tt := range []struct {
+		name         string
+		modern, able bool
+		picture      bool
+	}{
+		{"classic", false, true, false},
+		{"modern", true, true, true},
+		{"modern on a terminal without pictures", true, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 100, 30)
+			out := NewRenderer(r.scr, NewStyles(true))
+			out.SetLinks(LinkOptions{ResolvePath: resolve, Images: ImageKitty, ImagesInCells: tt.able})
+			out.SetFullscreen(true)
+			p := NewPrompter(PrompterOptions{Editor: r.ed, Out: r.scr, Styles: NewStyles(true), Activity: NewActivity(out, false, nil)})
+			p.SetModernGraph(tt.modern)
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.ShowMemoryGraph(r.ctx, (&fakeGraphSource{g: memoryFixture()}).source, MemoryGraphQuery{})
+				done <- err
+			}()
+			rows := strings.Join(r.waitScreen(t, "the graph", shows("kode")), "\n")
+			if got := strings.Contains(rows, imageCell); got != tt.picture {
+				t.Errorf("a picture: %v, want %v", got, tt.picture)
+			}
+			r.typeKeys(t, "q")
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if sent := r.buf.String(); strings.Contains(sent, "\x1b_Ga=T,") != tt.picture || strings.Contains(sent, graphPictureGone) != tt.picture {
+				t.Errorf("the terminal was given a picture, or keeps it")
+			}
+		})
+	}
+}

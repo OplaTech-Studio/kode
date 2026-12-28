@@ -237,6 +237,7 @@ func (r *repl) openPrompts() {
 		OnWebGrant:  grants.grantWeb,
 		OnMCPGrant:  grants.grantMCP,
 	})
+	r.prompter.SetModernGraph(r.app.Config.UI.MemoryGraph == config.MemoryGraphModern)
 	r.app.confirmHere = r.prompter.ConfirmList
 }
 

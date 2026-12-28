@@ -44,6 +44,7 @@ const (
 var plainSettings = map[string]string{
 	"permissions.default_mode": yamlStrTag,
 	"ui.bell":                  yamlBoolTag,
+	"ui.memory_graph":          yamlStrTag,
 	"agent.keep_awake":         yamlBoolTag,
 	"agents.open_by_default":   yamlBoolTag,
 }

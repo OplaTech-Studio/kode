@@ -1022,6 +1022,18 @@ func MemoryGraphStill(ctx context.Context, st Styles, src MemoryGraphSource, q M
 	return append(lines, RenderLegend(st, width, memoryGraphGroups), st.Dim(ellipsize(v.statusText(), width))), nil
 }
 
+// SetModernGraph has the memory graph drawn as a picture, where the terminal shows
+// pictures in cells.
+func (p *Prompter) SetModernGraph(on bool) { p.modernGraph.Store(on) }
+
+// pictures is what knows how the terminal shows pictures, nil when nothing does.
+func (p *Prompter) pictures() *linker {
+	if p.activity == nil {
+		return nil
+	}
+	return p.activity.r.links
+}
+
 // ShowMemoryGraph opens the interactive memory graph over the whole screen
 // when the fullscreen renderer is on, and reports true once it is closed.
 // Otherwise it prints one still frame (80% of the terminal height) and
@@ -1031,7 +1043,10 @@ func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q
 		p.queueMu.Lock()
 		defer p.queueMu.Unlock()
 		defer p.activity.hold()()
-		return true, p.editor.runMemoryGraph(ctx, newMemoryGraphView(p.styles, q), src)
+		v := newMemoryGraphView(p.styles, q)
+		lk := p.pictures()
+		v.r.pictures = p.modernGraph.Load() && lk.imagesOn() && lk.inCells
+		return true, p.editor.runMemoryGraph(ctx, v, src)
 	}
 	cols, rows := defaultTermWidth, 24
 	if c, r, err := p.editor.tty.Size(); err == nil && c > 0 && r > 0 {
@@ -1156,6 +1171,9 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 		}
 		queries.wait.Wait()
 		e.screen.setOnResize(e.resized)
+		if v.r.pictures {
+			e.screen.signal(graphPictureGone)
+		}
 		e.screen.clearOverlay()
 	}()
 	e.screen.setOnResize(func() {
@@ -1252,5 +1270,9 @@ func (e *Editor) startMemoryGraphKeyReader(
 
 func (e *Editor) paintMemoryGraph(v *memoryGraphView) {
 	v.resize(e.screen.size())
-	e.screen.showOverlay(v.render())
+	rows := v.render()
+	if v.frame != nil && v.frame.picture != "" {
+		e.screen.signal(v.frame.picture)
+	}
+	e.screen.showOverlay(rows)
 }

@@ -126,11 +126,12 @@ type graphCell struct {
 
 // graphPoint is a node placed on the dot grid.
 type graphPoint struct {
-	x, y  int
-	z     float64 // larger is nearer
-	level int     // 0 far, 1 middle, 2 near
-	halo  int     // disc radius in dots, 0 for none
-	shown bool
+	x, y   int
+	fx, fy float64 // the same, not rounded
+	z      float64 // larger is nearer
+	level  int     // 0 far, 1 middle, 2 near
+	halo   int     // disc radius in dots, 0 for none
+	shown  bool
 }
 
 // graphSpan is a placed label, kept for tests.
@@ -155,9 +156,11 @@ const defaultGraphLabel = 18
 // NodeAt maps a cell back to the node drawn there.
 type GraphFrame struct {
 	Lines []string
-	w, h  int
-	hit   []int32
-	nodes []GraphNode
+	// picture is what the terminal has to get before Lines show it.
+	picture string
+	w, h    int
+	hit     []int32
+	nodes   []GraphNode
 }
 
 // NodeAt returns the ID of the node whose mark, disc or label covers the
@@ -176,15 +179,16 @@ func (f *GraphFrame) NodeAt(col, row int) (string, bool) {
 // GraphRenderer draws graph frames, reusing its buffers between frames. The
 // returned frame belongs to the renderer and is valid until the next render.
 type GraphRenderer struct {
-	noColor bool
-	w, h    int
-	cells   []graphCell
-	pts     []graphPoint
-	order   []int32
-	spans   []graphSpan
-	buf     []byte
-	ends    []int
-	frame   GraphFrame
+	pictures bool // draw a picture in place of characters
+	noColor  bool
+	w, h     int
+	cells    []graphCell
+	pts      []graphPoint
+	order    []int32
+	spans    []graphSpan
+	buf      []byte
+	ends     []int
+	frame    GraphFrame
 }
 
 // NewGraphRenderer returns a renderer that styles with st (plain under
@@ -242,7 +246,7 @@ func (r *GraphRenderer) Render3D(l *Layout, cam Camera, opt GraphFrameOptions) *
 		case z < -1.0/3:
 			level = 0
 		}
-		r.pts[i] = graphPoint{x: int(math.Floor(x)), y: int(math.Floor(y)), z: z, level: level, shown: true}
+		r.pts[i] = graphPoint{x: int(math.Floor(x)), y: int(math.Floor(y)), fx: x, fy: y, z: z, level: level, shown: true}
 	}
 	r.drawScene(d, d.refs, nil, d.nodeIndex(opt.Focus), -1, opt)
 	return &r.frame
@@ -289,13 +293,24 @@ func (r *GraphRenderer) drawScene(d *graphData, refs []graphEdgeRef, edgeLabels 
 		}
 		return int(a - b)
 	})
+	named := 0
 	for _, i := range r.order {
+		// The picture shows by itself where the far ones are.
+		if r.asPicture() && i != focus && i != sel && named >= r.w*r.h/cellsPerLabel && d.nodes[i].Weight < 4 {
+			continue
+		}
+		named++
 		r.placeNodeLabel(d, i, focus, sel, maxLabel)
 	}
 	for k, ref := range refs {
 		if k < len(edgeLabels) && edgeLabels[k].width > 0 {
 			r.placeEdgeLabel(d, ref, edgeLabels[k], min(maxLabel, 16))
 		}
+	}
+	if r.asPicture() {
+		r.drawPicture(d, refs, focus)
+		r.pictureCells()
+		return
 	}
 	r.emit()
 }
