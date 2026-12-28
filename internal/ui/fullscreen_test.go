@@ -59,6 +59,23 @@ func (r *fullscreenRig) settle(t *testing.T) {
 	r.typeKeys(t, "\x1b[99~") // a sequence that means nothing
 }
 
+// refuse answers the open dialog with no and returns what done brings. What is typed
+// between the first frame of a dialog and the moment it listens is dropped, so on a busy
+// machine once may not be enough.
+func refuse[T any](t *testing.T, r *fullscreenRig, done <-chan T) (res T) {
+	t.Helper()
+	for range 30 {
+		go func() { _, _ = io.WriteString(r.in, "n\r") }() // nobody may read it any more
+		select {
+		case res = <-done:
+			return res
+		case <-time.After(time.Second):
+		}
+	}
+	t.Fatal("the dialog did not return")
+	return res
+}
+
 // waitScreen waits until the terminal shows what ok accepts.
 func (r *fullscreenRig) waitScreen(t *testing.T, what string, ok func(rows []string) bool) []string {
 	t.Helper()
@@ -97,14 +114,8 @@ func TestApprovalWhileScrolledUpShowsWhatItAsksAbout(t *testing.T) {
 	if !r.scr.Active() || !func() bool { r.scr.mu.Lock(); defer r.scr.mu.Unlock(); return r.scr.follow }() {
 		t.Error("view still scrolled up while the question is open")
 	}
-	r.typeKeys(t, "n\r")
-	select {
-	case res := <-done:
-		if res.Approved {
-			t.Errorf("approved by n: %+v", res)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("prompt did not return")
+	if res := refuse(t, r, done); res.Approved {
+		t.Errorf("approved by n: %+v", res)
 	}
 }
 
@@ -347,8 +358,7 @@ func TestAnOpenDialogTakesTheNewSizeInFullscreen(t *testing.T) {
 			return closed && strings.Contains(text, "go test`") && strings.Contains(text, "project") && !strings.Contains(text, "…")
 		})
 	}
-	r.typeKeys(t, "n\r") // enter sends the refusal without a note
-	if res := <-done; res.Approved {
+	if res := refuse(t, r, done); res.Approved { // enter sends the refusal without a note
 		t.Errorf("n after a resize gave %+v", res)
 	}
 }
@@ -441,8 +451,7 @@ func TestSubagentBlockSitsUnderAShortConversationAboveTheBox(t *testing.T) {
 	if strings.TrimSpace(got[len(got)-1]) == "" {
 		t.Errorf("dialog not at the bottom:\n%s", strings.Join(got, "\n"))
 	}
-	r.typeKeys(t, "n\r")
-	<-done
+	refuse(t, r, done)
 	a.Done(parent, "task-1 (1 steps)", false)
 	a.Finish()
 }

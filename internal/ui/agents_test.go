@@ -218,12 +218,7 @@ func TestAQuestionShowsOverTheConversationOfASubagent(t *testing.T) {
 	r.waitText(t, "make all")
 	r.waitText(t, "Do you want to proceed?")
 	r.waitGone(t, "check the read path")
-	r.typeKeys(t, "n\r")
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the question did not end")
-	}
+	refuse(t, r.fullscreenRig, done)
 	r.waitText(t, "check the read path")
 	r.waitText(t, "Message task-2")
 }

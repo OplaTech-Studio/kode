@@ -449,12 +449,7 @@ func TestAQuestionShowsOverTheBoard(t *testing.T) {
 	}()
 	r.waitText(t, "Do you want to proceed?")
 	r.waitGone(t, "mend the shop")
-	r.typeKeys(t, "n\r")
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the question did not end")
-	}
+	refuse(t, r.fullscreenRig, done)
 	r.waitText(t, "mend the shop")
 }
 

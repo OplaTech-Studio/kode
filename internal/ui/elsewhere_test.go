@@ -140,9 +140,7 @@ func TestAnApprovalIsTold(t *testing.T) {
 	go func() { defer close(done); _, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}) }()
 	r.waitScreen(t, "the dialog", shows("Do you want to proceed?"))
 	w.want(t, "waits Bash(make)")
-	r.typeKeys(t, "n")
-	r.typeKeys(t, "\r")
-	<-done
+	refuse(t, r, done)
 	w.want(t, "waits Bash(make), done")
 }
 
