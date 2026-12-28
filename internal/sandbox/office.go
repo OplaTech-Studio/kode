@@ -15,8 +15,9 @@ import (
 const officeScript = `#!/usr/bin/env python3
 import ctypes as c, os, shutil, sys, tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-args, here = sys.argv[1:], Path(__file__).resolve().parent
+args, here = [unquote(urlparse(a).path) if a.startswith("file://") else a for a in sys.argv[1:]], Path(__file__).resolve().parent
 path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if d and Path(d).resolve() != here)
 real = shutil.which("soffice", path=path) or shutil.which("libreoffice", path=path)
 if not real:
