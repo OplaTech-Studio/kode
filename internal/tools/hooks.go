@@ -782,8 +782,13 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 	return out
 }
 
-// hookDecides finds a decision in an answer of a hook that is too long to read.
-var hookDecides = regexp.MustCompile(`updated_?[iI]nput|"decision"|permissionDecision|"continue"`)
+// hookDecides reports whether an answer of a hook that is too long to read holds a
+// decision. It may be 10 MiB, which a regular expression reads slowly.
+func hookDecides(answer []byte) bool {
+	return slices.ContainsFunc([]string{
+		"updatedInput", "updatedinput", "updated_input", "updated_Input", `"decision"`, "permissionDecision", `"continue"`,
+	}, func(key string) bool { return bytes.Contains(answer, []byte(key)) })
+}
 
 func (h *hookExecutor) executeLifecycleHook(
 	parentCtx context.Context,
@@ -851,7 +856,7 @@ func (h *hookExecutor) executeLifecycleHook(
 	}
 	if res.Truncated || len(trimmedOut) > maxHookJSONStdoutBytes {
 		h.emitWarning(fmt.Sprintf("hook %s (%s) stdout exceeded %d KiB cap", label, ev, maxHookJSONStdoutBytes>>10))
-		if ev == config.HookPreToolUse && hookDecides.Match(trimmedOut) {
+		if ev == config.HookPreToolUse && hookDecides(trimmedOut) {
 			msg := fmt.Sprintf("PreToolUse hook %s stdout exceeded %d KiB JSON cap", label, maxHookJSONStdoutBytes>>10)
 			return h.failClosedPreToolUse(label, msg), nil
 		}
