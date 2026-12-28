@@ -736,9 +736,9 @@ func (m *markdownStream) codeLine(line string) error {
 func (m *markdownStream) flushDrawing() error {
 	lines := m.drawing
 	m.drawing, m.drawingOpen = nil, 0
-	if m.codeLang == plotLang && len(lines) > 0 {
-		if drawn, err := m.drawPlot(lines); drawn {
-			return err
+	if m.codeLang == plotLang && m.plots() {
+		if p, err := parsePlot(lines); err == nil {
+			return m.drawPlot(p)
 		}
 	}
 	for _, line := range straighten(lines) {

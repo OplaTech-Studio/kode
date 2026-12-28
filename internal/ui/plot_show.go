@@ -41,23 +41,17 @@ func (p *plot) png(v plotView, smooth int) []byte {
 	return b.Bytes()
 }
 
-// drawPlot shows the plot that a block describes, or reports false: the block
-// is no plot, or neither pictures nor colors are to be had here.
-func (m *markdownStream) drawPlot(lines []string) (bool, error) {
-	if !m.links.imagesOn() && m.styles.NoColor() {
-		return false, nil
-	}
-	p, err := parsePlot(lines)
-	if err != nil {
-		return false, nil
-	}
+// plots reports whether a plot can be drawn here: as a picture or in colors.
+func (m *markdownStream) plots() bool { return m.links.imagesOn() || !m.styles.NoColor() }
+
+func (m *markdownStream) drawPlot(p *plot) error {
 	rows, hint := m.plotRows(p)
 	for _, row := range rows {
 		if err := m.emitPrefixed(row); err != nil {
-			return true, err
+			return err
 		}
 	}
-	return true, m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)
+	return m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)
 }
 
 // plotRows are the rows of the picture, and what else to say below it.

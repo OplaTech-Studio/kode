@@ -85,7 +85,7 @@ type drawing struct {
 // post is a vertical line of a box: its corner or junction in the box's top
 // row, and the rows it goes through.
 type post struct {
-	top, bottom int
+	top         int
 	at          *glyph
 	ascii, left bool
 	box         *box
