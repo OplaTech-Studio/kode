@@ -37,6 +37,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 	type edge struct {
 		fakeEdge
 		Score *float64 `json:"score"`
+		Sure  *bool    `json:"sure,omitempty"`
 	}
 	var out []edge
 	for _, f := range s.factsByProj[req.ProjectID] {
@@ -44,6 +45,10 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 			e := edge{fakeEdge: f}
 			if score, ok := s.alike[f.Target]; ok {
 				e.Score = &score
+			}
+			if s.sure != "" {
+				sure := s.sure == f.Target
+				e.Sure = &sure
 			}
 			out = append(out, e)
 		}
@@ -58,7 +63,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 
 func (f *syncFixture) means(t *testing.T, query string) []string {
 	t.Helper()
-	facts, err := f.syncer.SearchFacts(t.Context(), query, 3, true)
+	facts, _, err := f.syncer.SearchFacts(t.Context(), query, 3, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +118,7 @@ func TestTheNearestFactsAnswerAQuestionInAnotherLanguage(t *testing.T) {
 	for object := range server.alike {
 		server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
 	}
-	facts, err := fx.syncer.SearchFacts(t.Context(), "Khách được hoàn tiền trong bao lâu?", 3, false)
+	facts, _, err := fx.syncer.SearchFacts(t.Context(), "Khách được hoàn tiền trong bao lâu?", 3, false)
 	if err != nil || len(facts) != 3 || facts[0].Object != "14 days" || facts[1].Object != "Leipzig" {
 		t.Errorf("found %+v, %v", facts, err)
 	}
@@ -141,7 +146,7 @@ func TestTheOrderOfAServerThatPutsTheBestFirstIsKept(t *testing.T) {
 			for _, object := range server.bestFirst {
 				server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
 			}
-			facts, err := fx.syncer.SearchFacts(t.Context(), "fix_queue", 3, false)
+			facts, _, err := fx.syncer.SearchFacts(t.Context(), "fix_queue", 3, false)
 			var found []string
 			for _, f := range facts {
 				found = append(found, f.Object)
@@ -151,6 +156,26 @@ func TestTheOrderOfAServerThatPutsTheBestFirstIsKept(t *testing.T) {
 			}
 			if got := fx.means(t, "fix_queue"); !slices.Equal(got, tc.sure) {
 				t.Errorf("surely about it: %v, want %v", got, tc.sure)
+			}
+		})
+	}
+}
+
+// A server that judges knows better than the scores, also when it is sure of nothing.
+func TestOnlyWhatTheServerIsSureOfAnswersUnasked(t *testing.T) {
+	t.Parallel()
+	for sure, want := range map[string][]string{"Redis": {"Redis"}, "none": nil} {
+		t.Run(sure, func(t *testing.T) {
+			t.Parallel()
+			server, url := newShopServer(t)
+			server.alike, server.bestFirst, server.sure = map[string]float64{"Redis": 0.40, "Leipzig": 0.70}, []string{"Redis", "Leipzig"}, sure
+			fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+			for _, object := range server.bestFirst {
+				server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
+			}
+			facts, judged, err := fx.syncer.SearchFacts(t.Context(), "fix_queue", 3, true)
+			if err != nil || !judged || len(facts) != len(want) || len(want) == 1 && facts[0].Object != want[0] {
+				t.Errorf("found %+v, judged %v, %v; want %v", facts, judged, err, want)
 			}
 		})
 	}
@@ -167,7 +192,7 @@ func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
 	if _, err := fx.graph.Invalidate(t.Context(), stripe, "moved"); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := fx.syncer.SearchFacts(t.Context(), "payments, key sk-abcdefghijklmnopqrstuv", 3, true)
+	facts, _, err := fx.syncer.SearchFacts(t.Context(), "payments, key sk-abcdefghijklmnopqrstuv", 3, true)
 	if err != nil || len(facts) != 1 || facts[0].Object != "Fargate" || facts[0].Detail != "my own words" || facts[0].Origin != memory.OriginLocal {
 		t.Errorf("found %+v, %v", facts, err)
 	}

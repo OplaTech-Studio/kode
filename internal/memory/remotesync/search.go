@@ -45,6 +45,7 @@ func (m *moment) until() time.Time {
 type scoredFact struct {
 	wireEdgeDTO
 	Score *float64 `json:"score"`
+	Sure  *bool    `json:"sure"` // nil from a server that does not judge
 }
 
 // foundFacts is the answer to a search. An older server does not say that its order
@@ -67,33 +68,37 @@ func (c *Client) searchFacts(ctx context.Context, projectID, query string) (foun
 
 // SearchFacts returns up to limit current facts that mean what query asks for,
 // the best first, also in another language and in other words. It asks nobody
-// about trust. From a server that does not say how alike they are, it has only what is
-// not sure, and only when the best are first.
+// about trust. sure leaves those that the server is sure of, or where it does not judge
+// those that stand out by their scores.
 // After a failure it leaves the server alone for searchPause, or until a sync works
 // again: whoever searches waits for it.
-func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure bool) ([]memory.FactRecord, error) {
+func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure bool) (facts []memory.FactRecord, judged bool, err error) {
 	query = memory.ScrubSecrets(strings.TrimSpace(query))
 	if !s.Enabled() || query == "" || s.now().Before(s.noSearch.until()) {
-		return nil, nil
+		return nil, false, nil
 	}
 	key, err := s.keys.Key(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, err := s.trust(ctx, key, false); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	answer, err := s.client.searchFacts(ctx, ProjectIDForKey(key), query)
 	if err != nil {
 		s.noSearch.set(s.now().Add(searchPause))
-		return nil, err
+		return nil, false, err
 	}
 	found := answer.Facts
 	if !answer.BestFirst {
 		found = nearest(found)
 	}
 	if sure {
-		found = outstanding(found)
+		if judged = answer.judged(); judged {
+			found = slices.DeleteFunc(found, func(f scoredFact) bool { return f.Sure == nil || !*f.Sure })
+		} else {
+			found = outstanding(found)
+		}
 	}
 	ids := make([]string, len(found))
 	for i, f := range found {
@@ -101,7 +106,7 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 	}
 	known, err := s.store.FactsByID(ctx, ids)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []memory.FactRecord
 	for _, f := range found {
@@ -121,7 +126,12 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int, sure 
 			out = append(out, fact)
 		}
 	}
-	return out, nil
+	return out, judged, nil
+}
+
+// judged reports whether the server says of its facts which are sure.
+func (a foundFacts) judged() bool {
+	return a.BestFirst && !slices.ContainsFunc(a.Facts, func(f scoredFact) bool { return f.Sure == nil })
 }
 
 // nearest are the facts with a score, the best first. The server leaves out what has

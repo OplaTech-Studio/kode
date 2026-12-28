@@ -67,6 +67,7 @@ type fakeKodeServer struct {
 	invalidateStatus atomic.Int32
 	alike            map[string]float64 // see searchFacts
 	bestFirst        []string           // the order of the answers, which the server then vouches for
+	sure             string             // the fact that the server is sure of, "" when it does not judge
 	asked            []string
 
 	// See handleWork.

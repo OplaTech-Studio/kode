@@ -23,28 +23,35 @@ const (
 // byMeaning asks the memory server which facts mean what query asks for, in other
 // words or another language, while the caller searches here. The func waits for
 // the answer: none without a server, and none when it is late or away. sure leaves out
-// those that are not clearly about it.
-func (t *memorySearchTool) byMeaning(ctx context.Context, query string, sure bool) func() []FactRecord {
+// those that are not clearly about it, and judged is what RemoteSync says about that.
+func (t *memorySearchTool) byMeaning(ctx context.Context, query string, sure bool) func() (facts []FactRecord, judged bool) {
 	rs := t.opts.remoteSync()
 	if rs == nil || strings.TrimSpace(query) == "" {
-		return func() []FactRecord { return nil }
+		return func() ([]FactRecord, bool) { return nil, false }
 	}
 	wait := meaningWait
 	if sure {
 		wait = laterWait
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
-	found := make(chan []FactRecord, 1)
+	type answer struct {
+		facts  []FactRecord
+		judged bool
+	}
+	found := make(chan answer, 1)
 	go func() {
 		defer crash.Recover()
 		defer cancel()
-		facts, err := rs.SearchFacts(ctx, query, meaningLimit, sure)
+		facts, judged, err := rs.SearchFacts(ctx, query, meaningLimit, sure)
 		if err != nil {
-			facts = nil // the search here has its own result
+			facts, judged = nil, false // the search here has its own result
 		}
-		found <- facts
+		found <- answer{facts, judged}
 	}()
-	return func() []FactRecord { return <-found }
+	return func() ([]FactRecord, bool) {
+		a := <-found
+		return a.facts, a.judged
+	}
 }
 
 // mergeFacts joins lists in order up to limit, each fact once: one that a server

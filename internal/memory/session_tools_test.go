@@ -383,6 +383,7 @@ type fakeRemote struct {
 	lastErr    error
 	kicks      int
 	alike      []memory.FactRecord // what SearchFacts finds
+	judged     bool                // it says which facts are sure
 	searchErr  error
 	silent     bool // it does not answer SearchFacts in time
 	searches   int
@@ -406,13 +407,13 @@ func (f *fakeRemote) Settle(context.Context) bool {
 
 func (f *fakeRemote) LastError() error { return f.lastErr }
 
-func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int, _ bool) ([]memory.FactRecord, error) {
+func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int, _ bool) ([]memory.FactRecord, bool, error) {
 	f.searches++
 	if f.silent {
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
-	return f.alike, f.searchErr
+	return f.alike, f.judged, f.searchErr
 }
 
 type memoryToolsFixture struct {

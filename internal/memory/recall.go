@@ -46,7 +46,7 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	defer cancel()
 	alike := t.byMeaning(server, cmp.Or(rec.Question, query), rec.Known != nil)
 	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
-	named := alike()
+	named, judged := alike()
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -58,7 +58,11 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		rec.Empty = empty
 		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1), few)
 	} else {
-		facts = mergeFacts(len(named)+len(facts), named, relevantFacts(query, facts, len(facts), laterTerms))
+		here := relevantFacts(query, facts, len(facts), laterTerms)
+		if judged {
+			here = nil // two words in common say less than the server does, which has these facts too
+		}
+		facts = mergeFacts(len(named)+len(here), named, here)
 		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
 		facts = facts[:min(len(facts), laterLimit)]
 	}

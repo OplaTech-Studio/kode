@@ -302,6 +302,21 @@ func TestALaterRecallShowsOnlyWhatIsNewAndClearlyMeant(t *testing.T) {
 	}
 }
 
+// A server that judges has the facts of this machine too, so what only shares words with
+// the message stays out when it is sure of nothing.
+func TestALaterRecallLeavesTheJudgmentToTheServer(t *testing.T) {
+	t.Parallel()
+	for judged, want := range map[bool]int{true: 0, false: 1} {
+		f := newMemoryToolsFixture(t, nil, &fakeRemote{judged: judged})
+		upsertFact(t, f.graph, memory.FactInput{Subject: "ledger", Relation: "rounds", Object: "half even", Detail: "refund amounts too"})
+		rec := &agent.MemoryRecall{Known: func(string) bool { return false }}
+		out, err := f.search.Execute(agent.WithMemoryRecall(t.Context(), rec), json.RawMessage(`{"query":"round refund amounts ledger"}`))
+		if err != nil || rec.Facts != want {
+			t.Errorf("judged %v: %d facts, want %d: %v\n%s", judged, rec.Facts, want, err, out.Content)
+		}
+	}
+}
+
 // The server is asked about a project without facts once, and not with each message: the
 // user waits for it.
 func TestAProjectWithoutFactsIsLookedUpOnce(t *testing.T) {

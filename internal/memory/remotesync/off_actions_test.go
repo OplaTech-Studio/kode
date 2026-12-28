@@ -39,7 +39,7 @@ func TestAnOffSyncerIgnoresManualActions(t *testing.T) {
 	if err := off.Connect(ctx); err != nil {
 		t.Errorf("Connect on an off syncer = %v, want nil", err)
 	}
-	if facts, err := off.SearchFacts(ctx, "what changed", 5, false); facts != nil || err != nil {
+	if facts, _, err := off.SearchFacts(ctx, "what changed", 5, false); facts != nil || err != nil {
 		t.Errorf("SearchFacts on an off syncer = %v, %v; want nothing", facts, err)
 	}
 	if _, err := off.OpenSession(ctx, "session-1"); !errors.Is(err, remotesync.ErrNoSharedWork) {
@@ -65,7 +65,7 @@ func TestSearchAndOpenSessionWithoutARepoKey(t *testing.T) {
 	fx := newSyncFixture(t, srv.URL, "", 2*time.Second)
 	ctx := t.Context()
 
-	if facts, err := fx.syncer.SearchFacts(ctx, "what changed", 5, false); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || facts != nil {
+	if facts, _, err := fx.syncer.SearchFacts(ctx, "what changed", 5, false); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || facts != nil {
 		t.Errorf("SearchFacts without a repo key = %v, %v; want ErrNoRemoteRepoKey", facts, err)
 	}
 	if _, err := fx.syncer.OpenSession(ctx, "session-1"); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
