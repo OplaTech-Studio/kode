@@ -48,6 +48,13 @@ func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Polic
 	if err != nil {
 		return procgroup.Spec{}, err
 	}
+	env, bin, err := withOffice(env, policy.ProjectTmpDir)
+	if err != nil {
+		return procgroup.Spec{}, err
+	}
+	if bin != "" {
+		policy.ReadOnlyPaths = append(slices.Clip(policy.ReadOnlyPaths), bin)
+	}
 	policy.OwnMounts = prepareMounts(ctx, selfExe, policy)
 	// Root could go back into the network of the machine.
 	policy.PrivateLoopback = policy.PrivateLoopback && !policy.AllowNetwork && policy.OwnMounts && os.Getuid() != 0 && loopbackAllowed(ctx, selfExe)
