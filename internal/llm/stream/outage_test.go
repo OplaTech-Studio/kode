@@ -2,6 +2,7 @@ package stream_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -176,6 +177,44 @@ func TestALongPauseIsNoReasonToWaitBesideAnotherModel(t *testing.T) {
 		if _, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: true}, nil, build, readText); err == nil || asked != want {
 			t.Errorf("Retry-After %s: %d requests and %v, want %d", retryAfter, asked, err, want)
 		}
+	}
+}
+
+// A provider that takes the request and then says nothing is left after a while for the
+// model that takes over. Without one it is given the time that it needs.
+func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		headers, fallback bool
+		want              error
+	}{
+		"no answer at all":      {fallback: true, want: llm.ErrSilent},
+		"an answer of nothing":  {headers: true, fallback: true, want: llm.ErrSilent},
+		"nobody else to answer": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var asked atomic.Int32
+			e, build := endpointFor(t, func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+				if tc.headers {
+					w.Header().Set("Content-Type", testType)
+					_ = http.NewResponseController(w).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(300 * time.Millisecond):
+				}
+				w.Header().Set("Content-Type", testType)
+				_, _ = io.WriteString(w, "hello")
+			})
+			e.MaxSilence = 50 * time.Millisecond
+			resp, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}, nil, build, readText)
+			if !errors.Is(err, tc.want) || asked.Load() != 1 || (tc.want == nil) != (resp.Message.Content == "hello") {
+				t.Errorf("after %d requests: %q, %v; want %v", asked.Load(), resp.Message.Content, err, tc.want)
+			}
+		})
 	}
 }
 

@@ -48,6 +48,9 @@ const (
 	// maxPauseBeside is the longest wait a provider may ask for where another model
 	// takes over. A short one is better than a prompt cache lost.
 	maxPauseBeside = 10 * time.Second
+	// maxSilenceBeside is how long one may say nothing there before the first byte. A
+	// long prompt that is not cached takes a while.
+	maxSilenceBeside = 90 * time.Second
 	// maxOutage is how long a provider that has answered before is waited for: the
 	// network comes back, and a run may last all night.
 	maxOutage = 2 * time.Hour
@@ -78,6 +81,7 @@ type Endpoint struct {
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
 	QuotaPause     time.Duration
+	MaxSilence     time.Duration // beside a model that takes over
 
 	answered *atomic.Bool // the provider took a request before
 }
@@ -190,7 +194,7 @@ func (p *patience) most() int {
 // again reports whether the request that ended with err is worth another try.
 // quotaWait allows it to wait for a used-up quota.
 func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
-	if reply.begun || !httpclient.IsRetryableError(err) {
+	if reply.begun || errors.Is(err, llm.ErrSilent) || !httpclient.IsRetryableError(err) {
 		return false
 	}
 	if p.waits(reply, err) {
@@ -280,12 +284,21 @@ func (e *Endpoint) streamOnce(
 	if err != nil {
 		return err
 	}
+	heard := func() bool { return true }
+	if req.HasFallback {
+		silence := time.AfterFunc(cmp.Or(e.MaxSilence, maxSilenceBeside), func() { cancelReq(llm.ErrSilent) })
+		defer silence.Stop()
+		heard = silence.Stop
+	}
 	resp, err := e.HTTPClient.Do(httpReq)
 	if err != nil {
+		if errors.Is(context.Cause(reqCtx), llm.ErrSilent) {
+			return llm.ErrSilent
+		}
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
+	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, firstWord{resp.Body, heard}, e.IdleTimeout)
 	defer watchdog.Stop()
 	if !isSuccess(resp) {
 		// The whole bounded body: apiError parses the message out of it and
@@ -485,6 +498,20 @@ type idleWatchdogReader struct {
 	stopped bool
 }
 
+// firstWord is a body that calls heard when something of it has come.
+type firstWord struct {
+	io.Reader
+	heard func() bool
+}
+
+func (r firstWord) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.heard()
+	}
+	return n, err
+}
+
 // newIdleWatchdogReader ends the request of reqCtx, which was made from ctx, with
 // cancel when its body has brought nothing for timeout.
 func newIdleWatchdogReader(ctx, reqCtx context.Context, cancel context.CancelCauseFunc, body io.Reader, timeout time.Duration) *idleWatchdogReader {
@@ -496,8 +523,8 @@ func newIdleWatchdogReader(ctx, reqCtx context.Context, cancel context.CancelCau
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			if errors.Is(context.Cause(reqCtx), llm.ErrStreamIdleTimeout) {
-				return llm.ErrStreamIdleTimeout
+			if cause := context.Cause(reqCtx); errors.Is(cause, llm.ErrStreamIdleTimeout) || errors.Is(cause, llm.ErrSilent) {
+				return cause
 			}
 			return readErr
 		},

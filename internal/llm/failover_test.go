@@ -51,7 +51,7 @@ func TestFailOverOnlyForAnUnavailableProvider(t *testing.T) {
 		err  error
 		over bool
 	}{
-		{apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
+		{llm.ErrSilent, true}, {apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
 		{apiStatus(400), false}, {apiStatus(401), false}, {apiStatus(404), false},
 		{io.ErrUnexpectedEOF, false}, {llm.ErrSpendCap, false},
 	} {

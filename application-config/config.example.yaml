@@ -87,8 +87,8 @@ models:
   # vision: true lets prompts carry images (Ctrl+V or a pasted image path);
   # only models.main and models.choices may set it.
   # models.main.fallbacks lists models from here that take over, in order, when
-  # the provider of the main model still answers 429 or 5xx after three tries or
-  # asks for a wait of more than ten seconds, for example fallbacks: ["gpt-5"].
+  # the provider of the main model still answers 429 or 5xx after three tries,
+  # asks for a wait of more than ten seconds or says nothing for 90 seconds, for example fallbacks: ["gpt-5"].
   # kode says so, because the prompt cache starts anew and the conversation goes
   # to the provider of that model. Ten minutes later your next message goes to
   # the main model again. For strong, fast and compact the main model takes over.

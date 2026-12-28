@@ -158,6 +158,9 @@ func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
 // that failed with err. A fallback the user never saw working may also have a
 // wrong name or key.
 func unavailable(err error, fallback bool) bool {
+	if errors.Is(err, ErrSilent) {
+		return true
+	}
 	api, ok := errors.AsType[*APIError](err)
 	if !ok {
 		return fallback && errors.Is(err, ErrNoAPIKey)

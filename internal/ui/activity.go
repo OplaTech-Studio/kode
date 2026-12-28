@@ -57,7 +57,8 @@ type Activity struct {
 	turnStart time.Time
 	step      int
 	toolsDone int
-	detail    string // replaces the running label while set (Detail)
+	detail    string    // replaces the running label while set (Detail)
+	heard     time.Time // when something last came of the answer, or it was asked for
 	// afterEntry is set while the last thing printed is a finished tool call.
 	afterEntry bool
 	shownRows  int           // rows of the status zone on screen
@@ -177,7 +178,7 @@ func (a *Activity) Thinking(step int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.beginLocked()
-	a.step, a.detail = max(a.step, step), ""
+	a.step, a.detail, a.heard = max(a.step, step), "", a.now()
 	a.noteTurn("thinking", step > 0)
 	a.setPhaseLocked(phaseThinking)
 	a.clearLocked()
@@ -797,7 +798,21 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 			return fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
 		}
 	}
+	if quiet := now.Sub(a.heard); a.detail == "" && a.phase == phaseThinking && !a.heard.IsZero() && quiet >= longQuiet {
+		return "no word from the provider for " + formatElapsed(quiet) + " · /model for another"
+	}
 	return cmp.Or(a.detail, "Thinking…")
+}
+
+// longQuiet is how long the model says nothing before the user hears that it is the
+// provider they wait for.
+const longQuiet = 20 * time.Second
+
+// Heard notes that something of the answer has come, a thought included.
+func (a *Activity) Heard() {
+	a.mu.Lock()
+	a.heard = a.now()
+	a.mu.Unlock()
 }
 
 // runningTextLocked is the label of the tools running now: the oldest call's

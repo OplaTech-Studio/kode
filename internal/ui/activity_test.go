@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -747,6 +748,34 @@ func TestActivityShowsADetailWhileTheModelIsAsked(t *testing.T) {
 		t.Errorf("line of the next step = %q", got)
 	}
 	a.Finish()
+}
+
+// A provider that says nothing is not a model that thinks.
+func TestActivityTellsASilentProvider(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var out lockedBuffer
+		a := NewActivity(NewRenderer(&out, NewStyles(true)), true, func() int { return 80 })
+		defer a.Finish()
+		shows := func(want string) {
+			t.Helper()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if _, line, _ := a.zoneLocked(); !strings.Contains(line, want) {
+				t.Errorf("line = %q, want %q", line, want)
+			}
+		}
+		a.Thinking(1)
+		time.Sleep(19 * time.Second)
+		shows("Thinking…")
+		time.Sleep(23 * time.Second)
+		shows("no word from the provider for 42s · /model for another")
+		a.Heard()
+		shows("Thinking…")
+		time.Sleep(30 * time.Second)
+		a.Thinking(2) // asked for the next step
+		shows("Thinking…")
+	})
 }
 
 // Under a command stand the last lines that it printed, and ctrl+o shows the rest.

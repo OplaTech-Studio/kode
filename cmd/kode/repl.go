@@ -574,6 +574,7 @@ func (s *turnStreams) flush() error {
 // writeDelta writes a piece of the answer as it streams in. Of a tool call it says
 // how much has come once that is more than a moment's work.
 func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
+	s.activity.Heard()
 	if ev.ToolName != "" {
 		if ev.ToolBytes < 1<<10 {
 			return nil
