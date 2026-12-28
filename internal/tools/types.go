@@ -479,7 +479,7 @@ func sha256Bytes(data []byte) [32]byte {
 	return sha256.Sum256(data)
 }
 
-func decodeToolArgs[T any](raw json.RawMessage, toolName string) (T, *CallOutput) {
+func DecodeToolArgs[T any](raw json.RawMessage, toolName string) (T, *CallOutput) {
 	var parsed T
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return parsed, &CallOutput{

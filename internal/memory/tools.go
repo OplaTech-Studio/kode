@@ -151,7 +151,7 @@ func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (to
 		}
 		return tools.CallOutput{Content: "memory_search: memory engine is not configured", IsError: true}, nil
 	}
-	args, argOut := decodeMemoryJSON[memorySearchArgs](raw, "memory_search")
+	args, argOut := tools.DecodeToolArgs[memorySearchArgs](raw, "memory_search")
 	if argOut != nil {
 		return *argOut, nil
 	}
@@ -314,7 +314,7 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}
 	ac := tools.AgentFromContext(ctx, nil, nil)
 
-	args, argOut := decodeMemoryJSON[memoryUpsertArgs](raw, "memory_upsert")
+	args, argOut := tools.DecodeToolArgs[memoryUpsertArgs](raw, "memory_upsert")
 	if argOut != nil {
 		return *argOut, nil
 	}
@@ -648,17 +648,6 @@ func factList(facts []FactRecord) string {
 	}
 	b.WriteString("\n</memory_facts>")
 	return b.String()
-}
-
-func decodeMemoryJSON[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, &tools.CallOutput{
-			Content: fmt.Sprintf("invalid %s arguments: %v", toolName, err),
-			IsError: true,
-		}
-	}
-	return out, nil
 }
 
 func formatToolFailure(toolName string, err error) tools.CallOutput {

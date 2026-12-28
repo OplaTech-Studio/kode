@@ -88,7 +88,7 @@ func (t *globTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 }
 
 func (t *globTool) check(ctx context.Context, raw json.RawMessage) (args globArgs, pattern, startDir string, denied *CallOutput) {
-	if args, denied = decodeToolArgs[globArgs](raw, "glob"); denied != nil {
+	if args, denied = DecodeToolArgs[globArgs](raw, "glob"); denied != nil {
 		return args, "", "", denied
 	}
 	if pattern, denied = t.state.searchGlob("glob pattern", args.Pattern); denied != nil {
@@ -210,7 +210,7 @@ func (t *grepTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 }
 
 func (t *grepTool) check(ctx context.Context, raw json.RawMessage) (args grepArgs, includeGlob, subPath string, denied *CallOutput) {
-	if args, denied = decodeToolArgs[grepArgs](raw, "grep"); denied != nil {
+	if args, denied = DecodeToolArgs[grepArgs](raw, "grep"); denied != nil {
 		return args, "", "", denied
 	}
 	if args.Pattern == "" {

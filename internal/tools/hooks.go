@@ -1192,8 +1192,8 @@ func withChildTmpDir(baseEnv []string, tmpDir string) []string {
 // extractReformattedRegion computes a numbered line window around the region of B
 // that changed relative to A when a post-edit formatter rewrote the file.
 func extractReformattedRegion(contentA, contentB string) string {
-	linesA := splitNormalizedLines(contentA)
-	linesB := splitNormalizedLines(contentB)
+	linesA := textutil.SplitNormalizedLines(contentA)
+	linesB := textutil.SplitNormalizedLines(contentB)
 	if len(linesB) == 0 {
 		return "  (file is now empty)"
 	}
@@ -1221,13 +1221,4 @@ func extractReformattedRegion(contentA, contentB string) string {
 		shown += fmt.Sprintf("\n... (lines %d-%d of %d shown)", startLine, endLine, len(linesB))
 	}
 	return shown
-}
-
-func splitNormalizedLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	norm := strings.ReplaceAll(s, "\r\n", "\n")
-	norm = strings.TrimSuffix(norm, "\n")
-	return strings.Split(norm, "\n")
 }

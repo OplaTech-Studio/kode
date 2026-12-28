@@ -69,7 +69,7 @@ type removal struct {
 // the rules for a read to the file that goes away: moved, a file deny_paths
 // hides would be readable under its new name.
 func (s *sharedFSState) resolveRemoval(ctx context.Context, ac AgentContext, op string, raw json.RawMessage) (rm removal, denied *CallOutput) {
-	args, denied := decodeToolArgs[removeFileArgs](raw, op)
+	args, denied := DecodeToolArgs[removeFileArgs](raw, op)
 	if denied != nil {
 		return rm, denied
 	}

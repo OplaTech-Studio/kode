@@ -25,7 +25,7 @@ type editFileArgs struct {
 // decodeEditFileArgs reads an edit_file call; its Edits hold every replacement,
 // also one given as old_text and new_text.
 func decodeEditFileArgs(raw json.RawMessage) (editFileArgs, *CallOutput) {
-	args, argErr := decodeToolArgs[editFileArgs](raw, "edit_file")
+	args, argErr := DecodeToolArgs[editFileArgs](raw, "edit_file")
 	if argErr != nil {
 		return args, argErr
 	}

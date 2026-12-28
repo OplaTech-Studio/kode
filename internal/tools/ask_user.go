@@ -134,7 +134,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 		return *denied, nil
 	}
 
-	in, decodeFail := decodeToolArgs[askUserArgs](raw, "ask_user")
+	in, decodeFail := DecodeToolArgs[askUserArgs](raw, "ask_user")
 	if decodeFail != nil {
 		decodeFail.Summary = "invalid arguments"
 		return *decodeFail, nil

@@ -103,14 +103,14 @@ func gitConfigValue(path, section, key string) (string, bool) {
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
-			value, found = gitConfigString(v), true
+			value, found = GitConfigString(v), true
 		}
 	}
 	return value, found
 }
 
-// gitConfigString strips quotes, backslash escapes and a trailing comment.
-func gitConfigString(v string) string {
+// GitConfigString strips quotes, backslash escapes and a trailing comment.
+func GitConfigString(v string) string {
 	var b strings.Builder
 	inQuote := false
 	for i := 0; i < len(v); i++ {

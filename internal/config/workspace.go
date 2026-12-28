@@ -244,14 +244,14 @@ func LinkedWorktreeGitDir(worktreeDir string) (gitDir, commonDir string, ok bool
 	if !found {
 		return "", "", false
 	}
-	if gitDir, ok = resolvePath(worktreeDir, spec); !ok {
+	if gitDir, ok = ResolvePath(worktreeDir, spec); !ok {
 		return "", "", false
 	}
 	commonSpec, ok := readFirstLine(filepath.Join(gitDir, "commondir"))
 	if !ok {
 		return "", "", false
 	}
-	commonDir, ok = resolvePath(gitDir, commonSpec)
+	commonDir, ok = ResolvePath(gitDir, commonSpec)
 	if !ok || filepath.Dir(gitDir) != filepath.Join(commonDir, "worktrees") {
 		return "", "", false
 	}
@@ -259,7 +259,7 @@ func LinkedWorktreeGitDir(worktreeDir string) (gitDir, commonDir string, ok bool
 	if !ok {
 		return "", "", false
 	}
-	back, ok := resolvePath(gitDir, backSpec)
+	back, ok := ResolvePath(gitDir, backSpec)
 	self, err := filepath.EvalSymlinks(dotGitFile)
 	if !ok || err != nil || back != self {
 		return "", "", false
@@ -278,8 +278,8 @@ func readFirstLine(path string) (string, bool) {
 	return line, line != ""
 }
 
-// resolvePath resolves spec against dir and follows symlinks. The target must exist.
-func resolvePath(dir, spec string) (string, bool) {
+// ResolvePath resolves spec against dir and follows symlinks. The target must exist.
+func ResolvePath(dir, spec string) (string, bool) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return "", false

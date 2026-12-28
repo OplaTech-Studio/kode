@@ -263,7 +263,7 @@ func resolveGitDirs(projectRoot string) (gitDir, commonDir string, ok bool) {
 	if !found {
 		return "", "", false
 	}
-	gd, ok := resolveExistingPath(resolvedRoot, spec)
+	gd, ok := config.ResolvePath(resolvedRoot, spec)
 	if !ok {
 		return "", "", false
 	}
@@ -279,7 +279,7 @@ func resolveGitDirs(projectRoot string) (gitDir, commonDir string, ok bool) {
 		return "", "", false
 	}
 	cLine, _, _ := strings.Cut(string(commonRaw), "\n")
-	cd, ok := resolveExistingPath(gd, cLine)
+	cd, ok := config.ResolvePath(gd, cLine)
 	if !ok || filepath.Dir(gd) != filepath.Join(cd, "worktrees") {
 		return "", "", false
 	}
@@ -288,7 +288,7 @@ func resolveGitDirs(projectRoot string) (gitDir, commonDir string, ok bool) {
 		return "", "", false
 	}
 	backLine, _, _ := strings.Cut(string(backRaw), "\n")
-	back, ok := resolveExistingPath(gd, backLine)
+	back, ok := config.ResolvePath(gd, backLine)
 	if !ok || back != dotGit {
 		return "", "", false
 	}
@@ -307,20 +307,8 @@ func isSubmoduleGitDirFor(gitDir, projectRoot string) bool {
 	if wt == "" {
 		return false
 	}
-	back, ok := resolveExistingPath(gitDir, wt)
+	back, ok := config.ResolvePath(gitDir, wt)
 	return ok && back == projectRoot
-}
-
-func resolveExistingPath(baseDir, spec string) (string, bool) {
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		return "", false
-	}
-	if !filepath.IsAbs(spec) {
-		spec = filepath.Join(baseDir, spec)
-	}
-	resolved, err := filepath.EvalSymlinks(spec)
-	return resolved, err == nil
 }
 
 func readOriginURL(gitConfigPath string) string {
@@ -352,7 +340,7 @@ func readGitConfigValue(gitConfigPath, section, key string) string {
 		}
 		k, v, ok := strings.Cut(trimmed, "=")
 		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
-			val = stripGitConfigValue(v)
+			val = config.GitConfigString(v)
 		}
 	}
 	return val
@@ -364,26 +352,6 @@ func isGitConfigSection(sec, want string) bool {
 	wantName, wantSub, _ := strings.Cut(want, " ")
 	name, sub, _ := strings.Cut(sec, " ")
 	return strings.EqualFold(name, wantName) && strings.TrimSpace(sub) == wantSub
-}
-
-func stripGitConfigValue(v string) string {
-	var b strings.Builder
-	inQuote := false
-	for i := 0; i < len(v); i++ {
-		c := v[i]
-		switch {
-		case c == '"':
-			inQuote = !inQuote
-		case c == '\\' && i+1 < len(v):
-			i++
-			b.WriteByte(v[i])
-		case !inQuote && (c == '#' || c == ';'):
-			return strings.TrimSpace(b.String())
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 // headCommit returns the commit HEAD points at, or "" when it cannot be read.

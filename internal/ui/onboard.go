@@ -551,7 +551,7 @@ func (p *Prompter) askSetupKey(
 			return check(ctx, prov)
 		}
 	}
-	host := TermSafe(urlHost(prov.BaseURL))
+	host := TermSafe(URLHost(prov.BaseURL))
 	// The current key belongs to the current host: sent to another one it
 	// would hand that host a credential it never issued.
 	canKeep := !current.APIKey.IsEmpty() &&
@@ -644,7 +644,7 @@ func (p *Prompter) runOnboardingRemote(
 	if apiKeyEnv == "" {
 		apiKeyEnv = config.DefaultRemoteAPIKeyEnv
 	}
-	host := TermSafe(urlHost(remoteURL))
+	host := TermSafe(URLHost(remoteURL))
 	canKeep := !existing.APIKey.IsEmpty() && config.SameOrigin(existing.URL, remoteURL)
 	isLoopback := config.IsLoopbackURL(remoteURL)
 	key, kept, done, err := p.readSetupSecret(ctx, setupSecretOpts{
@@ -706,7 +706,7 @@ func (p *Prompter) checkSetupKey(ctx context.Context, baseURL string, key config
 	if check == nil {
 		return false
 	}
-	host := TermSafe(urlHost(baseURL))
+	host := TermSafe(URLHost(baseURL))
 	p.setupLine(p.styles.Dim, "checking the key with "+host+"…")
 	res := check(ctx, baseURL, key)
 	switch {
@@ -764,7 +764,8 @@ func validateOnboardingURL(raw string) error {
 	return config.CheckBaseURL(raw)
 }
 
-func urlHost(raw string) string {
+// URLHost is the host (and port) of a base URL, without any user info.
+func URLHost(raw string) string {
 	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
 		return u.Host
 	}

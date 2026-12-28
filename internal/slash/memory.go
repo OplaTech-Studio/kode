@@ -523,7 +523,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 	}
 	items := []ui.PickItem{
 		{Label: "Sync now", Note: r.syncNote(st, time.Now())},
-		{Label: "Edit URL", Note: providerHost(rem.URL)},
+		{Label: "Edit URL", Note: ui.URLHost(rem.URL)},
 		{Label: "Replace API key", Note: remoteKeyStatus(rem)},
 		{Label: "Disconnect (local only)"},
 	}
@@ -531,7 +531,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 	if r.opts.ShareWork != nil {
 		items = append(items, shareItem(shares))
 	}
-	idx, ok, err := r.pick(ctx, "Memory sync · "+ui.TermSafe(providerHost(rem.URL)), items)
+	idx, ok, err := r.pick(ctx, "Memory sync · "+ui.TermSafe(ui.URLHost(rem.URL)), items)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -594,7 +594,7 @@ func checkUnaskedZone(cur config.RemoteConfig, remoteURL string) error {
 	}
 	if !cur.APIKey.IsEmpty() && !config.SameOrigin(cur.URL, remoteURL) {
 		return fmt.Errorf("%s holds the key of another server; run /memory connect in an interactive session to enter the one of %s",
-			remoteAPIKeyEnv(cur), ui.TermSafe(providerHost(remoteURL)))
+			remoteAPIKeyEnv(cur), ui.TermSafe(ui.URLHost(remoteURL)))
 	}
 	return nil
 }
@@ -752,7 +752,7 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 	shared := ""
 	envName := remoteAPIKeyEnv(cur)
 	if r.canAsk() {
-		yes, err := r.confirm(ctx, "disconnect from memory-zone ("+ui.TermSafe(providerHost(cur.URL))+") and switch to local only?")
+		yes, err := r.confirm(ctx, "disconnect from memory-zone ("+ui.TermSafe(ui.URLHost(cur.URL))+") and switch to local only?")
 		if err != nil || !yes {
 			return pickCancelled, err
 		}

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -29,7 +31,7 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 	if s.hiddenFrom(ac, target.relPath) != "" || holdsNUL(string(disk)) {
 		return out
 	}
-	lines := splitNormalizedLines(string(disk))
+	lines := textutil.SplitNormalizedLines(string(disk))
 	var spans []lineSpan
 	for _, e := range edits {
 		span, ok := placeOf(lines, e.OldText)
@@ -51,7 +53,7 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 // lookedLike shows the lines of content that look most like old, which is not
 // in it, or returns "".
 func lookedLike(content, old string) string {
-	lines := splitNormalizedLines(content)
+	lines := textutil.SplitNormalizedLines(content)
 	span, ok := placeOf(lines, old)
 	if !ok {
 		return ""
@@ -67,7 +69,7 @@ func lookedLike(content, old string) string {
 // lines but for the space around them. A line counts for less the more often the
 // file has it, so that a "return nil" alone finds no place.
 func placeOf(lines []string, old string) (lineSpan, bool) {
-	wanted := splitNormalizedLines(old)
+	wanted := textutil.SplitNormalizedLines(old)
 	around := func(first int) (lineSpan, bool) {
 		return lineSpan{max(1, first+1-placeMargin), min(len(lines), first+len(wanted)+placeMargin)}, true
 	}

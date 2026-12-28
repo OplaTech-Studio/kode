@@ -382,7 +382,7 @@ func ComposeCustomAgentSystemPrompt(def CustomAgent, effectiveReadOnly bool) str
 	}
 	safeBody := def.Body
 	for _, tag := range protectedPromptTags {
-		safeBody = escapeClosingPromptXMLTag(safeBody, tag)
+		safeBody = textutil.EscapeClosingTag(safeBody, tag)
 	}
 	sourceAttr := "user"
 	originNote := ""
@@ -392,39 +392,6 @@ func ComposeCustomAgentSystemPrompt(def CustomAgent, effectiveReadOnly bool) str
 	}
 	return fmt.Sprintf("%s\n\n%s<custom_agent_instructions name=%q source=%q>\n%s\n</custom_agent_instructions>",
 		core, originNote, def.Name, sourceAttr, safeBody)
-}
-
-func escapeClosingPromptXMLTag(text, tagName string) string {
-	lowerTag := strings.ToLower(tagName)
-	var b strings.Builder
-	b.Grow(len(text))
-
-	for i := 0; i < len(text); {
-		if text[i] != '<' {
-			b.WriteByte(text[i])
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
-			j++
-		}
-		if j < len(text) && text[j] == '/' {
-			k := j + 1
-			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
-				k++
-			}
-			if k+len(lowerTag) <= len(text) && strings.EqualFold(text[k:k+len(lowerTag)], lowerTag) {
-				b.WriteString(`<\/`)
-				b.WriteString(text[j+1 : k+len(lowerTag)])
-				i = k + len(lowerTag)
-				continue
-			}
-		}
-		b.WriteByte(text[i])
-		i++
-	}
-	return b.String()
 }
 
 func sanitizeAgentSingleLine(s string, maxRunes int) string {
@@ -566,23 +533,23 @@ func (c *CustomAgentsCatalog) Reload() error {
 
 // Active returns trusted, non-shadowed custom agents sorted strictly by Name.
 func (c *CustomAgentsCatalog) Active() []CustomAgent {
-	if c == nil {
-		return nil
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return cloneCustomAgents(c.active)
+	return c.snapshotAgents(func(c *CustomAgentsCatalog) []CustomAgent { return c.active })
 }
 
 // All returns all valid discovered user and project agents (including untrusted
 // or shadowed project agents) sorted deterministically by Name then Source.
 func (c *CustomAgentsCatalog) All() []CustomAgent {
+	return c.snapshotAgents(func(c *CustomAgentsCatalog) []CustomAgent { return c.all })
+}
+
+// snapshotAgents returns a copy of the slice pick names under the catalog lock.
+func (c *CustomAgentsCatalog) snapshotAgents(pick func(*CustomAgentsCatalog) []CustomAgent) []CustomAgent {
 	if c == nil {
 		return nil
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return cloneCustomAgents(c.all)
+	return cloneCustomAgents(pick(c))
 }
 
 // Lookup finds a discovered agent by exact name, preferring user over project.

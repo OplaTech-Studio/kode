@@ -440,7 +440,7 @@ func EditDomainRule(path string, src RuleSource, from, to RuleList, domain strin
 		return fmt.Errorf("no file to save %s domain rules in", src)
 	}
 	edit := func(m *yaml.Node) error {
-		return editDomainNodes(m, path, from, to, norm)
+		return editRuleListNodes(m, path, from, to, norm, "domain", RuleList.domainKey, sameDomain)
 	}
 	switch src {
 	case SourceGlobal:
@@ -460,42 +460,6 @@ func EditDomainRule(path string, src RuleSource, from, to RuleList, domain strin
 	default:
 		return fmt.Errorf("%s domain rules cannot be edited", src)
 	}
-}
-
-func editDomainNodes(m *yaml.Node, path string, from, to RuleList, normDomain string) error {
-	if from != "" {
-		if from != RuleAllow && from != RuleDeny {
-			return fmt.Errorf("unsupported domain rule list %q", from)
-		}
-		seq, err := sequenceValue(m, from.domainKey(), path)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) })
-		if i < 0 {
-			return fmt.Errorf("%q is not in %s of %s", normDomain, from.domainKey(), path)
-		}
-		seq.Content = slices.Delete(seq.Content, i, i+1)
-		if len(seq.Content) == 0 {
-			seq.Style = yaml.FlowStyle
-		}
-	}
-	if to != "" {
-		if to != RuleAllow && to != RuleDeny {
-			return fmt.Errorf("unsupported domain rule list %q", to)
-		}
-		seq, err := sequenceValue(m, to.domainKey(), path)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) }) {
-			if len(seq.Content) == 0 {
-				seq.Style = 0 // "[]" cannot stay: the list grows one rule per line
-			}
-			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normDomain})
-		}
-	}
-	return nil
 }
 
 func sameMCPTool(a, b string) bool {
@@ -556,7 +520,7 @@ func EditMCPToolRule(path string, src RuleSource, from, to RuleList, tool string
 		return fmt.Errorf("no file to save %s MCP tool rules in", src)
 	}
 	edit := func(m *yaml.Node) error {
-		return editMCPToolNodes(m, path, from, to, norm)
+		return editRuleListNodes(m, path, from, to, norm, "MCP tool", RuleList.mcpToolKey, sameMCPTool)
 	}
 	switch src {
 	case SourceGlobal:
@@ -578,18 +542,28 @@ func EditMCPToolRule(path string, src RuleSource, from, to RuleList, tool string
 	}
 }
 
-func editMCPToolNodes(m *yaml.Node, path string, from, to RuleList, normTool string) error {
+// editRuleListNodes moves or adds one normalized rule between the allow and
+// deny lists of a permissions section. kind names the rule for error messages,
+// key picks its list name and same compares rules of that kind.
+func editRuleListNodes(
+	m *yaml.Node,
+	path string,
+	from, to RuleList,
+	norm, kind string,
+	key func(RuleList) string,
+	same func(a, b string) bool,
+) error {
 	if from != "" {
 		if from != RuleAllow && from != RuleDeny {
-			return fmt.Errorf("unsupported MCP tool rule list %q", from)
+			return fmt.Errorf("unsupported %s rule list %q", kind, from)
 		}
-		seq, err := sequenceValue(m, from.mcpToolKey(), path)
+		seq, err := sequenceValue(m, key(from), path)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool { return sameMCPTool(n.Value, normTool) })
+		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool { return same(n.Value, norm) })
 		if i < 0 {
-			return fmt.Errorf("%q is not in %s of %s", normTool, from.mcpToolKey(), path)
+			return fmt.Errorf("%q is not in %s of %s", norm, key(from), path)
 		}
 		seq.Content = slices.Delete(seq.Content, i, i+1)
 		if len(seq.Content) == 0 {
@@ -598,17 +572,17 @@ func editMCPToolNodes(m *yaml.Node, path string, from, to RuleList, normTool str
 	}
 	if to != "" {
 		if to != RuleAllow && to != RuleDeny {
-			return fmt.Errorf("unsupported MCP tool rule list %q", to)
+			return fmt.Errorf("unsupported %s rule list %q", kind, to)
 		}
-		seq, err := sequenceValue(m, to.mcpToolKey(), path)
+		seq, err := sequenceValue(m, key(to), path)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameMCPTool(n.Value, normTool) }) {
+		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return same(n.Value, norm) }) {
 			if len(seq.Content) == 0 {
 				seq.Style = 0 // "[]" cannot stay: the list grows one rule per line
 			}
-			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normTool})
+			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: norm})
 		}
 	}
 	return nil

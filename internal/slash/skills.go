@@ -503,7 +503,7 @@ func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (st
 	if byModel && fm.manualOnly() {
 		return "", errManualOnlySkill
 	}
-	safeBody := escapeClosingXMLTag(entry.aboutFiles(expandSkillArguments(body, args)), "skill")
+	safeBody := textutil.EscapeClosingTag(entry.aboutFiles(expandSkillArguments(body, args)), "skill")
 	return fmt.Sprintf("<skill name=%q>\n%s\n</skill>", entry.name, safeBody), nil
 }
 
@@ -559,7 +559,7 @@ func (c *Catalog) scanUserSkillDir(rawDir string, scan *skillScan) {
 		scan.notef("skills dir %s skipped: not a directory", cleanDir)
 		return
 	}
-	if !c.isAllowedUserSkillRoot(canonDir) {
+	if !c.isAllowedUserSkillFile(canonDir) {
 		scan.notef("skills dir %s skipped: resolves into git metadata or kode home", cleanDir)
 		return
 	}
@@ -743,7 +743,7 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 	if desc == "" {
 		desc = "Run skill /" + name
 	}
-	desc = escapeClosingXMLTag(desc, "available_skills")
+	desc = textutil.EscapeClosingTag(desc, "available_skills")
 
 	argHintRaw := fm.ArgumentHint
 	if strings.TrimSpace(argHintRaw) == "" {
@@ -848,23 +848,6 @@ func (c *Catalog) isWorkspacePathBlocked(relOS string) bool {
 	guards := c.guards
 	c.mu.RUnlock()
 	return pathguard.CheckAll(guards, relOS) != nil
-}
-
-func (c *Catalog) isAllowedUserSkillRoot(canonDir string) bool {
-	c.mu.RLock()
-	guards := c.guards
-	allowed := c.allowedKodeSkills
-	c.mu.RUnlock()
-	for _, g := range guards {
-		loc, err := g.Locate(canonDir)
-		if err != nil || loc.InGitMetadata {
-			return false
-		}
-		if loc.InKodeHome && !isInsideAnyDir(allowed, loc.Abs) {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *Catalog) isAllowedUserSkillFile(absPath string) bool {
@@ -985,39 +968,4 @@ func sanitizeSingleLine(s string, maxRunes int) string {
 // characters, BOM, soft hyphen) and the Unicode tag block.
 func isBidiOrControlRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE007F)
-}
-
-// escapeClosingXMLTag neutralizes any case-insensitive closing "</tagName" sequence
-// so untrusted skill metadata or body text cannot break out of prompt XML fences.
-func escapeClosingXMLTag(text, tagName string) string {
-	lowerTag := strings.ToLower(tagName)
-	var b strings.Builder
-	b.Grow(len(text))
-
-	for i := 0; i < len(text); {
-		if text[i] != '<' {
-			b.WriteByte(text[i])
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
-			j++
-		}
-		if j < len(text) && text[j] == '/' {
-			k := j + 1
-			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
-				k++
-			}
-			if k+len(lowerTag) <= len(text) && strings.EqualFold(text[k:k+len(lowerTag)], lowerTag) {
-				b.WriteString(`<\/`)
-				b.WriteString(text[j+1 : k+len(lowerTag)])
-				i = k + len(lowerTag)
-				continue
-			}
-		}
-		b.WriteByte(text[i])
-		i++
-	}
-	return b.String()
 }

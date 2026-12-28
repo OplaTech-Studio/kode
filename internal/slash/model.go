@@ -536,7 +536,7 @@ func (r *Router) pickModelProvider(ctx context.Context, current string) (string,
 	}
 	items := make([]ui.PickItem, len(names))
 	for i, n := range names {
-		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(providerHost(r.opts.Config.Providers[n].BaseURL)), Current: n == current}
+		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(ui.URLHost(r.opts.Config.Providers[n].BaseURL)), Current: n == current}
 	}
 	idx, ok, err := r.pick(ctx, "Add a model from which provider?", items)
 	if err != nil || !ok {

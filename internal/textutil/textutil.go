@@ -90,6 +90,55 @@ func EscapeTag(s, name string) string {
 	}
 }
 
+// EscapeClosingTag neutralizes any case-insensitive closing "</name" sequence
+// so untrusted text cannot break out of a prompt XML fence tagged name. The
+// slash of such a closing tag is escaped as `\/`, which reads as the same tag
+// inside a prompt.
+func EscapeClosingTag(text, name string) string {
+	lowerTag := strings.ToLower(name)
+	var b strings.Builder
+	b.Grow(len(text))
+
+	for i := 0; i < len(text); {
+		if text[i] != '<' {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		if j < len(text) && text[j] == '/' {
+			k := j + 1
+			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+				k++
+			}
+			if k+len(lowerTag) <= len(text) && strings.EqualFold(text[k:k+len(lowerTag)], lowerTag) {
+				b.WriteString(`<\/`)
+				b.WriteString(text[j+1 : k+len(lowerTag)])
+				i = k + len(lowerTag)
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+// SplitNormalizedLines splits s into lines after turning CRLF into LF and
+// dropping one trailing newline, so a final newline does not make an empty
+// last line. An empty s has no lines.
+func SplitNormalizedLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	normalized := strings.ReplaceAll(s, "\r\n", "\n")
+	normalized = strings.TrimSuffix(normalized, "\n")
+	return strings.Split(normalized, "\n")
+}
+
 // CodeFence is the line of backticks that opens and closes a Markdown code
 // block around code: longer than any run of backticks in it.
 func CodeFence(code string) string {

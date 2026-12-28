@@ -73,7 +73,7 @@ func (r *Router) providerNote(name string) string {
 	if usage == "" {
 		usage = "unused"
 	}
-	return ui.TermSafe(providerHost(p.BaseURL)) + " · " + usage + " · " + r.keyStatus(p)
+	return ui.TermSafe(ui.URLHost(p.BaseURL)) + " · " + usage + " · " + r.keyStatus(p)
 }
 
 func joinUsage(a, b string) string {
@@ -99,14 +99,6 @@ func (r *Router) keyStatus(p config.ProviderConfig) string {
 		return "key from env " + ui.TermSafe(p.APIKeyEnv)
 	}
 	return "key set"
-}
-
-// providerHost is the host (and port) of a base URL, without any user info.
-func providerHost(raw string) string {
-	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
-		return u.Host
-	}
-	return raw
 }
 
 // providerStatus is /provider where nobody can pick: one line per provider.
@@ -184,7 +176,7 @@ func (r *Router) pickProviderAction(ctx context.Context, name string) (string, e
 			providerAction{ui.PickItem{Label: "Sign out", Note: "also to use another account"}, func(ctx context.Context, _ string) (string, error) { return r.signOut(ctx) }})
 	case p.TakesKey():
 		actions = append(actions,
-			providerAction{ui.PickItem{Label: "Edit base URL", Note: providerHost(p.BaseURL)}, r.editProviderURL},
+			providerAction{ui.PickItem{Label: "Edit base URL", Note: ui.URLHost(p.BaseURL)}, r.editProviderURL},
 			providerAction{ui.PickItem{Label: "Replace API key", Note: r.keyStatus(p)}, r.replaceProviderKey})
 	}
 	actions = append(actions, providerAction{ui.PickItem{Label: "Delete"}, r.deleteProvider})
@@ -268,7 +260,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 		return "", err
 	}
 	safe := ui.TermSafe(name)
-	lines := []string{"added provider " + safe + " (" + ui.TermSafe(providerHost(in.BaseURL)) + ")" + r.savedNote(keyEnv)}
+	lines := []string{"added provider " + safe + " (" + ui.TermSafe(ui.URLHost(in.BaseURL)) + ")" + r.savedNote(keyEnv)}
 	lines = append(lines, notes...)
 	reloadNotes, err := r.reloadProviders(name, in.BaseURL, in.APIKey, keyEnv)
 	if err != nil {
@@ -556,7 +548,7 @@ func (r *Router) askEndpointKey(
 	canKeep bool,
 	check func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck,
 ) (key config.Secret, kept bool, notes []string, ok bool, err error) {
-	host := ui.TermSafe(providerHost(baseURL))
+	host := ui.TermSafe(ui.URLHost(baseURL))
 	optional := config.IsLoopbackURL(baseURL)
 	label := "API key for " + host
 	switch {

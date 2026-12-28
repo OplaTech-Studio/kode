@@ -194,7 +194,7 @@ func (t *writeFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 }
 
 func (t *writeFileTool) check(ctx context.Context, raw json.RawMessage) (args writeFileArgs, target changeTarget, denied *CallOutput) {
-	if args, denied = decodeToolArgs[writeFileArgs](raw, "write_file"); denied != nil {
+	if args, denied = DecodeToolArgs[writeFileArgs](raw, "write_file"); denied != nil {
 		return args, target, denied
 	}
 	if args.Content == nil {

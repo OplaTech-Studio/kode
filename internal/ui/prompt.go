@@ -17,6 +17,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -1222,8 +1223,8 @@ func diffLines(relPath, oldContent, newContent string, limit int) ([]diffOp, int
 		return []diffOp{{kind: diffMeta, text: "(no content changes)"}}, 0
 	}
 
-	oldLines := splitDiffLines(oldContent)
-	newLines := splitDiffLines(newContent)
+	oldLines := textutil.SplitNormalizedLines(oldContent)
+	newLines := textutil.SplitNormalizedLines(newContent)
 
 	var out []diffOp
 	if len(oldLines) == 0 && oldContent == "" {
@@ -1310,15 +1311,6 @@ func lineEndings(s string) string {
 		return "CRLF"
 	}
 	return "LF and CRLF"
-}
-
-func splitDiffLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	normalized := strings.ReplaceAll(s, "\r\n", "\n")
-	normalized = strings.TrimSuffix(normalized, "\n")
-	return strings.Split(normalized, "\n")
 }
 
 func computeDiffOps(oldLines, newLines []string) []diffOp {

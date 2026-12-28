@@ -95,7 +95,7 @@ func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 // check refuses a call by its arguments alone, before the path is resolved.
 func (t *readFileTool) check(ctx context.Context, raw json.RawMessage) (args readFileArgs, ac AgentContext, denied *CallOutput) {
 	ac = AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	if args, denied = decodeToolArgs[readFileArgs](raw, "read_file"); denied != nil {
+	if args, denied = DecodeToolArgs[readFileArgs](raw, "read_file"); denied != nil {
 		return args, ac, denied
 	}
 	if args.Path = strings.TrimSpace(args.Path); args.Path == "" {

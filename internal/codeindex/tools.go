@@ -93,7 +93,7 @@ type place struct {
 }
 
 func (t *readOutlineTool) check(ctx context.Context, raw json.RawMessage) (args readOutlineArgs, at place, denied *tools.CallOutput) {
-	if args, denied = decodeToolJSON[readOutlineArgs](raw, "read_outline"); denied != nil {
+	if args, denied = tools.DecodeToolArgs[readOutlineArgs](raw, "read_outline"); denied != nil {
 		return args, at, denied
 	}
 	var path string
@@ -403,7 +403,7 @@ func (t *semanticSearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string)
 }
 
 func (t *semanticSearchTool) check(ctx context.Context, raw json.RawMessage) (args semanticSearchArgs, at place, denied *tools.CallOutput) {
-	if args, denied = decodeToolJSON[semanticSearchArgs](raw, "semantic_search"); denied != nil {
+	if args, denied = tools.DecodeToolArgs[semanticSearchArgs](raw, "semantic_search"); denied != nil {
 		return args, at, denied
 	}
 	if args.Query = strings.TrimSpace(args.Query); args.Query == "" {
@@ -742,17 +742,6 @@ func (idx *Indexer) guardsOrOutput(prefix string) ([]*pathguard.Guard, *tools.Ca
 		return nil, &tools.CallOutput{Content: msg, IsError: true}
 	}
 	return guards, nil
-}
-
-func decodeToolJSON[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, &tools.CallOutput{
-			Content: fmt.Sprintf("invalid %s arguments: %v", toolName, err),
-			IsError: true,
-		}
-	}
-	return out, nil
 }
 
 func searchFailureOutput(err error) tools.CallOutput {
