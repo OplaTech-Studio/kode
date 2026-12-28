@@ -206,6 +206,16 @@ func TestSendAfterTheReadSideEndsIsRefused(t *testing.T) {
 	}
 }
 
+func TestSendSaysWhyTheStreamEnded(t *testing.T) {
+	conn := newConn(newFakeTransport())
+	why := errors.New("frame of 64 MiB")
+	conn.FailAll(why)
+	conn.FinishRead()
+	if err := conn.SendFrame(context.Background(), []byte("late")); !errors.Is(err, why) {
+		t.Errorf("SendFrame error = %v, want %v", err, why)
+	}
+}
+
 func TestQueueFrameAndTrySendDoNotBlockWhenFull(t *testing.T) {
 	tr := newFakeTransport()
 	conn := newConn(tr)

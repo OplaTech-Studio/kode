@@ -64,21 +64,21 @@ func (c *Conn[R]) Send(ctx context.Context, msg any) error {
 }
 
 // SendFrame queues an already encoded frame, giving up when ctx ends or the
-// stream is gone.
+// stream is gone, with the reason why it is.
 func (c *Conn[R]) SendFrame(ctx context.Context, frame []byte) error {
 	if c.ended() {
-		return c.closedErr
+		return c.CloseErr()
 	}
 	select {
 	case c.writeCh <- frame:
 		if c.ended() {
-			return c.closedErr
+			return c.CloseErr()
 		}
 		return nil
 	case <-c.writerDone:
-		return c.closedErr
+		return c.CloseErr()
 	case <-c.done:
-		return c.closedErr
+		return c.CloseErr()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
