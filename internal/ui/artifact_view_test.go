@@ -553,6 +553,8 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 	pr, pw := io.Pipe()
 	buf := &syncBuf{}
 	tty := rawTTY{newResizableTTY(80, 24)}
+	listens := make(chan struct{}, 10) // the list drops what was typed before it showed
+	tty.flush = func() int { listens <- struct{}{}; return 0 }
 	scr := NewScreen(buf, tty, NewStyles(true))
 	ed := NewEditor(EditorOptions{In: pr, Out: scr, Styles: NewStyles(true), Terminal: tty, Screen: scr})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -597,6 +599,7 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 		}
 	}
 	waitFor("the list", func(s string) bool { return strings.Contains(s, "› plan.md  [open]  approve  reject") })
+	<-listens
 	before := tty.log()
 	_, _ = io.WriteString(pw, "p\x1b[B") // with the preview, whose rows are kept
 	waitFor("the preview", func(s string) bool {

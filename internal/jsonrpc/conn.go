@@ -71,9 +71,8 @@ func (c *Conn[R]) SendFrame(ctx context.Context, frame []byte) error {
 	}
 	select {
 	case c.writeCh <- frame:
-		if c.ended() {
-			return c.CloseErr()
-		}
+		// A peer may have taken the frame, answered and gone by now: whoever waits for
+		// the answer has it, or is told by FailAll that none comes.
 		return nil
 	case <-c.writerDone:
 		return c.CloseErr()

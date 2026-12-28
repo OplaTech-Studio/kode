@@ -15,6 +15,11 @@ func foldRig(t *testing.T) *fullscreenRig {
 	a := NewActivity(NewRenderer(r.scr, NewStyles(true)), false, func() int { return 90 })
 	r.p = NewPrompter(PrompterOptions{Editor: r.ed, Out: r.scr, Styles: NewStyles(true), Activity: a})
 	go func() { _, _ = r.ed.ReadLine(r.ctx, "> ") }()
+	for waiting := false; !waiting; time.Sleep(time.Millisecond) { // a click before the prompt does nothing
+		r.ed.mu.Lock()
+		waiting = r.ed.active != nil && !r.ed.active.background
+		r.ed.mu.Unlock()
+	}
 	var out strings.Builder
 	for i := range 40 {
 		fmt.Fprintf(&out, "printed line %02d\n", i)
