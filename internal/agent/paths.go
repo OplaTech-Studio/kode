@@ -104,11 +104,11 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 // declared notes what "export "$x"" and "local PWD" may do to the places.
 func (c *pathChecker) declared(decl *syntax.DeclClause) {
 	for _, as := range decl.Args {
-		switch text, ok := "", true; {
+		switch {
 		case as.Name != nil && decl.Variant.Value != "export":
 			c.assigned(as.Name.Value)
 		case as.Name == nil && as.Value != nil:
-			text, ok = literalText(as.Value)
+			text, ok := literalText(as.Value)
 			if name, _, given := strings.Cut(text, "="); given {
 				c.assigned(name)
 			}

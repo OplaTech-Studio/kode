@@ -70,7 +70,7 @@ func expansionEffect(v *syntax.ParamExp) effect {
 		return x == nil || word && strings.Trim(w.Lit(), "0123456789@*") == "" && w.Lit() != ""
 	}
 	if v.Exp != nil && (v.Exp.Op == syntax.AssignUnset || v.Exp.Op == syntax.AssignUnsetOrNull) ||
-		!plain(v.Index) || v.Slice != nil && !(plain(v.Slice.Offset) && plain(v.Slice.Length)) {
+		!plain(v.Index) || v.Slice != nil && (!plain(v.Slice.Offset) || !plain(v.Slice.Length)) {
 		return sets
 	}
 	return quiet
