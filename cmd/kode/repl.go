@@ -267,6 +267,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 			r.session.AddUserContext(news)
 		}
 	}
+	prompt = r.goOn.before(prompt)
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
@@ -276,7 +277,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		r.goOn.turnFailed(err)
 		return
 	}
-	r.goOn.turnEnded()
+	r.goOn.drop()
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
 	r.startWishedMode(ctx)

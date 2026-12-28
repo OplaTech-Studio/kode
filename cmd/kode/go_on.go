@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // goOn is the wakeSource of a turn that broke off although nobody had typed it: the mail
@@ -16,12 +18,11 @@ type goOn struct {
 	retries []time.Duration
 	say     func(string)
 
-	mine   bool // the turn under way is one that nobody typed
-	next   string
+	mine   bool   // the turn under way is one that nobody typed, or goes on with one
+	next   string // what the model is told
 	from   string // the conversation of next
 	due    time.Time
-	failed int
-	status *string // what the footer says while it waits
+	failed int // turns in a row that broke off
 }
 
 // Ready implements wakeSource.
@@ -32,26 +33,45 @@ func (g *goOn) Take() (sentLine, bool) {
 	if g.next == "" || time.Now().Before(g.due) {
 		return sentLine{}, false
 	}
-	text, here := g.next, g.from == g.session()
-	g.rest()
-	return sentLine{text: text, fromTeam: true}, here
+	text := g.take()
+	return sentLine{text: text, fromTeam: true}, text != ""
 }
 
-// rest ends the wait.
-func (g *goOn) rest() {
+// before puts what is still to be done in front of the prompt of a turn that comes first:
+// other mail, or a message of the user.
+func (g *goOn) before(prompt string) string {
+	if g.next == "" || prompt == "" {
+		return prompt
+	}
+	text := g.take()
+	if text == "" {
+		return prompt
+	}
+	g.mine = true
+	return text + "\n\n" + prompt
+}
+
+// take ends the wait and returns what the model is told, or "" when another conversation
+// is open by now.
+func (g *goOn) take() string {
+	text, here := g.next, g.from == g.session()
 	g.next = ""
 	g.app.goalWaits.Store(false)
-	if g.status != nil {
-		g.app.loopStatus.CompareAndSwap(g.status, nil)
+	g.app.goesOn.Store(nil)
+	if !here {
+		return ""
 	}
+	return text
 }
 
-// turnEnded notes that a turn worked.
-func (g *goOn) turnEnded() {
-	if g.next != "" {
-		g.rest()
+// drop forgets a turn that was to go on, and reports whether there was one.
+func (g *goOn) drop() bool {
+	waits := g.next != ""
+	if waits {
+		g.take()
 	}
 	g.mine, g.failed = false, 0
+	return waits
 }
 
 // turnFailed has a turn that nobody typed go on later, unless that mends nothing.
@@ -59,7 +79,7 @@ func (g *goOn) turnFailed(err error) {
 	mine := g.mine
 	g.mine = false
 	if endsTheRest(err) {
-		g.turnEnded()
+		g.drop()
 		return
 	}
 	if !mine || g.failed >= len(g.retries) {
@@ -67,13 +87,11 @@ func (g *goOn) turnFailed(err error) {
 	}
 	wait := g.retries[g.failed]
 	g.failed++
-	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
-		". See how much of it is done, and go on with what it was about."
+	g.next = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
+		". See how much of it is done, and go on with what it was about, after what else is asked here.")
 	g.from, g.due = g.session(), time.Now().Add(wait)
 	status := "goes on at " + g.due.Format("15:04")
-	if g.status = &status; !g.app.loopStatus.CompareAndSwap(nil, g.status) {
-		g.status = nil
-	}
+	g.app.goesOn.Store(&status)
 	g.app.goalWaits.Store(true) // the computer stays awake
 	time.AfterFunc(wait, func() {
 		select {
@@ -81,5 +99,5 @@ func (g *goOn) turnFailed(err error) {
 		default:
 		}
 	})
-	g.say(fmt.Sprintf("it goes on in %s, and with your next message at once", wait))
+	g.say(fmt.Sprintf("it goes on in %s, and with your next message at once · /goal stop ends it", wait))
 }

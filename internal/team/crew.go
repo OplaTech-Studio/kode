@@ -399,21 +399,23 @@ func (c *Crew) keep(err error) {
 	}
 }
 
-// insist does what the team would wait for for ever if it were lost, until it works or ctx
-// ends: a disk is full only for a while, but that may be until the morning.
+// insist does what the team would wait for for ever if it were lost, until it works, or ctx
+// or the team ends: a disk is full only for a while, but that may be until the morning.
 func (c *Crew) insist(ctx context.Context, do func() error) {
 	for wait := 200 * time.Millisecond; ; wait = min(2*wait, time.Minute) {
 		err := do()
-		if err == nil {
+		if err == nil || c.Ended() {
 			return
 		}
 		if wait == 1600*time.Millisecond { // once, when it is more than a moment
 			c.keep(fmt.Errorf("%w; it tries again until it works", err))
 		}
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return
+		for left := wait; left > 0 && !c.Ended(); left -= time.Second { // End waits for the members
+			select {
+			case <-time.After(min(left, time.Second)):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }

@@ -166,6 +166,8 @@ type app struct {
 	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
 	goalWaits    atomic.Bool            // a turn that broke off goes on later, see goalLoop and goOn
 	teamworkOver func()                 // a /goal that waits for the run goes on
+	goesOn       atomic.Pointer[string] // when a turn that broke off goes on; nil without one
+	dropGoOn     func() bool            // forgets that turn
 	nextCommand  atomic.Pointer[string] // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()

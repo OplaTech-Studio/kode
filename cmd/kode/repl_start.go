@@ -322,7 +322,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if err := instance.attachTools(ctx, r.prompter, r.activity); err != nil {
 		return err
 	}
-	instance.wake = newBackgroundWake(instance.backgroundNews, instance.taskEnded.Load, instance.notice)
+	instance.wake = newBackgroundWake(instance.backgroundNews, instance.taskEnded.Load)
 	instance.footerChanged = r.editor.RefreshFooter
 	if instance.Tools != nil {
 		instance.Tools.SetOnBackgroundChange(func() {
@@ -366,6 +366,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
 	r.goal = newGoalLoop(r)
 	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: goalRetries, say: r.goal.say}
+	instance.dropGoOn = r.goOn.drop
 	instance.teamworkOver = r.goal.wake
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,

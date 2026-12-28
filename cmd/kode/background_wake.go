@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -20,13 +19,12 @@ const maxTaskWakes = 100
 type backgroundWake struct {
 	news  func() []string
 	owed  func() bool // a sub-agent has a result for the model
-	tell  func(string)
 	ready chan struct{}
 	inRow int
 }
 
-func newBackgroundWake(news func() []string, owed func() bool, tell func(string)) *backgroundWake {
-	return &backgroundWake{news: news, owed: owed, tell: tell, ready: make(chan struct{}, 1)}
+func newBackgroundWake(news func() []string, owed func() bool) *backgroundWake {
+	return &backgroundWake{news: news, owed: owed, ready: make(chan struct{}, 1)}
 }
 
 // changed has Take asked: something in the background began or ended.
@@ -46,10 +44,6 @@ func (w *backgroundWake) Ready() <-chan struct{} { return w.ready }
 // Take implements wakeSource.
 func (w *backgroundWake) Take() (sentLine, bool) {
 	if w.inRow >= maxWakes && (!w.owed() || w.inRow >= maxTaskWakes) {
-		if w.inRow < maxTaskWakes {
-			w.inRow = maxTaskWakes // told once
-			w.tell("what ends in the background waits for your next message now: it has begun " + strconv.Itoa(maxWakes) + " turns in a row")
-		}
 		return sentLine{}, false
 	}
 	news := w.news()

@@ -482,7 +482,7 @@ func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, changed [
 }
 
 // caches are what programs make again by themselves.
-var caches = regexp.MustCompile(`(?i)(?:^|/)(?:node_modules|vendor|target|build|dist|bin|obj|\.venv|venv|[^/]*cache[^/]*|\.next|\.turbo|\.gradle|\.idea|\.vscode|\.ds_store|coverage|[^/]*\.(?:pyc|o|class|egg-info))/?$`)
+var caches = regexp.MustCompile(`(?i)(?:^|/)(?:node_modules|vendor|target|\.venv|venv|[^/]*cache[^/]*|\.next|\.turbo|\.gradle|\.idea|\.vscode|\.ds_store|[^/]*\.(?:pyc|o|class|egg-info))/?$`)
 
 // ignoredResults names what git ignores in wt and is no cache: a script may have written
 // the results of hours there.

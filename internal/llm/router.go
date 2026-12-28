@@ -79,6 +79,9 @@ type Router struct {
 	// one, which is first.
 	failed map[string]bool
 	first  config.ModelSpec
+	// left is the last backup, which first took over from. Until it answers again there is
+	// no second time: the two would ask in turns for ever.
+	left string
 	// comeBack is when first may be asked again, see ComeBack.
 	comeBack time.Time
 	// down says until when the main model does the work of a tier that could not
@@ -410,6 +413,9 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.left == modelKey(spec) {
+		r.left = ""
+	}
 	r.summary.Turns++
 	if in > 0 {
 		r.summary.LastPromptTokens = in

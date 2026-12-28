@@ -284,7 +284,7 @@ func (l *promptLoop) turnFailed(err error) {
 // endsTheRest reports whether err, with which a turn ended, ends what kode does by
 // itself after it, too: the user stopped it, or trying again does not mend it.
 func endsTheRest(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) || lasts(err)
+	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, errTimeLimit) || lasts(err)
 }
 
 // lineDone stops the loop when the user pressed Ctrl+C during the line before

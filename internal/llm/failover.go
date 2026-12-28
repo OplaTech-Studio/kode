@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -70,7 +71,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 	}
 	if !SameModel(r.models.Main, failed) {
 		defer r.mu.Unlock()
-		return r.failed[modelKey(failed)]
+		return r.failed[modelKey(failed)] || r.left == modelKey(failed)
 	}
 	if r.failed == nil {
 		r.failed, r.first = map[string]bool{}, r.models.Main
@@ -81,7 +82,10 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 		next.Fallbacks = r.models.Main.Fallbacks
 		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry)
 	} else {
-		next, found = r.first, !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
+		next, found = r.first, len(r.failed) > 1 && r.left == "" && !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
+		if found {
+			r.left = modelKey(failed)
+		}
 		r.models.Main, r.failed = r.first, nil
 	}
 	notify := r.onFailOver
@@ -160,7 +164,8 @@ func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
 // that failed with err. A fallback the user never saw working may also have a
 // wrong name or key.
 func unavailable(err error, fallback bool) bool {
-	if errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) {
+	_, broken := errors.AsType[*json.SyntaxError](err)
+	if broken || errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) || errors.Is(err, ErrInvalidStreamContentType) {
 		return true
 	}
 	api, ok := errors.AsType[*APIError](err)

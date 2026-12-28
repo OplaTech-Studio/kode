@@ -946,6 +946,7 @@ func runStructuredOneShotPrint(
 		return err
 	}
 
+	ctx = llm.WithQuotaWait(ctx, run.instance.autoMode)
 	hooks.BeforeStep = activeSess.whileWorking(ctx, run.instance, sess)
 	endTurn := activeSess.beginTurn(run.instance, sess, false)
 	outcome, runErr := run.in.run(ctx, loop, resolvedPrompt, hooks)

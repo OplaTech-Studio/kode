@@ -985,8 +985,10 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 func (a *app) staysHere() []string {
 	tasks, commands := a.atWork()
 	out := append(commands, tasks...)
-	if loop := a.loopStatus.Load(); loop != nil {
-		out = append(out, *loop)
+	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load()} {
+		if status != nil {
+			out = append(out, *status)
+		}
 	}
 	if a.DAP != nil && a.DAP.Status().Active {
 		out = append(out, "the debugger")

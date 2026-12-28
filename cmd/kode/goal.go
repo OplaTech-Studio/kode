@@ -110,7 +110,11 @@ func parseGoal(args string) (g goalLoop, err error) {
 
 // command is /goal.
 func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error) {
-	switch args = strings.TrimSpace(args); {
+	args = strings.TrimSpace(args)
+	if args == "stop" && g.goal == "" && g.app.dropGoOn != nil && g.app.dropGoOn() {
+		return slash.Result{Output: "what broke off does not go on by itself"}, nil
+	}
+	switch {
 	case g.goal == "" && (args == "" || args == "stop" && !g.app.hasGoal(g.active.currentID())):
 		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "":

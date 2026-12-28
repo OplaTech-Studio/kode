@@ -308,7 +308,11 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 		out, err := crew.Status(ctx)
 		return slash.Result{Output: out}, err
 	case "stop":
-		return s.stop(ctx, strings.TrimPrefix(strings.TrimSpace(rest), "@"))
+		name := strings.TrimPrefix(strings.TrimSpace(rest), "@")
+		if name == "" && s.app.dropGoOn != nil {
+			s.app.dropGoOn() // the lead has nothing to go on with
+		}
+		return s.stop(ctx, name)
 	case "pause":
 		if strings.TrimSpace(rest) == "" {
 			return s.pause()

@@ -52,7 +52,7 @@ func TestFailOverOnlyForAnUnavailableProvider(t *testing.T) {
 		over bool
 	}{
 		{llm.ErrSilent, true}, {llm.ErrStreamIdleTimeout, true}, {apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
-		{apiStatus(402), true}, {llm.ErrGarbled, true},
+		{apiStatus(402), true}, {llm.ErrGarbled, true}, {llm.ErrInvalidStreamContentType, true},
 		{apiStatus(400), false}, {apiStatus(401), false}, {apiStatus(404), false},
 		{io.ErrUnexpectedEOF, false}, {llm.ErrSpendCap, false},
 	} {
@@ -247,10 +247,35 @@ func TestTheFirstModelTakesOverFromTheLastBackup(t *testing.T) {
 		}
 		fail(true, "b")
 		time.Sleep(3 * time.Hour)
+		b := mainModel(t, r)
 		fail(true, "a")
-		fail(true, "b") // both are down now
+		if !r.FailOver(b, apiStatus(503), false) || mainModel(t, r).Model != "a" {
+			t.Error("another agent that failed on the backup does not go on")
+		}
+		fail(true, "b") // both are down now, and each takes its time to say so
+		time.Sleep(20 * time.Minute)
 		fail(false, "a")
+		time.Sleep(20 * time.Minute)
+		fail(true, "b")
+		time.Sleep(20 * time.Minute)
+		fail(false, "a")
+		fail(true, "b")
+		r.RecordUsage(b, llm.TokenUsage{InputTokens: 1}) // it answers again
+		time.Sleep(time.Hour)
+		fail(true, "a")
 	})
+}
+
+func TestWithoutABackupNobodyTakesOver(t *testing.T) {
+	t.Parallel()
+	r := failoverRouter(t)
+	r.SetFallbacks(nil)
+	r.OnFailOver(func(_ string, from, to config.ModelSpec, _ error) {
+		t.Errorf("%s takes over from %s", to.Model, from.Model)
+	})
+	if r.FailOver(mainModel(t, r), apiStatus(402), false) {
+		t.Error("the only model is asked again")
+	}
 }
 
 // Nothing of a configuration that /setup has replaced comes back when the new

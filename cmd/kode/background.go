@@ -204,8 +204,10 @@ func (a *app) footerDetail() string {
 	if running > 0 {
 		parts = append(parts, fmt.Sprintf("%d bg", running))
 	}
-	if loop := a.loopStatus.Load(); loop != nil {
-		parts = append(parts, *loop)
+	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load()} {
+		if status != nil {
+			parts = append(parts, *status)
+		}
 	}
 	parts = append(parts, a.swarm().footer(), a.teamwork().footer(), a.waitingDetail())
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")

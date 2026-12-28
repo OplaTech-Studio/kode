@@ -333,7 +333,7 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 // server has no end, so the goal goes on by itself after a while.
 func waitsForTheBackground(t *testing.T, a *app) {
 	t.Helper()
-	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} }, func() bool { return false }, func(string) {})
+	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} }, func() bool { return false })
 	g := &goalLoop{
 		app: a, active: &activeSession{}, goal: "g", most: 100, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ },
 		retries: []time.Duration{20 * time.Millisecond, time.Hour},
