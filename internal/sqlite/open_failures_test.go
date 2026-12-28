@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	_ "modernc.org/sqlite"
+
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 func TestLazyDBRefusesUnusablePaths(t *testing.T) {
@@ -100,7 +101,7 @@ func TestLazyDBRefusesMalformedSchemaHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := raw.Exec(tt.sql); err != nil {
+			if _, err := raw.ExecContext(t.Context(), tt.sql); err != nil {
 				t.Fatal(err)
 			}
 			if err := raw.Close(); err != nil {

@@ -84,7 +84,7 @@ func TestDoJSONReportsRequestAndResponseFailures(t *testing.T) {
 				t.Fatalf("DoJSON error = %v, want it to mention %q", err, tt.want)
 			}
 			if tt.name == "error body is cut to 256 runes" {
-				status, ok := err.(*httpclient.StatusError)
+				status, ok := errors.AsType[*httpclient.StatusError](err)
 				if !ok || utf8.RuneCountInString(status.Body) != 256 || !utf8.ValidString(status.Body) {
 					t.Fatalf("StatusError = %#v, want 256 valid runes", err)
 				}
