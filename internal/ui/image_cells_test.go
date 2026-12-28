@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -78,5 +79,45 @@ func TestFullscreenNamesAnImageThatItCannotShow(t *testing.T) {
 	r.waitScreen(t, "the label", shows("[image: a plan]"))
 	if strings.Contains(r.buf.String(), "\x1b_G") {
 		t.Error("an image was sent")
+	}
+}
+
+// A picture that a tool gives the model, such as a page in the browser, stands under its call.
+func TestTheUserSeesThePictureOfATool(t *testing.T) {
+	t.Parallel()
+	dir, resolve := imageWorkspace(t)
+	file := filepath.Join(dir, "page.png")
+	writeImage(t, file, 1280, 800, pngEnc)
+	page, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := func(cells bool) []string {
+		r := newFullscreenRig(t, 90, 40)
+		out := NewRenderer(r.scr, NewStyles(true))
+		out.SetInteractive(func() int { return 90 })
+		out.SetLinks(LinkOptions{ResolvePath: resolve, Images: ImageKitty, ImagesInCells: cells})
+		out.SetFullscreen(true)
+		a := NewActivity(out, false, func() int { return 90 })
+		c := ToolCall{Label: "Screenshot", Count: 1}
+		a.Start(c)
+		c.Images = [][]byte{page, []byte("no picture")}
+		a.Done(c, "1280 x 800", false)
+		return r.waitScreen(t, "the call", shows("1280 x 800"))
+	}
+	rows := 0
+	for _, row := range show(true) {
+		if n := strings.Count(row, imageCell); n > 0 {
+			rows++
+			if n > maxToolImageCols || strings.Index(row, imageCell) != toolResultCols {
+				t.Errorf("%d cells from column %d", n, strings.Index(row, imageCell))
+			}
+		}
+	}
+	if rows == 0 || rows > maxToolImageRows {
+		t.Errorf("the picture has %d rows", rows)
+	}
+	if all := strings.Join(show(false), "\n"); strings.Contains(all, imageCell) {
+		t.Error("cells on a terminal that has none")
 	}
 }

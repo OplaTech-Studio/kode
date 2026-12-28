@@ -722,6 +722,9 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 				}
 			}
 			c.Printed = res.Printed
+			for _, img := range res.Images {
+				c.Images = append(c.Images, img.Data)
+			}
 			activity.Done(c, summary, res.IsError)
 		},
 		OnCompacting: func() { activity.Detail(compactingLine) },

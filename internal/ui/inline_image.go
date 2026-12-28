@@ -131,10 +131,7 @@ func (lk *linker) cacheImage(abs string, d *imageData) *imageData {
 	return d
 }
 
-// loadImage reads a regular file of at most maxImageFileBytes that is a PNG,
-// JPEG or GIF by its magic bytes. An image larger than it can be drawn is
-// scaled down and sent as PNG; kitty takes only PNG, so other formats are
-// re-encoded for it.
+// loadImage reads the image in a regular file of at most maxImageFileBytes.
 func loadImage(abs string, proto ImageProtocol, maxW, maxH int) *imageData {
 	bad := &imageData{}
 	if st, err := os.Lstat(abs); err != nil || !st.Mode().IsRegular() || st.Size() > maxImageFileBytes {
@@ -152,6 +149,14 @@ func loadImage(abs string, proto ImageProtocol, maxW, maxH int) *imageData {
 	if err != nil || len(raw) > maxImageFileBytes {
 		return bad
 	}
+	return drawable(raw, proto, maxW, maxH)
+}
+
+// drawable is the image in raw, a PNG, JPEG or GIF by its magic bytes. One larger
+// than it can be drawn is scaled down and sent as PNG; kitty takes only PNG, so
+// other formats are re-encoded for it.
+func drawable(raw []byte, proto ImageProtocol, maxW, maxH int) *imageData {
+	bad := &imageData{}
 	format := sniffImage(raw)
 	if format == "" {
 		return bad

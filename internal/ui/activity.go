@@ -26,6 +26,8 @@ type ToolCall struct {
 	Declined bool
 	// Printed, passed to Done, is what a command printed. Its last lines are shown.
 	Printed string
+	// Images, passed to Done, are what the tool gave the model to look at.
+	Images [][]byte
 }
 
 const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -339,7 +341,7 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		}
 		entry = a.endRunLocked(run)
 	} else {
-		entry = a.r.toolEntry(c.Agent, c.Label, result, outcomeOf(c, isError), elapsed) + a.outputRows(c)
+		entry = a.r.toolEntry(c.Agent, c.Label, result, outcomeOf(c, isError), elapsed) + a.outputRows(c) + a.imageRows(c)
 	}
 
 	st := a.steps[sk]
@@ -395,6 +397,33 @@ func (a *Activity) outputRows(c ToolCall) string {
 	}
 	for _, l := range lines {
 		row(strings.ReplaceAll(l, "\t", "    "))
+	}
+	return b.String()
+}
+
+const (
+	maxToolImages    = 2
+	maxToolImageCols = 64
+	maxToolImageRows = 18
+)
+
+// imageRows show what the model sees, such as a page in the browser, where the
+// terminal has pictures in cells.
+func (a *Activity) imageRows(c ToolCall) string {
+	lk := a.r.links
+	if !lk.imagesOn() || !lk.inCells {
+		return ""
+	}
+	var b strings.Builder
+	for _, raw := range c.Images[:min(len(c.Images), maxToolImages)] {
+		d := drawable(raw, lk.images, 16*maxToolImageCols, 32*maxToolImageRows)
+		if !d.ok {
+			continue
+		}
+		cols, rows := imageCells(d.w, d.h, min(maxToolImageCols, a.r.cols()-1-toolResultCols), maxToolImageRows)
+		for _, row := range kittyCells(d.data, cols, rows) {
+			b.WriteString(toolResultPad + row + "\n")
+		}
 	}
 	return b.String()
 }
