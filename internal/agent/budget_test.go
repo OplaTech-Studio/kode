@@ -535,6 +535,47 @@ func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) 
 	}
 }
 
+// DeepSeek, GLM and Kimi get back what they thought in the running turn, and pay for
+// it. A turn of many steps consisted of thoughts, and lost all its results before
+// anybody thought of a summary. Where they are not sent back there is nothing to free.
+func TestBudgetSummarizesATurnOfThoughts(t *testing.T) {
+	t.Parallel()
+	const window = 100_000
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{{Role: llm.RoleUser, Content: "make it fit"}}
+	thoughts := 0
+	for step := range 30 {
+		call := toolCallMsg(fmt.Sprint("m", step))
+		call.ReasoningContent = strings.Repeat("Is it 4.2 mm? ", 700)
+		thoughts += len(call.ReasoningContent) / 4
+		history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: fmt.Sprintf("measured %d mm", step)})
+	}
+	for name, tc := range map[string]struct {
+		counted   int
+		summaries int
+	}{
+		"sent back":     {agent.EstimateMessagesTokens(history) + thoughts + 10_000, 1},
+		"not sent back": {agent.EstimateMessagesTokens(history), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, provider := compactorProvider("## Completed\n- measured thirty things", "stop")
+			bt := agent.NewBudgetTracker()
+			bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: tc.counted}, true)
+			out, action, err := bt.MaybeMaintain(context.Background(), snap, slices.Clone(history), window, agent.Compaction{Provider: provider})
+			if err != nil || len(client.reqs) != tc.summaries {
+				t.Fatalf("%+v, %d summaries, %v", action, len(client.reqs), err)
+			}
+			if tc.summaries > 0 && (!strings.Contains(out[0].Content, "measured thirty things") || out[2].Content != "make it fit" || len(out) > 8) {
+				t.Errorf("%d messages are left, first %.300q", len(out), out[0].Content)
+			}
+		})
+	}
+}
+
 // A summary costs a request and the prompt cache, so it has to free something:
 // a prompt that nearly fills the window by itself is not worth one per step.
 func TestBudgetDoesNotSummarizeATurnForNothing(t *testing.T) {

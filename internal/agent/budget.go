@@ -284,9 +284,10 @@ func (b *BudgetTracker) MaybeMaintain(
 		return history, none, nil
 	}
 
+	w := weightOf(prefix, history, used)
 	turnStart := currentTurnStart(history)
 	if ratio < CompactionThreshold {
-		if pruneDisarmed || !worthPruning(history, turnStart) {
+		if pruneDisarmed || !worthPruning(w, history, turnStart) {
 			return history, none, nil
 		}
 		out, action := b.prune(history, turnStart, ratio)
@@ -297,13 +298,13 @@ func (b *BudgetTracker) MaybeMaintain(
 	// not seen yet; everything before it may go. Pictures go first: that alone may
 	// be enough, and a summary loses more.
 	lastStep := lastIndexOfRole(history, llm.RoleAssistant)
-	if out, action := b.dropImages(prefix, history, lastStep, contextWindow, ratio); action.Kind != BudgetActionNone {
+	if out, action := b.dropImages(w, prefix, history, lastStep, contextWindow, ratio); action.Kind != BudgetActionNone {
 		return out, action, nil
 	}
 
 	canCompact := c.Provider != nil && !compactDisarmed
 	var why string // no summary was made
-	if canCompact && worthCompacting(prefix, history, turnStart, contextWindow) {
+	if canCompact && worthCompacting(w, prefix, history, turnStart, contextWindow) {
 		var compacted []llm.Message
 		var err error
 		if compacted, why, err = b.autoCompact(ctx, c, shortening{history, turnStart, turnStart, history[turnStart:], contextWindow, used}, ""); err != nil {
@@ -321,7 +322,7 @@ func (b *BudgetTracker) MaybeMaintain(
 	// summarized too.
 	var tail []llm.Message
 	if canCompact && b.UsageRatio(prefix, out, contextWindow) >= BatchPruneThreshold {
-		tail = runningTurnTail(prefix, history, turnStart, lastStep, contextWindow)
+		tail = runningTurnTail(w, prefix, history, turnStart, lastStep, contextWindow)
 	}
 	if tail != nil {
 		var compacted []llm.Message
@@ -353,7 +354,7 @@ func (b *BudgetTracker) MaybeMaintain(
 // dropImages takes the pictures before index end out when it is they that fill the
 // window: some gateways count the bytes of a picture as text, so that two are enough,
 // and then each step lost the results of the one before.
-func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message, end, contextWindow int, ratio float64) ([]llm.Message, BudgetAction) {
+func (b *BudgetTracker) dropImages(w weight, prefix PrefixSnapshot, history []llm.Message, end, contextWindow int, ratio float64) ([]llm.Message, BudgetAction) {
 	out, dropped := slices.Clone(history), 0
 	for i := range out[:max(0, end)] {
 		if n := len(out[i].Images); n > 0 {
@@ -362,7 +363,7 @@ func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message,
 			out[i].Content += AgedImagesNote
 		}
 	}
-	if dropped == 0 || usageOf(prefix, out, contextWindow) >= BatchPruneThreshold {
+	if dropped == 0 || w.usageOf(prefix, out, contextWindow) >= BatchPruneThreshold {
 		return history, BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
 	}
 	b.forgetTokens(dropped * imageTokenEstimate)
@@ -375,12 +376,12 @@ func (b *BudgetTracker) dropImages(prefix PrefixSnapshot, history []llm.Message,
 
 // runningTurnTail returns what stays of a running turn when a summary replaces
 // its steps before lastStep, or nil when that frees too little.
-func runningTurnTail(prefix PrefixSnapshot, history []llm.Message, turnStart, lastStep, contextWindow int) []llm.Message {
-	if turnStart < 0 || lastStep <= turnStart+1 || usageOf(PrefixSnapshot{}, history[turnStart+1:lastStep], contextWindow) < minTurnShare {
+func runningTurnTail(w weight, prefix PrefixSnapshot, history []llm.Message, turnStart, lastStep, contextWindow int) []llm.Message {
+	if turnStart < 0 || lastStep <= turnStart+1 || w.usageOf(PrefixSnapshot{}, history[turnStart+1:lastStep], contextWindow) < minTurnShare {
 		return nil
 	}
 	tail := append([]llm.Message{withLaterMessages(history[turnStart:lastStep])}, history[lastStep:]...)
-	if usageOf(prefix, tail, contextWindow) >= BatchPruneThreshold {
+	if w.usageOf(prefix, tail, contextWindow) >= BatchPruneThreshold {
 		return nil
 	}
 	return tail
@@ -445,7 +446,7 @@ func (b *BudgetTracker) autoCompact(ctx context.Context, c Compaction, part shor
 
 // worthPruning reports whether shortening the tool results before end frees enough
 // for what it costs, see minPruneGain.
-func worthPruning(history []llm.Message, end int) bool {
+func worthPruning(w weight, history []llm.Message, end int) bool {
 	pruned, count, saved := BatchPruneToolResults(history, end)
 	if count == 0 {
 		return false
@@ -454,14 +455,14 @@ func worthPruning(history []llm.Message, end int) bool {
 	for pruned[first].Content == history[first].Content {
 		first++
 	}
-	return float64(saved)/4 >= minPruneGain*float64(EstimateMessagesTokens(pruned[first:]))
+	return float64(saved)/4 >= minPruneGain*float64(w.tokens(pruned[first:]))
 }
 
 // worthCompacting reports whether the turns before turnStart hold enough to
 // summarize besides an earlier checkpoint, and whether the retained current
 // turn alone fits below the compaction threshold (otherwise compacting would
 // repeat at every step without freeing enough).
-func worthCompacting(prefix PrefixSnapshot, history []llm.Message, turnStart, contextWindow int) bool {
+func worthCompacting(w weight, prefix PrefixSnapshot, history []llm.Message, turnStart, contextWindow int) bool {
 	if turnStart <= 0 || contextWindow <= 0 {
 		return false
 	}
@@ -469,13 +470,44 @@ func worthCompacting(prefix PrefixSnapshot, history []llm.Message, turnStart, co
 		return false
 	}
 	const enough = 0.1 // of the conversation, or sending the rest again costs more than it saves
-	return usageOf(prefix, history[turnStart:], contextWindow) < CompactionThreshold &&
-		float64(EstimateMessagesTokens(history[:turnStart])) >= enough*float64(EstimateMessagesTokens(history))
+	return w.usageOf(prefix, history[turnStart:], contextWindow) < CompactionThreshold &&
+		float64(w.tokens(history[:turnStart])) >= enough*float64(w.tokens(history))
+}
+
+// weight is how a part of the conversation is weighed: with what the model thought in
+// the running turn where that is sent back and counts. It was four fifths of a turn of
+// 150 steps, whose results were all taken out one after the other because its earlier
+// steps looked too small to be summarized.
+type weight struct{ thoughts bool }
+
+// weightOf tells it from used, which is mostly what the provider has counted.
+func weightOf(prefix PrefixSnapshot, history []llm.Message, used int) weight {
+	without := EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
+	return weight{used-without > thoughtTokens(history)/2}
+}
+
+func (w weight) tokens(messages []llm.Message) int {
+	n := EstimateMessagesTokens(messages)
+	if w.thoughts {
+		n += thoughtTokens(messages)
+	}
+	return n
+}
+
+// thoughtTokens estimates the thoughts after the last message of the user: a model
+// that gets its thoughts back gets those of the running turn.
+func thoughtTokens(messages []llm.Message) (n int) {
+	for _, m := range messages[lastIndexOfRole(messages, llm.RoleUser)+1:] {
+		if m.State == nil {
+			n += len(m.ReasoningContent) / 4
+		}
+	}
+	return n
 }
 
 // usageOf estimates the part of the context window that history alone takes.
-func usageOf(prefix PrefixSnapshot, history []llm.Message, contextWindow int) float64 {
-	tokens := EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
+func (w weight) usageOf(prefix PrefixSnapshot, history []llm.Message, contextWindow int) float64 {
+	tokens := w.tokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
 	return float64(tokens) / float64(contextWindow)
 }
 
