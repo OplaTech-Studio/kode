@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,7 @@ func TestChartsOfDataAndFunctions(t *testing.T) {
 		"matrix":                {"type: heatmap\ntitle: Attention\nseries: a, b\na: 0.9, 0.1\nb: 0.25, 0.75", []string{"Attention", "a     b", "a  0.90  0.10", "b  0.25  0.75", "0.1 ", " 0.9"}},
 		"points and their line": {"type: scatter\nx = 0..5\ny = 2x + 1\nA: 1, 3.2\nB: 4, 8.8", []string{"●", "● A   ● B", "y = 2x + 1", "10 ┤"}},
 		"keys in one line, a value for each series": {"type: scatter, title: Điểm: giờ học, series: dữ liệu, dự đoán\n1: 2, 2.8\n2: 4, 3.4", []string{"Điểm: giờ học\n", "● dữ liệu   ● dự đoán"}},
+		"many points in a row":                      {"type: scatter\nA: 1, 1, 2, 3\nB: (3, 2), (4, 0)", []string{"● A   ● B", "3 ┤", "0 ┤"}},
 		"the ends of both axes":                     {"type: scatter\nx = 0..7\ny = 40..80\ny = 4.9x + 46.4\n1, 52\n6, 75", []string{"●", "80 ┤", "40 ┤", "y = 4.9x + 46.4"}},
 		"points alone":                              {"type: scatter\n1, 1\n2, 3\n(3, 2)", []string{"●", "3.0 ┤"}},
 		"histogram":                                 {"type: histogram\nseries: marks\n5, 6, 6, 7, 7, 7, 8, 8, 9", []string{"3 ┤", "5", "9"}},
@@ -130,5 +132,57 @@ func TestHistogramCountsEachValueOnce(t *testing.T) {
 	}
 	if int(sum) != len(values) || len(c.labels) != len(c.values[0]) {
 		t.Errorf("%v values in %v at %v", sum, c.values[0], c.labels)
+	}
+}
+
+func TestVectorsAndNamesOfAxes(t *testing.T) {
+	got := showChart(t, "type: scatter\nx: weight\ny: height\nv1 (n = 3): 0, 0 -> 1, 1\nv2: -> 1, -1\nu: 1,0 → 2, 1", true, 90)
+	for _, want := range []string{"→ v1 (n = 3)   → v2   → u", "⏺ height\n", "      weight\n", "1.0 ┤", "-1.0 ┤"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing in\n%s", want, got)
+		}
+	}
+	got = showChart(t, "type: line\nx: Epoch\nseries: lr = 0.1, lr = 1\n1: 2, 3\n2: 1, 4", true, 60)
+	if !strings.Contains(got, "Epoch") || !strings.Contains(got, "4 ┤") {
+		t.Errorf("a line chart with a named axis:\n%s", got)
+	}
+	got = showChart(t, "type: heatmap\nseries: a, b\nlr = 0.1: 1, 2\nx: 3, 4", true, 60)
+	if !strings.Contains(got, "lr = 0.1  1  2") || !strings.Contains(got, "x  3  4") {
+		t.Errorf("labels with a sign, and one that is x:\n%s", got)
+	}
+	// A step to the right is as long as one up, so a right angle stays one.
+	c, err := parseChart([]string{"type: scatter", "0, 0 -> 3, 1", "0, 0 -> -1, 3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h := float64(planeCols*chartCellW), float64(planeRows*chartCellH)
+	a, b := c.placed(planePoint{x: 3, y: 1}, w, h), c.placed(planePoint{x: -1, y: 3}, w, h)
+	o := c.placed(planePoint{}, w, h)
+	if dot := (a.x-o.x)*(b.x-o.x) + (a.y-o.y)*(b.y-o.y); math.Abs(dot) > 1 {
+		t.Errorf("the angle is not right: %v", dot)
+	}
+	for _, src := range []string{"type: scatter\n0, 0 -> 1", "type: scatter\n1, 2, 3 -> 1, 2, 3", "type: scatter\na -> b"} {
+		if got := showChart(t, src, true, 60); !strings.Contains(got, "type: scatter") {
+			t.Errorf("%q is not shown as it was written:\n%s", src, got)
+		}
+	}
+}
+
+func TestCurvesHaveNames(t *testing.T) {
+	for src, want := range map[string]string{
+		"x = -6..6\nsigmoid = 1/(1+exp(-x))\nReLU = max(0, x)":                        "█ sigmoid = 1/(1+exp(-x))   ▓ ReLU = max(0, x)",
+		"type: line\nx = -6..6\nsigmoid: 1/(1+exp(-x))\nslope: sigmoid*(1-sigmoid)":   "█ sigmoid: ",
+		"x = 0..5\na = 2\nb = a + 1\ny = a*x + b":                                     "█ y = a*x + b",
+		"x = -2..2\nseries: Huber\nd = 1\nloss = x^2/2 if abs(x) < d else abs(x)-0.5": "█ Huber",
+		"type: scatter\nx = 0..5\nfit: 2x + 1\nA: 1, 3\nB: 2, 5.2":                    "● A   ● B   █ fit",
+		"x = -1..1\ny = x > 0 ? x : 0":                                                "█ y = x > 0 ? x : 0",
+	} {
+		got := showChart(t, src, true, 90)
+		if want == "█ sigmoid: " {
+			want = "█ sigmoid = 1/(1+exp(-x))   ▓ slope = sigmoid*(1-sigmoid)"
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing for\n%s\n%s", want, src, got)
+		}
 	}
 }

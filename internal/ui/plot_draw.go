@@ -107,6 +107,7 @@ type plotShape struct {
 	at    []spot
 	far   float64
 	color color.RGBA
+	arrow bool
 	path  bool
 	end   bool // the first or the last point of a path
 }
@@ -130,12 +131,10 @@ func (p *plot) placed(c *plotCanvas, shade float64, at []vec3) (s plotShape, ok 
 
 func (p *plot) shapes(c *plotCanvas) []plotShape {
 	var out []plotShape
-	add := func(shade float64, at ...vec3) bool {
-		s, ok := p.placed(c, shade, at)
-		if ok {
+	add := func(shade float64, at ...vec3) {
+		if s, ok := p.placed(c, shade, at); ok {
 			out = append(out, s)
 		}
-		return ok
 	}
 	for _, g := range p.grids {
 		for i := range len(g) - 1 {
@@ -150,24 +149,42 @@ func (p *plot) shapes(c *plotCanvas) []plotShape {
 			add(1, line[i], line[i+1])
 		}
 	}
-	for _, v := range p.points {
-		if add(1, v) {
-			out[len(out)-1].far -= plotNear
+	p.marks(func(s plotShape) { out = append(out, s) }, c)
+	return out
+}
+
+// marks are the points, the vectors and the paths.
+func (p *plot) marks(add func(plotShape), c *plotCanvas) {
+	names := p.groups()
+	for i, v := range p.points {
+		if s, ok := p.placed(c, 1, []vec3{v}); ok {
+			s.far -= plotNear
+			if len(names) > 1 {
+				s.color = groupColor(names, p.of[i])
+			}
+			add(s)
+		}
+	}
+	for i, a := range p.arrows {
+		if s, ok := p.placed(c, 1, []vec3{a.from, a.to}); ok {
+			s.arrow, s.far, s.color = true, s.far-plotNear, chartColors[(len(names)+i)%maxChartSeries]
+			add(s)
 		}
 	}
 	for _, line := range p.paths {
-		for i, v := range line {
-			if i > 0 && add(1, line[i-1], v) {
-				s := &out[len(out)-1]
-				s.path, s.far = true, s.far-plotNear
+		for i := range line {
+			if i > 0 {
+				if s, ok := p.placed(c, 1, line[i-1:i+1]); ok {
+					s.path, s.far = true, s.far-plotNear
+					add(s)
+				}
 			}
-			if add(1, v) {
-				s := &out[len(out)-1] // over the lines that it joins
+			if s, ok := p.placed(c, 1, line[i:i+1]); ok { // over the lines that it joins
 				s.path, s.end, s.far = true, i == 0 || i == len(line)-1, s.far-1.25*plotNear
+				add(s)
 			}
 		}
 	}
-	return out
 }
 
 // light is how bright a piece of a surface is: most where it faces a light
@@ -184,8 +201,12 @@ func (p *plot) light(a, b, c, d vec3) float64 {
 }
 
 func (c *plotCanvas) shape(s plotShape) {
-	if s.path {
+	switch {
+	case s.path:
 		c.path(s)
+		return
+	case s.arrow:
+		c.arrow(s.at[0], s.at[1], 4*c.pen, s.color)
 		return
 	}
 	switch len(s.at) {

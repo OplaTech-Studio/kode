@@ -246,3 +246,61 @@ func TestPathLiesOnTheSurface(t *testing.T) {
 		t.Errorf("only %d dots of the path can be seen", red)
 	}
 }
+
+func TestVectorsAndGroupsInSpace(t *testing.T) {
+	src := "cat: 1, 1, 2\ncat: 1.2, 0.8, 2.2\ndog: 3, 2, 0.5\nking: 0,0,0 -> 2, 1, 1\nqueen: -> 1, 2.5, 1.5"
+	p, err := parsePlot(strings.Split(src, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.points) != 3 || !slices.Equal(p.groups(), []string{"cat", "dog"}) || len(p.arrows) != 2 || p.arrows[1].to != (vec3{1, 2.5, 1.5}) {
+		t.Fatalf("points %v of %v, arrows %v", p.points, p.of, p.arrows)
+	}
+	seen := map[int]bool{}
+	img := p.draw(plotFront, 300, 200, 1)
+	for y := range 200 {
+		for x := range 300 {
+			seen[slices.Index(chartColors[:], img.RGBAAt(x, y))] = true
+		}
+	}
+	for i := range 4 {
+		if !seen[i] {
+			t.Errorf("color %d is not in the picture", i)
+		}
+	}
+	if got := showBlock(t, "plot3d", src, false, 90); !strings.Contains(got, "● cat   ● dog   → king   → queen") {
+		t.Errorf("the names are missing:\n%s", got)
+	}
+	if _, err := parsePlot([]string{"0, 0 -> 1, 1"}); err == nil {
+		t.Error("a vector in a plane was taken for one in space")
+	}
+}
+
+// The ways in which a model writes the functions of a course.
+func TestFormulasAsTheyAreWritten(t *testing.T) {
+	env := map[string]float64{"x": 0.5, "y": 3}
+	for text, want := range map[string]float64{
+		"x - x^3/3! + x^5/5!": 0.479427, "np.exp(-x)": math.Exp(-0.5), "math.sin(x)^2": 0.229849, "sin^2(x)": 0.229849,
+		"exp(-x²/2)/√(2π)": 0.352065, "√y": math.Sqrt(3), "2πx": math.Pi, "xy": 1.5, "log_2(8)": 3, "arctan(1)": math.Pi / 4,
+		"sigmoid(0)": 0.5, "relu(-2)": 0, "softplus(0)": math.Ln2, "step(x)": 1, "clip(y, 0, 1)": 1, "max(x, y, 2)": 3,
+		"x > 0 ? x : 0": 0.5, "x if x > 1 else y": 3, "(x > 0) * y": 3, "(x >= 0.5) + (x == 1)": 1, "0 < x < 1": 1, "1 < x < 2": 0,
+		"0.5x² if |x": math.NaN(), "where(x < 1, 7, 8)": 7, "if(x < 1, 7, 8)": 7, "x ≤ 0 ? 0 : x < 1 ? x : 1": 0.5, "3!": 6, "x != 2": 1,
+	} {
+		f, err := parseFormula(text, func(n string) bool { _, ok := env[n]; return ok })
+		switch {
+		case math.IsNaN(want):
+			if err == nil {
+				t.Errorf("%s was understood", text)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", text, err)
+		case math.Abs(f(env)-want) > 1e-5:
+			t.Errorf("%s = %v, want %v", text, f(env), want)
+		}
+	}
+	for _, text := range []string{"", "x if", "x if x", "x ?", "x ? 1", "max(x", "clip(1, 2)", "sin()", "sin x", "x <", "!", "√", "foo", "sin^(x)"} {
+		if _, err := parseFormula(text, func(n string) bool { return n == "x" }); err == nil {
+			t.Errorf("%q was understood", text)
+		}
+	}
+}

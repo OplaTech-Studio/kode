@@ -35,6 +35,8 @@ type plot struct {
 	grids    [][][]vec3 // surfaces: rows of points
 	curves   [][]vec3
 	points   []vec3
+	of       []string // the group of each point
+	arrows   []plotArrow
 	paths    [][]vec3 // points that are joined
 	lo, hi   vec3
 	// size is how far the box reaches from its middle along each axis.
@@ -72,7 +74,7 @@ func parsePlot(lines []string) (*plot, error) {
 			continue
 		}
 		name, value, ok := strings.Cut(line, "=")
-		if !ok {
+		if !ok || !isDef(line) {
 			if err := p.addPoint(line); err != nil {
 				return nil, err
 			}
@@ -102,8 +104,9 @@ func parsePlot(lines []string) (*plot, error) {
 	if err := p.fit(); err != nil {
 		return nil, err
 	}
-	// A shape that is given by its parameters, such as a sphere, keeps its form.
-	if len(p.grids) > 0 && !slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == "x" || r.name == "y" }) {
+	// A shape that is given by its parameters, such as a sphere, keeps its form, and
+	// vectors keep their angles.
+	if len(p.arrows) > 0 && len(ranges) == 0 || len(p.grids) > 0 && !slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == "x" || r.name == "y" }) {
 		dx, dy, dz := p.hi.x-p.lo.x, p.hi.y-p.lo.y, p.hi.z-p.lo.z
 		longest := max(dx, dy, dz)
 		p.size = vec3{max(0.1, dx/longest), max(0.1, dy/longest), max(0.1, dz/longest)}
@@ -179,6 +182,14 @@ func (p *plot) addPoint(line string) error {
 			return nil
 		}
 	}
+	if a, ok, err := parseArrow(line, 3); ok {
+		p.arrows = append(p.arrows, a)
+		return err
+	}
+	group := ""
+	if at := strings.LastIndex(line, ":"); at >= 0 {
+		group, line = strings.TrimSpace(line[:at]), strings.TrimSpace(line[at+1:])
+	}
 	pt, err := parsePoint(line)
 	if err != nil {
 		return err
@@ -186,9 +197,20 @@ func (p *plot) addPoint(line string) error {
 	if n := len(p.paths); n > 0 {
 		p.paths[n-1] = append(p.paths[n-1], pt)
 	} else {
-		p.points = append(p.points, pt)
+		p.points, p.of = append(p.points, pt), append(p.of, group)
 	}
 	return nil
+}
+
+// groups are the names of the groups of points, in the order they came.
+func (p *plot) groups() []string {
+	var names []string
+	for _, of := range p.of {
+		if !slices.Contains(names, of) {
+			names = append(names, of)
+		}
+	}
+	return names
 }
 
 // parsePoint reads x, y and z. Without a z it is not a number until lift finds it.
@@ -216,7 +238,7 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
 			zs++
 		}
 	}
-	if zs == 0 && len(p.points)+len(p.paths) > 0 && len(ranges) == 0 {
+	if zs == 0 && len(p.points)+len(p.paths)+len(p.arrows) > 0 && len(ranges) == 0 {
 		return nil
 	}
 	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 {
@@ -303,6 +325,9 @@ func (p *plot) fit() error {
 		add(pts)
 	}
 	add(p.points)
+	for _, a := range p.arrows {
+		add([]vec3{a.from, a.to})
+	}
 	if len(zs) == 0 {
 		return errPlot
 	}
@@ -310,7 +335,7 @@ func (p *plot) fit() error {
 	slices.Sort(ys)
 	slices.Sort(zs)
 	low, high := zs[len(zs)/50], zs[len(zs)-1-len(zs)/50]
-	if all := zs[len(zs)-1] - zs[0]; len(p.points)+len(p.paths) > 0 || high <= low || all < 6*(high-low) {
+	if all := zs[len(zs)-1] - zs[0]; len(p.points)+len(p.paths)+len(p.arrows) > 0 || high <= low || all < 6*(high-low) {
 		low, high = zs[0], zs[len(zs)-1]
 	}
 	p.lo.x, p.hi.x = widen(xs[0], xs[len(xs)-1])

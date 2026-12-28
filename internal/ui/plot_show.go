@@ -50,7 +50,12 @@ func (m *markdownStream) plots() bool { return m.links.imagesOn() || !m.styles.N
 
 func (m *markdownStream) drawPlot(p *plot) error {
 	rows, hint := m.plotRows(p)
-	if err := m.emitRows(rows); err != nil {
+	// Its groups and arrows are named as those of a chart are.
+	names := &chart{arrows: p.arrows}
+	for _, of := range p.of {
+		names.points = append(names.points, planePoint{of: of})
+	}
+	if err := m.emitRows(append(rows, names.legend(m.styles, m.termWidth()-4)...)); err != nil {
 		return err
 	}
 	return m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)

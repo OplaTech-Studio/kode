@@ -32,6 +32,10 @@ type planePoint struct {
 // addPoint reads "1.5, 2" or "group: 1.5, 2". In "1.5: 2, 3" the points at 1.5 are one of
 // each series.
 func (c *chart) addPoint(line string) error {
+	if a, ok, err := parseArrow(line, 2); ok {
+		c.arrows = append(c.arrows, a)
+		return err
+	}
 	p := planePoint{}
 	if key, ys, ok := strings.Cut(line, ":"); ok {
 		if x, err := strconv.ParseFloat(strings.TrimSpace(key), 64); err == nil {
@@ -49,32 +53,35 @@ func (c *chart) addPoint(line string) error {
 	if at := strings.LastIndex(line, ":"); at >= 0 {
 		p.of, line = strings.TrimSpace(line[:at]), line[at+1:]
 	}
-	f := strings.FieldsFunc(strings.Trim(strings.TrimSpace(line), "()"), func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
-	if len(f) != 2 {
+	values, err := numbers([]string{line})
+	if err != nil || len(values) == 0 || len(values)%2 != 0 {
 		return errChart
 	}
-	var err error
-	if p.x, err = strconv.ParseFloat(f[0], 64); err == nil {
-		p.y, err = strconv.ParseFloat(f[1], 64)
+	for i := 0; i < len(values); i += 2 { // a row may have many: A: 1, 2, 3, 4 or A: (1, 2), (3, 4)
+		p.x, p.y = values[i], values[i+1]
+		c.points = append(c.points, p)
 	}
-	if err != nil || math.IsNaN(p.x+p.y) || math.IsInf(p.x+p.y, 0) {
-		return errChart
-	}
-	c.points = append(c.points, p)
 	return nil
 }
 
 // plane finds what a scatter or a map covers, and samples its lines.
 func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
-	if len(ranges) > 2 || len(ranges) == 0 && len(c.points) == 0 {
+	marks := len(c.points) + len(c.arrows)
+	if len(ranges) > 2 || len(ranges) == 0 && marks == 0 {
 		return errChart
 	}
+	xGiven, yGiven := len(ranges) > 0, len(ranges) == 2
+	isMap := yGiven && len(defs) > 0 && defs[len(defs)-1].name == "z"
 	lo, hi := vec3{x: math.Inf(1), y: math.Inf(1)}, vec3{x: math.Inf(-1), y: math.Inf(-1)}
 	reach := func(x, y float64) {
 		lo.x, hi.x, lo.y, hi.y = min(lo.x, x), max(hi.x, x), min(lo.y, y), max(hi.y, y)
 	}
 	for _, p := range c.points {
 		reach(p.x, p.y)
+	}
+	for _, a := range c.arrows {
+		reach(a.from.x, a.from.y)
+		reach(a.to.x, a.to.y)
 	}
 	if len(ranges) == 0 {
 		by := (hi.x - lo.x) / 20 // so that no point lies on the edge
@@ -88,34 +95,21 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	}
 	x := ranges[0]
 	c.xs = []float64{x.from, x.to}
-	if len(ranges) == 2 && (len(defs) == 0 || defs[len(defs)-1].name != "z") {
-		if len(c.points) == 0 && len(defs) == 0 {
-			return errChart
-		}
-		defer func() { c.lo, c.hi = ranges[1].from, ranges[1].to }() // as the author wants it
-	}
-	if len(ranges) == 2 && len(defs) > 0 && defs[len(defs)-1].name == "z" {
-		y := ranges[1]
-		env := map[string]float64{}
-		c.field = func(px, py float64) float64 {
-			env[x.name], env[y.name] = px, py
-			for _, d := range defs {
-				env[d.name] = d.f(env)
-			}
-			return env["z"]
-		}
-		c.lo, c.hi = y.from, y.to
-		if c.title == "" {
-			c.title = "z = " + defs[len(defs)-1].text
-		}
+	switch {
+	case isMap:
+		c.mapOf(x, ranges[1], defs)
 		return nil
+	case marks+len(defs) == 0:
+		return errChart
+	case yGiven:
+		defer func() { c.lo, c.hi = ranges[1].from, ranges[1].to }() // as the author wants it
 	}
 	if err := c.sample(x, defs); err != nil && len(defs) > 0 {
 		return err
 	}
 	// A line may leave the field of the points, but does not press them flat.
 	low, high := math.Inf(-1), math.Inf(1)
-	if len(c.points) > 0 {
+	if marks > 0 {
 		low, high = lo.y-(hi.y-lo.y)/3, hi.y+(hi.y-lo.y)/3
 	}
 	for _, line := range c.values {
@@ -127,7 +121,26 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	}
 	by := (hi.y - lo.y) / 12
 	c.lo, c.hi = widen(lo.y-by, hi.y+by)
+	if len(c.arrows) > 0 {
+		c.evenScale(xGiven, yGiven, float64(planeCols*chartCellW)/float64(planeRows*chartCellH))
+	}
 	return nil
+}
+
+// mapOf makes c a map of z over x and y.
+func (c *chart) mapOf(x, y plotRange, defs []plotDef) {
+	env := map[string]float64{}
+	c.field = func(px, py float64) float64 {
+		env[x.name], env[y.name] = px, py
+		for _, d := range defs {
+			env[d.name] = d.f(env)
+		}
+		return env["z"]
+	}
+	c.lo, c.hi = y.from, y.to
+	if c.title == "" {
+		c.title = "z = " + defs[len(defs)-1].text
+	}
 }
 
 // groups are the names of the kinds of points, in the order they came.
@@ -169,6 +182,7 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 		rows = append(rows, m.styles.Dim(axis[i])+row)
 	}
 	rows = append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
+	rows = append(rows, axisName(m.styles, c.xName, axisW, cols)...)
 	if c.field != nil {
 		lo, hi := c.heights(cols, planeRows)
 		rows = append(rows, strings.Repeat(" ", axisW)+heatScale(m.styles, lo, hi))
@@ -197,16 +211,27 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 	if c.field != nil {
 		c.paintField(p.img, cols, rows)
 	} else {
+		grid := func(a, b spot, v float64) {
+			col, thick := color.RGBA{70, 74, 84, 255}, 1.0
+			if v == 0 {
+				col, thick = plotInk, 2
+			}
+			p.line(a, b, thick, col)
+		}
+		for _, v := range ticks(c.xs[0], c.xs[1]) {
+			x := (v - c.xs[0]) / (c.xs[1] - c.xs[0]) * float64(w)
+			grid(spot{x: x}, spot{x: x, y: float64(h)}, v)
+		}
 		for _, v := range ticks(c.lo, c.hi) {
 			y := (c.hi - v) / (c.hi - c.lo) * float64(h)
-			p.line(spot{y: y}, spot{x: float64(w), y: y}, 1, color.RGBA{70, 74, 84, 255})
+			grid(spot{y: y}, spot{x: float64(w), y: y}, v)
 		}
 	}
 	for k := range c.values {
 		pts := c.curve(k, float64(w), float64(h))
 		for i := range len(pts) - 1 {
 			if pts[i].shown(float64(h)) && pts[i+1].shown(float64(h)) {
-				p.line(pts[i], pts[i+1], 1.1*p.pen, chartColors[(k+1)%maxChartSeries])
+				p.line(pts[i], pts[i+1], 1.1*p.pen, chartColors[(k+c.lineColor())%maxChartSeries])
 			}
 		}
 	}
@@ -218,7 +243,7 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 	}
 	for i, pt := range c.points {
 		at, r := c.placed(pt, float64(w), float64(h)), 2.1*p.pen
-		col := chartColors[slices.Index(names, pt.of)%maxChartSeries]
+		col := groupColor(names, pt.of)
 		if c.joined {
 			col = pathColor
 			if i == 0 || i == len(c.points)-1 {
@@ -228,8 +253,16 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 		p.disc(at, r+0.6*p.pen, color.RGBA{20, 22, 28, 255})
 		p.disc(at, r, col)
 	}
+	for i, a := range c.arrows {
+		at := func(v vec3) spot { return c.placed(planePoint{x: v.x, y: v.y}, float64(w), float64(h)) }
+		p.arrow(at(a.from), at(a.to), 1.4*p.pen, chartColors[(i+c.arrowColor())%maxChartSeries])
+	}
 	return downscale(p.img, w/smooth, h/smooth)
 }
+
+// The colors go to the groups of points first, then to the lines, then to the arrows.
+func (c *chart) lineColor() int  { return len(c.groups()) }
+func (c *chart) arrowColor() int { return c.lineColor() + len(c.values) }
 
 // paintField colors each place by its height and draws lines of equal height.
 func (c *chart) paintField(img *image.RGBA, cols, rows int) {

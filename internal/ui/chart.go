@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // A ```chart block is drawn as bars or lines. The model writes one row for each
@@ -55,7 +57,10 @@ type chart struct {
 	// xs are the ends of the x axis when it is one of numbers, in place of labels.
 	xs []float64
 
+	xName, yName string // of the axes
+
 	points []planePoint
+	arrows []plotArrow
 	joined bool                       // the points are a path
 	field  func(x, y float64) float64 // the height of a map
 	heat   bool                       // the values are a matrix
@@ -74,7 +79,8 @@ func parseChart(lines []string) (*chart, error) {
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		if name, value, ok := strings.Cut(line, "="); ok && !strings.Contains(name, ":") {
+		// A label may have the sign too: lr = 0.1: 3, 4
+		if name, value, ok := strings.Cut(line, "="); ok && isDef(line) {
 			name, _, _ = strings.Cut(name, "(")
 			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 			if from, to, ok := strings.Cut(value, ".."); ok {
@@ -95,6 +101,14 @@ func parseChart(lines []string) (*chart, error) {
 			kind = strings.ToLower(value)
 		case "title":
 			c.title = value
+		case "x", "xlabel", "x-axis", "x axis", "y", "ylabel", "y-axis", "y axis":
+			if _, err := numbers([]string{value}); err == nil { // a row that is named so
+				rows = append(rows, line)
+			} else if key = strings.ToLower(strings.TrimSpace(key)); key[0] == 'x' {
+				c.xName = value
+			} else {
+				c.yName = value
+			}
 		case "series":
 			for name := range strings.SplitSeq(value, ",") {
 				c.series = append(c.series, strings.TrimSpace(name))
@@ -116,6 +130,17 @@ func parseChart(lines []string) (*chart, error) {
 
 // fill makes the chart of kind from what the block says.
 func (c *chart) fill(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
+	if len(ranges) > 0 { // sigmoid: 1/(1+exp(-x))
+		rows = slices.DeleteFunc(rows, func(row string) bool {
+			name, text, ok := strings.Cut(row, ":")
+			_, err := numbers([]string{text})
+			if !ok || err == nil || strings.Contains(row, arrowSigns) || strings.Contains(row, "→") {
+				return false
+			}
+			defs = append(defs, plotDef{name: strings.TrimSpace(name), text: strings.TrimSpace(text)})
+			return true
+		})
+	}
 	switch {
 	case kind == "scatter" || c.joined || len(ranges) == 2 || kind == "contour":
 		for _, row := range rows {
@@ -145,7 +170,7 @@ func numbers(rows []string) ([]float64, error) {
 		if !named {
 			after = row
 		}
-		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return strings.ContainsRune(", ;\t()[]", r) }) {
 			v, err := strconv.ParseFloat(s, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				return nil, errChart
@@ -209,6 +234,29 @@ func (c *chart) addRow(label, value string) error {
 	return nil
 }
 
+// isDef reports whether a line with a "=" defines something. A label may have the sign
+// too, as in "lr = 0.1: 3, 4", but a formula has a ":" only behind a "?".
+func isDef(line string) bool { return !strings.Contains(line, ":") || strings.Contains(line, "?") }
+
+// helps reports whether the i-th definition is there for the others and no line of its
+// own: beside a y, or as a number that another one names.
+func helps(defs []plotDef, i int) bool {
+	d := defs[i]
+	for k, other := range defs {
+		if k != i && (other.name == "y" && d.name != "y" || d.isNumber() && slices.Contains(formulaNames.Get().FindAllString(other.text, -1), d.name)) {
+			return true
+		}
+	}
+	return false
+}
+
+var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*`)
+
+func (d plotDef) isNumber() bool {
+	_, err := constant(d.text)
+	return err == nil
+}
+
 // sample turns formulas of x into lines.
 func (c *chart) sample(x plotRange, ys []plotDef) error {
 	if len(c.labels) > 0 || len(ys) == 0 {
@@ -218,19 +266,32 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 		return err
 	}
 	env := map[string]float64{}
-	names := len(c.series) == len(ys)
-	for i, y := range ys {
-		line := make([]float64, chartCurveRes+1)
-		for j := range line {
-			env[x.name] = x.from + (x.to-x.from)*float64(j)/chartCurveRes
-			if line[j] = y.f(env); math.IsInf(line[j], 0) {
-				line[j] = math.NaN()
+	lines := make([][]float64, len(ys))
+	for j := range chartCurveRes + 1 {
+		env[x.name] = x.from + (x.to-x.from)*float64(j)/chartCurveRes
+		for i, y := range ys {
+			v := y.f(env)
+			env[y.name] = v
+			if math.IsInf(v, 0) {
+				v = math.NaN()
 			}
+			lines[i] = append(lines[i], v)
 		}
-		c.values = append(c.values, line)
-		if !names {
-			c.series = append(c.series[:i], y.name+" = "+y.text)
+	}
+	given := c.series
+	c.series = nil
+	for i, y := range ys {
+		if helps(ys, i) {
+			continue
 		}
+		name := y.name + " = " + y.text
+		if uniseg.StringWidth(name) > maxBarLabel && len(ys) > 1 && uniseg.StringWidth(y.name) > 1 {
+			name = y.name
+		}
+		c.values, c.series = append(c.values, lines[i]), append(c.series, name)
+	}
+	if len(given) == len(c.values) {
+		c.series = given
 	}
 	c.labels = make([]string, chartCurveRes+1)
 	c.xs = []float64{x.from, x.to}
@@ -276,14 +337,19 @@ func (m *markdownStream) drawChart(c *chart) error {
 			return err
 		}
 	}
-	return m.emitRows(append(m.chartRows(c, width), c.legend(m.styles, width)...))
+	var rows []string
+	if c.yName != "" {
+		rows = append(rows, m.styles.Dim(ellipsize(TermSafe(c.yName), width)))
+	}
+	rows = append(rows, m.chartRows(c, width)...)
+	return m.emitRows(append(rows, c.legend(m.styles, width)...))
 }
 
 func (m *markdownStream) chartRows(c *chart, width int) []string {
 	switch {
 	case c.heat:
 		return c.heatRows(m.styles, width)
-	case c.field != nil || c.points != nil:
+	case c.field != nil || c.points != nil || c.arrows != nil:
 		return m.planeRows(c, width)
 	case !c.bars:
 		return m.lineRows(c, width)
@@ -305,13 +371,14 @@ func (c *chart) legend(st Styles, width int) []string {
 			add(i, "●", name)
 		}
 	}
-	first := 0 // the lines among points have the colors after the first
-	if c.points != nil {
-		first = 1
-	}
 	if !c.heat && len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil && c.field == nil) {
 		for i, name := range c.series {
-			add(i+first, chartFill(st, i), name)
+			add(i+c.lineColor(), chartFill(st, i), name)
+		}
+	}
+	for i, a := range c.arrows {
+		if a.name != "" {
+			add(i+c.arrowColor(), "→", a.name)
 		}
 	}
 	if len(names) == 0 {
@@ -467,7 +534,17 @@ func (m *markdownStream) lineRows(c *chart, width int) []string {
 		// The picture is given to the terminal before the first row, not within it.
 		rows = append(rows, m.styles.Dim(axis[i])+row)
 	}
-	return append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
+	rows = append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
+	return append(rows, axisName(m.styles, c.xName, axisW, cols)...)
+}
+
+// axisName is the row with the name of the x axis, under its middle.
+func axisName(st Styles, name string, before, cols int) []string {
+	if name == "" {
+		return nil
+	}
+	name = ellipsize(TermSafe(name), cols)
+	return []string{strings.Repeat(" ", before+(cols-uniseg.StringWidth(name))/2) + st.Dim(name)}
 }
 
 // bottom is the row of labels under cols columns.
@@ -568,10 +645,6 @@ func (c *plotCanvas) shade(pts []spot, h int, col color.RGBA) {
 func (c *chart) brailleRows(st Styles, cols, rows int) []string {
 	dots, owner, marks := make([]uint8, cols*rows), make([]int, cols*rows), make([]bool, cols*rows)
 	w, h := cols*2, rows*4
-	first := 0
-	if c.points != nil {
-		first = 1
-	}
 	stroke := func(a, b spot, of int) {
 		if !a.shown(float64(h)) || !b.shown(float64(h)) {
 			return
@@ -588,7 +661,16 @@ func (c *chart) brailleRows(st Styles, cols, rows int) []string {
 	for k := range c.values {
 		pts := c.curve(k, float64(w-1), float64(h-1))
 		for i := range len(pts) - 1 {
-			stroke(pts[i], pts[i+1], (k+first)%maxChartSeries)
+			stroke(pts[i], pts[i+1], (k+c.lineColor())%maxChartSeries)
+		}
+	}
+	for i, a := range c.arrows {
+		from := c.placed(planePoint{x: a.from.x, y: a.from.y}, float64(w-1), float64(h-1))
+		to := c.placed(planePoint{x: a.to.x, y: a.to.y}, float64(w-1), float64(h-1))
+		of := (i + c.arrowColor()) % maxChartSeries
+		stroke(from, to, of)
+		for _, end := range arrowHead(from, to, 6) {
+			stroke(to, end, of)
 		}
 	}
 	names := c.groups()
