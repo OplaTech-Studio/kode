@@ -89,6 +89,25 @@ func posixReads(cmd string) bool {
 	return nodes != nil && slices.Equal(nodes, shape(syntax.LangBash))
 }
 
+// LeavesRunning reports whether cmd starts something with & and does not wait for it.
+func LeavesRunning(cmd string) bool {
+	prog, err := parseShell(cmd)
+	if err != nil {
+		return false
+	}
+	starts, waits := false, false
+	syntax.Walk(prog, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Stmt:
+			starts = starts || n.Background
+		case *syntax.CallExpr:
+			waits = waits || len(n.Args) > 0 && n.Args[0].Lit() == "wait"
+		}
+		return true
+	})
+	return starts && !waits
+}
+
 // flattenStmt splits top-level &&, ||, ;, |, |& and newlines into leaf
 // statements. It reports false when an operator carries a redirection,
 // background or negation, which the leaves alone would not show.

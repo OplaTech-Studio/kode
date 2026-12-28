@@ -304,9 +304,16 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
 	read := t.state.countAsRead(ctx, ac, out.Content, before)
 	out.Content = shorter(cmdStr, out.Content) + read
+	if agent.LeavesRunning(cmdStr) {
+		out.Content += endedWithItNote
+	}
 	rewritten()
 	return out, nil
 }
+
+// endedWithItNote is for a command that starts something with &. Without it a model
+// started a web server that way, and then looked in the browser for what was wrong.
+const endedWithItNote = "\n[what this command started with & has ended with it; run_in_background keeps a server running]"
 
 // viewsProcesses matches a command that looks at what runs on the machine.
 var viewsProcesses = regexp.MustCompile(`(?:^|[\s;|&(/])(?:ps|top|lsof|pgrep)(?:\s|$|[;|&)])`)
