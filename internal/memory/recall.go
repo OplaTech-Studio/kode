@@ -3,9 +3,11 @@ package memory
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -19,8 +21,8 @@ const (
 	recallMaxBytes = 6000
 	// recallDetailBytes clips each fact's detail; memory_search shows it whole.
 	recallDetailBytes = 300
-	// laterLimit and laterTerms are how many facts a recall in the middle of a
-	// conversation shows, and how many words one has to share with the message.
+	// laterLimit is how many facts a recall in the middle of a conversation shows, and
+	// laterTerms how many words an earlier conversation has to share with the message.
 	laterLimit   = 3
 	laterTerms   = 2
 	recallHeader = "Facts recalled automatically for this request; verify before relying on them."
@@ -56,11 +58,11 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	if rec.Known == nil {
 		few, empty := t.fewFacts(ctx, server)
 		rec.Empty = empty
-		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1), few)
+		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit), few)
 	} else {
-		here := relevantFacts(query, facts, len(facts), laterTerms)
+		here := surestFact(query, facts)
 		if judged {
-			here = nil // two words in common say less than the server does, which has these facts too
+			here = nil // words say less than the server does, which has these facts too
 		}
 		facts = mergeFacts(len(named)+len(here), named, here)
 		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
@@ -118,24 +120,88 @@ func clipFacts(facts []FactRecord) {
 	}
 }
 
-// relevantFacts keeps, in search order, up to limit facts that share least terms
-// with query. The graph search also returns facts two relations away from a
+// relevantFacts keeps up to limit facts that share a word with query, those that have
+// most of it first. The graph search also returns facts two relations away from a
 // loosely matching entity; those are fine when the model asks, but not worth
 // injecting unasked.
-// ponytail: word overlap, not a score; use bm25 or embeddings here if the
-// cut-off lets too much through.
-func relevantFacts(query string, facts []FactRecord, limit, least int) []FactRecord {
-	terms := recallTerms(query)
-	var out []FactRecord
+func relevantFacts(query string, facts []FactRecord, limit int) []FactRecord {
+	words, said := strings.Fields(query), foldedTerms(query)
+	asked := slices.Collect(maps.Keys(said))
+	facts = slices.DeleteFunc(slices.Clone(facts), func(f FactRecord) bool {
+		return sharedTerms(asked, slices.Collect(maps.Keys(foldedTerms(factText(f))))) == 0
+	})
+	points := map[string]float64{}
 	for _, f := range facts {
-		if len(out) == limit {
-			break
-		}
-		if sharedTerms(terms, recallTerms(f.Subject+" "+f.Relation+" "+f.Object+" "+f.Detail)) >= least {
-			out = append(out, f)
+		points[f.ID] = recallPoints(words, said, f)
+	}
+	slices.SortStableFunc(facts, func(a, b FactRecord) int { return cmp.Compare(points[b.ID], points[a.ID]) })
+	return facts[:min(len(facts), limit)]
+}
+
+// surePoints is what a fact needs to be shown in the middle of a conversation. Half of
+// the words of the message are enough when it also names half of the subject.
+const surePoints = 0.75
+
+// surestFact is the one fact that is about query beyond doubt, or none. A second one was
+// wrong too often to be worth its tokens.
+func surestFact(query string, facts []FactRecord) []FactRecord {
+	words, said := strings.Fields(query), foldedTerms(query)
+	var best []FactRecord
+	most := surePoints
+	for i, f := range facts {
+		if points := recallPoints(words, said, f); points >= most && (best == nil || points > most) {
+			best, most = facts[i:i+1:i+1], points
 		}
 	}
-	return out
+	return best
+}
+
+// recallPoints is the share of words that f has, up to twice that when said, their terms,
+// names its subject.
+func recallPoints(words []string, said map[string]bool, f FactRecord) float64 {
+	if len(words) == 0 {
+		return 0
+	}
+	has, found := foldedTerms(factText(f)), 0
+	for _, w := range words {
+		parts := foldedTerms(w)
+		whole := foldName(w)
+		delete(parts, whole)
+		if has[whole] || len(parts) > 0 && hasAll(has, parts) {
+			found++
+		}
+	}
+	named, subject := 0, foldedTerms(f.Subject)
+	for term := range subject {
+		if said[term] {
+			named++
+		}
+	}
+	return float64(found) / float64(len(words)) * (1 + float64(named)/float64(max(1, len(subject))))
+}
+
+func hasAll(set, terms map[string]bool) bool {
+	for term := range terms {
+		if !set[term] {
+			return false
+		}
+	}
+	return true
+}
+
+func factText(f FactRecord) string {
+	return f.Subject + " " + f.Relation + " " + f.Object + " " + f.Detail
+}
+
+// foldedTerms is the set of recallTerms of s without tone marks, which people leave out.
+func foldedTerms(s string) map[string]bool {
+	terms := map[string]bool{}
+	for _, term := range recallTerms(s) {
+		if term = foldName(term); utf8.RuneCountInString(term) >= 3 { // after the split, which needs the capitals
+			terms[term] = true
+		}
+	}
+	return terms
 }
 
 // recallTerms splits s into lower-case words of at least 3 letters, also

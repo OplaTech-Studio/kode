@@ -302,6 +302,27 @@ func TestALaterRecallShowsOnlyWhatIsNewAndClearlyMeant(t *testing.T) {
 	}
 }
 
+func TestALaterRecallKnowsWhatAMessageIsAbout(t *testing.T) {
+	t.Parallel()
+	f := newMemoryToolsFixture(t, nil, nil)
+	upsertFact(t, f.graph, memory.FactInput{Subject: "fix_queue", Relation: "retries", Object: "ba lần", Detail: "chờ gấp đôi sau mỗi lần"})
+	upsertFact(t, f.graph, memory.FactInput{Subject: "hàng đợi in", Relation: "stops_when", Object: "hết giấy", Detail: "bấm nút xanh"})
+	upsertFact(t, f.graph, memory.FactInput{Subject: "API", Relation: "has_version", Object: "chưa có", Detail: "phiên bản đầu ra tháng ba"})
+	for query, want := range map[string]string{
+		"hang doi dung":    "hết giấy", // without tone marks, and half of the subject named
+		"fixQueue retries": "ba lần",
+		"phiên bản python mấy bản phát hành": "", // two common words
+		"giấy phép kinh doanh cửa hàng quận": "",
+	} {
+		rec := &agent.MemoryRecall{Known: func(string) bool { return false }}
+		raw, _ := json.Marshal(map[string]string{"query": query})
+		out, err := f.search.Execute(agent.WithMemoryRecall(t.Context(), rec), raw)
+		if err != nil || rec.Facts > 1 || (rec.Facts == 1) != (want != "") || !strings.Contains(out.Content, want) {
+			t.Errorf("%s: %d facts, want %q: %v\n%s", query, rec.Facts, want, err, out.Content)
+		}
+	}
+}
+
 // A server that judges has the facts of this machine too, so what only shares words with
 // the message stays out when it is sure of nothing.
 func TestALaterRecallLeavesTheJudgmentToTheServer(t *testing.T) {

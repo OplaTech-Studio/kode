@@ -304,6 +304,13 @@ func TestAutoRecallFollowsTheSubjectsOfASession(t *testing.T) {
 	if calls, _ := recallCalls(third.Messages); len(calls) != 1 || len(f.queries) != 3 {
 		t.Fatalf("told again: %d calls, searched for %q", len(calls), f.queries)
 	}
+	// A name from code says enough by itself.
+	for i, message := range []string{"rename fix_queue", "sửa clientOrderId", "ok làm đi", "xem app.go"} {
+		f.run(t, message, agent.TurnHooks{})
+		if want := []int{4, 5, 5, 6}[i]; len(f.queries) != want {
+			t.Errorf("after %q %d searches, want %d: %q", message, len(f.queries), want, f.queries)
+		}
+	}
 }
 
 func TestAutoRecallRunsOnceAfterResume(t *testing.T) {

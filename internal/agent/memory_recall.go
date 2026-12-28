@@ -58,8 +58,18 @@ func MemoryRecallFromContext(ctx context.Context) *MemoryRecall {
 }
 
 // minLaterWords is how many words of its own a message after the first needs for a
-// recall: "go on" and "yes, do that" ask for nothing.
+// recall: "go on" and "yes, do that" ask for nothing. One name from code is enough.
 const minLaterWords = 3
+
+// isCodeName reports whether w is written as names in code are: fix_queue, app.go, clientID.
+func isCodeName(w string) bool {
+	before := rune(0)
+	return strings.ContainsAny(w, "_.") || strings.ContainsFunc(w, func(r rune) bool {
+		hump := unicode.IsLower(before) && unicode.IsUpper(r)
+		before = r
+		return hump
+	})
+}
 
 // recallMemory runs memory_search with the user's message as the query before
 // the model gets it, and returns the call and its result to append right after the
@@ -76,7 +86,7 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	}
 	rec := &MemoryRecall{}
 	if goal == "" && !l.session.recallPending() {
-		if len(recallWords(prompt, minLaterWords)) < minLaterWords {
+		if words := recallWords(prompt, minLaterWords); len(words) < minLaterWords && !slices.ContainsFunc(words, isCodeName) {
 			return nil, nil
 		}
 		rec.Known = func(id string) bool {
