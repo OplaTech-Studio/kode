@@ -13,14 +13,14 @@ import (
 func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (string, error) {
 	safe, names := ui.TermSafe(m.Model), slices.Clone(snap.Main.Fallbacks)
 	at := backupIndex(snap, m)
-	namesake, listed := snap.FindChoice(m.Model)
+	first, named := snap.Backup(m.Model)
 	switch {
 	case at >= 0:
 		names = slices.Delete(names, at, at+1)
 	case m.Same(snap.Main):
 		return safe + " is the model in use; its backup is another one", nil
-	case listed && !namesake.Same(m):
-		return safe + " of " + ui.TermSafe(defaultProviderName(namesake.Provider)) + " has that name in your models already; remove that one first", nil
+	case named && !first.Same(m):
+		return "a backup goes by its name, and " + safe + " of " + ui.TermSafe(defaultProviderName(first.Provider)) + " comes first; remove that one if this one shall take over", nil
 	default:
 		names = append(names, m.Model)
 	}
@@ -28,7 +28,7 @@ func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (str
 	if err != nil {
 		return "", err
 	}
-	if !listed {
+	if !snap.Offers(m) {
 		r.setChoices(append(slices.Clone(snap.Choices), m))
 	}
 	r.opts.Models.SetFallbacks(names)
@@ -53,7 +53,7 @@ func (r *Router) chosenModels() config.ModelsConfig {
 
 // backupIndex is the place of m among the backups of the main model, or -1.
 func backupIndex(snap config.ModelsConfig, m config.ModelSpec) int {
-	if named, ok := snap.FindChoice(m.Model); !ok || !named.Same(m) {
+	if named, ok := snap.Backup(m.Model); !ok || !named.Same(m) {
 		return -1
 	}
 	return slices.IndexFunc(snap.Main.Fallbacks, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m.Model) })
@@ -64,13 +64,18 @@ func (r *Router) backupDoctorLines() []string {
 	if r.opts.Models == nil {
 		return nil
 	}
-	main := r.opts.Models.Chosen()
+	snap := r.chosenModels()
+	main := snap.Main
 	if len(main.Fallbacks) == 0 {
 		return []string{"  [info] backup model: none, so work waits while the provider of " + ui.TermSafe(main.Model) + " is overloaded · b in /model sets one"}
 	}
 	names := slices.Clone(main.Fallbacks)
 	for i, name := range names {
-		if m, ok := r.opts.Models.ModelsSnapshot().FindChoice(name); ok && len(r.opts.Config.Providers) > 1 {
+		m, ok := snap.Backup(name)
+		if !ok {
+			return []string{"  [warn] backup model: " + ui.TermSafe(name) + " is the main model itself and cannot take over · b in /model sets another one"}
+		}
+		if len(r.opts.Config.Providers) > 1 {
 			names[i] = m.Model + " of " + defaultProviderName(m.Provider)
 		}
 	}

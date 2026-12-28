@@ -286,7 +286,7 @@ func TestSlashModelPickThenLevelThenScope(t *testing.T) {
 	t.Run("make default keeps an unlisted previous main selectable", func(t *testing.T) {
 		t.Parallel()
 		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 1}}})
-		if _, err := config.RemoveModelChoice(env.path, "gpt-4.1"); err != nil {
+		if _, err := config.RemoveModelChoice(env.path, config.ModelSpec{Model: "gpt-4.1"}); err != nil {
 			t.Fatal(err)
 		}
 		env.models.SetChoices(env.saved(t).Choices)
@@ -441,30 +441,35 @@ func TestSlashModelSetsABackup(t *testing.T) {
 	}
 }
 
-// The best backup is the same model at another provider. It can be added although the
-// main one is among the choices too, changes places with it, and is never taken for it.
+// The best backup is the same model at another provider. Both are in the list, with all
+// that the user has written about them, and neither is ever taken for the other.
 func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 	t.Parallel()
-	api := fakeModelsAPI(t, http.StatusOK, `{"data":[{"id":"gpt-4.1","context_length":900000}]}`)
+	api := fakeModelsAPI(t, http.StatusOK, `{"data":[{"id":"gpt-4.1","context_length":900000},{"id":"gpt-5","context_length":900000}]}`)
 	clients := map[string]llm.Client{"default": &nopClient{}, "other": openai.NewClient(openai.Options{BaseURL: api, APIKey: config.NewSecret("sk-test")})}
 	text := userConfig + "providers:\n  default: {base_url: http://127.0.0.1:1/v1}\n  other: {base_url: " + api + "}\n"
-	env := openModelEnv(t, text, clients, &scriptDialogs{picks: []pickAnswer{
-		{idx: 2}, {idx: 1}, {idx: 0}, // + Add, from other, gpt-4.1, and stay with the main one
-	}})
-	env.run(t, "/model")
-	env.dlg.picks = []pickAnswer{{idx: 1, key: 'b'}}
-	out := env.run(t, "/model")
-	if !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
+	env := openModelEnv(t, text, clients, &scriptDialogs{})
+	do := func(picks ...pickAnswer) string {
+		env.dlg.picks = picks
+		return env.run(t, "/model")
+	}
+	add := func(row, listed int) { do(pickAnswer{idx: row}, pickAnswer{idx: 1}, pickAnswer{idx: listed}) } // + Add, from other
+	add(2, 0)
+	if out := do(pickAnswer{idx: 2, key: 'b'}); !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
 		t.Fatalf("/model b = %q", out)
 	}
 	is := func(m config.ModelSpec, provider string) bool {
 		return m.Same(config.ModelSpec{Provider: provider, Model: "gpt-4.1"})
 	}
-	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
-		if !is(m.Main, "default") || len(m.Choices) != 2 || !is(m.Choices[0], "other") || !slices.Equal(m.Main.Fallbacks, []string{"gpt-4.1"}) {
-			t.Errorf("%s: %+v", where, m)
+	check := func(when, main string, backups ...string) {
+		t.Helper()
+		for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
+			if !is(m.Main, main) || !slices.Equal(m.Main.Fallbacks, backups) || !is(m.Choices[0], "default") || m.Choices[0].ContextWindow != 1000000 {
+				t.Errorf("%s, %s: %+v", when, where, m)
+			}
 		}
 	}
+	check("with a backup", "default", "gpt-4.1")
 	if doctor := env.run(t, "/doctor"); !strings.Contains(doctor, "gpt-4.1 of other takes over") {
 		t.Errorf("/doctor says\n%s", doctor)
 	}
@@ -475,13 +480,21 @@ func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 		t.Errorf("%+v did not take over", env.models.ModelsSnapshot().Main)
 	}
 
-	env.dlg.picks = []pickAnswer{{idx: 1, key: 'm'}}
-	env.run(t, "/model")
-	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
-		if !is(m.Main, "other") || len(m.Choices) != 2 || !is(m.Choices[0], "default") {
-			t.Errorf("after they changed places, %s: %+v", where, m)
-		}
+	do(pickAnswer{idx: 2, key: 'm'})
+	check("in its place", "other", "gpt-4.1") // now the one of default is the backup
+	do(pickAnswer{idx: 1, key: 'm'})
+	check("back again", "default", "gpt-4.1")
+
+	add(3, 1) // gpt-5, which the user has from default already
+	if m := env.saved(t); len(m.Choices) != 4 || m.Choices[1].ContextWindow != 400000 || m.Choices[3].Provider != "other" || m.Choices[3].ContextWindow != 900000 {
+		t.Errorf("saved %+v", m.Choices)
 	}
+	if out := do(pickAnswer{idx: 3, key: 'b'}); !strings.Contains(out, "gpt-5 of default comes first") {
+		t.Errorf("a backup by an ambiguous name: %q", out)
+	}
+	env.dlg.confirms = []bool{true}
+	do(pickAnswer{idx: 2, key: 'd'}) // gpt-4.1 of other
+	check("removed", "default")
 }
 
 // While the backup does the work, the list still shows and keeps the models as the user

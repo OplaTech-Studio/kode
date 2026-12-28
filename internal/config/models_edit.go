@@ -46,7 +46,7 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 		if err != nil {
 			return err
 		}
-		if i := choiceIndex(seq, spec.Model); i >= 0 {
+		if i := choiceIndex(seq, spec); i >= 0 {
 			setModelFields(seq.Content[i], spec)
 			return nil
 		}
@@ -55,21 +55,26 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 	})
 }
 
-// RemoveModelChoice drops model (any case) from models.choices, and from the
-// fallbacks of models.main, in the config.yaml at path; a model that is not listed is
-// an error.
-func RemoveModelChoice(path, model string) (saved bool, err error) {
-	return editConfigFile(path, "removing "+model+" from models.choices", func(models *yaml.Node, old Config) error {
+// RemoveModelChoice drops spec from models.choices, and from the fallbacks of
+// models.main, in the config.yaml at path; a model that is not listed is an error. A
+// namesake does not become a fallback in its place: nobody has chosen its provider.
+func RemoveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
+	return editConfigFile(path, "removing "+spec.Model+" from models.choices", func(models *yaml.Node, old Config) error {
 		seq, err := choicesSeq(models, path)
 		if err != nil {
 			return err
 		}
-		i := choiceIndex(seq, model)
+		i := choiceIndex(seq, spec)
 		if i < 0 {
-			return fmt.Errorf("%s is not in models.choices", model)
+			return fmt.Errorf("%s is not in models.choices", spec.Model)
 		}
 		seq.Content = slices.Delete(seq.Content, i, i+1)
-		left := slices.DeleteFunc(slices.Clone(old.Models.Main.Fallbacks), func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), model) })
+		rest := ModelsConfig{Choices: slices.DeleteFunc(slices.Clone(old.Models.Choices), spec.Same)}
+		left := slices.DeleteFunc(slices.Clone(old.Models.Main.Fallbacks), func(name string) bool {
+			was, ok := old.Models.Backup(name)
+			_, stays := rest.FindChoice(name)
+			return ok && was.Same(spec) || !stays
+		})
 		if len(left) == len(old.Models.Main.Fallbacks) {
 			return nil
 		}
@@ -81,7 +86,7 @@ func RemoveModelChoice(path, model string) (saved bool, err error) {
 // among them, joins models.choices when it is not there: only those can be one.
 func SaveFallbacks(path string, names []string, spec ModelSpec) (saved bool, err error) {
 	return editConfigFile(path, "setting models.main.fallbacks", func(models *yaml.Node, old Config) error {
-		if _, listed := old.Models.FindChoice(spec.Model); !listed {
+		if !old.Models.Offers(spec) {
 			seq, err := choicesSeq(models, path)
 			if err != nil {
 				return err
@@ -126,12 +131,12 @@ func SaveMainModel(path string, spec ModelSpec) (saved bool, err error) {
 		return false, err
 	}
 	return editConfigFile(path, "setting models.main", func(models *yaml.Node, old Config) error {
-		if at := old.Models.PlaceFor(old.Models.Main, spec); at >= 0 {
+		if prev := old.Models.Main; prev.Model != "" && !prev.Same(spec) && !old.Models.Offers(prev) {
 			seq, err := choicesSeq(models, path)
 			if err != nil {
 				return err
 			}
-			seq.Content = slices.Replace(seq.Content, at, min(at+1, len(seq.Content)), newModelNode(old.Models.Main))
+			seq.Content = append(seq.Content, newModelNode(prev))
 		}
 		main, err := mappingSection(models, "main", path)
 		if err != nil {
@@ -218,19 +223,22 @@ func choicesSeq(models *yaml.Node, path string) (*yaml.Node, error) {
 	return seq, nil
 }
 
-// choiceIndex is the index of the entry in seq whose model is model (any
-// case), or -1.
-func choiceIndex(seq *yaml.Node, model string) int {
+// choiceIndex is the index of the entry in seq for spec, or -1.
+func choiceIndex(seq *yaml.Node, spec ModelSpec) int {
 	return slices.IndexFunc(seq.Content, func(n *yaml.Node) bool {
 		if n.Kind != yaml.MappingNode {
 			return false
 		}
+		var entry ModelSpec
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == "model" {
-				return strings.EqualFold(strings.TrimSpace(n.Content[i+1].Value), strings.TrimSpace(model))
+			switch n.Content[i].Value {
+			case "model":
+				entry.Model = n.Content[i+1].Value
+			case "provider":
+				entry.Provider = n.Content[i+1].Value
 			}
 		}
-		return false
+		return entry.Same(spec)
 	})
 }
 

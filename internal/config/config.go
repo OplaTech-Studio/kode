@@ -192,40 +192,40 @@ var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhi
 // Same reports whether s and o are the same model of the same provider: two providers
 // often have one of the same name.
 func (s ModelSpec) Same(o ModelSpec) bool {
-	return cmp.Or(s.Provider, "default") == cmp.Or(o.Provider, "default") &&
-		strings.EqualFold(strings.TrimSpace(s.Model), strings.TrimSpace(o.Model))
+	return cmp.Or(s.Provider, "default") == cmp.Or(o.Provider, "default") && s.isNamed(o.Model)
 }
 
-// PlaceFor is where spec joins models.choices beside main: after the others, or in place
-// of its namesake when that is main, which keeps its own entry. It is -1 when spec is
-// there or its name is taken, as a name stands for one choice.
-func (m ModelsConfig) PlaceFor(spec, main ModelSpec) int {
-	at := slices.IndexFunc(m.Choices, func(c ModelSpec) bool { return strings.EqualFold(c.Model, spec.Model) })
-	switch {
-	case spec.Model == "" || spec.Same(main):
-		return -1
-	case at < 0:
-		return len(m.Choices)
-	case m.Choices[at].Same(main):
-		return at
+// Offers reports whether spec is one of models.choices.
+func (m ModelsConfig) Offers(spec ModelSpec) bool { return slices.ContainsFunc(m.Choices, spec.Same) }
+
+// Backup is the choice that a fallback called name stands for: never the main model
+// itself, whose namesake at another provider is its best backup.
+func (m ModelsConfig) Backup(name string) (ModelSpec, bool) {
+	i := slices.IndexFunc(m.Choices, func(c ModelSpec) bool { return c.isNamed(name) && !c.Same(m.Main) })
+	if i < 0 {
+		return ModelSpec{}, false
 	}
-	return -1
+	return m.Choices[i], true
 }
 
 // Named is the choice that is meant by a name alone: the main model rather than its
 // namesake at another provider.
 func (m ModelsConfig) Named(model string) (ModelSpec, bool) {
 	c, ok := m.FindChoice(model)
-	if ok && !c.Same(m.Main) && strings.EqualFold(c.Model, m.Main.Model) {
+	if ok && !c.Same(m.Main) && m.Main.isNamed(model) {
 		c, c.Fallbacks = m.Main, nil
 	}
 	return c, ok
 }
 
-// FindChoice returns the configured choice named model (any case).
+func (s ModelSpec) isNamed(model string) bool {
+	return strings.EqualFold(strings.TrimSpace(s.Model), strings.TrimSpace(model))
+}
+
+// FindChoice returns the first configured choice named model (any case).
 func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 	for _, c := range m.Choices {
-		if strings.EqualFold(c.Model, strings.TrimSpace(model)) {
+		if c.isNamed(model) {
 			return c, true
 		}
 	}
@@ -1104,15 +1104,12 @@ func (c Config) Validate() error {
 	errs = append(errs, c.validateModelSpec("models.compact", c.Models.Compact, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.embedding", c.Models.Embedding, false, false)...)
 	errs = append(errs, c.Models.validateMainOnly()...)
-	seen := map[string]bool{}
 	for i, ch := range c.Models.Choices {
 		field := fmt.Sprintf("models.choices[%d]", i)
 		errs = append(errs, c.validateModelSpec(field, ch, true, true)...)
-		key := strings.ToLower(strings.TrimSpace(ch.Model))
-		if key != "" && seen[key] {
+		if ch.Model != "" && slices.ContainsFunc(c.Models.Choices[:i], ch.Same) {
 			errs = append(errs, fmt.Errorf("%s.model %q is listed twice", field, ch.Model))
 		}
-		seen[key] = true
 	}
 
 	errs = append(errs, c.Remote.validate()...)

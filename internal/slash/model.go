@@ -280,8 +280,8 @@ func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
 	if saved {
 		// The file keeps the replaced main in choices; so does the session.
 		snap, prev := r.opts.Models.ModelsSnapshot(), r.opts.Config.Models.Main
-		if at := snap.PlaceFor(prev, m); at >= 0 {
-			r.setChoices(slices.Replace(slices.Clone(snap.Choices), at, min(at+1, len(snap.Choices)), prev))
+		if prev.Model != "" && !prev.Same(m) && !snap.Offers(prev) {
+			r.setChoices(append(slices.Clone(snap.Choices), prev))
 		}
 		r.opts.Config.Models.Main = m
 	}
@@ -295,18 +295,18 @@ func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m co
 	if m.Same(snap.Main) {
 		return safe + " is the model in use; switch to another model before removing it", nil
 	}
-	if named, listed := snap.FindChoice(m.Model); !listed || !named.Same(m) {
+	if !snap.Offers(m) {
 		return safe + " is models.main in your config; make another model the default before removing it", nil
 	}
 	yes, err := r.confirm(ctx, "remove "+safe+" from your models?")
 	if err != nil || !yes {
 		return pickCancelled, err
 	}
-	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.RemoveModelChoice(path, m.Model) })
+	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.RemoveModelChoice(path, m) })
 	if err != nil {
 		return "", err
 	}
-	r.setChoices(slices.DeleteFunc(slices.Clone(snap.Choices), func(c config.ModelSpec) bool { return strings.EqualFold(c.Model, m.Model) }))
+	r.setChoices(slices.DeleteFunc(slices.Clone(snap.Choices), m.Same))
 	if i := backupIndex(snap, m); i >= 0 {
 		r.opts.Models.SetFallbacks(slices.Delete(slices.Clone(snap.Main.Fallbacks), i, i+1))
 	}
@@ -410,17 +410,14 @@ type modelAdd struct {
 	info     llm.ModelInfo
 }
 
-// has is the model that the user has under name already. The main one may have a
-// namesake at another provider, which is its best backup.
+// has is the model called name of this provider that the user has already. One of
+// another provider is another model, and often the best backup.
 func (a *modelAdd) has(name string) (config.ModelSpec, bool) {
-	spec := config.ModelSpec{Provider: a.provider, Model: name}
-	if i := slices.IndexFunc(a.known, spec.Same); i >= 0 {
-		return a.known[i], true
-	}
-	if a.snap.PlaceFor(spec, a.r.opts.Config.Models.Main) >= 0 {
+	i := slices.IndexFunc(a.known, config.ModelSpec{Provider: a.provider, Model: name}.Same)
+	if i < 0 {
 		return config.ModelSpec{}, false
 	}
-	return a.snap.FindChoice(name)
+	return a.known[i], true
 }
 
 // providerModels is what the provider lists, or why it lists nothing that can
@@ -516,11 +513,7 @@ func (a *modelAdd) addChoice() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	choices := slices.Clone(a.snap.Choices)
-	if at := a.snap.PlaceFor(spec, a.r.opts.Config.Models.Main); at >= 0 {
-		choices = slices.Replace(choices, at, min(at+1, len(choices)), spec)
-	}
-	a.r.setChoices(choices)
+	a.r.setChoices(append(slices.Clone(a.snap.Choices), spec))
 
 	lines := []string{"added " + safe + " (" + modelNote(spec) + ")" + note}
 	if !a.info.HasPricing {

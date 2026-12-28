@@ -90,6 +90,9 @@ func spelledOut(n *yaml.Node) *yaml.Node {
 		c.HeadComment, c.LineComment, c.FootComment = n.HeadComment, n.LineComment, n.FootComment
 	}
 	c.Anchor, c.Content = "", slices.Clone(c.Content)
+	if c.Tag == "!!merge" {
+		c.Tag = "" // it would be written out before the "<<"
+	}
 	for i, child := range c.Content {
 		c.Content[i] = spelledOut(child)
 	}

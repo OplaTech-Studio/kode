@@ -98,7 +98,7 @@ func TestRemoveModelChoice(t *testing.T) {
 	t.Parallel()
 
 	path := writeConfig(t, modelsSrc)
-	if saved, err := config.RemoveModelChoice(path, "M2"); err != nil || !saved {
+	if saved, err := config.RemoveModelChoice(path, config.ModelSpec{Model: "M2"}); err != nil || !saved {
 		t.Fatalf("RemoveModelChoice = %v, %v", saved, err)
 	}
 	raw, _ := os.ReadFile(path)
@@ -106,7 +106,7 @@ func TestRemoveModelChoice(t *testing.T) {
 		t.Errorf("m2 still listed:\n%s", raw)
 	}
 	mustContain(t, raw, "# daily driver", "\n\nlog:")
-	if _, err := config.RemoveModelChoice(path, "m2"); err == nil {
+	if _, err := config.RemoveModelChoice(path, config.ModelSpec{Model: "m2"}); err == nil {
 		t.Error("removing a model that is not listed succeeded")
 	}
 }
@@ -124,7 +124,7 @@ func TestSaveFallbacks(t *testing.T) {
 		t.Errorf("models = %+v", models)
 	}
 	// One that is taken off the list is no fallback either: the file would not load.
-	if _, err := config.RemoveModelChoice(path, "EXTRA"); err != nil {
+	if _, err := config.RemoveModelChoice(path, config.ModelSpec{Model: "EXTRA"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadModels(t, path).Main.Fallbacks; !slices.Equal(got, []string{"m2"}) {
@@ -323,6 +323,9 @@ func TestSavingOneModelLeavesItsAliasAlone(t *testing.T) {
 			}
 			if got := load(); got.Main.Model != "new" || got.Fast.Model != "quick" {
 				t.Errorf("main %+v, fast %+v", got.Main, got.Fast)
+			}
+			if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), "# daily") || strings.Contains(string(raw), "!!") {
+				t.Errorf("%v, saved as\n%s", err, raw)
 			}
 		})
 	}

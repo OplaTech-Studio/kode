@@ -180,8 +180,8 @@ func unreachable(err error) bool {
 
 func (r *Router) nextFallbackLocked(images bool) (config.ModelSpec, bool) {
 	for _, name := range r.models.Main.Fallbacks {
-		next, ok := r.models.FindChoice(name)
-		if ok && !SameModel(next, r.models.Main) && !r.failed[modelKey(next)] && (next.Vision || !images) {
+		next, ok := r.models.Backup(name)
+		if ok && !r.failed[modelKey(next)] && (next.Vision || !images) {
 			return next, true
 		}
 	}
