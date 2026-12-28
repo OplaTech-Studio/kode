@@ -149,7 +149,7 @@ func (r *Router) Choice(modelName string) (Client, config.ModelSpec, error) {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	choice, ok := r.models.FindChoice(modelName)
+	choice, ok := r.models.Named(modelName)
 	if !ok {
 		return nil, config.ModelSpec{}, fmt.Errorf("model %q is not listed in models.choices", modelName)
 	}
@@ -245,7 +245,7 @@ func (r *Router) SelectMain(modelName, effort string) (spec config.ModelSpec, li
 	defer r.mu.Unlock()
 
 	next := r.models.Main
-	if choice, ok := r.models.FindChoice(name); ok {
+	if choice, ok := r.models.Named(name); ok {
 		next, listed = choice, true
 		if effort != "" {
 			if !slices.Contains(choice.Efforts, effort) {

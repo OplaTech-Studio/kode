@@ -119,20 +119,25 @@ type modelEnv struct {
 // with the provider at baseURL ("" for one that cannot list models).
 func newModelEnv(t *testing.T, baseURL string, dlg *scriptDialogs) *modelEnv {
 	t.Helper()
+	var client llm.Client = &nopClient{}
+	if baseURL != "" {
+		client = openai.NewClient(openai.Options{BaseURL: baseURL, APIKey: config.NewSecret("sk-test")})
+	}
+	return openModelEnv(t, userConfig, map[string]llm.Client{"default": client}, dlg)
+}
+
+func openModelEnv(t *testing.T, text string, clients map[string]llm.Client, dlg *scriptDialogs) *modelEnv {
+	t.Helper()
 	home := t.TempDir()
 	path := filepath.Join(home, "config.yaml")
-	if err := os.WriteFile(path, []byte(userConfig), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var client llm.Client = &nopClient{}
-	if baseURL != "" {
-		client = openai.NewClient(openai.Options{BaseURL: baseURL, APIKey: config.NewSecret("sk-test")})
-	}
-	models, err := llm.NewRouter(map[string]llm.Client{"default": client}, cfg.Models)
+	models, err := llm.NewRouter(clients, cfg.Models)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,6 +438,47 @@ func TestSlashModelSetsABackup(t *testing.T) {
 				t.Errorf("row note = %q", note)
 			}
 		})
+	}
+}
+
+// The best backup is the same model at another provider. It can be added although the
+// main one is among the choices too, changes places with it, and is never taken for it.
+func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
+	t.Parallel()
+	api := fakeModelsAPI(t, http.StatusOK, `{"data":[{"id":"gpt-4.1","context_length":900000}]}`)
+	clients := map[string]llm.Client{"default": &nopClient{}, "other": openai.NewClient(openai.Options{BaseURL: api, APIKey: config.NewSecret("sk-test")})}
+	text := userConfig + "providers:\n  default: {base_url: http://127.0.0.1:1/v1}\n  other: {base_url: " + api + "}\n"
+	env := openModelEnv(t, text, clients, &scriptDialogs{picks: []pickAnswer{
+		{idx: 2}, {idx: 1}, {idx: 0}, // + Add, from other, gpt-4.1, and stay with the main one
+	}})
+	env.run(t, "/model")
+	env.dlg.picks = []pickAnswer{{idx: 1, key: 'b'}}
+	out := env.run(t, "/model")
+	if !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
+		t.Fatalf("/model b = %q", out)
+	}
+	is := func(m config.ModelSpec, provider string) bool { return m.Same(config.ModelSpec{Provider: provider, Model: "gpt-4.1"}) }
+	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
+		if !is(m.Main, "default") || len(m.Choices) != 2 || !is(m.Choices[0], "other") || !slices.Equal(m.Main.Fallbacks, []string{"gpt-4.1"}) {
+			t.Errorf("%s: %+v", where, m)
+		}
+	}
+	if doctor := env.run(t, "/doctor"); !strings.Contains(doctor, "gpt-4.1 of other takes over") {
+		t.Errorf("/doctor says\n%s", doctor)
+	}
+	if _, m, err := env.models.Choice("gpt-4.1"); err != nil || !is(m, "default") {
+		t.Errorf("a sub-agent with that model asks %+v, %v", m, err)
+	}
+	if !env.models.FailOver(env.models.Chosen(), &llm.APIError{StatusCode: http.StatusTooManyRequests}, false) || !is(env.models.ModelsSnapshot().Main, "other") {
+		t.Errorf("%+v did not take over", env.models.ModelsSnapshot().Main)
+	}
+
+	env.dlg.picks = []pickAnswer{{idx: 1, key: 'm'}}
+	env.run(t, "/model")
+	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
+		if !is(m.Main, "other") || len(m.Choices) != 2 || !is(m.Choices[0], "default") {
+			t.Errorf("after they changed places, %s: %+v", where, m)
+		}
 	}
 }
 

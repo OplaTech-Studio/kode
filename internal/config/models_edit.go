@@ -126,15 +126,12 @@ func SaveMainModel(path string, spec ModelSpec) (saved bool, err error) {
 		return false, err
 	}
 	return editConfigFile(path, "setting models.main", func(models *yaml.Node, old Config) error {
-		prev := old.Models.Main
-		if prev.Model != "" && !strings.EqualFold(prev.Model, spec.Model) {
-			if _, listed := old.Models.FindChoice(prev.Model); !listed {
-				seq, err := choicesSeq(models, path)
-				if err != nil {
-					return err
-				}
-				seq.Content = append(seq.Content, newModelNode(prev))
+		if at := old.Models.PlaceFor(old.Models.Main, spec); at >= 0 {
+			seq, err := choicesSeq(models, path)
+			if err != nil {
+				return err
 			}
+			seq.Content = slices.Replace(seq.Content, at, min(at+1, len(seq.Content)), newModelNode(old.Models.Main))
 		}
 		main, err := mappingSection(models, "main", path)
 		if err != nil {

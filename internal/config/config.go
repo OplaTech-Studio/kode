@@ -189,6 +189,39 @@ type ModelSpec struct {
 // are known to few models.
 var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
+// Same reports whether s and o are the same model of the same provider: two providers
+// often have one of the same name.
+func (s ModelSpec) Same(o ModelSpec) bool {
+	return cmp.Or(s.Provider, "default") == cmp.Or(o.Provider, "default") &&
+		strings.EqualFold(strings.TrimSpace(s.Model), strings.TrimSpace(o.Model))
+}
+
+// PlaceFor is where spec joins models.choices beside main: after the others, or in place
+// of its namesake when that is main, which keeps its own entry. It is -1 when spec is
+// there or its name is taken, as a name stands for one choice.
+func (m ModelsConfig) PlaceFor(spec, main ModelSpec) int {
+	at := slices.IndexFunc(m.Choices, func(c ModelSpec) bool { return strings.EqualFold(c.Model, spec.Model) })
+	switch {
+	case spec.Model == "" || spec.Same(main):
+		return -1
+	case at < 0:
+		return len(m.Choices)
+	case m.Choices[at].Same(main):
+		return at
+	}
+	return -1
+}
+
+// Named is the choice that is meant by a name alone: the main model rather than its
+// namesake at another provider.
+func (m ModelsConfig) Named(model string) (ModelSpec, bool) {
+	c, ok := m.FindChoice(model)
+	if ok && !c.Same(m.Main) && strings.EqualFold(c.Model, m.Main.Model) {
+		c, c.Fallbacks = m.Main, nil
+	}
+	return c, ok
+}
+
 // FindChoice returns the configured choice named model (any case).
 func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 	for _, c := range m.Choices {
@@ -203,7 +236,7 @@ func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 // (provider, context window, pricing, efforts, vision), and reports whether
 // there is one. The fallbacks of the role stay.
 func (m ModelsConfig) pick(role string, spec *ModelSpec, model string) bool {
-	choice, ok := m.FindChoice(model)
+	choice, ok := m.Named(model)
 	if !ok {
 		return false
 	}

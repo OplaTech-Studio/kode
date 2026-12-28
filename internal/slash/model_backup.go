@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
-	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -14,11 +13,14 @@ import (
 func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (string, error) {
 	safe, names := ui.TermSafe(m.Model), slices.Clone(snap.Main.Fallbacks)
 	at := backupIndex(snap, m)
+	namesake, listed := snap.FindChoice(m.Model)
 	switch {
 	case at >= 0:
 		names = slices.Delete(names, at, at+1)
-	case llm.SameModel(m, snap.Main):
+	case m.Same(snap.Main):
 		return safe + " is the model in use; its backup is another one", nil
+	case listed && !namesake.Same(m):
+		return safe + " of " + ui.TermSafe(defaultProviderName(namesake.Provider)) + " has that name in your models already; remove that one first", nil
 	default:
 		names = append(names, m.Model)
 	}
@@ -26,7 +28,7 @@ func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (str
 	if err != nil {
 		return "", err
 	}
-	if _, listed := snap.FindChoice(m.Model); !listed {
+	if !listed {
 		r.setChoices(append(slices.Clone(snap.Choices), m))
 	}
 	r.opts.Models.SetFallbacks(names)
@@ -51,6 +53,9 @@ func (r *Router) chosenModels() config.ModelsConfig {
 
 // backupIndex is the place of m among the backups of the main model, or -1.
 func backupIndex(snap config.ModelsConfig, m config.ModelSpec) int {
+	if named, ok := snap.FindChoice(m.Model); !ok || !named.Same(m) {
+		return -1
+	}
 	return slices.IndexFunc(snap.Main.Fallbacks, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m.Model) })
 }
 
@@ -63,5 +68,11 @@ func (r *Router) backupDoctorLines() []string {
 	if len(main.Fallbacks) == 0 {
 		return []string{"  [info] backup model: none, so work waits while the provider of " + ui.TermSafe(main.Model) + " is overloaded · b in /model sets one"}
 	}
-	return []string{"  [ok] backup model: " + ui.TermSafe(strings.Join(main.Fallbacks, ", then ")) + " takes over while the provider of " + ui.TermSafe(main.Model) + " cannot answer"}
+	names := slices.Clone(main.Fallbacks)
+	for i, name := range names {
+		if m, ok := r.opts.Models.ModelsSnapshot().FindChoice(name); ok && len(r.opts.Config.Providers) > 1 {
+			names[i] = m.Model + " of " + defaultProviderName(m.Provider)
+		}
+	}
+	return []string{"  [ok] backup model: " + ui.TermSafe(strings.Join(names, ", then ")) + " takes over while the provider of " + ui.TermSafe(main.Model) + " cannot answer"}
 }

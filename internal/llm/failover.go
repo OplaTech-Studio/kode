@@ -191,4 +191,4 @@ func (r *Router) nextFallbackLocked(images bool) (config.ModelSpec, bool) {
 func modelKey(s config.ModelSpec) string { return providerOrDefault(s.Provider) + " " + s.Model }
 
 // SameModel reports whether a and b are the same model of the same provider.
-func SameModel(a, b config.ModelSpec) bool { return modelKey(a) == modelKey(b) }
+func SameModel(a, b config.ModelSpec) bool { return a.Same(b) }

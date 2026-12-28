@@ -69,14 +69,12 @@ func (r *Router) canAsk() bool {
 
 // configuredModels lists what /model offers: the main model in use, the
 // configured models.main when the session switched away from it, then every
-// models.choices entry, each name once.
+// models.choices entry, each once.
 func (r *Router) configuredModels(snap config.ModelsConfig) []config.ModelSpec {
 	out := []config.ModelSpec{snap.Main}
 	add := func(s config.ModelSpec) {
-		if strings.TrimSpace(s.Model) != "" {
-			if _, dup := findModel(out, s.Model); !dup {
-				out = append(out, s)
-			}
+		if strings.TrimSpace(s.Model) != "" && !slices.ContainsFunc(out, s.Same) {
+			out = append(out, s)
 		}
 	}
 	add(r.opts.Config.Models.Main)
@@ -134,7 +132,7 @@ func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model 
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
 			Note:    note,
-			Current: strings.EqualFold(m.Model, atWork.Model),
+			Current: m.Same(atWork),
 			Start:   m.Model == start,
 			Keys:    modelKeys,
 		})
@@ -281,10 +279,9 @@ func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
 	}
 	if saved {
 		// The file keeps the replaced main in choices; so does the session.
-		if prev := r.opts.Config.Models.Main; prev.Model != "" && !strings.EqualFold(prev.Model, m.Model) {
-			if _, listed := r.opts.Models.ModelsSnapshot().FindChoice(prev.Model); !listed {
-				r.setChoices(append(slices.Clone(r.opts.Models.ModelsSnapshot().Choices), prev))
-			}
+		snap, prev := r.opts.Models.ModelsSnapshot(), r.opts.Config.Models.Main
+		if at := snap.PlaceFor(prev, m); at >= 0 {
+			r.setChoices(slices.Replace(slices.Clone(snap.Choices), at, min(at+1, len(snap.Choices)), prev))
 		}
 		r.opts.Config.Models.Main = m
 	}
@@ -295,10 +292,10 @@ func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
 // a models.main that is not also a choice cannot be removed.
 func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m config.ModelSpec) (string, error) {
 	safe := ui.TermSafe(m.Model)
-	if strings.EqualFold(m.Model, snap.Main.Model) {
+	if m.Same(snap.Main) {
 		return safe + " is the model in use; switch to another model before removing it", nil
 	}
-	if _, listed := snap.FindChoice(m.Model); !listed {
+	if named, listed := snap.FindChoice(m.Model); !listed || !named.Same(m) {
 		return safe + " is models.main in your config; make another model the default before removing it", nil
 	}
 	yes, err := r.confirm(ctx, "remove "+safe+" from your models?")
@@ -328,7 +325,7 @@ func (r *Router) setTier(ctx context.Context, tier string, old, m config.ModelSp
 	safe := ui.TermSafe(m.Model)
 	switch {
 	case tier == llm.TierFast:
-		if strings.EqualFold(old.Model, m.Model) {
+		if m.Same(old) {
 			return safe + " is already the fast model", nil
 		}
 		m.Vision, m.Efforts = false, nil
@@ -391,7 +388,7 @@ func (r *Router) addModel(ctx context.Context, provider, name, effort string) (s
 	if out, err := a.chooseModel(); out != "" || err != nil {
 		return out, err
 	}
-	if m, ok := findModel(a.known, a.name); ok {
+	if m, ok := a.has(a.name); ok {
 		out, err := r.useModel(ctx, m, effort, true)
 		return ui.TermSafe(a.name) + " is already in your models\n" + out, err
 	}
@@ -411,6 +408,19 @@ type modelAdd struct {
 	listErr  error
 	known    []config.ModelSpec
 	info     llm.ModelInfo
+}
+
+// has is the model that the user has under name already. The main one may have a
+// namesake at another provider, which is its best backup.
+func (a *modelAdd) has(name string) (config.ModelSpec, bool) {
+	spec := config.ModelSpec{Provider: a.provider, Model: name}
+	if i := slices.IndexFunc(a.known, spec.Same); i >= 0 {
+		return a.known[i], true
+	}
+	if a.snap.PlaceFor(spec, a.r.opts.Config.Models.Main) >= 0 {
+		return config.ModelSpec{}, false
+	}
+	return a.snap.FindChoice(name)
 }
 
 // providerModels is what the provider lists, or why it lists nothing that can
@@ -445,7 +455,7 @@ func (a *modelAdd) chooseListed() (string, error) {
 	items := make([]ui.PickItem, len(a.infos))
 	for i, in := range a.infos {
 		note := infoNote(in)
-		if _, added := findModel(a.known, in.ID); added {
+		if _, added := a.has(in.ID); added {
 			note = joinNote(note, "added")
 		}
 		items[i] = ui.PickItem{Label: in.ID, Note: note}
@@ -506,7 +516,11 @@ func (a *modelAdd) addChoice() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	a.r.setChoices(append(slices.Clone(a.snap.Choices), spec))
+	choices := slices.Clone(a.snap.Choices)
+	if at := a.snap.PlaceFor(spec, a.r.opts.Config.Models.Main); at >= 0 {
+		choices = slices.Replace(choices, at, min(at+1, len(choices)), spec)
+	}
+	a.r.setChoices(choices)
 
 	lines := []string{"added " + safe + " (" + modelNote(spec) + ")" + note}
 	if !a.info.HasPricing {
@@ -629,7 +643,7 @@ func tiersOf(snap config.ModelsConfig, m config.ModelSpec) string {
 		name string
 		spec config.ModelSpec
 	}{{"main", snap.Main}, {llm.TierStrong, snap.Strong}, {llm.TierFast, snap.Fast}} {
-		if t.spec.Model != "" && strings.EqualFold(t.spec.Model, m.Model) {
+		if t.spec.Model != "" && m.Same(t.spec) {
 			out = joinNote(out, t.name)
 		}
 	}
