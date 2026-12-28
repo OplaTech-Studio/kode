@@ -15,7 +15,8 @@ import (
 const maxTries = 3
 
 // retryPauses are how long to wait before a call that failed is tried again.
-var retryPauses = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute}
+// A provider that fails for some hours of the night does not end a run.
+var retryPauses = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour}
 
 // Run drives an approved run until it is completed, paused, blocked or
 // cancelled, and returns how it stands then. It goes on where the run was,

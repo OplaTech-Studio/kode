@@ -327,7 +327,7 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 		detail = strings.TrimSpace(detail + " · " + err.Error())
 	}
 	at := c.taskAt(done, s.name)
-	c.insist(func() error { return c.store.EndMember(done, c.run.ID, s.name, state, detail) })
+	c.insist(c.ctx, func() error { return c.store.EndMember(done, c.run.ID, s.name, state, detail) })
 	kind := MsgIdle
 	if state == MemberFailed {
 		kind = MsgTask
@@ -335,7 +335,7 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	letter := !errors.Is(why, errStopped) || !c.Ended() // whoever ends the team knows
 	if letter {
 		text := fmt.Sprintf("%s has ended%s: %s. %s", s.name, at, detail, next)
-		c.insist(func() error { return c.write(done, s.name, kind, text) })
+		c.insist(c.ctx, func() error { return c.write(done, s.name, kind, text) })
 	}
 	c.mu.Lock()
 	delete(c.members, s.name)
@@ -399,18 +399,20 @@ func (c *Crew) keep(err error) {
 	}
 }
 
-// insist writes the end of a member, for which the team would wait for ever if it
-// were lost, and tries again for some minutes: a disk is full only for a while.
-func (c *Crew) insist(write func() error) {
-	for wait := 200 * time.Millisecond; ; wait *= 2 {
-		err := write()
-		if err == nil || wait > 2*time.Minute {
-			c.keep(err)
+// insist does what the team would wait for for ever if it were lost, until it works or ctx
+// ends: a disk is full only for a while, but that may be until the morning.
+func (c *Crew) insist(ctx context.Context, do func() error) {
+	for wait := 200 * time.Millisecond; ; wait = min(2*wait, time.Minute) {
+		err := do()
+		if err == nil {
 			return
+		}
+		if wait == 1600*time.Millisecond { // once, when it is more than a moment
+			c.keep(fmt.Errorf("%w; it tries again until it works", err))
 		}
 		select {
 		case <-time.After(wait):
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -418,12 +420,14 @@ func (c *Crew) insist(write func() error) {
 
 func (c *Crew) answerAll(ctx context.Context, s *seat, am **agent.Member) error {
 	for {
-		work, err := c.nextWork(ctx, s)
+		var work work
+		c.insist(ctx, func() (err error) {
+			work, err = c.nextWork(ctx, s)
+			return err
+		})
 		switch {
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
-		case err != nil:
-			return err
 		case work.prompt == "":
 			c.rest(ctx, s)
 			continue

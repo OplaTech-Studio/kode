@@ -473,6 +473,45 @@ func TestTheEndOfAMemberIsWrittenOnceTheDiskHasRoom(t *testing.T) {
 	}
 }
 
+// While the disk is full nobody can take a task, and once it has room the team goes on.
+func TestAMemberOutlivesAFullDisk(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	r.spawn("a")
+	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+	db := sqlite.NewLazy(r.path, team.Migrations())
+	defer func() { _ = db.Close() }()
+	conn, err := db.DB(t.Context())
+	must(t, err)
+	change := func(stmt string) {
+		_, err := conn.ExecContext(t.Context(), stmt)
+		must(t, err)
+	}
+	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	res, err := lead.Execute(t.Context(), "task_create", []byte(`{"tasks":[{"title":"one"}]}`))
+	must(t, err)
+	if res.IsError {
+		t.Fatal(res.Content)
+	}
+	r.waitFor("task one", func() bool { return done(t, r, 1) })
+	change(`CREATE TRIGGER full BEFORE UPDATE OF state ON team_tasks WHEN NEW.state = 'in_progress' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
+	res, err = lead.Execute(t.Context(), "task_create", []byte(`{"tasks":[{"title":"two"}]}`))
+	must(t, err)
+	if res.IsError {
+		t.Fatal(res.Content)
+	}
+	time.Sleep(300 * time.Millisecond)
+	change(`DROP TRIGGER full`)
+	r.waitFor("task two", func() bool { return done(t, r, 2) })
+}
+
+func done(t *testing.T, r *crewRig, id int) bool {
+	t.Helper()
+	tasks, err := r.store.Tasks(t.Context(), runID)
+	must(t, err)
+	return slices.ContainsFunc(tasks, func(task team.Task) bool { return task.ID == id && task.State == team.TaskCompleted })
+}
+
 // After a restart the team waits for the user, and the lead has to know it.
 func TestTheLeadIsToldThatNobodyWorksYet(t *testing.T) {
 	t.Parallel()
