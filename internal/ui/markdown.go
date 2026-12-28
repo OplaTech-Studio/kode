@@ -140,7 +140,11 @@ type markdownStream struct {
 	// fence's indentation and are dropped.
 	codeIndent int
 	codeStrip  int
-	tableRaw   []string
+	// drawing holds the code lines from the first box on until all boxes are
+	// closed, for straighten; drawingOpen is how many are not.
+	drawing     []string
+	drawingOpen int
+	tableRaw    []string
 
 	lastBlock    blockKind
 	pendingBlank bool
@@ -287,7 +291,7 @@ func (m *markdownStream) renderLine(line string) error {
 		if isClosingFence(line, m.codeFenceCh, m.codeFenceLen) {
 			return m.closeCodeBlock()
 		}
-		return m.emitCodeLine(line)
+		return m.codeLine(line)
 	}
 	if m.progActive {
 		return m.finishProgressLine(line)
@@ -703,17 +707,42 @@ func (m *markdownStream) openCodeBlock(ch byte, fenceLen int, lang, fenceLine st
 
 func (m *markdownStream) closeCodeBlock() error {
 	m.inCode = false
+	return m.flushDrawing()
+}
+
+// codeLine takes one source line of the code block. Lines of a drawing wait
+// for the rest of it, all others are printed at once.
+func (m *markdownStream) codeLine(line string) error {
+	for i := 0; i < m.codeStrip && strings.HasPrefix(line, " "); i++ {
+		line = line[1:]
+	}
+	line = strings.ReplaceAll(line, "\t", codeTabSpaces)
+	if len(m.drawing) == 0 && !opensDrawing(line) {
+		return m.emitCodeLine(line)
+	}
+	m.drawing = append(m.drawing, line)
+	m.drawingOpen += drawingDepth(line)
+	ascii := strings.TrimSpace(line) == ""
+	if len(m.drawing) >= maxDrawing || m.drawingOpen <= 0 && (ascii || !strings.Contains(m.drawing[0], "+")) {
+		return m.flushDrawing()
+	}
+	return nil
+}
+
+func (m *markdownStream) flushDrawing() error {
+	lines := m.drawing
+	m.drawing, m.drawingOpen = nil, 0
+	for _, line := range straighten(lines) {
+		if err := m.emitCodeLine(line); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // emitCodeLine prints one code line highlighted, wrapped at the answer width
 // with continuation rows at the code's own indent; nothing is cut.
-func (m *markdownStream) emitCodeLine(rawLine string) error {
-	line := rawLine
-	for i := 0; i < m.codeStrip && strings.HasPrefix(line, " "); i++ {
-		line = line[1:]
-	}
-	expanded := strings.ReplaceAll(line, "\t", codeTabSpaces)
+func (m *markdownStream) emitCodeLine(expanded string) error {
 	if expanded == "" {
 		return m.emitCodeRow("")
 	}
