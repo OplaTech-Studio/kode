@@ -193,11 +193,15 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	t.Parallel()
 	instance := &app{LLMRouter: &llm.Router{}}
 	g := &goalLoop{app: instance, goal: "g", check: "make", most: 100}
+	enough := func(g *goalLoop, failure string, waiting bool) string {
+		g.failure = failure
+		return g.enough(agent.TurnOutcome{Steps: 9}, waiting)
+	}
 	why := ""
 	for i := range goalPatience {
-		why = g.enough(fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), agent.TurnOutcome{Steps: 9}, false)
+		why = enough(g, fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), false)
 	}
-	if why := g.enough("exit code 1: FAIL pkg 9s", agent.TurnOutcome{Steps: 9}, true); why != "" {
+	if why := enough(g, "exit code 1: FAIL pkg 9s", true); why != "" {
 		t.Errorf("given up while a command runs that it may wait for: %q", why)
 	}
 	if !strings.Contains(why, "changed nothing") {
@@ -206,13 +210,13 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	// A check that says nothing hides what the turns change.
 	g = &goalLoop{app: instance, goal: "g", check: "test -s out", most: 100}
 	for i := range 3 * goalPatience {
-		if why := g.enough("exit code 1. "+goalSilent, agent.TurnOutcome{Steps: 9}, false); (why != "") != (i == 3*goalPatience-1) {
+		if why := enough(g, "exit code 1. "+goalSilent, false); (why != "") != (i == 3*goalPatience-1) {
 			t.Errorf("turn %d with a silent check: %q", i+1, why)
 		}
 	}
 	g = &goalLoop{app: instance, goal: "g", check: "make", most: 100}
 	for i := range 2 * goalPatience {
-		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}, false); why != "" {
+		if why := enough(g, "exit code 1: "+strings.Repeat("x", i+1), false); why != "" {
 			t.Errorf("given up although the failure changes: %q", why)
 		}
 	}
@@ -307,6 +311,20 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 		if over != tc.over || !strings.Contains(next, tc.next) || (next == "") != (tc.next == "") {
 			t.Errorf("answer %d: over %q, next %q", i+1, over, next)
 		}
+	}
+	// What kode says to such an answer is no change of the failure.
+	g.asked, g.most, code = false, 100, 1
+	why := ""
+	for i := range goalPatience {
+		answer := []string{claim, "Tried again."}[i%2]
+		outcome := agent.TurnOutcome{Steps: 5, FinalMessage: llm.Message{Content: answer}}
+		if over, _ := g.look(t.Context(), outcome); over != "" {
+			t.Fatalf("over after %q: %s", answer, over)
+		}
+		why = g.enough(outcome, false)
+	}
+	if !strings.Contains(why, "changed nothing") {
+		t.Errorf("after %d equal failures: %q", goalPatience, why)
 	}
 }
 

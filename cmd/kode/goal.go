@@ -54,7 +54,8 @@ type goalLoop struct {
 	asked       bool      // the model was asked to go through the goal, or to show why the check cannot pass
 	network     string    // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
-	last        string    // how the turn before ended
+	last        string    // what the check said after the turn before
+	failure     string    // what it says now
 	next        string    // what the next turn begins with
 	due         time.Time // when the next turn may begin, after one that broke off
 	failed      int       // turns in a row that broke off
@@ -146,7 +147,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
 	}
 	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
-	g.turns, g.same, g.idle, g.last, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", false, ""
+	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
@@ -246,7 +247,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	why, next := g.look(ctx, outcome)
 	if why == "" {
-		why = g.enough(next, outcome, len(commands) > 0)
+		why = g.enough(outcome, len(commands) > 0)
 	}
 	if why != "" {
 		g.say(g.end(why))
@@ -266,8 +267,8 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 
 // enough says why the goal is given up although it is not reached, or "". While a
 // command runs in the background, a turn may change nothing as it waits for that.
-func (g *goalLoop) enough(next string, outcome agent.TurnOutcome, waiting bool) string {
-	failure := anyNumber.ReplaceAllString(next, "0") // but for the time that a test took
+func (g *goalLoop) enough(outcome agent.TurnOutcome, waiting bool) string {
+	failure := anyNumber.ReplaceAllString(g.failure, "0") // but for the time that a test took
 	if g.check == "" || failure != g.last {
 		g.same = 0
 	}
@@ -277,7 +278,7 @@ func (g *goalLoop) enough(next string, outcome agent.TurnOutcome, waiting bool) 
 		g.idle = 0
 	}
 	patience := goalPatience
-	if g.idle == 0 && strings.HasSuffix(next, goalSilent) {
+	if g.idle == 0 && strings.HasSuffix(g.failure, goalSilent) {
 		patience *= 3
 	}
 	switch {
@@ -324,6 +325,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	if output = strings.TrimSpace(output); output != "" {
 		printed = "What it printed last:\n\n" + textutil.TailUTF8(output, goalOutputBytes)
 	}
+	g.failure = fmt.Sprintf("exit code %d. %s", code, printed)
 	goOn := "Go on."
 	if why := saysNotReached(lastLine(outcome.FinalMessage.Content)); why == "" {
 		g.asked = false

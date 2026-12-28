@@ -117,11 +117,12 @@ func TestACheckKeepsTheNetworkItMayUse(t *testing.T) {
 func TestWhichFailuresAskForTheNetwork(t *testing.T) {
 	t.Parallel()
 	for output, want := range map[string]bool{
-		"httptest: failed to listen on a port: listen tcp6 [::1]:0: bind: operation not permitted": true,
-		"--- FAIL: TestSum (0.00s)\n    sum_test.go:9: got 3, want 4\nFAIL":                        false,
+		"httptest: failed to listen on a port: listen tcp6 [::1]:0: bind: operation not permitted":                 true,
+		"--- FAIL: TestSum (0.00s)\n    sum_test.go:9: got 3, want 4\nFAIL":                                        false,
+		"dial tcp 127.0.0.1:9: connect: operation not permitted\n" + strings.Repeat("ok  shop/orders 0.1s\n", 400): true,
 	} {
 		if got := tools.OfflineFailure(output); (got != "") != want {
-			t.Errorf("%q: %q", output, got)
+			t.Errorf("%.200q: %q", output, got)
 		}
 	}
 }

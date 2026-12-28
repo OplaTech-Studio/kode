@@ -475,12 +475,16 @@ var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolut
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
 
+// offlineCheckTail reaches over the results of the other packages, which a check of
+// all tests prints after the one that failed.
+const offlineCheckTail = 256 << 10
+
 const offlineNote = "[This command had no network access, which a server on this machine needs too. If it needs that, run it again with \"network\": true, also when nobody is there: auto mode decides about it by itself.]"
 
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
-	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && OfflineFailure(out.Content) != "" {
+	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
 		out.Content += "\n" + offlineNote
 	}
 	return out
@@ -637,7 +641,7 @@ type CheckCommand struct {
 // OfflineFailure is what a command printed that looks like that of one that needs the
 // network, or "". On macOS a test that opens a port on this machine prints it, too.
 func OfflineFailure(output string) string {
-	return offlineFailure.FindString(textutil.TailUTF8(output, offlineTail))
+	return offlineFailure.FindString(textutil.TailUTF8(output, offlineCheckTail))
 }
 
 // RunCheck runs a command, never outside the OS sandbox. A command that fails or
