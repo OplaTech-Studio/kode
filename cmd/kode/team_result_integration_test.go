@@ -102,10 +102,14 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 			t.Errorf("got %q, want %q", out, want)
 		}
 	}
-	deliver("end the team, and kode offers them the command") // default mode: it is the user's decision
-	if err := r.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
-		t.Fatal(err)
+	setMode := func(mode agent.Mode) {
+		t.Helper()
+		if err := r.app.Authorizer.SetMode(mode); err != nil {
+			t.Fatal(err)
+		}
 	}
+	deliver("end the team, and kode offers them the command") // default mode, and nobody can be asked
+	setMode(agent.ModeAuto)
 	deliver("nobody has changed a file")
 	tree, err := h.openTree(t.Context())
 	if err != nil {
@@ -125,7 +129,15 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 	}
 	handIn("ann", "api/new.txt", "one\n")
 	put(t, r.repo, "old.txt", "the user is at it\n", 0o644)
+	setMode(agent.ModeDefault) // it asks before it changes a file, and so before it changes many
+	r.app.confirmHere = answers(false)
+	deliver("the user does not want it")
+	setMode(agent.ModePlan)
+	deliver("end the team, and kode offers them the command")
+	setMode(agent.ModeDefault)
+	r.app.confirmHere = answers(true)
 	deliver("not committed: 1 file")
+	setMode(agent.ModeAuto)
 	deliver("has all of it already")
 	handIn("ann", "api/new.txt", "one\ntwo\n") // what came later goes on top
 	deliver("not committed: 1 file")

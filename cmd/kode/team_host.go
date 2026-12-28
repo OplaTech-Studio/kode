@@ -326,10 +326,15 @@ func (h *teamHost) Result(ctx context.Context, command string) (string, error) {
 	return fmt.Sprintf("exit code %d\n%s", code, lastOf(output, teamResultBytes)), nil
 }
 
-// Deliver implements team.Host. It asks nobody: in the other modes the user gets the
-// command for it once the team has ended.
+const maxNamedFiles = 12 // in the question about them
+
+// Deliver implements team.Host. A mode that asks before it changes a file asks once for
+// all of them. In plan mode, and where nobody can answer, the user gets the command for
+// it when the team has ended.
 func (h *teamHost) Deliver(ctx context.Context) (string, error) {
-	if mode := h.app.Authorizer.Mode(); mode != agent.ModeAuto && mode != agent.ModeAcceptEdits {
+	mode := h.app.Authorizer.Mode()
+	asks := mode != agent.ModeAuto && mode != agent.ModeAcceptEdits
+	if mode == agent.ModePlan || asks && h.app.confirmHere == nil {
 		return "", errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
 	}
 	if !h.hasTree() {
@@ -350,6 +355,22 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 		return "", errors.New("the checkout has all of it already")
 	case len(changes.files) == 0:
 		return "", errors.New("nothing is handed in yet: a member does that with task_complete")
+	}
+	if asks {
+		names := make([]string, 0, maxNamedFiles+1)
+		for _, f := range changes.files[:min(len(changes.files), maxNamedFiles)] {
+			names = append(names, ui.TermSafe(f.path))
+		}
+		if more := len(changes.files) - maxNamedFiles; more > 0 {
+			names = append(names, fmt.Sprintf("and %d more", more))
+		}
+		yes, err := h.app.confirmHere(ctx, "The team has finished", "Put its work into this folder?", names, changes.summary()+", not committed")
+		if err != nil {
+			return "", err
+		}
+		if !yes {
+			return "", errors.New("the user does not want it in the checkout now: ask what is wrong with it")
+		}
 	}
 	if err = changes.checkPatch(); err == nil {
 		err = h.app.applyPatch(ctx, changes.patch)
