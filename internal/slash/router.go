@@ -885,6 +885,7 @@ func (r *Router) providerDoctorLines() []string {
 			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.KeySource(), p.CacheMode))
 		}
 	}
+	lines = append(lines, r.backupDoctorLines()...)
 	if ws := r.opts.Config.Web.Search; ws.Enabled() {
 		switch {
 		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():

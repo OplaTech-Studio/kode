@@ -421,6 +421,13 @@ func TestSlashModelSetsABackup(t *testing.T) {
 					t.Errorf("%s: %+v, want the backups %v", where, m, tc.backup)
 				}
 			}
+			if doctor, want := env.run(t, "/doctor"), "backup model: none"; tc.backup != nil {
+				if !strings.Contains(doctor, "[ok] backup model: gpt-5 takes over") {
+					t.Errorf("/doctor does not name the backup:\n%s", doctor)
+				}
+			} else if !strings.Contains(doctor, want) {
+				t.Errorf("/doctor does not say %q:\n%s", want, doctor)
+			}
 			last := env.dlg.items[len(env.dlg.items)-1]
 			if note := last[1].Note; strings.HasPrefix(note, "backup · ") != (tc.backup != nil) {
 				t.Errorf("row note = %q", note)

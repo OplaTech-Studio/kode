@@ -45,3 +45,15 @@ func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (str
 func backupIndex(snap config.ModelsConfig, m config.ModelSpec) int {
 	return slices.IndexFunc(snap.Main.Fallbacks, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m.Model) })
 }
+
+// backupDoctorLines says what goes on when the provider of the main model cannot answer.
+func (r *Router) backupDoctorLines() []string {
+	if r.opts.Models == nil {
+		return nil
+	}
+	main := r.opts.Models.ModelsSnapshot().Main
+	if len(main.Fallbacks) == 0 {
+		return []string{"  [info] backup model: none, so work waits while the provider of " + ui.TermSafe(main.Model) + " is overloaded · b in /model sets one"}
+	}
+	return []string{"  [ok] backup model: " + ui.TermSafe(strings.Join(main.Fallbacks, ", then ")) + " takes over while the provider of " + ui.TermSafe(main.Model) + " cannot answer"}
+}
