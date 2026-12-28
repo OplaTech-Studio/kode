@@ -172,23 +172,14 @@ type factScan struct {
 }
 
 func scanFacts(ctx context.Context, tx *sql.Tx, q memory.GraphQuery) (*factScan, error) {
-	// NOT INDEXED keeps this a sequential table scan: the partial indexes on
-	// active facts would turn it into one random row lookup per fact.
-	query := `SELECT rowid_pk, subject_id, object_id, origin = 'server', valid_from, invalidated_at
-		FROM mem_relations NOT INDEXED`
-	var args []any
-	if q.Origin != "" {
-		query += ` WHERE origin = ?`
-		args = append(args, string(q.Origin))
-	}
-	rows, err := tx.QueryContext(ctx, query+` ORDER BY rowid_pk;`, args...)
+	query, args := factScanQuery(q)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("scan graph facts: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	current := q.AsOf.IsZero() && !q.IncludeInvalidated
-	asOf := timeKeyOf(q.AsOf)
+	filter := newFactTimeFilter(q)
 	sc := &factScan{nodes: make(map[int64]*nodeAgg)}
 	var e scannedEdge
 	var server bool
@@ -202,33 +193,10 @@ func scanFacts(ctx context.Context, tx *sql.Tx, q memory.GraphQuery) (*factScan,
 		if invalidRaw != nil {
 			last = storedTimeKey(invalidRaw)
 		}
-		if !sc.any || valid.less(sc.min) {
-			sc.min = valid
-		}
-		if !sc.any || sc.max.less(last) {
-			sc.max = last
-		}
-		sc.any = true
-		sc.total++
-		if invalidRaw == nil {
-			sc.active++
-			if server {
-				sc.activeServer++
-			}
-		}
-
-		switch {
-		case q.IncludeInvalidated:
-		case current:
-			if invalidRaw != nil {
-				continue
-			}
-		default:
-			// Valid at t: valid_from <= t < invalidated_at. A fact superseded
-			// at t is out at t and its replacement (valid_from = t) is in.
-			if asOf.less(valid) || (invalidRaw != nil && !asOf.less(last)) {
-				continue
-			}
+		active := invalidRaw == nil
+		sc.observeFact(valid, last, server, active)
+		if !filter.includes(valid, last, active) {
+			continue
 		}
 		sc.edges = append(sc.edges, e)
 		sc.touch(e.s, server, valid, last)
@@ -240,6 +208,63 @@ func scanFacts(ctx context.Context, tx *sql.Tx, q memory.GraphQuery) (*factScan,
 		return nil, fmt.Errorf("iterate graph facts: %w", err)
 	}
 	return sc, nil
+}
+
+func factScanQuery(q memory.GraphQuery) (string, []any) {
+	// NOT INDEXED keeps this a sequential table scan: the partial indexes on
+	// active facts would turn it into one random row lookup per fact.
+	query := `SELECT rowid_pk, subject_id, object_id, origin = 'server', valid_from, invalidated_at
+		FROM mem_relations NOT INDEXED`
+	var args []any
+	if q.Origin != "" {
+		query += ` WHERE origin = ?`
+		args = append(args, string(q.Origin))
+	}
+	return query + ` ORDER BY rowid_pk;`, args
+}
+
+type factTimeFilter struct {
+	includeInvalidated bool
+	current            bool
+	asOf               timeKey
+}
+
+func newFactTimeFilter(q memory.GraphQuery) factTimeFilter {
+	return factTimeFilter{
+		includeInvalidated: q.IncludeInvalidated,
+		current:            q.AsOf.IsZero() && !q.IncludeInvalidated,
+		asOf:               timeKeyOf(q.AsOf),
+	}
+}
+
+func (f factTimeFilter) includes(valid, last timeKey, active bool) bool {
+	switch {
+	case f.includeInvalidated:
+		return true
+	case f.current:
+		return active
+	default:
+		// Valid at t: valid_from <= t < invalidated_at. A fact superseded
+		// at t is out at t and its replacement (valid_from = t) is in.
+		return !f.asOf.less(valid) && (active || f.asOf.less(last))
+	}
+}
+
+func (sc *factScan) observeFact(valid, last timeKey, server, active bool) {
+	if !sc.any || valid.less(sc.min) {
+		sc.min = valid
+	}
+	if !sc.any || sc.max.less(last) {
+		sc.max = last
+	}
+	sc.any = true
+	sc.total++
+	if active {
+		sc.active++
+		if server {
+			sc.activeServer++
+		}
+	}
 }
 
 func (sc *factScan) touch(id int64, server bool, first, last timeKey) {
