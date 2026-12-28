@@ -66,8 +66,14 @@ func (c *Conn[R]) Send(ctx context.Context, msg any) error {
 // SendFrame queues an already encoded frame, giving up when ctx ends or the
 // stream is gone.
 func (c *Conn[R]) SendFrame(ctx context.Context, frame []byte) error {
+	if c.ended() {
+		return c.closedErr
+	}
 	select {
 	case c.writeCh <- frame:
+		if c.ended() {
+			return c.closedErr
+		}
 		return nil
 	case <-c.writerDone:
 		return c.closedErr
@@ -75,6 +81,19 @@ func (c *Conn[R]) SendFrame(ctx context.Context, frame []byte) error {
 		return c.closedErr
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// ended reports whether either side of the stream has already stopped, so a
+// frame would no longer be drained by the writer goroutine.
+func (c *Conn[R]) ended() bool {
+	select {
+	case <-c.writerDone:
+		return true
+	case <-c.done:
+		return true
+	default:
+		return false
 	}
 }
 
