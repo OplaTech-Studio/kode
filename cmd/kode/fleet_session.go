@@ -496,6 +496,9 @@ func (b *bgSession) log(what string, err error) {
 // publish writes r to the registry. The caller holds telling.
 func (b *bgSession) publish(r fleet.Report) {
 	b.mu.Lock()
+	if b.now.InTurn && !r.InTurn {
+		b.restedAt = time.Now() // and not at the prompt before the turn, which may be hours ago
+	}
 	b.now = r
 	b.mu.Unlock()
 	b.write("publish", func(ctx context.Context, id string) error { return b.store.Publish(ctx, id, r) })
@@ -952,21 +955,30 @@ func (b *bgSession) leaveWhenIdle(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		b.mu.Lock()
-		rests := b.open && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
-		b.mu.Unlock()
-		if !rests || len(b.repl.app.staysHere()) > 0 {
-			continue
-		}
-		ok, err := b.store.Rest(ctx, b.id)
-		if err != nil {
-			b.log("end while idle", err)
-		}
-		if ok {
+		if b.hasRested(ctx, limit) {
 			b.end(errIdle)
 			return
 		}
 	}
+}
+
+// hasRested reports whether the session has waited for limit, and closes it to messages
+// then. What it tells the registry is written first: a process that ended before that
+// left a turn behind that seemed cut off.
+func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
+	b.telling.Lock()
+	defer b.telling.Unlock()
+	b.mu.Lock()
+	rests := b.open && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
+	b.mu.Unlock()
+	if !rests || len(b.repl.app.staysHere()) > 0 {
+		return false
+	}
+	ok, err := b.store.Rest(ctx, b.id)
+	if err != nil {
+		b.log("end while idle", err)
+	}
+	return ok
 }
 
 // staysHere lists what runs in this process and could not go on in another one.

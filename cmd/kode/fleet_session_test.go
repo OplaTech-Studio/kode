@@ -573,6 +573,21 @@ func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
 	r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == "Did: one more" })
 }
 
+// A turn may take longer than a session may rest. Between its end and the next prompt the
+// process seemed to have rested since the prompt before the turn, and ended, at times
+// before the result was written.
+func TestTheRestOfASessionBeginsWithTheEndOfItsTurn(t *testing.T) {
+	t.Parallel()
+	store := fleet.Open(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	b := &bgSession{store: store, id: "none", ctx: t.Context(), errs: io.Discard, open: true,
+		now: fleet.Report{State: fleet.Working, InTurn: true}, restedAt: time.Now().Add(-time.Hour)}
+	b.publish(fleet.Report{State: fleet.Completed})
+	if b.hasRested(t.Context(), time.Minute) {
+		t.Error("it has rested for a minute as soon as the turn is over")
+	}
+}
+
 // comingUp adds a session whose process has the lease and is not up. earlier is
 // the process that crashed before it, or 0.
 func (r *fleetRig) comingUp(earlier int) (row fleet.Session, release func()) {

@@ -215,7 +215,8 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 			})
 			e.MaxSilence = 50 * time.Millisecond
 			resp, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}, nil, build, readText)
-			if !errors.Is(err, tc.want) || asked.Load() != 1 || (tc.want == nil) != strings.HasSuffix(resp.Message.Content, "hello") {
+			if !errors.Is(err, tc.want) || asked.Load() > 1 || // none where it was left before it had begun
+				(tc.want == nil) != strings.HasSuffix(resp.Message.Content, "hello") {
 				t.Errorf("after %d requests: %q, %v; want %v", asked.Load(), resp.Message.Content, err, tc.want)
 			}
 		})
