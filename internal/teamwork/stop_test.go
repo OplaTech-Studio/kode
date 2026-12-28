@@ -715,7 +715,7 @@ func TestAFailedCallGoesOnWhereItWas(t *testing.T) {
 		case 3:
 			return Result{}, errors.New("HTTP 529")
 		}
-		if got := w.places[job.Place.Name]["cart/add/T1.txt"]; got != "half" {
+		if got := w.read(job.Place, "cart/add/T1.txt"); got != "half" {
 			t.Errorf("its file holds %q, want what it had written before", got)
 		}
 		return w.usual(ctx, job)
@@ -848,9 +848,7 @@ func TestAChallengerThatWasCutOffKeepsItsPlace(t *testing.T) {
 	id := p.approved(testSpec)
 	has(t, "reason", p.mustRun(id, RunBlocked).Reason, "no money left")
 	w.on[name] = func(_ context.Context, job Job) (Result, error) {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.places[job.Place.Name][job.Place.ScratchDir+"/try.go"] != "a test" {
+		if w.read(job.Place, job.Place.ScratchDir+"/try.go") != "a test" {
 			t.Error("its test is gone")
 		}
 		return Result{Answer: `{"verdict":"pass","checked":["the test"],"findings":[]}`, Finished: true}, nil

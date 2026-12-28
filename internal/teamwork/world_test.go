@@ -350,6 +350,13 @@ func (w *world) write(job Job, text string) {
 	}
 }
 
+// read is the text of a file in place. Other agents open and close theirs meanwhile.
+func (w *world) read(place Place, file string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.places[place.Name][file]
+}
+
 func (w *world) put(place Place, file, text string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

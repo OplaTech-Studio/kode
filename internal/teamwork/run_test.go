@@ -160,7 +160,7 @@ func TestTasksRunAtTheSameTimeUpToTheLimit(t *testing.T) {
 			}
 			w.on["M1.T4.worker"] = func(ctx context.Context, job Job) (Result, error) {
 				has(t, "T4", job.Prompt, "What was done in task T1", "What was done in task T2")
-				if w.places[job.Place.Name]["cart/add/T1.txt"] != "good" {
+				if w.read(job.Place, "cart/add/T1.txt") != "good" {
 					t.Error("T4 does not see the work of T1, on which it depends")
 				}
 				return w.usual(ctx, job)

@@ -176,7 +176,9 @@ func TestWorkOutsideOfTheOwnedPathsIsRefused(t *testing.T) {
 			t.Error("a part of the refused work was taken over")
 		}
 		w.put(job.Place, "cart/sum/T2.txt", w.files["cart/sum/T2.txt"])
+		w.mu.Lock()
 		w.places[job.Place.Name+" before"]["cart/sum/T2.txt"] = w.files["cart/sum/T2.txt"]
+		w.mu.Unlock()
 		return w.usual(ctx, job)
 	}
 	p := w.process()

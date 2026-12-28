@@ -28,7 +28,7 @@ func TestABlockedWorkerAsksItsOrchestratorBeforeTheUser(t *testing.T) {
 	w.on["M1.T1.orchestrator"] = replaces(testTask("T4", nil, "cart/shared"), testTask("T5", []string{"T4"}, "cart/add", "cart/shared"))
 	w.command["check cart"] = wants("cart/shared/T4.txt", "cart/add/T5.txt", "cart/sum/T2.txt", "cart/all/T3.txt")
 	w.on["M1.T3.worker"] = func(ctx context.Context, job Job) (Result, error) {
-		if w.places[job.Place.Name]["cart/add/T5.txt"] != "good" {
+		if w.read(job.Place, "cart/add/T5.txt") != "good" {
 			t.Error("T3 waited for T1, and not for what replaced it")
 		}
 		return w.usual(ctx, job)
