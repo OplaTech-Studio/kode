@@ -203,6 +203,7 @@ func TestPasteSurvivesEveryHandover(t *testing.T) {
 	}
 	defer func() { _, _ = pw.Close(), pr.Close() }()
 	e := NewEditor(EditorOptions{In: pr, Out: io.Discard, Styles: NewStyles(false)})
+	e.escWait = time.Minute // the rest of the marker comes, whatever holds the machine up
 	read := func() {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Millisecond)

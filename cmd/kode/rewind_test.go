@@ -395,13 +395,10 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	send("\r")
 	waitFor("rewind mode dialog", func(s string) bool { return strings.Contains(s, "What do you want to rewind?") })
 	// Choose option 1 ("Both code and conversation").
-	send("1")
-	waitFor("rewind confirm dialog", func(s string) bool {
-		return strings.Contains(s, "second.txt") && strings.Contains(s, "Do you want to proceed")
-	})
+	pressUntil(t, send, out, "1", "Do you want to proceed")
+	waitFor("the file in the dialog", func(s string) bool { return strings.Contains(s, "second.txt") })
 	// Confirm with "y".
-	send("y")
-	waitFor("rewind completion notice", func(s string) bool { return strings.Contains(s, "rewound to before turn 2") })
+	pressUntil(t, send, out, "y", "rewound to before turn 2")
 	// The rewound prompt is back in the input box, ready to edit and send.
 	afterRewind := strings.LastIndex(out.String(), "rewound to before turn 2")
 	waitFor("rewound prompt in the input box", func(s string) bool { return strings.Contains(s[afterRewind:], "create second") })
@@ -418,10 +415,8 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	mark := len(out.String())
 	send("/rewind 1\r")
 	waitFor("slash rewind mode dialog", func(s string) bool { return strings.Contains(s[mark:], "What do you want to rewind?") })
-	send("2")
-	waitFor("slash rewind confirm dialog", func(s string) bool { return strings.Contains(s[mark:], "Restore workspace files to before this turn?") })
-	send("y")
-	waitFor("slash rewind result", func(s string) bool { return strings.Contains(s[mark:], "rewound to before turn 1") })
+	pressUntil(t, send, out, "2", "Restore workspace files to before this turn?")
+	pressUntil(t, send, out, "y", "rewound to before turn 1")
 
 	if _, err := os.Lstat(filepath.Join(repoDir, "hello.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected hello.txt deleted by /rewind 1 code-only, err=%v", err)

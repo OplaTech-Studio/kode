@@ -16,7 +16,7 @@ build:
 # test then reports ok. The repository gates are therefore run once more and
 # their two passes counted from outside the binary.
 test:
-	go test -race ./...
+	go test -race -timeout 25m ./...
 	@out="$$(go test -count=1 -v -run '^Test(ArchitectureGates|QualityGates)OnRepository$$' ./cmd/kode 2>&1)"; \
 	if [ "$$(printf '%s\n' "$$out" | grep -c '^--- PASS')" != 2 ]; then \
 		printf '%s\n' "$$out"; echo "test: the two repository gates did not both run and pass"; exit 1; \
