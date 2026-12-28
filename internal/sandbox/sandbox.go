@@ -214,6 +214,11 @@ const seatbeltBase = `(version 1)
   (global-name "com.apple.system.notification_center")
   (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.opendirectoryd.membership"))
+; The processes of Chromium find each other by a name that the first of them registers
+; for its own process id; without it the headless browser of Remotion, Playwright and
+; Puppeteer ends at once. It answers only to children of its own.
+(allow mach-register mach-lookup
+  (global-name-regex #"^org\.chromium\.Chromium\.MachPortRendezvousServer\.[0-9]+$"))
 (allow ipc-posix-sem)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow file-read*)
