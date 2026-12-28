@@ -533,8 +533,8 @@ func runsQualifier(inside string) bool {
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	_, toTmp := cdsBelow(call, "TMPDIR")
-	toTmp = toTmp || e.paths != nil && e.paths.newDirs[call]
+	_, toTmp := e.paths.cdsToTmp(call)
+	toTmp = toTmp || e.paths != nil && e.paths.newDirs.unnamed[call]
 	if _, stays := cdsBelow(call, "PWD"); toTmp || cdsToTop(call) || stays && e.paths != nil && !e.paths.pwdSet {
 		return "", false
 	}

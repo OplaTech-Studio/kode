@@ -37,9 +37,8 @@ type pathChecker struct {
 	dirs []string
 	lost bool
 	// at is where each word and statement runs, as far as trace can tell.
-	at map[syntax.Node]string
-	// newDirs are the calls that go to a new directory of mktemp below tmpDir.
-	newDirs map[*syntax.CallExpr]bool
+	at      map[syntax.Node]string
+	newDirs newDirs // the calls that go below tmpDir by a variable
 	// pwdSet is set when the command gives PWD, HOME or TMPDIR a value of its own.
 	pwdSet bool
 	// searched is set when the command may set CDPATH, which zsh searches for
@@ -68,7 +67,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 	}
 	c.searched = c.searched || setsCdpath(prog)
 	if depth == 0 {
-		c.newDirs = cdsToNewDir(prog)
+		c.newDirs = findNewDirs(prog)
 	}
 	for range 2 { // a function body may run after a later cd
 		syntax.Walk(prog, func(node syntax.Node) bool {
@@ -96,11 +95,11 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 }
 
 func (c *pathChecker) followCall(call *syntax.CallExpr) {
-	if c.newDirs[call] {
+	if c.newDirs.unnamed[call] {
 		c.enter(c.tmpDir) // it is empty, and less can be reached from it than from here
 		return
 	}
-	if below, ok := cdsBelow(call, "TMPDIR"); ok {
+	if below, ok := c.cdsToTmp(call); ok {
 		c.enter(c.tmpDir + below)
 		return
 	}

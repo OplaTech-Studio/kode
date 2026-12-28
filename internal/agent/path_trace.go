@@ -223,10 +223,10 @@ var sureCommands = map[string]bool{"true": true, ":": true, "echo": true}
 // call returns where the command after call runs.
 func (t *tracer) call(call *syntax.CallExpr, in place) place {
 	stays := place{dir: in.dir, sure: in.sure}
-	if t.c.newDirs[call] {
+	if t.c.newDirs.unnamed[call] {
 		return place{} // it has a name that nobody knows yet
 	}
-	if below, ok := cdsBelow(call, "TMPDIR"); ok {
+	if below, ok := t.c.cdsToTmp(call); ok {
 		return t.enter(t.c.tmpDir+below, in)
 	}
 	if below, ok := cdsBelow(call, "PWD"); ok {

@@ -9,28 +9,49 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// keepVars are programs that a command runs between making a temporary directory and
+// keepVars are programs that a command runs between naming a temporary directory and
 // going into it. They run in processes of their own or set no variable.
-var keepVars = map[string]bool{
-	"cat": true, "chmod": true, "cp": true, "echo": true, "git": true, "go": true, "ln": true, "ls": true, "mkdir": true,
-	"mv": true, "rm": true, "tar": true, "touch": true, "trap": true, "unzip": true,
-}
+var keepVars = func() map[string]bool {
+	names := map[string]bool{}
+	for name := range strings.FieldsSeq("[ awk cargo cat cc chmod cmp cp curl cut date diff du echo false ffmpeg ffprobe file find gcc git go grep " +
+		"head jq ln ls make mkdir mv node npm npx pwd python python3 rg rm sed sleep sort sqlite3 stat tail tar tee test touch tr trap true uniq unzip wc") {
+		names[name] = true
+	}
+	return names
+}()
 
-// cdsToNewDir returns the calls in prog that go to a directory which mktemp has just made
-// below $TMPDIR, the place of the sandbox for such files:
+// newDirs are the calls in a command that go to a directory below $TMPDIR, the place of
+// the sandbox for such files, by a variable or by mktemp:
 //
 //	d=$(mktemp -d "$TMPDIR/try.XXXX") && cd "$d"
 //	cd "$(mktemp -d)"
-//
-// The variable has to hold that directory for sure. Where mktemp fails it is empty, and
-// cd "" stays.
-func cdsToNewDir(prog *syntax.File) map[*syntax.CallExpr]bool {
-	n := newDirs{calls: map[*syntax.CallExpr]bool{}}
-	if !redefines(prog) {
-		n.run(prog.Stmts, map[string]bool{})
-	}
-	return n.calls
+//	d="$TMPDIR/try"; mkdir -p "$d"; cd "$d/sub"
+type newDirs struct {
+	unnamed map[*syntax.CallExpr]bool   // to one that mktemp has just made
+	below   map[*syntax.CallExpr]string // to one whose path below $TMPDIR is known
 }
+
+// findNewDirs finds the calls in prog whose variable holds such a directory for sure.
+// Where mktemp fails it is empty, and cd "" stays.
+func findNewDirs(prog *syntax.File) newDirs {
+	n := newDirs{unnamed: map[*syntax.CallExpr]bool{}, below: map[*syntax.CallExpr]string{}}
+	if !redefines(prog) {
+		n.run(prog.Stmts, map[string]tempDir{})
+	}
+	return n
+}
+
+// cdsToTmp reports whether call goes to $TMPDIR or to a known directory below it.
+func (c *pathChecker) cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
+	if below, ok = cdsBelow(call, "TMPDIR"); !ok && c != nil {
+		below, ok = c.newDirs.below[call]
+	}
+	return below, ok
+}
+
+// tempDir is what a variable holds: a path below $TMPDIR, or, with none, a directory
+// that mktemp has made.
+type tempDir struct{ below string }
 
 // redefines reports whether prog may give mktemp, cd, TMPDIR or a variable that is empty
 // another meaning.
@@ -51,21 +72,40 @@ func redefines(prog *syntax.File) (found bool) {
 	return found
 }
 
-type newDirs struct{ calls map[*syntax.CallExpr]bool }
-
-// run goes through statements in their order. fresh has the variables that hold a new
-// directory.
-func (n newDirs) run(stmts []*syntax.Stmt, fresh map[string]bool) {
+// run goes through statements in their order. fresh has the variables that hold a
+// directory below $TMPDIR.
+func (n newDirs) run(stmts []*syntax.Stmt, fresh map[string]tempDir) {
 	for _, st := range stmts {
 		if st.Background || st.Coprocess {
 			clear(fresh)
 			continue
 		}
+		before := maps.Clone(fresh)
 		n.stmt(st, fresh)
+		// Behind this statement nobody knows whether it came to a path in the middle of it.
+		always := firstAssigns(st)
+		maps.DeleteFunc(fresh, func(v string, d tempDir) bool { return d.below != "" && d != before[v] && !always[v] })
 	}
 }
 
-func (n newDirs) stmt(st *syntax.Stmt, fresh map[string]bool) {
+// firstAssigns are the variables that st gives a value in any case: "a=1 && b=2" only a.
+func firstAssigns(st *syntax.Stmt) map[string]bool {
+	names := map[string]bool{}
+	for {
+		switch cmd := st.Cmd.(type) {
+		case *syntax.BinaryCmd:
+			st = cmd.X
+			continue
+		case *syntax.CallExpr:
+			for _, as := range cmd.Assigns {
+				names[as.Name.Value] = true
+			}
+		}
+		return names
+	}
+}
+
+func (n newDirs) stmt(st *syntax.Stmt, fresh map[string]tempDir) {
 	switch cmd := st.Cmd.(type) {
 	case *syntax.CallExpr:
 		if !n.call(cmd, fresh) {
@@ -76,9 +116,16 @@ func (n newDirs) stmt(st *syntax.Stmt, fresh map[string]bool) {
 	case *syntax.BinaryCmd:
 		switch end, _ := cmd.Y.Cmd.(*syntax.CallExpr); {
 		case cmd.Op == syntax.AndStmt:
-			n.run([]*syntax.Stmt{cmd.X, cmd.Y}, fresh)
+			n.stmt(cmd.X, fresh)
+			n.stmt(cmd.Y, fresh)
 		case cmd.Op == syntax.OrStmt && end != nil && len(end.Args) > 0 && slices.Contains([]string{"exit", "return"}, end.Args[0].Lit()):
 			n.stmt(cmd.X, fresh)
+		case cmd.Op == syntax.Pipe:
+			after := maps.Clone(fresh)
+			n.run([]*syntax.Stmt{cmd.X, cmd.Y}, after)
+			if !maps.Equal(after, fresh) {
+				clear(fresh)
+			}
 		default:
 			clear(fresh)
 		}
@@ -89,29 +136,45 @@ func (n newDirs) stmt(st *syntax.Stmt, fresh map[string]bool) {
 
 // call reports whether the variables in fresh still hold what they did after call, which
 // it adds to and takes from as call assigns.
-func (n newDirs) call(call *syntax.CallExpr, fresh map[string]bool) bool {
+func (n newDirs) call(call *syntax.CallExpr, fresh map[string]tempDir) bool {
 	if len(call.Args) == 0 {
 		for _, as := range call.Assigns {
 			delete(fresh, as.Name.Value)
-			if !as.Append && as.Index == nil && as.Array == nil && as.Value != nil && makesTempDir(as.Value) {
-				fresh[as.Name.Value] = true
+			if as.Append || as.Index != nil || as.Array != nil || as.Value == nil {
+				continue
+			}
+			if below, ok := belowVar(as.Value, "TMPDIR"); ok && below != "" || makesTempDir(as.Value) {
+				fresh[as.Name.Value] = tempDir{below}
 			}
 		}
 		return true
 	}
 	name := call.Args[0].Lit()
 	if name == "cd" && len(call.Args) == 2 && len(call.Assigns) == 0 {
+		for v, d := range fresh {
+			if sub, ok := belowVar(call.Args[1], v); ok && d.below != "" {
+				n.below[call] = d.below + sub
+				return true
+			}
+		}
 		// Without quotes an empty variable is no word at all, and cd alone goes home.
 		q, quoted := call.Args[1].Parts[0].(*syntax.DblQuoted)
 		if !quoted || len(call.Args[1].Parts) != 1 {
 			return true
 		}
 		v := plainVar(q.Parts)
-		n.calls[call] = v != "" && fresh[v] || makesTempDir(call.Args[1])
+		_, held := fresh[v]
+		n.unnamed[call] = held || makesTempDir(call.Args[1])
 		return true
+	}
+	if name == "trap" && slices.ContainsFunc(call.Args, func(w *syntax.Word) bool { return runsAmidst[w.Lit()] }) {
+		return false
 	}
 	return keepVars[name] && len(call.Assigns) == 0
 }
+
+// runsAmidst are the traps whose text runs between the commands.
+var runsAmidst = map[string]bool{"DEBUG": true, "ERR": true, "ZERR": true, "RETURN": true}
 
 // plainVar is the variable that parts stand for and nothing else, or "".
 func plainVar(parts []syntax.WordPart) string {

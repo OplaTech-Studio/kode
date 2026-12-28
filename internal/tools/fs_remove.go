@@ -167,7 +167,7 @@ func (s *sharedFSState) readForRemoval(ac AgentContext, rm removal) ([]byte, os.
 	if from, err := s.lstat(rm.from.relPath); err == nil && os.SameFile(from, there) {
 		return refuse(rm.to.relPath + " is another name of the same file; move it to a third name first")
 	}
-	return refuse(rm.to.relPath + " already exists")
+	return refuse(rm.to.relPath + " already exists; if this file is to replace it, take that one away with delete_file first")
 }
 
 // commitRemoval deletes or moves the file under the write locks, if it is still

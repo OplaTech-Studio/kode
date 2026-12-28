@@ -43,7 +43,8 @@ func isPlain(v *syntax.ParamExp) bool {
 	return v.Param != nil && !v.Excl && !v.Length && v.Index == nil && v.Slice == nil && v.Repl == nil && v.Exp == nil
 }
 
-// belowVar reports whether w is "$name" or a path below it.
+// belowVar reports whether w is "$name" or a path below it. "$$" is a number and stays
+// as it is.
 func belowVar(w *syntax.Word, name string) (below string, ok bool) {
 	parts := w.Parts
 	if q, quoted := parts[0].(*syntax.DblQuoted); quoted && len(parts) == 1 {
@@ -57,6 +58,10 @@ func belowVar(w *syntax.Word, name string) (below string, ok bool) {
 		return "", false
 	}
 	for _, p := range parts[1:] {
+		if pid, ok := p.(*syntax.ParamExp); ok && isPlain(pid) && pid.Param.Value == "$" {
+			below += "$$"
+			continue
+		}
 		lit, ok := p.(*syntax.Lit)
 		if !ok || strings.ContainsAny(lit.Value, "*?[{\\") {
 			return "", false
