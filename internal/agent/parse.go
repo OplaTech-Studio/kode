@@ -18,7 +18,7 @@ func parseShell(cmd string) (*syntax.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if namesTmpDir.MatchString(cmd) {
+	if namesTmpDir.MatchString(showsTmpDir.ReplaceAllString(cmd, "$1")) {
 		return prog, nil
 	}
 	syntax.Walk(prog, func(node syntax.Node) bool {
@@ -33,6 +33,9 @@ func parseShell(cmd string) (*syntax.File, error) {
 // namesTmpDir matches a command that has TMPDIR other than to read it, and so may
 // set or unset it. A script in it reads env.TMPDIR, environ["TMPDIR"] or getenv('TMPDIR').
 var namesTmpDir = regexp.MustCompile(`(?:^['"]?|[^${.'"]|[^\[(]['"])TMPDIR`)
+
+// showsTmpDir matches TMPDIR given its own value, as in echo "TMPDIR=$TMPDIR".
+var showsTmpDir = regexp.MustCompile(`TMPDIR(?:=|: ?)\$(?:TMPDIR|\{TMPDIR\})(["']?(?:[\s;&|)]|$))`)
 
 // defaultsToTmp reports whether p is "${TMPDIR:-/tmp}", as scripts write it. Every
 // command of kode has a TMPDIR, so that is "$TMPDIR".
