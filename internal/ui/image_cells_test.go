@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // In fullscreen an image is text in the conversation: the terminal gets it once, each cell
@@ -119,5 +121,45 @@ func TestTheUserSeesThePictureOfATool(t *testing.T) {
 	}
 	if all := strings.Join(show(false), "\n"); strings.Contains(all, imageCell) {
 		t.Error("cells on a terminal that has none")
+	}
+}
+
+// A picture that the user attaches stands under the message, as wide as the window has
+// room for, and is there again when the session goes on later.
+func TestTheUserSeesTheAttachedPicture(t *testing.T) {
+	t.Parallel()
+	dir, resolve := imageWorkspace(t)
+	file := filepath.Join(dir, "shot.png")
+	writeImage(t, file, 1400, 600, pngEnc)
+	shot, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := []llm.Image{{MediaType: "image/png", Data: shot}}
+	for name, show := range map[string]func(r *Renderer){
+		"sent": func(r *Renderer) { r.Attached(images); r.Info("after") },
+		"resumed": func(r *Renderer) {
+			r.Transcript([]llm.Message{{Role: llm.RoleUser, Content: "[Image #1] what is it", Images: images}}, nil)
+			r.Info("after")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 160, 60)
+			out := NewRenderer(r.scr, NewStyles(true))
+			out.SetInteractive(func() int { return 160 })
+			out.SetLinks(LinkOptions{ResolvePath: resolve, Images: ImageKitty, ImagesInCells: true})
+			out.SetFullscreen(true)
+			show(out)
+			rows, wide := 0, 0
+			for _, row := range r.waitScreen(t, "what comes after", shows("after")) {
+				if n := strings.Count(row, imageCell); n > 0 {
+					rows, wide = rows+1, n
+				}
+			}
+			if wide != 156 || rows != 33 {
+				t.Errorf("%d x %d cells", wide, rows)
+			}
+		})
 	}
 }

@@ -410,18 +410,9 @@ const (
 // imageRows show what the model sees, such as a page in the browser, where the
 // terminal has pictures in cells.
 func (a *Activity) imageRows(c ToolCall) string {
-	lk := a.r.links
-	if !lk.imagesOn() || !lk.inCells {
-		return ""
-	}
 	var b strings.Builder
 	for _, raw := range c.Images[:min(len(c.Images), maxToolImages)] {
-		d := drawable(raw, lk.images, 16*maxToolImageCols, 32*maxToolImageRows)
-		if !d.ok {
-			continue
-		}
-		cols, rows := imageCells(d.w, d.h, min(maxToolImageCols, a.r.cols()-1-toolResultCols), maxToolImageRows)
-		for _, row := range kittyCells(d.data, cols, rows) {
+		for _, row := range a.r.links.imageCellRows(raw, min(maxToolImageCols, a.r.cols()-1-toolResultCols), maxToolImageRows) {
 			b.WriteString(toolResultPad + row + "\n")
 		}
 	}

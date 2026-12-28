@@ -215,6 +215,7 @@ func (r *repl) sendMessage(ctx context.Context, line sentLine) {
 		prompt, notices = exp.Prompt, exp.Notices
 		renderMentionNotices(r.renderer, notices)
 	}
+	r.renderer.Attached(line.images)
 	// One blank line under the sent line (or its attachment rows); piped input shows none unless attachments printed.
 	if r.tty.IsTerminal() || len(notices) > 0 {
 		r.renderer.BlankLine()

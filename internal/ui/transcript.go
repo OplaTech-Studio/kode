@@ -108,6 +108,7 @@ func (t *transcript) user(m llm.Message) {
 	if text, more := capLines(TypedText(rest)); text != "" {
 		t.begin()
 		t.r.transcriptPrompt(&t.b, ">", text, more)
+		t.r.attached(&t.b, m.Images, &t.imgBudget)
 	}
 }
 
