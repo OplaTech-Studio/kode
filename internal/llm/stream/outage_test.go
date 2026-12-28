@@ -186,10 +186,13 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		headers, fallback bool
+		alive             string // what comes before the silence
 		want              error
 	}{
 		"no answer at all":      {fallback: true, want: llm.ErrSilent},
 		"an answer of nothing":  {headers: true, fallback: true, want: llm.ErrSilent},
+		"signs of life only":    {headers: true, fallback: true, alive: ": keep-alive\n\n: wait\n\n", want: llm.ErrSilent},
+		"it thinks unseen":      {headers: true, fallback: true, alive: ": keep-alive\n\nevent: start\n\n"},
 		"nobody else to answer": {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -199,6 +202,7 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 				asked.Add(1)
 				if tc.headers {
 					w.Header().Set("Content-Type", testType)
+					_, _ = io.WriteString(w, tc.alive)
 					_ = http.NewResponseController(w).Flush()
 				}
 				select {
@@ -211,7 +215,7 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 			})
 			e.MaxSilence = 50 * time.Millisecond
 			resp, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}, nil, build, readText)
-			if !errors.Is(err, tc.want) || asked.Load() != 1 || (tc.want == nil) != (resp.Message.Content == "hello") {
+			if !errors.Is(err, tc.want) || asked.Load() != 1 || (tc.want == nil) != strings.HasSuffix(resp.Message.Content, "hello") {
 				t.Errorf("after %d requests: %q, %v; want %v", asked.Load(), resp.Message.Content, err, tc.want)
 			}
 		})

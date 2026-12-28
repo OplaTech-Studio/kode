@@ -436,6 +436,37 @@ func TestSlashModelSetsABackup(t *testing.T) {
 	}
 }
 
+// While the backup does the work, the list still shows and keeps the models as the user
+// has set them: the main one cannot become its own backup or be removed.
+func TestSlashModelKeepsTheMainModelWhileItsBackupWorks(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{
+		picks:    []pickAnswer{{idx: 1, key: 'b'}, {idx: 0, key: 'b'}, {idx: 0, key: 'd'}},
+		confirms: []bool{true},
+	})
+	env.models.SetFallbacks([]string{"gpt-5"})
+	if !env.models.FailOver(env.models.Chosen(), &llm.APIError{StatusCode: http.StatusTooManyRequests}, false) {
+		t.Fatal("the backup did not take over")
+	}
+	env.models.SetFallbacks(nil)
+	out := env.run(t, "/model")
+	for _, want := range []string{"backup model set to gpt-5", "gpt-4.1 is the model in use; its backup", "gpt-4.1 is the model in use; switch"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q does not say %q", out, want)
+		}
+	}
+	if m := env.saved(t); m.Main.Model != "gpt-4.1" || !slices.Equal(m.Main.Fallbacks, []string{"gpt-5"}) {
+		t.Errorf("saved %+v", m)
+	}
+	rows := env.dlg.items[len(env.dlg.items)-1]
+	if !strings.HasPrefix(rows[0].Note, "main · ") || rows[0].Current || !strings.HasPrefix(rows[1].Note, "backup · ") || !rows[1].Current {
+		t.Errorf("rows = %+v", rows)
+	}
+	if doctor := env.run(t, "/doctor"); !strings.Contains(doctor, "gpt-5 takes over while the provider of gpt-4.1") {
+		t.Errorf("/doctor says\n%s", doctor)
+	}
+}
+
 func TestSlashModelSetsAllTiersWithoutLeavingTheList(t *testing.T) {
 	t.Parallel()
 	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 2}, {idx: 1, key: 'm'}, {idx: 0}, {idx: 1, key: 'f'}}})

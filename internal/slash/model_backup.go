@@ -41,6 +41,14 @@ func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (str
 	return said + ", and your conversation goes to " + provider + " then", nil
 }
 
+// chosenModels are the models as the user has set them, also while a backup does the
+// work of the main one.
+func (r *Router) chosenModels() config.ModelsConfig {
+	snap := r.opts.Models.ModelsSnapshot()
+	snap.Main = r.opts.Models.Chosen()
+	return snap
+}
+
 // backupIndex is the place of m among the backups of the main model, or -1.
 func backupIndex(snap config.ModelsConfig, m config.ModelSpec) int {
 	return slices.IndexFunc(snap.Main.Fallbacks, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m.Model) })
@@ -51,7 +59,7 @@ func (r *Router) backupDoctorLines() []string {
 	if r.opts.Models == nil {
 		return nil
 	}
-	main := r.opts.Models.ModelsSnapshot().Main
+	main := r.opts.Models.Chosen()
 	if len(main.Fallbacks) == 0 {
 		return []string{"  [info] backup model: none, so work waits while the provider of " + ui.TermSafe(main.Model) + " is overloaded · b in /model sets one"}
 	}

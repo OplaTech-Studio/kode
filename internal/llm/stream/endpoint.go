@@ -48,7 +48,7 @@ const (
 	// maxPauseBeside is the longest wait a provider may ask for where another model
 	// takes over. A short one is better than a prompt cache lost.
 	maxPauseBeside = 10 * time.Second
-	// maxSilenceBeside is how long one may say nothing there before the first byte. A
+	// maxSilenceBeside is how long one may say nothing there before the first word. A
 	// long prompt that is not cached takes a while.
 	maxSilenceBeside = 90 * time.Second
 	// maxOutage is how long a provider that has answered before is waited for: the
@@ -298,7 +298,7 @@ func (e *Endpoint) streamOnce(
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, firstWord{resp.Body, heard}, e.IdleTimeout)
+	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, &firstWord{Reader: resp.Body, heard: heard, lineStart: true}, e.IdleTimeout)
 	defer watchdog.Stop()
 	if !isSuccess(resp) {
 		// The whole bounded body: apiError parses the message out of it and
@@ -498,16 +498,28 @@ type idleWatchdogReader struct {
 	stopped bool
 }
 
-// firstWord is a body that calls heard when something of it has come.
+// firstWord is a body that calls heard when something of it has come. A comment, with
+// which a gateway keeps the connection open, is none.
 type firstWord struct {
 	io.Reader
-	heard func() bool
+	heard                    func() bool
+	lineStart, comment, done bool
 }
 
-func (r firstWord) Read(p []byte) (int, error) {
+func (r *firstWord) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
-	if n > 0 {
-		r.heard()
+	for _, b := range p[:n] {
+		switch {
+		case r.done:
+			return n, err
+		case b == '\n' || b == '\r':
+			r.lineStart, r.comment = true, false
+		case r.lineStart && b == ':':
+			r.lineStart, r.comment = false, true
+		case !r.comment:
+			r.done = true
+			r.heard()
+		}
 	}
 	return n, err
 }

@@ -122,7 +122,7 @@ func (r *Router) pickModel(ctx context.Context) (string, error) {
 // pickModelOnce shows the list with the cursor on the model start and does what
 // the user chose. key is 0 when that closes the list.
 func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model string, key rune, out string, err error) {
-	snap := r.opts.Models.ModelsSnapshot()
+	snap, atWork := r.chosenModels(), r.opts.Models.ModelsSnapshot().Main
 	models := r.configuredModels(snap)
 	items := make([]ui.PickItem, 0, len(models)+1)
 	for _, m := range models {
@@ -134,7 +134,7 @@ func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model 
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
 			Note:    note,
-			Current: strings.EqualFold(m.Model, snap.Main.Model),
+			Current: strings.EqualFold(m.Model, atWork.Model),
 			Start:   m.Model == start,
 			Keys:    modelKeys,
 		})

@@ -36,6 +36,7 @@ type ModelController interface {
 	Fast() (llm.Client, config.ModelSpec, error)
 	RecordUsage(spec config.ModelSpec, usage llm.TokenUsage)
 	ModelsSnapshot() config.ModelsConfig
+	Chosen() config.ModelSpec
 	SelectMain(modelName, effort string) (config.ModelSpec, bool, error)
 	SetMain(spec config.ModelSpec) error
 	SetChoices(choices []config.ModelSpec)
