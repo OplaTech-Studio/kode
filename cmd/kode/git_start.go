@@ -24,7 +24,7 @@ const (
 var keptOutOfGit = []string{".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".DS_Store"}
 
 // errStaysPlain is why a folder stays without a repository.
-var errStaysPlain = errors.New("this folder is no git repository")
+var errStaysPlain = errors.New("this folder has no git history")
 
 // gitForTeam makes the folder of the session a git repository with a first commit when
 // it is none. Everyone in a team works in a worktree of it, and people who write texts

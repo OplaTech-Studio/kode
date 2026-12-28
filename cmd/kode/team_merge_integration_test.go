@@ -159,8 +159,8 @@ func TestAWorktreeNeedsACommit(t *testing.T) {
 		t.Errorf("in a repository with a commit: %v", err)
 	}
 	r.app.Workspace.WorktreeRoot = empty
-	if err := h.Check(t.Context(), owner); err == nil || !strings.Contains(err.Error(), "has no commit yet") {
-		t.Errorf("without a commit: %v", err)
+	if err := h.Check(t.Context(), owner); err == nil || !strings.Contains(err.Error(), "no git history, so nobody can have a worktree") {
+		t.Errorf("without a commit, and nobody to ask for one: %v", err)
 	}
 	if err := h.Check(t.Context(), team.MemberSpec{}); err != nil {
 		t.Errorf("one that only reads: %v", err)

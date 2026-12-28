@@ -87,8 +87,8 @@ func TestAFolderStaysAsItIs(t *testing.T) {
 		prepare func(f *plainFolder)
 		err     string
 	}{
-		"the user says no":     {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = answers(false) }, "no git repository"},
-		"nobody can answer":    {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = nil }, "no git repository"},
+		"the user says no":     {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = answers(false) }, "no git history"},
+		"nobody can answer":    {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = nil }, "no git history"},
 		"the home directory":   {agent.ModeAuto, func(f *plainFolder) { f.app.Workspace.UserHomeDir = f.app.Workspace.WorktreeRoot }, "home directory"},
 		"a folder of projects": {agent.ModeAuto, func(f *plainFolder) { f.git("init", "-q", "site") }, "site in it is one of its own"},
 		"a repository of theirs": {agent.ModeAuto, func(f *plainFolder) {
