@@ -514,18 +514,7 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		items, embErr := idx.embedChunks(ctx, pending)
 		if embErr != nil {
 			var failed []int64
-			items = items[:0]
-			for _, p := range pending {
-				one, oneErr := idx.embedChunks(ctx, []PendingChunk{p})
-				if oneErr != nil {
-					failed = append(failed, p.ChunkID)
-					if len(items) == 0 && len(failed) >= 3 {
-						break // the endpoint looks down; do not try every chunk
-					}
-					continue
-				}
-				items = append(items, one...)
-			}
+			items, failed = idx.retryPendingOneByOne(ctx, pending)
 			if len(items) == 0 {
 				return embeddingWarning(embErr)
 			}
@@ -538,6 +527,23 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		}
 	}
 	return ""
+}
+
+// retryPendingOneByOne embeds each pending chunk on its own after a batch
+// failed and reports the chunks that still failed with the vectors saved.
+func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingChunk) (items []ChunkEmbedding, failed []int64) {
+	for _, p := range pending {
+		one, oneErr := idx.embedChunks(ctx, []PendingChunk{p})
+		if oneErr != nil {
+			failed = append(failed, p.ChunkID)
+			if len(items) == 0 && len(failed) >= 3 {
+				break // the endpoint looks down; do not try every chunk
+			}
+			continue
+		}
+		items = append(items, one...)
+	}
+	return items, failed
 }
 
 // nextPending loads the next batch to embed. When a read rule added since the

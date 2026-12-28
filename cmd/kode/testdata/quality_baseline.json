@@ -224,13 +224,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/codeindex:Indexer.embedPending",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/codeindex:TestChunksSplitAtMethodsInsideClassesImplsAndTraits",
       "value": 41,
       "reason": "existing debt when the quality gates were added",
@@ -261,13 +254,6 @@
       "rule": "cognitive",
       "key": "internal/codeindex:strictCodeServer.handle",
       "value": 83,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/codeindex:walkCandidates",
-      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

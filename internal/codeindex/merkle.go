@@ -140,61 +140,81 @@ func walkCandidates(
 	maxFiles int,
 	maxFileBytes int64,
 ) (files []candidateFile, truncatedAt int, err error) {
-	err = fs.WalkDir(root.FS(), ".", func(slashPath string, d fs.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if slashPath == "." {
-			return nil
-		}
-
-		isDir := d.IsDir()
-		if neverIndexed(slashPath, d, denied) {
-			if isDir {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		relOS := filepath.FromSlash(slashPath)
-		if isDir && pathguard.CheckAll(guards, relOS) != nil {
-			return fs.SkipDir
-		}
-
-		if rules.Ignored(slashPath, isDir) {
-			if isDir {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		if isDir {
-			rules.Enter(slashPath)
-			return nil
-		}
-
-		info, ok := regularFileInfo(d)
-		if !ok || info.Size() > maxFileBytes {
-			return nil
-		}
-		if len(files) >= maxFiles {
-			truncatedAt = maxFiles
-			return fs.SkipAll
-		}
-		files = append(files, candidateFile{rel: slashPath, stat: statOf(info)})
-		return nil
-	})
-	if err != nil {
+	w := &candidateWalk{
+		ctx:          ctx,
+		guards:       guards,
+		rules:        rules,
+		denied:       denied,
+		maxFiles:     maxFiles,
+		maxFileBytes: maxFileBytes,
+	}
+	if err = fs.WalkDir(root.FS(), ".", w.visit); err != nil {
 		return nil, 0, err
 	}
-	slices.SortFunc(files, func(a, b candidateFile) int { return cmp.Compare(a.rel, b.rel) })
-	return files, truncatedAt, nil
+	slices.SortFunc(w.files, func(a, b candidateFile) int { return cmp.Compare(a.rel, b.rel) })
+	return w.files, w.truncatedAt, nil
+}
+
+type candidateWalk struct {
+	ctx          context.Context
+	guards       []*pathguard.Guard
+	rules        *gitignore.Stack
+	denied       func(slashRel string) bool
+	maxFiles     int
+	maxFileBytes int64
+	files        []candidateFile
+	truncatedAt  int
+}
+
+func (w *candidateWalk) visit(slashPath string, d fs.DirEntry, walkErr error) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	if walkErr != nil {
+		if d != nil && d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	}
+	if slashPath == "." {
+		return nil
+	}
+
+	isDir := d.IsDir()
+	if neverIndexed(slashPath, d, w.denied) {
+		if isDir {
+			return fs.SkipDir
+		}
+		return nil
+	}
+
+	relOS := filepath.FromSlash(slashPath)
+	if isDir && pathguard.CheckAll(w.guards, relOS) != nil {
+		return fs.SkipDir
+	}
+
+	if w.rules.Ignored(slashPath, isDir) {
+		if isDir {
+			return fs.SkipDir
+		}
+		return nil
+	}
+
+	if isDir {
+		w.rules.Enter(slashPath)
+		return nil
+	}
+
+	info, ok := regularFileInfo(d)
+	if !ok || info.Size() > w.maxFileBytes {
+		return nil
+	}
+	if len(w.files) >= w.maxFiles {
+		w.truncatedAt = w.maxFiles
+		return fs.SkipAll
+	}
+	w.files = append(w.files, candidateFile{rel: slashPath, stat: statOf(info)})
+	return nil
 }
 
 // FileStamp is the stat of a file: equal stamps mean it was not written in
