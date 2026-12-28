@@ -41,7 +41,7 @@ type flowNode struct {
 	bend, label bool
 	layer       int
 	along, over int // size along the layers, and over them
-	at, from    int // place over the layers, and along them
+	at          int // its place along the layer
 }
 
 type flowEdge struct {
