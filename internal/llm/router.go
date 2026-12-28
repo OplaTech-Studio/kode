@@ -83,6 +83,7 @@ type Router struct {
 	// answer.
 	down       map[string]time.Time
 	onFailOver func(tier string, from, to config.ModelSpec, why error)
+	switched   chan struct{} // see Switched
 }
 
 // NewRouter constructs a Router from named provider clients and model bindings.
@@ -91,8 +92,9 @@ func NewRouter(clients map[string]Client, models config.ModelsConfig) (*Router, 
 		return nil, errors.New("llm router requires at least one provider client")
 	}
 	r := &Router{
-		clients: maps.Clone(clients),
-		models:  models,
+		clients:  maps.Clone(clients),
+		models:   models,
+		switched: make(chan struct{}),
 	}
 	if _, _, err := r.Main(); err != nil {
 		return nil, err
@@ -184,6 +186,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 	r.clients = nextClients
 	r.models = models
 	r.down, r.failed = nil, nil
+	r.tellSwitchedLocked()
 	return nil
 }
 
@@ -277,6 +280,20 @@ func (r *Router) chooseMainLocked(spec config.ModelSpec) {
 	spec.Fallbacks = r.models.Main.Fallbacks
 	r.models.Main = spec
 	r.failed = nil
+	r.tellSwitchedLocked()
+}
+
+// Switched is closed when the user next chooses a model, main or of a tier, so
+// that a request that still waits for the one before can be asked of the new one.
+func (r *Router) Switched() <-chan struct{} {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.switched
+}
+
+func (r *Router) tellSwitchedLocked() {
+	close(r.switched)
+	r.switched = make(chan struct{})
 }
 
 // SetMain switches the main model to spec, a model the caller already knows
@@ -316,6 +333,7 @@ func (r *Router) SetTier(tier string, spec config.ModelSpec) {
 		r.models.Fast = spec
 	}
 	delete(r.down, modelKey(spec))
+	r.tellSwitchedLocked()
 }
 
 // ListModels asks provider for the models it serves. A provider whose client

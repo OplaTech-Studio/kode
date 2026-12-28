@@ -565,6 +565,7 @@ func ParseSlash(line string) (name, args string, ok bool) {
 var atOnce = map[string]func(args string) bool{
 	"help": anyArgs, "cost": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
 	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
+	"model": anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
 	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows, "mascot": onlyShows,
 }
 
@@ -579,11 +580,16 @@ func NeedNotWait(line string) bool {
 	return ok && may != nil && may(args)
 }
 
-// DispatchBeside runs such a command beside a turn. It asks nothing: what would be
-// a list to choose from is text.
+// asksBeside are those that open their list to choose from during a turn as well,
+// as a permission does. The others show it as text.
+var asksBeside = []string{"model", "effort"}
+
+// DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
 	opts := r.opts
-	opts.Picker = nil
+	if name, _, _ := ParseSlash(line); !slices.Contains(asksBeside, strings.ToLower(name)) {
+		opts.Picker = nil
+	}
 	return NewRouter(opts).Dispatch(ctx, line)
 }
 

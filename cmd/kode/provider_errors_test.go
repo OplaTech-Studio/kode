@@ -14,7 +14,7 @@ import (
 // after some tries what the user can do about it.
 func TestAWaitForTheProviderSaysWhy(t *testing.T) {
 	t.Parallel()
-	const advice = "esc to stop, /model for another"
+	const advice = "/model for another, esc to stop"
 	for _, tc := range []struct {
 		err     error
 		attempt int
@@ -30,6 +30,9 @@ func TestAWaitForTheProviderSaysWhy(t *testing.T) {
 		if got := retryLine(tc.attempt, 10, 4*time.Second, tc.err); !strings.Contains(got, tc.want) || strings.Contains(got, advice) != tc.advised {
 			t.Errorf("%v, try %d shows %q, want %q, with advice %t", tc.err, tc.attempt, got, tc.want, tc.advised)
 		}
+	}
+	if got := retryLine(2, 10, time.Minute, &httpclient.StatusError{StatusCode: 429}); !strings.HasSuffix(got, "retrying in 1m0s (2/10) · "+advice) {
+		t.Errorf("before a long wait the line is %q", got)
 	}
 	if got := retryLine(0, 0, 4*time.Second, errors.New("no route to host")); got != "no answer from the provider · retrying in 4s · "+advice {
 		t.Errorf("while the provider is out of reach the line is %q", got)

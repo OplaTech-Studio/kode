@@ -117,9 +117,12 @@ func isTier(router any, spec config.ModelSpec) bool {
 	return ok && tr.IsTier(spec)
 }
 
-// failedOver reports whether to ask again: router replaced the model that
-// failed with err, and resolve gives the new one.
+// failedOver reports whether to ask again: the user chose another model, or router
+// replaced the one that failed with err, and resolve gives the new one.
 func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error, images bool) bool {
+	if errors.Is(err, errModelSwitched) {
+		return true
+	}
 	fr, ok := router.(FailoverRouter)
 	if !ok || !fr.FailOver(failed, err, images) {
 		return false
@@ -1044,7 +1047,7 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 		hooks.OnStepStart(step)
 	}
 	req := l.chatRequest(prefix, history, spec)
-	resp, err := client.StreamChat(ctx, req, hooks.OnStreamDelta)
+	resp, err := switchable{client, l.router, resolve, spec}.StreamChat(ctx, req, hooks.OnStreamDelta)
 	if err != nil && failedOver(l.router, resolve, spec, err, hasImages(req.Messages)) {
 		return l.ask(ctx, step, prefix, history, hooks)
 	}

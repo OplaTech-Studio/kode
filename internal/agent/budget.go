@@ -143,6 +143,14 @@ func (p countingProvider) FailOver(failed config.ModelSpec, err error, images bo
 	return ok && fr.FailOver(failed, err, images)
 }
 
+// Switched implements SwitchRouter; without one the channel is never closed.
+func (p countingProvider) Switched() <-chan struct{} {
+	if sr, ok := p.CompactionModelProvider.(SwitchRouter); ok {
+		return sr.Switched()
+	}
+	return nil
+}
+
 // HasFallback and IsTier are those of a router that is asked through p.
 func (p countingProvider) HasFallback(spec config.ModelSpec, images bool) bool {
 	return hasFallback(p.CompactionModelProvider, spec, images)
@@ -742,7 +750,7 @@ func (c Compaction) compact(ctx context.Context, part shortening) (compacted []l
 		c.Begins()
 	}
 
-	resp, err := c.ask(ctx, client, spec, part)
+	resp, err := c.ask(ctx, switchable{client, c.Provider, c.Provider.Compact, spec}, spec, part)
 	if err != nil && failedOver(c.Provider, c.Provider.Compact, spec, err, false) {
 		return c.compact(ctx, part)
 	}

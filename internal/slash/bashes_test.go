@@ -159,13 +159,14 @@ func TestTasksCommand(t *testing.T) {
 }
 
 // What only shows something answers during a turn, as text, since a list to choose
-// from would take the keys from what the user types to the model.
+// from would take the keys from what the user types to the model. /model and /effort
+// open theirs: who types them during a turn wants to choose.
 func TestCommandsThatNeedNotWait(t *testing.T) {
 	t.Parallel()
 	for line, want := range map[string]bool{
 		"/cost": true, "/help": true, "/tasks": true, "/btw": true, "/btw why?": true, "/bashes kill bg_1": true,
 		"/mcp": true, "/mcp list": true, "/mcp disable gh": false, "/permissions": true, "/permissions cycle": false,
-		"/memory": true, "/memory clear": false, "/clear": false, "/compact": false, "/model": false, "/quit": false,
+		"/memory": true, "/memory clear": false, "/clear": false, "/compact": false, "/model": true, "/model small": true, "/effort": true, "/quit": false,
 		"/nothing": false, "cost": false, "/tmp/cost": false,
 	} {
 		if got := slash.NeedNotWait(line); got != want {

@@ -42,8 +42,11 @@ func modelErrorHint(err error) string {
 	return name + " is not available — pick another with /model or set models.main.model in ~/.kode/config.yaml"
 }
 
-// retriesUntilAdvice is after how many tries the user hears what else to do.
-const retriesUntilAdvice = 4
+// The user hears what else to do after so many tries, or when the next one is long off.
+const (
+	retriesUntilAdvice = 4
+	longPause          = 10 * time.Second
+)
 
 // retryReason says in words why the model has to be asked again.
 func retryReason(err error) string {
@@ -68,8 +71,8 @@ func retryLine(attempt, maxAttempts int, delay time.Duration, err error) string 
 	if maxAttempts > 0 {
 		line += fmt.Sprintf(" (%d/%d)", attempt, maxAttempts)
 	}
-	if maxAttempts == 0 || attempt > retriesUntilAdvice {
-		line += " · esc to stop, /model for another"
+	if maxAttempts == 0 || attempt > retriesUntilAdvice || delay >= longPause {
+		line += " · /model for another, esc to stop"
 	}
 	return line
 }
