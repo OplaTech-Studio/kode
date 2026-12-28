@@ -145,27 +145,28 @@ func setsByName(call *syntax.CallExpr) bool {
 // linksOf are the names that the command gives to symbolic links. A cd through one goes
 // somewhere else than its path says.
 func linksOf(prog *syntax.File) (names []string) {
-	links := false
-	syntax.Walk(prog, func(node syntax.Node) bool {
-		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) < 3 {
+	// The first round finds the links, the second what mv and cp then call them.
+	for _, programs := range [][]string{{"ln"}, {"mv", "cp"}} {
+		syntax.Walk(prog, func(node syntax.Node) bool {
+			call, ok := node.(*syntax.CallExpr)
+			if !ok || len(call.Args) < 3 || !slices.Contains(programs, path.Base(call.Args[0].Lit())) {
+				return true
+			}
+			last := len(call.Args) - 1
+			from := make([]string, 0, last)
+			for _, w := range call.Args[1:last] {
+				from = append(from, lastName(w))
+			}
+			if programs[0] == "mv" && !slices.ContainsFunc(from, func(f string) bool { return slices.Contains(names, f) }) {
+				return true
+			}
+			if name := lastName(call.Args[last]); name != "." && name != "/" {
+				names = append(names, name)
+			} else { // each is named like what it leads to
+				names = append(names, from...)
+			}
 			return true
-		}
-		program := path.Base(call.Args[0].Lit())
-		if program != "ln" && program != "mv" && program != "cp" { // which may give one another name
-			return true
-		}
-		links = links || program == "ln"
-		last := len(call.Args) - 1
-		name := lastName(call.Args[last])
-		if name == "." { // it is named like what it leads to
-			name = lastName(call.Args[last-1])
-		}
-		names = append(names, name)
-		return true
-	})
-	if !links {
-		return nil
+		})
 	}
 	return names
 }

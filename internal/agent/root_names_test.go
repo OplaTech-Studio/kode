@@ -56,10 +56,13 @@ func TestNamesInRoot(t *testing.T) {
 		"echo \"${name^^}\" > up.txt":                      {},
 		"for f in *.md; do echo $f; done | sort > all.md":  {},
 		// These stand in no way.
-		"export CGO_ENABLED=0; mkdir -p bin && go build -o bin/app":            {{"bin"}, nil},
-		"mkdir -p out && echo x > out/a.txt && ls > /dev/null; echo y > b.txt": {{"out"}, nil},
-		"mkdir -p out && echo x > out/a.txt && echo y > b.txt":                 {{"out"}, {"b.txt"}},
-		"echo $A > /dev/null 2>&1; echo \"$KEY\" > key.txt":                    {nil, {"key.txt"}},
+		"mkdir -p cmd/app && cat > cmd/app/main.go <<'E'\nx\nE\ncat > go.mod <<'E'\ny\nE":  {{"cmd"}, {"go.mod"}},
+		"mkdir -p src/pkg && echo x > src/pkg/a.go && echo x > src/b.go && echo y > a.txt": {{"src"}, {"a.txt"}},
+		"mkdir -p \"$TMPDIR/try\" && echo x > a.txt":                                       {nil, {"a.txt"}},
+		"export CGO_ENABLED=0; mkdir -p bin && go build -o bin/app":                        {{"bin"}, nil},
+		"mkdir -p out && echo x > out/a.txt && ls > /dev/null; echo y > b.txt":             {{"out"}, nil},
+		"mkdir -p out && echo x > out/a.txt && echo y > b.txt":                             {{"out"}, {"b.txt"}},
+		"echo $A > /dev/null 2>&1; echo \"$KEY\" > key.txt":                                {nil, {"key.txt"}},
 		// A mode is for what mkdir makes itself.
 		"mkdir -p -m 700 .secrets": {},
 		"mkdir -pm 700 .secrets":   {},

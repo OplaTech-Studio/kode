@@ -87,7 +87,7 @@ func plainDeclaration(decl *syntax.DeclClause) bool {
 		if as.Value != nil {
 			flag = as.Value.Lit()
 		}
-		return !strings.HasPrefix(flag, "-") || strings.Trim(flag, "-aAgrx") != ""
+		return !strings.HasPrefix(flag, "-") || strings.Trim(flag, "-aAgirx") != ""
 	})
 }
 
@@ -149,16 +149,17 @@ var (
 	// namingBuiltins set the variables that they are given by name.
 	namingBuiltins = words("getopts read unset")
 	laterBuiltins  = words(`. alias autoload bind bindkey builtin bye caller chdir compadd compgen complete compopt compset declare disable
-		disown echotc echoti emulate enable eval exec export fc float functions getcap getln hash help history integer local
+		echotc echoti emulate enable eval exec export fc float functions getcap getln hash help history integer local
 		log logout nocorrect noglob private pushln readonly rehash sched setcap setopt source
 		strftime suspend sysopen sysread sysseek syswrite syserror ttyctl typeset unalias unfunction unhash unsetopt vared zcompile
 		zformat zftp zle zmodload zparseopts zprof zpty zregexparse zselect zsocket zstat zstyle zsystem ztcp -`)
 	globOptions = words("-s -u -q nullglob globstar extglob dotglob failglob nocaseglob inherit_errexit")
 	// lastingBuiltins let an assignment in front of them last, in sh.
 	lastingBuiltins = words(": break continue exit return set shift times trap unset")
-	quietOption     = regexp.MustCompile(`^(?:[-+][Eeuxo]+|pipefail|errexit|errtrace|nounset|xtrace)$`)
+	quietOption     = regexp.MustCompile(`^(?:[-+][aEeuxo]+|pipefail|errexit|errtrace|nounset|xtrace)$`)
 	quietFormat     = regexp.MustCompile(`^(?:[^%\\]|\\.|%%|%-?[0-9.]*[sbqc])+$`)
 	anIndex         = regexp.MustCompile(`^\w*\[`)
+	anIndexIn       = regexp.MustCompile(`\w\[`)
 	aName           = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 )
 
@@ -254,7 +255,7 @@ func noAssignment(w *syntax.Word) (none bool) {
 	syntax.Walk(w, func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.Lit:
-			none = none && !strings.ContainsAny(n.Value, "=[")
+			none = none && !strings.Contains(n.Value, "=") && !anIndexIn.MatchString(n.Value)
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			none = false
 		}

@@ -25,7 +25,8 @@ func NamesInRoot(cmd, root string) (dirs, files []string) {
 type rootNames struct {
 	root        string
 	dirs, files []string
-	strict      bool // set -u is on, so a variable without a value ends the command
+	made        []string // the directories below root that are there by then
+	strict      bool     // set -u is on, so a variable without a value ends the command
 }
 
 // stmts reads list and reports whether what stands behind it may be read too.
@@ -87,7 +88,7 @@ func (n *rootNames) redirs(redirs []*syntax.Redirect) bool {
 			target := plainWord(r.Word.Parts)
 			switch name, deeper := n.name(target); {
 			case target == "/dev/null":
-			case name == "" || deeper && !slices.Contains(n.dirs, filepath.Dir(filepath.Clean(target))):
+			case name == "" || deeper && !slices.Contains(n.made, filepath.Dir(filepath.Clean(target))):
 				return false
 			case !deeper:
 				n.files = append(n.files, name)
@@ -170,11 +171,17 @@ func (n *rootNames) mkdir(args []*syntax.Word) bool {
 		case strings.HasPrefix(lit, "-") && lit != "-v":
 			return false // a mode, which mkdir gives only to what it makes itself
 		}
+		if _, ours := belowVar(arg, "TMPDIR"); ours {
+			continue // the place of the sandbox, where mkdir works
+		}
 		texts, _ := braceTexts(arg, plainWord)
 		for _, p := range texts {
 			name, _ := n.name(p)
 			if sure = sure && name != ""; name != "" { // elsewhere it may fail
 				names = append(names, name)
+				for d := filepath.Clean(p); parents && d != "." && d != "/"; d = filepath.Dir(d) {
+					n.made = append(n.made, d)
+				}
 			}
 		}
 	}

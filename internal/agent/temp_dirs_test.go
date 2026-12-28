@@ -40,6 +40,8 @@ func TestAutoModeGoesIntoADirectoryThatMktempHasMade(t *testing.T) {
 		`ln -sf "$PWD/README.md" "$TMPDIR/R.md"; D="$TMPDIR/try"; cd "$D" && ls`, "D=\"$TMPDIR/try\"; cat > \"$D/x.sh\" <<E\nif [ \\$# -gt 0 ]; then echo \\$1; fi\nE\ncd \"$D\" && ls", `D="$TMPDIR/try"; echo "price \$5 [each]"; cd "$D" && ls`,
 		`readonly ROOT="$PWD"; d=$(mktemp -d); cd "$d" && ls`, `declare -A seen; D="$TMPDIR/try"; cd "$D" && ls`, `d=$(mktemp -d); trap "rm -rf '$d'" EXIT INT TERM; cd "$d" && ls`, `d=$(mktemp -d); trap 'code=$?; rm -rf "$d"; exit $code' EXIT INT TERM; cd "$d" && ls`,
 		`D="$TMPDIR/try"; n=$((2*3)); echo "took $((e-s))s ${a[$i]} ${s:$n:3}"; if [[ $n -gt 3 ]]; then echo yes; fi; cd "$D" && ls`, `D="$TMPDIR/try"; for ((i=0; i<3; i++)); do ls; done; ((n++)); cd "$D" && ls`,
+		`D="$TMPDIR/try"; mkdir -p "$D"; cp a.txt "$D"; ln -s "$PWD/lib" "$D/lib"; cd "$D" && ls`, `sleep 1 & disown; D="$TMPDIR/try"; cd "$D" && ls`, `set -a; X=1; set +a; D="$TMPDIR/try"; cd "$D" && ls`,
+		`declare -i n=0; D="$TMPDIR/try"; cd "$D" && ls`, `d=$(mktemp -d); trap "[ -d '$d' ] && rm -rf '$d'" EXIT INT TERM; cd "$d" && ls`,
 		`IFS=$'\n'; shopt -s nullglob; D="$TMPDIR/try"; cd "$D" && ls`,
 		`if [ -f go.mod ]; then echo yes; fi; ./gen || true; d=$(mktemp -d); printf '%s\n' "${d##*/}" > "$d/x"; cd "$d" && ls`,
 		`D="$TMPDIR/try" && mkdir -p "$D"; cd "$D" && ls`, `mkdir -p x && D="$TMPDIR/try" && cd "$D" && ls`,
@@ -83,6 +85,7 @@ func TestAutoModeGoesIntoADirectoryThatMktempHasMade(t *testing.T) {
 		`D="$TMPDIR/a/b/c"; command read D < s; cd "$D" && cat ../../x`, `trap 'D=sub' EXIT INT; D="$TMPDIR/a/b/c"; cd "$D" && cat ../../x`, `D="$TMPDIR/a/b/c"; n=D; read $n < s; cd "$D" && cat ../../x`,
 		// A link, or a block that only zsh sees.
 		`ln -s "$PWD" "$TMPDIR/repo" && cd "$TMPDIR/repo" && cat ../pw`, `D="$TMPDIR/a"; mkdir -p "$D"; ln -s "$PWD/sub" "$D/src"; cd "$D/src" && cat ../../pw`, `mkdir -p q/r; ln -s "$PWD/sub" q/r/l; cd "$PWD/q/r/l" && cat ../../x`,
+		`D="$TMPDIR/a"; mkdir -p "$D"; ln -s "$PWD/sub" "$D/"; cd "$D/sub" && cat ../../pw`, `D="$TMPDIR/a"; mkdir -p "$D"; ln -s "$PWD/sub" "$PWD/b" "$D/"; cd "$D/sub" && cat ../../pw`,
 		`mkdir -p q/r; /bin/ln -s "$PWD/sub" q/r/l; cd q/r/l && cat ../../x`, `mkdir -p q; ln -s "$PWD/sub" q/; cd q/sub && cat ../../x`, `mkdir -p q/r; ln -s "$PWD/sub" l; mv l q/r/m; cd q/r/m && cat ../../x`,
 		`mkdir -p q/r && ln -s "$PWD/sub" q/r/l && cd q/r/l && cat ../../x`, `mkdir -p q/r; ln -s "$X" "q/r/$N"; cd q/r/l && cat ../../x`, `{cd ..}; cat pw`,
 		// TMPDIR is something else.
