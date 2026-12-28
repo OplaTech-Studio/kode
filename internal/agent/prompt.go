@@ -33,6 +33,9 @@ const (
 	// depends only on the file, so the prefix stays deterministic.
 	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
 
+	// plotRule stands only where answers are drawn, which -p does not do.
+	plotRule = "- A 3D graph goes straight into the answer, without a script: a ```plot3d block is drawn as one that the user can turn. A line each: x = -3..3, y = -3..3, z = sin(x)*cos(y). One range (t) with x, y, z of it is a curve, two (u, v) a shape, lines of three numbers are points."
+
 	// DefaultSystemPrompt is kode's baseline system prompt (zero emojis). It says what
 	// to answer to "who are you", or in kode's own repository the model takes the
 	// description of the project for its own and says that it is written in Go.
@@ -43,6 +46,7 @@ Rules:
 - When requirements or design choices have meaningful open questions, use ask_user with concise options rather than guessing.
 - Keep responses technical and direct. Use plain prose or simple Markdown (headings, lists, code blocks, tables); no emojis.
 - To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.
+` + plotRule + `
 - Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.
 - On multi-step tasks, use todo_write to maintain a checklist (in_progress is what runs now; mark items completed as you finish them); skip it for trivial one-step requests.
 - Memory is what lasts between sessions. Before larger work, look with memory_search for what is known about it. As soon as something is settled that a later session needs and the code does not say (a decision and why, a convention, a trap and its way out, what the user prefers), save it with memory_upsert, unasked. Never save secrets.`
@@ -51,7 +55,7 @@ Rules:
 // HeadlessSystemPrompt is DefaultSystemPrompt for -p sessions outside plan
 // mode, where artifact_write and plan_submit are not offered: the artifact
 // rule would otherwise point at tools that do not exist in the session.
-var HeadlessSystemPrompt = strings.Replace(DefaultSystemPrompt,
+var HeadlessSystemPrompt = strings.Replace(strings.Replace(DefaultSystemPrompt, plotRule+"\n", "", 1),
 	"- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.",
 	"- This session is headless: nobody can review a plan, so do the work directly and put the report in your final answer.",
 	1)

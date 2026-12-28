@@ -103,6 +103,9 @@ func (s *Screen) press(x, y int) {
 		s.clicks = 0
 		return
 	}
+	if s.grabPlotLocked(p, x, y) {
+		return
+	}
 	now := s.now()
 	if p == s.lastPressAt && now.Sub(s.lastPress) < multiClickGap {
 		s.clicks = s.clicks%3 + 1

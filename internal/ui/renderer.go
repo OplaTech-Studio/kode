@@ -122,6 +122,9 @@ func (r *Renderer) SetInteractive(widthFn func() int) {
 // called before streaming starts; the zero LinkOptions keeps plain text.
 func (r *Renderer) SetLinks(opts LinkOptions) {
 	r.links = newLinker(opts)
+	if s, ok := r.rows.w.(*Screen); ok && r.links != nil {
+		r.links.screen = s
+	}
 }
 
 // SetFullscreen says whether a Screen draws the output, which changes how images are

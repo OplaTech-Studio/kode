@@ -135,6 +135,13 @@ type Screen struct {
 	images     []sentImage
 	imageKnown bool
 
+	// plotMu guards the plots that a drag can turn, and the one that it turns.
+	plotMu       sync.Mutex
+	plots        []*shownPlot
+	turning      *shownPlot
+	turnX, turnY int
+	drawing      bool
+
 	// overlay, while overlayOn, is a view that takes the whole screen (the
 	// memory graph): its rows are drawn instead of the conversation, the
 	// live region and the input box, which come back when it is cleared.
@@ -960,6 +967,7 @@ func (s *Screen) mouse(m mouseEvent) {
 		s.scrollBy(m.wheel * wheelLines)
 	case m.press:
 		s.press(m.x, m.y)
+	case (m.drag || m.release) && s.turnPlot(m.x, m.y, m.release):
 	case m.drag:
 		s.drag(m.x, m.y)
 	case m.release:

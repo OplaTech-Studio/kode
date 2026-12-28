@@ -1,0 +1,313 @@
+package ui
+
+import (
+	"cmp"
+	"image"
+	"image/color"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	plotWidthPx  = 1200
+	plotHeightPx = 840
+	// Edges are smooth because the picture is drawn this many times as large.
+	plotSmooth = 2
+)
+
+// plotView is the direction that a plot is seen from, in radians.
+type plotView struct{ yaw, pitch float64 }
+
+var plotFront = plotView{yaw: 0.62, pitch: 0.5}
+
+// plotColors go from the lowest z to the highest: dark enough and light enough
+// to be told apart on a dark terminal and on a light one.
+var plotColors = []color.RGBA{
+	{84, 70, 160, 255}, {58, 110, 180, 255}, {38, 150, 160, 255}, {70, 185, 120, 255}, {160, 210, 70, 255}, {250, 215, 60, 255},
+}
+
+var (
+	plotGrid = color.RGBA{128, 134, 146, 255}
+	plotInk  = color.RGBA{150, 156, 168, 255}
+)
+
+func plotColor(t float64) color.RGBA {
+	t = min(1, max(0, t)) * float64(len(plotColors)-1)
+	i := min(int(t), len(plotColors)-2)
+	return mixColor(plotColors[i], plotColors[i+1], t-float64(i))
+}
+
+func mixColor(a, b color.RGBA, t float64) color.RGBA {
+	mix := func(a, b uint8) uint8 { return uint8(float64(a) + (float64(b)-float64(a))*t) }
+	return color.RGBA{mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B), 255}
+}
+
+// spot is a point of the plot on the picture; far grows away from the viewer.
+type spot struct{ x, y, far float64 }
+
+// plotCanvas draws a plot from one side.
+type plotCanvas struct {
+	img                    *image.RGBA
+	sinY, cosY, sinP, cosP float64
+	size                   vec3
+	scale                  float64 // pixels for a unit
+	pen                    float64 // pixels for a thin line
+}
+
+// draw is the picture of p seen from v, w x h pixels, on nothing.
+func (p *plot) draw(v plotView, w, h, smooth int) *image.RGBA {
+	c := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w*smooth, h*smooth)), size: p.size}
+	c.sinY, c.cosY = math.Sincos(v.yaw)
+	c.sinP, c.cosP = math.Sincos(v.pitch)
+	c.scale = float64(min(w*3/4, h)*smooth) / 3.35
+	c.pen = float64(h*smooth) / 560
+	c.frame(p)
+	shapes := p.shapes(c)
+	slices.SortStableFunc(shapes, func(a, b plotShape) int { return cmp.Compare(b.far, a.far) })
+	for _, s := range shapes {
+		c.shape(s)
+	}
+	if smooth == 1 {
+		return c.img
+	}
+	return downscale(c.img, w, h)
+}
+
+func (c *plotCanvas) spot(v vec3) spot {
+	v = vec3{v.x * c.size.x, v.y * c.size.y, v.z * c.size.z}
+	x, y, z := v.x*c.cosY-v.y*c.sinY, v.x*c.sinY+v.y*c.cosY, v.z
+	b := c.img.Bounds()
+	return spot{
+		x:   float64(b.Dx())/2 + x*c.scale,
+		y:   float64(b.Dy())/2 - (z*c.cosP+y*c.sinP)*c.scale,
+		far: y*c.cosP - z*c.sinP,
+	}
+}
+
+// plotShape is a piece of a surface, a piece of a curve or a point: four, two
+// or one spots.
+type plotShape struct {
+	at    []spot
+	far   float64
+	color color.RGBA
+}
+
+func (p *plot) shapes(c *plotCanvas) []plotShape {
+	var out []plotShape
+	add := func(shade float64, at ...vec3) {
+		s := plotShape{}
+		height := 0.0
+		for _, v := range at {
+			u := p.unit(v)
+			if !v.finite() || math.Abs(u.z) > 1.0001 {
+				return
+			}
+			sp := c.spot(u)
+			s.at = append(s.at, sp)
+			s.far += sp.far / float64(len(at))
+			height += u.z / float64(len(at))
+		}
+		s.color = mixColor(color.RGBA{}, plotColor((height+1)/2), shade)
+		out = append(out, s)
+	}
+	for _, g := range p.grids {
+		for i := range len(g) - 1 {
+			for j := range len(g[i]) - 1 {
+				a, b, d, e := g[i][j], g[i+1][j], g[i+1][j+1], g[i][j+1]
+				add(p.light(a, b, d, e), a, b, d, e)
+			}
+		}
+	}
+	for _, line := range p.curves {
+		for i := range len(line) - 1 {
+			add(1, line[i], line[i+1])
+		}
+	}
+	for _, v := range p.points {
+		add(1, v)
+	}
+	return out
+}
+
+// light is how bright a piece of a surface is: most where it faces a light
+// from the upper left.
+func (p *plot) light(a, b, c, d vec3) float64 {
+	ua, ub, uc, ud := p.unit(a), p.unit(b), p.unit(c), p.unit(d)
+	s, t := vec3{uc.x - ua.x, uc.y - ua.y, uc.z - ua.z}, vec3{ud.x - ub.x, ud.y - ub.y, ud.z - ub.z}
+	n := vec3{s.y*t.z - s.z*t.y, s.z*t.x - s.x*t.z, s.x*t.y - s.y*t.x}
+	size := math.Sqrt(n.x*n.x + n.y*n.y + n.z*n.z)
+	if size == 0 || math.IsNaN(size) {
+		return 1
+	}
+	return 0.62 + 0.38*math.Abs(-0.45*n.x-0.35*n.y+0.82*n.z)/size
+}
+
+func (c *plotCanvas) shape(s plotShape) {
+	switch len(s.at) {
+	case 1:
+		c.disc(s.at[0], 6*c.pen, mixColor(color.RGBA{}, s.color, 0.55))
+		c.disc(s.at[0], 4.8*c.pen, s.color)
+	case 2:
+		c.line(s.at[0], s.at[1], 3*c.pen, s.color)
+	default:
+		c.triangle(s.at[0], s.at[1], s.at[2], s.color)
+		c.triangle(s.at[0], s.at[2], s.at[3], s.color)
+		edge := mixColor(color.RGBA{}, s.color, 0.78)
+		c.line(s.at[0], s.at[1], 0.7*c.pen, edge)
+		c.line(s.at[0], s.at[3], 0.7*c.pen, edge)
+	}
+}
+
+func (c *plotCanvas) set(x, y int, col color.RGBA) {
+	if image.Pt(x, y).In(c.img.Rect) {
+		c.img.SetRGBA(x, y, col)
+	}
+}
+
+func (c *plotCanvas) disc(at spot, r float64, col color.RGBA) {
+	for y := int(at.y - r); y <= int(at.y+r)+1; y++ {
+		for x := int(at.x - r); x <= int(at.x+r)+1; x++ {
+			if dx, dy := float64(x)-at.x, float64(y)-at.y; dx*dx+dy*dy <= r*r {
+				c.set(x, y, col)
+			}
+		}
+	}
+}
+
+// line draws from a to b as a row of discs, thick pixels wide.
+func (c *plotCanvas) line(a, b spot, thick float64, col color.RGBA) {
+	n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
+	for i := range n + 1 {
+		t := float64(i) / float64(n)
+		at := spot{x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t}
+		if thick < 2 {
+			c.set(int(at.x), int(at.y), col)
+			continue
+		}
+		c.disc(at, thick/2, col)
+	}
+}
+
+func (c *plotCanvas) triangle(p, q, r spot, col color.RGBA) {
+	area := (q.x-p.x)*(r.y-p.y) - (q.y-p.y)*(r.x-p.x)
+	if area == 0 {
+		return
+	}
+	for y := int(min(p.y, q.y, r.y)); y <= int(max(p.y, q.y, r.y))+1; y++ {
+		for x := int(min(p.x, q.x, r.x)); x <= int(max(p.x, q.x, r.x))+1; x++ {
+			fx, fy := float64(x), float64(y)
+			u := ((q.x-fx)*(r.y-fy) - (q.y-fy)*(r.x-fx)) / area
+			v := ((r.x-fx)*(p.y-fy) - (r.y-fy)*(p.x-fx)) / area
+			if u >= -0.001 && v >= -0.001 && u+v <= 1.001 {
+				c.set(x, y, col)
+			}
+		}
+	}
+}
+
+// frame draws the three walls behind the plot with their grids, and the
+// numbers along the edges in front of them.
+func (c *plotCanvas) frame(p *plot) {
+	side := func(v float64) float64 {
+		if v < 0 {
+			return -1
+		}
+		return 1
+	}
+	// The walls are on the sides that are farther away.
+	wx, wy, wz := side(c.sinY*c.cosP), side(c.cosY*c.cosP), -side(c.sinP)
+	c.walls(wx, wy, wz)
+	xs, ys, zs := ticks(p.lo.x, p.hi.x), ticks(p.lo.y, p.hi.y), ticks(p.lo.z, p.hi.z)
+	thin := func(a, b vec3) { c.line(c.spot(a), c.spot(b), 0.8*c.pen, plotGrid) }
+	for _, v := range xs {
+		x := p.unit(vec3{x: v}).x
+		thin(vec3{x, -1, wz}, vec3{x, 1, wz})
+		thin(vec3{x, wy, -1}, vec3{x, wy, 1})
+		c.label(vec3{x, -wy * 1.14, wz}, tickText(v, xs))
+	}
+	for _, v := range ys {
+		y := p.unit(vec3{y: v}).y
+		thin(vec3{-1, y, wz}, vec3{1, y, wz})
+		thin(vec3{wx, y, -1}, vec3{wx, y, 1})
+		c.label(vec3{-wx * 1.14, y, wz}, tickText(v, ys))
+	}
+	// The z axis stands on the edge that is at the left end of the picture.
+	zx, zy := wx, -wy
+	if c.spot(vec3{-wx, wy, 0}).x < c.spot(vec3{wx, -wy, 0}).x {
+		zx, zy = -wx, wy
+	}
+	left := c.spot(vec3{zx, zy, 0})
+	for _, v := range zs {
+		z := p.unit(vec3{z: v}).z
+		thin(vec3{-1, wy, z}, vec3{1, wy, z})
+		thin(vec3{wx, -1, z}, vec3{wx, 1, z})
+		at := c.spot(vec3{zx, zy, z})
+		if z*wz > 0.93 { // the end of another axis is there
+			continue
+		}
+		c.text(spot{x: at.x - 26*c.pen, y: at.y}, tickText(v, zs))
+	}
+	c.text(spot{x: left.x - 74*c.pen, y: left.y}, "z")
+	c.label(vec3{0, -wy * 1.36, wz}, "x")
+	c.label(vec3{-wx * 1.36, 0, wz}, "y")
+	thick := func(a, b vec3) { c.line(c.spot(a), c.spot(b), 1.6*c.pen, plotInk) }
+	thick(vec3{-1, -wy, wz}, vec3{1, -wy, wz})
+	thick(vec3{-wx, -1, wz}, vec3{-wx, 1, wz})
+	thick(vec3{zx, zy, -1}, vec3{zx, zy, 1})
+}
+
+// walls draws the outlines of the three walls.
+func (c *plotCanvas) walls(wx, wy, wz float64) {
+	outline := func(v ...vec3) {
+		for i := range v {
+			c.line(c.spot(v[i]), c.spot(v[(i+1)%len(v)]), 0.8*c.pen, plotGrid)
+		}
+	}
+	outline(vec3{-1, -1, wz}, vec3{1, -1, wz}, vec3{1, 1, wz}, vec3{-1, 1, wz})
+	outline(vec3{-1, wy, -1}, vec3{1, wy, -1}, vec3{1, wy, 1}, vec3{-1, wy, 1})
+	outline(vec3{wx, -1, -1}, vec3{wx, 1, -1}, vec3{wx, 1, 1}, vec3{wx, -1, 1})
+}
+
+func tickText(v float64, all []float64) string {
+	digits := 0
+	if len(all) > 1 {
+		digits = max(0, -int(math.Floor(math.Log10(all[1]-all[0])+1e-9)))
+	}
+	if a := max(math.Abs(all[0]), math.Abs(all[len(all)-1])); a >= 1e5 || digits > 4 {
+		return strings.Replace(strconv.FormatFloat(v, 'g', 3, 64), "e+0", "e", 1)
+	}
+	return strconv.FormatFloat(v, 'f', digits, 64)
+}
+
+func (c *plotCanvas) label(at vec3, s string) { c.text(c.spot(at), s) }
+
+// plotStrokes are the characters of the axes as lines on a field of 4 x 6,
+// each point a digit for x and one for y from the top.
+var plotStrokes = map[rune]string{
+	'0': "10 30 41 45 36 16 05 01 10", '1': "11 20 26|16 36", '2': "01 10 30 41 42 06 46",
+	'3': "01 10 30 41 42 33 23|33 44 45 36 16 05", '4': "36 30 04 44", '5': "40 00 03 33 44 45 36 16 05",
+	'6': "40 20 02 05 16 36 45 44 33 03", '7': "00 40 16", '8': "10 30 41 42 33 13 02 01 10|13 04 05 16 36 45 44 33",
+	'9': "06 26 44 41 30 10 01 02 13 43", '-': "13 33", '.': "25 26", 'e': "04 44 43 32 12 03 05 16 36",
+	'x': "02 46|42 06", 'y': "02 24|42 24 16 06", 'z': "02 42 06 46",
+}
+
+// text writes s with its middle at at.
+func (c *plotCanvas) text(at spot, s string) {
+	unit := 2.1 * c.pen
+	x := at.x - float64(len(s)*6-2)*unit/2
+	for _, ch := range s {
+		for _, stroke := range strings.Split(plotStrokes[ch], "|") {
+			points := strings.Fields(stroke)
+			for i := range max(0, len(points)-1) {
+				a, b := points[i], points[i+1]
+				on := func(p string) spot {
+					return spot{x: x + float64(p[0]-'0')*unit, y: at.y + (float64(p[1]-'0')-3)*unit}
+				}
+				c.line(on(a), on(b), 1.5*c.pen, plotInk)
+			}
+		}
+		x += 6 * unit
+	}
+}

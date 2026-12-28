@@ -38,10 +38,7 @@ var cellMarks = []rune("\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F\u0346\u
 // has sent before.
 func kittyCells(pngData []byte, cols, rows int) []string {
 	cols, rows = min(cols, len(cellMarks)), min(rows, len(cellMarks))
-	h := fnv.New32a()
-	_, _ = h.Write(pngData)
-	_, _ = fmt.Fprint(h, cols, rows)
-	id := h.Sum32()&0xffffff | 1
+	id := imageNumber(pngData, cols, rows)
 	out := make([]string, rows)
 	for r := range out {
 		var b strings.Builder
@@ -55,6 +52,13 @@ func kittyCells(pngData []byte, cols, rows int) []string {
 		out[r] = b.String() + sgrReset
 	}
 	return out
+}
+
+func imageNumber(pngData []byte, cols, rows int) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write(pngData)
+	_, _ = fmt.Fprint(h, cols, rows)
+	return h.Sum32()&0xffffff | 1
 }
 
 // sentImage is an image that a Screen has given to the terminal.
@@ -92,6 +96,21 @@ func (s *Screen) passOnLocked(seq []byte) {
 		s.images = slices.Delete(s.images, 0, 1)
 	}
 	_, _ = s.out.Write(seq)
+}
+
+// replaceImage shows seq in the cells of an image that was sent before.
+func (s *Screen) replaceImage(key string, seq []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.images {
+		if s.images[i].key == key {
+			s.images[i].data = seq
+			if s.on {
+				_, _ = s.out.Write(seq)
+			}
+			return
+		}
+	}
 }
 
 // sendImagesLocked sends the images again: a terminal forgets them with the screen that

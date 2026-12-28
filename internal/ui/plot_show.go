@@ -1,0 +1,212 @@
+package ui
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/png"
+	"math"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxPlotCols  = 76
+	maxPlotRows  = 26
+	halfPlotCols = 72
+	// maxShownPlots bounds the plots that can still be turned.
+	maxShownPlots = 50
+	// A drag over one cell turns a plot by so many radians.
+	turnPerCol = 0.045
+	turnPerRow = 0.075
+)
+
+// shownPlot is a plot in the conversation of a Screen, which can turn it.
+type shownPlot struct {
+	number     uint32
+	plot       *plot
+	view       plotView
+	cols, rows int
+}
+
+func (p *shownPlot) turn(cols, rows int) {
+	p.view.yaw = math.Remainder(p.view.yaw+float64(cols)*turnPerCol, 2*math.Pi)
+	p.view.pitch = min(1.5, max(-1.5, p.view.pitch+float64(rows)*turnPerRow))
+}
+
+func (p *plot) png(v plotView, smooth int) []byte {
+	var b bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	_ = enc.Encode(&b, p.draw(v, plotWidthPx, plotHeightPx, smooth)) // a Buffer takes everything
+	return b.Bytes()
+}
+
+// drawPlot shows the plot that a block describes, or reports false: the block
+// is no plot, or neither pictures nor colors are to be had here.
+func (m *markdownStream) drawPlot(lines []string) (bool, error) {
+	if !m.links.imagesOn() && m.styles.NoColor() {
+		return false, nil
+	}
+	p, err := parsePlot(lines)
+	if err != nil {
+		return false, nil
+	}
+	rows, hint := m.plotRows(p)
+	for _, row := range rows {
+		if err := m.emitPrefixed(row); err != nil {
+			return true, err
+		}
+	}
+	return true, m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)
+}
+
+// plotRows are the rows of the picture, and what else to say below it.
+func (m *markdownStream) plotRows(p *plot) (rows []string, hint string) {
+	width := m.termWidth() - 4
+	if !m.links.imagesOn() {
+		return halfBlocks(p.draw(plotFront, plotWidthPx, plotHeightPx, 1), min(width, halfPlotCols)), ""
+	}
+	data := p.png(plotFront, plotSmooth)
+	if *m.imgBudget < len(data) {
+		return halfBlocks(p.draw(plotFront, plotWidthPx, plotHeightPx, 1), min(width, halfPlotCols)), ""
+	}
+	*m.imgBudget -= len(data)
+	cols, high := imageCells(plotWidthPx, plotHeightPx, min(width, maxPlotCols), maxPlotRows)
+	if m.links.fullscreen.Load() {
+		if m.links.screen != nil {
+			m.links.screen.keepPlot(&shownPlot{number: imageNumber(data, cols, high), plot: p, view: plotFront, cols: cols, rows: high})
+			hint = " · drag to turn it"
+		}
+		return kittyCells(data, cols, high), hint
+	}
+	if m.onImageRows != nil {
+		m.onImageRows(high - 1)
+	}
+	if m.links.images == ImageKitty {
+		return []string{kittyImage(data, "", cols, high)}, ""
+	}
+	return []string{iterm2Image(data, cols, high)}, ""
+}
+
+func (s *Screen) keepPlot(p *shownPlot) {
+	s.plotMu.Lock()
+	defer s.plotMu.Unlock()
+	for _, old := range s.plots {
+		if old.number == p.number {
+			return // drawn again after a resize: it stays as it was turned
+		}
+	}
+	if s.plots = append(s.plots, p); len(s.plots) > maxShownPlots {
+		s.plots = s.plots[1:]
+	}
+}
+
+// grabPlotLocked begins to turn the plot at p, if there is one.
+func (s *Screen) grabPlotLocked(p selPoint, x, y int) bool {
+	line := s.vt.lines[p.line-s.vt.dropped].cells
+	if p.col >= len(line) || !strings.HasPrefix(line[p.col].ch, imageCell) {
+		return false
+	}
+	number := line[p.col].st.fg &^ colorRGB
+	s.plotMu.Lock()
+	defer s.plotMu.Unlock()
+	for _, shown := range s.plots {
+		if shown.number == number {
+			s.turning, s.turnX, s.turnY = shown, x, y
+			return true
+		}
+	}
+	return false
+}
+
+// turnPlot turns the plot under the mouse to follow it; done draws it as fine
+// as it was. It reports false when none is held.
+func (s *Screen) turnPlot(x, y int, done bool) bool {
+	s.plotMu.Lock()
+	defer s.plotMu.Unlock()
+	p := s.turning
+	if p == nil {
+		return false
+	}
+	if done {
+		s.turning = nil
+	} else {
+		p.turn(x-s.turnX, y-s.turnY)
+		s.turnX, s.turnY = x, y
+	}
+	if !s.drawing {
+		s.drawing = true
+		go s.drawTurned(p)
+	}
+	return true
+}
+
+// drawTurned draws p until the picture is the one of its last view: while the
+// mouse moves, views come faster than pictures.
+func (s *Screen) drawTurned(p *shownPlot) {
+	for {
+		s.plotMu.Lock()
+		view, smooth := p.view, 1
+		if s.turning != p {
+			smooth = plotSmooth
+		}
+		s.plotMu.Unlock()
+		data := p.plot.png(view, smooth)
+		key := fmt.Sprintf("i=%d", p.number)
+		s.replaceImage(key, []byte(kittyImage(data, "U=1,"+key+",", p.cols, p.rows)))
+		s.plotMu.Lock()
+		if view == p.view && (s.turning == p || smooth == plotSmooth) {
+			s.drawing = false
+			s.plotMu.Unlock()
+			return
+		}
+		s.plotMu.Unlock()
+	}
+}
+
+// caption is the title of a plot, or its formulas.
+func (p *plot) caption() string {
+	if p.title != "" {
+		return p.title
+	}
+	return strings.Join(p.formulas, ", ")
+}
+
+// halfBlocks draws img with two pixels in each cell, for a terminal that shows
+// no pictures.
+func halfBlocks(img *image.RGBA, cols int) []string {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	small := downscale(img, cols, max(2, cols*h/w)&^1)
+	color := func(x, y int, code string) string {
+		c := small.RGBAAt(x, y)
+		if c.A < 90 {
+			return ""
+		}
+		scale := func(v uint8) string { return strconv.Itoa(min(255, int(v)*255/int(c.A))) }
+		return code + ";2;" + scale(c.R) + ";" + scale(c.G) + ";" + scale(c.B)
+	}
+	var out []string
+	for y := 0; y < small.Bounds().Dy(); y += 2 {
+		var b strings.Builder
+		for x := range cols {
+			top, bottom := color(x, y, "38"), color(x, y+1, "48")
+			switch {
+			case top == "" && bottom == "":
+				b.WriteString(" ")
+			case top == "":
+				b.WriteString("\x1b[" + color(x, y+1, "38") + "m▄" + sgrReset)
+			case bottom == "":
+				b.WriteString("\x1b[" + top + "m▀" + sgrReset)
+			default:
+				b.WriteString("\x1b[" + top + ";" + bottom + "m▀" + sgrReset)
+			}
+		}
+		if row := strings.TrimRight(b.String(), " "); row != "" || len(out) > 0 {
+			out = append(out, row)
+		}
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return out
+}

@@ -47,6 +47,8 @@ type linker struct {
 	inCells bool
 	// fullscreen is on: images are drawn in cells, or not at all.
 	fullscreen atomic.Bool
+	// screen turns the plots of the conversation in fullscreen.
+	screen *Screen
 
 	mu        sync.Mutex
 	paths     map[string]string // file reference -> absolute path, "" when unresolved

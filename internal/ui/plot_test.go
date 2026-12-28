@@ -1,0 +1,211 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/base64"
+	"image/png"
+	"math"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFormula(t *testing.T) {
+	env := map[string]float64{"x": 3, "y": 2, "r2": 5}
+	tests := map[string]float64{
+		"1 + 2*3":            7,
+		"-x^2":               -9,
+		"2^3^2":              512,
+		"2^-1":               0.5,
+		"10 / 4 / 5":         0.5,
+		"10 - 4 - 5":         1,
+		"2x(y + 1)":          18,
+		"x²·y − 1":           17,
+		"sin(pi/2) + cos(0)": 2,
+		"max(x, y) * r2":     15,
+		"x**2 + 1e-3*0":      9,
+		"3e0 + 2e":           3 + 2*math.E,
+		"atan2(0, 1)":        0,
+		"sign(-4)abs(-4)":    -4,
+		".5x":                1.5,
+	}
+	known := func(s string) bool { _, ok := env[s]; return ok }
+	for text, want := range tests {
+		f, err := parseFormula(text, known)
+		if err != nil {
+			t.Errorf("%s: %v", text, err)
+			continue
+		}
+		if got := f(env); math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s = %v, want %v", text, got, want)
+		}
+	}
+	for _, text := range []string{"", "1 +", "(x", "q", "sin x", "sin(x, y)", "max(x)", "x y)", "1..2", "$", "nope(x)", strings.Repeat("(", 5000), strings.Repeat("-", 5000)} {
+		if _, err := parseFormula(text, known); err == nil {
+			t.Errorf("%.20q was taken for a formula", text)
+		}
+	}
+}
+
+const wavePlot = "```plot3d\nx = -3..3\ny = -3..3\nz = sin(x) * cos(y)\n```\n"
+
+func TestParsePlot(t *testing.T) {
+	good := map[string]struct {
+		src                   string
+		grids, curves, points int
+		caption               string
+	}{
+		"surface":      {"x = -1..1\ny = 0..pi\nz(x, y) = x*y", 1, 0, 0, "z = x*y"},
+		"two surfaces": {"x = -1..1\ny = -1..1\nz = x\nz = -x", 2, 0, 0, "z = x, z = -x"},
+		"shape":        {"u = 0..2pi\nv = 0..pi\nx = sin(v)cos(u)\ny = sin(v)sin(u)\nz = cos(v)", 1, 0, 0, "x = sin(v)cos(u), y = sin(v)sin(u), z = cos(v)"},
+		"curve":        {"title: A spring\nt = 0..6pi\nx = cos(t)\ny = sin(t)\nz = t", 0, 1, 0, "A spring"},
+		"points":       {"# measured\n1 2 3\n(4, 5, 6)\n7;8;9", 0, 0, 3, ""},
+		"helper":       {"x = -8..8\ny = -8..8\nr = hypot(x, y)\nz = sin(r)/r", 1, 0, 0, "z = sin(r)/r"},
+	}
+	for name, tt := range good {
+		p, err := parsePlot(strings.Split(tt.src, "\n"))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if len(p.grids) != tt.grids || len(p.curves) != tt.curves || len(p.points) != tt.points || p.caption() != tt.caption {
+			t.Errorf("%s: %d surfaces, %d curves, %d points, caption %q", name, len(p.grids), len(p.curves), len(p.points), p.caption())
+		}
+	}
+	for _, src := range []string{
+		"", "hello", "1 2", "1 2 x", "z = x", "x = 1..0\ny = 0..1\nz = x", "x = 0..1\ny = 0..1", "x = 0..q\nz = x",
+		"a = 0..1\nb = 0..1\nc = 0..1\nz = a", "x = 0..1\ny = 0..1\nz = ln(-1)", "x = 0..1/0\nz = x", "1 2 NaN",
+	} {
+		if _, err := parsePlot(strings.Split(src, "\n")); err == nil {
+			t.Errorf("%q was taken for a plot", src)
+		}
+	}
+}
+
+// A pole does not flatten the rest of a surface, and a sphere is as high as wide.
+func TestPlotBox(t *testing.T) {
+	pole, err := parsePlot([]string{"x = -2..2", "y = -2..2", "z = 1/(x*y)"})
+	if err != nil || pole.hi.z > 100 {
+		t.Errorf("z goes up to %v (%v)", pole.hi.z, err)
+	}
+	ball, err := parsePlot([]string{"u = 0..2pi", "v = 0..pi", "x = sin(v)cos(u)", "y = sin(v)sin(u)", "z = cos(v)"})
+	if err != nil || math.Abs(ball.size.x-ball.size.z) > 0.01 {
+		t.Errorf("the ball is %v (%v)", ball.size, err)
+	}
+}
+
+func TestTicksAreRound(t *testing.T) {
+	for _, tt := range []struct {
+		lo, hi float64
+		want   string
+	}{{-3, 3, "-2 0 2"}, {0, 1, "0.0 0.2 0.4 0.6 0.8 1.0"}, {0, 250000, "0 5e4 1e5 1.5e5 2e5 2.5e5"}, {5, 5.02, "5.000 5.005 5.010 5.015 5.020"}} {
+		all := ticks(tt.lo, tt.hi)
+		var got []string
+		for _, v := range all {
+			got = append(got, tickText(v, all))
+		}
+		if s := strings.Join(got, " "); s != tt.want {
+			t.Errorf("%v to %v: %s, want %s", tt.lo, tt.hi, s, tt.want)
+		}
+	}
+}
+
+// What cannot be drawn is shown as it was written.
+func TestPlotBlocksThatStayText(t *testing.T) {
+	show := func(src string, noColor bool) string {
+		var b bytes.Buffer
+		m := newMarkdownStream(&b, NewStyles(noColor), func() int { return 80 }, nil, nil)
+		if err := m.Write(src); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if got := show(wavePlot, true); !strings.Contains(got, "z = sin(x) * cos(y)") || strings.Contains(got, "▀") {
+		t.Errorf("without colors: %q", got)
+	}
+	if got := show("```plot3d\nz = what(x)\n```\n", false); !strings.Contains(stripSGR(got), "z = what(x)") || strings.Contains(got, "▀") {
+		t.Errorf("no formula: %q", got)
+	}
+	got := show(wavePlot+"\nAfter.\n", false)
+	rows := strings.Split(strings.TrimRight(got, "\n"), "\n")
+	if strings.Count(got, "▀") < 200 || !strings.Contains(got, "After.") || strings.TrimSpace(stripSGR(rows[1])) == "" {
+		t.Errorf("no picture of characters: %d rows\n%s", len(rows), got)
+	}
+	for _, row := range rows {
+		if w := visibleWidth(row); w > 79 {
+			t.Errorf("a row is %d wide", w)
+		}
+	}
+}
+
+func TestADragTurnsAPlot(t *testing.T) {
+	t.Parallel()
+	_, resolve := imageWorkspace(t)
+	r := newFullscreenRig(t, 90, 44)
+	out := NewRenderer(r.scr, NewStyles(true))
+	out.SetInteractive(func() int { return 90 })
+	out.SetLinks(LinkOptions{ResolvePath: resolve, Images: ImageKitty, ImagesInCells: true})
+	out.SetFullscreen(true)
+	streamImages(out, wavePlot+"\nAfter.\n", 0)
+	rows := r.waitScreen(t, "the plot", shows("After."))
+	if !strings.Contains(strings.Join(rows, "\n"), "z = sin(x) * cos(y) · drag to turn it") {
+		t.Error("the plot has no caption, or does not say that it turns")
+	}
+	x, y := 0, 0
+	for i, row := range rows {
+		if at := strings.Index(row, imageCell); at >= 0 {
+			x, y = 12, i+6
+			break
+		}
+	}
+	sent := regexp.MustCompile(`(?s)\x1b_Ga=T,U=1,(i=\d+),[^;]*;.*?m=0;[^\x1b]*`)
+	all := func() [][]string { return sent.FindAllStringSubmatch(r.buf.String(), -1) }
+	if len(all()) != 1 || y == 0 {
+		t.Fatalf("sent %d pictures, cells at row %d", len(all()), y)
+	}
+	r.scr.mouse(mouseEvent{press: true, x: x, y: y})
+	r.scr.mouse(mouseEvent{drag: true, x: x + 9, y: y + 2})
+	r.scr.mouse(mouseEvent{release: true, x: x + 9, y: y + 2})
+	idle := func() bool {
+		r.scr.plotMu.Lock()
+		defer r.scr.plotMu.Unlock()
+		return !r.scr.drawing && r.scr.turning == nil
+	}
+	for end := time.Now().Add(20 * time.Second); !idle(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the turned plot was not drawn")
+		}
+	}
+	got := all()
+	last := got[len(got)-1]
+	if len(got) < 2 || last[1] != got[0][1] || last[0] == got[0][0] {
+		t.Fatalf("sent %d pictures, the last one as %s, the first as %s", len(got), last[1], got[0][1])
+	}
+	var data []byte
+	for _, chunk := range regexp.MustCompile(`\x1b_G[^;]*;([^\x1b]*)`).FindAllStringSubmatch(last[0], -1) {
+		b, err := base64.StdEncoding.DecodeString(chunk[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, b...)
+	}
+	if im, err := png.Decode(bytes.NewReader(data)); err != nil || im.Bounds().Dx() != plotWidthPx {
+		t.Errorf("the last picture: %v", err)
+	}
+	r.scr.mu.Lock()
+	selected := r.scr.sel.shown || r.scr.sel.held
+	r.scr.mu.Unlock()
+	if selected {
+		t.Error("the drag selected text")
+	}
+	// The same plot printed again, as after a resize, stays as it was turned.
+	n := len(got)
+	streamImages(out, wavePlot, 0)
+	if again := all(); len(again) != n {
+		t.Errorf("sent again: %d, before %d", len(again), n)
+	}
+}
