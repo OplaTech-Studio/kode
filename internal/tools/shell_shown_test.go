@@ -20,6 +20,7 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	const text = "package a\n\nvar one = 1\n"
 	for _, tc := range []struct {
 		name, command string
+		file          string // sub/a.go when empty
 		prints        string // the text of the file when empty
 		changes       bool   // another program writes the file while the command runs
 		refused       bool
@@ -29,6 +30,8 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 		{name: "a loop over a pattern", command: `for f in sub/a*.go; do echo "== $f"; cat -n "$f"; done`, prints: "== sub/a.go\n     1\tpackage a\n     2\t\n     3\tvar one = 1\n"},
 		{name: "a pattern", command: "cat sub/a*"},
 		{name: "a pattern with its whole path", command: "cat ROOT/sub/a*.go"},
+		{name: "a long loop", command: `for f in sub/a*.go; do cat "$f"; done`, prints: strings.Repeat("other\n", 900) + "package a\n\nvar one = 1\n"},
+		{name: "a name with brackets", command: "cat 'app/[id]/page.go'", file: "app/[id]/page.go"},
 		{name: "a loop over the other file", command: `for f in sub/b*.go; do cat "$f"; done`, refused: true},
 		{name: "only counted", command: "grep -c one sub/a.go", refused: true},
 		{name: "changed meanwhile", command: "cat sub/a.go", changes: true, refused: true},
@@ -40,7 +43,8 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
-			file := filepath.Join(env.ws.WorktreeRoot, "sub", "a.go")
+			name := cmp.Or(tc.file, "sub/a.go")
+			file := filepath.Join(env.ws.WorktreeRoot, name)
 			write := func(path, s string) {
 				t.Helper()
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -71,7 +75,7 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 				t.Errorf("the rules of the directory are missing: %q", out.Content)
 			}
 			out, err = reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{
-				"path": "sub/a.go", "old_text": "var one = 1", "new_text": "var one = 11",
+				"path": name, "old_text": "var one = 1", "new_text": "var one = 11",
 			}))
 			if err != nil || out.IsError != tc.refused {
 				t.Errorf("edit refused = %v, want %v: %+v %v", out.IsError, tc.refused, out, err)

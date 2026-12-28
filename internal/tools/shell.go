@@ -376,10 +376,10 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 // place is what grep, nl and cat -n put before a line.
 var place = regexp.MustCompile(`^(?:[^\s:]+:)?\s*\d+[:\t-]`)
 
-// showsOf returns which of texts output shows something of: one of its first lines is
-// a line of that text and of no other.
+// showsOf returns which of texts output shows something of: one of its lines is a line of
+// that text and of no other.
 func showsOf(output string, texts map[changeTarget][]byte) map[changeTarget]bool {
-	const most = 100
+	const most = 5000 // of a loop over several files
 	owners := map[string][]changeTarget{}
 	for f, text := range texts {
 		for l := range bytes.Lines(text) {
@@ -411,11 +411,11 @@ const maxMatching = 200
 func (s *sharedFSState) matching(names []string) []string {
 	var files []string
 	for _, name := range names {
-		if !strings.ContainsAny(name, "*?[") {
-			files = append(files, name)
+		pattern := strings.TrimPrefix(name, s.ws.WorktreeRoot+"/")
+		if _, err := s.wsRoot.Lstat(pattern); err == nil || !strings.ContainsAny(name, "*?[") {
+			files = append(files, name) // app/[id]/page.tsx is a name too
 			continue
 		}
-		pattern := strings.TrimPrefix(name, s.ws.WorktreeRoot+"/")
 		found, _ := fs.Glob(s.wsRoot.FS(), pattern) // none for the pattern of a grep and what is elsewhere
 		files = append(files, found[:min(len(found), maxMatching)]...)
 	}
