@@ -45,6 +45,10 @@ func TestAnAgentThatMakesAScreenIsToldOnceWhatMakesAGoodOne(t *testing.T) {
 	if !write(other, "src/Film.tsx") || write(other, "src/Root.tsx") {
 		t.Error("want the note about films with the first part of one, and only there")
 	}
+	content, want = "from pptx import Presentation", "about the pages"
+	if !write(one, "slides.py") || write(one, "more.py") {
+		t.Error("want the note about pages with the program that makes them, and only there")
+	}
 	content, want = "x", note
 	if !write(one, "style.CSS") || write(one, "page.html") {
 		t.Error("want the note with the first part of a screen, and only there")
