@@ -120,6 +120,12 @@ func (r *repl) run(ctx context.Context) error {
 		}
 		res, err := r.loopCmd.dispatch(ctx, r.router.Load(), trimmed)
 		switch {
+		case !res.Handled && r.wantsTeam(ctx, trimmed):
+			if res, err = r.loopCmd.dispatch(ctx, r.router.Load(), "/swarm "+trimmed); err != nil {
+				r.loopCmd.commandFailed(ctx, err)
+				break
+			}
+			r.finishCommand(ctx, "/swarm", res, line.images)
 		case !res.Handled:
 			r.sendMessage(ctx, line)
 		case res.Quit:

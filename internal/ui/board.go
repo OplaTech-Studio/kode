@@ -190,9 +190,17 @@ func (s *editSession) openBoardCommandLocked() bool {
 	if !s.background || !ok || !slash || kind != "swarm" && kind != "teamwork" || e.agents.boards.Load == nil || !e.screen.Active() {
 		return false
 	}
-	e.openBoardLocked(kind)
 	s.clearLocked()
-	e.showAgentsLocked()
+	ctx := e.agents.ctx
+	go func() { // the board is read first: without a team there is none to show
+		defer crash.Recover()
+		if err := e.OpenTeamBoard(ctx, kind); err != nil {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			s.notice = oneLine(err.Error())
+			e.redrawActiveLocked()
+		}
+	}()
 	return true
 }
 

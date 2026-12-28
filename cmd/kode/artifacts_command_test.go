@@ -509,8 +509,8 @@ func TestArtifactsPlanViewerAsksForChangesAndAppliesThem(t *testing.T) {
 	if err2 != nil {
 		t.Fatal(err2)
 	}
-	if note != "changes requested on plan.md (kode reads it with your next message)" {
-		t.Fatalf("note = %q", note)
+	if note != "changes requested on plan.md" || *u.next != `Revise the plan "plan.md" as I asked and submit it again.` {
+		t.Fatalf("note = %q, and %q is sent", note, *u.next)
 	}
 	if got, _ := u.store.Get(m.ID); got.Status != artifact.StatusChangesRequested {
 		t.Fatalf("status = %s", got.Status)

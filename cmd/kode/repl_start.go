@@ -56,6 +56,7 @@ type repl struct {
 	ctxWarn        *contextWarning
 	pending        string // a message to send at once: from the command line, or of a command
 	lastEmptyCtrlC time.Time
+	noTeam         bool // the user wants no team for a message that speaks of a swarm
 }
 
 // newREPL opens the terminal and the input box on it.

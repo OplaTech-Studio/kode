@@ -737,7 +737,8 @@ func (v *artifactView) handleThread(ev inputEvent) {
 	}
 	v.pick = min(v.pick, len(th)-1)
 	c := th[v.pick]
-	confirm := false
+	// With an input method for Vietnamese the second d comes as a blank, backspaces and "đ".
+	confirm := v.confirm && (ev.kind == keyBackspace || ev.kind == keyText && ev.text == " ")
 	var err error
 	switch ev.kind {
 	case keyEscape, keyCtrlC, keyCtrlD:
@@ -755,7 +756,7 @@ func (v *artifactView) handleThread(ev inputEvent) {
 		case "e":
 			v.panel, v.editID = panelComment, c.ID
 			v.input.set(commentText(c.Body))
-		case "d":
+		case "d", "đ":
 			if v.confirm {
 				err = v.src.DeleteComment(c.ID)
 				v.notice = "comment deleted"

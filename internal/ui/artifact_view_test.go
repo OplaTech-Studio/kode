@@ -301,6 +301,31 @@ func TestArtifactViewJumpsBetweenThreadsAndEditsThem(t *testing.T) {
 	}
 }
 
+// The second d of an input method for Vietnamese is a blank, backspaces and "đ".
+func TestDeletingACommentWithAnInputMethodOn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		second []inputEvent
+		left   int
+	}{
+		"telex":             {[]inputEvent{text(" "), key(keyBackspace), key(keyBackspace), text("đ")}, 0},
+		"without the blank": {[]inputEvent{key(keyBackspace), text("đ")}, 0},
+		"another key":       {[]inputEvent{key(keyUp), text("đ")}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeArtifact("doc", samplePlan)
+			src.comments = []ArtifactComment{{ID: "a", Revision: 1, LineStart: 3, LineEnd: 3, Body: "why", Author: "user"}}
+			v := newTestView(t, src, false, 80, 30)
+			_, _ = keys(v, text("]"), key(keyEnter), text("d"))
+			_, _ = keys(v, tc.second...)
+			if got := len(src.snapshot()); got != tc.left {
+				t.Errorf("%d comments are left, want %d", got, tc.left)
+			}
+		})
+	}
+}
+
 func TestArtifactViewPlanDecisions(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -148,6 +148,21 @@ func TestTheBoardOpensDuringATurn(t *testing.T) {
 	}
 }
 
+// Without a team there is no board: the user stays where they are and hears why.
+func TestTheBoardStaysClosedWithoutATeam(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	r.mu.Lock()
+	r.failed = errors.New("there is no team in this session")
+	r.mu.Unlock()
+	r.typeKeys(t, "/swarm board\r")
+	r.waitText(t, "there is no team in this session")
+	r.waitText(t, "what kode said")
+	if r.queued() != 0 {
+		t.Errorf("%d lines wait, want none", r.queued())
+	}
+}
+
 func TestTheKeysOfTheBoard(t *testing.T) {
 	t.Parallel()
 	const tab, ctrlX = "\t", "\x18"

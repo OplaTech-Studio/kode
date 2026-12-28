@@ -74,7 +74,7 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 		return a.teamwork().board(ctx)
 	}
 	if crew == nil {
-		return ui.TeamBoard{}, errors.New("no team in this session · " + swarmUsage)
+		return ui.TeamBoard{}, errors.New("there is no team in this session · /swarm <goal> starts one")
 	}
 	s, err := crew.Snapshot(ctx)
 	if err != nil {

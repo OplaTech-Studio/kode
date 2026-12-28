@@ -321,7 +321,8 @@ func waitingComments(n int) string {
 
 // apply records a decision made in /artifacts, outside plan_submit: the
 // status, the mode for an approval, and a note the agent reads with the
-// next message. Comments that are sent are the next message.
+// next message. Comments that are sent, and changes that are requested, are the
+// next message.
 func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.ArtifactDecision) (string, error) {
 	var status artifact.Status
 	var note, shown string
@@ -346,6 +347,7 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 		status = artifact.StatusChangesRequested
 		note = fmt.Sprintf("The user requested changes to plan %q (revision %d): revise it with artifact_write and call plan_submit again.", m.Name, m.Revision)
 		shown = "changes requested on " + name
+		*u.next = fmt.Sprintf("Revise the plan %q as I asked and submit it again.", m.Name)
 	case ui.ArtifactSendComments:
 		*u.next = fmt.Sprintf("Address my comments on the artifact %q and write a new revision of it.", m.Name)
 		return "", nil
@@ -358,6 +360,9 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 	}
 	u.session.AddUserContext(ui.ContextBlock("artifact_decision", note))
 	u.active.saveBestEffort(ctx, u.app, u.session)
+	if *u.next != "" {
+		return shown, nil
+	}
 	return shown + " (kode reads it with your next message)", nil
 }
 
