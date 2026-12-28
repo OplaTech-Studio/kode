@@ -44,7 +44,7 @@ func TestCachesOfTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off")
-	for _, want := range []string{"npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "HOME=/home/u"} {
+	for _, want := range []string{"npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "HOME=/home/u"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("%s is missing in %q", want, env)
 		}
@@ -59,16 +59,13 @@ func TestCachesOfTheProject(t *testing.T) {
 	}
 }
 
-func TestGiveModuleHome(t *testing.T) {
-	t.Parallel()
-	const (
-		goRefused    = "go: x imports\n\tgithub.com/a/b: mkdir /home/u/go/pkg/mod/cache/download/github.com/a: permission denied"
-		goSum        = "verifying module: open /home/u/go/pkg/sumdb/sum.golang.org/latest: operation not permitted"
-		cargoRefused = "error: failed to open `/home/u/.cargo/registry/cache/index/x-1.crate`\n\nCaused by:\n  Permission denied (os error 13)"
-	)
+const toolchainSum = "go/pkg/mod/cache/download/golang.org/toolchain/@v/v0.0.1-go1.99.ziphash"
+
+// homeWithModules is a home directory in which tools have downloaded something before.
+func homeWithModules(t *testing.T) string {
+	t.Helper()
 	home := realTempDir(t)
-	const sum = "go/pkg/mod/cache/download/golang.org/toolchain/@v/v0.0.1-go1.99.ziphash"
-	for _, dir := range []string{"go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(sum)} {
+	for _, dir := range []string{".cache/ms-playwright/chromium-1", "Library/Caches/puppeteer/chrome/mac-1", ".cache/huggingface/hub/models--a--b", "go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(toolchainSum)} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -76,9 +73,33 @@ func TestGiveModuleHome(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".cargo", "config.toml"), []byte("[net]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, sum), []byte("h1:x"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{toolchainSum, ".cache/huggingface/token"} {
+		if err := os.WriteFile(filepath.Join(home, file), []byte("h1:x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	return home
+}
+
+func TestTokenOfTheUserIsNotLinked(t *testing.T) {
+	t.Parallel()
+	home, tmp := homeWithModules(t), realTempDir(t)
+	if !sandbox.GiveModuleHome("PermissionError at /home/u/.cache/huggingface/hub when downloading a/b", tmp, []string{"HOME=" + home}) {
+		t.Fatal("no cache for the project")
+	}
+	if entries, err := os.ReadDir(filepath.Join(tmp, "huggingface")); err != nil || len(entries) != 1 || entries[0].Name() != "hub" {
+		t.Errorf("the project got %v, %v", entries, err)
+	}
+}
+
+func TestGiveModuleHome(t *testing.T) {
+	t.Parallel()
+	const (
+		goRefused    = "go: x imports\n\tgithub.com/a/b: mkdir /home/u/go/pkg/mod/cache/download/github.com/a: permission denied"
+		goSum        = "verifying module: open /home/u/go/pkg/sumdb/sum.golang.org/latest: operation not permitted"
+		cargoRefused = "error: failed to open `/home/u/.cargo/registry/cache/index/x-1.crate`\n\nCaused by:\n  Permission denied (os error 13)"
+	)
+	home := homeWithModules(t)
 	const proxy = "/go/pkg/mod/cache/download,"
 	for name, tc := range map[string]struct {
 		output string
@@ -86,11 +107,18 @@ func TestGiveModuleHome(t *testing.T) {
 		want   []string // settings, where TMP and HOME stand for the directories
 		links  []string
 	}{
-		"go":     {output: goRefused, want: []string{"GOPATH=TMP/go", "GOMODCACHE=TMP/go/pkg/mod", "GOPROXY=file://HOME" + proxy + "https://proxy.golang.org,direct"}, links: []string{"go/bin", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", sum}},
+		"go":     {output: goRefused, want: []string{"GOPATH=TMP/go", "GOMODCACHE=TMP/go/pkg/mod", "GOPROXY=file://HOME" + proxy + "https://proxy.golang.org,direct"}, links: []string{"go/bin", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", toolchainSum}},
 		"go sum": {output: goSum, env: []string{"GOPROXY=https://corp.example"}, want: []string{"GOPROXY=file://HOME" + proxy + "https://corp.example"}},
 		"private modules": {output: goRefused, env: []string{"GOPRIVATE=corp.example/*"},
 			want: []string{"GONOPROXY=none", "GOPROXY=file://HOME" + proxy + "direct"}},
-		"cargo":              {output: cargoRefused, want: []string{"CARGO_HOME=TMP/cargo"}, links: []string{"cargo/config.toml"}},
+		"cargo": {output: cargoRefused, want: []string{"CARGO_HOME=TMP/cargo"}, links: []string{"cargo/config.toml"}},
+		"playwright": {output: "Error: EACCES: permission denied, mkdir '/home/u/.cache/ms-playwright/chromium-1'",
+			want: []string{"PLAYWRIGHT_BROWSERS_PATH=TMP/ms-playwright"}, links: []string{"ms-playwright/chromium-1"}},
+		"puppeteer": {output: "[Error: EPERM: operation not permitted, mkdir '/Users/u/Library/Caches/puppeteer/chrome']",
+			want: []string{"PUPPETEER_CACHE_DIR=TMP/puppeteer"}, links: []string{"puppeteer/chrome/mac-1"}},
+		"hugging face": {output: "OSError: PermissionError at /home/u/.cache/huggingface/hub when downloading a/b",
+			want: []string{"HF_HOME=TMP/huggingface"}, links: []string{"huggingface/hub/models--a--b"}},
+		"torch":              {output: "PermissionError: [Errno 13] Permission denied: '/home/u/.cache/torch'", want: []string{"TORCH_HOME=TMP/torch"}},
 		"a warning of go":    {output: "go: writing stat cache: open /home/u/go/pkg/mod/cache/download/x/@v/v0.info1.tmp: operation not permitted"},
 		"a failing test":     {output: "open /home/u/go/pkg/mod/x: no such file or directory\nFAIL"},
 		"a warning of cargo": {output: "warning: failed to write cache, path: /home/u/.cargo/registry/index/x, error: Permission denied (os error 13)"},

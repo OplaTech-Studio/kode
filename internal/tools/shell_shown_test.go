@@ -141,21 +141,27 @@ func TestAFileRewrittenByAnOwnCommandStaysKnown(t *testing.T) {
 func TestClosedPlacesAreExplained(t *testing.T) {
 	for _, tc := range []struct {
 		name, stderr, gap, want string
+		exit                    int
+		command                 string
 	}{
-		{"a sandbox in the sandbox", "sandbox-exec: sandbox_apply: Operation not permitted\n", "", "--disable-sandbox"},
-		{"the closed root of the project", "mkdir: cannot create directory 'dist2': Permission denied\n", "no mounts", "write_file first"},
-		{"an open root", "mkdir: cannot create directory 'src/x': Permission denied\n", "", ""},
-		{"another error", "main.go:3: undefined: x\n", "no mounts", ""},
+		{"a sandbox in the sandbox", "sandbox-exec: sandbox_apply: Operation not permitted\n", "", "--disable-sandbox", 1, "go version"},
+		{"LibreOffice", "", "", "python-docx", 1, "soffice --headless --convert-to pdf a.docx"},
+		{"LibreOffice that worked", "", "", "", 0, "soffice --version"},
+		{"the closed root behind a pipe", "npm error Error: EACCES: permission denied, mkdir 'ROOT/deps'\n", "no mounts", "write_file first", 0, "go version 2>&1 | tail"},
+		{"another directory behind a pipe", "npm error Error: EACCES: permission denied, mkdir 'ROOT/a/deps'\n", "no mounts", "", 0, "go version 2>&1 | tail"},
+		{"the closed root of the project", "mkdir: cannot create directory 'dist2': Permission denied\n", "no mounts", "write_file first", 1, "go version"},
+		{"an open root", "mkdir: cannot create directory 'src/x': Permission denied\n", "", "", 1, "go version"},
+		{"another error", "main.go:3: undefined: x\n", "no mounts", "", 1, "go version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
 			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 				o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock", Gap: func(context.Context) string { return tc.gap }}
 				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
-					return procgroup.Result{ExitCode: 1, Stderr: []byte(tc.stderr)}, nil
+					return procgroup.Result{ExitCode: tc.exit, Stderr: []byte(strings.ReplaceAll(tc.stderr, "ROOT", env.ws.WorktreeRoot))}, nil
 				}
 			})
-			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "go version"}))
+			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command}))
 			if err != nil || !strings.Contains(out.Content, tc.want) || tc.want == "" && strings.Contains(out.Content, "[") {
 				t.Errorf("%+v %v", out, err)
 			}

@@ -519,6 +519,23 @@ var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
 const closedRootNote = "[On this system your commands cannot create anything directly in the root of the project, only below the directories that are there. " +
 	"If that is why: make what is missing with write_file first, such as node_modules/.keep or an empty go.sum, and run the command again.]"
 
+// refusedInRoot reports whether output names a file directly in root that could not be
+// made. The exit code does not tell it when the command ends in "| tail".
+func refusedInRoot(output, root string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if _, name, ok := strings.Cut(line, root+"/"); ok && notAllowed.MatchString(line) && !strings.Contains(name, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// officeCommand starts LibreOffice, which ends or hangs without a word.
+var officeCommand = regexp.MustCompile(`\b(?:soffice|libreoffice|lowriter|localc|limpress)\b`)
+
+const officeNote = "[LibreOffice cannot start in the sandbox of your commands: it wants to write to /tmp and to open a socket. Do not try it again. " +
+	"Check the file with a library, such as python-docx, openpyxl or python-pptx, and tell the user that nobody has looked at its pages.]"
+
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
 func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string) CallOutput {
@@ -531,7 +548,9 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + moduleHomeNote
 	case gitRefused.MatchString(out.Content):
 		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
-	case out.IsError && gap != nil && notAllowed.MatchString(out.Content) && gap(ctx) != "":
+	case out.IsError && officeCommand.MatchString(command):
+		out.Content += "\n" + officeNote
+	case gap != nil && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot)) && gap(ctx) != "":
 		out.Content += "\n" + closedRootNote
 	}
 	return out

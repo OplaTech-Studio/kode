@@ -7,6 +7,7 @@ package config
 var HomeSecrets = []string{
 	".kode", ".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials",
 	".docker", ".kube", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc",
+	".cache/huggingface/token", ".cache/huggingface/stored_tokens",
 	".gem/credentials", ".m2/settings.xml", ".cargo/credentials", ".cargo/credentials.toml",
 	".terraform.d", ".vault-token", ".pgpass", ".my.cnf", ".azure",
 	".config/gh", ".config/op", ".config/gcloud",

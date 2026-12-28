@@ -24,6 +24,10 @@ var ownCaches = [][2]string{
 	{"DENO_DIR", "deno"},
 	{"UV_CACHE_DIR", "uv"},
 	{"UV_TOOL_DIR", "uv-tools"},
+	{"PIP_CACHE_DIR", "pip"},
+	{"MPLCONFIGDIR", "matplotlib"},
+	// Chrome ends at once when it finds no place for reports of its crashes.
+	{"BREAKPAD_DUMP_LOCATION", "chrome-crashes"},
 }
 
 // moduleHome is where a tool keeps the modules that it has downloaded. Reading the
@@ -52,6 +56,38 @@ var moduleHomes = []moduleHome{
 		},
 		use: func(_ []string, dir string) []string { return []string{"CARGO_HOME=" + dir} },
 	},
+	downloads("ms-playwright", "PLAYWRIGHT_BROWSERS_PATH", "."),
+	downloads("puppeteer", "PUPPETEER_CACHE_DIR", ".", "chrome", "chrome-headless-shell"),
+	downloads("huggingface", "HF_HOME", "hub"), // its other files hold the user's token
+	downloads("torch", "TORCH_HOME", "hub", "hub/checkpoints"),
+}
+
+// downloads is the cache of a tool that fetches browsers or models. The variable names
+// its directory, called name by default; what the user has in the directories in is found
+// in the new one too.
+func downloads(name, variable string, in ...string) moduleHome {
+	return moduleHome{
+		name:    name,
+		refused: regexp.MustCompile(`(?i)(?:permission ?(?:denied|error)|operation not permitted)[^\n]*/` + name + `\b`),
+		links: func(env []string) map[string][]string {
+			home, found := envValue(env, "HOME"), map[string][]string{}
+			places := []string{envValue(env, variable), filepath.Join(home, ".cache", name), filepath.Join(home, "Library", "Caches", name)}
+			for _, dir := range in {
+				for _, place := range places {
+					if place == "" {
+						continue
+					}
+					entries, _ := filepath.Glob(filepath.Join(place, dir, "*"))
+					found[dir] = append(found[dir], slices.DeleteFunc(entries, func(e string) bool {
+						rel, _ := filepath.Rel(place, e)
+						return slices.Contains(in, rel) // a directory of its own there
+					})...)
+				}
+			}
+			return found
+		},
+		use: func(_ []string, dir string) []string { return []string{variable + "=" + dir} },
+	}
 }
 
 // useGoModules takes the modules that the user has from their cache, which needs
