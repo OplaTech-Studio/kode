@@ -452,6 +452,9 @@ func (w *SharedWork) TakeSession(ctx context.Context, store *SessionStore, from 
 			m.ToolCalls[j].Arguments = mapJSONStrings(m.ToolCalls[j].Arguments, here)
 		}
 	}
+	for i := range s.Todos {
+		s.Todos[i].Content = here(s.Todos[i].Content)
+	}
 	res, err := store.Save(ctx, SaveSessionInput{
 		ID: NewUUIDv7(), CWD: cwd, WorktreeRoot: worktree, Name: s.Name, Prefix: agent.PrefixSnapshot{}, History: s.History, Todos: s.Todos,
 	})
