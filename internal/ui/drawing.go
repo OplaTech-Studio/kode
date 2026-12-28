@@ -88,6 +88,7 @@ type post struct {
 	top         int
 	at          *glyph
 	ascii, left bool
+	inner       bool // a junction between the corners
 	box         *box
 }
 
@@ -245,7 +246,7 @@ func (d *drawing) posts() []*post {
 			}
 			b := &box{}
 			for i, at := range tops {
-				all = append(all, &post{top: r, at: at, ascii: ascii, left: i == 0, box: b})
+				all = append(all, &post{top: r, at: at, ascii: ascii, left: i == 0, inner: i > 0 && i < len(tops)-1, box: b})
 			}
 			x = d.column(r, tops[len(tops)-1])
 		}
@@ -269,7 +270,7 @@ func topEdge(row []*glyph, ascii bool) []*glyph {
 		case ascii:
 		case e == endDown|endLeft:
 			return append(tops, c)
-		case e == endDown|endLeft|endRight:
+		case e&(endDown|endLeft|endRight) == endDown|endLeft|endRight: // also where a line comes in from above
 			tops = append(tops, c)
 		case e&endUp != 0 && e&endDown != 0, e == endDown|endRight:
 			return nil
@@ -300,6 +301,8 @@ func (d *drawing) trace(p *post) map[int]int {
 		for r := p.top + 1; r <= p.box.bottom; r++ {
 			if at := d.near(r, x, p, r == p.box.bottom); at >= 0 {
 				where[r] = at
+			} else if p.inner { // no column of a table, but where a line meets the frame
+				return map[int]int{p.top: x}
 			}
 		}
 		return where
@@ -333,7 +336,7 @@ func (d *drawing) trace(p *post) map[int]int {
 // the end of one when last is set; -1 when there is none.
 func (d *drawing) near(r, x int, p *post, last bool) int {
 	best, slip := -1, maxBorderSlip+1
-	if p.left {
+	if p.left || p.inner {
 		slip = maxBorderSlip/2 + 1
 	}
 	for at := max(d.settled[r]+1, x-slip+1); at < x+slip && at < len(d.rows[r]); at++ {

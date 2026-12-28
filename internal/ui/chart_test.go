@@ -8,9 +8,15 @@ import (
 
 func showChart(t *testing.T, src string, noColor bool, width int) string {
 	t.Helper()
+	return showBlock(t, "chart", src, noColor, width)
+}
+
+// showBlock is what an answer shows of a code block.
+func showBlock(t *testing.T, lang, src string, noColor bool, width int) string {
+	t.Helper()
 	var b bytes.Buffer
 	m := newMarkdownStream(&b, NewStyles(noColor), func() int { return width }, nil, nil)
-	if err := m.Write("```chart\n" + src + "\n```\n"); err != nil {
+	if err := m.Write("```" + lang + "\n" + src + "\n```\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Flush(); err != nil {

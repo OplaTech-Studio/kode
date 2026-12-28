@@ -1,0 +1,346 @@
+package ui
+
+import (
+	"cmp"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Models answer with Mermaid when they are asked for a diagram. kode draws the
+// kinds that a grid of characters can show: flowcharts and state diagrams here,
+// sequence diagrams in mermaid_sequence.go. All others stay as they were written.
+const mermaidLang = "mermaid"
+
+const (
+	maxMermaidLines = 400
+	maxFlowNodes    = 120
+	maxFlowEdges    = 240
+)
+
+var errMermaid = errors.New("no diagram that can be drawn")
+
+type flowShape uint8
+
+const (
+	flowBox flowShape = iota
+	flowRound
+	flowChoice // a decision
+	flowDot    // the start or the end of a state diagram
+)
+
+type flowNode struct {
+	id, text string
+	shape    flowShape
+	group    int // the subgraph, 0 for none
+
+	// The layout: size and place in cells. A bend is a place on the way of an
+	// edge over a layer, a label is one with the text of the edge.
+	lines       []string
+	bend, label bool
+	layer       int
+	along, over int // size along the layers, and over them
+	at, from    int // place over the layers, and along them
+}
+
+type flowEdge struct {
+	from, to   *flowNode
+	label      string
+	dashed     bool
+	head, tail bool // arrows at to, and at from
+	back       bool // it goes against the layers
+}
+
+type flow struct {
+	nodes  []*flowNode
+	edges  []*flowEdge
+	groups []string
+	across bool // from left to right
+}
+
+// drawMermaid returns the rows of the diagram, none wider than width.
+func drawMermaid(lines []string, st Styles, width int) ([]string, error) {
+	if len(lines) > maxMermaidLines {
+		return nil, errMermaid
+	}
+	var body []string
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "%%") {
+			body = append(body, line)
+		}
+	}
+	if len(body) < 2 {
+		return nil, errMermaid
+	}
+	kind, dir, _ := strings.Cut(strings.TrimRight(body[0], "; "), " ")
+	switch kind {
+	case "flowchart", "graph":
+		f, err := parseFlow(body[1:])
+		if err != nil {
+			return nil, err
+		}
+		dir = strings.TrimSpace(dir)
+		f.across = dir == "LR" || dir == "RL"
+		return f.draw(st, width)
+	case "stateDiagram", "stateDiagram-v2":
+		f, err := parseStates(body[1:])
+		if err != nil {
+			return nil, err
+		}
+		return f.draw(st, width)
+	case "sequenceDiagram":
+		s, err := parseSequence(body[1:])
+		if err != nil {
+			return nil, err
+		}
+		return s.draw(st, width)
+	case "pie":
+		return drawPie(body, st, width)
+	}
+	return nil, errMermaid
+}
+
+var pieSlice = regexp.MustCompile(`^"([^"]*)"\s*:\s*([\d.]+)$`)
+
+// drawPie shows a pie as bars, which are easier to compare.
+func drawPie(body []string, st Styles, width int) ([]string, error) {
+	c := &chart{}
+	for i, line := range body {
+		if m := pieSlice.FindStringSubmatch(line); m != nil {
+			if err := c.addRow(plainLabel(m[1]), m[2]); err != nil {
+				return nil, err
+			}
+		} else if _, title, ok := strings.Cut(line, "title "); ok {
+			c.title = plainLabel(title)
+		} else if i > 0 {
+			return nil, errMermaid
+		}
+	}
+	if len(c.labels) == 0 {
+		return nil, errMermaid
+	}
+	rows := c.barRows(st, width)
+	if c.title != "" {
+		rows = append([]string{c.title}, rows...)
+	}
+	return rows, nil
+}
+
+func (f *flow) node(id string) *flowNode {
+	if i := slices.IndexFunc(f.nodes, func(n *flowNode) bool { return n.id == id }); i >= 0 {
+		return f.nodes[i]
+	}
+	n := &flowNode{id: id, text: id}
+	f.nodes = append(f.nodes, n)
+	return n
+}
+
+var (
+	flowID = regexp.MustCompile(`^\s*([\pL\pN_][\pL\pN_.]*(?:-[\pL\pN_.]+)*)`)
+	// A link with its text behind it, and one with its text inside.
+	flowLink  = regexp.MustCompile(`^\s*(<)?(-{3,}|-{2,}[>ox]|={3,}|={2,}[>ox]|-\.+-[>ox]?)(?:\|([^|]*)\|)?`)
+	flowTexed = regexp.MustCompile(`^\s*(<)?(--|==|-\.)\s*([^-=.>\s].*?)\s*(-{2,}>|-{3,}|={2,}>|={3,}|\.+->?)`)
+	flowClass = regexp.MustCompile(`^:::[\w-]+`)
+	flowBreak = regexp.MustCompile(`(?i)<br\s*/?>|\\n`)
+	flowTag   = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+	// Lines that only change the looks.
+	flowLooks = regexp.MustCompile(`^(classDef|class|style|linkStyle|click|direction|accTitle|accDescr)\b`)
+	flowGroup = regexp.MustCompile(`^subgraph\s+(.*)$`)
+)
+
+// flowShapes are the brackets around the text of a node, the longer ones first.
+var flowShapes = []struct {
+	open, shut string
+	shape      flowShape
+}{
+	{"([", "])", flowRound}, {"((", "))", flowRound}, {"[[", "]]", flowBox}, {"[(", ")]", flowRound}, {"{{", "}}", flowChoice},
+	{"[/", "/]", flowBox}, {"[\\", "\\]", flowBox}, {"[", "]", flowBox}, {"(", ")", flowRound}, {"{", "}", flowChoice}, {">", "]", flowBox},
+}
+
+func parseFlow(lines []string) (*flow, error) {
+	f := &flow{}
+	var open []int // the subgraphs that the line is in
+	for _, line := range lines {
+		line = strings.TrimRight(line, "; ")
+		switch m := flowGroup.FindStringSubmatch(line); {
+		case flowLooks.MatchString(line):
+		case m != nil:
+			name := m[1]
+			if at := strings.IndexByte(name, '['); at >= 0 {
+				name = strings.TrimSuffix(name[at+1:], "]")
+			}
+			f.groups = append(f.groups, plainLabel(name))
+			open = append(open, len(f.groups))
+		case line == "end" && len(open) > 0:
+			open = open[:len(open)-1]
+		default:
+			group := 0
+			if len(open) > 0 {
+				group = open[len(open)-1]
+			}
+			if err := f.statement(line, group); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return f, f.check()
+}
+
+func (f *flow) check() error {
+	if len(f.nodes) == 0 || len(f.nodes) > maxFlowNodes || len(f.edges) > maxFlowEdges {
+		return errMermaid
+	}
+	return nil
+}
+
+// statement reads nodes and the links between them: A & B --> C -- yes --> D.
+func (f *flow) statement(line string, group int) error {
+	var before []*flowNode
+	var link flowEdge
+	for {
+		nodes, rest, err := f.nodeList(line, group)
+		if err != nil {
+			return err
+		}
+		for _, a := range before {
+			for _, b := range nodes {
+				e := link
+				e.from, e.to = a, b
+				f.edges = append(f.edges, &e)
+			}
+		}
+		if strings.TrimSpace(rest) == "" {
+			return nil
+		}
+		text, end := "", ""
+		m := flowLink.FindStringSubmatch(rest)
+		if m != nil {
+			text, end = m[3], m[2]
+		} else if m = flowTexed.FindStringSubmatch(rest); m != nil {
+			text, end = m[3], m[4]
+		} else {
+			return errMermaid
+		}
+		link = flowEdge{label: plainLabel(text), tail: m[1] != "", dashed: strings.Contains(m[0], "."), head: strings.HasSuffix(end, ">")}
+		if m[3] != "" && !strings.Contains(m[2]+end, ".") {
+			link.dashed = false // the dot was in the text
+		}
+		before, line = nodes, rest[len(m[0]):]
+	}
+}
+
+func (f *flow) nodeList(line string, group int) (nodes []*flowNode, rest string, err error) {
+	for {
+		m := flowID.FindStringSubmatch(line)
+		if m == nil {
+			return nil, "", errMermaid
+		}
+		n := f.node(m[1])
+		if n.group == 0 {
+			n.group = group
+		}
+		line = line[len(m[0]):]
+		for _, s := range flowShapes {
+			inner, ok := strings.CutPrefix(line, s.open)
+			if !ok {
+				continue
+			}
+			end := textEnd(inner, s.shut)
+			if end < 0 {
+				return nil, "", errMermaid
+			}
+			n.text, n.shape = plainLabel(inner[:end]), s.shape
+			line = inner[end+len(s.shut):]
+			break
+		}
+		line = strings.TrimPrefix(line, flowClass.FindString(line))
+		nodes = append(nodes, n)
+		next, ok := strings.CutPrefix(strings.TrimLeft(line, " "), "&")
+		if !ok {
+			return nodes, line, nil
+		}
+		line = next
+	}
+}
+
+// textEnd is where the text of a node ends: at its bracket, but not at one within quotes.
+func textEnd(s, shut string) int {
+	from := 0
+	if strings.HasPrefix(s, `"`) {
+		q := strings.IndexByte(s[1:], '"')
+		if q < 0 {
+			return -1
+		}
+		from = q + 2
+	}
+	at := strings.Index(s[from:], shut)
+	if at < 0 {
+		return -1
+	}
+	return from + at
+}
+
+// plainLabel is a label without its quotes and tags, a line break for each <br>.
+func plainLabel(s string) string {
+	s = strings.Trim(strings.TrimSpace(s), `"`)
+	s = flowTag.ReplaceAllString(flowBreak.ReplaceAllString(s, "\n"), "")
+	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`, "#quot;", `"`, "**", "", "`", "").Replace(s)
+	var out []string
+	for part := range strings.SplitSeq(s, "\n") {
+		out = append(out, TermSafe(strings.TrimSpace(part)))
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+var (
+	stateLink = regexp.MustCompile(`^(\[\*\]|[\pL\pN_.-]+?)\s*-->\s*(\[\*\]|[\pL\pN_.-]+)\s*(?::\s*(.*))?$`)
+	stateName = regexp.MustCompile(`^state\s+"([^"]*)"\s+as\s+([\pL\pN_.-]+)$`)
+	stateKind = regexp.MustCompile(`^state\s+([\pL\pN_.-]+)\s+<<(choice|fork|join)>>$`)
+	stateText = regexp.MustCompile(`^([\pL\pN_.-]+)\s*:\s*(.+)$`)
+	stateOpen = regexp.MustCompile(`^state\s+(?:"([^"]*)"\s+as\s+)?([\pL\pN_.-]+)\s*\{$`)
+)
+
+func parseStates(lines []string) (*flow, error) {
+	f := &flow{}
+	var open []int
+	state := func(id, end string) *flowNode {
+		group := 0
+		if len(open) > 0 {
+			group = open[len(open)-1]
+		}
+		if id == "[*]" { // each composite state has a start and an end of its own
+			n := f.node(end + string(rune('0'+group)))
+			n.text, n.shape, n.group = "●", flowDot, group
+			return n
+		}
+		n := f.node(id)
+		if n.shape == flowBox { // a new one
+			n.shape, n.text = flowRound, strings.ReplaceAll(id, "_", " ")
+		}
+		if n.group == 0 {
+			n.group = group
+		}
+		return n
+	}
+	for _, line := range lines {
+		line = strings.TrimRight(line, "; ")
+		if m := stateLink.FindStringSubmatch(line); m != nil {
+			f.edges = append(f.edges, &flowEdge{from: state(m[1], "start"), to: state(m[2], "end"), label: plainLabel(m[3]), head: true})
+		} else if m := stateName.FindStringSubmatch(line); m != nil {
+			state(m[2], "").text = plainLabel(m[1])
+		} else if m := stateKind.FindStringSubmatch(line); m != nil {
+			state(m[1], "").shape = flowChoice
+		} else if m := stateOpen.FindStringSubmatch(line); m != nil {
+			f.groups = append(f.groups, plainLabel(cmp.Or(m[1], m[2])))
+			open = append(open, len(f.groups))
+		} else if m := stateText.FindStringSubmatch(line); m != nil {
+			state(m[1], "").text = plainLabel(m[2])
+		} else if line == "}" && len(open) > 0 {
+			open = open[:len(open)-1]
+		} else if !flowLooks.MatchString(line) && !strings.HasPrefix(line, "note ") && line != "end note" && line != "--" {
+			return nil, errMermaid
+		}
+	}
+	return f, f.check()
+}

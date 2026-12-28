@@ -1,0 +1,164 @@
+package ui
+
+import (
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"github.com/rivo/uniseg"
+)
+
+func mermaid(t *testing.T, src string, width int) string {
+	t.Helper()
+	rows, err := drawMermaid(strings.Split(strings.TrimSpace(src), "\n"), NewStyles(true), width)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, src)
+	}
+	for _, row := range rows {
+		if w := uniseg.StringWidth(row); w > width {
+			t.Errorf("a row is %d wide, %d are to be had: %q", w, width, row)
+		}
+	}
+	return "\n" + strings.Join(rows, "\n")
+}
+
+func TestMermaidDrawings(t *testing.T) {
+	for _, tt := range []struct{ name, src, want string }{
+		{"flowchart", `
+flowchart TD
+    A[Start] --> B{Is it ok?}
+    B -- Yes --> C[Ship it]
+    B -->|No| D[Repair<br/>it]
+    C --> E([Done])
+    classDef x fill:#fff
+    D -.-> E;`, `
+        ┌───────┐
+        │ Start │
+        └───┬───┘
+            │
+            ▼
+      ╔═══════════╗
+      ║ Is it ok? ║
+      ╚═════╤═════╝
+         ╭──┴──╮
+         │     │
+        Yes    No
+         │     │
+         ▼     ▼
+┌─────────┐   ┌────────┐
+│ Ship it │   │ Repair │
+└────┬────┘   │   it   │
+     │        └───┬────┘
+     ╰────╮ ╭┄┄┄┄┄╯
+          ▼ ▼
+        ╭──────╮
+        │ Done │
+        ╰──────╯`},
+		{"from left to right", `
+graph LR
+    U[User] <--> G(Gateway)
+    G --> A & B["Service (b)"]`, `
+                        ┌───┐
+                      ╭►│ A │
+          ╭─────────╮ │ └───┘
+┌──────┐  │ Gateway ├─┤
+│ User │◄►│         │ │ ┌─────────────┐
+└──────┘  ╰─────────╯ ╰►│ Service (b) │
+                        └─────────────┘`},
+		{"sequence", `
+sequenceDiagram
+    participant U as User
+    U->>+API: GET /me
+    API-->>-U: 200 OK
+    API->>API: log it
+    Note over U,API: over HTTPS`, `
+┌──────┐          ┌─────┐
+│ User │          │ API │
+└───┬──┘          └──┬──┘
+    │                │
+    ├─── GET /me ───►│
+    │                │
+    │◄┄┄ 200 OK ┄┄┄┄┄┤
+    │                │
+    │                ├──╮ log it
+    │                ├◄─╯
+    │                │
+  ╭──────────────────╮
+  │    over HTTPS    │
+  ╰──────────────────╯
+    │                │`},
+		{"pie", `
+pie showData title Languages
+    "Go" : 75
+    "SQL" : 25`, `
+Languages
+ Go ████████████████████████████████████████████████████████████████████████ 75
+SQL ████████████████████████ 25`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mermaid(t, tt.src, 80)
+			if got != tt.want {
+				t.Errorf("got%s\nwant%s", got, tt.want)
+			}
+		})
+	}
+}
+
+// Whatever the links are, each line ends at something, each arrow points at a box and
+// each text is there.
+func TestFlowchartsOfAllShapesHold(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3, 4))
+	for range 400 {
+		var b strings.Builder
+		b.WriteString([]string{"flowchart TD", "graph LR"}[rnd.IntN(2)] + "\n")
+		n := 2 + rnd.IntN(9)
+		name := func(i int) string { return "node" + string(rune('A'+i)) }
+		for i := range n {
+			b.WriteString(name(i) + []string{"[box %]", "{choice %}", "(round %)"}[rnd.IntN(3)] + "\n")
+		}
+		for range 1 + rnd.IntN(n+3) {
+			from, to := rnd.IntN(n), rnd.IntN(n)
+			if from == to {
+				continue
+			}
+			b.WriteString(name(from) + []string{" --> ", " -.-> ", " -->|text| ", " --- "}[rnd.IntN(4)] + name(to) + "\n")
+		}
+		rows, err := drawMermaid(strings.Split(b.String(), "\n"), NewStyles(true), 400)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, b.String())
+		}
+		d := drawing{settled: make([]int, len(rows))}
+		for _, row := range rows {
+			if strings.HasPrefix(b.String(), "flowchart TD") {
+				row = strings.ReplaceAll(row, "text", " │  ") // a label stands on its line
+			}
+			d.rows = append(d.rows, glyphsOf(row))
+		}
+		if loose := d.looseEnds(); loose > 0 {
+			t.Fatalf("%d lines end in nothing\n%s\n%s", loose, b.String(), strings.Join(rows, "\n"))
+		}
+		all := strings.Join(rows, "\n")
+		if got := strings.Count(all, "box %") + strings.Count(all, "choice %") + strings.Count(all, "round %"); got != n {
+			t.Fatalf("%d of %d boxes\n%s\n%s", got, n, b.String(), all)
+		}
+	}
+}
+
+func TestMermaidThatStaysText(t *testing.T) {
+	for _, src := range []string{
+		"", "flowchart TD", "gantt\ntitle x\nsection y", "classDiagram\nA <|-- B", "flowchart TD\nA[open --> B", "flowchart TD\n--> B", "flowchart TD\nA ~~ B",
+		"sequenceDiagram\nhello", "sequenceDiagram\nparticipant A", "stateDiagram-v2\n[*] -> A", "pie\n\"a\" : x",
+		"flowchart TD\nS --> A[" + strings.Repeat("x", 20) + "] & B[" + strings.Repeat("y", 20) + "] & C[" + strings.Repeat("z", 20) + "] & D & E & F",
+	} {
+		if rows, err := drawMermaid(strings.Split(src, "\n"), NewStyles(true), 60); err == nil {
+			t.Errorf("%q was drawn:\n%s", src, strings.Join(rows, "\n"))
+		}
+	}
+	got := showBlock(t, "mermaid", "gantt\n    title Plan", false, 60)
+	if !strings.Contains(got, "title Plan") {
+		t.Errorf("a kind that is not drawn: %q", got)
+	}
+	if got := showBlock(t, "mermaid", "graph TD\nA --> B", false, 60); !strings.Contains(got, "│ A │") || strings.Contains(got, "-->") {
+		t.Errorf("a flowchart in an answer: %q", got)
+	}
+}

@@ -50,10 +50,8 @@ func (m *markdownStream) plots() bool { return m.links.imagesOn() || !m.styles.N
 
 func (m *markdownStream) drawPlot(p *plot) error {
 	rows, hint := m.plotRows(p)
-	for _, row := range rows {
-		if err := m.emitPrefixed(row); err != nil {
-			return err
-		}
+	if err := m.emitRows(rows); err != nil {
+		return err
 	}
 	return m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)
 }

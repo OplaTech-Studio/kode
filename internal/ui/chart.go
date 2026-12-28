@@ -217,12 +217,7 @@ func (m *markdownStream) drawChart(c *chart) error {
 		}
 		rows = append(rows, clipStyled(strings.Join(names, "   "), width))
 	}
-	for _, row := range rows {
-		if err := m.emitPrefixed(row); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.emitRows(rows)
 }
 
 func chartTint(st Styles, series int, s string) string {

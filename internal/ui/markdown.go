@@ -717,7 +717,7 @@ func (m *markdownStream) codeLine(line string) error {
 		line = line[1:]
 	}
 	line = strings.ReplaceAll(line, "\t", codeTabSpaces)
-	if (m.codeLang == plotLang || m.codeLang == chartLang) && len(m.drawing) < maxPlotLines {
+	if (m.codeLang == plotLang || m.codeLang == chartLang || m.codeLang == mermaidLang) && len(m.drawing) < maxPlotLines {
 		m.drawing = append(m.drawing, line)
 		return nil
 	}
@@ -741,6 +741,11 @@ func (m *markdownStream) flushDrawing() error {
 			return m.drawChart(c)
 		}
 	}
+	if m.codeLang == mermaidLang {
+		if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
+			return m.emitRows(rows)
+		}
+	}
 	if m.codeLang == plotLang && m.plots() {
 		if p, err := parsePlot(lines); err == nil {
 			return m.drawPlot(p)
@@ -748,6 +753,16 @@ func (m *markdownStream) flushDrawing() error {
 	}
 	for _, line := range straighten(lines) {
 		if err := m.emitCodeLine(line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// emitRows prints rows that are ready to be shown.
+func (m *markdownStream) emitRows(rows []string) error {
+	for _, row := range rows {
+		if err := m.emitCodeRow(row); err != nil {
 			return err
 		}
 	}
