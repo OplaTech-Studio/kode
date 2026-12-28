@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -407,10 +408,28 @@ func showsOf(output string, texts map[changeTarget][]byte) map[changeTarget]bool
 	return shown
 }
 
+// maxMatching is how many files the patterns of one command may stand for.
+const maxMatching = 200
+
+// matching puts the files in place of the names that are patterns.
+func (s *sharedFSState) matching(names []string) []string {
+	var files []string
+	for _, name := range names {
+		if !strings.ContainsAny(name, "*?[") {
+			files = append(files, name)
+			continue
+		}
+		pattern := strings.TrimPrefix(name, s.ws.WorktreeRoot+"/")
+		found, _ := fs.Glob(s.wsRoot.FS(), pattern) // none for the pattern of a grep and what is elsewhere
+		files = append(files, found[:min(len(found), maxMatching)]...)
+	}
+	return files
+}
+
 // shownFiles digests the workspace files whose text a command prints.
 func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size]byte {
 	sums := map[changeTarget][sha256.Size]byte{}
-	for _, name := range agent.ShownFiles(command) {
+	for _, name := range s.matching(agent.ShownFiles(command)) {
 		rel, key, denied := s.resolveWritableRelPath(name)
 		if denied != nil {
 			continue

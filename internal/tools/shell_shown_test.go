@@ -26,6 +26,10 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	}{
 		{name: "sed", command: "sed -n '1,3p' sub/a.go"},
 		{name: "cat after a cd", command: "cd sub && cat a.go && go version"},
+		{name: "a loop over a pattern", command: `for f in sub/a*.go; do echo "== $f"; cat -n "$f"; done`, prints: "== sub/a.go\n     1\tpackage a\n     2\t\n     3\tvar one = 1\n"},
+		{name: "a pattern", command: "cat sub/a*"},
+		{name: "a pattern with its whole path", command: "cat ROOT/sub/a*.go"},
+		{name: "a loop over the other file", command: `for f in sub/b*.go; do cat "$f"; done`, refused: true},
 		{name: "only counted", command: "grep -c one sub/a.go", refused: true},
 		{name: "changed meanwhile", command: "cat sub/a.go", changes: true, refused: true},
 		{name: "another file", command: "cat sub/b.go", refused: true},
@@ -59,7 +63,7 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 				}
 			})
 
-			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command}))
+			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": strings.ReplaceAll(tc.command, "ROOT", env.ws.WorktreeRoot)}))
 			if err != nil || out.IsError {
 				t.Fatalf("bash: %+v %v", out, err)
 			}
