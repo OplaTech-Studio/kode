@@ -97,14 +97,15 @@ func (h *teamHost) Check(ctx context.Context, spec team.MemberSpec) error {
 func (h *teamHost) needsGit(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.plain != nil {
+	if h.plain != nil && !h.app.hasHistory(ctx) {
 		return h.plain
 	}
 	note, err := h.app.gitForTeam(ctx)
 	if note != "" {
 		h.app.notice(note)
 	}
-	if err != nil && ctx.Err() == nil {
+	h.plain = nil
+	if errors.Is(err, errNotWanted) {
 		h.plain = err
 	}
 	return err
@@ -356,6 +357,12 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	case len(changes.files) == 0:
 		return "", errors.New("nothing is handed in yet: a member does that with task_complete")
 	}
+	if err := changes.checkPatch(); err != nil {
+		return "", err
+	}
+	if err := h.app.patchFits(ctx, changes.patch); err != nil {
+		return "", err
+	}
 	if asks {
 		names := make([]string, 0, maxNamedFiles+1)
 		for _, f := range changes.files[:min(len(changes.files), maxNamedFiles)] {
@@ -372,10 +379,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 			return "", errors.New("the user does not want it in the checkout now: ask what is wrong with it")
 		}
 	}
-	if err = changes.checkPatch(); err == nil {
-		err = h.app.applyPatch(ctx, changes.patch)
-	}
-	if err != nil {
+	if err := h.app.applyPatch(ctx, changes.patch); err != nil {
 		return "", err
 	}
 	h.mu.Lock()

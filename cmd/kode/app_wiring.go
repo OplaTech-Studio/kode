@@ -143,7 +143,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		SubdirRules:         subdirFn,
 		FileNotes:           a.factsOfFile,
 		ScreenNote:          screenNote,
-		InitRepo:            a.initRepo,
+		InitRepo:            a.repoForCommand,
 		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})

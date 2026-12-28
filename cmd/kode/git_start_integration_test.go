@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +78,109 @@ func TestAFolderBecomesARepositoryForATeam(t *testing.T) {
 				t.Errorf("a second team: %q, %v", again, err)
 			}
 		})
+	}
+}
+
+// The usual places of keys and passwords are in no commit, also deep in the folder.
+func TestTheFirstCommitHoldsNoKeys(t *testing.T) {
+	f := newPlainFolder(t)
+	secret := []string{"id_ecdsa", ".ssh/id_work", "ops/.aws/credentials", ".npmrc", ".netrc", "ops/credentials.json", "cert.p12", ".envrc", "ops/.docker/config.json"}
+	for _, file := range append([]string{"ops/run.md", "ops/.docker/Dockerfile"}, secret...) {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(f.dir, file)), 0o700), os.WriteFile(filepath.Join(f.dir, file), []byte("x"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.gitForTeam(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	held := strings.Fields(f.git("ls-files"))
+	if want := []string{"menu.md", "ops/.docker/Dockerfile", "ops/run.md"}; !slices.Equal(held, want) {
+		t.Errorf("the commit holds %q, want %q", held, want)
+	}
+	if left := f.git("status", "--short"); left != "" {
+		t.Errorf("git still offers\n%s", left)
+	}
+}
+
+// Whatever is half there becomes a repository all the same: an empty .git, as the
+// sandbox leaves one on Linux, and a user with an address and no name.
+func TestAHalfMadeRepositoryIsFinished(t *testing.T) {
+	f := newPlainFolder(t)
+	names := filepath.Join(t.TempDir(), "gitconfig")
+	if err := errors.Join(os.Mkdir(filepath.Join(f.dir, ".git"), 0o700), os.WriteFile(names, []byte("[user]\nemail = a@b.c\nuseConfigOnly = true\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", names)
+	if err := f.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if note, err := f.app.gitForTeam(t.Context()); note == "" || err != nil {
+		t.Fatalf("%q, %v", note, err)
+	}
+	if log := f.git("log", "--format=%s"); !strings.HasPrefix(log, "Start") {
+		t.Errorf("the history is %s", log)
+	}
+}
+
+// Two sessions that begin a team at the same moment make one repository.
+func TestTwoSessionsMakeOneRepository(t *testing.T) {
+	f := newPlainFolder(t)
+	other, err := newApp(cliOptions{HomeDir: f.app.Workspace.HomeDir, CWD: f.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	errs := make(chan error, 2)
+	for _, a := range []*app{f.app, other} {
+		if err := a.Authorizer.SetMode(agent.ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := a.gitForTeam(context.Background())
+			errs <- err
+		}()
+	}
+	if err := errors.Join(<-errs, <-errs); err != nil {
+		t.Fatal(err)
+	}
+	if log := f.git("log", "--format=%s"); strings.TrimSpace(log) != "Start" {
+		t.Errorf("the history is\n%s", log)
+	}
+}
+
+// A command's git init becomes a repository without keys, and none in the home
+// directory. Whoever said no to a team can still make one by hand.
+func TestARepositoryThatACommandWants(t *testing.T) {
+	f := newPlainFolder(t)
+	home := f.app.Workspace.UserHomeDir
+	f.app.Workspace.UserHomeDir = f.app.Workspace.WorktreeRoot
+	if err := f.app.repoForCommand(t.Context(), "main"); err == nil || !f.app.isPlainFolder() {
+		t.Fatalf("the home directory became a repository: %v", err)
+	}
+	f.app.Workspace.UserHomeDir = home
+
+	host := &teamHost{app: f.app}
+	f.app.confirmHere = answers(false)
+	if err := host.needsGit(t.Context()); !errors.Is(err, errNotWanted) {
+		t.Fatalf("after a no: %v", err)
+	}
+	f.app.confirmHere = nil // asked once
+	if err := host.needsGit(t.Context()); !errors.Is(err, errNotWanted) {
+		t.Fatalf("the second member: %v", err)
+	}
+	if err := f.app.repoForCommand(t.Context(), "main"); err != nil {
+		t.Fatal(err)
+	}
+	if status := f.git("status", "--short"); strings.Contains(status, ".env") || !strings.Contains(status, "menu.md") {
+		t.Errorf("git offers\n%s", status)
+	}
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", "mine")
+	if err := host.needsGit(t.Context()); err != nil {
+		t.Errorf("with a history: %v", err)
 	}
 }
 

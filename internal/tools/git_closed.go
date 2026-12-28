@@ -37,5 +37,5 @@ func (s *sharedFSState) explainGit(ctx context.Context, command, printed string)
 	if err := s.initRepo(ctx, made[1]); err != nil {
 		return "[Your commands cannot make a repository, and kode could not either: " + err.Error() + "]"
 	}
-	return "[Your commands cannot make a repository, so kode has made it: it is there now. Go on without git init.]"
+	return "[Your commands cannot make a repository, so kode has made it: it is there now, and .git/info/exclude keeps files with keys and passwords out of it. Go on without git init.]"
 }

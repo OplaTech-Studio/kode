@@ -44,7 +44,9 @@ func newTeamworkForTest(t *testing.T) *teamworkUI {
 	a.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
 	var out lockedTestBuf
 	a.activity = ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)
-	return newTeamworkUI(t.Context(), a, func(string) bool { return false })
+	tw := newTeamworkUI(t.Context(), a, func(string) bool { return false })
+	tw.repo = func(context.Context) (string, error) { return "", nil } // these tests run no git
+	return tw
 }
 
 func TestOnlyTheVerbsOfTeamworkAreNoGoals(t *testing.T) {

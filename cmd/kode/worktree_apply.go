@@ -25,8 +25,8 @@ func (a *app) applyPatch(ctx context.Context, patch []byte) error {
 		res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, append(append([]string{"apply", "--whitespace=nowarn"}, args...), "-"), patch)
 		return res.Stdout, err
 	}
-	if _, err := git("--check"); err != nil {
-		return fmt.Errorf("the changes do not fit the files of the checkout, which are as they were: %w", err)
+	if err := a.patchFits(ctx, patch); err != nil {
+		return err
 	}
 	// git writes one file after the other, and stops where it cannot.
 	var paths []string
@@ -259,4 +259,12 @@ func (a *app) untrackedAt(name string, tracked map[string]bool) string {
 		return p
 	}
 	return ""
+}
+
+// patchFits says why the checkout cannot take patch.
+func (a *app) patchFits(ctx context.Context, patch []byte) error {
+	if _, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"apply", "--whitespace=nowarn", "--check", "-"}, patch); err != nil {
+		return fmt.Errorf("the changes do not fit the files of the checkout, which are as they were: %w", err)
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -19,98 +20,183 @@ const (
 	maxNewRepoBytes = 200 << 20
 )
 
-// keptOutOfGit are the files that the first commit of a folder leaves out, and git from
-// then on where kode has made the repository: keys, passwords and litter.
-var keptOutOfGit = []string{".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".DS_Store"}
+// keptOutOfGit are the files and directories that the first commit of a folder leaves
+// out, and git from then on where kode has made the repository: keys, passwords and
+// litter.
+var keptOutOfGit = []string{
+	".env", ".env.*", ".envrc",
+	"*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
+	"id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+	".ssh", ".aws", ".azure", ".gnupg", ".kube", "**/.docker/config.json",
+	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".vault-token",
+	"credentials.json", "service-account*.json", "service_account*.json",
+	".DS_Store",
+}
 
-// errStaysPlain is why a folder stays without a repository.
-var errStaysPlain = errors.New("this folder has no git history")
+var (
+	// errStaysPlain is why a folder stays without a repository.
+	errStaysPlain = errors.New("this folder has no git history")
+	// errNotWanted is the answer of the user, who is not asked again.
+	errNotWanted = fmt.Errorf("%w, and the user wants none", errStaysPlain)
+)
 
 // gitForTeam makes the folder of the session a git repository with a first commit when
 // it is none. Everyone in a team works in a worktree of it, and people who write texts
 // or tables have none. The user is asked, but in auto mode. note says what was done, and
 // err why the members cannot change files here.
 func (a *app) gitForTeam(ctx context.Context) (note string, err error) {
-	plain := a.isPlainFolder()
-	if !plain {
-		if _, err := a.runGit(ctx, "rev-parse", "--verify", "--quiet", "HEAD"); err == nil {
-			return "", nil
-		}
+	if a.hasHistory(ctx) {
+		return "", nil
 	}
 	files, err := a.fitsNewRepo()
 	if err != nil {
 		return "", err
 	}
+	question, does, done := "Make the first commit of this folder?", "a first commit", "made the first commit of this repository"
+	if a.isPlainFolder() {
+		question, does, done = "Make this folder a git repository?", "git init, and a first commit", "made this folder a git repository with a first commit"
+	}
 	if !a.autoMode() {
 		if a.confirmHere == nil {
 			return "", errStaysPlain
 		}
-		ok, err := a.confirmHere(ctx, "A team needs git", "Make this folder a git repository?", []string{
-			fmt.Sprintf("git init, and a first commit of its %d %s", files, plural(files, "file", "files")),
+		ok, err := a.confirmHere(ctx, "A team needs git", question, []string{
+			fmt.Sprintf("%s of its %d %s", does, files, plural(files, "file", "files")),
 		}, "Each member works in a copy of its own, and the result comes back here. Nothing leaves this machine.")
 		if err != nil {
 			return "", err
 		}
 		if !ok {
-			return "", errStaysPlain
+			return "", errNotWanted
 		}
 	}
-	if plain {
+	made, err := a.startHistory(ctx)
+	if err != nil || !made {
+		return "", err
+	}
+	return done + ", so that everyone in the team has a copy to work in", nil
+}
+
+// startHistory makes the first commit, and the repository where there is none. made is
+// false when another session has done it in the meantime.
+func (a *app) startHistory(ctx context.Context) (made bool, err error) {
+	unlock, err := a.lockNewRepo()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if a.hasHistory(ctx) {
+		return false, nil
+	}
+	fresh := a.isPlainFolder()
+	if fresh {
 		if err := a.initRepo(ctx, ""); err != nil {
-			return "", fmt.Errorf("%w, and git init failed: %w", errStaysPlain, err)
+			return false, fmt.Errorf("%w, and git init failed: %w", errStaysPlain, err)
 		}
 	}
-	if err := a.firstCommit(ctx, plain); err != nil {
-		if plain {
+	if err := a.firstCommit(ctx); err != nil {
+		if fresh {
 			_ = a.WorkspaceRoot.RemoveAll(".git") // it was made just now, and holds nothing
 		}
-		return "", fmt.Errorf("%w, and its first commit failed: %w", errStaysPlain, err)
+		return false, fmt.Errorf("%w, and its first commit failed: %w", errStaysPlain, err)
 	}
-	return "made this folder a git repository with a first commit, so that everyone in the team has a copy to work in", nil
+	return true, nil
 }
 
-// isPlainFolder reports whether git knows nothing of the folder of the session.
+// hasHistory reports whether the folder is a repository with a commit.
+func (a *app) hasHistory(ctx context.Context) bool {
+	if a.isPlainFolder() {
+		return false
+	}
+	_, err := a.runGit(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil
+}
+
+// isPlainFolder reports whether git knows nothing of the folder of the session. An
+// empty .git is none: the sandbox puts one there on Linux.
 func (a *app) isPlainFolder() bool {
-	_, err := os.Lstat(filepath.Join(a.Workspace.WorktreeRoot, ".git"))
-	return err != nil
+	path := filepath.Join(a.Workspace.WorktreeRoot, ".git")
+	if _, err := os.Lstat(path); err != nil {
+		return true
+	}
+	held, err := os.ReadDir(path)
+	return err == nil && len(held) == 0
 }
 
-// firstCommit commits what is in the folder. fresh says that kode made the repository.
-func (a *app) firstCommit(ctx context.Context, fresh bool) error {
-	if fresh {
-		if err := errors.Join(a.WorkspaceRoot.MkdirAll(".git/info", 0o755), a.WorkspaceRoot.WriteFile(".git/info/exclude", []byte("# kode made this repository and keeps these out of it\n"+strings.Join(keptOutOfGit, "\n")+"\n"), 0o644)); err != nil {
-			return err
-		}
+// lockNewRepo keeps two sessions from making the same repository at a time.
+func (a *app) lockNewRepo() (unlock func(), err error) {
+	return config.LockFile(filepath.Join(a.Workspace.ProjectStateDir, "new-repository"))
+}
+
+// repoForCommand makes the repository that a command could not make in the sandbox.
+func (a *app) repoForCommand(ctx context.Context, branch string) error {
+	if err := a.mayBeRepo(); err != nil {
+		return err
 	}
+	unlock, err := a.lockNewRepo()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return a.initRepo(ctx, branch)
+}
+
+// initRepo makes the worktree a repository. Without a template it gets no hooks.
+func (a *app) initRepo(ctx context.Context, branch string) error {
+	args := []string{"init", "-q", "--template="}
+	if branch != "" {
+		args = append(args, "--initial-branch="+branch)
+	}
+	if _, err := a.runGit(ctx, args...); err != nil {
+		return err
+	}
+	return errors.Join(a.WorkspaceRoot.MkdirAll(".git/info", 0o755), a.WorkspaceRoot.WriteFile(".git/info/exclude",
+		[]byte("# kode made this repository and keeps these out of it\n"+strings.Join(keptOutOfGit, "\n")+"\n"), 0o644))
+}
+
+// firstCommit commits what is in the folder.
+func (a *app) firstCommit(ctx context.Context) error {
 	add := []string{"add", "-A", "--", "."}
 	for _, name := range keptOutOfGit {
-		add = append(add, ":(exclude,glob)**/"+name)
+		name = ":(exclude,glob)**/" + strings.TrimPrefix(name, "**/")
+		add = append(add, name, name+"/**")
 	}
 	if _, err := a.runGit(ctx, add...); err != nil {
 		return err
 	}
 	var as []string
-	if _, err := a.runGit(ctx, "config", "--get", "user.email"); err != nil { // whoever never used git has no name there
-		as = []string{"GIT_AUTHOR_NAME=kode", "GIT_AUTHOR_EMAIL=kode@localhost", "GIT_COMMITTER_NAME=kode", "GIT_COMMITTER_EMAIL=kode@localhost"}
+	for _, key := range []string{"user.name", "user.email"} { // whoever never used git has none
+		if set, err := a.runGit(ctx, "config", "--get", key); err != nil || strings.TrimSpace(set) == "" {
+			as = []string{"GIT_AUTHOR_NAME=kode", "GIT_AUTHOR_EMAIL=kode@localhost", "GIT_COMMITTER_NAME=kode", "GIT_COMMITTER_EMAIL=kode@localhost"}
+		}
 	}
 	_, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Start"}, nil, as...)
 	return err
 }
 
-// fitsNewRepo counts the files of the folder, or says why kode does not make it a
-// repository: the home directory and one with everything in it are no project.
+// mayBeRepo says why the folder is no project: a repository in the home directory would
+// have everything of the user in it.
+func (a *app) mayBeRepo() error {
+	if ws := a.Workspace; ws.WorktreeRoot == string(filepath.Separator) || ws.WorktreeRoot == ws.UserHomeDir {
+		return fmt.Errorf("%w, and the home directory should not become one: start kode in the folder of the work", errStaysPlain)
+	}
+	return nil
+}
+
+// fitsNewRepo counts the files of the folder, or says why kode does not commit them.
 func (a *app) fitsNewRepo() (files int, err error) {
-	ws := a.Workspace
-	if ws.WorktreeRoot == string(filepath.Separator) || ws.WorktreeRoot == ws.UserHomeDir {
-		return 0, fmt.Errorf("%w, and the home directory should not become one: start kode in the folder of the work", errStaysPlain)
+	if err := a.mayBeRepo(); err != nil {
+		return 0, err
 	}
 	var size int64
 	err = fs.WalkDir(a.WorkspaceRoot.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case d.Name() == ".git" && path == ".git":
+		case path == ".git" && d.IsDir():
 			return fs.SkipDir
+		case path == ".git":
+			return nil
 		case d.Name() == ".git":
 			return fmt.Errorf("%w, and %s in it is one of its own", errStaysPlain, ui.TermSafe(filepath.Dir(path)))
 		case !d.Type().IsRegular():
