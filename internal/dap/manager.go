@@ -317,31 +317,12 @@ func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, 
 		return *denied, nil
 	}
 
-	expr := strings.TrimSpace(req.Expr)
-	if expr == "" {
-		return errorOutput("debug_eval: expr is required"), nil
-	}
-	if strings.ContainsRune(expr, 0) || strings.ContainsAny(expr, "\r\n") {
-		return errorOutput("debug_eval: expr must be a single line without NUL bytes"), nil
-	}
-	if len(expr) > maxEvalExprBytes {
-		return errorOutput(fmt.Sprintf("debug_eval: expr exceeds %d bytes", maxEvalExprBytes)), nil
-	}
-	frameIdx := 0
-	if req.Frame != nil {
-		if *req.Frame < 0 || *req.Frame >= maxStackFramesShown {
-			return errorOutput(fmt.Sprintf("debug_eval: frame must be between 0 and %d", maxStackFramesShown-1)), nil
-		}
-		frameIdx = *req.Frame
+	expr, frameIdx, refusal := parseEvalRequest(req)
+	if refusal != "" {
+		return errorOutput(refusal), nil
 	}
 
-	m.mu.Lock()
-	var loc string
-	if m.session != nil && m.session.pauseState.Paused {
-		loc = m.session.pauseState.Location
-	}
-	m.mu.Unlock()
-
+	loc := m.pausedEvalLocation()
 	authOut, authErr := m.authorizeEvalExpr(ctx, "debug_eval", expr, isPureInspectionExpr(expr), req.Frame, loc)
 	if authErr != nil {
 		return tools.CallOutput{}, authErr
@@ -391,38 +372,83 @@ func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, 
 	var body strings.Builder
 	frameLoc := m.displayFrameLocation(targetFrame)
 	_, _ = fmt.Fprintf(&body, "frame #%d (%s at %s)\n", frameIdx, truncateRunes(targetFrame.Name, maxFrameNameRunes), frameLoc)
-	if strings.TrimSpace(evalRes.Type) != "" {
-		_, _ = fmt.Fprintf(&body, "%s (%s) = %s",
-			truncateRunes(expr, 160),
-			truncateRunes(evalRes.Type, maxVarTypeRunes),
-			truncateRunes(evalRes.Result, maxEvalResultRunes),
-		)
-	} else {
-		_, _ = fmt.Fprintf(&body, "%s = %s",
-			truncateRunes(expr, 160),
-			truncateRunes(evalRes.Result, maxEvalResultRunes),
-		)
-	}
-
+	writeEvalResult(&body, expr, evalRes)
 	if evalRes.VariablesReference > 0 {
-		childCtx, cancelChild := context.WithTimeout(ctx, m.callWait)
-		children, cErr := sess.client.Variables(childCtx, evalRes.VariablesReference, maxEvalChildVars+1)
-		cancelChild()
-		if cErr == nil && len(children) > 0 {
-			shown := children[:min(len(children), maxEvalChildVars)]
-			for _, ch := range shown {
-				_, _ = fmt.Fprintf(&body, "\n  %s", formatOneVariable(ch))
-			}
-			if len(children) > len(shown) {
-				_, _ = fmt.Fprintf(&body, "\n  ... (%d more fields omitted)", len(children)-len(shown))
-			}
-		}
+		appendEvalChildren(&body, m.evalVariables(ctx, sess, evalRes.VariablesReference))
 	}
 
 	return tools.CallOutput{
 		Content: wrapUntrustedDebuggerOutput("debug_eval", body.String()),
 		Summary: fmt.Sprintf("frame #%d", frameIdx),
 	}, nil
+}
+
+func parseEvalRequest(req EvalRequest) (string, int, string) {
+	expr := strings.TrimSpace(req.Expr)
+	if expr == "" {
+		return "", 0, "debug_eval: expr is required"
+	}
+	if strings.ContainsRune(expr, 0) || strings.ContainsAny(expr, "\r\n") {
+		return "", 0, "debug_eval: expr must be a single line without NUL bytes"
+	}
+	if len(expr) > maxEvalExprBytes {
+		return "", 0, fmt.Sprintf("debug_eval: expr exceeds %d bytes", maxEvalExprBytes)
+	}
+	frameIdx := 0
+	if req.Frame != nil {
+		if *req.Frame < 0 || *req.Frame >= maxStackFramesShown {
+			return "", 0, fmt.Sprintf("debug_eval: frame must be between 0 and %d", maxStackFramesShown-1)
+		}
+		frameIdx = *req.Frame
+	}
+	return expr, frameIdx, ""
+}
+
+func (m *Manager) pausedEvalLocation() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != nil && m.session.pauseState.Paused {
+		return m.session.pauseState.Location
+	}
+	return ""
+}
+
+func writeEvalResult(body *strings.Builder, expr string, res EvaluateResult) {
+	if strings.TrimSpace(res.Type) != "" {
+		_, _ = fmt.Fprintf(body, "%s (%s) = %s",
+			truncateRunes(expr, 160),
+			truncateRunes(res.Type, maxVarTypeRunes),
+			truncateRunes(res.Result, maxEvalResultRunes),
+		)
+		return
+	}
+	_, _ = fmt.Fprintf(body, "%s = %s",
+		truncateRunes(expr, 160),
+		truncateRunes(res.Result, maxEvalResultRunes),
+	)
+}
+
+func (m *Manager) evalVariables(ctx context.Context, sess *activeSession, ref int) []Variable {
+	childCtx, cancel := context.WithTimeout(ctx, m.callWait)
+	defer cancel()
+	children, err := sess.client.Variables(childCtx, ref, maxEvalChildVars+1)
+	if err != nil {
+		return nil
+	}
+	return children
+}
+
+func appendEvalChildren(body *strings.Builder, children []Variable) {
+	if len(children) == 0 {
+		return
+	}
+	shown := children[:min(len(children), maxEvalChildVars)]
+	for _, ch := range shown {
+		_, _ = fmt.Fprintf(body, "\n  %s", formatOneVariable(ch))
+	}
+	if len(children) > len(shown) {
+		_, _ = fmt.Fprintf(body, "\n  ... (%d more fields omitted)", len(children)-len(shown))
+	}
 }
 
 // Reset stops any active debug session and clears queued breakpoints (for /clear).

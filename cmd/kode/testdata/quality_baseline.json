@@ -322,13 +322,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/dap:Manager.Eval",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:TestDAPFullSessionLifecycleBreakpointsSteppingEvalAndPauseUI",
       "value": 32,
       "reason": "existing debt when the quality gates were added",
