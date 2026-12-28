@@ -267,6 +267,49 @@ func TestTheCheckOfAGoalAsksForTheNetworkOnce(t *testing.T) {
 	}
 }
 
+// A check may fail for something that is no part of the goal. The model can say so, and
+// is believed once it has shown it; without that way out it bent the code until the
+// check passed.
+func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
+	t.Parallel()
+	home, repo := t.TempDir(), t.TempDir()
+	writeTestProviderConfig(t, home, "http://127.0.0.1:1/v1")
+	a, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	code := 1
+	a.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+	a.commandRunner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+		return procgroup.Result{ExitCode: code, Stdout: []byte("mkdir ~/.shop: operation not permitted\n")}, nil
+	}
+	if err := a.attachTools(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	g := &goalLoop{app: a, goal: "g", check: "make check", say: func(string) { /* nobody listens */ },
+		interrupt: func(ctx context.Context) (context.Context, func()) { return ctx, func() { /* nobody presses it */ } }}
+	const claim = "Done.\n\n**GOAL NOT REACHED: the home directory is closed**"
+	for i, tc := range []struct {
+		answer     string
+		code       int
+		over, next string
+	}{
+		{"Done.", 1, "", "Go on."},
+		{claim, 1, "", "Show it"},
+		{"It can pass after all.", 1, "", "Go on."},
+		{claim, 1, "", "Show it"},
+		{claim, 1, "not reached: the home directory is closed", ""},
+		{claim, 0, "reached", ""},
+	} {
+		code = tc.code
+		over, next := g.look(t.Context(), agent.TurnOutcome{FinalMessage: llm.Message{Content: tc.answer}})
+		if over != tc.over || !strings.Contains(next, tc.next) || (next == "") != (tc.next == "") {
+			t.Errorf("answer %d: over %q, next %q", i+1, over, next)
+		}
+	}
+}
+
 // waitsForTheBackground checks a goal of a, in which a command runs beside the
 // conversation: its turn counts, and what ends wakes it however often it has. A
 // server has no end, so the goal goes on by itself after a while.

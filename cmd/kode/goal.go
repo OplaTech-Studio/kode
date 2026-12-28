@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,7 +51,7 @@ type goalLoop struct {
 	sessionID   string
 	turns, most int
 	usd, spent  float64   // the limit, and what the session had cost before
-	asked       bool      // the model was asked to go through the goal
+	asked       bool      // the model was asked to go through the goal, or to show why the check cannot pass
 	network     string    // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
 	last        string    // how the turn before ended
@@ -155,7 +156,8 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	line := "kode goes on until the model has shown that it holds"
 	if g.check != "" {
 		how = "kode runs this command after each of your turns, in the sandbox, and the work is over when it passes: " + g.check +
-			"\nMake it pass by doing the work, never by changing what it checks"
+			"\nMake it pass by doing the work, never by changing what it checks. What fails in it for a reason outside the goal, such as a place that your sandbox closes, is not yours to repair: " +
+			"change neither code nor tests for that, and once all else is done end your answer with the line " + goalNotReached + ": and that reason"
 		line = "kode goes on until this passes: " + ui.TermSafe(g.check)
 	}
 	asks := ""
@@ -322,7 +324,33 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	if output = strings.TrimSpace(output); output != "" {
 		printed = "What it printed last:\n\n" + textutil.TailUTF8(output, goalOutputBytes)
 	}
-	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. Go on. %s", g.check, code, printed)
+	goOn := "Go on."
+	if why := saysNotReached(lastLine(outcome.FinalMessage.Content)); why == "" {
+		g.asked = false
+	} else if g.asked {
+		return "not reached: " + why, ""
+	} else {
+		g.asked = true
+		goOn = "You say that this is no fault of the work. Show it: run something that tells it from what you have changed, and go through the rest of the goal once more. " +
+			"Then end with the same line, or go on if it can pass after all."
+	}
+	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. %s %s", g.check, code, goOn, printed)
+}
+
+// lastLine is the last line of an answer, without its Markdown.
+func lastLine(answer string) string {
+	answer = strings.TrimSpace(answer)
+	return strings.Trim(answer[strings.LastIndexByte(answer, '\n')+1:], "*_`# ")
+}
+
+// saysNotReached is what keeps the goal from being reached when line says that it is
+// not, or "".
+func saysNotReached(line string) string {
+	why, says := strings.CutPrefix(line, goalNotReached)
+	if !says {
+		return ""
+	}
+	return cmp.Or(ui.TermSafe(ui.ClipOneLine(strings.TrimLeft(why, " :-"), 200)), "the model does not say why")
 }
 
 // runCheck runs the check without network, and with it once that was allowed: on macOS
@@ -350,12 +378,10 @@ func (g *goalLoop) runCheck(ctx context.Context) (code int, output string, err e
 }
 
 func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
-	answer = strings.TrimSpace(answer)
-	last := answer[strings.LastIndexByte(answer, '\n')+1:]
-	last = strings.Trim(last, "*_`# ")
-	switch {
-	case g.asked && strings.HasPrefix(last, goalNotReached):
-		return "not reached: " + ui.TermSafe(ui.ClipOneLine(strings.TrimLeft(strings.TrimPrefix(last, goalNotReached), " :-"), 200)), ""
+	last := lastLine(answer)
+	switch why := saysNotReached(last); {
+	case g.asked && why != "":
+		return "not reached: " + why, ""
 	case g.asked && strings.HasPrefix(last, goalReached):
 		return "reached, as the model has shown", ""
 	}
