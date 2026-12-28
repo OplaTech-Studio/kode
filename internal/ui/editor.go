@@ -117,7 +117,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "esc", Does: "stop the running turn, close the command menu, or leave bash mode"},
 	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
-	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers"},
+	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers; a click on a line that names the key opens what it stands for"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
 	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (/help artifacts)"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
@@ -525,7 +525,7 @@ func (e *Editor) SetFullscreen(ctx context.Context, on bool) error {
 		return nil
 	}
 	e.screen.setOnResize(e.resized)
-	e.screen.setOnDockPress(e.dockPressed)
+	e.screen.setOnPress(e.dockPressed, e.openFold)
 	if err := e.screen.enter(); err != nil {
 		return err
 	}

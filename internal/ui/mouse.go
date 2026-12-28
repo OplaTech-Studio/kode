@@ -15,6 +15,7 @@ const maxMouseSeqBytes = 32
 type mouseEvent struct {
 	wheel                int
 	press, drag, release bool
+	move                 bool // without a button
 	x, y                 int
 }
 
@@ -43,6 +44,8 @@ func mouseFromButton(b, x, y int, release bool) mouseEvent {
 	switch {
 	case btn == motion:
 		m.drag = true
+	case btn == motion|3:
+		m.move = true
 	case btn&motion != 0:
 	case btn == wheel:
 		m.wheel = -1

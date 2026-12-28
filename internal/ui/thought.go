@@ -14,7 +14,7 @@ const maxThoughts = 16
 // foldedThought collects what the model thinks before it answers. In a session
 // only a line saying how long it took is printed, and ctrl+o shows the text.
 type foldedThought struct {
-	keep  func(text string) // nil prints the thinking as it comes
+	keep  func(text string) (link string) // nil prints the thinking as it comes
 	text  strings.Builder
 	since time.Time
 }
@@ -33,25 +33,30 @@ func (s *StreamSession) closeThought() error {
 	if t.text.Len() == 0 {
 		return nil
 	}
-	t.keep(t.text.String())
+	link := t.keep(t.text.String())
 	t.text.Reset()
 	took := time.Since(t.since)
 	if took < time.Second {
 		return nil
 	}
 	s.wroteAnything, s.endedNewline, s.afterThought = true, true, true
-	_, err := io.WriteString(s.out, s.styles.Dim("  thought for "+formatDuration(took)+" (ctrl+o to show)")+"\n")
+	line := s.styles.Dim("thought for " + formatDuration(took) + " (ctrl+o to show)")
+	if s.folded != nil {
+		line = s.folded(line, link)
+	}
+	_, err := io.WriteString(s.out, "  "+line+"\n")
 	return err
 }
 
-// keepThought remembers a passage of thinking for ctrl+o.
-func (a *Activity) keepThought(text string) {
+// keepThought remembers a passage of thinking for ctrl+o, and for a click on link.
+func (a *Activity) keepThought(text string) (link string) {
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
 	a.thoughts = append(a.thoughts, text)
 	if n := len(a.thoughts) - maxThoughts; n > 0 {
 		a.thoughts = slices.Delete(a.thoughts, 0, n)
 	}
+	return a.folds.add(text)
 }
 
 // Fold returns what a session prints in place of text, which ctrl+o shows.

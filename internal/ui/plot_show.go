@@ -99,20 +99,27 @@ func (s *Screen) keepPlot(p *shownPlot) {
 
 // grabPlotLocked begins to turn the plot at p, if there is one.
 func (s *Screen) grabPlotLocked(p selPoint, x, y int) bool {
-	line := s.vt.lines[p.line-s.vt.dropped].cells
-	if p.col >= len(line) || !strings.HasPrefix(line[p.col].ch, imageCell) {
-		return false
-	}
-	number := line[p.col].st.fg &^ colorRGB
 	s.plotMu.Lock()
 	defer s.plotMu.Unlock()
+	shown := s.plotOf(s.cellLocked(p))
+	if shown == nil {
+		return false
+	}
+	s.turning, s.turnX, s.turnY = shown, x, y
+	return true
+}
+
+// plotOf is the plot that a cell shows a part of. The caller holds plotMu.
+func (s *Screen) plotOf(c cell) *shownPlot {
+	if !strings.HasPrefix(c.ch, imageCell) {
+		return nil
+	}
 	for _, shown := range s.plots {
-		if shown.number == number {
-			s.turning, s.turnX, s.turnY = shown, x, y
-			return true
+		if shown.number == c.st.fg&^colorRGB {
+			return shown
 		}
 	}
-	return false
+	return nil
 }
 
 // turnPlot turns the plot under the mouse to follow it; done draws it as fine

@@ -1063,7 +1063,7 @@ func TestParseMouseReports(t *testing.T) {
 		{"0;1000;2000", 'M', mouseEvent{press: true, x: 1000, y: 2000}, true},
 		{"0;3;4", 'm', mouseEvent{release: true, x: 3, y: 4}, true}, // release
 		{"32;3;4", 'M', mouseEvent{drag: true, x: 3, y: 4}, true},   // motion with the left button
-		{"35;3;4", 'M', mouseEvent{x: 3, y: 4}, true},               // motion with no button
+		{"35;3;4", 'M', mouseEvent{move: true, x: 3, y: 4}, true},   // motion with no button
 		{"1;3;4", 'M', mouseEvent{x: 3, y: 4}, true},                // middle button
 		{"66;3;4", 'M', mouseEvent{x: 3, y: 4}, true},               // horizontal wheel
 		{"0;3", 'M', mouseEvent{}, false},

@@ -56,6 +56,18 @@ func (s *Screen) SetClipboard(fn func(text string) error) {
 	s.copyText = fn
 }
 
+// cellLocked is what stands at p.
+func (s *Screen) cellLocked(p selPoint) cell {
+	line := p.line - s.vt.dropped
+	if line < 0 || line >= len(s.vt.lines) {
+		return cell{}
+	}
+	if cells := s.vt.appendCells(nil, line); p.col < len(cells) {
+		return cells[p.col]
+	}
+	return cell{}
+}
+
 // pointAtLocked is the conversation cell under the 1-based screen position
 // x, y; ok is false outside the conversation rows.
 func (s *Screen) pointAtLocked(x, y int) (selPoint, bool) {
@@ -162,11 +174,17 @@ func (s *Screen) release() {
 		return
 	}
 	s.sel.held = false
-	text := ""
+	text, link := "", ""
 	if s.sel.shown {
 		text = s.selectedTextLocked()
+	} else if at := s.cellLocked(s.sel.anchor); isFold(s.vt.links[at.link]) {
+		link = s.vt.links[at.link]
 	}
+	open := s.onFold
 	s.mu.Unlock()
+	if link != "" && open != nil {
+		open(link)
+	}
 	if text != "" {
 		go s.copy(text)
 	}

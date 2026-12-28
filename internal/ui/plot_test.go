@@ -203,6 +203,19 @@ func TestADragTurnsAPlot(t *testing.T) {
 	if selected {
 		t.Error("the drag selected text")
 	}
+	// It still turns when much was said after it and the user has scrolled back.
+	writeLines(r.scr, 1, 3000)
+	r.scr.scrollToTop()
+	before := len(all())
+	r.scr.mouse(mouseEvent{press: true, x: x, y: y})
+	r.scr.mouse(mouseEvent{drag: true, x: x + 3, y: y})
+	r.scr.mouse(mouseEvent{release: true, x: x + 3, y: y})
+	for end := time.Now().Add(20 * time.Second); len(all()) == before || !idle(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("an old plot does not turn any more")
+		}
+	}
+	got = all()
 	// The same plot printed again, as after a resize, stays as it was turned.
 	n := len(got)
 	streamImages(out, wavePlot, 0)

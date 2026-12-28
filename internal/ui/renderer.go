@@ -34,7 +34,7 @@ type Renderer struct {
 	onStreamOutput func()
 	// keepThought takes the thinking a session shows only on ctrl+o; set by
 	// NewActivity.
-	keepThought func(text string)
+	keepThought func(text string) (link string)
 }
 
 // rowCounter counts the line breaks written through it. It also notes
@@ -1151,7 +1151,7 @@ func (r *Renderer) BeginStream() *StreamSession {
 	if r.interactive {
 		s.md = newMarkdownStream(out, r.styles, r.widthFn, r.links, nil)
 		s.md.onImageRows = r.rows.add
-		s.thought.keep = r.keepThought
+		s.thought.keep, s.folded = r.keepThought, r.folded
 	}
 	return s
 }
@@ -1175,6 +1175,7 @@ func (h *firstWriteHook) Write(p []byte) (int, error) {
 // Vietnamese and other multi-byte characters never degrade into U+FFFD.
 type StreamSession struct {
 	out           io.Writer
+	folded        func(line, link string) string // set with thought.keep
 	styles        Styles
 	pet           *Pet
 	md            *markdownStream

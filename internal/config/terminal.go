@@ -87,6 +87,21 @@ func terminalImageCells(lookup func(string) (string, bool)) bool {
 	return program != "WezTerm" && terminalImages(lookup) == "kitty"
 }
 
+// TerminalPointers reports whether the terminal shows another mouse pointer when it is
+// asked to (OSC 22 with the names of CSS).
+func TerminalPointers() bool {
+	return terminalPointers(os.LookupEnv)
+}
+
+func terminalPointers(lookup func(string) (string, bool)) bool {
+	if _, inTmux := lookup("TMUX"); inTmux {
+		return false
+	}
+	program, _ := lookup("TERM_PROGRAM")
+	term, _ := lookup("TERM")
+	return program == "ghostty" || strings.Contains(term, "ghostty") || strings.Contains(term, "kitty")
+}
+
 // TerminalNotices reports whether the terminal turns OSC 9 into a notification of
 // the system, and whether it shows the progress of OSC 9;4 in its tab or window. A
 // terminal that knows only the first would show the numbers of the second as text.

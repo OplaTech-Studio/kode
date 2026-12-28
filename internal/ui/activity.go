@@ -81,6 +81,7 @@ type Activity struct {
 	printed  string // what ctrl+o or ctrl+t printed last in this turn
 	runs     []*subRun
 	thoughts []string
+	folds    foldStore
 	turn     turnNote
 	// agentsChanged tells the input box that a sub-agent started or ended.
 	agentsChanged func()
@@ -391,8 +392,9 @@ func (a *Activity) outputRows(c ToolCall) string {
 		b.WriteString(toolResultPad + a.r.styles.Dim(ellipsize(text, max(4, a.r.cols()-1-toolResultCols))) + "\n")
 	}
 	if more := len(lines) - shownOutputLines; more > 0 {
-		a.keepThought(toolHead(c.Agent, c.Label) + "\n" + c.Printed)
-		row("… " + countOf(more, "line", "lines") + " before (ctrl+o to show)")
+		link := a.keepThought(toolHead(c.Agent, c.Label) + "\n" + c.Printed)
+		text := "… " + countOf(more, "line", "lines") + " before (ctrl+o to show)"
+		b.WriteString(toolResultPad + a.r.folded(a.r.styles.Dim(ellipsize(text, max(4, a.r.cols()-1-toolResultCols))), link) + "\n")
 		lines = lines[more:]
 	}
 	for _, l := range lines {

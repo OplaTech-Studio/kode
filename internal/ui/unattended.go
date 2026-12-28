@@ -87,11 +87,17 @@ func (e *Editor) readTyped() (inputEvent, error) {
 	if e.waitPoked() {
 		return inputEvent{kind: keyText}, nil
 	}
-	ev, err := e.readKey()
-	if err == nil {
-		e.quiet.attention.typed()
+	for {
+		ev, err := e.readKey()
+		if err == nil && ev.kind == keyMouse && ev.mouse.move {
+			e.screen.hover(ev.mouse.x, ev.mouse.y) // a hand on the mouse does not answer
+			continue
+		}
+		if err == nil {
+			e.quiet.attention.typed()
+		}
+		return ev, err
 	}
-	return ev, err
 }
 
 func (a *attention) isAway() bool {

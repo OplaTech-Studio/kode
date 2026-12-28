@@ -1107,9 +1107,13 @@ func (t *vt) renderLine(b *bytes.Buffer, line []cell, cols int) {
 			appendSGR(b, cl.st)
 			st = cl.st
 		}
-		if cl.link != link {
-			b.WriteString(osc8Open(t.links[cl.link]))
-			link = cl.link
+		to := cl.link
+		if isFold(t.links[to]) {
+			to = 0 // kode opens it, not the terminal
+		}
+		if to != link {
+			b.WriteString(osc8Open(t.links[to]))
+			link = to
 		}
 		if cl.w == 2 && c+1 >= cols {
 			b.WriteByte(' ')

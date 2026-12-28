@@ -26,7 +26,8 @@ type agentPanel struct {
 
 	list bool          // the list has the keys
 	sel  string        // what it highlights, "" for kode itself
-	view string        // whose conversation is shown, "" for kode's
+	view string        // whose conversation is shown, "" for kode's; or the link of a fold
+	fold string        // the page of the fold
 	done chan struct{} // ends the goroutine that keeps both up to date
 
 	ctx    context.Context // of the session
@@ -70,7 +71,9 @@ func (e *Editor) footerLocked() (mode string, tone Tone, detail string) {
 func (e *Editor) showAgentsLocked() {
 	p := &e.agents
 	text := ""
-	if p.view != "" && p.view != boardView {
+	if isFold(p.view) {
+		text = p.fold
+	} else if p.view != "" && p.view != boardView {
 		if text = e.activity.runText(p.view); text == "" && p.board != nil {
 			p.view = boardView // where the user opened it from
 		}
@@ -189,6 +192,9 @@ func (s *editSession) agentPageKeyLocked(ev inputEvent) bool {
 // forKodeLocked reports whether ev acts on kode whatever is shown: sending a
 // command or a bash line, and the keys that print or pin something there.
 func (s *editSession) forKodeLocked(ev inputEvent) bool {
+	if ev.kind == keyEnter && isFold(s.editor.agents.view) {
+		return true
+	}
 	if ev.kind == keyEnter {
 		return s.bash && !s.blankLocked() || strings.HasPrefix(strings.Join(s.clusters, ""), "/")
 	}
@@ -264,6 +270,8 @@ func (s *editSession) agentHint(mode string) string {
 		return "↓ for sub-agents · " + mode
 	case view == "":
 		return mode
+	case isFold(view):
+		return back + " · pgup and pgdn to scroll"
 	case !running:
 		return back + " · " + view + " has ended"
 	case !s.background:

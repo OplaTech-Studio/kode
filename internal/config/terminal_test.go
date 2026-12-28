@@ -74,6 +74,10 @@ func TestTerminalNotices(t *testing.T) {
 		if notify != tc.notify || progress != tc.progress {
 			t.Errorf("%v: notify %v, progress %v", tc.env, notify, progress)
 		}
+		_, inTmux := tc.env["TMUX"]
+		if got, want := terminalPointers(func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }), !inTmux && (tc.env["TERM_PROGRAM"] == "ghostty" || tc.env["TERM"] == "xterm-kitty"); got != want {
+			t.Errorf("%v: pointers %v", tc.env, got)
+		}
 	}
 }
 

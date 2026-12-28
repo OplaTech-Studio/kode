@@ -101,6 +101,11 @@ type Screen struct {
 	onResize func()
 	// onDockPress takes a click in the input box, at its frame row and
 	// column; it runs without the lock.
+	onFold func(link string) // opens the text behind a line that was clicked
+	// pointers says that the terminal can show other pointers; pointer is the one it
+	// shows, "" for its own.
+	pointers    bool
+	pointer     string
 	onDockPress func(row, col int)
 	// stop suspends the process until it is continued (Ctrl+Z), which
 	// canStop allows only when a shell can continue it; tests replace both.
@@ -317,11 +322,12 @@ func (s *Screen) setOnResize(fn func()) {
 	s.onResize = fn
 }
 
-// setOnDockPress registers fn to take clicks in the input box.
-func (s *Screen) setOnDockPress(fn func(row, col int)) {
+// setOnPress registers what takes clicks in the input box, and those on a line of the
+// conversation that stands for a longer text.
+func (s *Screen) setOnPress(dock func(row, col int), fold func(link string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.onDockPress = fn
+	s.onDockPress, s.onFold = dock, fold
 }
 
 // dockPointLocked is the input box frame row and column under the 1-based
@@ -528,7 +534,7 @@ func (s *Screen) enter() error {
 	s.dockRows, s.dockBoxTop = 0, 0
 	s.onFlag.Store(true)
 	s.images = nil
-	_, _ = io.WriteString(s.out, enterAltScreen)
+	_, _ = io.WriteString(s.out, enterAltScreen+s.hoverOnLocked())
 	s.watchSignalsLocked()
 	s.renderLocked()
 	return nil
@@ -564,7 +570,7 @@ func (s *Screen) exitLocked() {
 		s.toastTimer = nil
 	}
 	s.sel, s.toast = selection{}, ""
-	_, _ = io.WriteString(s.out, leaveAltScreen)
+	_, _ = io.WriteString(s.out, s.hoverOffLocked()+leaveAltScreen)
 	s.sendImagesLocked() // for the rows that follow
 	var b bytes.Buffer
 	t := s.vt
@@ -616,7 +622,7 @@ func (s *Screen) restore(seq string, rawRestore func()) {
 	}
 	if !locked {
 		if s.onFlag.Load() {
-			_, _ = io.WriteString(s.out, leaveAltScreen)
+			_, _ = io.WriteString(s.out, s.hoverOffLocked()+leaveAltScreen)
 		}
 		if f := s.restoreIO.Swap(nil); f != nil {
 			(*f)()
@@ -685,7 +691,7 @@ func (s *Screen) suspend() {
 	if sv, ok := s.tty.(stateSaver); ok {
 		back, _ = sv.SaveState()
 	}
-	_, _ = io.WriteString(s.out, leaveAltScreen)
+	_, _ = io.WriteString(s.out, s.hoverOffLocked()+leaveAltScreen)
 	if f := s.restoreIO.Load(); f != nil {
 		(*f)()
 	}
@@ -702,7 +708,7 @@ func (s *Screen) suspend() {
 	if back != nil {
 		back()
 	}
-	_, _ = io.WriteString(s.out, enterAltScreen)
+	_, _ = io.WriteString(s.out, enterAltScreen+s.hoverOnLocked())
 	s.sendImagesLocked()
 	s.prev = nil
 	s.renderLocked()
@@ -727,7 +733,7 @@ func (s *Screen) pause() (resume func()) {
 	if sv, ok := s.tty.(stateSaver); ok {
 		back, _ = sv.SaveState()
 	}
-	_, _ = io.WriteString(s.out, leaveAltScreen)
+	_, _ = io.WriteString(s.out, s.hoverOffLocked()+leaveAltScreen)
 	if f := s.restoreIO.Load(); f != nil {
 		(*f)()
 	}
@@ -743,7 +749,7 @@ func (s *Screen) pause() (resume func()) {
 			back()
 		}
 		s.keepMargin(true)
-		_, _ = io.WriteString(s.out, enterAltScreen)
+		_, _ = io.WriteString(s.out, enterAltScreen+s.hoverOnLocked())
 		s.sendImagesLocked()
 		s.prev = nil
 		s.renderLocked()
@@ -979,6 +985,7 @@ func (s *Screen) mouse(m mouseEvent) {
 	case m.press:
 		s.press(m.x, m.y)
 	case (m.drag || m.release) && s.turnPlot(m.x, m.y, m.release):
+		s.hover(m.x, m.y)
 	case m.drag:
 		s.drag(m.x, m.y)
 	case m.release:
