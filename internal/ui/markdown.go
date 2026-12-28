@@ -145,6 +145,7 @@ type markdownStream struct {
 	drawing     []string
 	drawingOpen int
 	tableRaw    []string
+	formula     []string // the lines of one that began with $$ and goes on
 
 	lastBlock    blockKind
 	pendingBlank bool
@@ -232,6 +233,9 @@ func (m *markdownStream) Flush() error {
 	if err := m.flushPendingTable(); err != nil {
 		return err
 	}
+	if err := m.flushMath(); err != nil {
+		return err
+	}
 	if m.inCode {
 		if err := m.closeCodeBlock(); err != nil {
 			return err
@@ -279,6 +283,11 @@ func (m *markdownStream) flushPendingTable() error {
 
 // processLine prints one complete source line, then the local images in it.
 func (m *markdownStream) processLine(line string) error {
+	if !m.inCode && !m.progActive {
+		if done, err := m.mathLine(line); done {
+			return err
+		}
+	}
 	if err := m.renderLine(line); err != nil {
 		return err
 	}
@@ -656,6 +665,8 @@ func canStillOpen(t string, i int) bool {
 		return true
 	case '~':
 		return i+1 < len(t) && t[i+1] == '~'
+	case '$':
+		return mathMayOpen(t[i:])
 	case '[':
 		_, after, closed := strings.Cut(t[i:], "]")
 		return !closed || strings.HasPrefix(after, "(") && !strings.Contains(after, ")")
@@ -1025,7 +1036,7 @@ func (p *inlineParser) parse() []styledSpan {
 	plainStart := 0
 	i := 0
 	for i < len(s) {
-		if strings.IndexByte("\\`[*_~!", s[i]) >= 0 {
+		if strings.IndexByte("\\`[*_~!$", s[i]) >= 0 {
 			// Plain text so far goes first; the builder merges it with any
 			// literal marker the construct leaves.
 			p.b.add(s[plainStart:i], spanPlain)
@@ -1055,7 +1066,12 @@ func (p *inlineParser) parse() []styledSpan {
 // returns the index after it.
 func (p *inlineParser) construct(i int) (int, bool) {
 	switch p.s[i] {
+	case '$':
+		return p.math(i)
 	case '\\':
+		if next, ok := p.math(i); ok {
+			return next, true
+		}
 		return p.escape(i)
 	case '`':
 		return p.codeSpan(i)
@@ -1204,7 +1220,7 @@ func (p *inlineParser) link(i int, image bool) (int, bool) {
 
 func isMarkdownEscapable(b byte) bool {
 	switch b {
-	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~':
+	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~', '$':
 		return true
 	default:
 		return false
@@ -1231,7 +1247,7 @@ func starCanOpen(s string, i, n int) bool {
 		}
 	}
 	next, _ := utf8.DecodeRuneInString(s[i+n:])
-	return isWordRune(next) || strings.ContainsRune("`[(\"'", next)
+	return isWordRune(next) || strings.ContainsRune("`[(\"'$", next)
 }
 
 // starClose validates n closing stars: preceded by a non-space that is not an

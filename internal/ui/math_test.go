@@ -1,0 +1,160 @@
+package ui
+
+import (
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"github.com/rivo/uniseg"
+)
+
+func TestFormulasInOneRow(t *testing.T) {
+	for in, want := range map[string]string{
+		`J(w,b) = \frac{1}{2m}\sum_{i=1}^{m}\left(\hat{y}_i - y_i\right)^2`: "J(w, b) = 1/(2m) ∑ᵢ₌₁ᵐ (y\u0302ᵢ − yᵢ)²",
+		`\frac{\partial J}{\partial w_j}`:                                   "∂J/∂wⱼ",
+		`w := w - \alpha X^{\top}(Xw - y)`:                                  "w := w − αXᵀ(Xw − y)",
+		`\text{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right)V`:            "softmax(QKᵀ/√dₖ)V",
+		`-\sum_{i} y_i \log \hat{y}_i`:                                      "−∑ᵢ yᵢ log y\u0302ᵢ",
+		`\frac{a+b}{c}, \frac{1}{\frac{a}{b}}`:                              "(a + b)/c, 1/(a/b)",
+		`\begin{bmatrix} 1 & 2 \\ 3 & -4 \end{bmatrix}`:                     "[1, 2; 3, −4]",
+		`e^{-x^2}`:                    "e^(−x²)",
+		`x \in \mathbb{R}^{n}`:        "x ∈ ℝⁿ",
+		`f'(x) = 2x`:                  "f′(x) = 2x",
+		`f''^2`:                       "f″²",
+		`\|x\|_2^2`:                   "‖x‖₂²",
+		`\sqrt[3]{x+1}`:               "³√(x + 1)",
+		`\det(A) \neq 0`:              "det(A) ≠ 0",
+		`x_0 = 1.5`:                   "x₀ = 1.5",
+		`a_{ij}^{(k)}`:                "aᵢⱼ⁽ᵏ⁾",
+		`\theta_{\text{new}}`:         "θ_(new)",
+		`\unknown{x} + \foo`:          "unknownx + foo",
+		`50\% \cdot \$3`:              "50% · $3",
+		`\lim_{h \to 0} f(h)`:         "lim_(h→0) f(h)",
+		`\mathbf{w}^T \mathbf{x} + b`: "wᵀx + b",
+		`\binom{n}{k}`:                "(n; k)",
+		`\overline{AB}`:               "A\u0304B\u0304",
+		`\left. x \right|_{0}`:        "x|₀",
+	} {
+		if got := strings.TrimSpace(parseMath(in).inline()); got != strings.ReplaceAll(want, "″", "′′") {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+}
+
+func TestFormulasAsInABook(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{`J = \frac{1}{2m}\sum_{i=1}^{m} x_i`, `
+     1   m
+J = ──── ∑  xᵢ
+     2m i=1`},
+		{`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`, `
+     −b ± √(b² − 4ac)
+x = ──────────────────
+            2a`},
+		{`f(x) = \begin{cases} x & \text{if } x > 0 \\ 0 & \text{otherwise} \end{cases}`, `
+f(x) = ⎧ x  if x > 0
+       ⎩ 0  otherwise`},
+		{`\begin{aligned} a &= b + c \\ &= 2d \end{aligned}`, `
+a = b + c
+
+  = 2d`},
+		{`A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}`, `
+A = ⎛ a  b ⎞
+    ⎝ c  d ⎠`},
+		{`\sqrt{\frac{a}{b}}`, `
+  ┌────
+  │ a
+  │───
+ √│ b`},
+		{`x^2 + y^2 = z^2`, "\nx² + y² = z²"},
+	} {
+		var rows []string
+		for _, row := range parseMath(tt.in).box().rows {
+			rows = append(rows, strings.TrimRight(row, " "))
+		}
+		if got := "\n" + strings.Join(rows, "\n"); got != tt.want {
+			t.Errorf("%s\ngot%s\nwant%s", tt.in, got, tt.want)
+		}
+	}
+}
+
+// Whatever a model writes, it ends, and all rows of a formula are of one width.
+func TestFormulasOfAnyKindHold(t *testing.T) {
+	parts := []string{`\frac`, `{`, `}`, `^`, `_`, `\left(`, `\right)`, `\right`, `\begin{cases}`, `\end{cases}`, `\begin{bmatrix}`, `\end{bmatrix}`, `&`, `\\`, `x`, `12`, ` `,
+		`\sum`, `\sqrt`, `[`, `]`, `\hat`, `\text{a b}`, `\alpha`, `=`, `-`, `'`, `\`, `ế`, `設`, `\mathbb`, `\lim`, `$`, `\left.`}
+	rnd := rand.New(rand.NewPCG(5, 6))
+	for range 20000 {
+		var b strings.Builder
+		for range rnd.IntN(14) {
+			b.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		n := parseMath(b.String())
+		_ = n.inline()
+		box := n.box()
+		if box.base < 0 || box.base >= max(1, len(box.rows)) {
+			t.Fatalf("%q: the line is row %d of %d", b.String(), box.base, len(box.rows))
+		}
+		for _, row := range box.rows {
+			if w := uniseg.StringWidth(row); w != box.w {
+				t.Fatalf("%q: a row is %d wide, not %d\n%s", b.String(), w, box.w, strings.Join(box.rows, "\n"))
+			}
+		}
+	}
+	deep := strings.Repeat(`\frac{`, 5000)
+	_ = parseMath(deep).box()
+}
+
+func TestSmallCharactersMatch(t *testing.T) {
+	for _, table := range []map[rune]rune{mathAbove, mathBelow} {
+		if table['0'] == 0 || table[' '] != ' ' {
+			t.Error("the characters and their small forms are not in step")
+		}
+	}
+	if mathAbove['ᵀ'] != 'ᵀ' || mathBelow['x'] != 'ₓ' || mathAbove['T'] != 'ᵀ' || mathBelow['n'] != 'ₙ' || mathBelow['t'] != 'ₜ' {
+		t.Error("a small character stands for another one")
+	}
+}
+
+func TestFormulasInAnAnswer(t *testing.T) {
+	show := func(src string, width int) string {
+		var b strings.Builder
+		m := newMarkdownStream(&b, NewStyles(true), func() int { return width }, nil, nil)
+		for _, r := range src { // as it streams
+			if err := m.Write(string(r)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := m.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	for in, want := range map[string]string{
+		`sai số $(\hat{y}_i - y_i)$ nhân với $x_{ij}$ rồi`:         "sai số (y\u0302ᵢ − yᵢ) nhân với xᵢⱼ rồi",
+		`with \(x_i^2\) and $m$ samples`:                           "with xᵢ² and m samples",
+		`It costs $5 and $10 today`:                                "It costs $5 and $10 today",
+		`US$5, or US$6 and more`:                                   "US$5, or US$6 and more",
+		`put $HOME/bin before $PATH and $GOPATH/bin`:               "put $HOME/bin before $PATH and $GOPATH/bin",
+		"`$x^2$` stays code, $x^2$ does not":                       "$x^2$ stays code, x² does not",
+		`a \$ sign and \(broken`:                                   "a $ sign and (broken",
+		"$$\nE = mc^2\n$$":                                         "     E = mc²",
+		`$$a = \frac{b}{c}.$$`:                                     "b\n      a = ───.\n           c",
+		"$$\nnever closed\n\nmore":                                 "$$",
+		"\\[\n\\alpha \\to \\beta\n\\]":                            "     α → β",
+		`| $x_i$ | $\hat{y}$ |` + "\n|---|---|\n| $\\alpha$ | 1 |": "xᵢ",
+		`$$x$$ is the input`:                                       "x is the input",
+		"- first $x_1$\n  $$y = x_1^2$$\n- second":                 "y = x₁²",
+		"### Hàm $f(x)$":                                           "Hàm f(x)",
+		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`:         "Loss = 3, η lớn thì ‖w‖ nổ",
+	} {
+		if got := show(in, 80); !strings.Contains(got, want) {
+			t.Errorf("%s\n got %q\nwant %q", in, got, want)
+		}
+	}
+	long := `$$` + strings.Repeat(`\frac{a}{b} + `, 30) + `c$$`
+	for _, row := range strings.Split(show(long, 60), "\n") {
+		if w := uniseg.StringWidth(row); w > 60 {
+			t.Errorf("a row is %d wide", w)
+		}
+	}
+}
