@@ -32,7 +32,7 @@ func Detect(selfExe string) Status {
 		if mountsAllowed(ctx, selfExe) {
 			return ""
 		}
-		return "commands cannot create anything directly in the root of the project, as this system lets no ordinary user mount; " +
+		return "programs cannot create anything directly in the root of the project (mkdir -p and > can), as this system lets no ordinary user mount; " +
 			"on Ubuntu, sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 allows it"
 	}
 	return st
