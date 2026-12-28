@@ -20,6 +20,8 @@ var (
 	// that the model which takes over from it is the better choice.
 	ErrSilent                   = errors.New("the provider does not answer")
 	ErrInvalidStreamContentType = errors.New("llm stream response must have Content-Type")
+	// ErrGarbled is an answer that cannot be read. The next one mostly can.
+	ErrGarbled = errors.New("the answer is garbled")
 )
 
 // Role identifies the author of a conversation message.

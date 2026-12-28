@@ -194,7 +194,7 @@ func (p *patience) most() int {
 // again reports whether the request that ended with err is worth another try.
 // quotaWait allows it to wait for a used-up quota.
 func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
-	if reply.begun || errors.Is(err, llm.ErrSilent) || !httpclient.IsRetryableError(err) {
+	if reply.begun || errors.Is(err, llm.ErrSilent) || !httpclient.IsRetryableError(err) && !p.spoiled(err) {
 		return false
 	}
 	if p.waits(reply, err) {
@@ -216,6 +216,15 @@ func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
 		p.costly++
 	}
 	return p.tries < p.most() && p.costly < fewAttempts
+}
+
+// spoiled reports whether err is about one answer of a provider that has given good ones: it
+// stopped in the middle, or cannot be read. Hours of work must not end there. A model that
+// takes over does so when the answer stopped.
+func (p *patience) spoiled(err error) bool {
+	_, broken := errors.AsType[*json.SyntaxError](err)
+	return p.patient && p.endpoint.answered.Load() &&
+		(broken || errors.Is(err, llm.ErrGarbled) || errors.Is(err, llm.ErrInvalidStreamContentType) || errors.Is(err, llm.ErrStreamIdleTimeout) && !p.hasFallback)
 }
 
 // waits reports whether the provider will be back. Without a connection there is
@@ -241,7 +250,7 @@ func (p *patience) pause(delay time.Duration, err error) (time.Duration, bool) {
 		return asked, ok && status.RetryAfter <= maxPauseBeside
 	}
 	if p.quota.IsZero() {
-		return asked, ok
+		return asked, ok || !p.away.IsZero() && asked < maxOutage // it says how long it will be away
 	}
 	return max(asked, p.shortest()), asked < maxQuotaWait
 }

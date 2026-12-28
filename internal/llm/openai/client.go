@@ -132,7 +132,7 @@ func decodeChat(body io.Reader, reply *stream.Reply) error {
 		}
 		var chunk wireStreamChunk
 		if err := json.Unmarshal([]byte(rawFrame), &chunk); err != nil {
-			return fmt.Errorf("decode sse json chunk: %w", err)
+			return fmt.Errorf("%w: decode sse json chunk: %w", llm.ErrGarbled, err)
 		}
 		if err := chunk.addTo(reply); err != nil {
 			return err

@@ -52,6 +52,7 @@ func TestFailOverOnlyForAnUnavailableProvider(t *testing.T) {
 		over bool
 	}{
 		{llm.ErrSilent, true}, {llm.ErrStreamIdleTimeout, true}, {apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
+		{apiStatus(402), true}, {llm.ErrGarbled, true},
 		{apiStatus(400), false}, {apiStatus(401), false}, {apiStatus(404), false},
 		{io.ErrUnexpectedEOF, false}, {llm.ErrSpendCap, false},
 	} {
@@ -229,6 +230,26 @@ func TestTheChosenModelComesBack(t *testing.T) {
 		if _, back := r.ComeBack(); back || r.Chosen().Model != "d" {
 			t.Errorf("the choice of the user does not stay: %s", r.Chosen().Model)
 		}
+	})
+}
+
+// In a turn that lasts for hours the backup fails long after the first model is well again.
+func TestTheFirstModelTakesOverFromTheLastBackup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := failoverRouter(t)
+		r.SetFallbacks([]string{"b"})
+		fail := func(over bool, model string) {
+			t.Helper()
+			if got := r.FailOver(mainModel(t, r), apiStatus(503), false); got != over || mainModel(t, r).Model != model {
+				t.Errorf("failed over %v to %s, want %v to %s", got, mainModel(t, r).Model, over, model)
+			}
+		}
+		fail(true, "b")
+		time.Sleep(3 * time.Hour)
+		fail(true, "a")
+		fail(true, "b") // both are down now
+		fail(false, "a")
 	})
 }
 

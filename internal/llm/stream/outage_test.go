@@ -2,6 +2,7 @@ package stream_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
 // flaky is a provider that can be made to go away, with its connection or
@@ -125,6 +127,84 @@ func TestAnAnswerCutOnHTTP2IsAskedForAgain(t *testing.T) {
 	resp, err := e.Chat(ctx, llm.ChatRequest{Model: "m", Patient: true}, nil, build, readText)
 	if err != nil || resp.Message.Content != "hello" || tries.Load() != 3 {
 		t.Errorf("after %d tries: %q, %v", tries.Load(), resp.Message.Content, err)
+	}
+}
+
+// One answer that went wrong hours into a turn is no reason to end it.
+func TestAnAnswerThatWentWrongIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	page := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>bad gateway</html>")
+	}
+	stalled := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", testType)
+		_, _ = io.WriteString(w, "hel")
+		_ = http.NewResponseController(w).Flush()
+		time.Sleep(400 * time.Millisecond)
+	}
+	say := func(text string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", testType)
+			_, _ = io.WriteString(w, text)
+		}
+	}
+	busy := func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	for name, tc := range map[string]struct {
+		wrong    func(http.ResponseWriter)
+		first    bool // it has never answered before
+		times    int  // it goes wrong
+		fallback bool
+		asked    int // until there is an answer, or an error
+		fails    bool
+	}{
+		"a page of a gateway":            {wrong: page, times: 2, asked: 3},
+		"a page at a wrong address":      {wrong: page, times: 9, first: true, asked: 1, fails: true},
+		"it goes on and on":              {wrong: page, times: 9, asked: 3, fails: true},
+		"it stops in the middle":         {wrong: stalled, times: 1, asked: 2},
+		"it stops, and another is there": {wrong: stalled, times: 1, fallback: true, asked: 1, fails: true},
+		"it cannot be read":              {wrong: say("garbled"), times: 1, asked: 2},
+		"it says how long it is away":    {wrong: busy, times: 1, asked: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var asked atomic.Int32
+			good := atomic.Bool{}
+			good.Store(!tc.first)
+			e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+				if n := asked.Add(1); good.Load() || int(n) > tc.times {
+					say("hello")(w)
+					return
+				}
+				tc.wrong(w)
+			})
+			e.IdleTimeout = 150 * time.Millisecond
+			read := func(body io.Reader, reply *stream.Reply) error {
+				data, err := io.ReadAll(body)
+				if err == nil && string(data) == "garbled" {
+					err = json.Unmarshal(data, new(any))
+				}
+				if err != nil {
+					return err
+				}
+				return reply.Emit(llm.StreamEvent{TextDelta: string(data)})
+			}
+			req := llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}
+			if !tc.first {
+				if _, err := e.Chat(t.Context(), req, nil, build, read); err != nil {
+					t.Fatal(err)
+				}
+				good.Store(false)
+				asked.Store(0)
+			}
+			resp, err := e.Chat(t.Context(), req, nil, build, read)
+			if (err != nil) != tc.fails || !tc.fails && resp.Message.Content != "hello" || int(asked.Load()) != tc.asked {
+				t.Errorf("after %d requests: %q, %v; want %d", asked.Load(), resp.Message.Content, err, tc.asked)
+			}
+		})
 	}
 }
 

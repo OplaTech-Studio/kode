@@ -37,7 +37,8 @@ var ErrNoAPIKey = errors.New("API key is missing")
 // err says that the provider of failed, after its own retries, is overloaded
 // or broken. With images, a fallback that cannot see them is passed over. The
 // new model stays until ComeBack: every change loses the prompt cache. Only when
-// the last one fails too does the first come back, for the next request to try.
+// the last one fails too does the first come back, for the next request to try, or
+// at once when it has had time to recover.
 // The result reports whether the main model is another one now, also when a
 // sub-agent beside the caller has already replaced it. Such an error comes in
 // place of an answer, so nothing was streamed.
@@ -80,6 +81,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 		next.Fallbacks = r.models.Main.Fallbacks
 		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry)
 	} else {
+		next, found = r.first, !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
 		r.models.Main, r.failed = r.first, nil
 	}
 	notify := r.onFailOver
@@ -158,7 +160,7 @@ func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
 // that failed with err. A fallback the user never saw working may also have a
 // wrong name or key.
 func unavailable(err error, fallback bool) bool {
-	if errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) {
+	if errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) {
 		return true
 	}
 	api, ok := errors.AsType[*APIError](err)
@@ -166,7 +168,9 @@ func unavailable(err error, fallback bool) bool {
 		return fallback && errors.Is(err, ErrNoAPIKey)
 	}
 	switch api.StatusCode {
-	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
+	case http.StatusPaymentRequired: // the account has nothing left, which happens in the middle of the night
+		return true
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return fallback
 	}
 	return api.StatusCode == http.StatusTooManyRequests || api.StatusCode >= http.StatusInternalServerError

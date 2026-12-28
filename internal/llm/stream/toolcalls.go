@@ -90,7 +90,7 @@ func (a *toolCallAssembler) finish(cut bool) ([]llm.ToolCall, error) {
 	for i, b := range a.calls {
 		name := strings.TrimSpace(b.name)
 		if name == "" {
-			return nil, fmt.Errorf("incomplete tool call at index %d: missing function name", b.index)
+			return nil, fmt.Errorf("%w: incomplete tool call at index %d: missing function name", llm.ErrGarbled, b.index)
 		}
 		// Invalid arguments (a reply cut at the token limit) are kept as sent:
 		// the agent loop answers the call with an error so the model can retry.
