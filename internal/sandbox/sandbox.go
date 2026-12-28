@@ -531,6 +531,10 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 			return procgroup.Spec{}, err
 		}
 		policy.ReadOnlyPaths = append(slices.Clip(policy.ReadOnlyPaths), bin)
+		// Programs talk to their own processes over a socket there, such as Python's
+		// multiprocessing, and would need the whole network for it otherwise. On Linux
+		// that cannot be told from ssh-agent's before landlockUnixABI, so it stays closed.
+		policy.LocalUnixSockets = append(slices.Clip(policy.LocalUnixSockets), policy.ProjectTmpDir)
 	}
 	profile, err := BuildSeatbeltProfile(policy)
 	if err != nil {
