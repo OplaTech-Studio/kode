@@ -70,6 +70,7 @@ type teamHost struct {
 	joined []string         // the names of all members
 	// delivered is the state of the result that the user's checkout has got.
 	delivered string
+	plain     error // why this folder stays without git, once that was asked
 }
 
 // Check says why a member cannot be started like that, before it is.
@@ -78,11 +79,8 @@ func (h *teamHost) Check(ctx context.Context, spec team.MemberSpec) error {
 		return err
 	}
 	if spec.Worktree {
-		if _, err := os.Lstat(filepath.Join(h.app.Workspace.WorktreeRoot, ".git")); err != nil {
-			return errors.New("this is no git repository, so nobody can have a worktree; start the member with owns []")
-		}
-		if _, err := h.app.runGit(ctx, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-			return errors.New("this repository has no commit yet that a worktree could start from; have the user make the first commit, or start the member with owns []")
+		if err := h.needsGit(ctx); err != nil {
+			return fmt.Errorf("%w, so nobody can have a worktree; start the member with owns [], have it hand in its text, and write the files yourself", err)
 		}
 	}
 	for _, p := range spec.Owns {
@@ -91,6 +89,25 @@ func (h *teamHost) Check(ctx context.Context, spec team.MemberSpec) error {
 		}
 	}
 	return nil
+}
+
+// needsGit sees to it that there is a repository for the first member that changes
+// files. A team that only reads and writes to each other needs none. The user is asked
+// once.
+func (h *teamHost) needsGit(ctx context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.plain != nil {
+		return h.plain
+	}
+	note, err := h.app.gitForTeam(ctx)
+	if note != "" {
+		h.app.notice(note)
+	}
+	if err != nil && ctx.Err() == nil {
+		h.plain = err
+	}
+	return err
 }
 
 // definition is how a member works: its role, on top of the custom agent that

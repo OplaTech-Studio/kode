@@ -235,6 +235,7 @@ func (r *repl) openPrompts() {
 		OnWebGrant:  grants.grantWeb,
 		OnMCPGrant:  grants.grantMCP,
 	})
+	r.app.confirmHere = r.prompter.ConfirmList
 }
 
 // startFullscreen draws the fullscreen renderer unless the user chose classic.

@@ -571,9 +571,6 @@ func (t *teamworkUI) ready() error {
 	case !t.app.toolSelection.Offers("plan_submit"):
 		return errors.New("teamwork needs the artifacts tools (tools.packs in ~/.kode/config.yaml)")
 	}
-	if _, err := os.Lstat(filepath.Join(t.app.Workspace.WorktreeRoot, ".git")); err != nil {
-		return errors.New("teamwork needs a git repository")
-	}
 	return nil
 }
 
@@ -587,6 +584,13 @@ func (t *teamworkUI) start(ctx context.Context, goal string) (slash.Result, erro
 		return slash.Result{}, fmt.Errorf("%s is at work · /teamwork status · /teamwork pause", run.id)
 	}
 	said := "first the specification; nothing runs before you approve it"
+	if t.app.isPlainFolder() {
+		git, err := t.app.gitForTeam(ctx)
+		if err != nil {
+			return slash.Result{}, fmt.Errorf("teamwork needs a git repository: %w", err)
+		}
+		said = git + "\n" + said
+	}
 	if waiting, err := t.unfinished(ctx, ""); err == nil && len(waiting) > 0 {
 		said += fmt.Sprintf("; %s is not finished and stays as it is (/teamwork resume %s)", waiting[0], waiting[0])
 	}

@@ -1,0 +1,115 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+)
+
+// plainFolder is a session in a folder without git, which holds a text and a key.
+type plainFolder struct {
+	app *app
+	dir string
+}
+
+func newPlainFolder(t *testing.T) *plainFolder {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull) // nobody has told git a name
+	home, dir := t.TempDir(), t.TempDir()
+	writeTestProviderConfig(t, home, "http://127.0.0.1:1/v1")
+	for file, text := range map[string]string{"menu.md": "coffee", ".env": "KEY=secret"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := newApp(cliOptions{HomeDir: home, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	return &plainFolder{app: a, dir: dir}
+}
+
+// git returns what git prints in the folder, an error included.
+func (f *plainFolder) git(args ...string) string {
+	out, _ := exec.CommandContext(context.Background(), "git", append([]string{"-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@b.c"}, args...)...).CombinedOutput()
+	return string(out)
+}
+
+func answers(yes bool) func(context.Context, string, string, []string, string) (bool, error) {
+	return func(context.Context, string, string, []string, string) (bool, error) { return yes, nil }
+}
+
+// A team in a folder without git gets a repository to work in, with what was there and
+// without the keys.
+func TestAFolderBecomesARepositoryForATeam(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode    agent.Mode
+		answer  bool
+		prepare func(f *plainFolder)
+	}{
+		"auto mode asks nobody": {agent.ModeAuto, false, func(*plainFolder) { /* no git at all */ }},
+		"the user says yes":     {agent.ModeAcceptEdits, true, func(*plainFolder) { /* no git at all */ }},
+		"without a commit yet":  {agent.ModeAuto, false, func(f *plainFolder) { f.git("init", "-q") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPlainFolder(t)
+			tc.prepare(f)
+			f.app.confirmHere = answers(tc.answer)
+			if err := f.app.Authorizer.SetMode(tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if note, err := f.app.gitForTeam(t.Context()); note == "" || err != nil {
+				t.Fatalf("%q, %v", note, err)
+			}
+			if log := f.git("log", "--format=%s", "--name-only"); !strings.HasPrefix(log, "Start") || !strings.Contains(log, "menu.md") || strings.Contains(log, ".env") {
+				t.Errorf("the history is\n%s", log)
+			}
+			if again, err := f.app.gitForTeam(t.Context()); again != "" || err != nil {
+				t.Errorf("a second team: %q, %v", again, err)
+			}
+		})
+	}
+}
+
+// Nobody makes a repository without asking, of the home directory, around another one,
+// or where there is one.
+func TestAFolderStaysAsItIs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode    agent.Mode
+		prepare func(f *plainFolder)
+		err     string
+	}{
+		"the user says no":     {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = answers(false) }, "no git repository"},
+		"nobody can answer":    {agent.ModeAcceptEdits, func(f *plainFolder) { f.app.confirmHere = nil }, "no git repository"},
+		"the home directory":   {agent.ModeAuto, func(f *plainFolder) { f.app.Workspace.UserHomeDir = f.app.Workspace.WorktreeRoot }, "home directory"},
+		"a folder of projects": {agent.ModeAuto, func(f *plainFolder) { f.git("init", "-q", "site") }, "site in it is one of its own"},
+		"a repository of theirs": {agent.ModeAuto, func(f *plainFolder) {
+			f.git("init", "-q")
+			f.git("commit", "-q", "--allow-empty", "-m", "mine")
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPlainFolder(t)
+			f.app.confirmHere = answers(true)
+			tc.prepare(f)
+			if err := f.app.Authorizer.SetMode(tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			note, err := f.app.gitForTeam(t.Context())
+			if note != "" || (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q, %v; want an error with %q", note, err, tc.err)
+			}
+			if log := f.git("log", "--format=%s"); strings.Contains(log, "Start") {
+				t.Errorf("it made a commit:\n%s", log)
+			}
+		})
+	}
+}

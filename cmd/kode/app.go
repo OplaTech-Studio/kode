@@ -146,24 +146,26 @@ type app struct {
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
-	Index        *codeindex.Indexer
-	LSP          *lsp.Manager
-	DAP          *dap.Manager
-	MCP          *mcp.Manager
-	Skills       *slash.Catalog
-	Agents       *agent.CustomAgentsCatalog
-	Subagents    *agent.SubagentExecutor
-	swarmRef     atomic.Pointer[swarm]      // see swarm()
-	teamworkRef  atomic.Pointer[teamworkUI] // see teamwork()
-	modeWish     atomic.Pointer[string]     // the command that the model asks for with start_mode
-	modeStarted  atomic.Bool                // it has got one since the user last wrote
-	tasksRunning atomic.Int32               // the tasks in the background
-	turnsRunning atomic.Int32               // the turns of the conversation, 0 or 1
-	taskEnded    atomic.Bool                // a task in the background ended by itself, see backgroundWake
-	wake         *backgroundWake            // nil without a session that can be woken
-	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
-	goalWaits    atomic.Bool                // a /goal goes on after a turn that broke off
-	nextCommand  atomic.Pointer[string]     // what the user has to do next, offered once in the input box
+	Index       *codeindex.Indexer
+	LSP         *lsp.Manager
+	DAP         *dap.Manager
+	MCP         *mcp.Manager
+	Skills      *slash.Catalog
+	Agents      *agent.CustomAgentsCatalog
+	Subagents   *agent.SubagentExecutor
+	swarmRef    atomic.Pointer[swarm]      // see swarm()
+	teamworkRef atomic.Pointer[teamworkUI] // see teamwork()
+	// confirmHere asks the user about a list of things; nil where nobody can answer.
+	confirmHere  func(ctx context.Context, title, question string, items []string, note string) (bool, error)
+	modeWish     atomic.Pointer[string] // the command that the model asks for with start_mode
+	modeStarted  atomic.Bool            // it has got one since the user last wrote
+	tasksRunning atomic.Int32           // the tasks in the background
+	turnsRunning atomic.Int32           // the turns of the conversation, 0 or 1
+	taskEnded    atomic.Bool            // a task in the background ended by itself, see backgroundWake
+	wake         *backgroundWake        // nil without a session that can be woken
+	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
+	goalWaits    atomic.Bool            // a /goal goes on after a turn that broke off
+	nextCommand  atomic.Pointer[string] // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	// openBoard shows the board of a kind over the conversation, and reports
