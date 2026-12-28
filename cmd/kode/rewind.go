@@ -74,23 +74,9 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 		return formatPlainRewindTurns(turns), nil
 	}
 
-	var chosenTurn int
-	if arg != "" {
-		n, convErr := strconv.Atoi(arg)
-		if convErr != nil || n < 1 {
-			return "", fmt.Errorf("invalid turn %q (usage: /rewind [turn])", ui.TermSafe(arg))
-		}
-		chosenTurn = n
-	} else {
-		summaries := make([]ui.RewindTurnSummary, len(turns))
-		for i, t := range turns {
-			summaries[i] = t.summary()
-		}
-		picked, ok, err := u.prompter.PickRewindTurn(ctx, summaries)
-		if err != nil || !ok {
-			return leaveRewind(err)
-		}
-		chosenTurn = picked
+	chosenTurn, ok, err := u.chooseRewindTurn(ctx, turns, arg)
+	if err != nil || !ok {
+		return leaveRewind(err)
 	}
 
 	idx := slices.IndexFunc(turns, func(t rewindTurnEntry) bool { return t.turn == chosenTurn })
@@ -101,38 +87,78 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 
 	turnsRemoved := turnsCutWith(turns, selected)
 	sessID := u.active.currentID()
-	var plan tools.RestorePlan
-	if u.app != nil && u.app.Tools != nil {
-		var err error
-		plan, err = u.app.Tools.PlanRestore(sessID, selected.turn)
-		if err != nil {
-			return "", err
-		}
+	plan, err := u.rewindPlan(sessID, selected)
+	if err != nil {
+		return "", err
 	}
 
 	mode, err := u.prompter.PickRewindMode(ctx, selected.summary(), turnsRemoved, len(plan.Files))
 	if err != nil || mode == ui.RewindCancel {
 		return leaveRewind(err)
 	}
+	mode, blocked := adjustRewindMode(selected, mode, plan)
+	if blocked != "" {
+		return blocked, nil
+	}
 
+	confirmed, err := u.prompter.ConfirmRewind(ctx, ui.RewindConfirmPrompt{
+		Turn:         selected.turn,
+		Prompt:       selected.prompt,
+		Mode:         mode,
+		TurnsRemoved: turnsRemoved,
+		Files:        rewindFileSummaries(plan.Files),
+	})
+	if err != nil || !confirmed {
+		return leaveRewind(err)
+	}
+
+	return u.applyRewind(ctx, selected, mode, plan)
+}
+
+func (u *rewindUI) chooseRewindTurn(ctx context.Context, turns []rewindTurnEntry, arg string) (int, bool, error) {
+	if arg != "" {
+		n, err := strconv.Atoi(arg)
+		if err != nil || n < 1 {
+			return 0, false, fmt.Errorf("invalid turn %q (usage: /rewind [turn])", ui.TermSafe(arg))
+		}
+		return n, true, nil
+	}
+	summaries := make([]ui.RewindTurnSummary, len(turns))
+	for i, t := range turns {
+		summaries[i] = t.summary()
+	}
+	return u.prompter.PickRewindTurn(ctx, summaries)
+}
+
+func (u *rewindUI) rewindPlan(sessID string, selected rewindTurnEntry) (tools.RestorePlan, error) {
+	if u.app == nil || u.app.Tools == nil {
+		return tools.RestorePlan{}, nil
+	}
+	return u.app.Tools.PlanRestore(sessID, selected.turn)
+}
+
+func adjustRewindMode(selected rewindTurnEntry, mode ui.RewindMode, plan tools.RestorePlan) (ui.RewindMode, string) {
 	if !selected.hasConversation {
 		if mode == ui.RewindConversationOnly {
-			return fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn), nil
+			return mode, fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn)
 		}
 		mode = ui.RewindCodeOnly // the conversation stays, and so do the checkpoints of its turns
 	}
 	if mode == ui.RewindCodeOnly {
 		if len(plan.Files) == 0 {
-			return fmt.Sprintf("no file changes captured from turn %d onward (changes made by bash or ! are not captured)", selected.turn), nil
+			return mode, fmt.Sprintf("no file changes captured from turn %d onward (changes made by bash or ! are not captured)", selected.turn)
 		}
 		if plan.RestorableCount() == 0 {
-			return formatUnrestorableReport(selected.turn, plan.Files), nil
+			return mode, formatUnrestorableReport(selected.turn, plan.Files)
 		}
 	}
+	return mode, ""
+}
 
-	fileSummaries := make([]ui.RewindFileSummary, len(plan.Files))
-	for i, f := range plan.Files {
-		fileSummaries[i] = ui.RewindFileSummary{
+func rewindFileSummaries(files []tools.RestoreFilePlan) []ui.RewindFileSummary {
+	summaries := make([]ui.RewindFileSummary, len(files))
+	for i, f := range files {
+		summaries[i] = ui.RewindFileSummary{
 			Path:       f.RelPath,
 			Action:     string(f.Action),
 			Added:      f.Added,
@@ -142,19 +168,7 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 			Reason:     f.Reason,
 		}
 	}
-
-	confirmed, err := u.prompter.ConfirmRewind(ctx, ui.RewindConfirmPrompt{
-		Turn:         selected.turn,
-		Prompt:       selected.prompt,
-		Mode:         mode,
-		TurnsRemoved: turnsRemoved,
-		Files:        fileSummaries,
-	})
-	if err != nil || !confirmed {
-		return leaveRewind(err)
-	}
-
-	return u.applyRewind(ctx, selected, mode, plan)
+	return summaries
 }
 
 func (u *rewindUI) applyRewind(

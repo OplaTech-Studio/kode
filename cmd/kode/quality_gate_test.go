@@ -249,8 +249,23 @@ type cloneFunc struct {
 // its locals renamed. Functions without a branch or loop are left out: a
 // getter or a spec literal repeated across packages is shape, not logic.
 func cloneTokens(fset *token.FileSet, src []byte, fd *ast.FuncDecl) []string {
+	locals, branches := collectCloneLocals(fd)
+	if !branches {
+		return nil
+	}
+	from := fset.PositionFor(fd.Type.Params.Pos(), false).Offset
+	to := fset.PositionFor(fd.End(), false).Offset
+	return scanCloneTokens(src[from:to], locals)
+}
+
+func collectCloneLocals(fd *ast.FuncDecl) (map[string]bool, bool) {
 	locals := map[string]bool{}
 	branches := false
+	markIdent := func(e ast.Expr) {
+		if id, ok := e.(*ast.Ident); ok {
+			locals[id.Name] = true
+		}
+	}
 	ast.Inspect(fd, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.Field:
@@ -260,9 +275,7 @@ func cloneTokens(fset *token.FileSet, src []byte, fd *ast.FuncDecl) []string {
 		case *ast.AssignStmt:
 			if n.Tok == token.DEFINE {
 				for _, e := range n.Lhs {
-					if id, ok := e.(*ast.Ident); ok {
-						locals[id.Name] = true
-					}
+					markIdent(e)
 				}
 			}
 		case *ast.ValueSpec:
@@ -272,23 +285,18 @@ func cloneTokens(fset *token.FileSet, src []byte, fd *ast.FuncDecl) []string {
 		case *ast.RangeStmt:
 			branches = true
 			if n.Tok == token.DEFINE {
-				for _, e := range []ast.Expr{n.Key, n.Value} {
-					if id, ok := e.(*ast.Ident); ok {
-						locals[id.Name] = true
-					}
-				}
+				markIdent(n.Key)
+				markIdent(n.Value)
 			}
 		case *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
 			branches = true
 		}
 		return true
 	})
-	if !branches {
-		return nil
-	}
-	from := fset.PositionFor(fd.Type.Params.Pos(), false).Offset
-	to := fset.PositionFor(fd.End(), false).Offset
-	body := src[from:to]
+	return locals, branches
+}
+
+func scanCloneTokens(body []byte, locals map[string]bool) []string {
 	var sc scanner.Scanner
 	tf := token.NewFileSet().AddFile("", -1, len(body))
 	sc.Init(tf, body, nil, 0)

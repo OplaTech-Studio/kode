@@ -176,39 +176,16 @@ type eventScrubber struct {
 }
 
 func newEventScrubber(cfg config.Config) *eventScrubber {
+	return &eventScrubber{literals: sortedScrubberLiterals(configScrubberSecrets(cfg))}
+}
+
+func configScrubberSecrets(cfg config.Config) map[string]bool {
 	seen := map[string]bool{}
 	add := func(val string) {
-		val = strings.TrimSpace(val)
-		if len(val) < 4 || seen[val] {
-			return
-		}
-		seen[val] = true
+		addScrubberSecret(seen, val)
 	}
 	collectURL := func(raw string) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return
-		}
-		u, err := url.Parse(raw)
-		if err != nil {
-			return
-		}
-		if u.User != nil {
-			if pw, ok := u.User.Password(); ok {
-				add(pw)
-				add(url.QueryEscape(pw))
-			}
-			add(u.User.String())
-		}
-		if u.RawQuery != "" {
-			for k, vals := range u.Query() {
-				if secretKeyNameRe.MatchString(k) {
-					for _, v := range vals {
-						add(v)
-					}
-				}
-			}
-		}
+		collectURLScrubberSecrets(raw, add)
 	}
 
 	for _, prov := range cfg.Providers {
@@ -225,7 +202,45 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 	for _, m := range append([]config.ModelSpec{cfg.Models.Main, cfg.Models.Fast, cfg.Models.Compact, cfg.Models.Embedding}, cfg.Models.Choices...) {
 		collectURL(m.Model)
 	}
+	return seen
+}
 
+func addScrubberSecret(seen map[string]bool, val string) {
+	val = strings.TrimSpace(val)
+	if len(val) < 4 || seen[val] {
+		return
+	}
+	seen[val] = true
+}
+
+func collectURLScrubberSecrets(raw string, add func(string)) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return
+	}
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok {
+			add(pw)
+			add(url.QueryEscape(pw))
+		}
+		add(u.User.String())
+	}
+	if u.RawQuery != "" {
+		for k, vals := range u.Query() {
+			if secretKeyNameRe.MatchString(k) {
+				for _, v := range vals {
+					add(v)
+				}
+			}
+		}
+	}
+}
+
+func sortedScrubberLiterals(seen map[string]bool) []string {
 	lits := make([]string, 0, len(seen))
 	for k := range seen {
 		lits = append(lits, k)
@@ -236,7 +251,7 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 		}
 		return cmp.Compare(a, b)
 	})
-	return &eventScrubber{literals: lits}
+	return lits
 }
 
 func scrubSecretsOnly(s string) string {
