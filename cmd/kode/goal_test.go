@@ -16,6 +16,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -212,6 +215,55 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}, false); why != "" {
 			t.Errorf("given up although the failure changes: %q", why)
 		}
+	}
+}
+
+// A check whose tests open a port fails without network on macOS, whatever the model
+// does. kode asks once whether it may have it.
+func TestTheCheckOfAGoalAsksForTheNetworkOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		approver tools.Approver
+		mode     agent.Mode
+		codes    []int
+		runs     string
+	}{
+		"allowed":            {approveShell{}, agent.ModeAcceptEdits, []int{0, 0}, "offline online online "},
+		"nobody can say yes": {nil, agent.ModeAcceptEdits, []int{1, 1}, "offline offline "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home, repo := t.TempDir(), t.TempDir()
+			writeTestProviderConfig(t, home, "http://127.0.0.1:1/v1")
+			a, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = a.Close() })
+			runs := ""
+			a.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+			a.commandRunner = func(_ context.Context, _ procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+				if p.AllowNetwork {
+					runs += "online "
+					return procgroup.Result{}, nil
+				}
+				runs += "offline "
+				return procgroup.Result{ExitCode: 1, Stdout: []byte("listen tcp 127.0.0.1:0: bind: operation not permitted\n")}, nil
+			}
+			if err := errors.Join(a.attachTools(t.Context(), tc.approver, nil), a.Authorizer.SetMode(tc.mode)); err != nil {
+				t.Fatal(err)
+			}
+			g := &goalLoop{app: a, goal: "g", check: "go test ./..."}
+			for i, want := range tc.codes {
+				code, output, err := g.runCheck(t.Context())
+				if told := strings.Contains(output, "Do not change the code for that"); err != nil || code != want || told != (want != 0) {
+					t.Errorf("look %d: code %d, %q, %v", i+1, code, output, err)
+				}
+			}
+			if runs != tc.runs {
+				t.Errorf("it ran %q, want %q", runs, tc.runs)
+			}
+		})
 	}
 }
 

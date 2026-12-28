@@ -51,6 +51,7 @@ type goalLoop struct {
 	turns, most int
 	usd, spent  float64   // the limit, and what the session had cost before
 	asked       bool      // the model was asked to go through the goal
+	network     string    // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
 	last        string    // how the turn before ended
 	next        string    // what the next turn begins with
@@ -63,6 +64,8 @@ type goalLoop struct {
 // off with an error, so that a provider that fails for some hours of the night does
 // not end it. A request that fails costs nothing.
 var goalRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour, time.Hour, time.Hour}
+
+const goalOnline = "yes"
 
 var anyNumber = regexp.MustCompile(`\d+(\.\d+)?`)
 
@@ -142,7 +145,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
 	}
 	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
-	g.turns, g.same, g.idle, g.last, g.next, g.asked = before.Turns, 0, 0, "", "", false
+	g.turns, g.same, g.idle, g.last, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", false, ""
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
@@ -151,7 +154,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
 	if g.check != "" {
-		how = "kode runs this command after each of your turns, in the sandbox and without network, and the work is over when it passes: " + g.check +
+		how = "kode runs this command after each of your turns, in the sandbox, and the work is over when it passes: " + g.check +
 			"\nMake it pass by doing the work, never by changing what it checks"
 		line = "kode goes on until this passes: " + ui.TermSafe(g.check)
 	}
@@ -305,7 +308,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	g.say("checking the goal: " + ui.TermSafe(g.check))
 	ctx, stop := g.interrupt(ctx)
 	defer stop()
-	code, output, err := g.app.Tools.RunCheck(ctx, tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout})
+	code, output, err := g.runCheck(ctx)
 	switch {
 	case ctx.Err() != nil:
 		return goalStopped, ""
@@ -320,6 +323,28 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 		printed = "What it printed last:\n\n" + textutil.TailUTF8(output, goalOutputBytes)
 	}
 	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. Go on. %s", g.check, code, printed)
+}
+
+// runCheck runs the check without network, and with it once that was allowed: on macOS
+// a test cannot even open a port on this machine without, and no work of the model
+// would ever make it pass.
+func (g *goalLoop) runCheck(ctx context.Context) (code int, output string, err error) {
+	check := tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout, Network: g.network == goalOnline}
+	code, output, err = g.app.Tools.RunCheck(ctx, check)
+	if err != nil || code == 0 || check.Network || !tools.FailedOffline(output) {
+		return code, output, err
+	}
+	if g.network == "" {
+		check.AsksNetwork, check.Asker = true, &tools.AgentContext{Name: "main", Authorizer: g.app.Authorizer}
+		online, printed, asked := g.app.Tools.RunCheck(ctx, check)
+		if asked == nil {
+			g.network = goalOnline
+			return online, printed, nil
+		}
+		g.network = asked.Error()
+	}
+	return code, output + "\n[This check seems to need the network, if only for a port on this machine, and may not have it: " + g.network +
+		". Do not change the code for that. When nothing else is wrong, say so.]", nil
 }
 
 func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {

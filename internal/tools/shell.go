@@ -480,7 +480,7 @@ const offlineNote = "[This command had no network access, which a server on this
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
-	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
+	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && FailedOffline(out.Content) {
 		out.Content += "\n" + offlineNote
 	}
 	return out
@@ -627,8 +627,17 @@ type CheckCommand struct {
 	// Asker is on whose behalf the user is asked, where its mode makes it ask.
 	// Without one the user has agreed to the command already.
 	Asker   *AgentContext
-	Network bool
-	Timeout time.Duration
+	Network bool // it may use the network
+	// AsksNetwork has Asker get the permission for the network, too, where the command
+	// does not show that it needs it.
+	AsksNetwork bool
+	Timeout     time.Duration
+}
+
+// FailedOffline reports whether what a command printed looks like that of one that
+// needs the network. On macOS a test that opens a port on this machine does, too.
+func FailedOffline(output string) bool {
+	return offlineFailure.MatchString(textutil.TailUTF8(output, offlineTail))
 }
 
 // RunCheck runs a command, never outside the OS sandbox. A command that fails or
@@ -640,11 +649,14 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 	}
 	if c.Asker != nil {
 		plan := c.Asker.Authorizer.EvaluateShell(c.Command)
+		if c.AsksNetwork {
+			plan = c.Asker.Authorizer.WithNetwork(plan)
+		}
 		if plan.Decision == agent.DecisionDeny {
 			return 0, "", errors.New("command denied by policy: " + plan.Reason)
 		}
 		if plan.Decision == agent.DecisionAsk {
-			denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, false)
+			denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, c.AsksNetwork)
 			if denied != nil {
 				err = errors.New(denied.Content)
 			}
