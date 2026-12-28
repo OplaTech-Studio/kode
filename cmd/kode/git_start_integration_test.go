@@ -105,6 +105,36 @@ func TestTheFirstCommitHoldsNoKeys(t *testing.T) {
 	}
 }
 
+// A repository without a commit may have the keys in its index already, and stays without
+// them. What is to be filled in is no key, and the user hears what was left out.
+func TestTheFirstCommitTakesKeysOutOfTheIndex(t *testing.T) {
+	f := newPlainFolder(t)
+	for _, file := range []string{".env.example", "id_rsa", "[a] note.pem"} {
+		if err := os.WriteFile(filepath.Join(f.dir, file), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.git("init", "-q")
+	f.git("add", "-A")
+	if err := f.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	note, err := f.app.gitForTeam(t.Context())
+	if err != nil || !strings.Contains(note, "left out, as they may hold keys: .env, [a] note.pem, id_rsa") {
+		t.Fatalf("%q, %v", note, err)
+	}
+	if held := strings.Fields(f.git("ls-files")); !slices.Equal(held, []string{".env.example", "menu.md"}) {
+		t.Errorf("the commit holds %q", held)
+	}
+	f.git("add", "-A")
+	if left := f.git("status", "--short"); left != "" {
+		t.Errorf("git still offers\n%s", left)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "id_rsa")); err != nil {
+		t.Errorf("the key itself: %v", err)
+	}
+}
+
 // Whatever is half there becomes a repository all the same: an empty .git, as the
 // sandbox leaves one on Linux, and a user with an address and no name.
 func TestAHalfMadeRepositoryIsFinished(t *testing.T) {

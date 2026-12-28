@@ -31,6 +31,7 @@ var keptOutOfGit = []string{
 	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".vault-token",
 	"credentials.json", "service-account*.json", "service_account*.json",
 	".DS_Store",
+	"!.env.example", "!.env.sample", "!.env.template", "!.env.dist", // what is to be filled in
 }
 
 var (
@@ -74,7 +75,7 @@ func (a *app) gitForTeam(ctx context.Context) (note string, err error) {
 	if err != nil || !made {
 		return "", err
 	}
-	return done + ", so that everyone in the team has a copy to work in", nil
+	return done + ", so that everyone in the team has a copy to work in" + a.leftOut(ctx), nil
 }
 
 // startHistory makes the first commit, and the repository where there is none. made is
@@ -150,18 +151,66 @@ func (a *app) initRepo(ctx context.Context, branch string) error {
 	if _, err := a.runGit(ctx, args...); err != nil {
 		return err
 	}
-	return errors.Join(a.WorkspaceRoot.MkdirAll(".git/info", 0o755), a.WorkspaceRoot.WriteFile(".git/info/exclude",
-		[]byte("# kode made this repository and keeps these out of it\n"+strings.Join(keptOutOfGit, "\n")+"\n"), 0o644))
+	return a.keepKeysOut()
+}
+
+const (
+	gitExclude     = ".git/info/exclude"
+	gitExcludeHead = "# kode keeps these out of git, as they may hold keys\n"
+)
+
+// keepKeysOut has git leave the files of keptOutOfGit alone, in this repository only.
+func (a *app) keepKeysOut() error {
+	held, err := a.WorkspaceRoot.ReadFile(gitExclude)
+	if err == nil && strings.Contains(string(held), gitExcludeHead) {
+		return nil
+	}
+	if len(held) > 0 && !strings.HasSuffix(string(held), "\n") {
+		held = append(held, '\n')
+	}
+	held = append(held, gitExcludeHead+strings.Join(keptOutOfGit, "\n")+"\n"...)
+	return errors.Join(a.WorkspaceRoot.MkdirAll(".git/info", 0o755), a.WorkspaceRoot.WriteFile(gitExclude, held, 0o644))
+}
+
+// excluded lists the files that keepKeysOut names, with -c those in the index and with
+// -o the others.
+func (a *app) excluded(ctx context.Context, which string) ([]byte, error) {
+	res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"ls-files", "-z", which, "-i", "--directory", "-X", gitExclude}, nil)
+	return res.Stdout, err
+}
+
+// leftOut names the files that are not in the first commit, "" for none.
+func (a *app) leftOut(ctx context.Context) string {
+	list, _ := a.excluded(ctx, "-o")
+	var names []string
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(list), "\x00"), "\x00") {
+		if name != "" && filepath.Base(name) != ".DS_Store" {
+			names = append(names, ui.TermSafe(name))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	if more := len(names) - maxNamedFiles; more > 0 {
+		names = append(names[:maxNamedFiles], fmt.Sprintf("%d more", more))
+	}
+	return "; left out, as they may hold keys: " + strings.Join(names, ", ")
 }
 
 // firstCommit commits what is in the folder.
 func (a *app) firstCommit(ctx context.Context) error {
-	add := []string{"add", "-A", "--", "."}
-	for _, name := range keptOutOfGit {
-		name = ":(exclude,glob)**/" + strings.TrimPrefix(name, "**/")
-		add = append(add, name, name+"/**")
+	if err := a.keepKeysOut(); err != nil {
+		return err
 	}
-	if _, err := a.runGit(ctx, add...); err != nil {
+	if _, err := a.runGit(ctx, "add", "-A"); err != nil {
+		return err
+	}
+	// Whoever has run git add before has the keys in the index.
+	added, err := a.excluded(ctx, "-c")
+	if err == nil && len(added) > 0 {
+		_, err = a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"--literal-pathspecs", "rm", "-q", "-f", "--cached", "--pathspec-from-file=-", "--pathspec-file-nul"}, added)
+	}
+	if err != nil {
 		return err
 	}
 	var as []string
@@ -170,7 +219,7 @@ func (a *app) firstCommit(ctx context.Context) error {
 			as = []string{"GIT_AUTHOR_NAME=kode", "GIT_AUTHOR_EMAIL=kode@localhost", "GIT_COMMITTER_NAME=kode", "GIT_COMMITTER_EMAIL=kode@localhost"}
 		}
 	}
-	_, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Start"}, nil, as...)
+	_, err = a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Start"}, nil, as...)
 	return err
 }
 
