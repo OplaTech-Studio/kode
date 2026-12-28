@@ -1059,6 +1059,77 @@ func FormatMemoryGraphKeys(width int) string {
 // layout animates at about 30 fps only until it converges, so an idle view
 // costs no CPU. The rows are drawn as the screen's overlay, which hides the
 // conversation and the input box until the view closes.
+type memoryGraphAnswer struct {
+	seq int
+	g   MemoryGraph
+	err error
+}
+
+type memoryGraphQueries struct {
+	ctx      context.Context
+	view     *memoryGraphView
+	source   MemoryGraphSource
+	answers  chan<- memoryGraphAnswer
+	slow     *time.Timer
+	wait     sync.WaitGroup
+	seq      int
+	inFlight bool
+	cancel   func()
+}
+
+func newMemoryGraphQueries(
+	ctx context.Context,
+	view *memoryGraphView,
+	source MemoryGraphSource,
+	answers chan<- memoryGraphAnswer,
+	slow *time.Timer,
+) *memoryGraphQueries {
+	return &memoryGraphQueries{
+		ctx:     ctx,
+		view:    view,
+		source:  source,
+		answers: answers,
+		slow:    slow,
+		cancel:  func() { /* no query is running yet */ },
+	}
+}
+
+func (q *memoryGraphQueries) ask() {
+	q.cancel()
+	qctx, qcancel := context.WithCancel(q.ctx)
+	q.cancel = qcancel
+	q.seq++
+	n, query := q.seq, q.view.query()
+	q.inFlight = true
+	q.wait.Add(1)
+	go func() {
+		defer q.wait.Done()
+		defer crash.Recover()
+		g, err := q.source(qctx, query)
+		select {
+		case q.answers <- memoryGraphAnswer{seq: n, g: g, err: err}:
+		case <-qctx.Done():
+		}
+	}()
+	q.slow.Reset(memoryGraphLoading)
+}
+
+func (q *memoryGraphQueries) accept(a memoryGraphAnswer) bool {
+	if a.seq != q.seq {
+		return false
+	}
+	q.inFlight = false
+	q.slow.Stop()
+	q.view.apply(a.g, a.err)
+	return true
+}
+
+func (q *memoryGraphQueries) markSlowLoading() {
+	if q.inFlight {
+		q.view.loading, q.view.dirty = true, true
+	}
+}
+
 func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src MemoryGraphSource) error {
 	e.lockInput()
 	defer e.unlockInput()
@@ -1073,20 +1144,15 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 	readErr := make(chan error, 1)
 	readerDone := make(chan struct{})
 	resized := make(chan struct{}, 1)
-	type answer struct {
-		seq int
-		g   MemoryGraph
-		err error
-	}
-	answers := make(chan answer)
-	var queries sync.WaitGroup
+	answers := make(chan memoryGraphAnswer)
+	var queries *memoryGraphQueries
 	started := false
 	defer func() {
 		cancel()
 		if started {
 			<-readerDone
 		}
-		queries.Wait()
+		queries.wait.Wait()
 		e.screen.setOnResize(e.resized)
 		e.screen.clearOverlay()
 	}()
@@ -1107,60 +1173,22 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 	defer debounce.Stop()
 	defer slow.Stop()
 
-	seq, inFlight, animating := 0, false, false
-	stopQuery := func() { /* no query is running yet */ }
-	ask := func() {
-		stopQuery()
-		qctx, qcancel := context.WithCancel(viewCtx)
-		stopQuery = qcancel
-		seq++
-		n, q := seq, v.query()
-		inFlight = true
-		queries.Add(1)
-		go func() {
-			defer queries.Done()
-			defer crash.Recover()
-			g, err := src(qctx, q)
-			select {
-			case answers <- answer{seq: n, g: g, err: err}:
-			case <-qctx.Done():
-			}
-		}()
-		slow.Reset(memoryGraphLoading)
-	}
-	paint := func() {
-		v.resize(e.screen.size())
-		e.screen.showOverlay(v.render())
-	}
+	queries = newMemoryGraphQueries(viewCtx, v, src, answers, slow)
+	animating := false
 
-	paint()
+	e.paintMemoryGraph(v)
 	// Keys typed before the view was on screen are dropped, as for a
 	// dialog, before the reader takes the input.
 	e.dialogShownLocked()
 	e.src.ctx = viewCtx
 	started = true
-	go func() {
-		defer close(readerDone)
-		defer crash.Recover()
-		for {
-			ev, err := e.readKey()
-			if err != nil {
-				readErr <- err
-				return
-			}
-			select {
-			case keys <- ev:
-			case <-viewCtx.Done():
-				return
-			}
-		}
-	}()
+	e.startMemoryGraphKeyReader(viewCtx, keys, readErr, readerDone)
 
 	for {
 		if v.want {
 			v.want = false
 			debounce.Stop()
-			ask()
+			queries.ask()
 		}
 		if v.debounce {
 			v.debounce = false
@@ -1183,23 +1211,47 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 				return nil
 			}
 		case a := <-answers:
-			if a.seq != seq {
+			if !queries.accept(a) {
 				continue
 			}
-			inFlight = false
-			slow.Stop()
-			v.apply(a.g, a.err)
 		case <-anim.C:
 			animating = false
 			v.step()
 		case <-debounce.C:
-			ask()
+			queries.ask()
 		case <-slow.C:
-			if inFlight {
-				v.loading, v.dirty = true, true
-			}
+			queries.markSlowLoading()
 		case <-resized:
 		}
-		paint()
+		e.paintMemoryGraph(v)
 	}
+}
+
+func (e *Editor) startMemoryGraphKeyReader(
+	viewCtx context.Context,
+	keys chan<- inputEvent,
+	readErr chan<- error,
+	done chan<- struct{},
+) {
+	go func() {
+		defer close(done)
+		defer crash.Recover()
+		for {
+			ev, err := e.readKey()
+			if err != nil {
+				readErr <- err
+				return
+			}
+			select {
+			case keys <- ev:
+			case <-viewCtx.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (e *Editor) paintMemoryGraph(v *memoryGraphView) {
+	v.resize(e.screen.size())
+	e.screen.showOverlay(v.render())
 }
