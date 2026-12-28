@@ -1110,7 +1110,7 @@ func (e *Editor) readUTF8Text(first byte) inputEvent {
 		}
 	}
 
-	return inputEvent{kind: keyText, text: sanitizeInputText(sb.String(), false)}
+	return inputEvent{kind: keyText, text: typedText(sb.String())}
 }
 
 // applicationKeys are the keys a terminal in application mode sends as ESC O and
@@ -1300,7 +1300,7 @@ func decodeModifiedKey(seq string) (inputEvent, bool) {
 	case ctrl && code >= 'a' && code <= 'z':
 		return controlByteEvent(byte(code) & 0x1f), true
 	case bits&^1 == 0 && code >= 0x20 && code != 0x7f && code <= unicode.MaxRune:
-		return inputEvent{kind: keyText, text: sanitizeInputText(string(rune(code)), false)}, true
+		return inputEvent{kind: keyText, text: typedText(string(rune(code)))}, true
 	}
 	return inputEvent{}, true
 }

@@ -246,7 +246,7 @@ func TestLongNoteIsCutWithANotice(t *testing.T) {
 	buf := &syncBuf{}
 	ed := NewEditor(EditorOptions{In: strings.NewReader("2" + pasteStartSeq + note + pasteEndSeq + "\r"), Out: buf, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
 	res, err := NewPrompter(PrompterOptions{Editor: ed, Out: io.Discard, Styles: NewStyles(true)}).ApproveShell(t.Context(), ShellPrompt{Command: "make"})
-	if err != nil || len(res.Feedback) < maxAskCustomBytes-8 || !strings.HasPrefix(note, res.Feedback) {
+	if err != nil || len(res.Feedback) < maxFieldBytes-8 || !strings.HasPrefix(note, res.Feedback) {
 		t.Errorf("a note of %d bytes comes back as %d bytes, %v", len(note), len(res.Feedback), err)
 	}
 	if !strings.Contains(buf.String(), "the rest was left out") {

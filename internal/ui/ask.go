@@ -13,7 +13,6 @@ import (
 const (
 	sgrInverse        = "\x1b[7m"
 	customOptionLabel = "Type something else"
-	maxAskCustomBytes = 4096
 )
 
 // AskOption is one selectable choice inside an AskQuestion.
@@ -82,17 +81,16 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 }
 
 type askTabState struct {
-	q              AskQuestion
-	header         string
-	cursor         int          // 0..len(Options) where len(Options) is "Type something else"
-	chosen         map[int]bool // selected option indices (len 1 for single-select, >=0 for multi-select)
-	customClusters []string     // typed text when "Type something else" is active/filled
-	customCursor   int
-	useCustom      bool
+	q         AskQuestion
+	header    string
+	cursor    int          // 0..len(Options) where len(Options) is "Type something else"
+	chosen    map[int]bool // selected option indices (len 1 for single-select, >=0 for multi-select)
+	custom    textField    // typed text when "Type something else" is active/filled
+	useCustom bool
 }
 
 func (s *askTabState) answered() bool {
-	if s.useCustom && strings.TrimSpace(strings.Join(s.customClusters, "")) != "" {
+	if s.useCustom && strings.TrimSpace(s.custom.String()) != "" {
 		return true
 	}
 	return len(s.chosen) > 0
@@ -100,7 +98,7 @@ func (s *askTabState) answered() bool {
 
 func (s *askTabState) answerSummary() string {
 	if s.useCustom {
-		if txt := strings.TrimSpace(strings.Join(s.customClusters, "")); txt != "" {
+		if txt := strings.TrimSpace(s.custom.String()); txt != "" {
 			return txt
 		}
 	}
@@ -119,7 +117,7 @@ func (s *askTabState) toAnswer() AskAnswer {
 		Question: s.q.Question,
 	}
 	if s.useCustom {
-		if txt := strings.TrimSpace(strings.Join(s.customClusters, "")); txt != "" {
+		if txt := strings.TrimSpace(s.custom.String()); txt != "" {
 			ans.Custom = txt
 			return ans
 		}
@@ -394,7 +392,7 @@ func (s *askSession) handleTypingEvent(ev inputEvent) (bool, AskResult, error) {
 
 	case keyEnter:
 		s.typing = false
-		typed := strings.TrimSpace(strings.Join(tab.customClusters, ""))
+		typed := strings.TrimSpace(tab.custom.String())
 		if typed == "" {
 			return false, AskResult{}, nil
 		}
@@ -402,61 +400,13 @@ func (s *askSession) handleTypingEvent(ev inputEvent) (bool, AskResult, error) {
 		tab.useCustom = true
 		return s.advanceOrSubmit()
 
-	case keyBackspace:
-		if tab.customCursor > 0 {
-			tab.customClusters = append(tab.customClusters[:tab.customCursor-1], tab.customClusters[tab.customCursor:]...)
-			tab.customCursor--
-		}
-		return false, AskResult{}, nil
-
-	case keyDelete:
-		if tab.customCursor < len(tab.customClusters) {
-			tab.customClusters = append(tab.customClusters[:tab.customCursor], tab.customClusters[tab.customCursor+1:]...)
-		}
-		return false, AskResult{}, nil
-
-	case keyLeft:
-		if tab.customCursor > 0 {
-			tab.customCursor--
-		}
-		return false, AskResult{}, nil
-
-	case keyRight:
-		if tab.customCursor < len(tab.customClusters) {
-			tab.customCursor++
-		}
-		return false, AskResult{}, nil
-
-	case keyHome:
-		tab.customCursor = 0
-		return false, AskResult{}, nil
-
-	case keyEnd:
-		tab.customCursor = len(tab.customClusters)
-		return false, AskResult{}, nil
-
-	case keyCtrlU:
-		tab.customClusters = tab.customClusters[tab.customCursor:]
-		tab.customCursor = 0
-		return false, AskResult{}, nil
-
 	case keyText, keyPaste:
-		clean := strings.ReplaceAll(strings.ReplaceAll(ev.text, "\r", " "), "\n", " ")
-		if clean == "" {
-			return false, AskResult{}, nil
+		if !tab.custom.insert(strings.NewReplacer("\r", " ", "\n", " ").Replace(ev.text)) {
+			s.notice = fmt.Sprintf("an answer takes at most %d bytes; the rest was left out", maxFieldBytes)
 		}
-		curLen := len(strings.Join(tab.customClusters, ""))
-		if fits := cutGraphemes(clean, max(0, maxAskCustomBytes-curLen)); fits != clean {
-			clean = fits
-			s.notice = fmt.Sprintf("an answer takes at most %d bytes; the rest was left out", maxAskCustomBytes)
-		}
-		before := strings.Join(tab.customClusters[:tab.customCursor], "")
-		after := strings.Join(tab.customClusters[tab.customCursor:], "")
-		beforeIns := splitGraphemes(before + clean)
-		all := splitGraphemes(before + clean + after)
-		tab.customClusters = all
-		tab.customCursor = min(len(beforeIns), len(all))
-		return false, AskResult{}, nil
+
+	default:
+		tab.custom.edit(ev)
 	}
 	return false, AskResult{}, nil
 }
@@ -648,13 +598,13 @@ func (s *askSession) renderCustomRow(cols int) string {
 	tab := s.tabs[s.activeTab]
 	customIdx := len(tab.q.Options)
 	customNum := fmt.Sprintf("%d.", customIdx+1)
-	typed := oneLine(strings.Join(tab.customClusters, ""))
+	typed := oneLine(tab.custom.String())
 	selected := tab.cursor == customIdx
 	switch {
 	case s.typing:
 		prefix := "› " + customNum + " "
 		w := cols - 1 - 2 - uniseg.StringWidth(prefix)
-		return "  " + styles.Accent(prefix) + caretField(tab.customClusters, tab.customCursor, w, styles)
+		return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles)
 	case selected && typed != "":
 		return "  " + styles.Accent("› "+customNum+" "+customOptionLabel+": "+typed)
 	case selected:
@@ -666,10 +616,22 @@ func (s *askSession) renderCustomRow(cols int) string {
 	}
 }
 
-// caretField draws an input field of at most w columns with the caret at
-// cursor: the cluster under it in inverse video, or "_" without colors. Text
+// caretCell draws the caret on cell, or after the text when that is empty.
+func caretCell(cell string, styles Styles) string {
+	if styles.NoColor() {
+		return "_" + cell
+	}
+	if cell == "" {
+		cell = " "
+	}
+	return sgrInverse + cell + sgrReset
+}
+
+// caretField draws an input field of at most w columns with its caret: the
+// cluster under it in inverse video, or "_" without colors. Text
 // wider than w shows the part around the caret, with "…" at each cut end.
-func caretField(clusters []string, cursor, w int, styles Styles) string {
+func caretField(f textField, w int, styles Styles) string {
+	clusters, cursor := f.clusters, f.cursor
 	n := len(clusters)
 	safe := make([]string, n)
 	widths := make([]int, n)
@@ -706,28 +668,19 @@ func caretField(clusters []string, cursor, w int, styles Styles) string {
 			hi++
 		}
 	}
-	caret := func(cell string) string {
-		if styles.NoColor() {
-			return "_" + cell
-		}
-		if cell == "" {
-			cell = " "
-		}
-		return sgrInverse + cell + sgrReset
-	}
 	var b strings.Builder
 	if lo > 0 {
 		b.WriteString("…")
 	}
 	for i := lo; i < hi; i++ {
 		if i == cursor {
-			b.WriteString(caret(safe[i]))
+			b.WriteString(caretCell(safe[i], styles))
 		} else {
 			b.WriteString(safe[i])
 		}
 	}
 	if cursor == n {
-		b.WriteString(caret(""))
+		b.WriteString(caretCell("", styles))
 	}
 	if hi < n {
 		b.WriteString("…")
@@ -763,7 +716,7 @@ func (s *askSession) renderSubmitBody(cols int) []string {
 // the question before.
 func (s *askSession) leftIsFree() bool {
 	if s.typing {
-		return len(s.tabs[s.activeTab].customClusters) == 0
+		return s.tabs[s.activeTab].custom.empty()
 	}
 	return s.activeTab == 0
 }

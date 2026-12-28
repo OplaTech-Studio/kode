@@ -167,16 +167,15 @@ func (e *Editor) readOnboardingLineNotTTY(prompt string) (string, bool, error) {
 	return trimmed, false, nil
 }
 
-// onboardingLine is the line of one onboarding prompt as it is typed: the
-// clusters so far, the caret in them and the terminal rows the last frame took.
+// onboardingLine is the line of one onboarding prompt as it is typed: the text
+// so far and the terminal rows the last frame took.
 type onboardingLine struct {
-	editor   *Editor
-	ctx      context.Context
-	prompt   string
-	mask     bool
-	clusters []string
-	cursor   int
-	rows     int
+	editor *Editor
+	ctx    context.Context
+	prompt string
+	mask   bool
+	text   textField
+	rows   int
 }
 
 // read draws the line and takes keys until one ends the prompt.
@@ -207,7 +206,7 @@ func (l *onboardingLine) read() (string, bool, error) {
 			return "", true, nil
 		case keyEnter:
 			l.finish()
-			return strings.Join(l.clusters, ""), false, nil
+			return l.text.String(), false, nil
 		}
 		if l.edit(ev) {
 			l.redraw()
@@ -221,7 +220,7 @@ func (l *onboardingLine) redraw() {
 	if cols <= 0 {
 		cols = defaultTermWidth
 	}
-	lines, caret := onboardingLineFrame(l.prompt, l.clusters, l.cursor, l.mask, cols)
+	lines, caret := onboardingLineFrame(l.prompt, l.text.clusters, l.text.cursor, l.mask, cols)
 	var b bytes.Buffer
 	if l.rows > 1 {
 		_, _ = fmt.Fprintf(&b, "\x1b[%dA", l.rows-1)
@@ -243,93 +242,16 @@ func (l *onboardingLine) finish() { writeLive(l.editor.out, []byte("\r\n"), 0) }
 // whether the frame is to be drawn again: text with nothing to add leaves it
 // as it was.
 func (l *onboardingLine) edit(ev inputEvent) (redraw bool) {
-	switch ev.kind {
-	case keyBackspace:
-		l.backspace()
-	case keyDelete:
-		l.deleteForward()
-	case keyLeft:
-		l.moveCursor(-1)
-	case keyRight:
-		l.moveCursor(1)
-	case keyHome:
-		l.cursor = 0
-	case keyEnd:
-		l.cursor = len(l.clusters)
-	case keyCtrlU:
-		l.clear()
-	case keyCtrlW:
-		l.deleteWordBack()
-	case keyText, keyPaste:
-		return l.insertText(ev.text)
+	switch {
+	case ev.kind == keyText, ev.kind == keyPaste:
+		text := sanitizeSingleLineInput(ev.text)
+		l.text.insert(text)
+		return text != ""
+	case ev.kind == keyCtrlU, ev.kind == keyCtrlW && l.mask:
+		l.text.set("") // of a secret no part stays behind
+	default:
+		l.text.edit(ev)
 	}
-	return true
-}
-
-// clear empties the line and puts the caret at its start.
-func (l *onboardingLine) clear() { l.clusters, l.cursor = nil, 0 }
-
-// backspace removes the cluster before the caret.
-func (l *onboardingLine) backspace() {
-	if l.cursor > 0 {
-		l.clusters = append(l.clusters[:l.cursor-1], l.clusters[l.cursor:]...)
-		l.cursor--
-	}
-}
-
-// deleteForward removes the cluster under the caret.
-func (l *onboardingLine) deleteForward() {
-	if l.cursor < len(l.clusters) {
-		l.clusters = append(l.clusters[:l.cursor], l.clusters[l.cursor+1:]...)
-	}
-}
-
-// moveCursor moves the caret by delta clusters, stopping at either end.
-func (l *onboardingLine) moveCursor(delta int) {
-	l.cursor = min(max(0, l.cursor+delta), len(l.clusters))
-}
-
-// deleteWordBack removes the word before the caret, or the whole line when
-// mask is set, so no part of a secret stays behind.
-func (l *onboardingLine) deleteWordBack() {
-	if l.mask {
-		l.clear()
-		return
-	}
-	if l.cursor == 0 {
-		return
-	}
-	cut := l.cursor
-	for cut > 0 && strings.TrimSpace(l.clusters[cut-1]) == "" {
-		cut--
-	}
-	for cut > 0 && strings.TrimSpace(l.clusters[cut-1]) != "" {
-		cut--
-	}
-	l.clusters = append(l.clusters[:cut], l.clusters[l.cursor:]...)
-	l.cursor = cut
-}
-
-// insertText puts the text at the caret, flattened to one line and cut to what
-// an answer takes, and reports whether anything went in.
-func (l *onboardingLine) insertText(raw string) bool {
-	cleaned := sanitizeSingleLineInput(raw)
-	if cleaned == "" {
-		return false
-	}
-	added := splitGraphemes(cleaned)
-	if len(l.clusters)+len(added) > maxAskCustomBytes {
-		added = added[:max(0, maxAskCustomBytes-len(l.clusters))]
-	}
-	if len(added) == 0 {
-		return false
-	}
-	next := make([]string, 0, len(l.clusters)+len(added))
-	next = append(next, l.clusters[:l.cursor]...)
-	next = append(next, added...)
-	next = append(next, l.clusters[l.cursor:]...)
-	l.clusters = next
-	l.cursor += len(added)
 	return true
 }
 

@@ -77,7 +77,7 @@ func TestApprovalDialogLayout(t *testing.T) {
 			"|      (esc)                                    |",
 			"+-----------------------------------------------+",
 		}},
-		{"the note input", 50, dialogState{typing: true, typed: splitGraphemes("use vm_stat"), ignored: 2}, []string{
+		{"the note input", 50, dialogState{typing: true, note: textField{splitGraphemes("use vm_stat"), 11}, ignored: 2}, []string{
 			"+-----------------------------------------------+",
 			"| task-1 · Bash command                         |",
 			"|                                               |",

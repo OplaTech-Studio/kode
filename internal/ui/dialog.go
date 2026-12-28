@@ -47,31 +47,12 @@ func (d *approvalDialog) noOption() int { return len(d.options) - 1 }
 // dialogState is what the user has done so far in a dialog.
 type dialogState struct {
 	cursor  int
-	typing  bool     // the feedback input is open
-	typed   []string // its grapheme clusters
-	full    bool     // the end of what was typed or pasted last did not fit in it
-	ignored int      // keys dropped because they were typed before the dialog showed
+	typing  bool // the feedback input is open
+	note    textField
+	full    bool // the end of what was typed or pasted last did not fit in it
+	ignored int  // keys dropped because they were typed before the dialog showed
 	// canLeave says that the user can go and the dialog stays open.
 	canLeave bool
-}
-
-// backspace removes the last cluster of the note.
-func (st *dialogState) backspace() {
-	st.full = false
-	if n := len(st.typed); n > 0 {
-		st.typed = st.typed[:n-1]
-	}
-}
-
-// appendText adds a key's text to the note, cut to the most it takes. A paste
-// is flattened to one line first; full says that some was left out.
-func (st *dialogState) appendText(paste bool, text string) {
-	if paste {
-		text = strings.Join(strings.Fields(text), " ")
-	}
-	fits := cutGraphemes(text, max(0, maxAskCustomBytes-len(strings.Join(st.typed, ""))))
-	st.full = len(fits) < len(text)
-	st.typed = append(st.typed, splitGraphemes(fits)...)
 }
 
 const (
@@ -181,9 +162,9 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 	var rows []string
 	if st.typing {
 		rows = styledRows("Tell kode what to do differently", inner, styles.Bold)
-		rows = append(rows, styles.Accent(dialogCursor(styles))+caretField(st.typed, len(st.typed), inner-2, styles))
+		rows = append(rows, styles.Accent(dialogCursor(styles))+caretField(st.note, inner-2, styles))
 		if st.full {
-			rows = append(rows, styledRows(fmt.Sprintf("the note takes at most %d bytes; the rest was left out", maxAskCustomBytes), inner, styles.Warn)...)
+			rows = append(rows, styledRows(fmt.Sprintf("the note takes at most %d bytes; the rest was left out", maxFieldBytes), inner, styles.Warn)...)
 		}
 		rows = append(rows, styledRows("enter to send · esc to decline without a note", inner, styles.Dim)...)
 	} else {
@@ -359,7 +340,7 @@ func (s *dialogSession) endOfInput(readErr error) dialogAnswer {
 }
 
 // noteEmpty keeps the left arrow from leaving while a note is being typed.
-func (s *dialogSession) noteEmpty() bool { return len(s.st.typed) == 0 }
+func (s *dialogSession) noteEmpty() bool { return s.st.note.empty() }
 
 // ignoredKeys counts keys dropped as typed too early, as the box shows.
 func (s *dialogSession) ignoredKeys(keys int) {
@@ -390,15 +371,16 @@ func (s *dialogSession) answerKey(ev inputEvent) (dialogAnswer, bool) {
 func (s *dialogSession) noteKey(ev inputEvent) (dialogAnswer, bool) {
 	switch ev.kind {
 	case keyEnter:
-		return dialogAnswer{choice: s.no, note: strings.TrimSpace(strings.Join(s.st.typed, ""))}, true
+		return dialogAnswer{choice: s.no, note: strings.TrimSpace(s.st.note.String())}, true
 	case keyEscape, keyCtrlD:
 		return dialogAnswer{choice: s.no}, true
-	case keyBackspace:
-		s.st.backspace()
-	case keyCtrlU:
-		s.st.typed, s.st.full = nil, false
-	case keyText, keyPaste:
-		s.st.appendText(ev.kind == keyPaste, ev.text)
+	case keyPaste:
+		s.st.full = !s.st.note.insert(strings.Join(strings.Fields(ev.text), " "))
+	case keyText:
+		s.st.full = !s.st.note.insert(ev.text)
+	default:
+		s.st.full = false
+		s.st.note.edit(ev)
 	}
 	return dialogAnswer{}, false
 }
@@ -419,7 +401,7 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 		if answer, done := s.picked(pick); done {
 			return answer, true
 		}
-		s.st.typed = splitGraphemes(ev.text[i+utf8.RuneLen(r):])
+		s.st.note.set(ev.text[i+utf8.RuneLen(r):])
 		break
 	}
 	return dialogAnswer{}, false

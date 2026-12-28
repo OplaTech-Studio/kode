@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -254,10 +253,10 @@ type artifactView struct {
 	dragging            bool
 
 	panel   artifactPanel
-	input   []string // grapheme clusters of the open input
-	editID  string   // the comment an open input edits
-	pick    int      // highlighted row of a list panel
-	confirm bool     // d was pressed once in a thread
+	input   textField // of the open comment or reason
+	editID  string    // the comment an open input edits
+	pick    int       // highlighted row of a list panel
+	confirm bool      // d was pressed once in a thread
 	notice  string
 
 	decision ArtifactDecision
@@ -573,7 +572,7 @@ func (v *artifactView) typed(r rune) bool {
 	case '[':
 		v.jumpComment(-1)
 	case 'c':
-		v.panel, v.input, v.editID = panelComment, nil, ""
+		v.panel, v.input, v.editID = panelComment, textField{}, ""
 	case 'v':
 		if v.info.Kind != ArtifactDiff {
 			v.panel, v.pick = panelRevisions, 0
@@ -587,7 +586,7 @@ func (v *artifactView) typed(r rune) bool {
 		case 'a':
 			v.panel, v.pick = panelApprove, v.mode
 		case 'r':
-			v.panel, v.input = panelReject, nil
+			v.panel, v.input = panelReject, textField{}
 		case 's':
 			if v.openCount() == 0 {
 				v.notice = "no open comments to send: select lines and press c first"
@@ -661,19 +660,17 @@ func (v *artifactView) handlePanel(ev inputEvent) bool {
 func (v *artifactView) handleInput(ev inputEvent) bool {
 	switch ev.kind {
 	case keyEscape, keyCtrlC, keyCtrlD:
-		v.panel, v.input, v.editID = panelNone, nil, ""
-	case keyBackspace:
-		if n := len(v.input); n > 0 {
-			v.input = v.input[:n-1]
-		}
-	case keyCtrlU:
-		v.input = nil
+		v.panel, v.input, v.editID = panelNone, textField{}, ""
 	case keyNewline:
 		v.addInput("\n")
+	case keyUp:
+		v.input.moveRow(-1, v.inputWidth())
+	case keyDown:
+		v.input.moveRow(1, v.inputWidth())
 	case keyText, keyPaste:
 		v.addInput(ev.text)
 	case keyEnter:
-		text := strings.TrimSpace(strings.Join(v.input, ""))
+		text := strings.TrimSpace(v.input.String())
 		if v.panel == panelReject {
 			v.decision = ArtifactDecision{Action: ArtifactReject, Reason: text}
 			return true
@@ -683,29 +680,19 @@ func (v *artifactView) handleInput(ev inputEvent) bool {
 			return false
 		}
 		v.saveComment(text)
+	default:
+		v.input.edit(ev)
 	}
 	return false
 }
 
-// maxArtifactInputBytes bounds what the comment input takes.
-const maxArtifactInputBytes = 4 << 10
-
 func (v *artifactView) addInput(text string) {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	text = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || !unsafeRune(r) && unicode.IsPrint(r) || r == ' ' {
-			if r == '\t' {
-				return ' '
-			}
-			return r
-		}
-		return -1
-	}, text)
-	if len(strings.Join(v.input, ""))+len(text) > maxArtifactInputBytes {
+	text = commentText(text)
+	if len(v.input.String())+len(text) > maxFieldBytes {
 		v.notice = "a comment holds at most 4 KiB"
 		return
 	}
-	v.input = append(v.input, splitGraphemes(text)...)
+	v.input.insert(text)
 }
 
 func (v *artifactView) saveComment(text string) {
@@ -724,7 +711,7 @@ func (v *artifactView) saveComment(text string) {
 	if err := v.reloadComments(); err != nil {
 		v.notice = "comment saved, but the comments cannot be read again: " + oneLine(err.Error())
 	}
-	v.panel, v.input, v.editID, v.anchor = panelNone, nil, "", -1
+	v.panel, v.input, v.editID, v.anchor = panelNone, textField{}, "", -1
 }
 
 func (v *artifactView) handleThread(ev inputEvent) {
@@ -751,7 +738,8 @@ func (v *artifactView) handleThread(ev inputEvent) {
 		case "r":
 			err = v.src.ResolveComment(c.ID, !c.Resolved)
 		case "e":
-			v.panel, v.editID, v.input = panelComment, c.ID, splitGraphemes(c.Body)
+			v.panel, v.editID = panelComment, c.ID
+			v.input.set(commentText(c.Body))
 		case "d":
 			if v.confirm {
 				err = v.src.DeleteComment(c.ID)
@@ -908,18 +896,18 @@ func (v *artifactView) render() []string {
 	return append(out, " "+v.actionBar(w-1))
 }
 
-// leftIsFree is that of readAnswer. ← has no other use here, also in a comment,
-// which stays as it is.
+// leftIsFree is that of readAnswer. ← moves the caret in a comment, and has no
+// other use here.
 func (v *artifactView) leftIsFree() func() bool {
 	if !v.review {
 		return nil
 	}
-	return func() bool { return true }
+	return v.input.empty
 }
 
 func (v *artifactView) hint() string {
 	keys := "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
-	if v.review && v.canLeave {
+	if v.review && v.canLeave && v.input.empty() {
 		keys = "← leaves it open · " + keys
 	}
 	return cmp.Or(v.notice, keys)
@@ -1011,21 +999,17 @@ func (v *artifactView) commentHead() string {
 	return head
 }
 
-// appendInputRows adds the note being typed as it is wrapped, the caret at its
-// end and, for a note longer than the panel, only its last rows.
+// inputWidth is the columns of the note being typed: beside its bar, with one left
+// for the caret behind the last letter.
+func (v *artifactView) inputWidth() int { return max(10, v.cols-6) }
+
+// appendInputRows adds the note being typed as it is wrapped; of a note longer
+// than the panel, the rows down to the caret.
 func (v *artifactView) appendInputRows(rows []string, w int) []string {
-	st := v.st
-	text := strings.Join(v.input, "")
-	var wrapped []string
-	for _, ln := range strings.Split(text, "\n") {
-		wrapped = append(wrapped, wrapCells(TermSafe(ln), max(10, w-4))...)
-	}
-	wrapped = wrapped[max(0, len(wrapped)-maxArtifactInputRows):]
-	for i, ln := range wrapped {
-		if i == len(wrapped)-1 {
-			ln += st.Accent("▏")
-		}
-		rows = append(rows, "  "+st.Accent("│")+" "+ln)
+	typed, caret := v.input.rows(v.inputWidth(), v.st)
+	from := max(0, caret-maxArtifactInputRows+1)
+	for _, ln := range typed[from:min(len(typed), from+maxArtifactInputRows)] {
+		rows = append(rows, clipStyled("  "+v.st.Accent("│")+" "+ln, w))
 	}
 	return rows
 }
@@ -1162,6 +1146,27 @@ func (p *Prompter) showArtifact(ctx context.Context, src ArtifactSource, review 
 	return p.classicArtifact(ctx, src, review)
 }
 
+// sendKeys sends the keys typed into v to keys until ctx ends or none can be read.
+// It waits until each is handled: what ← means next depends on that.
+func (e *Editor) sendKeys(ctx context.Context, v *artifactView, keys chan<- inputEvent, handled <-chan struct{}) error {
+	for {
+		ev, err := e.readAnswer(e.readTyped, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
+		if err != nil {
+			return err
+		}
+		select {
+		case keys <- ev:
+		case <-ctx.Done():
+			return nil
+		}
+		select {
+		case <-handled:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 // runArtifactView runs the viewer as the screen's overlay until it closes,
 // reading keys on a goroutine as the memory graph does so a resize repaints
 // at once.
@@ -1176,6 +1181,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 
 	viewCtx, cancel := context.WithCancel(ctx)
 	keys := make(chan inputEvent)
+	handled := make(chan struct{}, 1)
 	readErr := make(chan error, 1)
 	readerDone := make(chan struct{})
 	resized := make(chan struct{}, 1)
@@ -1207,17 +1213,8 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 	go func() {
 		defer close(readerDone)
 		defer crash.Recover()
-		for {
-			ev, err := e.readAnswer(e.readTyped, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
-			if err != nil {
-				readErr <- err
-				return
-			}
-			select {
-			case keys <- ev:
-			case <-viewCtx.Done():
-				return
-			}
+		if err := e.sendKeys(viewCtx, v, keys, handled); err != nil {
+			readErr <- err
 		}
 	}()
 	for {
@@ -1240,6 +1237,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 			if done {
 				return v.decision, nil
 			}
+			handled <- struct{}{}
 		case <-resized:
 		}
 		paint()

@@ -56,8 +56,8 @@ func TestLongAnswerPastedIntoAQuestionIsCut(t *testing.T) {
 	tab := &askTabState{}
 	s := &askSession{tabs: []*askTabState{tab}, typing: true}
 	_, _, _ = s.handleTypingEvent(inputEvent{kind: keyPaste, text: strings.Repeat("word ", 1000)})
-	if n := len(strings.Join(tab.customClusters, "")); n != maxAskCustomBytes {
-		t.Errorf("a pasted answer of 5000 bytes leaves %d bytes, want %d", n, maxAskCustomBytes)
+	if n := len(tab.custom.String()); n != maxFieldBytes {
+		t.Errorf("a pasted answer of 5000 bytes leaves %d bytes, want %d", n, maxFieldBytes)
 	}
 	if !strings.Contains(s.notice, "the rest was left out") {
 		t.Error("nothing says that the answer was cut")

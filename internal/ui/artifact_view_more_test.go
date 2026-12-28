@@ -250,7 +250,7 @@ func TestArtifactViewCommentInputEditsSanitizesAndRefuses(t *testing.T) {
 	_, _ = keys(v, text("c"))
 	_, _ = keys(v, key(keyBackspace)) // on an empty note: nothing to delete
 	_, _ = keys(v, text("abc"), key(keyBackspace))
-	if got := strings.Join(v.input, ""); got != "ab" {
+	if got := v.input.String(); got != "ab" {
 		t.Fatalf("after backspace the input is %q", got)
 	}
 	if plain := rendered(v); !strings.Contains(plain, "Comment on line 1") || !strings.Contains(plain, "ab") {
@@ -285,21 +285,21 @@ func TestArtifactViewCommentInputEditsSanitizesAndRefuses(t *testing.T) {
 	}
 	// Exactly the limit fits; one byte more is refused and leaves the note as it was.
 	_, _ = keys(v, text("c"))
-	_, _ = keys(v, inputEvent{kind: keyPaste, text: strings.Repeat("x", maxArtifactInputBytes)})
-	if v.notice != "" || len(v.input) != maxArtifactInputBytes {
-		t.Fatalf("at the limit: notice %q input %d", v.notice, len(v.input))
+	_, _ = keys(v, inputEvent{kind: keyPaste, text: strings.Repeat("x", maxFieldBytes)})
+	if v.notice != "" || len(v.input.clusters) != maxFieldBytes {
+		t.Fatalf("at the limit: notice %q input %d", v.notice, len(v.input.clusters))
 	}
 	_, _ = keys(v, inputEvent{kind: keyPaste, text: "y"})
-	if !strings.Contains(v.notice, "4 KiB") || len(v.input) != maxArtifactInputBytes {
-		t.Fatalf("past the limit: notice %q input %d", v.notice, len(v.input))
+	if !strings.Contains(v.notice, "4 KiB") || len(v.input.clusters) != maxFieldBytes {
+		t.Fatalf("past the limit: notice %q input %d", v.notice, len(v.input.clusters))
 	}
 	_, _ = keys(v, key(keyEscape))
 	// A note the store refuses is reported and stays in the input to try again.
 	stub.addErr = errors.New("disk full")
 	_, _ = keys(v, text("c"), text("keep this"), key(keyEnter))
 	if !strings.Contains(v.notice, "comment not saved: disk full") || v.panel != panelComment ||
-		strings.Join(v.input, "") != "keep this" {
-		t.Fatalf("refused note: notice %q panel %v input %q", v.notice, v.panel, strings.Join(v.input, ""))
+		v.input.String() != "keep this" {
+		t.Fatalf("refused note: notice %q panel %v input %q", v.notice, v.panel, v.input.String())
 	}
 	if len(stub.snapshot()) != 2 {
 		t.Fatalf("the refused note was stored: %+v", stub.snapshot())
