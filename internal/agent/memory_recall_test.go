@@ -20,6 +20,7 @@ type recallFixture struct {
 	facts   int // facts an automatic recall returns; -1 fails
 	queries []string
 	asked   []agent.MemoryRecall
+	empty   bool
 	client  *dynamicTurnClient
 	reqs    []llm.ChatRequest
 	exec    *fakeToolExecutor
@@ -57,6 +58,7 @@ func newRecallFixture(t *testing.T, facts int, disable bool) *recallFixture {
 				if rec.Known != nil && rec.Known("f1") {
 					rec.Facts = 0
 				}
+				rec.Empty = f.empty
 				if rec.Facts == 0 {
 					return agent.ToolResult{Content: "no facts", Summary: "0 facts"}, nil
 				}
@@ -234,6 +236,16 @@ func TestTheFirstRecallIsTheFirstThatFindsSomething(t *testing.T) {
 	}
 	if got := f.asked[1].Question; got != question {
 		t.Errorf("the question is %q", got)
+	}
+
+	// Where nothing is known at all, the next message is no first one: each of those waits
+	// for the server.
+	f = newRecallFixture(t, 0, false)
+	f.empty = true
+	f.run(t, "sửa lỗi chính tả trong README", agent.TurnHooks{})
+	f.run(t, question, agent.TurnHooks{})
+	if len(f.asked) != 2 || f.asked[1].Known == nil {
+		t.Errorf("asked %+v", f.asked)
 	}
 }
 

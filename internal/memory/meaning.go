@@ -15,6 +15,9 @@ const (
 	// meaningWait is how long a search waits for them. A server that has a provider make
 	// the embedding of the question took one second, and 1.5 for one in ten.
 	meaningWait = 2500 * time.Millisecond
+	// laterWait is that for a message in the middle of a conversation, which seldom gets
+	// anything out of it.
+	laterWait = 1500 * time.Millisecond
 )
 
 // byMeaning asks the memory server which facts mean what query asks for, in other
@@ -26,7 +29,11 @@ func (t *memorySearchTool) byMeaning(ctx context.Context, query string, sure boo
 	if rs == nil || strings.TrimSpace(query) == "" {
 		return func() []FactRecord { return nil }
 	}
-	ctx, cancel := context.WithTimeout(ctx, meaningWait)
+	wait := meaningWait
+	if sure {
+		wait = laterWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	found := make(chan []FactRecord, 1)
 	go func() {
 		defer crash.Recover()

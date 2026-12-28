@@ -33,6 +33,8 @@ type MemoryRecall struct {
 	// fact with this id. The tool leaves those out and returns only a few that are
 	// clearly about the message: most messages go on with what is under way.
 	Known func(id string) bool
+	// Empty is set by the tool when memory has no fact at all.
+	Empty bool
 	// Question is what the user wrote, for a search by meaning: that finds more with a
 	// whole sentence than with its words.
 	Question string
@@ -105,7 +107,7 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 		return nil, err
 	}
 	found := !res.IsError && !res.UserRejected && rec.Facts > 0
-	if found { // until then each message is the first one that memory has something for
+	if found || rec.Empty { // until then each message is the first one that memory has something for
 		l.session.markRecalled()
 	}
 	if !found && !res.IsError {

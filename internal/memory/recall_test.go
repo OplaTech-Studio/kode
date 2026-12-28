@@ -301,3 +301,28 @@ func TestALaterRecallShowsOnlyWhatIsNewAndClearlyMeant(t *testing.T) {
 		t.Errorf("told again:\n%s", out)
 	}
 }
+
+// The server is asked about a project without facts once, and not with each message: the
+// user waits for it.
+func TestAProjectWithoutFactsIsLookedUpOnce(t *testing.T) {
+	t.Parallel()
+	remote := &fakeRemote{}
+	f := newMemoryToolsFixture(t, nil, remote)
+	ask := func(rec *agent.MemoryRecall) {
+		t.Helper()
+		if out, err := f.search.Execute(agent.WithMemoryRecall(t.Context(), rec), json.RawMessage(`{"query":"round refund amounts ledger"}`)); err != nil || out.IsError || rec.Facts != 0 {
+			t.Fatalf("%+v, %v", out, err)
+		}
+	}
+	first := &agent.MemoryRecall{}
+	ask(first)
+	ask(&agent.MemoryRecall{Known: func(string) bool { return false }})
+	if !first.Empty || remote.searches != 1 {
+		t.Errorf("empty %v, the server was asked %d times", first.Empty, remote.searches)
+	}
+	upsertFact(t, f.graph, memory.FactInput{Subject: "ledger", Relation: "lives_in", Object: "Postgres"})
+	ask(&agent.MemoryRecall{Known: func(string) bool { return true }})
+	if remote.searches != 2 {
+		t.Errorf("with a fact, the server was asked %d times", remote.searches)
+	}
+}

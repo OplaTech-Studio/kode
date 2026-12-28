@@ -37,7 +37,14 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	if query == "" {
 		return tools.CallOutput{Content: "memory_search: empty recall query", IsError: true}, nil
 	}
-	alike := t.byMeaning(ctx, cmp.Or(rec.Question, query), rec.Known != nil)
+	if rec.Known != nil {
+		if held, err := t.opts.Engine.Search(ctx, "", 1); err == nil && len(held) == 0 {
+			return tools.CallOutput{Content: recallHeader + "\nnone", Summary: foundSummary(nil, nil)}, nil
+		}
+	}
+	server, cancel := context.WithTimeout(ctx, meaningWait) // for all that is waited for
+	defer cancel()
+	alike := t.byMeaning(server, cmp.Or(rec.Question, query), rec.Known != nil)
 	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
 	named := alike()
 	if err != nil {
@@ -47,7 +54,9 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		return formatToolFailure("memory_search", err), nil
 	}
 	if rec.Known == nil {
-		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1), t.fewFacts(ctx))
+		few, empty := t.fewFacts(ctx, server)
+		rec.Empty = empty
+		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1), few)
 	} else {
 		facts = mergeFacts(len(named)+len(facts), named, relevantFacts(query, facts, len(facts), laterTerms))
 		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
@@ -77,19 +86,18 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 // none. A search by words misses what the question asks for in other words or in
 // another language, and a server that knows better may be away; that costs more than
 // some lines too many. On a machine that is new to the project they are on their way
-// from the server, which is waited for a moment.
-func (t *memorySearchTool) fewFacts(ctx context.Context) []FactRecord {
+// from the server, which is waited for until server ends. empty reports that there is
+// none for sure.
+func (t *memorySearchTool) fewFacts(ctx, server context.Context) (few []FactRecord, empty bool) {
 	all, err := t.opts.Engine.Search(ctx, "", recallLimit+1)
 	if rs := t.opts.remoteSync(); err == nil && len(all) == 0 && rs != nil {
-		wait, cancel := context.WithTimeout(ctx, meaningWait)
-		rs.Settle(wait)
-		cancel()
+		rs.Settle(server)
 		all, err = t.opts.Engine.Search(ctx, "", recallLimit+1)
 	}
 	if err != nil || len(all) > recallLimit {
-		return nil
+		return nil, false
 	}
-	return all
+	return all, len(all) == 0 && server.Err() == nil
 }
 
 // clipFacts makes facts ready for a model that did not ask for them. They are

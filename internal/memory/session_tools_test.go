@@ -384,7 +384,8 @@ type fakeRemote struct {
 	kicks      int
 	alike      []memory.FactRecord // what SearchFacts finds
 	searchErr  error
-	silent     bool   // it does not answer SearchFacts in time
+	silent     bool // it does not answer SearchFacts in time
+	searches   int
 	arrive     func() // what the sync that runs brings
 }
 
@@ -405,6 +406,7 @@ func (f *fakeRemote) Settle(context.Context) {
 func (f *fakeRemote) LastError() error { return f.lastErr }
 
 func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int, _ bool) ([]memory.FactRecord, error) {
+	f.searches++
 	if f.silent {
 		<-ctx.Done()
 		return nil, ctx.Err()
