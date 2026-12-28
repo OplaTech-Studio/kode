@@ -229,7 +229,7 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 	if below, ok := t.c.cdsToTmp(call); ok {
 		return t.enter(t.c.tmpDir+below, in)
 	}
-	if below, ok := cdsBelow(call, "PWD"); ok {
+	if below, ok := cdsBelow(call, "PWD"); ok && !t.c.throughLink(below) {
 		return t.enter(in.dir+below, in)
 	}
 	if cdsToTop(call) {

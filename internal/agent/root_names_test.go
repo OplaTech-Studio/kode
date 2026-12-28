@@ -50,6 +50,11 @@ func TestNamesInRoot(t *testing.T) {
 		"printf '%d\\n' abc && echo ok > flag.txt":         {},
 		"pwd -Z && echo ok > flag.txt":                     {},
 		"cat *.md | sed s/a/b/ > all.md":                   {},
+		"mkdir -p \"$OUT\" && echo ok > flag.txt":          {},
+		"mkdir -p /dev/null/x && echo ok > flag.txt":       {},
+		"echo $((total/count)) > avg.txt":                  {},
+		"echo \"${name^^}\" > up.txt":                      {},
+		"for f in *.md; do echo $f; done | sort > all.md":  {},
 		// These stand in no way.
 		"export CGO_ENABLED=0; mkdir -p bin && go build -o bin/app":            {{"bin"}, nil},
 		"mkdir -p out && echo x > out/a.txt && ls > /dev/null; echo y > b.txt": {{"out"}, nil},

@@ -91,9 +91,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 					}
 				}
 			case *syntax.CallExpr:
-				if setsByName(n) {
-					c.pwdSet, c.tmpSet = true, true
-				}
+				c.namedBy(n)
 				c.followCall(n)
 			}
 			return true
@@ -119,6 +117,21 @@ func (c *pathChecker) declared(decl *syntax.DeclClause) {
 	}
 }
 
+// namedBy notes what "printf -v TMPDIR", "builtin unset TMPDIR" and "read $n" may do to
+// the places.
+func (c *pathChecker) namedBy(call *syntax.CallExpr) {
+	if len(call.Args) > 0 && callEffect(call) != quiet {
+		for _, w := range call.Args[1:] {
+			text, _ := literalText(w)
+			name, _, _ := strings.Cut(text, "=")
+			c.assigned(name)
+		}
+	}
+	if setsByName(call) {
+		c.pwdSet, c.tmpSet = true, true
+	}
+}
+
 // setsByName reports whether call gives a variable a value whose name cannot be read, as
 // in "read $n".
 func setsByName(call *syntax.CallExpr) bool {
@@ -132,21 +145,44 @@ func setsByName(call *syntax.CallExpr) bool {
 // linksOf are the names that the command gives to symbolic links. A cd through one goes
 // somewhere else than its path says.
 func linksOf(prog *syntax.File) (names []string) {
+	links := false
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) < 2 || call.Args[0].Lit() != "ln" {
+		if !ok || len(call.Args) < 3 {
 			return true
 		}
-		for _, w := range call.Args[1:] {
-			if text, ok := literalText(w); !ok {
-				names = append(names, "") // any
-			} else if !strings.HasPrefix(text, "-") {
-				names = append(names, filepath.Base(text))
-			}
+		program := path.Base(call.Args[0].Lit())
+		if program != "ln" && program != "mv" && program != "cp" { // which may give one another name
+			return true
 		}
+		links = links || program == "ln"
+		last := len(call.Args) - 1
+		name := lastName(call.Args[last])
+		if name == "." { // it is named like what it leads to
+			name = lastName(call.Args[last-1])
+		}
+		names = append(names, name)
 		return true
 	})
+	if !links {
+		return nil
+	}
 	return names
+}
+
+// lastName is what stands behind the last slash of w, or "" when that cannot be read.
+func lastName(w *syntax.Word) string {
+	if text, ok := literalText(w); ok {
+		return filepath.Base(text)
+	}
+	parts := w.Parts
+	if q, quoted := parts[len(parts)-1].(*syntax.DblQuoted); quoted && len(q.Parts) > 0 {
+		parts = q.Parts
+	}
+	if lit, ok := parts[len(parts)-1].(*syntax.Lit); ok && strings.Contains(lit.Value, "/") {
+		return filepath.Base(lit.Value)
+	}
+	return ""
 }
 
 // throughLink reports whether target may lead through a link that the command makes.
@@ -174,7 +210,7 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 		c.enter(c.tmpDir + below)
 		return
 	}
-	if below, ok := cdsBelow(call, "PWD"); ok && !c.pwdSet {
+	if below, ok := cdsBelow(call, "PWD"); ok && !c.pwdSet && !c.throughLink(below) {
 		if below != "" {
 			c.enter("." + below)
 		}

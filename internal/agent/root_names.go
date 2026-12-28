@@ -50,8 +50,12 @@ func (n *rootNames) stmt(st *syntax.Stmt) bool {
 		case syntax.Pipe, syntax.PipeAll: // both begin at the same time
 			reads := false
 			syntax.Walk(cmd.X, func(node syntax.Node) bool {
-				call, ok := node.(*syntax.CallExpr)
-				reads = reads || ok && n.readsForWords(call)
+				switch x := node.(type) {
+				case *syntax.CallExpr:
+					reads = reads || n.readsForWords(x)
+				case *syntax.WordIter:
+					reads = reads || n.readsForWords(&syntax.CallExpr{Args: x.Items})
+				}
 				return !reads
 			})
 			if reads {
@@ -141,8 +145,12 @@ func mayFail[N syntax.Node](nodes []N, strict bool) (found bool) {
 			switch v := node.(type) {
 			case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ExtGlob:
 				found = true
-			case *syntax.ParamExp:
-				found = found || strict || v.Exp != nil && (v.Exp.Op == syntax.ErrorUnset || v.Exp.Op == syntax.ErrorUnsetOrNull)
+			case *syntax.BinaryArithm: // by zero
+				found = found || slices.Contains([]syntax.BinAritOperator{syntax.Quo, syntax.Rem, syntax.QuoAssgn, syntax.RemAssgn}, v.Op)
+			case *syntax.ParamExp: // only newer versions of bash know "${!a}" and "${a^^}"
+				found = found || strict || v.Excl || v.Exp != nil && slices.Contains([]syntax.ParExpOperator{
+					syntax.ErrorUnset, syntax.ErrorUnsetOrNull, syntax.UpperFirst, syntax.UpperAll, syntax.LowerFirst, syntax.LowerAll,
+				}, v.Exp.Op)
 			}
 			return !found
 		})
@@ -152,7 +160,7 @@ func mayFail[N syntax.Node](nodes []N, strict bool) (found bool) {
 
 // mkdir reports whether args are such that mkdir makes what is not there, as kode does.
 func (n *rootNames) mkdir(args []*syntax.Word) bool {
-	parents := false
+	parents, sure := false, len(args) > 1
 	var names []string
 	for _, arg := range args {
 		switch lit := arg.Lit(); {
@@ -164,7 +172,8 @@ func (n *rootNames) mkdir(args []*syntax.Word) bool {
 		}
 		texts, _ := braceTexts(arg, plainWord)
 		for _, p := range texts {
-			if name, _ := n.name(p); name != "" {
+			name, _ := n.name(p)
+			if sure = sure && name != ""; name != "" { // elsewhere it may fail
 				names = append(names, name)
 			}
 		}
@@ -172,7 +181,7 @@ func (n *rootNames) mkdir(args []*syntax.Word) bool {
 	if parents { // without it, mkdir fails for a directory that is there
 		n.dirs = append(n.dirs, names...)
 	}
-	return parents
+	return parents && sure
 }
 
 // plainWord is the text of a word that needs no shell to read it, else "".

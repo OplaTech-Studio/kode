@@ -25,6 +25,7 @@ type newDirs struct {
 func findNewDirs(prog *syntax.File) newDirs {
 	n := tempWalk{newDirs: newDirs{unnamed: map[*syntax.CallExpr]bool{}, below: map[*syntax.CallExpr]string{}}}
 	if !redefines(prog) {
+		n.never, n.apart = spoiled(prog), slices.Contains(assignedIn(prog, nil), "IFS")
 		n.run(prog.Stmts, map[string]tempDir{})
 	}
 	return n.newDirs
@@ -38,7 +39,7 @@ func (c *pathChecker) cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
 	if below, ok = cdsBelow(call, "TMPDIR"); !ok && c != nil {
 		below, ok = c.newDirs.below[call]
 	}
-	return below, ok
+	return below, ok && (c == nil || !c.throughLink(below))
 }
 
 // tempDir is what a variable holds: a path below $TMPDIR, or, with none, a directory
@@ -67,7 +68,33 @@ var meanings = words("TMPDIR PATH path functions aliases galiases commands built
 type tempWalk struct {
 	newDirs
 	// lost is set at the first thing that may give a variable a value at any later moment.
-	lost bool
+	lost  bool
+	never []string // see spoiled
+	apart bool     // IFS may take a value without quotes apart anywhere
+}
+
+// spoiled are the variables that a declaration makes something else than text, or that a
+// trap gives a value at any time.
+func spoiled(prog *syntax.File) (names []string) {
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.DeclClause:
+			for _, as := range n.Args {
+				if as.Name != nil && n.Variant.Value != "export" {
+					names = append(names, as.Name.Value)
+				}
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) > 1 && n.Args[0].Lit() == "trap" {
+				text, _ := literalText(n.Args[1])
+				if sub, err := parseShell(text); err == nil {
+					names = append(names, assignedIn(sub, nil)...)
+				}
+			}
+		}
+		return true
+	})
+	return names
 }
 
 // run goes through statements in their order. fresh has the variables that hold a
@@ -109,6 +136,7 @@ func drop(fresh map[string]tempDir, names []string) {
 func (n *tempWalk) stmt(st *syntax.Stmt, fresh map[string]tempDir) {
 	for _, r := range st.Redirs {
 		n.note(effectOf(r), fresh)
+		drop(fresh, assignedIn(r, nil))
 	}
 	switch cmd := st.Cmd.(type) {
 	case nil:
@@ -127,7 +155,7 @@ func (n *tempWalk) stmt(st *syntax.Stmt, fresh map[string]tempDir) {
 		n.note(effectOf(cmd), fresh)
 		drop(fresh, assignedIn(cmd, nil))
 	}
-	if n.lost {
+	if drop(fresh, n.never); n.lost {
 		clear(fresh)
 	}
 }
@@ -165,7 +193,7 @@ func (n *tempWalk) call(call *syntax.CallExpr, fresh map[string]tempDir) {
 	if n.note(effectOf(call), fresh) != quiet {
 		return
 	}
-	drop(fresh, namesSet(call))
+	drop(fresh, assignedIn(call, nil))
 	if len(call.Args) == 0 {
 		assign(call.Assigns, fresh)
 		return
@@ -178,7 +206,7 @@ func (n *tempWalk) call(call *syntax.CallExpr, fresh map[string]tempDir) {
 	for v, d := range fresh {
 		if sub, ok := belowVar(call.Args[1], v); ok && d.below != "" {
 			// sh takes a value without quotes apart at its blanks.
-			if quoted || !strings.ContainsAny(d.below+sub, " \t\n*?[") {
+			if quoted || !n.apart && !strings.ContainsAny(d.below+sub, " \t\n*?[") {
 				n.below[call] = d.below + sub
 			}
 			return
@@ -197,12 +225,13 @@ func assign(assigns []*syntax.Assign, fresh map[string]tempDir) {
 			continue
 		}
 		delete(fresh, as.Name.Value)
-		if as.Append || as.Array != nil || as.Value == nil {
+		if as.Append || as.Array != nil || as.Value == nil || ownVars[as.Name.Value] {
 			continue
 		}
 		if below, ok := belowVar(as.Value, "TMPDIR"); ok && below != "" || makesTempDir(as.Value) {
 			fresh[as.Name.Value] = tempDir{below}
 		}
+		drop(fresh, assignedIn(as.Value, nil)) // "D=x n=$((D=1))"
 	}
 }
 

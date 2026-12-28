@@ -26,14 +26,14 @@ func effectOf(node syntax.Node) (most effect) {
 			return false
 		case *syntax.FuncDecl, *syntax.CoprocClause:
 			most = later
-		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.LetClause, *syntax.CStyleLoop:
-			most = max(most, sets) // arithmetic assigns, also with the text that a variable holds
-		case *syntax.BinaryTest:
-			if slices.Contains([]syntax.BinTestOperator{syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr}, n.Op) {
+		case *syntax.BinaryArithm, *syntax.UnaryArithm:
+			// Arithmetic assigns what it names, see namesSet. A variable whose text is an
+			// assignment does so too, but no command comes to one by itself.
+			if assigns(n) && len(namesSet(n)) == 0 {
 				most = max(most, sets)
 			}
 		case *syntax.DeclClause:
-			if n.Variant.Value != "export" || slices.ContainsFunc(n.Args, func(as *syntax.Assign) bool { return as.Name == nil || ownVars[as.Name.Value] }) {
+			if n.Variant.Value != "export" && !plainDeclaration(n) || n.Variant.Value == "export" && slices.ContainsFunc(n.Args, func(as *syntax.Assign) bool { return as.Name == nil || tracing[as.Name.Value] }) {
 				most = later
 			}
 		case *syntax.Assign:
@@ -41,7 +41,7 @@ func effectOf(node syntax.Node) (most effect) {
 				most = max(most, sets)
 			}
 		case *syntax.WordIter:
-			if ownVars[n.Name.Value] {
+			if tracing[n.Name.Value] {
 				most = later
 			}
 		case *syntax.ParamExp:
@@ -62,15 +62,38 @@ func effectOf(node syntax.Node) (most effect) {
 	return most
 }
 
-// expansionEffect: "${a:=b}" assigns, and what stands in brackets or behind a colon is
-// arithmetic, unless it is a number, "@" or "*".
-func expansionEffect(v *syntax.ParamExp) effect {
-	plain := func(x syntax.ArithmExpr) bool {
-		w, word := x.(*syntax.Word)
-		return x == nil || word && strings.Trim(w.Lit(), "0123456789@*") == "" && w.Lit() != ""
+// assigns reports whether an operation of arithmetic is "a=1", "a+=1", "a++" or the like.
+func assigns(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.BinaryArithm:
+		return slices.Contains([]syntax.BinAritOperator{
+			syntax.Assgn, syntax.AddAssgn, syntax.SubAssgn, syntax.MulAssgn, syntax.QuoAssgn, syntax.RemAssgn,
+			syntax.AndAssgn, syntax.OrAssgn, syntax.XorAssgn, syntax.ShlAssgn, syntax.ShrAssgn,
+		}, n.Op)
+	case *syntax.UnaryArithm:
+		return n.Op == syntax.Inc || n.Op == syntax.Dec
 	}
-	if v.Exp != nil && (v.Exp.Op == syntax.AssignUnset || v.Exp.Op == syntax.AssignUnsetOrNull) ||
-		!plain(v.Index) || v.Slice != nil && (!plain(v.Slice.Offset) || !plain(v.Slice.Length)) {
+	return false
+}
+
+// plainDeclaration reports whether decl gives none of its variables another way to take a
+// value than text or a list.
+func plainDeclaration(decl *syntax.DeclClause) bool {
+	return !slices.ContainsFunc(decl.Args, func(as *syntax.Assign) bool {
+		if as.Name != nil {
+			return tracing[as.Name.Value]
+		}
+		flag := ""
+		if as.Value != nil {
+			flag = as.Value.Lit()
+		}
+		return !strings.HasPrefix(flag, "-") || strings.Trim(flag, "-aAgrx") != ""
+	})
+}
+
+// expansionEffect: "${a:=b}" assigns.
+func expansionEffect(v *syntax.ParamExp) effect {
+	if v.Exp != nil && (v.Exp.Op == syntax.AssignUnset || v.Exp.Op == syntax.AssignUnsetOrNull) {
 		return sets
 	}
 	return quiet
@@ -89,7 +112,8 @@ func indexEffect(parts []syntax.WordPart) effect {
 			after = false
 			continue
 		}
-		if after && anIndex.MatchString(lit.Value) || strings.Contains(lit.Value, "$") && strings.Contains(lit.Value, "[") {
+		text := strings.ReplaceAll(lit.Value, `\$`, "")
+		if after && anIndex.MatchString(lit.Value) || strings.Contains(text, "$") && strings.Contains(text, "[") {
 			return sets
 		}
 		after = false
@@ -116,6 +140,9 @@ var ownVars = words(`_ argv status pipestatus path PATH fpath FPATH cdpath CDPAT
 	REPORTTIME REPORTMEMORY MATCH MBEGIN MEND match mbegin mend REPLY reply options commands functions aliases galiases saliases parameters
 	signals widgets builtins modules nameddirs userdirs NULLCMD READNULLCMD ZDOTDIR`)
 
+// tracing are the variables whose text set -x expands before each command.
+var tracing = words("PS4 PROMPT4")
+
 // The builtins of zsh, bash and dash. Any other command runs in a process of its own.
 var (
 	onceBuiltins = words("jobs let limit mapfile popd print pushd readarray shift unlimit wait")
@@ -123,9 +150,10 @@ var (
 	namingBuiltins = words("getopts read unset")
 	laterBuiltins  = words(`. alias autoload bind bindkey builtin bye caller chdir compadd compgen complete compopt compset declare disable
 		disown echotc echoti emulate enable eval exec export fc float functions getcap getln hash help history integer local
-		log logout nocorrect noglob private pushln readonly rehash sched setcap setopt shopt source
+		log logout nocorrect noglob private pushln readonly rehash sched setcap setopt source
 		strftime suspend sysopen sysread sysseek syswrite syserror ttyctl typeset unalias unfunction unhash unsetopt vared zcompile
 		zformat zftp zle zmodload zparseopts zprof zpty zregexparse zselect zsocket zstat zstyle zsystem ztcp -`)
+	globOptions = words("-s -u -q nullglob globstar extglob dotglob failglob nocaseglob inherit_errexit")
 	// lastingBuiltins let an assignment in front of them last, in sh.
 	lastingBuiltins = words(": break continue exit return set shift times trap unset")
 	quietOption     = regexp.MustCompile(`^(?:[-+][Eeuxo]+|pipefail|errexit|errtrace|nounset|xtrace)$`)
@@ -135,7 +163,7 @@ var (
 )
 
 func callEffect(call *syntax.CallExpr) effect {
-	lasts := func(as *syntax.Assign) bool { return as.Name != nil && ownVars[as.Name.Value] }
+	lasts := func(as *syntax.Assign) bool { return as.Name != nil && tracing[as.Name.Value] }
 	if len(call.Args) == 0 {
 		if slices.ContainsFunc(call.Assigns, lasts) {
 			return later
@@ -168,7 +196,11 @@ func callEffect(call *syntax.CallExpr) effect {
 	case name == "command":
 		return commandEffect(call)
 	case name == "trap":
-		return trapEffect(args)
+		return trapEffect(call, args)
+	case name == "shopt":
+		if slices.ContainsFunc(args, func(a string) bool { return !globOptions[a] }) {
+			return later
+		}
 	case name == "set":
 		if i := slices.Index(args, "--"); i >= 0 {
 			args = args[:i]
@@ -200,22 +232,48 @@ func commandEffect(call *syntax.CallExpr) effect {
 
 // trapEffect: what is to run at the end of the shell changes nothing for the commands
 // before, and a text that sets nothing may run at any time.
-func trapEffect(args []string) effect {
+func trapEffect(call *syntax.CallExpr, args []string) effect {
 	if len(args) == 0 || args[0] == "-" || args[0] == "-l" || args[0] == "-p" {
 		return quiet
 	}
 	if len(args) > 1 && !slices.ContainsFunc(args[1:], func(signal string) bool { return signal != "EXIT" && signal != "0" }) {
 		return quiet
 	}
-	if prog, err := parseShell(args[0]); args[0] != "" && err == nil && effectOf(prog) == quiet && len(assignedIn(prog, nil)) == 0 {
+	if args[0] == "" && noAssignment(call.Args[1]) { // such as "rm -rf '$d'"
+		return quiet
+	}
+	if prog, err := parseShell(args[0]); args[0] != "" && err == nil && effectOf(prog) == quiet {
 		return quiet
 	}
 	return later
 }
 
+// noAssignment reports whether what can be read of w holds none.
+func noAssignment(w *syntax.Word) (none bool) {
+	none = true
+	syntax.Walk(w, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Lit:
+			none = none && !strings.ContainsAny(n.Value, "=[")
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			none = false
+		}
+		return none
+	})
+	return none
+}
+
 // namesSet are the variables that node itself gives a value, or takes it away from.
 func namesSet(node syntax.Node) (names []string) {
 	switch n := node.(type) {
+	case *syntax.BinaryArithm:
+		if assigns(n) {
+			names = arithmName(n.X)
+		}
+	case *syntax.UnaryArithm:
+		if assigns(n) {
+			names = arithmName(n.X)
+		}
 	case *syntax.Assign:
 		if n.Name != nil && !n.Naked {
 			names = append(names, n.Name.Value)
@@ -237,6 +295,13 @@ func namesSet(node syntax.Node) (names []string) {
 		}
 	}
 	return names
+}
+
+func arithmName(x syntax.ArithmExpr) []string {
+	if w, ok := x.(*syntax.Word); ok && aName.MatchString(w.Lit()) {
+		return []string{w.Lit()}
+	}
+	return nil
 }
 
 // assignedIn are the variables that node gives a value in the shell it runs in, but for
