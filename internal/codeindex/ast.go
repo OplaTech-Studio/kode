@@ -21,7 +21,7 @@ const (
 	chunkOverlapLines = 5
 )
 
-var sqlDDLPattern = regexp.MustCompile(`(?i)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(?:MATERIALIZED\s+)?(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"(?:[^"]|"")*"|` + "`[^`]*`" + `|[A-Za-z0-9_.]+))`)
+var sqlDDLPattern = regexp.MustCompile(`(?i)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(?:MATERIALIZED\s+)?(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]*"|` + "`[^`]*`" + `|[A-Za-z0-9_.]+)+)`)
 
 // SymbolOutline describes a top-level or member code declaration extracted from AST.
 type SymbolOutline struct {
@@ -220,7 +220,7 @@ func parseSQLDDLHeader(stmtText string) (kind string, name string) {
 	default:
 		kind = rawKind
 	}
-	name = strings.Trim(m[2], "`\"")
+	name = strings.NewReplacer("`", "", `"`, "").Replace(m[2])
 	return kind, name
 }
 

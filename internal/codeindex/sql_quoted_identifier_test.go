@@ -13,6 +13,8 @@ func TestSQLOutlineKeepsQuotedIdentifiersWhole(t *testing.T) {
 
 	src := "CREATE TABLE \"user accounts\" (id INT);\n" +
 		"CREATE TABLE \"odd;name\" (id INT);\n" +
+		"CREATE TABLE \"public\".\"orders\" (id INT);\n" +
+		"CREATE TABLE `shop`.`carts` (id INT);\n" +
 		"CREATE TABLE plain (id INT);\n"
 	parsed, err := codeindex.ParseFile(context.Background(), "", "quoted.sql", []byte(src))
 	if err != nil {
@@ -22,7 +24,7 @@ func TestSQLOutlineKeepsQuotedIdentifiersWhole(t *testing.T) {
 	for _, sym := range parsed.Symbols {
 		names = append(names, sym.Name)
 	}
-	want := []string{"user accounts", "odd;name", "plain"}
+	want := []string{"user accounts", "odd;name", "public.orders", "shop.carts", "plain"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("quoted SQL names = %q, want %q", names, want)
 	}
