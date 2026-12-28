@@ -48,7 +48,7 @@ var caseInsensitiveHosts = map[string]bool{
 
 var (
 	// ErrNoRemoteRepoKey is returned when a repository has neither an origin URL nor a readable root commit.
-	ErrNoRemoteRepoKey = errors.New("cannot determine remote_repo_key: repository has no origin URL or root commit")
+	ErrNoRemoteRepoKey = errors.New("this folder has no git origin or commit")
 	// ErrRemoteRepoNotTrusted is returned when the user declines (or cannot answer) remote_repo_key confirmation.
 	ErrRemoteRepoNotTrusted = errors.New("remote_repo_key is not confirmed for this workspace")
 )

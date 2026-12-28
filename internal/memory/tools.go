@@ -565,7 +565,7 @@ func PinnedLine(text string) string {
 
 // syncOff starts the note about a project that does not sync, such as a folder
 // that is no git repository.
-const syncOff = "remote sync off: "
+const syncOff = "facts stay on this machine: "
 
 // syncStatus says in a tool's one-line result where a change to memory went.
 func syncStatus(note string) string {
