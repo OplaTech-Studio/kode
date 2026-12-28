@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,8 +44,10 @@ func isPlain(v *syntax.ParamExp) bool {
 	return v.Param != nil && !v.Excl && !v.Length && v.Index == nil && v.Slice == nil && v.Repl == nil && v.Exp == nil
 }
 
-// belowVar reports whether w is "$name" or a path below it. "$$" is a number and stays
-// as it is.
+// somePID stands for "$$" in a path. Nobody can have made a file with it in its name.
+var somePID = "$$-" + rand.Text()
+
+// belowVar reports whether w is "$name" or a path below it.
 func belowVar(w *syntax.Word, name string) (below string, ok bool) {
 	parts := w.Parts
 	if q, quoted := parts[0].(*syntax.DblQuoted); quoted && len(parts) == 1 {
@@ -59,7 +62,7 @@ func belowVar(w *syntax.Word, name string) (below string, ok bool) {
 	}
 	for _, p := range parts[1:] {
 		if pid, ok := p.(*syntax.ParamExp); ok && isPlain(pid) && pid.Param.Value == "$" {
-			below += "$$"
+			below += somePID
 			continue
 		}
 		lit, ok := p.(*syntax.Lit)

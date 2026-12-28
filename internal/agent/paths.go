@@ -41,6 +41,8 @@ type pathChecker struct {
 	newDirs newDirs // the calls that go below tmpDir by a variable
 	// pwdSet is set when the command gives PWD, HOME or TMPDIR a value of its own.
 	pwdSet bool
+	// tmpSet is set when the command may give TMPDIR another value or none.
+	tmpSet bool
 	// searched is set when the command may set CDPATH, which zsh searches for
 	// a cd target before it takes it for a directory here.
 	searched bool
@@ -74,6 +76,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 			switch n := node.(type) {
 			case *syntax.Assign:
 				c.pwdSet = c.pwdSet || n.Name != nil && slices.Contains([]string{"PWD", "HOME", "TMPDIR"}, n.Name.Value)
+				c.tmpSet = c.tmpSet || n.Name != nil && n.Name.Value == "TMPDIR"
 				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
 				// zsh's options array, and bash's list that also matches dot files.
 				c.reread = c.reread || n.Name != nil && (n.Name.Value == "options" || n.Name.Value == "GLOBIGNORE")
@@ -87,6 +90,10 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 					}
 				}
 			case *syntax.CallExpr:
+				c.tmpSet = c.tmpSet || !callSetsNothing(n) && slices.ContainsFunc(n.Args, func(w *syntax.Word) bool {
+					text, _ := literalText(w)
+					return strings.Contains(text, "TMPDIR")
+				})
 				c.followCall(n)
 			}
 			return true
