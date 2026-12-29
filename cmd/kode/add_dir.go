@@ -70,6 +70,10 @@ func checkAddedDir(ws config.WorkspacePaths, raw string) (string, error) {
 	if holds(dir, ws.WorktreeRoot) && !holds(ws.WorktreeRoot, dir) {
 		return "", errors.New("it holds the workspace; start kode there instead")
 	}
+	// A background session works in a worktree elsewhere, to leave the checkout alone.
+	if main := ws.ProjectRoot; main != "" && holds(dir, main) && !holds(main, dir) {
+		return "", errors.New("it holds the checkout that this worktree belongs to")
+	}
 	for _, private := range sandbox.DefaultPolicy(ws, false).DenyReadPaths {
 		if holds(dir, private) || holds(private, dir) {
 			return "", fmt.Errorf("it overlaps %s, which commands may not read", private)

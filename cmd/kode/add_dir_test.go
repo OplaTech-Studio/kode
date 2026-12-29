@@ -81,6 +81,13 @@ func TestAddedDirs(t *testing.T) {
 		}
 	}
 
+	// In a worktree elsewhere the checkout it belongs to is no less the workspace.
+	away := ws
+	away.WorktreeRoot, away.CWD, away.ProjectRoot = filepath.Join(base, "far"), filepath.Join(base, "far"), ws.WorktreeRoot
+	if got, _, err := addedDirs(away, in("home"), nil); err == nil || !strings.Contains(err.Error(), "holds the checkout") {
+		t.Errorf("above the checkout: %q, %v", got, err)
+	}
+
 	// The config is there for every project, so it stops none.
 	got, notices, err := addedDirs(ws, []string{"~/lib"}, []string{"~/other", "~/gone", "../../lib", "~", "~/lib/sub"})
 	if err != nil || !slices.Equal(got, in("home/lib", "home/other")) || len(notices) != 3 {
