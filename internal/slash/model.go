@@ -686,7 +686,13 @@ func formatPrice(p config.ModelPricing) string {
 	if p.InputPer1M <= 0 && p.OutputPer1M <= 0 {
 		return ""
 	}
-	rate := func(v float64) string { return "$" + strconv.FormatFloat(v, 'f', -1, 64) }
+	rate := func(v float64) string {
+		text := strconv.FormatFloat(v, 'f', -1, 64)
+		if whole, cents, ok := strings.Cut(text, "."); ok && len(cents) == 1 {
+			text = whole + "." + cents + "0"
+		}
+		return "$" + text
+	}
 	text := rate(p.InputPer1M) + "/" + rate(p.OutputPer1M) + " per 1M"
 	if p.Peak != nil {
 		text += ", " + rate(p.Peak.InputPer1M) + "/" + rate(p.Peak.OutputPer1M) + " at peak hours"

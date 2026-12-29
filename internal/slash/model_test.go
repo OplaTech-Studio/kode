@@ -584,14 +584,14 @@ func TestSlashModelAddFromTheProviderList(t *testing.T) {
 		t.Parallel()
 		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{picks: []pickAnswer{{idx: 2}, {idx: 1}, {idx: 0}}})
 		out := env.run(t, "/model")
-		if !strings.HasPrefix(out, "added kimi-k2 (262.1k context · $0.6/$2.5 per 1M) (saved to ") || !strings.HasSuffix(out, "\nmodel set to kimi-k2") {
+		if !strings.HasPrefix(out, "added kimi-k2 (262.1k context · $0.60/$2.50 per 1M) (saved to ") || !strings.HasSuffix(out, "\nmodel set to kimi-k2") {
 			t.Fatalf("/model add = %q", out)
 		}
 		if strings.Contains(out, "/cost") || strings.Contains(out, "vision") || len(env.dlg.labels) != 0 {
 			t.Errorf("asked or warned about what the provider told: %q %q", out, env.dlg.labels)
 		}
 		list := env.dlg.items[1]
-		if env.dlg.titles[1] != "Add a model from provider default" || len(list) != 3 || list[0].Label != "gpt-5" || list[0].Note != "added" || list[1].Note != "262.1k context · $0.6/$2.5 per 1M" {
+		if env.dlg.titles[1] != "Add a model from provider default" || len(list) != 3 || list[0].Label != "gpt-5" || list[0].Note != "added" || list[1].Note != "262.1k context · $0.60/$2.50 per 1M" {
 			t.Errorf("provider list = %q %+v", env.dlg.titles[1], list)
 		}
 		got, ok := env.saved(t).FindChoice("kimi-k2")
