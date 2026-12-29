@@ -59,6 +59,19 @@ func TestShellAutoModeAsksOnlyForPlacesTheUserNamed(t *testing.T) {
 	if plan := wants.EvaluateShell("cp x.pdf ~/Downloads/"); plan.Decision != agent.DecisionAsk {
 		t.Errorf("a file for the download folder = %v (%s), want ask", plan.Decision, plan.Reason)
 	}
+	// Each mode that asks names the place, and a word that only the shell completes.
+	if err := wants.SetMode(agent.ModeDefault); err != nil {
+		t.Fatal(err)
+	}
+	for cmd, reason := range map[string]string{
+		`mkdir -p "$HOME/Downloads" && cp a.txt "$HOME/Downloads/a.txt"`: "writes ~/Downloads outside the workspace",
+		"cat ~/Downloads/x":    "reads ~/Downloads/x outside the workspace",
+		"make VERSION=$(date)": "kode cannot know beforehand what the shell makes of VERSION=$(date)",
+	} {
+		if plan := wants.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || plan.Reason != reason {
+			t.Errorf("%q = %v because it %q, want %q", cmd, plan.Decision, plan.Reason, reason)
+		}
+	}
 	// A rule, and no sandbox, still ask or deny as before.
 	if err := auth.SetMode(agent.ModeDefault); err != nil {
 		t.Fatal(err)

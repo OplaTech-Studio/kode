@@ -561,6 +561,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
 	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(out.Content):
 		out.Content += "\n" + officeNote(runtime.GOOS)
+	case t.state.refusedOutside(out.Content, policy):
+		out.Content += "\n" + closedOutsideNote
 	case closedRoot && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
 		out.Content += "\n" + closedRootNote
 	}

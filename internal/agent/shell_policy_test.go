@@ -835,14 +835,14 @@ func TestShellAutoModeAsksForPathsOutsideTheWorkspace(t *testing.T) {
 			"git log --format=%H/%s | head -1",
 		))
 	})
-	t.Run("default mode is unchanged", func(t *testing.T) {
+	t.Run("default mode asks about the same, and names the place when it is sure of it", func(t *testing.T) {
 		d := newFixture(t, config.PermissionsConfig{}, true)
 		for _, tc := range outsideCommands {
 			plan := d.auth.EvaluateShell(tc.cmd)
 			if plan.Decision != agent.DecisionAsk {
 				t.Errorf("%q in default mode = %v, want Ask", tc.cmd, plan.Decision)
 			}
-			if strings.Contains(plan.Reason, "outside the workspace") || strings.Contains(plan.Reason, "dumps") {
+			if strings.Contains(plan.Reason, "kode cannot follow") || strings.Contains(plan.Reason, "kode cannot tell") || strings.Contains(plan.Reason, "auto mode") || strings.Contains(plan.Reason, "dumps") {
 				t.Errorf("%q in default mode gives the auto-mode reason %q", tc.cmd, plan.Reason)
 			}
 		}

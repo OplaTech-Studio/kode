@@ -226,6 +226,11 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 		v.anyUnsafe = true
 		v.network = v.network || network
 	}
+	if !v.allAllowed && e.mode != ModeAuto {
+		if why, _ := e.review(prog, 0); strings.HasSuffix(why, outsideWorkspaceSuffix) {
+			v.reasons = append([]string{why}, v.reasons...) // the place says more to a person than the form of the command
+		}
+	}
 	// Checked after the review, which finds the network need that an approval
 	// of the whole command has to carry.
 	if nearDeny != "" {
@@ -300,7 +305,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 			defer func() { v.direct = nil }() // the shell has to list the files
 		}
 		if !ok || len(argv) == 0 {
-			return unsafeVerdict("the shell first replaces a part of it, such as $x, $(...) or *.go")
+			return unsafeVerdict(unknownBefore(c.Args))
 		}
 		v = e.judge(argv)
 		if len(st.Redirs) > 0 {
@@ -310,6 +315,17 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 	default:
 		return unsafeVerdict(compoundBlockReason)
 	}
+}
+
+// unknownBefore is why a command asks that has a word which only the shell completes.
+func unknownBefore(args []*syntax.Word) string {
+	var word strings.Builder
+	for _, w := range args {
+		if _, ok := safeArgvWord(w); !ok && syntax.NewPrinter().Print(&word, w) == nil {
+			break
+		}
+	}
+	return "kode cannot know beforehand what the shell makes of " + textutil.TruncateUTF8(word.String(), 60)
 }
 
 // judge applies deny-free policy to one argv: wrappers, interpreters,
