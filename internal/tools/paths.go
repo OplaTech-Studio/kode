@@ -108,12 +108,30 @@ func (s *sharedFSState) at(name string) (root *os.Root, rel string) {
 	return s.wsRoot, name
 }
 
+// fromHome is p with the user's home for a ~ at its start. No shell reads the paths of
+// tools, and a directory that is really called ~ is a mistake that nobody finds.
+func (s *sharedFSState) fromHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~"); ok && s.ws.UserHomeDir != "" && (rest == "" || rest[0] == '/') {
+		return filepath.Join(s.ws.UserHomeDir, rest)
+	}
+	return p
+}
+
+// outsideProject refuses to change p, and tells the way that is left.
+func (s *sharedFSState) outsideProject(p string) *CallOutput {
+	return &CallOutput{
+		Content: fmt.Sprintf("%s is outside the project, and files are changed only there (%s). Make the file in the project and end your answer, in the language of the user, "+
+			"with the line that puts it in its place, for them to send, such as: ! cp report.pdf ~/Documents/", p, s.ws.WorktreeRoot),
+		IsError: true,
+	}
+}
+
 // fileName returns the name of the file at p, which is relative to the
 // worktree unless absolute. It is false for one outside the workspace. The
 // cleaned path counts, since that is what *os.Root opens; a check of where it
 // lands has to follow.
 func (s *sharedFSState) fileName(p string) (string, bool) {
-	p = filepath.Clean(p)
+	p = filepath.Clean(s.fromHome(p))
 	if filepath.IsLocal(p) {
 		return p, true
 	}
@@ -221,7 +239,7 @@ func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 	case loc.InGitMetadata || hasGitComponent(rel):
 		return loc, errors.New("writes inside .git metadata are blocked")
 	case !loc.InWorktree:
-		return loc, fmt.Errorf("path %s is outside workspace root %s", rel, s.ws.WorktreeRoot)
+		return loc, fmt.Errorf("%s leads outside the project, %s", rel, s.ws.WorktreeRoot)
 	}
 	return loc, nil
 }

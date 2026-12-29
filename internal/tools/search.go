@@ -420,13 +420,8 @@ func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
 	}
 	cleaned, ok := s.fileName(trimmed)
 	switch {
-	case !ok && filepath.IsAbs(trimmed):
-		return "", &CallOutput{
-			Content: fmt.Sprintf("search path %s is outside workspace root", raw),
-			IsError: true,
-		}
 	case !ok:
-		return "", &CallOutput{Content: fmt.Sprintf("search path %s escapes workspace root", raw), IsError: true}
+		return "", &CallOutput{Content: fmt.Sprintf("%s is outside the project, %s", raw, s.ws.WorktreeRoot), IsError: true}
 	case cleaned == ".":
 		return cleaned, nil
 	}
@@ -438,7 +433,7 @@ func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
 		return "", &CallOutput{Content: "searching .git metadata is blocked", IsError: true}
 	}
 	if !loc.InWorktree {
-		return "", &CallOutput{Content: fmt.Sprintf("search path %s escapes workspace root", raw), IsError: true}
+		return "", &CallOutput{Content: fmt.Sprintf("%s leads outside the project, %s", raw, s.ws.WorktreeRoot), IsError: true}
 	}
 	return cleaned, nil
 }

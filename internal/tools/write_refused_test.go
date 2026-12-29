@@ -45,3 +45,31 @@ func TestAClosedFileStaysAndTheReasonIsPlain(t *testing.T) {
 		})
 	}
 }
+
+// "~" is the home of the user in every tool, as in a shell. A file for it that was put into
+// a directory called ~ would be told as done, and nobody would find it.
+func TestTheHomeSignIsTheHome(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.ws.UserHomeDir = t.TempDir()
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Workspace = env.ws })
+	for _, path := range []string{"~/Documents/a.txt", env.ws.UserHomeDir + "/a.txt", "../a.txt"} {
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": path, "content": "x"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.IsError || !strings.HasPrefix(out.Content, path+" is outside the project") || !strings.Contains(out.Content, "! cp report.pdf ~/Documents/") {
+			t.Errorf("writing %s says %q", path, out.Content)
+		}
+	}
+	if names, err := filepath.Glob(filepath.Join(env.ws.WorktreeRoot, "~*")); err != nil || len(names) > 0 {
+		t.Errorf("the project has %v (%v)", names, err)
+	}
+	// A project below the home is reached that way, too.
+	env.ws.UserHomeDir = filepath.Dir(env.ws.WorktreeRoot)
+	reg = newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Workspace = env.ws })
+	execToolOK(t, reg, "write_file", map[string]any{"path": "~/" + filepath.Base(env.ws.WorktreeRoot) + "/b.txt", "content": "x"})
+	if _, err := os.Stat(filepath.Join(env.ws.WorktreeRoot, "b.txt")); err != nil {
+		t.Error(err)
+	}
+}

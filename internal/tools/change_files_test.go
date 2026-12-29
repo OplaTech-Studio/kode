@@ -231,7 +231,7 @@ func TestChangeFilesRefusals(t *testing.T) {
 		{"plan mode", "plan", "a", changeXtoY("a"), "plan/read-only"},
 		{"an unread file", "acceptEdits", "b", changeXtoY("b"), "read the file with read_file"},
 		{"a named file that does not exist", "acceptEdits", "none", changeXtoY("a"), "read the file with read_file"},
-		{"a file outside", "acceptEdits", "a", changeXtoY("a", "../x"), "escapes workspace root"},
+		{"a file outside", "acceptEdits", "a", changeXtoY("a", "../x"), "outside the project"},
 		{"a file the rules hide", "acceptEdits", "a", changeXtoY("a", "secret/k"), "it would change secret/k: "},
 		{"a link", "acceptEdits", "a", changeXtoY("a", "link"), "symbolic link"},
 		{"one file twice", "acceptEdits", "a", changeXtoY("a", "d/../a"), "it would change a twice"},

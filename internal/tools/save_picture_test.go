@@ -26,7 +26,7 @@ func TestAPictureIsWrittenLikeAnyFile(t *testing.T) {
 		{"instead of another", "auto", "home.png", png + "old", "saved as home.png", true},
 		{"instead of a text", "auto", "home.png", "a text", "which is no picture", false},
 		{"with another name", "auto", "home.go", "", "has to end in .png", false},
-		{"outside", "auto", "../home.png", "", "workspace", false},
+		{"outside", "auto", "../home.png", "", "outside the project", false},
 		{"in plan mode", "plan", "home.png", "", "plan", false},
 		{"when the user says no", "default", "home.png", "", "not there", false},
 	} {

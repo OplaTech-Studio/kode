@@ -308,6 +308,7 @@ func (s *sharedFSState) workspaceTarget(name, display string) resolvedReadTarget
 
 func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
 	st := t.state
+	rawPath = st.fromHome(rawPath)
 	if below, ok := strings.CutPrefix(rawPath, "$TMPDIR/"); ok && st.ws.SandboxTmpDir != "" {
 		rawPath = filepath.Join(st.ws.SandboxTmpDir, below)
 	} else if moved, made, _ := tmpInside(rawPath, st.ws.SandboxTmpDir); made { // a command wrote to /tmp

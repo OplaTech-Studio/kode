@@ -261,17 +261,11 @@ func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, 
 	}
 
 	rel, ok := s.fileName(p)
-	if !ok && filepath.IsAbs(p) {
-		return "", "", &CallOutput{
-			Content: fmt.Sprintf("path %s is outside workspace root %s", p, s.ws.WorktreeRoot),
-			IsError: true,
-		}
+	if !ok {
+		return "", "", s.outsideProject(p)
 	}
-	if !ok || s.isWholeDir(rel) {
-		return "", "", &CallOutput{
-			Content: fmt.Sprintf("path %s escapes workspace root", p),
-			IsError: true,
-		}
+	if s.isWholeDir(rel) {
+		return "", "", &CallOutput{Content: p + " is a whole directory of the project, not a file in it", IsError: true}
 	}
 	// Check the cleaned path, which is what *os.Root opens.
 	if out := s.checkWritable(rel); out != nil {
