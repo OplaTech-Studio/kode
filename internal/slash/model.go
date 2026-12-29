@@ -128,7 +128,7 @@ func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model 
 		if len(r.opts.Config.Providers) > 1 {
 			note = joinNote(defaultProviderName(m.Provider), note)
 		}
-		note = joinNote(tiersOf(snap, m), note)
+		note = joinNote(tiersOf(snap, r.opts.Config.Models.Main, m), note)
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
 			Note:    note,
@@ -629,13 +629,19 @@ func (r *Router) askLine(ctx context.Context, label, def string) (string, bool, 
 	return strings.TrimSpace(v), ok && err == nil, err
 }
 
-// tiersOf names the tiers that m works for, such as "main · fast".
-func tiersOf(snap config.ModelsConfig, m config.ModelSpec) string {
-	out := ""
+// tiersOf names the tiers that m works for, such as "main · fast". kode starts with byDefault
+// the next time, which is not the main model of a session that was given another one.
+func tiersOf(snap config.ModelsConfig, byDefault, m config.ModelSpec) string {
+	out, main := "", "main"
+	if byDefault.Model != "" && !snap.Main.Same(byDefault) {
+		if main = "main in this session"; m.Same(byDefault) {
+			out = "default"
+		}
+	}
 	for _, t := range []struct {
 		name string
 		spec config.ModelSpec
-	}{{"main", snap.Main}, {llm.TierStrong, snap.Strong}, {llm.TierFast, snap.Fast}} {
+	}{{main, snap.Main}, {llm.TierStrong, snap.Strong}, {llm.TierFast, snap.Fast}} {
 		if t.spec.Model != "" && m.Same(t.spec) {
 			out = joinNote(out, t.name)
 		}

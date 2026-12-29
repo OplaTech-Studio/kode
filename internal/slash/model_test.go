@@ -243,6 +243,16 @@ func TestSlashEffortChangesOnlyTheLevel(t *testing.T) {
 	}
 }
 
+func TestTheListTellsTheModelOfThisSessionFromTheDefault(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 2}, {idx: 0}}})
+	env.run(t, "/model") // gpt-5 for this session
+	env.run(t, "/model")
+	if rows := env.dlg.items[3]; !strings.HasPrefix(rows[0].Note, "main in this session · ") || !strings.HasPrefix(rows[1].Note, "default · ") {
+		t.Errorf("rows = %+v", rows[:2])
+	}
+}
+
 func TestSlashModelPickThenLevelThenScope(t *testing.T) {
 	t.Parallel()
 
