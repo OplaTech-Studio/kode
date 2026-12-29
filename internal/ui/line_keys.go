@@ -106,8 +106,13 @@ func (s *editSession) killKeyLocked(ev inputEvent) (handled bool) {
 		}
 	case keyCtrlW:
 		from = wordBefore(s.clusters, s.cursor, s.unitAt)
+	case keyWordOut:
+		to = wordAfter(s.clusters, s.cursor, s.unitAt)
 	case keyCtrlY:
 		s.yankLocked()
+		return true
+	case keyUndo:
+		s.undoLocked()
 		return true
 	default:
 		return false

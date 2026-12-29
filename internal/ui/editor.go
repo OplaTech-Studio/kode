@@ -120,7 +120,8 @@ var HelpKeys = []HelpKey{
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
 	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (/help artifacts)"},
 	{Keys: "ctrl+c", Does: "stop the running turn; between turns clear the input"},
-	{Keys: "ctrl+u, ctrl+k, ctrl+w", Does: "delete to the start or end of the line, or a word; ctrl+y puts back what was deleted last"},
+	{Keys: "ctrl+u, ctrl+k, ctrl+w", Does: "delete to the start or end of the line, or a word (alt+d the next one); ctrl+y puts back what was deleted last"},
+	{Keys: "ctrl+_ or ctrl+/", Does: "undo the last edit of the text"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
 }
 
@@ -952,7 +953,9 @@ const (
 	keyCtrlU
 	keyCtrlK
 	keyCtrlW
-	keyCtrlY // put back what ctrl+u, ctrl+k, ctrl+w or ctrl+c took out
+	keyUndo
+	keyWordOut // delete the word after the cursor
+	keyCtrlY   // put back what ctrl+u, ctrl+k, ctrl+w or ctrl+c took out
 	keyWordLeft
 	keyWordRight
 	keyEscape
@@ -1007,36 +1010,6 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 		e.screen.clearSelection()
 		return ev, nil
 	}
-}
-
-// controlKeys are the Ctrl+letter bytes the editor uses.
-var controlKeys = map[byte]keyKind{
-	0x01: keyHome,  // Ctrl+A
-	0x02: keyLeft,  // Ctrl+B
-	0x03: keyCtrlC, // Ctrl+C
-	0x04: keyCtrlD, // Ctrl+D
-	0x05: keyEnd,   // Ctrl+E
-	0x06: keyRight, // Ctrl+F
-	0x07: keyCtrlG, // Ctrl+G
-	0x0b: keyCtrlK, // Ctrl+K
-	0x0c: keyCtrlL, // Ctrl+L
-	0x0e: keyDown,  // Ctrl+N
-	0x0f: keyCtrlO, // Ctrl+O
-	0x10: keyUp,    // Ctrl+P
-	0x12: keyCtrlR, // Ctrl+R
-	0x14: keyCtrlT, // Ctrl+T
-	0x15: keyCtrlU, // Ctrl+U
-	0x16: keyCtrlV, // Ctrl+V
-	0x17: keyCtrlW, // Ctrl+W
-	0x18: keyCtrlX, // Ctrl+X
-	0x19: keyCtrlY, // Ctrl+Y
-	0x1a: keyCtrlZ, // Ctrl+Z
-}
-
-// controlByteEvent is the key of a Ctrl+letter byte: its editing key, or an empty
-// one for a byte the editor does not use.
-func controlByteEvent(b byte) inputEvent {
-	return inputEvent{kind: controlKeys[b], ctrl: b}
 }
 
 func (e *Editor) readUTF8Text(first byte) inputEvent {
@@ -1138,6 +1111,8 @@ type editSession struct {
 	// queueHits are the send-now actions of the last frame, for clicks.
 	queueHits []queueHit
 	taken     queuedLine // the queued message being edited; seq 0 for none
+	steps     []boxStep  // for undo, the newest last
+	lastEdit  keyKind
 }
 
 // resetMenu shows the "/" menu again from its first row after an edit.

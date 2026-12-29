@@ -13,6 +13,13 @@ import (
 // handleEventLocked acts on one key or paste. done says that the read of the box
 // is over, with the line that was sent or the reason why there is none.
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
+	before := s.step()
+	done, line, err = s.keyLocked(ev)
+	s.rememberLocked(before, ev.kind)
+	return done, line, err
+}
+
+func (s *editSession) keyLocked(ev inputEvent) (done bool, line string, err error) {
 	if ev.kind == keyText && ev.text == "" && ev.ctrl == 0 {
 		return false, "", nil // the wheel or a resize, which means nothing here
 	}

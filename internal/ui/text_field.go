@@ -68,6 +68,8 @@ func (f *textField) edit(ev inputEvent) {
 		f.deleteTo(len(f.clusters))
 	case keyCtrlW:
 		f.deleteTo(wordBefore(f.clusters, f.cursor, oneCluster))
+	case keyWordOut:
+		f.deleteTo(wordAfter(f.clusters, f.cursor, oneCluster))
 	case keyWordLeft:
 		f.cursor = wordBefore(f.clusters, f.cursor, oneCluster)
 	case keyWordRight:

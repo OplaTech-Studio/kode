@@ -43,6 +43,37 @@ func (e *Editor) readKey() (inputEvent, error) {
 	}
 }
 
+// controlKeys are the Ctrl+letter bytes the editor uses.
+var controlKeys = map[byte]keyKind{
+	0x01: keyHome,  // Ctrl+A
+	0x02: keyLeft,  // Ctrl+B
+	0x03: keyCtrlC, // Ctrl+C
+	0x04: keyCtrlD, // Ctrl+D
+	0x05: keyEnd,   // Ctrl+E
+	0x06: keyRight, // Ctrl+F
+	0x07: keyCtrlG, // Ctrl+G
+	0x0b: keyCtrlK, // Ctrl+K
+	0x0c: keyCtrlL, // Ctrl+L
+	0x0e: keyDown,  // Ctrl+N
+	0x0f: keyCtrlO, // Ctrl+O
+	0x10: keyUp,    // Ctrl+P
+	0x12: keyCtrlR, // Ctrl+R
+	0x14: keyCtrlT, // Ctrl+T
+	0x15: keyCtrlU, // Ctrl+U
+	0x16: keyCtrlV, // Ctrl+V
+	0x17: keyCtrlW, // Ctrl+W
+	0x18: keyCtrlX, // Ctrl+X
+	0x19: keyCtrlY, // Ctrl+Y
+	0x1a: keyCtrlZ, // Ctrl+Z
+	0x1f: keyUndo,  // Ctrl+_ and Ctrl+/
+}
+
+// controlByteEvent is the key of a Ctrl+letter byte: its editing key, or an empty
+// one for a byte the editor does not use.
+func controlByteEvent(b byte) inputEvent {
+	return inputEvent{kind: controlKeys[b], ctrl: b}
+}
+
 // applicationKeys are the keys a terminal in application mode sends as ESC O and
 // one byte. The others, such as F1 to F4, are read as an empty key.
 var applicationKeys = map[byte]keyKind{
@@ -52,17 +83,21 @@ var applicationKeys = map[byte]keyKind{
 // altKeys are the keys that a terminal sends as ESC and the key itself while Alt
 // or Option is held: Option with an arrow arrives as b and f in Ghostty and
 // Terminal.app. Any other key with Alt means nothing.
-var altKeys = map[int]keyKind{'b': keyWordLeft, 'f': keyWordRight, 0x7f: keyCtrlW, 0x08: keyCtrlW}
+var altKeys = map[int]keyKind{'b': keyWordLeft, 'f': keyWordRight, 'd': keyWordOut, 0x7f: keyCtrlW, 0x08: keyCtrlW}
 
-// backspaces are the key by itself and with Cmd, which takes the line out in every
-// text field of a Mac.
-var backspaces = map[int]keyKind{0: keyBackspace, 8: keyCtrlU}
+// reportedKeys are keys by their code and their modifiers as decodeModifiedKey has them.
+// Cmd with backspace takes the line out in every text field of a Mac.
+var reportedKeys = map[[2]int]keyKind{
+	{'\t', 0}: keyTab, {'\t', 1}: keyShiftTab, {127, 8}: keyCtrlU, {8, 8}: keyCtrlU,
+	{'z', 8}: keyUndo, {'/', 4}: keyUndo, {'_', 4}: keyUndo, {'_', 5}: keyUndo, {'-', 5}: keyUndo,
+}
 
 // sequenceKeys are the keys that a terminal sends as ESC [ and one of these.
 // Ctrl+Home and Ctrl+End are those of rxvt.
 var sequenceKeys = map[string]keyKind{
 	"A": keyUp, "B": keyDown, "C": keyRight, "D": keyLeft, "Z": keyShiftTab,
 	"H": keyHome, "1~": keyHome, "7~": keyHome, "F": keyEnd, "4~": keyEnd, "8~": keyEnd,
+	"3;3~": keyWordOut, "3;5~": keyWordOut, "3;9~": keyCtrlK,
 	"3~": keyDelete, "5~": keyPageUp, "6~": keyPageDown, "7^": keyCtrlHome, "8^": keyCtrlEnd,
 	"1;2A": keyShiftUp, "1;2B": keyShiftDown, "1;2C": keyShiftRight, "1;2D": keyShiftLeft,
 }
@@ -263,7 +298,7 @@ func decodeModifiedKey(seq string) inputEvent {
 		return inputEvent{}
 	}
 	bits := mods - 1
-	shift, ctrl := bits&1 != 0, bits&4 != 0
+	ctrl := bits&4 != 0
 	if code == kittyKeypadEnter {
 		code = '\r'
 	}
@@ -278,13 +313,12 @@ func decodeModifiedKey(seq string) inputEvent {
 		return inputEvent{kind: keyEnter}
 	case code == 27:
 		return inputEvent{kind: keyEscape}
+	case reportedKeys[[2]int{code, bits}] != keyText:
+		return inputEvent{kind: reportedKeys[[2]int{code, bits}]}
 	case code == '\t':
-		if shift {
-			return inputEvent{kind: keyShiftTab}
-		}
 		return inputEvent{kind: keyTab}
 	case bits&(2|4) == 0 && (code == 127 || code == 8):
-		return inputEvent{kind: backspaces[bits&8]}
+		return inputEvent{kind: keyBackspace}
 	case ctrl && code >= 'a' && code <= 'z':
 		return controlByteEvent(byte(code) & 0x1f)
 	case bits&(2|4) != 0:

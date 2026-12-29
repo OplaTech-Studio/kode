@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
@@ -18,6 +19,7 @@ func TestKeysActOnWordsAndLines(t *testing.T) {
 		line        = "\x1b\r"
 	)
 	three := "one two" + line + "three" + line + "four"
+	const three0 = "one two\nthree\nfour"
 	for name, tc := range map[string]struct{ keys, want string }{
 		"option and left":                {"fix the bug" + left + "big ", "fix the big bug"},
 		"option and right":               {"fix the bug\x01" + right + right + " big", "fix the big bug"},
@@ -31,15 +33,25 @@ func TestKeysActOnWordsAndLines(t *testing.T) {
 		"option and another letter":      {"fix\x1bp it", "fix it"},
 		"shift and an arrow":             {"fix\x1b[1;2D it", "fix it"},
 
-		"cmd and backspace, reported": {three + "\x1b[127;9ufive", "one two\nthree\nfive"},
-		"cmd and an arrow, reported":  {three + "\x1b[1;9D- \x1b[1;9C!", "one two\nthree\n- four!"},
-		"ctrl+u in the last line":     {three + "\x15five", "one two\nthree\nfive"},
-		"ctrl+u twice":                {three + "\x15\x15!", "one two\nthree!"},
-		"ctrl+k in the first line":    {three + up + up + "\x0b", "one \nthree\nfour"},
-		"ctrl+k at the end of a line": {three + up + "\x05\x0b", "one two\nthreefour"},
-		"start of the line":           {three + "\x01- ", "one two\nthree\n- four"},
-		"end of the line":             {three + "\x01" + up + "\x05!", "one two\nthree!\nfour"},
-		"up and down":                 {three + up + "X" + down + "Y", "one two\nthreXe\nfourY"},
+		"option and delete":            {"fix the old bug\x1bb\x1bb\x1bd\x1b[C", "fix the  bug"},
+		"control and delete":           {three + "\x01\x1b[3;5~\x1b[3;3~ten", "one two\nthree\nten"},
+		"undo what ctrl+u took":        {three + "\x15\x1f", three0},
+		"undo what came at once":       {"fix the bug\x1fgo", "go"},
+		"undo a paste":                 {"see \x1b[200~" + strings.Repeat("a\n", 20) + "b\x1b[201~\x1f!", "see !"},
+		"undo a row of backspaces":     {"fix it\x7f\x7f\x7f\x7f\x1f", "fix it"},
+		"undo in an empty box":         {"\x1f\x1fok", "ok"},
+		"undo keeps to where it was":   {"one two\x01\x1bd\x1f!", "!one two"},
+		"undo, reported":               {"one two\x15\x1b[122;9u\x17\x1b[47;5u", "one two"},
+		"undo of what an input method": {"vie\x7f\x7fie\xcc\x82\x1f", "vie"},
+		"cmd and backspace, reported":  {three + "\x1b[127;9ufive", "one two\nthree\nfive"},
+		"cmd and an arrow, reported":   {three + "\x1b[1;9D- \x1b[1;9C!", "one two\nthree\n- four!"},
+		"ctrl+u in the last line":      {three + "\x15five", "one two\nthree\nfive"},
+		"ctrl+u twice":                 {three + "\x15\x15!", "one two\nthree!"},
+		"ctrl+k in the first line":     {three + up + up + "\x0b", "one \nthree\nfour"},
+		"ctrl+k at the end of a line":  {three + up + "\x05\x0b", "one two\nthreefour"},
+		"start of the line":            {three + "\x01- ", "one two\nthree\n- four"},
+		"end of the line":              {three + "\x01" + up + "\x05!", "one two\nthree!\nfour"},
+		"up and down":                  {three + up + "X" + down + "Y", "one two\nthreXe\nfourY"},
 
 		"ctrl+y after ctrl+u":       {"one two\x15three \x19", "three one two"},
 		"ctrl+y after ctrl+w":       {"one two\x17\x01\x19 ", "two one "},
@@ -54,6 +66,18 @@ func TestKeysActOnWordsAndLines(t *testing.T) {
 				t.Errorf("%q gives %q (%v), want %q", tc.keys, got, err, tc.want)
 			}
 		})
+	}
+}
+
+// While one types, a word is a step.
+func TestUndoGoesBackByWords(t *testing.T) {
+	t.Parallel()
+	for keys, want := range map[string]string{"fix the bug\x1f": "fix the ", "fix the bug\x1f\x1f": "fix ", "a\x7fb c\x1f": "b "} {
+		in := iotest.OneByteReader(strings.NewReader(keys + "\r"))
+		ed := NewEditor(EditorOptions{In: in, Out: io.Discard, Terminal: screenTTY{80, 24}})
+		if got, err := ed.ReadLine(context.Background(), "> "); err != nil || got != want {
+			t.Errorf("%q gives %q (%v), want %q", keys, got, err, want)
+		}
 	}
 }
 
