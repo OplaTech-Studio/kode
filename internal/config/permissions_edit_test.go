@@ -431,7 +431,7 @@ func TestProjectPermissionsFileLeavesUnreadableContentAlone(t *testing.T) {
 		from, to        config.RuleList
 		prefix, wantErr string
 	}{
-		{"broken YAML", "allow_commands: [rm -rf\n", "", config.RuleDeny, "x", "decode config"},
+		{"broken YAML", "allow_commands: [rm -rf\n", "", config.RuleDeny, "x", "cannot be used:\n  line 1"},
 		{"top level is not a mapping", "- rm -rf\n", "", config.RuleDeny, "x", "top level is not a mapping"},
 		{"removing from a list that is not a list", "allow_commands: go test\n", config.RuleAllow, "", "go test", "allow_commands is not a list"},
 		{"adding to a list that is not a list", "deny_commands: none\n", "", config.RuleDeny, "x", "deny_commands is not a list"},

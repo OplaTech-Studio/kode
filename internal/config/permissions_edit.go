@@ -259,7 +259,7 @@ func LoadProjectPermissions(path string) (PermissionsConfig, error) {
 func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error) {
 	var f projectPermissionsFile
 	if err := decodeYAML(raw, &f); err != nil {
-		return PermissionsConfig{}, fmt.Errorf("decode permissions file %s: %w", path, err)
+		return PermissionsConfig{}, configError(path, raw, err)
 	}
 	for i, d := range f.AllowDomains {
 		norm, err := NormalizeDomain(d)

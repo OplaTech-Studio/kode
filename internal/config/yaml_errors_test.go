@@ -1,0 +1,46 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+// Whoever breaks the configuration reads the line, the setting and what belongs there, and
+// no word of the program that reads it.
+func TestABrokenConfigurationIsExplained(t *testing.T) {
+	t.Parallel()
+	const provider = "providers: {a: {base_url: \"http://127.0.0.1:1/v1\", api_key_env: K}}\n"
+	for name, tc := range map[string]struct{ text, want string }{
+		"a setting with another name":  {"providers:\n  a:\n    api_key: x\n", `line 3: there is no setting "api_key" in providers.a; did you mean api_key_env?`},
+		"a slip of the finger":         {"memori: {}\n", `line 1: there is no setting "memori"; did you mean memory?`},
+		"a setting that nothing has":   {provider + "ui: {colour: blue}\n", `line 2: there is no setting "colour" in ui; there are tui, `},
+		"the wrong kind of value":      {provider + "models: {main: {provider: a, model: m, context_window: lots}}\n", `line 2: models.main.context_window is "lots", and should be a whole number`},
+		"a long wrong value":           {provider + "models:\n  main:\n    context_window: as much as there is\n", `line 4: models.main.context_window is "as much as there is", and should be a whole number`},
+		"a list for a group":           {"providers: [a, b]\n", `line 1: providers is a list, and should be a group of settings, each as "name: value"`},
+		"no settings at all":           {"just text\n", `line 1: the file is "just text", and should be a group`},
+		"a tab":                        {"providers:\n\ta: {}\n", "line 2: a tab stands before the text"},
+		"an indent that fits nowhere":  {"providers:\n  a:\n    base_url: http://x/v1\n   api_key_env: K\n", "line 4: this is not YAML any more"},
+		"a bracket that is never shut": {provider + "models: {main: {provider: a}\nui: {}\n", "line 2: this is not YAML any more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := config.Load(config.WithGlobalConfigPath(path))
+			if err == nil || !strings.Contains(err.Error(), "config.yaml cannot be used:\n  "+tc.want) {
+				t.Fatalf("the person reads: %v\nwant: %s", err, tc.want)
+			}
+			for _, word := range []string{"unmarshal", "config.", "!!", "type "} {
+				if strings.Contains(strings.ReplaceAll(err.Error(), "config.yaml", ""), word) {
+					t.Errorf("%q is a word of the decoder: %v", word, err)
+				}
+			}
+		})
+	}
+}

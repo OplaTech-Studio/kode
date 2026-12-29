@@ -785,7 +785,7 @@ func decodeYAML(raw []byte, dst any) error {
 func overlayYAML(raw []byte, dst *Config, path string) error {
 	prevProviders := maps.Clone(dst.Providers)
 	if err := decodeYAML(raw, dst); err != nil {
-		return fmt.Errorf("decode config %s: %w", path, err)
+		return configError(path, raw, err)
 	}
 
 	if prevProviders != nil {
@@ -869,9 +869,8 @@ func overlayProjectFile(path string, dst *Config) error {
 	}
 	var proj projectConfig
 	if err := decodeYAML(raw, &proj); err != nil {
-		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
-			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs, tools.packs and mcp; "+
-			"put other settings in ~/.kode/config.yaml): %w", path, err)
+		return fmt.Errorf("%w\n  a project config, .kode.yaml, may only set models.<role>.model, permissions.ask_commands, permissions.deny_commands, "+
+			"permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs, tools.packs and mcp; other settings belong in ~/.kode/config.yaml", configError(path, raw, err))
 	}
 	for _, r := range []struct {
 		role string

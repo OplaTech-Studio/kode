@@ -2,7 +2,6 @@ package config
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -65,8 +64,11 @@ func SavePlainSetting(path, key, value string) (saved bool, err error) {
 func parseConfigDoc(raw []byte, path string) (*yaml.Node, *yaml.Node, error) {
 	var doc yaml.Node
 	var values any // refuses an alias within what it stands for
-	if err := errors.Join(yaml.Unmarshal(raw, &doc), yaml.Unmarshal(raw, &values)); err != nil {
-		return nil, nil, fmt.Errorf("decode config %s: %w", path, err)
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, configError(path, raw, err)
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		return nil, nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	doc = *spelledOut(&doc)
 	if doc.Kind == 0 {
