@@ -124,7 +124,7 @@ func TestMarkdownEmphasisNeedsFlankingDelimiters(t *testing.T) {
 	}
 
 	styled := renderMD("An *italic* word, **bold** text and _under_ plus snake_case_name. Tệp **“Bảng giá”** giảm **-5%**.", false, 100, 0)
-	for _, want := range []string{"\x1b[1m“Bảng\x1b[0m \x1b[1mgiá”\x1b[0m", "\x1b[1m-5%\x1b[0m","\x1b[3mitalic\x1b[0m", "\x1b[1mbold\x1b[0m", "\x1b[3munder\x1b[0m", "snake_case_name"} {
+	for _, want := range []string{"\x1b[1m“Bảng\x1b[0m \x1b[1mgiá”\x1b[0m", "\x1b[1m-5%\x1b[0m", "\x1b[3mitalic\x1b[0m", "\x1b[1mbold\x1b[0m", "\x1b[3munder\x1b[0m", "snake_case_name"} {
 		if !strings.Contains(styled, want) {
 			t.Errorf("missing %q in %q", want, styled)
 		}
