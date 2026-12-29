@@ -72,7 +72,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	if args == "" || args == "stop" {
 		switch {
 		case l.prompt == "":
-			return "", errors.New("no loop is running · " + loopUsage)
+			return "no loop is running\n" + loopUsage, nil
 		case args == "":
 			return fmt.Sprintf("run %d of %d is next, every %s: %s", l.done+1, l.runs, l.every, ui.TermSafe(l.prompt)), nil
 		}

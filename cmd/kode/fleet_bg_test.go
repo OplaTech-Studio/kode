@@ -230,7 +230,7 @@ func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
 	waitForOutput(t, s.out, "← again moves this session")
 	s.send(pressLeft)
 	waitForOutput(t, s.out, "Do you trust the files in this folder?")
-	s.answer("2", "no session works in it in the background")
+	s.answer("2", "needs your trust in this folder")
 	s.send("/nosuch\r")
 	waitForOutput(t, s.out, "unknown command /nosuch")
 	s.send("\x04")
@@ -246,7 +246,7 @@ func TestBgAsksForTrustInTheFolder(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
 	for _, answer := range []string{"2", "1"} {
-		want := map[string]string{"2": "Workspace not trusted", "1": "kode attach"}[answer]
+		want := map[string]string{"2": "needs your trust in this folder", "1": "kode attach"}[answer]
 		s := r.open()
 		s.send("/bg do it for me\r")
 		waitForOutput(t, s.out, "Do you trust the files in this folder?")

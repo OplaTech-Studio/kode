@@ -22,7 +22,7 @@ import (
 const agentAlias = "agent"
 
 const (
-	createAgentLabel      = "+ Create a custom sub-agent..."
+	createAgentLabel      = "+ Create a custom sub-agent…"
 	trustProjectAgentsRow = "Trust project sub-agents (.kode/agents)..."
 	revokeProjectTrustRow = "Revoke project sub-agents trust"
 	prefixRefreshReminder = "new or edited sub-agents take effect in the next session or after /clear"
@@ -623,7 +623,7 @@ func (r *Router) pickAgents(ctx context.Context) (string, error) {
 	})
 	targets = append(targets, rowTarget{kind: rowCreate})
 
-	idx, key, ok, err := r.pickKey(ctx, "Custom sub-agents (enter to preview)", items)
+	idx, key, ok, err := r.pickKey(ctx, "Custom sub-agents", items)
 	if err != nil {
 		return "", err
 	}

@@ -139,12 +139,11 @@ func (r *Router) savedSessions(ctx context.Context) ([]memory.SessionMatch, erro
 // listSessions is the numbered list of sessions for output that nobody can
 // pick from; /resume takes the numbers.
 func (r *Router) listSessions(list []memory.SessionMatch) string {
-	cwdLabel := r.shortPath(r.opts.Workspace.CWD)
 	if len(list) == 0 {
-		return "no other saved session for " + cwdLabel
+		return "no other saved session in this folder"
 	}
 	var b strings.Builder
-	b.WriteString("saved sessions for " + cwdLabel + ":")
+	b.WriteString("saved sessions for " + r.shortPath(r.opts.Workspace.CWD) + ":")
 	for i, s := range list {
 		_, _ = fmt.Fprintf(&b, "\n  %2d. %s", i+1, sessionLine(s.SessionSummary))
 	}

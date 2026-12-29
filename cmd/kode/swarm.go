@@ -303,7 +303,7 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 	switch verb {
 	case "", "status":
 		if crew == nil {
-			return slash.Result{Output: "no team in this session · " + swarmUsage}, nil
+			return slash.Result{Output: "no team in this session\n" + swarmUsage}, nil
 		}
 		out, err := crew.Status(ctx)
 		return slash.Result{Output: out}, err

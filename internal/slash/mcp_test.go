@@ -219,7 +219,7 @@ func TestMCPCommandWithoutServers(t *testing.T) {
 	t.Parallel()
 	sr := slash.NewRouter(slash.Options{Models: newTestLLMRouter(t, false), Session: &fakeSession{}})
 	res, err := sr.Dispatch(context.Background(), "/mcp")
-	if err != nil || !strings.Contains(res.Output, "none configured") {
+	if err != nil || !strings.Contains(res.Output, "no MCP servers yet") {
 		t.Fatalf("/mcp = (%+v, %v)", res, err)
 	}
 }

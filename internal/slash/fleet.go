@@ -1,5 +1,10 @@
 package slash
 
+import (
+	"context"
+	"errors"
+)
+
 // backgroundAlias is the second name of /bg.
 const backgroundAlias = "background"
 
@@ -13,12 +18,22 @@ func (r *Router) registerFleet() {
 	r.register(CommandSpec{
 		Name:        "stop",
 		Description: "end this background session; opening it starts it again",
-	}, onSession(r.opts.Conversation.Stop))
+	}, inBackground(r.opts.Conversation.Stop))
 	r.register(CommandSpec{
 		Name:        "limits",
 		ArgHint:     "[steps=n|input=n|output=n|cost=$|time=30m]",
 		Description: "show or change how much this background session may use",
-	}, onSession(r.opts.Conversation.Limits))
+	}, inBackground(r.opts.Conversation.Limits))
+}
+
+// inBackground is a command that only a session in the background has.
+func inBackground(run func(context.Context, string) (string, error)) handlerFunc {
+	if run == nil {
+		return func(context.Context, string) (string, error) {
+			return "", errors.New("only for a session in the background; /bg moves this one there")
+		}
+	}
+	return onSession(run)
 }
 
 // available reports whether the lists show a command: some are only for a session

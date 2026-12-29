@@ -22,7 +22,7 @@ func trustThenRevoke(t *testing.T, router *slash.Router, picker *scriptedAgentsP
 	if picker.seen[2].Label != "Trust project sub-agents (.kode/agents)..." || picker.seen[2].Note != "untrusted" {
 		t.Fatalf("trust row = %q, want the untrusted trust row", picker.seen[2].Label+" | "+picker.seen[2].Note)
 	}
-	if picker.seen[3].Label != "+ Create a custom sub-agent..." {
+	if picker.seen[3].Label != "+ Create a custom sub-agent…" {
 		t.Errorf("last row = %q, want the create row", picker.seen[3].Label)
 	}
 
@@ -53,7 +53,7 @@ func TestSlashAgentsPickerRowsAndTrustActions(t *testing.T) {
 	if !strings.Contains(picker.seen[0].Note, "read-write") || !strings.Contains(picker.seen[1].Note, "read-only") {
 		t.Errorf("agent rows do not name their mode: %q", pickLabels(picker.seen))
 	}
-	if !strings.Contains(picker.titles[0], "Custom sub-agents (enter to preview)") {
+	if !strings.Contains(picker.titles[0], "Custom sub-agents") {
 		t.Errorf("picker title = %q", picker.titles[0])
 	}
 }

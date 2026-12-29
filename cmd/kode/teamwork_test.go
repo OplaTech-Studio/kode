@@ -55,7 +55,6 @@ func TestOnlyTheVerbsOfTeamworkAreNoGoals(t *testing.T) {
 	for _, tc := range []struct{ args, prompt, err string }{
 		{"a shop with a cart", "<goal>\na shop with a cart\n</goal>", ""},
 		{"pause the billing job at night", "<goal>\npause the billing job at night\n</goal>", ""},
-		{"", "", "no teamwork run in this repository"},
 		{"status", "", "no teamwork run in this repository"},
 		{"cancel it", "", "no teamwork run in this repository"},
 		{"raise usd=5", "", "no teamwork run in this repository"},
@@ -65,6 +64,9 @@ func TestOnlyTheVerbsOfTeamworkAreNoGoals(t *testing.T) {
 		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) || !strings.Contains(res.AgentPrompt, tc.prompt) {
 			t.Errorf("%q: %q, %v", tc.args, res.AgentPrompt, err)
 		}
+	}
+	if res, err := tw.command(t.Context(), ""); err != nil || !strings.HasPrefix(res.Output, "no teamwork run in this repository\nusage: ") {
+		t.Errorf("who only looks: %q, %v", res.Output, err)
 	}
 	tw.app.SandboxStatus.Available = false
 	if _, err := tw.command(t.Context(), "a shop"); err == nil || !strings.Contains(err.Error(), "needs the OS sandbox") {

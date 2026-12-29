@@ -23,7 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const teamworkUsage = "usage: /teamwork <goal> · board · status · pause · resume · raise usd=<amount> tokens=<n> minutes=<n> rounds=<n> · accept <reason> · revise <what> · cancel [reason]; the id of a run after the verb means that one and not the newest"
+const teamworkUsage = "usage: /teamwork <goal>, or /teamwork and one of these: board · status · pause · resume · raise usd=<amount> tokens=<n> minutes=<n> rounds=<n> · accept <reason> · revise <what> · cancel [reason]; the id of a run after the verb means that one and not the newest"
 
 // howItAsks tells how to be asked less.
 const howItAsks = "Its agents ask you what the mode that you choose now makes them ask, whatever mode the session is in later; in auto mode that is only what the OS sandbox does not contain"
@@ -386,6 +386,9 @@ func over(s teamwork.RunState) bool {
 	return s == teamwork.RunCompleted || s == teamwork.RunCancelled
 }
 
+// errNoTeamwork is the answer to a command about a run where there was none yet.
+var errNoTeamwork = errors.New("no teamwork run in this repository\n" + teamworkUsage)
+
 // latest is the run that commands without an id mean.
 func (t *teamworkUI) latest(ctx context.Context) (teamwork.Status, error) {
 	ids, err := t.engine.Runs(ctx)
@@ -396,7 +399,7 @@ func (t *teamworkUI) latest(ctx context.Context) (teamwork.Status, error) {
 		return t.engine.Status(ctx, run.id)
 	}
 	if len(ids) == 0 {
-		return teamwork.Status{}, errors.New("no teamwork run in this repository · " + teamworkUsage)
+		return teamwork.Status{}, errNoTeamwork
 	}
 	return t.engine.Status(ctx, ids[0])
 }
@@ -456,6 +459,9 @@ func (t *teamworkUI) command(ctx context.Context, args string) (slash.Result, er
 		return t.start(ctx, args)
 	}
 	st, rest, err := t.meant(ctx, rest)
+	if verb == "" && errors.Is(err, errNoTeamwork) { // who only looks has done nothing wrong
+		return slash.Result{Output: err.Error()}, nil
+	}
 	if err != nil {
 		return slash.Result{}, err
 	}

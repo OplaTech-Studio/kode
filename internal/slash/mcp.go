@@ -57,7 +57,7 @@ const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <ser
 
 func (r *Router) handleMCP(ctx context.Context, args string) (string, error) {
 	if r.opts.MCP == nil {
-		return "MCP servers: none configured", nil
+		return "no MCP servers yet", nil
 	}
 
 	fields := strings.Fields(strings.TrimSpace(args))
@@ -126,7 +126,7 @@ func (r *Router) mcpStatusText() string {
 	statuses := r.opts.MCP.Status()
 	notices := r.opts.MCP.Notices()
 	if len(statuses) == 0 && len(notices) == 0 {
-		return "MCP servers: none configured\n  global:  ~/.kode/config.yaml (mcp.servers)\n  project: .mcp.json or .kode.yaml (mcp.servers)"
+		return "no MCP servers yet; add one\n  for every project: under mcp.servers in ~/.kode/config.yaml\n  for this project:  in .mcp.json, or under mcp.servers in .kode.yaml"
 	}
 
 	var b strings.Builder

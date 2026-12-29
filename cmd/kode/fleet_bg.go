@@ -110,7 +110,7 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		}
 		// The list would ask, and a no there ends kode.
 		if err := m.trust(ctx); err != nil {
-			return "", fmt.Errorf("not moved: %w", err)
+			return "", notMoved(err)
 		}
 		m.moved = true
 		return "", nil
@@ -124,10 +124,18 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	}
 	id, err := m.move(ctx, instruction)
 	if err != nil {
-		return "", fmt.Errorf("not moved: %w", err)
+		return "", notMoved(err)
 	}
 	m.moved, m.id, r.opts.after.session = true, id, id
 	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
+}
+
+// notMoved is err in the words for the person who has typed /bg.
+func notMoved(err error) error {
+	if errors.Is(err, notTrustedError{}) {
+		return errors.New("not moved: a session in the background needs your trust in this folder; /bg asks again")
+	}
+	return fmt.Errorf("not moved: %w", err)
 }
 
 // trust asks whether background sessions may work in this folder, once.
