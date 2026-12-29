@@ -100,7 +100,8 @@ func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	m.asked[who] = append(m.asked[who], seen)
 	m.mu.Unlock()
-	calls, text := "", who+" heard: "+last.Content[max(0, len(last.Content)-60):]
+	heard, _, _ := strings.Cut(last.Content, "\n\n<from_kode>")
+	calls, text := "", who+" heard: "+heard[max(0, len(heard)-60):]
 	if m.play != nil {
 		if c, said := m.play(who, last.Content); c+said != "" {
 			calls, text, last.Role = c, cmp.Or(said, text), "played"

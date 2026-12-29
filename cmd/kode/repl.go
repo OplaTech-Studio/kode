@@ -67,6 +67,10 @@ func runInteractiveREPL(
 	return r.run(ctx)
 }
 
+// nobodyTyped ends a message that starts a turn without the user. All of it is in English,
+// and the last language that the model has read is the one that it writes in.
+const nobodyTyped = "Nobody typed this message. Write to the user in the language of their own messages, not in that of these lines."
+
 // betweenLines is what is due once a line was dealt with and before the next one.
 func (r *repl) betweenLines(ctx context.Context) {
 	if r.loopCmd.lineDone() {
@@ -112,7 +116,7 @@ func (r *repl) run(ctx context.Context) error {
 		if line.fromTeam {
 			r.renderer.BlankLine() // under the note that says what came
 			r.goOn.mine = r.goal.goal == ""
-			r.turn(ctx, line.text, sentLine{})
+			r.turn(ctx, line.text+"\n\n"+ui.ContextBlock("from_kode", nobodyTyped), sentLine{})
 			continue
 		}
 		r.app.wake.inRow = 0

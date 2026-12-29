@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // taskServer is a model that starts a task in the background when the user
@@ -151,7 +152,8 @@ func TestBackgroundTaskReportsWhileTheSessionGoesOn(t *testing.T) {
 			waitForOutput(t, out, "task-1 done: look around")
 			// The session goes on with the result by itself, beside what is typed.
 			waitForAnswer(t, out, 2)
-			if got := srv.lastMain(); !strings.HasPrefix(got, "<background_task>\nThe result of task-1 (\"look around\")") || !strings.Contains(got, "the answer is 42") {
+			if got := srv.lastMain(); !strings.HasPrefix(got, "<background_task>\nThe result of task-1 (\"look around\")") || !strings.Contains(got, "the answer is 42") ||
+				!strings.HasSuffix(got, ui.ContextBlock("from_kode", nobodyTyped)) || ui.TypedText(got) != "" {
 				t.Errorf("the model was sent %q", got)
 			}
 			send("age\r")
