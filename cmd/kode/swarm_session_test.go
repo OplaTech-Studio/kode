@@ -152,8 +152,15 @@ func TestATeamStaysWithItsSession(t *testing.T) {
 	send("\x1b[B")
 	waitForPlain(t, out, "two idle")
 	send("\x1b")
+	greeted := func() int { return strings.Count(plainOutput(out.String()), "kode dev · cwd:") }
+	first := greeted()
+	send("/help\r") // longer than the window: the greeting is out of view
+	waitForPlain(t, out, "keys in the views")
 	send("/clear\r")
 	waitForPlain(t, out, "conversation history cleared")
+	if greeted() == first {
+		t.Error("after /clear the old conversation is still in view")
+	}
 	cleared := len(out.String())
 	// ↓ opens the list of sub-agents when there are any. The box may not take
 	// keys yet, so it is pressed more than once.

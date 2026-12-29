@@ -439,6 +439,16 @@ func (r *repl) showRewound(prompt string, images []llm.Image) {
 	r.editor.SetDraft(prompt, images)
 }
 
+// startOver leaves the conversation to whoever resumes it, and in fullscreen the view
+// begins anew with the next one, as the window does after /clear in other programs.
+func (r *repl) startOver() {
+	r.app.releaseTranscript()
+	if r.screen.ClearConversation() {
+		r.greet()
+		r.renderer.Transcript([]llm.Message{{Role: llm.RoleUser, Content: "/clear"}}, r.app.toolCallLabel)
+	}
+}
+
 func (r *repl) newRouter() *slash.Router {
 	instance, sbStatus := r.app, r.app.SandboxStatus
 	background := r.mover.command
@@ -452,7 +462,7 @@ func (r *repl) newRouter() *slash.Router {
 	}
 	return slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, app: instance, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce, left: instance.releaseTranscript},
+		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, app: instance, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce, left: r.startOver},
 		Compactor:     sessionCompactorAdapter{app: instance, session: r.session, router: instance.LLMRouter, active: r.active},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
