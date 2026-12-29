@@ -127,7 +127,7 @@ func (r *Router) pickBashes(ctx context.Context, list []BackgroundProcessInfo) (
 		note := lastNonEmptyTailLine(p.Tail, 60)
 		item := ui.PickItem{
 			Detail: detail,
-			Label:  oneLineSafe(p.Command, 80),
+			Label:  oneLineSafe(p.Command, 44), // what it printed stands beside it, enter shows all
 			Note:   note,
 		}
 		if p.Running {
