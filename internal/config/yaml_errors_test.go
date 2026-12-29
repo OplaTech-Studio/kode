@@ -16,6 +16,7 @@ func TestABrokenConfigurationIsExplained(t *testing.T) {
 	const provider = "providers: {a: {base_url: \"http://127.0.0.1:1/v1\", api_key_env: K}}\n"
 	for name, tc := range map[string]struct{ text, want string }{
 		"a setting with another name":  {"providers:\n  a:\n    api_key: x\n", `line 3: there is no setting "api_key" in providers.a; did you mean api_key_env?`},
+		"a provider without a model":   {provider + "models: {main: {provider: a}}\n", `models.main.model is required: the name of the model, as provider "a" calls it`},
 		"a slip of the finger":         {"memori: {}\n", `line 1: there is no setting "memori"; did you mean memory?`},
 		"a setting that nothing has":   {provider + "ui: {colour: blue}\n", `line 2: there is no setting "colour" in ui; there are tui, `},
 		"the wrong kind of value":      {provider + "models: {main: {provider: a, model: m, context_window: lots}}\n", `line 2: models.main.context_window is "lots", and should be a whole number`},
@@ -33,7 +34,7 @@ func TestABrokenConfigurationIsExplained(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err := config.Load(config.WithGlobalConfigPath(path))
-			if err == nil || !strings.Contains(err.Error(), "config.yaml cannot be used:\n  "+tc.want) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.HasPrefix(tc.want, "line") && !strings.Contains(err.Error(), "config.yaml cannot be used:\n  "+tc.want) {
 				t.Fatalf("the person reads: %v\nwant: %s", err, tc.want)
 			}
 			for _, word := range []string{"unmarshal", "config.", "!!", "type "} {

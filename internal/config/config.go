@@ -742,7 +742,7 @@ func finishLoad(cfg Config, getEnv func(string) (string, bool)) (Config, error) 
 	applyDurationDefaults(&cfg)
 
 	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("invalid config:\n%w", err)
+		return Config{}, fmt.Errorf("config.yaml cannot be used:\n%w", err)
 	}
 	return cfg, nil
 }
@@ -784,6 +784,16 @@ func decodeYAML(raw []byte, dst any) error {
 // file names keeps dst's values for the fields it leaves out.
 func overlayYAML(raw []byte, dst *Config, path string) error {
 	prevProviders := maps.Clone(dst.Providers)
+	var names struct {
+		Models struct {
+			Main struct {
+				Provider string `yaml:"provider"`
+			} `yaml:"main"`
+		} `yaml:"models"`
+	}
+	if yaml.Unmarshal(raw, &names) == nil && names.Models.Main.Provider != "" && names.Models.Main.Provider != dst.Models.Main.Provider {
+		dst.Models.Main.Model = "" // the built-in one belongs to the built-in provider, and nobody asked for it here
+	}
 	if err := decodeYAML(raw, dst); err != nil {
 		return configError(path, raw, err)
 	}
@@ -1231,7 +1241,7 @@ func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, n
 	var errs []error
 	hasModel := strings.TrimSpace(spec.Model) != ""
 	if required && !hasModel {
-		errs = append(errs, fmt.Errorf("%s.model is required", field))
+		errs = append(errs, fmt.Errorf("%s.model is required: the name of the model, as provider %q calls it", field, spec.Provider))
 	}
 	if !required && !hasModel {
 		return nil
@@ -1241,7 +1251,7 @@ func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, n
 		prov = "default"
 	}
 	if _, ok := c.Providers[prov]; !ok {
-		errs = append(errs, fmt.Errorf("%s.provider %q not found in providers", field, prov))
+		errs = append(errs, fmt.Errorf("%s.provider %q not found in providers; there are: %s", field, prov, strings.Join(slices.Sorted(maps.Keys(c.Providers)), ", ")))
 	}
 	if needContextWindow && spec.ContextWindow <= 0 {
 		errs = append(errs, fmt.Errorf("%s.context_window must be > 0", field))
