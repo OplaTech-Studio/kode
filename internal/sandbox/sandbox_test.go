@@ -243,11 +243,11 @@ func TestLandlockStatusReportsRealCoverage(t *testing.T) {
 		t.Errorf("ABI 3 must be unavailable with network NOT isolated: %+v", st3)
 	}
 	st5 := sandbox.LandlockStatus(5)
-	if !st5.Available || !strings.Contains(st5.Coverage, "all unix sockets closed too, but in a debug session") || !strings.Contains(st5.Coverage, "signals NOT scoped") {
+	if !st5.Available || !strings.Contains(st5.Coverage, "all local sockets are closed, but in a debug session") || !strings.Contains(st5.Coverage, "they can end other programs") {
 		t.Errorf("ABI 5 coverage must name the gaps for signals and debug sessions: %+v", st5)
 	}
 	st11 := sandbox.LandlockStatus(11)
-	if !st11.Available || strings.Contains(st11.Coverage, "debug session") || strings.Contains(st11.Coverage, "NOT scoped") {
+	if !st11.Available || strings.Contains(st11.Coverage, "debug session") || strings.Contains(st11.Coverage, "can end other programs") {
 		t.Errorf("ABI 11 coverage overstates gaps: %+v", st11)
 	}
 

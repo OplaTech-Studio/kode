@@ -162,7 +162,7 @@ func (s *Selection) Summary() string {
 		}
 		line += " (command line)"
 		if len(s.deferred) > 0 {
-			line += "; of those, found with tool_search: " + strings.Join(s.deferred, ", ")
+			line += "; of those, looked up when the model needs them: " + strings.Join(s.deferred, ", ")
 		}
 		return line
 	}
@@ -182,7 +182,7 @@ func (s *Selection) Summary() string {
 		line += "; turned off by this project's .kode.yaml: " + strings.Join(s.projectOff, ", ")
 	}
 	if len(s.deferred) > 0 {
-		line += "; found with tool_search: " + strings.Join(s.deferred, ", ")
+		line += "; looked up when the model needs them: " + strings.Join(s.deferred, ", ")
 	}
 	if len(s.disallowed) > 0 {
 		line += "; without " + strings.Join(s.disallowed, ", ") + " (command line)"

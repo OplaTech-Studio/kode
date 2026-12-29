@@ -26,8 +26,8 @@ func Detect(_ string) Status {
 		Available: true,
 		Backend:   "seatbelt",
 		Detail:    darwinSandboxExec,
-		Coverage: "seatbelt: deny-default; writes limited to worktree and project tmp (git hooks/config read-only); " +
-			"credential dirs unreadable; no app launch, Apple Events or other processes' info; network off unless a command needs it",
+		Coverage: "commands write only in this project and its temporary folder, and not into the hooks and config of git; " +
+			"they cannot read your keys and sign-ins, open apps or look into other programs, and have no network unless they need it (seatbelt)",
 	}
 }
 

@@ -82,13 +82,13 @@ func TestSummaryNamesDeferredPacks(t *testing.T) {
 	t.Parallel()
 
 	s := tools.NewSelection(config.ToolsConfig{Packs: []string{"web"}, Deferred: []string{"mcp", "browser"}}, nil, nil)
-	want := "core, web, browser; off: debug, artifacts (tools.packs in ~/.kode/config.yaml); found with tool_search: mcp, browser"
+	want := "core, web, browser; off: debug, artifacts (tools.packs in ~/.kode/config.yaml); looked up when the model needs them: mcp, browser"
 	if got := s.Summary(); got != want {
 		t.Errorf("summary %q, want %q", got, want)
 	}
 
 	s = tools.NewSelection(config.ToolsConfig{Deferred: []string{"mcp"}}, []string{"read_file", "mcp__git"}, nil)
-	want = "only read_file, mcp__git (command line); of those, found with tool_search: mcp"
+	want = "only read_file, mcp__git (command line); of those, looked up when the model needs them: mcp"
 	if got := s.Summary(); got != want {
 		t.Errorf("summary with --allowed-tools %q, want %q", got, want)
 	}

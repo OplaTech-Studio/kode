@@ -809,7 +809,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	lines = append(lines, "kode diagnostics:")
 
 	if r.opts.Workspace.ProjectRoot != "" {
-		lines = append(lines, fmt.Sprintf("  [ok] workspace: %s (repo id %s)", r.shortPath(r.opts.Workspace.WorktreeRoot), r.opts.Workspace.RepoID))
+		lines = append(lines, fmt.Sprintf("  [ok] workspace: %s (sessions and memory of it: ~/.kode/projects/%s)", r.shortPath(r.opts.Workspace.WorktreeRoot), r.opts.Workspace.RepoID))
 	}
 	if r.opts.Workspace.HomeDir != "" {
 		shortHome := r.shortPath(r.opts.Workspace.HomeDir)

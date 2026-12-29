@@ -26,21 +26,20 @@ func landlockStatus(abi int) Status {
 			Coverage: fmt.Sprintf("landlock ABI %d: filesystem only, network NOT isolated", abi),
 		}
 	}
-	sockets := "all unix sockets closed too, but in a debug session (needs ABI 9)"
+	sockets := "all local sockets are closed, but in a debug session"
 	if abi >= 9 {
-		sockets = "unix sockets of other programs closed too"
+		sockets = "the local sockets of other programs are closed"
 	}
-	signals := "signals NOT scoped (needs ABI 6)"
+	signals := "; they can end other programs of yours, which this kernel does not stop"
 	if abi >= 6 {
-		signals = "signals scoped to the sandbox"
+		signals = ""
 	}
 	return Status{
 		Available: true,
 		Backend:   "landlock",
 		Detail:    fmt.Sprintf("Landlock ABI v%d", abi),
-		Coverage: fmt.Sprintf("landlock ABI %d: writes limited to the worktree and project tmp "+
-			"(git hooks/config read-only; git add/commit fail); credential dirs unreadable; "+
-			"network off unless a command needs it, %s; %s", abi, sockets, signals),
+		Coverage: fmt.Sprintf("commands write only in this project and its temporary folder, and not into the hooks and config of git, "+
+			"so that git add and commit fail; they cannot read your keys and sign-ins, and have no network unless they need it; %s%s (landlock %d)", sockets, signals, abi),
 	}
 }
 
