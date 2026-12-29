@@ -173,7 +173,7 @@ func TestReadFileShowsPDFText(t *testing.T) {
 	}{
 		{"two pages", procgroup.Result{Stdout: []byte("  First\n\n\n\fSecond\n\f")}, nil, false, "file: a.pdf (lines 1-4 of 4)\n1\t[page 1]\n2\t  First\n3\t[page 2]\n4\tSecond"},
 		{"scanned pages", procgroup.Result{Stdout: []byte("\f \n\f\f")}, nil, true, "holds no text, only images or drawings (3 pages)"},
-		{"a password", procgroup.Result{ExitCode: 1, Stderr: []byte("Command Line Error:\nIncorrect\x1b[31m password\n")}, nil, true, "pdftotext failed: Command Line Error: Incorrect"},
+		{"a password", procgroup.Result{ExitCode: 1, Stderr: []byte("Command Line Error:\nIncorrect\x1b[31m password\n")}, nil, true, "locked with a password; open it yourself to see, or take another copy (pdftotext: Command Line Error: Incorrect"},
 		{"not installed", procgroup.Result{ExitCode: 127}, nil, true, "comes with poppler"},
 		{"no start", procgroup.Result{}, errors.New("no processes left"), true, "no processes left"},
 	} {

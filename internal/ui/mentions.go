@@ -3,7 +3,6 @@ package ui
 import (
 	"cmp"
 	"fmt"
-	"io"
 	"path"
 	"slices"
 	"strconv"
@@ -45,29 +44,39 @@ func SingleLineTermSafe(s string) string {
 // AttachmentRead prints a compact "  ⎿  Read path (detail)" transcript line
 // under a submitted user message, sanitized through SingleLineTermSafe.
 func (r *Renderer) AttachmentRead(displayPath, detail string) {
-	markBlock(r.rows.w, false)
 	safePath := SingleLineTermSafe(displayPath)
 	safeDetail := SingleLineTermSafe(detail)
 	text := "Read " + safePath
 	if safeDetail != "" {
 		text += " (" + safeDetail + ")"
 	}
-	text = ellipsize(text, max(4, r.cols()-1-toolResultCols))
-	_, _ = io.WriteString(r.out, r.styles.Dim(toolResultIndent)+r.styles.Dim(text)+"\n")
+	r.attachment(text, r.styles.Dim)
+}
+
+// attachment prints what came of an attachment, whole: its end says what to do.
+func (r *Renderer) attachment(text string, style func(string) string) {
+	markBlock(r.rows.w, false)
+	r.block(func(cols, _ int) string {
+		var b strings.Builder
+		lead := r.styles.Dim(toolResultIndent)
+		for _, row := range wrapWords(text, max(4, cols-1-toolResultCols)) {
+			b.WriteString(lead + style(row) + "\n")
+			lead = strings.Repeat(" ", toolResultCols)
+		}
+		return b.String()
+	})
 }
 
 // AttachmentRefused prints a compact "  ⎿  Not attached: @path: reason" notice line
 // when an @-mention is blocked by pathguard, permissions, or file type checks.
 func (r *Renderer) AttachmentRefused(displayPath, reason string) {
-	markBlock(r.rows.w, false)
 	safePath := SingleLineTermSafe(strings.TrimPrefix(displayPath, "@"))
 	safeReason := SingleLineTermSafe(reason)
 	text := "Not attached: @" + safePath
 	if safeReason != "" {
 		text += ": " + safeReason
 	}
-	text = ellipsize(text, max(4, r.cols()-1-toolResultCols))
-	_, _ = io.WriteString(r.out, r.styles.Dim(toolResultIndent)+r.styles.Warn(text)+"\n")
+	r.attachment(text, r.styles.Warn)
 }
 
 // StripAttachedFiles removes the trailing <attached_files ...>...</attached_files>

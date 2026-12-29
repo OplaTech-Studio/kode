@@ -90,7 +90,7 @@ func (s *sharedFSState) pdfText(ctx context.Context, data []byte) (string, error
 	case res.ExitCode == 127:
 		return "", fmt.Errorf("reading a PDF needs pdftotext, which is not installed (it comes with poppler)")
 	case res.ExitCode != 0:
-		return "", fmt.Errorf("pdftotext failed: %s", ui.ClipOneLine(string(res.Stderr), 200))
+		return "", fmt.Errorf("this PDF cannot be read: it may be damaged, cut off or locked with a password; open it yourself to see, or take another copy (pdftotext: %s)", ui.ClipOneLine(string(res.Stderr), 200))
 	}
 	pages := strings.Split(strings.TrimSuffix(string(res.Stdout), "\f"), "\f")
 	if strings.TrimSpace(strings.Join(pages, "")) == "" {
