@@ -113,6 +113,8 @@ type fileMentionSpan struct {
 	start int // cluster index of "@"
 	end   int // cluster index after the active @token
 	query string
+	// blanks says that query has some although it is in no quotes.
+	blanks bool
 }
 
 func isMentionBoundaryCluster(cl string) bool {
@@ -221,6 +223,9 @@ func (s *editSession) unquotedMentionAt(i int) mentionHit {
 		j++
 	}
 	if j < s.cursor {
+		if hit := s.mentionWithBlanksAt(i, j); hit.open {
+			return hit
+		}
 		return mentionHit{next: j}
 	}
 	raw := strings.Join(s.clusters[i+1:s.cursor], "")
@@ -241,10 +246,51 @@ func (s *editSession) unquotedMentionAt(i int) mentionHit {
 	}
 }
 
+// mentionWithBlanksAt is the "@token" at clusters[i] that goes on behind the blank at first,
+// while a file has all of that in its name, and what stands before the blank is none.
+func (s *editSession) mentionWithBlanksAt(i, first int) mentionHit {
+	raw := strings.Join(s.clusters[i+1:s.cursor], "")
+	files := s.editor.files()
+	if dead := s.noFile; strings.ContainsAny(raw, "\n@#") || dead.query != "" && dead.files == len(files) && strings.HasPrefix(raw, dead.query) {
+		return mentionHit{}
+	}
+	if slices.Contains(files, strings.Join(s.clusters[i+1:first], "")) || len(filesNamed(files, raw)) == 0 {
+		s.noFile = deadMention{raw, len(files)} // typing on cannot change that
+		return mentionHit{}
+	}
+	return mentionHit{span: fileMentionSpan{start: i, end: s.cursor, query: raw, blanks: true}, open: true}
+}
+
+// deadMention is a name that none of so many files had.
+type deadMention struct {
+	query string
+	files int
+}
+
+// filesNamed are the entries that have query in their name as it is, also when it was
+// typed without accents.
+func filesNamed(all []string, query string) []string {
+	for _, spell := range []func(string) string{composed, FoldName} {
+		var out []string
+		for _, item := range all {
+			if strings.Contains(strings.ToLower(spell(item)), strings.ToLower(composed(query))) {
+				out = append(out, item)
+			}
+		}
+		if len(out) > 0 {
+			return shallowFirstPaths(out)
+		}
+	}
+	return nil
+}
+
 func (s *editSession) activeFileMenuItems() ([]string, fileMentionSpan) {
 	span, ok := s.activeFileMention()
-	if !ok {
+	switch {
+	case !ok:
 		return nil, fileMentionSpan{}
+	case span.blanks:
+		return filesNamed(s.editor.files(), span.query), span
 	}
 	return MatchFileItems(s.editor.files(), span.query), span
 }
@@ -417,15 +463,16 @@ func (s *editSession) fileMenuLinesLocked(cols int) []string {
 			lines = append(lines, "  "+label)
 		}
 	}
+	var hint []string
 	if len(matches) > visible {
-		hint := fitHint(cols-3, "↑/↓ to scroll",
-			fmt.Sprintf("%d/%d", s.menuIndex+1, len(matches)),
-			"↑/↓ to scroll", "tab/enter to complete", "esc to close")
-		lines = append(lines, s.editor.styles.Dim("  "+hint))
-	} else if strings.HasSuffix(span.query, "/") { // a folder was taken, and may be all that is meant
-		lines = append(lines, s.editor.styles.Dim("  "+fitHint(cols-3, "", "tab/enter to go on", "esc to take the whole folder")))
+		hint = []string{fmt.Sprintf("%d/%d", s.menuIndex+1, len(matches)), "↑/↓ to scroll"}
 	}
-	return lines
+	if strings.HasSuffix(span.query, "/") { // a folder was taken, and may be all that is meant
+		hint = append(hint, "tab/enter to go on", "esc to take the whole folder")
+	} else {
+		hint = append(hint, "tab/enter to complete", "esc to close")
+	}
+	return append(lines, s.editor.styles.Dim("  "+fitHint(cols-3, "↑/↓ to scroll", hint...)))
 }
 
 type scoredFileItem struct {
@@ -455,12 +502,29 @@ func MatchFileItems(all []string, query string) []string {
 		}
 	}
 
-	return rankedFuzzyPaths(all, qLower)
+	if out := rankedFuzzyPaths(all, qLower, composed); len(out) > 0 {
+		return out
+	}
+	return rankedFuzzyPaths(all, qLower, FoldName)
 }
 
 // composed is a name with each accent in its letter, as it is typed. Apps on macOS
 // store the accents of a file name apart from the letters.
 func composed(name string) string { return norm.NFC.String(name) }
+
+// FoldName is a name in small letters and without accents, as people type it.
+func FoldName(name string) string {
+	bare := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsMark(r):
+			return -1
+		case r == '\u0111': // the Vietnamese d with a stroke is one letter
+			return 'd'
+		}
+		return r
+	}, norm.NFD.String(strings.ToLower(name)))
+	return norm.NFC.String(bare)
+}
 
 // shallowFirstPaths lists every entry shallowest first, then alphabetically,
 // which is what an empty query shows.
@@ -510,15 +574,16 @@ func depthRankedPaths(items []scoredFileItem) []string {
 }
 
 // rankedFuzzyPaths ranks the entries the query's runes are a subsequence of,
-// best score first, ties to the shorter and then shallower path.
-func rankedFuzzyPaths(all []string, qLower string) []string {
+// best score first, ties to the shorter and then shallower path. The names are read as
+// spell writes them.
+func rankedFuzzyPaths(all []string, qLower string, spell func(string) string) []string {
 	qRunes := []rune(strings.TrimSuffix(qLower, "/"))
 	qSegs := strings.Split(strings.TrimSuffix(qLower, "/"), "/")
 	hasSlash := len(qSegs) > 1
 
 	var matches []scoredFileItem
 	for _, item := range all {
-		clean := composed(strings.TrimSuffix(item, "/"))
+		clean := spell(strings.TrimSuffix(item, "/"))
 		lower := strings.ToLower(clean)
 		if !isRuneSubsequence(qRunes, lower) {
 			continue

@@ -493,7 +493,7 @@ const commonWords = " about after also before could does done from have help int
 // ponytail: it reads every summary, some hundred of a few KB; give them an FTS table
 // if that gets slow.
 func (w *SharedWork) PastTalks(ctx context.Context, query, open string) ([]PastTalk, error) {
-	terms := slices.DeleteFunc(recallTerms(foldName(query)), func(w string) bool { return len(w) < 4 || strings.Contains(commonWords, " "+w+" ") })
+	terms := slices.DeleteFunc(recallTerms(ui.FoldName(query)), func(w string) bool { return len(w) < 4 || strings.Contains(commonWords, " "+w+" ") })
 	terms = slices.Compact(slices.Sorted(slices.Values(terms)))
 	if len(terms) == 0 {
 		return nil, nil
@@ -539,7 +539,7 @@ func bestLines(text string, terms []string) (string, int) {
 	lines := strings.Split(text, "\n")
 	var scored []line
 	for i, l := range lines {
-		if n := sharedTerms(terms, recallTerms(foldName(l))); n > 0 {
+		if n := sharedTerms(terms, recallTerms(ui.FoldName(l))); n > 0 {
 			scored = append(scored, line{i, n})
 		}
 	}

@@ -595,7 +595,7 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 	}
 	if len(matches) == 0 {
 		// SQLite knows only the capitals of ASCII, and no accents.
-		alike, err := sessionsNamed(ctx, db, cwd, func(folded string) bool { return folded == foldName(name) })
+		alike, err := sessionsNamed(ctx, db, cwd, func(folded string) bool { return folded == ui.FoldName(name) })
 		switch {
 		case err != nil:
 			return "", err

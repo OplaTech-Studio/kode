@@ -218,6 +218,28 @@ func TestAFolderWithABlankIsTakenWithBothQuotes(t *testing.T) {
 	}
 }
 
+// A name with blanks is found as it is typed, with its accents or without; a word behind a
+// file that is there, or that no name goes on with, belongs to the message.
+func TestTheFileMenuFollowsANameWithBlanks(t *testing.T) {
+	t.Parallel()
+	files := []string{"báo cáo cuối năm.txt", "README", "README old.txt", "tài liệu/", "tài liệu/đề thi.txt"}
+	for typed, want := range map[string][]string{
+		"@báo c": {files[0]}, "@bao cao cuoi": {files[0]}, "@de thi": {files[4]}, "@bao": {files[0]},
+		"@báo cáo nào": nil, "@README o": nil, "see @readme for more": nil,
+	} {
+		ed := NewEditor(EditorOptions{Terminal: mentionTestTTY{cols: 80, rows: 24}, Styles: NewStyles(true), Files: func() []string { return files }})
+		s := &editSession{editor: ed}
+		var got []string
+		for _, r := range typed { // as it is typed, so that what no file has is remembered
+			s.insertText(string(r))
+			got, _ = s.activeFileMenuItems()
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", typed, got, want)
+		}
+	}
+}
+
 func TestEditorFileMentionMenuFullscreenMode(t *testing.T) {
 	t.Parallel()
 

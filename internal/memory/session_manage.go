@@ -10,8 +10,6 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -146,20 +144,6 @@ func (s *SessionStore) changeOne(ctx context.Context, stmt string, args ...any) 
 	return nil
 }
 
-// foldName is a name in small letters and without accents, as people type it.
-func foldName(name string) string {
-	bare := strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsMark(r):
-			return -1
-		case r == '\u0111': // the Vietnamese d with a stroke is one letter
-			return 'd'
-		}
-		return r
-	}, norm.NFD.String(strings.ToLower(name)))
-	return norm.NFC.String(bare)
-}
-
 // sessionsNamed returns the sessions of cwd whose folded name is wanted.
 func sessionsNamed(ctx context.Context, db *sql.DB, cwd string, wanted func(folded string) bool) (ids []string, err error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, name FROM sessions WHERE cwd = ? AND name != '' ORDER BY updated_at DESC;`, cwd)
@@ -172,7 +156,7 @@ func sessionsNamed(ctx context.Context, db *sql.DB, cwd string, wanted func(fold
 		if err := rows.Scan(&id, &name); err != nil {
 			return nil, fmt.Errorf("read the name of a session: %w", err)
 		}
-		if wanted(foldName(name)) {
+		if wanted(ui.FoldName(name)) {
 			ids = append(ids, id)
 		}
 	}
@@ -181,7 +165,7 @@ func sessionsNamed(ctx context.Context, db *sql.DB, cwd string, wanted func(fold
 
 // HasWords reports whether text has every word of query, however they are accented.
 func HasWords(text, query string) bool {
-	folded, words := foldName(text), strings.Fields(foldName(query))
+	folded, words := ui.FoldName(text), strings.Fields(ui.FoldName(query))
 	return len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(folded, w) })
 }
 
@@ -200,7 +184,7 @@ func (s *SessionStore) Search(ctx context.Context, cwd, query string, limit int)
 	}
 
 	named, err := sessionsNamed(ctx, db, cleanedCWD, func(folded string) bool {
-		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(folded, foldName(w)) })
+		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(folded, ui.FoldName(w)) })
 	})
 	if err != nil {
 		return nil, err

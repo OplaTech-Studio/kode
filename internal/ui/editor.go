@@ -974,24 +974,24 @@ type editSession struct {
 	pastes      map[string]string
 	draftPastes map[string]string
 	// images are the images attached in this edit, in placeholder order.
-	images            []attachedImage
-	notice            string // drawn dim in the footer until the next key
-	menuIndex         int
-	menuTop           int  // first menu row shown when the menu scrolls
-	menuMoved         bool // the highlight was moved with ↑/↓ since the last edit
-	menuDismissed     bool
-	showKeys          bool // the "?" shortcut list is open
-	search            *historySearch
-	done, covered     bool // submitted or abandoned: draw no status line; under a question: draw nothing
-	renderedCursorRow int
-	frameRows         int      // rows the last redraw occupied
-	lastCols          int      // terminal width on previous redraw for ghost-free SIGWINCH
-	textCol           int      // column the text began at on the previous redraw
-	hits              dockHits // what the last frame has for clicks
-	queueHits         []queueHit
-	taken             queuedLine // the queued message being edited; seq 0 for none
-	steps             []boxStep  // for undo, the newest last
-	lastEdit          keyKind
+	images             []attachedImage
+	notice             string // drawn dim in the footer until the next key
+	menuIndex, menuTop int    // the highlighted row, and the first one shown when the menu scrolls
+	menuMoved          bool   // the highlight was moved with ↑/↓ since the last edit
+	menuDismissed      bool
+	showKeys           bool // the "?" shortcut list is open
+	search             *historySearch
+	noFile             deadMention
+	done, covered      bool // submitted or abandoned: draw no status line; under a question: draw nothing
+	renderedCursorRow  int
+	frameRows          int      // rows the last redraw occupied
+	lastCols           int      // terminal width on previous redraw for ghost-free SIGWINCH
+	textCol            int      // column the text began at on the previous redraw
+	hits               dockHits // what the last frame has for clicks
+	queueHits          []queueHit
+	taken              queuedLine // the queued message being edited; seq 0 for none
+	steps              []boxStep  // for undo, the newest last
+	lastEdit           keyKind
 }
 
 // resetMenu shows the "/" menu again from its first row after an edit.

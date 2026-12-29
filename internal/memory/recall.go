@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -167,7 +168,7 @@ func recallPoints(words []string, said map[string]bool, f FactRecord) float64 {
 	has, found := foldedTerms(factText(f)), 0
 	for _, w := range words {
 		parts := foldedTerms(w)
-		whole := foldName(w)
+		whole := ui.FoldName(w)
 		delete(parts, whole)
 		if has[whole] || len(parts) > 0 && hasAll(has, parts) {
 			found++
@@ -199,7 +200,7 @@ func factText(f FactRecord) string {
 func foldedTerms(s string) map[string]bool {
 	terms := map[string]bool{}
 	for _, term := range recallTerms(s) {
-		if term = foldName(term); utf8.RuneCountInString(term) >= 3 { // after the split, which needs the capitals
+		if term = ui.FoldName(term); utf8.RuneCountInString(term) >= 3 { // after the split, which needs the capitals
 			terms[term] = true
 		}
 	}
