@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/rivo/uniseg"
 )
 
 const (
@@ -29,9 +31,10 @@ type asidePanel struct {
 	shown *asideItem
 	note  *asideNote // shown in place of them
 	open  bool
-	top   int // the first row of the answer that is shown
-	page  int // how many rows of it are
-	rows  int // and how many it has
+	said  string // in place of the keys, until the next one
+	top   int    // the first row of the answer that is shown
+	page  int    // how many rows of it are
+	rows  int    // and how many it has
 }
 
 type asideItem struct {
@@ -136,6 +139,19 @@ func (p *asidePanel) step(by int) {
 	p.show(p.items[(at+len(p.items))%len(p.items)])
 }
 
+// forget drops the other questions, once said is that it asks for the key again: nothing
+// brings them back.
+func (p *asidePanel) forget(said string) {
+	if !p.others() {
+		return
+	}
+	n := len(p.items) - 1
+	others := fmt.Sprintf("%d other %s", n, plural(n, "question", "questions"))
+	if p.said = "press ctrl+x again to forget " + others; p.said == said {
+		p.items, p.said = []*asideItem{p.shown}, "forgot "+others
+	}
+}
+
 // asideKeyLocked handles the keys of the open panel and reports whether ev was one. Text
 // closes it and goes into the box: the user writes on, and a letter is always text.
 func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
@@ -143,11 +159,14 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 	if !p.open || s.transient {
 		return false
 	}
+	said := p.said
+	p.said = ""
 	switch ev.kind {
 	case keyMouse, keyNotice, keyCtrlZ, keyCtrlL:
 		return false
 	case keyText:
 		if ev.text == "" {
+			p.said = said
 			return ev.ctrl != 0 // the wheel and a resize are not for it
 		}
 		p.open = false
@@ -170,9 +189,7 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 			go s.editor.screen.copy(text) // it writes to the screen, which has the lock
 		}
 	case keyCtrlX:
-		if p.others() {
-			p.items = []*asideItem{p.shown}
-		}
+		p.forget(said)
 	case keyUp:
 		p.top--
 	case keyDown:
@@ -271,15 +288,22 @@ func (p *asidePanel) answerRows(st Styles, width int) []string {
 
 // hint names the keys that do something now; end is the last row of the answer shown.
 func (p *asidePanel) hint(width, end int) string {
+	if p.said != "" {
+		return ellipsize(p.said, max(1, width))
+	}
+	const copies, forgets = "ctrl+y copies", "ctrl+x forgets others"
 	parts := []string{"esc closes"}
 	if p.note != nil || p.shown.Answer != "" {
-		parts = append(parts, "ctrl+y copies")
+		parts = append(parts, copies)
 	}
 	if p.rows > p.page {
-		parts = append(parts, fmt.Sprintf("↑/↓ scroll (%d of %d)", end, p.rows))
+		parts = append(parts, fmt.Sprintf("↑/↓ %d-%d of %d", p.top+1, end, p.rows))
 	}
 	if n := len(p.items); p.others() {
-		parts = append(parts, fmt.Sprintf("tab others (%d of %d)", slices.Index(p.items, p.shown)+1, n), "ctrl+x forgets those")
+		parts = append(parts, fmt.Sprintf("tab other (%d of %d)", slices.Index(p.items, p.shown)+1, n), forgets)
 	}
-	return fitHint(width, "", parts...)
+	if uniseg.StringWidth(fitHint(width, copies, parts...)) >= width { // half a key says nothing
+		parts = slices.DeleteFunc(parts, func(p string) bool { return p == forgets })
+	}
+	return fitHint(width, copies, parts...)
 }

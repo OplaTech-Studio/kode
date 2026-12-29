@@ -96,8 +96,14 @@ func TestThePanelStepsThroughEarlierQuestions(t *testing.T) {
 		r.typeKeys(t, step.keys)
 		r.waitScreen(t, step.want, shows(step.want))
 	}
+	r.typeKeys(t, "\x18\t\x1b[Z\x18") // another key between them takes the first one back
+	r.waitScreen(t, "the question whether to forget", func(rows []string) bool {
+		return shows("press ctrl+x again to forget 7 other questions")(rows) && shows("the answer to q1")(rows)
+	})
 	r.typeKeys(t, "\x18")
-	r.waitScreen(t, "no other question", func(rows []string) bool { return shows("the answer to q1")(rows) && !shows("tab others")(rows) })
+	r.waitScreen(t, "what it forgot", shows("forgot 7 other questions"))
+	r.typeKeys(t, "\t")
+	r.waitScreen(t, "no other question", func(rows []string) bool { return shows("the answer to q1")(rows) && !shows("tab other")(rows) })
 }
 
 func TestALongAnswerScrollsInThePanel(t *testing.T) {
@@ -109,7 +115,7 @@ func TestALongAnswerScrollsInThePanel(t *testing.T) {
 	r := asideRig(t, 24, func(string, []AsideExchange, func(string)) (string, error) { return strings.Join(lines, "\n"), nil })
 	r.typeKeys(t, "/btw all?\r")
 	first := r.waitScreen(t, "the start", func(rows []string) bool { return shows("point 01")(rows) && !shows("point 30")(rows) })
-	if !shows("line 01")(first) || !shows("of 60)")(first) {
+	if !shows("line 01")(first) || !shows("↑/↓ 1-10 of 60")(first) {
 		t.Errorf("the work above it is gone:\n%s", strings.Join(first, "\n"))
 	}
 	for _, step := range []struct{ keys, is, not string }{
