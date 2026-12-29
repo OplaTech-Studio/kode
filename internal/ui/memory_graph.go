@@ -806,9 +806,8 @@ func memoryGraphEmpty(st Styles) []string {
 	return []string{
 		st.Bold("No memory facts yet"),
 		"",
-		"kode keeps a fact when the model calls memory_upsert,",
-		"and mirrors the server's facts when remote.mode is sync (memory-zone).",
-		st.Dim("Ask kode to remember something, then open /memory graph again."),
+		"kode notes a fact when it learns something worth keeping.",
+		st.Dim("Ask it to remember something, then open /memory graph again."),
 	}
 }
 
@@ -921,7 +920,10 @@ func pluralCount(n int, one, many string) string {
 // factLines are the selected node's top facts: current ones first, newest
 // first, one row each.
 func (v *memoryGraphView) factLines(w int) []string {
-	if v.sel == "" {
+	switch {
+	case len(v.data.Facts) == 0:
+		return nil
+	case v.sel == "":
 		return []string{v.st.Dim("  click a node to select it · enter opens the explorer")}
 	}
 	at := v.timeline && !v.cursor.IsZero()

@@ -397,10 +397,13 @@ func TestMemoryGraphViewEmptyState(t *testing.T) {
 
 	v := newTestGraphView(t, &fakeGraphSource{}, MemoryGraphQuery{})
 	s := viewText(v.render())
-	for _, want := range []string{"No memory facts yet", "memory_upsert", "memory-zone", "0 nodes · 0 facts"} {
+	for _, want := range []string{"No memory facts yet", "Ask it to remember something", "0 nodes · 0 facts"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("empty state lacks %q:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, "click a node") {
+		t.Errorf("an empty graph asks for a click on a node:\n%s", s)
 	}
 }
 

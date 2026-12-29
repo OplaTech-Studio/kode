@@ -668,7 +668,7 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	if strings.Contains(outBuf.String(), "rk-onboard-secret") {
 		t.Fatalf("terminal output leaked Memory Zone API key")
 	}
-	if !strings.Contains(outBuf.String(), "memory-zone: zone.example") {
+	if !strings.Contains(outBuf.String(), "Memory Zone: zone.example") {
 		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
 	}
 	if got := keys.calls(); len(got) != 3 || got[2] != "https://zone.example/projects" {
@@ -726,11 +726,11 @@ func TestSlashMemoryConnectAndDisconnectLiveReload(t *testing.T) {
 			{"? for shortcuts", "/memory connect " + zone.URL + "\r"},
 			{"API key for 127.0.0.1", "rk-live\r"},
 			{"facts stay on this machine: this folder has no git origin or commit", "/memory sync\r"},
-			{"memory sync: memory-zone at " + zone.URL, "/memory disconnect\r"},
-			{"disconnect from memory-zone", "y"},
+			{"memory sync: Memory Zone at " + zone.URL, "/memory disconnect\r"},
+			{"disconnect from Memory Zone", "y"},
 			{"Remove the key too", "\r"},
 			{"memory graph sync stopped", "/memory sync\r"},
-			{"memory sync: local only", "/quit\r"},
+			{"memory sync: off", "/quit\r"},
 		}
 		for _, s := range steps {
 			waitForLockedBuf(t, &outBuf, s.wait)

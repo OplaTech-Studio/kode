@@ -25,7 +25,7 @@ func TestTheModelSeesWhatKodeShowsOfItself(t *testing.T) {
 	send, out, end := r.open("")
 	want := map[string]string{
 		"status": "terminal: ", "usage": "input tokens", "context": "\n  tools ", "commands": "/swarm", "guide": "MEMORY\n- Facts",
-		"memory": "memory sync: local only", "weather": "show is one of status",
+		"memory": "memory sync: off", "weather": "show is one of status",
 	}
 	for show := range want {
 		send("kode, show " + show + "\r")

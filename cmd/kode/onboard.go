@@ -179,9 +179,9 @@ func (a *app) runInteractiveOnboarding(
 	detail := fmt.Sprintf("%s · %s", label, ui.TermSafe(res.Input.Model))
 	if res.Input.Remote != nil {
 		if res.Input.Remote.Mode == "sync" {
-			detail += " · memory-zone: " + ui.TermSafe(serverHost(res.Input.Remote.URL))
+			detail += " · Memory Zone: " + ui.TermSafe(serverHost(res.Input.Remote.URL))
 		} else {
-			detail += " · memory-zone: off"
+			detail += " · Memory Zone: off"
 		}
 	}
 	return fmt.Sprintf("saved %s: %s", files, detail), notes, true, nil

@@ -158,9 +158,9 @@ func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note st
 		return added, nil
 	}
 	if err := r.opts.ShareNote(ctx, strings.TrimPrefix(note, "- ")); err != nil {
-		return added + "\nmemory-zone does not have it yet: " + ui.TermSafe(err.Error()), nil
+		return added + "\nMemory Zone does not have it yet: " + ui.TermSafe(err.Error()), nil
 	}
-	return added + "\nyour other machines get it through memory-zone", nil
+	return added + "\nyour other machines get it through Memory Zone", nil
 }
 
 // factsNote is "N current · M from server · K superseded".
@@ -168,7 +168,7 @@ func factsNote(st memory.GraphStats) string {
 	return fmt.Sprintf("%d current · %d from server · %d superseded", st.ActiveFacts, st.ServerFacts, st.InvalidatedFacts)
 }
 
-// syncNote is "memory-zone · in sync 5m ago · 2 pending", or "local only".
+// syncNote is "Memory Zone · in sync 5m ago · 2 pending", or "local only".
 func (r *Router) syncNote(ctx context.Context, st memory.GraphStats, now time.Time) string {
 	if r.opts.Config.Remote.Mode != "sync" {
 		return "local only"
@@ -180,7 +180,7 @@ func (r *Router) syncNote(ctx context.Context, st memory.GraphStats, now time.Ti
 	if r.opts.SyncFails != nil && r.opts.SyncFails(ctx) {
 		pulled = "not connected"
 	}
-	note := fmt.Sprintf("memory-zone · %s · %d pending", pulled, max(st.OutboxPending, st.LocalOnly))
+	note := fmt.Sprintf("Memory Zone · %s · %d pending", pulled, max(st.OutboxPending, st.LocalOnly))
 	if st.OutboxFailed > 0 {
 		note += fmt.Sprintf(" · %d failed at the server", st.OutboxFailed)
 	}
@@ -454,8 +454,8 @@ func (r *Router) memorySync(ctx context.Context) (string, error) {
 
 func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome string) (string, error) {
 	if r.opts.Config.Remote.Mode != "sync" {
-		return "memory sync: local only (remote.mode is local); facts stay on this machine\n" +
-			"run /memory connect (or set remote.mode to sync in ~/.kode/config.yaml) to share them through memory-zone; /doctor shows the memory setup", nil
+		return "memory sync: off, facts stay on this machine\n" +
+			"/memory connect shares them with your other machines through a Memory Zone, a server of your own", nil
 	}
 	now := time.Now()
 	pulled := "never"
@@ -470,7 +470,7 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 		key = "unknown (no git remote)"
 	}
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "memory sync: memory-zone at %s\n", ui.TermSafe(redactURL(r.opts.Config.Remote.URL)))
+	_, _ = fmt.Fprintf(&b, "memory sync: Memory Zone at %s\n", ui.TermSafe(redactURL(r.opts.Config.Remote.URL)))
 	if outcome != "" {
 		_, _ = fmt.Fprintf(&b, "  %s\n", outcome)
 	}
@@ -512,7 +512,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 	rem := r.opts.Config.Remote
 	if rem.Mode != "sync" {
 		items := []ui.PickItem{
-			{Label: "Connect to memory-zone", Note: "save remote URL and API key"},
+			{Label: "Connect to Memory Zone", Note: "save remote URL and API key"},
 			{Label: "Show sync status"},
 		}
 		idx, ok, err := r.pick(ctx, "Memory sync · local only", items)
@@ -619,7 +619,7 @@ func (r *Router) askMemoryZone(ctx context.Context, cur config.RemoteConfig, rem
 		if cur.Mode == "sync" {
 			def = cur.URL
 		}
-		if remoteURL, ok, err = r.askBaseURL(ctx, "memory-zone URL", def); err != nil || !ok {
+		if remoteURL, ok, err = r.askBaseURL(ctx, "Memory Zone URL", def); err != nil || !ok {
 			return a, false, err
 		}
 	} else if err := config.CheckBaseURL(remoteURL); err != nil {
@@ -655,7 +655,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		if why := r.opts.ConnectProject(ctx); why != "" {
 			return why, nil
 		}
-		return "connected to memory-zone at " + ui.TermSafe(redactURL(cur.URL)), nil
+		return "connected to Memory Zone at " + ui.TermSafe(redactURL(cur.URL)), nil
 	}
 	envName := remoteAPIKeyEnv(cur)
 	zone := zoneAnswer{url: config.CompleteURL(rawURL)}
@@ -692,9 +692,9 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 			zone.notes = append(zone.notes, why)
 		}
 	}
-	what := "connected to memory-zone at "
+	what := "connected to Memory Zone at "
 	if len(zone.notes) > 0 {
-		what = "saved, but not connected to memory-zone at "
+		what = "saved, but not connected to Memory Zone at "
 	}
 	lines := append([]string{what + ui.TermSafe(redactURL(zone.url)) + note}, zone.notes...)
 	if err != nil {
@@ -743,9 +743,9 @@ func (r *Router) replaceRemoteKey(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	what := "replaced memory-zone API key"
+	what := "replaced Memory Zone API key"
 	if key.IsEmpty() {
-		what = "removed memory-zone API key"
+		what = "removed Memory Zone API key"
 	}
 	lines := append([]string{what + r.keyNote(savedKeyEnv, key)}, notes...)
 	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
@@ -766,7 +766,7 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 	shared := ""
 	envName := remoteAPIKeyEnv(cur)
 	if r.canAsk() {
-		yes, err := r.confirm(ctx, "disconnect from memory-zone ("+ui.TermSafe(ui.URLHost(cur.URL))+") and switch to local only?")
+		yes, err := r.confirm(ctx, "disconnect from Memory Zone ("+ui.TermSafe(ui.URLHost(cur.URL))+") and switch to local only?")
 		if err != nil || !yes {
 			return pickCancelled, err
 		}
@@ -786,7 +786,7 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lines := []string{"disconnected from memory-zone (local only)" + r.savedNote("")}
+	lines := []string{"disconnected from Memory Zone (local only)" + r.savedNote("")}
 	switch {
 	case dropKey && dropped != "":
 		lines = append(lines, "removed "+dropped+" from "+r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env")))

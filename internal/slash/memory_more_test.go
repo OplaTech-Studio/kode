@@ -314,7 +314,7 @@ func TestMemorySyncMenuLocalOnly(t *testing.T) {
 	}
 	picker.picks = []int{3, 1}
 	res, err := sr.Dispatch(ctx, "/memory")
-	if err != nil || !strings.Contains(res.Output, "memory sync: local only (remote.mode is local)") {
+	if err != nil || !strings.Contains(res.Output, "memory sync: off, facts stay on this machine") {
 		t.Fatalf("local sync status = (%+v, %v)", res, err)
 	}
 }
@@ -358,7 +358,7 @@ func TestMemorySyncMenuConnected(t *testing.T) {
 	picker := &scriptPicker{picks: []int{3, 0}}
 	sr, _ := newMemoryRouter(t, slash.Options{Picker: picker, Config: cfg})
 	res, err := sr.Dispatch(ctx, "/memory")
-	if err != nil || !strings.Contains(res.Output, "memory sync: memory-zone at https://zone.example") ||
+	if err != nil || !strings.Contains(res.Output, "memory sync: Memory Zone at https://zone.example") ||
 		!strings.Contains(res.Output, "project: unknown (no git remote)") {
 		t.Fatalf("connected sync status = (%+v, %v)", res, err)
 	}
@@ -484,7 +484,7 @@ func TestMemoryConnectDialogs(t *testing.T) {
 			secrets: []string{""},
 		}
 		res, err := h.router(t, dlg, nil).Dispatch(ctx, "/memory")
-		if err != nil || !strings.Contains(res.Output, "connected to memory-zone at https://zone.example") {
+		if err != nil || !strings.Contains(res.Output, "connected to Memory Zone at https://zone.example") {
 			t.Fatalf("edit URL = (%+v, %v)", res, err)
 		}
 		if got := h.read(t, h.envPath); !strings.Contains(got, "KODE_REMOTE_API_KEY=rk-old") {
@@ -762,7 +762,7 @@ func TestMemoryReplaceRemoteKey(t *testing.T) {
 		h := newRemoteHome(t, localYAML, "KODE_REMOTE_API_KEY=rk-old\n")
 		dlg := &scriptDialogs{picks: []pickAnswer{{idx: 3}, {idx: 2}}, secrets: []string{""}}
 		res, err := h.router(t, dlg, nil).Dispatch(ctx, "/memory")
-		if err != nil || !strings.HasPrefix(res.Output, "removed memory-zone API key") {
+		if err != nil || !strings.HasPrefix(res.Output, "removed Memory Zone API key") {
 			t.Fatalf("removing the key = (%+v, %v)", res, err)
 		}
 		if got := h.read(t, h.envPath); strings.Contains(got, "KODE_REMOTE_API_KEY") {
@@ -839,7 +839,7 @@ remote:
 		h := newRemoteHome(t, sharedYAML, "KODE_REMOTE_API_KEY=rk-shared\n")
 		dlg := &scriptDialogs{confirms: []bool{true}}
 		res, err := h.router(t, dlg, nil).Dispatch(ctx, "/memory disconnect")
-		if err != nil || !strings.Contains(res.Output, "disconnected from memory-zone (local only)") ||
+		if err != nil || !strings.Contains(res.Output, "disconnected from Memory Zone (local only)") ||
 			!strings.Contains(res.Output, "kept KODE_REMOTE_API_KEY: provider default reads it too") {
 			t.Fatalf("disconnect with a shared key = (%+v, %v)", res, err)
 		}

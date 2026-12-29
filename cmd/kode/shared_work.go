@@ -91,7 +91,7 @@ func (r *appSessionResumer) withShared(ctx context.Context, mine []memory.Sessio
 func (r *appSessionResumer) takeOver(ctx context.Context, from memory.SessionSummary) (id, note string, err error) {
 	rs := r.app.currentRemoteSync()
 	if rs == nil {
-		return "", "", errors.New("the session is on " + from.From + ", and kode is not connected to memory-zone")
+		return "", "", errors.New("the session is on " + from.From + ", and kode is not connected to Memory Zone")
 	}
 	content, err := rs.OpenSession(ctx, from.ID)
 	if err != nil {

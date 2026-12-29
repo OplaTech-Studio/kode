@@ -136,7 +136,7 @@ func TestMemoryHubRows(t *testing.T) {
 		name, mode, sync string
 	}{
 		{"local only", "local", "local only"},
-		{"sync", "sync", "memory-zone · last change 5m ago · 2 pending"},
+		{"sync", "sync", "Memory Zone · last change 5m ago · 2 pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -317,7 +317,7 @@ func TestANoteReachesTheOtherMachines(t *testing.T) {
 		"connected":     {"sync", "/memory add never push on Friday", "never push on Friday", "your other machines get it", nil},
 		"not connected": {"local", "/memory add never push on Friday", "", "added to MEMORY.md", nil},
 		"a heading":     {"sync", "/memory add # Rules", "", "added to MEMORY.md", nil},
-		"not saved":     {"sync", "/memory add - tabs, not spaces", "tabs, not spaces", "memory-zone does not have it yet: disk full", errors.New("disk full")},
+		"not saved":     {"sync", "/memory add - tabs, not spaces", "tabs, not spaces", "Memory Zone does not have it yet: disk full", errors.New("disk full")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -403,7 +403,7 @@ func TestMemorySyncStatus(t *testing.T) {
 		t.Errorf("/memory sync shows the URL password:\n%s", res.Output)
 	}
 	local, _ := newMemoryRouter(t, slash.Options{MemoryGraph: graph})
-	if res, _ := local.Dispatch(context.Background(), "/memory sync"); !strings.Contains(res.Output, "local only") {
+	if res, _ := local.Dispatch(context.Background(), "/memory sync"); !strings.Contains(res.Output, "facts stay on this machine") {
 		t.Errorf("local /memory sync = %q", res.Output)
 	}
 	if _, err := local.Dispatch(context.Background(), "/memory bogus"); err == nil || !strings.Contains(err.Error(), "graph [entity]") {
@@ -477,7 +477,7 @@ func TestMemorySyncMenuConnectReplaceAndDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("/memory sync connect: %v", err)
 	}
-	if !strings.Contains(res.Output, "connected to memory-zone at https://zone.example") ||
+	if !strings.Contains(res.Output, "connected to Memory Zone at https://zone.example") ||
 		!strings.Contains(res.Output, "memory graph sync is now active") {
 		t.Fatalf("connect output = %q", res.Output)
 	}
@@ -489,14 +489,14 @@ func TestMemorySyncMenuConnectReplaceAndDisconnect(t *testing.T) {
 	picker.picks = []int{3, 2}
 	picker.secrets = []string{"rk-good"}
 	res, err = sr.Dispatch(context.Background(), "/memory")
-	if err != nil || !strings.Contains(res.Output, "replaced memory-zone API key") {
+	if err != nil || !strings.Contains(res.Output, "replaced Memory Zone API key") {
 		t.Fatalf("replace key = (%+v, %v)", res, err)
 	}
 
 	// Connected Sync menu -> Disconnect (3) -> Remove the key too (0).
 	picker.picks = []int{3, 3, 0}
 	res, err = sr.Dispatch(context.Background(), "/memory")
-	if err != nil || !strings.Contains(res.Output, "disconnected from memory-zone (local only)") ||
+	if err != nil || !strings.Contains(res.Output, "disconnected from Memory Zone (local only)") ||
 		!strings.Contains(res.Output, "removed KODE_REMOTE_API_KEY") {
 		t.Fatalf("disconnect = (%+v, %v)", res, err)
 	}
@@ -534,7 +534,7 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 		t.Fatal("expected error for non-interactive /memory connect without URL")
 	}
 	res, err := plain.Dispatch(context.Background(), "/memory connect https://zone.example")
-	if err != nil || !strings.Contains(res.Output, "connected to memory-zone at https://zone.example") ||
+	if err != nil || !strings.Contains(res.Output, "connected to Memory Zone at https://zone.example") ||
 		!strings.Contains(res.Output, "KODE_REMOTE_API_KEY") {
 		t.Fatalf("non-interactive connect = (%+v, %v)", res, err)
 	}
@@ -554,7 +554,7 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 	}
 
 	// Connected is only said when the project of this folder is.
-	for why, want := range map[string]string{"": "connected to memory-zone at https://zone.example", "you said no": "saved, but not connected to memory-zone at https://zone.example"} {
+	for why, want := range map[string]string{"": "connected to Memory Zone at https://zone.example", "you said no": "saved, but not connected to Memory Zone at https://zone.example"} {
 		asked := slash.NewRouter(slash.Options{
 			PinnedMemory: memory.NewPinnedStore(t.TempDir()), Workspace: config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir}, Config: cfg,
 			Picker: &scriptPicker{secrets: []string{"rk-1"}}, Reload: loadCfg, ConnectProject: func(context.Context) string { return why },
@@ -566,7 +566,7 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 
 	// A folder whose address has changed only has to be asked about: the server and
 	// its key are known.
-	for why, want := range map[string]string{"": "connected to memory-zone at https://old.example", "you said no": "you said no"} {
+	for why, want := range map[string]string{"": "connected to Memory Zone at https://old.example", "you said no": "you said no"} {
 		renamed := slash.NewRouter(slash.Options{
 			PinnedMemory: memory.NewPinnedStore(t.TempDir()), Workspace: config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir}, Config: withKey,
 			Picker: &scriptPicker{}, ConnectProject: func(context.Context) string { return why }, ProjectWaits: func(context.Context) bool { return true },

@@ -409,7 +409,7 @@ func (r *Router) registerBuiltins() {
 	r.register(CommandSpec{
 		Name:        "memory",
 		ArgHint:     "[graph [entity]|facts [query]|sync|connect [url]|disconnect|add <note>|clear]",
-		Description: "pinned notes, facts, memory graph and memory-zone sync",
+		Description: "pinned notes, facts, memory graph and Memory Zone sync",
 	}, r.handleMemory)
 	r.register(CommandSpec{
 		Name:        "artifacts",
