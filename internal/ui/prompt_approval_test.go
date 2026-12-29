@@ -684,7 +684,7 @@ func TestAskSecretReadsAMaskedKeyAndReportsCancellation(t *testing.T) {
 		if strings.Contains(rendered, "sk-live") {
 			t.Errorf("the key was echoed:\n%s", rendered)
 		}
-		if !strings.Contains(rendered, "API key: ") || !strings.Contains(rendered, "•") {
+		if !strings.Contains(rendered, "API key (esc to cancel): ") || !strings.Contains(rendered, "•") {
 			t.Errorf("the prompt or the masked bullets are missing:\n%s", rendered)
 		}
 	})

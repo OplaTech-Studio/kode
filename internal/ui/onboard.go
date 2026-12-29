@@ -343,6 +343,9 @@ func sanitizeSingleLineInput(raw string) string {
 	return s
 }
 
+// escAside ends the label of a question that has no row for its keys.
+const escAside = " (" + escCancels + ")"
+
 // readWithDefault prompts for label, showing def in brackets, and returns
 // the trimmed answer or def for an empty one. done is false when the user
 // cancelled; err is then the reason, if any.

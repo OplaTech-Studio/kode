@@ -395,7 +395,7 @@ func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 			}
 			more := capped(packParts(max(10, cols-1-6), strings.Split(full, hintSep)), maxPickNoteRows, max(10, cols-1-6))
 			for i, row := range more {
-				more[i] = styles.Dim(row)
+				more[i] = styles.Dim(strings.TrimLeft(row, " ")) // two blanks set the last part apart
 			}
 			out.noteRows = max(out.noteRows, len(more))
 			if vi == list.cursor {

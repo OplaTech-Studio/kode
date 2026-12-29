@@ -1172,7 +1172,7 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
-	return p.readWithDefault(ctx, label, def)
+	return p.readWithDefault(ctx, label+escAside, def)
 }
 
 // AskSecret reads an API key for label with the typed characters masked. ok
@@ -1185,7 +1185,7 @@ func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secr
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
-	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label)+": ")
+	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label+escAside)+": ")
 	if err != nil || cancelled {
 		return config.Secret{}, false, err
 	}
