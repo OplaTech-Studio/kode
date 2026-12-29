@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -96,16 +97,14 @@ func (r *Router) checkCap() error {
 	case r.outputCap > 0 && out >= r.outputCap:
 		return fmt.Errorf("%w: %d output tokens of %d", ErrSpendCap, out, r.outputCap)
 	}
-	limit := r.spendCap
-	if limit <= 0 || r.goalCap > 0 && r.goalCap < limit {
-		limit = r.goalCap
-	}
-	switch spent := r.summary.TotalCostUSD; {
-	case limit <= 0:
+	switch spent, limit := r.summary.TotalCostUSD, r.spendCap; {
+	case limit <= 0 && r.goalCap <= 0:
 	case r.unmetered:
 		return fmt.Errorf("%w: the provider reports no token usage, so the cost cannot be counted", ErrSpendCap)
-	case spent >= limit:
-		return fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, limit)
+	case limit > 0 && spent >= limit:
+		return fmt.Errorf("%w: $%.4f spent of $%s", ErrSpendCap, spent, strconv.FormatFloat(limit, 'f', -1, 64))
+	case r.goalCap > 0 && spent >= r.goalCap: // which counts what the session had cost before the goal, too
+		return fmt.Errorf("%w: the goal has cost as much as it may", ErrSpendCap)
 	}
 	return nil
 }

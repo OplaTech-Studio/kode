@@ -224,6 +224,9 @@ func (g *goalLoop) turnFailed(err error) {
 	case g.goal == "", g.movedOn():
 		return
 	case g.spentAll() != "":
+		g.turns++ // it worked until the money was gone
+		g.came = "its money was used up"
+		g.turnOver(g.turns)
 		g.say(g.end(g.spentAll()))
 		return
 	case endsTheRest(err) || g.failed >= len(g.retries):
@@ -499,7 +502,9 @@ func (g *goalLoop) end(how string) string {
 			g.forget()
 		} else {
 			g.save(how)
-			later = " · /goal resume goes on with it"
+			if later = " · /goal resume goes on with it"; g.spentAll() != "" {
+				later = " · /goal resume gives it " + ui.Dollars(g.usd) + " more"
+			}
 		}
 	}
 	totals := ""

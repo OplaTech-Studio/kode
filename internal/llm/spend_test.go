@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,10 @@ func TestAGoalHasItsOwnSpendCap(t *testing.T) {
 		}
 		if _, err = c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); errors.Is(err, llm.ErrSpendCap) != tc.stops {
 			t.Errorf("%+v: %v", tc, err)
+		}
+		// The limit of a goal begins at what the session had cost, so its sum tells nobody anything.
+		if tc.stops && strings.Contains(err.Error(), "$") != (tc.session > 0 && tc.session < 0.5) {
+			t.Errorf("%+v: it says %v", tc, err)
 		}
 	}
 }

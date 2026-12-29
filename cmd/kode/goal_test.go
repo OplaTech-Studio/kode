@@ -184,8 +184,13 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 0 || g.spent != -1.5 {
 		t.Errorf("with its turns used up, but not its money: %+v, %v", g, err)
 	}
-	g.turns, g.spent = 3, -4
-	g.end(g.spentAll())
+	g.turns, g.spent = 2, -4
+	var said []string
+	g.say = func(line string) { said = append(said, line) }
+	g.turnFailed(llm.ErrSpendCap)
+	if len(said) != 1 || !strings.HasPrefix(said[0], "goal not reached: its limit of $4 is used up · 3 turns") && !strings.HasPrefix(said[0], "goal not reached: its limit of $4.00 is used up · 3 turns") || !strings.Contains(said[0], "/goal resume gives it $4") {
+		t.Errorf("with its money used up it says %q", said)
+	}
 	g = goal()
 	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 3 || g.spent != 0 {
 		t.Errorf("with its money used up, but not its turns: %+v, %v", g, err)
