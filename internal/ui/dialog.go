@@ -97,7 +97,8 @@ func boxChars(styles Styles) (tl, tr, bl, br, h, v string) {
 // unknown): the title, the body, the notes and the question with its
 // answers, a blank row between them, in a box that spans the width short of
 // the last column. The body loses rows until the box fits the height with a
-// row to spare; texts around it that are too long to leave it any are cut first.
+// row to spare; texts around it that are too long to leave it any are cut first,
+// and a terminal too short for that has tightRows.
 // It also returns how many rows are hidden and, for v, where the next ones begin.
 func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogState) (out []string, hidden, next int) {
 	cols = max(cols, dialogMinCols)
@@ -112,6 +113,7 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 		question = styledRows(oneLine(d.question), inner, styles.Bold)
 	}
 	answers := d.answerRows(styles, inner, st)
+	whole := dialogParts{title: title, notes: notes, question: question, answers: answers}
 	size := func() int { return dialogChrome + len(title) + len(notes) + len(question) + len(answers) }
 
 	var body []string
@@ -128,8 +130,16 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 		if size() < before {
 			all = append(all[:len(all):len(all)], cut...)
 		}
-		body, next = d.page(all, termRows, size(), st, styles)
+		body, next = d.page(all, termRows, size(), inner, st, styles)
 		hidden = len(all) - len(body)
+	}
+	if termRows > 0 && size()+len(body) > termRows {
+		if d.body != nil {
+			whole.body = d.body(inner)
+		}
+		var rows []string
+		rows, hidden, next = d.tightRows(styles, inner, termRows-2, st, whole)
+		return boxRows(styles, inner, rows), hidden, next
 	}
 	return boxRows(styles, inner, title, body, notes, append(question, answers...)), hidden, next
 }
@@ -137,7 +147,7 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 // page returns the rows of body from st.from on that fit a terminal termRows tall, of
 // which taken go to the rest of the dialog, and where the page after them begins. Where
 // it is not all of them, the last row says which they are.
-func (d *approvalDialog) page(body []string, termRows, taken int, st *dialogState, styles Styles) (rows []string, next int) {
+func (d *approvalDialog) page(body []string, termRows, taken, inner int, st *dialogState, styles Styles) (rows []string, next int) {
 	limit := len(body)
 	if d.maxBody > 0 && !st.viewed {
 		limit = min(limit, d.maxBody)
@@ -150,12 +160,24 @@ func (d *approvalDialog) page(body []string, termRows, taken int, st *dialogStat
 	}
 	from := min(st.from, len(body)-(limit-1))
 	next = from + limit - 1
+	return append(body[from:next:next], styles.Dim(pageMark(from, next, len(body), inner))), next % len(body)
+}
+
+// pageMark says that rows from to next of all are shown, and what v shows.
+func pageMark(from, next, all, inner int) string {
 	what := "the rest"
-	if next == len(body) {
+	if next == all {
 		what = "the start"
 	}
-	mark := fmt.Sprintf("lines %d-%d of %d (v to view %s)", from+1, next, len(body), what)
-	return append(body[from:next:next], styles.Dim(mark)), next % len(body)
+	shown := fmt.Sprintf("lines %d-%d", from+1, next)
+	if next == from+1 {
+		shown = fmt.Sprintf("line %d", next)
+	}
+	if mark := fmt.Sprintf("%s of %d (v to view %s)", shown, all, what); len(mark) <= inner {
+		return mark
+	}
+	_, shown, _ = strings.Cut(shown, " ")
+	return fmt.Sprintf("%s of %d (v for more)", shown, all)
 }
 
 // styledRows wraps text, safe for the terminal already, to width.
@@ -179,13 +201,12 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 		if st.full {
 			rows = append(rows, styledRows(fmt.Sprintf("the note takes at most %d bytes; the rest was left out", maxFieldBytes), inner, styles.Warn)...)
 		}
-		rows = append(rows, styledRows("enter to send · esc to decline without a note", inner, styles.Dim)...)
+		for _, row := range hintRows(inner, 3, "", "enter to send", "esc to decline without a note") {
+			rows = append(rows, styles.Dim(row))
+		}
 	} else {
-		for i, o := range d.options {
-			if i == d.noOption() && len(d.options) > 1 {
-				o.label += " (esc)"
-			}
-			rows = append(rows, optionRows(o.label, i+1, i == st.cursor, inner, styles)...)
+		for i := range d.options {
+			rows = append(rows, optionRows(d.optionLabel(i), i+1, i == st.cursor, inner, styles)...)
 		}
 		if st.canLeave {
 			rows = append(rows, styledRows("← leaves it open and goes back", inner, styles.Dim)...)
@@ -195,7 +216,7 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 		rows = append(append(rows, ""), st.message...)
 	}
 	if st.ignored > 0 {
-		rows = append(rows, styles.Dim(ignoredNote(st.ignored)))
+		rows = append(rows, styledRows(ignoredNote(st.ignored), inner, styles.Dim)...)
 	}
 	return rows
 }
