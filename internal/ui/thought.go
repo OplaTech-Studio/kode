@@ -18,6 +18,7 @@ type passage struct{ title, text string }
 // only a line saying how long it took is printed, and ctrl+o shows the text.
 type foldedThought struct {
 	keep  func(p passage) (link string) // nil prints the thinking as it comes
+	now   func(text string)             // takes it as it grows, "" once it is kept
 	text  strings.Builder
 	since time.Time
 }
@@ -27,6 +28,9 @@ func (t *foldedThought) add(text string) {
 		t.since = time.Now()
 	}
 	t.text.WriteString(text)
+	if t.now != nil {
+		t.now(t.text.String())
+	}
 }
 
 // closeThought prints the line for the thinking collected so far, but for a
@@ -43,6 +47,9 @@ func (s *StreamSession) closeThought() error {
 	}
 	link := t.keep(passage{title, t.text.String()})
 	t.text.Reset()
+	if t.now != nil {
+		t.now("")
+	}
 	if took < time.Second {
 		return nil
 	}
@@ -64,6 +71,13 @@ func (a *Activity) keepThought(p passage) (link string) {
 		a.thoughts = slices.Delete(a.thoughts, 0, n)
 	}
 	return a.folds.add(p)
+}
+
+// thinksNow has ctrl+o show what the model has thought so far.
+func (a *Activity) thinksNow(text string) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	a.thinking = text
 }
 
 // Fold returns what a session prints in place of text, which ctrl+o shows.

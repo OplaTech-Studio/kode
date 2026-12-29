@@ -84,6 +84,7 @@ type Activity struct {
 	printed  string // what ctrl+o or ctrl+t printed last in this turn
 	runs     []*subRun
 	thoughts []passage
+	thinking string // what the model thinks now, as far as it has come
 	folds    foldStore
 	turn     turnNote
 	// agentsChanged tells the input box that a sub-agent started or ended.
@@ -149,7 +150,7 @@ func NewActivity(r *Renderer, animate bool, width func() int) *Activity {
 		subs:     map[string]*subRun{},
 		byParent: map[callKey]*subRun{},
 	}
-	r.keepThought = a.keepThought
+	r.keepThought, r.thinksNow = a.keepThought, a.thinksNow
 	if animate {
 		r.unfinished = a.unfinishedLine
 	}

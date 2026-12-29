@@ -24,13 +24,16 @@ func TestAThoughtIsOneLineWithOneBlankLineAfterIt(t *testing.T) {
 		a := NewActivity(r, false, func() int { return 80 })
 		s := r.BeginStream()
 		_ = s.WriteReasoning("first this,\nthen \x1b[31mthat")
+		if got := a.detailsText(); !strings.Contains(got, "thinking, as far") || !strings.Contains(got, "\n    first this,\n") {
+			t.Errorf("%s: ctrl+o while it thinks shows %q", name, got)
+		}
 		s.thought.since = time.Now().Add(-tc.took)
 		_ = s.WriteText(tc.text)
 		_ = s.Finish()
 		if got := out.String(); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
-		if got := a.detailsText(); !strings.Contains(got, "thought") || !strings.Contains(got, "\n    first this,\n    then ") || strings.Contains(got, "\x1b[31m") {
+		if got := a.detailsText(); !strings.Contains(got, "thought") || strings.Contains(got, "thinking") || !strings.Contains(got, "\n    first this,\n    then ") || strings.Contains(got, "\x1b[31m") {
 			t.Errorf("%s: ctrl+o shows %q", name, got)
 		}
 	}

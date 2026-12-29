@@ -37,6 +37,7 @@ type Renderer struct {
 	// keepThought takes the thinking a session shows only on ctrl+o; set by
 	// NewActivity.
 	keepThought func(p passage) (link string)
+	thinksNow   func(text string) // see foldedThought.now
 }
 
 // rowCounter counts the line breaks written through it. It also notes
@@ -659,7 +660,7 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	var b strings.Builder
 	b.WriteString(mark + " " + r.styledHead(ellipsize(head, max(4, width-2))) + "\n")
 	if text != "" {
-		rows, style := []string{ellipsize(text, max(4, width-toolResultCols))}, r.styles.Dim
+		rows, style := []string{shorten(text, max(4, width-toolResultCols))}, r.styles.Dim
 		if outcome != toolOK {
 			rows, style = wrapPlainLine(text, max(4, width-toolResultCols), 0), r.styles.DiffDel
 		}

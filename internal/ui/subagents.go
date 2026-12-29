@@ -210,6 +210,9 @@ func (a *Activity) detailsText() string {
 	runs := a.endedRuns()
 	a.runsMu.Lock()
 	thoughts := slices.Clone(a.thoughts)
+	if a.thinking != "" {
+		thoughts = append(thoughts, passage{"thinking, as far as it has come", a.thinking})
+	}
 	a.runsMu.Unlock()
 	var b strings.Builder
 	for _, p := range slices.Backward(thoughts) {
