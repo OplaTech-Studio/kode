@@ -421,6 +421,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		return err
 	}
 	r.router.Store(r.newRouter())
+	r.showsItself()
 	r.opts.Background.opened(r)
 	if r.tty.IsTerminal() {
 		go instance.countWaiting(ctx)
@@ -495,6 +496,7 @@ func (r *repl) newRouter() *slash.Router {
 		IndexStatus:    instance.Index.Status,
 		MemoryStatus:   instance.memoryDoctorStatus,
 		ContextUse:     r.contextStatus,
+		Terminal:       r.terminal,
 		TerminalGap:    tmuxGap,
 		Setup:          r.setUpAgain,
 		CheckKey:       r.opts.checkKey,

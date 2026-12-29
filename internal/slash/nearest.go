@@ -1,9 +1,15 @@
 package slash
 
 import (
+	_ "embed"
 	"maps"
 	"slices"
 )
+
+// guide is how kode works, for its user and for the model that is asked about it.
+//
+//go:embed guide.md
+var guide string
 
 // elsewhere are commands of other agents, with what does the same here.
 var elsewhere = map[string]string{

@@ -128,6 +128,11 @@ func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 			redacted = u.Redacted()
 		}
 		remoteDesc = fmt.Sprintf("remote=sync (%s, %s)", redacted, st.OutboxSummary())
+		if rs := a.currentRemoteSync(); rs != nil {
+			if _, err := rs.CodeRepoKey(ctx, false); err != nil {
+				remoteDesc += "; this project is not on the server: " + whyNotConnected("the server", err)
+			}
+		}
 	}
 	return fmt.Sprintf("MEMORY.md %d/%d lines, %s, %s",
 		pinnedLines, memory.MaxPinnedLines, st.FactsSummary(), remoteDesc), nil

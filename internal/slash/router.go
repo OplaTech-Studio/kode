@@ -144,7 +144,9 @@ type Options struct {
 	IndexStatus  func(context.Context) (codeindex.IndexStatus, error)
 	MemoryStatus func(context.Context) (string, error)
 	ContextUse   func() (string, error)
-	// TerminalGap says for /doctor what the terminal keeps from kode, or "".
+	// Terminal says for /doctor what the terminal is and draws, and TerminalGap what it
+	// keeps from kode, or "".
+	Terminal    func() string
 	TerminalGap func(context.Context) string
 	LookPath    func(string) (string, error)
 	Mascot      MascotStore
@@ -575,7 +577,7 @@ func ParseSlash(line string) (name, args string, ok bool) {
 // atOnce names the commands that ask no model and change nothing that a running
 // turn works with, each with the arguments for which that is so.
 var atOnce = map[string]func(args string) bool{
-	"help": anyArgs, "cost": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
+	"help": anyArgs, "cost": anyArgs, "context": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
 	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
 	ui.GoalCommand: func(args string) bool { return args == "" },
 	"model":        anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
@@ -669,6 +671,8 @@ func (r *Router) handleHelp(_ context.Context, args string) (string, error) {
 	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(args)), "/") {
 	case "graph", "memory", "memory graph":
 		return "memory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()), nil
+	case "guide":
+		return strings.TrimSpace(guide), nil
 	case "artifacts", artifactAlias:
 		return "artifact keys (/artifacts):\n" + ui.FormatArtifactKeys(r.resultWidth()), nil
 	}
@@ -682,7 +686,7 @@ func (r *Router) handleHelp(_ context.Context, args string) (string, error) {
 		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
 	}
 	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()) +
-		"\n\nkeys in the views: /help artifacts · /help graph", nil
+		"\n\nhow kode works: /help guide\nkeys in the views: /help artifacts · /help graph", nil
 }
 
 func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {
@@ -883,14 +887,16 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 }
 
 func (r *Router) terminalDoctorLines(ctx context.Context) []string {
-	if r.opts.TerminalGap == nil {
-		return nil
+	var lines []string
+	if r.opts.Terminal != nil {
+		lines = append(lines, "  [ok] terminal: "+ui.TermSafe(r.opts.Terminal()))
 	}
-	gap := r.opts.TerminalGap(ctx)
-	if gap == "" {
-		return nil
+	if r.opts.TerminalGap != nil {
+		if gap := r.opts.TerminalGap(ctx); gap != "" {
+			lines = append(lines, "  [warn] terminal: "+gap)
+		}
 	}
-	return []string{"  [warn] terminal: " + gap}
+	return lines
 }
 
 // providerDoctorLines reports each model provider and the search provider.

@@ -157,19 +157,20 @@ type app struct {
 	teamworkRef atomic.Pointer[teamworkUI] // see teamwork()
 	// confirmHere asks the user about a list of things; nil where nobody can answer.
 	confirmHere  func(ctx context.Context, title, question string, items []string, note string) (bool, error)
-	modeWish     atomic.Pointer[string]       // the command that the model asks for with start_mode
-	modeStarted  atomic.Bool                  // it has got one since the user last wrote
-	tasksRunning atomic.Int32                 // the tasks in the background
-	turnsRunning atomic.Int32                 // the turns of the conversation, 0 or 1
-	taskEnded    atomic.Bool                  // a task in the background ended by itself, see backgroundWake
-	wake         *backgroundWake              // nil without a session that can be woken
-	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one
-	goalState    atomic.Pointer[ui.GoalState] // how the goal stands, or how the last one ended; nil without one
-	goalWaits    atomic.Bool                  // a turn that broke off goes on later, see goalLoop and goOn
-	teamworkOver func()                       // a /goal that waits for the run goes on
-	goesOn       atomic.Pointer[string]       // when a turn that broke off goes on; nil without one
-	dropGoOn     func() bool                  // forgets that turn
-	nextCommand  atomic.Pointer[string]       // what the user has to do next, offered once in the input box
+	modeWish     atomic.Pointer[string]                                        // the command that the model asks for with start_mode
+	shows        atomic.Pointer[func(ctx context.Context, line string) string] // runs a command that only shows something, for kode_info
+	modeStarted  atomic.Bool                                                   // it has got one since the user last wrote
+	tasksRunning atomic.Int32                                                  // the tasks in the background
+	turnsRunning atomic.Int32                                                  // the turns of the conversation, 0 or 1
+	taskEnded    atomic.Bool                                                   // a task in the background ended by itself, see backgroundWake
+	wake         *backgroundWake                                               // nil without a session that can be woken
+	loopStatus   atomic.Pointer[string]                                        // the running /loop; nil without one
+	goalState    atomic.Pointer[ui.GoalState]                                  // how the goal stands, or how the last one ended; nil without one
+	goalWaits    atomic.Bool                                                   // a turn that broke off goes on later, see goalLoop and goOn
+	teamworkOver func()                                                        // a /goal that waits for the run goes on
+	goesOn       atomic.Pointer[string]                                        // when a turn that broke off goes on; nil without one
+	dropGoOn     func() bool                                                   // forgets that turn
+	nextCommand  atomic.Pointer[string]                                        // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	// openBoard shows the board of a kind over the conversation, and reports

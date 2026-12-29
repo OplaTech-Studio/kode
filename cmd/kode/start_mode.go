@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,12 +24,12 @@ type startModeTool struct{ app *app }
 // The modes are the names of the commands.
 var startModes = []string{"swarm", "teamwork", "goal", "loop", "challenge"}
 
-// offerStartMode registers it where somebody can watch the work.
+// offerStartMode registers it, and kode_info, where somebody can watch the work.
 func (a *app) offerStartMode(reg *tools.Registry, approver tools.Approver) error {
 	if _, somebody := approver.(*ui.Prompter); !somebody {
 		return nil
 	}
-	return reg.Register(startModeTool{a})
+	return errors.Join(reg.Register(startModeTool{a}), reg.Register(kodeInfoTool{a}))
 }
 
 func (startModeTool) Spec() llm.ToolSpec {

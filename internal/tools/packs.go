@@ -22,7 +22,7 @@ var packTools = map[string][]string{
 	config.PackCore: {
 		"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "explore_codebase", "glob", "grep",
 		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
-		"skill", "start_mode", "task", "todo_write", "write_file",
+		"skill", "start_mode", "kode_info", "task", "todo_write", "write_file",
 	},
 	config.PackWeb: {"web_fetch", "web_search"},
 	config.PackBrowser: {

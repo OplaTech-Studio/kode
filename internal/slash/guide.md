@@ -1,0 +1,36 @@
+How kode works, in short. /help lists the commands and keys, /doctor shows how this kode is set up now.
+
+MEMORY
+- Facts (memory_upsert) go into a graph on this machine first. Without a server they stay there: /memory shows them, /memory graph draws them, /memory facts lists them.
+- Memory Zone is the optional server that shares them with other machines and agents. /memory connect <url> connects it and asks for the key itself; ~/.kode/config.yaml then has remote.mode: sync and remote.url, and ~/.kode/.env the key.
+- A project reaches the server, and shows on its dashboard, only when its folder is a git repository with an origin address or at least one commit. In any other folder, such as the desktop, the facts stay on this machine. Code and conversations wait for the user's yes (/memory connect in the repository). /memory sync sends now and says what came of it.
+- What waits for a server that is away goes out later. /doctor names the reason when nothing is sent.
+- MEMORY.md is what every session of the project starts with; ~/.kode/MEMORY.md is that of all projects.
+
+CODE INDEX
+- semantic_search builds it on this machine at the first use. With Memory Zone connected and the repository allowed, it goes to the server as well, in the background; /doctor has a line about it.
+
+MORE THAN ONE AGENT
+- Sub-agents (task, explore_codebase) do one part and report back; there is no board for them. ↓ in the empty input box lists them.
+- /swarm <goal> starts a team that works side by side, with a board: /swarm board, also during a turn. /teamwork <goal> is for a long project with independent reviews. /goal goes on until something is true, /loop repeats a message, /challenge has somebody else try to break what was changed. The model starts these with start_mode.
+- /bg moves the session to the background, kode agents lists all sessions, kode attach <id> opens one.
+
+SESSIONS
+- /resume goes on with an earlier one, /clear begins anew, /rewind (esc esc) goes back to before a turn, files too. kode -c continues the last one.
+- ctrl+c or esc stops a turn. A message sent during a turn is read at its next step.
+
+PICTURES AND CHARTS
+- kode itself draws the chart, plot3d and mermaid blocks and the LaTeX of an answer; the model only writes their text. Real pictures need a terminal with the kitty graphics protocol: Ghostty, kitty, WezTerm, Konsole. Elsewhere, and inside tmux, charts are drawn with characters. iTerm2 shows real pictures only with KODE_IMAGES=iterm2, as it asks its user each time. A plot3d turns when it is dragged with the mouse, where real pictures are drawn.
+- A picture of the workspace shows with ![text](path.png). /artifacts has plans and documents to read and comment on.
+
+MODELS
+- /provider adds a provider and its key, /model picks a model (s and f there set a strong and a fast one, b a backup), /effort says how much it thinks. /cost has the tokens, the price and the speed of this session, /context what fills the context.
+- Keys are in ~/.kode/.env and are typed into kode's own dialogs. Never ask for a key in the conversation.
+
+PERMISSIONS
+- shift+tab changes the mode: default asks before edits and commands, accept edits asks before commands, auto has a second model judge instead of asking, plan changes nothing.
+- Commands run in a sandbox: they write in the project and in $TMPDIR, have no network unless the call asks for it, and cannot start apps or read ~/.kode. --add-dir <dir> adds a folder.
+
+SETTINGS
+- /config changes the common ones. All are in ~/.kode/config.yaml; the commented example is application-config/config.example.yaml at github.com/OplaTech-Studio/kode. A project adds rules in AGENTS.md, skills in .kode/skills, hooks and MCP servers in .kode.yaml.
+- MCP servers: mcp.servers in the config, or .mcp.json of the project; /mcp shows them. Skills: ~/.kode/skills and ~/.agents/skills, called with /name.

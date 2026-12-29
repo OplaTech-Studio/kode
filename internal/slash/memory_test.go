@@ -422,6 +422,9 @@ func TestHelpListsTheMemoryGraphKeys(t *testing.T) {
 	if res, err := sr.Dispatch(context.Background(), "/help artifacts"); err != nil || !strings.Contains(res.Output, "comment on the line") {
 		t.Errorf("/help artifacts = (%q, %v)", res.Output, err)
 	}
+	if res, err := sr.Dispatch(context.Background(), "/help guide"); err != nil || !strings.Contains(res.Output, "/memory connect <url> connects it") {
+		t.Errorf("/help guide = (%q, %v)", res.Output, err)
+	}
 	if res, err := sr.Dispatch(context.Background(), "/help"); err != nil || strings.Contains(res.Output, "timeline: every fact") || !strings.HasSuffix(res.Output, "/help artifacts · /help graph") {
 		t.Errorf("/help = (%q, %v)", res.Output, err)
 	}

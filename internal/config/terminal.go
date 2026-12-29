@@ -6,6 +6,19 @@ import (
 	"strings"
 )
 
+// TerminalName is what the terminal calls itself, or "" when it does not. Inside tmux it
+// is the one that tmux was started in, which need not be the one that shows it now.
+func TerminalName() string {
+	name := os.Getenv("TERM_PROGRAM")
+	if _, inTmux := os.LookupEnv("TMUX"); inTmux {
+		return "tmux"
+	}
+	if name == "" {
+		name = os.Getenv("TERM")
+	}
+	return name
+}
+
 // TerminalHyperlinks reports whether the terminal draws OSC 8 hyperlinks.
 // KODE_HYPERLINKS=1 or 0 decides outright. Otherwise known terminals that
 // support them say yes, and tmux says no: it drops or mangles OSC 8 unless

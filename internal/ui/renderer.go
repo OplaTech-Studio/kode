@@ -801,6 +801,7 @@ var toolDisplayNames = map[string]string{
 	"explore_codebase":   "Explore",
 	"task":               "Task",
 	"start_mode":         "Start",
+	"kode_info":          "Kode",
 	"artifact_write":     "Artifact",
 	"artifact_read":      "ReadArtifact",
 	"plan_submit":        "SubmitPlan",
