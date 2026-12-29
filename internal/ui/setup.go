@@ -28,6 +28,7 @@ type setupRun struct {
 	silent  string // the address where nothing answered, "" when all is well
 	model   string
 	window  int
+	zone    string // the address typed for the Memory Zone, offered again after a step back
 	remote  *config.RemoteInput
 	zoneKey setupKey
 }
@@ -177,7 +178,10 @@ func (s *setupRun) askProvider(ctx context.Context) (setupMove, error) {
 	}
 	items = append(items, CustomProviderItem)
 	items[len(items)-1].Start = s.preset.Label == customProvider
-	before := s.prov.BaseURL
+	before, address := s.prov, strings.TrimSpace(current.BaseURL)
+	if s.preset.Label == customProvider {
+		address = before.BaseURL
+	}
 	for {
 		idx, ok, err := s.p.Pick(ctx, "Choose a provider", items)
 		if err != nil || !ok {
@@ -190,7 +194,7 @@ func (s *setupRun) askProvider(ctx context.Context) (setupMove, error) {
 			break
 		}
 		s.page.leave = "esc to go back"
-		address, ok, err := s.askBaseURL(ctx, strings.TrimSpace(current.BaseURL))
+		address, ok, err := s.askBaseURL(ctx, address)
 		if err != nil {
 			return setupBack, err
 		}
@@ -207,8 +211,11 @@ func (s *setupRun) askProvider(ctx context.Context) (setupMove, error) {
 		s.answered("Provider: " + address)
 		break
 	}
-	if !config.SameOrigin(before, s.prov.BaseURL) {
+	if !config.SameOrigin(before.BaseURL, s.prov.BaseURL) {
 		s.key = setupKey{} // it is no business of another host
+	}
+	if before.BaseURL != s.prov.BaseURL || before.Protocol != s.prov.Protocol {
+		s.model = ""
 	}
 	return setupOn, nil
 }
@@ -375,7 +382,7 @@ func (s *setupRun) pickModel(ctx context.Context, models []llm.ModelInfo, sugges
 
 func (s *setupRun) typeModel(ctx context.Context, suggested string) (name string, ok bool, err error) {
 	for name == "" {
-		if name, ok, err = s.p.readWithDefault(ctx, "Main model", suggested); err != nil || !ok {
+		if name, ok, err = s.p.readWithDefault(ctx, "Main model", cmp.Or(s.model, suggested)); err != nil || !ok {
 			return "", false, err
 		}
 		if name == "" {
@@ -515,14 +522,18 @@ func (s *setupRun) askMemoryZone(ctx context.Context) (setupMove, error) {
 		existingURL = strings.TrimSpace(existing.URL)
 	}
 	for {
+		offered := cmp.Or(s.zone, existingURL)
 		s.remote, s.zoneKey = nil, setupKey{}
 		s.page.cut(s.start)
 		s.page.say(s.p.styles.Dim, "A Memory Zone is a server of your own that keeps what kode remembers, for all of your machines. Without one, just press enter.")
-		address, ok, err := s.askZoneURL(ctx, existingURL)
+		address, ok, err := s.askZoneURL(ctx, offered)
+		if address == "" && offered != existingURL {
+			address = offered
+		}
 		switch {
 		case err != nil || !ok:
 			return setupBack, err
-		case address == "" && existingURL == "":
+		case existingURL == "" && (address == "" || address == zoneOff):
 			s.answered("Memory Zone: none")
 			return setupOn, nil
 		case address == "":
@@ -533,6 +544,7 @@ func (s *setupRun) askMemoryZone(ctx context.Context) (setupMove, error) {
 			s.remote = &config.RemoteInput{Mode: "local"}
 			return setupOn, nil
 		}
+		s.zone = address
 		s.answered("Memory Zone: " + address)
 		local := config.IsLoopbackURL(address)
 		canKeep := !existing.APIKey.IsEmpty() && config.SameOrigin(existing.URL, address)
@@ -572,12 +584,12 @@ func (s *setupRun) askMemoryZone(ctx context.Context) (setupMove, error) {
 // zoneOff is the answer that ends the use of the Memory Zone that is configured.
 const zoneOff = "off"
 
-// askZoneURL asks for the address of a Memory Zone: "" keeps what is configured.
+// askZoneURL asks for the address of a Memory Zone: "" keeps the existing one.
 func (s *setupRun) askZoneURL(ctx context.Context, existing string) (address string, ok bool, err error) {
 	hint := "(optional)"
 	s.page.enter = "enter to skip it"
 	if existing != "" {
-		hint, s.page.enter = "["+TermSafe(existing)+"]", "enter to keep it, off to end its use"
+		hint, s.page.enter = "["+TermSafe(existing)+"]", "enter to keep it, off to go without one"
 	}
 	defer func() { s.page.enter = "" }()
 	n := len(s.page.lines)

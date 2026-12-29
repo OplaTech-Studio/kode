@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -261,4 +262,127 @@ func TestTheSetupEndsWithWhatWillNotWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Whoever does not wait for the check of a key goes back with esc and can have the same key
+// checked again; Ctrl+C leaves the setup there as it does at every question.
+func TestTheCheckOfAKeyCanBeStopped(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	stop, asked := make(chan struct{}), make(chan string, 4)
+	r.ed.onInterrupt = func() { stop <- struct{}{} }
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.p.RunOnboarding(r.ctx, config.DefaultConfig(), OnboardingOptions{CheckKey: func(_ context.Context, p config.ProviderConfig) KeyCheck {
+			if asked <- p.APIKey.Value(); p.APIKey.Value() == "sk-bad" {
+				return KeyCheck{Rejected: true, Detail: "HTTP 401"}
+			}
+			<-stop
+			return KeyCheck{Stopped: true}
+		}})
+		done <- err
+	}()
+	r.answer(t, "Choose a provider", "\r")
+	r.answer(t, "API key for", "sk-bad\r")
+	r.answer(t, "enter to keep the rejected key", "sk-second\r")
+	r.answer(t, "checking the key", "\x1b")
+	rows := r.answer(t, "enter to check it again", "\r")
+	if text := strings.Join(rows, "\n"); !strings.Contains(text, "you stopped the check of this key") || strings.Contains(text, "reject") {
+		t.Errorf("after esc the screen shows\n%s", text)
+	}
+	r.waitScreen(t, "the check again", shows("checking the key"))
+	stop <- struct{}{} // Ctrl+C comes as a signal, not as a key
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrInputInterrupted) {
+			t.Errorf("the setup ended with %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Ctrl+C did not leave the setup")
+	}
+	close(asked)
+	if got := slices.Collect(func(yield func(string) bool) {
+		for key := range asked {
+			if !yield(key) {
+				return
+			}
+		}
+	}); !slices.Equal(got, []string{"sk-bad", "sk-second", "sk-second"}) {
+		t.Errorf("checked %q", got)
+	}
+}
+
+// A step back offers what was typed there, and Enter keeps it.
+func TestAStepBackKeepsWhatWasTyped(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	finish := startSetup(t, r, OnboardingOptions{})
+	for _, step := range [][2]string{
+		{"Choose a provider", "custom\r"},
+		{"Base URL [", "https://llm.example/v1\r"},
+		{"API key for llm.example", "\x1b"},
+		{"Choose a provider", "\r"},
+		{"Base URL [https://llm.example/v1]", "\r"},
+		{"API key for llm.example", "sk-1\r"},
+		{"Main model", "llama3\r"},
+		{"Memory Zone URL (optional)", "\x1b"},
+		{"Main model [llama3]", "\r"},
+		{"Memory Zone URL (optional)", "https://zone.example\r"},
+		{"Memory Zone API key", "\x1b"},
+		{"Memory Zone URL [https://zone.example]", "\x1b"},
+		{"Main model [llama3]", "\r"},
+		{"Memory Zone URL [https://zone.example]", "\r"},
+		{"Memory Zone API key", "zk-1\r"},
+	} {
+		r.answer(t, step[0], step[1])
+	}
+	in := finish().Input
+	if in.BaseURL != "https://llm.example/v1" || in.Model != "llama3" || in.Remote == nil || in.Remote.URL != "https://zone.example" {
+		t.Errorf("saved %+v", in)
+	}
+}
+
+// A model belongs to its provider, and a Memory Zone that was typed can be left out again.
+func TestAStepBackCanTakeTheAnswerBack(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	finish := startSetup(t, r, OnboardingOptions{})
+	for _, step := range [][2]string{
+		{"Choose a provider", "ollama\r"},
+		{"Main model", "llama3\r"},
+		{"Memory Zone URL", "https://zone.example\r"},
+		{"Memory Zone API key", "\x1b"},
+		{"Memory Zone URL [https://zone.example]", "\x1b"},
+		{"Main model [llama3]", "\x1b"},
+		{"Choose a provider", "openai\r"},
+		{"API key for", "sk-1\r"},
+		{"Main model [gpt-4.1]", "\r"},
+		{"off to go without one", "off\r"},
+	} {
+		r.answer(t, step[0], step[1])
+	}
+	if in := finish().Input; in.Model != "gpt-4.1" || in.Remote != nil {
+		t.Errorf("saved %+v", in)
+	}
+}
+
+// A question of the setup is laid out again when the window changes, without a key.
+func TestAQuestionOfTheSetupFollowsTheWindow(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	finish := startSetup(t, r, OnboardingOptions{})
+	r.answer(t, "Choose a provider", "\r")
+	const long, short = "API key for api.openai.com (KODE_API_KEY, saved to ~/.kode/.env):", "API key for api.openai.com:"
+	r.waitScreen(t, "the question", shows(long))
+	r.tty.resize(40, 15)
+	r.scr.resized()
+	r.waitScreen(t, "it in a narrow window", func(rows []string) bool {
+		return shows(short)(rows) && !shows("KODE_API")(rows) && !shows("which model")(rows)
+	})
+	r.tty.resize(100, 30)
+	r.scr.resized()
+	r.waitScreen(t, "it in a wide window", shows(long))
+	r.typeKeys(t, "\x1b")
+	r.answer(t, "Choose a provider", "\x1b")
+	finish()
 }
