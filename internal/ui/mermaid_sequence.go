@@ -127,7 +127,7 @@ func (s *sequence) part(line string, m []string) {
 }
 
 func (s *sequence) draw(st Styles, width int) ([]string, error) {
-	for wrap := 44; wrap >= flowMinWrap; wrap -= 6 {
+	for wrap := 44; wrap >= flowMinWrap; wrap-- {
 		if at, w := s.columns(wrap); w <= width {
 			return s.paint(st, at, w, wrap), nil
 		}
@@ -188,7 +188,7 @@ func (s *sequence) columns(wrap int) (at []int, width int) {
 		}
 	}
 	at = make([]int, n)
-	at[0] = half[0]
+	at[0] = (textWidth(wrapLabel(s.names[0], min(wrap, 24))) + 4) / 2 // the first box begins at the edge
 	for _, e := range s.events {
 		if e.kind == sequenceNote && e.from == 0 && e.to == 0 {
 			at[0] = max(at[0], textWidth(wrapLabel(e.text, wrap))/2+2)
@@ -230,16 +230,18 @@ func (s *sequence) paint(st Styles, at []int, width, wrap int) []string {
 	return c.rows(st)
 }
 
-// noteWrap is the width for the text of a note, which may take all of its box.
-func noteWrap(e sequenceEvent, at []int, wrap int) int {
-	if e.kind != sequenceNote {
-		return wrap
+// roomFor is the width for the text of e: a note may take all of its box, and a message
+// all of the way between the two.
+func roomFor(e sequenceEvent, at []int, wrap int) int {
+	apart := at[max(e.from, e.to)] - at[min(e.from, e.to)]
+	if e.kind == sequenceNote {
+		return max(wrap, apart-1)
 	}
-	return max(wrap, at[max(e.from, e.to)]-at[min(e.from, e.to)]-1)
+	return max(wrap, apart-7)
 }
 
 func (s *sequence) height(e sequenceEvent, at []int, wrap int) int {
-	n := len(wrapLabel(e.text, noteWrap(e, at, wrap)))
+	n := len(wrapLabel(e.text, roomFor(e, at, wrap)))
 	switch {
 	case e.kind == sequenceBlock:
 		return 1
@@ -252,7 +254,7 @@ func (s *sequence) height(e sequenceEvent, at []int, wrap int) int {
 }
 
 func (s *sequence) paintEvent(c *diagramCanvas, e sequenceEvent, at []int, y, wrap int) {
-	lines := wrapLabel(e.text, noteWrap(e, at, wrap))
+	lines := wrapLabel(e.text, roomFor(e, at, wrap))
 	a, b := at[e.from], at[e.to]
 	switch {
 	case e.kind == sequenceBlock:

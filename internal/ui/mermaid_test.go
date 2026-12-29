@@ -87,6 +87,23 @@ sequenceDiagram
   │    over HTTPS    │
   ╰──────────────────╯
     │                │`},
+		{"messages take the room between the two", `
+sequenceDiagram
+    A->>B: press "Sign in"
+    A->>C: a long request that goes past the one in the middle, with all its values
+    C-->>B: this one makes the room between the last two`, `
+┌───┐                         ┌───┐                         ┌───┐
+│ A │                         │ B │                         │ C │
+└─┬─┘                         └─┬─┘                         └─┬─┘
+  │                             │                             │
+  ├────── press "Sign in" ─────►│                             │
+  │                             │                             │
+  │           a long request that goes past the one           │
+  ├─────────── in the middle, with all its values ───────────►│
+  │                             │                             │
+  │                             │   this one makes the room   │
+  │                             │◄┄┄ between the last two ┄┄┄┄┤
+  │                             │                             │`},
 		{"pie", `
 pie showData title Languages
     "Go" : 75

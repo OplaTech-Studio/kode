@@ -287,7 +287,10 @@ func textEnd(s, shut string) int {
 
 // plainLabel is a label without its quotes and tags, a line break for each <br>.
 func plainLabel(s string) string {
-	s = strings.Trim(strings.TrimSpace(s), `"`)
+	s = strings.TrimSpace(s)
+	if in, ok := strings.CutPrefix(s, `"`); ok && strings.Count(s, `"`) == 2 {
+		s = strings.TrimSuffix(in, `"`) // both signs belong to the label, one at its end is of its text
+	}
 	s = flowTag.Get().ReplaceAllString(flowBreak.Get().ReplaceAllString(s, "\n"), "")
 	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`, "#quot;", `"`, "**", "", "`", "").Replace(s)
 	var out []string
