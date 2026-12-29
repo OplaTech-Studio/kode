@@ -472,10 +472,7 @@ func (s *sharedFSState) writeLocked(
 		if undoCheckpoint != nil {
 			undoCheckpoint()
 		}
-		return lockedWriteResult{failed: &CallOutput{
-			Content: fmt.Sprintf("%s %s: %v", op, relPath, wErr),
-			IsError: true,
-		}}, nil
+		return lockedWriteResult{failed: s.writeFailure(op, relPath, wErr)}, nil
 	}
 
 	if s.checkpoints != nil {
@@ -700,6 +697,9 @@ func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool,
 			Content: fmt.Sprintf("%s is not a regular file", relPath),
 			IsError: true,
 		}
+	}
+	if closed := writeProtected(relPath, info.Mode()); closed != nil {
+		return nil, 0, false, closed
 	}
 	if info.Size() > maxReadableFileBytes {
 		return nil, 0, false, &CallOutput{
