@@ -356,21 +356,20 @@ func TestApproveShellShowsTheWholeCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("past ten rows v prints every line, then the dialog comes back", func(t *testing.T) {
+	t.Run("past ten rows v goes through every line", func(t *testing.T) {
 		t.Parallel()
 		p, _, _, scr := newScriptedPrompter(newFakeTTY(80, 24),
-			step{"(v to view)", "v"},
-			step{"line 40", ""},
-			step{"Do you want to proceed?", "1"},
+			step{"lines 1-9 of 40 (v to view the rest)", "v"},
+			step{"lines 10-22 of 40 (v to view the rest)", "v"},
+			step{"lines 23-35 of 40 (v to view the rest)", "v"},
+			step{"lines 28-40 of 40 (v to view the start)", "v"},
+			step{"lines 1-13 of 40 (v to view the rest)", "1"},
 		)
 		res, err := p.ApproveShell(testContext(t), ui.ShellPrompt{Command: numberedLines("line", 40)})
 		if err != nil || !res.Approved {
 			t.Fatalf("ApproveShell = (%+v, %v), want approved", res, err)
 		}
 		out := scr.String()
-		if !strings.Contains(out, "+31 lines (v to view)") {
-			t.Errorf("want nine rows and a +31 lines row:\n%s", out)
-		}
 		for i := 1; i <= 40; i++ {
 			if !strings.Contains(out, fmt.Sprintf("line %d", i)) {
 				t.Fatalf("view did not show line %d:\n%s", i, out)
@@ -379,16 +378,20 @@ func TestApproveShellShowsTheWholeCommand(t *testing.T) {
 	})
 }
 
-func TestApproveEditViewPrintsTheWholeDiff(t *testing.T) {
+func TestApproveEditShowsTheEndOfALongDiff(t *testing.T) {
 	t.Parallel()
 
-	p, _, _, scr := newScriptedPrompter(newFakeTTY(80, 30), step{"(v to view)", "v"}, step{"+row 300", ""}, step{"Do you want to create big.txt?", "1"})
+	steps := []step{{"+row 300", "1"}}
+	for range 300 / 18 { // rows on a page
+		steps = slices.Insert(steps, 0, step{"v to view the rest", "v"})
+	}
+	p, _, _, scr := newScriptedPrompter(newFakeTTY(80, 30), steps...)
 	res, err := p.ApproveEdit(testContext(t), ui.EditPrompt{Operation: "write_file", Path: "big.txt", NewContent: numberedLines("row", 300) + "\n"})
 	if err != nil || !res.Approved {
 		t.Fatalf("ApproveEdit = (%+v, %v), want approved", res, err)
 	}
-	if !strings.Contains(scr.String(), "+row 300") {
-		t.Errorf("view did not print the end of the diff")
+	if !strings.Contains(scr.String(), "of 301 (v to view the start)") {
+		t.Errorf("the last page does not say that it is the end")
 	}
 }
 

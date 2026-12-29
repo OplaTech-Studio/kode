@@ -542,8 +542,7 @@ func changeRows(path, before, after string, width int, styles Styles) []string {
 // No, and tell kode what to do differently. The second answer is offered only
 // when the policy can remember the command; OnShellGrant applies it before
 // the queue moves on.
-// A command longer than ten rows shows "+N lines (v to view)", and v prints
-// all of it. When req.Recheck says the policy allows the command by the time
+// A command longer than ten rows shows its first ones, and v the others. When req.Recheck says the policy allows the command by the time
 // the dialog's turn comes, it is approved without asking.
 func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalResult, error) {
 	if !CanAsk(ctx, p) {
@@ -601,8 +600,7 @@ func appendGrant(options []dialogOption, label string) []dialogOption {
 	return append(options, dialogOption{label: label, choice: ChoicePersist})
 }
 
-// maxCommandRows is how many rows of a command an approval shows before
-// "+N lines (v to view)".
+// maxCommandRows is how many rows of a command an approval shows before v is pressed.
 const maxCommandRows = 10
 
 // shellGrantScope words what "don't ask again" covers for req, empty when

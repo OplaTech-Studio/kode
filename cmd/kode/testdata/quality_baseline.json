@@ -560,13 +560,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:TestApproveShellShowsTheWholeCommand",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:TestEditorFileMentionMenuClassicMode",
       "value": 32,
       "reason": "existing debt when the quality gates were added",

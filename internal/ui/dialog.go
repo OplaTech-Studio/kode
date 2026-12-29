@@ -30,8 +30,8 @@ type approvalDialog struct {
 	// body returns the styled rows of what is asked about, each at most
 	// width columns; nil when there is nothing to show.
 	body func(width int) []string
-	// maxBody caps the body rows shown; the rest are counted in a "+N lines
-	// (v to view)" row and v prints them all. 0 leaves only the screen height.
+	// maxBody caps the body rows shown until v is pressed, which goes through them
+	// page by page. 0 leaves only the screen height.
 	maxBody  int
 	notes    []string // dim lines under the body, such as the reason for asking
 	question string
@@ -48,6 +48,8 @@ func (d *approvalDialog) noOption() int { return len(d.options) - 1 }
 // dialogState is what the user has done so far in a dialog.
 type dialogState struct {
 	cursor  int
+	from    int  // the first row of the body that shows
+	viewed  bool // v was pressed: the rows of the body are what matters now
 	typing  bool // the feedback input is open
 	note    textField
 	full    bool     // the end of what was typed or pasted last did not fit in it
@@ -79,7 +81,7 @@ func capRows(rows []string, styles Styles) []string {
 		return rows
 	}
 	kept := dialogCapRows - 1
-	return append(rows[:kept:kept], styles.Dim(fmt.Sprintf("… +%d lines (v to view)", len(rows)-kept)))
+	return append(rows[:kept:kept], styles.Dim(fmt.Sprintf("… %d more lines (v to view)", len(rows)-kept)))
 }
 
 // boxChars are the corners and edges of the box: rounded lines, or ASCII
@@ -96,8 +98,8 @@ func boxChars(styles Styles) (tl, tr, bl, br, h, v string) {
 // answers, a blank row between them, in a box that spans the width short of
 // the last column. The body loses rows until the box fits the height with a
 // row to spare; texts around it that are too long to leave it any are cut first.
-// It also returns how many rows are hidden and, for v, all of them.
-func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogState) (out []string, hidden int, all []string) {
+// It also returns how many rows are hidden and, for v, where the next ones begin.
+func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogState) (out []string, hidden, next int) {
 	cols = max(cols, dialogMinCols)
 	inner := cols - dialogSides
 
@@ -114,7 +116,7 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 
 	var body []string
 	if d.body != nil {
-		all = d.body(inner)
+		all := d.body(inner)
 		var cut []string // the texts in full, once they lost rows
 		before := size()
 		if termRows > 0 && min(len(all), dialogMinBody)+before > termRows {
@@ -123,20 +125,21 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 				*rows = capRows(*rows, styles)
 			}
 		}
-		body, hidden = d.fitBody(all, termRows, size(), styles)
-		if n := before - size(); n > 0 {
-			hidden += n
+		if size() < before {
 			all = append(all[:len(all):len(all)], cut...)
 		}
+		body, next = d.page(all, termRows, size(), st, styles)
+		hidden = len(all) - len(body)
 	}
-	return boxRows(styles, inner, title, body, notes, append(question, answers...)), hidden, all
+	return boxRows(styles, inner, title, body, notes, append(question, answers...)), hidden, next
 }
 
-// fitBody returns the rows of body shown on a terminal termRows tall, of which
-// taken go to the rest of the dialog, and how many are hidden.
-func (d *approvalDialog) fitBody(body []string, termRows, taken int, styles Styles) ([]string, int) {
+// page returns the rows of body from st.from on that fit a terminal termRows tall, of
+// which taken go to the rest of the dialog, and where the page after them begins. Where
+// it is not all of them, the last row says which they are.
+func (d *approvalDialog) page(body []string, termRows, taken int, st *dialogState, styles Styles) (rows []string, next int) {
 	limit := len(body)
-	if d.maxBody > 0 {
+	if d.maxBody > 0 && !st.viewed {
 		limit = min(limit, d.maxBody)
 	}
 	if termRows > 0 {
@@ -145,8 +148,14 @@ func (d *approvalDialog) fitBody(body []string, termRows, taken int, styles Styl
 	if len(body) <= limit {
 		return body, 0
 	}
-	hidden := len(body) - (limit - 1)
-	return append(body[:limit-1:limit-1], styles.Dim(fmt.Sprintf("+%d %s (v to view)", hidden, plural(hidden, "line", "lines")))), hidden
+	from := min(st.from, len(body)-(limit-1))
+	next = from + limit - 1
+	what := "the rest"
+	if next == len(body) {
+		what = "the start"
+	}
+	mark := fmt.Sprintf("lines %d-%d of %d (v to view %s)", from+1, next, len(body), what)
+	return append(body[from:next:next], styles.Dim(mark)), next % len(body)
 }
 
 // styledRows wraps text, safe for the terminal already, to width.
@@ -279,9 +288,9 @@ type dialogSession struct {
 	d      *approvalDialog
 	f      *inlineFrame
 	st     *dialogState
-	no     Choice   // the refusal, what Esc, Ctrl+D and an early end choose
-	hidden int      // body rows the last frame left out
-	all    []string // every body row of the last frame, for v
+	no     Choice // the refusal, what Esc, Ctrl+D and an early end choose
+	hidden int    // body rows the last frame left out
+	next   int    // the body row that v goes on with
 }
 
 func newDialogSession(e *Editor, d *approvalDialog) *dialogSession {
@@ -307,8 +316,8 @@ func (s *dialogSession) draw() {
 		cols = defaultTermWidth
 	}
 	s.st.message = s.e.messageRows(max(cols, dialogMinCols)-dialogSides, s, s.e.styles)
-	lines, hidden, all := s.d.lines(s.e.styles, cols, rows, s.st)
-	s.hidden, s.all = hidden, all
+	var lines []string
+	lines, s.hidden, s.next = s.d.lines(s.e.styles, cols, rows, s.st)
 	s.f.draw(lines, cols)
 }
 
@@ -418,8 +427,7 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 	for i, r := range ev.text {
 		pick := s.d.keyOption(r, s.hidden > 0)
 		if pick == viewKey {
-			s.f.erase()
-			s.d.printAll(s.e.out, s.all)
+			s.st.from, s.st.viewed = s.next, true
 			continue
 		}
 		if pick < 0 {
@@ -491,17 +499,6 @@ func (d *approvalDialog) keyOption(r rune, canView bool) int {
 		return viewKey
 	}
 	return -1
-}
-
-// printAll prints every body row above the box, into the conversation the
-// user can scroll; the box is drawn again under it.
-func (d *approvalDialog) printAll(out io.Writer, rows []string) {
-	markBlock(out, false)
-	var b strings.Builder
-	for _, r := range rows {
-		b.WriteString("  " + r + "\r\n")
-	}
-	_, _ = io.WriteString(out, b.String())
 }
 
 // commandRows lays a shell command out for a dialog body: lightly

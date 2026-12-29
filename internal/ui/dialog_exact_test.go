@@ -133,12 +133,18 @@ func TestViewShowsTheTitleAndReasonInFull(t *testing.T) {
 	reason := strings.Repeat("word ", 300) + "LAST"
 	d := &approvalDialog{title: "T", notes: askingBecause(reason), question: "Do it?", options: yesNoOptions(),
 		body: func(int) []string { return []string{"BODY"} }}
-	frame, hidden, all := d.lines(NewStyles(true), 80, 24, &dialogState{})
+	frame, hidden, next := d.lines(NewStyles(true), 80, 24, &dialogState{})
 	if len(frame) > 23 || hidden == 0 {
 		t.Errorf("the frame has %d rows, %d hidden", len(frame), hidden)
 	}
-	if text := strings.Join(all, "\n"); !strings.HasPrefix(text, "BODY\n") || !strings.Contains(text, "LAST") {
-		t.Errorf("v shows %q", text)
+	if !strings.Contains(strings.Join(frame, "\n"), "| BODY ") {
+		t.Errorf("what is asked about is not in the first frame:\n%s", strings.Join(frame, "\n"))
+	}
+	for next > 0 {
+		frame, _, next = d.lines(NewStyles(true), 80, 24, &dialogState{from: next, viewed: true})
+	}
+	if !strings.Contains(strings.Join(frame, "\n"), "LAST") {
+		t.Errorf("v never shows the end of the reason:\n%s", strings.Join(frame, "\n"))
 	}
 	if _, hidden, _ := d.lines(NewStyles(true), 80, 200, &dialogState{}); hidden != 0 {
 		t.Errorf("%d rows hidden on a screen tall enough", hidden)

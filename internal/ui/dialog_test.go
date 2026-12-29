@@ -125,13 +125,16 @@ func TestApprovalDialogLayout(t *testing.T) {
 	t.Run("a short terminal cuts the body, never the answers", func(t *testing.T) {
 		t.Parallel()
 		d := memoryDialog(NewStyles(true))
-		got, hidden, all := d.lines(NewStyles(true), 50, 18, &dialogState{})
+		got, hidden, next := d.lines(NewStyles(true), 50, 18, &dialogState{})
 		joined := strings.Join(got, "\n")
-		if len(got) > 17 || hidden == 0 || !strings.Contains(joined, "(v to view)") || !strings.Contains(joined, "3. No") {
+		if len(got) > 17 || hidden == 0 || !strings.Contains(joined, "(v to view the rest)") || !strings.Contains(joined, "3. No") {
 			t.Errorf("18 rows: %d rows, %d hidden:\n%s", len(got), hidden, joined)
 		}
-		if len(all) != 5 {
-			t.Errorf("v must still print all 5 command rows, got %d", len(all))
+		for next > 0 {
+			got, _, next = d.lines(NewStyles(true), 50, 18, &dialogState{from: next, viewed: true})
+		}
+		if !strings.Contains(strings.Join(got, "\n"), "head -16 | cut -c1-220") {
+			t.Errorf("v does not show the end of the command:\n%s", strings.Join(got, "\n"))
 		}
 	})
 }
