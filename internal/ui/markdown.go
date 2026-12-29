@@ -139,6 +139,7 @@ type markdownStream struct {
 	// codeStrip is how many leading spaces of each code line belong to the
 	// fence's indentation and are dropped.
 	codeIndent int
+	drawn      bool // the line before was one of drawsWithBlanks
 	codeStrip  int
 	// drawing holds the code lines from the first box on until all boxes are
 	// closed, for straighten; drawingOpen is how many are not.
@@ -286,6 +287,9 @@ func (m *markdownStream) processLine(line string) error {
 	if !m.inCode && !m.progActive {
 		if done, err := m.mathLine(line); done {
 			return err
+		}
+		if m.drawsWithBlanks(line) {
+			return m.emitDrawn(line)
 		}
 	}
 	if err := m.renderLine(line); err != nil {
