@@ -129,7 +129,7 @@ func retryNotice(activity *ui.Activity, streams *turnStreams) llm.RetryNoticeFun
 		activity.Thinking(0) // the status line went when the answer began
 		activity.AskAgain(ui.AskAgain{
 			Why: retryReason(next.Err), Attempt: next.Attempt, Most: next.Most, In: next.Delay, Left: next.Left,
-			Help: "esc to stop · /model for another",
+			Help: ui.WaitHelp,
 		})
 	}
 }

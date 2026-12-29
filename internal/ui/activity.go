@@ -825,8 +825,13 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	now, cols := a.now(), a.cols()
 	line, rows = a.statusLineLocked(now, cols)
+	var more []string
 	if w := a.againLocked(); w != nil {
-		more := w.rows(now, cols, a.r.styles.Dim)
+		more = w.rows(now, cols, a.r.styles.Dim)
+	} else if a.silentLocked(now) > 0 {
+		more = waitRows(WaitHelp, cols, a.r.styles.Dim)
+	}
+	if len(more) > 0 {
 		line, rows = line+"\r\n"+strings.Join(more, "\r\n"), rows+len(more)
 	}
 	return a.blockRowsLocked(cols, rows, now), line, rows
@@ -856,9 +861,11 @@ func (a *Activity) spinnerLineLocked(now time.Time, textCols int) (line string, 
 	frames := []rune(spinnerFrames)
 	head := string(frames[a.frame%len(frames)]) + " " + a.zoneTextLocked(now)
 	// Where there is no room for all of it, what is going on comes before for how long.
-	plain := ""
-	for _, progress := range []string{"  " + a.progressLocked(now), "  " + formatElapsed(now.Sub(a.turnStart)), ""} {
-		if plain = TermSafe(head + progress); uniseg.StringWidth(plain) <= textCols {
+	progress := a.progressLocked(now)
+	plain := TermSafe(head)
+	for n := len(progress); n > 0; n-- {
+		if with := TermSafe(head + "  " + strings.Join(progress[:n], " · ")); uniseg.StringWidth(with) <= textCols {
+			plain = with
 			break
 		}
 	}
@@ -889,8 +896,8 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 	if w := a.againLocked(); w != nil {
 		return w.line(now)
 	}
-	if quiet := a.quietLocked(now); a.detail == "" && a.phase == phaseThinking && quiet > 0 {
-		return "no word from the provider for " + formatElapsed(quiet) + " · /model for another"
+	if quiet := a.silentLocked(now); quiet > 0 {
+		return "no word from the provider for " + formatElapsed(quiet)
 	}
 	return cmp.Or(a.detail, "Thinking…")
 }
@@ -905,6 +912,14 @@ func (a *Activity) quietLocked(now time.Time) time.Duration {
 		return quiet
 	}
 	return 0
+}
+
+// silentLocked is quietLocked while the status line has nothing else to tell.
+func (a *Activity) silentLocked(now time.Time) time.Duration {
+	if a.detail != "" || a.phase != phaseThinking {
+		return 0
+	}
+	return a.quietLocked(now)
 }
 
 // Heard notes that something of the answer has come, a thought included.
@@ -942,16 +957,18 @@ func (a *Activity) runningTextLocked(tools int, now time.Time) string {
 }
 
 // progressLocked is the dim part of the line: time since the turn began, the
-// step and the tools finished so far.
-func (a *Activity) progressLocked(now time.Time) string {
-	progress := formatElapsed(now.Sub(a.turnStart))
+// step and the tools finished so far. A line about a silent provider has a time already.
+func (a *Activity) progressLocked(now time.Time) (parts []string) {
+	if a.silentLocked(now) == 0 {
+		parts = append(parts, formatElapsed(now.Sub(a.turnStart)))
+	}
 	if a.step > 1 {
-		progress += fmt.Sprintf(" · step %d", a.step)
+		parts = append(parts, fmt.Sprintf("step %d", a.step))
 	}
 	if a.toolsDone > 0 {
-		progress += fmt.Sprintf(" · %d %s done", a.toolsDone, plural(a.toolsDone, "tool", "tools"))
+		parts = append(parts, fmt.Sprintf("%d %s done", a.toolsDone, plural(a.toolsDone, "tool", "tools")))
 	}
-	return progress
+	return parts
 }
 
 // besidePetLine lays the pet's rows out at the right of cols columns, with

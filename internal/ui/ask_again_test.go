@@ -18,7 +18,7 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 		a.Thinking(1)
 		a.AskAgain(AskAgain{
 			Why: "the provider has a fault (HTTP 500)", Attempt: 9, Most: 10,
-			In: 27*time.Second + 100*time.Millisecond, Left: 124 * time.Second, Help: "esc to stop · /model for another",
+			In: 27*time.Second + 100*time.Millisecond, Left: 124 * time.Second, Help: WaitHelp,
 		})
 		shown := func() string {
 			_, line, rows := a.zoneLocked()
@@ -37,7 +37,7 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 			later time.Duration
 			want  []string
 		}{
-			{0, []string{"the provider has a fault (HTTP 500) · try 9 of 10 in 28s", "gives up in about 2 minutes", "esc to stop", "/model for another"}},
+			{0, []string{"the provider has a fault (HTTP 500) · try 9 of 10 in 28s", "gives up in about 2 minutes", "esc to stop", "/model to choose another model"}},
 			{20 * time.Second, []string{"try 9 of 10 in 8s", "gives up in about 2 minutes"}},
 			{10 * time.Second, []string{"try 9 of 10 now", "gives up in about 2 minutes"}},
 			{50 * time.Second, []string{"gives up in less than a minute"}},

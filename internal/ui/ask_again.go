@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// WaitHelp is what the user can do while the provider does not answer.
+const WaitHelp = "esc to stop · /model to choose another model"
+
 // AskAgain is a request to the model that failed and is sent again.
 type AskAgain struct {
 	Why           string // what went wrong, in words
@@ -57,9 +60,14 @@ func (w *askAgain) line(now time.Time) string {
 
 // rows are when kode gives up and what helps, on as many rows of cols columns as it takes.
 func (w *askAgain) rows(now time.Time, cols int, dim func(string) string) []string {
-	var rows []string
-	for _, row := range wrapParts("gives up in "+roughly(w.end.Sub(now))+" · "+w.Help, max(8, cols-3)) {
-		rows = append(rows, "  "+dim(row))
+	return waitRows("gives up in "+roughly(w.end.Sub(now))+" · "+w.Help, cols, dim)
+}
+
+// waitRows are the rows under a status line about a wait.
+func waitRows(text string, cols int, dim func(string) string) []string {
+	rows := wrapParts(text, max(8, cols-3))
+	for i, row := range rows {
+		rows[i] = "  " + dim(row)
 	}
 	return rows
 }
