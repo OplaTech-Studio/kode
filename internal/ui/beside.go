@@ -57,6 +57,7 @@ func (r *Renderer) Answer(text string) {
 func (r *Renderer) markdown(w io.Writer, text string, budget *int) {
 	md := newMarkdownStream(w, r.styles, r.widthFn, r.links, budget)
 	md.onImageRows = r.rows.add
+	md.scr = r.screen()
 	_ = md.Write(TermSafe(text))
 	_ = md.Flush()
 }

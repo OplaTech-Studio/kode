@@ -330,7 +330,7 @@ func (r *repl) greet() {
 	if isTerminalWriter(r.stdout) {
 		pick := pickStartupMascot(r.mascot, r.styles)
 		banner.Mascot, banner.Art, banner.ArtWidth = pick.Mascot, pick.Art, pick.ArtWidth
-		banner.Width = r.termWidth()
+		banner.Width, banner.Height = r.termWidth(), r.termHeight()
 		// The color sprite greets for about a second; the prompt takes keys
 		// meanwhile.
 		banner.Intro = pick.Art != nil

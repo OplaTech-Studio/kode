@@ -177,6 +177,8 @@ type Screen struct {
 	// pinned above the input box while paused at a breakpoint or step.
 	debugPause DebugPauseState
 	goal       *GoalState
+	blocks     map[uint32]layBlock // those of the conversation, by their numbers
+	lastBlock  uint32
 	wipe       bool // the terminal may still show what no longer fits
 }
 
@@ -228,8 +230,7 @@ func (s *Screen) ClearConversation() bool {
 	}
 	defer s.onConversationLocked()()
 	s.syncSizeLocked()
-	s.vt = newVT(s.cols, s.rows, maxScreenLines)
-	s.vt.passthrough = s.passOnLocked
+	s.newConversationLocked()
 	s.live, s.follow, s.topAbs, s.newBlocks, s.lastTool, s.prev = 0, true, 0, 0, false, nil
 	s.sel = selection{}
 	s.forgetPlaces()
@@ -505,6 +506,12 @@ func (s *Screen) pinnedRowsLocked(avail int) []string {
 	return slices.Concat(debugRows, s.pinnedTodoRowsLocked(avail-len(goalRows)-len(debugRows)), goalRows)
 }
 
+func (s *Screen) newConversationLocked() {
+	s.blocks = map[uint32]layBlock{}
+	s.vt = newVT(s.cols, s.rows, maxScreenLines)
+	s.vt.passthrough, s.vt.blocks = s.passOnLocked, s.blocks
+}
+
 // enter switches to the alternate screen with mouse reporting and starts an
 // empty conversation view.
 func (s *Screen) enter() error {
@@ -526,8 +533,7 @@ func (s *Screen) enter() error {
 	s.banner = classicBanner{}
 	s.keepMargin(true)
 	s.cols, s.rows = s.size()
-	s.vt = newVT(s.cols, s.rows, maxScreenLines)
-	s.vt.passthrough = s.passOnLocked
+	s.newConversationLocked()
 	s.dock = newVT(s.cols, s.rows, maxDockLines)
 	s.forgetPlaces()
 	s.on, s.live, s.follow, s.newBlocks, s.lastTool, s.prev = true, 0, true, 0, false, nil
@@ -602,7 +608,7 @@ func (s *Screen) exitLocked() {
 			break
 		}
 	}
-	s.vt, s.dock, s.dockRows = nil, nil, 0
+	s.vt, s.dock, s.dockRows, s.blocks = nil, nil, 0, nil
 }
 
 // restore puts the terminal back after a panic: seq (an open prompt's mode

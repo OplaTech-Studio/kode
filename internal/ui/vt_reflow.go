@@ -45,13 +45,18 @@ type vtReflow struct {
 	curRow  int    // where the cursor lands
 	curCol  int
 	curWrap bool
-	mark    int // the row the caller asks about
-	newMark int // where that row lands
+	mark    int  // the row the caller asks about
+	newMark int  // where that row lands
+	soft    bool // of the line being cut: kode wrapped it, as hangs says
+	hangs   int
 }
 
 // refitLine cuts the logical line that starts at row i — that row and the rows
 // it autowrapped into — at the width, and returns the first row after it.
 func (r *vtReflow) refitLine(i, keep int) int {
+	if j := r.refitBlock(i, keep); j > i {
+		return j
+	}
 	j := i + 1
 	for j < keep && r.t.lines[j].cont {
 		j++
@@ -124,6 +129,12 @@ func (r *vtReflow) copyRow(i int) {
 
 // recut cuts the logical line of rows [i, j) again at the width.
 func (r *vtReflow) recut(i, j int) {
+	first := r.t.lines[i]
+	r.soft, r.hangs = first.soft, first.hang
+	if r.soft {
+		r.w = max(1, r.t.width-1) // the last column stays free, as in what kode wraps
+		defer func() { r.w = r.t.width }()
+	}
 	curOff, markOff, art := r.gather(i, j)
 	// Blanks at the end of the line would only wrap into empty rows.
 	n := len(r.buf)
@@ -167,31 +178,58 @@ func (r *vtReflow) gather(i, j int) (curOff, markOff int, art uint8) {
 // maxHang bounds the blanks before the rows after the first of a line.
 const maxHang = 40
 
-// hang is how many blanks the rows after the first of a line begin with, so that they
-// stand under its text: as many as are before that, with the mark of an answer, a list
-// or a prompt.
-func (r *vtReflow) hang() int {
+// hang is what the rows after the first of a line begin with, so that they stand
+// under its text: a blank for each cell before that, the mark of an answer, a list or
+// a prompt included, and the bar of a quote again.
+func (r *vtReflow) hang() []cell {
 	n := 0
+	if r.soft && r.hangs > 0 && r.hangs < len(r.buf) && r.hangs <= r.w/2 {
+		return r.lead(r.hangs)
+	}
 	blanks := func() {
 		for n < len(r.buf) && r.buf[n].ch == " " {
 			n++
 		}
 	}
 	blanks()
-	if n+1 < len(r.buf) && r.buf[n+1].ch == " " && slices.Contains([]string{"\u23fa", "\u2022", "-", "*", ">", "!", "\u2514"}, r.buf[n].ch) {
-		n++
+	mark := markerCells(r.buf[n:])
+	if n < len(r.buf) && r.buf[n].ch == quoteBar {
+		mark = 1
+	}
+	if mark > 0 && n+mark < len(r.buf) && r.buf[n+mark].ch == " " {
+		n += mark
 		blanks()
 	}
 	if n > min(maxHang, r.w/3) || n == len(r.buf) {
-		return 0
+		return nil
 	}
-	return n
+	return r.lead(n)
+}
+
+// lead is what stands for the first n cells of the line in its other rows.
+func (r *vtReflow) lead(n int) []cell {
+	blank := blankCell
+	if len(r.buf) > 0 {
+		blank.st.bg = r.buf[0].st.bg // a prompt is shaded as a whole
+	}
+	out := slices.Repeat([]cell{blank}, n)
+	for i, c := range r.buf[:n] {
+		if c.ch == quoteBar {
+			out[i] = c
+		}
+	}
+	return out
 }
 
 // breakAt is how many cells of a full row stay in it: up to its last blank, for the word
-// after that goes to the next row, or all when the row is hardly more than that word.
-func (r *vtReflow) breakAt(row []cell) int {
-	for n := len(row); n > max(1, r.w/2); n-- {
+// after that goes to the next row, or all when the row is hardly more than that word. The
+// first pad cells are not of the text.
+func (r *vtReflow) breakAt(row []cell, pad int) int {
+	least := max(1, r.w/2)
+	if r.soft {
+		least = pad + 1
+	}
+	for n := len(row); n > least; n-- {
 		if row[n-1].ch == " " {
 			return n
 		}
@@ -202,12 +240,9 @@ func (r *vtReflow) breakAt(row []cell) int {
 // cut splits the gathered cells into rows of the width, between words where it can,
 // noting where the cursor and the marked row land.
 func (r *vtReflow) cut(curOff, markOff int, art uint8) {
-	first, hang := len(r.out), r.hang()
+	first, before := len(r.out), r.hang()
+	hang := len(before)
 	var row []cell
-	blank := blankCell
-	if len(r.buf) > 0 {
-		blank.st.bg = r.buf[0].st.bg // a prompt is shaded as a whole
-	}
 	pad, cur, mark := 0, -1, -1 // of the row; the cursor and the mark by their columns in it
 	end := func(keep, next int) {
 		if cur >= 0 && cur < keep {
@@ -217,21 +252,21 @@ func (r *vtReflow) cut(curOff, markOff int, art uint8) {
 			r.newMark, mark = len(r.out), -1
 		}
 		rest := slices.Clone(row[min(keep, len(row)):])
-		r.out = append(r.out, vtLine{cells: row[:min(keep, len(row)):min(keep, len(row))], cont: len(r.out) > first, pad: pad, art: art})
+		r.out = append(r.out, vtLine{cells: row[:min(keep, len(row)):min(keep, len(row))], cont: len(r.out) > first, pad: pad, art: art, soft: r.soft, hang: r.hangs})
 		if cur >= 0 {
 			cur += next - keep
 		}
 		if mark >= 0 {
 			mark += next - keep
 		}
-		row, pad = append(slices.Repeat([]cell{blank}, next), rest...), next
+		row, pad = append(slices.Clone(before[:next]), rest...), next
 	}
 	for k, c := range r.buf {
 		if c.w != 0 && len(row)+int(c.w) > r.w && len(row) > pad {
 			if c.ch == " " {
 				end(len(row), max(0, hang-1)) // the blank is one of those before the next word
 			} else {
-				end(r.breakAt(row), hang)
+				end(r.breakAt(row, pad), hang)
 			}
 		}
 		if k == curOff {
@@ -269,7 +304,7 @@ func (r *vtReflow) placeLineEnd(col, curOff, markOff int) {
 // cursorAt puts the cursor at column col, wrapped when it is past the last one.
 func (r *vtReflow) cursorAt(col int) {
 	r.curCol, r.curWrap = col, false
-	if r.curCol >= r.w {
-		r.curCol, r.curWrap = r.w-1, true
+	if r.curCol >= r.t.width {
+		r.curCol, r.curWrap = r.t.width-1, true
 	}
 }

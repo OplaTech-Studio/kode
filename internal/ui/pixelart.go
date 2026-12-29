@@ -242,6 +242,10 @@ const inputBoxRows = 4
 // prompt needs every column.
 const petMinCols = 60
 
+// petMinRows is the shortest terminal that still shows it: below it the
+// conversation needs every row.
+const petMinRows = 15
+
 // Pet timing. The blink and typing pace follow the design's reference GIF.
 const (
 	petBlinkEvery   = 4 * time.Second
@@ -394,16 +398,25 @@ func (p *Pet) frameName() string {
 	return "idle"
 }
 
-// shownFrame is the frame to draw, "" while a row of the welcome banner's
-// mascot may be on screen.
+// shownFrame is the frame to draw, "" in a short terminal and while a row of the
+// welcome banner's mascot may be on screen.
 func (p *Pet) shownFrame() string {
 	p.mu.Lock()
 	screen := p.screen
 	p.mu.Unlock()
-	if screen.bannerInView() {
+	if screen.isShort() || screen.bannerInView() {
 		return ""
 	}
 	return p.frameName()
+}
+
+// isShort reports whether the terminal is too short for the pet.
+func (s *Screen) isShort() bool {
+	if s == nil {
+		return false
+	}
+	_, rows, err := s.tty.Size()
+	return err == nil && rows > 0 && rows < petMinRows
 }
 
 // visibleRows returns the frame to draw above the prompt or beside the

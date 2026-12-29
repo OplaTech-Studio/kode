@@ -309,14 +309,24 @@ func (s *editSession) drawSubmittedLocked(frame *bytes.Buffer, width, prefix int
 	leadW := uniseg.StringWidth(lead)
 	cont := strings.Repeat(" ", leadW)
 	// One shaded space pads each side of a row.
-	rows := wrapWords(strings.Join(s.clusters, ""), max(10, width-leadW-2))
+	text := strings.Join(s.clusters, "")
+	rows := wrapWords(text, max(10, width-leadW-2))
+	marks := make([]string, len(rows))
+	if s.editor.screen.Active() {
+		marks = wrapMarks(TermSafe(text), rows)
+	}
 	for i, ln := range rows {
 		prefix := lead
 		if i > 0 {
 			frame.WriteString("\r\n")
 			prefix = cont
 		}
-		frame.WriteString(s.editor.styles.UserPrompt(" " + prefix + expandTabs(ln) + " "))
+		row := expandTabs(ln) + " "
+		if prefix = " " + prefix; marks[i] != "" {
+			frame.WriteString(s.editor.styles.UserPrompt(prefix) + marks[i])
+			prefix = ""
+		}
+		frame.WriteString(s.editor.styles.UserPrompt(prefix + row))
 	}
 	s.renderedCursorRow = len(rows) - 1
 	s.frameRows = len(rows)

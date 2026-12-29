@@ -74,6 +74,7 @@ func (t *wordTokens) addSpace(link string) {
 // every later one the continuation limit.
 type lineWrap struct {
 	lines [][]styledSpan
+	cut   []bool // which lines begin within a word; one more than there are lines
 	cur   []styledSpan
 	width int
 	limit int
@@ -88,7 +89,7 @@ func (w *lineWrap) push() {
 			w.cur = w.cur[:n-1]
 		}
 	}
-	w.lines = append(w.lines, w.cur)
+	w.lines, w.cut = append(w.lines, w.cur), append(w.cut, false)
 	w.cur = nil
 	w.width = 0
 	w.limit = w.cont
@@ -152,6 +153,7 @@ func (w *lineWrap) hardWrap(tok styledWord) {
 				w.append(styledSpan{text: part.text[segStart:from], style: part.style, link: part.link})
 				segStart = from
 				w.push()
+				w.cut[len(w.cut)-1] = true
 			}
 			w.width += width
 		}
@@ -162,6 +164,12 @@ func (w *lineWrap) hardWrap(tok styledWord) {
 // wrapStyledWords wraps styled spans at whitespace boundaries to fit firstMax / contMax
 // terminal columns without splitting normal words mid-word.
 func wrapStyledWords(spans []styledSpan, firstMax, contMax int) [][]styledSpan {
+	lines, _ := wrapStyledLines(spans, firstMax, contMax)
+	return lines
+}
+
+// wrapStyledLines is wrapStyledWords that also tells which lines begin within a word.
+func wrapStyledLines(spans []styledSpan, firstMax, contMax int) (lines [][]styledSpan, cut []bool) {
 	var tokens wordTokens
 	for _, sp := range spans {
 		tokens.addSpan(sp)
@@ -169,17 +177,17 @@ func wrapStyledWords(spans []styledSpan, firstMax, contMax int) [][]styledSpan {
 	tokens.flush()
 
 	if len(tokens.tokens) == 0 {
-		return [][]styledSpan{nil}
+		return [][]styledSpan{nil}, []bool{false}
 	}
 
-	w := lineWrap{limit: firstMax, cont: contMax}
+	w := lineWrap{limit: firstMax, cont: contMax, cut: []bool{false}}
 	for _, tok := range tokens.tokens {
 		w.place(tok)
 	}
 	if len(w.cur) > 0 || len(w.lines) == 0 {
 		w.push()
 	}
-	return w.lines
+	return w.lines, w.cut
 }
 
 // wrapCodeSpans wraps pre-highlighted code spans to maxCols columns, after
@@ -239,13 +247,22 @@ func wrapCodeSpans(spans []styledSpan, maxCols int) [][]styledSpan {
 // is. A continuation row starts under the line's text (see hangingIndent). A
 // word, such as a path or URL, is broken only when it alone is wider than a row.
 func WrapPlainWords(text string, maxCols int) string {
+	return wrapPlainText(text, maxCols, func(string, int, []string) { /* the rows stay as they are */ })
+}
+
+// wrapPlainText is WrapPlainWords that shows each the rows that a line was wrapped into,
+// those after the first indented by hang.
+func wrapPlainText(text string, maxCols int, each func(line string, hang int, rows []string)) string {
 	if maxCols <= 0 {
 		maxCols = defaultTermWidth
 	}
 	maxCols = max(8, maxCols)
 	var out []string
 	for _, line := range strings.Split(TermSafe(text), "\n") {
-		out = append(out, wrapPlainLine(line, maxCols, hangingIndent(line, maxCols))...)
+		hang := hangingIndent(line, maxCols)
+		rows := wrapPlainLine(line, maxCols, hang)
+		each(line, hang, rows)
+		out = append(out, rows...)
 	}
 	return strings.Join(out, "\n")
 }

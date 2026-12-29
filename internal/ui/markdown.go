@@ -120,7 +120,9 @@ type markdownStream struct {
 	// links is nil when hyperlinks and inline images are off. pendingImgs
 	// are the local images of the line being printed, drawn below it;
 	// imgBudget is the image data the stream may still draw.
-	links       *linker
+	links *linker
+	// scr, when set, keeps what is printed and lays it out again for another width.
+	scr         *Screen
 	pendingImgs []inlineImage
 	imgBudget   *int
 	// onImageRows, when set, learns the rows a drawn image takes beyond its
@@ -159,6 +161,8 @@ type markdownStream struct {
 	progLayout inlineLayout
 	progOff    int
 	progRetry  int
+	progCut    bool // the row printed last ends within a word
+	progWidth  int  // what the first of its rows was cut for
 }
 
 // newMarkdownStream renders to out. Streams sharing imgBudget share its image
@@ -420,7 +424,7 @@ func (m *markdownStream) emitInline(lay inlineLayout, text string, first, plain 
 	if first {
 		return m.emitWrappedSpans(spans, lay.first, lay.firstW, lay.cont, lay.contW)
 	}
-	return m.emitWrappedSpans(spans, lay.cont, lay.contW, lay.cont, lay.contW)
+	return m.emitMarkedSpans(goesOn(m.progCut), spans, lay.cont, lay.contW, lay.cont, lay.contW)
 }
 
 // progress prints the full rows of the unfinished last line when it is a
@@ -469,6 +473,7 @@ func (m *markdownStream) progressLine(line string) error {
 			m.progRetry = len(line) + rowW
 			return nil
 		}
+		mark := lineMark
 		if !m.progActive {
 			if err := m.flushPendingTable(); err != nil {
 				return err
@@ -476,15 +481,18 @@ func (m *markdownStream) progressLine(line string) error {
 			if err := m.beginBlock(lay.kind); err != nil {
 				return err
 			}
-			m.progActive, m.progLayout = true, lay
+			m.progActive, m.progLayout, m.progWidth = true, lay, avail
+		} else {
+			mark = goesOn(m.progCut)
 		}
+		m.progCut = cut == next
 		spans := m.inline(seg[:cut])
 		if lay.style != 0 {
 			for i := range spans {
 				spans[i].style |= lay.style
 			}
 		}
-		if err := m.emitWrappedSpans(spans, pfx, pfxW, lay.cont, lay.contW); err != nil {
+		if err := m.emitMarkedSpans(mark, spans, pfx, pfxW, lay.cont, lay.contW); err != nil {
 			return err
 		}
 		start += next
@@ -520,10 +528,15 @@ func (m *markdownStream) finishProgressLine(line string) error {
 		rest = strings.TrimSpace(line[m.progOff:])
 	}
 	m.progActive, m.progLayout, m.progOff = false, inlineLayout{}, 0
-	if rest == "" {
-		return nil
+	if rest != "" {
+		if err := m.emitInline(lay, rest, false, len(rest) > maxMarkdownLineBytes); err != nil {
+			return err
+		}
 	}
-	return m.emitInline(lay, rest, false, len(rest) > maxMarkdownLineBytes)
+	if m.scr != nil && m.progWidth != m.innerWidth() {
+		m.scr.relay() // its rows are cut for two widths
+	}
+	return nil
 }
 
 // cutRow picks the end of the next row of seg (which starts with a non-space)
@@ -758,19 +771,27 @@ func (m *markdownStream) flushDrawing() error {
 	m.drawing, m.drawingOpen = nil, 0
 	if m.codeLang == chartLang {
 		if c, err := parseChart(lines); err == nil {
-			return m.drawChart(c)
+			return m.emitPlot(func(m *markdownStream) error { return m.drawChart(c) })
 		}
 	}
 	if m.codeLang == mermaidLang {
-		if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
-			return m.emitRows(rows)
-		}
+		return m.emitBlock(func(m *markdownStream) error {
+			if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
+				return m.emitRows(rows)
+			}
+			return m.emitDrawing(lines)
+		})
 	}
 	if m.codeLang == plotLang && m.plots() {
 		if p, err := parsePlot(lines); err == nil {
-			return m.drawPlot(p)
+			return m.emitPlot(func(m *markdownStream) error { return m.drawPlot(p) })
 		}
 	}
+	return m.emitDrawing(lines)
+}
+
+// emitDrawing prints a drawing of the model itself, its boxes made straight.
+func (m *markdownStream) emitDrawing(lines []string) error {
 	for _, line := range straighten(lines) {
 		if err := m.emitCodeLine(line); err != nil {
 			return err
@@ -806,10 +827,12 @@ func (m *markdownStream) emitCodeLine(expanded string) error {
 	const least = 8 // columns of code in a row
 	indent := min(m.codeIndent, max(0, m.innerWidth()-least))
 	pad := strings.Repeat(" ", indent)
+	mark := lineMark
 	for _, row := range wrapCodeSpans(spans, max(least, m.innerWidth()-indent)) {
-		if err := m.emitCodeRow(pad + m.renderSpans(row)); err != nil {
+		if err := m.emitCodeRow(pad + m.keptMark(mark) + m.renderSpans(row)); err != nil {
 			return err
 		}
+		mark = goesOn(!strings.HasSuffix(row[len(row)-1].text, " "))
 	}
 	return nil
 }
@@ -828,17 +851,22 @@ func (m *markdownStream) emitCodeRow(row string) error {
 // emitWrappedSpans prints spans word-wrapped; no spans, as for a line that
 // holds only a drawn image, print no row.
 func (m *markdownStream) emitWrappedSpans(spans []styledSpan, firstPrefix string, firstW int, contPrefix string, contW int) error {
+	return m.emitMarkedSpans(lineMark, spans, firstPrefix, firstW, contPrefix, contW)
+}
+
+// emitMarkedSpans is emitWrappedSpans whose first row has mark before its text.
+func (m *markdownStream) emitMarkedSpans(mark string, spans []styledSpan, firstPrefix string, firstW int, contPrefix string, contW int) error {
 	if len(spans) == 0 {
 		return nil
 	}
 	maxW := m.innerWidth()
-	lines := wrapStyledWords(spans, max(8, maxW-firstW), max(8, maxW-contW))
+	lines, cut := wrapStyledLines(spans, max(8, maxW-firstW), max(8, maxW-contW))
 	for i, row := range lines {
-		pfx := contPrefix
-		if i == 0 {
-			pfx = firstPrefix
+		pfx := firstPrefix
+		if i > 0 {
+			pfx, mark = contPrefix, goesOn(cut[i])
 		}
-		if err := m.emitPrefixed(pfx + m.renderSpans(row)); err != nil {
+		if err := m.emitPrefixed(pfx + m.keptMark(mark) + m.renderSpans(row)); err != nil {
 			return err
 		}
 	}

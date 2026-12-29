@@ -1,0 +1,108 @@
+package ui
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
+)
+
+const relayAnswer = `Một đoạn văn dài mà cửa sổ hẹp phải bẻ thành nhiều dòng, rồi cửa sổ rộng lại phải nối các dòng đó lại như cũ, không để dòng nào cụt.
+
+1. Mục đầu tiên cũng dài hơn một dòng của cửa sổ hẹp, nên phần sau của nó đứng thẳng dưới chữ đầu tiên của mục.
+
+> A quote that is longer than one row of the narrow window keeps its bar in front of every row it takes.
+
+See https://example.com/a/very/long/address/that/no/narrow/window/has/room/for/in/one/row.html for more.
+
+| Cách | Thời gian | Ghi chú của người viết bảng này |
+|---|---:|---|
+| dùng cache cho mọi lần đọc | 2 s | cần thêm bộ nhớ trên máy chủ và một cách để xóa |
+| chia nhỏ | 5 s | dễ hiểu |
+`
+
+// relayRig is a Screen with a Renderer that prints an answer in it.
+type relayRig struct {
+	t   *testing.T
+	tty *resizableTTY
+	s   *Screen
+	r   *Renderer
+}
+
+func newRelayRig(t *testing.T, cols, rows int) relayRig {
+	t.Helper()
+	styles := NewStyles(true)
+	tty := newResizableTTY(cols, rows)
+	s := NewScreen(io.Discard, tty, styles)
+	if err := s.enter(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.exit)
+	r := NewRenderer(s, styles)
+	r.SetInteractive(func() int { w, _, _ := tty.Size(); return w })
+	return relayRig{t: t, tty: tty, s: s, r: r}
+}
+
+// print prints all that a conversation holds, the answer in chunks of n bytes, and runs at once
+// the middle of it is there.
+func (g relayRig) print(n int, at func()) {
+	g.t.Helper()
+	g.r.Banner(BannerInfo{Version: "v1.2.3", CWD: "/work/a-project", Art: AxolotlWelcome(g.r.styles), ArtWidth: AxolotlWidth(), Width: g.r.cols()})
+	g.r.Info("a notice that is long enough to need more than one row in a window as narrow as the one here")
+	out := g.r.BeginStream()
+	for i := 0; i < len(relayAnswer); i += n {
+		if i <= len(relayAnswer)/12 && len(relayAnswer)/12 < i+n {
+			at()
+		}
+		if err := out.WriteText(relayAnswer[i:min(len(relayAnswer), i+n)]); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	if err := out.Finish(); err != nil {
+		g.t.Fatal(err)
+	}
+	g.r.TurnFooter(llm.UsageSummary{InputTokens: 1200, OutputTokens: 80, TotalCostUSD: 0.0001, HasCostUSD: true}, 1500_000_000, 1)
+}
+
+// rows are all rows of the conversation.
+func (g relayRig) rows() []string {
+	g.s.mu.Lock()
+	defer g.s.mu.Unlock()
+	g.s.syncSizeLocked()
+	out := make([]string, len(g.s.vt.lines))
+	for i := range out {
+		var b strings.Builder
+		for _, c := range g.s.vt.appendCells(nil, i) {
+			b.WriteString(c.ch)
+		}
+		out[i] = strings.TrimRight(b.String(), " ")
+	}
+	return out
+}
+
+// However often the window changes, before, after or while something is printed, the
+// conversation looks as if it had been printed in the window as it is.
+func TestTheConversationIsLaidOutForTheWindowAsItIs(t *testing.T) {
+	t.Parallel()
+	fresh := map[int]string{}
+	for _, cols := range []int{36, 60, 100} {
+		g := newRelayRig(t, cols, 40)
+		g.print(7, func() {})
+		fresh[cols] = strings.Join(g.rows(), "\n")
+	}
+	for _, tc := range []struct{ printed, meanwhile, then int }{
+		{100, 100, 60}, {60, 60, 100}, {60, 60, 36}, {36, 36, 100}, {100, 60, 100}, {60, 100, 60}, {36, 100, 60}, {100, 36, 36},
+	} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			t.Parallel()
+			g := newRelayRig(t, tc.printed, 40)
+			g.print(7, func() { g.tty.resize(tc.meanwhile, 40); g.rows() })
+			g.tty.resize(tc.then, 40)
+			if got := strings.Join(g.rows(), "\n"); got != fresh[tc.then] {
+				t.Errorf("printed at %d, then %d, now %d columns:\n%s\nwant\n%s", tc.printed, tc.meanwhile, tc.then, got, fresh[tc.then])
+			}
+		})
+	}
+}

@@ -13,20 +13,28 @@ type page struct {
 	lastTool  bool
 }
 
-// resize lays the page out for the terminal's size; a new width reflows it.
+// resize lays the page out for the terminal's size. A new width cuts its lines
+// anew; a new height alone only draws the blocks again, as one may fit it.
 func (p *page) resize(cols, rows int) {
 	t := p.vt
-	t.height = rows
-	if t.width == cols {
+	if t.width == cols && (t.height == rows || len(t.blocks) == 0) {
+		t.height = rows
 		return
 	}
-	t.width = cols
+	t.width, t.height = cols, rows
+	p.lay()
+}
+
+// lay cuts the lines of the page for its width and draws its blocks.
+func (p *page) lay() {
+	t := p.vt
+	t.dropBlocks()
 	mark := p.topAbs - t.dropped
 	top := t.reflow(len(t.lines)-min(p.live, len(t.lines)), mark)
 	if !p.follow {
 		p.topAbs = top + t.dropped
 	}
-	t.col = min(t.col, cols-1)
+	t.col = min(t.col, t.width-1)
 }
 
 // showPage puts text, which may have grown since the last call, in the place

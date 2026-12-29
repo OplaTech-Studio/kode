@@ -185,6 +185,9 @@ type BannerInfo struct {
 	// Width is the terminal width in columns, used to fit the welcome box;
 	// 0 means unknown and 80 is assumed.
 	Width int
+	// Height is the terminal height in rows, 0 when unknown: a short window has a
+	// box that fits it.
+	Height int
 	// Intro plays the color sprite's short greeting, about a second, when
 	// the output is a terminal Screen, then keeps its idle frame.
 	Intro bool
@@ -215,102 +218,6 @@ func (r *Renderer) Banner(b BannerInfo) {
 		tagline = ""
 	}
 	r.welcomeBox(b, tagline, tagline == "")
-}
-
-// welcomeArtCol is the column the mascot starts at in the welcome box: after
-// "│ ".
-const welcomeArtCol = 2
-
-const (
-	welcomeTextMax = 60 // widest the text column grows, so the box stays compact
-	welcomeTextMin = 24 // narrower than this and the sprite is dropped
-	welcomeGap     = 3
-)
-
-// welcomeBox draws the startup banner as a rounded box: the mascot on the
-// left, the session info on the right. It fits the terminal: long values end in
-// "…", and a terminal too narrow for both columns keeps only the text.
-func (r *Renderer) welcomeBox(b BannerInfo, tagline string, textMascot bool) {
-	cols := b.Width
-	if cols <= 0 {
-		cols = defaultTermWidth
-	}
-	type textLine struct {
-		text  string
-		bold  bool
-		isCWD bool
-	}
-	cwdHome := ShortenPath(b.CWD, b.HomeDir, 0)
-	texts := []textLine{{"kode " + b.Version, true, false}}
-	if tagline != "" {
-		texts = append(texts, textLine{tagline, false, false})
-	}
-	texts = append(texts, []textLine{
-		{"", false, false},
-		{"cwd: " + cwdHome, false, true},
-		{"", false, false},
-		// A pointer to help, not a second fake prompt above the real one.
-		{"/help for commands · ? for shortcuts", false, false},
-	}...)
-
-	inner := cols - 1 - 4 // keep the last column free; "│ " and " │" take 4
-	art, artW, gap := b.Art, b.ArtWidth, welcomeGap
-	textW := inner - artW - gap
-	if textW < welcomeTextMin {
-		art, artW, gap, textW = nil, 0, 0, inner
-	}
-	natural := 0
-	for _, t := range texts {
-		natural = max(natural, uniseg.StringWidth(TermSafe(t.text)))
-	}
-	textW = max(1, min(textW, welcomeTextMax, natural))
-	if sw := AxolotlWidth(); textMascot && art != nil && sw > 0 && inner-sw-gap >= welcomeTextMin {
-		// As wide as the box around the color sprite, so it keeps its width
-		// with colors off; the text column takes the difference.
-		textW = max(textW, min(inner-sw-gap, welcomeTextMax, natural)+sw-artW)
-	}
-
-	contentW := artW + gap + textW
-	border := func(s string) string { return r.styles.Accent(s) }
-	var out strings.Builder
-	out.WriteString(border("╭"+strings.Repeat("─", contentW+2)+"╮") + "\n")
-	rows := max(len(art), len(texts)) + 2 // a blank row above and below
-	for i := range rows {
-		cell := strings.Repeat(" ", artW)
-		if j := i - 1; j >= 0 && j < len(art) {
-			cell = art[j]
-		}
-		text := ""
-		if j := i - 1; j >= 0 && j < len(texts) {
-			var fitted string
-			if texts[j].isCWD {
-				fitted = "cwd: " + ShortenPath(TermSafe(b.CWD), TermSafe(b.HomeDir), max(4, textW-len("cwd: ")))
-				fitted = ellipsize(fitted, textW)
-			} else {
-				fitted = ellipsize(TermSafe(texts[j].text), textW)
-			}
-			pad := strings.Repeat(" ", max(0, textW-uniseg.StringWidth(fitted)))
-			if texts[j].bold {
-				text = r.styles.Bold(fitted) + pad
-			} else {
-				text = r.styles.Dim(fitted) + pad
-			}
-		} else {
-			text = strings.Repeat(" ", textW)
-		}
-		out.WriteString(border("│") + " " + cell + strings.Repeat(" ", gap) + text + " " + border("│") + "\n")
-	}
-	out.WriteString(border("╰"+strings.Repeat("─", contentW+2)+"╯") + "\n")
-	_, _ = io.WriteString(r.out, out.String())
-	if len(art) > 0 {
-		// The cursor is under the bottom border; the last mascot row is
-		// rows+1-len(art) rows above it.
-		a := bannerArt{rows: len(art), below: rows + 1 - len(art), col: welcomeArtCol}
-		if b.Intro && !textMascot {
-			a.intro = axolotlIntro()
-		}
-		markBannerArt(r.rows.w, a)
-	}
 }
 
 // ellipsize shortens s to at most w columns, ending in "…" when it was cut.
@@ -466,7 +373,7 @@ func (r *Renderer) layoutPlain(safe string, width int) []string {
 		}
 	}
 	if r.interactive {
-		lines = strings.Split(WrapPlainWords(strings.Join(lines, "\n"), width), "\n")
+		lines = strings.Split(r.wrapPlain(strings.Join(lines, "\n"), width), "\n")
 	}
 	if !color {
 		return lines
@@ -484,7 +391,7 @@ func (r *Renderer) layoutPlain(safe string, width int) []string {
 			lines[i], inInfo = "  "+r.styles.Dim(ln[2:]), true
 		case inInfo && strings.HasPrefix(ln, "    "):
 			// A wrapped info line stays dim.
-			lines[i] = "    " + r.styles.Dim(ln[4:])
+			lines[i] = "    " + styledRow(ln[4:], r.styles.Dim)
 		default:
 			inInfo = false
 		}
@@ -518,7 +425,7 @@ func (r *Renderer) notice(text string, style func(string) string) string {
 	}
 	body := strings.Join(lines, "\n")
 	if r.interactive {
-		body = WrapPlainWords(body, r.cols()-1)
+		body = r.wrapPlain(body, r.cols()-1)
 	}
 	var b strings.Builder
 	for ln := range strings.Lines(body + "\n") {
@@ -527,8 +434,7 @@ func (r *Renderer) notice(text string, style func(string) string) string {
 			b.WriteString("\n")
 			continue
 		}
-		pad := leadingSpaces(ln)
-		b.WriteString(ln[:pad] + style(ln[pad:]) + "\n")
+		b.WriteString(styledRow(ln, style) + "\n")
 	}
 	return b.String()
 }
@@ -973,10 +879,16 @@ func (r *Renderer) transcriptPrompt(b *strings.Builder, marker, text string) {
 	}
 	width := max(8, r.cols()-1-len(first)-shade)
 	for i, ln := range strings.Split(TermSafe(text), "\n") {
-		for j, row := range wrapPlainLine(ln, width, 0) {
+		rows := wrapPlainLine(ln, width, 0)
+		marks := wrapMarks(ln, rows)
+		for j, row := range rows {
 			pfx := cont
 			if i == 0 && j == 0 {
 				pfx = first
+			}
+			if marks[j] != "" && r.screen() != nil {
+				b.WriteString(r.styles.UserPrompt(pfx) + marks[j] + r.styles.UserPrompt(row+strings.Repeat(" ", shade)) + "\n")
+				continue
 			}
 			if r.styles.NoColor() {
 				b.WriteString(strings.TrimRight(pfx+row, " ") + "\n")
@@ -1105,7 +1017,7 @@ func ContextPercent(usage llm.TokenUsage, contextWindow int) int {
 	return max(1, int(math.Round((float64(usage.InputTokens)/float64(contextWindow))*100.0)))
 }
 
-// TurnFooter prints in one line what a turn used, all its steps and sub-agents
+// TurnFooter prints, in one line where it fits, what a turn used, all its steps and sub-agents
 // together, how long it took, and how full the context window is.
 func (r *Renderer) TurnFooter(used llm.UsageSummary, took time.Duration, contextPercent int) {
 	parts := []string{
@@ -1122,7 +1034,13 @@ func (r *Renderer) TurnFooter(used llm.UsageSummary, took time.Duration, context
 	if contextPercent > 0 {
 		parts = append(parts, fmt.Sprintf("ctx %d%%", contextPercent))
 	}
-	_, _ = io.WriteString(r.out, r.styles.Dim("  "+strings.Join(parts, " · "))+"\n")
+	r.block(func(cols, _ int) string {
+		var b strings.Builder
+		for _, row := range packParts(max(1, cols-1-2), parts) {
+			b.WriteString("  " + r.styles.Dim(row) + "\n")
+		}
+		return b.String()
+	})
 }
 
 // BeginStream starts a stateful UTF-8 streaming session that safely reassembles
@@ -1148,6 +1066,7 @@ func (r *Renderer) BeginStream() *StreamSession {
 		}
 		s.md = newMarkdownStream(out, r.styles, r.widthFn, r.links, nil)
 		s.md.onImageRows = r.rows.add
+		s.md.scr, _ = r.rows.w.(*Screen)
 		s.thought.keep, s.folded = r.keepThought, r.folded
 	}
 	return s

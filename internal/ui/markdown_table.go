@@ -26,16 +26,16 @@ func (m *markdownStream) flushTable() error {
 	if err := m.beginBlock(blockTable); err != nil {
 		return err
 	}
-	td := m.newTableDrawing(headers, raw[2:])
-	avail := m.innerWidth()
-	if td.tooNarrow(avail) {
-		if err := m.emitTableRows(td.head, td.body); err != nil {
-			return err
+	err := m.emitBlock(func(m *markdownStream) error {
+		td := m.newTableDrawing(headers, raw[2:])
+		avail := m.innerWidth()
+		if td.tooNarrow(avail) {
+			return m.emitTableRows(td.head, td.body)
 		}
-		return m.drawImages()
-	}
-	td.fitColumns(avail)
-	if err := td.draw(); err != nil {
+		td.fitColumns(avail)
+		return td.draw()
+	})
+	if err != nil {
 		return err
 	}
 	return m.drawImages()

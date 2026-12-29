@@ -56,6 +56,8 @@ type vt struct {
 	text        []byte // printable bytes not yet placed
 	passthrough func(seq []byte)
 
+	blocks map[uint32]layBlock // those that can be drawn for another size
+
 	scratch []cell // a thawed row being rendered
 	enc     []byte // a row being frozen
 }
@@ -70,6 +72,12 @@ type vtLine struct {
 	cont bool
 	// pad is how many blanks a reflow put before what such a row has of the line.
 	pad int
+	// soft marks a row of a line that kode wrapped itself, short of the last column,
+	// and hang is how far in its rows after the first one begin.
+	soft bool
+	hang int
+	// block is the number of the block that the row belongs to, 0 for none.
+	block uint32
 	// art is 1 + the row of the welcome banner's mascot this row shows, 0
 	// for every other row. Writing over the row or erasing it clears it.
 	art uint8
@@ -402,12 +410,15 @@ func (t *vt) control(b byte) {
 }
 
 // cur returns the cursor row's cells, thawing the row when it was frozen.
-func (t *vt) cur() []cell {
-	l := &t.lines[t.row]
+func (t *vt) cur() []cell { return t.thaw(t.row) }
+
+// thaw returns the cells of row r, which it then holds as such.
+func (t *vt) thaw(r int) []cell {
+	l := &t.lines[r]
 	if l.frozen != "" {
 		l.cells = thawCells(make([]cell, 0, l.n), l.frozen)
 		l.frozen, l.n = "", 0
-		t.frozenTo = min(t.frozenTo, t.row)
+		t.frozenTo = min(t.frozenTo, r)
 	}
 	return l.cells
 }
@@ -559,7 +570,8 @@ func (t *vt) erase(mode int, screen bool) {
 			t.lines[t.row].cells = line[:t.col]
 		}
 		if t.col == 0 {
-			t.lines[t.row].cont, t.lines[t.row].pad, t.lines[t.row].art = false, 0, 0
+			l := &t.lines[t.row]
+			*l = vtLine{cells: l.cells}
 		}
 		if screen {
 			clear(t.lines[t.row+1:])
@@ -591,6 +603,10 @@ func (t *vt) erase(mode int, screen bool) {
 }
 
 func (t *vt) osc() {
+	if own, ok := bytes.CutPrefix(t.seq, []byte(ownOSC)); ok {
+		t.own(own)
+		return
+	}
 	// OSC 8 ; params ; URI
 	rest, ok := bytes.CutPrefix(t.seq, []byte("8;"))
 	if !ok {

@@ -521,13 +521,16 @@ func TestFullscreenPetFollowsTheBannerMascotInTheView(t *testing.T) {
 		}
 	}
 
-	// A narrower terminal reflows the banner; its mascot rows keep their tag.
-	tty.resize(50, 24)
-	s.jumpToBottom()
-	agree("narrow, bottom")
-	s.scrollToTop()
-	if !agree("narrow, top") {
-		t.Fatal("mascot lost after the reflow")
+	// The banner is drawn again in another width, with the mascot where that has
+	// room for it.
+	for width, want := range map[int]bool{70: true, 50: false} {
+		tty.resize(width, 24)
+		s.jumpToBottom()
+		agree("narrow, bottom")
+		s.scrollToTop()
+		if agree("narrow, top") != want {
+			t.Fatalf("%d columns: the mascot is in view: %v, want %v", width, !want, want)
+		}
 	}
 	tty.resize(80, 24)
 	s.jumpToBottom()
