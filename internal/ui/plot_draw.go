@@ -68,8 +68,12 @@ func (p *plot) draw(v plotView, w, h, smooth int) *image.RGBA {
 	c := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w*smooth, h*smooth)), size: p.size}
 	c.sinY, c.cosY = math.Sincos(v.yaw)
 	c.sinP, c.cosP = math.Sincos(v.pitch)
-	c.scale = float64(min(w*3/4, h)*smooth) / 3.35
 	c.pen = float64(h*smooth) / 560
+	// As large as there is room for at this height of the eye, however it is turned.
+	flat := math.Hypot(p.size.x, p.size.y)
+	tall := p.size.z*math.Abs(c.cosP) + flat*math.Abs(c.sinP)
+	numbers := max(c.widest(ticks(p.lo.x, p.hi.x)), c.widest(ticks(p.lo.y, p.hi.y)), c.widest(ticks(p.lo.z, p.hi.z)))
+	c.scale = min((float64(w*smooth)/2-38*c.pen-numbers)/flat, (float64(h*smooth)/2-45*c.pen)/tall)
 	c.frame(p)
 	shapes := p.shapes(c)
 	slices.SortStableFunc(shapes, func(a, b plotShape) int { return cmp.Compare(b.far, a.far) })
@@ -304,37 +308,76 @@ func (c *plotCanvas) frame(p *plot) {
 		x := p.unit(vec3{x: v}).x
 		thin(vec3{x, -1, wz}, vec3{x, 1, wz})
 		thin(vec3{x, wy, -1}, vec3{x, wy, 1})
-		c.label(vec3{x, -wy * 1.14, wz}, tickText(v, xs))
 	}
 	for _, v := range ys {
 		y := p.unit(vec3{y: v}).y
 		thin(vec3{-1, y, wz}, vec3{1, y, wz})
 		thin(vec3{wx, y, -1}, vec3{wx, y, 1})
-		c.label(vec3{-wx * 1.14, y, wz}, tickText(v, ys))
 	}
 	// The z axis stands on the edge that is at the left end of the picture.
 	zx, zy := wx, -wy
 	if c.spot(vec3{-wx, wy, 0}).x < c.spot(vec3{wx, -wy, 0}).x {
 		zx, zy = -wx, wy
 	}
-	left := c.spot(vec3{zx, zy, 0})
 	for _, v := range zs {
 		z := p.unit(vec3{z: v}).z
 		thin(vec3{-1, wy, z}, vec3{1, wy, z})
 		thin(vec3{wx, -1, z}, vec3{wx, 1, z})
-		at := c.spot(vec3{zx, zy, z})
-		if z*wz > 0.93 { // the end of another axis is there
-			continue
-		}
-		c.text(spot{x: at.x - 26*c.pen, y: at.y}, tickText(v, zs))
 	}
-	c.text(spot{x: left.x - 74*c.pen, y: left.y}, "z")
-	c.label(vec3{0, -wy * 1.36, wz}, "x")
-	c.label(vec3{-wx * 1.36, 0, wz}, "y")
+	c.edge("x", xs, func(v float64) vec3 { return vec3{p.unit(vec3{x: v}).x, -wy, wz} })
+	c.edge("y", ys, func(v float64) vec3 { return vec3{-wx, p.unit(vec3{y: v}).y, wz} })
+	// The end of another axis is where z ends at its floor.
+	c.edge("z", slices.DeleteFunc(zs, func(v float64) bool { return p.unit(vec3{z: v}).z*wz > 0.93 }), func(v float64) vec3 {
+		return vec3{zx, zy, p.unit(vec3{z: v}).z}
+	})
 	thick := func(a, b vec3) { c.line(c.spot(a), c.spot(b), 1.6*c.pen, plotInk) }
 	thick(vec3{-1, -wy, wz}, vec3{1, -wy, wz})
 	thick(vec3{-wx, -1, wz}, vec3{-wx, 1, wz})
 	thick(vec3{zx, zy, -1}, vec3{zx, zy, 1})
+}
+
+// edge writes the values beside the edge that at goes along, on the side away from the
+// middle of the box, and the name of the axis farther out. The distances are those of
+// the picture, so that nothing lies on another when the edge is seen from its side.
+func (c *plotCanvas) edge(name string, values []float64, at func(v float64) vec3) {
+	if len(values) == 0 {
+		return
+	}
+	a, b := c.spot(at(values[0])), c.spot(at(values[len(values)-1]))
+	middle, center := spot{x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}, c.spot(vec3{})
+	out := spot{x: a.y - b.y, y: b.x - a.x}
+	if long := math.Hypot(out.x, out.y); long > c.pen {
+		out.x, out.y = out.x/long, out.y/long
+	} else { // seen from its end
+		out = spot{y: 1}
+	}
+	if out.x*(middle.x-center.x)+out.y*(middle.y-center.y) < 0 {
+		out.x, out.y = -out.x, -out.y
+	}
+	beside := func(p spot, s string, far float64) spot {
+		far += math.Abs(out.x)*c.textWidth(s)/2 + math.Abs(out.y)*3*plotUnit*c.pen
+		return spot{x: p.x + out.x*far, y: p.y + out.y*far}
+	}
+	text := c.widest(values)
+	high := 6 * plotUnit * c.pen
+	apart := 6*c.pen + math.Abs(out.y)*text + math.Abs(out.x)*high
+	last := spot{x: math.Inf(-1)}
+	for _, v := range values {
+		s, p := tickText(v, values), c.spot(at(v))
+		if math.Hypot(p.x-last.x, p.y-last.y) >= apart {
+			c.text(beside(p, s, 9*c.pen), s)
+			last = p
+		}
+	}
+	c.text(beside(middle, name, 22*c.pen+math.Abs(out.x)*text+math.Abs(out.y)*high), name)
+}
+
+// widest is how wide the widest of values is as text.
+func (c *plotCanvas) widest(values []float64) (w float64) {
+	for _, v := range values {
+		w = max(w, c.textWidth(tickText(v, values)))
+	}
+	return w
 }
 
 // walls draws the outlines of the three walls.
@@ -360,8 +403,6 @@ func tickText(v float64, all []float64) string {
 	return strconv.FormatFloat(v, 'f', digits, 64)
 }
 
-func (c *plotCanvas) label(at vec3, s string) { c.text(c.spot(at), s) }
-
 // plotStrokes are the characters of the axes as lines on a field of 4 x 6,
 // each point a digit for x and one for y from the top.
 var plotStrokes = map[rune]string{
@@ -372,10 +413,15 @@ var plotStrokes = map[rune]string{
 	'x': "02 46|42 06", 'y': "02 24|42 24 16 06", 'z': "02 42 06 46",
 }
 
+// plotUnit is the side of that field's squares, in thin lines.
+const plotUnit = 2.1
+
+func (c *plotCanvas) textWidth(s string) float64 { return float64(len(s)*6-2) * plotUnit * c.pen }
+
 // text writes s with its middle at at.
 func (c *plotCanvas) text(at spot, s string) {
-	unit := 2.1 * c.pen
-	x := at.x - float64(len(s)*6-2)*unit/2
+	unit := plotUnit * c.pen
+	x := at.x - c.textWidth(s)/2
 	for _, ch := range s {
 		for _, stroke := range strings.Split(plotStrokes[ch], "|") {
 			points := strings.Fields(stroke)

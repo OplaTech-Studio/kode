@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"encoding/base64"
+	"image"
 	"image/png"
 	"math"
 	"regexp"
@@ -301,6 +302,36 @@ func TestFormulasAsTheyAreWritten(t *testing.T) {
 	for _, text := range []string{"", "x if", "x if x", "x ?", "x ? 1", "max(x", "clip(1, 2)", "sin()", "sin x", "x <", "!", "√", "foo", "sin^(x)"} {
 		if _, err := parseFormula(text, func(n string) bool { return n == "x" }); err == nil {
 			t.Errorf("%q was understood", text)
+		}
+	}
+}
+
+// Nothing of the picture is cut off, from wherever the plot is seen, and it is as large
+// as the picture lets it be.
+func TestThePlotFillsItsPictureFromEverySide(t *testing.T) {
+	t.Parallel()
+	p, err := parsePlot([]string{"z = 1000*(x^2 + y^2)", "x = -3..3", "y = -3..3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const w, h = 300, 210
+	for yaw := 0.0; yaw < 2*math.Pi; yaw += 0.3 {
+		for _, pitch := range []float64{-1.5, -0.8, -0.1, 0, 0.1, 0.5, 1.2, 1.5} {
+			img := p.draw(plotView{yaw: yaw, pitch: pitch}, w, h, 1)
+			drawn := image.Rectangle{Min: image.Pt(w, h)}
+			for y := range h {
+				for x := range w {
+					if img.RGBAAt(x, y).A > 0 {
+						drawn = drawn.Union(image.Rect(x, y, x+1, y+1))
+					}
+				}
+			}
+			if drawn.Min.X <= 0 || drawn.Min.Y <= 0 || drawn.Max.X >= w || drawn.Max.Y >= h {
+				t.Errorf("yaw %.1f, pitch %.1f: the picture is cut off at %v", yaw, pitch, drawn)
+			}
+			if drawn.Dx() < w*3/5 && drawn.Dy() < h*3/5 {
+				t.Errorf("yaw %.1f, pitch %.1f: only %v of the picture is used", yaw, pitch, drawn)
+			}
 		}
 	}
 }
