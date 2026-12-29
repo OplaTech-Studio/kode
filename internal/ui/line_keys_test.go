@@ -81,6 +81,17 @@ func TestUndoGoesBackByWords(t *testing.T) {
 	}
 }
 
+// The word that ends most programs in a terminal is no message for the model.
+func TestExitAloneLeaves(t *testing.T) {
+	t.Parallel()
+	for typed, want := range map[string]string{"exit": "/quit", " Quit ": "/quit", "exit the loop early": "exit the loop early", "!exit": "exit" /* for the shell */} {
+		ed := NewEditor(EditorOptions{In: strings.NewReader(typed + "\r"), Out: io.Discard, Terminal: screenTTY{80, 24}, Commands: func() []SlashItem { return []SlashItem{{Name: "quit"}} }})
+		if got, err := ed.ReadLine(context.Background(), "> "); err != nil || got != want {
+			t.Errorf("%q sends %q (%v), want %q", typed, got, err, want)
+		}
+	}
+}
+
 // Above the first line and below the last one is the history, and a line that is
 // wrapped has rows of its own.
 func TestUpLeavesTheTextAtItsFirstRow(t *testing.T) {

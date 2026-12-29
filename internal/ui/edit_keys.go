@@ -160,7 +160,7 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		// An empty main prompt ignores Enter instead of leaving a bare "> "
 		// row in the scrollback; transient prompts still accept an empty answer.
 		return false, "", nil
-	case s.acceptFileLocked(), !s.completeCommandLocked():
+	case s.acceptFileLocked(), s.leavesLocked(), !s.completeCommandLocked():
 		return false, "", nil
 	case s.background || s.opensPanelLocked():
 		if !s.atOnceLocked() {
@@ -170,6 +170,16 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		return false, "", nil
 	}
 	return true, s.submitLocked(), nil
+}
+
+// leavesLocked makes a command of the word that ends most programs in a terminal. It is
+// never the reason to keep the line in the box.
+func (s *editSession) leavesLocked() bool {
+	word := strings.ToLower(strings.TrimSpace(strings.Join(s.clusters, "")))
+	if _, ok := s.exactCommand("quit"); ok && !s.bash && (word == "exit" || word == "quit") {
+		s.setText("/quit", -1)
+	}
+	return false
 }
 
 // completeCommandLocked puts the highlighted command of an open "/" menu into the

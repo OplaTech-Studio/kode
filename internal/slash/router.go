@@ -646,7 +646,7 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 		}
 		return Result{
 			Handled: true,
-			Output:  fmt.Sprintf("unknown command /%s (/help lists them)", name),
+			Output:  r.unknownCommand(name),
 		}, nil
 	}
 

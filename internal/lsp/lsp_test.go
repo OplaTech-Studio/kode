@@ -1439,7 +1439,7 @@ func TestManagerRejectsTrojanWorkspaceBinaryAndDegradesGracefullyWhenMissing(t *
 		t.Fatalf("expected graceful skip without spawning trojan binary: diag=%q err=%v spawned=%v", diag1, err, spawned)
 	}
 	_, _, _ = mgr.PostEditDiagnostics(ctx, "other.go", "package main\n")
-	if len(hints) != 1 {
-		t.Fatalf("expected missing-LSP hint emitted once per language, got %d (%v)", len(hints), hints)
+	if len(hints) != 0 {
+		t.Fatalf("a language server that is not installed is news in the conversation: %v", hints)
 	}
 }

@@ -597,8 +597,8 @@ func (m *Manager) startServer(ctx context.Context, lang string) error {
 		for _, cand := range entry.candidates {
 			names = append(names, cand.Binary)
 		}
-		m.hintOnce("missing/"+lang, fmt.Sprintf("hint: no %s language server in PATH (%s); proceeding without LSP diagnostics",
-			lang, strings.Join(names, "/")))
+		// Said by /lsp and to a tool that asks for it, not in the conversation: most people
+		// have none, and to them it reads as if something were broken.
 		return &unavailableError{fmt.Sprintf("no language server installed in PATH for %s (expected one of: %s)",
 			lang, strings.Join(names, ", "))}
 	}
