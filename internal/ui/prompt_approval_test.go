@@ -481,7 +481,7 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 			keys: "1", want: true,
 			has: []string{
 				"Project MCP configuration · /tmp/repo", "folder:  /tmp/repo",
-				"sources: .mcp.json, .kode.yaml", "each server will still ask individually",
+				"sources: .mcp.json, .kode.yaml", "kode asks about each of them again before it connects",
 				"Trust this project folder to configure MCP servers?", "1. Yes", "2. No (esc)",
 			},
 		},
