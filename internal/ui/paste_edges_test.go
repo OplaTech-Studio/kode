@@ -138,4 +138,17 @@ func TestAnAnswerOfTheTerminalIsNoText(t *testing.T) {
 	if len(names) != 1 || names[0] != "kitty(0.26.5)" {
 		t.Errorf("names = %q", names)
 	}
+	// What was typed in one go after esc, or with Alt, loses no more than that key.
+	for in, want := range map[string]string{
+		"\x1bPlease fix the bug\r": "lease fix the bug", "\x1b]a\r": "a", "\x1b_name\r": "name", "\x1b^x\r": "x", "\x1bXy\r": "y", "\x1bP\r": "",
+	} {
+		ed := NewEditor(EditorOptions{In: strings.NewReader(in + "end\r"), Out: io.Discard, Terminal: screenTTY{80, 24}})
+		line, err := ed.ReadLine(t.Context(), "> ")
+		if want == "" {
+			want = "end" // an empty box ignores enter
+		}
+		if err != nil || line != want {
+			t.Errorf("%q gives %q (%v), want %q", in, line, err, want)
+		}
+	}
 }

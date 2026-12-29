@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,7 @@ type repl struct {
 	changes   *changesUI
 	loopCmd   *promptLoop
 	goal      *goalLoop
+	named     chan struct{} // closed once the terminal has said its name; nil when it was not asked
 	goOn      *goOn
 	rewind    *rewindUI
 	suggest   *suggester
@@ -131,11 +133,14 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		leave = r.opts.Background.leave
 	}
 	var onTerminal func(name string)
-	if config.TerminalSaysItsVersion() {
+	if r.screen != nil && config.TerminalSaysItsVersion() {
+		r.named = make(chan struct{})
+		said := sync.OnceFunc(func() { close(r.named) })
 		onTerminal = func(name string) {
 			if config.LacksImageCells(name) {
 				r.renderer.NoImagesInCells()
 			}
+			said()
 		}
 	}
 	return ui.NewEditor(ui.EditorOptions{
@@ -163,6 +168,18 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Commands:    func() []ui.SlashItem { return slashMenu(r.router.Load()) },
 		OnLeave:     leave,
 	})
+}
+
+// awaitTerminal waits a moment for the name of a terminal that was asked for it: pictures
+// in the conversation that is printed next depend on that.
+func (r *repl) awaitTerminal() {
+	if r.named == nil || !r.screen.Active() {
+		return
+	}
+	select {
+	case <-r.named:
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 func (r *repl) termWidth() int {
@@ -394,6 +411,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	startSource := "startup"
 	if strings.TrimSpace(r.opts.ResumeSession) != "" {
+		r.awaitTerminal()
 		if err := r.resumer.resumeAtStart(ctx, r.opts); err != nil || r.mover.moved {
 			return err
 		}

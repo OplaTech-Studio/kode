@@ -196,7 +196,7 @@ func (p *plot) ranges() string {
 		name   string
 		lo, hi float64
 	}{{"x", p.lo.x, p.hi.x}, {"y", p.lo.y, p.hi.y}, {"z", p.lo.z, p.hi.z}} {
-		_, _ = fmt.Fprintf(&b, " · %s %.3g to %.3g", axis.name, axis.lo, axis.hi)
+		_, _ = fmt.Fprintf(&b, " · %s %.6g to %.6g", axis.name, axis.lo, axis.hi)
 	}
 	return b.String()
 }

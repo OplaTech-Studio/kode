@@ -360,11 +360,11 @@ func TestAPlotOfHalfBlocksSaysItsRanges(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
 	m := newMarkdownStream(&b, NewStyles(false), func() int { return 80 }, nil, nil)
-	if err := errors.Join(m.Write("```plot3d\nx = -3..3\ny = 0..1\nz = 2*x + y\n```\n"), m.Flush()); err != nil {
+	if err := errors.Join(m.Write("```plot3d\nx = 1990..2025\ny = 0..1\nz = 2*x + y\n```\n"), m.Flush()); err != nil {
 		t.Fatal(err)
 	}
 	got := stripSGR(b.String())
-	if want := "z = 2*x + y · x -3 to 3 · y 0 to 1 · z -6 to 7"; !strings.Contains(got, want) {
+	if want := "z = 2*x + y · x 1990 to 2025 · y 0 to 1 · z 3980 to 4051"; !strings.Contains(got, want) {
 		t.Errorf("no %q in\n%s", want, got)
 	}
 }

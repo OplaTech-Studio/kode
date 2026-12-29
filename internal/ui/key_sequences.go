@@ -39,6 +39,9 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	if kind := e.altArrow(); kind != keyText {
 		return inputEvent{kind: kind}, nil
 	}
+	if e.answerFollows() {
+		return e.readTerminalAnswer()
+	}
 	b1, err := e.bufIn.ReadByte()
 	if err != nil {
 		return escAtEnd(err)
@@ -52,8 +55,6 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 			return escAtEnd(err)
 		}
 		return inputEvent{kind: applicationKeys[b2]}, nil
-	case strings.IndexByte("P_]^X", b1) >= 0 && e.moreArrives():
-		return e.readTerminalAnswer()
 	case b1 == '\r' || b1 == '\n':
 		// Alt/Option+Enter arrives as ESC CR.
 		return inputEvent{kind: keyNewline}, nil
@@ -70,9 +71,24 @@ const (
 	maxTerminalAnswer = 1 << 10
 )
 
-// readTerminalAnswer reads what a terminal says of itself, up to its end. Nobody has typed
-// that, so it is no key and no text.
+// answerStarts are the bytes after the ESC with which a terminal says something of itself,
+// each with those that may come next. A letter with other text behind it was typed.
+var answerStarts = map[byte]string{'P': ">0123456789$!", ']': "0123456789", '_': "G"}
+
+// answerFollows reports whether an answer of the terminal comes after the ESC.
+func (e *Editor) answerFollows() bool {
+	first, _ := e.bufIn.Peek(1)
+	if len(first) == 0 || answerStarts[first[0]] == "" || e.bufIn.Buffered() < 2 && !e.src.waitMore(e.escWait) {
+		return false
+	}
+	next, _ := e.bufIn.Peek(2)
+	return len(next) == 2 && strings.IndexByte(answerStarts[next[0]], next[1]) >= 0
+}
+
+// readTerminalAnswer reads such an answer, up to its end. Nobody has typed it, so it is no
+// key and no text.
 func (e *Editor) readTerminalAnswer() (inputEvent, error) {
+	_, _ = e.bufIn.Discard(1)
 	var said []byte
 	for e.bufIn.Buffered() > 0 || e.src.waitMore(pasteStall) {
 		b, err := e.bufIn.ReadByte()
