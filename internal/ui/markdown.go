@@ -121,8 +121,9 @@ type markdownStream struct {
 	// are the local images of the line being printed, drawn below it;
 	// imgBudget is the image data the stream may still draw.
 	links *linker
-	// scr, when set, keeps what is printed and lays it out again for another width.
+	// scr, when set, keeps what goes to scrOut and lays it out again for another width.
 	scr         *Screen
+	scrOut      io.Writer
 	pendingImgs []inlineImage
 	imgBudget   *int
 	// onImageRows, when set, learns the rows a drawn image takes beyond its
@@ -533,8 +534,8 @@ func (m *markdownStream) finishProgressLine(line string) error {
 			return err
 		}
 	}
-	if m.scr != nil && m.progWidth != m.innerWidth() {
-		m.scr.relay() // its rows are cut for two widths
+	if s := m.keeper(); s != nil && m.progWidth != m.innerWidth() {
+		s.relay() // its rows are cut for two widths
 	}
 	return nil
 }

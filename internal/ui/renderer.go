@@ -1066,7 +1066,9 @@ func (r *Renderer) BeginStream() *StreamSession {
 		}
 		s.md = newMarkdownStream(out, r.styles, r.widthFn, r.links, nil)
 		s.md.onImageRows = r.rows.add
-		s.md.scr, _ = r.rows.w.(*Screen)
+		if scr, ok := r.rows.w.(*Screen); ok {
+			s.md.keepIn(scr)
+		}
 		s.thought.keep, s.folded = r.keepThought, r.folded
 	}
 	return s

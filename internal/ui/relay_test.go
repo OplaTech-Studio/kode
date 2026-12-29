@@ -110,3 +110,18 @@ func TestTheConversationIsLaidOutForTheWindowAsItIs(t *testing.T) {
 		})
 	}
 }
+
+// Rows that are measured or drawn elsewhere have none of the marks for the Screen.
+func TestACopyOfAStreamThatPrintsElsewhereMarksNothing(t *testing.T) {
+	t.Parallel()
+	g := newRelayRig(t, 36, 20)
+	md := *g.r.BeginStream().md
+	var b strings.Builder
+	md.out = &b
+	if err := md.Write(relayAnswer); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); strings.Contains(got, markOpen) || !strings.Contains(got, "Một đoạn") {
+		t.Errorf("it printed %q", got)
+	}
+}

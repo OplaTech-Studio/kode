@@ -139,7 +139,8 @@ func (s *Screen) tagBlock(text string, lay layBlock) string {
 // keeps it has it drawn again for another width. draw takes nothing from the stream
 // but its styles and the place of its code.
 func (m *markdownStream) emitBlock(draw func(*markdownStream) error) error {
-	if m.scr == nil || !m.scr.onFlag.Load() {
+	s := m.keeper()
+	if s == nil {
 		return draw(m)
 	}
 	started, lang, indent := m.started, m.codeLang, m.codeIndent
@@ -157,11 +158,23 @@ func (m *markdownStream) emitBlock(draw func(*markdownStream) error) error {
 	}
 	m.started, m.wroteAnything = true, true
 	m.pendingImgs = append(m.pendingImgs, d.pendingImgs...)
-	_, err = io.WriteString(m.out, m.scr.tagBlock(text, func(cols, _ int) string {
+	_, err = io.WriteString(m.out, s.tagBlock(text, func(cols, _ int) string {
 		again, _, _ := lay(cols)
 		return again
 	}))
 	return err
+}
+
+// keepIn has s keep what m prints.
+func (m *markdownStream) keepIn(s *Screen) { m.scr, m.scrOut = s, m.out }
+
+// keeper is the Screen that keeps what m prints now, or nil: a copy of a stream that
+// prints elsewhere has none.
+func (m *markdownStream) keeper() *Screen {
+	if m.scr == nil || m.out != m.scrOut || !m.scr.onFlag.Load() {
+		return nil
+	}
+	return m.scr
 }
 
 // emitPlot is emitBlock for what may be a picture, which the terminal has at one size.
@@ -182,7 +195,7 @@ func goesOn(cut bool) string {
 
 // keptMark is mark where a Screen keeps the rows, or nothing.
 func (m *markdownStream) keptMark(mark string) string {
-	if m.scr == nil || !m.scr.onFlag.Load() {
+	if m.keeper() == nil {
 		return ""
 	}
 	return mark
