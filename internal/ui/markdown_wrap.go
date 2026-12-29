@@ -270,7 +270,8 @@ func wrapPlainText(text string, maxCols int, each func(line string, hang int, ro
 // hangingIndent is the column continuation rows of line start at: after a
 // leading marker ("✓ ", "[ok] ", "- ", "1. "), then at the second column of
 // a "label  description" row or after a short "label: ". A column past half
-// the width is not used, so a continuation row keeps room for text.
+// the width is not used, so a continuation row keeps room for text; under a
+// label it is set in a little then, so as not to look like the next label.
 func hangingIndent(line string, w int) int {
 	lead := leadingSpaces(line)
 	hang := min(lead, w/3)
@@ -288,6 +289,7 @@ func hangingIndent(line string, w int) int {
 	rest := line[i:]
 	if gap := strings.Index(rest, "  "); gap > 0 {
 		if j := gap + len(rest[gap:]) - len(strings.TrimLeft(rest[gap:], " ")); j < len(rest) {
+			hang = min(lead+2, w/3)
 			at(i + j)
 			return hang
 		}

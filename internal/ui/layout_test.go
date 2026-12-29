@@ -28,6 +28,10 @@ func TestWrapPlainWordsKeepsColumnsAndHangsContinuationRows(t *testing.T) {
 			[]string{"  /model [name]  pick the model and", "                 reasoning effort for", "                 this session"},
 		},
 		{
+			"a far second column sets them in under the label", "  output tokens    65 tokens a second while the model writes", 34,
+			[]string{"  output tokens    65 tokens a", "    second while the model writes"},
+		},
+		{
 			"continuation rows start after a label", "error: the request failed because the server closed the connection", 30,
 			[]string{"error: the request failed", "       because the server", "       closed the connection"},
 		},
