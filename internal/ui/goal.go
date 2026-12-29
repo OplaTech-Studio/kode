@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,15 @@ type GoalTurn struct {
 	Came   string // what came of it
 }
 
+// Dollars is an amount that the user has set, with all the digits that they gave it.
+func Dollars(usd float64) string {
+	amount := strconv.FormatFloat(usd, 'f', -1, 64)
+	if _, cents, _ := strings.Cut(amount, "."); len(cents) < 2 {
+		amount = strconv.FormatFloat(usd, 'f', 2, 64)
+	}
+	return "$" + amount
+}
+
 // Totals is how far the goal is, how long it took and what it cost.
 func (g *GoalState) Totals(now time.Time) string {
 	if !g.Ended.IsZero() {
@@ -38,7 +48,7 @@ func (g *GoalState) Totals(now time.Time) string {
 	parts := []string{fmt.Sprintf("turn %d of %d", g.Turn, g.Most), formatDuration(now.Sub(g.Began))}
 	switch cost := g.Spent(); {
 	case g.Limit > 0:
-		parts = append(parts, fmt.Sprintf("$%.4f of $%.2f", cost, g.Limit))
+		parts = append(parts, fmt.Sprintf("$%.4f of %s", cost, Dollars(g.Limit)))
 	case cost > 0:
 		parts = append(parts, fmt.Sprintf("$%.4f", cost))
 	}

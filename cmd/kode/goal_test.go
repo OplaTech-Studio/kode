@@ -180,7 +180,7 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 		t.Errorf("with its turns used up, but not its money: %+v, %v", g, err)
 	}
 	g.turns, g.spent = 3, -4
-	g.end("not reached for $4.00")
+	g.end(g.spentAll())
 	g = goal()
 	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 3 || g.spent != 0 {
 		t.Errorf("with its money used up, but not its turns: %+v, %v", g, err)
@@ -491,7 +491,7 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	}
 	g = goal()
 	g.usd, g.spent = 3, -5 // the session has cost nothing, 5 more than before
-	if g.turnFailed(errors.New("HTTP 500: overloaded")); g.goal != "" || !strings.Contains(said[len(said)-1], "not reached for $5.00") {
+	if g.turnFailed(errors.New("HTTP 500: overloaded")); g.goal != "" || !strings.Contains(said[len(said)-1], "goal not reached: its limit of $3.00 is used up · ") {
 		t.Errorf("a goal without money goes on: %q", said[len(said)-1])
 	}
 	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap), fmt.Errorf("turn: %w", llm.ErrNoAPIKey)} {

@@ -66,6 +66,11 @@ func TestTheGoalPageTellsEachTurn(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
+	for limit, want := range map[float64]string{0.00001: "$0.00001", 0.5: "$0.50", 1.25: "$1.25", 0.125: "$0.125", 20: "$20.00"} {
+		if got := Dollars(limit); got != want {
+			t.Errorf("a limit of %v is written %s, want %s", limit, got, want)
+		}
+	}
 	g.Check, g.Limit, g.Turn, g.Ended, g.Now = "make check", 3, 1, time.Unix(110, 0), "reached"
 	for _, want := range []string{"**It ended:** reached", "turn 1 of 20 · 10s · $0.0073 of $3.00", "`make check`", "| 1 | 5s |"} {
 		if got := g.Page(now); !strings.Contains(got, want) {

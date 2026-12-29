@@ -331,11 +331,10 @@ func (g *goalLoop) spentAll() string {
 	if g.usd == 0 {
 		return ""
 	}
-	spent := g.app.LLMRouter.Summary().TotalCostUSD - g.spent
-	if spent < g.usd {
+	if g.app.LLMRouter.Summary().TotalCostUSD-g.spent < g.usd {
 		return ""
 	}
-	return fmt.Sprintf("not reached for $%.2f", spent)
+	return "not reached: its limit of " + ui.Dollars(g.usd) + " is used up"
 }
 
 // look reports how the goal stands: why it is over, or what the next turn begins
