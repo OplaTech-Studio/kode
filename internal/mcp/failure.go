@@ -84,6 +84,9 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 		if p, ok := local.transport.(*stdioProcTransport); ok {
 			why += p.lastWords()
 		}
+	case errors.Is(err, errOnlyNoise):
+		why = "it prints text that is no MCP message: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+		check += "; if it only starts slowly, give it a timeout there"
 	case errors.Is(err, context.DeadlineExceeded):
 		why = fmt.Sprintf("it did not answer within %s", srv.cfg.EffectiveTimeout())
 		if isLocal && local.noise.Load() != nil {

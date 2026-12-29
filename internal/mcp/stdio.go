@@ -43,11 +43,20 @@ type stdioClient struct {
 	*jsonrpc.Conn[rpcReply]
 	nextID atomic.Int64
 	noise  atomic.Pointer[string] // the first line that was no message
+	heard  atomic.Bool            // a message came
 
 	closeOnce sync.Once
 }
 
-func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(string) string) *stdioClient {
+// noisePatience is how long a server that has printed other text may take until its first
+// message: some greet on stdout before they answer, others never speak MCP at all.
+const noisePatience = 5 * time.Second
+
+var errOnlyNoise = errors.New("the server prints text that is no MCP message")
+
+// newStdioClient speaks with the server behind transport. When its first line is no message,
+// it is given up after patience, or never when that is 0.
+func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(string) string, patience time.Duration) *stdioClient {
 	c := &stdioClient{
 		transport: transport,
 		reader:    bufio.NewReaderSize(transport, 32*1024),
@@ -56,7 +65,7 @@ func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(s
 		Conn: jsonrpc.NewConn[rpcReply](transport, encodeStdioLine, errClientClosed,
 			func(err error) rpcReply { return rpcReply{err: err} }),
 	}
-	go c.readLoop()
+	go c.readLoop(patience)
 	go c.WriteLoop()
 	return c
 }
@@ -143,7 +152,7 @@ func encodeStdioLine(msg any) ([]byte, error) {
 	return line, nil
 }
 
-func (c *stdioClient) readLoop() {
+func (c *stdioClient) readLoop(patience time.Duration) {
 	defer crash.Recover()
 	defer c.FinishRead()
 	for {
@@ -162,12 +171,21 @@ func (c *stdioClient) readLoop() {
 		msgs, err := decodeMessages(trimmed)
 		if err != nil {
 			line := string(trimmed)
-			c.noise.CompareAndSwap(nil, &line)
+			if c.noise.CompareAndSwap(nil, &line) && patience > 0 {
+				time.AfterFunc(patience, c.giveUpUnheard)
+			}
 			continue
 		}
+		c.heard.Store(true)
 		for _, env := range msgs {
 			c.handleMessage(env)
 		}
+	}
+}
+
+func (c *stdioClient) giveUpUnheard() {
+	if !c.heard.Load() {
+		c.FailAll(errOnlyNoise)
 	}
 }
 

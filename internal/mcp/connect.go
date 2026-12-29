@@ -257,7 +257,11 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 	if err != nil {
 		return nil, err
 	}
-	return newStdioClient(transport, onChanged, m.scrubSecrets), nil
+	patience := noisePatience
+	if srv.cfg.Timeout > 0 { // the user knows how long it takes
+		patience = 0
+	}
+	return newStdioClient(transport, onChanged, m.scrubSecrets, patience), nil
 }
 
 func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
