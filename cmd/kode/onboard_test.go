@@ -396,9 +396,7 @@ func TestCheckKey(t *testing.T) {
 
 	t.Run("network error only warns", func(t *testing.T) {
 		t.Parallel()
-		dead := httptest.NewServer(http.NotFoundHandler())
-		dead.Close()
-		got := checkKey(config.ProtocolOpenAI, dead.URL+"/v1", "sk-good", nil)
+		got := checkKey(config.ProtocolOpenAI, "http://127.0.0.1:1/v1", "sk-good", nil)
 		if got.Rejected || got.Detail == "" {
 			t.Errorf("checkKey = %+v, want a warning", got)
 		}

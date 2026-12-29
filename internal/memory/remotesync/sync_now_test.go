@@ -2,8 +2,6 @@ package remotesync_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -47,12 +45,14 @@ func TestSyncNowAndRefreshRunAUserAskedSync(t *testing.T) {
 	}
 }
 
+// nobodyURL is where nobody answers. The port of a server that was closed can be that of
+// another test soon.
+const nobodyURL = "http://127.0.0.1:1"
+
 // A message to the model waits for a sync that runs, not for the next try of one that failed.
 func TestNobodyWaitsForTheNextTryOfASync(t *testing.T) {
 	t.Parallel()
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-	fx := newSyncFixture(t, closed.URL, "https://github.com/acme/away.git", 2*time.Second)
+	fx := newSyncFixture(t, nobodyURL, "https://github.com/acme/away.git", 2*time.Second)
 	fx.syncer.Start(t.Context())
 	wait, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -65,9 +65,7 @@ func TestNobodyWaitsForTheNextTryOfASync(t *testing.T) {
 func TestSyncNowReportsAServerFailure(t *testing.T) {
 	t.Parallel()
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-	fx := newSyncFixture(t, closed.URL, "https://github.com/acme/failing.git", 2*time.Second)
+	fx := newSyncFixture(t, nobodyURL, "https://github.com/acme/failing.git", 2*time.Second)
 	err := fx.syncer.SyncNow(t.Context())
 	if err == nil {
 		t.Fatal("SyncNow against a closed server succeeded")
