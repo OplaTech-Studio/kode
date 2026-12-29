@@ -393,7 +393,7 @@ func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 			if name != label { // else it can be read in the list
 				full = text + tail
 			}
-			more := capped(packParts(max(10, cols-1-6), strings.Split(full, hintSep)), maxPickNoteRows)
+			more := capped(packParts(max(10, cols-1-6), strings.Split(full, hintSep)), maxPickNoteRows, max(10, cols-1-6))
 			for i, row := range more {
 				more[i] = styles.Dim(row)
 			}
@@ -414,12 +414,13 @@ func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 	return out
 }
 
-// capped is rows, at most most of them, the last ending in "…" when there are more.
-func capped(rows []string, most int) []string {
+// capped is rows of at most width columns, at most most of them, the last ending in "…"
+// after a whole word when there are more.
+func capped(rows []string, most, width int) []string {
 	if len(rows) <= most {
 		return rows
 	}
-	return append(rows[:most-1:most-1], rows[most-1]+"…")
+	return append(rows[:most-1:most-1], shorten(rows[most-1]+" "+rows[most], width))
 }
 
 // hint is what the keys do. The position is told when the list is longer than its place.

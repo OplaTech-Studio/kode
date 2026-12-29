@@ -53,3 +53,15 @@ func TestTheQuestionBeforeARewindBreaksBetweenWords(t *testing.T) {
 		t.Errorf("rows %q, want %q", rows, want)
 	}
 }
+
+func TestAShortenedTextUnderAListEndsWithAWord(t *testing.T) {
+	t.Parallel()
+	rows := []string{"Tôi muốn bạn giải thích", "tại sao chương trình", "không chạy được sau khi", "tôi sửa tệp cấu hình"}
+	got := capped(rows, 3, 23)
+	if want := []string{rows[0], rows[1], "không chạy được sau…"}; !slices.Equal(got, want) {
+		t.Errorf("capped = %q, want %q", got, want)
+	}
+	if got := capped(rows, 4, 23); !slices.Equal(got, rows) {
+		t.Errorf("capped = %q, want all rows", got)
+	}
+}
