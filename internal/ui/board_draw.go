@@ -741,7 +741,8 @@ func (f boardFrame) activity(room int) []string {
 // words.
 func (f boardFrame) logLine(l BoardEntry, fromW, midW int, chosen bool) string {
 	from, mid := ellipsize(oneLine(l.From), fromW), f.middle(l)
-	text := cmp.Or(ellipsize(oneLine(l.Brief), boardTextCols), said(l.Text))
+	cols := max(boardTextCols, f.width-boardTitleCols-30) // beside when, who and what
+	text := cmp.Or(ellipsize(oneLine(l.Brief), cols), said(l.Text, cols))
 	if chosen && f.pane == paneLog {
 		text = f.st.Accent(text)
 	}

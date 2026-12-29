@@ -733,7 +733,7 @@ func TestEditorLineBreakKeys(t *testing.T) {
 				t.Fatalf("ReadLine = (%q, %v), want %q", got, err, tc.want)
 			}
 			raw := out.String()
-			if !strings.Contains(raw, "\x1b[>1u") || !strings.HasSuffix(raw, "\x1b[<u\x1b[>4m\x1b[?2004l") {
+			if !strings.Contains(raw, "\x1b[>1u") || !strings.HasSuffix(raw, "\x1b7\x1b[<u\x1b8\x1b[>4m\x1b[?2004l") {
 				t.Fatalf("modified-key reporting must be turned on for the prompt and off after it:\n%q", raw)
 			}
 		})
@@ -1011,7 +1011,7 @@ var frameStart = regexp.MustCompile(`(\x1b\[\d+A)?\r\x1b\[J`)
 // frames splits editor output into the frames it drew, without the key modes
 // turned off after the last one.
 func frames(out string) []string {
-	out = strings.TrimSuffix(out, "\x1b[<u\x1b[>4m\x1b[?2004l")
+	out = strings.TrimSuffix(out, "\x1b7\x1b[<u\x1b8\x1b[>4m\x1b[?2004l")
 	return frameStart.Split(out, -1)[1:]
 }
 
@@ -1330,7 +1330,7 @@ func TestEditorRestoreTerminalUndoesAnOpenPrompt(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	ed.RestoreTerminal()
-	if tty.restored.Load() != 1 || !strings.Contains(out.String(), "\x1b[<u\x1b[>4m\x1b[?2004l") {
+	if tty.restored.Load() != 1 || !strings.Contains(out.String(), "\x1b7\x1b[<u\x1b8\x1b[>4m\x1b[?2004l") {
 		t.Errorf("RestoreTerminal should leave raw mode and turn the key modes off: %q", out.String())
 	}
 	kb.keys <- []byte("\x04")

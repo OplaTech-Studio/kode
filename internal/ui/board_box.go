@@ -14,11 +14,11 @@ import (
 // highlighted, over the page with space, and in the conversation of its agent.
 
 const (
-	// boardCols is as wide as the board gets. On a wider terminal, what belongs
-	// together would stand far apart.
-	boardCols = 140
+	// boardCols is as wide as the board gets: more members stand in a row then, and
+	// more is shown of each task and entry.
+	boardCols = 300
 	// boardTitleCols and boardTextCols are what is shown of the title of a task
-	// and of an entry of the activity.
+	// in the list, and of an entry of the activity where there is no more room.
 	boardTitleCols = 48
 	boardTextCols  = 60
 	// boardDetailRows is what is shown of the highlighted item.
@@ -175,18 +175,18 @@ func gist(s string) string {
 	}
 }
 
-// said is what an entry says in boardTextCols: its first line, or else the first
+// said is what an entry says in cols columns: its first line, or else the first
 // sentence of that, with a mark that there is more.
-func said(text string) string {
+func said(text string, cols int) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
 	first = oneLine(first)
-	if uniseg.StringWidth(first) <= boardTextCols {
+	if uniseg.StringWidth(first) <= cols {
 		return first
 	}
-	if short := gist(first); uniseg.StringWidth(short) < boardTextCols {
+	if short := gist(first); uniseg.StringWidth(short) < cols {
 		return short + "…"
 	}
-	return ellipsize(first, boardTextCols)
+	return ellipsize(first, cols)
 }
 
 // label shortens the title of a task to boardTitleCols, at the place where its

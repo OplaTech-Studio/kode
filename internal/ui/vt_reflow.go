@@ -85,7 +85,7 @@ func ofPicture(cells []cell) bool {
 			other++
 		}
 	}
-	return half > 4 && half > other
+	return half > 4 && half > other || half > 0 && other == 0
 }
 
 // framed reports whether cells begin and end with a line of a frame, as the rows of a

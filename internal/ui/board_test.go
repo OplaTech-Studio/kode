@@ -814,7 +814,7 @@ func TestShortenedTexts(t *testing.T) {
 		"Edits (task 3) has started. Reading the tools, the paths and the hooks of the package": "Edits (task 3) has started…",
 		"one sentence that goes on and on for longer than there is room on the board":           "one sentence that goes on and on for longer than there is r…",
 	} {
-		if got := said(in); got != want {
+		if got := said(in, boardTextCols); got != want {
 			t.Errorf("said(%q) = %q, want %q", in, got, want)
 		}
 	}

@@ -275,12 +275,13 @@ func (s *Screen) selectedTextLocked() string {
 		if line == b.line {
 			c1 = min(b.col+1, len(cells))
 		}
+		if ofPicture(cells) {
+			continue
+		}
 		var row strings.Builder
-		if !ofPicture(cells) {
-			for _, c := range cells[min(c0, c1):c1] {
-				if c.w > 0 {
-					row.WriteString(c.ch)
-				}
+		for _, c := range cells[min(c0, c1):c1] {
+			if c.w > 0 {
+				row.WriteString(c.ch)
 			}
 		}
 		text := row.String()

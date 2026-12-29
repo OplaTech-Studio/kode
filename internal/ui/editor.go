@@ -31,11 +31,11 @@ const (
 	maxMenuVisible   = 8
 	defaultTermWidth = 80
 	tabVisualSpaces  = 4
-	// Ask the terminal to report modified keys, so Shift+Enter differs from
-	// Enter: kitty's keyboard protocol (Ghostty, Kitty, WezTerm, iTerm2) and
-	// xterm's modifyOtherKeys. Terminals without them ignore the requests.
+	// Ask the terminal to report modified keys, so Shift+Enter differs from Enter:
+	// kitty's keyboard protocol and xterm's modifyOtherKeys. Terminals without them
+	// ignore that, but Konsole moves the cursor at the end of kitty's: it is put back.
 	enableKeysANSI  = "\x1b[>1u\x1b[>4;1m"
-	disableKeysANSI = "\x1b[<u\x1b[>4m"
+	disableKeysANSI = "\x1b7\x1b[<u\x1b8\x1b[>4m"
 
 	// Pastes longer than this are shown as "[Pasted text #N +M lines]" and
 	// expanded on submit, as in Claude Code: redrawing a large paste on every key

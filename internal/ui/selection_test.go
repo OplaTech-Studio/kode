@@ -269,7 +269,7 @@ func TestAPictureOfHalfBlocksIsNotCopied(t *testing.T) {
 	copied := make(chan string, 4)
 	s.SetClipboard(func(text string) error { copied <- text; return nil })
 	row := "  " + strings.Repeat("\u2580\u2584", 10) + "\n"
-	_, _ = s.Write([]byte(row + row + "the caption\n"))
+	_, _ = s.Write([]byte("     \u2584\n" + row + "the caption\n"))
 	drag := func(y0, y1 int) {
 		s.mouse(mouseEvent{press: true, x: 1, y: y0})
 		s.mouse(mouseEvent{drag: true, x: 30, y: y1})
@@ -277,7 +277,7 @@ func TestAPictureOfHalfBlocksIsNotCopied(t *testing.T) {
 	}
 	drag(1, 2)
 	drag(1, 3)
-	if got := <-copied; strings.TrimSpace(got) != "the caption" {
+	if got := <-copied; got != "the caption" {
 		t.Errorf("copied %q", got)
 	}
 }
