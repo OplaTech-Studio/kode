@@ -322,8 +322,10 @@ func (g *goalLoop) enough(outcome agent.TurnOutcome, waiting bool) string {
 		patience *= 3
 	}
 	switch {
-	case !waiting && max(g.same, g.idle) >= patience:
-		return fmt.Sprintf("given up: %d turns in a row changed nothing", patience)
+	case !waiting && g.same >= patience:
+		return fmt.Sprintf("given up: the check failed in the same way after %d turns in a row", patience)
+	case !waiting && g.idle >= patience:
+		return fmt.Sprintf("given up: the model only answered and did nothing in %d turns in a row", patience)
 	case g.turns >= g.most:
 		return "not reached"
 	}

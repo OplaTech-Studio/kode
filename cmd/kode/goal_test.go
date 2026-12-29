@@ -84,7 +84,7 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 	}{
 		"reached":              {[]string{"I did it. GOAL REACHED", "I looked again.\n\n**GOAL REACHED**"}, "goal reached, as the model has shown · 2 turns", 2},
 		"it cannot be reached": {[]string{"done", "GOAL NOT REACHED: the key is missing"}, "goal not reached: the key is missing · 2 turns", 2},
-		"it only talks":        {[]string{"I will do it"}, "goal given up: 3 turns in a row changed nothing · 3 turns", 3},
+		"it only talks":        {[]string{"I will do it"}, "goal given up: the model only answered and did nothing in 3 turns in a row · 3 turns", 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -221,7 +221,7 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	if why := enough(g, "exit code 1: FAIL pkg 9s", true); why != "" {
 		t.Errorf("given up while a command runs that it may wait for: %q", why)
 	}
-	if !strings.Contains(why, "changed nothing") {
+	if !strings.Contains(why, "failed in the same way") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
 	}
 	// A check that says nothing hides what the turns change.
@@ -340,7 +340,7 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 		}
 		why = g.enough(outcome, false)
 	}
-	if !strings.Contains(why, "changed nothing") {
+	if !strings.Contains(why, "failed in the same way") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
 	}
 }
