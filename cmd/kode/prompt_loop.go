@@ -74,7 +74,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 		case l.prompt == "":
 			return "no loop is running\n" + loopUsage, nil
 		case args == "":
-			return fmt.Sprintf("run %d of %d is next, every %s: %s", l.done+1, l.runs, l.every, ui.TermSafe(l.prompt)), nil
+			return fmt.Sprintf("run %d of %d is next, every %s: %s", l.done+1, l.runs, plainDuration(l.every), ui.TermSafe(l.prompt)), nil
 		}
 		return l.end("stopped"), nil
 	}
@@ -90,7 +90,18 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	}
 	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
 	l.next, l.sessionID = l.now(), l.active.currentID()
-	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, every), nil
+	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, plainDuration(every)), nil
+}
+
+// plainDuration is d without the zeros that Go writes at its end: 10m, not 10m0s.
+func plainDuration(d time.Duration) string {
+	text := d.String()
+	for _, zero := range []string{"m0s", "h0m"} {
+		if strings.HasSuffix(text, zero) {
+			text = text[:len(text)-2]
+		}
+	}
+	return text
 }
 
 func parseLoop(args string) (every time.Duration, runs int, prompt string, err error) {
@@ -99,7 +110,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 		return 0, 0, "", errors.New(loopUsage)
 	}
 	if every < minLoopEvery || every > maxLoopEvery {
-		return 0, 0, "", fmt.Errorf("the interval has to be between %s and %s", minLoopEvery, maxLoopEvery)
+		return 0, 0, "", fmt.Errorf("the interval has to be between %s and %s", plainDuration(minLoopEvery), plainDuration(maxLoopEvery))
 	}
 	prompt, runs = strings.TrimSpace(prompt), defaultLoopRuns
 	if word, rest, _ := strings.Cut(prompt, " "); strings.HasPrefix(word, "x") {

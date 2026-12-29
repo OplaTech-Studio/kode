@@ -99,5 +99,5 @@ func (g *goOn) turnFailed(err error) {
 		default:
 		}
 	})
-	g.say(fmt.Sprintf("it goes on in %s, and with your next message at once · /goal stop ends it", wait))
+	g.say(fmt.Sprintf("it goes on in %s, and with your next message at once · /goal stop ends it", plainDuration(wait)))
 }

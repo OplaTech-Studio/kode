@@ -241,7 +241,7 @@ func (g *goalLoop) turnFailed(err error) {
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
 	g.wait(wait)
-	g.say(fmt.Sprintf("the goal goes on in %s, and with your next message at once · /goal stop ends it", wait))
+	g.say(fmt.Sprintf("the goal goes on in %s, and with your next message at once · /goal stop ends it", plainDuration(wait)))
 }
 
 // wait has the next turn begin after d.
@@ -299,7 +299,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		wait := g.retries[min(max(g.same, g.idle), len(g.retries))-1]
 		g.wait(wait)
 		g.showStatus("it goes on at " + g.due.Format("15:04") + ", or once a command in the background ends")
-		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", wait, ui.TermSafe(commands[0])))
+		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", plainDuration(wait), ui.TermSafe(commands[0])))
 		return
 	}
 	g.wake()

@@ -120,7 +120,7 @@ func TestAGoalEndsAndLetsTheUserSpeakFirst(t *testing.T) {
 	send("/goal x2 it is done\r")
 	waitForOutput(t, out, "goal not reached · 2 turns")
 	send("/loop 1h look\r")
-	waitForOutput(t, out, "runs, 1h0m0s apart")
+	waitForOutput(t, out, "runs, 1h apart")
 	send("/goal another\r")
 	waitForOutput(t, out, "a loop or a goal is running already")
 	send("/loop stop\r")
@@ -428,7 +428,7 @@ func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
 			homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
 			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 			send("/goal it is done\r")
-			waitForOutput(t, out, "the goal goes on in 1m0s")
+			waitForOutput(t, out, "the goal goes on in 1m,")
 			for _, step := range steps {
 				send(step[0])
 				waitForOutput(t, out, step[1])

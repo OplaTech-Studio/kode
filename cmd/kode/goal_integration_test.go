@@ -49,7 +49,7 @@ func TestAGoalGoesOnUntilItsCheckPasses(t *testing.T) {
 	k.say(`/goal check="grep open shop.txt" x9 the shop is open`)
 	k.sees("kode goes on until this passes: grep open shop.txt")
 	k.sees("not yet: exit code 2 · turn 1 of 9")
-	k.sees("the goal goes on in 1m0s")
+	k.sees("the goal goes on in 1m")
 	k.say("/goal")
 	k.sees("So far: turn 2 of 9")
 	k.say("carry on")

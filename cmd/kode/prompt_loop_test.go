@@ -429,16 +429,16 @@ func TestLoopNeedsATerminal(t *testing.T) {
 func TestParseLoop(t *testing.T) {
 	t.Parallel()
 	for args, want := range map[string]string{
-		"10m check it":       "10m0s x10 check it",
-		"1h30m x6  check it": "1h30m0s x6 check it",
+		"10m check it":       "10m x10 check it",
+		"1h30m x6  check it": "1h30m x6 check it",
 		"1s x1 /review 47":   "1s x1 /review 47",
-		"24h x1000 a\nb":     "24h0m0s x1000 a\nb",
-		"5m xargs is odd":    "5m0s x10 xargs is odd",
-		"5m x":               "5m0s x10 x",
-		"5m /looper":         "5m0s x10 /looper",
-		"999ms check":        "the interval has to be between 1s and 24h0m0s",
-		"-5m check":          "the interval has to be between 1s and 24h0m0s",
-		"24h1s check":        "the interval has to be between 1s and 24h0m0s",
+		"24h x1000 a\nb":     "24h x1000 a\nb",
+		"5m xargs is odd":    "5m x10 xargs is odd",
+		"5m x":               "5m x10 x",
+		"5m /looper":         "5m x10 /looper",
+		"999ms check":        "the interval has to be between 1s and 24h",
+		"-5m check":          "the interval has to be between 1s and 24h",
+		"24h1s check":        "the interval has to be between 1s and 24h",
 		"5m x0 check":        "a loop has between 1 and 1000 runs",
 		"5m x-1 check":       "a loop has between 1 and 1000 runs",
 		"5m x1001 check":     "a loop has between 1 and 1000 runs",
@@ -451,7 +451,7 @@ func TestParseLoop(t *testing.T) {
 		"check it":           loopUsage,
 	} {
 		every, runs, prompt, err := parseLoop(args)
-		got := fmt.Sprintf("%s x%d %s", every, runs, prompt)
+		got := fmt.Sprintf("%s x%d %s", plainDuration(every), runs, prompt)
 		if err != nil {
 			got = err.Error()
 		}
