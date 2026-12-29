@@ -78,6 +78,9 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 	switch {
 	case isLocal && (errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE)):
 		why = "its program ended before it answered"
+		if local.noise.Load() != nil {
+			why = "its program ended, and what it printed is no MCP message: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+		}
 		if p, ok := local.transport.(*stdioProcTransport); ok {
 			why += p.lastWords()
 		}
