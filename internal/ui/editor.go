@@ -77,7 +77,7 @@ func (it SlashItem) label() string {
 }
 
 // menuLabel is the "/" menu name column text: "/name (project)". The argument
-// hint is left out there; it shows dim after the cursor once the name is typed.
+// hint is left out there, but for the command whose name is typed.
 func (it SlashItem) menuLabel() string {
 	l := "/" + it.Name
 	if it.Project {
@@ -1290,25 +1290,22 @@ func (s *editSession) exactCommand(name string) (SlashItem, bool) {
 	return SlashItem{}, false
 }
 
-// argHintGhost is the dim argument hint drawn after the cursor while the line
-// is just a known "/name" (plus spaces) that takes arguments, as in "/model ".
+// argHintGhost is the dim argument hint drawn after the cursor while the line is just
+// a known "/name " that takes arguments. Without the space the text would not go there.
 func (s *editSession) argHintGhost() string {
 	if s.transient || s.bash || s.cursor != len(s.clusters) || len(s.clusters) < 2 || s.clusters[0] != "/" {
 		return ""
 	}
 	text := strings.Join(s.clusters, "")
 	name := strings.TrimRight(text[1:], " ")
-	if strings.ContainsAny(name, " \t\n") {
+	if strings.ContainsAny(name, " \t\n") || !strings.HasSuffix(text, " ") {
 		return ""
 	}
 	item, ok := s.exactCommand(name)
 	if !ok || item.ArgHint == "" {
 		return ""
 	}
-	if strings.HasSuffix(text, " ") {
-		return TermSafe(item.ArgHint)
-	}
-	return " " + TermSafe(item.ArgHint)
+	return TermSafe(item.ArgHint)
 }
 
 // commandTokenLen returns how many clusters the leading "/name" spans when
@@ -1636,7 +1633,7 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 	lines := make([]string, 0, visible+1)
 	for i := s.menuTop; i < s.menuTop+visible; i++ {
 		m := matches[i]
-		label := ellipsize(m.menuLabel(), nameW-2)
+		label := ellipsize(s.menuName(m), nameW-2)
 		pad := strings.Repeat(" ", nameW-uniseg.StringWidth(label))
 		desc := ""
 		if descW := cols - 1 - 2 - nameW; descW > 1 {

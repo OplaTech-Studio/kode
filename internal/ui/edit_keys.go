@@ -201,6 +201,14 @@ func (s *editSession) completeCommandLocked() (send bool) {
 	return true
 }
 
+// menuName is what the "/" menu calls m, with what it takes once its name is typed.
+func (s *editSession) menuName(m SlashItem) string {
+	if strings.EqualFold("/"+m.Name, strings.Join(s.clusters, "")) {
+		return m.label()
+	}
+	return m.menuLabel()
+}
+
 // menuAt is the highlighted row of a menu with n rows.
 func (s *editSession) menuAt(n int) int { return min(max(0, s.menuIndex), n-1) }
 
