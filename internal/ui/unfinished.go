@@ -1,0 +1,138 @@
+package ui
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+)
+
+// The line that the model is writing cannot be printed for good yet: the next word may
+// make a heading, a link or a table of it. Until it can, it is drawn in the place of the
+// spinner, as it would look if it ended here, and drawn again with every word.
+
+const (
+	// maxUnfinishedRows is how much of a table or a drawing is shown while it grows.
+	maxUnfinishedRows = 10
+	// maxUnfinishedBytes is how much is laid out anew for every word.
+	maxUnfinishedBytes = 4 << 10
+)
+
+// unfinished is the rows of what m holds back.
+func (m *markdownStream) unfinished() []string {
+	line := m.lineBuf.String()
+	size := len(line) - m.progOff
+	for _, held := range [][]string{m.tableRaw, m.formula, m.drawing} {
+		for _, ln := range held {
+			size += len(ln)
+		}
+	}
+	if size > maxUnfinishedBytes {
+		tail := textutil.TailUTF8(line, m.innerWidth())
+		return []string{"  " + m.styles.Dim(strings.TrimSpace(tail))}
+	}
+	var b bytes.Buffer
+	p := *m
+	p.out, p.lineBuf, p.links, p.onImageRows, p.imgBudget = &b, strings.Builder{}, nil, nil, new(int)
+	if strings.Trim(line, " `~") == "" { // a fence, perhaps
+		line = ""
+	}
+	_ = p.showHeld(line) // a buffer takes everything
+	if b.Len() == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+}
+
+// showHeld prints what m holds back and then line, which is not over.
+func (m *markdownStream) showHeld(line string) error {
+	if m.inCode {
+		held := slices.Clone(m.drawing)
+		if line != "" {
+			held = append(held, m.codeText(line))
+		}
+		for _, ln := range held {
+			if err := m.emitCodeLine(ln); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	m.tableRaw, m.formula = slices.Clone(m.tableRaw), slices.Clone(m.formula)
+	switch {
+	case line == "":
+	case len(m.tableRaw) > 0 && strings.HasPrefix(strings.TrimSpace(line), "|"):
+		m.tableRaw = append(m.tableRaw, strings.TrimRight(line, " |")+" |")
+	case len(m.formula) > 0:
+		m.formula = append(m.formula, line)
+	default:
+		if err := m.renderLine(line); err != nil {
+			return err
+		}
+	}
+	if err := m.flushPendingTable(); err != nil {
+		return err
+	}
+	return m.flushMath()
+}
+
+// showUnfinished draws the line that is being written.
+func (s *StreamSession) showUnfinished() {
+	if s.unfinished == nil {
+		return
+	}
+	rows := s.md.unfinished()
+	if len(rows) > 0 {
+		s.hook.fire()
+	}
+	s.unfinished(rows)
+}
+
+// unfinishedLine shows rows under the answer until it is called again; nil takes them
+// away, which comes before anything is printed.
+func (a *Activity) unfinishedLine(rows []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase != phaseStreaming || len(rows) > 0 && slices.Equal(rows, a.unfinished) {
+		return
+	}
+	a.unfinished, a.heard = rows, a.now()
+	// One write for both, so that nothing flickers.
+	frame := a.clearSeqLocked()
+	next, n := a.drawSeqLocked()
+	if frame = append(frame, next...); len(frame) > 0 {
+		writeLive(a.r.statusOut(), frame, n)
+	}
+}
+
+// unfinishedSeqLocked is the frame of the unfinished line and its rows, with a last one
+// that says so when the answer stands still.
+func (a *Activity) unfinishedSeqLocked() ([]byte, int) {
+	most := maxUnfinishedRows
+	if a.height != nil && a.height() > 0 {
+		most = max(1, min(most, a.height()/2))
+	}
+	rows := slices.Clone(a.unfinished[max(0, len(a.unfinished)-most):])
+	if quiet := a.quietLocked(a.now()); quiet > 0 && a.animate {
+		rows = append(rows, "  "+a.r.styles.Dim("no more from the provider for "+formatElapsed(quiet)+" · esc to stop"))
+	}
+	if len(rows) == 0 {
+		return nil, 0
+	}
+	for i := range rows {
+		rows[i] = clipStyled(rows[i], a.cols()-1)
+	}
+	a.shownRows = len(rows)
+	return []byte(hideCursor + strings.Join(rows, "\r\n")), len(rows)
+}
+
+// cols is the width of the terminal.
+func (a *Activity) cols() int {
+	if a.width != nil {
+		if w := a.width(); w > 0 {
+			return w
+		}
+	}
+	return defaultTermWidth
+}

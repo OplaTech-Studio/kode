@@ -725,13 +725,18 @@ func (m *markdownStream) closeCodeBlock() error {
 	return m.flushDrawing()
 }
 
-// codeLine takes one source line of the code block. Lines of a drawing wait
-// for the rest of it, all others are printed at once.
-func (m *markdownStream) codeLine(line string) error {
+// codeText is a source line of the code block without the indent of its fence.
+func (m *markdownStream) codeText(line string) string {
 	for i := 0; i < m.codeStrip && strings.HasPrefix(line, " "); i++ {
 		line = line[1:]
 	}
-	line = strings.ReplaceAll(line, "\t", codeTabSpaces)
+	return strings.ReplaceAll(line, "\t", codeTabSpaces)
+}
+
+// codeLine takes one source line of the code block. Lines of a drawing wait
+// for the rest of it, all others are printed at once.
+func (m *markdownStream) codeLine(line string) error {
+	line = m.codeText(line)
 	if (m.codeLang == plotLang || m.codeLang == chartLang || m.codeLang == mermaidLang) && len(m.drawing) < maxPlotLines {
 		m.drawing = append(m.drawing, line)
 		return nil

@@ -52,16 +52,17 @@ type Activity struct {
 	now     func() time.Time
 	pet     *Pet
 
-	mu        sync.Mutex
-	running   map[callKey]runningCall
-	steps     map[stepKey]*stepLines
-	phase     activityPhase
-	turnStart time.Time
-	step      int
-	toolsDone int
-	detail    string    // replaces the running label while set (Detail)
-	again     *askAgain // the wait that detail is about, if it is about one
-	heard     time.Time // when something last came of the answer, or it was asked for
+	mu         sync.Mutex
+	running    map[callKey]runningCall
+	steps      map[stepKey]*stepLines
+	phase      activityPhase
+	turnStart  time.Time
+	step       int
+	toolsDone  int
+	detail     string    // replaces the running label while set (Detail)
+	again      *askAgain // the wait that detail is about, if it is about one
+	heard      time.Time // when something last came of the answer, or it was asked for
+	unfinished []string  // the rows of the line that the model writes, see unfinishedLine
 	// afterEntry is set while the last thing printed is a finished tool call.
 	afterEntry bool
 	shownRows  int           // rows of the status zone on screen
@@ -148,6 +149,9 @@ func NewActivity(r *Renderer, animate bool, width func() int) *Activity {
 		byParent: map[callKey]*subRun{},
 	}
 	r.keepThought = a.keepThought
+	if animate {
+		r.unfinished = a.unfinishedLine
+	}
 	return a
 }
 
@@ -200,6 +204,7 @@ func (a *Activity) Streaming() {
 	}
 	a.beginLocked()
 	a.noteTurn("answers", true)
+	a.unfinished = nil
 	a.clearLocked()
 	a.setPhaseLocked(phaseStreaming)
 }
@@ -253,7 +258,7 @@ func (a *Activity) setPhaseLocked(ph activityPhase) {
 			a.pet.SetState("")
 		}
 	}
-	animated := ph == phaseThinking || ph == phaseTools
+	animated := ph != phaseIdle
 	switch {
 	case animated && a.animate && a.stop == nil:
 		a.stop = make(chan struct{})
@@ -752,6 +757,9 @@ func (a *Activity) drawLocked() {
 // drawSeqLocked returns the frame of the status zone and its rows (0 and nil
 // when nothing is to be drawn), and marks it shown.
 func (a *Activity) drawSeqLocked() ([]byte, int) {
+	if a.shownRows == 0 && a.phase == phaseStreaming {
+		return a.unfinishedSeqLocked()
+	}
 	if !a.animate || a.shownRows > 0 || (a.phase != phaseThinking && a.phase != phaseTools) {
 		return nil, 0
 	}
@@ -767,13 +775,7 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 // zoneLocked lays out the status zone: the sub-agent blocks' rows, then the
 // spinner line (with the pet beside it) and how many rows that line takes.
 func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
-	now := a.now()
-	cols := defaultTermWidth
-	if a.width != nil {
-		if w := a.width(); w > 0 {
-			cols = w
-		}
-	}
+	now, cols := a.now(), a.cols()
 	line, rows = a.statusLineLocked(now, cols)
 	if w := a.againLocked(); w != nil {
 		more := w.rows(now, cols, a.r.styles.Dim)
@@ -839,7 +841,7 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 	if w := a.againLocked(); w != nil {
 		return w.line(now)
 	}
-	if quiet := now.Sub(a.heard); a.detail == "" && a.phase == phaseThinking && !a.heard.IsZero() && quiet >= longQuiet {
+	if quiet := a.quietLocked(now); a.detail == "" && a.phase == phaseThinking && quiet > 0 {
 		return "no word from the provider for " + formatElapsed(quiet) + " · /model for another"
 	}
 	return cmp.Or(a.detail, "Thinking…")
@@ -848,6 +850,14 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 // longQuiet is how long the model says nothing before the user hears that it is the
 // provider they wait for.
 const longQuiet = 20 * time.Second
+
+// quietLocked is for how long the model has said nothing, 0 while that is no wonder.
+func (a *Activity) quietLocked(now time.Time) time.Duration {
+	if quiet := now.Sub(a.heard); !a.heard.IsZero() && quiet >= longQuiet {
+		return quiet
+	}
+	return 0
+}
 
 // Heard notes that something of the answer has come, a thought included.
 func (a *Activity) Heard() {

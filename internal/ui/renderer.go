@@ -32,6 +32,8 @@ type Renderer struct {
 	links       *linker
 	// onStreamOutput runs right before a stream session writes its first bytes.
 	onStreamOutput func()
+	// unfinished draws the line that a stream is still writing, nil to wait for its end.
+	unfinished func(rows []string)
 	// keepThought takes the thinking a session shows only on ctrl+o; set by
 	// NewActivity.
 	keepThought func(text string) (link string)
@@ -1123,22 +1125,23 @@ func (r *Renderer) TurnFooter(used llm.UsageSummary, took time.Duration, context
 // multi-byte UTF-8 runes split across SSE chunks before applying TermSafe.
 // When SetInteractive is enabled, assistant text is rendered as streaming Markdown.
 func (r *Renderer) BeginStream() *StreamSession {
-	out := r.out
-	if _, ok := r.rows.w.(*Screen); ok || r.onStreamOutput != nil {
-		// The answer is a new block, counted when its first row prints.
-		out = &firstWriteHook{w: r.out, fn: func() {
-			markBlock(r.rows.w, false)
-			if r.onStreamOutput != nil {
-				r.onStreamOutput()
-			}
-		}}
-	}
+	// The answer is a new block, counted when its first row prints.
+	out := &streamHook{w: r.out, first: func() {
+		markBlock(r.rows.w, false)
+		if r.onStreamOutput != nil {
+			r.onStreamOutput()
+		}
+	}}
 	s := &StreamSession{
 		out:    out,
+		hook:   out,
 		styles: r.styles,
 		pet:    r.pet,
 	}
 	if r.interactive {
+		if s.unfinished = r.unfinished; s.unfinished != nil {
+			out.each = func() { s.unfinished(nil) }
+		}
 		s.md = newMarkdownStream(out, r.styles, r.widthFn, r.links, nil)
 		s.md.onImageRows = r.rows.add
 		s.thought.keep, s.folded = r.keepThought, r.folded
@@ -1146,17 +1149,28 @@ func (r *Renderer) BeginStream() *StreamSession {
 	return s
 }
 
-// firstWriteHook runs fn once, right before the first write reaches w.
-type firstWriteHook struct {
+// streamHook runs first once, right before anything of the answer shows, and each, if
+// it is set, before every write that reaches w.
+type streamHook struct {
 	w     io.Writer
-	fn    func()
+	first func()
+	each  func()
 	fired bool
 }
 
-func (h *firstWriteHook) Write(p []byte) (int, error) {
-	if !h.fired && len(p) > 0 {
+func (h *streamHook) fire() {
+	if !h.fired {
 		h.fired = true
-		h.fn()
+		h.first()
+	}
+}
+
+func (h *streamHook) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		h.fire()
+		if h.each != nil {
+			h.each()
+		}
 	}
 	return h.w.Write(p)
 }
@@ -1165,6 +1179,8 @@ func (h *firstWriteHook) Write(p []byte) (int, error) {
 // Vietnamese and other multi-byte characters never degrade into U+FFFD.
 type StreamSession struct {
 	out           io.Writer
+	hook          *streamHook
+	unfinished    func(rows []string)            // draws the line that is being written, if that is wanted
 	folded        func(line, link string) string // set with thought.keep
 	styles        Styles
 	pet           *Pet
@@ -1241,7 +1257,9 @@ func (s *StreamSession) WriteText(delta string) error {
 	s.wroteAnything, s.wroteText = true, true
 	if s.md != nil {
 		s.endedNewline = true
-		return s.md.Write(safe)
+		err := s.md.Write(safe)
+		s.showUnfinished()
+		return err
 	}
 	s.endedNewline = strings.HasSuffix(safe, "\n")
 	_, err := io.WriteString(s.out, safe)
@@ -1277,6 +1295,7 @@ func (s *StreamSession) Finish() error {
 		if err := s.md.Flush(); err != nil {
 			return err
 		}
+		s.showUnfinished()
 		if s.md.wroteAnything {
 			s.wroteAnything = true
 			s.endedNewline = true
