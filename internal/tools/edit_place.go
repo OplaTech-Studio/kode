@@ -50,6 +50,20 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 	return out
 }
 
+// refuseUnseen answers a write over a file that the agent has not read as it is now. It
+// shows a small file, so that the agent need not read it to write it again.
+func (s *sharedFSState) refuseUnseen(ctx context.Context, ac AgentContext, target changeTarget, disk []byte) CallOutput {
+	out := CallOutput{Content: staleReadMessage("write_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
+	if len(disk) == 0 || len(disk) > smallOutputBytes || s.hiddenFrom(ac, target.relPath) != "" || holdsNUL(string(disk)) {
+		return out
+	}
+	lines := textutil.SplitNormalizedLines(string(disk))
+	ac.ReadTracker.Record(target.trackerKey, sha256Bytes(disk))
+	out.Content += "\nNothing was written. The file as it is now; to replace it all the same, send the call again, or change with edit_file what differs:\n" +
+		numberLines(lines, 1, len(lines)) + "\n" + s.besideFile(ctx, filepath.Dir(target.relPath), target.relPath)
+	return out
+}
+
 // lookedLike shows the lines of content that look most like old, which is not
 // in it, or returns "".
 func lookedLike(content, old string) string {

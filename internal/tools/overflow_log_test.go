@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,6 +90,51 @@ func TestTruncatedOutputStaysWithinTheLimit(t *testing.T) {
 		}
 		if !strings.Contains(out, "full log saved to") || !utf8.ValidString(out) {
 			t.Errorf("%s: no path to the whole output, or cut inside a character:\n%.300s", name, out)
+		}
+	}
+}
+
+// The number of lines counts for a long log, and not for a short one or a text. What is
+// left out of a log still says why a build failed.
+func TestTruncateCountsLinesOfLongLogsOnly(t *testing.T) {
+	t.Parallel()
+	tr := tools.NewTruncator(tools.TruncatorOptions{TmpDir: filepath.Join(t.TempDir(), "logs")})
+	short, long := strings.Repeat("ok\n", 340), strings.Repeat("a line of thirty bytes or so..\n", 340)
+	if got := tr.Truncate("bash", short); got != short {
+		t.Errorf("a log of %d bytes is cut:\n%.200s", len(short), got)
+	}
+	if got := tr.TruncateText("skill", long); got != long {
+		t.Errorf("a text of %d bytes is cut:\n%.200s", len(long), got)
+	}
+	if got := tr.Truncate("bash", long); !strings.Contains(got, "[260 lines omitted]") && !strings.Contains(got, "[261 lines omitted]") {
+		t.Errorf("a log of %d bytes and 340 lines is not cut:\n%.200s", len(long), got)
+	}
+	for _, reason := range []string{
+		"    parse_test.go:42: got 3, want 4", "error[E0308]: mismatched types", "src/a.ts(3,1): error TS2322: Type 'x'",
+		"E   assert 3 == 4", "thread 'main' panicked at src/main.rs:4:5:", "[ERROR] COMPILATION ERROR :",
+	} {
+		if got := tr.Truncate("bash", long+reason+"\n"+long); !strings.Contains(got, reason) {
+			t.Errorf("the reason %q is left out", reason)
+		}
+	}
+	if got := tr.Truncate("bash", long+"The page  explains\n"+long); strings.Contains(got, "salient") {
+		t.Errorf("a line that says nothing of a failure is one:\n%s", got)
+	}
+}
+
+type longTool struct{ namedTool }
+
+func (longTool) Execute(context.Context, json.RawMessage) (tools.CallOutput, error) {
+	return tools.CallOutput{Content: strings.Repeat("a line of thirty bytes or so..\n", 340)}, nil
+}
+
+// A skill arrives whole where a log of the same size does not.
+func TestASkillIsNotCutByLines(t *testing.T) {
+	t.Parallel()
+	for name, cut := range map[string]bool{"skill": false, "deploy_log": true} {
+		reg := deferringRegistry(t, []tools.Tool{longTool{namedTool{name: name}}})
+		if out := execToolOK(t, reg, name, map[string]any{}); strings.Contains(out.Content, "[output truncated:") != cut {
+			t.Errorf("%s: cut is not %v in %d bytes", name, cut, len(out.Content))
 		}
 	}
 }

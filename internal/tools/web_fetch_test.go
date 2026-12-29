@@ -301,7 +301,7 @@ func TestWebFetchAbuseCasesPromptInjectionTermSafeCredentialsAndBounds(t *testin
 			w.Header().Set("Content-Type", "text/plain")
 			var b strings.Builder
 			for i := 1; i <= 500; i++ {
-				_, _ = fmt.Fprintf(&b, "documentation line %03d\n", i)
+				_, _ = fmt.Fprintf(&b, "documentation line %03d %080d\n", i, i)
 			}
 			_, _ = io.WriteString(w, b.String())
 		default:

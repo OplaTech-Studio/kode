@@ -3,6 +3,9 @@ package tools_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -120,5 +123,83 @@ func TestARefusedEditMarksALineItCuts(t *testing.T) {
 	out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": "var s = \"aaa", "new_text": "x"}))
 	if err != nil || !out.IsError || !strings.Contains(out.Content, "... [line truncated: 2000 of 2510 bytes shown]") {
 		t.Errorf("%+v, %v", out, err)
+	}
+}
+
+// A write over a file that the agent does not know shows a small one, and the next
+// write goes through. Of a large, a binary and a hidden one it says to read it.
+func TestARefusedWriteShowsASmallFile(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		content string
+		shown   bool
+	}{
+		"small":  {"export default 1\n", true},
+		"large":  {strings.Repeat("export default 1\n", 1000), false},
+		"binary": {"a\x00b", false},
+		"empty":  {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "app.js", tc.content)
+			call := mustJSON(t, map[string]any{"path": "app.js", "content": "export default 2\n"})
+			out, err := reg.Execute(t.Context(), "write_file", call)
+			if err != nil || !out.IsError || !strings.Contains(out.Content, "read the file with read_file") || strings.Contains(out.Content, "1\texport default 1") != tc.shown {
+				t.Fatalf("the first write: %+v, %v", out, err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "app.js")); string(got) != tc.content {
+				t.Fatalf("a refused write changed the file to %q", got)
+			}
+			if out, err = reg.Execute(t.Context(), "write_file", call); err != nil || out.IsError == tc.shown {
+				t.Errorf("the second write: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+// Old errors of a file are listed once, and again when they are others.
+func TestDiagnosticsAreToldOnce(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	said := "lsp diagnostics (fake: 2 errors, 0 warnings):\n  a:1 x\n  a:2 y"
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.PostEditDiagnostics = func(context.Context, string, string) (string, int, error) { return said, 2, nil }
+	})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "0\n")
+	execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+	edit := func(n int) string {
+		return execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": strconv.Itoa(n), "new_text": strconv.Itoa(n + 1)}).Content
+	}
+	if got := edit(0); !strings.Contains(got, said) {
+		t.Errorf("the first edit says %q", got)
+	}
+	if got := edit(1); strings.Contains(got, "a:1 x") || !strings.Contains(got, "2 errors, 0 warnings), the same as after the last edit of this file") {
+		t.Errorf("the second edit says %q", got)
+	}
+	said += "\n  a:3 z"
+	if got := edit(2); !strings.Contains(got, said) {
+		t.Errorf("an edit with a new error says %q", got)
+	}
+}
+
+// The rules of a directory do not push out the output that brought them, nor are they cut.
+func TestRulesComeBehindTheWholeOutput(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	line, rules := strings.Repeat("x", 100), "the first rule\n"+strings.Repeat(strings.Repeat("r", 100)+"\n", 150)+"the last rule"
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.SubdirRules = func(context.Context, string) string { return rules }
+	})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "sub/a.go", strings.Repeat(line+"\n", 200)+"the last line\n")
+	out := execToolOK(t, reg, "bash", map[string]any{"command": "cat sub/a.go"}).Content
+	at := 0
+	for _, want := range []string{line, "the last line", "the first rule", "the last rule"} {
+		i := strings.Index(out[at:], want)
+		if i < 0 {
+			t.Fatalf("no %.20q in order in %d bytes:\n%.300s\n...\n%s", want, len(out), out, out[max(0, len(out)-300):])
+		}
+		at += i
 	}
 }

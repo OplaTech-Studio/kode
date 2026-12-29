@@ -10,6 +10,7 @@ var (
 	goTests   = regexp.MustCompile(`\bgo\s+test\b`)
 	matchLine = regexp.MustCompile(`^([^\s:]+):\d+:`)
 	bareLine  = regexp.MustCompile(`^\d+[:-]`)
+	clockName = regexp.MustCompile(`^(?:\d{4}-\d\d-\d\d[Tt_])?\d{1,2}$`)
 
 	testStep   = regexp.MustCompile(`^=== (?:RUN|PAUSE|CONT|NAME)\s+(\S+)$`)
 	testResult = regexp.MustCompile(`^\s*--- (?:PASS|FAIL|SKIP): (\S+) `)
@@ -71,6 +72,9 @@ func pathsOnce(printed string, least int) string {
 	out := make([]string, 0, len(lines)+8)
 	for i := 0; i < len(lines); {
 		m := matchLine.FindStringSubmatch(lines[i])
+		if m != nil && clockName.MatchString(m[1]) {
+			m = nil // the time of a log line, not a file and its line
+		}
 		end := i + 1
 		for m != nil && end < len(lines) && strings.HasPrefix(lines[end], m[1]+":") && matchLine.MatchString(lines[end]) {
 			end++

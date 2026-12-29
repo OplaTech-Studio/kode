@@ -328,7 +328,7 @@ func formatMCPResultOutput(
 		body = "(empty result)"
 	}
 	if truncator != nil {
-		body = sanitizeUntrustedMCPBody(truncator.Truncate(fullToolName, body), scrub)
+		body = sanitizeUntrustedMCPBody(truncator.TruncateText(fullToolName, body), scrub)
 	}
 
 	wrapped := wrapUntrustedMCPResult(serverName, rawToolName, body)

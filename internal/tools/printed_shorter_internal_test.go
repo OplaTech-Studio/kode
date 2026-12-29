@@ -12,6 +12,8 @@ func TestTheNameOfAFileIsWrittenOnceAboveItsMatches(t *testing.T) {
 		{"grep -rn x .", "a.go:1:x\na.go:2:x: y\na.go:9:a.go:1:x\nb.go:3:x\nb.go:4:x\n", "a.go\n1:x\n2:x: y\n9:a.go:1:x\nb.go:3:x\nb.go:4:x\n"},
 		{"cd /x && rg -n x | head -5; grep -n y c.go", "a/b.go:1:x\na/b.go:2:x\na/b.go:3:x\n7:y\n8:y", "a/b.go\n1:x\n2:x\n3:x\n\n7:y\n8:y"},
 		{"go vet ./...", "a.go:1:2: x\na.go:2:2: x\na.go:3:2: x", "a.go:1:2: x\na.go:2:2: x\na.go:3:2: x"},
+		{"grep ERROR app.log", "2026-12-29T10:11:12Z ERROR a\n2026-12-29T10:42:55Z ERROR b\n2026-12-29T10:43:01Z ERROR c", "2026-12-29T10:11:12Z ERROR a\n2026-12-29T10:42:55Z ERROR b\n2026-12-29T10:43:01Z ERROR c"},
+		{"kubectl logs x | grep y", "10:11:12 y\n10:11:13 y\n10:11:14 y", "10:11:12 y\n10:11:13 y\n10:11:14 y"},
 		{"grep -rl x .", "a.go\nb.go\nc.go", "a.go\nb.go\nc.go"},
 		{"grep -c x *.go", "a.go:1\na.go:2\na.go:3", "a.go:1\na.go:2\na.go:3"},
 		{"grep x a", "", ""},

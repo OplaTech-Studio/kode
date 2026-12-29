@@ -50,6 +50,12 @@ func (r RiskLevel) String() string {
 // compact UI status metadata and any validated images returned by MCP tools.
 type CallOutput struct {
 	Content string
+	// Text says that Content is a text as useful in the middle as at its ends, such as a
+	// file, and not a log: only its bytes are limited.
+	Text bool
+	// Rules are those of the directories that the call has come to. They go behind
+	// Content once that is cut, so that neither takes the place of the other.
+	Rules string
 	// Printed is the end of what a command printed, for the user. Content has it
 	// for the model, with notes of kode around it.
 	Printed      string
@@ -116,13 +122,32 @@ type BackgroundStarter func(ctx context.Context, spec procgroup.Spec, sandboxPol
 type ReadTracker struct {
 	mu     sync.RWMutex
 	hashes map[string][32]byte
+	told   map[string]string // what the language server said last of a file
 }
 
 // NewReadTracker allocates an empty per-agent ReadTracker.
 func NewReadTracker() *ReadTracker {
 	return &ReadTracker{
 		hashes: make(map[string][32]byte),
+		told:   make(map[string]string),
 	}
+}
+
+// onlyNews is what the language server says of the file key after an edit, or its first
+// line when the agent has been told the rest already: a file with old errors would have
+// them all listed after every edit.
+func (t *ReadTracker) onlyNews(key, said string) string {
+	if t == nil {
+		return said
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	same := t.told[key] == said
+	t.told[key] = said
+	if head, list, ok := strings.Cut(said, "\n"); same && ok && list != "" {
+		return strings.TrimSuffix(head, ":") + ", the same as after the last edit of this file"
+	}
+	return said
 }
 
 // Record saves the full-file SHA-256 digest observed for key.
@@ -177,6 +202,7 @@ func (t *ReadTracker) Reset() {
 	}
 	t.mu.Lock()
 	clear(t.hashes)
+	clear(t.told)
 	t.mu.Unlock()
 }
 
@@ -204,6 +230,7 @@ func (t *ReadTracker) Restore(snap map[string][32]byte) {
 	}
 	t.mu.Lock()
 	clear(t.hashes)
+	clear(t.told)
 	for k, v := range snap {
 		t.hashes[k] = v
 	}

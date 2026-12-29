@@ -79,7 +79,11 @@ func applyEdits(relPath, content string, edits []textEdit) (edited, note string,
 			if len(edits) > 1 {
 				msg += "; no edit was made"
 			}
-			if errors.Is(err, errNotFound) {
+			switch {
+			case !errors.Is(err, errNotFound):
+			case strings.Contains(strings.ReplaceAll(before, "\r\n", "\n"), e.OldText):
+				msg += ". It was there until an earlier edit of this call changed it: join the two edits, or write old_text as it is after that one"
+			default:
 				msg += lookedLike(before, e.OldText)
 			}
 			return "", "", &CallOutput{Content: msg, IsError: true}

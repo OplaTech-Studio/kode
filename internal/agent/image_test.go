@@ -245,6 +245,34 @@ func TestLargeScreenshotsMakeRoom(t *testing.T) {
 	}
 }
 
+// While all pictures fit none goes, however old: the prompt cache would be lost from
+// there on.
+func TestPicturesStayWhileAllOfThemFit(t *testing.T) {
+	t.Parallel()
+
+	client := &scriptedLoopClient{}
+	var answers []scriptedStep
+	for range 6 {
+		answers = append(answers, textResp("seen"))
+	}
+	client.steps = answers
+	loop := newShotLoop(t, client, 200000, nil)
+	for i := range 6 {
+		if _, err := loop.RunTurnWithImages(t.Context(), fmt.Sprintf("[Image #1] page %d", i), []llm.Image{testPNG}, agent.TurnHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := client.reqs[5].Messages
+	for i, m := range client.reqs[4].Messages {
+		if fmt.Sprint(m) != fmt.Sprint(last[i]) {
+			t.Errorf("message %d is not the same one turn later: %.80q, %.80q", i, m.Content, last[i].Content)
+		}
+	}
+	if got := last[len(last)-11]; len(got.Images) != 1 {
+		t.Errorf("the first message has %d pictures: %.80q", len(got.Images), got.Content)
+	}
+}
+
 // checkNewestShots requires the newest keep screenshots of req to carry their
 // image and every older one to say its image is gone.
 func checkNewestShots(t *testing.T, req llm.ChatRequest, keep int) {

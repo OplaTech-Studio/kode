@@ -427,6 +427,10 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 	if b == a || strings.NewReplacer(repoB, repoA, tildeB, tildeA).Replace(b) != a {
 		t.Errorf("a different working directory must change only the environment section:\n%s\n%s", a, b)
 	}
+	// It comes last, so that what is before it is the same in every worktree.
+	if !strings.HasSuffix(a, "</environment>") {
+		t.Errorf("something follows the environment section:\n%s", a)
+	}
 	// Outside the home directory no ~ form is given.
 	outside := t.TempDir()
 	if o := capture(outside); !strings.Contains(o, "Working directory: "+outside+"\nGit repository: none\n") {

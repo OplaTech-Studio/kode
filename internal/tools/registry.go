@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -29,9 +29,11 @@ const (
 	keepHeadLines         = 40
 	keepTailLines         = 40
 	maxDiagnosticLines    = 40
-)
 
-var diagnosticLinePattern = regexp.MustCompile(`(?i)(^---\s*FAIL:|\bFAIL\b|\bpanic:|\bfatal:|\berror:|\bundefined:|\.go:\d+:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
+	// smallOutputBytes is up to where an output is shown however many lines it has: a
+	// model that gets 80 of 340 short lines asks once more, which costs more.
+	smallOutputBytes = 8 << 10
+)
 
 // TruncatorOptions configures Smart Output Truncation thresholds.
 type TruncatorOptions struct {
@@ -68,7 +70,19 @@ func NewTruncator(opts TruncatorOptions) *Truncator {
 // Truncate returns content unchanged when within inline limits; otherwise writes the
 // full content to tmpDir and returns head + salient error lines + tail + saved log path.
 func (t *Truncator) Truncate(toolName, content string) string {
-	if t == nil || content == "" {
+	return t.truncate(toolName, content, smallOutputBytes)
+}
+
+// TruncateText is Truncate for a text that is as useful in the middle as at its ends,
+// such as a page, a skill or a file: the number of its lines does not matter.
+func (t *Truncator) TruncateText(toolName, content string) string {
+	return t.truncate(toolName, content, math.MaxInt)
+}
+
+// truncate cuts a content that has too many bytes, or more than small and too many
+// lines.
+func (t *Truncator) truncate(toolName, content string, small int) string {
+	if t == nil || len(content) <= min(small, t.maxBytes) {
 		return content
 	}
 	lines := strings.Split(content, "\n")
@@ -96,7 +110,7 @@ func (t *Truncator) Truncate(toolName, content string) string {
 
 	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
 	for idx, line := range middle {
-		if diagnosticLinePattern.MatchString(line) {
+		if agent.DiagnosticLine.MatchString(line) {
 			lineNo := headCount + idx + 1
 			salient = append(salient, fmt.Sprintf("  [line %d] %s", lineNo, truncateSingleLine(line, 240)))
 			if len(salient) >= maxDiagnosticLines {
@@ -571,9 +585,14 @@ func (r *Registry) runToolWithHookAsk(ctx context.Context, t Tool, name string, 
 	if err != nil {
 		return out, err
 	}
-	if !boundsOwnOutput(name) {
+	switch {
+	case boundsOwnOutput(name):
+	case out.Text || name == "skill" || name == "web_fetch":
+		out.Content = r.truncator.TruncateText(name, out.Content)
+	default:
 		out.Content = r.truncator.Truncate(name, out.Content)
 	}
+	out.Content += out.Rules
 	return out, nil
 }
 

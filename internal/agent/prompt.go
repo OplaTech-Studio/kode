@@ -146,10 +146,6 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	var sections []string
 	sections = append(sections, base)
 	addedDirs := opts.ReadRules.AddedDirs()
-	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir, addedDirs); env != "" {
-		sections = append(sections, env)
-	}
-
 	everywhere, err := everyProjectSections(opts.HomeKodeDir)
 	if err != nil {
 		return PrefixSnapshot{}, err
@@ -194,6 +190,12 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 		}
 		sb.WriteString("</available_skills>")
 		sections = append(sections, sb.String())
+	}
+
+	// Last, as it names the directory: agents in worktrees of one repository have all
+	// before it in common, and so in the prompt cache.
+	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir, addedDirs); env != "" {
+		sections = append(sections, env)
 	}
 
 	sysContent := strings.Join(sections, "\n\n")

@@ -227,10 +227,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		return *preErr, nil
 	}
 	if exists && !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
-		return CallOutput{
-			Content: staleReadMessage("write_file", relPath, ac.ReadTracker, trackerKey),
-			IsError: true,
-		}, nil
+		return t.state.refuseUnseen(ctx, ac, target, preBytes), nil
 	}
 
 	if target.ask {
@@ -408,7 +405,7 @@ func (s *sharedFSState) commitLockedWrite(
 
 	if s.postEditDiagnostics != nil && !filepath.IsAbs(relPath) { // language servers know the worktree only
 		diagText, errCount := runDiagnosticsNotice(ctx, s.postEditDiagnostics, slashRel, res.contentB)
-		if diagText != "" {
+		if diagText = ac.ReadTracker.onlyNews(trackerKey, diagText); diagText != "" {
 			parts = append(parts, diagText)
 		}
 		if errCount > 0 {

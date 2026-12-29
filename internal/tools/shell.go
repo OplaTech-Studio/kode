@@ -308,8 +308,8 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden)
-	read := t.state.countAsRead(ctx, ac, out.Content, before)
-	out.Content = shorter(cmdStr, out.Content) + read
+	out.Text, out.Rules = len(before) > 0, t.state.countAsRead(ctx, ac, out.Content, before)
+	out.Content = shorter(cmdStr, out.Content)
 	if agent.LeavesRunning(cmdStr) {
 		out.Content += endedWithItNote
 	}

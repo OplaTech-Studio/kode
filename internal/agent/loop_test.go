@@ -1282,6 +1282,7 @@ func TestRepeatedStepsAreNotedAndStopped(t *testing.T) {
 		end        string
 	}{
 		{"the same result", "read_file", func(int) string { return "same" }, 10, true, "gave the same result 10 times"},
+		{"the same long result", "read_file", func(n int) string { return fmt.Sprintf("a\nfull log saved to /tmp/logs/%d.log — b", n) }, 10, true, "gave the same result 10 times"},
 		{"new results", "read_file", func(n int) string { return fmt.Sprint(n) }, 15, false, "done"},
 		{"waiting for a command", "bash_output", func(int) string { return "still running" }, 15, true, "done"},
 		{"asking a server again", "bash", func(int) string { return "in_progress" }, 15, true, "done"},

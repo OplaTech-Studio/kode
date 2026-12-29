@@ -45,7 +45,7 @@ func TestAMentionOfLinesDeepInAHugeFileSaysHowToReadThem(t *testing.T) {
 	if len(exp.Notices) != 1 || exp.Notices[0].Refused || strings.Contains(exp.Notices[0].Detail, "0 lines") {
 		t.Errorf("notices = %+v", exp.Notices)
 	}
-	if strings.Contains(exp.Prompt, "past EOF") || !strings.Contains(exp.Prompt, "read_file reads them") {
+	if strings.Contains(exp.Prompt, "past EOF") || !strings.Contains(exp.Prompt, "sed -n reads them") {
 		t.Errorf("the model is told\n%s", exp.Prompt)
 	}
 }

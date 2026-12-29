@@ -56,8 +56,11 @@ const (
 )
 
 var (
-	pruneDiagnosticPattern = regexp.MustCompile(`(?i)(\bFAIL\b|\bpanic:|\bfatal:|\berror:|\bundefined:|\.go:\d+:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
-	checkpointFenceClose   = regexp.MustCompile(`(?i)<\s*/\s*checkpoint\s*>`)
+	// DiagnosticLine matches a line that says why a build or a test failed: of Go, Rust,
+	// TypeScript, Python and Java.
+	DiagnosticLine = regexp.MustCompile(`(?i)(\bFAIL\b|\bpanic:|\bpanicked at\b|\bfatal:|\berror(?:\[\w+\]| TS\d+)?:|^\[ERROR\]|^(?-i:E)  |\bundefined:|\.go:\d+:\d+:|_test\.go:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
+
+	checkpointFenceClose = regexp.MustCompile(`(?i)<\s*/\s*checkpoint\s*>`)
 )
 
 // checkpointForm is what a summary has to look like, whichever way it is asked for.
@@ -628,7 +631,7 @@ func buildPrunedToolStub(toolName, content string) string {
 	}
 	diagAdded := 0
 	for i := 2; i < len(lines) && diagAdded < 2; i++ {
-		if pruneDiagnosticPattern.MatchString(lines[i]) {
+		if DiagnosticLine.MatchString(lines[i]) {
 			kept = append(kept, truncateStringBytes(strings.TrimSpace(lines[i]), 160))
 			diagAdded++
 		}

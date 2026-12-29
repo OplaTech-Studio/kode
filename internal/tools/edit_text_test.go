@@ -31,6 +31,7 @@ func TestEditFileMakesSeveralReplacements(t *testing.T) {
 		{"several edits in order", "one two\n", map[string]any{"edits": edits{{"old_text": "one", "new_text": "two"}, {"old_text": "two two", "new_text": "done"}}}, "done\n", "updated"},
 		{"edits that each replace all", "a b a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "c", "replace_all": true}, {"old_text": "b", "new_text": "d", "replace_all": true}}}, "c d c d\n", "edit 2 of 2: replaced 2"},
 		{"one bad edit undoes the others", "one two\n", map[string]any{"edits": edits{{"old_text": "one", "new_text": "1"}, {"old_text": "three", "new_text": "3"}}}, "", "edit 2 of 2: old_text not found in file; no edit was made"},
+		{"an edit of what an earlier one changed", "one two\n", map[string]any{"edits": edits{{"old_text": "one", "new_text": "1"}, {"old_text": "one two", "new_text": "3"}}}, "", "It was there until an earlier edit of this call changed it"},
 		{"an ambiguous edit among others", "a a b\n", map[string]any{"edits": edits{{"old_text": "b", "new_text": "c"}, {"old_text": "a", "new_text": "d"}}}, "", "edit 2 of 2: old_text matched 2 locations"},
 		{"both forms", "a b\n", map[string]any{"old_text": "a", "new_text": "c", "edits": edits{{"old_text": "b", "new_text": "d"}}}, "", "not both"},
 		{"neither form", "a b\n", map[string]any{}, "", "old_text must not be empty"},

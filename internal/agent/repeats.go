@@ -26,6 +26,10 @@ type repeatedSteps struct {
 	count int
 }
 
+// savedLog is the part of a long result that names the file with all of it, a new one
+// each time.
+var savedLog = regexp.MustCompile(`full log saved to \S+`)
+
 // mayWait reports whether a call that keeps giving the same result can still be
 // getting somewhere: a check on something that runs elsewhere.
 func mayWait(c llm.ToolCall) bool {
@@ -42,7 +46,7 @@ func actsOnScreen(c llm.ToolCall) bool {
 func (r *repeatedSteps) add(calls []llm.ToolCall, results []llm.Message) (note string, next batchContinuation) {
 	var step strings.Builder
 	for i, c := range calls {
-		_, _ = fmt.Fprintf(&step, "%q %q %q\n", c.Name, c.Arguments, results[i].Content)
+		_, _ = fmt.Fprintf(&step, "%q %q %q\n", c.Name, c.Arguments, savedLog.ReplaceAllString(results[i].Content, ""))
 	}
 	if step.String() != r.last {
 		r.last, r.count = step.String(), 0

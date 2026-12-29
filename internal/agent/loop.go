@@ -948,13 +948,12 @@ func (l *Loop) checkImages(images []llm.Image) error {
 	return nil
 }
 
-// imageKeep is how many of the newest turns keep their images, and how many of
-// those that tools added stay in any case.
-//
-// The others stay until there are more than maxShots or maxShotBytes of them, or
-// they fill a tenth of the context window. Then the older half goes at once: an
-// agent that compares screenshots opens again what it lost, and each time some go
-// the prompt cache is lost from there on.
+// All images stay until there are more than maxShots or maxShotBytes of them, or they
+// fill a tenth of the context window: each time some go, the prompt cache is lost from
+// there on, which cost ten turns with pictures 2.6 times the new input. Then those of
+// the user older than imageKeep turns go, and the older half of those that tools
+// added, but for the newest imageKeep: an agent that compares screenshots opens again
+// what it lost.
 const (
 	imageKeep    = 2
 	maxShots     = 12
@@ -977,6 +976,9 @@ func (l *Loop) forgetOldImages(history []llm.Message) {
 // from that message on is lost at that one step instead of every image staying
 // in every later request. Stored sessions save the history without them too.
 func ageOutImages(history []llm.Message, most int) int {
+	if imagesFit(history, most) {
+		return 0
+	}
 	dropped, turns, shots, keep := 0, 0, 0, shotsToKeep(history, most)
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != llm.RoleUser {
@@ -997,6 +999,18 @@ func ageOutImages(history []llm.Message, most int) int {
 		history[i].Content += AgedImagesNote
 	}
 	return dropped
+}
+
+// imagesFit reports whether no image has to go yet, when most may stay.
+func imagesFit(history []llm.Message, most int) bool {
+	images, bytes := 0, 0
+	for _, m := range history {
+		for _, img := range m.Images {
+			images++
+			bytes += len(img.Data)
+		}
+	}
+	return images <= most && bytes <= maxShotBytes
 }
 
 // shotsToKeep is how many of the newest messages with images of tools keep them,
