@@ -237,3 +237,26 @@ func TestMouseDragReportsNeverReachTheInput(t *testing.T) {
 		t.Errorf("mouse bytes reached the input:\n%s", got)
 	}
 }
+
+// A line that was cut again for a narrower window is copied as it was written.
+func TestALineCutAgainIsCopiedWhole(t *testing.T) {
+	t.Parallel()
+	const line = "  a line of some length that has to be cut twice"
+	s, _ := newTestScreen(t, 60, 10, true)
+	_, _ = s.Write([]byte(line + "\n"))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vt.width = 20
+	s.vt.reflow(len(s.vt.lines), -1)
+	if n := len(s.vt.lines); n < 4 {
+		t.Fatalf("the line has %d rows", n)
+	}
+	s.sel = selection{shown: true, head: selPoint{len(s.vt.lines) - 1, 0}}
+	if got := s.selectedTextLocked(); got != line+"\n" {
+		t.Errorf("copied %q, want %q", got, line)
+	}
+	s.sel.anchor = selPoint{1, 0} // in the blanks before the second row
+	if got := s.selectedTextLocked(); !strings.HasSuffix(line+"\n", got) || strings.HasPrefix(got, " ") {
+		t.Errorf("copied %q", got)
+	}
+}

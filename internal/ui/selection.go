@@ -271,11 +271,12 @@ func (s *Screen) selectedTextLocked() string {
 		if line == a.line {
 			c0 = min(a.col, len(cells))
 		}
+		c0 = min(max(c0, t.lines[r].pad), len(cells)) // those blanks are not of the text
 		if line == b.line {
 			c1 = min(b.col+1, len(cells))
 		}
 		var row strings.Builder
-		for _, c := range cells[c0:c1] {
+		for _, c := range cells[min(c0, c1):c1] {
 			if c.w > 0 && !strings.HasPrefix(c.ch, imageCell) {
 				row.WriteString(c.ch)
 			}

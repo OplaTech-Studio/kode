@@ -526,6 +526,42 @@ func TestVTReflowTrimsTrailingBlanksAndMarks(t *testing.T) {
 	}
 }
 
+// A line that no longer fits is cut between words, with its next rows under its text,
+// and is the same line again when there is room.
+func TestVTReflowCutsBetweenWords(t *testing.T) {
+	t.Parallel()
+	const answer = "\u23fa Two words fit here and the others go down"
+	for _, tc := range []struct{ line, narrow string }{
+		{answer, "\u23fa Two words fit|  here and the|  others go down"},
+		{"  plain text under an answer", "  plain text|  under an answer"},
+		{"  - an item of a list with words", "  - an item of a|    list with|    words"},
+		{"aaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaa|aaaaaaa"},
+		{"  漢字漢字漢字漢字漢字漢字", "  漢字漢字漢字漢|  字漢字漢字"},
+		{"  exactly fifteen words here", "  exactly fifteen|  words here"},
+		{"                      deep", "|     deep"},
+	} {
+		v := newVT(60, 5, 100)
+		v.write([]byte(tc.line + "\nnext\n"))
+		v.width = 17
+		v.reflow(len(v.lines), -1)
+		if got := strings.Join(vtText(v), "|"); got != tc.narrow+"|next|" {
+			t.Errorf("%q becomes %q, want %q", tc.line, got, tc.narrow)
+		}
+		for r := range v.lines {
+			if n := v.lineLen(r); n > 17 {
+				t.Errorf("%q: row %d has %d columns", tc.line, r, n)
+			}
+		}
+		v.width = 11
+		v.reflow(len(v.lines), -1)
+		v.width = 60
+		v.reflow(len(v.lines), -1)
+		if got := strings.Join(vtText(v), "|"); got != strings.TrimRight(tc.line, " ")+"|next|" {
+			t.Errorf("%q is %q again", tc.line, got)
+		}
+	}
+}
+
 func TestVTReflowDropsRowsPastMaxLines(t *testing.T) {
 	t.Parallel()
 

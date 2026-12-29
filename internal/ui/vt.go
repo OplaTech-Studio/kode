@@ -68,6 +68,8 @@ type vtLine struct {
 	n      int32  // cells in frozen
 	// cont marks a row that the row above autowrapped into.
 	cont bool
+	// pad is how many blanks a reflow put before what such a row has of the line.
+	pad int
 	// art is 1 + the row of the welcome banner's mascot this row shows, 0
 	// for every other row. Writing over the row or erasing it clears it.
 	art uint8
@@ -557,7 +559,7 @@ func (t *vt) erase(mode int, screen bool) {
 			t.lines[t.row].cells = line[:t.col]
 		}
 		if t.col == 0 {
-			t.lines[t.row].cont, t.lines[t.row].art = false, 0
+			t.lines[t.row].cont, t.lines[t.row].pad, t.lines[t.row].art = false, 0, 0
 		}
 		if screen {
 			clear(t.lines[t.row+1:])
@@ -801,175 +803,6 @@ func (t *vt) appendCells(dst []cell, r int) []cell {
 		return thawCells(dst, l.frozen)
 	}
 	return append(dst, t.lines[r].cells...)
-}
-
-// reflow cuts the logical lines in rows [0, keep) again at the current
-// width: a row and the rows it autowrapped into become one line, which wraps
-// anew. Rows from keep on (the live region, which its owner redraws) stay as
-// they are. A cursor in the reflowed rows stays on its text; the returned
-// row is where row mark went.
-func (t *vt) reflow(keep, mark int) int {
-	keep = min(keep, len(t.lines))
-	if keep < len(t.lines) {
-		// The live region starts a line of its own.
-		t.lines[keep].cont = false
-	}
-	r := &vtReflow{
-		t:       t,
-		w:       t.width,
-		out:     make([]vtLine, 0, len(t.lines)+len(t.lines)/4),
-		curIn:   t.row < keep,
-		curRow:  t.row,
-		curCol:  t.col,
-		curWrap: t.wrapNext,
-		mark:    mark,
-		newMark: mark,
-	}
-	for i := 0; i < keep; {
-		i = r.refitLine(i, keep)
-	}
-	return r.finish(keep)
-}
-
-// vtReflow holds the rows a reflow builds, and where the cursor and the row
-// asked for land among them while the rows of a vt are cut again.
-type vtReflow struct {
-	t       *vt
-	w       int
-	out     []vtLine
-	buf     []cell // the cells of one logical line, gathered to be cut again
-	curIn   bool   // the cursor is in the rows being cut again
-	curRow  int    // where the cursor lands
-	curCol  int
-	curWrap bool
-	mark    int // the row the caller asks about
-	newMark int // where that row lands
-}
-
-// refitLine cuts the logical line that starts at row i — that row and the rows
-// it autowrapped into — at the width, and returns the first row after it.
-func (r *vtReflow) refitLine(i, keep int) int {
-	j := i + 1
-	for j < keep && r.t.lines[j].cont {
-		j++
-	}
-	if j == i+1 && r.t.lineLen(i) <= r.w {
-		r.copyRow(i)
-	} else {
-		r.recut(i, j)
-	}
-	return j
-}
-
-// copyRow keeps row i as it is: it already fits the width.
-func (r *vtReflow) copyRow(i int) {
-	t := r.t
-	if i == r.mark {
-		r.newMark = len(r.out)
-	}
-	if r.curIn && t.row == i {
-		r.curRow = len(r.out)
-		col := t.col
-		if t.wrapNext {
-			col++
-		}
-		r.cursorAt(col)
-	}
-	l := t.lines[i]
-	l.cont = false
-	r.out = append(r.out, l)
-}
-
-// recut cuts the logical line of rows [i, j) again at the width.
-func (r *vtReflow) recut(i, j int) {
-	curOff, markOff, art := r.gather(i, j)
-	// Blanks at the end of the line would only wrap into empty rows.
-	n := len(r.buf)
-	for n > 0 && r.buf[n-1] == blankCell {
-		n--
-	}
-	r.buf = r.buf[:n]
-	r.cut(curOff, markOff, art)
-}
-
-// gather puts the cells of rows [i, j) in r.buf and reports where the cursor
-// and the marked row sit in them, as cell offsets, and the banner row the
-// logical line shows.
-func (r *vtReflow) gather(i, j int) (curOff, markOff int, art uint8) {
-	t := r.t
-	r.buf = r.buf[:0]
-	curOff, markOff = -1, -1
-	for row := i; row < j; row++ {
-		art = max(art, t.lines[row].art)
-		if row == r.mark {
-			markOff = len(r.buf)
-		}
-		if r.curIn && row == t.row {
-			curOff = len(r.buf) + t.col
-			if t.wrapNext {
-				curOff++
-			}
-		}
-		r.buf = t.appendCells(r.buf, row)
-	}
-	return curOff, markOff, art
-}
-
-// cut splits the gathered cells into rows of the width, noting where the
-// cursor and the marked row land.
-func (r *vtReflow) cut(curOff, markOff int, art uint8) {
-	first := len(r.out)
-	var row []cell
-	col := 0
-	for k, c := range r.buf {
-		if c.w != 0 && col+int(c.w) > r.w && col > 0 {
-			r.addRow(row, first, art)
-			row, col = nil, 0
-		}
-		if k == curOff {
-			r.curRow, r.curCol, r.curWrap = len(r.out), col, false
-		}
-		if k == markOff {
-			r.newMark = len(r.out)
-		}
-		if c.w == 0 {
-			// The right half of a wide grapheme goes with its left.
-			continue
-		}
-		row = append(row, c)
-		if c.w == 2 {
-			row = append(row, cell{st: c.st, link: c.link})
-		}
-		col += int(c.w)
-	}
-	r.addRow(row, first, art)
-	r.placeLineEnd(col, curOff, markOff)
-}
-
-// addRow appends a row of the line being cut: it continues the row before it
-// unless it is the line's first, row first.
-func (r *vtReflow) addRow(cells []cell, first int, art uint8) {
-	r.out = append(r.out, vtLine{cells: cells, cont: len(r.out) > first, art: art})
-}
-
-// placeLineEnd puts the cursor and the marked row that sat past the cells of
-// the line on its last row, col being the column that row ends at.
-func (r *vtReflow) placeLineEnd(col, curOff, markOff int) {
-	if markOff >= len(r.buf) {
-		r.newMark = len(r.out) - 1
-	}
-	if curOff >= len(r.buf) {
-		r.curRow = len(r.out) - 1
-		r.cursorAt(col + curOff - len(r.buf))
-	}
-}
-
-// cursorAt puts the cursor at column col, wrapped when it is past the last one.
-func (r *vtReflow) cursorAt(col int) {
-	r.curCol, r.curWrap = col, false
-	if r.curCol >= r.w {
-		r.curCol, r.curWrap = r.w-1, true
-	}
 }
 
 // finish puts the rows that were not cut back under the new ones and moves the
