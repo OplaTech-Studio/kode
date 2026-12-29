@@ -686,10 +686,10 @@ func (s *askSession) renderCustomRow(cols int) string {
 	switch {
 	case s.typing:
 		prefix := "› " + customNum + " "
-		if cols >= 2*len(customOptionLabel+prefix) {
-			prefix += customOptionLabel + ": "
-		}
 		w := cols - 1 - 2 - uniseg.StringWidth(prefix)
+		if tab.custom.empty() {
+			return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles) + styles.Dim(shorten(customOptionLabel, w-1))
+		}
 		return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles)
 	case selected && typed != "":
 		return "  " + styles.Accent("› "+customNum+" "+customOptionLabel+": "+typed)
