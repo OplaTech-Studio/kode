@@ -414,7 +414,11 @@ func (n *mathNode) scriptBox() mathBox {
 		}
 		return beside(stack(at, boxes...), mathLine(" "))
 	}
-	if one := n.inline(); base.flat() && !strings.ContainsAny(strings.TrimPrefix(one, n.kids[0].inline()), "^_") {
+	one := n.inline()
+	marks := strings.TrimPrefix(one, n.kids[0].inline())
+	// A long exponent in a row of its own reads as something that stands over the line: e^zᵢ.
+	long := above != nil && !strings.Contains(marks, "_") && above.tight().flat() && uniseg.GraphemeClusterCount(above.tight().rows[0]) > 1
+	if base.flat() && (long || !strings.ContainsAny(marks, "^_")) {
 		return mathLine(one)
 	}
 	// What has no small characters stands higher and lower, beside the base.

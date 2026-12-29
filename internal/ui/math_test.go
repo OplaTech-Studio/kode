@@ -85,6 +85,12 @@ L =      ───       +  c
           b          ╰┬╯
          ╰┬╯         =1
     the first part`},
+		{`p_i = \frac{e^{z_i}}{\sum_{l=1}^{k} e^{z_l}}, w^{\star} \in \mathbb{R}^{n \times d}`, `
+        e^zᵢ      ⋆
+pᵢ = ──────────, w  ∈ ℝ^(n×d)
+       k
+       ∑  e^zₗ
+      l=1`},
 		{`\overbrace{a + b + c}^{n}`, `
     n
 ╭───┴───╮
