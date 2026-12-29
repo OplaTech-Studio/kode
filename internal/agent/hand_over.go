@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -59,28 +61,63 @@ func shellCalls(script string) (calls []string) {
 	return calls
 }
 
+// newCall is the first program that script starts and that is worth trying, unless it ran.
+func newCall(script string, ran map[string]bool) string {
+	for _, call := range shellCalls(script) {
+		program, with, _ := strings.Cut(call, " ")
+		if !ran[call] && !notForTrying[path.Base(program)] && !notForTryingWith[with] && !strings.ContainsAny(call, "<$") {
+			return call
+		}
+	}
+	return ""
+}
+
+// inlineCommand is the first of the commands between backticks in a line of text that newCall
+// finds. Most of what stands there is a name or a formula: it is a command when it gives a
+// program a file that is in root.
+func inlineCommand(line, root string, ran map[string]bool) string {
+	for i, span := range strings.Split(line, "`") {
+		words := strings.Fields(span)
+		if i%2 == 0 || len(words) < 2 {
+			continue
+		}
+		for _, w := range words[1:] {
+			w = strings.Trim(w, `"'`)
+			if info, err := os.Stat(filepath.Join(root, w)); path.Ext(w) == "" || err != nil || info.IsDir() {
+				continue
+			}
+			if call := newCall(span, ran); call != "" {
+				return call
+			}
+		}
+	}
+	return ""
+}
+
 // untried is the first command that answer tells the user to run and that is in none of the
-// commands that ran, or "".
-func untried(answer string, ran map[string]bool) string {
+// commands that ran, or "". Files are looked up in root.
+func untried(answer, root string, ran map[string]bool) string {
 	var block strings.Builder
-	shell := false
+	fenced, shell := false, false
 	for line := range strings.Lines(answer) {
 		text := strings.TrimSpace(line)
 		lang, fence := strings.CutPrefix(text, "```")
 		switch {
 		case fence && shell:
-			for _, call := range shellCalls(block.String()) {
-				program, with, _ := strings.Cut(call, " ")
-				if !ran[call] && !notForTrying[path.Base(program)] && !notForTryingWith[with] && !strings.ContainsAny(call, "<$") {
-					return call
-				}
+			if call := newCall(block.String(), ran); call != "" {
+				return call
 			}
-			shell = false
+			shell, fenced = false, false
 			block.Reset()
 		case fence:
-			shell = lang == "bash" || lang == "sh" || lang == "zsh" || lang == "shell" || lang == "console"
+			fenced = !fenced
+			shell = fenced && (lang == "bash" || lang == "sh" || lang == "zsh" || lang == "shell" || lang == "console")
 		case shell:
 			block.WriteString(strings.TrimPrefix(text, "$ ") + "\n")
+		case !fenced:
+			if call := inlineCommand(text, root, ran); call != "" {
+				return call
+			}
 		}
 	}
 	return ""
@@ -113,7 +150,7 @@ func (r *turnRun) tries(step int, reply llm.Message) bool {
 	if r.l.isSubagent || r.sentToTry || r.did < minWork || step >= r.l.maxSteps || r.spend.stopNote() != "" {
 		return false
 	}
-	command := untried(reply.Content, r.ran)
+	command := untried(reply.Content, r.l.session.prefixOpts.WorktreeRoot, r.ran)
 	if command == "" {
 		return false
 	}

@@ -56,9 +56,9 @@
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 35165168,
+      "stripped_bytes": 35868496,
       "max_drift_percent": 2,
-      "reason": "measured by the ubuntu-latest job of CI run 51972616925. It is the grammars of C, Java and HCL, the debug adapters, browser tabs and MCP sign-ins, the provider protocols, sessions and git commands, teams of agents, /teamwork and background sessions, as listed for darwin/arm64, and the small steps since, with charts, plots and Mermaid diagrams, measured in a Linux container"
+      "reason": "measured by the ubuntu-latest job of CI run 51972616925. It is the grammars of C, Java and HCL, the debug adapters, browser tabs and MCP sign-ins, the provider protocols, sessions and git commands, teams of agents, /teamwork and background sessions, as listed for darwin/arm64, and the small steps since, with charts, plots and Mermaid diagrams, measured in a Linux container. Then 0.7 MB that had come in within the drift: /context, undo in the input line, names of commands that were mistyped, the messages to a lead on the board, waiting for a name server, kode_info with its guide, and trying the commands of an answer"
     }
   ]
 }

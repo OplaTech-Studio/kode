@@ -169,10 +169,13 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 	answer := func(command string) scriptedStep {
 		return textResp("Ready.\n\n```bash\ncd lab\n" + command + "\n```\nHave fun.")
 	}
+	inline := func(text string) scriptedStep { return textResp("Ready. Open it: " + text + ". Have fun.") }
 	for name, tc := range map[string]struct {
 		steps []scriptedStep
 		asked string // what the model is told to run, "" for nothing
 	}{
+		"in a sentence":          {[]scriptedStep{write, inline("the loss is `w = 2.5`, `euporie notebook loop_test.go`")}, "euporie notebook"},
+		"a formula, no command":  {[]scriptedStep{write, inline("`y = w*x + b`, `np.dot x.py`, `cat loop_test.go`, `loop_test.go`")}, ""},
 		"another interpreter":    {[]scriptedStep{write, run(".venv/bin/python lab.py"), answer("python lab.py")}, "python lab.py"},
 		"a program never run":    {[]scriptedStep{write, answer(`euporie notebook "Lab MNIST.ipynb"`)}, "euporie notebook"},
 		"tried":                  {[]scriptedStep{write, run("cd lab && ./run.sh --fast"), answer("./run.sh")}, ""},
