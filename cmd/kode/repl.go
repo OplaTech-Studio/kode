@@ -253,7 +253,10 @@ func (r *repl) finishCommand(ctx context.Context, line sentLine, res slash.Resul
 	if res.Skill != "" {
 		out = strings.TrimSpace(out + "\nskill " + res.Skill + " loaded")
 	}
-	if out != "" {
+	switch {
+	case res.Lay != nil:
+		r.renderer.CommandPage(res.Lay)
+	case out != "":
 		r.renderer.CommandResult(out)
 	}
 	name, args, isCommand := slash.ParseSlash(line.text)

@@ -178,6 +178,7 @@ type Screen struct {
 	// pinned above the input box while paused at a breakpoint or step.
 	debugPause DebugPauseState
 	goal       *GoalState
+	startAt    int                 // see showFrom; the row after it, 0 for none
 	blocks     map[uint32]layBlock // those of the conversation, by their numbers
 	lastBlock  uint32
 	wipe       bool // the terminal may still show what no longer fits
@@ -285,6 +286,7 @@ func (s *Screen) writeDock(p []byte, rows, boxTop int) bool {
 		s.dock.write(p)
 	}
 	s.dockRows, s.dockBoxTop = max(0, rows), boxTop
+	s.startLocked()
 	s.placePageLocked()
 	s.scheduleLocked()
 	return true
@@ -997,6 +999,41 @@ func (s *Screen) scrollToTop() {
 		return
 	}
 	s.scrollByLocked(-len(s.vt.lines))
+}
+
+// nextRow is the row that the next block of the conversation begins in, counted with
+// those that were dropped.
+func (s *Screen) nextRow() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.onConversationLocked()()
+	return s.vt.dropped + s.vt.row
+}
+
+// showFrom shows the conversation from row on once the input box is there, which says how
+// much fits, unless its end is in view then or the user reads something else.
+func (s *Screen) showFrom(row int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on && !s.flipped && s.follow {
+		s.startAt = max(0, row) + 1
+		s.startLocked()
+	}
+}
+
+func (s *Screen) startLocked() {
+	if s.startAt == 0 || s.dockRows == 0 || s.flipped {
+		return
+	}
+	s.follow, s.topAbs, s.startAt = false, s.startAt-1, 0
+	s.viewTopLocked(s.layoutLocked())
+	s.scheduleLocked()
 }
 
 // jumpToBottom shows the end of the conversation and follows new output.

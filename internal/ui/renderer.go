@@ -330,8 +330,18 @@ func CommandResultWidth(cols int) int {
 // CommandResultWidth print as laid out; longer ones wrap with their spacing
 // kept and continuation rows under their text.
 func (r *Renderer) CommandResult(text string) {
+	r.CommandPage(func(int) string { return text })
+}
+
+// CommandPage is CommandResult of what lay lays out for CommandResultWidth columns, and
+// again when the window gets another width. One that is longer than the window is shown
+// from its command line on.
+func (r *Renderer) CommandPage(lay func(width int) string) {
 	markBlock(r.rows.w, false)
-	_, _ = io.WriteString(r.out, r.commandResult(text))
+	s := r.screen()
+	from := s.nextRow()
+	r.block(func(cols, _ int) string { return r.at(cols).commandResult(lay(CommandResultWidth(cols))) })
+	s.showFrom(from - 1)
 }
 
 func (r *Renderer) commandResult(text string) string {

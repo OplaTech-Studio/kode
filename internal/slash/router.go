@@ -129,6 +129,8 @@ type Result struct {
 	Quit        bool
 	Output      string
 	AgentPrompt string
+	// Lay lays Output out for another width; nil when it is the same for each.
+	Lay func(width int) string
 	// Skill names the skill whose expanded prompt AgentPrompt holds.
 	Skill string
 }
@@ -350,7 +352,7 @@ func (r *Router) SetConfig(cfg config.Config) {
 // but not called, so it also serves builtinNames on a zero Router.
 func (r *Router) registerBuiltins() {
 	r.commands = make(map[string]commandEntry)
-	r.register(CommandSpec{
+	r.registerTurn(CommandSpec{
 		Name:        "help",
 		Description: "show commands and keys",
 	}, r.handleHelp)
@@ -632,8 +634,7 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 		return Result{Handled: false}, nil
 	}
 	if name == "" {
-		out, err := r.handleHelp(ctx, "")
-		return Result{Handled: true, Output: out}, err
+		return r.handleHelp(ctx, "")
 	}
 	if name == "quit" || name == exitAlias {
 		return Result{Handled: true, Quit: true}, nil
@@ -669,14 +670,22 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	return Result{Handled: true, Output: out}, nil
 }
 
-func (r *Router) handleHelp(_ context.Context, args string) (string, error) {
-	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(args)), "/") {
+func (r *Router) handleHelp(_ context.Context, args string) (Result, error) {
+	lay := r.helpPage(args)
+	return Result{Handled: true, Output: lay(r.resultWidth()), Lay: lay}, nil
+}
+
+// helpPage is what /help shows about topic, for any width.
+func (r *Router) helpPage(topic string) func(width int) string {
+	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(topic)), "/") {
 	case "graph", "memory", "memory graph":
-		return "memory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()), nil
+		return func(width int) string {
+			return "memory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(width)
+		}
 	case "guide":
-		return strings.TrimSpace(guide), nil
+		return func(int) string { return strings.TrimSpace(guide) }
 	case "artifacts", artifactAlias:
-		return "artifact keys (/artifacts):\n" + ui.FormatArtifactKeys(r.resultWidth()), nil
+		return func(width int) string { return "artifact keys (/artifacts):\n" + ui.FormatArtifactKeys(width) }
 	}
 	specs := r.Commands()
 	items := make([]ui.SlashItem, len(specs))
@@ -687,8 +696,10 @@ func (r *Router) handleHelp(_ context.Context, args string) (string, error) {
 	if r.opts.TUI != nil && r.opts.TUI.Renderer() == config.TUIFullscreen {
 		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
 	}
-	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()) +
-		"\n\nhow kode works: /help guide\nkeys in the views: /help artifacts · /help graph", nil
+	return func(width int) string {
+		return "commands:\n" + ui.FormatHelp(items, keys, width) +
+			"\n\nhow kode works: /help guide\nkeys in the views: /help artifacts · /help graph"
+	}
 }
 
 func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {

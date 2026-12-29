@@ -155,7 +155,7 @@ func TestATeamStaysWithItsSession(t *testing.T) {
 	greeted := func() int { return strings.Count(plainOutput(out.String()), "kode dev · cwd:") }
 	first := greeted()
 	send("/help\r") // longer than the window: the greeting is out of view
-	waitForPlain(t, out, "keys in the views")
+	waitForPlain(t, out, "commands:")
 	send("/clear\r")
 	waitForPlain(t, out, "conversation history cleared")
 	if greeted() == first {

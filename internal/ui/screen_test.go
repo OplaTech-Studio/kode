@@ -560,6 +560,40 @@ func TestScreenPinsLiveRegionWhileScrolled(t *testing.T) {
 	}
 }
 
+// A long answer to a command is read from its command line on; a short one leaves the
+// end of the conversation in view, and so does the next message.
+func TestCommandAnswerThatIsLongIsShownFromItsStart(t *testing.T) {
+	t.Parallel()
+
+	s, buf := newTestScreen(t, 40, 12, true)
+	r := NewRenderer(s, NewStyles(true))
+	r.SetInteractive(func() int { return 39 })
+	box := []byte("---\r\n> box\r\n---\x1b[1A\r\x1b[5C")
+	answer := func(command, text string) []string {
+		s.writeDock(nil, 0, 0)
+		_, _ = io.WriteString(s, " > "+command+"\n")
+		r.CommandResult(text)
+		frame(s, buf) // without the box more of it fits
+		s.writeDock(box, 3, 0)
+		return frame(s, buf)
+	}
+	writeLines(s, 1, 20)
+	if got := answer("/cost", "one\ntwo"); got[8] != "    two" {
+		t.Errorf("a short answer: %q", got)
+	}
+	rows := make([]string, 10)
+	for i := range rows {
+		rows[i] = "row " + itoa(i+1)
+	}
+	if got := answer("/help", strings.Join(rows, "\n")); got[0] != " > /help" || got[1] != "  └ row 01" {
+		t.Errorf("a long answer: %q", got)
+	}
+	s.jumpToBottom()
+	if got := frame(s, buf); got[8] != "    row 10" {
+		t.Errorf("after ctrl+end: %q", got)
+	}
+}
+
 func TestScreenDockSitsUnderLiveRegionAndHasTheCursor(t *testing.T) {
 	t.Parallel()
 

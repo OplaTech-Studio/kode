@@ -131,3 +131,23 @@ func TestACopyOfAStreamThatPrintsElsewhereMarksNothing(t *testing.T) {
 		t.Errorf("it printed %q", got)
 	}
 }
+
+// What a command laid out in columns has them for the width that the window has now.
+func TestCommandPageIsLaidOutAgainForAnotherWidth(t *testing.T) {
+	t.Parallel()
+
+	lay := func(width int) string {
+		return "commands:\n" + FormatHelp([]SlashItem{{Name: "doctor", Description: "check the setup: provider, sandbox, tools"}}, HelpKeys, width)
+	}
+	show := func(cols, then int) string {
+		g := newRelayRig(t, cols, 30)
+		g.r.CommandPage(lay)
+		g.tty.resize(then, 30)
+		return strings.Join(g.rows(), "\n")
+	}
+	for _, cols := range []int{100, 30} {
+		if got, want := show(cols, 50), show(50, 50); got != want {
+			t.Errorf("from %d to 50 columns:\n%s\nwant\n%s", cols, got, want)
+		}
+	}
+}
