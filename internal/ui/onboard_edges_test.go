@@ -62,7 +62,7 @@ func TestReadSecretLineWithoutATerminal(t *testing.T) {
 			ed := ui.NewEditor(ui.EditorOptions{
 				In: in, Out: &out, Styles: ui.NewStyles(true), Terminal: nonTTY{},
 			})
-			got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+			got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 			if cancelled != tc.wantCancelled || got != tc.want {
 				t.Fatalf("ReadSecretLine = %q, %v, %v; want %q, cancelled %v", got, cancelled, err, tc.want, tc.wantCancelled)
 			}
@@ -87,7 +87,7 @@ func TestReadSecretLineRefusesCancelledContextAndBrokenTerminal(t *testing.T) {
 		ed := ui.NewEditor(ui.EditorOptions{
 			In: strings.NewReader("sk-never\r"), Out: &out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(ctx, func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(ctx, "API key: ")
 		if !errors.Is(err, context.Canceled) || !cancelled || got != "" {
 			t.Fatalf("ReadSecretLine = %q, %v, %v; want cancelled with context.Canceled", got, cancelled, err)
 		}
@@ -102,7 +102,7 @@ func TestReadSecretLineRefusesCancelledContextAndBrokenTerminal(t *testing.T) {
 		ed := ui.NewEditor(ui.EditorOptions{
 			In: strings.NewReader("sk-1\r"), Out: &out, Styles: ui.NewStyles(true), Terminal: noRawTTY{mdFakeTTY{cols: 90}},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err == nil || !strings.Contains(err.Error(), "enable raw terminal") || !cancelled || got != "" {
 			t.Fatalf("ReadSecretLine = %q, %v, %v; want the raw mode error", got, cancelled, err)
 		}
@@ -118,7 +118,7 @@ func TestReadSecretLineStopsOnInputEndAndContext(t *testing.T) {
 		ed := ui.NewEditor(ui.EditorOptions{
 			In: strings.NewReader(""), Out: &out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err != nil || !cancelled || got != "" {
 			t.Fatalf("ReadSecretLine = %q, %v, %v; want cancelled at end of input", got, cancelled, err)
 		}
@@ -140,7 +140,7 @@ func TestReadSecretLineStopsOnInputEndAndContext(t *testing.T) {
 		}
 		done := make(chan answer, 1)
 		go func() {
-			got, cancelled, err := ed.ReadSecretLine(ctx, func() string { return "API key: " })
+			got, cancelled, err := ed.ReadSecretLine(ctx, "API key: ")
 			done <- answer{got, cancelled, err}
 		}()
 		waitForOutput(t, &out, "API key: ")
@@ -163,7 +163,7 @@ func TestReadSecretLineStopsOnInputEndAndContext(t *testing.T) {
 			In: strings.NewReader("sk-1\r"), Out: &cancelWriter{w: &out, cancel: cancel},
 			Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(ctx, func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(ctx, "API key: ")
 		if !errors.Is(err, context.Canceled) || !cancelled || got != "" {
 			t.Fatalf("ReadSecretLine = %q, %v, %v; want cancelled with context.Canceled", got, cancelled, err)
 		}
@@ -189,7 +189,7 @@ func TestReadSecretLineEditingKeys(t *testing.T) {
 			ed := ui.NewEditor(ui.EditorOptions{
 				In: strings.NewReader(tc.input), Out: &out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: tc.cols},
 			})
-			got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+			got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 			if err != nil || cancelled || got != tc.want {
 				t.Fatalf("ReadSecretLine = %q, %v, %v; want %q", got, cancelled, err, tc.want)
 			}
@@ -209,7 +209,7 @@ func TestReadSecretLineCapsAndIgnoresPastes(t *testing.T) {
 		ed := ui.NewEditor(ui.EditorOptions{
 			In: strings.NewReader("\x1b[200~\r\n\x1b[201~ok\r"), Out: &out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err != nil || cancelled || got != "ok" {
 			t.Fatalf("ReadSecretLine = %q, %v, %v; want %q", got, cancelled, err, "ok")
 		}
@@ -223,7 +223,7 @@ func TestReadSecretLineCapsAndIgnoresPastes(t *testing.T) {
 		ed := ui.NewEditor(ui.EditorOptions{
 			In: strings.NewReader(paste), Out: &out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err != nil || cancelled {
 			t.Fatalf("ReadSecretLine: %v, cancelled %v", err, cancelled)
 		}

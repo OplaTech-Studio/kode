@@ -119,8 +119,8 @@ var CustomProviderItem = PickItem{Label: "Custom base URL…", Note: "any OpenAI
 // raw TTY mode without echoing the typed or pasted characters, displaying masked
 // bullets instead. Esc or Ctrl+D returns cancelled=true with a nil error; Ctrl+C
 // returns cancelled=true with ErrInputInterrupted.
-func (e *Editor) ReadSecretLine(ctx context.Context, prompt func() string) (string, bool, error) {
-	return e.readOnboardingLine(ctx, prompt, true)
+func (e *Editor) ReadSecretLine(ctx context.Context, prompt string) (string, bool, error) {
+	return e.readOnboardingLine(ctx, func() string { return prompt }, true)
 }
 
 // minOnboardingInputCols is the narrowest input field kept on the prompt's

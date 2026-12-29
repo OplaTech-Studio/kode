@@ -1185,8 +1185,7 @@ func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secr
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
-	prompt := "  " + p.styles.Bold(label) + ": "
-	val, cancelled, err := p.editor.ReadSecretLine(ctx, func() string { return prompt })
+	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label)+": ")
 	if err != nil || cancelled {
 		return config.Secret{}, false, err
 	}

@@ -60,7 +60,7 @@ var smallInputs = map[string]typedReads{
 		return orFail(t, line, err)
 	},
 	"a secret": func(t *testing.T, reads []string) string {
-		line, _, err := editorOn(append(reads, "\r")...).ReadSecretLine(t.Context(), func() string { return "Key: " })
+		line, _, err := editorOn(append(reads, "\r")...).ReadSecretLine(t.Context(), "Key: ")
 		return orFail(t, line, err)
 	},
 	"an answer in words": func(t *testing.T, reads []string) string {

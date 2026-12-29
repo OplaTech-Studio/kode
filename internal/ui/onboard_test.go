@@ -43,7 +43,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Terminal: mdFakeTTY{cols: 90},
 		})
 
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err != nil {
 			t.Fatalf("ReadSecretLine: %v", err)
 		}
@@ -71,7 +71,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Styles:   ui.NewStyles(true),
 			Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if err != nil {
 			t.Fatalf("ReadSecretLine: %v", err)
 		}
@@ -92,7 +92,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Styles:   ui.NewStyles(true),
 			Terminal: mdFakeTTY{cols: 90},
 		})
-		_, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
+		_, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
 		if !errors.Is(err, ui.ErrInputInterrupted) {
 			t.Fatalf("err = %v, want ErrInputInterrupted", err)
 		}

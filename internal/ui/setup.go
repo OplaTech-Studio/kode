@@ -431,7 +431,7 @@ func (s *setupRun) askSecret(ctx context.Context, q secretQuestion) (key setupKe
 	defer func() { s.page.enter = "" }()
 	n, unchecked := len(s.page.lines), config.Secret{}
 	for {
-		val, left, err := s.p.editor.ReadSecretLine(ctx, func() string { return s.secretPrompt(q) })
+		val, left, err := s.p.editor.readOnboardingLine(ctx, func() string { return s.secretPrompt(q) }, true)
 		if err != nil || left {
 			return setupKey{}, false, err
 		}
