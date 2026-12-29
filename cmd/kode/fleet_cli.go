@@ -56,7 +56,7 @@ func parseFleetCommand(args []string) (opts cliOptions, ok bool, err error) {
 	opts.Fleet.command = args[0]
 	if slices.Contains(fleetCommands, args[0]) {
 		if len(args) != 2 || strings.HasPrefix(args[1], "-") {
-			return opts, true, fmt.Errorf("usage: kode %s <id or name>; quote a prompt that begins so", args[0])
+			return opts, true, fmt.Errorf("usage: kode %s <id or name>; a prompt that begins with this word needs quotes: kode \"%s ...\"", args[0], args[0])
 		}
 		opts.Fleet.target = args[1]
 		return opts, true, nil
@@ -70,7 +70,7 @@ func parseFleetCommand(args []string) (opts cliOptions, ok bool, err error) {
 	fs.BoolVar(&opts.Fleet.json, "json", false, "print the sessions as JSON")
 	fs.BoolVar(&opts.Fleet.all, "all", false, "with --json, also those that are done")
 	if err := fs.Parse(args[1:]); err != nil {
-		return opts, true, err
+		return opts, true, flagError(fs, err)
 	}
 	if fs.NArg() > 0 {
 		return opts, true, errors.New("usage: kode agents [--cwd <dir>] [--json] [--all]; kode --bg \"<prompt>\" starts a session")
@@ -127,7 +127,7 @@ func addBackgroundFlags(fs *flag.FlagSet, o *fleetOptions) {
 func parseAroundPrompt(fs *flag.FlagSet, args []string) (words []string, err error) {
 	for {
 		if err := fs.Parse(args); err != nil {
-			return nil, err
+			return nil, flagError(fs, err)
 		}
 		rest := fs.Args()
 		if end := len(args) - len(rest) - 1; len(rest) == 0 || end >= 0 && args[end] == "--" {

@@ -88,13 +88,13 @@ func TestFleetCommandsSayWhatIsWrong(t *testing.T) {
 			name:       "a flag the list does not have",
 			args:       []string{"agents", "--nope"},
 			wantCode:   2,
-			wantStderr: "flag provided but not defined: -nope",
+			wantStderr: "there is no option --nope; kode --help lists them",
 		},
 		{
 			name:       "a directory that is not there",
 			args:       []string{"agents", "--json", "--cwd", filepath.Join(string(os.PathSeparator), "kode-no-such-dir")},
 			wantCode:   1,
-			wantStderr: "eval symlinks cwd",
+			wantStderr: "there is no directory ",
 		},
 		{
 			name:       "a session that is not there",
@@ -273,7 +273,7 @@ func TestWhatKodeLogsShowsOfASession(t *testing.T) {
 	// The directory it worked in is gone: kode says so instead of guessing.
 	gone := filepath.Join(r.repo, "gone")
 	lost := r.add(fleet.Session{ID: "l3", Name: "of a directory that is gone", Origin: gone, State: fleet.Completed})
-	if code, out, errOut = r.run("logs", lost.ID); code != 1 || out != "" || !strings.Contains(errOut, "eval symlinks cwd") {
+	if code, out, errOut = r.run("logs", lost.ID); code != 1 || out != "" || !strings.Contains(errOut, "there is no directory ") {
 		t.Errorf("kode logs of a directory that is gone: %d, %q, %q", code, out, errOut)
 	}
 }

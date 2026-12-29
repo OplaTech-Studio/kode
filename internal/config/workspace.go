@@ -143,8 +143,11 @@ func ResolveWorkspace(cwd, homeDir string) (WorkspacePaths, error) {
 		return WorkspacePaths{}, fmt.Errorf("abs cwd: %w", err)
 	}
 	resolvedCWD, err := filepath.EvalSymlinks(absCWD)
+	if errors.Is(err, fs.ErrNotExist) {
+		return WorkspacePaths{}, fmt.Errorf("there is no directory %s", absCWD)
+	}
 	if err != nil {
-		return WorkspacePaths{}, fmt.Errorf("eval symlinks cwd: %w", err)
+		return WorkspacePaths{}, fmt.Errorf("the directory %s cannot be opened: %w", absCWD, err)
 	}
 
 	if strings.TrimSpace(homeDir) == "" {

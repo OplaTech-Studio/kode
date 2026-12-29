@@ -68,7 +68,7 @@ func TestAddedDirs(t *testing.T) {
 		{[]string{"~/.config"}, nil, "may not read"}, // holds the token of gh
 		{[]string{"~/x/.git/hooks"}, nil, "git's own data"},
 		{[]string{"~/file"}, nil, "not a directory"},
-		{[]string{"~/lib", "~/gone"}, nil, "no such file or directory"},
+		{[]string{"~/lib", "~/gone"}, nil, "there is no such directory"},
 		{[]string{" "}, nil, "must not be empty"},
 	} {
 		dirs := slices.Clone(tc.dirs)

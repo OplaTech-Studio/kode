@@ -148,7 +148,8 @@ func printUsage(w io.Writer) {
 		"      --add-dir <dir>           Work in this directory too; repeatable\n"+
 		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
-		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
+		"                                e.g. --allow \"go test\"; repeatable, never saved. Each\n"+
+		"                                part of a && b is judged by itself; reading needs none\n"+
 		"      --allowed-tools <names>   Offer the model only these tools, comma-separated:\n"+
 		"                                tools, packs (core, web, browser, debug, artifacts),\n"+
 		"                                mcp, mcp__<server> or a prefix such as \"bash*\"\n"+
@@ -279,7 +280,7 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	args, promptLast := takeEarlyPrint(fs, normalizeResumeFlagArgs(args))
 	if err := fs.Parse(args); err != nil {
-		return cliOptions{}, err
+		return cliOptions{}, flagError(fs, err)
 	}
 	words := fs.Args()
 	if promptLast {
@@ -352,6 +353,39 @@ func takeEarlyPrint(fs *flag.FlagSet, args []string) (rest []string, taken bool)
 	return slices.Concat(args[:i], args[i+1:]), true
 }
 
+var errNoPrintPrompt = errors.New("-p/--print needs a prompt; -p - reads it from standard input")
+
+// flagError puts what package flag says about the command line into the words of kode.
+func flagError(fs *flag.FlagSet, err error) error {
+	dashed := func(name string) string {
+		if len(name) == 1 {
+			return "-" + name
+		}
+		return "--" + name
+	}
+	text := err.Error()
+	if name, missing := strings.CutPrefix(text, "flag needs an argument: -"); missing {
+		if name == "p" || name == "print" {
+			return errNoPrintPrompt
+		}
+		return fmt.Errorf("%s needs a value; kode --help tells which", dashed(name))
+	}
+	if name, unknown := strings.CutPrefix(text, "flag provided but not defined: -"); unknown {
+		names := []string{"help"}
+		fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
+		hint := "kode --help lists them"
+		if meant := config.Nearest(name, names); len(name) > 1 && meant != "" {
+			hint = "did you mean " + dashed(meant) + "?"
+		}
+		return fmt.Errorf("there is no option %s; %s", dashed(name), hint)
+	}
+	if value, rest, wrong := strings.Cut(text, " for flag -"); wrong {
+		name, why, _ := strings.Cut(rest, ": ")
+		return fmt.Errorf("%s for %s: %s", value, dashed(name), strings.Replace(why, "parse error", "want a number", 1))
+	}
+	return err
+}
+
 // checkPrintPrompt refuses an empty -p, as from a variable a script never set:
 // without a prompt kode would open a session and take what is piped to it for
 // one message a line. It also refuses a flag among the words of the prompt,
@@ -363,7 +397,7 @@ func checkPrintPrompt(fs *flag.FlagSet, prompt string, args []string) error {
 		return nil
 	}
 	if strings.TrimSpace(prompt) == "" {
-		return errors.New("-p/--print needs a prompt; -p - reads it from standard input")
+		return errNoPrintPrompt
 	}
 	if slices.Contains(args, "--") {
 		return nil

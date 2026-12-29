@@ -61,6 +61,9 @@ func checkAddedDir(ws config.WorkspacePaths, raw string) (string, error) {
 		dir = filepath.Join(ws.CWD, dir)
 	}
 	dir, err := filepath.EvalSymlinks(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", errors.New("there is no such directory")
+	}
 	if err != nil {
 		return "", err
 	}

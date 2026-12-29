@@ -122,6 +122,22 @@ func TestParseFlags(t *testing.T) {
 	})
 }
 
+func TestAWrongOptionIsExplained(t *testing.T) {
+	t.Parallel()
+	for args, want := range map[string]string{
+		"-p":            "-p/--print needs a prompt; -p - reads it from standard input",
+		"--print":       "-p/--print needs a prompt; -p - reads it from standard input",
+		"--model":       "--model needs a value; kode --help tells which",
+		"--helpp":       "there is no option --helpp; did you mean --help?",
+		"-x":            "there is no option -x; kode --help lists them",
+		"--max-steps=x": `invalid value "x" for --max-steps: want a number`,
+	} {
+		if _, err := parseFlags([]string{args}); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", args, err, want)
+		}
+	}
+}
+
 func TestPrintUsageListsPermissionFlags(t *testing.T) {
 	t.Parallel()
 
