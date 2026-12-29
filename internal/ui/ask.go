@@ -487,8 +487,10 @@ func (s *askSession) redraw() {
 		}
 		foot = append(foot, "")
 	}
-	for _, row := range s.footerHint(max(20, cols-3)) {
-		foot = append(foot, styles.Dim("  "+row))
+	if !s.editor.writesMessage(s) { // the keys go to the message then
+		for _, row := range s.footerHint(max(20, cols-3)) {
+			foot = append(foot, styles.Dim("  "+row))
+		}
 	}
 
 	// A frame taller than the terminal would lose its top line and could not be

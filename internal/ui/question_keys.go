@@ -309,6 +309,11 @@ func (e *Editor) clearDraft() {
 	e.draftLocked().clearLocked()
 }
 
+// writesMessage reports whether the keys go to a message while q is open.
+func (e *Editor) writesMessage(q question) bool {
+	return e.quiet.message.typed && e.quiet.message.keys == boxAll && !q.ownField()
+}
+
 // messageRows shows, in width columns, the message that the user types while q covers
 // the box, and how to come back to the answers. There are none before a key of it came.
 func (e *Editor) messageRows(width int, q question, st Styles) []string {
