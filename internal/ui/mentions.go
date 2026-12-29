@@ -242,7 +242,7 @@ func (s *editSession) activeFileMenuItems() ([]string, fileMentionSpan) {
 
 func (s *editSession) acceptFileMentionLocked(span fileMentionSpan, item string) {
 	isDir := strings.HasSuffix(item, "/")
-	inserted := FormatMentionToken(item, isDir)
+	inserted := FormatMentionToken(item)
 
 	before := strings.Join(s.clusters[:span.start], "")
 	after := strings.Join(s.clusters[span.end:], "")
@@ -259,15 +259,27 @@ func (s *editSession) acceptFileMentionLocked(span fileMentionSpan, item string)
 	}
 
 	combined := before + inserted + after
-	s.setText(combined, len(splitGraphemes(before+inserted)))
+	at := before + inserted
+	if isDir && strings.HasSuffix(inserted, `"`) {
+		at = strings.TrimSuffix(at, `"`) // what is typed next goes on with the path
+	}
+	s.setText(combined, len(splitGraphemes(at)))
 	s.resetMenu()
 }
 
+// leaveFolderLocked puts the cursor behind the quote of a folder that was taken from the
+// menu, where the message goes on.
+func (s *editSession) leaveFolderLocked() {
+	span, ok := s.activeFileMention()
+	if ok && strings.HasSuffix(span.query, "/") && s.cursor == span.end-1 && s.clusters[s.cursor] == `"` {
+		s.cursor = span.end
+	}
+}
+
 // FormatMentionToken formats a workspace path for insertion after "@".
-// Directories keep the menu open (quoted directories leave the closing quote
-// open while drilling in); paths with spaces, quotes, backslashes, "#", or
+// Paths with spaces, quotes, backslashes, "#", or
 // control/bidi characters are quoted and escaped.
-func FormatMentionToken(item string, keepOpenDir bool) string {
+func FormatMentionToken(item string) string {
 	needsQuote := false
 	for _, r := range item {
 		if unicode.IsSpace(r) || r == '"' || r == '\\' || r == '#' || unsafeRune(r) {
@@ -278,11 +290,7 @@ func FormatMentionToken(item string, keepOpenDir bool) string {
 	if !needsQuote {
 		return "@" + item
 	}
-	escaped := EscapeQuotedMention(item)
-	if keepOpenDir {
-		return `@"` + escaped
-	}
-	return `@"` + escaped + `"`
+	return `@"` + EscapeQuotedMention(item) + `"`
 }
 
 // EscapeQuotedMention escapes special and control/bidi characters for @"...".
@@ -374,7 +382,7 @@ func UnescapeQuotedMention(s string) string {
 }
 
 func (s *editSession) fileMenuLinesLocked(cols int) []string {
-	matches, _ := s.activeFileMenuItems()
+	matches, span := s.activeFileMenuItems()
 	if len(matches) == 0 {
 		return nil
 	}
@@ -405,6 +413,8 @@ func (s *editSession) fileMenuLinesLocked(cols int) []string {
 			fmt.Sprintf("%d/%d", s.menuIndex+1, len(matches)),
 			"↑/↓ to scroll", "tab/enter to complete", "esc to close")
 		lines = append(lines, s.editor.styles.Dim("  "+hint))
+	} else if strings.HasSuffix(span.query, "/") { // a folder was taken, and may be all that is meant
+		lines = append(lines, s.editor.styles.Dim("  "+fitHint(cols-3, "", "tab/enter to go on", "esc to take the whole folder")))
 	}
 	return lines
 }

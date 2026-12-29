@@ -249,6 +249,9 @@ func (s *editSession) acceptFileLocked() bool {
 func (s *editSession) editKeyLocked(ev inputEvent) (handled bool) {
 	switch ev.kind {
 	case keyText:
+		if strings.HasPrefix(ev.text, " ") {
+			s.leaveFolderLocked()
+		}
 		s.typeLocked(ev.text)
 	case keyPaste:
 		s.typeLocked(s.collapsePasteLocked(ev.text))

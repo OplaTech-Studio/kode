@@ -498,13 +498,18 @@ func TestAMentionSaysWhatIsAttached(t *testing.T) {
 	missing := func(name string) tools.MentionNotice {
 		return tools.MentionNotice{Path: name, Detail: "there is no such file", Refused: true}
 	}
+	blank := func(name string) tools.MentionNotice {
+		return tools.MentionNotice{Path: name, Detail: "there is no such file; a name with blanks goes in quotes", Refused: true}
+	}
 	for prompt, want := range map[string][]tools.MentionNotice{
 		"@báo cáo tháng 10.txt tóm tắt":    {{Path: "báo cáo tháng 10.txt", Detail: "2 lines"}},
 		"see @báo cáo tháng 10.txt#L2, ok": {{Path: "báo cáo tháng 10.txt#L2", Detail: "1 line"}},
 		`@"thư mục/ có gì trong này`:       {{Path: "thư mục/", Detail: "1 entry"}},
-		"@báo cáo tháng 11.txt tóm tắt":    nil, // nothing tells where the name would end
+		"@báo cáo tháng 11.txt tóm tắt":    {blank("báo")}, // nothing tells where the name would end
+		"@khong xem giúp":                  {blank("khong")},
+		"ask @khong too":                   nil,
 		"@gone.txt @src/x @UnknownSymbol":  {missing("gone.txt")},
-		"@thư mục/gone":                    nil,
+		"@thư mục/gone":                    {blank("thư")},
 		"@types/node and @app.route":       nil,
 		"@long.txt":                        {{Path: "long.txt", Detail: "the first 200 of 50000 lines; kode reads more of it when it needs that"}},
 		"@bad.pdf @bad.PNG": {

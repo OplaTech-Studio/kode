@@ -26,6 +26,7 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 		return false, "", nil
 	}
 	if s.menuOpen() {
+		s.leaveFolderLocked()
 		s.menuDismissed = true
 		s.redrawLocked(false)
 		return false, "", nil

@@ -199,6 +199,25 @@ func TestEditorFileMentionMenuClassicMode(t *testing.T) {
 	})
 }
 
+// A folder with a blank in its name is put into the box whole: what is typed next goes
+// on with the path, but a blank or esc goes on with the message behind it.
+func TestAFolderWithABlankIsTakenWithBothQuotes(t *testing.T) {
+	t.Parallel()
+	for keys, want := range map[string]string{
+		"@myd\t": `@"my dir/"`, "@myd\t what is here": `@"my dir/" what is here`, "@myd\t\x1b\x1b[99~?": `@"my dir/"?`,
+		"@myd\tsub\t": `@"my dir/sub file.txt" `,
+	} {
+		r := newFullscreenRig(t, 80, 20)
+		r.ed.mu.Lock()
+		r.ed.files = sampleWorkspaceFiles
+		r.ed.mu.Unlock()
+		r.typeKeys(t, "@myd\t")
+		r.waitScreen(t, "the keys of a folder", shows("tab/enter to go on · esc to take the whole folder"))
+		r.typeKeys(t, strings.TrimPrefix(keys, "@myd\t"))
+		r.waitScreen(t, want, shows("> "+strings.TrimSpace(want)))
+	}
+}
+
 func TestEditorFileMentionMenuFullscreenMode(t *testing.T) {
 	t.Parallel()
 

@@ -81,6 +81,7 @@ type parsedMention struct {
 	endLine    int
 	hasRange   bool
 	rangeErr   string
+	first      bool // the message begins with it
 }
 
 type mentionKey struct {
@@ -215,8 +216,11 @@ func (s *sharedFSState) resolveSingleMention(
 	if longer, found := s.withBlanks(tok); found {
 		return s.resolveSingleMention(ctx, ac, longer, seen)
 	}
-	if s.meansAFile(m.rel) {
+	switch {
+	case s.meansAFile(m.rel):
 		return refuse("there is no such file")
+	case tok.first && !strings.Contains(m.rel, "/"):
+		return refuse("there is no such file; a name with blanks goes in quotes")
 	}
 	return "", MentionNotice{}, mentionKey{}, false
 }
@@ -249,7 +253,7 @@ func (s *sharedFSState) withBlanks(tok parsedMention) (longest parsedMention, fo
 	return longest, found
 }
 
-// meansAFile reports whether rel, which does not exist, was meant as a file and not as
+// meansAFile reports, for a mention that does not begin the message, whether rel, which does not exist, was meant as a file and not as
 // @Decorator or @scope/package in prose: it ends as files do, or begins with a directory
 // that is there.
 func (s *sharedFSState) meansAFile(rel string) bool {
@@ -715,6 +719,7 @@ func (s *mentionScan) step() (parsedMention, bool) {
 		return parsedMention{}, false
 	}
 	tok, next, found := s.mentionAt(s.i)
+	tok.first = strings.TrimSpace(s.prompt[:s.i]) == ""
 	s.prevRune, s.hasPrev = ' ', true
 	s.i = next
 	return tok, found

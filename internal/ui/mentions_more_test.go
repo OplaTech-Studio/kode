@@ -70,12 +70,11 @@ func TestFormatMentionTokenQuotesWhatCannotStandAlone(t *testing.T) {
 
 	cases := []struct {
 		name, item string
-		keepOpen   bool
 		want       string
 	}{
 		{name: "plain path", item: "internal/ui/mentions.go", want: "@internal/ui/mentions.go"},
 		{name: "space", item: "docs/a b.txt", want: `@"docs/a b.txt"`},
-		{name: "a directory with a space stays open", item: "my dir/", keepOpen: true, want: `@"my dir/`},
+		{name: "a directory with a space", item: "my dir/", want: `@"my dir/"`},
 		{name: "quote", item: `a"b.txt`, want: `@"a\"b.txt"`},
 		{name: "backslash", item: `a\b.txt`, want: `@"a\\b.txt"`},
 		{name: "newline", item: "a\nb.txt", want: `@"a\nb.txt"`},
@@ -89,8 +88,8 @@ func TestFormatMentionTokenQuotesWhatCannotStandAlone(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := FormatMentionToken(tc.item, tc.keepOpen); got != tc.want {
-				t.Errorf("FormatMentionToken(%q, %v) = %q, want %q", tc.item, tc.keepOpen, got, tc.want)
+			if got := FormatMentionToken(tc.item); got != tc.want {
+				t.Errorf("FormatMentionToken(%q) = %q, want %q", tc.item, got, tc.want)
 			}
 		})
 	}
@@ -126,7 +125,7 @@ func TestUnescapeQuotedMentionDecodesAndKeepsUnknownEscapes(t *testing.T) {
 	t.Run("quoting a name and reading it back gives the name", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"docs/a b.txt", `a"b.txt`, `a\b.txt`, "tab\there.txt", "esc\x1bname", "rlo\u202ename", "tag\U000e0001name", "hash#1.txt"} {
-			token := FormatMentionToken(name, false)
+			token := FormatMentionToken(name)
 			quoted, ok := strings.CutPrefix(token, `@"`)
 			if !ok || !strings.HasSuffix(quoted, `"`) {
 				t.Fatalf("FormatMentionToken(%q) = %q, want a quoted token", name, token)
