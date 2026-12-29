@@ -1,18 +1,18 @@
 How kode works, in short. /help lists the commands and keys, /doctor shows how this kode is set up now.
 
 MEMORY
-- Facts (memory_upsert) go into a graph on this machine first. Without a server they stay there: /memory shows them, /memory graph draws them, /memory facts lists them.
+- Facts go into a graph on this machine first. Without a server they stay there: /memory shows them, /memory graph draws them, /memory facts lists them.
 - Memory Zone is the optional server that shares them with other machines and agents. /memory connect <url> connects it and asks for the key itself; ~/.kode/config.yaml then has remote.mode: sync and remote.url, and ~/.kode/.env the key.
 - A project reaches the server, and shows on its dashboard, only when its folder is a git repository with an origin address or at least one commit. In any other folder, such as the desktop, the facts stay on this machine. Code and conversations wait for the user's yes (/memory connect in the repository). /memory sync sends now and says what came of it.
 - What waits for a server that is away goes out later. /doctor names the reason when nothing is sent.
 - MEMORY.md is what every session of the project starts with; ~/.kode/MEMORY.md is that of all projects.
 
 CODE INDEX
-- semantic_search builds it on this machine at the first use. With Memory Zone connected and the repository allowed, it goes to the server as well, in the background; /doctor has a line about it.
+- It is made on this machine when kode first looks for code by its meaning. With Memory Zone connected and the repository allowed, it goes to the server as well, in the background; /doctor has a line about it.
 
 MORE THAN ONE AGENT
-- Sub-agents (task, explore_codebase) do one part and report back; there is no board for them. ↓ in the empty input box lists them.
-- /swarm <goal> starts a team that works side by side, with a board: /swarm board, also during a turn. /teamwork <goal> is for a long project with independent reviews. /goal goes on until something is true, /loop repeats a message, /challenge has somebody else try to break what was changed. The model starts these with start_mode.
+- Sub-agents do one part and report back; there is no board for them. ↓ in the empty input box lists them.
+- /swarm <goal> starts a team that works side by side, with a board: /swarm board, also during a turn. /teamwork <goal> is for a long project with independent reviews. /goal goes on until something is true, /loop repeats a message, /challenge has somebody else try to break what was changed. kode starts them as well when it is asked in words.
 - /bg moves the session to the background, kode agents lists all sessions, kode attach <id> opens one.
 
 SESSIONS

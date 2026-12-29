@@ -17,15 +17,15 @@ func (r *Router) registerTeams() {
 	})
 	r.registerTurn(CommandSpec{
 		Name:        "swarm",
-		ArgHint:     "[members=<n>] [usd=<amount>] <goal>|board|status|pause|stop [member]|resume",
-		Description: "put a team of agents to work on a goal",
+		ArgHint:     "<goal>|board|status|pause|stop|resume",
+		Description: "a team of agents for a goal; alone it lists its options",
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Swarm, args)
 	})
 	r.registerTurn(CommandSpec{
 		Name:        "teamwork",
 		ArgHint:     "<goal>|board|status|pause|resume|raise|accept|revise|cancel",
-		Description: "run a long project from an approved specification",
+		Description: "a long project from a specification; alone lists options",
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Teamwork, args)
 	})
