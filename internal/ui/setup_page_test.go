@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // startSetup runs the setup on r until the returned func has its result.
@@ -359,6 +360,23 @@ func TestASignInThatWasGivenUpIsSaidToBe(t *testing.T) {
 	rows := strings.Join(r.waitScreen(t, "the next question", shows("API key for api.openai.com")), "\n")
 	if _, after, ok := strings.Cut(rows, "Waiting for the sign-in"); !ok || !strings.Contains(after, "the sign-in was given up") {
 		t.Errorf("the screen still asks for the sign-in:\n%s", rows)
+	}
+}
+
+// A list that is longer than the window leaves room for what the setup said so far.
+func TestALongListKeepsTheHeadOfTheSetup(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 20)
+	startSetup(t, r, OnboardingOptions{ListModels: func(context.Context, config.ProviderConfig) ([]llm.ModelInfo, error) {
+		models := make([]llm.ModelInfo, 60)
+		for i := range models {
+			models[i].ID = fmt.Sprint("model-", i)
+		}
+		return models, nil
+	}})
+	r.answer(t, "Choose a provider", "ollama\r")
+	if rows := r.waitScreen(t, "the models", shows("Choose the main model")); !shows("kode setup")(rows) || !shows("Provider: Ollama")(rows) || !shows("esc to go back")(rows) {
+		t.Errorf("the head or the keys are cut off:\n%s", strings.Join(rows, "\n"))
 	}
 }
 

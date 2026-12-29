@@ -130,6 +130,14 @@ func (e *Editor) withPage(question []string, cols, termRows int) []string {
 	return append(e.setup.above(cols, max(0, termRows-len(question))), question...)
 }
 
+// pageRows is how many of rows a long list leaves to what the setup said so far.
+func (e *Editor) pageRows(cols, rows int) int {
+	if e.setup == nil {
+		return 0
+	}
+	return min(len(e.setup.above(cols, 0)), rows/3)
+}
+
 // questionFrame is where a list or a line prompt is drawn, and done takes it away again.
 func (e *Editor) questionFrame() (f *inlineFrame, done func()) {
 	if e.setup != nil {

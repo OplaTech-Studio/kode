@@ -183,7 +183,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 		if cols < 20 {
 			cols = defaultTermWidth
 		}
-		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows), cols, rows), cols)
+		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows-e.pageRows(cols, rows)), cols, rows), cols)
 		if !shown {
 			e.dialogShownLocked()
 		}
