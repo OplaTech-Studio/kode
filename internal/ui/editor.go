@@ -136,7 +136,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+x", Does: "send a message that waits behind a queued command now (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
-	{Keys: "drag", Does: "select and copy text; double-click a word, triple-click a line"},
+	{Keys: "click · drag", Does: "put the cursor into the text you type; select and copy text (double-click a word, triple-click a line)"},
 	{Keys: "shift+drag", Does: "terminal selection (option+drag in iTerm2, fn+drag in Terminal.app)"},
 }
 
