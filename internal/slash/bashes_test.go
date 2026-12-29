@@ -147,7 +147,7 @@ func TestTasksCommand(t *testing.T) {
 		t.Errorf("/tasks = %q %v", res.Output, err)
 	}
 	ctrl.items = ctrl.items[1:]
-	if res, err = sr.Dispatch(t.Context(), "/tasks"); err != nil || res.Output != "Todos (1/9)" {
+	if res, err = sr.Dispatch(t.Context(), "/tasks"); err != nil || res.Output != "Todos (1/9)\nnothing runs in the background" {
 		t.Errorf("with nothing in the background: %q %v", res.Output, err)
 	}
 	if _, err := sr.Dispatch(t.Context(), "/tasks bg_1"); err == nil || !strings.Contains(err.Error(), "/bashes <id>") {

@@ -93,10 +93,10 @@ func (r *Router) handleTasks(_ context.Context, args string) (string, error) {
 		return text, nil
 	}
 	running := slices.DeleteFunc(r.opts.Background.ListBackground(), func(p BackgroundProcessInfo) bool { return !p.Running })
-	if len(running) > 0 {
-		text += "\n\n" + formatBashesList(running, time.Now())
+	if len(running) == 0 {
+		return text + "\nnothing runs in the background", nil
 	}
-	return text, nil
+	return text + "\n\n" + formatBashesList(running, time.Now()), nil
 }
 
 func (r *Router) killBashByID(ctx context.Context, id string) (string, error) {
