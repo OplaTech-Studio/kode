@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -341,6 +342,42 @@ func TestAStepBackKeepsWhatWasTyped(t *testing.T) {
 	in := finish().Input
 	if in.BaseURL != "https://llm.example/v1" || in.Model != "llama3" || in.Remote == nil || in.Remote.URL != "https://zone.example" {
 		t.Errorf("saved %+v", in)
+	}
+}
+
+// The address of a sign-in stays on the screen, so what became of it stands below it.
+func TestASignInThatWasGivenUpIsSaidToBe(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	startSetup(t, r, OnboardingOptions{SignIn: func(context.Context) error {
+		_, _ = io.WriteString(r.scr, "Waiting for the sign-in\r\n")
+		return context.Canceled
+	}})
+	r.answer(t, "Choose a provider", "chatgpt\r")
+	r.answer(t, "the sign-in was given up", "openai\r")
+	rows := strings.Join(r.waitScreen(t, "the next question", shows("API key for api.openai.com")), "\n")
+	if _, after, ok := strings.Cut(rows, "Waiting for the sign-in"); !ok || !strings.Contains(after, "the sign-in was given up") {
+		t.Errorf("the screen still asks for the sign-in:\n%s", rows)
+	}
+}
+
+// A key that is typed at a question on the screen is for that question.
+func TestNoKeyIsDroppedOnceAQuestionOfTheSetupIsShown(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	var late atomic.Bool
+	r.ed.tty.(*resizableTTY).flush = func() int {
+		if shows("Base URL [")(frame(r.scr, r.buf)) {
+			late.Store(true)
+		}
+		return 0
+	}
+	startSetup(t, r, OnboardingOptions{})
+	r.answer(t, "Choose a provider", "custom\r")
+	r.answer(t, "Base URL [", "x")
+	r.waitScreen(t, "what is typed", shows("]: x"))
+	if late.Load() {
+		t.Error("typed keys were dropped while the question was on the screen")
 	}
 }
 

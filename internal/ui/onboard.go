@@ -185,11 +185,13 @@ type onboardingLine struct {
 
 // read draws the line and takes keys until one ends the prompt.
 func (l *onboardingLine) read() (string, bool, error) {
+	if l.editor.setup != nil {
+		// What was typed while a key was checked is for another question. Once this one is
+		// on the screen, every key is for it.
+		_ = l.editor.discardTypeaheadLocked()
+	}
 	l.redraw()
 	l.editor.screen.paintNow()
-	if l.editor.setup != nil {
-		_ = l.editor.discardTypeaheadLocked() // typed while a key was checked, for another question
-	}
 
 	for {
 		if err := l.ctx.Err(); err != nil {

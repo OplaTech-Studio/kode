@@ -19,8 +19,7 @@ type setupRun struct {
 	current config.Config
 	opts    OnboardingOptions
 	home    string
-	start   int    // where on the page the open step begins
-	note    string // why the step before did not go on, said at its next beginning
+	start   int // where on the page the open step begins
 
 	preset  ProviderPreset
 	prov    config.ProviderConfig
@@ -79,10 +78,6 @@ func (s *setupRun) run(ctx context.Context) (bool, error) {
 		s.start, s.page.leave = starts[at], "esc to go back"
 		if at == 0 {
 			s.page.leave = "esc to leave"
-		}
-		if s.note != "" {
-			s.page.say(s.p.styles.DiffDel, s.note)
-			s.note = ""
 		}
 		move, err := steps[at](ctx)
 		if err = errors.Join(err, ctx.Err()); err != nil {
@@ -303,9 +298,12 @@ func (s *setupRun) askKey(ctx context.Context) (setupMove, error) {
 func (s *setupRun) signIn(ctx context.Context) (setupMove, error) {
 	s.page.settle() // the address of the sign-in is printed below
 	if err := s.opts.SignIn(ctx); err != nil {
-		if s.note = "the sign-in failed: " + err.Error(); errors.Is(err, context.Canceled) {
-			s.note = "the sign-in was given up"
+		end := "the sign-in failed: " + err.Error()
+		if errors.Is(err, context.Canceled) {
+			end = "the sign-in was given up"
 		}
+		s.page.say(s.p.styles.DiffDel, end)
+		s.page.settle() // the address above it stays, and would go on asking for a sign-in
 		return setupBack, ctx.Err()
 	}
 	s.page.say(s.p.styles.Dim, "Signed in with "+s.preset.Label)

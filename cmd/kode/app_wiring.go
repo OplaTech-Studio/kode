@@ -279,9 +279,9 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 // for a browser that does not come up, but never logged: it is good for one
 // sign-in.
 func (a *app) openSignIn(ctx context.Context, address string) {
-	hint := "Waiting for the sign-in in your browser; Ctrl+C gives up. If no page opened, open this address:"
+	hint := "Waiting for the sign-in in your browser; ctrl+c gives up. If no page opened, open this address:"
 	if err := a.openWithSystem(ctx, address); err != nil {
-		hint = "Open this address in a browser on this machine to sign in; Ctrl+C gives up:"
+		hint = "Open this address in a browser on this machine to sign in; ctrl+c gives up:"
 	}
 	a.activity.Address(hint, address)
 }
