@@ -204,12 +204,31 @@ func (s *editSession) completeCommandLocked() (send bool) {
 	return true
 }
 
-// menuName is what the "/" menu calls m, with what it takes once its name is typed.
-func (s *editSession) menuName(m SlashItem) string {
-	if strings.EqualFold("/"+m.Name, strings.Join(s.clusters, "")) {
-		return m.label()
+// menuName is what the "/" menu calls m, with what it takes once its name is typed and
+// where w columns have room for all of that: after a blank it stands in the box.
+func (s *editSession) menuName(m SlashItem, w int) string {
+	if whole := m.label(); s.typedName(m) && visibleWidth(whole) <= w {
+		return whole
 	}
 	return m.menuLabel()
+}
+
+// typedName reports whether the box holds the name of m and nothing else.
+func (s *editSession) typedName(m SlashItem) bool {
+	return strings.EqualFold("/"+m.Name, strings.Join(s.clusters, ""))
+}
+
+// menuNameCols is the width of the names in the "/" menu. A command that is alone in it
+// takes more than its share, as what it takes says more than its description.
+func (s *editSession) menuNameCols(matches []SlashItem, cols int) int {
+	nameW := slashNameCols(s.editor.commands(), SlashItem.menuLabel, min(maxSlashNameCols, cols/2))
+	if len(matches) == 1 && s.typedName(matches[0]) {
+		const leastDescription = 20
+		if w := visibleWidth(matches[0].label()) + 2; w+leastDescription <= cols-3 {
+			return max(nameW, w)
+		}
+	}
+	return nameW
 }
 
 // menuAt is the highlighted row of a menu with n rows.

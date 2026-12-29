@@ -1535,7 +1535,7 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 	if s.menuIndex >= len(matches) {
 		s.menuIndex = 0
 	}
-	nameW := slashNameCols(s.editor.commands(), SlashItem.menuLabel, min(maxSlashNameCols, cols/2))
+	nameW := s.menuNameCols(matches, cols)
 	visible := min(len(matches), maxMenuVisible)
 	// The window moves only when the highlight would leave it.
 	if s.menuIndex < s.menuTop {
@@ -1548,7 +1548,7 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 	lines := make([]string, 0, visible+1)
 	for i := s.menuTop; i < s.menuTop+visible; i++ {
 		m := matches[i]
-		label := ellipsize(s.menuName(m), nameW-2)
+		label := ellipsize(s.menuName(m, nameW-2), nameW-2)
 		pad := strings.Repeat(" ", nameW-uniseg.StringWidth(label))
 		desc := ""
 		if descW := cols - 1 - 2 - nameW; descW > 1 {

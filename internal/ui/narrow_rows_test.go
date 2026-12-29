@@ -72,3 +72,22 @@ func TestAResumedConversationShowsNoSummaryAsAPrompt(t *testing.T) {
 		t.Errorf("it shows\n%s", got)
 	}
 }
+
+// What a command takes is never cut in the menu: it is there whole, or not at all.
+func TestTheMenuShowsWhatACommandTakesWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	const takes = "[id|name|latest|search <words>|delete]"
+	for cols, whole := range map[int]bool{100: true, 60: false} {
+		r := newFullscreenRig(t, cols, 20)
+		r.ed.mu.Lock()
+		r.ed.commands = func() []SlashItem {
+			return []SlashItem{{Name: "resume", ArgHint: takes, Description: "continue a saved session, or find or delete one"}}
+		}
+		r.ed.mu.Unlock()
+		r.typeKeys(t, "/resume")
+		text := strings.Join(r.waitScreen(t, "the menu", shows("› /resume ")), "\n")
+		if strings.Contains(text, takes) != whole || !whole && strings.Contains(text, "[id") {
+			t.Errorf("%d columns:\n%s", cols, text)
+		}
+	}
+}
