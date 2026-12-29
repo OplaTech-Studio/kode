@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const goalResume = "resume"
@@ -17,6 +20,24 @@ type savedGoal struct {
 	Args  string  `json:"args"` // what the user typed after /goal
 	Turns int     `json:"turns"`
 	Spent float64 `json:"spent"`
+	// How it ended, how long it took and its turns, for /goal. All of it is missing in a
+	// goal whose kode ended before it did.
+	How  string        `json:"how,omitempty"`
+	Took time.Duration `json:"took,omitempty"`
+	Past []ui.GoalTurn `json:"past,omitempty"`
+}
+
+// state is how the goal stood when it was saved.
+func (s savedGoal) state() (*ui.GoalState, error) {
+	set, err := parseGoal(s.Args)
+	if err != nil {
+		return nil, err
+	}
+	return &ui.GoalState{
+		Goal: set.goal, Check: set.check, Turn: s.Turns, Most: set.most, Limit: set.usd,
+		Began: time.Unix(0, 0), Ended: time.Unix(0, 0).Add(s.Took), Spent: func() float64 { return s.Spent },
+		Now: cmp.Or(s.How, "before it was reached"), Past: s.Past,
+	}, nil
 }
 
 func (a *app) goalFile(sessionID string) string {
@@ -39,13 +60,16 @@ func (a *app) hasGoal(sessionID string) bool {
 	return err == nil
 }
 
-// save keeps the goal for /goal resume.
-func (g *goalLoop) save() {
+// save keeps the goal for /goal resume, with how it ended if it did.
+func (g *goalLoop) save(how string) {
 	path := g.app.goalFile(g.sessionID)
 	if path == "" {
 		return
 	}
-	raw, err := json.Marshal(savedGoal{Args: g.args, Turns: g.turns, Spent: g.app.LLMRouter.Summary().TotalCostUSD - g.spent})
+	raw, err := json.Marshal(savedGoal{
+		Args: g.args, Turns: g.turns, Spent: g.app.LLMRouter.Summary().TotalCostUSD - g.spent,
+		How: how, Took: time.Since(g.began), Past: g.past,
+	})
 	if err == nil {
 		err = config.AtomicWriteFile(path, raw, 0o600)
 	}

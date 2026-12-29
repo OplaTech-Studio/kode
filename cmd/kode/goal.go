@@ -437,7 +437,7 @@ func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
 // showStatus shows how the goal stands before and in its next turn, with what happens now.
 func (g *goalLoop) showStatus(now string) {
 	g.show(min(g.turns+1, g.most), now)
-	g.save()
+	g.save("")
 }
 
 // show shows how the goal stands at turn.
@@ -474,12 +474,19 @@ func (g *goalLoop) turnOver(number int) {
 
 // goalPage is what /goal shows.
 func (a *app) goalPage() string {
-	st := a.goalState.Load()
+	st, later := a.goalState.Load(), ""
+	if st == nil || !st.Ended.IsZero() { // the conversation that is open may have one from before
+		if before, err := a.loadGoal(a.sessionID()); err == nil {
+			if kept, err := before.state(); err == nil {
+				st, later = kept, "; `/goal "+goalResume+"` goes on with it"
+			}
+		}
+	}
 	switch {
 	case st == nil:
 		return "there is no goal\n\n" + goalUsage
 	case !st.Ended.IsZero():
-		return "there is no goal now, this was the last one:\n\n" + st.Page(time.Now())
+		return "there is no goal now, this was the last one" + later + ":\n\n" + st.Page(time.Now())
 	}
 	return st.Page(time.Now()) + "\n`/goal stop` ends it, and so does ctrl+c."
 }
@@ -490,7 +497,7 @@ func (g *goalLoop) end(how string) string {
 		if dropped || strings.HasPrefix(how, "reached") {
 			g.forget()
 		} else {
-			g.save()
+			g.save(how)
 			later = " · /goal resume goes on with it"
 		}
 	}

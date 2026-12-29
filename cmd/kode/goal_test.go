@@ -147,6 +147,11 @@ func TestAGoalCanGoOnLater(t *testing.T) {
 
 	send, out, end = openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, ResumeSession: "latest"})
 	waitForOutput(t, out, "its goal was not reached")
+	send("/goal\r")
+	for _, want := range []string{"this was the last one", "It ended: not reached", "turn 2 of 2", "answered, but not looked through again yet", "/goal resume goes on with it:"} {
+		waitForOutput(t, out, want)
+	}
+	send("\x1b")
 	send("/goal resume\r")
 	waitForOutput(t, out, "goal reached, as the model has shown · 2 turns")
 	send("/goal resume\r")
@@ -165,7 +170,7 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	}
 	g := goal()
 	g.args, g.goal, g.turns, g.spent = "x9 usd=4 all is well", "all is well", 7, -1.5 // the session has cost nothing, 1.5 more than before
-	g.save()
+	g.save("")
 	if said := g.end(goalStopped); !strings.Contains(said, "/goal resume") {
 		t.Errorf("esc ends it with %q", said)
 	}
