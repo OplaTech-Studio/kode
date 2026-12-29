@@ -216,6 +216,9 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 			if last := sent[len(sent)-1]; last.Role != llm.RoleUser || !strings.Contains(last.Content, "run `"+tc.asked+"`") && !strings.Contains(last.Content, "hands over "+tc.asked+", ") {
 				t.Errorf("the model was told %q", last.Content)
 			}
+			if last := sent[len(sent)-1].Content; !strings.HasSuffix(last, "Keep to the language that the user writes in.") {
+				t.Errorf("nothing keeps the model from an answer in English: %q", last)
+			}
 			if got := out.FinalMessage.Content; strings.Count(got, "Have fun.") != 2 || !strings.HasPrefix(got, "Ready.") {
 				t.Errorf("the whole answer is %q", got)
 			}

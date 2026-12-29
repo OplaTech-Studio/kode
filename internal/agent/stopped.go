@@ -9,7 +9,7 @@ import (
 
 // afterStop opens the first message after a turn that did not finish.
 const afterStop = "[The turn before this message was stopped before it finished. Do what this message asks. " +
-	"Go back to the earlier task only if it says so.]\n\n"
+	"Go back to the earlier task only if it says so, and answer in its language.]\n\n"
 
 // withoutStopNotes returns history as the model gets it. The notes that close
 // an unfinished turn are for the user: as an assistant message the model took

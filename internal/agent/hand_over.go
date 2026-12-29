@@ -197,7 +197,7 @@ func (r *turnRun) tries(step int, reply llm.Message) bool {
 	r.begun, r.sentToTry = "", true
 	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + why +
 		" Repair what goes wrong. Then add to your answer, without repeating it, what came of it and the right command, the whole line. " +
-		"If it cannot be run here, say that you have not tried it."})
+		"If it cannot be run here, say that you have not tried it." + usersLanguage})
 	r.whole = r.history
 	return true
 }

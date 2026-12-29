@@ -157,6 +157,10 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 	return true, nil
 }
 
+// usersLanguage ends what kode itself tells the model in the place of the user: a reply
+// to English lines is English, whatever the user has written before.
+const usersLanguage = " Keep to the language that the user writes in."
+
 // maxSentOn is how often in a row the model is sent on.
 const maxSentOn = 2
 
@@ -190,7 +194,7 @@ func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
 	default:
 		r.begun += reply.Content
 	}
-	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say})
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say + usersLanguage})
 	r.whole = r.history
 	return true
 }
