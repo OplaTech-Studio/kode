@@ -234,9 +234,11 @@ func TestTextTypedAsAQuestionOpensStaysInTheMessage(t *testing.T) {
 		done <- res
 	}()
 	r.waitScreen(t, "the question", shows("Which one?"))
+	r.typeKeys(t, "2") // would be an answer
+	r.waitScreen(t, "the note about it", shows("(ignored 1 key typed too early)"))
 	r.typeKeys(t, "so update the docs 1")
 	r.typeKeys(t, "\r")
-	r.waitScreen(t, "the note about enter", shows("(ignored 1 key typed too early)"))
+	r.waitScreen(t, "the note about enter", shows("(ignored 2 keys typed too early)"))
 	pass(testQuiet)
 	r.typeKeys(t, "2")
 	select {

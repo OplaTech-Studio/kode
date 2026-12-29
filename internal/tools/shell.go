@@ -308,7 +308,8 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		return CallOutput{}, ctxErr
 	}
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden)
-	out.Text, out.Rules = len(before) > 0, t.state.countAsRead(ctx, ac, out.Content, before)
+	rules, shown := t.state.countAsRead(ctx, ac, out.Content, before)
+	out.Rules, out.Text = rules, len(out.Content) <= 2*shown // else most of it is of something else
 	out.Content = shorter(cmdStr, out.Content)
 	if agent.LeavesRunning(cmdStr) {
 		out.Content += endedWithItNote
@@ -441,23 +442,24 @@ func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size
 // agent may edit them without a read_file of what it has just seen. As with
 // read_file, a part of a file is enough. A file that changed while the command ran
 // is left out: what was shown may be the old text. It returns the rules of the
-// directories that the agent has come to.
-func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output string, before map[changeTarget][sha256.Size]byte) string {
+// directories that the agent has come to, and how many bytes the files have.
+func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output string, before map[changeTarget][sha256.Size]byte) (rules string, size int) {
 	if len(before) == 0 {
-		return ""
+		return "", 0
 	}
 	texts := map[changeTarget][]byte{}
 	for f := range before {
 		texts[f], _, _, _ = s.readUnderPathLock(f.relPath, f.trackerKey)
+		size += len(texts[f])
 	}
-	var rules strings.Builder
+	var beside strings.Builder
 	for f := range showsOf(output, texts) {
 		if sum := sha256Bytes(texts[f]); before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
 			ac.ReadTracker.Record(f.trackerKey, sum)
-			rules.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
+			beside.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
 	}
-	return rules.String()
+	return beside.String(), size
 }
 
 func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {

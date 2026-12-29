@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -110,7 +111,7 @@ func (t *Truncator) truncate(toolName, content string, small int) string {
 
 	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
 	for idx, line := range middle {
-		if agent.DiagnosticLine.MatchString(line) {
+		if agent.DiagnosticLine.MatchString(line) || saysWhyTestFailed(lines, headCount+idx) {
 			lineNo := headCount + idx + 1
 			salient = append(salient, fmt.Sprintf("  [line %d] %s", lineNo, truncateSingleLine(line, 240)))
 			if len(salient) >= maxDiagnosticLines {
@@ -125,6 +126,17 @@ func (t *Truncator) truncate(toolName, content string, small int) string {
 		out = joinTruncated(head, tail, salient, len(middle), lineBytes) + trailer
 	}
 	return out
+}
+
+var goTestLine = regexp.MustCompile(`_test\.go:\d+:`)
+
+// saysWhyTestFailed reports whether lines[at] is of a Go test beside the line that it
+// failed. The others are what tests that pass have logged.
+func saysWhyTestFailed(lines []string, at int) bool {
+	const beside = 4
+	return goTestLine.MatchString(lines[at]) && slices.ContainsFunc(lines[max(0, at-beside):min(len(lines), at+beside+1)], func(line string) bool {
+		return strings.Contains(line, "--- FAIL")
+	})
 }
 
 // joinTruncated puts the parts of a long output together, with each line of

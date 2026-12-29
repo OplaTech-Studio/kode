@@ -4,6 +4,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func isBlank(cluster string) bool { return strings.TrimSpace(cluster) == "" }
@@ -86,6 +88,7 @@ type killedText struct {
 	text   string
 	pastes map[string]string
 	images []attachedImage
+	bash   bool // all of a command of bash mode
 }
 
 // killKeyLocked is for the keys that take out more than a letter, and the one that
@@ -118,7 +121,7 @@ func (s *editSession) killKeyLocked(ev inputEvent) (handled bool) {
 
 func (s *editSession) killLocked(from, to int) {
 	removed := strings.Join(s.clusters[from:to], "")
-	s.editor.killed = killedText{text: removed, pastes: s.pastes, images: slices.Clone(s.images)}
+	s.editor.killed = killedText{text: removed, pastes: s.pastes, images: slices.Clone(s.images), bash: s.bash && to-from == len(s.clusters)}
 	s.setText(strings.Join(s.clusters[:from], "")+strings.Join(s.clusters[to:], ""), from)
 	s.forgetPlaceholder(strings.TrimSpace(removed))
 }
@@ -127,6 +130,7 @@ func (s *editSession) killLocked(from, to int) {
 // images behind its placeholders.
 func (s *editSession) yankLocked() {
 	killed := s.editor.killed
+	s.bash = s.bash || killed.bash && len(s.clusters) == 0
 	for name, text := range killed.pastes {
 		if strings.Contains(killed.text, name) {
 			s.pastes = maps.Clone(s.pastes) // the history may have it too
@@ -143,4 +147,32 @@ func (s *editSession) yankLocked() {
 		}
 	}
 	s.typeLocked(killed.text)
+}
+
+// SetDraft puts text into the input box the next ReadLine opens with, as if
+// it had been typed (used to hand a rewound prompt back for editing). images are those
+// of its marks. When the user is writing something else already, that stays, and ctrl+y
+// puts text into it.
+func (e *Editor) SetDraft(text string, images []llm.Image) {
+	if e == nil {
+		return
+	}
+	marks := imageMark.FindAllString(text, -1)
+	if len(marks) != len(images) { // they are not there any more
+		text, marks = withoutImages(text), nil
+	}
+	draft := killedText{text: text}
+	for i, mark := range marks {
+		draft.images = append(draft.images, attachedImage{placeholder: strings.TrimSpace(mark), image: images[i]})
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	box := e.draftLocked()
+	if !box.blankLocked() || box.taken.seq != 0 {
+		e.killed, e.pendingNotice = draft, "ctrl+y puts the other message back"
+		return
+	}
+	box.clearLocked()
+	box.setText(text, -1)
+	box.images = draft.images
 }

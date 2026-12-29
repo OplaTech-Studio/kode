@@ -495,6 +495,7 @@ func (e *Editor) tooEarly(ev inputEvent) int {
 // the dialog at the moment, so that the user can go with it. It is nil for what
 // is closed instead.
 func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() bool, early func(keys int)) (inputEvent, error) {
+	writes := false // text for the box came since the dialog opened
 	for {
 		ev, err := read()
 		if err != nil {
@@ -507,7 +508,10 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() b
 		if n == 0 {
 			return ev, nil
 		}
-		if ev.kind == keyText && e.typedIntoBox(ev.text) {
+		// A first letter that would be an answer is one, given too early.
+		answers := len(ev.text) == 1 && strings.Contains("123456789yYnN", ev.text)
+		writes = writes || ev.kind == keyText && !answers
+		if writes && ev.kind == keyText && e.typedIntoBox(ev.text) {
 			continue
 		}
 		early(n)

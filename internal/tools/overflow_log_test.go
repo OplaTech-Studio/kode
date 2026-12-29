@@ -110,12 +110,20 @@ func TestTruncateCountsLinesOfLongLogsOnly(t *testing.T) {
 		t.Errorf("a log of %d bytes and 340 lines is not cut:\n%.200s", len(long), got)
 	}
 	for _, reason := range []string{
-		"    parse_test.go:42: got 3, want 4", "error[E0308]: mismatched types", "src/a.ts(3,1): error TS2322: Type 'x'",
+		"    parse_test.go:42: got 3, want 4\n--- FAIL: TestParse (0.00s)", "error[E0308]: mismatched types", "src/a.ts(3,1): error TS2322: Type 'x'",
 		"E   assert 3 == 4", "thread 'main' panicked at src/main.rs:4:5:", "[ERROR] COMPILATION ERROR :",
 	} {
-		if got := tr.Truncate("bash", long+reason+"\n"+long); !strings.Contains(got, reason) {
-			t.Errorf("the reason %q is left out", reason)
+		got := tr.Truncate("bash", long+reason+"\n"+long)
+		for line := range strings.SplitSeq(reason, "\n") {
+			if !strings.Contains(got, line) {
+				t.Errorf("the reason %q is left out", line)
+			}
 		}
+	}
+	// What tests that pass have logged does not take the place of the one that failed.
+	noisy := strings.Repeat("=== RUN   TestOK\n    ok_test.go:7: fine\n--- PASS: TestOK (0.00s)\n", 200)
+	if got := tr.Truncate("bash", noisy+"--- FAIL: TestBroken (0.00s)\n    broken_test.go:9: got 1\n"+noisy); !strings.Contains(got, "TestBroken") || !strings.Contains(got, "broken_test.go:9: got 1") {
+		t.Errorf("the test that failed is left out:\n%s", got)
 	}
 	if got := tr.Truncate("bash", long+"The page  explains\n"+long); strings.Contains(got, "salient") {
 		t.Errorf("a line that says nothing of a failure is one:\n%s", got)

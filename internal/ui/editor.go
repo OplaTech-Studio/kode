@@ -604,25 +604,6 @@ func (e *Editor) pumpInput(ctx context.Context) {
 	}
 }
 
-// SetDraft puts text into the input box the next ReadLine opens with, as if
-// it had been typed (used to hand a rewound prompt back for editing).
-func (e *Editor) SetDraft(text string, images []llm.Image) {
-	if e == nil {
-		return
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	marks := imageMark.FindAllString(text, -1)
-	if len(marks) != len(images) { // they are not there any more
-		text, marks = withoutImages(text), nil
-	}
-	box := e.draftLocked()
-	box.setEntry(text, false)
-	for i, mark := range marks {
-		box.images = append(box.images, attachedImage{placeholder: strings.TrimSpace(mark), image: images[i]})
-	}
-}
-
 // draftLocked returns the input box kept between prompts, creating an empty one.
 func (e *Editor) draftLocked() *editSession {
 	if e.draft == nil {

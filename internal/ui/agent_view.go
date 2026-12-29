@@ -304,7 +304,7 @@ func (v *agentView) submit(ctx context.Context, e *Editor, line string, images [
 	e.mu.Unlock()
 	switch {
 	case peek && !selected: // it was for a session that is gone
-		e.SetDraft(line, nil)
+		e.SetDraft(line, images)
 	case renaming != "":
 		v.act(e, func(ctx context.Context) (string, error) { return "", v.opts.Rename(ctx, renaming, text) })
 	case peek:
@@ -333,7 +333,7 @@ func (v *agentView) start(ctx context.Context, e *Editor, line string, images []
 		id, notice, err = v.opts.Dispatch(ctx, line, images)
 	}
 	if err != nil {
-		e.SetDraft(line, nil)
+		e.SetDraft(line, images)
 	}
 	e.mu.Lock()
 	v.say(notice, err)
@@ -386,7 +386,7 @@ func answerFrom(q AskQuestion, text string) AskAnswer {
 func (e *Editor) viewShown() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.aside.open || e.view != nil || e.agents.view == boardView && !e.agents.list
+	return e.aside.open && e.active != nil || e.view != nil || e.agents.view == boardView && !e.agents.list
 }
 
 // showViewLocked draws the list over the box, which has just been drawn in rows

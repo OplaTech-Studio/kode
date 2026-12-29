@@ -95,7 +95,7 @@ func (r *repl) run(ctx context.Context) error {
 			return err
 		}
 		if line.resume {
-			r.turn(ctx, "", nil)
+			r.turn(ctx, "", sentLine{})
 			continue
 		}
 		trimmed := strings.TrimSpace(line.text)
@@ -109,7 +109,7 @@ func (r *repl) run(ctx context.Context) error {
 		if line.fromTeam {
 			r.renderer.BlankLine() // under the note that says what came
 			r.goOn.mine = r.goal.goal == ""
-			r.turn(ctx, line.text, nil)
+			r.turn(ctx, line.text, sentLine{})
 			continue
 		}
 		r.app.wake.inRow = 0
@@ -135,7 +135,7 @@ func (r *repl) run(ctx context.Context) error {
 			// keeps its own blank lines.
 			r.loopCmd.commandFailed(ctx, err)
 		default:
-			r.finishCommand(ctx, trimmed, res, line.images)
+			r.finishCommand(ctx, sentLine{text: trimmed, images: line.images}, res)
 		}
 		if r.mover.moved {
 			return nil
@@ -221,12 +221,12 @@ func (r *repl) sendMessage(ctx context.Context, line sentLine) {
 	if r.tty.IsTerminal() || len(notices) > 0 {
 		r.renderer.BlankLine()
 	}
-	r.turn(ctx, prompt, line.images)
+	r.turn(ctx, prompt, line)
 }
 
 // finishCommand shows the result of a command and runs the turn it asks for, as
 // a skill does.
-func (r *repl) finishCommand(ctx context.Context, line string, res slash.Result, images []llm.Image) {
+func (r *repl) finishCommand(ctx context.Context, line sentLine, res slash.Result) {
 	out := res.Output
 	if res.Skill != "" {
 		out = strings.TrimSpace(out + "\nskill " + res.Skill + " loaded")
@@ -234,7 +234,7 @@ func (r *repl) finishCommand(ctx context.Context, line string, res slash.Result,
 	if out != "" {
 		r.renderer.CommandResult(out)
 	}
-	name, args, isCommand := slash.ParseSlash(line)
+	name, args, isCommand := slash.ParseSlash(line.text)
 	prompt := res.AgentPrompt
 	if prompt != "" && r.app.Tools != nil && isCommand && strings.ContainsRune(args, '@') {
 		exp := r.app.Tools.ExpandMentions(ctx, args)
@@ -250,11 +250,12 @@ func (r *repl) finishCommand(ctx context.Context, line string, res slash.Result,
 	if name == "init" && r.app.Tools != nil {
 		defer r.app.Tools.AskBeforeReplacing(slash.InitRulesFile)()
 	}
-	r.turn(ctx, prompt, images)
+	r.turn(ctx, prompt, line)
 }
 
-// turn has the model answer prompt.
-func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
+// turn has the model answer prompt, which the user sent as line: that is back in the box
+// when the model cannot take it.
+func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	defer r.app.Files.Invalidate()
 	defer quietStatusKey(r.tty)()
 	r.editor.DropSuggestion()
@@ -268,11 +269,11 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		}
 	}
 	prompt = r.goOn.before(prompt)
-	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
+	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
 		if _, unsent := errors.AsType[agent.NotSentError](err); unsent {
-			r.editor.SetDraft(ui.TypedText(prompt), images)
+			r.editor.SetDraft(line.text, line.images)
 		}
 		r.app.modeWish.Store(nil)
 		r.loopCmd.turnFailed(err)

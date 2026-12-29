@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -163,7 +165,7 @@ func TestARefusedWriteShowsASmallFile(t *testing.T) {
 func TestDiagnosticsAreToldOnce(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "acceptEdits")
-	said := "lsp diagnostics (fake: 2 errors, 0 warnings):\n  a:1 x\n  a:2 y"
+	said := "lsp diagnostics (fake: 2 errors, 0 warnings):\n  a:1 x\n  a:2 " + strings.Repeat("y", 400)
 	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.PostEditDiagnostics = func(context.Context, string, string) (string, int, error) { return said, 2, nil }
 	})
@@ -178,8 +180,16 @@ func TestDiagnosticsAreToldOnce(t *testing.T) {
 	if got := edit(1); strings.Contains(got, "a:1 x") || !strings.Contains(got, "2 errors, 0 warnings), the same as after the last edit of this file") {
 		t.Errorf("the second edit says %q", got)
 	}
+	for n := 2; n < 10; n++ {
+		if got := edit(n); strings.Contains(got, "a:1 x") {
+			t.Errorf("edit %d lists them again", n+1)
+		}
+	}
+	if got := edit(10); !strings.Contains(got, said) {
+		t.Errorf("they are not listed again after a while: %q", got)
+	}
 	said += "\n  a:3 z"
-	if got := edit(2); !strings.Contains(got, said) {
+	if got := edit(11); !strings.Contains(got, said) {
 		t.Errorf("an edit with a new error says %q", got)
 	}
 }
@@ -188,11 +198,12 @@ func TestDiagnosticsAreToldOnce(t *testing.T) {
 func TestRulesComeBehindTheWholeOutput(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "acceptEdits")
-	line, rules := strings.Repeat("x", 100), "the first rule\n"+strings.Repeat(strings.Repeat("r", 100)+"\n", 150)+"the last rule"
+	line, printed, rules := strings.Repeat("x", 100), strings.Repeat(strings.Repeat("x", 100)+"\n", 200)+"the last line\n", "the first rule\n"+strings.Repeat(strings.Repeat("r", 100)+"\n", 150)+"the last rule"
 	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.SubdirRules = func(context.Context, string) string { return rules }
+		prints(o, printed)
 	})
-	writeWorktreeFile(t, env.ws.WorktreeRoot, "sub/a.go", strings.Repeat(line+"\n", 200)+"the last line\n")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "sub/a.go", printed)
 	out := execToolOK(t, reg, "bash", map[string]any{"command": "cat sub/a.go"}).Content
 	at := 0
 	for _, want := range []string{line, "the last line", "the first rule", "the last rule"} {
@@ -201,5 +212,28 @@ func TestRulesComeBehindTheWholeOutput(t *testing.T) {
 			t.Fatalf("no %.20q in order in %d bytes:\n%.300s\n...\n%s", want, len(out), out, out[max(0, len(out)-300):])
 		}
 		at += i
+	}
+}
+
+// prints has every command print text, without running it.
+func prints(o *tools.CoreOptions, text string) {
+	o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+	o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+		return procgroup.Result{Stdout: []byte(text)}, nil
+	}
+}
+
+// A command that shows a file and prints a long log of something else is a log.
+func TestALogBesideAFileIsCut(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a line of thirty bytes or so..\n", 600)
+	for command, cut := range map[string]bool{"head -1 a.go; cat a.go": true, "cat long.txt": false} {
+		env := setupTestSuiteEnv(t, "auto")
+		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { prints(o, long) })
+		writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "a line of thirty bytes or so..\n")
+		writeWorktreeFile(t, env.ws.WorktreeRoot, "long.txt", long)
+		if out := execToolOK(t, reg, "bash", map[string]any{"command": command}).Content; strings.Contains(out, "[output truncated:") != cut {
+			t.Errorf("%s: cut is not %v in %d bytes", command, cut, len(out))
+		}
 	}
 }

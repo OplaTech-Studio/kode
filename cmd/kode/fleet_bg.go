@@ -237,7 +237,7 @@ func (m *mover) stayed(ctx context.Context) {
 	cut := m.cut
 	m.cut, m.repl.opts.after.view = false, false
 	if cut && m.repl.session.InTurn() {
-		m.repl.turn(ctx, "", nil)
+		m.repl.turn(ctx, "", sentLine{})
 	}
 }
 

@@ -58,7 +58,7 @@ const (
 var (
 	// DiagnosticLine matches a line that says why a build or a test failed: of Go, Rust,
 	// TypeScript, Python and Java.
-	DiagnosticLine = regexp.MustCompile(`(?i)(\bFAIL\b|\bpanic:|\bpanicked at\b|\bfatal:|\berror(?:\[\w+\]| TS\d+)?:|^\[ERROR\]|^(?-i:E)  |\bundefined:|\.go:\d+:\d+:|_test\.go:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
+	DiagnosticLine = regexp.MustCompile(`(?i)(\bFAIL\b|\bpanic:|\bpanicked at\b|\bfatal:|\berror(?:\[\w+\]| TS\d+)?:|^\[ERROR\]|^(?-i:E)  |\bundefined:|\.go:\d+:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
 
 	checkpointFenceClose = regexp.MustCompile(`(?i)<\s*/\s*checkpoint\s*>`)
 )

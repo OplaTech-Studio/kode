@@ -10,7 +10,7 @@ var (
 	goTests   = regexp.MustCompile(`\bgo\s+test\b`)
 	matchLine = regexp.MustCompile(`^([^\s:]+):\d+:`)
 	bareLine  = regexp.MustCompile(`^\d+[:-]`)
-	clockName = regexp.MustCompile(`^(?:\d{4}-\d\d-\d\d[Tt_])?\d{1,2}$`)
+	clockName = regexp.MustCompile(`(?:^|[^\w.])(?:\d{4}-\d\d-\d\d[Tt_])?\d{1,2}$`)
 
 	testStep   = regexp.MustCompile(`^=== (?:RUN|PAUSE|CONT|NAME)\s+(\S+)$`)
 	testResult = regexp.MustCompile(`^\s*--- (?:PASS|FAIL|SKIP): (\S+) `)

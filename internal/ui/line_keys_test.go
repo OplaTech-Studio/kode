@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // Each case types keys into the box as the terminal sends them, with Enter at the end.
@@ -23,6 +25,9 @@ func TestKeysActOnWordsAndLines(t *testing.T) {
 		"option and backspace, reported": {"fix the bug\x1b[127;3ucar", "fix the car"},
 		"option and an arrow, reported":  {"fix the bug\x1b[1;3Dbig ", "fix the big bug"},
 		"control and an arrow":           {"fix the bug\x1b[1;5D\x1b[1;5Dred \x1b[1;5C!", "fix red the! bug"},
+		"escape and an arrow, together":  {"fix the bug\x1b\x1b[Dbig \x1b\x1b[C!", "fix the big bug!"},
+		"option and backspace, as ^H":    {"fix the bug\x1b\x08car", "fix the car"},
+		"ctrl+y after ctrl+c in bash":    {"!ls -la\x03\x19 -h", "ls -la -h"},
 		"option and another letter":      {"fix\x1bp it", "fix it"},
 		"shift and an arrow":             {"fix\x1b[1;2D it", "fix it"},
 
@@ -75,5 +80,22 @@ func TestUpLeavesTheTextAtItsFirstRow(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("%q gives %q (%v), want %q", keys, got, err, want)
 		}
+	}
+}
+
+// A message that comes back does not take the place of the one that is being written.
+func TestADraftLeavesWhatIsTyped(t *testing.T) {
+	t.Parallel()
+	pic := llm.Image{MediaType: "image/png", Data: []byte("p")}
+	ed := NewEditor(EditorOptions{In: strings.NewReader("\r\x19\r"), Out: io.Discard, Terminal: screenTTY{80, 24}})
+	ed.SetDraft("next one", nil)
+	ed.SetDraft("[Image #1] what is this?", []llm.Image{pic})
+	line, err := ed.ReadLine(t.Context(), "> ")
+	if got := ed.TakeImages(); err != nil || line != "next one" || len(got) != 0 {
+		t.Errorf("sent %q with %d pictures (%v)", line, len(got), err)
+	}
+	line, err = ed.ReadLine(t.Context(), "> ")
+	if got := ed.TakeImages(); err != nil || line != "[Image #1] what is this?" || len(got) != 1 {
+		t.Errorf("ctrl+y brings %q with %d pictures (%v)", line, len(got), err)
 	}
 }

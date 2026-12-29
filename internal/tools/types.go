@@ -122,16 +122,29 @@ type BackgroundStarter func(ctx context.Context, spec procgroup.Spec, sandboxPol
 type ReadTracker struct {
 	mu     sync.RWMutex
 	hashes map[string][32]byte
-	told   map[string]string // what the language server said last of a file
+	told   map[string]toldNews // what the language server said last of a file
 }
 
 // NewReadTracker allocates an empty per-agent ReadTracker.
 func NewReadTracker() *ReadTracker {
 	return &ReadTracker{
 		hashes: make(map[string][32]byte),
-		told:   make(map[string]string),
+		told:   make(map[string]toldNews),
 	}
 }
+
+type toldNews struct {
+	said  string
+	times int
+}
+
+// newsAgain is after how many edits the same news are listed again: what the agent was
+// told may be gone from a long conversation. A list of up to shortNews bytes is no news to
+// save.
+const (
+	newsAgain = 10
+	shortNews = 400
+)
 
 // onlyNews is what the language server says of the file key after an edit, or its first
 // line when the agent has been told the rest already: a file with old errors would have
@@ -142,9 +155,14 @@ func (t *ReadTracker) onlyNews(key, said string) string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	same := t.told[key] == said
-	t.told[key] = said
-	if head, list, ok := strings.Cut(said, "\n"); same && ok && list != "" {
+	last := t.told[key]
+	same := last.said == said && last.times < newsAgain
+	if !same {
+		last = toldNews{said: said}
+	}
+	last.times++
+	t.told[key] = last
+	if head, list, ok := strings.Cut(said, "\n"); same && ok && len(list) > shortNews {
 		return strings.TrimSuffix(head, ":") + ", the same as after the last edit of this file"
 	}
 	return said

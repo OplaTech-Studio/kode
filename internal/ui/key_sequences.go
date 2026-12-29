@@ -36,6 +36,9 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	if !e.moreArrives() {
 		return e.cutOff("\x1b", e.src.canceled())
 	}
+	if kind := e.altArrow(); kind != keyText {
+		return inputEvent{kind: kind}, nil
+	}
 	b1, err := e.bufIn.ReadByte()
 	if err != nil {
 		return escAtEnd(err)
@@ -52,11 +55,22 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	case b1 == '\r' || b1 == '\n':
 		// Alt/Option+Enter arrives as ESC CR.
 		return inputEvent{kind: keyNewline}, nil
-	case together && b1 >= ' ' && b1 < utf8.RuneSelf:
+	case together && (b1 >= ' ' || b1 == 0x08) && b1 < utf8.RuneSelf:
 		return inputEvent{kind: altKeys[int(b1)]}, nil
 	}
 	_ = e.bufIn.UnreadByte()
 	return inputEvent{kind: keyEscape}, nil
+}
+
+// altArrow reads a left or right arrow that is there already after the ESC: some terminals
+// send that for Option and the arrow.
+func (e *Editor) altArrow() keyKind {
+	next, _ := e.bufIn.Peek(min(3, e.bufIn.Buffered()))
+	kind := map[string]keyKind{"\x1b[C": keyWordRight, "\x1b[D": keyWordLeft}[string(next)]
+	if kind != keyText {
+		_, _ = e.bufIn.Discard(len(next))
+	}
+	return kind
 }
 
 // escAtEnd is the Esc key when nothing came after it but the end of the input.
