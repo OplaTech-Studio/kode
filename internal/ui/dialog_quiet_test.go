@@ -276,10 +276,6 @@ func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
 			_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
 			return err
 		},
-		"Which one?": func(r *fullscreenRig) error {
-			_, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
-			return err
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -340,6 +336,9 @@ func TestAMessageTypedWhileAQuestionIsOpenStaysInTheBox(t *testing.T) {
 		}},
 	} {
 		for _, draft := range []string{"", "please "} {
+			if name == "question" && draft == "" {
+				continue // what is begun over such a question answers it
+			}
 			t.Run(name+" "+draft, func(t *testing.T) {
 				t.Parallel()
 				typeOverAQuestion(t, draft, tt.shown, tt.answer, tt.open)

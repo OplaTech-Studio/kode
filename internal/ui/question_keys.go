@@ -15,9 +15,9 @@ type question interface {
 	ownField() bool
 	// takes reports whether text is a key of the question now.
 	takes(text string) bool
-	// says returns the key that a whole message stands for, and the answer it
-	// gives, if there is one.
-	says(message string) (key, answer string)
+	// says returns what a whole message gives as an answer, and its name; without a
+	// name it is none.
+	says(message string) (ev inputEvent, answer string)
 	// leftIsFree reports that ← does nothing in the question now, so that the
 	// user can go with it.
 	leftIsFree() bool
@@ -170,10 +170,10 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputE
 		}
 		early := e.tooEarly(ev)
 		if ev.kind == keyEnter && m.keys == boxAll && m.fresh {
-			if key, _ := q.says(e.draftText()); key != "" {
+			if said, answer := q.says(e.draftText()); answer != "" {
 				e.clearDraft()
 				*m = messageKeys{}
-				return inputEvent{kind: keyText, text: key}, nil
+				return said, nil
 			}
 		}
 		switch {

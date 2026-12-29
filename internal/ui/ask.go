@@ -203,18 +203,24 @@ func (s *askSession) ownField() bool { return s.typing }
 // takes is for the numbers of the answers and the blank that ticks one.
 func (s *askSession) takes(text string) bool { return onlyDigits(text) }
 
-// says takes a message that is the text of an answer for that one.
-func (s *askSession) says(message string) (key, answer string) {
-	if s.isSubmitTab() || s.tabs[s.activeTab].q.MultiSelect {
-		return "", ""
+// says takes a message for the answer: the one with that text, else the user's own words.
+// A command is neither.
+func (s *askSession) says(message string) (ev inputEvent, answer string) {
+	message = strings.TrimSpace(message)
+	if s.isSubmitTab() || message == "" || strings.HasPrefix(message, "/") || strings.HasPrefix(message, BashPrefix) {
+		return ev, ""
 	}
-	for i, opt := range s.tabs[s.activeTab].q.Options {
-		if strings.EqualFold(opt.Label, strings.TrimSpace(message)) {
-			return strconv.Itoa(i + 1), opt.Label
+	tab := s.tabs[s.activeTab]
+	for i, opt := range tab.q.Options {
+		if !tab.q.MultiSelect && strings.EqualFold(opt.Label, message) {
+			return inputEvent{kind: keyText, text: strconv.Itoa(i + 1)}, opt.Label
 		}
 	}
-	return "", ""
+	return inputEvent{kind: keyPaste, text: message}, shorten(message, maxSaidCols)
 }
+
+// maxSaidCols is how much of an answer in the user's own words is named under it.
+const maxSaidCols = 40
 
 func (s *askSession) keysWent(early int) {
 	if s.early += early; early > 0 {
@@ -294,6 +300,15 @@ func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
 
 	case keyEnter:
 		return s.handleEnter()
+
+	case keyPaste: // an answer in the user's own words, see says
+		tab := s.tabs[s.activeTab]
+		tab.cursor, s.typing = len(tab.q.Options), true
+		tab.custom.set("")
+		if _, _, _ = s.handleTypingEvent(ev); s.notice != "" { // too long
+			return false, AskResult{}, nil
+		}
+		return s.handleTypingEvent(inputEvent{kind: keyEnter})
 	}
 	return false, AskResult{}, nil
 }

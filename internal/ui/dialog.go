@@ -389,14 +389,14 @@ func (s *dialogSession) takes(text string) bool {
 
 // says takes a message that is nothing but yes or no for the answer, also in Vietnamese
 // with or without its marks.
-func (s *dialogSession) says(message string) (key, answer string) {
+func (s *dialogSession) says(message string) (ev inputEvent, answer string) {
 	switch strings.ToLower(strings.TrimSpace(message)) {
 	case "y", "yes", "ok", "okay", "có", "co", "được", "duoc", "đồng ý", "dong y":
-		return "y", s.d.options[0].label
+		return inputEvent{kind: keyText, text: "y"}, s.d.options[0].label
 	case "n", "no", "không", "khong":
-		return "n", s.d.options[s.d.noOption()].label
+		return inputEvent{kind: keyText, text: "n"}, s.d.options[s.d.noOption()].label
 	}
-	return "", ""
+	return ev, ""
 }
 
 func (s *dialogSession) keysWent(early int) {

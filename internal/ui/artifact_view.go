@@ -946,7 +946,7 @@ func (k *planKeys) takes(text string) bool {
 	return false
 }
 
-func (k *planKeys) says(string) (key, answer string) { return "", "" }
+func (k *planKeys) says(string) (ev inputEvent, answer string) { return ev, "" }
 
 func (k *planKeys) keysWent(early int) {
 	if early > 0 {

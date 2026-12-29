@@ -121,16 +121,36 @@ func TestAskUserCustomTypeSomethingElseWithVietnameseUTF8(t *testing.T) {
 	}
 }
 
-// The text of an answer, typed as a message, is that answer; other words go to the box.
-func TestAskUserTakesTheWordsOfAnAnswer(t *testing.T) {
+// Words that are typed over the question are the answer: the one with that text, or an own one.
+func TestAskUserTakesWordsForTheAnswer(t *testing.T) {
 	t.Parallel()
-	for keys, want := range map[string]string{"giữ Vĩnh viễn\r": "Giữ vĩnh viễn", "giữ\r1": "Xoá ngay"} {
+	for keys, want := range map[string]ui.AskAnswer{
+		"giữ Vĩnh viễn\r": {Selected: []string{"Giữ vĩnh viễn"}},
+		"khong\r":         {Custom: "khong"},
+	} {
 		p, out := newAskPrompter(t, keys, true, 80)
 		res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{{
 			Question: "Giữ route cũ bao lâu?", Options: []ui.AskOption{{Label: "Xoá ngay"}, {Label: "Giữ vĩnh viễn"}},
 		}}})
-		if err != nil || res.Cancelled || len(res.Answers) != 1 || !slices.Equal(res.Answers[0].Selected, []string{want}) {
-			t.Errorf("%q: %+v, %v; want %q\n%s", keys, res, err, want, out.String())
+		if err != nil || res.Cancelled || len(res.Answers) != 1 || !slices.Equal(res.Answers[0].Selected, want.Selected) || res.Answers[0].Custom != want.Custom {
+			t.Errorf("%q: %+v, %v; want %+v\n%s", keys, res, err, want, out.String())
+		}
+	}
+}
+
+// Enter in the empty field of an own answer says that it is empty, and stays there.
+func TestAskUserAsksForTheMissingWords(t *testing.T) {
+	t.Parallel()
+	p, out := newAskPrompter(t, "3\r\x1b[99~ab\r", true, 80)
+	res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{{
+		Question: "Which?", Options: []ui.AskOption{{Label: "a"}, {Label: "b"}},
+	}}})
+	if err != nil || len(res.Answers) != 1 || res.Answers[0].Custom != "ab" {
+		t.Errorf("%+v, %v", res, err)
+	}
+	for _, want := range []string{"3. Type something else: ", "there is no answer yet: type one, or press esc for the list"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
 		}
 	}
 }
