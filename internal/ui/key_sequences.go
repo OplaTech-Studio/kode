@@ -54,6 +54,10 @@ var applicationKeys = map[byte]keyKind{
 // Terminal.app. Any other key with Alt means nothing.
 var altKeys = map[int]keyKind{'b': keyWordLeft, 'f': keyWordRight, 0x7f: keyCtrlW, 0x08: keyCtrlW}
 
+// backspaces are the key by itself and with Cmd, which takes the line out in every
+// text field of a Mac.
+var backspaces = map[int]keyKind{0: keyBackspace, 8: keyCtrlU}
+
 // sequenceKeys are the keys that a terminal sends as ESC [ and one of these.
 // Ctrl+Home and Ctrl+End are those of rxvt.
 var sequenceKeys = map[string]keyKind{
@@ -206,7 +210,7 @@ func (e *Editor) readControlSequence() (inputEvent, error) {
 }
 
 // modifiedSequence matches Home and End with Ctrl (any other modifiers too), and the
-// left and right arrow with Alt or Ctrl, as xterm sends them ("1;5H", "4;5~", "1;3D").
+// left and right arrow with Alt, Ctrl or Cmd, as xterm sends them ("1;5H", "4;5~", "1;3D").
 func modifiedSequence(seq string) (inputEvent, bool) {
 	key, mods, ok := strings.Cut(seq[:max(0, len(seq)-1)], ";")
 	if !ok {
@@ -219,6 +223,10 @@ func modifiedSequence(seq string) (inputEvent, bool) {
 		return inputEvent{kind: keyCtrlHome}, true
 	case ctrl && (key == "1F" || key == "4~" || key == "8~"):
 		return inputEvent{kind: keyCtrlEnd}, true
+	case bits&8 != 0 && key == "1D":
+		return inputEvent{kind: keyHome}, true
+	case bits&8 != 0 && key == "1C":
+		return inputEvent{kind: keyEnd}, true
 	case (ctrl || alt) && key == "1D":
 		return inputEvent{kind: keyWordLeft}, true
 	case (ctrl || alt) && key == "1C":
@@ -229,7 +237,7 @@ func modifiedSequence(seq string) (inputEvent, bool) {
 
 // decodeModifiedKey reads the two reports of a key with modifiers: kitty's
 // "CSI code ; mods u" and xterm's "CSI 27 ; mods ; code ~". mods is 1 plus a
-// bit set (1 shift, 2 alt, 4 ctrl). Enter with any modifier is a line break;
+// bit set (1 shift, 2 alt, 4 ctrl, 8 cmd). Enter with any modifier is a line break;
 // with kitty's protocol on, Esc and Ctrl+letter also arrive this way and map
 // back to their legacy keys.
 func decodeModifiedKey(seq string) inputEvent {
@@ -276,7 +284,7 @@ func decodeModifiedKey(seq string) inputEvent {
 		}
 		return inputEvent{kind: keyTab}
 	case bits&(2|4) == 0 && (code == 127 || code == 8):
-		return inputEvent{kind: keyBackspace}
+		return inputEvent{kind: backspaces[bits&8]}
 	case ctrl && code >= 'a' && code <= 'z':
 		return controlByteEvent(byte(code) & 0x1f)
 	case bits&(2|4) != 0:

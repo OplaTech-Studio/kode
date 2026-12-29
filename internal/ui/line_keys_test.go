@@ -31,6 +31,8 @@ func TestKeysActOnWordsAndLines(t *testing.T) {
 		"option and another letter":      {"fix\x1bp it", "fix it"},
 		"shift and an arrow":             {"fix\x1b[1;2D it", "fix it"},
 
+		"cmd and backspace, reported": {three + "\x1b[127;9ufive", "one two\nthree\nfive"},
+		"cmd and an arrow, reported":  {three + "\x1b[1;9D- \x1b[1;9C!", "one two\nthree\n- four!"},
 		"ctrl+u in the last line":     {three + "\x15five", "one two\nthree\nfive"},
 		"ctrl+u twice":                {three + "\x15\x15!", "one two\nthree!"},
 		"ctrl+k in the first line":    {three + up + up + "\x0b", "one \nthree\nfour"},
