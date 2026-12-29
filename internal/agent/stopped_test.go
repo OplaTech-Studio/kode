@@ -178,6 +178,9 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		"a formula, no command":  {[]scriptedStep{write, inline("`y = w*x + b`, `np.dot x.py`, `cat loop_test.go`, `loop_test.go`")}, ""},
 		"another interpreter":    {[]scriptedStep{write, run(".venv/bin/python lab.py"), answer("python lab.py")}, "python lab.py"},
 		"a program never run":    {[]scriptedStep{write, answer(`euporie notebook "Lab MNIST.ipynb"`)}, "euporie notebook"},
+		"a notebook not opened":  {[]scriptedStep{write, run("jupyter nbconvert --execute testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`, for the pane on the left")}, "testdata/lab.ipynb"},
+		"a notebook opened":      {[]scriptedStep{write, run("tool/bin/euporie-notebook testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`")}, ""},
+		"no such notebook":       {[]scriptedStep{write, inline("call it other.ipynb if you like")}, ""},
 		"only asked for help":    {[]scriptedStep{write, run("euporie notebook --help | head"), answer("euporie notebook lab.ipynb")}, "euporie notebook"},
 		"tried":                  {[]scriptedStep{write, run("cd lab && ./run.sh --fast"), answer("./run.sh")}, ""},
 		"tried in a pipe":        {[]scriptedStep{write, run("python -u lab.py 2>&1 | tail -5"), answer("python lab.py")}, ""},
@@ -210,7 +213,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 				return
 			}
 			sent := client.reqs[len(tc.steps)].Messages
-			if last := sent[len(sent)-1]; last.Role != llm.RoleUser || !strings.Contains(last.Content, "run `"+tc.asked+"`") {
+			if last := sent[len(sent)-1]; last.Role != llm.RoleUser || !strings.Contains(last.Content, "run `"+tc.asked+"`") && !strings.Contains(last.Content, "hands over "+tc.asked+", ") {
 				t.Errorf("the model was told %q", last.Content)
 			}
 			if got := out.FinalMessage.Content; strings.Count(got, "Have fun.") != 2 || !strings.HasPrefix(got, "Ready.") {

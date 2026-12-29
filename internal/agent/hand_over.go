@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -133,6 +134,27 @@ func untried(answer, root string, ran map[string]bool) string {
 	return ""
 }
 
+var notebookName = regexp.MustCompile("[^\\s`\"'()\\[\\]*]+\\.ipynb\\b")
+
+// unopened is the first notebook in root that answer hands over although no program that
+// shows notebooks was started. That program picks the interpreter, and one that ran the
+// cells another way knows nothing about it.
+func unopened(answer, root string, ran map[string]bool) string {
+	for call := range ran {
+		program, with, _ := strings.Cut(call, " ")
+		program = path.Base(program)
+		if strings.HasPrefix(program, "euporie") || strings.HasPrefix(program, "jupyter-") || program == "jupyter" && (with == "lab" || with == "notebook") {
+			return ""
+		}
+	}
+	for _, name := range notebookName.FindAllString(answer, -1) {
+		if info, err := os.Stat(filepath.Join(root, name)); err == nil && !info.IsDir() {
+			return name
+		}
+	}
+	return ""
+}
+
 // noteWork keeps what the turn has done, for tries.
 func (r *turnRun) noteWork(calls []llm.ToolCall) {
 	r.did += len(calls)
@@ -160,16 +182,22 @@ func (r *turnRun) tries(step int, reply llm.Message) bool {
 	if r.l.isSubagent || r.sentToTry || r.did < minWork || step >= r.l.maxSteps || r.spend.stopNote() != "" {
 		return false
 	}
-	command := untried(reply.Content, r.l.session.prefixOpts.WorktreeRoot, r.ran)
-	if command == "" {
+	root := r.l.session.prefixOpts.WorktreeRoot
+	var why string
+	if command := untried(reply.Content, root, r.ran); command != "" {
+		why = "tells the user to run `" + command + "`, which you have not run that way] Run it now as the user will, with the same program and from the same folder; " +
+			"of one with a screen of its own, or a server, start it for a moment or find out which interpreter, packages and files it takes."
+	} else if notebook := unopened(reply.Content, root, r.ran); notebook != "" {
+		why = "hands over " + notebook + ", which you have not opened as the user will] The program that shows a notebook picks the interpreter, and that one may lack the packages. " +
+			"Take the program that the user named, or the one that is installed, start it with the notebook for a moment and see which interpreter its kernel runs."
+	} else {
 		return false
 	}
 	r.handedOver = r.begun + strings.TrimSpace(reply.Content) + "\n\n"
 	r.begun, r.sentToTry = "", true
-	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + "tells the user to run `" + command +
-		"`, which you have not run that way] Run it now as the user will, with the same program and from the same folder; of one with a screen of its own, or a server, " +
-		"start it for a moment or find out which interpreter, packages and files it takes. Repair what goes wrong. Then add to your answer, without repeating it, " +
-		"what came of it and the right command if it is another. If it cannot be run here, say that you have not tried it."})
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + why +
+		" Repair what goes wrong. Then add to your answer, without repeating it, what came of it and the right command, the whole line. " +
+		"If it cannot be run here, say that you have not tried it."})
 	r.whole = r.history
 	return true
 }
