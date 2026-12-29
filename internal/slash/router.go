@@ -49,7 +49,9 @@ type ModelController interface {
 
 // SessionController manages conversation history mutations from slash commands.
 type SessionController interface {
-	ClearHistory(ctx context.Context)
+	// ClearHistory starts over and returns the id of the conversation that was left,
+	// "" when there was none.
+	ClearHistory(ctx context.Context) (left string)
 }
 
 // Compactor triggers an immediate structured checkpoint compaction (for /compact).
@@ -739,10 +741,13 @@ func (r *Router) shortPath(p string) string {
 }
 
 func (r *Router) handleClear(ctx context.Context, _ string) (string, error) {
+	const cleared = "conversation history cleared"
 	if r.opts.Session != nil {
-		r.opts.Session.ClearHistory(ctx)
+		if left := r.opts.Session.ClearHistory(ctx); left != "" {
+			return cleared + " · /resume " + left + " goes back to it", nil
+		}
 	}
-	return "conversation history cleared", nil
+	return cleared, nil
 }
 
 func (r *Router) handleCompact(ctx context.Context, focus string) (string, error) {

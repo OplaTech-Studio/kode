@@ -269,7 +269,10 @@ type replSessionController struct {
 	left      func() // the conversation is not this session's any more
 }
 
-func (c *replSessionController) ClearHistory(ctx context.Context) {
+func (c *replSessionController) ClearHistory(ctx context.Context) (left string) {
+	if c.session != nil && c.active != nil && len(c.session.History()) > 0 {
+		left = memory.ShortSessionID(c.active.currentID())
+	}
 	if c.skills != nil {
 		if err := c.skills.Reload(); err != nil && c.warn != nil {
 			c.warn("skills reload failed, keeping the previous list: " + err.Error())
@@ -317,6 +320,7 @@ func (c *replSessionController) ClearHistory(ctx context.Context) {
 	if c.left != nil {
 		c.left()
 	}
+	return left
 }
 
 type appSessionResumer struct {

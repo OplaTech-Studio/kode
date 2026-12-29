@@ -23,7 +23,7 @@ type fakeSession struct {
 	cleared int
 }
 
-func (f *fakeSession) ClearHistory(context.Context) { f.cleared++ }
+func (f *fakeSession) ClearHistory(context.Context) string { f.cleared++; return "" }
 
 func newTestLLMRouter(t *testing.T, withPricing bool) *llm.Router {
 	t.Helper()
