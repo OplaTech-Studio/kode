@@ -96,6 +96,10 @@ func TestAnErrorSaysWhatToDo(t *testing.T) {
 				t.Errorf("%v: the hint is %q, want %q in it", tc.err, hint, want)
 			}
 		}
+		printed := withoutInputBox.Replace(hint)
+		if strings.Contains(printed, "/model") || strings.Contains(printed, "↑") || strings.Contains(printed, "/provider") && !strings.Contains(printed, "in kode without -p") {
+			t.Errorf("%v: -p names what it does not have: %q", tc.err, printed)
+		}
 		if got := ui.FormatError(tc.err.Error()); tc.says != "" && got != tc.says {
 			t.Errorf("%v is shown as %q, want %q", tc.err, got, tc.says)
 		}

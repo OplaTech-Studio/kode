@@ -52,6 +52,15 @@ func modelErrorHint(err error) string {
 	return name + " is not available — pick another with /model"
 }
 
+// withoutInputBox words a hint for a run that has no input box to type a command into.
+var withoutInputBox = strings.NewReplacer(
+	"send your message again (↑ brings it back)", "run it again",
+	"with /model, where b sets a backup that takes over by itself", "with --model",
+	"with /model", "with --model",
+	"— /provider shows and changes it", "— /provider, in kode without -p, shows and changes it",
+	"with /provider", "with /provider, in kode without -p",
+)
+
 // connectionHint is modelErrorHint for a request without an answer of the provider.
 func connectionHint(err error) string {
 	if errors.Is(err, context.Canceled) {

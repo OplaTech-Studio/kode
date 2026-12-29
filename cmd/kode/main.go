@@ -77,9 +77,12 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 		defer stop()
 
 		if err := run(ctx, opts, stdin, stdout, stderr); err != nil {
+			if opts.PrintPrompt != "" && errors.Is(err, context.Canceled) {
+				err = errors.New("stopped before the answer was complete")
+			}
 			_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(ui.FormatError(err.Error()))))
 			if hint := modelErrorHint(err); hint != "" {
-				_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(hint)))
+				_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(withoutInputBox.Replace(hint))))
 			}
 			return 1
 		}
