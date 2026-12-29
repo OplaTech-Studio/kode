@@ -85,6 +85,28 @@ func (f *textField) edit(ev inputEvent) {
 	}
 }
 
+// typedQuery is query after a key, for what is searched as it is typed and has no caret:
+// it takes text, also pasted, and the keys that delete.
+func typedQuery(query []rune, ev inputEvent) []rune {
+	var f textField
+	f.set(string(query))
+	switch ev.kind {
+	case keyText, keyPaste:
+		f.insert(strings.Map(func(r rune) rune {
+			switch {
+			case unicode.IsSpace(r):
+				return ' '
+			case unicode.IsPrint(r):
+				return r
+			}
+			return -1
+		}, strings.TrimRight(ev.text, "\r\n")))
+	case keyBackspace, keyCtrlU, keyCtrlW:
+		f.edit(ev)
+	}
+	return []rune(f.String())
+}
+
 // deleteTo removes what is between the caret and cluster to.
 func (f *textField) deleteTo(to int) {
 	from, to := min(f.cursor, max(0, to)), max(f.cursor, min(to, len(f.clusters)))

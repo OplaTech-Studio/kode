@@ -113,3 +113,32 @@ func TestOtherInputsHaveACaretToo(t *testing.T) {
 		}
 	}
 }
+
+// What is searched as it is typed takes pasted text and the keys that delete, as the box
+// does: a paste into the search of the history once went into the message under it.
+func TestASearchTakesPastesAndTheKeysThatDelete(t *testing.T) {
+	t.Parallel()
+	query := []rune("một ")
+	for _, step := range []struct {
+		ev   inputEvent
+		want string
+	}{
+		{inputEvent{kind: keyPaste, text: "hai\tba\x1b\n"}, "một hai ba"},
+		{inputEvent{kind: keyCtrlW}, "một hai "},
+		{inputEvent{kind: keyBackspace}, "một hai"},
+		{inputEvent{kind: keyCtrlU}, ""},
+	} {
+		if query = typedQuery(query, step.ev); string(query) != step.want {
+			t.Errorf("%+v leaves %q, want %q", step.ev, string(query), step.want)
+		}
+	}
+
+	r := newFullscreenRig(t, 80, 16)
+	r.ed.mu.Lock()
+	for _, line := range []string{"beta one", "alpha"} {
+		r.ed.recordHistoryLocked(line, false, nil)
+	}
+	r.ed.mu.Unlock()
+	r.typeKeys(t, "\x12"+pasteStartSeq+"beta"+pasteEndSeq)
+	r.waitScreen(t, "what was pasted found", func(rows []string) bool { return shows("> beta one")(rows) && shows("search history: beta")(rows) })
+}

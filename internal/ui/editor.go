@@ -1090,14 +1090,9 @@ func (s *editSession) handleSearchKey(ev inputEvent) bool {
 		if sr.match > 0 {
 			s.findMatch(sr.match - 1)
 		}
-	case keyText:
-		sr.query = append(sr.query, []rune(ev.text)...)
+	case keyText, keyPaste, keyBackspace, keyCtrlU, keyCtrlW:
+		sr.query = typedQuery(sr.query, ev)
 		s.searchFromNewest()
-	case keyBackspace:
-		if len(sr.query) > 0 {
-			sr.query = sr.query[:len(sr.query)-1]
-			s.searchFromNewest()
-		}
 	case keyEscape, keyCtrlC:
 		s.setEntry(sr.draft.text, sr.draft.bash)
 		s.pastes = sr.draftPastes

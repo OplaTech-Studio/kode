@@ -9,7 +9,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -248,9 +247,9 @@ func (l *pickList) press(ev inputEvent) (key rune, chosen bool) {
 	case keyText:
 		return l.typed(ev.text)
 	case keyPaste:
-		l.add(ev.text)
-	case keyBackspace:
-		l.filter(l.query[:max(0, len(l.query)-1)])
+		l.edit(ev)
+	case keyBackspace, keyCtrlU, keyCtrlW:
+		l.edit(ev)
 		l.filtering = len(l.query) > 0
 	}
 	return 0, false
@@ -272,13 +271,14 @@ func (l *pickList) typed(text string) (key rune, chosen bool) {
 			return r, len(l.view) > 0 && slices.ContainsFunc(l.items[l.view[l.cursor]].Keys, func(k PickKey) bool { return k.Key == r })
 		}
 	}
-	l.add(text)
+	l.edit(inputEvent{kind: keyText, text: text})
 	return 0, false
 }
 
-// add puts text at the end of the filter.
-func (l *pickList) add(text string) {
-	l.filter(append(l.query, slices.DeleteFunc([]rune(text), func(r rune) bool { return !unicode.IsPrint(r) })...))
+// edit changes the filter as the key does.
+func (l *pickList) edit(ev inputEvent) {
+	query := typedQuery(l.query, ev)
+	l.filter(query)
 }
 
 func (l *pickList) filter(query []rune) {

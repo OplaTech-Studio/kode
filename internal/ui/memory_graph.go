@@ -728,11 +728,10 @@ func (v *memoryGraphView) handleSearch(ev inputEvent) {
 			v.searching = false
 			return
 		}
-		v.typed = v.typed[:len(v.typed)-1]
-	case keyText, keyPaste:
-		for _, r := range ev.text {
-			v.addSearchRune(r)
-		}
+		v.typed = typedQuery(v.typed, ev)
+	default:
+		v.typed = typedQuery(v.typed, ev)
+		v.typed = v.typed[:min(len(v.typed), maxGraphSearchRunes)]
 	}
 }
 
