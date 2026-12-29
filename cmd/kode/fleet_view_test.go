@@ -680,6 +680,16 @@ func TestEffortAndModeOfTheList(t *testing.T) {
 		}
 	})
 
+	t.Run("a command of the screen is no task", func(t *testing.T) {
+		t.Parallel()
+		v, _ := newViewRig(t, "").view("")
+		for line, taken := range map[string]bool{"/config": true, "/Help": true, "/goal make it green": false, "/challenge": false, "/my-skill x": false} {
+			if _, handled, _, err := v.command(t.Context(), line); handled != taken || (err != nil) != taken {
+				t.Errorf("%s: handled %v, %v", line, handled, err)
+			}
+		}
+	})
+
 	t.Run("/mode takes the four modes", func(t *testing.T) {
 		t.Parallel()
 		r := newViewRig(t, "")

@@ -594,6 +594,14 @@ func anyArgs(string) bool { return true }
 
 func onlyShows(args string) bool { return args == "" || args == "list" || args == "status" }
 
+// IsLocal reports whether line is a command that works on the session it is typed in and
+// asks no model, so that it is no task for another session.
+func IsLocal(line string) bool {
+	name, args, _ := ParseSlash(line)
+	entry, known := NewRouter(Options{}).commands[canonicalName(name)]
+	return known && (entry.turn == nil || name == "help" && args == "")
+}
+
 // NeedNotWait reports whether line is a command that can answer while a turn runs.
 func NeedNotWait(line string) bool {
 	name, args, ok := ParseSlash(line)

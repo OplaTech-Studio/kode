@@ -323,7 +323,7 @@ func (v *fleetView) rename(ctx context.Context, id, name string) error {
 }
 
 // viewCommands are those of the view itself. Any other line that begins with a
-// slash is for a new session.
+// slash is for a new session, as far as one can do something with it.
 var viewCommands = []ui.SlashItem{
 	{Name: "effort", ArgHint: "<level>", Description: "reasoning effort of new sessions"},
 	{Name: "exit", Description: "leave; the sessions go on"},
@@ -375,6 +375,9 @@ func (v *fleetView) command(ctx context.Context, line string) (notice string, ha
 			v.agreed = ""
 		}
 	default:
+		if slash.IsLocal(line) {
+			return "", true, false, errors.New("/" + name + " is no task for a new session; this list has /effort, /exit, /limits, /mode, /model and /resume")
+		}
 		return "", false, false, nil
 	}
 	return notice, true, false, err
