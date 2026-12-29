@@ -140,14 +140,14 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 
 // userNamed reports whether said, in lower case, names path or a directory on
 // the way to it as a word of its own. The home directory, which every path
-// below it shares, does not count.
+// below it shares, does not count. Who wants to "download" a file names Downloads.
 func userNamed(said, path, home string) bool {
 	said, home, path = norm.NFC.String(said), norm.NFC.String(home), norm.NFC.String(path) // an accent is one letter or two
 	if rel, ok := pathguard.LexicalRel(home, filepath.Clean(path)); ok && filepath.IsAbs(path) {
 		path = rel
 	}
 	return slices.ContainsFunc(strings.Split(strings.ToLower(path), "/"), func(name string) bool {
-		return len(name) > 2 && hasWord(said, name)
+		return len(name) > 2 && hasWord(said, name) || name == "downloads" && hasWord(said, "download")
 	})
 }
 

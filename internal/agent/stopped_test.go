@@ -178,6 +178,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		"a formula, no command":  {[]scriptedStep{write, inline("`y = w*x + b`, `np.dot x.py`, `cat loop_test.go`, `loop_test.go`")}, ""},
 		"another interpreter":    {[]scriptedStep{write, run(".venv/bin/python lab.py"), answer("python lab.py")}, "python lab.py"},
 		"a program never run":    {[]scriptedStep{write, answer(`euporie notebook "Lab MNIST.ipynb"`)}, "euporie notebook"},
+		"only asked for help":    {[]scriptedStep{write, run("euporie notebook --help | head"), answer("euporie notebook lab.ipynb")}, "euporie notebook"},
 		"tried":                  {[]scriptedStep{write, run("cd lab && ./run.sh --fast"), answer("./run.sh")}, ""},
 		"tried in a pipe":        {[]scriptedStep{write, run("python -u lab.py 2>&1 | tail -5"), answer("python lab.py")}, ""},
 		"what changes elsewhere": {[]scriptedStep{write, answer("git push && npm install && docker compose up")}, ""},

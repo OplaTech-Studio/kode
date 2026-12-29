@@ -54,6 +54,11 @@ func TestShellAutoModeAsksOnlyForPlacesTheUserNamed(t *testing.T) {
 			t.Errorf("%q refused with %q, want the place and what to do instead", cmd, plan.Reason)
 		}
 	}
+	wants, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	wants.UserSaid("làm pdf nhập môn pytorch đi, đem ra download")
+	if plan := wants.EvaluateShell("cp x.pdf ~/Downloads/"); plan.Decision != agent.DecisionAsk {
+		t.Errorf("a file for the download folder = %v (%s), want ask", plan.Decision, plan.Reason)
+	}
 	// A rule, and no sandbox, still ask or deny as before.
 	if err := auth.SetMode(agent.ModeDefault); err != nil {
 		t.Fatal(err)

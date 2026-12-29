@@ -282,6 +282,9 @@ func environmentSection(workDir, home string, addedDirs []string) string {
 		b.WriteString("The user added these directories to it: " + strings.Join(addedDirs, ", ") +
 			". Name their files by absolute path, and pass one as path to search it.\n")
 	}
+	if downloads := filepath.Join(home, "Downloads"); home != "" && isDir(downloads) {
+		b.WriteString("The user sits at this machine, so nothing is \"ready to download\": copy a file that they want to download or take away to " + downloads + ".\n")
+	}
 	b.WriteString("</environment>")
 	return b.String()
 }

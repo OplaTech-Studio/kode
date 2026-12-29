@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -33,7 +34,7 @@ var notForTryingWith = map[string]bool{"install": true, "i": true, "add": true, 
 
 // shellCalls are the programs that script starts, each with the first word that is no flag:
 // "euporie notebook" and ".venv/bin/python train.py". How the program is named counts, as
-// python and .venv/bin/python need not know the same packages.
+// python and .venv/bin/python need not know the same packages. A call for help is none.
 func shellCalls(script string) (calls []string) {
 	prog, err := parseShell(script)
 	if err != nil {
@@ -41,7 +42,7 @@ func shellCalls(script string) (calls []string) {
 	}
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
+		if !ok || len(call.Args) == 0 || slices.ContainsFunc(call.Args, asksForHelp) {
 			return true
 		}
 		var words []string
@@ -59,6 +60,15 @@ func shellCalls(script string) (calls []string) {
 		return true
 	})
 	return calls
+}
+
+// asksForHelp reports whether w makes a program only tell about itself, which is no try of it.
+func asksForHelp(w *syntax.Word) bool {
+	switch w.Lit() {
+	case "--help", "-h", "-help", "--version", "-V":
+		return true
+	}
+	return false
 }
 
 // newCall is the first program that script starts and that is worth trying, unless it ran.

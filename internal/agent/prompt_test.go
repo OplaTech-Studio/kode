@@ -420,6 +420,17 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 	if again := capture(repoA); again != a {
 		t.Errorf("prefix changed between captures:\n%s\n%s", a, again)
 	}
+	// There is a place for what the user wants to take away only where that folder is.
+	if strings.Contains(a, "Downloads") {
+		t.Error("the prefix names a folder that is not there")
+	}
+	mustMkdir(t, filepath.Join(home, "Downloads"))
+	if with := capture(repoA); !strings.Contains(with, "take away to "+filepath.Join(home, "Downloads")+".\n") {
+		t.Errorf("the prefix does not say where downloads go:\n%s", with)
+	}
+	if err := os.Remove(filepath.Join(home, "Downloads")); err != nil {
+		t.Fatal(err)
+	}
 	// Another working directory changes that section and nothing else.
 	b := capture(repoB)
 	tildeB := "~" + string(filepath.Separator) + filepath.Join("src", "b")
