@@ -43,7 +43,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Terminal: mdFakeTTY{cols: 90},
 		})
 
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
 		if err != nil {
 			t.Fatalf("ReadSecretLine: %v", err)
 		}
@@ -71,7 +71,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Styles:   ui.NewStyles(true),
 			Terminal: mdFakeTTY{cols: 90},
 		})
-		got, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
+		got, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
 		if err != nil {
 			t.Fatalf("ReadSecretLine: %v", err)
 		}
@@ -92,7 +92,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 			Styles:   ui.NewStyles(true),
 			Terminal: mdFakeTTY{cols: 90},
 		})
-		_, cancelled, err := ed.ReadSecretLine(context.Background(), "API key: ")
+		_, cancelled, err := ed.ReadSecretLine(context.Background(), func() string { return "API key: " })
 		if !errors.Is(err, ui.ErrInputInterrupted) {
 			t.Fatalf("err = %v, want ErrInputInterrupted", err)
 		}
@@ -546,7 +546,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		wKeep := startWizard(t, cur, ui.OnboardingOptions{})
 		wKeep.send(t, "Custom base URL", "ollama\r")
 		wKeep.send(t, "Main model", "\r")
-		wKeep.send(t, "enter to keep it, off to end its use", "\r")
+		wKeep.send(t, "enter to keep it, off to go without one", "\r")
 		if res := wKeep.wait(t); res.Input.Remote != nil {
 			t.Fatalf("expected Remote == nil when keeping existing, got %+v", res.Input.Remote)
 		}
@@ -554,7 +554,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		wOff := startWizard(t, cur, ui.OnboardingOptions{})
 		wOff.send(t, "Custom base URL", "ollama\r")
 		wOff.send(t, "Main model", "\r")
-		wOff.send(t, "enter to keep it, off to end its use", "off\r")
+		wOff.send(t, "enter to keep it, off to go without one", "off\r")
 		if res := wOff.wait(t); res.Input.Remote == nil || res.Input.Remote.Mode != "local" {
 			t.Fatalf("expected Remote.Mode == local when typing off, got %+v", res.Input.Remote)
 		}

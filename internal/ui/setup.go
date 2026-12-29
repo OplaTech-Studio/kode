@@ -409,7 +409,7 @@ func (s *setupRun) askSecret(ctx context.Context, q secretQuestion) (key setupKe
 	defer func() { s.page.enter = "" }()
 	n := len(s.page.lines)
 	for {
-		val, left, err := s.p.editor.ReadSecretLine(ctx, s.secretPrompt(q))
+		val, left, err := s.p.editor.ReadSecretLine(ctx, func() string { return s.secretPrompt(q) })
 		if err != nil || left {
 			return setupKey{}, false, err
 		}
@@ -563,7 +563,7 @@ func (s *setupRun) askZoneURL(ctx context.Context, existing string) (address str
 	n := len(s.page.lines)
 	prompt := "  " + s.p.styles.Bold("Memory Zone URL") + " " + s.p.styles.Dim(hint) + ": "
 	for {
-		val, left, err := s.p.editor.readOnboardingLine(ctx, prompt, false)
+		val, left, err := s.p.editor.readOnboardingLine(ctx, func() string { return prompt }, false)
 		if err != nil || left {
 			return "", false, err
 		}

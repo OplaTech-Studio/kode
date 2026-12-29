@@ -119,7 +119,7 @@ var CustomProviderItem = PickItem{Label: "Custom base URL…", Note: "any OpenAI
 // raw TTY mode without echoing the typed or pasted characters, displaying masked
 // bullets instead. Esc or Ctrl+D returns cancelled=true with a nil error; Ctrl+C
 // returns cancelled=true with ErrInputInterrupted.
-func (e *Editor) ReadSecretLine(ctx context.Context, prompt string) (string, bool, error) {
+func (e *Editor) ReadSecretLine(ctx context.Context, prompt func() string) (string, bool, error) {
 	return e.readOnboardingLine(ctx, prompt, true)
 }
 
@@ -127,7 +127,7 @@ func (e *Editor) ReadSecretLine(ctx context.Context, prompt string) (string, boo
 // row; with less room the field gets a row of its own.
 const minOnboardingInputCols = 12
 
-func (e *Editor) readOnboardingLine(ctx context.Context, prompt string, mask bool) (string, bool, error) {
+func (e *Editor) readOnboardingLine(ctx context.Context, prompt func() string, mask bool) (string, bool, error) {
 	e.lockInput()
 	defer e.unlockInput()
 
@@ -137,7 +137,7 @@ func (e *Editor) readOnboardingLine(ctx context.Context, prompt string, mask boo
 	e.src.ctx = ctx
 
 	if !e.tty.IsTerminal() {
-		return e.readOnboardingLineNotTTY(prompt)
+		return e.readOnboardingLineNotTTY(prompt())
 	}
 
 	restore, err := e.enterDialogLocked(ctx)
@@ -177,7 +177,7 @@ func (e *Editor) readOnboardingLineNotTTY(prompt string) (string, bool, error) {
 type onboardingLine struct {
 	editor *Editor
 	ctx    context.Context
-	prompt string
+	prompt func() string // for the width that the terminal has now
 	mask   bool
 	text   textField
 	frame  *inlineFrame
@@ -227,7 +227,7 @@ func (l *onboardingLine) read() (string, bool, error) {
 func (l *onboardingLine) redraw() {
 	e := l.editor
 	cols := e.cols()
-	lines, caret := onboardingLineFrame(l.prompt, l.text.clusters, l.text.cursor, l.mask, cols)
+	lines, caret := onboardingLineFrame(l.prompt(), l.text.clusters, l.text.cursor, l.mask, cols)
 	below := 0
 	if e.setup != nil {
 		keys, enter := []string{""}, "enter to go on"
@@ -262,7 +262,7 @@ func (l *onboardingLine) edit(ev inputEvent) (redraw bool) {
 	case ev.kind == keyText, ev.kind == keyPaste:
 		text := sanitizeSingleLineInput(ev.text)
 		l.text.insert(text)
-		return text != ""
+		return text != "" || ev.text == "" // the latter comes when the terminal got another size
 	case ev.kind == keyCtrlU, ev.kind == keyCtrlW && l.mask:
 		l.text.set("") // of a secret no part stays behind
 	default:
@@ -351,7 +351,7 @@ func (p *Prompter) readWithDefault(ctx context.Context, label, def string) (val 
 	if def != "" {
 		prompt = "  " + p.styles.Bold(label) + " " + p.styles.Dim("["+TermSafe(def)+"]") + ": "
 	}
-	val, cancelled, err := p.editor.readOnboardingLine(ctx, prompt, false)
+	val, cancelled, err := p.editor.readOnboardingLine(ctx, func() string { return prompt }, false)
 	if err != nil || cancelled {
 		return "", false, err
 	}

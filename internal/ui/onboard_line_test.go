@@ -57,7 +57,7 @@ func TestReadOnboardingLineDrawsEachRowOnceWhenNarrow(t *testing.T) {
 		// Each escape sequence and backspace is its own event and redraw.
 		keys := "https://llm.corp.example/v1x\x7f\x1b[D\x1b[C\x1b[D\x1b[C\r"
 		ed := NewEditor(EditorOptions{In: strings.NewReader(keys), Out: term, Styles: NewStyles(true), Terminal: screenTTY{cols, 30}})
-		got, cancelled, err := ed.readOnboardingLine(context.Background(), "  Base URL [https://api.openai.com/v1]: ", false)
+		got, cancelled, err := ed.readOnboardingLine(context.Background(), func() string { return "  Base URL [https://api.openai.com/v1]: " }, false)
 		if err != nil || cancelled || got != "https://llm.corp.example/v1" {
 			t.Fatalf("%d cols: got %q, %v, %v", cols, got, cancelled, err)
 		}
@@ -95,7 +95,7 @@ func TestOnboardingLineInFullscreenJumpsToBottomAndShowsTheCaret(t *testing.T) {
 
 	done := make(chan string, 1)
 	go func() {
-		got, _, _ := r.ed.readOnboardingLine(r.ctx, "  Base URL: ", false)
+		got, _, _ := r.ed.readOnboardingLine(r.ctx, func() string { return "  Base URL: " }, false)
 		done <- got
 	}()
 	r.waitScreen(t, "the prompt", shows("Base URL:"))
