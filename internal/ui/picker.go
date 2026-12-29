@@ -462,7 +462,7 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	if termRows > 0 {
 		mostHint = max(2, min(mostHint, termRows/4))
 		if len(list.reserved) > 0 { // nobody guesses these
-			mostHint++
+			mostHint += 2
 		}
 	}
 	hint := list.hint(max(10, cols-3), mostHint, false)

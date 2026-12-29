@@ -28,7 +28,7 @@ func TestAHintKeepsWholePartsAndTheKeyThatLeaves(t *testing.T) {
 				t.Errorf("%d columns, %d rows: no way out in %q", width, most, rows)
 			}
 			for _, part := range got {
-				if !slices.Contains(parts, part) {
+				if !slices.Contains(parts, part) && !slices.Contains(parts, strings.Replace(part, " ", " to ", 1)) {
 					t.Errorf("%d columns, %d rows: %q is a piece of a part", width, most, part)
 				}
 			}
@@ -36,6 +36,9 @@ func TestAHintKeepsWholePartsAndTheKeyThatLeaves(t *testing.T) {
 	}
 	if got := hintRows(27, 3, parts[0], parts...); strings.Join(got, "|") != "m set main · s set strong|f set fast · b backup|d remove · esc close" {
 		t.Errorf("30 columns show %q", got)
+	}
+	if got := hintRows(27, 2, "", "type to filter", "enter to select", "esc to cancel"); strings.Join(got, "|") != "type to filter|enter select · esc cancel" {
+		t.Errorf("fewer words come before fewer keys: %q", got)
 	}
 }
 

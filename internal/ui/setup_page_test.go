@@ -151,7 +151,7 @@ func TestTheListOfProvidersFitsAndStaysInItsPlace(t *testing.T) {
 			if !strings.HasPrefix(first, "kode setup") && !strings.HasPrefix(first, "───") || strings.HasSuffix(first, "…") {
 				t.Errorf("the screen begins with %q", first)
 			}
-			if !strings.Contains(strings.Join(rows, "\n"), "esc to leave") {
+			if text := strings.Join(rows, "\n"); !strings.Contains(text, "esc to leave") && !strings.Contains(text, "esc leave") {
 				t.Errorf("the way out is cut:\n%s", strings.Join(rows, "\n"))
 			}
 			r.typeKeys(t, "op")

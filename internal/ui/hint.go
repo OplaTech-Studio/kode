@@ -23,6 +23,9 @@ const (
 	ShortcutsHint = "? for shortcuts"
 )
 
+// terseKeys says what a key does as a list with keys of its own does.
+var terseKeys = strings.NewReplacer("enter to ", "enter ", "esc to ", "esc ", "space to ", "space ", "tab to ", "tab ", "←/→ to ", "←/→ ")
+
 // leavingKey reports whether part of a hint names the key that closes what is open.
 func leavingKey(part string) bool {
 	part = promptSGR.ReplaceAllString(part, "")
@@ -53,7 +56,8 @@ func packParts(width int, parts []string) []string {
 
 // hintRows lays the parts of a key hint out in at most most rows of width columns,
 // none of them cut. When one row is not enough the part equal to drop, which can be
-// guessed, is left out; when most rows are not, the last ones are, too. The first,
+// guessed, is left out; when most rows are not, "enter to select" becomes "enter
+// select", and then the last ones are left out, too. The first,
 // which says what the line is about, and the key that leaves stay, so that nobody is
 // caught in what is open.
 func hintRows(width, most int, drop string, parts ...string) []string {
@@ -62,6 +66,13 @@ func hintRows(width, most int, drop string, parts ...string) []string {
 	rows := packParts(width, parts)
 	if len(rows) > 1 {
 		parts = slices.DeleteFunc(parts, func(p string) bool { return p == drop })
+		rows = packParts(width, parts)
+	}
+	if len(rows) > most { // fewer words before fewer keys
+		parts = slices.Clone(parts)
+		for i, p := range parts {
+			parts[i] = terseKeys.Replace(p)
+		}
 		rows = packParts(width, parts)
 	}
 	for len(rows) > most {
