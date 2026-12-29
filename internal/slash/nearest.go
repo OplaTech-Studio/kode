@@ -18,7 +18,7 @@ var guide string
 var elsewhere = map[string]string{
 	"usage": "/cost", "stats": "/cost", "status": "/doctor", "sandbox": "/doctor", "review": "/challenge", "security-review": "/challenge",
 	"login": "/provider", "logout": "/provider", "new": "/clear", "reset": "/clear", "continue": "/resume", "undo": "/rewind", "checkpoint": "/rewind",
-	"settings": "/config", "allowed-tools": "/permissions", "todos": "ctrl+t", "plan": "shift+tab", "summarize": "/compact", "models": "/model",
+	"skills": "/ and the name of a skill: / alone lists them after the commands, and /doctor tells of those left out", "settings": "/config", "allowed-tools": "/permissions", "todos": "ctrl+t", "plan": "shift+tab", "summarize": "/compact", "models": "/model",
 }
 
 // glued is the longest command that name begins with, for one typed without the space
