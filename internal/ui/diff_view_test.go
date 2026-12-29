@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rivo/uniseg"
 )
 
 const sampleDiff = "main.go · +2 -1\n@@ -1,3 +1,4 @@ package main\n func main() {\n-\told()\n+\tnew()\n+# not a heading, **not bold**\n }\n\\ No newline at end of file\n\nz.txt · deleted\n"
@@ -42,10 +45,10 @@ func TestLayoutDiffColoursLines(t *testing.T) {
 func TestLayoutDiffWrapsAndCutsLongLines(t *testing.T) {
 	t.Parallel()
 	rows, _, units := layoutDiff(NewStyles(true), "+"+strings.Repeat("x", 50)+"\n+"+strings.Repeat("y", 5000)+"\n+\x1b]0;evil\a\n", 40)
-	if u := units[0]; u.row1-u.row0 != 2 || rows[0]+rows[1] != "+"+strings.Repeat("x", 50) {
+	if u := units[0]; u.row1-u.row0 != 2 || rows[0]+strings.TrimPrefix(rows[1], lineGoesOn) != "+"+strings.Repeat("x", 50) {
 		t.Errorf("a long line takes %d rows: %q", units[0].row1, rows[:2])
 	}
-	if last := rows[units[1].row1-1]; !strings.HasSuffix(strings.Join(rows[units[1].row0:units[1].row1], ""), "… 3001 more characters") {
+	if last := rows[units[1].row1-1]; !strings.HasSuffix(strings.ReplaceAll(strings.Join(rows[units[1].row0:units[1].row1], ""), lineGoesOn, ""), "… 3001 more characters") {
 		t.Errorf("a very long line ends with %q", last)
 	}
 	if got := rows[units[2].row0]; strings.ContainsAny(got, "\x1b\a") {
@@ -143,3 +146,24 @@ func TestDiffTextHasHunksWithoutFileNames(t *testing.T) {
 		t.Errorf("a new file: %q, +%d -%d", hunks, added, deleted)
 	}
 }
+
+// A line of the file that the view breaks does not look like two lines of it.
+func TestALongLineOfADiffBreaksBetweenWords(t *testing.T) {
+	t.Parallel()
+	line := "This is a small stub holding a plan and these notes, nothing more."
+	for name, rows := range map[string][]string{
+		"the question": diffRows("a.md", "", line, 40, NewStyles(true))[1:],
+		"/diff":        first(layoutDiff(NewStyles(true), "+"+line, 40)),
+	} {
+		if want := []string{"+This is a small stub holding a plan ", "↳ and these notes, nothing more."}; !slices.Equal(rows[:2], want) {
+			t.Errorf("%s: %q, want %q", name, rows, want)
+		}
+	}
+	for _, row := range wrapDiffLine("+"+strings.Repeat("ê", 100), 20) {
+		if uniseg.StringWidth(row) > 20 {
+			t.Errorf("a word without a break is %d columns wide", uniseg.StringWidth(row))
+		}
+	}
+}
+
+func first(rows []string, _ []int, _ []artifactUnit) []string { return rows }

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 // ArtifactDiff is the kind of an artifact that is a diff. It is laid out line
@@ -43,7 +45,7 @@ func layoutDiff(st Styles, text string, width int) (rows []string, rowUnit []int
 			line = string([]rune(line)[:maxDiffLineRunes]) + " … " + strconv.Itoa(n-maxDiffLineRunes) + " more characters"
 		}
 		u := artifactUnit{start: i + 1, end: i + 1, row0: len(rows), blank: line == ""}
-		for _, row := range wrapCells(TermSafe(strings.ReplaceAll(line, "\t", codeTabSpaces)), max(8, width)) {
+		for _, row := range wrapDiffLine(TermSafe(strings.ReplaceAll(line, "\t", codeTabSpaces)), max(8, width)) {
 			rows = append(rows, style(row))
 			rowUnit = append(rowUnit, len(units))
 		}
@@ -51,6 +53,27 @@ func layoutDiff(st Styles, text string, width int) (rows []string, rowUnit []int
 		units = append(units, u)
 	}
 	return rows, rowUnit, units
+}
+
+// lineGoesOn begins each row after the first of a line that is wider than the view: the
+// break is none of the file.
+const lineGoesOn = "↳ "
+
+// wrapDiffLine lays a line of a diff out in rows of at most width columns, broken after a
+// space where there is one.
+func wrapDiffLine(line string, width int) []string {
+	if uniseg.StringWidth(line) <= width {
+		return []string{line}
+	}
+	var rows []string
+	for i, spans := range wrapCodeSpans([]styledSpan{{text: line}}, max(1, width-uniseg.StringWidth(lineGoesOn))) {
+		row := spansText(spans, NewStyles(true))
+		if i > 0 {
+			row = lineGoesOn + row
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // layoutOf lays out the text of an artifact of the given kind.

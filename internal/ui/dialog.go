@@ -591,7 +591,7 @@ func diffRows(path, oldContent, newContent string, width int, styles Styles) []s
 		if l.kind == diffMeta && (strings.HasPrefix(l.text, "--- ") || strings.HasPrefix(l.text, "+++ ")) {
 			continue
 		}
-		for _, seg := range wrapCells(TermSafe(expandTabs(l.text)), width) {
+		for _, seg := range wrapDiffLine(TermSafe(expandTabs(l.text)), width) {
 			out = append(out, styleDiffLine(diffOp{kind: l.kind, text: seg}, styles))
 		}
 	}
