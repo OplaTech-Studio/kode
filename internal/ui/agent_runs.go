@@ -418,8 +418,7 @@ func (a *Activity) drawItem(it runItem) string {
 	var b strings.Builder
 	switch it.kind {
 	case runTold:
-		text, more := capLines(it.text)
-		a.r.transcriptPrompt(&b, ">", text, more)
+		a.r.transcriptPrompt(&b, ">", strings.TrimSpace(strings.ReplaceAll(it.text, "\r\n", "\n")))
 	case runSaid:
 		noImages := 0
 		md := newMarkdownStream(&b, a.r.styles, a.r.widthFn, a.r.links, &noImages)

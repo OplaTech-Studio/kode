@@ -118,12 +118,12 @@ func (t *transcript) user(m llm.Message) {
 	runs, rest := SplitBashContext(m.Content)
 	for _, run := range runs {
 		t.begin()
-		t.r.transcriptPrompt(&t.b, "!", strings.TrimSpace(run.Command), 0)
-		t.r.writeBashOutput(&t.b, run, transcriptMaxLines)
+		t.r.transcriptPrompt(&t.b, "!", strings.TrimSpace(run.Command))
+		t.r.writeBashOutput(&t.b, run)
 	}
 	if text := strings.TrimSpace(strings.ReplaceAll(TypedText(rest), "\r\n", "\n")); text != "" {
 		t.begin()
-		t.r.transcriptPrompt(&t.b, ">", text, 0)
+		t.r.transcriptPrompt(&t.b, ">", text)
 		t.r.attached(&t.b, m.Images, &t.imgBudget)
 	}
 }

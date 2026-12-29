@@ -101,22 +101,17 @@ func cutTag(s, name string) (text, rest string, ok bool) {
 func (r *Renderer) BashOutput(run BashRun) {
 	markBlock(r.rows.w, false)
 	var b strings.Builder
-	r.writeBashOutput(&b, run, 0)
+	r.writeBashOutput(&b, run)
 	_, _ = io.WriteString(r.out, b.String())
 }
 
-// writeBashOutput lays out run's output; maxLines > 0 caps each stream for
-// the /resume transcript.
-func (r *Renderer) writeBashOutput(b *strings.Builder, run BashRun, maxLines int) {
+// writeBashOutput lays out run's output.
+func (r *Renderer) writeBashOutput(b *strings.Builder, run BashRun) {
 	var rows []string
 	add := func(text string, style func(string) string) {
 		text = strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 		if strings.TrimSpace(text) == "" {
 			return
-		}
-		more := 0
-		if lines := strings.Split(text, "\n"); maxLines > 0 && len(lines) > maxLines {
-			text, more = strings.Join(lines[:maxLines], "\n"), len(lines)-maxLines
 		}
 		for _, ln := range strings.Split(TermSafe(text), "\n") {
 			wrapped := []string{ln}
@@ -126,9 +121,6 @@ func (r *Renderer) writeBashOutput(b *strings.Builder, run BashRun, maxLines int
 			for _, w := range wrapped {
 				rows = append(rows, style(w))
 			}
-		}
-		if more > 0 {
-			rows = append(rows, r.styles.Dim(fmt.Sprintf("… %d more lines", more)))
 		}
 	}
 	add(run.Stdout, func(s string) string { return s })

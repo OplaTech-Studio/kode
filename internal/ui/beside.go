@@ -14,7 +14,7 @@ func (a *Activity) Beside(text string) { a.printWhole(a.r.notice(text, a.r.style
 func (a *Activity) Answer(line, answer string) {
 	var b strings.Builder
 	b.WriteString("\n")
-	a.r.transcriptPrompt(&b, ">", line, 0)
+	a.r.transcriptPrompt(&b, ">", line)
 	b.WriteString(a.r.commandResult(answer))
 	b.WriteString("\n")
 	a.printWhole(b.String())

@@ -440,7 +440,7 @@ func (a *Activity) UserMessage(shown string) {
 	a.clearLocked()
 	markBlock(a.r.statusOut(), false)
 	var b strings.Builder
-	a.r.transcriptPrompt(&b, ">", shown, 0)
+	a.r.transcriptPrompt(&b, ">", shown)
 	b.WriteString("  " + a.r.styles.Dim("sent during the turn") + "\n")
 	_, _ = io.WriteString(a.r.out, b.String())
 	a.drawLocked()

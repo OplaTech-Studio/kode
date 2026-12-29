@@ -940,16 +940,13 @@ func toolSummary(label, sum string) string {
 	return sum
 }
 
-const (
-	transcriptMaxTurns = 20 // user turns /resume reprints
-	transcriptMaxLines = 12 // lines kept of what a command printed, and of what a sub-agent is asked
-)
+const transcriptMaxTurns = 20 // user turns /resume reprints
 
 // transcriptPrompt writes a restored user prompt like the submitted input
 // line: shaded, or after marker ("> ", or "! " for a bash-mode command) under
 // NO_COLOR. Rows wrap short of the last column, continuation rows under the
 // text after the marker, each row shaded.
-func (r *Renderer) transcriptPrompt(b *strings.Builder, marker, text string, more int) {
+func (r *Renderer) transcriptPrompt(b *strings.Builder, marker, text string) {
 	first, cont := " "+marker+" ", "   "
 	if r.styles.NoColor() {
 		first, cont = marker+" ", "  "
@@ -972,23 +969,6 @@ func (r *Renderer) transcriptPrompt(b *strings.Builder, marker, text string, mor
 			b.WriteString(r.styles.UserPrompt(pfx+row+" ") + "\n")
 		}
 	}
-	if more > 0 {
-		b.WriteString("  " + r.styles.Dim(fmt.Sprintf("… %d more lines", more)) + "\n")
-	}
-}
-
-// capLines trims text to its first transcriptMaxLines lines and reports how
-// many were left out.
-func capLines(text string) (string, int) {
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
-	if text == "" {
-		return "", 0
-	}
-	lines := strings.Split(text, "\n")
-	if more := len(lines) - transcriptMaxLines; more > 0 {
-		return strings.Join(lines[:transcriptMaxLines], "\n"), more
-	}
-	return text, 0
 }
 
 func firstLine(s string) string {
