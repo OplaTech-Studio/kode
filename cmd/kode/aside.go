@@ -42,9 +42,30 @@ func (r *repl) openAside(ctx context.Context, question string) {
 	})
 }
 
+// stopsWork ends the goal or the loop whose turn is running when line is the command for
+// that, and reports whether it is. The turn ends with it, as with esc: the model may never
+// answer, and what waits for the end of the turn would then wait for ever.
+func (r *repl) stopsWork(line string) bool {
+	name, args, _ := slash.ParseSlash(line)
+	switch st := r.app.goalState.Load(); {
+	case args != "stop" || r.opts.Interrupt == nil:
+		return false
+	case name == ui.GoalCommand && st != nil && st.Ended.IsZero():
+		r.app.goalDropped.Store(true)
+	case name == "loop" && r.loopCmd.isRun.Load():
+	default:
+		return false
+	}
+	r.opts.Interrupt()
+	return true
+}
+
 // answerBeside runs line, typed while a turn is running, at once if that is
 // possible, and reports whether it is.
 func (r *repl) answerBeside(ctx context.Context, line string) bool {
+	if r.stopsWork(line) {
+		return true
+	}
 	if !slash.NeedNotWait(line) {
 		return false
 	}

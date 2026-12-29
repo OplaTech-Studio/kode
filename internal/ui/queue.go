@@ -355,6 +355,9 @@ func (s *editSession) hintText(mode string) string {
 		return BashPrefix + " bash mode · esc to exit"
 	case len(s.clusters) > 0 && s.editor.agents.view == "":
 		if s.background && s.editor.onInterrupt != nil && !s.menuOpen() {
+			if !s.messageLocked().sendable() {
+				return "esc to stop"
+			}
 			return "enter sends it at the next step · esc to stop"
 		}
 		return ""

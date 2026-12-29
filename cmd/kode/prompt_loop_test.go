@@ -84,10 +84,10 @@ func (s *loopServer) requests() []string {
 	return append([]string(nil), s.asked...)
 }
 
-func openLoopSession(t *testing.T, srv *loopServer, tui string, interrupt <-chan os.Signal) (send func(string), out *lockedTestBuf, end func()) {
+func openLoopSession(t *testing.T, srv *loopServer, tui string, interrupt chan os.Signal) (send func(string), out *lockedTestBuf, end func()) {
 	t.Helper()
 	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: "+tui+"\n")
-	return openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, InterruptCh: interrupt})
+	return openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, InterruptCh: interrupt, Interrupt: func() { interrupt <- os.Interrupt }})
 }
 
 func TestLoopSendsThePromptAgainAndKeepsWhatIsTyped(t *testing.T) {
@@ -214,6 +214,7 @@ func TestLoopStopsWhateverTheRunIs(t *testing.T) {
 	interrupt := func(r loopRig) { r.interrupt <- os.Interrupt }
 	for name, tc := range map[string]struct {
 		prompt, summary string
+		tui             string // the only one that reads during a turn, or "" for both
 		stop            func(r loopRig)
 		reason          string
 	}{
@@ -223,6 +224,10 @@ func TestLoopStopsWhateverTheRunIs(t *testing.T) {
 		"ctrl+c during a compaction": {prompt: "/compact", summary: "hang", reason: "interrupted", stop: func(r loopRig) {
 			<-r.srv.hanging
 			interrupt(r)
+		}},
+		"/loop stop during a run": {prompt: "hang", tui: "fullscreen", reason: "interrupted", stop: func(r loopRig) {
+			<-r.srv.hanging
+			r.send("/loop stop\r")
 		}},
 		"ctrl+c in a picker": {prompt: "/model", reason: "cancelled", stop: func(r loopRig) {
 			waitForOutput(t, r.out, "Select a model")
@@ -239,6 +244,9 @@ func TestLoopStopsWhateverTheRunIs(t *testing.T) {
 		}},
 	} {
 		for _, tui := range []string{"classic", "fullscreen"} {
+			if tc.tui != "" && tc.tui != tui {
+				continue
+			}
 			t.Run(name+" "+tui, func(t *testing.T) {
 				t.Parallel()
 				r := loopRig{srv: newLoopServer(t, 0), interrupt: make(chan os.Signal, 1)}

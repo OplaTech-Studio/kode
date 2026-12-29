@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -425,6 +426,28 @@ func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
 			end()
 		})
 	}
+}
+
+// The model may never answer, so what ends the goal does not wait for its turn.
+func TestAGoalWhoseModelNeverAnswersCanBeStopped(t *testing.T) {
+	t.Parallel()
+	asked := make(chan struct{}, 9)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	interrupt := make(chan os.Signal, 1)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: fullscreen\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, InterruptCh: interrupt, Interrupt: func() { interrupt <- os.Interrupt }})
+	send("/goal it is done\r")
+	<-asked
+	send("/goal stop\r")
+	waitForOutput(t, out, "goal stopped · 0 turns")
+	send("/goal resume\r")
+	waitForOutput(t, out, "no goal to go on with")
+	end()
 }
 
 // A provider that fails for a while in the night does not end the goal; the user

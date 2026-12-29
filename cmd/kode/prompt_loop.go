@@ -62,9 +62,9 @@ type promptLoop struct {
 	next       time.Time // zero until the run before is over
 	sessionID  string
 
-	// The line at work: whether it is a run of the loop, and its images, which
-	// /loop sends with every run.
-	isRun      bool
+	// The line at work: whether it is a run of the loop, and its images, which /loop
+	// sends with every run. The input box asks for isRun too.
+	isRun      atomic.Bool
 	lineImages []llm.Image
 }
 
@@ -126,7 +126,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 // source, or the prompt of the loop when its time has come. What is in the input
 // box then stays in it.
 func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, error) {
-	l.isRun = false
+	l.isRun.Store(false)
 	for {
 		wait, stop := ctx, func() { /* the plain wait has no timer to stop */ }
 		switch {
@@ -162,7 +162,8 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 				return l.send(line), nil
 			}
 		default:
-			l.done, l.next, l.isRun = l.done+1, time.Time{}, true
+			l.done, l.next = l.done+1, time.Time{}
+			l.isRun.Store(true)
 			l.showStatus("")
 			l.editor.Submit(prompt, l.prompt)
 			return l.send(sentLine{text: l.prompt, images: l.images}), nil
@@ -247,7 +248,7 @@ func (l *promptLoop) dispatch(ctx context.Context, router *slash.Router, line st
 	ctx, stop := withInterruptCancel(ctx, l.signals)
 	defer stop()
 	res, err := router.Dispatch(ctx, line)
-	if l.isRun && err == nil && strings.HasPrefix(res.Output, "unknown command /") {
+	if l.isRun.Load() && err == nil && strings.HasPrefix(res.Output, "unknown command /") {
 		err = errors.New(res.Output)
 	}
 	return res, err
@@ -261,7 +262,7 @@ func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 	} else {
 		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
 	}
-	if l.isRun {
+	if l.isRun.Load() {
 		l.stop()
 	}
 }

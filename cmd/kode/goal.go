@@ -131,7 +131,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		if g.goal == "" { // one from before, of the conversation that is open
 			g.sessionID = g.active.currentID()
 		}
-		g.forget()
+		g.app.goalDropped.Store(true)
 		return slash.Result{Output: g.end(goalStopped)}, nil
 	}
 	var before savedGoal
@@ -161,6 +161,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
 	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
+	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
@@ -485,9 +486,9 @@ func (a *app) goalPage() string {
 }
 
 func (g *goalLoop) end(how string) string {
-	turns, later := g.turns, ""
+	turns, later, dropped := g.turns, "", g.app.goalDropped.Swap(false)
 	if g.app.hasGoal(g.sessionID) {
-		if strings.HasPrefix(how, "reached") {
+		if dropped || strings.HasPrefix(how, "reached") {
 			g.forget()
 		} else {
 			g.save()
