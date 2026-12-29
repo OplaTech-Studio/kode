@@ -797,17 +797,14 @@ func (v *memoryGraphView) emptyLines() []string {
 	if v.search != "" || v.origin != 0 || v.timeline {
 		return []string{v.st.Bold("Nothing matches"), "", v.st.Dim(v.filterText() + " · / changes the search, o the origin")}
 	}
-	return memoryGraphEmpty(v.st)
+	return memoryGraphEmpty(v.st, v.frameWidth())
 }
 
-// memoryGraphEmpty explains an empty memory graph.
-func memoryGraphEmpty(st Styles) []string {
-	return []string{
-		st.Bold("No memory facts yet"),
-		"",
-		"kode notes a fact when it learns something worth keeping.",
-		st.Dim("Ask it to remember something, then open /memory graph again."),
-	}
+// memoryGraphEmpty explains an empty memory graph in rows of at most w columns.
+func memoryGraphEmpty(st Styles, w int) []string {
+	rows := []string{st.Bold("No memory facts yet"), ""}
+	rows = append(rows, styledRows("kode notes a fact when it learns something worth keeping.", max(1, w), st.Plain)...)
+	return append(rows, styledRows("Ask it to remember something, then open /memory graph again.", max(1, w), st.Dim)...)
 }
 
 func (v *memoryGraphView) filterText() string {
@@ -995,7 +992,7 @@ func MemoryGraphStill(ctx context.Context, st Styles, src MemoryGraphSource, q M
 	}
 	width, height = max(20, width), max(6, height)
 	if len(m.Nodes) == 0 {
-		return memoryGraphEmpty(st), nil
+		return memoryGraphEmpty(st, width), nil
 	}
 	v := &memoryGraphView{st: st, data: m, w: width + 1, h: height}
 	focus := ""
