@@ -89,7 +89,7 @@ func (r *repl) run(ctx context.Context) error {
 		r.betweenLines(ctx)
 		line, ok, err := r.next(ctx)
 		if errors.Is(err, io.EOF) {
-			if r.opts.Background.stays(ctx) {
+			if r.opts.Background.stays(ctx) || !r.leaves(ctx) {
 				continue
 			}
 			return nil
@@ -130,7 +130,7 @@ func (r *repl) run(ctx context.Context) error {
 		case !res.Handled:
 			r.sendMessage(ctx, line)
 		case res.Quit:
-			if !r.opts.Background.stays(ctx) {
+			if !r.opts.Background.stays(ctx) && r.leaves(ctx) {
 				return nil
 			}
 		case err != nil:
@@ -146,6 +146,19 @@ func (r *repl) run(ctx context.Context) error {
 		r.mover.stayed(ctx)
 	}
 	return nil
+}
+
+// leaves reports whether the user really wants to go: what still runs in this process
+// ends with it, and a server that was started here is missed much later. Ctrl+C and
+// ctrl+d in that question mean what they mean in front of it.
+func (r *repl) leaves(ctx context.Context) bool {
+	tasks, commands := r.app.atWork()
+	stays := append(commands, tasks...)
+	if len(stays) == 0 || !r.tty.IsTerminal() {
+		return true
+	}
+	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop these and leave?", stays, "They run in this process and end with it.")
+	return ok || err != nil
 }
 
 // sentLine is what the user sent from the input box.

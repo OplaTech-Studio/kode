@@ -55,21 +55,26 @@ func (s *leavingSession) send(text string) {
 	}
 }
 
-// answer presses key for the dialog that is in view until want is there. On a busy
-// machine a key right behind the first frame is one that was typed too early.
 func (s *leavingSession) answer(key, want string) {
 	s.t.Helper()
+	answerQuestion(s.t, s.send, s.out, key, want)
+}
+
+// answerQuestion presses key for the dialog that is in view until want is there. On a busy
+// machine a key right behind the first frame is one that was typed too early.
+func answerQuestion(t *testing.T, send func(string), out *lockedTestBuf, key, want string) {
+	t.Helper()
 	const early = "typed too early"
 	for range 3 {
-		before := strings.Count(s.out.String(), early)
-		s.send(key)
-		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && strings.Count(s.out.String(), early) == before; time.Sleep(5 * time.Millisecond) {
-			if strings.Contains(s.out.String(), want) {
+		before := strings.Count(out.String(), early)
+		send(key)
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && strings.Count(out.String(), early) == before; time.Sleep(5 * time.Millisecond) {
+			if strings.Contains(out.String(), want) {
 				return
 			}
 		}
 	}
-	waitForOutput(s.t, s.out, want)
+	waitForOutput(t, out, want)
 }
 
 func (s *leavingSession) ends() {

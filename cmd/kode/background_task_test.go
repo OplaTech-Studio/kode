@@ -212,6 +212,25 @@ func TestClearStopsBackgroundTasks(t *testing.T) {
 	}
 }
 
+// What still runs ends with kode, so /quit names it and asks; ctrl+d in the question leaves.
+func TestLeavingAsksWhileSomethingRuns(t *testing.T) {
+	t.Parallel()
+	srv := newTaskServer(t)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "agent:\n  background_tasks: true\nui:\n  tui: classic\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, PermissionMode: "plan"})
+	send("start\r")
+	waitForAnswer(t, out, 1)
+	send("/quit\r")
+	waitForOutput(t, out, "Stop these and leave?")
+	if got := plainOutput(out.String()); !strings.Contains(got, "task-1 look around") {
+		t.Errorf("the question does not name what runs:\n%s", got)
+	}
+	answerQuestion(t, send, out, "nwork on\r", "Glob(") // the session goes on
+	srv.release <- "the answer is 42"
+	waitForAnswer(t, out, 2)
+	end()
+}
+
 func TestBackgroundResultReachesTheRunningTurn(t *testing.T) {
 	t.Parallel()
 	srv := newTaskServer(t)
