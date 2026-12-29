@@ -23,9 +23,9 @@ const (
 	inlineLookahead = 4 << 10
 	// maxInlineDepth caps nested emphasis parsing.
 	maxInlineDepth = 8
-	// minTableCellWidth is the narrowest a table column shrinks before the
-	// table prints as plain "a | b" rows instead.
-	minTableCellWidth = 4
+	// minTableCellWidth is up to how many columns a word stays whole in a narrow
+	// table; one without room for that is no table any more, see emitTableRows.
+	minTableCellWidth = 8
 )
 
 type spanStyle uint16
@@ -847,24 +847,27 @@ func spansWidth(spans []styledSpan) int {
 	return w
 }
 
-// emitTableRows prints a table too wide for the terminal as wrapped
-// "a | b" rows, the header in bold.
+// emitTableRows prints a table too wide for the terminal as a paragraph for each row,
+// every cell behind the name of its column, so that a wrapped row can still be read.
 func (m *markdownStream) emitTableRows(head [][]styledSpan, body [][][]styledSpan) error {
-	row := func(cells [][]styledSpan) error {
+	if len(body) == 0 {
+		body, head = [][][]styledSpan{head}, make([][]styledSpan, len(head))
+	}
+	for _, cells := range body {
 		var spans []styledSpan
 		for c, cell := range cells {
-			if c > 0 {
-				spans = append(spans, styledSpan{text: " | ", style: spanDim})
+			if spansWidth(cell) == 0 {
+				continue
+			}
+			if len(spans) > 0 {
+				spans = append(spans, styledSpan{text: hintSep, style: spanDim})
+			}
+			if spansWidth(head[c]) > 0 {
+				spans = append(append(spans, head[c]...), styledSpan{text: ": ", style: spanDim})
 			}
 			spans = append(spans, cell...)
 		}
-		return m.emitWrappedSpans(spans, "", 0, "", 0)
-	}
-	if err := row(head); err != nil {
-		return err
-	}
-	for _, r := range body {
-		if err := row(r); err != nil {
+		if err := m.emitWrappedSpans(spans, "- ", 2, "  ", 2); err != nil {
 			return err
 		}
 	}

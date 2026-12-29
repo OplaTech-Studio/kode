@@ -149,18 +149,24 @@ func TestStrongTextMayBeginWithASign(t *testing.T) {
 	}
 }
 
-func TestMarkdownWideTableFallsBackToPlainRows(t *testing.T) {
+// A table that is too wide for the window loses the blanks around its cells first and its
+// lines then, but no number is ever cut and each can be told by its column.
+func TestMarkdownWideTableStaysReadableInANarrowWindow(t *testing.T) {
 	t.Parallel()
 
-	src := "| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n"
-	out := renderMD(src, true, 30, 0)
-	if strings.Contains(out, "┌") {
-		t.Errorf("table drawn with borders at 30 columns:\n%s", out)
+	src := "| Hàng | z₁ | z₂ | z₃ | e^(z₁−c) | e^(z₂−c) | e^(z₃−c) | Tổng | P₁ | P₂ | P₃ |\n|---|---|---|---|---|---|---|---|---|---|---|\n" +
+		"| 1 | 1.0 | 2.0 | 3.0 | 0.135 | 0.368 | 1.000 | 1.503 | 0.090 | 0.245 | 0.665 |\n"
+	for cols, want := range map[int]string{
+		120: "│ 1    │ 1.0 │ 2.0 │ 3.0 │ 0.135    │ 0.368    │ 1.000    │ 1.503 │ 0.090 │ 0.245 │ 0.665 │",
+		80:  "│1   │1.0│2.0│3.0│0.135   │0.368   │1.000   │1.503│0.090│0.245│0.665│",
+		60:  "- Hàng: 1 · z₁: 1.0 · z₂: 2.0 · z₃: 3.0 · e^(z₁−c): 0.135",
+	} {
+		out := renderMD(src, true, cols, 0)
+		if !strings.Contains(out, want) {
+			t.Errorf("%d columns: no %q in\n%s", cols, want, out)
+		}
+		assertMaxWidth(t, out, cols)
 	}
-	if !strings.Contains(out, "a | b | c | d | e | f") || !strings.Contains(out, "1 | 2 | 3 | 4 | 5 | 6") {
-		t.Errorf("rows not printed as plain text:\n%s", out)
-	}
-	assertMaxWidth(t, out, 30)
 }
 
 func TestMarkdownCodeBlockHasNoFrameOrLabel(t *testing.T) {

@@ -1,6 +1,11 @@
 package ui
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
 
 // tableDrawing holds the styled cells of one table and the widths its
 // columns are drawn in.
@@ -9,6 +14,7 @@ type tableDrawing struct {
 	head [][]styledSpan
 	body [][][]styledSpan
 	colW []int
+	pad  int // the blanks on each side of a cell
 }
 
 // flushTable draws the table collected in tableRaw: a bordered table when the
@@ -28,11 +34,9 @@ func (m *markdownStream) flushTable() error {
 	}
 	err := m.emitBlock(func(m *markdownStream) error {
 		td := m.newTableDrawing(headers, raw[2:])
-		avail := m.innerWidth()
-		if td.tooNarrow(avail) {
+		if !td.fitColumns(m.innerWidth()) {
 			return m.emitTableRows(td.head, td.body)
 		}
-		td.fitColumns(avail)
 		return td.draw()
 	})
 	if err != nil {
@@ -93,27 +97,44 @@ func (m *markdownStream) styledCells(cells []string, st spanStyle) [][]styledSpa
 	return out
 }
 
-// tableFrameWidth is the width the "│ " before and " │" after each column
-// take.
-func tableFrameWidth(numCols int) int { return 3*numCols + 1 }
+// frameWidth is the width that the lines and the blanks between the columns take.
+func (td *tableDrawing) frameWidth() int { return (2*td.pad+1)*len(td.head) + 1 }
 
-// tooNarrow reports a table whose columns, each at least minTableCellWidth
-// wide inside that frame, do not fit in avail.
-func (td *tableDrawing) tooNarrow(avail int) bool {
-	numCols := len(td.head)
-	return tableFrameWidth(numCols)+minTableCellWidth*numCols > avail
+// fitColumns measures the columns at least three wide and then narrows the widest
+// until the table fits in avail; the cells of a narrowed column wrap. A word of up to
+// minTableCellWidth columns, such as a number, stays whole: where there is no room for
+// that the blanks around the cells go, and then fitColumns reports false.
+func (td *tableDrawing) fitColumns(avail int) bool {
+	td.colW = make([]int, len(td.head))
+	least := make([]int, len(td.head))
+	for _, row := range slices.Concat([][][]styledSpan{td.head}, td.body) {
+		measureColumns(td.colW, row)
+		for c, cell := range row {
+			for word := range strings.FieldsSeq(spansPlain(cell)) {
+				least[c] = max(least[c], min(minTableCellWidth, uniseg.StringWidth(word)))
+			}
+		}
+	}
+	total := 0
+	for _, w := range least {
+		total += max(w, 3)
+	}
+	for td.pad = 1; td.frameWidth()+total > avail; td.pad-- {
+		if td.pad == 0 {
+			return false
+		}
+	}
+	narrowToFit(td.colW, least, td.frameWidth(), avail)
+	return true
 }
 
-// fitColumns measures the columns at least three wide and then narrows the
-// widest, no further than minTableCellWidth, until the table fits in avail;
-// the cells of a narrowed column wrap.
-func (td *tableDrawing) fitColumns(avail int) {
-	td.colW = make([]int, len(td.head))
-	measureColumns(td.colW, td.head)
-	for _, row := range td.body {
-		measureColumns(td.colW, row)
+// spansPlain is the text of spans without their styles.
+func spansPlain(spans []styledSpan) string {
+	var b strings.Builder
+	for _, sp := range spans {
+		b.WriteString(sp.text)
 	}
-	narrowToFit(td.colW, tableFrameWidth(len(td.head)), avail)
+	return b.String()
 }
 
 // measureColumns widens colW to the spans of one row's cells.
@@ -124,14 +145,14 @@ func measureColumns(colW []int, row [][]styledSpan) {
 }
 
 // narrowToFit shrinks the widest column by a column at a time until colW and
-// overhead fit in avail.
-func narrowToFit(colW []int, overhead, avail int) {
+// overhead fit in avail, none below its least.
+func narrowToFit(colW, least []int, overhead, avail int) {
 	totalW := overhead
 	for _, w := range colW {
 		totalW += w
 	}
 	for totalW > avail {
-		widest := widestShrinkable(colW)
+		widest := widestShrinkable(colW, least)
 		if widest < 0 {
 			return
 		}
@@ -140,12 +161,12 @@ func narrowToFit(colW []int, overhead, avail int) {
 	}
 }
 
-// widestShrinkable is the index of the widest column still above
-// minTableCellWidth, or -1 when no column can shrink.
-func widestShrinkable(colW []int) int {
+// widestShrinkable is the index of the widest column still above its least, or -1 when
+// no column can shrink.
+func widestShrinkable(colW, least []int) int {
 	widest := -1
 	for c, w := range colW {
-		if w > minTableCellWidth && (widest < 0 || w > colW[widest]) {
+		if w > max(3, least[c]) && (widest < 0 || w > colW[widest]) {
 			widest = c
 		}
 	}
@@ -181,7 +202,7 @@ func (td *tableDrawing) border(left, mid, right string) error {
 		if c > 0 {
 			b.WriteString(mid)
 		}
-		b.WriteString(strings.Repeat("─", w+2))
+		b.WriteString(strings.Repeat("─", w+2*td.pad))
 	}
 	b.WriteString(right)
 	return td.m.emitPrefixed(td.m.styles.Dim(b.String()))
@@ -213,9 +234,9 @@ func (td *tableDrawing) rowLine(cells [][]styledSpan, wrapped [][][]styledSpan, 
 		if line < len(wrapped[c]) {
 			seg = wrapped[c][line]
 		}
-		b.WriteByte(' ')
+		b.WriteString(strings.Repeat(" ", td.pad))
 		b.WriteString(td.m.renderSpans(seg))
-		b.WriteString(strings.Repeat(" ", max(0, td.colW[c]-spansWidth(seg))+1))
+		b.WriteString(strings.Repeat(" ", max(0, td.colW[c]-spansWidth(seg))+td.pad))
 		b.WriteString(td.m.styles.Dim("│"))
 	}
 	return b.String()
