@@ -1090,6 +1090,9 @@ func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	}
 }
 
+// modeName is what the screen calls mode, such as "accept edits".
+func modeName(mode string) string { return modeView(agent.Mode(mode), true).label }
+
 // oneLine makes untrusted text safe for a one-line notice: newlines are shown
 // as ⏎, controls are escaped, and long text is cut to 120 runes.
 func oneLine(s string) string {

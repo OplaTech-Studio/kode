@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
+
+var errUsageMode = errors.New("usage: /mode <default|accept edits|auto|plan>")
 
 // closeToLimit is the share of a limit from which the view warns.
 const closeToLimit = 0.8
@@ -185,7 +188,7 @@ func (v *fleetView) row(row fleet.Session) ui.SessionRow {
 		model += " " + row.Effort
 	}
 	out.Facts = []string{
-		row.ID + " · " + model + " · " + row.Provider + " · " + row.Mode + " mode",
+		row.ID + " · " + model + " · " + row.Provider + " · " + modeName(row.Mode) + " mode",
 		place,
 		usageText(row, false) + " · limits: " + limitsText(row.Limits),
 	}
@@ -236,7 +239,7 @@ func (v *fleetView) next() string {
 	if effort := cmp.Or(v.opts.EffortOverride, main.ReasoningEffort); effort != "" {
 		parts = append(parts, effort)
 	}
-	parts = append(parts, cmp.Or(v.opts.PermissionMode, string(v.app.Authorizer.Mode()))+" mode")
+	parts = append(parts, modeName(cmp.Or(v.opts.PermissionMode, string(v.app.Authorizer.Mode())))+" mode")
 	if l := limitsText(v.limits); l != "none" {
 		parts = append(parts, l)
 	}
@@ -339,19 +342,25 @@ func (v *fleetView) command(ctx context.Context, line string) (notice string, ha
 	case "model":
 		notice, err = v.pickModel(ctx, args)
 	case "effort":
-		if args == "" {
+		level := strings.ToLower(args)
+		if !slices.Contains(config.ReasoningEfforts, level) {
 			return "", true, false, errors.New("usage: /effort <level>, one of " + strings.Join(config.ReasoningEfforts, ", "))
 		}
-		v.opts.EffortOverride = args
-		notice = "new sessions use effort " + args
+		v.opts.EffortOverride = level
+		notice = "new sessions use effort " + level
 	case "mode":
 		if args == "" {
-			return "", true, false, errors.New("usage: /mode <default|acceptEdits|auto|plan>")
+			return "", true, false, errUsageMode
 		}
-		if err = checkMode(args); err == nil {
-			v.opts.PermissionMode, v.agreed = args, ""
-			notice = "new sessions start in " + args + " mode"
+		mode := strings.ToLower(strings.ReplaceAll(args, " ", ""))
+		if mode == "acceptedits" { // on the screen it is "accept edits"
+			mode = "acceptEdits"
 		}
+		if checkMode(mode) != nil {
+			return "", true, false, errUsageMode
+		}
+		v.opts.PermissionMode, v.agreed = mode, ""
+		notice = "new sessions start in " + modeName(mode) + " mode"
 	case "limits":
 		l := toConfigLimits(v.limits)
 		for _, arg := range strings.Fields(args) {

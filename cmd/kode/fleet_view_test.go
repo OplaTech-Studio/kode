@@ -203,7 +203,7 @@ func TestTheListSaysWhereASessionWorksAndWhatItUsed(t *testing.T) {
 		text := rowText(row)
 		for _, want := range []string{
 			"fix the login test", "working", "Editing login.go",
-			"a11111 · test-main high · default · acceptEdits mode",
+			"a11111 · test-main high · default · accept edits mode",
 			"branch worktree-session-a11111 in " + ui.ShortenPath(wt, r.app.Workspace.UserHomeDir, 0),
 			"3 requests · 12.4k in (1k cached) · 800 out · $0.42 · limits: 30 steps a turn · 30m0s a turn",
 			"open in tty1 (process 42)",
@@ -414,6 +414,10 @@ func TestTheLineUnderTheListSaysWhatANewSessionUses(t *testing.T) {
 	}
 	if got, want := keys.Next(), "other · high · default mode · 9 steps a turn · 1h0m0s a turn"; got != want {
 		t.Errorf("after /model and /effort it says %q, want %q", got, want)
+	}
+	// The mode goes by the name that is on the screen.
+	if notice, _, _, err := v.command(t.Context(), "/mode Accept Edits"); err != nil || notice != "new sessions start in accept edits mode" || v.opts.PermissionMode != "acceptEdits" {
+		t.Errorf("/mode said %q, %v and set %q", notice, err, v.opts.PermissionMode)
 	}
 	// What kode was started with says it too.
 	plan, _ := r.view("", func(o *cliOptions) { o.ModelOverride, o.PermissionMode = "other", "plan" })
@@ -666,9 +670,10 @@ func TestEffortAndModeOfTheList(t *testing.T) {
 		t.Parallel()
 		r := newViewRig(t, "")
 		v, _ := r.view("")
-		if _, handled, _, err := v.command(t.Context(), "/effort"); !handled || err == nil ||
-			!strings.HasPrefix(err.Error(), "usage: /effort <level>, one of ") {
-			t.Errorf("/effort without a level: %v", err)
+		for _, line := range []string{"/effort", "/effort bogus"} {
+			if _, handled, _, err := v.command(t.Context(), line); !handled || err == nil || !strings.HasPrefix(err.Error(), "usage: /effort <level>, one of ") {
+				t.Errorf("%s: %v", line, err)
+			}
 		}
 		if notice, _, _, err := v.command(t.Context(), "/effort high"); err != nil || notice != "new sessions use effort high" || v.opts.EffortOverride != "high" {
 			t.Errorf("/effort high said %q, %v", notice, err)
@@ -679,10 +684,10 @@ func TestEffortAndModeOfTheList(t *testing.T) {
 		t.Parallel()
 		r := newViewRig(t, "")
 		v, _ := r.view("")
-		if _, handled, _, err := v.command(t.Context(), "/mode god"); !handled || err == nil || !strings.Contains(err.Error(), "want default, acceptEdits, auto or plan") {
+		if _, handled, _, err := v.command(t.Context(), "/mode god"); !handled || err == nil || !strings.HasPrefix(err.Error(), "usage: /mode <default|accept edits|") {
 			t.Errorf("/mode god: %v", err)
 		}
-		if notice, _, _, err := v.command(t.Context(), "/mode acceptEdits"); err != nil || notice != "new sessions start in acceptEdits mode" || v.opts.PermissionMode != "acceptEdits" {
+		if notice, _, _, err := v.command(t.Context(), "/mode acceptEdits"); err != nil || notice != "new sessions start in accept edits mode" || v.opts.PermissionMode != "acceptEdits" {
 			t.Errorf("/mode acceptEdits said %q, %v", notice, err)
 		}
 	})

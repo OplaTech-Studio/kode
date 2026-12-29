@@ -1252,7 +1252,10 @@ func (r *Router) handleLSP(_ context.Context, args string) (string, error) {
 	}
 }
 
-func (r *Router) handleSetup(ctx context.Context, _ string) (string, error) {
+func (r *Router) handleSetup(ctx context.Context, args string) (string, error) {
+	if strings.TrimSpace(args) != "" {
+		return "", errors.New("usage: /setup")
+	}
 	if r.opts.Setup == nil {
 		return "", errors.New("/setup is not available in this session")
 	}
