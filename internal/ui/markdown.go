@@ -1239,9 +1239,9 @@ func isWordRune(r rune) bool {
 func isSpaceByte(b byte) bool { return b == ' ' || b == '\t' }
 
 // starCanOpen reports whether the n stars at s[i] may open emphasis: not
-// preceded by a letter or digit, and followed by a letter, digit or an
-// opening code, link or quote mark. Globs (**/*.go, src/*/x) and spaced
-// operators (a * b) stay literal.
+// preceded by a letter or digit, and followed by a letter, a digit, an opening
+// code, link or quote mark or any sign beyond ASCII, such as “; two of them also by
+// any other sign. Globs (**/*.go, src/*/x) and spaced operators (a * b) stay literal.
 func starCanOpen(s string, i, n int) bool {
 	if i+n >= len(s) {
 		return false
@@ -1255,7 +1255,7 @@ func starCanOpen(s string, i, n int) bool {
 	if n > 1 { // **/model**, **.env** and **+5%**, but no glob such as **/*.go: nothing ends it
 		return next != '*' && !unicode.IsSpace(next)
 	}
-	return isWordRune(next) || strings.ContainsRune("`[(\"'$", next)
+	return isWordRune(next) || strings.ContainsRune("`[(\"'$", next) || next > unicode.MaxASCII && !unicode.IsSpace(next)
 }
 
 // starClose validates n closing stars: preceded by a non-space that is not an
