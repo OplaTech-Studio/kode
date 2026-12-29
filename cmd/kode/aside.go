@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -36,7 +37,11 @@ func (r *repl) openAside(ctx context.Context, question string) {
 	r.editor.OpenAside(r.active.currentID(), question, func(earlier []ui.AsideExchange, said func(text string)) (string, error) {
 		answer, err := r.askAside(ctx, question, earlier, said)
 		if err != nil {
-			err = errors.New(oneLine(scrubSecretsOnly(err.Error())))
+			why := oneLine(scrubSecretsOnly(ui.FormatError(err.Error())))
+			if hint := modelErrorHint(err); hint != "" {
+				why += " · " + strings.Replace(hint, "send your message again (↑ brings it back)", "ask it again", 1)
+			}
+			err = errors.New(why)
 		}
 		return answer, err
 	})

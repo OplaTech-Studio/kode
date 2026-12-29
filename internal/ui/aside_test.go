@@ -59,6 +59,25 @@ func TestASideQuestionOpensAPanelOverTheBox(t *testing.T) {
 	r.waitScreen(t, "the text in the box", func(rows []string) bool { return shows("> cho xem")(rows) && !shows("It is blue.")(rows) })
 }
 
+// What came of an answer that broke off stays above the reason, and is no answer to go on
+// from. The command is one in capitals too.
+func TestAnAnswerThatBrokeOffStaysInThePanel(t *testing.T) {
+	t.Parallel()
+	r := asideRig(t, 30, func(question string, earlier []AsideExchange, said func(string)) (string, error) {
+		if question == "second" {
+			return fmt.Sprintf("%d before it", len(earlier)), nil
+		}
+		said("The first half")
+		return "", errors.New("the connection broke")
+	})
+	r.typeKeys(t, "/BTW first\r")
+	r.waitScreen(t, "both", func(rows []string) bool { return shows("The first half")(rows) && shows("the connection broke")(rows) })
+	r.typeKeys(t, " ")
+	r.waitScreen(t, "the box", emptyBox)
+	r.typeKeys(t, "/btw second\r")
+	r.waitScreen(t, "the next answer", shows("0 before it"))
+}
+
 func TestThePanelStepsThroughEarlierQuestions(t *testing.T) {
 	t.Parallel()
 	var known []int

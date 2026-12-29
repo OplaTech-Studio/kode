@@ -244,7 +244,7 @@ func (s *editSession) atOnceLocked() bool {
 // opensPanelLocked reports whether the box holds a command that is answered in the
 // panel over the box, between turns too.
 func (s *editSession) opensPanelLocked() bool {
-	line := strings.TrimSpace(strings.Join(s.clusters, ""))
+	line := strings.ToLower(strings.TrimSpace(strings.Join(s.clusters, "")))
 	name, _, _ := strings.Cut(line, " ")
 	return (name == "/"+AsideCommand || line == "/"+GoalCommand) && !s.bash && !s.transient && s.editor.atOnce != nil
 }

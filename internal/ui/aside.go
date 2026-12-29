@@ -89,7 +89,7 @@ func (e *Editor) OpenAside(conversation, question string, ask AskAside) {
 	}
 	var earlier []AsideExchange
 	for _, it := range p.items {
-		if it.Answer != "" && it.over {
+		if it.Answer != "" && it.over && it.failed == "" {
 			earlier = append(earlier, it.AsideExchange)
 		}
 	}
@@ -104,9 +104,11 @@ func (e *Editor) OpenAside(conversation, question string, ask AskAside) {
 	answer, err := ask(earlier, func(text string) { e.asideSaid(it, text) })
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	it.Answer, it.over = answer, true
+	it.over = true
 	if err != nil {
-		it.failed = err.Error()
+		it.failed = err.Error() // below what came of the answer
+	} else {
+		it.Answer = answer
 	}
 	if !p.open && e.active != nil && slices.Contains(p.items, it) {
 		e.active.notice = "/" + AsideCommand + " shows the answer to what you asked"
@@ -279,6 +281,9 @@ func (p *asidePanel) answerRows(st Styles, width int) []string {
 	switch {
 	case p.note != nil:
 	case it.failed != "":
+		if len(rows) > 0 {
+			rows = append(rows, "")
+		}
 		rows = append(rows, styledRows(TermSafe(it.failed), max(8, width-2), st.Warn)...)
 	case !it.over && it.Answer == "":
 		rows = append(rows, st.Dim("kode is answering…"))
