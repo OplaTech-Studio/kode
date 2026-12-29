@@ -222,6 +222,9 @@ func TestAMemberMayChangeWhatItWasGivenLater(t *testing.T) {
 	if refused("view.go") != "" || refused("draw.go") == "" || h.refusedTo("nobody")("view.go") == "" {
 		t.Error("the paths of the start do not hold")
 	}
+	if why := h.refusedTo("nobody")("/reports/found.md"); why != "" {
+		t.Errorf("a member that owns nothing may not write a report where the user added a directory: %s", why)
+	}
 	h.Owns("a", []string{"view.go", "draw.go"})
 	if refused("draw.go") != "" || refused("b/x.go") == "" || h.refusedTo("b")("draw.go") == "" {
 		t.Error("a was given draw.go, and only a")

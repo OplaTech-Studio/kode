@@ -258,9 +258,13 @@ func (h *teamHost) treeOf(m team.Member) *teamTree {
 func (h *teamHost) Owns(name string, paths []string) { h.owned.Store(name, paths) }
 
 // refusedTo says why a member may not change a path. It looks each time, since
-// the lead may have given it more.
+// the lead may have given it more. Only the repository is divided: an absolute
+// path is in a directory that the user added, and nobody could give it that.
 func (h *teamHost) refusedTo(name string) func(rel string) string {
 	return func(rel string) string {
+		if filepath.IsAbs(rel) {
+			return ""
+		}
 		owns, _ := h.owned.Load(name)
 		paths, _ := owns.([]string)
 		return agent.OwnedOnly(paths)(rel)
