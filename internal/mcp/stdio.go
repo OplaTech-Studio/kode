@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/jsonrpc"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // StdioSpec describes a stdio MCP subprocess launch request.
@@ -40,6 +42,7 @@ type stdioClient struct {
 	// Conn owns the write queue and the calls waiting for an answer.
 	*jsonrpc.Conn[rpcReply]
 	nextID atomic.Int64
+	noise  atomic.Pointer[string] // the first line that was no message
 
 	closeOnce sync.Once
 }
@@ -158,6 +161,8 @@ func (c *stdioClient) readLoop() {
 		}
 		msgs, err := decodeMessages(trimmed)
 		if err != nil {
+			line := string(trimmed)
+			c.noise.CompareAndSwap(nil, &line)
 			continue
 		}
 		for _, env := range msgs {
@@ -275,19 +280,55 @@ type stdioProcTransport struct {
 	cancelProc context.CancelFunc
 	closeOnce  sync.Once
 	closeErr   error
+	ending     atomic.Bool // nothing more comes from it
+	exitCode   int
+	said       lastWords
+	saidAll    chan struct{} // closed at the end of its stderr
 }
 
-func (p *stdioProcTransport) Read(b []byte) (int, error)  { return p.proc.Stdout().Read(b) }
+// lastWords is how the program ended and what it said last, for after Close.
+func (p *stdioProcTransport) lastWords() string {
+	out := ""
+	if p.exitCode >= 0 {
+		out = fmt.Sprintf(" (exit code %d)", p.exitCode)
+	}
+	if line := p.said.line(); line != "" {
+		out += ": " + ui.ClipOneLine(line, maxShownWords)
+	}
+	return out
+}
+
+func (p *stdioProcTransport) Read(b []byte) (int, error) {
+	n, err := p.proc.Stdout().Read(b)
+	if errors.Is(err, io.EOF) {
+		p.ending.Store(true)
+	}
+	return n, err
+}
+
 func (p *stdioProcTransport) Write(b []byte) (int, error) { return p.proc.Stdin().Write(b) }
+
+// endsAlone is how long a program that has closed its output gets to end, so that its own
+// exit code is known and not that of being killed.
+const endsAlone = 500 * time.Millisecond
 
 func (p *stdioProcTransport) Close() error {
 	p.closeOnce.Do(func() {
 		_ = p.proc.Stdin().Close()
-		if p.cancelProc != nil {
+		if p.ending.Load() {
+			kill := time.AfterFunc(endsAlone, p.cancelProc)
+			defer kill.Stop()
+		} else {
 			p.cancelProc()
 		}
 		_ = p.proc.Stdout().Close()
-		_, err := p.proc.Wait()
+		code, err := p.proc.Wait()
+		p.exitCode = code
+		p.cancelProc()
+		select {
+		case <-p.saidAll:
+		case <-time.After(time.Second): // what it left running may hold it open
+		}
 		if err != nil && !errors.Is(err, context.Canceled) {
 			p.closeErr = err
 		}
@@ -324,12 +365,11 @@ func startStdioProcess(
 		cancelProc()
 		return nil, err
 	}
+	p := &stdioProcTransport{proc: proc, cancelProc: cancelProc, saidAll: make(chan struct{})}
 	go func() {
 		defer crash.Recover()
-		_, _ = io.Copy(io.Discard, proc.Stderr())
+		defer close(p.saidAll)
+		_, _ = io.Copy(&p.said, proc.Stderr())
 	}()
-	return &stdioProcTransport{
-		proc:       proc,
-		cancelProc: cancelProc,
-	}, nil
+	return p, nil
 }

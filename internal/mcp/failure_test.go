@@ -1,0 +1,71 @@
+package mcp_test
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/mcp"
+)
+
+// said is a server that prints text and then ends, or with waits stays silent.
+type said struct {
+	io.Reader
+	done  chan struct{}
+	waits bool
+}
+
+func (s *said) Read(b []byte) (int, error) {
+	n, err := s.Reader.Read(b)
+	if err == io.EOF && s.waits {
+		<-s.done
+	}
+	return n, err
+}
+func (s *said) Write(b []byte) (int, error) { return len(b), nil }
+func (s *said) Close() error                { close(s.done); return nil }
+
+// Who has written a server into a file reads there what is wrong with it, and where to
+// look, in no words of a programming language.
+func TestWhyAServerDidNotComeUp(t *testing.T) {
+	t.Parallel()
+	noProgram := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(noProgram, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	starts := func(text string, waits bool) mcp.StdioStarter {
+		return func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+			return &said{strings.NewReader(text), make(chan struct{}), waits}, nil
+		}
+	}
+	const check = "check its command in ~/.kode/config.yaml"
+	for name, tc := range map[string]struct {
+		command string
+		start   mcp.StdioStarter
+		want    string
+	}{
+		"no such program": {"/no/such/server", nil, "there is no program /no/such/server · " + check},
+		"no program":      {noProgram, nil, "is no program that can be started · " + check},
+		"it ends":         {"fake", starts("", false), "its program ended before it answered · " + check},
+		"it is silent":    {"fake", starts("", true), "it did not answer within 50ms · " + check},
+		"it talks":        {"fake", starts("hello there\nand more\n", true), "it did not answer within 50ms, and prints what is no message of MCP: hello there · " + check},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: tc.command, Timeout: config.Duration(50 * time.Millisecond)}}
+			mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: tc.start})
+			if err := mgr.DiscoverStartup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if notices := strings.Join(mgr.Notices(), "\n"); !strings.Contains(notices, `"srv" is not connected: `) || !strings.HasSuffix(notices, tc.want) {
+				t.Errorf("notices = %q, want %q", notices, tc.want)
+			}
+		})
+	}
+}

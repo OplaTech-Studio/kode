@@ -146,11 +146,12 @@ func (m *Manager) openClient(ctx context.Context, srv *managedServer) (rpcConn, 
 // connectFailed turns srv off because of err. client is nil when there is none
 // yet.
 func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) error {
-	safeMsg := m.scrubAndSafe(err.Error(), 220)
+	if client != nil {
+		_ = client.Close() // which tells how its program ended
+	}
+	safeMsg := m.scrubAndSafe(whyDown(srv, client, err), 400)
 	if errors.Is(err, context.Canceled) {
 		safeMsg = "stopped while connecting, to try again: /mcp reconnect " + srv.name
-	} else if client != nil && srv.offline() { // it was started, and did not answer
-		safeMsg = m.scrubAndSafe(err.Error(), 120) + " · its sandbox has no network, to change that: /mcp network " + srv.name
 	}
 	srv.mu.Lock()
 	if srv.client == client {
@@ -160,14 +161,11 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	srv.lastErr = safeMsg
 	srv.offer = offer{}
 	srv.mu.Unlock()
-	if client != nil {
-		_ = client.Close()
-	}
 	switch {
 	case errors.As(err, new(refusedOffer)):
 		m.emitNoticeOnce(fmt.Sprintf("mcp server %q rejected: %s", srv.name, safeMsg))
 	default:
-		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is off: %s", srv.name, safeMsg))
+		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is not connected: %s", srv.name, safeMsg))
 	}
 	return errors.New(safeMsg)
 }
@@ -250,6 +248,11 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 			return startStdioProcess(startCtx, m.opts.SelfExecutable, m.opts.SandboxStatus, sp)
 		}
 	}
+	if m.opts.StdioStarter == nil {
+		if err := checkProgram(cmdPath, srv.cfg.Command, srv.source); err != nil {
+			return nil, err
+		}
+	}
 	transport, err := starter(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -266,10 +269,10 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 	if !strings.ContainsRune(rawCmd, filepath.Separator) {
 		resolved, err := m.lookPath(rawCmd)
 		if err != nil {
-			if notFound, ok := errors.AsType[*exec.Error](err); ok {
-				err = notFound.Err
+			if errors.Is(err, exec.ErrNotFound) {
+				return "", fmt.Errorf("there is no program %s in your PATH · install it, or check its command in %s", written, srv.source.file())
 			}
-			return "", fmt.Errorf("locate MCP server binary %q in PATH: %w", written, err)
+			return "", fmt.Errorf("the program %s cannot be found: %w", written, err)
 		}
 		absBin, absErr := filepath.Abs(resolved)
 		if absErr != nil {

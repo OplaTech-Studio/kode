@@ -1,0 +1,94 @@
+package mcp
+
+// Why a server did not come up, for the user who has written it into a file.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	lastWordsBytes = 4 << 10
+	maxShownWords  = 120
+)
+
+// lastWords is the end of what a server wrote to its stderr.
+type lastWords struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (w *lastWords) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.text = textutil.TailUTF8(w.text+string(p), lastWordsBytes)
+	return len(p), nil
+}
+
+// line is the last line with something in it.
+func (w *lastWords) line() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	text := strings.TrimSpace(w.text)
+	return text[strings.LastIndexByte(text, '\n')+1:]
+}
+
+// file is where the servers of s are written down.
+func (s ServerSource) file() string {
+	switch s {
+	case SourceProjectYAML:
+		return ".kode.yaml"
+	case SourceProjectJSON:
+		return ".mcp.json"
+	}
+	return "~/.kode/config.yaml"
+}
+
+// checkProgram says what is wrong with the program at path, which is written as command.
+func checkProgram(path, command string, source ServerSource) error {
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("there is no program %s · check its command in %s", command, source.file())
+	case err == nil && (info.IsDir() || info.Mode()&0o111 == 0):
+		return fmt.Errorf("%s is no program that can be started · check its command in %s", command, source.file())
+	}
+	return nil // what else there is, its start tells
+}
+
+// whyDown words err, with which srv did not come up. client is closed, and nil when its
+// program was never started.
+func whyDown(srv *managedServer, client rpcConn, err error) string {
+	why, check := ui.FormatError(err.Error()), ""
+	local, isLocal := client.(*stdioClient)
+	if isLocal {
+		check = " · check its command in " + srv.source.file()
+	}
+	switch {
+	case isLocal && (errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE)):
+		why = "its program ended before it answered"
+		if p, ok := local.transport.(*stdioProcTransport); ok {
+			why += p.lastWords()
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		why = fmt.Sprintf("it did not answer within %s", srv.cfg.EffectiveTimeout())
+		if isLocal && local.noise.Load() != nil {
+			why += ", and prints what is no message of MCP: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+		}
+	default:
+		check = ""
+	}
+	if client != nil && srv.offline() { // it may have failed for that
+		check += " · it has no network; if it needs that: /mcp network " + srv.name
+	}
+	return why + check
+}
