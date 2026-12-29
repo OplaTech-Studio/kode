@@ -2,7 +2,9 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -208,9 +210,65 @@ func TestCurvesAreWhatTheySay(t *testing.T) {
 			t.Errorf("%s\n is %v at 1, want %v", src, got, want)
 		}
 	}
-	for _, src := range []string{"a = b + x\nb = a + 1", "y = foo(x)", "y = sin"} {
+	for _, src := range []string{"a = b + x\nb = a + 1", "y = foo(x)"} {
 		if _, err := parseChart(append([]string{"x = 0..2"}, strings.Split(src, "\n")...)); err == nil {
 			t.Errorf("%s was drawn", src)
+		}
+	}
+}
+
+// A name that stands for a curve may be asked for elsewhere, with a prime for its slope,
+// or without its x.
+func TestCurvesUseEachOther(t *testing.T) {
+	slope := math.Exp(-1) / math.Pow(1+math.Exp(-1), 2) // of the sigmoid at 1
+	for src, want := range map[string]float64{          // the curve "y" at x = 1
+		"y(x) = f(x) + 1\nf(x) = 3x^2":                     4,
+		"f(x) = x^2\ny = f(3) + x":                         10,
+		"f(x) = a*x^2\na = 2\ny = f(x+1)":                  8,
+		"f(x) = x^2\nf'(x) = 2x\ny = f(2) + f'(2)*(x-2)":   0,
+		"f = x^2\ny = f(2) + f'(2)(x-2)":                   0,
+		"f = x^3\ny = f''":                                 6,
+		"sigmoid = 1/(1+exp(-x))\ny = sigmoid*(1-sigmoid)": slope,
+		"y = sigmoid*(1-sigmoid)":                          slope,
+		"y = sigmoid'(x)":                                  slope,
+		"y = 1 - tanh^2":                                   1 - math.Pow(math.Tanh(1), 2),
+		"tanh′ = 1 - tanh^2\ny = tanh'":                    1 - math.Pow(math.Tanh(1), 2),
+		"tanh' = 5\ny = tanh'*x":                           5,
+		"a = 3\ny = a(x+1)":                                6,
+		"y = x(x+1)":                                       2,
+		"y = ReLU":                                         1,
+	} {
+		c, err := parseChart(append([]string{"x = 0..2"}, strings.Split(src, "\n")...))
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		at := slices.IndexFunc(c.series, func(s string) bool { return strings.HasPrefix(s, "y") })
+		if at < 0 {
+			t.Errorf("%s: no y among %q", src, c.series)
+		} else if got := c.values[at][chartCurveRes/2]; math.Abs(got-want) > 1e-5 {
+			t.Errorf("%s\n is %v at 1, want %v", src, got, want)
+		}
+	}
+	again := "f0 = x^2\n"
+	for i := range 20 {
+		again += fmt.Sprintf("f%d = f%d(x) + f%d(x+1)\n", i+1, i, i)
+	}
+	for _, src := range []string{"y = sin x", "y = sin 2x", "y = gamma*x", "f(x) = x*f(x-1)", "a = a + x", "f = x^4\ny = f'''(x)", "f = g(x)\ng = f(x)", "f = x^2\ny = f(1, 2)", again} {
+		if _, err := parseChart(append([]string{"x = 0..2"}, strings.Split(strings.TrimSpace(src), "\n")...)); err == nil {
+			t.Errorf("%s was drawn", src)
+		}
+	}
+	p, err := parsePlot([]string{"x = -1..1", "y = -1..1", "f(x) = x^2", "z = f(x) + f(y)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := p.grids[0][plotSurfaceRes][plotSurfaceRes]; math.Abs(v.z-2) > 1e-9 {
+		t.Errorf("x^2 + y^2 is %v at 1, 1", v.z)
+	}
+	for _, src := range [][]string{{"z = sigmoid"}, {"f = x^2", "z = f(y)"}} {
+		if _, err := parsePlot(append([]string{"x = -1..1", "y = -1..1"}, src...)); err == nil {
+			t.Errorf("%q was drawn, a function of nobody knows what", src)
 		}
 	}
 }

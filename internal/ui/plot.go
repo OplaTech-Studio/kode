@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -47,7 +48,16 @@ var errPlot = errors.New("nothing to plot")
 
 type plotDef struct {
 	name, text string
+	of         []string // the names in brackets behind the name: f(x)
 	f          formula
+	calls      map[string]int // how often f works out other curves
+}
+
+// newDef reads what stands on both sides of a "=".
+func newDef(name, text string) plotDef {
+	name, of, _ := strings.Cut(name, "(")
+	of, _, _ = strings.Cut(of, ")")
+	return plotDef{name: strings.TrimSpace(name), text: strings.TrimSpace(text), of: formulaNames.Get().FindAllString(of, -1)}
 }
 
 type plotRange struct {
@@ -80,8 +90,8 @@ func parsePlot(lines []string) (*plot, error) {
 			}
 			continue
 		}
-		name, _, _ = strings.Cut(name, "(") // z(x, y) = ...
-		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		d := newDef(name, value)
+		name, value = d.name, d.text
 		if from, to, ok := strings.Cut(value, ".."); ok {
 			r, err := parseRange(name, from, to)
 			if err != nil {
@@ -90,7 +100,7 @@ func parsePlot(lines []string) (*plot, error) {
 			ranges = append(ranges, r)
 			continue
 		}
-		defs = append(defs, plotDef{name: name, text: value})
+		defs = append(defs, d)
 		if name == "x" || name == "y" || name == "z" {
 			p.formulas = append(p.formulas, name+" = "+value)
 		}
@@ -116,12 +126,14 @@ func parsePlot(lines []string) (*plot, error) {
 
 // moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2, or
 // type: line, title: Tokens.
-var moreDefs = textutil.Lazily(`[,;]\s*(?:[\pL_][\pL\d_]*\s*(?:\([^()]*\)\s*)?=|(?:type|title|series)\s*:)`)
+var moreDefs = textutil.Lazily(`[,;]\s*(?:[\pL_][\pL\d_]*'*\s*(?:\([^()]*\)\s*)?=|(?:type|title|series)\s*:)`)
 
-// splitDefs gives each definition a line of its own.
+// splitDefs gives each definition a line of its own, with one sign for a prime.
 func splitDefs(lines []string) []string {
 	var out []string
+	primes := strings.NewReplacer("′", "'", "’", "'", "″", "''")
 	for _, line := range lines {
+		line = primes.Replace(line)
 		from := 0
 		for _, at := range moreDefs.Get().FindAllStringIndex(line, -1) {
 			if strings.HasPrefix(strings.TrimSpace(line[from:at[0]]), "title:") && line[at[1]-1] == '=' {
@@ -150,18 +162,13 @@ func parseRange(name, from, to string) (plotRange, error) {
 // compile parses the formulas, which may use each other's names, and puts each behind
 // those that it uses.
 func compile(defs []plotDef, ranges []plotRange) error {
-	known := func(s string) bool {
-		return slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s }) ||
-			slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == s })
-	}
 	for i, d := range defs {
-		f, err := parseFormulaBeside(d.text, known, func(s string) bool {
-			return slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s && !d.isNumber() })
-		})
+		scope := scopeOf(d.name, defs, ranges)
+		f, err := parseFormulaAmong(d.text, scope)
 		if err != nil {
 			return err
 		}
-		defs[i].f = f
+		defs[i].f, defs[i].calls = f, scope.calls
 	}
 	left := slices.Clone(defs)
 	for i := range defs {
@@ -174,12 +181,79 @@ func compile(defs []plotDef, ranges []plotRange) error {
 		defs[i] = left[next]
 		left = slices.Delete(left, next, next+1)
 	}
+	return affordable(defs)
+}
+
+// scopeOf is what the formula of the definition name may use: all others, but not itself.
+func scopeOf(name string, defs []plotDef, ranges []plotRange) formulaScope {
+	isRange := func(s string) bool {
+		return slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == s })
+	}
+	scope := formulaScope{calls: map[string]int{}}
+	if len(ranges) == 1 {
+		scope.over = ranges[0].name
+	}
+	scope.known = func(s string) bool {
+		return isRange(s) || s != name && slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s })
+	}
+	scope.curve = func(s string) curveAt {
+		at := slices.IndexFunc(defs, func(d plotDef) bool { return s != name && d.name == s && !d.isNumber() })
+		if at < 0 {
+			return nil
+		}
+		over := scope.over
+		if of := defs[at].of; len(of) == 1 && isRange(of[0]) {
+			over = of[0]
+		}
+		return func(v float64, env map[string]float64) float64 {
+			if over == "" { // of x or of y? A guess would be a wrong picture.
+				return math.NaN()
+			}
+			return valueAt(defs, s, over, v, env)
+		}
+	}
+	return scope
+}
+
+// valueAt is the curve name where the variable over is v. The defs stand in their order.
+func valueAt(defs []plotDef, name, over string, v float64, env map[string]float64) float64 {
+	there := maps.Clone(env)
+	there[over] = v
+	for _, d := range defs {
+		there[d.name] = d.f(there)
+		if d.name == name {
+			break
+		}
+	}
+	return there[name]
+}
+
+// maxPlotWork is how many formulas may be worked out for one place of a picture.
+const maxPlotWork = 2000
+
+// affordable refuses curves that ask each other so often that the terminal would stand
+// still: each that takes two values of the one before it doubles the work.
+func affordable(defs []plotDef) error {
+	work := 0
+	upTo := map[string]int{}
+	for _, d := range defs {
+		work++
+		for name, times := range d.calls {
+			work += times * upTo[name]
+		}
+		if work > maxPlotWork {
+			return errPlot
+		}
+		upTo[d.name] = work
+	}
 	return nil
 }
 
-// uses reports whether the formula of d has name in it, other than as a function.
+// uses reports whether the formula of d has name in it, or its slope.
 func (d plotDef) uses(name string) bool {
-	return d.name != name && slices.Contains(formulaNames.Get().FindAllString(d.text, -1), name)
+	return d.name != name && slices.ContainsFunc(formulaNames.Get().FindAllString(d.text, -1), func(s string) bool {
+		return s == name || strings.TrimRight(s, "'") == name
+	})
 }
 
 func constant(s string) (float64, error) {

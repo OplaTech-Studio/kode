@@ -81,8 +81,8 @@ func parseChart(lines []string) (*chart, error) {
 		}
 		// A label may have the sign too: lr = 0.1: 3, 4
 		if name, value, ok := cutDef(line); ok {
-			name, _, _ = strings.Cut(name, "(")
-			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+			d := newDef(name, value)
+			name, value = d.name, d.text
 			if from, to, ok := strings.Cut(value, ".."); ok {
 				r, err := parseRange(name, from, to)
 				if err != nil {
@@ -91,7 +91,7 @@ func parseChart(lines []string) (*chart, error) {
 				ranges = append(ranges, r)
 				continue
 			}
-			defs = append(defs, plotDef{name: name, text: value})
+			defs = append(defs, d)
 			continue
 		}
 		key, value, _ := strings.Cut(line, ":")
@@ -268,7 +268,7 @@ func helps(defs []plotDef, i int) bool {
 	return false
 }
 
-var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*`)
+var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*'*`)
 
 func (d plotDef) isNumber() bool {
 	_, err := constant(d.text)

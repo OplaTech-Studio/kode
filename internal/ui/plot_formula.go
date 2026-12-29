@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -65,12 +66,24 @@ var errFormula = errors.New("not a formula")
 const maxFormulaDepth = 100
 
 type formulaParser struct {
+	formulaScope
 	rest  string
-	known func(string) bool
-	// curve reports a known name that stands for a curve and not for a number.
-	curve func(string) bool
 	depth int
 }
+
+// formulaScope is what the names in a formula may stand for.
+type formulaScope struct {
+	known func(string) bool // names with a value
+	// curve is the value of a known curve elsewhere, nil for a name that is a number.
+	curve func(string) curveAt
+	// over is what the curves of a flat chart go over: sigmoid alone is sigmoid(x).
+	over string
+	// calls counts how often a formula works out each curve elsewhere.
+	calls map[string]int
+}
+
+// curveAt is the value of a curve at v.
+type curveAt func(v float64, env map[string]float64) float64
 
 // formulaSigns are other ways to write the same.
 var formulaSigns = []string{
@@ -82,13 +95,12 @@ var formulaSigns = []string{
 // names that known accepts. "2x" and "2(x+1)" multiply; "x if x > 0 else 0" and
 // "x > 0 ? x : 0" choose.
 func parseFormula(s string, known func(string) bool) (formula, error) {
-	return parseFormulaBeside(s, known, func(string) bool { return false })
+	return parseFormulaAmong(s, formulaScope{known: known, curve: func(string) curveAt { return nil }})
 }
 
-// parseFormulaBeside is parseFormula among curves that may have the name of a function: in
-// sin = sin(x) the second one is the function.
-func parseFormulaBeside(s string, known, curve func(string) bool) (formula, error) {
-	p := &formulaParser{curve: curve, rest: strings.NewReplacer(formulaSigns...).Replace(s), known: known}
+// parseFormulaAmong is parseFormula among curves.
+func parseFormulaAmong(s string, scope formulaScope) (formula, error) {
+	p := &formulaParser{formulaScope: scope, rest: strings.NewReplacer(formulaSigns...).Replace(s)}
 	f, err := p.choice()
 	if err == nil && p.peek() != 0 {
 		err = errFormula
@@ -267,35 +279,82 @@ func (p *formulaParser) atom() (formula, error) {
 	case !unicode.IsLetter(r):
 		return nil, errFormula
 	}
-	end := strings.IndexFunc(p.rest, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-	if end < 0 {
-		end = len(p.rest)
-	}
-	name := p.rest[:end]
-	p.rest = p.rest[end:]
-	if p.known(name) && (!p.curve(name) || !strings.HasPrefix(p.rest, "(") || !isFunction(name)) {
+	name := formulaNames.Get().FindString(p.rest)
+	p.rest = p.rest[len(name):]
+	if p.known(name) && (p.curve(name) == nil || !strings.HasPrefix(p.rest, "(")) {
 		return func(env map[string]float64) float64 { return env[name] }, nil
 	}
 	if v, ok := formulaConsts[strings.ToLower(name)]; ok {
 		return func(map[string]float64) float64 { return v }, nil
 	}
-	if _, ok := formulaFuncs[name]; ok && p.take('^') { // sin^2(x)
-		power, err := p.number()
-		if err != nil {
-			return nil, err
-		}
-		f, err := p.call(name)
-		return func(env map[string]float64) float64 { return math.Pow(f(env), power(env)) }, err
+	lower := strings.ToLower(name)
+	if f := p.function(name); f != nil && formulaFuncs2[lower] == nil && formulaFuncs3[lower] == nil {
+		return p.applied(name, f)
 	}
 	if p.peek() != '(' {
 		return p.letters(name)
 	}
-	return p.call(strings.ToLower(name))
+	return p.call(lower)
 }
 
-func isFunction(name string) bool {
-	name = strings.ToLower(name)
-	return formulaFuncs[name] != nil || formulaFuncs2[name] != nil || formulaFuncs3[name] != nil
+// maxPrimes is how often a curve is derived: f” is its second derivative.
+const maxPrimes = 2
+
+// function is what name does to a number, or nil: a function of its own before a curve of
+// that name, as in sin = sin(x), and with a prime the slope of either.
+func (p *formulaParser) function(name string) curveAt {
+	if f := formulaFuncs[strings.ToLower(name)]; f != nil {
+		return func(v float64, _ map[string]float64) float64 { return f(v) }
+	}
+	if f := p.curve(name); f != nil {
+		return f
+	}
+	of, primed := strings.CutSuffix(name, "'")
+	if !primed || len(name)-len(strings.TrimRight(name, "'")) > maxPrimes {
+		return nil
+	}
+	f := p.function(of)
+	if f == nil {
+		return nil
+	}
+	return func(v float64, env map[string]float64) float64 {
+		h := 1e-3 * max(1, math.Abs(v))
+		return (f(v+h, env) - f(v-h, env)) / (2 * h)
+	}
+}
+
+// aloneFuncs are written without their x in the notes of a course: 1 - tanh^2.
+var aloneFuncs = []string{"sin", "cos", "tan", "sinh", "cosh", "tanh", "sigmoid", "relu", "softplus"}
+
+// applied reads what f, called name, is applied to: f(2), sin^2(x), or x when nothing
+// stands there.
+func (p *formulaParser) applied(name string, f curveAt) (formula, error) {
+	curve, times := name, 1
+	for primed := true; primed && p.curve(curve) == nil; times *= 2 { // a slope takes two values
+		curve, primed = strings.CutSuffix(curve, "'")
+	}
+	if p.calls != nil {
+		p.calls[curve] += times
+	}
+	power := formula(func(map[string]float64) float64 { return 1 })
+	var err error
+	if p.take('^') {
+		if power, err = p.number(); err != nil {
+			return nil, err
+		}
+	}
+	at := formula(func(env map[string]float64) float64 { return env[p.over] })
+	switch next := p.peek(); {
+	case next == '(':
+		p.take('(')
+		if at, err = p.choice(); err == nil && !p.take(')') {
+			err = errFormula
+		}
+	case p.over == "" || unicode.IsLetter(next) || unicode.IsDigit(next) || next == '√' ||
+		!strings.HasSuffix(name, "'") && !slices.Contains(aloneFuncs, strings.ToLower(name)):
+		err = errFormula
+	}
+	return func(env map[string]float64) float64 { return math.Pow(f(at(env), env), power(env)) }, err
 }
 
 // letters is a product of names of one letter: xy, πx.
@@ -352,9 +411,6 @@ func (p *formulaParser) call(name string) (formula, error) {
 		return nil, errFormula
 	}
 	a := args[0]
-	if f, ok := formulaFuncs[name]; ok && len(args) == 1 {
-		return func(env map[string]float64) float64 { return f(a(env)) }, nil
-	}
 	if f, ok := formulaFuncs3[name]; ok && len(args) == 3 {
 		return func(env map[string]float64) float64 { return f(a(env), args[1](env), args[2](env)) }, nil
 	}
