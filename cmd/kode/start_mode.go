@@ -46,8 +46,11 @@ challenge: somebody else tries to break what was changed.`,
 	}
 }
 
-func (startModeTool) Risk(json.RawMessage) (tools.RiskLevel, string) {
-	return tools.RiskReadOnly, "start_mode" // the user is asked once the turn has ended
+func (startModeTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var in struct{ Mode, Goal string }
+	_ = json.Unmarshal(raw, &in) // Execute says what is wrong with it
+	// The user is asked once the turn has ended.
+	return tools.RiskReadOnly, strings.TrimSpace("start_mode " + strings.Trim(in.Mode+": "+ui.ClipOneLine(in.Goal, 60), ": "))
 }
 
 func (t startModeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {

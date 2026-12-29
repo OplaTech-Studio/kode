@@ -65,3 +65,17 @@ func TestWhatStartModeMakesOfACall(t *testing.T) {
 		t.Errorf("a second mode for one message: %q", refused)
 	}
 }
+
+// The line of the call says what was to begin.
+func TestStartModeNamesWhatItStarts(t *testing.T) {
+	t.Parallel()
+	for args, want := range map[string]string{
+		`{"mode":"goal","goal":"say\nhello"}`: "start_mode goal: say hello",
+		`{"mode":"goal"}`:                     "start_mode goal",
+		`{`:                                   "start_mode",
+	} {
+		if _, got := (startModeTool{}).Risk(json.RawMessage(args)); got != want {
+			t.Errorf("%s is shown as %q, want %q", args, got, want)
+		}
+	}
+}
