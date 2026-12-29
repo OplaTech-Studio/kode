@@ -273,8 +273,8 @@ func dialogCursor(styles Styles) string {
 
 // runDialog shows d until it is answered and returns the chosen option's
 // Choice and, for the feedback option, the text typed (empty: a plain no).
-// Keys that belong to a message the user is typing do not answer it. Ctrl+C returns ErrInputInterrupted; Ctrl+D or the end of the
-// input pick the refusal.
+// Keys that belong to a message the user is typing do not answer it. Ctrl+C and Ctrl+D
+// return ErrInputInterrupted; the end of the input picks the refusal.
 func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, string, error) {
 	e.waitForPause(ctx)
 	e.lockInput()
@@ -485,8 +485,8 @@ func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
 		pick = s.st.cursor
 	case keyEscape:
 		pick = s.d.noOption()
-	case keyCtrlD:
-		return dialogAnswer{choice: s.no}, true
+	case keyCtrlD: // it leaves, as Ctrl+C does: nobody has said no
+		return dialogAnswer{choice: s.no, err: ErrInputInterrupted}, true
 	}
 	if pick < 0 {
 		return dialogAnswer{}, false

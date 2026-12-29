@@ -234,8 +234,8 @@ func TestConfirmAndAskLine(t *testing.T) {
 		wantErr error
 	}{
 		{"y", true, nil}, {"Y", true, nil}, {"1", true, nil}, {"\r", true, nil}, {"\x1b[B\r", false, nil},
-		{"n", false, nil}, {"2", false, nil}, {"\x1b", false, nil}, {"\x04", false, nil},
-		{"\x03", false, ui.ErrInputInterrupted},
+		{"n", false, nil}, {"2", false, nil}, {"\x1b", false, nil},
+		{"\x03", false, ui.ErrInputInterrupted}, {"\x04", false, ui.ErrInputInterrupted},
 	} {
 		p, out := newPicker(tc.input, newFakeTTY(80, 24))
 		got, err := p.Confirm(context.Background(), "remove gpt-5 from your models?")

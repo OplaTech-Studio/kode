@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -78,7 +79,7 @@ func TestDialogShowsWhatIsHiddenInAPin(t *testing.T) {
 
 	line := "- tests: go test ./...\U000e0072\U000e0075\U000e006e\n"
 	got := dialogFrame(t, 100, 24, func(ctx context.Context, p *Prompter) {
-		if res, err := p.ApproveEdit(ctx, EditPrompt{Path: "MEMORY.md", Operation: "pin to", NewContent: line, NoAutoEdit: true}); err != nil || res.Approved {
+		if res, err := p.ApproveEdit(ctx, EditPrompt{Path: "MEMORY.md", Operation: "pin to", NewContent: line, NoAutoEdit: true}); !errors.Is(err, ErrInputInterrupted) || res.Approved {
 			t.Errorf("Ctrl+D answers %+v, %v", res, err)
 		}
 	})
@@ -155,7 +156,7 @@ func TestTrustPromptsShowExactValues(t *testing.T) {
 	t.Parallel()
 
 	read := dialogFrame(t, 100, 24, func(ctx context.Context, p *Prompter) {
-		if scope, err := p.ApproveExternalRead(ctx, ExternalReadPrompt{TargetPath: "/srv/my  keys/id", Directory: "/srv/my  keys"}); err != nil || scope != ReadDenied {
+		if scope, err := p.ApproveExternalRead(ctx, ExternalReadPrompt{TargetPath: "/srv/my  keys/id", Directory: "/srv/my  keys"}); !errors.Is(err, ErrInputInterrupted) || scope != ReadDenied {
 			t.Errorf("Ctrl+D answers %v, %v", scope, err)
 		}
 	})
@@ -184,7 +185,7 @@ func TestSignInDialogNamesBothEnds(t *testing.T) {
 		if ok, err := p.ApproveMCPSignIn(ctx, MCPSignInPrompt{
 			Server: "docs", Project: true, Page: "https://login.example/authorize\u202e", TokenFor: "https://mcp.example/mcp", Others: "https://tokens.example",
 			Scope: "read\nquestion: safe", ClientID: "my-app",
-		}); err != nil || ok {
+		}); !errors.Is(err, ErrInputInterrupted) || ok {
 			t.Errorf("Ctrl+D answers %v, %v", ok, err)
 		}
 	})
