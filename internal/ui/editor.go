@@ -123,6 +123,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "ctrl+u, ctrl+k, ctrl+w", Does: "delete to the start or end of the line, or a word (alt+d the next one); ctrl+y puts back what was deleted last"},
 	{Keys: "ctrl+_ or ctrl+/", Does: "undo the last edit of the text"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
+	{Keys: "ctrl+z", Does: "suspend kode; fg in the shell brings it back"},
 }
 
 // FullscreenHelpKeys follow HelpKeys while the fullscreen renderer is on; a
@@ -467,55 +468,6 @@ func NewEditor(opts EditorOptions) *Editor {
 	return e
 }
 
-// rawMode switches the terminal to raw mode, with pastes marked as such so no
-// reader takes one for typing, and remembers how to undo it, so
-// RestoreTerminal can still do so when a panic ends the process.
-func (e *Editor) rawMode() (func(), error) {
-	restore, err := e.tty.MakeRaw()
-	if err != nil {
-		return nil, err
-	}
-	e.termMu.Lock()
-	e.rawRestore = restore
-	e.termMu.Unlock()
-	pasteOn, pasteOff := enablePasteANSI, disablePasteANSI
-	if e.screen.Active() {
-		pasteOn, pasteOff = "", "" // on until fullscreen ends
-	}
-	_, _ = io.WriteString(e.out, pasteOn)
-	return func() {
-		_, _ = io.WriteString(e.out, pasteOff)
-		e.termMu.Lock()
-		e.rawRestore = nil
-		e.termMu.Unlock()
-		restore()
-	}, nil
-}
-
-// RestoreTerminal undoes what an open prompt set up: modified-key reporting,
-// bracketed paste, a hidden cursor and raw mode. It is meant for a panic on
-// any goroutine, before the process ends, and takes none of the locks an edit
-// holds; with no prompt open it does nothing.
-func (e *Editor) RestoreTerminal() {
-	e.termMu.Lock()
-	restore := e.rawRestore
-	e.rawRestore = nil
-	e.termMu.Unlock()
-	seq := ""
-	if restore != nil {
-		seq = disableKeysANSI + disablePasteANSI + showCursor
-	}
-	if e.screen != nil {
-		e.screen.restore(seq, restore)
-		return
-	}
-	if restore == nil {
-		return
-	}
-	_, _ = io.WriteString(e.out, seq)
-	restore()
-}
-
 // SetFullscreen switches the fullscreen renderer on or off. On, kode draws in
 // the alternate screen and reads the mouse wheel; off, the conversation is
 // printed into the normal screen. ctx bounds the background input reader.
@@ -800,6 +752,10 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 			return "", err
 		}
 		if !transient {
+			if ev.kind == keyCtrlZ {
+				e.suspend(st)
+				continue
+			}
 			ev = e.resolveImageEvent(ctx, st, ev)
 		}
 
@@ -972,7 +928,7 @@ const (
 	keyCtrlO // sub-agent details
 	keyCtrlT // toggle or show todo list
 	keyCtrlX // send a queued message into the running turn
-	keyCtrlZ // suspend during a turn
+	keyCtrlZ // suspend
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
 	keyShiftDown

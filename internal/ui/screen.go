@@ -690,7 +690,7 @@ func (s *Screen) suspend() {
 	if sv, ok := s.tty.(stateSaver); ok {
 		back, _ = sv.SaveState()
 	}
-	_, _ = io.WriteString(s.out, s.hoverOffLocked()+leaveAltScreen)
+	_, _ = io.WriteString(s.out, s.hoverOffLocked()+disableKeysANSI+leaveAltScreen)
 	if f := s.restoreIO.Load(); f != nil {
 		(*f)()
 	}
