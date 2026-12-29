@@ -69,7 +69,7 @@ func ProviderUsers(models ModelsConfig, name string) (roles, choices []string) {
 	for _, r := range []struct {
 		role string
 		spec ModelSpec
-	}{{"main", models.Main}, {"fast", models.Fast}, {"compact", models.Compact}, {"embedding", models.Embedding}} {
+	}{{"main", models.Main}, {"strong", models.Strong}, {"fast", models.Fast}, {"compact", models.Compact}, {"embedding", models.Embedding}} {
 		if uses(r.spec) {
 			roles = append(roles, r.role)
 		}

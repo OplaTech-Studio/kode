@@ -333,6 +333,19 @@ func TestSlashModelPickThenLevelThenScope(t *testing.T) {
 	}
 }
 
+// A model that a tier works with stays on the list, and so does what its provider is for.
+func TestTheStrongModelIsNotRemovedUnnoticed(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 0}, {idx: 1, key: 'd'}}})
+	env.run(t, "/model") // the list stays open, with what came of a key in its title
+	if want := "gpt-5 is the strong model; make another one strong before removing it"; !strings.HasSuffix(env.dlg.titles[3], want) || len(env.dlg.questions) != 0 {
+		t.Errorf("after d the title is %q, want %q", env.dlg.titles[3], want)
+	}
+	if roles, _ := config.ProviderUsers(env.saved(t), "default"); !slices.Contains(roles, "strong") {
+		t.Errorf("its provider is used by %q only", roles)
+	}
+}
+
 func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 	t.Parallel()
 

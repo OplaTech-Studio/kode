@@ -288,12 +288,17 @@ func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
 	return note, nil
 }
 
-// removeModel drops m from models.choices after a yes. The model in use and
-// a models.main that is not also a choice cannot be removed.
+// removeModel drops m from models.choices after a yes. The model in use, that of
+// another tier and a models.main that is not also a choice cannot be removed.
 func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m config.ModelSpec) (string, error) {
 	safe := ui.TermSafe(m.Model)
 	if m.Same(snap.Main) {
 		return safe + " is the model in use; switch to another model before removing it", nil
+	}
+	for tier, spec := range map[string]config.ModelSpec{llm.TierStrong: snap.Strong, llm.TierFast: snap.Fast} {
+		if spec.Model != "" && m.Same(spec) {
+			return safe + " is the " + tier + " model; make another one " + tier + " before removing it", nil
+		}
 	}
 	if !snap.Offers(m) {
 		return safe + " is models.main in your config; make another model the default before removing it", nil

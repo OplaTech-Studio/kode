@@ -66,7 +66,7 @@ func (r *Router) providerUsage(name string) string {
 	roles, choices := config.ProviderUsers(r.opts.Models.ModelsSnapshot(), name)
 	savedRoles, savedChoices := config.ProviderUsers(r.opts.Config.Models, name)
 	all := append(roles, savedRoles...)
-	roles = slices.DeleteFunc([]string{"main", "fast", "compact", "embedding"}, func(r string) bool { return !slices.Contains(all, r) })
+	roles = slices.DeleteFunc([]string{"main", "strong", "fast", "compact", "embedding"}, func(r string) bool { return !slices.Contains(all, r) })
 	for _, c := range savedChoices {
 		if !slices.ContainsFunc(choices, func(x string) bool { return strings.EqualFold(x, c) }) {
 			choices = append(choices, c)
