@@ -294,7 +294,7 @@ func (e *Editor) stopsWork() bool {
 
 func stopsWork(message string) bool {
 	message = strings.TrimSpace(message)
-	return message == "/"+GoalCommand+" stop" || message == "/loop stop"
+	return message == "/"+GoalCommand+" stop" || message == "/loop stop" || message == "/swarm stop"
 }
 
 func (e *Editor) draftText() string {

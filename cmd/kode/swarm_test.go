@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -230,6 +231,33 @@ func TestAMemberMayChangeWhatItWasGivenLater(t *testing.T) {
 	if refused("draw.go") != "" || refused("b/x.go") == "" || h.refusedTo("b")("draw.go") == "" {
 		t.Error("a was given draw.go, and only a")
 	}
+}
+
+// The lead may be at a turn that takes for ever: the user need not wait for its end to stop
+// what the team spends.
+func TestATeamIsStoppedAtOnceDuringATurnOfItsLead(t *testing.T) {
+	t.Parallel()
+	hold := make(chan struct{})
+	r := newSwarmRig(t, "fullscreen", func(who, last string) (calls, text string) {
+		if who == "lead" && strings.Contains(last, "think for long") || who != "lead" && taskOf(last) == 0 {
+			<-hold
+		}
+		if id := taskOf(last); who != "lead" && id > 0 {
+			return toolCallJSON(0, "task_list", map[string]any{}), ""
+		}
+		return "", ""
+	})
+	t.Cleanup(func() { close(hold) }) // before the server waits for its answers
+	interrupt := make(chan os.Signal, 1)
+	send, out, end := openSession(t, cliOptions{CWD: r.dir, HomeDir: r.home, InterruptCh: interrupt, Interrupt: func() { interrupt <- os.Interrupt }})
+	send("/swarm look at this\r")
+	r.model.wait(t, "one", 2)
+	n := len(r.model.wait(t, "lead", 2))
+	send("think for long\r")
+	r.model.wait(t, "lead", n+1)
+	send("/swarm stop\r")
+	waitForPlain(t, out, "the team has ended")
+	end()
 }
 
 func TestTheUserPausesTheTeamAndResumeGoesOn(t *testing.T) {

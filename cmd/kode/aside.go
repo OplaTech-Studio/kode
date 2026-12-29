@@ -59,10 +59,32 @@ func (r *repl) stopsWork(line string) bool {
 	return true
 }
 
+// stopsTeam ends the team at once when line is /swarm stop, with the turn of its lead, which
+// may take long and starts new work meanwhile, and reports whether it does.
+func (r *repl) stopsTeam(ctx context.Context, line string) bool {
+	name, args, _ := slash.ParseSlash(line)
+	if name != "swarm" || args != "stop" || r.opts.Interrupt == nil {
+		return false
+	}
+	if crew := r.app.swarm().Crew(); crew == nil || crew.Ended() {
+		return false
+	}
+	r.opts.Interrupt()
+	go func() {
+		defer crash.Recover()
+		res, err := r.app.swarm().command(ctx, args)
+		if err != nil {
+			res.Output = oneLine(scrubSecretsOnly(err.Error()))
+		}
+		r.activity.Answer(line, res.Output)
+	}()
+	return true
+}
+
 // answerBeside runs line, typed while a turn is running, at once if that is
 // possible, and reports whether it is.
 func (r *repl) answerBeside(ctx context.Context, line string) bool {
-	if r.stopsWork(line) {
+	if r.stopsWork(line) || r.stopsTeam(ctx, line) {
 		return true
 	}
 	if !slash.NeedNotWait(line) {
