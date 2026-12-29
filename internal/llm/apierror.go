@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strings"
@@ -68,10 +69,13 @@ func NewAPIError(status *httpclient.StatusError, model string) *APIError {
 // ParseAPIErrorBody returns the message of an OpenAI-style error body
 // ({"error":{"message","type","param","code"}}, {"error":"..."},
 // {"message":...} or {"detail":...}) on one line and capped, plus its param
-// and code. A body that is not such JSON comes back trimmed and capped as
-// the message.
+// and code. Of a web page, which a gateway puts in the place of an answer, the words
+// are the message. Any other body comes back trimmed and capped.
 func ParseAPIErrorBody(body string) (message, param, code string) {
 	body = strings.TrimSpace(body)
+	if webPage.MatchString(body) {
+		return capMessage(pageText(body)), "", ""
+	}
 	var list []json.RawMessage // Google may answer a streaming call with a list of one error
 	if json.Unmarshal([]byte(body), &list) == nil && len(list) == 1 {
 		body = string(list[0])
@@ -102,6 +106,22 @@ func ParseAPIErrorBody(body string) (message, param, code string) {
 		message = body
 	}
 	return capMessage(message), jsonText(nested.Param), jsonText(nested.Code)
+}
+
+var (
+	webPage   = regexp.MustCompile(`(?i)^<(?:!doctype html|html)\b`)
+	pageTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	markup    = regexp.MustCompile(`(?is)<(?:script|style)\b.*?</(?:script|style)>|<[^>]*>`)
+	leadCode  = regexp.MustCompile(`^\s*[1-5]\d\d\b[\s:|-]*`)
+)
+
+// pageText is the title of a web page, or all of its text when it has none, without the
+// status that mostly stands before the words.
+func pageText(page string) string {
+	if title := pageTitle.FindStringSubmatch(page); title != nil {
+		page = title[1]
+	}
+	return leadCode.ReplaceAllString(html.UnescapeString(markup.ReplaceAllString(page, " ")), "")
 }
 
 // jsonText renders a JSON string as its text and a number as its digits;

@@ -76,15 +76,16 @@ func TestFormatErrorRewritesOnlyTransportFailures(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{
 			`Post "http://127.0.0.1:18777/v1/chat/completions": dial tcp 127.0.0.1:18777: connect: connection refused`,
-			"cannot reach 127.0.0.1:18777 (connection refused); check base_url or the server",
+			"cannot reach 127.0.0.1:18777 (connection refused)",
 		},
 		{
 			`llm: Post "https://user:secret@api.example.invalid/v1/chat/completions": dial tcp: lookup api.example.invalid: no such host`,
-			"cannot reach api.example.invalid (no such host); check base_url or the server",
+			"cannot reach api.example.invalid (no such host)",
 		},
-		{"unexpected EOF", "stream ended unexpectedly before completion (retry or check provider connection)"},
-		{`Post "http://h/v1": unexpected EOF`, "stream ended unexpectedly before completion (retry or check provider connection)"},
-		{"read stream: unexpected EOF", "stream ended unexpectedly before completion (retry or check provider connection)"},
+		{"unexpected EOF", "the connection broke before the answer was complete"},
+		{`Post "http://h/v1": unexpected EOF`, "the connection broke before the answer was complete"},
+		{"read stream: unexpected EOF", "the connection broke before the answer was complete"},
+		{"read tcp 127.0.0.1:5->127.0.0.1:6: read: connection reset by peer", "the connection broke before the answer was complete"},
 		{"parse .kode.yaml: yaml: unexpected EOF", "parse .kode.yaml: yaml: unexpected EOF"},
 		{"tool said unexpected EOF happened in the parser", "tool said unexpected EOF happened in the parser"},
 		{`Post "http://h/v1": context canceled`, `Post "http://h/v1": context canceled`},

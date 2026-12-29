@@ -15,11 +15,11 @@ import (
 
 // Sentinel errors returned by streaming LLM clients.
 var (
-	ErrStreamIdleTimeout = errors.New("llm stream exceeded idle timeout without receiving data")
+	ErrStreamIdleTimeout = errors.New("the provider sent nothing more for too long")
 	// ErrSilent ends a request whose provider has sent nothing at all for so long
 	// that the model which takes over from it is the better choice.
 	ErrSilent                   = errors.New("the provider does not answer")
-	ErrInvalidStreamContentType = errors.New("llm stream response must have Content-Type")
+	ErrInvalidStreamContentType = errors.New("the answer is not that of a model: its Content-Type must be")
 	// ErrGarbled is an answer that cannot be read. The next one mostly can.
 	ErrGarbled = errors.New("the answer is garbled")
 )

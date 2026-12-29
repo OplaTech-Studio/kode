@@ -555,7 +555,7 @@ func FormatError(msg string) string {
 		return friendly
 	}
 	if isTransportEOF(trimmed) {
-		return "stream ended unexpectedly before completion (retry or check provider connection)"
+		return "the connection broke before the answer was complete"
 	}
 	return trimmed
 }
@@ -598,12 +598,16 @@ func unreachableServer(msg string) (string, bool) {
 	if u, err := url.Parse(m[1]); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	return fmt.Sprintf("cannot reach %s (%s); check base_url or the server", host, reason), true
+	return fmt.Sprintf("cannot reach %s (%s)", host, reason), true
 }
 
 // isTransportEOF reports an "unexpected EOF" from the HTTP connection or the
-// event stream, not one from parsing some file.
+// event stream, not one from parsing some file, or a connection that was reset while
+// it was read.
 func isTransportEOF(msg string) bool {
+	if strings.HasPrefix(msg, "read tcp ") && strings.HasSuffix(msg, "connection reset by peer") {
+		return true
+	}
 	if !strings.HasSuffix(msg, "unexpected EOF") {
 		return false
 	}

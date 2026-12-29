@@ -42,7 +42,7 @@ func TestREPLShowsARetiredModelErrorOnOneLineWithAModelHint(t *testing.T) {
 	got := strings.Join(strings.Fields(out.String()), " ")
 	for _, want := range []string{
 		"✗ API 410: Muse Spark 1.2 Contributor is retired and is no longer available. Use meta/muse-spark-1.2 instead. the model",
-		`the model "test-main" is not available — pick another with /model or set models.main.model in ~/.kode/config.yaml`,
+		`the model "test-main" is not available — pick another with /model`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)

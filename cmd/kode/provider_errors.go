@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -18,28 +23,52 @@ const statusOverloaded = 529
 // busyStatuses are the answers of a provider that may take the request later.
 var busyStatuses = []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, statusOverloaded}
 
-// modelErrorHint says what to do when the key is refused, when the account has no
-// credit, or when the provider rejected the model itself (unknown or retired), and is "" for every
-// other error.
+// laterOrAnother is what helps against a fault that is not the user's.
+const laterOrAnother = "try again in a while, or pick another model with /model, where b sets a backup that takes over by itself"
+
+// modelErrorHint says what the user can do about an answer that did not come: the
+// provider refused, had a fault or could not be reached, or the answer broke off. It
+// is "" for every other error.
 func modelErrorHint(err error) string {
 	apiErr, ok := errors.AsType[*llm.APIError](err)
-	if ok && apiErr.StatusCode == http.StatusPaymentRequired {
+	switch {
+	case !ok:
+		return connectionHint(err)
+	case apiErr.StatusCode == http.StatusPaymentRequired:
 		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
-	}
-	if ok && apiErr.StatusCode == http.StatusUnauthorized {
+	case apiErr.StatusCode == http.StatusUnauthorized:
 		return "the provider refused the key — set it with /provider"
-	}
-	if ok && slices.Contains(busyStatuses, apiErr.StatusCode) {
-		return "the provider could not take the request — try again in a while, or pick another model with /model, where b sets a backup that takes over by itself"
-	}
-	if !ok || !apiErr.ModelUnavailable {
+	case slices.Contains(busyStatuses, apiErr.StatusCode):
+		return "the provider could not take the request — " + laterOrAnother
+	case apiErr.StatusCode >= http.StatusInternalServerError:
+		return "the fault is at the provider, not in your message — " + laterOrAnother
+	case !apiErr.ModelUnavailable:
 		return ""
 	}
 	name := "the model"
 	if apiErr.Model != "" {
 		name = `the model "` + apiErr.Model + `"`
 	}
-	return name + " is not available — pick another with /model or set models.main.model in ~/.kode/config.yaml"
+	return name + " is not available — pick another with /model"
+}
+
+// connectionHint is modelErrorHint for a request without an answer of the provider.
+func connectionHint(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return ""
+	}
+	request, sent := errors.AsType[*url.Error](err)
+	switch {
+	case errors.Is(err, llm.ErrInvalidStreamContentType):
+		return "is this the address of a model provider? — /provider shows and changes it"
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, llm.ErrStreamIdleTimeout):
+		return "send your message again (↑ brings it back) — if it goes on, check your network, or pick another model with /model"
+	case sent && config.IsLoopbackURL(request.URL):
+		return "nothing answers there on this machine — start the model server (for Ollama: ollama serve), or change the address with /provider"
+	case sent:
+		return "check your network, and the address of the provider with /provider"
+	}
+	return ""
 }
 
 // The user hears what else to do after so many tries, or when the next one is long off.

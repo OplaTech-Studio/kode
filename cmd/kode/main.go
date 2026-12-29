@@ -77,7 +77,7 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 		defer stop()
 
 		if err := run(ctx, opts, stdin, stdout, stderr); err != nil {
-			_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
+			_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(ui.FormatError(err.Error()))))
 			if hint := modelErrorHint(err); hint != "" {
 				_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(hint)))
 			}

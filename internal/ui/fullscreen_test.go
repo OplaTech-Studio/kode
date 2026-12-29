@@ -485,7 +485,7 @@ func TestLongErrorsAndNoticesWrapWithAHangingIndent(t *testing.T) {
 			}
 			joined := strings.Join(strings.Fields(text), " ")
 			for _, want := range []string{
-				"✗ cannot reach very-long-gateway-name-for-wrapping-123456.apps.cloud.example.com (i/o timeout); check base_url or the server",
+				"✗ cannot reach very-long-gateway-name-for-wrapping-123456.apps.cloud.example.com (i/o timeout)",
 				notice + " " + notice,
 			} {
 				// A word wider than a row is split, so compare without spaces too.
