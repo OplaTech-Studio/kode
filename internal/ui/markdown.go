@@ -697,7 +697,7 @@ func canStillOpen(t string, i int) bool {
 		_, after, closed := strings.Cut(t[i:], "]")
 		return !closed || strings.HasPrefix(after, "(") && !strings.Contains(after, ")")
 	case '*':
-		return starCanOpen(t, i, 1)
+		return starCanOpen(t, i, 1) || strings.HasPrefix(t[i:], "**") && starCanOpen(t, i, 2)
 	case '_':
 		return underscoreCanOpen(t, i, 1)
 	}
@@ -1249,6 +1249,9 @@ func starCanOpen(s string, i, n int) bool {
 		}
 	}
 	next, _ := utf8.DecodeRuneInString(s[i+n:])
+	if n > 1 { // **/model**, **.env** and **+5%**, but no glob such as **/*.go: nothing ends it
+		return next != '*' && !unicode.IsSpace(next)
+	}
 	return isWordRune(next) || strings.ContainsRune("`[(\"'$", next)
 }
 
@@ -1451,6 +1454,11 @@ func splitTableRow(line string) []string {
 			}
 			cur.WriteString(strings.ReplaceAll(trimmed[i:i+ticks], `\|`, "|"))
 			i += ticks - 1
+			continue
+		}
+		if formula, n, ok := mathSpan(trimmed[i:]); ok && strings.Contains(formula, "|") { // |x| is an absolute value
+			cur.WriteString(trimmed[i : i+n])
+			i += n - 1
 			continue
 		}
 		if trimmed[i] == '|' {

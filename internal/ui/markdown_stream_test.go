@@ -131,6 +131,24 @@ func TestMarkdownEmphasisNeedsFlankingDelimiters(t *testing.T) {
 	}
 }
 
+// Strong text may begin with a sign; a glob has two stars too, but nothing ends it.
+func TestStrongTextMayBeginWithASign(t *testing.T) {
+	t.Parallel()
+
+	const text = "Type **/model** or edit **.env**, **+5%** and **~57%** of **<50ms**; match **/*.go and **/*.js, 2 ** 3."
+	for _, chunk := range []int{0, 1, 7} {
+		out := renderMD(text, false, 200, chunk)
+		for _, want := range []string{"/model", ".env", "+5%", "~57%", "<50ms"} {
+			if !strings.Contains(out, "\x1b[1m"+want+"\x1b[0m") {
+				t.Errorf("in pieces of %d %q is not strong: %q", chunk, want, out)
+			}
+		}
+		if !strings.Contains(out, "match **/*.go and **/*.js, 2 ** 3.") {
+			t.Errorf("in pieces of %d a glob changed: %q", chunk, out)
+		}
+	}
+}
+
 func TestMarkdownWideTableFallsBackToPlainRows(t *testing.T) {
 	t.Parallel()
 

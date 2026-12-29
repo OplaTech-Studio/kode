@@ -24,10 +24,13 @@ var (
 	mathWord    = textutil.Lazily(`[\pL]{3,}`)
 	// shellName is a variable, as in $HOME/bin/$NAME. An equation may begin with such a
 	// name: $SSE = 2$.
-	shellName = textutil.Lazily(`^[A-Z_][A-Z0-9_]{2,}\s*[^\sA-Z0-9_=^\\]`)
+	// The second letter tells $X_1, \dots$ from it.
+	shellName = textutil.Lazily(`^[A-Z_][A-Z0-9][A-Z0-9_]+\s*[^\sA-Z0-9_=^\\{]`)
 	// plainWord is a word of a text, and no name of a command such as \approx.
 	plainWord = textutil.Lazily(`(?:^|[^\\\pL])\pL{2,}[\s.,;:)]`)
 	mathName  = textutil.Lazily(`^\pL+\d*$`)
+	// mathBare is a formula without a sign that only formulas have: (f(t), g(t)), a - b'.
+	mathBare = textutil.Lazily(`^\(.*\)$|^[\pL\d]+'?\s*[-*/]\s*[\pL\d]+'?$`)
 	// mathInBlanks tells a formula written as $ x^2 $ from two prices or two commands.
 	mathInBlanks = textutil.Lazily(`\\[A-Za-z]|\^`)
 )
@@ -74,7 +77,7 @@ func looksLikeMath(s string) bool {
 	if shellName.Get().MatchString(s) {
 		return false
 	}
-	return strings.Contains(s, `\`) || mathName.Get().MatchString(s) || !mathWord.Get().MatchString(s) || mathMarksIn.Get().MatchString(s) && !strings.Contains(s, " and ")
+	return strings.Contains(s, `\`) || mathBare.Get().MatchString(s) || mathName.Get().MatchString(s) || !mathWord.Get().MatchString(s) || mathMarksIn.Get().MatchString(s) && !strings.Contains(s, " and ")
 }
 
 // mathMayOpen reports whether a formula may begin at the dollar sign in front of s and end

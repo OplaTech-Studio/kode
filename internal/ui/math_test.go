@@ -174,7 +174,11 @@ func TestFormulasInAnAnswer(t *testing.T) {
 		`giảm $MSE$ thì $loss$ giảm, $HOME$PATH thì không`:         "giảm MSE thì loss giảm, $HOME$PATH thì không",
 		"| a | $ \\text{softmax}(QK^\\top)\\,V $ | $ x^2 $ |\n|---|---|---|\n| 1 | 2 | 3 |": "softmax(QKᵀ) V │ x²",
 		`tức là $ \max(0, xW_1) $ và giá $ 5 hay $ 6, chạy $ ls ~ rồi $ pwd`:                "tức là max(0, xW₁) và giá $ 5 hay $ 6, chạy $ ls ~ rồi $ pwd",
-		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`:                                  "Loss = 3, η lớn thì ‖w‖ nổ",
+		`Cho $X_1,\dots,X_n$ i.i.d. và $PE_{pos+k}$ của $PE_{pos}$`:                         "Cho X₁, …, Xₙ i.i.d. và PEₚₒₛ₊ₖ của PEₚₒₛ",
+		`cặp $(FPR(t), TPR(t))$ và $pos - pos'$; $(ls) và $(pwd)`:                           "cặp (FPR(t), TPR(t)) và pos − pos′; $(ls) và $(pwd)",
+		"| a | $|1-2x|$ và $\\|w\\|$ |\n|---|---|\n| $5 | $6 |":                             "|1 − 2x| và ‖w‖",
+		"|a|b|\n|-|-|\n|$5|$6|":                            "$5  │ $6",
+		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`: "Loss = 3, η lớn thì ‖w‖ nổ",
 	} {
 		if got := show(in, 80); !strings.Contains(got, want) {
 			t.Errorf("%s\n got %q\nwant %q", in, got, want)
