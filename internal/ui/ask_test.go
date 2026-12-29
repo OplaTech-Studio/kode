@@ -342,7 +342,7 @@ func TestAskUserDrawsCaretAtEditPosition(t *testing.T) {
 		if _, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{question}}); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "3. a_bc") {
+		if !strings.Contains(out.String(), "3. Type something else: a_bc") {
 			t.Fatalf("caret not drawn before the second character:\n%q", out.String())
 		}
 	})
@@ -701,9 +701,9 @@ func checkAskFieldCut(t *testing.T, out string) {
 		suffix   string
 		contains string
 	}{
-		{17, "  › 3. …", "_c", ""},    // typed at the end of a long text
-		{18, "  › 3. _z", "z…", ""},   // Home
-		{19, "  › 3. …z", "c_", "…z"}, // End
+		{17, "  › 3. Type something else: …", "_c", ""},    // typed at the end of a long text
+		{18, "  › 3. Type something else: _z", "z…", ""},   // Home
+		{19, "  › 3. Type something else: …z", "c_", "…z"}, // End
 	} {
 		if w.n >= len(frames) {
 			t.Fatalf("only %d frames, want frame %d", len(frames), w.n)
@@ -739,7 +739,7 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 	t.Run("the caret and the edits are what the answer finally holds", func(t *testing.T) {
 		t.Parallel()
 		// Down Down to "Type something else", Space opens the field, a first
-		// Enter on the empty field stays, the second opens it again. Then "abc"
+		// Enter on the empty field stays, and so does the second. Then "abc"
 		// is edited by Left, Right, Home, Right, Delete, End, Left, Ctrl+U, "b",
 		// Backspace, a text too long for the field, Home, End, Ctrl+U, "xd", and
 		// Up and Down that the field must ignore.
@@ -758,24 +758,24 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 		}
 
 		checkAskSteps(t, out.String(), []askStep{
-			{3, "› 3. _"},                   // Space opened the empty field
-			{4, "› 3. Type something else"}, // Enter on the empty field answered nothing
-			{6, "› 3. abc_"},                // typed
-			{7, "› 3. ab_c"},                // Left
-			{8, "› 3. abc_"},                // Right
-			{9, "› 3. _abc"},                // Home
-			{10, "› 3. a_bc"},               // Right
-			{11, "› 3. a_c"},                // Delete took the b
-			{12, "› 3. ac_"},                // End
-			{13, "› 3. a_c"},                // Left
-			{14, "› 3. _c"},                 // Ctrl+U took the a, kept the c
-			{15, "› 3. b_c"},                // typed before the caret
-			{16, "› 3. _c"},                 // Backspace took the b
-			{17, "› 3. …zzzz"},              // the text is wider than the field
-			{18, "› 3. _zzzz"},              // Home: the caret at its start
-			{19, "› 3. …zzzz"},              // End: the caret at its end
-			{20, "› 3. _"},                  // Ctrl+U cleared it
-			{21, "› 3. xd_"},                // typed again
+			{3, "› 3. Type something else: _"},      // Space opened the empty field
+			{4, "› 3. Type something else: _"},      // Enter on the empty field answered nothing
+			{6, "› 3. Type something else: abc_"},   // typed
+			{7, "› 3. Type something else: ab_c"},   // Left
+			{8, "› 3. Type something else: abc_"},   // Right
+			{9, "› 3. Type something else: _abc"},   // Home
+			{10, "› 3. Type something else: a_bc"},  // Right
+			{11, "› 3. Type something else: a_c"},   // Delete took the b
+			{12, "› 3. Type something else: ac_"},   // End
+			{13, "› 3. Type something else: a_c"},   // Left
+			{14, "› 3. Type something else: _c"},    // Ctrl+U took the a, kept the c
+			{15, "› 3. Type something else: b_c"},   // typed before the caret
+			{16, "› 3. Type something else: _c"},    // Backspace took the b
+			{17, "› 3. Type something else: …zzzz"}, // the text is wider than the field
+			{18, "› 3. Type something else: _zzzz"}, // Home: the caret at its start
+			{19, "› 3. Type something else: …zzzz"}, // End: the caret at its end
+			{20, "› 3. Type something else: _"},     // Ctrl+U cleared it
+			{21, "› 3. Type something else: xd_"},   // typed again
 		})
 		checkAskFieldCut(t, out.String())
 		checkAskFramesUnchanged(t, out.String(), 22, 23, 21)

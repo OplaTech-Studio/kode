@@ -406,11 +406,11 @@ func (s *askSession) handleTypingEvent(ev inputEvent) (bool, AskResult, error) {
 		return false, AskResult{}, nil
 
 	case keyEnter:
-		s.typing = false
-		typed := strings.TrimSpace(tab.custom.String())
-		if typed == "" {
+		if strings.TrimSpace(tab.custom.String()) == "" {
+			s.notice = "there is no answer yet: type one, or press esc for the list"
 			return false, AskResult{}, nil
 		}
+		s.typing = false
 		if !tab.q.MultiSelect {
 			clear(tab.chosen)
 		}
@@ -671,6 +671,9 @@ func (s *askSession) renderCustomRow(cols int) string {
 	switch {
 	case s.typing:
 		prefix := "› " + customNum + " "
+		if cols >= 2*len(customOptionLabel+prefix) {
+			prefix += customOptionLabel + ": "
+		}
 		w := cols - 1 - 2 - uniseg.StringWidth(prefix)
 		return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles)
 	case selected && typed != "":
