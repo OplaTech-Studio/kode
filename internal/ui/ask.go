@@ -509,6 +509,11 @@ func (s *askSession) redraw() {
 		body = s.renderSubmitBody(cols)
 	} else {
 		body = s.renderQuestionBody(cols, maxBody)
+		if termRows > 0 && termRows < roomyRows { // an answer is worth more than the line above them
+			if more := s.renderQuestionBody(cols, maxBody+1); len(more) > len(body) {
+				head, body = head[1:], more
+			}
+		}
 	}
 	lines := append(append(head, body...), foot...)
 	s.frame.draw(lines, cols)

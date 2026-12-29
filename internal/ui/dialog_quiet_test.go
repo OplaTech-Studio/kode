@@ -16,7 +16,12 @@ const testQuiet = time.Second
 // function moves its clock, however slow the machine is.
 func quietRig(t *testing.T) (*fullscreenRig, func(time.Duration)) {
 	t.Helper()
-	r := newFullscreenRig(t, 80, 24)
+	return quietRigOf(t, 80, 24)
+}
+
+func quietRigOf(t *testing.T, cols, rows int) (*fullscreenRig, func(time.Duration)) {
+	t.Helper()
+	r := newFullscreenRig(t, cols, rows)
 	var clock atomic.Int64
 	r.ed.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	r.ed.dialogQuiet = testQuiet
@@ -383,6 +388,30 @@ func TestAMessageTypedWhileAQuestionIsOpenStaysInTheBox(t *testing.T) {
 			})
 		}
 	}
+}
+
+// In the smallest window all the answers stay in view while a message waits below them.
+func TestAMessageThatWaitsHidesNoAnswer(t *testing.T) {
+	t.Parallel()
+	r, _ := quietRigOf(t, 30, 10)
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "a word")
+	r.waitScreen(t, "the message", shows("> a word"))
+	go func() {
+		_, _ = r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{
+			Header: "File", Question: "Where shall the file go?",
+			Options: []AskOption{{Label: "Project"}, {Label: "Downloads"}, {Label: "Desktop"}},
+		}}})
+	}()
+	r.waitScreen(t, "all of the question", func(rows []string) bool {
+		screen := strings.Join(rows, "\n")
+		for _, part := range []string{"Where shall", "1. Project", "2. Downloads", "3. Desktop", "4. Type something", "your message waits", "esc to cancel"} {
+			if !strings.Contains(screen, part) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // typeOverAQuestion types a message over the question that open shows, which goes on
