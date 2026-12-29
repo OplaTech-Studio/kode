@@ -87,7 +87,7 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 	case crew.Paused():
 		b.Notice = "the team waits: /swarm resume lets it go on"
 	case crew.Ended():
-		b.Notice = "the team has ended"
+		b.Notice, b.Over = "the team has ended", true
 	}
 	return b, nil
 }

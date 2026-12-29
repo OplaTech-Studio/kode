@@ -144,6 +144,8 @@ func (f boardFrame) leadLine(width int) string {
 			at += " · the tasks are done, its answer comes next"
 		}
 		return tint(ellipsize(at, width))
+	case f.data.Lead != "" && f.data.Over:
+		return f.st.Dim(ellipsize(name+" · waits for you", width))
 	case f.data.Lead != "":
 		return f.st.Dim(ellipsize(name+" · waits for mail from the team, and for you", width))
 	}
@@ -470,14 +472,14 @@ func (f boardFrame) team(room int) []string {
 			working++
 		}
 	}
-	ended := ""
-	if n := len(f.data.Team) - len(members); n > 0 {
+	ended, at := "", fmt.Sprintf("%d of %d at work", working, len(members))
+	if n := len(slices.DeleteFunc(slices.Clone(f.data.Team), func(m BoardMember) bool { return m.State != "ended" })); n > 0 {
 		ended = fmt.Sprintf("%d ended", n)
 	}
-	if len(members) == 0 {
-		return f.box(paneTeam, "Team", "nobody at work", ended, nil)
+	if len(members) == 0 || members[0].State == "ended" {
+		at = "nobody at work"
 	}
-	return f.box(paneTeam, "Team", fmt.Sprintf("%d of %d at work", working, len(members)), ended, f.inside().memberRows(members, max(1, room-2)))
+	return f.box(paneTeam, "Team", at, ended, f.inside().memberRows(members, max(1, room-2)))
 }
 
 func (f boardFrame) memberRows(members []BoardMember, room int) []string {

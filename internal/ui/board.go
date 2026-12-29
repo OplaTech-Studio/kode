@@ -40,6 +40,7 @@ type TeamBoard struct {
 	// Lead is the member that is kode itself, whose conversation is the one
 	// under the board. It gets what is typed.
 	Lead string
+	Over bool // the team has ended, so the lead waits for nobody but the user
 
 	Tasks []BoardTask // or, with Stages, milestones and what is under them
 	// Stages are the columns that every milestone goes through.
@@ -276,9 +277,13 @@ func (b *teamBoard) keys(pane boardPane) []string {
 func (t BoardTask) key() string { return t.ID + "\x00" + t.Title }
 
 // members are those that can be told something, or that say why not: who works
-// comes first, and then the others by how they stand.
+// comes first, and then the others by how they stand. Of a team that is over all are
+// there to be looked at.
 func (b *teamBoard) members() []BoardMember {
 	out := slices.DeleteFunc(slices.Clone(b.data.Team), func(m BoardMember) bool { return m.State == "ended" })
+	if len(out) == 0 && b.data.Notice != "" { // and not only between two of them
+		return b.data.Team
+	}
 	slices.SortStableFunc(out, func(x, y BoardMember) int { return cmp.Compare(b.standing(x), b.standing(y)) })
 	return out
 }
@@ -291,14 +296,19 @@ const (
 	hasFailed
 	isBlocked
 	isIdle
+	hasEnded
 )
 
-func (s standing) String() string { return [...]string{"at work", "failed", "blocked", "idle"}[s] }
+func (s standing) String() string {
+	return [...]string{"at work", "failed", "blocked", "idle", "ended"}[s]
+}
 
 func (b *teamBoard) standing(m BoardMember) standing {
 	switch {
 	case m.State == "failed":
 		return hasFailed
+	case m.State == "ended":
+		return hasEnded
 	case m.State != "idle":
 		return atWork
 	case slices.ContainsFunc(b.data.Tasks, func(t BoardTask) bool { return t.Owner == m.Name && t.Group == BoardBlocked }):
