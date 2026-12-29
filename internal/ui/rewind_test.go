@@ -216,15 +216,13 @@ func TestPrompterRewindPickerAndDialogs(t *testing.T) {
 		})
 	}
 
-	t.Run("typeahead keys before rewind dialog appears are discarded", func(t *testing.T) {
+	t.Run("keys typed before the rewind dialog appears do not confirm it", func(t *testing.T) {
 		t.Parallel()
 		tty := newFakeTTY(80, 24)
-		tty.unread.Store(2)
 		p, ed, kb, scr := newScriptedPrompter(tty, step{"Restore workspace files to before this turn?", "n"})
 		ctx := testContext(t)
 
-		// Trailing "y\r" arrives right after ReadLine in the same read chunk before ConfirmRewind opens;
-		// typeahead discard must drop "y\r" AND flush tty.unread so "y" does not confirm the rewind.
+		// The "y\r" at the end arrives in one chunk with the line, before ConfirmRewind opens.
 		kb.keys <- []byte("prompt\ry\r")
 		if line, err := ed.ReadLine(ctx, "> "); err != nil || line != "prompt" {
 			t.Fatalf("ReadLine = %q, %v", line, err)
@@ -237,10 +235,10 @@ func TestPrompterRewindPickerAndDialogs(t *testing.T) {
 			Files:        []ui.RewindFileSummary{{Path: "a.go", Action: "restore", Added: 1, Restorable: true}},
 		})
 		if err != nil || confirmed {
-			t.Fatalf("expected pre-buffered 'y' discarded by typeahead protection, got confirmed=%v err=%v", confirmed, err)
+			t.Fatalf("the y typed before the dialog confirmed it: %v, %v", confirmed, err)
 		}
-		if tty.unread.Load() != 0 || !strings.Contains(scr.String(), "ignored") {
-			t.Fatalf("expected typeahead flush and ignored-keys notice, unread=%d out=%q", tty.unread.Load(), scr.String())
+		if !strings.Contains(scr.String(), "(ignored 2 keys typed too early)") {
+			t.Fatalf("the dialog does not say that it ignored them: %q", scr.String())
 		}
 	})
 }

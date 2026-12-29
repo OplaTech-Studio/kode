@@ -90,13 +90,13 @@ func TestApproveShellIgnoresKeysTypedBeforeThePromptOnARealTTY(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	if _, err := master.WriteString("n\r"); err != nil {
+	if _, err := master.WriteString("\r2\r"); err != nil {
 		t.Fatalf("answer prompt: %v", err)
 	}
 	select {
 	case res := <-done:
 		if res.Approved {
-			t.Fatalf("command approved by an 'n' answer: %+v", res)
+			t.Fatalf("the enter of the message or a refusal approved the command: %+v", res)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("prompt did not take the answer typed after it appeared")

@@ -1057,7 +1057,7 @@ type editSession struct {
 	menuDismissed     bool
 	showKeys          bool // the "?" shortcut list is open
 	search            *historySearch
-	done              bool // submitted or abandoned: draw no status line
+	done, covered     bool // submitted or abandoned: draw no status line; under a question: draw nothing
 	renderedCursorRow int
 	frameRows         int // rows the last redraw occupied
 	lastCols          int // terminal width on previous redraw for ghost-free SIGWINCH

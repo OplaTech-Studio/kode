@@ -135,6 +135,7 @@ type askSession struct {
 }
 
 func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, error) {
+	e.waitForPause(ctx)
 	e.lockInput()
 	defer e.unlockInput()
 
@@ -166,8 +167,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 		frame:    inlineFrame{out: e.out},
 	}
 	s.redraw()
-	e.dialogShownLocked()
-	e.waitForQuiet(true)
+	e.questionShown()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -175,7 +175,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, s.ignoredKeys)
+		ev, readErr := e.readAnswer(e.readInputEvent, s)
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -196,10 +196,17 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 	}
 }
 
-// ignoredKeys counts keys dropped as typed too early, as the question shows.
-func (s *askSession) ignoredKeys(keys int) {
-	s.ignored += keys
-	s.notice = ignoredNote(s.ignored)
+func (s *askSession) ownField() bool { return s.typing }
+
+// takes is for the numbers of the answers and the blank that ticks one.
+func (s *askSession) takes(text string) bool { return onlyDigits(text) }
+
+func (s *askSession) says(string) (key, answer string) { return "", "" }
+
+func (s *askSession) keysWent(early int) {
+	if s.ignored += early; early > 0 {
+		s.notice = ignoredNote(s.ignored)
+	}
 	s.redraw()
 }
 
@@ -262,7 +269,7 @@ func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
 	case keyText:
 		// Quick presses can come as one text. Of several answers each counts; where
 		// one ends the question, a text would answer the next questions too.
-		if s.isSubmitTab() || !s.tabs[s.activeTab].q.MultiSelect || strings.Trim(ev.text, "123456789 ") != "" {
+		if s.isSubmitTab() || !s.tabs[s.activeTab].q.MultiSelect {
 			return s.handleNavigationText(ev.text)
 		}
 		for _, key := range ev.text {
@@ -271,9 +278,6 @@ func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
 			}
 		}
 		return false, AskResult{}, nil
-
-	case keyPaste:
-		s.editor.pastedIntoBox(ev.text)
 
 	case keyEnter:
 		return s.handleEnter()
@@ -443,6 +447,12 @@ func (s *askSession) redraw() {
 		"",
 	}
 	var foot []string
+	for i, row := range s.editor.messageRows(cols-3, s, styles) {
+		if i == 0 {
+			foot = append(foot, "")
+		}
+		foot = append(foot, "  "+row)
+	}
 	if s.notice != "" {
 		foot = append(foot, "", "  "+styles.Warn(s.notice))
 	}

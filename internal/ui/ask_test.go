@@ -769,9 +769,9 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 
 	t.Run("esc leaves the field with its text and enter comes back to it", func(t *testing.T) {
 		t.Parallel()
-		// Down Down, Enter opens the field, "half", Esc leaves it, a letter
-		// does nothing in the list, Enter reopens the field, Enter answers.
-		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rhalf\x1b\x1b[99~x\r\r", true, 80)
+		// Down Down, Enter opens the field, "half", Esc leaves it, a number
+		// without an answer does nothing in the list, Enter reopens the field, Enter answers.
+		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rhalf\x1b\x1b[99~9\r\r", true, 80)
 		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
 			Header: "Name", Question: "Pick a name?",
 			Options: []ui.AskOption{{Label: "A"}, {Label: "B"}},

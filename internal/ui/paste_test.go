@@ -124,11 +124,17 @@ func TestDialogOpenedInsideAPasteIsNotAnsweredByIt(t *testing.T) {
 				t.Fatalf("the paste answered the dialog: %+v", res)
 			case <-time.After(150 * time.Millisecond):
 			}
-			r.typeKeys(t, "n\r")
+			r.typeKeys(t, "\r") // ends the message
+			select {
+			case res := <-done:
+				t.Fatalf("the enter behind the paste answered the dialog: %+v", res)
+			case <-time.After(20 * time.Millisecond):
+			}
+			r.typeKeys(t, "2\r")
 			select {
 			case res := <-done:
 				if res.Approved {
-					t.Fatalf("answer = %+v, want the n typed after the paste", res)
+					t.Fatalf("answer = %+v, want the no typed after the paste", res)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("the dialog takes no keys any more")

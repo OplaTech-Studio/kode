@@ -58,7 +58,7 @@ func (r *reactiveTerminal) Write(p []byte) (int, error) {
 	r.mu.Unlock()
 
 	for range toSend {
-		go func() { _, _ = r.pw.Write([]byte("y")) }()
+		go func() { _, _ = r.pw.Write([]byte("1")) }()
 	}
 	return n, err
 }

@@ -516,6 +516,10 @@ func (v *artifactView) handle(ev inputEvent) (bool, error) {
 	if ev.kind == keyCtrlC && v.review {
 		return true, ErrInputInterrupted
 	}
+	if ev.kind == keyNotice {
+		v.notice = ev.text
+		return false, nil
+	}
 	if v.panel != panelNone {
 		return v.handlePanel(ev), nil
 	}
@@ -916,13 +920,41 @@ func (v *artifactView) render() []string {
 	return append(out, " "+v.actionBar(w-1))
 }
 
-// leftIsFree is that of readAnswer. ← moves the caret in a comment, and has no
-// other use here.
-func (v *artifactView) leftIsFree() func() bool {
-	if !v.review {
-		return nil
+// planKeys is the review of a plan as the question that it is. put shows a notice
+// in it.
+type planKeys struct {
+	*artifactView
+	e   *Editor
+	put func(notice string)
+}
+
+// leftIsFree: ← moves the caret in a comment, and has no other use here.
+func (k *planKeys) leftIsFree() bool { return k.input.empty() }
+
+func (k *planKeys) ownField() bool { return k.panel == panelComment || k.panel == panelReject }
+
+// takes is for the letters of the panel that is open. A key can be held down, and what
+// follows one that opens a field, in one go, goes into the field.
+func (k *planKeys) takes(text string) bool {
+	r, n := utf8.DecodeRuneInString(text)
+	held := strings.ReplaceAll(text, text[:n], "") == ""
+	switch k.panel {
+	case panelNone:
+		return strings.ContainsRune("cr", r) || held && strings.ContainsRune("qjkJKgG][vsa ", r)
+	case panelApprove:
+		return held && r == 'a' || len(text) == 1 && r >= '1' && int(r-'0') <= len(PlanModeChoices)
+	case panelThread:
+		return held && strings.ContainsRune("qredđ ", r)
 	}
-	return v.input.empty
+	return false
+}
+
+func (k *planKeys) says(string) (key, answer string) { return "", "" }
+
+func (k *planKeys) keysWent(early int) {
+	if early == 0 {
+		k.put(strings.Join(k.e.messageRows(k.cols/2, k, NewStyles(true)), " · "))
+	}
 }
 
 func (v *artifactView) hint() string {
@@ -1176,28 +1208,41 @@ func (p *Prompter) showArtifact(ctx context.Context, src ArtifactSource, review 
 // sendKeys sends the keys typed into v to keys until ctx ends or none can be read.
 // It waits until each is handled: what ← means next depends on that.
 func (e *Editor) sendKeys(ctx context.Context, v *artifactView, keys chan<- inputEvent, handled <-chan struct{}) error {
-	for {
-		ev, err := e.readAnswer(e.readTyped, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
-		if err != nil {
-			return err
-		}
+	send := func(ev inputEvent) {
 		select {
 		case keys <- ev:
 		case <-ctx.Done():
-			return nil
+			return
 		}
 		select {
 		case <-handled:
 		case <-ctx.Done():
-			return nil
 		}
 	}
+	q := &planKeys{artifactView: v, e: e, put: func(notice string) { send(inputEvent{kind: keyNotice, text: notice}) }}
+	for ctx.Err() == nil {
+		var ev inputEvent
+		var err error
+		if v.review {
+			ev, err = e.readAnswer(e.readTyped, q)
+		} else {
+			ev, err = e.readTyped()
+		}
+		if err != nil {
+			return err
+		}
+		send(ev)
+	}
+	return nil
 }
 
 // runArtifactView runs the viewer as the screen's overlay until it closes,
 // reading keys on a goroutine as the memory graph does so a resize repaints
 // at once.
 func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (ArtifactDecision, error) {
+	if v.review {
+		e.waitForPause(ctx)
+	}
 	e.lockInput()
 	defer e.unlockInput()
 	restore, err := e.enterDialogLocked(ctx)
@@ -1233,8 +1278,12 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 	}
 	v.canLeave = e.canLeave()
 	paint()
-	e.dialogShownLocked()
-	e.waitForQuiet(v.review)
+	if v.review {
+		e.questionShown()
+	} else {
+		e.dialogShownLocked()
+		e.waitForQuiet(false)
+	}
 	e.src.ctx = viewCtx
 	started = true
 	go func() {

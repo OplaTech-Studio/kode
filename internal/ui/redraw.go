@@ -10,6 +10,9 @@ import (
 )
 
 func (s *editSession) redrawLocked(showMenu bool) {
+	if s.covered {
+		return
+	}
 	cols, termRows, _ := s.editor.tty.Size()
 	if cols < 20 {
 		cols = defaultTermWidth

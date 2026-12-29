@@ -211,7 +211,7 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	if !strings.Contains(s.out.String(), "loop 1/3") {
 		t.Error("the loop is not named")
 	}
-	s.answer("n", "not moved")
+	s.answer("2", "not moved")
 	waitForOutput(t, s.out, "Did: walk steps=4")
 	if n := len(r.model.requests("walk")); n != 5 || !r.s.store.Empty() {
 		t.Errorf("%d requests for the turn, sessions: %v", n, !r.s.store.Empty())
@@ -230,7 +230,7 @@ func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
 	waitForOutput(t, s.out, "← again moves this session")
 	s.send(pressLeft)
 	waitForOutput(t, s.out, "Do you trust the files in this folder?")
-	s.answer("n", "no session works in it in the background")
+	s.answer("2", "no session works in it in the background")
 	s.send("/nosuch\r")
 	waitForOutput(t, s.out, "unknown command /nosuch")
 	s.send("\x04")
@@ -245,20 +245,20 @@ func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
 func TestBgAsksForTrustInTheFolder(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
-	for _, answer := range []string{"n", "y"} {
-		want := map[string]string{"n": "Workspace not trusted", "y": "kode attach"}[answer]
+	for _, answer := range []string{"2", "1"} {
+		want := map[string]string{"2": "Workspace not trusted", "1": "kode attach"}[answer]
 		s := r.open()
 		s.send("/bg do it for me\r")
 		waitForOutput(t, s.out, "Do you trust the files in this folder?")
 		s.answer(answer, want)
-		if answer == "n" {
+		if answer == "2" {
 			if !r.s.store.Empty() {
 				t.Error("it moved all the same")
 			}
 			s.send("\x04")
 		}
 		s.ends()
-		if answer == "y" {
+		if answer == "1" {
 			r.waitState(s.onlyRow().ID, fleet.Completed)
 		}
 	}

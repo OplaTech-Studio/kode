@@ -68,7 +68,7 @@ func (r *fullscreenRig) settle(t *testing.T) {
 func refuse[T any](t *testing.T, r *fullscreenRig, done <-chan T) (res T) {
 	t.Helper()
 	for range 30 {
-		go func() { _, _ = io.WriteString(r.in, "n\r") }() // nobody may read it any more
+		go func() { _, _ = io.WriteString(r.in, "\x1b[A\r\r") }() // nobody may read it any more
 		select {
 		case res = <-done:
 			return res
@@ -119,28 +119,6 @@ func TestApprovalWhileScrolledUpShowsWhatItAsksAbout(t *testing.T) {
 	}
 	if res := refuse(t, r, done); res.Approved {
 		t.Errorf("approved by n: %+v", res)
-	}
-}
-
-func TestQuestionIsPaintedBeforeTypeaheadIsDropped(t *testing.T) {
-	t.Parallel()
-
-	r := newFullscreenRig(t, 60, 14)
-	var paintedFirst []bool
-	r.tty.flush = func() int {
-		paintedFirst = append(paintedFirst, strings.Contains(strings.Join(emulate(r.buf.String(), 60, 14), "\n"), "Do you want to proceed?"))
-		return 0
-	}
-	done := make(chan struct{})
-	go func() {
-		_, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
-		close(done)
-	}()
-	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
-	r.typeKeys(t, "y")
-	<-done
-	if len(paintedFirst) == 0 || !paintedFirst[0] {
-		t.Errorf("typeahead dropped before the question was on screen: %v", paintedFirst)
 	}
 }
 
@@ -219,7 +197,7 @@ func TestInputBoxStaysDuringATurnAndQueuesMessages(t *testing.T) {
 		close(done)
 	}()
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
-	r.typeKeys(t, "y")
+	r.typeKeys(t, "1")
 	<-done
 	r.waitScreen(t, "the draft back after the approval", shows("> sec"))
 

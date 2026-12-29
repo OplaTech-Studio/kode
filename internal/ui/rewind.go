@@ -173,6 +173,7 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 			{label: yesLabel, choice: ChoiceYes},
 			{label: "Cancel", choice: ChoiceNo},
 		},
+		yesNo: true,
 	})
 	return err == nil && choice == ChoiceYes, err
 }

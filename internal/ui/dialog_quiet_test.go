@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,10 +85,10 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 		done <- res
 	}()
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
-	r.typeKeys(t, "ab")
-	r.waitScreen(t, "the note about the keys", shows("(ignored 2 keys typed too early)"))
+	r.typeKeys(t, "1")
+	r.waitScreen(t, "the note about the key", shows("(ignored 1 key typed too early)"))
 	pass(testQuiet)
-	r.typeKeys(t, "y")
+	r.typeKeys(t, "1")
 	select {
 	case res := <-done:
 		if !res.Approved {
@@ -195,17 +197,17 @@ func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
 			pass(2 * testQuiet)
 			r.typeKeys(t, pasteStartSeq+"a log"+pasteEndSeq)
 			r.settle(t)
-			pass(testQuiet / 2)
-			r.typeKeys(t, "\r")
-			r.settle(t)
-			select {
-			case err := <-done:
-				t.Fatalf("the Enter behind the paste answered (%v)", err)
-			case <-time.After(50 * time.Millisecond):
-			}
+			r.waitScreen(t, "the paste", shows("your message: a log"))
 			if got := r.draftText(); got != "a log" {
 				t.Errorf("the box has %q, want the paste", got)
 			}
+			pass(20 * testQuiet) // the enter of the message can come late
+			r.typeKeys(t, "\r")
+			r.settle(t)
+			if len(done) > 0 {
+				t.Fatal("a late Enter behind the paste answered")
+			}
+			r.waitScreen(t, "where the message is", shows("your message waits in the input box"))
 			pass(2 * testQuiet)
 			r.typeKeys(t, "\r")
 			select {
@@ -220,34 +222,105 @@ func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
 	}
 }
 
-// Who goes on typing a message as a question opens finds all of it in the box.
-func TestTextTypedAsAQuestionOpensStaysInTheMessage(t *testing.T) {
+// Who goes on typing a message as a question opens finds all of it in the box, and
+// answers nothing with it, however slowly it is typed.
+func TestAMessageTypedWhileAQuestionIsOpenStaysInTheBox(t *testing.T) {
 	t.Parallel()
 
+	pick := AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}}
+	for name, tt := range map[string]struct {
+		shown, answer string
+		open          func(r *fullscreenRig) error
+	}{
+		"command": {"Do you want to proceed?", "1", func(r *fullscreenRig) error {
+			_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+			return err
+		}},
+		"question": {"Which one?", "2", func(r *fullscreenRig) error {
+			_, err := r.p.AskUser(r.ctx, pick)
+			return err
+		}},
+		"plan review": {"a approve", "a1", func(r *fullscreenRig) error {
+			_, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true)
+			return err
+		}},
+	} {
+		for _, draft := range []string{"", "please "} {
+			t.Run(name+" "+draft, func(t *testing.T) {
+				t.Parallel()
+				typeOverAQuestion(t, draft, tt.shown, tt.answer, tt.open)
+			})
+		}
+	}
+}
+
+// typeOverAQuestion types a message over the question that open shows, which goes on
+// from draft, and answers it then.
+func typeOverAQuestion(t *testing.T, draft, shown, answer string, open func(r *fullscreenRig) error) {
+	t.Helper()
+	const quiet = 50 * time.Millisecond // the question waits for some of them, on the real clock
 	r, pass := quietRig(t)
+	r.ed.dialogQuiet = quiet
 	r.waitScreen(t, "the box", shows("────"))
-	r.typeKeys(t, "please al")
-	r.waitScreen(t, "the message", shows("> please al"))
-	done := make(chan AskResult, 1)
-	go func() {
-		res, _ := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
-		done <- res
-	}()
-	r.waitScreen(t, "the question", shows("Which one?"))
-	r.typeKeys(t, "2") // would be an answer
-	r.waitScreen(t, "the note about it", shows("(ignored 1 key typed too early)"))
-	r.typeKeys(t, "so update the docs 1")
-	r.typeKeys(t, "\r")
-	r.waitScreen(t, "the note about enter", shows("(ignored 2 keys typed too early)"))
-	pass(testQuiet)
-	r.typeKeys(t, "2")
+	r.typeKeys(t, draft)
+	r.waitScreen(t, "the message", shows(strings.TrimSpace("> "+draft)))
+	done := make(chan error, 1)
+	go func() { done <- open(r) }()
+	r.waitScreen(t, "the question", shows(shown))
+	r.settle(t)
+	pass(quiet)
+	// A plan takes "a", and "add" begins with one. An input method takes letters back and
+	// types them anew.
+	for _, key := range []string{"a", "d", "d", " ", "1", "y", "\x7f", "n", " ", "2", "\x1b[D", "y", "\x1b[C", "\r"} {
+		r.typeKeys(t, key)
+		r.settle(t)
+		pass(quiet + quiet/2)
+	}
+	r.waitScreen(t, "where the message is", shows("your message waits in the input box"))
+	if got, want := r.draftText(), draft+"add 1n y2"; got != want {
+		t.Errorf("the box has %q, want %q", got, want)
+	}
+	if len(done) > 0 {
+		t.Fatalf("the message answered the question (%v)", <-done)
+	}
+	for _, key := range answer {
+		r.typeKeys(t, string(key))
+	}
 	select {
-	case res := <-done:
-		if res.Answers[0].Text() != "b" {
-			t.Errorf("answer = %+v, want b", res)
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the question did not take the answer")
 	}
-	r.waitScreen(t, "the whole message", shows("> please also update the docs 1"))
+	r.waitScreen(t, "the whole message", shows("> "+draft+"add 1n y2"))
+}
+
+// A question does not open under the fingers of somebody who types a message.
+func TestAQuestionWaitsUntilTheUserStopsTyping(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 80, 24)
+	r.ed.dialogQuiet = time.Second
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "half")
+	r.waitScreen(t, "the message", shows("> half"))
+	open, stop := context.WithCancel(r.ctx)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.p.ApproveShell(open, ShellPrompt{Command: "make"})
+		done <- err
+	}()
+	r.typeKeys(t, " a message")
+	r.waitScreen(t, "the message goes on", func(rows []string) bool {
+		if shows("Do you want to proceed?")(rows) {
+			t.Fatal("the question opened under the fingers")
+		}
+		return shows("> half a message")(rows)
+	})
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the end of the turn", err)
+	}
 }

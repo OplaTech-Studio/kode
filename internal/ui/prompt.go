@@ -1161,7 +1161,7 @@ func (p *Prompter) ApproveDropRemotePending(ctx context.Context, req RemoteRepoP
 // Confirm asks question with Yes / No. Esc, Ctrl+D or no one to answer
 // mean no; Ctrl+C returns ErrInputInterrupted. The caller escapes question.
 func (p *Prompter) Confirm(ctx context.Context, question string) (bool, error) {
-	return p.trust(ctx, &approvalDialog{question: question})
+	return p.trust(ctx, &approvalDialog{question: question, yesNo: true})
 }
 
 // AskLine reads one line for label, offering def for an empty answer. ok is

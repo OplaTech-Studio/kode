@@ -216,7 +216,7 @@ func TestShellDialogOffersReadingADirectoryForTheSession(t *testing.T) {
 	}
 
 	// A command whose prefix can be remembered offers that answer instead.
-	p2, out2 := answered("y", 120)
+	p2, out2 := answered("1", 120)
 	if _, err := p2.ApproveShell(context.Background(), ui.ShellPrompt{
 		Command: "free -m", PersistPrefixes: []string{"free"}, CanPersistPrefix: true, AllowReadDir: "/proc",
 	}); err != nil {
@@ -263,7 +263,7 @@ func TestWebDialogNamesSearchAndBrowserRequests(t *testing.T) {
 
 	t.Run("without a domain nothing can be remembered", func(t *testing.T) {
 		t.Parallel()
-		p, out := answered("nlook it up locally\r", 100)
+		p, out := answered("2look it up locally\r", 100)
 		res, err := p.ApproveWeb(context.Background(), ui.WebPrompt{Tool: "web_search", URL: "https://search.example/s?q=x"})
 		if err != nil || res.Approved || res.Choice != ui.ChoiceNo || res.Feedback != "look it up locally" {
 			t.Fatalf("ApproveWeb = (%+v, %v), want a refusal with the note", res, err)
@@ -290,7 +290,7 @@ func TestProjectAgentsDialogShowsChangeNoteAndPreviewEdges(t *testing.T) {
 	t.Parallel()
 
 	long := strings.Repeat("x", 200) + "TAIL"
-	p, out := answered("n", 220)
+	p, out := answered("2", 220)
 	ok, err := p.ApproveProjectAgents(context.Background(), ui.ProjectAgentsPrompt{
 		WorktreeRoot: "/tmp/repo", Modified: true,
 		Agents:  []string{"empty (model=main): no instructions", "verbose (model=main): long prompt"},
@@ -320,7 +320,7 @@ func TestProjectAgentsDialogShowsChangeNoteAndPreviewEdges(t *testing.T) {
 	}
 
 	// Without Modified the dialog claims no earlier approval.
-	p2, out2 := answered("n", 120)
+	p2, out2 := answered("2", 120)
 	if _, err := p2.ApproveProjectAgents(context.Background(), ui.ProjectAgentsPrompt{WorktreeRoot: "/tmp/repo", Agents: []string{"reviewer: reviews"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestDebuggerTrustDialogShowsBinaryDigestTargetAndAnswers(t *testing.T) {
 				Adapter: "dlv", Binary: "/usr/local/bin/dlv", BinarySHA256: "e3b0c44298fc",
 				Target: "./cmd/app", WorktreeRoot: "/tmp/repo\x1b[2J",
 			},
-			keys: "y", want: true,
+			keys: "1", want: true,
 			has: []string{
 				`Start debugger dlv · /tmp/repo\x1b[2J`,
 				"binary:  /usr/local/bin/dlv", "sha256:  e3b0c44298fc", "target:  ./cmd/app",
@@ -359,7 +359,7 @@ func TestDebuggerTrustDialogShowsBinaryDigestTargetAndAnswers(t *testing.T) {
 		{
 			name: "no, and absent digest and target have no rows",
 			req:  ui.DebugTrustPrompt{Adapter: "dlv", Binary: "/usr/bin/dlv", WorktreeRoot: "/w"},
-			keys: "n", want: false,
+			keys: "2", want: false,
 			has:  []string{"Start debugger dlv · /w", "binary:  /usr/bin/dlv"},
 			lack: []string{"sha256:", "target:"},
 		},
@@ -436,7 +436,7 @@ func TestDebugEvalDialogShowsExpressionAndAsksForBreakpoints(t *testing.T) {
 		{
 			name: "a refusal can say what to do instead",
 			req:  ui.DebugEvalPrompt{Tool: "debug_eval", Expression: "deleteUser(1)"},
-			keys: "ndelete nothing\r", want: false, feedback: "delete nothing",
+			keys: "2delete nothing\r", want: false, feedback: "delete nothing",
 			has: []string{"Evaluate in debugger", "expr:  deleteUser(1)", "Do you want to evaluate this expression in the debugged process?"},
 		},
 	}
@@ -478,7 +478,7 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 		{
 			name: "trusted with both sources",
 			req:  ui.MCPProjectPrompt{WorktreeRoot: "/tmp/repo", Sources: []string{".mcp.json", ".kode.yaml"}},
-			keys: "y", want: true,
+			keys: "1", want: true,
 			has: []string{
 				"Project MCP configuration · /tmp/repo", "worktree: /tmp/repo",
 				"sources:  .mcp.json, .kode.yaml", "each server will still ask individually",
@@ -495,7 +495,7 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 		{
 			name: "the folder path is escaped",
 			req:  ui.MCPProjectPrompt{WorktreeRoot: "/w\x1b[2J", Sources: []string{".mcp.json"}},
-			keys: "n", want: false,
+			keys: "2", want: false,
 			has: []string{`Project MCP configuration · /w\x1b[2J`, `worktree: /w\x1b[2J`},
 		},
 	}
@@ -538,7 +538,7 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		Sandboxed: true, DefinitionModified: true, ToolsModified: true,
 		Tools: []string{"search: Search the docs", "fetch: Fetch a page"},
 	}
-	p, out := answered("vy", 200)
+	p, out := answered("v\x1b[99~1", 200)
 	choice, err := p.ApproveMCPServer(context.Background(), full)
 	if err != nil || choice != ui.ChoiceYes {
 		t.Fatalf("ApproveMCPServer = (%v, %v), want trust", choice, err)
@@ -570,12 +570,12 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 	}
 	again := full
 	again.Network = true
-	kept, out0 := answered("vy", 200)
+	kept, out0 := answered("v\x1b[99~1", 200)
 	if choice, err := kept.ApproveMCPServer(context.Background(), again); err != nil || choice != ui.ChoiceYes ||
 		!strings.Contains(out0.String(), "It keeps the network access") || strings.Contains(out0.String(), "with network access") {
 		t.Errorf("a server that has the network already: (%v, %v)\n%s", choice, err, out0.String())
 	}
-	online, _ := answered("v2", 200)
+	online, _ := answered("v\x1b[99~2", 200)
 	if choice, err := online.ApproveMCPServer(context.Background(), full); err != nil || choice != ui.ChoiceNetwork {
 		t.Errorf("the second answer = (%v, %v), want trust with the network", choice, err)
 	}
@@ -584,7 +584,7 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 	}
 
 	// A plain server shows only what it has, and asks for plain trust.
-	p2, out2 := answered("n", 120)
+	p2, out2 := answered("2", 120)
 	plain := ui.MCPServerPrompt{Server: "notes", Transport: "http", URL: "https://notes.example/mcp"}
 	if choice, err := p2.ApproveMCPServer(context.Background(), plain); err != nil || choice != ui.ChoiceNo {
 		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", choice, err)
@@ -606,14 +606,14 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 	}
 
 	// No command is long enough to push the variables out of sight.
-	p4, out4 := answered("n", 80)
+	p4, out4 := answered("2", 80)
 	long := ui.MCPServerPrompt{Server: "long", Command: strings.Repeat("--flag ", 2000), Variables: []string{"GITHUB_TOKEN"}}
 	if choice, err := p4.ApproveMCPServer(context.Background(), long); err != nil || choice != ui.ChoiceNo || !strings.Contains(out4.String(), "GITHUB_TOKEN") {
 		t.Errorf("the variable is not in sight (%v, %v):\n%s", choice, err, out4.String())
 	}
 
 	// Names chosen by the repository or the server are escaped.
-	p3, out3 := answered("n", 120)
+	p3, out3 := answered("2", 120)
 	if choice, err := p3.ApproveMCPServer(context.Background(), ui.MCPServerPrompt{Server: "bad\x1b[2J", WorktreeRoot: "/w\u202e"}); err != nil || choice != ui.ChoiceNo {
 		t.Fatalf("ApproveMCPServer = (%v, %v), want a refusal", choice, err)
 	}

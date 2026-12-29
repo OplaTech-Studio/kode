@@ -190,29 +190,18 @@ func (e *Editor) resumePaste() (inputEvent, error) {
 	return inputEvent{kind: keyText}, nil
 }
 
-// pastedIntoBox puts a paste that came while a question was open into the box,
-// where it was meant to go. The question waits for quiet again: what comes right
-// behind a paste, Enter above all, is meant for the box too, however long the
-// paste took to arrive.
+// pastedIntoBox puts a paste that was arriving as a dialog opened into the box,
+// where it was meant to go. What comes behind it, Enter above all, is no answer.
 func (e *Editor) pastedIntoBox(text string) {
 	e.mu.Lock()
 	box := e.draftLocked()
 	box.insertText(box.collapsePasteLocked(text))
 	e.mu.Unlock()
 	_ = e.discardTypeaheadLocked()
-	e.waitForQuiet(true)
-}
-
-// typedIntoBox puts text that came as a question opened behind the message the user
-// was typing, and reports whether there is one. It is not said to be lost then.
-func (e *Editor) typedIntoBox(text string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.draft == nil || len(e.draft.clusters) == 0 {
-		return false
+	if text != "" { // a lone end marker is no paste
+		e.quiet.message.keys, e.quiet.message.typed = boxAll, true
 	}
-	e.draft.insertText(text)
-	return true
+	e.waitForQuiet(true)
 }
 
 // discardTypeaheadLocked drops unread input, first from kode's own buffers and

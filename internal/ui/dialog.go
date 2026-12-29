@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -24,7 +22,7 @@ type dialogOption struct {
 
 // approvalDialog is a question in a box, as Claude Code asks for permission:
 // a title, what is asked about, why, and numbered answers chosen with the
-// arrows, a number, y, n or Esc. It is drawn in the live region (the bottom
+// arrows, a number or Esc. It is drawn in the live region (the bottom
 // of the screen in both renderers) and erased once answered.
 type approvalDialog struct {
 	title string
@@ -39,6 +37,9 @@ type approvalDialog struct {
 	question string
 	options  []dialogOption
 	start    int // the option that the cursor is on at first
+	// yesNo has y and n answer at once. It is for a question that the user has just
+	// asked for; elsewhere such a letter begins a message, or takes enter.
+	yesNo bool
 }
 
 // noOption is the answer n and Esc pick: the last option, a refusal.
@@ -49,8 +50,9 @@ type dialogState struct {
 	cursor  int
 	typing  bool // the feedback input is open
 	note    textField
-	full    bool // the end of what was typed or pasted last did not fit in it
-	ignored int  // keys dropped because they were typed before the dialog showed
+	full    bool     // the end of what was typed or pasted last did not fit in it
+	ignored int      // keys dropped because they were typed before the dialog showed
+	message []string // the rows about a message that is typed meanwhile
 	// canLeave says that the user can go and the dialog stays open.
 	canLeave bool
 }
@@ -58,6 +60,8 @@ type dialogState struct {
 const (
 	// dialogMinCols is the narrowest box drawn; a narrower terminal clips it.
 	dialogMinCols = 24
+	// dialogSides is the columns of "│ " and " │", and the last one, kept free.
+	dialogSides = 5
 	// dialogChrome is the rows of the box that hold no text: two borders, three
 	// blank rows between its parts, and the row kept free under it so its top
 	// never scrolls away.
@@ -95,7 +99,7 @@ func boxChars(styles Styles) (tl, tr, bl, br, h, v string) {
 // It also returns how many rows are hidden and, for v, all of them.
 func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogState) (out []string, hidden int, all []string) {
 	cols = max(cols, dialogMinCols)
-	inner := cols - 1 - 4 // "│ " and " │"
+	inner := cols - dialogSides
 
 	title := styledRows(SingleLineTermSafe(strings.TrimSpace(d.title)), inner, styles.Bold)
 	var notes, question []string
@@ -178,6 +182,9 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 			rows = append(rows, styledRows("← leaves it open and goes back", inner, styles.Dim)...)
 		}
 	}
+	if len(st.message) > 0 {
+		rows = append(append(rows, ""), st.message...)
+	}
 	if st.ignored > 0 {
 		rows = append(rows, styles.Dim(ignoredNote(st.ignored)))
 	}
@@ -236,10 +243,10 @@ func dialogCursor(styles Styles) string {
 
 // runDialog shows d until it is answered and returns the chosen option's
 // Choice and, for the feedback option, the text typed (empty: a plain no).
-// The box is painted before keys typed earlier are dropped, so none can
-// answer it. Ctrl+C returns ErrInputInterrupted; Ctrl+D or the end of the
+// Keys that belong to a message the user is typing do not answer it. Ctrl+C returns ErrInputInterrupted; Ctrl+D or the end of the
 // input pick the refusal.
 func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, string, error) {
+	e.waitForPause(ctx)
 	e.lockInput()
 	defer e.unlockInput()
 
@@ -287,15 +294,10 @@ func newDialogSession(e *Editor, d *approvalDialog) *dialogSession {
 	}
 }
 
-// firstFrame paints the box, then drops the keys typed before it, so that none
-// of them can answer it, and keeps it quiet for a moment.
+// firstFrame paints the box. No key typed before it can answer it.
 func (s *dialogSession) firstFrame() {
 	s.draw()
-	s.e.screen.paintNow()
-	if s.st.ignored = s.e.discardTypeaheadLocked(); s.st.ignored > 0 {
-		s.draw()
-	}
-	s.e.waitForQuiet(true)
+	s.e.questionShown()
 }
 
 // draw paints the box for the terminal as it is now.
@@ -304,6 +306,7 @@ func (s *dialogSession) draw() {
 	if cols < 20 {
 		cols = defaultTermWidth
 	}
+	s.st.message = s.e.messageRows(max(cols, dialogMinCols)-dialogSides, s, s.e.styles)
 	lines, hidden, all := s.d.lines(s.e.styles, cols, rows, s.st)
 	s.hidden, s.all = hidden, all
 	s.f.draw(lines, cols)
@@ -316,7 +319,7 @@ func (s *dialogSession) loop(ctx context.Context) dialogAnswer {
 		if err := ctx.Err(); err != nil {
 			return s.stop(dialogAnswer{choice: s.no, err: err})
 		}
-		ev, readErr := s.e.readAnswer(s.e.readInputEvent, s.noteEmpty, s.ignoredKeys)
+		ev, readErr := s.e.readAnswer(s.e.readInputEvent, s)
 		if readErr != nil {
 			return s.stop(s.endOfInput(readErr))
 		}
@@ -339,17 +342,37 @@ func (s *dialogSession) endOfInput(readErr error) dialogAnswer {
 	return dialogAnswer{choice: s.no, err: readErr}
 }
 
-// noteEmpty keeps the left arrow from leaving while a note is being typed.
-func (s *dialogSession) noteEmpty() bool { return s.st.note.empty() }
+// leftIsFree keeps the left arrow from leaving while a note is being typed.
+func (s *dialogSession) leftIsFree() bool { return s.st.note.empty() }
+
+func (s *dialogSession) ownField() bool { return s.st.typing }
+
+// takes is for the numbers, and v when there is more to view. What follows the
+// number of the answer with a note, in one go, is the note.
+func (s *dialogSession) takes(text string) bool {
+	r, n := utf8.DecodeRuneInString(text)
+	pick := s.d.keyOption(r, s.hidden > 0)
+	return onlyDigits(text) || (pick == viewKey || pick >= 0 && s.d.yesNo) && n == len(text) || pick >= 0 && s.d.options[pick].feedback && unicode.IsDigit(r)
+}
+
+// says takes a message that is nothing but yes or no for the answer.
+func (s *dialogSession) says(message string) (key, answer string) {
+	switch strings.ToLower(strings.TrimSpace(message)) {
+	case "y", "yes":
+		return "y", s.d.options[0].label
+	case "n", "no":
+		return "n", s.d.options[s.d.noOption()].label
+	}
+	return "", ""
+}
+
+func (s *dialogSession) keysWent(early int) {
+	s.st.ignored += early
+	s.draw()
+}
 
 func ignoredNote(keys int) string {
 	return fmt.Sprintf("(ignored %d %s typed too early)", keys, plural(keys, "key", "keys"))
-}
-
-// ignoredKeys counts keys dropped as typed too early, as the box shows.
-func (s *dialogSession) ignoredKeys(keys int) {
-	s.st.ignored += keys
-	s.draw()
 }
 
 // stop erases the box and gives the answer that ends the dialog.
@@ -416,8 +439,6 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
 	pick := -1
 	switch ev.kind {
-	case keyPaste:
-		s.e.pastedIntoBox(ev.text)
 	case keyUp:
 		s.st.cursor = (s.st.cursor + len(s.d.options) - 1) % len(s.d.options)
 	case keyDown, keyTab:
@@ -453,76 +474,11 @@ func (e *Editor) dialogShownLocked() {
 	_ = e.discardTypeaheadLocked()
 }
 
-// quietTime is until when keys are no answer to the open dialog. The dialog sets
-// it, and so does a terminal that attaches to it.
-type quietTime struct {
-	mu        sync.Mutex
-	until     time.Time
-	attention attention
-}
-
-// waitForQuiet starts the time an open dialog takes no answer when the user did
-// not open it here and now: they may have been typing something else as it
-// appeared.
-func (e *Editor) waitForQuiet(appeared bool) {
-	e.quiet.mu.Lock()
-	defer e.quiet.mu.Unlock()
-	e.quiet.until = time.Time{}
-	if appeared {
-		e.quiet.until = e.now().Add(e.dialogQuiet)
-	}
-}
-
-func (e *Editor) isQuiet() bool {
-	e.quiet.mu.Lock()
-	defer e.quiet.mu.Unlock()
-	return !e.now().Before(e.quiet.until)
-}
-
-// tooEarly returns how many keys ev has that cannot be meant for the open
-// dialog, as the keyboard has not been quiet for long enough since it appeared.
-// Each of them starts the wait again. Ctrl+C always counts.
-func (e *Editor) tooEarly(ev inputEvent) int {
-	if e.isQuiet() || ev.kind == keyCtrlC || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
-		return 0
-	}
-	e.waitForQuiet(true)
-	return max(1, utf8.RuneCountInString(ev.text))
-}
-
-// readAnswer returns the next key from read that can answer the open dialog;
-// early is told about those that cannot, but for text that goes on in the box. leftIsFree says that ← does nothing in
-// the dialog at the moment, so that the user can go with it. It is nil for what
-// is closed instead.
-func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() bool, early func(keys int)) (inputEvent, error) {
-	writes := false // text for the box came since the dialog opened
-	for {
-		ev, err := read()
-		if err != nil {
-			return ev, err
-		}
-		if leftIsFree != nil && e.leaves(ev, leftIsFree()) {
-			continue
-		}
-		n := e.tooEarly(ev)
-		if n == 0 {
-			return ev, nil
-		}
-		// A first letter that would be an answer is one, given too early.
-		answers := len(ev.text) == 1 && strings.Contains("123456789yYnN", ev.text)
-		writes = writes || ev.kind == keyText && !answers
-		if writes && ev.kind == keyText && e.typedIntoBox(ev.text) {
-			continue
-		}
-		early(n)
-	}
-}
-
 // viewKey is what keyOption returns for v when part of the body is hidden.
 const viewKey = -2
 
-// keyOption maps a typed key to the option it picks: a number, y for the
-// first, n for the refusal; viewKey for v when canView; -1 for anything else.
+// keyOption maps a key to the option it picks: a number, y for the first, n for
+// the refusal (see says); viewKey for v when canView; -1 for anything else.
 func (d *approvalDialog) keyOption(r rune, canView bool) int {
 	switch r = unicode.ToLower(r); {
 	case r >= '1' && r <= '9' && int(r-'0') <= len(d.options):

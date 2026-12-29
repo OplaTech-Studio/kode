@@ -23,14 +23,14 @@ func TestAQuestionTakesThePlaceOfTheWaitingPrompt(t *testing.T) {
 	}
 	for range 2 {
 		r.waitText(t, "Do you want to proceed?")
-		r.typeKeys(t, "y")
+		r.typeKeys(t, "1")
 		var approved bool
 		select {
 		case approved = <-answers:
 		case <-time.After(time.Second):
 			// The key came between the question's first frame and its first read.
 			r.waitText(t, "typed too early")
-			r.typeKeys(t, "y")
+			r.typeKeys(t, "1")
 			approved = <-answers
 		}
 		if !approved {
