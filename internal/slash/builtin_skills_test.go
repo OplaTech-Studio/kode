@@ -156,3 +156,23 @@ func TestReviewSaysWhyAPullRequestCannotBeRead(t *testing.T) {
 		t.Error("a pull request was read without a shell of the user")
 	}
 }
+
+// The commands about commits and pull requests ask no model in a folder without git, but
+// the page of a pull request can be read from anywhere.
+func TestCommandsAboutGitSayThatThereIsNone(t *testing.T) {
+	t.Parallel()
+	inGit := false
+	sr := slash.NewRouter(slash.Options{
+		Skills:    newSkillsFixture(t).load(t),
+		GitStatus: func(context.Context) (slash.GitStatus, bool, error) { return slash.GitStatus{}, inGit, nil },
+	})
+	for _, name := range []string{"commit", "pr", "review"} {
+		if res, err := sr.Dispatch(t.Context(), "/"+name); err == nil || res.AgentPrompt != "" || !strings.Contains(err.Error(), "this is not a git repository, which /"+name+" works on") {
+			t.Errorf("/%s outside git: %q, %v", name, res.AgentPrompt, err)
+		}
+	}
+	inGit = true
+	if res, err := sr.Dispatch(t.Context(), "/commit"); err != nil || res.AgentPrompt == "" || res.Skill != "" {
+		t.Errorf("/commit in a repository: %+v, %v", res, err)
+	}
+}

@@ -382,6 +382,17 @@ func (c *Catalog) InvokeSlash(ctx context.Context, name, args string) (string, b
 	return rendered + attached, true, nil
 }
 
+// isBuiltin reports whether /name is a skill that comes with kode.
+func (c *Catalog) isBuiltin(name string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry, ok := c.byName[name]
+	return ok && entry.tier == tierBuiltin
+}
+
 // NewTool constructs the read-only skill(name, arguments?) tool that returns full
 // SKILL.md instructions inside tool_result without touching read_file or mutating the prefix.
 func (c *Catalog) NewTool() tools.Tool {

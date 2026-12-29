@@ -648,12 +648,20 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 			return r.runMCPPrompt(ctx, name, args)
 		}
 		if r.opts.Skills != nil {
+			builtin := r.opts.Skills.isBuiltin(name)
+			if builtin && r.outsideGit(ctx) && !strings.Contains(args, "/pull/") {
+				return Result{Handled: true}, fmt.Errorf("this is not a git repository, which /%s works on", name)
+			}
 			prompt, matched, err := r.opts.Skills.InvokeSlash(ctx, name, args)
 			if matched {
 				if err != nil {
 					return Result{Handled: true}, err
 				}
-				return Result{Handled: true, AgentPrompt: prompt, Skill: name}, nil
+				res := Result{Handled: true, AgentPrompt: prompt}
+				if !builtin { // a command of kode does what its name says
+					res.Skill = name
+				}
+				return res, nil
 			}
 		}
 		return Result{
@@ -670,6 +678,16 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 		return Result{Handled: true}, err
 	}
 	return Result{Handled: true, Output: out}, nil
+}
+
+// outsideGit reports that the folder is in no git repository; what is not known is no
+// reason to refuse.
+func (r *Router) outsideGit(ctx context.Context) bool {
+	if r.opts.GitStatus == nil {
+		return false
+	}
+	_, ok, err := r.opts.GitStatus(ctx)
+	return err == nil && !ok
 }
 
 func (r *Router) handleHelp(_ context.Context, args string) (Result, error) {
