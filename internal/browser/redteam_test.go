@@ -871,7 +871,7 @@ func TestRedTeamBrowserScreenshotIsStored0600AndWhereItIsWanted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		"docs/home.png": "saved as docs/home.png", "home.svg": "has to end in .png", "../home.png": "workspace",
+		"docs/home.png": "saved as docs/home.png", "home.svg": "has to end in .png", "../home.png": "outside the project",
 	} {
 		out, err := h.reg.Execute(ctx, "browser_screenshot", mustRawJSON(t, map[string]any{"path": path}))
 		if err != nil || out.IsError == (path == "docs/home.png") || !strings.Contains(out.Content, want) || len(out.Images) != 1 {

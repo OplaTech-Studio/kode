@@ -533,6 +533,7 @@ func (s *Screen) enter() error {
 	s.banner = classicBanner{}
 	s.keepMargin(true)
 	s.cols, s.rows = s.size()
+	s.takeMarginLocked()
 	s.newConversationLocked()
 	s.dock = newVT(s.cols, s.rows, maxDockLines)
 	s.forgetPlaces()
@@ -808,16 +809,21 @@ func (s *Screen) keepMargin(on bool) {
 	}
 }
 
-// size also takes the margin, which goes with the width.
+// size is that of the terminal now. It changes nothing in s, so whoever lays something out
+// may ask without the lock.
 func (s *Screen) size() (int, int) {
 	cols, rows, _ := s.tty.Size()
-	if in, ok := s.tty.(indenter); ok {
-		s.left = in.indent()
-	}
 	if cols < 20 {
 		cols = defaultTermWidth
 	}
 	return cols, max(2, rows)
+}
+
+// takeMarginLocked takes the margin, which goes with the width.
+func (s *Screen) takeMarginLocked() {
+	if in, ok := s.tty.(indenter); ok {
+		s.left = in.indent()
+	}
 }
 
 // syncSizeLocked gives the vt the terminal's current size before anything
@@ -825,6 +831,7 @@ func (s *Screen) size() (int, int) {
 // A new width reflows the conversation.
 func (s *Screen) syncSizeLocked() {
 	cols, rows := s.size()
+	s.takeMarginLocked()
 	if cols == s.cols && rows == s.rows {
 		return
 	}

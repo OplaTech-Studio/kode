@@ -152,7 +152,7 @@ func (r *repl) run(ctx context.Context) error {
 // ends with it, and a server that was started here is missed much later. Ctrl+C and
 // ctrl+d in that question mean what they mean in front of it.
 func (r *repl) leaves(ctx context.Context) bool {
-	tasks, commands := r.app.atWork()
+	tasks, commands := r.app.besideTurn() // a team is kept and goes on when its session is opened again
 	stays := append(commands, tasks...)
 	if len(stays) == 0 || !r.tty.IsTerminal() {
 		return true
