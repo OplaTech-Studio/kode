@@ -1373,18 +1373,16 @@ func expandPastes(line string, pastes map[string]string) string {
 }
 
 func (s *editSession) finishSubmitLocked() string {
-	s.menuDismissed = true
-	s.done = true
-	s.redrawLocked(false)
-	_, _ = io.WriteString(s.editor.out, "\r\n")
+	s.clearMenuAndNewlineLocked()
 	return strings.Join(s.clusters, "")
 }
 
 func (s *editSession) clearMenuAndNewlineLocked() {
-	s.menuDismissed = true
-	s.done = true
+	s.menuDismissed, s.done = true, true
 	s.redrawLocked(false)
-	_, _ = io.WriteString(s.editor.out, "\r\n")
+	if s.editor.view == nil {
+		_, _ = io.WriteString(s.editor.out, "\r\n")
+	}
 }
 
 // emitLocked writes a frame of the input: in classic mode where it is, in
@@ -1397,7 +1395,9 @@ func (s *editSession) emitLocked(frame []byte, prefix, rows, boxTop int) {
 	if !s.transient && s.editor.screen.Active() {
 		if rows == 0 {
 			if writeDock(out, nil, 0, 0) {
-				_, _ = out.Write(frame[prefix:])
+				if s.editor.view == nil { // what is sent from the list of sessions is no part of this one
+					_, _ = out.Write(frame[prefix:])
+				}
 				return
 			}
 		} else if writeDock(out, frame, rows, boxTop) {

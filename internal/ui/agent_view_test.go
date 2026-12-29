@@ -151,6 +151,24 @@ func at(t *testing.T, rows []string, text string) int {
 	return i
 }
 
+// A question that a command of the list asks stands alone, not below the lines that were
+// sent from the list before.
+func TestWhatIsSentFromTheListIsNoConversation(t *testing.T) {
+	t.Parallel()
+	var b *fakeBoard
+	b = openBoard(t, 100, 24, func(o *AgentViewOptions) {
+		o.Command = func(ctx context.Context, _ string) (string, bool, bool, error) {
+			_, _, err := b.p.Pick(ctx, "Bring a conversation back", []PickItem{{Label: "hello"}})
+			return "", true, false, err
+		}
+	}, boardRows()...)
+	b.typeKeys(t, "/resume\r")
+	rows := b.waitScreen(t, "the question", shows("Bring a conversation back"))
+	if shows("› /resume")(rows) {
+		t.Errorf("the line stands above the question:\n%s", strings.Join(rows, "\n"))
+	}
+}
+
 func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 100, 24, nil, boardRows()...)
