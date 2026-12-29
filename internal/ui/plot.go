@@ -55,10 +55,15 @@ type plotDef struct {
 
 // newDef reads what stands on both sides of a "=".
 func newDef(name, text string) plotDef {
-	name, of, _ := strings.Cut(name, "(")
-	of, _, _ = strings.Cut(of, ")")
-	return plotDef{name: strings.TrimSpace(name), text: strings.TrimSpace(text), of: formulaNames.Get().FindAllString(of, -1)}
+	d := plotDef{name: strings.TrimSpace(name), text: strings.TrimSpace(text)}
+	if head := functionHead.Get().FindStringSubmatch(d.name); head != nil {
+		d.name, d.of = head[1], formulaNames.Get().FindAllString(head[2], -1)
+	}
+	return d
 }
+
+// functionHead is f(x) or z(x, y), but not a label such as Huber (d = 1) or ln(p/q).
+var functionHead = textutil.Lazily(`^([\pL_][\pL\d_]*'*)\s*\(([\pL\d_,\s]*)\)$`)
 
 type plotRange struct {
 	name     string

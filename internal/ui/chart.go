@@ -183,6 +183,12 @@ func numbers(rows []string) ([]float64, error) {
 
 // table takes a label and its values from each row, or the values of a formula.
 func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
+	if len(rows) > 1 && len(c.series) == 0 && !strings.Contains(rows[0], ":") { // the names of the columns
+		for name := range strings.SplitSeq(rows[0], ",") {
+			c.series = append(c.series, strings.TrimSpace(name))
+		}
+		rows = rows[1:]
+	}
 	for _, row := range rows {
 		at := strings.LastIndex(row, ":")
 		if at < 0 {
@@ -240,7 +246,7 @@ func isDef(line string) bool { return !strings.Contains(line, ":") || strings.Co
 
 // cutDef parts a definition at its "=", which is not one in brackets: Huber (d = 1) = x^2.
 func cutDef(line string) (name, value string, ok bool) {
-	depth := 0
+	depth, at := 0, -1
 	for i, r := range line {
 		switch r {
 		case '(', '[':
@@ -248,24 +254,35 @@ func cutDef(line string) (name, value string, ok bool) {
 		case ')', ']':
 			depth--
 		case '=':
-			if depth <= 0 {
-				return line[:i], line[i+1:], isDef(line)
+			if depth > 0 || strings.HasPrefix(line[i+1:], "=") || i > 0 && strings.IndexByte("=<>!", line[i-1]) >= 0 {
+				continue
+			}
+			if at >= 0 { // a name may say for which value it is: Huber d=1 = x^2
+				if _, err := constant(line[at+1 : i]); err != nil {
+					return line[:at], line[at+1:], isDef(line)
+				}
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		return line, "", false
+	}
+	return line[:at], line[at+1:], isDef(line)
+}
+
+// helpers are the definitions that are there for others and no lines of their own: what
+// y is made of, and a number that another one names. The defs stand in their order.
+func helpers(defs []plotDef) map[string]bool {
+	helps, ofY := map[string]bool{}, map[string]bool{"y": true}
+	for i := len(defs) - 1; i >= 0; i-- {
+		for _, d := range defs[:i] {
+			if defs[i].uses(d.name) && (ofY[defs[i].name] || d.isNumber()) {
+				helps[d.name], ofY[d.name] = true, ofY[d.name] || ofY[defs[i].name]
 			}
 		}
 	}
-	return line, "", false
-}
-
-// helps reports whether the i-th definition is there for the others and no line of its
-// own: beside a y, or as a number that another one names.
-func helps(defs []plotDef, i int) bool {
-	d := defs[i]
-	for k, other := range defs {
-		if k != i && (other.name == "y" && d.name != "y" || d.isNumber() && slices.Contains(formulaNames.Get().FindAllString(other.text, -1), d.name)) {
-			return true
-		}
-	}
-	return false
+	return helps
 }
 
 var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*'*`)
@@ -298,8 +315,9 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 	}
 	given := c.series
 	c.series = nil
+	helps := helpers(ys)
 	for i, y := range ys {
-		if helps(ys, i) {
+		if helps[y.name] {
 			continue
 		}
 		name := y.name + " = " + y.text

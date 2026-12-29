@@ -273,6 +273,31 @@ func TestCurvesUseEachOther(t *testing.T) {
 	}
 }
 
+// Every line that was asked for is there, under its whole name.
+func TestNoCurveIsLeftOut(t *testing.T) {
+	for src, want := range map[string]string{
+		"x = -3..3\nHuber δ=1 = min(0.5x^2, abs(x)-0.5)\nHuber δ = 2 = 2x": "Huber δ=1 | Huber δ = 2 = 2x",
+		"x = -3..3\ny = x^2\n-y^2 = -(x^2)":                                "y = x^2 | -y^2 = -(x^2)",
+		"x = -3..3\ny = a*s\ns = b + x\nb = 2\na = 10\nlimit = 7":          "y = a*s | limit = 7",
+		"x = 1..3\np·ln(p/q) = x*ln(x)":                                    "p·ln(p/q) = x*ln(x)",
+		"x = 0..3\ny = x == 1":                                             "y = x == 1",
+		"x = 0..3\nf'(x) = 2x":                                             "f' = 2x",
+		"type: heatmap\ntôi, yêu\ntôi: 0.25, 0.75\nyêu: 0.5, 0.5":          "tôi | yêu",
+	} {
+		c, err := parseChart(strings.Split(src, "\n"))
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		slices.Sort(c.series)
+		names := strings.Split(want, " | ")
+		slices.Sort(names)
+		if !slices.Equal(c.series, names) {
+			t.Errorf("%s\n shows %q, want %q", src, c.series, names)
+		}
+	}
+}
+
 func TestNoCurveIsPressedFlat(t *testing.T) {
 	for src, want := range map[string][2]float64{
 		"x = -6.28..6.28\nsin = sin(x)\nT5 = x - x^3/3! + x^5/5!": {5, 8},
