@@ -877,7 +877,7 @@ func executeShellSpec(
 		return CallOutput{
 			Content: fmt.Sprintf("exit code %d\n%s", res.ExitCode, body),
 			Printed: printed,
-			Summary: fmt.Sprintf("exit %d, %.1fs", res.ExitCode, elapsed.Seconds()),
+			Summary: fmt.Sprintf("exit %d", res.ExitCode), // how long it took is shown for every tool
 			IsError: true,
 		}
 	}

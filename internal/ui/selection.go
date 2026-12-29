@@ -20,8 +20,10 @@ const (
 	// multiClickGap is how soon a press on the same cell counts as a double
 	// or triple click.
 	multiClickGap = 400 * time.Millisecond
-	// toastTime is how long "copied N characters" stays.
-	toastTime = 1500 * time.Millisecond
+	// toastTime is how long "copied N characters" stays, and toastLetterTime what each
+	// letter of a longer note adds, which has to be read.
+	toastTime       = 1500 * time.Millisecond
+	toastLetterTime = 40 * time.Millisecond
 )
 
 // selPoint is a cell of the conversation: line counts the lines dropped from
@@ -380,7 +382,7 @@ func osc52(text string) []byte {
 	return []byte("\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07")
 }
 
-// showToast shows text dim on the bottom row for toastTime.
+// showToast shows text dim on the bottom row for a moment.
 func (s *Screen) showToast(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -391,7 +393,7 @@ func (s *Screen) showToast(text string) {
 	if s.toastTimer != nil {
 		s.toastTimer.Stop()
 	}
-	s.toastTimer = time.AfterFunc(toastTime, func() {
+	s.toastTimer = time.AfterFunc(max(toastTime, time.Duration(len(text))*toastLetterTime+toastTime/2), func() {
 		defer crash.Recover()
 		s.mu.Lock()
 		defer s.mu.Unlock()

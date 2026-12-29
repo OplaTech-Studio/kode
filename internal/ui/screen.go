@@ -1203,7 +1203,7 @@ func (f *screenFrame) drawRow(i int) int {
 	s := f.s
 	switch {
 	case i == s.rows-1 && s.toast != "": // over the footer of the input box
-		f.row.WriteString("  " + s.styles.Dim(s.toast))
+		f.row.WriteString("  " + s.styles.Dim(shorten(s.toast, s.cols-3)))
 	case i == f.pillRow:
 		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.left, s.cols, s.styles.NoColor())
 		s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}

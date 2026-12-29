@@ -328,6 +328,11 @@ func unknownBefore(args []*syntax.Word) string {
 	return "kode cannot know beforehand what the shell makes of " + textutil.TruncateUTF8(word.String(), 60)
 }
 
+// notUnasked is why a command asks that no rule and no list allows.
+func notUnasked(name string) string {
+	return fmt.Sprintf("%q may change something, and no rule allows it yet", name)
+}
+
 // judge applies deny-free policy to one argv: wrappers, interpreters,
 // dangerous options, ask rules, network, allow rules, then the built-in
 // read-only and acceptEdits allowlists.
@@ -366,7 +371,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	// so neither is allowed on the strength of a name; only the risks above are
 	// read from them.
 	if slices.ContainsFunc(argv[:len(argv)-len(inner)+1], func(s string) bool { return strings.ContainsRune(s, '/') || normCmd(s) == "repeat" }) {
-		return unsafeVerdict(fmt.Sprintf("%q is not in allowlist", name))
+		return unsafeVerdict(notUnasked(name))
 	}
 	var direct []string
 	if !wrapped {
@@ -393,7 +398,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 			return leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]}
 		}
 	}
-	reason := fmt.Sprintf("%q is not in allowlist", name)
+	reason := notUnasked(name)
 	if _, reads := readOnlyCmds[cmd]; reads {
 		reason = fmt.Sprintf("%q may do more here than read files of the workspace", name)
 	}

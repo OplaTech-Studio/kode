@@ -15,7 +15,7 @@ func TestADialogKeepsItsTitleAndAnswersInAShortWindow(t *testing.T) {
 		body: func(width int) []string {
 			return commandRows("python3 train.py --epochs 10 --rate 0.01\nls", width, styles)
 		},
-		notes:    []string{`Asking because: "python3" is not in allowlist`},
+		notes:    []string{`Asking because: "python3" may change something, and no rule allows it yet`},
 		question: "Do you want to proceed?",
 		options: []dialogOption{
 			{label: "Yes", choice: ChoiceYes},
@@ -62,7 +62,7 @@ func checkTightDialog(t *testing.T, d *approvalDialog, cols, termRows, cursor in
 		t.Errorf("%dx%d: nothing tells of %d hidden rows:\n%s", cols, termRows, hidden, box)
 	}
 	seen := box
-	for st.cursor = d.start; hidden > 0 && !strings.Contains(seen, "allowlist"); { // v goes through all of it
+	for st.cursor = d.start; hidden > 0 && !strings.Contains(seen, "Asking because"); { // v goes through all of it
 		st.from, st.viewed = next, true
 		if rows, hidden, next = d.lines(NewStyles(true), cols, termRows, st); len(rows) > termRows || next == 0 {
 			seen += strings.Join(rows, "\n")
@@ -70,7 +70,7 @@ func checkTightDialog(t *testing.T, d *approvalDialog, cols, termRows, cursor in
 		}
 		seen += strings.Join(rows, "\n")
 	}
-	if !strings.Contains(seen, "allowlist") {
+	if !strings.Contains(seen, "Asking because") {
 		t.Errorf("%dx%d: v never shows why kode asks:\n%s", cols, termRows, seen)
 	}
 }
