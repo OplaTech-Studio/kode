@@ -102,6 +102,8 @@ func TestPasteDuringAClassicTurnWaitsInTheBox(t *testing.T) {
 		{"ending in a line break", "one\rtwo\r", "x\r", "one\ntwo\nx", false},
 		{"a command", "!rm -rf build\r", "x\r", "rm -rf build\nx", true},
 		{"one message typed ahead", "go on\r", "", "go on", false},
+		{"and as the terminal gives it then", "go on\n", "", "go on", false},
+		{"several lines of that", "one\ntwo\n", "x\r", "one\ntwo\nx", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -123,6 +125,15 @@ func TestPasteDuringAClassicTurnWaitsInTheBox(t *testing.T) {
 				t.Errorf("sent %q, %v; want %q", line, err, c.want)
 			}
 		})
+	}
+}
+
+// What was typed while kode started is a message too, though Enter was \n then.
+func TestAMessageTypedBeforeTheFirstPromptIsSent(t *testing.T) {
+	t.Parallel()
+	ed := NewEditor(EditorOptions{In: strings.NewReader("hello\nmore\r"), Out: io.Discard, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	if line, err := ed.ReadLine(t.Context(), "> "); err != nil || line != "hello" {
+		t.Errorf("sent %q, %v", line, err)
 	}
 }
 

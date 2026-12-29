@@ -251,7 +251,7 @@ func (e *Editor) discardTypeaheadLocked() int {
 // count the leftover bytes if that ever happens.
 func (e *Editor) typedAhead() bool {
 	again := e.prompted
-	e.prompted = true
+	e.prompted, e.early = true, !again
 	return again && !e.screen.Active() && e.bufIn.Buffered() == 0
 }
 
@@ -262,6 +262,7 @@ func (e *Editor) typedAhead() bool {
 // box for an Enter pressed at the prompt.
 func (e *Editor) readPromptEvent(st *editSession, ahead *bool) (inputEvent, error) {
 	*ahead = *ahead && e.moreArrives()
+	e.early = *ahead || e.early && e.moreArrives()
 	ev, err := e.readInputEvent()
 	if *ahead && ev.kind == keyEnter && (st.bash || slices.Contains(st.clusters, "\n") || e.moreArrives()) {
 		ev.kind = keyNewline

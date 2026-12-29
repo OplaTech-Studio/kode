@@ -19,8 +19,8 @@ func (e *Editor) readKey() (inputEvent, error) {
 
 	switch b {
 	case '\r', '\n':
-		if b == '\n' && e.tty.IsTerminal() {
-			return inputEvent{kind: keyNewline}, nil // ctrl+j: Enter sends \r
+		if b == '\n' && e.tty.IsTerminal() && !e.early {
+			return inputEvent{kind: keyNewline}, nil // ctrl+j: Enter sends \r, but not before raw mode
 		}
 		// Absorb paired LF right after CR when non-bracketed CRLF arrives together.
 		if b == '\r' && e.bufIn.Buffered() > 0 {

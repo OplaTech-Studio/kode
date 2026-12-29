@@ -326,8 +326,8 @@ type Editor struct {
 	pasteCount int
 	// prompted: a prompt for a message was open before, so input that waits when
 	// the next one opens was typed or pasted during the turn between them.
-	prompted bool
-	paste    openPaste // guarded by inputMu
+	prompted, early bool      // early: what is read was typed before the prompt opened
+	paste           openPaste // guarded by inputMu
 
 	pasteImage func(ctx context.Context) (llm.Image, error)
 	attachPath func(path string) (llm.Image, bool)
