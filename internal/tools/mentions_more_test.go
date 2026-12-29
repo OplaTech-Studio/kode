@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -40,11 +41,11 @@ func TestMentionSkippedTokensAndCancelledPrompt(t *testing.T) {
 		}
 	})
 
-	t.Run("a quoted mention without its closing quote names nothing", func(t *testing.T) {
+	t.Run("a quote that nobody has closed names the file all the same", func(t *testing.T) {
 		for _, prompt := range []string{`read @"range.txt`, `read @"range.txt and more`, "read @\"range.txt\nand more"} {
 			res := reg.ExpandMentions(context.Background(), prompt)
-			if res.Prompt != prompt || len(res.Notices) != 0 {
-				t.Errorf("prompt %q: got %+v, want it left as plain text", prompt, res)
+			if len(res.Notices) != 1 || res.Notices[0] != (tools.MentionNotice{Path: "range.txt", Detail: "2 lines"}) {
+				t.Errorf("prompt %q: %+v, want range.txt attached", prompt, res.Notices)
 			}
 		}
 	})
@@ -449,7 +450,7 @@ func mentionRefusalCases() []mentionRefusalCase {
 			},
 		},
 		{
-			name: "an unreadable file is refused with the reason", prompt: "read @sealed.txt", reason: "permission denied",
+			name: "an unreadable file is refused with the reason", prompt: "read @sealed.txt", reason: "its permissions forbid to read it",
 			setup: func(t *testing.T, env *testSuiteEnv) {
 				writeWorktreeFile(t, env.ws.WorktreeRoot, "sealed.txt", "secret\n")
 				chmodDir(t, filepath.Join(env.ws.WorktreeRoot, "sealed.txt"), 0o000)
@@ -484,6 +485,39 @@ func TestMentionRefusalsOfFilesItCannotShow(t *testing.T) {
 	}
 }
 
+// Whoever names a file reads what of it goes to the model, and when nothing does.
+func TestAMentionSaysWhatIsAttached(t *testing.T) {
+	t.Parallel()
+	env, reg := newMentionTestRegistry(t, config.PermissionsConfig{})
+	root := env.ws.WorktreeRoot
+	writeWorktreeFile(t, root, "báo cáo tháng 10.txt", "a\nb\n")
+	writeWorktreeFile(t, root, "thư mục/ghi chú.txt", "a\n")
+	writeWorktreeFile(t, root, "long.txt", strings.Repeat("a line of some length\n", 50000))
+	writeWorktreeFile(t, root, "bad.pdf", "no pdf\n")
+	writeWorktreeFile(t, root, "bad.PNG", "no picture\n")
+	missing := func(name string) tools.MentionNotice {
+		return tools.MentionNotice{Path: name, Detail: "there is no such file", Refused: true}
+	}
+	for prompt, want := range map[string][]tools.MentionNotice{
+		"@báo cáo tháng 10.txt tóm tắt":    {{Path: "báo cáo tháng 10.txt", Detail: "2 lines"}},
+		"see @báo cáo tháng 10.txt#L2, ok": {{Path: "báo cáo tháng 10.txt#L2", Detail: "1 line"}},
+		`@"thư mục/ có gì trong này`:       {{Path: "thư mục/", Detail: "1 entry"}},
+		"@báo cáo tháng 11.txt tóm tắt":    nil, // nothing tells where the name would end
+		"@gone.txt @src/x @UnknownSymbol":  {missing("gone.txt")},
+		"@thư mục/gone":                    nil,
+		"@types/node and @app.route":       nil,
+		"@long.txt":                        {{Path: "long.txt", Detail: "the first 200 of 50000 lines; kode reads more of it when it needs that"}},
+		"@bad.pdf @bad.PNG": {
+			{Path: "bad.pdf", Detail: "1 line of text: this is no PDF file, whatever its name says"},
+			{Path: "bad.PNG", Detail: "1 line of text: this is no PNG file, whatever its name says"},
+		},
+	} {
+		if got := reg.ExpandMentions(t.Context(), prompt).Notices; !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, want %+v", prompt, got, want)
+		}
+	}
+}
+
 func TestMentionHugeFilePreviewKeepsTheLineRange(t *testing.T) {
 	t.Parallel()
 	env, reg := newMentionTestRegistry(t, config.PermissionsConfig{})
@@ -494,8 +528,8 @@ func TestMentionHugeFilePreviewKeepsTheLineRange(t *testing.T) {
 	if len(res.Notices) != 1 || res.Notices[0].Refused {
 		t.Fatalf("notices = %+v, want one attached preview", res.Notices)
 	}
-	if res.Notices[0].Path != "big.txt#L2-3" || res.Notices[0].Detail != "2 lines, truncated" {
-		t.Fatalf("notice = %+v, want the range path and a truncated 2-line detail", res.Notices[0])
+	if res.Notices[0].Path != "big.txt#L2-3" || res.Notices[0].Detail != "2 lines" {
+		t.Fatalf("notice = %+v, want the range path and 2 lines", res.Notices[0])
 	}
 	for _, want := range []string{"2\t", "3\t", "exceeds 10 MiB full-read limit; truncated preview shown"} {
 		if !strings.Contains(res.Prompt, want) {

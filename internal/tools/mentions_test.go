@@ -324,8 +324,8 @@ func TestMentionExpansionLineRangesDirectoriesEmailsAndReadTracker(t *testing.T)
 	writeWorktreeFile(t, env.ws.WorktreeRoot, "pkg/sub/util.go", "package sub\n")
 	writeWorktreeFile(t, env.ws.WorktreeRoot, "docs/a b.txt", "alpha\nbeta\ngamma\ndelta\n")
 
-	// 1. Emails and unknown paths stay plain text with zero notices.
-	plain := "email alice@example.com about @UnknownSymbol and @no_such_file.go"
+	// 1. Emails and names of nothing stay plain text with zero notices.
+	plain := "email alice@example.com about @UnknownSymbol and @types/node"
 	resPlain := reg.ExpandMentions(context.Background(), plain)
 	if resPlain.Prompt != plain || len(resPlain.Notices) != 0 {
 		t.Fatalf("plain/email expansion altered prompt or produced notices: %+v", resPlain)

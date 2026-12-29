@@ -56,13 +56,13 @@ func (r *Renderer) AttachmentRead(displayPath, detail string) {
 	_, _ = io.WriteString(r.out, r.styles.Dim(toolResultIndent)+r.styles.Dim(text)+"\n")
 }
 
-// AttachmentRefused prints a compact "  ⎿  Refused @path: reason" notice line
+// AttachmentRefused prints a compact "  ⎿  Not attached: @path: reason" notice line
 // when an @-mention is blocked by pathguard, permissions, or file type checks.
 func (r *Renderer) AttachmentRefused(displayPath, reason string) {
 	markBlock(r.rows.w, false)
 	safePath := SingleLineTermSafe(strings.TrimPrefix(displayPath, "@"))
 	safeReason := SingleLineTermSafe(reason)
-	text := "Refused @" + safePath
+	text := "Not attached: @" + safePath
 	if safeReason != "" {
 		text += ": " + safeReason
 	}

@@ -219,8 +219,8 @@ ui:
 	if !strings.Contains(errOut, "Read lines.txt#L2-3 (2 lines)") {
 		t.Errorf("-p stderr missing Read lines.txt#L2-3 (2 lines):\n%s", errOut)
 	}
-	if strings.Count(errOut, "Refused @") != 4 {
-		t.Errorf("-p stderr expected 4 Refused @ notices, got:\n%s", errOut)
+	if strings.Count(errOut, "Not attached: @") != 4 {
+		t.Errorf("-p stderr expected 4 notices of what is not attached, got:\n%s", errOut)
 	}
 
 	mu.Lock()

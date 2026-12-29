@@ -562,7 +562,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 	exp := r.app.Tools.ExpandMentions(turnCtx, m.Text)
 	for _, n := range exp.Notices {
 		if n.Refused {
-			r.activity.Info("Refused @" + n.Path + ": " + n.Detail)
+			r.activity.Info("Not attached: @" + n.Path + ": " + n.Detail)
 		} else {
 			r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
 		}

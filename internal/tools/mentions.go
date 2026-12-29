@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -71,6 +72,9 @@ type MentionExpansion struct {
 }
 
 type parsedMention struct {
+	// line is the text from behind the @ to the end of the line, for a name with blanks
+	// that nobody has put in quotes. It is empty after a quoted name.
+	line       string
 	rawDisplay string
 	rawPath    string
 	startLine  int
@@ -205,10 +209,58 @@ func (s *sharedFSState) resolveSingleMention(
 	switch {
 	case reason != "":
 		return refuse(reason)
-	case block == "":
-		return "", MentionNotice{}, mentionKey{}, false
+	case block != "":
+		return block, notice, key, true
 	}
-	return block, notice, key, true
+	if longer, found := s.withBlanks(tok); found {
+		return s.resolveSingleMention(ctx, ac, longer, seen)
+	}
+	if s.meansAFile(m.rel) {
+		return refuse("there is no such file")
+	}
+	return "", MentionNotice{}, mentionKey{}, false
+}
+
+// maxMentionWords is how many words a name without quotes may have.
+const maxMentionWords = 12
+
+// withBlanks is tok with as many of the words behind it as are the name of a file, for one
+// that was typed by hand and not taken from the list, which puts it in quotes.
+func (s *sharedFSState) withBlanks(tok parsedMention) (longest parsedMention, found bool) {
+	end := 0
+	for range maxMentionWords {
+		start := end + len(tok.line[end:]) - len(strings.TrimLeftFunc(tok.line[end:], unicode.IsSpace))
+		if start == len(tok.line) || tok.line[start] == '@' {
+			break
+		}
+		end = scanToSpace(tok.line, start)
+		longer, ok := buildParsedMention(trimTrailingMentionPunct(tok.line[:end]), "")
+		if !ok || longer.rawPath == tok.rawPath {
+			continue
+		}
+		cleaned, reason := s.mentionPath(longer.rawPath)
+		if reason != "" {
+			continue
+		}
+		if _, err := os.Lstat(s.trackerKeyForRel(cleaned)); err == nil {
+			longest, found = longer, true
+		}
+	}
+	return longest, found
+}
+
+// meansAFile reports whether rel, which does not exist, was meant as a file and not as
+// @Decorator or @scope/package in prose: it ends as files do, or begins with a directory
+// that is there.
+func (s *sharedFSState) meansAFile(rel string) bool {
+	if dir, _, below := strings.Cut(rel, "/"); below {
+		if info, err := os.Stat(s.trackerKeyForRel(filepath.FromSlash(dir))); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	ext := strings.TrimPrefix(path.Ext(rel), ".")
+	other := func(r rune) bool { return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	return len(ext) >= 2 && len(ext) <= 4 && !strings.ContainsFunc(ext, other) && strings.ContainsFunc(ext, unicode.IsLetter)
 }
 
 // mention is an @-mention of a path that the policy lets the agent read.
@@ -296,6 +348,7 @@ func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block str
 	if c.size > maxReadableFileBytes {
 		return attachPreview(m, c)
 	}
+	misnamed := notWhatItsNameSays(m.rel, c.data)
 	if bytes.HasPrefix(c.data, pdfMagic) {
 		text, err := s.pdfText(ctx, c.data)
 		if err != nil {
@@ -303,7 +356,9 @@ func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block str
 		}
 		c.data = []byte(text)
 	}
-	return s.attachFile(ctx, m, c.data)
+	block, notice, reason = s.attachFile(ctx, m, c.data)
+	notice.Detail += misnamed
+	return block, notice, reason
 }
 
 // mentionContent is what a mentioned path holds.
@@ -325,6 +380,9 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 		_, lstatErr := os.Lstat(trackerKey)
 		if errors.Is(err, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
 			return mentionContent{unknown: true}, ""
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return c, "its permissions forbid to read it; chmod u+r opens it"
 		}
 		return c, err.Error()
 	}
@@ -368,19 +426,22 @@ func (s *sharedFSState) attachDirectory(m mention, display string) (block string
 
 // attachPreview attaches the start of a file that is too big to read.
 func attachPreview(m mention, c mentionContent) (block string, notice MentionNotice, reason string) {
-	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(trimTrailingPartialUTF8(c.data)), m.tok.startLine, m.tok.endLine)
-	shown := countLabel(linesShown, "line", "lines") + ", truncated"
-	if linesShown == 0 && m.tok.hasRange {
+	formatted, first, last, _ := NumberedLines(m.rel, string(trimTrailingPartialUTF8(c.data)), m.tok.startLine, m.tok.endLine, maxReadLineBytes)
+	shown := countLabel(linesFrom(first, last), "line", "lines")
+	if !m.tok.hasRange {
+		shown = fmt.Sprintf("only its first %s, as it has %d MiB; %s", shown, c.size>>20, readsOn)
+	}
+	if last == 0 && m.tok.hasRange {
 		shown = "too big to show these lines"
 		formatted = fmt.Sprintf("file: %s (the lines asked for are not in its first %d KiB, all that a mention of so big a file shows; sed -n reads them)", m.rel, len(c.data)>>10)
 	}
 	formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — sed -n and grep in a command read all of it]",
 		c.size, maxReadableFileBytes>>20)
-	path := m.rel
+	name := m.rel
 	if m.tok.hasRange {
-		path = m.tok.rawDisplay
+		name = m.tok.rawDisplay
 	}
-	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: shown}, ""
+	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: name, Detail: shown}, ""
 }
 
 // attachFile attaches a file that was read whole, with the rules of the
@@ -389,17 +450,43 @@ func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte) 
 	if m.ac.ReadTracker != nil {
 		m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), sha256Bytes(data))
 	}
-	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(data), m.tok.startLine, m.tok.endLine)
+	formatted, first, last, total := NumberedLines(m.rel, string(data), m.tok.startLine, m.tok.endLine, maxReadLineBytes)
 	dir := filepath.ToSlash(filepath.Dir(m.cleaned))
 	if dir == "." || filepath.IsAbs(dir) {
 		dir = ""
 	}
 	formatted += s.besideFile(ctx, dir, m.cleaned)
-	path := m.rel
-	if m.tok.hasRange {
-		path += formatLineRangeSuffix(m.tok.startLine, m.tok.endLine)
+	name, shown := m.rel, countLabel(total, "line", "lines")
+	switch {
+	case m.tok.hasRange:
+		name += formatLineRangeSuffix(m.tok.startLine, m.tok.endLine)
+		shown = countLabel(linesFrom(first, last), "line", "lines")
+	case last < total:
+		shown = fmt.Sprintf("the first %d of %d lines; %s", last, total, readsOn)
 	}
-	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: countLabel(linesShown, "line", "lines")}, ""
+	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: name, Detail: shown}, ""
+}
+
+// linesFrom counts the lines that NumberedLines has shown.
+func linesFrom(first, last int) int {
+	if last == 0 {
+		return 0
+	}
+	return last - first + 1
+}
+
+// readsOn follows what is attached of a long file.
+const readsOn = "kode reads more of it when it needs that"
+
+// notWhatItsNameSays tells of a picture or a PDF that is none: the user takes it for one.
+func notWhatItsNameSays(rel string, data []byte) string {
+	switch ext := strings.ToLower(path.Ext(rel)); ext {
+	case ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		if !bytes.HasPrefix(data, pdfMagic) {
+			return " of text: this is no " + strings.ToUpper(ext[1:]) + " file, whatever its name says"
+		}
+	}
+	return ""
 }
 
 func (s *sharedFSState) listMentionDirectory(relOS string, auth *agent.Authorizer) (string, int, error) {
@@ -557,23 +644,6 @@ func (d *mentionDir) linkedKind(e fs.DirEntry, childSlash string) (isDir, kept b
 	return info.IsDir(), info.IsDir() || info.Mode().IsRegular()
 }
 
-func formatMentionNumberedSlice(displayPath, content string, reqStart, reqEnd int) (string, int) {
-	formatted, summary := formatNumberedSlice(displayPath, content, reqStart, reqEnd)
-	if content == "" || strings.HasSuffix(summary, "(past EOF)") || strings.HasSuffix(summary, "(0 lines)") {
-		return formatted, 0
-	}
-	if i := strings.LastIndexByte(summary, ':'); i >= 0 {
-		if fromStr, toStr, ok := strings.Cut(summary[i+1:], "-"); ok {
-			a, errA := strconv.Atoi(fromStr)
-			z, errZ := strconv.Atoi(toStr)
-			if errA == nil && errZ == nil && z >= a {
-				return formatted, z - a + 1
-			}
-		}
-	}
-	return formatted, 0
-}
-
 func formatAttachedFile(relSlash, body string) string {
 	return `<attached_file path="` + xmlAttrEscaper.Replace(relSlash) + "\">\n" +
 		attachedTagEscaper.Replace(body) +
@@ -709,7 +779,10 @@ func (s *mentionScan) unquotedAt(start int) (parsedMention, int, bool) {
 	if raw == "" || strings.HasPrefix(raw, "@") {
 		return parsedMention{}, end, false
 	}
+	line, _, _ := strings.Cut(s.prompt[start+1:], "\n")
+	raw, line = strings.TrimPrefix(raw, `"`), strings.TrimPrefix(line, `"`) // of a quote that nobody has closed
 	tok, ok := buildParsedMention(trimTrailingMentionPunct(raw), "")
+	tok.line = line
 	return tok, end, ok
 }
 
