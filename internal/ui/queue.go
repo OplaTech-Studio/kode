@@ -58,6 +58,12 @@ const editQueuedHint = "↑ to edit queued messages"
 // box frame: frame row and columns [c0, c1), for the queue entry at index.
 type queueHit struct{ row, c0, c1, index int }
 
+// dockHits is the typed text as it was drawn, from row base of the frame.
+type dockHits struct {
+	text inputLayout
+	base int
+}
+
 // SentNow is a queued message taken into the running turn: Shown as the box
 // showed it, Text with its pastes expanded, as the model gets it.
 type SentNow struct{ Shown, Text string }
@@ -99,12 +105,23 @@ func (e *Editor) markSendNowLocked(index int) bool {
 }
 
 // dockPressed handles a click in the fullscreen input box at frame row and
-// column: on a queued row's send-now action it marks that message.
+// column: on a queued row's send-now action it marks that message, and in the
+// typed text it puts the cursor there.
 func (e *Editor) dockPressed(row, col int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.active
-	if st == nil || !st.background || st.done {
+	if st == nil || st.done || st.transient {
+		return
+	}
+	if at, ok := st.hits.text.clusterAt(row-st.hits.base, col); ok && st.search == nil && len(st.hits.text.clusters) == len(st.clusters) {
+		if st.cursor != at {
+			st.cursor = at
+			st.redrawLocked(true)
+		}
+		return
+	}
+	if !st.background {
 		return
 	}
 	for _, h := range st.queueHits {

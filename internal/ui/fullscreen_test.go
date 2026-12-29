@@ -552,6 +552,43 @@ func TestQueuedMessagesGoIntoTheRunningTurn(t *testing.T) {
 	}
 }
 
+// A click in the text that is being typed puts the cursor there, on each of its rows.
+func TestAClickPutsTheCursorIntoTheText(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 40, 14)
+	writeLines(r.scr, 1, 3)
+	r.waitScreen(t, "the box", shows("────"))
+	text := "một câu dài mà người dùng viết ở đây trên hai hàng"
+	r.typeKeys(t, text)
+	got := r.waitScreen(t, "the text on two rows", shows("hai hàng"))
+	click := func(word string, by int) {
+		t.Helper()
+		y := slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, word) })
+		if y < 0 {
+			t.Fatalf("no %q in\n%s", word, strings.Join(got, "\n"))
+		}
+		at := strconv.Itoa(uniseg.StringWidth(got[y][:strings.Index(got[y], word)])+1+by) + ";" + strconv.Itoa(y+1)
+		r.typeKeys(t, "\x1b[<0;"+at+"M\x1b[<0;"+at+"m")
+	}
+	for _, step := range []struct {
+		word string
+		by   int
+		want string
+	}{
+		{"câu", 0, "một Xcâu dài mà người dùng viết ở đây trên hai hàng"},
+		{"hai", 1, "một Xcâu dài mà người dùng viết ở đây trên hXai hàng"},
+		{"hàng", 20, "một Xcâu dài mà người dùng viết ở đây trên hXai hàngX"},
+		{"một", 0, "Xmột Xcâu dài mà người dùng viết ở đây trên hXai hàngX"},
+	} {
+		click(step.word, step.by)
+		r.typeKeys(t, "X")
+		got = r.waitScreen(t, step.want, func(rows []string) bool {
+			return strings.Contains(strings.Join(strings.Fields(strings.Join(rows, " ")), " "), step.want)
+		})
+	}
+}
+
 func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 

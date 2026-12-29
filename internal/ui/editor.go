@@ -984,14 +984,14 @@ type editSession struct {
 	search            *historySearch
 	done, covered     bool // submitted or abandoned: draw no status line; under a question: draw nothing
 	renderedCursorRow int
-	frameRows         int // rows the last redraw occupied
-	lastCols          int // terminal width on previous redraw for ghost-free SIGWINCH
-	textCol           int // column the text began at on the previous redraw
-	// queueHits are the send-now actions of the last frame, for clicks.
-	queueHits []queueHit
-	taken     queuedLine // the queued message being edited; seq 0 for none
-	steps     []boxStep  // for undo, the newest last
-	lastEdit  keyKind
+	frameRows         int      // rows the last redraw occupied
+	lastCols          int      // terminal width on previous redraw for ghost-free SIGWINCH
+	textCol           int      // column the text began at on the previous redraw
+	hits              dockHits // what the last frame has for clicks
+	queueHits         []queueHit
+	taken             queuedLine // the queued message being edited; seq 0 for none
+	steps             []boxStep  // for undo, the newest last
+	lastEdit          keyKind
 }
 
 // resetMenu shows the "/" menu again from its first row after an edit.

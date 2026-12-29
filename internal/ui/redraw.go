@@ -10,7 +10,7 @@ import (
 )
 
 func (s *editSession) redrawLocked(showMenu bool) {
-	if s.covered {
+	if s.hits = (dockHits{}); s.covered {
 		return
 	}
 	cols, termRows, _ := s.editor.tty.Size()
@@ -60,6 +60,7 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	s.textCol = col
 	layout := s.wrapInput(col, cols, width)
 	row, col = layout.draw(&frame, baseRow)
+	s.hits = dockHits{text: layout, base: baseRow}
 	target := layout.cursorCell(s.cursor, s.done)
 	cursor := cellPos{row: baseRow + target.row, col: target.col}
 	if ghost := s.argHintGhost(); ghost != "" && col+uniseg.StringWidth(ghost) <= width {
@@ -246,6 +247,23 @@ func (l inputLayout) cursorCell(cursor int, done bool) cellPos {
 		return l.pos[cursor]
 	}
 	return l.end
+}
+
+// clusterAt is the cluster drawn at column col of row, or the last one of that row for a
+// place behind it, and false for a row that has none of the text.
+func (l inputLayout) clusterAt(row, col int) (at int, ok bool) {
+	if row < 0 || row > l.end.row || len(l.clusters) == 0 {
+		return 0, false
+	}
+	if row == l.end.row && col >= l.end.col {
+		return len(l.clusters), true
+	}
+	for i, p := range l.pos {
+		if p.row == row && (!ok || p.col <= col) {
+			at, ok = i, true
+		}
+	}
+	return at, ok
 }
 
 // belowBoxLocked writes the rows under the box: the open menu, else the "?" key
