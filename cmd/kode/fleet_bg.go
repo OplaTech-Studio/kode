@@ -116,8 +116,8 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		return "", nil
 	}
 	if stays := r.app.staysHere(); len(stays) > 0 {
-		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop these and move the session?", stays,
-			"They run in this process and end with it.")
+		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop "+plural(len(stays), "it", "them")+" and move the session?", stays,
+			plural(len(stays), "It cannot", "They cannot")+" move along.")
 		if err != nil || !ok {
 			return "not moved", err
 		}

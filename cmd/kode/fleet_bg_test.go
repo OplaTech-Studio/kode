@@ -207,7 +207,7 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	s.send("/bg\r")
 	waitForOutput(t, s.out, "queued: /bg")
 	release()
-	waitForOutput(t, s.out, "Stop these and move the session?")
+	waitForOutput(t, s.out, "Stop it and move the session?")
 	if !strings.Contains(s.out.String(), "loop 1/3") {
 		t.Error("the loop is not named")
 	}

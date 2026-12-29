@@ -161,7 +161,8 @@ func (r *repl) leaves(ctx context.Context) bool {
 	if len(stays) == 0 || !r.tty.IsTerminal() {
 		return true
 	}
-	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop these and leave?", stays, "They run in this process and end with it.")
+	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop "+plural(len(stays), "it", "them")+" and leave?", stays,
+		plural(len(stays), "It ends", "They end")+" when kode does.")
 	if !ok && err == nil {
 		r.editor.SetNotice("kode stays open")
 	}

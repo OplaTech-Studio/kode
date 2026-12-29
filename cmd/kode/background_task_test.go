@@ -223,7 +223,7 @@ func TestLeavingAsksWhileSomethingRuns(t *testing.T) {
 	send("start\r")
 	waitForAnswer(t, out, 1)
 	send("/quit\r")
-	waitForOutput(t, out, "Stop these and leave?")
+	waitForOutput(t, out, "Stop it and leave?")
 	if got := plainOutput(out.String()); !strings.Contains(got, "task-1 look around") {
 		t.Errorf("the question does not name what runs:\n%s", got)
 	}
