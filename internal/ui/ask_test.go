@@ -121,6 +121,20 @@ func TestAskUserCustomTypeSomethingElseWithVietnameseUTF8(t *testing.T) {
 	}
 }
 
+// The text of an answer, typed as a message, is that answer; other words go to the box.
+func TestAskUserTakesTheWordsOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	for keys, want := range map[string]string{"giữ Vĩnh viễn\r": "Giữ vĩnh viễn", "giữ\r1": "Xoá ngay"} {
+		p, out := newAskPrompter(t, keys, true, 80)
+		res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{{
+			Question: "Giữ route cũ bao lâu?", Options: []ui.AskOption{{Label: "Xoá ngay"}, {Label: "Giữ vĩnh viễn"}},
+		}}})
+		if err != nil || res.Cancelled || len(res.Answers) != 1 || !slices.Equal(res.Answers[0].Selected, []string{want}) {
+			t.Errorf("%q: %+v, %v; want %q\n%s", keys, res, err, want, out.String())
+		}
+	}
+}
+
 func TestAskUserMultiSelectToggleAndLeftRightSwitch(t *testing.T) {
 	t.Parallel()
 

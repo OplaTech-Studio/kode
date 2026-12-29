@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rivo/uniseg"
@@ -202,7 +203,18 @@ func (s *askSession) ownField() bool { return s.typing }
 // takes is for the numbers of the answers and the blank that ticks one.
 func (s *askSession) takes(text string) bool { return onlyDigits(text) }
 
-func (s *askSession) says(string) (key, answer string) { return "", "" }
+// says takes a message that is the text of an answer for that one.
+func (s *askSession) says(message string) (key, answer string) {
+	if s.isSubmitTab() || s.tabs[s.activeTab].q.MultiSelect {
+		return "", ""
+	}
+	for i, opt := range s.tabs[s.activeTab].q.Options {
+		if strings.EqualFold(opt.Label, strings.TrimSpace(message)) {
+			return strconv.Itoa(i + 1), opt.Label
+		}
+	}
+	return "", ""
+}
 
 func (s *askSession) keysWent(early int) {
 	if s.early += early; early > 0 {
