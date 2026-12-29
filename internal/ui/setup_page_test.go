@@ -356,7 +356,10 @@ func TestASignInThatWasGivenUpIsSaidToBe(t *testing.T) {
 		return context.Canceled
 	}})
 	r.answer(t, "Choose a provider", "chatgpt\r")
-	r.answer(t, "the sign-in was given up", "openai\r")
+	r.waitScreen(t, "what became of it", func(rows []string) bool {
+		return shows("the sign-in was given up")(rows) && shows("esc to leave")(rows)
+	})
+	r.typeKeys(t, "openai\r")
 	rows := strings.Join(r.waitScreen(t, "the next question", shows("API key for api.openai.com")), "\n")
 	if _, after, ok := strings.Cut(rows, "Waiting for the sign-in"); !ok || !strings.Contains(after, "the sign-in was given up") {
 		t.Errorf("the screen still asks for the sign-in:\n%s", rows)

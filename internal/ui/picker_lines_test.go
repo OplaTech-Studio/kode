@@ -26,7 +26,7 @@ func TestAListKeepsItsHeightAndItsWayOut(t *testing.T) {
 				if head := clipStyled(rows[1], cols-1); !strings.HasSuffix(stripSGR(head), query) {
 					t.Errorf("%s at %d columns the head is %q", name, cols, head)
 				}
-				if hint := stripSGR(rows[len(rows)-1]); !strings.Contains(hint, "esc c") && !strings.Contains(hint, "esc to cancel") {
+				if hint := stripSGR(rows[len(rows)-1]); !strings.Contains(hint, "esc c") && !strings.Contains(hint, "esc to c") {
 					t.Errorf("%s at %d columns the hint is %q", name, cols, hint)
 				}
 				list.filter(nil)

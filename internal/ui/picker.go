@@ -178,6 +178,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 	defer done()
 	list := newPickList(items)
 	list.leave = e.leaveHint()
+	_ = e.discardTypeaheadLocked() // the user opens a list, and every key that comes once it is there is for it
 	for shown := false; ; shown = true {
 		cols, rows, _ := e.tty.Size()
 		if cols < 20 {
@@ -185,7 +186,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 		}
 		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows-e.pageRows(cols, rows)), cols, rows), cols)
 		if !shown {
-			e.dialogShownLocked()
+			e.screen.paintNow()
 		}
 
 		if err := ctx.Err(); err != nil {
@@ -442,7 +443,7 @@ func (l *pickList) hint(width, most int, position bool) []string {
 		}
 	}
 	if len(l.reserved) > 0 { // what a key did stays
-		parts = append(parts, "/ filter", "enter select", "esc close")
+		parts = append(parts, "/ to filter", "enter to select", "esc to close")
 	} else {
 		parts = append(parts, "type to filter", "enter to select", cmp.Or(l.leave, escCancels))
 	}

@@ -206,7 +206,7 @@ func TestPickKeyActsOnTheHighlightedRowWhileTheFilterIsEmpty(t *testing.T) {
 		p, out := newPicker("\x1b[B\x1b[B\x1b", newFakeTTY(100, 24))
 		_, _, _, _ = p.PickKey(context.Background(), "Select a model", items)
 		frames := strings.Split(out.String(), "\r\x1b[J")
-		if first := stripANSI(frames[1]); !strings.Contains(first, "↑/↓ to navigate · d remove · f set fast · / filter") {
+		if first := stripANSI(frames[1]); !strings.Contains(first, "↑/↓ to navigate · d remove · f set fast · / to filter") {
 			t.Errorf("first frame hint:\n%s", first)
 		}
 		if last := stripANSI(frames[len(frames)-2]); strings.Contains(last, "to remove") {

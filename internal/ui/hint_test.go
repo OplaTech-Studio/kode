@@ -61,7 +61,7 @@ func TestAPickerFitsNarrowAndShortWindows(t *testing.T) {
 				if len(rows) >= termRows || !strings.Contains(rows[1], "Select a model") {
 					t.Errorf("%dx%d: %d rows:\n%s", cols, termRows, len(rows), text)
 				}
-				for _, want := range []string{fmt.Sprintf("› model-%d ", at), "d remove", "esc close"} {
+				for _, want := range []string{fmt.Sprintf("› model-%d ", at), "d remove", "close"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("%dx%d: no %q in\n%s", cols, termRows, want, text)
 					}
