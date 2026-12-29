@@ -120,9 +120,9 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 		}
 		before = &turns[idx]
 	} else if u.prompter != nil && u.prompter.CanAnswer() {
-		items := []ui.PickItem{{Label: "from here, with the whole conversation"}}
+		items := []ui.PickItem{{Detail: "from here", Label: "with the whole conversation"}}
 		for _, t := range turns {
-			items = append(items, ui.PickItem{Detail: fmt.Sprintf("before #%d", t.turn), Label: t.prompt})
+			items = append(items, ui.PickItem{Detail: fmt.Sprintf("before turn %d", t.turn), Label: t.prompt})
 		}
 		idx, ok, err := u.prompter.Pick(ctx, "Fork the conversation", items)
 		if err != nil || !ok {

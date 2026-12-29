@@ -65,7 +65,7 @@ func (p *Prompter) PickRewindTurn(ctx context.Context, turns []RewindTurnSummary
 			Label:  truncateRewindPreview(t.Prompt, 72),
 		}
 	}
-	idx, ok, err := p.Pick(ctx, "Rewind to before a turn (shell commands via bash / ! are not captured)", items)
+	idx, ok, err := p.Pick(ctx, "Rewind to before a turn", items)
 	if err != nil || !ok || idx < 0 || idx >= len(turns) {
 		return 0, false, err
 	}

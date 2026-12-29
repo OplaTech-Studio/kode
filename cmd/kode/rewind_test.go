@@ -428,7 +428,7 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	send("one more\r")
 	waitFor("another answer", func(s string) bool { return strings.Contains(s[mark:], "created second.txt") })
 	send("/fork\r")
-	waitFor("fork picker", func(s string) bool { return strings.Contains(s[mark:], "before #1") })
+	waitFor("fork picker", func(s string) bool { return strings.Contains(s[mark:], "before turn 1") })
 	send("\x1b[B\x1b[B\r")
 	waitFor("fork result", func(s string) bool { return strings.Contains(s[mark:], "forked from before turn 1") })
 	afterFork := strings.LastIndex(out.String(), "forked from before turn 1")
