@@ -63,6 +63,7 @@ type Activity struct {
 	again      *askAgain // the wait that detail is about, if it is about one
 	heard      time.Time // when something last came of the answer, or it was asked for
 	unfinished []string  // the rows of the line that the model writes, see unfinishedLine
+	stands     bool      // under them it says that nothing more comes
 	// afterEntry is set while the last thing printed is a finished tool call.
 	afterEntry bool
 	shownRows  int           // rows of the status zone on screen
@@ -747,6 +748,10 @@ func (a *Activity) tick(stop chan struct{}) {
 			if a.stop != stop {
 				a.mu.Unlock()
 				return
+			}
+			if a.phase == phaseStreaming && !a.stands && a.quietLocked(a.now()) == 0 {
+				a.mu.Unlock()
+				continue // the stream itself draws every change
 			}
 			a.frame++
 			// One write for both, so no frame shows the zone cleared.
