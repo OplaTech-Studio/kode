@@ -15,6 +15,7 @@ import (
 	"maps"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -54,6 +55,9 @@ const (
 	// maxOutage is how long a provider that has answered before is waited for: the
 	// network comes back, and a run may last all night.
 	maxOutage = 2 * time.Hour
+	// The same for one that has not answered yet, see outage.
+	noNetwork = 10 * time.Minute
+	wakingUp  = 20 * time.Second
 	// maxQuotaWait is how long a used-up quota is waited for when nobody is there,
 	// asking every quotaPause: the windows of plans are often five hours.
 	maxQuotaWait       = 6 * time.Hour
@@ -201,7 +205,7 @@ func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
 		if p.away.IsZero() {
 			p.away = time.Now()
 		}
-		return time.Since(p.away) < maxOutage
+		return time.Since(p.away) < p.outage(err)
 	}
 	p.away = time.Time{}
 	p.tries++
@@ -232,7 +236,24 @@ func (p *patience) spoiled(err error) bool {
 // take over then.
 func (p *patience) waits(reply *Reply, err error) bool {
 	_, answered := errors.AsType[*httpclient.StatusError](err)
-	return p.patient && p.endpoint.answered.Load() && reply.neverReached(err) && (!answered || !p.hasFallback)
+	return p.patient && p.outage(err) > 0 && reply.neverReached(err) && (!answered || !p.hasFallback)
+}
+
+// outage is how long err is waited out. For a provider that has never answered, only
+// what the network does: a name server that is silent has nothing to do with the
+// address, and a laptop that has just woken up knows no name for some seconds.
+func (p *patience) outage(err error) time.Duration {
+	if p.endpoint.answered.Load() {
+		return maxOutage
+	}
+	name, ok := errors.AsType[*net.DNSError](err)
+	switch {
+	case !ok:
+		return 0
+	case name.IsNotFound:
+		return wakingUp
+	}
+	return noNetwork
 }
 
 // usedUp reports whether a refusal is about a quota that comes back, and not

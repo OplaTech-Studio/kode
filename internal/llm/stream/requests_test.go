@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -258,6 +260,37 @@ func TestChatRefusesAMissingKeyButAllowsLoopback(t *testing.T) {
 	}))
 	if err != nil || resp.Message.Content != "local ok" {
 		t.Errorf("loopback without key = %q, %v", resp.Message.Content, err)
+	}
+}
+
+// The first request, too, waits for the network, but not for an address that is wrong.
+func TestTheFirstRequestWaitsForANameServer(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err    error
+		fails  int32
+		passes bool
+	}{
+		"a silent name server":         {&net.DNSError{Err: "i/o timeout", Name: "provider.invalid", IsTimeout: true}, 12, true},
+		"no name just after a wake-up": {&net.DNSError{Err: "no such host", Name: "provider.invalid", IsNotFound: true}, 12, true},
+		"nobody at the address":        {&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, 12, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			e := fakeEndpoint(t, func(req *http.Request) (*http.Response, error) {
+				if calls.Add(1) <= c.fails {
+					return nil, c.err
+				}
+				return okStream(req)
+			})
+			_, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true}, nil, chatBuild(e), decodeWith(func(r *stream.Reply) error {
+				return r.Emit(llm.StreamEvent{TextDelta: "ok"})
+			}))
+			if (err == nil) != c.passes {
+				t.Errorf("after %d requests: %v", calls.Load(), err)
+			}
+		})
 	}
 }
 
