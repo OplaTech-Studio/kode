@@ -174,10 +174,10 @@ var (
 	_ dap.Approver = (*headlessApprover)(nil)
 )
 
-func (h *headlessApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPrompt) (bool, error) {
+func (h *headlessApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPrompt) (ui.ApprovalResult, error) {
 	h.notice("skipped untrusted debugger %s (%s) in %s (no one can approve in -p mode; trust once in an interactive session)",
 		oneLine(req.Adapter), oneLine(req.Binary), oneLine(req.WorktreeRoot))
-	return false, nil
+	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "denied automatically: no one can trust a debugger in -p mode; go on without it"}, nil
 }
 
 func (h *headlessApprover) ApproveDebugStart(_ context.Context, req ui.DebugStartPrompt) (ui.ApprovalResult, error) {

@@ -374,7 +374,7 @@ func TestDebuggerTrustDialogShowsBinaryDigestTargetAndAnswers(t *testing.T) {
 			t.Parallel()
 			p, out := answered(tc.keys, 140)
 			ok, err := p.ApproveDebug(context.Background(), tc.req)
-			if err != nil || ok != tc.want {
+			if err != nil || ok.Approved != tc.want {
 				t.Fatalf("ApproveDebug = (%v, %v), want %v", ok, err, tc.want)
 			}
 			raw := out.String()

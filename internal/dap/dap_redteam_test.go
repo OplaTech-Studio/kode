@@ -29,19 +29,20 @@ import (
 )
 
 type recordingApprover struct {
-	mu           sync.Mutex
-	canAnswer    bool
-	allowTrust   bool
-	allowStart   bool
-	allowEval    bool
-	trustErr     error  // returned instead of an answer, when set
-	startErr     error  // returned instead of an answer, when set
-	evalErr      error  // returned instead of an answer, when set
-	evalFeedback string // the note the user typed with a refusal
-	trustPrompts []ui.DebugTrustPrompt
-	startPrompts []ui.DebugStartPrompt
-	evalPrompts  []ui.DebugEvalPrompt
-	questions    []string
+	mu            sync.Mutex
+	canAnswer     bool
+	allowTrust    bool
+	trustFeedback string
+	allowStart    bool
+	allowEval     bool
+	trustErr      error  // returned instead of an answer, when set
+	startErr      error  // returned instead of an answer, when set
+	evalErr       error  // returned instead of an answer, when set
+	evalFeedback  string // the note the user typed with a refusal
+	trustPrompts  []ui.DebugTrustPrompt
+	startPrompts  []ui.DebugStartPrompt
+	evalPrompts   []ui.DebugEvalPrompt
+	questions     []string
 }
 
 // Confirm answers the generic hook-ask confirmation with allowEval.
@@ -58,11 +59,11 @@ func (a *recordingApprover) CanAnswer() bool {
 	return a.canAnswer
 }
 
-func (a *recordingApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPrompt) (bool, error) {
+func (a *recordingApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPrompt) (ui.ApprovalResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.trustPrompts = append(a.trustPrompts, req)
-	return a.allowTrust, a.trustErr
+	return ui.ApprovalResult{Approved: a.allowTrust, Feedback: a.trustFeedback}, a.trustErr
 }
 
 func (a *recordingApprover) ApproveDebugStart(_ context.Context, req ui.DebugStartPrompt) (ui.ApprovalResult, error) {

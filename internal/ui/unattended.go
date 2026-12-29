@@ -145,6 +145,17 @@ func (p *Prompter) attended(ctx context.Context, wait time.Duration, ask func(ct
 	return false, err
 }
 
+// trustAtWork is trust for a question that comes in the middle of a turn, where nobody may
+// be there to answer: it does not hold up the work for ever.
+func (p *Prompter) trustAtWork(ctx context.Context, d *approvalDialog) (ApprovalResult, error) {
+	if !CanAsk(ctx, p) {
+		return ApprovalResult{Choice: ChoiceNo}, nil
+	}
+	defer p.begin("")()
+	d.options = yesNoOptions()
+	return p.decide(ctx, d)
+}
+
 // patience is how long a question waits for an answer, or 0 for ever.
 func (p *Prompter) patience(ctx context.Context) time.Duration {
 	if p.wait == nil {

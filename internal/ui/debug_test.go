@@ -161,10 +161,10 @@ func TestPrompterDebugDialogsRefuseWhenNonInteractive(t *testing.T) {
 		Styles:         NewStyles(true),
 		NonInteractive: true,
 	})
-	if ok, err := p.ApproveDebug(context.Background(), DebugTrustPrompt{
+	if res, err := p.ApproveDebug(context.Background(), DebugTrustPrompt{
 		Adapter: "dlv", Binary: "/usr/local/bin/dlv", WorktreeRoot: "/repo",
-	}); err != nil || ok {
-		t.Fatalf("ApproveDebug nonInteractive = (%v, %v), want (false, nil)", ok, err)
+	}); err != nil || res.Approved {
+		t.Fatalf("ApproveDebug nonInteractive = (%+v, %v), want a no", res, err)
 	}
 	if res, err := p.ApproveDebugStart(context.Background(), DebugStartPrompt{
 		Mode: "debug", Target: ".", Binary: "/usr/local/bin/dlv",

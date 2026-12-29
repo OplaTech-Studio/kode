@@ -241,7 +241,13 @@ func TestATrustDialogThatBreaksOffRecordsNoTrust(t *testing.T) {
 	if err != nil || !out.IsError || !out.UserRejected || !strings.Contains(out.Content, "user declined debugger trust") {
 		t.Fatalf("debug_start with the trust declined = (%+v, %v)", out, err)
 	}
-	if n := len(env.approver.trustPrompts); n != 2 {
+	// Nobody was there: the turn goes on, which a feedback says to the loop.
+	env.approver.trustFeedback = "nobody answered"
+	out, err = mgr.Start(context.Background(), dap.StartRequest{Program: "."})
+	if err != nil || !out.IsError || out.Feedback != "nobody answered" || strings.Contains(out.Content, "user declined") {
+		t.Fatalf("debug_start with nobody there = (%+v, %v)", out, err)
+	}
+	if n := len(env.approver.trustPrompts); n != 3 {
 		t.Errorf("%d trust dialogs, want a second one after the first could not be answered", n)
 	}
 }

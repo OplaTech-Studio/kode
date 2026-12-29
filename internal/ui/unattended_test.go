@@ -68,6 +68,13 @@ func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
 		t.Errorf("a question of the model gives %+v, %v", res, err)
 	}
 
+	if res, err := r.p.ApproveDebug(r.ctx, DebugTrustPrompt{Adapter: "delve"}); err != nil || res.Approved || res.Feedback == "" {
+		t.Errorf("the trust in a debugger gives %+v, %v", res, err)
+	}
+	if ok, err := r.p.ApproveLanguageServers(r.ctx, LanguageServerPrompt{Server: "gopls"}); ok || err != nil {
+		t.Errorf("the trust in a language server gives %v, %v", ok, err)
+	}
+
 	if dec, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true); err != nil || dec.Action != ArtifactUnanswered {
 		t.Errorf("a plan gives %+v, %v", dec, err)
 	}

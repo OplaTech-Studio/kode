@@ -798,19 +798,20 @@ func agentPromptPreview(body string) []string {
 // ApproveLanguageServers asks whether this project may start language servers
 // that can run code from the repository. It answers false when no one can answer.
 func (p *Prompter) ApproveLanguageServers(ctx context.Context, req LanguageServerPrompt) (bool, error) {
-	return p.trust(ctx, &approvalDialog{
+	res, err := p.trustAtWork(ctx, &approvalDialog{
 		title: "Start language server " + req.Server + " · " + req.WorktreeRoot,
 		body:  indented(func(w int) []string { return textRows(w, "binary: "+req.Binary) }),
 		notes: []string{"It may run code from this repository outside the sandbox: build scripts, plugins, " +
 			"or build settings such as .cargo/config.toml and rust-toolchain.toml."},
 		question: "Trust this project to run language servers?",
 	})
+	return res.Approved, err
 }
 
 // ApproveDebug asks whether this project and resolved debug adapter binary may
-// compile and run repository code under the debugger. It answers false when no
-// one can answer.
-func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (bool, error) {
+// compile and run repository code under the debugger. It is a no when no one can
+// answer.
+func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (ApprovalResult, error) {
 	rows := []string{"binary:  " + req.Binary}
 	if sum := strings.TrimSpace(req.BinarySHA256); sum != "" {
 		rows = append(rows, "sha256:  "+sum)
@@ -818,7 +819,7 @@ func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (bool
 	if target := strings.TrimSpace(req.Target); target != "" {
 		rows = append(rows, "target:  "+target)
 	}
-	return p.trust(ctx, &approvalDialog{
+	return p.trustAtWork(ctx, &approvalDialog{
 		title:    "Start debugger " + req.Adapter + " · " + req.WorktreeRoot,
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    []string{"Debugging compiles and executes code from this repository under the adapter binary shown above (inside the OS sandbox when available)."},

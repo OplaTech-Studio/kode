@@ -61,7 +61,7 @@ const (
 // Approver gates project debug trust, debug target execution, and debug_eval expressions.
 type Approver interface {
 	CanAnswer() bool
-	ApproveDebug(ctx context.Context, req ui.DebugTrustPrompt) (bool, error)
+	ApproveDebug(ctx context.Context, req ui.DebugTrustPrompt) (ui.ApprovalResult, error)
 	ApproveDebugStart(ctx context.Context, req ui.DebugStartPrompt) (ui.ApprovalResult, error)
 	ApproveDebugEval(ctx context.Context, req ui.DebugEvalPrompt) (ui.ApprovalResult, error)
 }
@@ -923,7 +923,7 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 		return untrustedOut("trust it once from an interactive session"), nil
 	}
 	m.notifyApproval(ctx, fmt.Sprintf("Trust debugger %s (%s) in %s", resolved.Spec.Name, resolved.BinaryPath, m.trustRoot))
-	ok, err := m.approver.ApproveDebug(ctx, ui.DebugTrustPrompt{
+	res, err := m.approver.ApproveDebug(ctx, ui.DebugTrustPrompt{
 		Adapter:      resolved.Spec.Name,
 		Binary:       resolved.BinaryPath,
 		BinarySHA256: resolved.BinarySHA256,
@@ -933,9 +933,9 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		out := untrustedOut("user declined debugger trust")
-		out.UserRejected = true
+	if !res.Approved {
+		out := untrustedOut(cmp.Or(ui.TermSafe(res.Feedback), "user declined debugger trust"))
+		out.UserRejected, out.Feedback = true, res.Feedback // with a feedback the turn goes on
 		return out, nil
 	}
 	if m.trustPath != "" {

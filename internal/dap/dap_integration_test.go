@@ -27,8 +27,8 @@ import (
 type autoTrustApprover struct{}
 
 func (autoTrustApprover) CanAnswer() bool { return true }
-func (autoTrustApprover) ApproveDebug(context.Context, ui.DebugTrustPrompt) (bool, error) {
-	return true, nil
+func (autoTrustApprover) ApproveDebug(context.Context, ui.DebugTrustPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
 }
 func (autoTrustApprover) ApproveDebugStart(context.Context, ui.DebugStartPrompt) (ui.ApprovalResult, error) {
 	return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
