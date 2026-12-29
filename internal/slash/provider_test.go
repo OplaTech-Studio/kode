@@ -763,7 +763,7 @@ func TestProviderSignedWithAnAWSAccessKeyIsNotMissingAKey(t *testing.T) {
 	})
 	for command, want := range map[string][]string{
 		"/doctor": {
-			"[warn] provider missing: https://bedrock-runtime.us-east-1.amazonaws.com, api key AWS_BEARER_TOKEN_BEDROCK is not set · /provider",
+			"[warn] provider missing: https://bedrock-runtime.us-east-1.amazonaws.com, API key AWS_BEARER_TOKEN_BEDROCK is not set · /provider",
 			"[info] provider spare: https://bedrock-runtime.us-east-1.amazonaws.com, unused, no key",
 			"[ok] provider here: http://localhost:11434/v1, no key, ",
 			"[ok] provider signed: https://bedrock-runtime.us-east-1.amazonaws.com, AWS access key, cache none",

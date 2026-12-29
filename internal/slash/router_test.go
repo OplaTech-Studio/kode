@@ -275,8 +275,8 @@ func TestDoctorDiagnosticsWithoutExternalBinaries(t *testing.T) {
 		"[ok] provider default",
 		"[ok] sqlite",
 		"[ok] shell zsh: /usr/bin/zsh",
-		"[ok] lsp gopls: /usr/bin/gopls",
-		"[info] lsp rust-analyzer: not found in PATH",
+		"[ok] language server gopls: /usr/bin/gopls",
+		"[info] language server rust-analyzer: not installed",
 		"rg",
 	} {
 		if !strings.Contains(res.Output, want) {

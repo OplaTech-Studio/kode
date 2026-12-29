@@ -920,18 +920,18 @@ func (r *Router) providerDoctorLines() []string {
 		case p.APIKey.IsEmpty() && config.IsLoopbackURL(p.BaseURL):
 			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, no key, which a server on this machine seldom wants", name, redactURL(p.BaseURL)))
 		case p.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set · /provider", name, redactURL(p.BaseURL), p.KeySource()))
+			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, API key %s is not set · /provider", name, redactURL(p.BaseURL), p.KeySource()))
 		default:
-			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.KeySource(), p.CacheMode))
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, API key from %s, cache %s", name, redactURL(p.BaseURL), p.KeySource(), p.CacheMode))
 		}
 	}
 	lines = append(lines, r.backupDoctorLines()...)
 	if ws := r.opts.Config.Web.Search; ws.Enabled() {
 		switch {
 		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, API key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
 		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, API key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
 		default:
 			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
 		}
@@ -959,15 +959,15 @@ func (r *Router) toolDoctorLines() []string {
 		if path, err := r.opts.LookPath(bin); err == nil {
 			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
 		} else {
-			lines = append(lines, fmt.Sprintf("  [info] tool %s: not found in PATH", bin))
+			lines = append(lines, fmt.Sprintf("  [info] tool %s: not installed", bin))
 		}
 	}
 	if r.opts.LSP != nil {
 		for _, st := range r.opts.LSP.Status() {
 			if st.Installed {
-				lines = append(lines, fmt.Sprintf("  [ok] lsp %s: %s", st.Binary, r.shortPath(st.BinaryPath)))
+				lines = append(lines, fmt.Sprintf("  [ok] language server %s: %s", st.Binary, r.shortPath(st.BinaryPath)))
 			} else {
-				lines = append(lines, fmt.Sprintf("  [info] lsp %s: not found in PATH", st.Binary))
+				lines = append(lines, fmt.Sprintf("  [info] language server %s: not installed", st.Binary))
 			}
 		}
 	}
@@ -1179,7 +1179,7 @@ func (r *Router) handleLSP(_ context.Context, args string) (string, error) {
 		}
 		var b strings.Builder
 		b.WriteString("language servers:")
-		down := false
+		down, missing := false, false
 		for _, st := range statuses {
 			switch {
 			case st.Error != "":
@@ -1193,9 +1193,13 @@ func (r *Router) handleLSP(_ context.Context, args string) (string, error) {
 				_, _ = fmt.Fprintf(&b, "\n  [installed] %-11s %s · starts on first use",
 					st.Language, r.shortPath(st.BinaryPath))
 			default:
-				_, _ = fmt.Fprintf(&b, "\n  [missing]   %-11s %s · not found in PATH",
+				missing = true
+				_, _ = fmt.Fprintf(&b, "\n  [missing]   %-11s %s · not installed",
 					st.Language, st.Binary)
 			}
+		}
+		if missing {
+			b.WriteString("\nkode works without them; one that is installed shows it the mistakes in what it writes")
 		}
 		if down {
 			b.WriteString("\n/lsp restart starts the servers that are down again")
