@@ -8,6 +8,41 @@ import (
 	"unicode/utf8"
 )
 
+func (e *Editor) readKey() (inputEvent, error) {
+	if e.pasteComing() {
+		return e.resumePaste()
+	}
+	b, err := e.bufIn.ReadByte()
+	if err != nil {
+		return inputEvent{}, err
+	}
+
+	switch b {
+	case '\r', '\n':
+		if b == '\n' && e.tty.IsTerminal() {
+			return inputEvent{kind: keyNewline}, nil // ctrl+j: Enter sends \r
+		}
+		// Absorb paired LF right after CR when non-bracketed CRLF arrives together.
+		if b == '\r' && e.bufIn.Buffered() > 0 {
+			if next, peekErr := e.bufIn.Peek(1); peekErr == nil && len(next) == 1 && next[0] == '\n' {
+				_, _ = e.bufIn.ReadByte()
+			}
+		}
+		return inputEvent{kind: keyEnter}, nil
+	case '\t':
+		return inputEvent{kind: keyTab}, nil
+	case 0x7f, 0x08:
+		return inputEvent{kind: keyBackspace}, nil
+	case 0x1b: // ESC or CSI/SS3 sequence
+		return e.readEscapeSequence()
+	default:
+		if b < 0x20 {
+			return controlByteEvent(b), nil
+		}
+		return e.readUTF8Text(b), nil
+	}
+}
+
 // applicationKeys are the keys a terminal in application mode sends as ESC O and
 // one byte. The others, such as F1 to F4, are read as an empty key.
 var applicationKeys = map[byte]keyKind{

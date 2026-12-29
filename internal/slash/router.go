@@ -143,9 +143,11 @@ type Options struct {
 	CheckSQLite  func(context.Context) error
 	IndexStatus  func(context.Context) (codeindex.IndexStatus, error)
 	MemoryStatus func(context.Context) (string, error)
-	LookPath     func(string) (string, error)
-	Mascot       MascotStore
-	Permissions  PermissionController
+	// TerminalGap says for /doctor what the terminal keeps from kode, or "".
+	TerminalGap func(context.Context) string
+	LookPath    func(string) (string, error)
+	Mascot      MascotStore
+	Permissions PermissionController
 	// RemoteTrust shows and revokes this checkout's remote memory trust in
 	// /permissions; nil leaves the row out.
 	RemoteTrust  RemoteTrustController
@@ -828,6 +830,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		}
 	}
 
+	lines = append(lines, r.terminalDoctorLines(ctx)...)
 	if r.opts.SandboxStatus != nil {
 		sb := *r.opts.SandboxStatus
 		switch {
@@ -865,6 +868,17 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	lines = append(lines, r.mcpDoctorLines()...)
 
 	return strings.Join(lines, "\n"), nil
+}
+
+func (r *Router) terminalDoctorLines(ctx context.Context) []string {
+	if r.opts.TerminalGap == nil {
+		return nil
+	}
+	gap := r.opts.TerminalGap(ctx)
+	if gap == "" {
+		return nil
+	}
+	return []string{"  [warn] terminal: " + gap}
 }
 
 // providerDoctorLines reports each model provider and the search provider.

@@ -874,7 +874,7 @@ func TestScreenExitRestoresModesAndPrintsConversation(t *testing.T) {
 	if err := s.enter(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(buf.String(), "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l") {
+	if !strings.HasPrefix(buf.String(), "\x1b[?1049h\x1b[>4;1m\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l") {
 		t.Errorf("enter = %q", buf.String())
 	}
 	_, _ = io.WriteString(s, "\x1b[1mhello\x1b[0m\nworld\n")

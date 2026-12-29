@@ -484,6 +484,7 @@ func (r *repl) newRouter() *slash.Router {
 		},
 		IndexStatus:    instance.Index.Status,
 		MemoryStatus:   instance.memoryDoctorStatus,
+		TerminalGap:    tmuxGap,
 		Setup:          r.setUpAgain,
 		CheckKey:       r.opts.checkKey,
 		CheckRemote:    r.opts.checkRemote,

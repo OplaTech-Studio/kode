@@ -340,3 +340,32 @@ func TestBesideWaitsForTheReply(t *testing.T) {
 		t.Errorf("printed %q, want %q", got, want)
 	}
 }
+
+// Shift+Enter is told from Enter during a turn, too: a terminal that reports it only on
+// demand, such as tmux, is asked all the time. ctrl+j needs no report.
+func TestANewLineDuringATurn(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 60, 16)
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "one\ntwo\x1b[27;2;13~three")
+	r.waitScreen(t, "three lines", func(rows []string) bool { return shows("> one\n  two\n  three")(rows) })
+	last := func() string {
+		all := r.buf.String()
+		return all[max(strings.LastIndex(all, "\x1b[>4m"), strings.LastIndex(all, keepShiftEnter)):]
+	}
+	if !strings.HasPrefix(last(), keepShiftEnter) {
+		t.Errorf("during a turn the terminal is told %.12q last", last())
+	}
+	ch := r.readLine()
+	r.typeKeys(t, "\r")
+	wantLine(t, ch, "one\ntwo\nthree")
+	if !strings.HasPrefix(last(), keepShiftEnter) {
+		t.Errorf("after a prompt the terminal is told %.12q last", last())
+	}
+	if err := r.ed.SetFullscreen(r.ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(last(), "\x1b[>4m") {
+		t.Errorf("after fullscreen the terminal is told %.12q last", last())
+	}
+}

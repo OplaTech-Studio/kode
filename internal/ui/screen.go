@@ -35,10 +35,14 @@ const (
 	// Mouse reports: clicks and the wheel (1000), motion while a button is
 	// held, for selecting (1002), in the SGR encoding (1006). Pastes are
 	// marked (2004) all the time, as the input box takes keys during a turn.
-	altScreenOn    = "\x1b[?1049h"
-	altScreenOff   = "\x1b[?1049l"
-	enterAltScreen = altScreenOn + "\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J" + enablePasteANSI
-	leaveAltScreen = disablePasteANSI + "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h" + altScreenOff
+	altScreenOn  = "\x1b[?1049h"
+	altScreenOff = "\x1b[?1049l"
+	// Shift+Enter is told from Enter during a turn, too: tmux and others report it only on
+	// demand. Ctrl+C stays a byte, which the kernel makes a signal of.
+	keepShiftEnter = "\x1b[>4;1m"
+	dropShiftEnter = "\x1b[>4m"
+	enterAltScreen = altScreenOn + keepShiftEnter + "\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J" + enablePasteANSI
+	leaveAltScreen = dropShiftEnter + disablePasteANSI + "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h" + altScreenOff
 	syncStart      = "\x1b[?2026h"
 	syncEnd        = "\x1b[?2026l"
 	sgrPill        = "\x1b[0;30;48;2;94;219;184m"

@@ -90,7 +90,13 @@ func (e *Editor) reportKeys() (stop func()) {
 		_, _ = io.WriteString(e.out, seq)
 	}
 	set(true, enableKeysANSI)
-	return func() { set(false, disableKeysANSI) }
+	return func() {
+		seq := disableKeysANSI
+		if e.screen.Active() {
+			seq += keepShiftEnter
+		}
+		set(false, seq)
+	}
 }
 
 // canLeave reports whether the user can go while a dialog is open, as the session

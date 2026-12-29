@@ -91,6 +91,12 @@ func terminalImageCells(lookup func(string) (string, bool)) bool {
 	return known && terminalImages(lookup) == "kitty"
 }
 
+// TmuxSocket is where the tmux that kode runs in listens, or "" outside of tmux.
+func TmuxSocket() string {
+	socket, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+	return socket
+}
+
 // TerminalSaysItsVersion reports whether the terminal shows images in cells only since a
 // version that it has to be asked for.
 func TerminalSaysItsVersion() bool {

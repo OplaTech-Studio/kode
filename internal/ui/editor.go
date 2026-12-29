@@ -109,7 +109,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "tab", Does: "complete the highlighted command, or use the suggested message (→ does too)"},
 	{Keys: "enter", Does: "send, or run the highlighted command; during a turn kode gets it at the next step"},
 	{Keys: "shift+enter / alt+enter", Does: "new line"},
-	{Keys: "\\ then enter", Does: "new line in any terminal, tmux included"},
+	{Keys: "ctrl+j, or \\ then enter", Does: "new line in any terminal, tmux included"},
 	{Keys: "↑/↓", Does: "move between lines, then browse input history; or move in the command menu"},
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
@@ -1006,38 +1006,6 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 		}
 		e.screen.clearSelection()
 		return ev, nil
-	}
-}
-
-func (e *Editor) readKey() (inputEvent, error) {
-	if e.pasteComing() {
-		return e.resumePaste()
-	}
-	b, err := e.bufIn.ReadByte()
-	if err != nil {
-		return inputEvent{}, err
-	}
-
-	switch b {
-	case '\r', '\n':
-		// Absorb paired LF right after CR when non-bracketed CRLF arrives together.
-		if b == '\r' && e.bufIn.Buffered() > 0 {
-			if next, peekErr := e.bufIn.Peek(1); peekErr == nil && len(next) == 1 && next[0] == '\n' {
-				_, _ = e.bufIn.ReadByte()
-			}
-		}
-		return inputEvent{kind: keyEnter}, nil
-	case '\t':
-		return inputEvent{kind: keyTab}, nil
-	case 0x7f, 0x08:
-		return inputEvent{kind: keyBackspace}, nil
-	case 0x1b: // ESC or CSI/SS3 sequence
-		return e.readEscapeSequence()
-	default:
-		if b < 0x20 {
-			return controlByteEvent(b), nil
-		}
-		return e.readUTF8Text(b), nil
 	}
 }
 
