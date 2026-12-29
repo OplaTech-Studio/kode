@@ -82,6 +82,9 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 		return err
 	}
 	defer func() { _ = editor.SetFullscreen(ctx, false) }()
+	if config.TerminalTellsItsBackground() {
+		screen.AskBackground()
+	}
 	files.WarmAsync()
 
 	for selected := back.session; ; {

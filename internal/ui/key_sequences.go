@@ -176,6 +176,7 @@ func (e *Editor) readTerminalAnswer() (inputEvent, error) {
 			said = append(said, b)
 		}
 	}
+	e.screen.backgroundSaid(string(said))
 	if name, ok := strings.CutPrefix(string(said), ">|"); ok && e.onTerminal != nil {
 		e.onTerminal(strings.TrimRight(name, "\x1b"))
 	}

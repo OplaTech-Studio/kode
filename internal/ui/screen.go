@@ -73,8 +73,9 @@ type Screen struct {
 	tty    Terminal
 	styles Styles
 
-	mu sync.Mutex
-	on bool
+	mu    sync.Mutex
+	on    bool
+	light bool // the terminal has a light background
 	// onFlag mirrors on for restore, which may run without the lock.
 	onFlag atomic.Bool
 	// page is the one that is drawn. While paged, other is a second one, and
@@ -1081,7 +1082,7 @@ func (s *Screen) renderLocked() {
 	}
 	f.writeCursor(&out)
 	out.WriteString(syncEnd)
-	_, _ = s.out.Write(out.Bytes())
+	_, _ = s.out.Write(s.inkLocked(out.Bytes()))
 }
 
 // wipeLocked empties the terminal once, before all rows are drawn anew.
@@ -1286,5 +1287,5 @@ func (s *Screen) renderOverlayLocked() {
 		}
 	}
 	out.WriteString(syncEnd)
-	_, _ = s.out.Write(out.Bytes())
+	_, _ = s.out.Write(s.inkLocked(out.Bytes()))
 }

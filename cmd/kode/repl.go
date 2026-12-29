@@ -373,6 +373,9 @@ func (t *tuiSwitch) set(on bool) error {
 		t.renderer.SetFullscreen(false)
 		return err
 	}
+	if config.TerminalTellsItsBackground() {
+		t.screen.AskBackground()
+	}
 	return nil
 }
 

@@ -116,6 +116,13 @@ func TerminalSaysItsVersion() bool {
 	return strings.Contains(os.Getenv("TERM"), "kitty") && TerminalImageCells()
 }
 
+// TerminalTellsItsBackground reports whether the terminal may be asked for the color of its
+// background. The console of Linux prints such a question.
+func TerminalTellsItsBackground() bool {
+	term := os.Getenv("TERM")
+	return term != "" && term != "dumb" && term != "linux"
+}
+
 // LacksImageCells reports whether name, the terminal's answer, is of a kitty from before
 // 0.28: it shows the cells as odd characters. Debian 12 has such a one.
 func LacksImageCells(name string) bool {
