@@ -188,7 +188,7 @@ type EditorOptions struct {
 	// Footer returns the right side of that line: the permission mode, drawn
 	// in the tone's color, and a dim detail such as the model.
 	Footer func() (mode string, tone Tone, detail string)
-	// Placeholder is drawn dim in the empty input, describing the mode.
+	// Placeholder is drawn dim in the empty input, describing the mode (see fitPlaceholder).
 	Placeholder func() string
 	// History seeds ↑/↓ and Ctrl+R with earlier prompts, oldest first.
 	History []HistoryEntry
@@ -1514,15 +1514,15 @@ func wrapWords(s string, width int) []string {
 	return out
 }
 
-// fitPlaceholder cuts the placeholder to w columns, dropping a trailing
-// "(...)" aside before the end of the sentence itself.
+// fitPlaceholder is the first line of the placeholder that w columns have room for: each
+// says it in fewer words than the one before.
 func fitPlaceholder(ph string, w int) string {
-	if uniseg.StringWidth(ph) > w && strings.HasSuffix(ph, ")") {
-		if i := strings.LastIndex(ph, " ("); i > 0 {
-			ph = ph[:i]
-		}
+	ways := strings.Split(ph, "\n")
+	i := slices.IndexFunc(ways, func(way string) bool { return uniseg.StringWidth(way) <= w })
+	if i < 0 {
+		i = len(ways) - 1
 	}
-	return shorten(ph, w)
+	return shorten(ways[i], w)
 }
 
 // menuLinesLocked lays out the "/" menu rows under the input, scrolled so the

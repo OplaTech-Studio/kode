@@ -1294,7 +1294,7 @@ func TestEditorFooterHintsAndPlaceholderFitNarrowTerminals(t *testing.T) {
 		In: strings.NewReader("x\r"), Out: &out, Styles: ui.NewStyles(true), Terminal: newFakeTTY(60, 24),
 		Status: func() (string, ui.Tone) { return "? for shortcuts", ui.ToneNormal },
 		Placeholder: func() string {
-			return "auto mode: edits and commands run without asking (shift+tab to cycle)"
+			return "auto mode: edits and commands run without asking (shift+tab to cycle)\nauto mode: edits and commands run without asking"
 		},
 	})
 	if _, err := ed.ReadLine(context.Background(), "> "); err != nil {
@@ -1302,7 +1302,7 @@ func TestEditorFooterHintsAndPlaceholderFitNarrowTerminals(t *testing.T) {
 	}
 	fs := frames(out.String())
 	if !strings.Contains(fs[0], "> auto mode: edits and commands run without asking\r\n") {
-		t.Errorf("the placeholder should drop its aside before cutting the sentence:\n%q", fs[0])
+		t.Errorf("the placeholder should take a shorter sentence before it cuts one:\n%q", fs[0])
 	}
 	if !strings.Contains(fs[0], "? for shortcuts") || strings.Contains(fs[1], "? for shortcuts") {
 		t.Errorf("\"? for shortcuts\" belongs to the empty input only:\n%q\n%q", fs[0], fs[1])

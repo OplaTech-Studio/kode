@@ -1067,8 +1067,12 @@ type modeInfo struct {
 	tone        ui.Tone
 }
 
-// placeholder is the sentence in the empty input.
-func (m modeInfo) placeholder() string { return m.label + ": " + m.does + " (shift+tab to cycle)" }
+// placeholder is the sentence in the empty input, and shorter ones for a narrow window,
+// which has the label in its footer.
+func (m modeInfo) placeholder() string {
+	whole := m.label + ": " + m.does
+	return strings.Join([]string{whole + " (shift+tab to cycle)", whole + " (shift+tab)", whole, m.does, "shift+tab changes the mode"}, "\n")
+}
 
 func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	switch mode {
