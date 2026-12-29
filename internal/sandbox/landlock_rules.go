@@ -26,11 +26,11 @@ func landlockStatus(abi int) Status {
 			Coverage: fmt.Sprintf("landlock ABI %d: filesystem only, network NOT isolated", abi),
 		}
 	}
-	sockets := "all local sockets are closed, but in a debug session"
+	sockets := "local sockets are open to them only while you debug"
 	if abi >= 9 {
-		sockets = "the local sockets of other programs are closed"
+		sockets = "the local sockets of other programs are closed to them"
 	}
-	signals := "; they can end other programs of yours, which this kernel does not stop"
+	signals := "; they can end other programs of yours, as this version of Linux cannot forbid it"
 	if abi >= 6 {
 		signals = ""
 	}
@@ -39,7 +39,7 @@ func landlockStatus(abi int) Status {
 		Backend:   "landlock",
 		Detail:    fmt.Sprintf("Landlock ABI v%d", abi),
 		Coverage: fmt.Sprintf("commands write only in this project and its temporary folder, and not into the hooks and config of git, "+
-			"so that git add and commit fail; they cannot read your keys and sign-ins, and have no network unless they need it; %s%s (landlock %d)", sockets, signals, abi),
+			"which is why git add and git commit fail in them; they cannot read your keys and sign-ins, and have no network unless they need it; %s%s (landlock %d)", sockets, signals, abi),
 	}
 }
 

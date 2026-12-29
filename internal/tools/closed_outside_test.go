@@ -49,7 +49,7 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 			if told := strings.Contains(out.Content, "! cp report.pdf ~/Downloads/"); told != tc.told {
 				t.Errorf("the model reads %q", out.Content)
 			}
-			if told := strings.Contains(out.Printed, "stopped by the sandbox · run it yourself: ! and the command"); told != tc.told {
+			if told := strings.Contains(out.Printed, "stopped by the sandbox · to run it yourself, send ! and the command"); told != tc.told {
 				t.Errorf("the user reads %q", out.Printed)
 			}
 		})
