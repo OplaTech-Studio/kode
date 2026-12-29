@@ -11,6 +11,23 @@ type turnNote struct {
 	text   string // "" between two turns
 	since  time.Time
 	failed string // why the last turn broke off
+	said   string // the last answer
+	ends   int    // how many there were
+}
+
+// Answered keeps what kode said at the end of a turn.
+func (a *Activity) Answered(text string) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	a.turn.said = text
+	a.turn.ends++
+}
+
+// lastAnswer is the last answer of kode and how many there were.
+func (a *Activity) lastAnswer() (text string, n int) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	return a.turn.said, a.turn.ends
 }
 
 // noteTurn keeps what kode is at now. anew begins to count the time again.

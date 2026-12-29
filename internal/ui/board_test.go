@@ -128,6 +128,37 @@ func TestWhatIsTypedOnTheBoardGoesToTheLead(t *testing.T) {
 	r.waitText(t, "what kode said")
 }
 
+// The board hides the conversation, so what is said to kode from it, and the answer, are
+// shown on it: with an item read over the whole page, too.
+func TestTheBoardShowsTheAnswer(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	r.a.Answered("The team is at work. More later.")
+	r.a.noteTurn("", true) // it waits for mail
+	r.open(t)
+	r.waitText(t, "lead: The team is at work · esc shows all of it")
+	r.typeKeys(t, "\t ") // reads a member
+	r.waitText(t, "space to close")
+	r.typeKeys(t, "how far\\")
+	r.typeKeys(t, "\r")
+	r.waitGone(t, "the answer comes here")
+	r.typeKeys(t, "are you?\r")
+	r.waitText(t, "> how far are you?")
+	r.waitText(t, "lead has it, and the answer comes here")
+	r.a.Answered("**15 of 16** are done:\n\n- one\n- two\n- three\n- four\n- five\n- six\n- seven\n- eight\n- nine\n- ten\n- eleven\n- twelve\n- thirteen")
+	r.ed.RefreshFooter()
+	rows := strings.Join(r.waitScreen(t, "the answer", shows("⏺ 15 of 16 are done:")), "\n")
+	for _, want := range []string{"> how far are you?", "more lines · esc shows all of it", "Message the lead"} {
+		if !strings.Contains(rows, want) {
+			t.Errorf("no %q in\n%s", want, rows)
+		}
+	}
+	r.typeKeys(t, " ")
+	r.waitText(t, "+ Tasks · 1/4") // there is still room for the board
+	r.typeKeys(t, "/help\r")
+	r.waitText(t, "what kode said")
+}
+
 // During a turn a command waits for its end. The board is of most use before it.
 func TestTheBoardOpensDuringATurn(t *testing.T) {
 	t.Parallel()

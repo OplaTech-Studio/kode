@@ -486,6 +486,7 @@ func executeInteractiveChatTurn(
 		return outcome, err
 	}
 
+	r.activity.Answered(outcome.FinalMessage.Content)
 	r.showTurnOutcome(outcome, r.app.LLMRouter.Summary().Since(before), r.now().Sub(began))
 	return outcome, nil
 }

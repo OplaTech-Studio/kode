@@ -54,8 +54,14 @@ func (b *teamBoard) text(st Styles, act *Activity, now time.Time, cols, height i
 	f.live = act.agentRows()
 	f.turn, f.took, f.failed = act.turnNow()
 	b.hits = b.hits[:0]
+	talk := f.talk(act)
+	f.height -= len(talk)
 	lines := f.lines(cols)
-	return strings.Join(lines[:min(len(lines), height)], "\r\n") + "\r\n"
+	lines = lines[:min(len(lines), f.height)]
+	if len(talk) > 0 { // right over the box
+		lines = append(append(lines, make([]string, f.height-len(lines))...), talk...)
+	}
+	return strings.Join(lines, "\r\n") + "\r\n"
 }
 
 func (f boardFrame) lines(cols int) []string {

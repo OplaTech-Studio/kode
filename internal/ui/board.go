@@ -148,6 +148,9 @@ type teamBoard struct {
 	page   int    // rows that the last page of it had
 	close  context.CancelFunc
 
+	asked   string // the last message to kode from here
+	answers int    // of kode before it
+
 	hits    []boardHit // of the page as it was drawn last
 	pressed mouseEvent // the click that has begun
 }
@@ -426,6 +429,9 @@ func (s *editSession) boardKeyLocked(ev inputEvent, empty bool) bool {
 	case ev.kind == keyCtrlX:
 		s.stopFromBoardLocked(b.agent())
 	case !empty:
+		if ev.kind == keyEnter {
+			b.askLocked(s)
+		}
 		return false
 	case b.readKey(ev):
 	case ev.kind == keyTab:
