@@ -147,9 +147,7 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 		u.cutConversation(*before, nil)
 		from = fmt.Sprintf("before turn %d", before.turn)
 	}
-	u.active.mu.Lock()
-	u.active.startNew(forkPrefix+strings.TrimPrefix(ui.TypedText(old.Title), forkPrefix), u.session.History())
-	u.active.mu.Unlock()
+	u.active.fork(old.Title, u.session.History())
 	u.active.saveBestEffort(ctx, u.app, u.session)
 	if before != nil && u.onConversationRewound != nil {
 		u.onConversationRewound(before.typed, before.images)

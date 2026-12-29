@@ -248,8 +248,8 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 	return SaveResult{
 		ID:       forkID,
 		Revision: rev,
-		Notice: fmt.Sprintf("session %s was saved by another kode process; this conversation was saved as new session %s",
-			ShortSessionID(id), ShortSessionID(forkID)),
+		Notice: "another kode went on with this conversation, too: yours is kept whole as a copy, " + ShortSessionID(forkID) +
+			", and /resume " + ShortSessionID(id) + " opens the other one",
 	}, nil
 }
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -379,12 +380,19 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 	}
 
 	second := r.open(func(o *cliOptions) { o.ResumeSession = saved[0].ID })
-	waitForOutput(t, second.out, "open in another terminal, too")
+	waitForOutput(t, second.out, "open in another terminal")
 	second.send("add 1\r")
 	waitForOutput(t, second.out, "Did: add 1")
+	// It goes on in a copy, and the first one is not turned out of its own.
+	first.send("add 2\r")
+	waitForOutput(t, first.out, "Did: add 2")
 	for _, s := range []*leavingSession{second, first} {
 		s.send("\x04")
 		s.ends()
+	}
+	if both, err := a.Sessions.ListByCWD(t.Context(), r.repo, 5); err != nil || len(both) != 2 || strings.Contains(first.out.String(), "as a copy") ||
+		!slices.ContainsFunc(both, func(s memory.SessionSummary) bool { return strings.HasPrefix(s.Title, forkPrefix) }) {
+		t.Errorf("both wrote: %+v, %v", both, err)
 	}
 	if said, err := v.bring(t.Context(), saved[0]); err != nil || r.s.store.Empty() {
 		t.Errorf("closed, and not brought back: %q, %v", said, err)

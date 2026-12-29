@@ -78,6 +78,13 @@ func (s *activeSession) startNew(name string, hist []llm.Message) {
 	s.turnSnaps = nil
 }
 
+// fork is startNew for a copy of the conversation called title.
+func (s *activeSession) fork(title string, hist []llm.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startNew(forkPrefix+strings.TrimPrefix(ui.TypedText(title), forkPrefix), hist)
+}
+
 // currentID is the session's id, saved or not.
 func (s *activeSession) currentID() string {
 	s.mu.Lock()

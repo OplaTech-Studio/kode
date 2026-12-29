@@ -111,25 +111,25 @@ func (a *app) openMark(transcriptID string) string {
 }
 
 // markOpen has the list of sessions see that this kode has the transcript open,
-// "" for none, and warns when another one has. Whatever goes wrong with the mark
-// is no reason not to work.
-func (a *app) markOpen(transcriptID string) (warning string) {
+// "" for none, and reports whether another one has it open. Whatever goes wrong with
+// the mark is no reason not to work.
+func (a *app) markOpen(transcriptID string) (elsewhere bool) {
 	if a.marked == transcriptID {
-		return ""
+		return false
 	}
 	if a.unmark != nil {
 		a.unmark()
 	}
 	a.marked, a.unmark = transcriptID, nil
 	if transcriptID == "" {
-		return ""
+		return false
 	}
 	unmark, err := config.TryLockFile(a.openMark(transcriptID))
 	if errors.Is(err, config.ErrLocked) {
-		return "this conversation is open in another terminal, too: what you do here is saved as one of its own"
+		return true
 	}
 	a.unmark = unmark
-	return ""
+	return false
 }
 
 // releaseTranscript gives back what holdTranscript took.

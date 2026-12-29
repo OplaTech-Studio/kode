@@ -81,10 +81,24 @@ func (r *repl) betweenLines(ctx context.Context) {
 	}
 	r.opts.Background.atPrompt(ctx)
 	if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
-		if warning := r.app.markOpen(id); warning != "" {
-			r.renderer.Warn(warning)
+		if r.app.markOpen(id) {
+			r.openElsewhere = id
+			r.renderer.Warn("this conversation was open in another terminal: what you say here goes into a copy of it, which /resume lists as \"" + forkPrefix + "…\"")
 			r.renderer.BlankLine()
 		}
+	}
+}
+
+// leaveToOther goes on in a copy of the conversation that another terminal has open, as
+// two that write to one would each take it from the other.
+func (r *repl) leaveToOther(ctx context.Context) {
+	id := r.openElsewhere
+	r.openElsewhere = ""
+	if id == "" || id != r.active.currentID() {
+		return
+	}
+	if old, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, id); err == nil {
+		r.active.fork(old.Title, r.session.History())
 	}
 }
 
@@ -284,6 +298,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	defer r.app.Files.Invalidate()
 	defer quietStatusKey(r.tty)()
 	r.editor.DropSuggestion()
+	r.leaveToOther(ctx)
 	r.blocks.reset()
 	r.goal.turnBegins()
 	if n := r.artifacts.deliverComments(ctx); n > 0 {

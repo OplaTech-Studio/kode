@@ -40,20 +40,23 @@ type repl struct {
 	prompter *ui.Prompter
 	tui      *tuiSwitch // nil without a screen
 
-	session   *agent.Session
-	loop      *agent.Loop
-	active    *activeSession // nil until there is a session
-	resumer   *appSessionResumer
-	artifacts *artifactUI
-	changes   *changesUI
-	loopCmd   *promptLoop
-	goal      *goalLoop
-	named     chan struct{} // closed once the terminal has said its name; nil when it was not asked
-	goOn      *goOn
-	rewind    *rewindUI
-	suggest   *suggester
-	learn     *learner
-	router    atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
+	session *agent.Session
+	loop    *agent.Loop
+	active  *activeSession // nil until there is a session
+	// openElsewhere is the id of a conversation that another terminal has open, too,
+	// until this one goes on in a copy.
+	openElsewhere string
+	resumer       *appSessionResumer
+	artifacts     *artifactUI
+	changes       *changesUI
+	loopCmd       *promptLoop
+	goal          *goalLoop
+	named         chan struct{} // closed once the terminal has said its name; nil when it was not asked
+	goOn          *goOn
+	rewind        *rewindUI
+	suggest       *suggester
+	learn         *learner
+	router        atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
 
 	mover   *mover
 	ctxWarn *contextWarning
