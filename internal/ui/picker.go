@@ -490,18 +490,7 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	blank := make([]string, blanks)
 	start := max(0, min(list.cursor-visible/2, len(l.rows)-visible))
 	lines := slices.Concat([]string{styles.Dim(strings.Repeat("─", max(10, cols-1))), head}, blank, l.rows[start:start+visible])
-	// The list keeps its height while a filter shortens it, so that the rows stay where
-	// the eyes are.
-	height := len(list.items)
-	if list.filtering { // the other keys may need more rows
-		whole := newPickList(list.items)
-		whole.leave = list.leave
-		height += len(whole.hint(max(10, cols-3), mostHint, false)) - len(hint)
-	}
-	if termRows > 0 {
-		height = min(height, termRows-taken())
-	}
-	lines = append(lines, make([]string, max(0, height-visible))...)
+	rowsEnd := len(lines)
 	if l.noteRows > 0 {
 		lines = append(lines, blank...)
 		for i := range l.noteRows {
@@ -515,6 +504,12 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	lines = append(lines, blank...)
 	for _, row := range hint {
 		lines = append(lines, styles.Dim("  "+row))
+	}
+	if list.filtering { // the frame keeps its height, so that the rows stay where the eyes are
+		whole := newPickList(list.items)
+		whole.leave = list.leave
+		missing := len(pickerLines(styles, title, whole, cols, termRows)) - len(lines)
+		lines = slices.Insert(lines, rowsEnd, make([]string, max(0, missing))...)
 	}
 	return lines
 }
