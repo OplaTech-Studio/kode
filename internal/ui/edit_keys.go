@@ -158,9 +158,11 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		// An empty main prompt ignores Enter instead of leaving a bare "> "
 		// row in the scrollback; transient prompts still accept an empty answer.
 		return false, "", nil
-	case s.acceptFileLocked(), s.leavesLocked(), !s.completeCommandLocked():
+	case s.acceptFileLocked(), s.leavesLocked():
 		return false, "", nil
-	case s.background || s.opensPanelLocked():
+	}
+	s.completeCommandLocked()
+	if s.background || s.opensPanelLocked() {
 		if !s.atOnceLocked() {
 			s.queueLocked()
 		}
@@ -183,25 +185,21 @@ func (s *editSession) leavesLocked() bool {
 // completeCommandLocked puts the highlighted command of an open "/" menu into the
 // box, unless the typed name already is one ("/re" runs /resume, "/cost" runs
 // /cost). A name that only contains the text ("/a" in /clear) counts only when
-// picked with up or down; otherwise the line is sent as typed. It reports false
-// for a bare "/", which picks nothing: the first row is /clear.
-func (s *editSession) completeCommandLocked() (send bool) {
+// picked with up or down; otherwise the line is sent as typed. Under a bare "/" it is
+// the highlighted one, as the keys below the menu say.
+func (s *editSession) completeCommandLocked() {
 	matches := s.activeMenuItems()
 	if len(matches) == 0 {
-		return true
+		return
 	}
 	text := strings.Join(s.clusters, "")
-	if text == "/" {
-		return false
-	}
 	if _, exact := s.exactCommand(text[1:]); exact {
-		return true
+		return
 	}
 	hl := matches[s.menuAt(len(matches))]
 	if s.menuMoved || strings.HasPrefix(strings.ToLower(hl.Name), strings.ToLower(text[1:])) {
 		s.setText("/"+hl.Name, -1)
 	}
-	return true
 }
 
 // menuName is what the "/" menu calls m, with what it takes once its name is typed and

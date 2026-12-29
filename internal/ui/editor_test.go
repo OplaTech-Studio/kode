@@ -701,7 +701,8 @@ func TestEditorSlashMenuReachesEveryCommandAndRunsTheHighlightedOne(t *testing.T
 		{"a typed exact name runs as typed", "/cmd03\r", "/cmd03"},
 		{"a name that only contains the text is sent as typed", "/sume\r", "/sume"},
 		{"a contained name runs once picked with the arrows", "/sume\x1b[B\r", "/resume"},
-		{"a bare slash does not run the first row", "/\r\x7fok\r", "ok"},
+		{"enter under a bare slash runs the highlighted command", "/\r", "/cmd00"},
+		{"and the one that the arrows moved to", "/\x1b[B\x1b[B\r", "/cmd02"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
