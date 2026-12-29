@@ -940,7 +940,12 @@ func toolSummary(label, sum string) string {
 	return sum
 }
 
-const transcriptMaxTurns = 20 // user turns /resume reprints
+// User turns that /resume reprints: in fullscreen, where one scrolls through them, as
+// many as fill its rows; 200 take 50 ms.
+const (
+	transcriptMaxTurns  = 20
+	transcriptPageTurns = 200
+)
 
 // transcriptPrompt writes a restored user prompt like the submitted input
 // line: shaded, or after marker ("> ", or "! " for a bash-mode command) under

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // fullscreenRig is an Editor and Prompter on a fullscreen Screen whose input
@@ -706,4 +709,18 @@ func TestSentDuringTheTurnMessageShowsAsAPromptWithItsNote(t *testing.T) {
 	if !strings.Contains(zone(a), "Task(Inspect memory usage)") {
 		t.Errorf("the status zone was not drawn again under the message:\n%s", zone(a))
 	}
+}
+
+// In fullscreen one scrolls up to turns that a plain terminal leaves out.
+func TestAReopenedConversationScrollsBackFarther(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 16)
+	var history []llm.Message
+	for i := range 60 {
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: fmt.Sprintf("prompt %02d", i)}, llm.Message{Role: llm.RoleAssistant, Content: "answer"})
+	}
+	NewRenderer(r.scr, NewStyles(true)).Transcript(history, nil)
+	r.waitScreen(t, "the last turn", shows("prompt 59"))
+	r.scr.scrollToTop()
+	r.waitScreen(t, "the first turn", func(rows []string) bool { return shows("prompt 00")(rows) && !shows("earlier messages")(rows) })
 }

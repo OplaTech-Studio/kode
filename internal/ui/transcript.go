@@ -16,7 +16,11 @@ import (
 // lines. label names a tool call the way the live status line does; nil
 // uses the tool name.
 func (r *Renderer) Transcript(history []llm.Message, label func(name, args string) string) {
-	start := transcriptStart(history)
+	turns := transcriptMaxTurns
+	if s, ok := r.rows.w.(*Screen); ok && s.Active() {
+		turns = transcriptPageTurns
+	}
+	start := transcriptStart(history, turns)
 	t := &transcript{r: r, results: transcriptResults(history, start), label: label, imgBudget: maxImageBytesPerStream}
 	if start > 0 {
 		t.begin()
@@ -60,15 +64,14 @@ type transcript struct {
 	imgBudget int
 }
 
-// transcriptStart is the index of the first message of the last
-// transcriptMaxTurns user turns.
-func transcriptStart(history []llm.Message) int {
+// transcriptStart is the index of the first message of the last most user turns.
+func transcriptStart(history []llm.Message, most int) int {
 	turns := 0
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != llm.RoleUser || strings.HasPrefix(history[i].Content, CheckpointHeader) || SaidByKode(history[i].Content) {
 			continue
 		}
-		if turns++; turns == transcriptMaxTurns {
+		if turns++; turns == most {
 			return i
 		}
 	}
