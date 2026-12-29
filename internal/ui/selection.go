@@ -128,7 +128,7 @@ func (s *Screen) press(x, y int) {
 	s.sel = selection{held: true, anchor: p, head: p}
 	switch s.clicks {
 	case 2:
-		s.sel.anchor.col, s.sel.head.col = s.wordAtLocked(p)
+		s.sel.anchor, s.sel.head = s.wordAtLocked(p)
 		s.sel.shown = true
 	case 3:
 		s.sel.anchor, s.sel.head = s.lineAtLocked(p)
@@ -205,18 +205,51 @@ func (s *Screen) clearSelection() {
 	}
 }
 
-// wordAtLocked returns the columns of the run of non-blank cells around p.
-func (s *Screen) wordAtLocked(p selPoint) (int, int) {
-	cells := s.vt.appendCells(nil, p.line-s.vt.dropped)
-	blank := func(c int) bool { return c >= len(cells) || cells[c].w != 0 && strings.TrimSpace(cells[c].ch) == "" }
-	if blank(p.col) {
-		return p.col, p.col
+// wordAtLocked returns the first and last of the non-blank cells around p, over the rows
+// that autowrap continued them on, as those of an address.
+func (s *Screen) wordAtLocked(p selPoint) (from, to selPoint) {
+	from, to = p, p
+	from.col, to.col = s.wordInRowLocked(p)
+	if s.blankLocked(p) {
+		return from, to
 	}
+	first, last := s.lineAtLocked(p)
+	for from.col == 0 && from.line > first.line {
+		before := selPoint{line: from.line - 1, col: s.vt.lineLen(from.line-1-s.vt.dropped) - 1}
+		if before.col < 0 || s.blankLocked(before) {
+			break
+		}
+		from.line = before.line
+		from.col, _ = s.wordInRowLocked(before)
+	}
+	for to.line < last.line && to.col == s.vt.lineLen(to.line-s.vt.dropped)-1 {
+		next := selPoint{line: to.line + 1}
+		if s.blankLocked(next) {
+			break
+		}
+		to.line = next.line
+		_, to.col = s.wordInRowLocked(next)
+	}
+	return from, to
+}
+
+// blankLocked reports whether nothing stands at p. The second cell of a wide character
+// belongs to the first.
+func (s *Screen) blankLocked(p selPoint) bool {
+	cells := s.vt.appendCells(nil, p.line-s.vt.dropped)
+	return p.col >= len(cells) || cells[p.col].w != 0 && strings.TrimSpace(cells[p.col].ch) == ""
+}
+
+// wordInRowLocked returns the columns of the run of non-blank cells around p in its row.
+func (s *Screen) wordInRowLocked(p selPoint) (int, int) {
 	from, to := p.col, p.col
-	for from > 0 && !blank(from-1) {
+	if s.blankLocked(p) {
+		return from, to
+	}
+	for from > 0 && !s.blankLocked(selPoint{p.line, from - 1}) {
 		from--
 	}
-	for to+1 < len(cells) && !blank(to+1) {
+	for !s.blankLocked(selPoint{p.line, to + 1}) {
 		to++
 	}
 	return from, to

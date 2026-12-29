@@ -306,3 +306,20 @@ func TestANarrowerWindowIsWipedOnce(t *testing.T) {
 		t.Errorf("a narrower window is wiped %d times", got-before)
 	}
 }
+
+// A sign-in address is wider than the screen. A double click takes all of it, over the
+// rows that it covers, so that what is pasted opens.
+func TestADoubleClickCopiesAnAddressWhole(t *testing.T) {
+	t.Parallel()
+	s, _, copied := selectionRig(t, 40, 12)
+	address := "https://auth.example/authorize?client_id=dynamic_agent_client&redirect_uri=http%3A%2F%2F127.0.0.1%3A43461&state=HSV5FHN5XGCKRV"
+	NewActivity(NewRenderer(s, NewStyles(true)), false, func() int { return 40 }).Address("Open this address:", address)
+	s.paintNow()
+	for range 2 {
+		s.mouse(mouseEvent{press: true, x: 10, y: 3})
+		s.mouse(mouseEvent{release: true, x: 10, y: 3})
+	}
+	if got := waitCopy(t, copied); got != address {
+		t.Errorf("copied %q, want %q", got, address)
+	}
+}
