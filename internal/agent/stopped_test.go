@@ -156,6 +156,66 @@ func TestAReplyThatLedNowhereIsNotTheEndOfTheTurn(t *testing.T) {
 	}
 }
 
+// A model that has tested its work in its own way takes it for done; the user then is the
+// first who runs the command that the answer names.
+func TestACommandForTheUserIsTriedFirst(t *testing.T) {
+	t.Parallel()
+	run := func(command string) scriptedStep {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		return toolResp(llm.ToolCall{ID: "b", Name: "bash", Arguments: string(args)})
+	}
+	write := toolResp(llm.ToolCall{ID: "w", Name: "write_file", Arguments: "{}"})
+	look := toolResp(llm.ToolCall{ID: "r", Name: "read_file", Arguments: "{}"})
+	answer := func(command string) scriptedStep {
+		return textResp("Ready.\n\n```bash\ncd lab\n" + command + "\n```\nHave fun.")
+	}
+	for name, tc := range map[string]struct {
+		steps []scriptedStep
+		asked string // what the model is told to run, "" for nothing
+	}{
+		"another interpreter":    {[]scriptedStep{write, run(".venv/bin/python lab.py"), answer("python lab.py")}, "python lab.py"},
+		"a program never run":    {[]scriptedStep{write, answer(`euporie notebook "Lab MNIST.ipynb"`)}, "euporie notebook"},
+		"tried":                  {[]scriptedStep{write, run("cd lab && ./run.sh --fast"), answer("./run.sh")}, ""},
+		"tried in a pipe":        {[]scriptedStep{write, run("python -u lab.py 2>&1 | tail -5"), answer("python lab.py")}, ""},
+		"what changes elsewhere": {[]scriptedStep{write, answer("git push && npm install && docker compose up")}, ""},
+		"a place to fill in":     {[]scriptedStep{write, answer("python <your file>\npython $LAB")}, ""},
+		"a question":             {[]scriptedStep{look, answer("python lab.py")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tools := map[string]fakeTool{}
+			for _, name := range []string{"write_file", "bash", "read_file"} {
+				tools[name] = simpleTool(name, agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					return agent.ToolResult{Content: "ok"}, nil
+				})
+			}
+			client := &scriptedLoopClient{steps: append(slices.Clone(tc.steps), look, answer("python other.py"))}
+			_, loop := newTestLoop(t, client, &fakeToolExecutor{tools: tools}, agent.LoopOptions{})
+			out, err := loop.RunTurn(t.Context(), "make a lab", agent.TurnHooks{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := len(tc.steps)
+			if tc.asked != "" {
+				want += 2 // and not once more for the second answer
+			}
+			if len(client.reqs) != want {
+				t.Fatalf("%d requests, want %d; the answer is %q", len(client.reqs), want, out.FinalMessage.Content)
+			}
+			if tc.asked == "" {
+				return
+			}
+			sent := client.reqs[len(tc.steps)].Messages
+			if last := sent[len(sent)-1]; last.Role != llm.RoleUser || !strings.Contains(last.Content, "run `"+tc.asked+"`") {
+				t.Errorf("the model was told %q", last.Content)
+			}
+			if got := out.FinalMessage.Content; strings.Count(got, "Have fun.") != 2 || !strings.HasPrefix(got, "Ready.") {
+				t.Errorf("the whole answer is %q", got)
+			}
+		})
+	}
+}
+
 // objects blocks the first stop and keeps the answers it was asked about.
 type objects struct {
 	agent.LifecycleHooks

@@ -28,6 +28,11 @@ type turnRun struct {
 	said           string // what has come of the answer under way
 	sentOn         int    // how often in a row the model was sent on after a reply that led nowhere
 	begun          string // the text of replies that were cut off, which the next one goes on with
+
+	did        int             // tool calls, see minWork
+	ran        map[string]bool // what bash has started, see shellCalls
+	handedOver string          // the answer that named a command nobody had tried
+	sentToTry  bool
 }
 
 // listen keeps what the model says, for a turn that is stopped in the middle of it.
@@ -124,18 +129,18 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err error) {
 	notice := r.l.cutShortNote(resp, r.spend)
 	finalMsg := withoutCalls(resp.Message, notice)
-	if r.sendOn(step, finalMsg, notice) {
+	if r.sendOn(step, finalMsg, notice) || notice == "" && r.tries(step, finalMsg) {
 		return false, nil
 	}
 	if notice == "" && r.l.lifecycle != nil {
-		stopDec, stopErr := r.l.askStopHooks(r.ctx, r.stopHookActive, r.begun+finalMsg.Content)
+		stopDec, stopErr := r.l.askStopHooks(r.ctx, r.stopHookActive, r.handedOver+r.begun+finalMsg.Content)
 		if stopErr != nil {
 			return false, stopErr
 		}
 		if stopDec.Blocked && r.stopBlocks < maxStopHookBlocksPerTurn && step < r.l.maxSteps {
 			r.stopBlocks++
 			r.stopHookActive = true
-			r.begun = ""
+			r.begun, r.handedOver = "", ""
 			feedback := ui.StopFeedbackHeader + stopDec.Reason
 			r.history = append(r.history, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
 			r.whole = r.history
@@ -194,6 +199,7 @@ func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
 // reports whether the turn ends there.
 func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpec) (finished bool, err error) {
 	r.sentOn, r.begun = 0, ""
+	r.noteWork(resp.Message.ToolCalls)
 	assistantMsg := cloneMessage(resp.Message)
 	toolMsgs, action, batchErr := r.l.executeToolBatch(r.ctx, step, directCalls(r.prefix.Tools, assistantMsg.ToolCalls), &r.subagentsLeft, r.hooks)
 	toolImages := takeImages(toolMsgs)
@@ -241,7 +247,7 @@ func (r *turnRun) finish(msg llm.Message, notice string, err error) {
 	r.history = append(r.history, msg)
 	r.l.session.setHistory(r.history)
 	r.out.FinalMessage = msg
-	r.out.FinalMessage.Content = r.begun + msg.Content
+	r.out.FinalMessage.Content = r.handedOver + r.begun + msg.Content
 	r.out.Notice = notice
 	r.out.Incomplete = notice != ""
 	if !r.l.isSubagent && r.l.lifecycle != nil && err == nil && r.ctx.Err() == nil {
