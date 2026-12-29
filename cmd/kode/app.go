@@ -783,10 +783,10 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 // declinedSummary says what became of a call that the user said no to.
 func declinedSummary(tool, note string) string {
 	switch note = strings.TrimSpace(note); {
+	case tool == "ask_user", tool == "plan_submit" && note == "":
+		return "Not answered"
 	case note != "":
 		return "Declined: " + firstLineSummary(note, 120)
-	case tool == "ask_user", tool == "plan_submit":
-		return "Not answered"
 	}
 	return "Declined: not done"
 }
