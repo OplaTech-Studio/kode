@@ -461,3 +461,48 @@ func (d *drawing) slide(r, x, by int) bool {
 	}
 	return true
 }
+
+// flushDrawing prints what the code block has held back: as what it describes when it can be
+// drawn, else as it was written.
+func (m *markdownStream) flushDrawing() error {
+	lines := m.drawing
+	m.drawing, m.drawingOpen = nil, 0
+	if m.codeLang == chartLang {
+		if c, err := parseChart(lines); err == nil {
+			return m.emitPlot(func(m *markdownStream) error { return m.drawChart(c) })
+		}
+	}
+	if m.codeLang == mermaidLang {
+		return m.emitBlock(func(m *markdownStream) error {
+			if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
+				return m.emitRows(rows)
+			}
+			return m.emitCodeLines(lines) // the source, which has no boxes to make straight
+		})
+	}
+	if m.codeLang == plotLang && m.plots() {
+		if p, err := parsePlot(lines); err == nil {
+			return m.emitPlot(func(m *markdownStream) error { return m.drawPlot(p) })
+		}
+	}
+	return m.emitCodeLines(straighten(lines)) // a drawing of the model itself
+}
+
+func (m *markdownStream) emitCodeLines(lines []string) error {
+	for _, line := range lines {
+		if err := m.emitCodeLine(line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// emitRows prints rows that are ready to be shown.
+func (m *markdownStream) emitRows(rows []string) error {
+	for _, row := range rows {
+		if err := m.emitCodeRow(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}

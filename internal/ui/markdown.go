@@ -163,7 +163,7 @@ type markdownStream struct {
 	progOff    int
 	progRetry  int
 	progCut    bool // the row printed last ends within a word
-	progWidth  int  // what the first of its rows was cut for
+	progWidth  int  // what its rows were cut for, 0 when they were for two widths
 }
 
 // newMarkdownStream renders to out. Streams sharing imgBudget share its image
@@ -474,17 +474,9 @@ func (m *markdownStream) progressLine(line string) error {
 			m.progRetry = len(line) + rowW
 			return nil
 		}
-		mark := lineMark
-		if !m.progActive {
-			if err := m.flushPendingTable(); err != nil {
-				return err
-			}
-			if err := m.beginBlock(lay.kind); err != nil {
-				return err
-			}
-			m.progActive, m.progLayout, m.progWidth = true, lay, avail
-		} else {
-			mark = goesOn(m.progCut)
+		mark, err := m.beginRow(lay, avail)
+		if err != nil {
+			return err
 		}
 		m.progCut = cut == next
 		spans := m.inline(seg[:cut])
@@ -499,6 +491,22 @@ func (m *markdownStream) progressLine(line string) error {
 		start += next
 		m.progOff = start
 	}
+}
+
+// beginRow is called before each full row of an unfinished line, which is width columns
+// wide, and returns the mark of the row. The first one begins the block.
+func (m *markdownStream) beginRow(lay inlineLayout, width int) (mark string, err error) {
+	if m.progActive {
+		if m.progWidth != width {
+			m.progWidth = 0
+		}
+		return goesOn(m.progCut), nil
+	}
+	if err := m.flushPendingTable(); err != nil {
+		return "", err
+	}
+	m.progActive, m.progLayout, m.progWidth = true, lay, width
+	return lineMark, m.beginBlock(lay.kind)
 }
 
 // progressiveLayout reports whether an unfinished line may print rows early:
@@ -763,49 +771,6 @@ func (m *markdownStream) codeLine(line string) error {
 	ascii := strings.TrimSpace(line) == ""
 	if len(m.drawing) >= maxDrawing || m.drawingOpen <= 0 && (ascii || !strings.Contains(m.drawing[0], "+")) {
 		return m.flushDrawing()
-	}
-	return nil
-}
-
-func (m *markdownStream) flushDrawing() error {
-	lines := m.drawing
-	m.drawing, m.drawingOpen = nil, 0
-	if m.codeLang == chartLang {
-		if c, err := parseChart(lines); err == nil {
-			return m.emitPlot(func(m *markdownStream) error { return m.drawChart(c) })
-		}
-	}
-	if m.codeLang == mermaidLang {
-		return m.emitBlock(func(m *markdownStream) error {
-			if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
-				return m.emitRows(rows)
-			}
-			return m.emitCodeLines(lines) // the source, which has no boxes to make straight
-		})
-	}
-	if m.codeLang == plotLang && m.plots() {
-		if p, err := parsePlot(lines); err == nil {
-			return m.emitPlot(func(m *markdownStream) error { return m.drawPlot(p) })
-		}
-	}
-	return m.emitCodeLines(straighten(lines)) // a drawing of the model itself
-}
-
-func (m *markdownStream) emitCodeLines(lines []string) error {
-	for _, line := range lines {
-		if err := m.emitCodeLine(line); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// emitRows prints rows that are ready to be shown.
-func (m *markdownStream) emitRows(rows []string) error {
-	for _, row := range rows {
-		if err := m.emitCodeRow(row); err != nil {
-			return err
-		}
 	}
 	return nil
 }

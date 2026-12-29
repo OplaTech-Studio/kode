@@ -13,7 +13,7 @@ const relayAnswer = relayText + relayDrawings
 
 const relayDrawings = "\n```chart\ntype: bar\nTháng một: 10\nTháng hai: 12\nTháng ba: 15\nTháng tư: 14\n```\n\n```mermaid\nflowchart LR\nA[Người dùng] --> B[Biểu mẫu đăng nhập] --> C{Mật khẩu đúng?}\nC -->|đúng| D[Trang chủ]\nC -->|sai| E[Báo lỗi]\n```\n"
 
-const relayText = `Một đoạn văn dài mà cửa sổ hẹp phải bẻ thành nhiều dòng, rồi cửa sổ rộng lại phải nối các dòng đó lại như cũ, không để dòng nào cụt.
+const relayText = `Một đoạn văn dài mà cửa sổ hẹp phải bẻ thành nhiều dòng, rồi cửa sổ rộng lại phải nối các dòng đó lại như cũ, không để dòng nào cụt. Đoạn này còn đi tiếp thêm vài dòng nữa để cửa sổ kịp hẹp lại rồi rộng ra trong lúc chữ vẫn đang tới, vì chỉ khi đó mới có những dòng được bẻ cho hai bề rộng khác nhau trong cùng một đoạn.
 
 1. Mục đầu tiên cũng dài hơn một dòng của cửa sổ hẹp, nên phần sau của nó đứng thẳng dưới chữ đầu tiên của mục.
 
@@ -49,16 +49,16 @@ func newRelayRig(t *testing.T, cols, rows int) relayRig {
 	return relayRig{t: t, tty: tty, s: s, r: r}
 }
 
-// print prints all that a conversation holds, the answer in chunks of n bytes, and runs at once
-// the middle of it is there.
-func (g relayRig) print(n int, at func()) {
+// print prints all that a conversation holds, the answer in chunks of n bytes. While
+// its first paragraph comes, it runs the funcs in at, one after another.
+func (g relayRig) print(n int, at ...func()) {
 	g.t.Helper()
 	g.r.Banner(BannerInfo{Version: "v1.2.3", CWD: "/work/a-project", Art: AxolotlWelcome(g.r.styles), ArtWidth: AxolotlWidth(), Width: g.r.cols()})
 	g.r.Info("a notice that is long enough to need more than one row in a window as narrow as the one here")
 	out := g.r.BeginStream()
 	for i := 0; i < len(relayAnswer); i += n {
-		if half := len(relayText) / 12; i <= half && half < i+n {
-			at()
+		if k := i / 160; k > 0 && k <= len(at) && (i-n)/160 < k { // each 160 bytes are a row or more
+			at[k-1]()
 		}
 		if err := out.WriteText(relayAnswer[i:min(len(relayAnswer), i+n)]); err != nil {
 			g.t.Fatal(err)
@@ -93,7 +93,7 @@ func TestTheConversationIsLaidOutForTheWindowAsItIs(t *testing.T) {
 	fresh := map[int]string{}
 	for _, cols := range []int{36, 60, 100} {
 		g := newRelayRig(t, cols, 40)
-		g.print(7, func() {})
+		g.print(7)
 		fresh[cols] = strings.Join(g.rows(), "\n")
 	}
 	for _, tc := range []struct{ printed, meanwhile, then int }{
@@ -102,10 +102,16 @@ func TestTheConversationIsLaidOutForTheWindowAsItIs(t *testing.T) {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			t.Parallel()
 			g := newRelayRig(t, tc.printed, 40)
-			g.print(7, func() { g.tty.resize(tc.meanwhile, 40); g.rows() })
-			g.tty.resize(tc.then, 40)
+			to := func(cols int) func() { return func() { g.tty.resize(cols, 40); g.rows() } }
+			g.print(7, to(tc.meanwhile))
+			to(tc.then)()
 			if got := strings.Join(g.rows(), "\n"); got != fresh[tc.then] {
 				t.Errorf("printed at %d, then %d, now %d columns:\n%s\nwant\n%s", tc.printed, tc.meanwhile, tc.then, got, fresh[tc.then])
+			}
+			g = newRelayRig(t, tc.printed, 40)
+			g.print(7, to(tc.meanwhile), to(tc.then))
+			if got := strings.Join(g.rows(), "\n"); got != fresh[tc.then] {
+				t.Errorf("begun at %d, then %d, and over at %d columns:\n%s\nwant\n%s", tc.printed, tc.meanwhile, tc.then, got, fresh[tc.then])
 			}
 		})
 	}
