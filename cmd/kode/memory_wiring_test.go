@@ -268,7 +268,8 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 	if err != nil || len(facts) != 1 || facts[0].Relation != "decided" || facts[0].Subject != "mux-memory" {
 		t.Errorf("kept: %+v, %v", facts, err)
 	}
-	if err := instance.shareNote(t.Context(), "never push on Friday"); err != nil {
+	// It is kept, and whoever pins it hears that the server is away, once that is known.
+	if err := instance.shareNote(t.Context(), "never push on Friday"); err != nil && !strings.Contains(err.Error(), "cannot reach 127.0.0.1:1") {
 		t.Error(err)
 	}
 	if facts, err = instance.MemoryGraph.Search(t.Context(), "Friday", 1); err != nil || len(facts) != 1 || facts[0].Subject != "mux-memory" || facts[0].Relation != "has_note" {
@@ -283,7 +284,7 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 			t.Fatalf("a server that is away: %q", got)
 		}
 	}
-	if !strings.Contains(got, "memory: facts stay on this machine until 127.0.0.1:1 answers: dial tcp") || !strings.Contains(got, "refused\n") {
+	if !strings.Contains(got, "memory: facts stay on this machine for now: cannot reach 127.0.0.1:1 (connection refused) · kode tries again by itself") {
 		t.Errorf("a server that is away: %q", got)
 	}
 	for err, want := range map[error]string{

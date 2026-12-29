@@ -71,9 +71,28 @@ func (a *app) shareNote(ctx context.Context, note string) error {
 	if a.MemoryGraph == nil {
 		return errors.New("the memory graph is off")
 	}
-	err := a.keepFact(ctx, "has_note", note)
+	if err := a.keepFact(ctx, "has_note", note); err != nil {
+		return err
+	}
 	a.currentRemoteSync().Kick()
-	return err
+	return a.syncTrouble(ctx)
+}
+
+// syncTrouble is why facts do not reach the server at the moment, as far as is known
+// without asking it, or nil.
+func (a *app) syncTrouble(ctx context.Context) error {
+	rs := a.currentRemoteSync()
+	if !rs.Enabled() {
+		return nil
+	}
+	err := rs.LastError()
+	if err == nil {
+		_, err = rs.CodeRepoKey(ctx, false)
+		if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) && !errors.Is(err, remotesync.ErrRemoteRepoNotTrusted) {
+			return nil // facts go there, whether source code may or not
+		}
+	}
+	return errors.New(whyNotConnected(serverHost(a.Config.Remote.URL), err))
 }
 
 // syncMemoryNow syncs while the user waits; the error is for them to read.

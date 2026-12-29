@@ -317,7 +317,7 @@ func TestANoteReachesTheOtherMachines(t *testing.T) {
 		"connected":     {"sync", "/memory add never push on Friday", "never push on Friday", "your other machines get it", nil},
 		"not connected": {"local", "/memory add never push on Friday", "", "added to MEMORY.md", nil},
 		"a heading":     {"sync", "/memory add # Rules", "", "added to MEMORY.md", nil},
-		"not saved":     {"sync", "/memory add - tabs, not spaces", "tabs, not spaces", "memory-zone does not have it: disk full", errors.New("disk full")},
+		"not saved":     {"sync", "/memory add - tabs, not spaces", "tabs, not spaces", "memory-zone does not have it yet: disk full", errors.New("disk full")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

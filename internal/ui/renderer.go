@@ -474,6 +474,9 @@ func FormatError(msg string) string {
 // httpRequestErrRE matches Go's *url.Error text: `Post "https://host/path": cause`.
 var httpRequestErrRE = regexp.MustCompile(`\b(?:Get|Post|Put|Patch|Delete|Head) "([^"]+)": (.+)$`)
 
+// dialErrRE matches the cause alone: "dial tcp host:443: connect: cause".
+var dialErrRE = regexp.MustCompile(`^dial tcp(?:: lookup)? (\S+?):? (.+)$`)
+
 // netFailures are the causes of a request that never reached a server.
 var netFailures = []string{
 	"connection refused",
@@ -492,6 +495,9 @@ var netFailures = []string{
 // one line naming the host.
 func unreachableServer(msg string) (string, bool) {
 	m := httpRequestErrRE.FindStringSubmatch(msg)
+	if m == nil {
+		m = dialErrRE.FindStringSubmatch(msg)
+	}
 	if m == nil {
 		return "", false
 	}

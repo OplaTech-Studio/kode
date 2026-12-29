@@ -208,6 +208,8 @@ type Options struct {
 	// ShareNote saves a note that the user pins as a fact too, which the memory
 	// server brings to their other machines.
 	ShareNote func(ctx context.Context, note string) error
+	// SyncFails reports whether the last try to reach the memory server has failed.
+	SyncFails func(ctx context.Context) bool
 	// ForgetFact ends the fact with this id; nil when memory is off.
 	ForgetFact func(ctx context.Context, id string) error
 	// SyncMemory syncs with the memory server now and says why it did not work;

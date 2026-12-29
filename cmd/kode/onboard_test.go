@@ -725,7 +725,7 @@ func TestSlashMemoryConnectAndDisconnectLiveReload(t *testing.T) {
 		steps := []struct{ wait, send string }{
 			{"? for shortcuts", "/memory connect " + zone.URL + "\r"},
 			{"API key for 127.0.0.1", "rk-live\r"},
-			{"memory graph sync is now active", "/memory sync\r"},
+			{"facts stay on this machine: this folder has no git origin or commit", "/memory sync\r"},
 			{"memory sync: memory-zone at " + zone.URL, "/memory disconnect\r"},
 			{"disconnect from memory-zone", "y"},
 			{"Remove the key too", "\r"},

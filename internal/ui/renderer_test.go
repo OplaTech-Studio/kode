@@ -75,6 +75,14 @@ func TestFormatErrorRewritesOnlyTransportFailures(t *testing.T) {
 
 	for _, tc := range []struct{ in, want string }{
 		{
+			"dial tcp 127.0.0.1:9: connect: connection refused",
+			"cannot reach 127.0.0.1:9 (connection refused)",
+		},
+		{
+			"dial tcp: lookup memory.example.invalid on 1.1.1.1:53: no such host",
+			"cannot reach memory.example.invalid (no such host)",
+		},
+		{
 			`Post "http://127.0.0.1:18777/v1/chat/completions": dial tcp 127.0.0.1:18777: connect: connection refused`,
 			"cannot reach 127.0.0.1:18777 (connection refused)",
 		},

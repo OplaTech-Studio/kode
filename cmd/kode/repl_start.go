@@ -530,6 +530,7 @@ func (r *repl) newRouter() *slash.Router {
 		},
 		ForgetFact: instance.forgetFact,
 		ShareNote:  instance.shareNote,
+		SyncFails:  func(ctx context.Context) bool { return instance.syncTrouble(ctx) != nil },
 		TellNote: func(note string) {
 			r.session.AddUserContext(ui.ContextBlock("memory_note", "The user pinned this to MEMORY.md, the memory of the project:\n"+note))
 		},

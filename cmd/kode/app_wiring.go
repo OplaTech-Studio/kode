@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -566,10 +565,11 @@ func whyNotConnected(host string, err error) string {
 	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted):
 		return "not connected: the repository had another address before, or you revoked it · /memory connect"
 	}
-	if at, ok := errors.AsType[*url.Error](err); ok {
-		err = at.Err
+	why := ui.FormatError(err.Error())
+	if !strings.Contains(why, host) {
+		why = host + " says: " + why
 	}
-	return "facts stay on this machine until " + host + " answers: " + err.Error()
+	return "facts stay on this machine for now: " + why + " · kode tries again by itself; /memory, then Sync, changes or ends the connection"
 }
 
 // rememberDecisions keeps what a team has decided, so that a later session knows

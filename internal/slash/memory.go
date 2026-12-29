@@ -95,7 +95,7 @@ func (r *Router) memoryText(ctx context.Context) (string, error) {
 	if err != nil {
 		return out + "\nfacts: unavailable (" + ui.TermSafe(err.Error()) + ")", nil
 	}
-	return out + "\nfacts: " + factsNote(st) + " · sync: " + r.syncNote(st, time.Now()), nil
+	return out + "\nfacts: " + factsNote(st) + " · sync: " + r.syncNote(ctx, st, time.Now()), nil
 }
 
 // userLines is how much is kept about the user for every project.
@@ -158,7 +158,7 @@ func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note st
 		return added, nil
 	}
 	if err := r.opts.ShareNote(ctx, strings.TrimPrefix(note, "- ")); err != nil {
-		return added + "\nmemory-zone does not have it: " + ui.TermSafe(err.Error()), nil
+		return added + "\nmemory-zone does not have it yet: " + ui.TermSafe(err.Error()), nil
 	}
 	return added + "\nyour other machines get it through memory-zone", nil
 }
@@ -169,13 +169,16 @@ func factsNote(st memory.GraphStats) string {
 }
 
 // syncNote is "memory-zone · in sync 5m ago · 2 pending", or "local only".
-func (r *Router) syncNote(st memory.GraphStats, now time.Time) string {
+func (r *Router) syncNote(ctx context.Context, st memory.GraphStats, now time.Time) string {
 	if r.opts.Config.Remote.Mode != "sync" {
 		return "local only"
 	}
 	pulled := "nothing from it yet"
 	if !st.LastPull.IsZero() {
 		pulled = "last change " + relativeTime(st.LastPull, now)
+	}
+	if r.opts.SyncFails != nil && r.opts.SyncFails(ctx) {
+		pulled = "not connected"
 	}
 	note := fmt.Sprintf("memory-zone · %s · %d pending", pulled, max(st.OutboxPending, st.LocalOnly))
 	if st.OutboxFailed > 0 {
@@ -191,7 +194,7 @@ func (r *Router) memoryHub(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	items := memoryHubItems(st, r.userLines(), r.syncNote(st.Graph, time.Now()))
+	items := memoryHubItems(st, r.userLines(), r.syncNote(ctx, st.Graph, time.Now()))
 	idx, ok, err := r.pick(ctx, "Memory", items)
 	if err != nil || !ok {
 		return pickCancelled, err
@@ -522,7 +525,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 		return r.syncStatus(ctx, st, "")
 	}
 	items := []ui.PickItem{
-		{Label: "Sync now", Note: r.syncNote(st, time.Now())},
+		{Label: "Sync now", Note: r.syncNote(ctx, st, time.Now())},
 		{Label: "Edit URL", Note: ui.URLHost(rem.URL)},
 		{Label: "Replace API key", Note: remoteKeyStatus(rem)},
 		{Label: "Disconnect (local only)"},
@@ -682,7 +685,9 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		note = r.keyNote(savedKeyEnv, zone.key)
 	}
 	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
-	if err == nil && len(zone.notes) == 0 && r.opts.ConnectProject != nil {
+	if len(zone.notes) > 0 {
+		zone.notes = append(zone.notes, "facts stay on this machine until it works · /memory sync tries now, /memory disconnect gives it up")
+	} else if err == nil && r.opts.ConnectProject != nil {
 		if why := r.opts.ConnectProject(ctx); why != "" {
 			zone.notes = append(zone.notes, why)
 		}
@@ -694,6 +699,9 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 	lines := append([]string{what + ui.TermSafe(redactURL(zone.url)) + note}, zone.notes...)
 	if err != nil {
 		return strings.Join(lines, "\n"), err
+	}
+	if len(zone.notes) > 0 { // what stands there says why it is not
+		reloadNotes = slices.DeleteFunc(reloadNotes, func(n string) bool { return n == syncActive })
 	}
 	lines = append(lines, reloadNotes...)
 	if !r.canAsk() && r.opts.Config.Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(zone.url) {
@@ -708,7 +716,7 @@ func notConnected(res ui.KeyCheck) string {
 	if res.Rejected {
 		return "it refused the key (" + ui.TermSafe(res.Detail) + "); run /memory connect again to type another"
 	}
-	return "it did not answer: " + ui.TermSafe(res.Detail)
+	return "it did not answer: " + ui.TermSafe(ui.FormatError(res.Detail))
 }
 
 // replaceRemoteKey replaces the stored API key for the connected memory-zone server.
@@ -789,6 +797,8 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 	return strings.Join(append(lines, reloadNotes...), "\n"), err
 }
 
+const syncActive = "memory graph sync is now active"
+
 func (r *Router) reloadRemote(in config.RemoteInput, prevMode, keyEnv string) ([]string, error) {
 	if r.opts.Reload == nil {
 		return []string{"the change applies from the next start"}, nil
@@ -811,7 +821,7 @@ func (r *Router) reloadRemote(in config.RemoteInput, prevMode, keyEnv string) ([
 	}
 	if prevMode != cfg.Remote.Mode {
 		if cfg.Remote.Mode == "sync" {
-			notes = append(notes, "memory graph sync is now active")
+			notes = append(notes, syncActive)
 		} else {
 			notes = append(notes, "memory graph sync stopped; facts stay on this machine")
 		}

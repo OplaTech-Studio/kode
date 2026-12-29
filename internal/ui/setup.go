@@ -466,7 +466,7 @@ func (s *setupRun) keyAnswered(q secretQuestion, key setupKey, unchecked string)
 		s.page.cut(s.start)
 		s.page.say(s.p.styles.Warn, q.label+": not checked, as "+q.host+" could not be reached")
 	case unchecked != "":
-		s.answered(q.label + ": could not check the key: " + unchecked + "; saving it anyway")
+		s.answered(q.label + ": could not check the key: " + FormatError(unchecked) + "; saving it anyway")
 	default:
 		s.answered(q.label + ": ••••••••")
 	}

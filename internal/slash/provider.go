@@ -599,7 +599,7 @@ func (r *Router) askEndpointKey(
 		}
 		var outNotes []string
 		if res.Detail != "" {
-			outNotes = append(outNotes, "could not check the key: "+ui.TermSafe(res.Detail)+"; saved it anyway")
+			outNotes = append(outNotes, "could not check the key: "+ui.TermSafe(ui.FormatError(res.Detail))+"; saved it anyway")
 		}
 		return val, false, outNotes, true, nil
 	}
