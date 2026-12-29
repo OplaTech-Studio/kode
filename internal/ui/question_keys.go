@@ -47,6 +47,7 @@ type messageKeys struct {
 	ahead  bool // what is read now was typed before the question showed
 	typed  bool // the user knows of the message, as keys of it came since
 	fresh  bool // the message began in an empty box, once the question was there to read
+	sent   bool // enter was the last key, and meant for the message: another one is no yes to what is asked
 	held   string
 	heldAt time.Time // when the question took held, which may still be the start of a message
 }
@@ -169,11 +170,16 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputE
 			continue
 		}
 		early := e.tooEarly(ev)
-		if ev.kind == keyEnter && m.keys == boxAll && m.fresh {
-			if said, answer := q.says(e.draftText()); answer != "" {
+		if ev.kind == keyEnter && m.keys == boxAll {
+			if said, answer := q.says(e.draftText()); m.fresh && answer != "" {
 				e.clearDraft()
 				*m = messageKeys{}
+				e.quiet.answer, e.quiet.answered = ev, e.now()
 				return said, nil
+			}
+			if e.stopsWork() {
+				*m = messageKeys{}
+				continue // the end of the turn takes the question away
 			}
 		}
 		switch {
@@ -221,7 +227,7 @@ func (e *Editor) forMessage(ev inputEvent, q question, early bool) bool {
 			return false
 		}
 		if !writing && q.takes(ev.text) {
-			m.held, m.heldAt = ev.text, e.now()
+			m.held, m.heldAt, m.sent = ev.text, e.now(), false
 			return false
 		}
 		if m.held != "" && e.now().Sub(m.heldAt) < heldPauses*e.dialogQuiet {
@@ -230,16 +236,16 @@ func (e *Editor) forMessage(ev inputEvent, q question, early bool) bool {
 	case keyPaste:
 	case keyEnter:
 		if m.keys == boxNone {
-			return false
+			return m.sent
 		}
 		if !m.ahead || !e.unread() {
-			m.keys, m.typed = boxNone, true
+			m.keys, m.typed, m.sent = boxNone, true, true
 			return true
 		}
 		ev.kind = keyNewline // of several lines at once, as at the prompt
 	case keyUp, keyDown, keyTab, keyShiftTab, keyEscape, keyCtrlC, keyCtrlD:
 		if !early {
-			m.keys = boxNone
+			m.keys, m.sent = boxNone, false
 		}
 		return false
 	default:
@@ -277,6 +283,20 @@ func (e *Editor) editDraft(ev inputEvent) (edits bool) {
 	return edits
 }
 
+// stopsWork runs the message in the box if it is a command that ends the work which asks,
+// and reports whether it did.
+func (e *Editor) stopsWork() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	box := e.draftLocked()
+	return stopsWork(strings.Join(box.clusters, "")) && box.atOnceLocked()
+}
+
+func stopsWork(message string) bool {
+	message = strings.TrimSpace(message)
+	return message == "/"+GoalCommand+" stop" || message == "/loop stop"
+}
+
 func (e *Editor) draftText() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -300,7 +320,11 @@ func (e *Editor) messageRows(width int, q question, st Styles) []string {
 		if e.draftText() == "" {
 			return nil
 		}
-		return styledRows("your message waits in the input box", width, st.Dim)
+		waits := "your message waits in the input box"
+		if m.sent && q.takes("1") {
+			waits += " · a number answers the question"
+		}
+		return styledRows(waits, width, st.Dim)
 	}
 	const label = "your message: "
 	e.mu.Lock()
@@ -308,6 +332,9 @@ func (e *Editor) messageRows(width int, q question, st Styles) []string {
 	text := textField{clusters: box.clusters, cursor: box.cursor}
 	e.mu.Unlock()
 	then := "enter ends it · then you can answer"
+	if stopsWork(text.String()) {
+		then = "enter stops the work and this question"
+	}
 	if m.fresh {
 		if _, answer := q.says(text.String()); answer != "" {
 			then = "enter answers: " + SingleLineTermSafe(answer)

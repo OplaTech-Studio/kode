@@ -103,6 +103,37 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	}
 }
 
+// A goal says that /goal stop ends it, also while it asks something.
+func TestAGoalIsStoppedFromItsQuestion(t *testing.T) {
+	t.Parallel()
+
+	r, pass := quietRig(t)
+	ctx, stop := context.WithCancel(r.ctx)
+	ran := make(chan string, 1)
+	r.ed.SetAtOnce(func(line string) bool {
+		ran <- line
+		stop()
+		return true
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.p.ApproveShell(ctx, ShellPrompt{Command: "make"})
+		done <- err
+	}()
+	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	r.settle(t)
+	pass(testQuiet)
+	r.typeKeys(t, "/goal stop")
+	r.waitScreen(t, "what enter does", shows("enter stops the work and this question"))
+	r.typeKeys(t, "\r")
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("the question ended with %v", err)
+	}
+	if line := <-ran; line != "/goal stop" || r.draftText() != "" {
+		t.Errorf("ran %q, and the box has %q", line, r.draftText())
+	}
+}
+
 // The review of a plan has one row for what it says, and tells of such a key too.
 func TestAPlanTellsOfAKeyThatCameTooSoon(t *testing.T) {
 	t.Parallel()
@@ -298,8 +329,15 @@ func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
 				t.Fatal("a late Enter behind the paste answered")
 			}
 			r.waitScreen(t, "where the message is", shows("your message waits in the input box"))
-			pass(2 * testQuiet)
+			pass(20 * testQuiet) // who presses it again wants to send the message, not to say yes
 			r.typeKeys(t, "\r")
+			r.waitScreen(t, "how to answer", shows("a number answers the question"))
+			r.settle(t)
+			if len(done) > 0 {
+				t.Fatal("a second Enter for the message answered")
+			}
+			pass(2 * testQuiet)
+			r.typeKeys(t, "\x1b[B\x1b[A\r")
 			select {
 			case err := <-done:
 				if err != nil {
