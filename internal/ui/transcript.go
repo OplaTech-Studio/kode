@@ -157,6 +157,9 @@ func (t *transcript) toolCall(tc llm.ToolCall) {
 		reason = ellipsize(flatten(firstLine(res.Content)), 80)
 		outcome = toolFailed
 	}
+	if what, note, _ := strings.Cut(firstLine(res.Content), "; feedback: "); failed && strings.HasSuffix(what, " was not approved") {
+		reason, outcome = "Declined: "+ellipsize(flatten(firstNonEmpty(note, "not done")), 80), toolDeclined
+	}
 	t.begin()
 	t.b.WriteString(t.r.toolEntry("", text, reason, outcome, -1))
 }
