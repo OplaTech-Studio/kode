@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -805,7 +806,8 @@ func TestArtifactsListLeavesOnCtrlCAndOnEscape(t *testing.T) {
 	}()
 	feed.see(t, "› notes.md  [open]")
 	cancel()
-	feed.press(t, "\x1b[B")
+	// A list that has already left reads no key: nobody may wait for that.
+	go func() { _, _ = io.WriteString(feed.in, "\x1b[B") }()
 	<-done
 	if !errors.Is(err3, context.Canceled) {
 		t.Fatalf("a cancelled turn ended with %v", err3)
