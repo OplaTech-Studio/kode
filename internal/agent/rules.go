@@ -396,7 +396,7 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	exact, nr := matchRules(words.known, e.deny)
 	switch {
 	case exact:
-		return fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(words.known, " ")), ""
+		return fmt.Sprintf("command %q is blocked by a deny rule (/permissions lists them)", strings.Join(words.known, " ")), ""
 	case nr:
 		near = "command nearly matches a deny rule"
 	case words.mayHide(e.deny):

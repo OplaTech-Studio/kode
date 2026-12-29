@@ -173,7 +173,7 @@ func TestShellDenyRulesWinOverSystemReads(t *testing.T) {
 	t.Parallel()
 	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"free"}}, true)
 	plan := auth.EvaluateShell(systemReads[0])
-	if plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "deny_commands") {
+	if plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "blocked by a deny rule") {
 		t.Fatalf("Decision = %v (%q), want Deny by the free rule", plan.Decision, plan.Reason)
 	}
 }

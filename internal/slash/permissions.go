@@ -296,7 +296,7 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 func (r *Router) permissionRows() ([]permissionAction, error) {
 	perms := r.opts.Permissions
 	rows := []permissionAction{{
-		PickItem: ui.PickItem{Label: "Mode", Note: perms.Mode() + " · enter to switch, or shift+tab"},
+		PickItem: ui.PickItem{Label: "Mode", Note: perms.Mode() + " · enter to switch; shift+tab does it in the input box"},
 		run:      func(ctx context.Context, _ rune) (string, error) { return r.pickMode(ctx) },
 	}}
 	for _, rule := range perms.Rules() {
