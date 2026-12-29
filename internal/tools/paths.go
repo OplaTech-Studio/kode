@@ -121,7 +121,7 @@ func (s *sharedFSState) fromHome(p string) string {
 func (s *sharedFSState) outsideProject(p string) *CallOutput {
 	return &CallOutput{
 		Content: fmt.Sprintf("%s is outside the project, and files are changed only there (%s). Make the file in the project and end your answer, in the language of the user, "+
-			"with the line that puts it in its place, for them to send, such as: ! cp report.pdf ~/Documents/", p, s.ws.WorktreeRoot),
+			"with the line that puts it in its place, for them to send, such as: ! cp report.pdf ~/Documents/ , and that kode --add-dir ~/Documents lets you do it from the next start on.", p, s.ws.WorktreeRoot),
 		IsError: true,
 	}
 }

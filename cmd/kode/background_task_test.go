@@ -225,7 +225,9 @@ func TestLeavingAsksWhileSomethingRuns(t *testing.T) {
 	if got := plainOutput(out.String()); !strings.Contains(got, "task-1 look around") {
 		t.Errorf("the question does not name what runs:\n%s", got)
 	}
-	answerQuestion(t, send, out, "nwork on\r", "Glob(") // the session goes on
+	answerQuestion(t, send, out, "2", "kode stays open")
+	send("work on\r")
+	waitForOutput(t, out, "Glob(") // the session goes on
 	srv.release <- "the answer is 42"
 	waitForAnswer(t, out, 2)
 	end()

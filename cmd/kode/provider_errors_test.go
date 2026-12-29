@@ -56,7 +56,7 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 		r.showTurnError(t.Context(), context.Canceled, streams.failure())
 		got := strings.Join(strings.Fields(out.String()), " ")
 		const why = "✗ API 429: Rate limit reached for requests the provider could not take the request — try again in a while"
-		if strings.Contains(got, why) == answered || !strings.HasSuffix(got, "interrupted") {
+		if strings.Contains(got, why) == answered || !strings.HasSuffix(got, "interrupted · type what kode should do instead") {
 			t.Errorf("with an answer: %t, the end of the turn reads %q", answered, got)
 		}
 	}

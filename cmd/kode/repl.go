@@ -158,6 +158,9 @@ func (r *repl) leaves(ctx context.Context) bool {
 		return true
 	}
 	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop these and leave?", stays, "They run in this process and end with it.")
+	if !ok && err == nil {
+		r.editor.SetNotice("kode stays open")
+	}
 	return ok || err != nil
 }
 

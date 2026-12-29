@@ -14,7 +14,7 @@ import (
 var namedPath = regexp.MustCompile(`/[^\n:'"` + "`" + `]+`)
 
 const closedOutsideNote = "[Your commands can write only in the workspace and in $TMPDIR, also after the user has said yes, and no other way of yours leads there. " +
-	"Leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/]"
+	"Leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/ , and that kode --add-dir ~/Downloads lets you do it from the next start on.]"
 
 // refusedOutside reports whether output tells of a file below the user's home that could
 // not be written because the sandbox keeps commands in the workspace. What the sandbox
