@@ -139,7 +139,7 @@ func printUsage(w io.Writer) {
 		"      --image <file>            Attach a PNG, JPEG, GIF or WebP image to the -p prompt;\n"+
 		"                                repeatable, needs a model with vision: true\n"+
 		"  -c, --continue                Go on with the latest session here (--resume latest)\n"+
-		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
+		"      --resume [id|name|latest] Resume a session of this directory; alone, choose one\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
 		"      --add-dir <dir>           Work in this directory too; repeatable\n"+
@@ -375,6 +375,18 @@ func checkPrintPrompt(fs *flag.FlagSet, prompt string, args []string) error {
 	return nil
 }
 
+// resumeByChoice is --resume without a session: the list of them opens, as with /resume,
+// and where nobody can choose it is the latest one.
+const resumeByChoice = "?"
+
+// resumeUnasked is the session of --resume where nobody can choose one.
+func (o cliOptions) resumeUnasked() string {
+	if o.ResumeSession == resumeByChoice {
+		return "latest"
+	}
+	return o.ResumeSession
+}
+
 func normalizeResumeFlagArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -385,7 +397,7 @@ func normalizeResumeFlagArgs(args []string) []string {
 		}
 		if arg == "--resume" || arg == "-resume" {
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
-				out = append(out, "--resume=latest")
+				out = append(out, "--resume="+resumeByChoice)
 				continue
 			}
 		}

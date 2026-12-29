@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -388,5 +389,27 @@ func TestRefusedNameBeforeTheFirstTurnIsNotKept(t *testing.T) {
 	}
 	if got, err := r.Find(ctx, "kept"); err != nil || got.ID != r.active.currentID() {
 		t.Errorf("Find(kept) = %+v, %v", got, err)
+	}
+}
+
+// talkTo types lines into a kode of its own, leaves it, and returns what it printed.
+func talkTo(t *testing.T, repoDir, homeDir, lines string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := runApp(t.Context(), cliOptions{CWD: repoDir, HomeDir: homeDir}, strings.NewReader(lines+"/quit\n"), &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a session with %q: %v", lines, err)
+	}
+	return out.String()
+}
+
+// Two sessions of one name can only be told apart in the list of /resume, which whoever
+// gives the name has to know.
+func TestANameThatAnotherSessionHasIsToldSo(t *testing.T) {
+	t.Parallel()
+	r, _ := savedConversation(t, nil)
+	repo, home := r.app.Workspace.CWD, r.app.Workspace.HomeDir
+	const twins = "another one here has that name too"
+	if first, second := talkTo(t, repo, home, "one\n/rename twin\n"), talkTo(t, repo, home, "two\n/rename twin\n"); strings.Contains(first, twins) || !strings.Contains(second, twins) {
+		t.Errorf("the first name says\n%q\nthe second\n%q", first, second)
 	}
 }

@@ -1338,10 +1338,7 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 
 	// Two saved sessions: the picker lists the newest first.
 	for _, prompt := range []string{"older session prompt", "newer session prompt"} {
-		if err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir},
-			strings.NewReader(prompt+"\n/quit\n"), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
-			t.Fatalf("seed session %q: %v", prompt, err)
-		}
+		talkTo(t, repoDir, homeDir, prompt+"\n")
 	}
 
 	waitFor := func(buf *lockedTestBuf, s string) {
@@ -1354,13 +1351,12 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 	var outBuf lockedTestBuf
 	go func() {
 		defer func() { _ = inW.Close() }()
-		_, _ = io.WriteString(inW, "/resume\r")
-		waitFor(&outBuf, "Resume a session")
+		waitFor(&outBuf, "Resume a session")   // --resume alone opens it
 		_, _ = io.WriteString(inW, "\x1b[B\r") // Down to the older session, Enter
 		waitFor(&outBuf, "resumed session")
 		_, _ = io.WriteString(inW, "/quit\r")
 	}()
-	if err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, Terminal: ui.Terminal(fakeAppTTY{})}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+	if err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, ResumeSession: resumeByChoice, Terminal: ui.Terminal(fakeAppTTY{})}, inR, &outBuf, &bytes.Buffer{}); err != nil {
 		t.Fatalf("runApp: %v", err)
 	}
 	got := outBuf.String()
@@ -1381,6 +1377,7 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 	if !strings.Contains(restored, "older session prompt") || strings.Contains(restored, "newer session prompt") {
 		t.Fatalf("Enter did not restore and reprint the chosen session:\n%q", got)
 	}
+
 }
 
 func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {

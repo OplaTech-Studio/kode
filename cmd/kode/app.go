@@ -570,7 +570,7 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 			return err
 		}
 		activity := ui.NewActivity(status, false, nil)
-		run := oneShotRun{instance: instance, approver: approver, status: status, activity: activity, resume: opts.ResumeSession, in: in}
+		run := oneShotRun{instance: instance, approver: approver, status: status, activity: activity, resume: opts.resumeUnasked(), in: in}
 		if jsonMode {
 			return runStructuredOneShotPrint(ctx, run, stdout, outputFormat, startedAt, nowFn)
 		}

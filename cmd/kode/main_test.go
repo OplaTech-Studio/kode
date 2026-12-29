@@ -76,11 +76,11 @@ func TestParseFlags(t *testing.T) {
 	t.Run("parses bare --resume and --resume with selector", func(t *testing.T) {
 		t.Parallel()
 		bare, err := parseFlags([]string{"--resume"})
-		if err != nil || bare.ResumeSession != "latest" || bare.PrintPrompt != "" {
-			t.Fatalf("bare --resume = (%+v, %v), want ResumeSession=latest", bare, err)
+		if err != nil || bare.ResumeSession != resumeByChoice || bare.PrintPrompt != "" {
+			t.Fatalf("bare --resume = (%+v, %v), want the list of sessions", bare, err)
 		}
 		withPrint, err := parseFlags([]string{"--resume", "-p", "continue"})
-		if err != nil || withPrint.ResumeSession != "latest" || withPrint.PrintPrompt != "continue" {
+		if err != nil || withPrint.resumeUnasked() != "latest" || withPrint.PrintPrompt != "continue" {
 			t.Fatalf("--resume -p = (%+v, %v), want ResumeSession=latest PrintPrompt=continue", withPrint, err)
 		}
 		withID, err := parseFlags([]string{"--resume", "01a278d2"})

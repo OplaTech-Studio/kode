@@ -89,7 +89,11 @@ func (r *appSessionResumer) rename(ctx context.Context, name string) (string, er
 			return "", err
 		}
 	}
-	return "session named " + ui.TermSafe(name), nil
+	said := "session named " + ui.TermSafe(name)
+	if others, err := r.List(ctx); err == nil && slices.ContainsFunc(others, func(s memory.SessionSummary) bool { return strings.EqualFold(s.Name, name) }) {
+		said += "; another one here has that name too, and only /resume tells them apart"
+	}
+	return said, nil
 }
 
 // forkPrefix marks the name of a session made by /fork, which would

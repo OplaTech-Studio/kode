@@ -75,6 +75,10 @@ func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles u
 	if r.tty == nil {
 		r.tty = ui.NewOSTerminal(stdin, stdout)
 	}
+	if r.opts.ResumeSession == resumeByChoice && r.tty.IsTerminal() && r.pending == "" {
+		r.opts.ResumeSession, r.pending = "", "/resume"
+	}
+	r.opts.ResumeSession = r.opts.resumeUnasked()
 	// On a terminal all output goes through a Screen, which passes it through
 	// in classic mode and draws the fullscreen renderer otherwise.
 	if r.tty.IsTerminal() && (isTerminalWriter(stdout) || opts.OutputTerminal) {

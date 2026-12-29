@@ -343,10 +343,14 @@ func (s *editSession) collapsePasteLocked(text string) string {
 		return text
 	}
 	placeholder := s.newPlaceholder(&s.editor.pasteCount, func(n int) string {
-		if strings.HasSuffix(text, pasteCutNote) {
-			return fmt.Sprintf("[Pasted text #%d +%d lines, cut at 1 MiB]", n, lines)
+		size := fmt.Sprintf("+%d lines", lines)
+		if lines == 1 {
+			size = fmt.Sprintf("+%d characters", utf8.RuneCountInString(text))
 		}
-		return fmt.Sprintf("[Pasted text #%d +%d lines]", n, lines)
+		if strings.HasSuffix(text, pasteCutNote) {
+			size += ", cut at 1 MiB"
+		}
+		return fmt.Sprintf("[Pasted text #%d %s]", n, size)
 	})
 	if s.pastes == nil {
 		s.pastes = make(map[string]string)

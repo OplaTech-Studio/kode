@@ -33,7 +33,7 @@ var (
 	// ErrSessionNotFound is returned when /resume or --resume finds no matching session for cwd.
 	ErrSessionNotFound = errors.New("no saved session found for current working directory")
 	// ErrAmbiguousSessionPrefix is returned when an ID prefix or a name matches multiple sessions in cwd.
-	ErrAmbiguousSessionPrefix = errors.New("session id prefix or name matches multiple saved sessions")
+	ErrAmbiguousSessionPrefix = errors.New("more than one session of this directory is called or numbered so; /resume lists them, and a longer id tells them apart")
 )
 
 // SessionUsage records cumulative token counts stored with a persisted session.

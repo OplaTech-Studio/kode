@@ -275,6 +275,16 @@ func TestEditorCollapsesLongPasteAndExpandsOnSubmit(t *testing.T) {
 	}
 }
 
+// One long line is no "1 lines", and its length says more.
+func TestAPasteOfOneLineIsCountedInCharacters(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	ed := ui.NewEditor(ui.EditorOptions{In: strings.NewReader("\x1b[200~" + strings.Repeat("ấ", 3000) + "\x1b[201~\r"), Out: &out, Terminal: newFakeTTY(80, 24)})
+	if line, err := ed.ReadLine(t.Context(), "> "); err != nil || line != strings.Repeat("ấ", 3000) || !strings.Contains(out.String(), "[Pasted text #1 +3000 characters]") {
+		t.Errorf("%d bytes, %v, shown as %q", len(line), err, out.String())
+	}
+}
+
 func TestEditorDoesNotExpandForgedPastePlaceholder(t *testing.T) {
 	t.Parallel()
 
