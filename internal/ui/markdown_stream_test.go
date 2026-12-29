@@ -123,8 +123,8 @@ func TestMarkdownEmphasisNeedsFlankingDelimiters(t *testing.T) {
 		t.Errorf("globs or operators were styled: %q", out)
 	}
 
-	styled := renderMD("An *italic* word, **bold** text and _under_ plus snake_case_name. Tệp **“Bảng giá”** giảm **-5%**.", false, 100, 0)
-	for _, want := range []string{"\x1b[1m“Bảng\x1b[0m \x1b[1mgiá”\x1b[0m", "\x1b[1m-5%\x1b[0m", "\x1b[3mitalic\x1b[0m", "\x1b[1mbold\x1b[0m", "\x1b[3munder\x1b[0m", "snake_case_name"} {
+	styled := renderMD("An *italic* word, **bold** text and _under_ plus snake_case_name.", false, 100, 0)
+	for _, want := range []string{"\x1b[3mitalic\x1b[0m", "\x1b[1mbold\x1b[0m", "\x1b[3munder\x1b[0m", "snake_case_name"} {
 		if !strings.Contains(styled, want) {
 			t.Errorf("missing %q in %q", want, styled)
 		}
@@ -135,15 +135,15 @@ func TestMarkdownEmphasisNeedsFlankingDelimiters(t *testing.T) {
 func TestStrongTextMayBeginWithASign(t *testing.T) {
 	t.Parallel()
 
-	const text = "Type **/model** or edit **.env**, **+5%** and **~57%** of **<50ms**; match **/*.go and **/*.js, 2 ** 3."
+	const text = "Type **/model** or edit **.env**, **+5%** and **~57%** of **<50ms** in **“Bảng”** and *“giá”*; match **/*.go and **/*.js, 2 ** 3."
 	for _, chunk := range []int{0, 1, 7} {
 		out := renderMD(text, false, 200, chunk)
-		for _, want := range []string{"/model", ".env", "+5%", "~57%", "<50ms"} {
+		for _, want := range []string{"/model", ".env", "+5%", "~57%", "<50ms", "“Bảng”"} {
 			if !strings.Contains(out, "\x1b[1m"+want+"\x1b[0m") {
 				t.Errorf("in pieces of %d %q is not strong: %q", chunk, want, out)
 			}
 		}
-		if !strings.Contains(out, "match **/*.go and **/*.js, 2 ** 3.") {
+		if !strings.Contains(out, "match **/*.go and **/*.js, 2 ** 3.") || strings.Contains(out, "*“") {
 			t.Errorf("in pieces of %d a glob changed: %q", chunk, out)
 		}
 	}
