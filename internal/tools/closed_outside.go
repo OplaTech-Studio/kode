@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -25,9 +27,10 @@ const (
 	yesDoesNotHelp     = "; the sandbox lets no command write there, also after a yes: to do it yourself, send ! and the command"
 )
 
-// refusedOutside reports whether output tells of a file below the user's home that could
-// not be written because the sandbox keeps commands in the workspace. What the sandbox
-// hides from being read is something else.
+// refusedOutside reports whether output tells of a file in a place of the user, such as
+// their home or a disk that they have plugged in, that could not be written because the
+// sandbox keeps commands in the workspace. What the sandbox hides from being read is
+// something else, and so is what the system itself refuses the user.
 func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) bool {
 	if s.ws.UserHomeDir == "" {
 		return false
@@ -37,7 +40,7 @@ func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) bo
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		p := filepath.Clean(namedPath.FindString(line))
-		if !refusedAccess.MatchString(line) || !within(p)(s.ws.UserHomeDir) || slices.ContainsFunc(policy.DenyReadPaths, within(p)) || within(p)(policy.ProjectTmpDir) {
+		if !refusedAccess.MatchString(line) || !within(p)(s.ws.UserHomeDir) && !ownedByUser(filepath.Dir(p)) || slices.ContainsFunc(policy.DenyReadPaths, within(p)) || within(p)(policy.ProjectTmpDir) {
 			continue
 		}
 		if _, ours := s.fileName(p); !ours {
@@ -45,4 +48,17 @@ func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) bo
 		}
 	}
 	return false
+}
+
+// ownedByUser reports whether dir, or what there is of it, belongs to the user.
+func ownedByUser(dir string) bool {
+	for ; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil {
+			owner, ok := info.Sys().(*syscall.Stat_t)
+			return ok && int(owner.Uid) == os.Getuid()
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
 }

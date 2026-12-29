@@ -19,6 +19,7 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 	env := setupTestSuiteEnv(t, "default")
 	home := t.TempDir()
 	env.ws.UserHomeDir = home
+	disk := t.TempDir()
 	for name, tc := range map[string]struct {
 		printed string
 		told    bool
@@ -28,6 +29,7 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 		"Python":                   {"PermissionError: [Errno 13] Permission denied: '" + filepath.Join(home, "Documents", "x.docx") + "'", true},
 		"a place in the workspace": {"cp: " + filepath.Join(env.ws.WorktreeRoot, "x", "y") + ": Permission denied", false},
 		"a key that is hidden":     {"cat: " + filepath.Join(home, ".ssh", "id_rsa") + ": Operation not permitted", false},
+		"a disk of the user":       {"cp: " + filepath.Join(disk, "new", "x.pdf") + ": Operation not permitted", true},
 		"a place of the system":    {"touch: /etc/hosts: Permission denied", false},
 		"no trouble":               {filepath.Join(home, "Downloads", "x.pdf") + " written", false},
 	} {
