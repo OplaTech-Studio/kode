@@ -36,6 +36,44 @@ func TestADialogKeepsItsTitleAndAnswersInAShortWindow(t *testing.T) {
 	}
 }
 
+// What a lasting permission covers stands at the end of its answer: that is to be read
+// even in the smallest window, before the reasons and again after v, which leads back.
+func TestATightDialogShowsWhatAPermissionCovers(t *testing.T) {
+	t.Parallel()
+	styles := NewStyles(true)
+	d := &approvalDialog{
+		title:    "Bash command",
+		body:     func(width int) []string { return commandRows("ls -la && sleep 2", width, styles) },
+		notes:    []string{`Asking because: "sleep" may change something, and no rule allows it yet`},
+		question: "Do you want to proceed?",
+		options: []dialogOption{
+			{label: "Yes", choice: ChoiceYes},
+			{label: "Yes, and don't ask again for `sleep` commands in this project", choice: ChoiceYes},
+			{label: "No, and tell kode what to do differently", choice: ChoiceNo, feedback: true},
+		},
+	}
+	show := func(cols, rows int, st *dialogState) (string, int) {
+		lines, hidden, next := d.lines(styles, cols, rows, st)
+		if hidden == 0 {
+			t.Errorf("%dx%d: v would do nothing", cols, rows)
+		}
+		return strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(lines, "\n"), "|", " ")), " "), next
+	}
+	for _, size := range [][2]int{{30, 10}, {40, 12}} {
+		first, next := show(size[0], size[1], &dialogState{})
+		if !strings.Contains(first, "`sleep` commands in this project") || strings.Contains(first, "line 1 of") {
+			t.Errorf("%v: %s", size, first)
+		}
+		if size[0] == 30 {
+			continue // the reasons take more than one page there
+		}
+		if whole, last := show(size[0], size[1], &dialogState{viewed: true, from: next}); last != 0 ||
+			!strings.Contains(whole, "no rule allows it yet") || !strings.Contains(whole, "`sleep` commands in this project") || !strings.Contains(whole, "(v to go back)") {
+			t.Errorf("%v after v: %s", size, whole)
+		}
+	}
+}
+
 func checkTightDialog(t *testing.T, d *approvalDialog, cols, termRows, cursor int) {
 	t.Helper()
 	st := &dialogState{cursor: cursor}

@@ -456,7 +456,8 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 	for i, r := range ev.text {
 		pick := s.d.keyOption(r, s.hidden > 0)
 		if pick == viewKey {
-			s.st.from, s.st.viewed = s.next, true
+			// After a page that held all of it comes the dialog as it was at first.
+			s.st.from, s.st.viewed = s.next, s.next > 0 || s.st.from > 0 || !s.st.viewed
 			continue
 		}
 		if pick < 0 {
