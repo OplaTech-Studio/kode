@@ -470,7 +470,7 @@ func TestATurnRemembersItsMessageAsItWasTyped(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "done"},
 	}
 	turns := extractHistoryTurns(hist)
-	if len(turns) != 1 || turns[0].typed != "[Image #1] commit\nthis" || len(turns[0].images) != 1 || turns[0].prompt != "! git status [Image #1] commit this" {
+	if len(turns) != 1 || turns[0].typed != "[Image #1] commit\nthis" || len(turns[0].images) != 1 || turns[0].prompt != "[Image #1] commit this" {
 		t.Errorf("%+v", turns)
 	}
 }
