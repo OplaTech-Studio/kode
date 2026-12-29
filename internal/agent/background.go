@@ -113,7 +113,7 @@ func (b *backgroundTasks) update(change func()) {
 // unwatched is ctx for requests whose text is not on a screen while it comes: one that
 // breaks off in the middle is sent again, and nobody is told.
 func unwatched(ctx context.Context) context.Context {
-	return llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { /* nobody watches */ })
+	return llm.WithRetryNotice(ctx, func(llm.Retry) { /* nobody watches */ })
 }
 
 // runInBackground opens the place of job, starts it there and returns. The job

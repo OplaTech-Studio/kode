@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"syscall"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -71,52 +71,52 @@ func connectionHint(err error) string {
 	return ""
 }
 
-// The user hears what else to do after so many tries, or when the next one is long off.
-const (
-	retriesUntilAdvice = 4
-	longPause          = 10 * time.Second
-)
-
 // retryReason says in words why the model has to be asked again.
 func retryReason(err error) string {
 	status, ok := errors.AsType[*httpclient.StatusError](err)
 	if !ok {
-		return "no answer from the provider"
+		return connectionReason(err)
 	}
 	why := "the provider has a fault"
 	switch status.StatusCode {
 	case http.StatusTooManyRequests:
-		why = "too many requests for the provider"
+		why = "the provider had too many requests"
 	case http.StatusServiceUnavailable, statusOverloaded:
 		why = "the provider is overloaded"
 	}
 	return fmt.Sprintf("%s (HTTP %d)", why, status.StatusCode)
 }
 
-// retryLine is the status line while kode waits to ask the model again.
-func retryLine(attempt, maxAttempts int, delay time.Duration, err error) string {
-	delay = max(delay.Round(100*time.Millisecond), 100*time.Millisecond)
-	line := fmt.Sprintf("%s · retrying in %s", retryReason(err), delay)
-	if maxAttempts > 0 {
-		line += fmt.Sprintf(" (%d/%d)", attempt, maxAttempts)
+// connectionReason is retryReason for a request without an answer of the provider.
+func connectionReason(err error) string {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return "the answer broke off"
 	}
-	if maxAttempts == 0 || attempt > retriesUntilAdvice || delay >= longPause {
-		line += " · /model for another, esc to stop"
+	if _, why, ok := strings.Cut(ui.FormatError(err.Error()), "cannot reach "); ok {
+		return "cannot reach " + why
 	}
-	return line
+	return "no answer from the provider"
 }
 
 // retryNotice shows that the model is asked again, and ends what the failed try
-// had printed: takeStream returns its stream, nil when it printed nothing.
-func retryNotice(activity *ui.Activity, takeStream func() *ui.StreamSession) llm.RetryNoticeFunc {
-	return func(attempt, maxAttempts int, delay time.Duration, err error) {
-		if s := takeStream(); s != nil {
+// had printed.
+func retryNotice(activity *ui.Activity, streams *turnStreams) llm.RetryNoticeFunc {
+	return func(next llm.Retry) {
+		if s := streams.take(); s != nil {
 			_ = s.Finish()
 			if s.WroteText() {
 				activity.Info("the answer broke off; asking for it again")
 			}
 		}
+		why := next.Err
+		if status, ok := errors.AsType[*httpclient.StatusError](why); ok {
+			why = llm.NewAPIError(status, "")
+		}
+		streams.asksAgain(why)
 		activity.Thinking(0) // the status line went when the answer began
-		activity.Detail(retryLine(attempt, maxAttempts, delay, err))
+		activity.AskAgain(ui.AskAgain{
+			Why: retryReason(next.Err), Attempt: next.Attempt, Most: next.Most, In: next.Delay, Left: next.Left,
+			Help: "esc to stop · /model for another",
+		})
 	}
 }

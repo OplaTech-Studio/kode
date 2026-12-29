@@ -136,7 +136,9 @@ func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOpt
 	return lastErr
 }
 
-func jitteredBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Duration {
+// LongestBackoff is the longest that Retry waits after so many failures before the
+// last one, when the server asks for nothing longer.
+func LongestBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Duration {
 	ceiling := baseDelay
 	for range attempt {
 		if ceiling >= maxDelay/2 {
@@ -145,9 +147,11 @@ func jitteredBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Durati
 		}
 		ceiling *= 2
 	}
-	if ceiling > maxDelay {
-		ceiling = maxDelay
-	}
+	return min(ceiling, maxDelay)
+}
+
+func jitteredBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Duration {
+	ceiling := LongestBackoff(attempt, baseDelay, maxDelay)
 	if ceiling <= 0 {
 		return 0
 	}

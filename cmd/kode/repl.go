@@ -483,7 +483,7 @@ func executeInteractiveChatTurn(
 		}
 	}()
 	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
@@ -498,7 +498,7 @@ func executeInteractiveChatTurn(
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
 	if err != nil {
-		r.showTurnError(ctx, err)
+		r.showTurnError(ctx, err, streams.failure())
 		return outcome, err
 	}
 
@@ -577,6 +577,21 @@ type turnStreams struct {
 	activity *ui.Activity
 	mu       sync.Mutex
 	active   *ui.StreamSession
+	failed   error // why the model is asked again, nil once it answers
+}
+
+// asksAgain notes why the model is asked again.
+func (s *turnStreams) asksAgain(why error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failed = why
+}
+
+// failure is what the turn waited out last, nil when an answer has come since.
+func (s *turnStreams) failure() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed
 }
 
 // ensure begins the stream when the answer has not started one yet.
@@ -610,6 +625,7 @@ func (s *turnStreams) flush() error {
 // how much has come once that is more than a moment's work.
 func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
 	s.activity.Heard()
+	s.asksAgain(nil)
 	if ev.ToolName != "" {
 		if ev.ToolBytes < 1<<10 {
 			return nil
@@ -631,9 +647,12 @@ func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
 }
 
 // showTurnError names why the turn failed; a turn the user interrupted says so
-// itself.
-func (r *repl) showTurnError(ctx context.Context, err error) {
+// itself, after what it was waiting out, if anything.
+func (r *repl) showTurnError(ctx context.Context, err, waitedOut error) {
 	if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
+		if waitedOut != nil {
+			r.renderer.ErrorWithHint(waitedOut.Error(), modelErrorHint(waitedOut))
+		}
 		r.renderer.Interrupted()
 		return
 	}

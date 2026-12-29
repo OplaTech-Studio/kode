@@ -69,7 +69,7 @@ func TestAnotherModelTakesOverARequestThatOnlyWaits(t *testing.T) {
 			return func(ctx context.Context, onEvent func(llm.StreamEvent) error) error {
 				_ = onEvent(llm.StreamEvent{TextDelta: "answ"})
 				choose("small")
-				llm.RetryNoticeFromContext(ctx)(2, 10, time.Minute, errors.New("cut"))
+				llm.RetryNoticeFromContext(ctx)(llm.Retry{Attempt: 2, Most: 10, Delay: time.Minute, Err: errors.New("cut")})
 				return untilStopped(ctx)
 			}
 		}, []string{"main", "small"}},
@@ -106,7 +106,7 @@ func TestAnotherModelTakesOverARequestThatOnlyWaits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := llm.WithRetryNotice(t.Context(), func(int, int, time.Duration, error) {})
+			ctx := llm.WithRetryNotice(t.Context(), func(llm.Retry) {})
 			out, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router}).RunTurn(ctx, "hello", agent.TurnHooks{
 				OnStreamDelta: func(llm.StreamEvent) error { return nil },
 			})

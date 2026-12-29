@@ -60,6 +60,7 @@ type Activity struct {
 	step      int
 	toolsDone int
 	detail    string    // replaces the running label while set (Detail)
+	again     *askAgain // the wait that detail is about, if it is about one
 	heard     time.Time // when something last came of the answer, or it was asked for
 	// afterEntry is set while the last thing printed is a finished tool call.
 	afterEntry bool
@@ -774,6 +775,10 @@ func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 		}
 	}
 	line, rows = a.statusLineLocked(now, cols)
+	if w := a.againLocked(); w != nil {
+		more := w.rows(now, cols, a.r.styles.Dim)
+		line, rows = line+"\r\n"+strings.Join(more, "\r\n"), rows+len(more)
+	}
 	return a.blockRowsLocked(cols, rows, now), line, rows
 }
 
@@ -800,7 +805,14 @@ func (a *Activity) statusLineLocked(now time.Time, cols int) (line string, rows 
 func (a *Activity) spinnerLineLocked(now time.Time, textCols int) (line string, lineW int) {
 	frames := []rune(spinnerFrames)
 	head := string(frames[a.frame%len(frames)]) + " " + a.zoneTextLocked(now)
-	plain := ellipsize(TermSafe(head+"  "+a.progressLocked(now)), textCols)
+	// Where there is no room for all of it, what is going on comes before for how long.
+	plain := ""
+	for _, progress := range []string{"  " + a.progressLocked(now), "  " + formatElapsed(now.Sub(a.turnStart)), ""} {
+		if plain = TermSafe(head + progress); uniseg.StringWidth(plain) <= textCols {
+			break
+		}
+	}
+	plain = ellipsize(plain, textCols)
 	lineW = uniseg.StringWidth(plain)
 	// The label in the accent color, the progress dim.
 	label := plain
@@ -823,6 +835,9 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 		if len(a.live) > 0 {
 			return fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
 		}
+	}
+	if w := a.againLocked(); w != nil {
+		return w.line(now)
 	}
 	if quiet := now.Sub(a.heard); a.detail == "" && a.phase == phaseThinking && !a.heard.IsZero() && quiet >= longQuiet {
 		return "no word from the provider for " + formatElapsed(quiet) + " · /model for another"

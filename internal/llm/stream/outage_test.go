@@ -87,10 +87,10 @@ func TestAProviderThatAnsweredBeforeIsWaitedFor(t *testing.T) {
 			}
 			f.leave()
 			tries := 0
-			ctx := llm.WithRetryNotice(t.Context(), func(attempt, maxAttempts int, _ time.Duration, err error) {
+			ctx := llm.WithRetryNotice(t.Context(), func(next llm.Retry) {
 				// The first request may still go out on a connection that is dead by now.
-				if tries++; tries > 1 && (attempt != 0 || maxAttempts != 0) {
-					t.Errorf("try %d is announced as %d of %d (%v)", tries, attempt, maxAttempts, err)
+				if tries++; tries > 1 && (next.Attempt != 0 || next.Most != 0 || next.Left < time.Hour) {
+					t.Errorf("try %d is announced as %d of %d (%v)", tries, next.Attempt, next.Most, next.Err)
 				}
 				if tries == gone {
 					f.comeBack(t)
@@ -123,7 +123,7 @@ func TestAnAnswerCutOnHTTP2IsAskedForAgain(t *testing.T) {
 	t.Cleanup(srv.Close)
 	e, build := endpointAt(srv.URL)
 	e.HTTPClient = httpclient.New(httpclient.WithTransport(srv.Client().Transport))
-	ctx := llm.WithRetryNotice(t.Context(), func(int, int, time.Duration, error) {})
+	ctx := llm.WithRetryNotice(t.Context(), func(llm.Retry) {})
 	resp, err := e.Chat(ctx, llm.ChatRequest{Model: "m", Patient: true}, nil, build, readText)
 	if err != nil || resp.Message.Content != "hello" || tries.Load() != 3 {
 		t.Errorf("after %d tries: %q, %v", tries.Load(), resp.Message.Content, err)
@@ -234,8 +234,8 @@ func TestWhoIsNotWaitedFor(t *testing.T) {
 			}
 			f.leave()
 			var last [2]int
-			ctx := llm.WithRetryNotice(t.Context(), func(attempt, maxAttempts int, _ time.Duration, _ error) {
-				last = [2]int{attempt, maxAttempts}
+			ctx := llm.WithRetryNotice(t.Context(), func(next llm.Retry) {
+				last = [2]int{next.Attempt, next.Most}
 			})
 			if _, err := e.Chat(ctx, tc.req, nil, build, readText); err == nil || last != tc.last {
 				t.Errorf("%v after try %v, want an error after try %v", err, last, tc.last)
@@ -354,5 +354,23 @@ func TestAUsedUpQuotaIsWaitedForWhenNobodyIsThere(t *testing.T) {
 				t.Errorf("after %d requests: %v, want an error with %q", asked, err, tc.want)
 			}
 		})
+	}
+}
+
+// Whoever waits hears how long it can go on: the pause that begins now, and the longest
+// that each one after it can be.
+func TestARetrySaysHowLongItGoesOn(t *testing.T) {
+	t.Parallel()
+	e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	e.RetryBaseDelay, e.RetryMaxDelay = time.Millisecond, 4*time.Millisecond
+	later := map[int]time.Duration{}
+	ctx := llm.WithRetryNotice(t.Context(), func(next llm.Retry) { later[next.Attempt] = next.Left - next.Delay })
+	if _, err := e.Chat(ctx, llm.ChatRequest{Model: "m"}, nil, build, readText); err == nil {
+		t.Fatal("the fault went away")
+	}
+	for attempt, want := range map[int]time.Duration{2: 30 * time.Millisecond, 9: 4 * time.Millisecond, 10: 0} {
+		if got, told := later[attempt]; !told || got != want {
+			t.Errorf("before try %d there are %s to come after its pause, want %s", attempt, got, want)
+		}
 	}
 }

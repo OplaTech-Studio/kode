@@ -186,14 +186,14 @@ func TestRetryNoticeAndQuotaWaitTravelInContext(t *testing.T) {
 		t.Error("a plain context carried a retry notice")
 	}
 	noticed := false
-	ctx := llm.WithRetryNotice(plain, func(attempt, maxAttempts int, _ time.Duration, _ error) {
-		noticed = attempt == 1 && maxAttempts == 3
+	ctx := llm.WithRetryNotice(plain, func(next llm.Retry) {
+		noticed = next.Attempt == 1 && next.Most == 3
 	})
 	fn := llm.RetryNoticeFromContext(ctx)
 	if fn == nil {
 		t.Fatal("RetryNoticeFromContext lost the observer")
 	}
-	fn(1, 3, time.Second, errors.New("again"))
+	fn(llm.Retry{Attempt: 1, Most: 3, Delay: time.Second, Err: errors.New("again")})
 	if !noticed {
 		t.Error("the observer was not called with the retry numbers")
 	}

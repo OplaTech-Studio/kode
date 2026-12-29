@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -67,10 +66,10 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 	var step strings.Builder
 	var told sync.Once
 	ctx = llm.WithQuotaWait(ctx, run.instance.autoMode)
-	ctx = llm.WithRetryNotice(ctx, func(attempt, _ int, _ time.Duration, err error) {
+	ctx = llm.WithRetryNotice(ctx, func(next llm.Retry) {
 		step.Reset()
-		if attempt == 0 {
-			told.Do(func() { run.status.Warn(retryReason(err) + "; waiting until it is back") })
+		if next.Attempt == 0 {
+			told.Do(func() { run.status.Warn(retryReason(next.Err) + "; waiting until it is back") })
 		}
 	})
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {

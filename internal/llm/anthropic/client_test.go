@@ -342,7 +342,7 @@ func TestRetryAfterAnOverload(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, fixture(t, "text"))
 	})
-	ctx := llm.WithRetryNotice(context.Background(), func(_, _ int, delay time.Duration, _ error) { notices = append(notices, delay) })
+	ctx := llm.WithRetryNotice(context.Background(), func(next llm.Retry) { notices = append(notices, next.Delay) })
 	resp, err := client.StreamChat(ctx, hi(opus), nil)
 	if err != nil || resp.Message.Content != "Hello!" || len(notices) != 1 || notices[0] < time.Second {
 		t.Fatalf("%q after waits of %v: %v", resp.Message.Content, notices, err)

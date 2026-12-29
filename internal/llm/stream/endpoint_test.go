@@ -74,7 +74,7 @@ func TestTheKeyIsInNoErrorAndNoLog(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	ctx := logging.WithLogger(context.Background(), zap.New(core))
 	var seen []error
-	ctx = llm.WithRetryNotice(ctx, func(_, _ int, _ time.Duration, err error) { seen = append(seen, err) })
+	ctx = llm.WithRetryNotice(ctx, func(next llm.Retry) { seen = append(seen, next.Err) })
 
 	_, err := e.Chat(ctx, llm.ChatRequest{Model: "m"}, nil, build, readText)
 	seen = append(seen, err)

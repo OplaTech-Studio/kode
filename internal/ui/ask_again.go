@@ -1,0 +1,91 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// AskAgain is a request to the model that failed and is sent again.
+type AskAgain struct {
+	Why           string // what went wrong, in words
+	Attempt, Most int    // of the coming try; both 0 where they are not counted
+	In            time.Duration
+	Left          time.Duration // about how long it goes on if no try works
+	Help          string        // what the user can do now
+}
+
+// askAgain is an AskAgain on the status line, which counts down to its times.
+type askAgain struct {
+	AskAgain
+	next, end time.Time
+}
+
+// AskAgain shows on the status line why the model has to be asked again and when, and
+// under it when kode gives up and what can be done until then.
+func (a *Activity) AskAgain(w AskAgain) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase == phaseIdle {
+		return
+	}
+	now := a.now()
+	a.detail, a.again = w.Why, &askAgain{AskAgain: w, next: now.Add(w.In), end: now.Add(w.Left)}
+	a.noteTurn(w.Why, false)
+}
+
+// againLocked is the wait that the status line is about, nil when it has gone on to
+// something else.
+func (a *Activity) againLocked() *askAgain {
+	if a.again == nil || a.detail != a.again.Why || a.phase != phaseThinking {
+		return nil
+	}
+	return a.again
+}
+
+// line is what went wrong and when the next try comes.
+func (w *askAgain) line(now time.Time) string {
+	try := "the next try"
+	if w.Most > 0 {
+		try = fmt.Sprintf("try %d of %d", w.Attempt, w.Most)
+	}
+	if left := w.next.Sub(now); left > 0 {
+		return fmt.Sprintf("%s · %s in %s", w.Why, try, formatElapsed(left+time.Second-1))
+	}
+	return w.Why + " · " + try + " now"
+}
+
+// rows are when kode gives up and what helps, on as many rows of cols columns as it takes.
+func (w *askAgain) rows(now time.Time, cols int, dim func(string) string) []string {
+	var rows []string
+	for _, row := range wrapParts("gives up in "+roughly(w.end.Sub(now))+" · "+w.Help, max(8, cols-3)) {
+		rows = append(rows, "  "+dim(row))
+	}
+	return rows
+}
+
+// roughly is d in words for a time that nobody can know exactly.
+func roughly(d time.Duration) string {
+	switch {
+	case d <= time.Minute:
+		return "less than a minute"
+	case d < time.Hour:
+		return fmt.Sprintf("about %d minutes", int((d+30*time.Second)/time.Minute))
+	}
+	hours := int((d + 30*time.Minute) / time.Hour)
+	return fmt.Sprintf("about %d %s", hours, plural(hours, "hour", "hours"))
+}
+
+// wrapParts breaks a line of parts with " · " between them where a part ends, and one
+// that is wider than w at its words.
+func wrapParts(line string, w int) []string {
+	var rows []string
+	for part := range strings.SplitSeq(line, " · ") {
+		if n := len(rows); n > 0 && visibleWidth(rows[n-1]+" · "+part) <= w {
+			rows[n-1] += " · " + part
+			continue
+		}
+		rows = append(rows, wrapPlainLine(part, w, 0)...)
+	}
+	return rows
+}

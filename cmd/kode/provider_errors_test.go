@@ -1,46 +1,64 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// TestAWaitForTheProviderSaysWhy: the status line names the reason in words, and
-// after some tries what the user can do about it.
+// TestAWaitForTheProviderSaysWhy: the status line names the reason in words.
 func TestAWaitForTheProviderSaysWhy(t *testing.T) {
 	t.Parallel()
-	const advice = "/model for another, esc to stop"
 	for _, tc := range []struct {
-		err     error
-		attempt int
-		want    string
-		advised bool
+		err  error
+		want string
 	}{
-		{&httpclient.StatusError{StatusCode: 529}, 2, "the provider is overloaded (HTTP 529) · retrying in 4s (2/10)", false},
-		{&httpclient.StatusError{StatusCode: 503}, 7, "the provider is overloaded (HTTP 503) · retrying in 4s (7/10)", true},
-		{&httpclient.StatusError{StatusCode: 429}, 1, "too many requests for the provider (HTTP 429)", false},
-		{&httpclient.StatusError{StatusCode: 500}, 1, "the provider has a fault (HTTP 500)", false},
-		{errors.New("dial tcp: no route to host"), 1, "no answer from the provider · retrying", false},
+		{&httpclient.StatusError{StatusCode: 529}, "the provider is overloaded (HTTP 529)"},
+		{&httpclient.StatusError{StatusCode: 503}, "the provider is overloaded (HTTP 503)"},
+		{&httpclient.StatusError{StatusCode: 429}, "the provider had too many requests (HTTP 429)"},
+		{&httpclient.StatusError{StatusCode: 500}, "the provider has a fault (HTTP 500)"},
+		{io.ErrUnexpectedEOF, "the answer broke off"},
+		{&url.Error{Op: "Post", URL: "http://127.0.0.1:19999/v1", Err: errors.New("dial tcp: connect: connection refused")}, "cannot reach 127.0.0.1:19999 (connection refused)"},
+		{errors.New("dial tcp: something"), "no answer from the provider"},
 	} {
-		if got := retryLine(tc.attempt, 10, 4*time.Second, tc.err); !strings.Contains(got, tc.want) || strings.Contains(got, advice) != tc.advised {
-			t.Errorf("%v, try %d shows %q, want %q, with advice %t", tc.err, tc.attempt, got, tc.want, tc.advised)
+		if got := retryReason(tc.err); got != tc.want {
+			t.Errorf("%v is shown as %q, want %q", tc.err, got, tc.want)
 		}
 	}
-	if got := retryLine(2, 10, time.Minute, &httpclient.StatusError{StatusCode: 429}); !strings.HasSuffix(got, "retrying in 1m0s (2/10) · "+advice) {
-		t.Errorf("before a long wait the line is %q", got)
-	}
-	if got := retryLine(0, 0, 4*time.Second, errors.New("no route to host")); got != "no answer from the provider · retrying in 4s · "+advice {
-		t.Errorf("while the provider is out of reach the line is %q", got)
+}
+
+// TestEscInAWaitKeepsTheReason: whoever stops the wait for a provider still reads what
+// was wrong and what helps, and reads nothing of a wait that an answer has ended.
+func TestEscInAWaitKeepsTheReason(t *testing.T) {
+	t.Parallel()
+	limited := &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: `{"error":{"message":"Rate limit reached for requests"}}`}
+	for _, answered := range []bool{false, true} {
+		var out bytes.Buffer
+		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true))}
+		r.activity = ui.NewActivity(r.renderer, false, nil)
+		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
+		retryNotice(r.activity, streams)(llm.Retry{Attempt: 2, Most: 10, Err: limited})
+		if answered {
+			if err := streams.writeDelta(llm.StreamEvent{TextDelta: "hello"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.showTurnError(t.Context(), context.Canceled, streams.failure())
+		got := strings.Join(strings.Fields(out.String()), " ")
+		const why = "✗ API 429: Rate limit reached for requests the provider could not take the request — try again in a while"
+		if strings.Contains(got, why) == answered || !strings.HasSuffix(got, "interrupted") {
+			t.Errorf("with an answer: %t, the end of the turn reads %q", answered, got)
+		}
 	}
 }
 

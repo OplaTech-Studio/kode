@@ -162,8 +162,7 @@ func (e *Endpoint) Chat(
 		httpclient.WithPause(tries.pause),
 		httpclient.WithOnRetry(func(_, _ int, delay time.Duration, err error) {
 			if notice := llm.RetryNoticeFromContext(ctx); notice != nil {
-				attempt, most := tries.next()
-				notice(attempt, most, delay, err)
+				notice(tries.next(delay, err))
 			}
 		}),
 	)...)
@@ -278,13 +277,25 @@ func (p *patience) pause(delay time.Duration, err error) (time.Duration, bool) {
 
 func (p *patience) shortest() time.Duration { return cmp.Or(p.endpoint.QuotaPause, quotaPause) }
 
-// next is the number of the coming try and how many there are at most, see
-// llm.RetryNoticeFunc.
-func (p *patience) next() (attempt, most int) {
-	if !p.away.IsZero() || !p.quota.IsZero() {
-		return 0, 0
+// next describes the try that comes after delay.
+func (p *patience) next(delay time.Duration, err error) llm.Retry {
+	next := llm.Retry{Delay: delay, Err: err}
+	switch {
+	case !p.away.IsZero():
+		next.Left = p.outage(err) - time.Since(p.away)
+	case !p.quota.IsZero():
+		next.Left = maxQuotaWait - time.Since(p.quota)
+	default:
+		next.Attempt, next.Most, next.Left = p.tries+1, p.most(), delay
+		e := p.endpoint
+		for failed := p.tries; failed < next.Most-1; failed++ {
+			longest := httpclient.LongestBackoff(failed, cmp.Or(e.RetryBaseDelay, chatBaseDelay), cmp.Or(e.RetryMaxDelay, chatMaxDelay))
+			asked, _ := httpclient.PauseFor(longest, err)
+			next.Left += asked
+		}
 	}
-	return p.tries + 1, p.most()
+	next.Left = max(next.Left, delay)
+	return next
 }
 
 // ownState returns messages without the state that another protocol or model

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -76,9 +75,9 @@ func (c switchable) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent
 		}
 	}
 	if notice := llm.RetryNoticeFromContext(ctx); notice != nil {
-		asking = llm.WithRetryNotice(waiting, func(attempt, most int, delay time.Duration, err error) {
+		asking = llm.WithRetryNotice(waiting, func(next llm.Retry) {
 			answers.Store(false) // what came of it was lost
-			notice(attempt, most, delay, err)
+			notice(next)
 			leave()
 		})
 	}

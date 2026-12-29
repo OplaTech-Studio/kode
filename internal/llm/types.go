@@ -203,10 +203,19 @@ type BalanceReader interface {
 	Balance(ctx context.Context) (string, error)
 }
 
+// Retry is a request that failed and is sent again after Delay.
+type Retry struct {
+	// Attempt is the number of the coming try and Most how many there are. Both are 0
+	// while a provider that is out of reach, or a quota, is waited for.
+	Attempt, Most int
+	Delay         time.Duration
+	// Left is about how long it goes on from now if no try works, Delay included.
+	Left time.Duration
+	Err  error
+}
+
 // RetryNoticeFunc observes retryable upstream failures right before backoff sleep.
-// Both numbers are 0 while a provider that is out of reach, or a quota, is waited
-// for.
-type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err error)
+type RetryNoticeFunc func(Retry)
 
 type retryNoticeKey struct{}
 
