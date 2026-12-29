@@ -178,6 +178,7 @@ func (s *editSession) agentPageKeyLocked(ev inputEvent) bool {
 	case ev.kind == keyCtrlO && isFold(p.view): // the key that opened it closes it
 		p.view = ""
 	case ev.kind == keyEscape && p.view != "" && !s.bash:
+		s.notice = "" // it was about what is left now
 		if p.board != nil && p.view != boardView {
 			p.view = boardView
 			break
@@ -244,7 +245,11 @@ func (s *editSession) tellAgentLocked() {
 	case !q.sendable():
 		s.notice = "only text can go to a sub-agent · esc back to kode"
 	case !e.agents.tell(name, expandPastes(q.text, q.pastes)):
-		s.notice = name + " has ended · esc back to kode, which can follow up with it"
+		to := "kode"
+		if e.agents.board != nil {
+			to = e.agents.board.to()
+		}
+		s.notice = "not sent, as " + name + " has ended · esc takes the text to " + to
 	default:
 		e.activity.subagentTold(name, q.text)
 		e.recordHistoryLocked(q.text, false, q.pastes)

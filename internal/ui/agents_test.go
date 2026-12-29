@@ -144,7 +144,7 @@ func TestMessageToAnEndedSubagentStaysInTheBox(t *testing.T) {
 	r.waitText(t, "check the read path")
 	r.waitText(t, "task-2 has ended")
 	r.typeKeys(t, "and then?\r")
-	r.waitText(t, "kode, which can follow up with it")
+	r.waitText(t, "not sent, as task-2 has ended · esc takes the text to kode")
 	r.waitText(t, "> and then?")
 	r.typeKeys(t, "\x15/help\r") // a command is for kode, where its output shows
 	r.waitText(t, "what kode said")

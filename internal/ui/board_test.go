@@ -936,3 +936,30 @@ func TestABoardWithoutWorkIsReadLessOften(t *testing.T) {
 		}
 	}
 }
+
+// A team that is over keeps its members to look at, and nobody waits for it any more.
+func TestTheBoardOfATeamThatIsOver(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	r.gone = "ann"
+	r.open(t)
+	r.a.SubagentEnd("ann", "", "")
+	r.a.Finish()
+	r.change(func(b *TeamBoard) {
+		b.Notice, b.Over = "the team has ended", true
+		for i := range b.Team {
+			b.Team[i].State = "ended"
+		}
+	})
+	r.waitText(t, "lead · waits for you")
+	r.waitText(t, "Team · nobody at work")
+	r.waitText(t, "2 ended")
+	r.waitText(t, "12k tokens")
+	r.typeKeys(t, "\t\r")
+	r.waitText(t, "esc back to the board · ann has ended")
+	r.typeKeys(t, "one more line\r")
+	r.waitText(t, "not sent, as ann has ended · esc takes the text to the lead")
+	r.typeKeys(t, esc)
+	r.waitText(t, "enter to send to the lead")
+	r.waitText(t, "> one more line")
+}
