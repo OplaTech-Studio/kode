@@ -17,10 +17,14 @@ import (
 )
 
 const (
-	defaultMaxMentionEntries = 10_000
-	defaultMaxMentionVisited = 25_000
+	// A file beyond these is never offered, so they are what a large repository has. A
+	// scan of so many takes about half a second, in the background.
+	defaultMaxMentionEntries = 50_000
+	defaultMaxMentionVisited = 100_000
 	defaultMentionWaitBudget = 250 * time.Millisecond
 	defaultMentionRefreshTTL = 2 * time.Second
+	// scanShare is how many times as long as a scan took the next one waits.
+	scanShare = 10
 )
 
 // FileListOptions configures a lazy, bounded worktree path cache for @-mentions.
@@ -55,6 +59,7 @@ type FileList struct {
 	hasSnapshot bool
 	invalidated bool
 	lastScan    time.Time
+	took        time.Duration
 	scanning    bool
 	scanDone    chan struct{}
 	closed      bool
@@ -138,7 +143,7 @@ func (f *FileList) Entries() []string {
 	}
 
 	needWait := !f.hasSnapshot || f.invalidated
-	staleTTL := f.hasSnapshot && !f.invalidated && time.Since(f.lastScan) >= f.refreshTTL
+	staleTTL := f.hasSnapshot && !f.invalidated && time.Since(f.lastScan) >= max(f.refreshTTL, scanShare*f.took)
 
 	var waitCh chan struct{}
 	if needWait || staleTTL {
@@ -196,6 +201,7 @@ func (f *FileList) startScanLocked() chan struct{} {
 	f.wg.Go(func() {
 		defer crash.Recover()
 		defer close(done)
+		began := time.Now()
 		scanned, ok := f.scanOnce()
 
 		var notify func()
@@ -207,7 +213,7 @@ func (f *FileList) startScanLocked() chan struct{} {
 			f.entries = scanned
 			f.hasSnapshot = true
 			f.invalidated = f.changes != before // the scan may have passed what changed since
-			f.lastScan = time.Now()
+			f.lastScan, f.took = time.Now(), time.Since(began)
 			if changed && f.onUpdate != nil {
 				notify = f.onUpdate
 			}
