@@ -1,6 +1,7 @@
 package slash
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,22 @@ type Setting struct {
 }
 
 // SettingChoice is a value of a Setting and what it does.
-type SettingChoice struct{ Value, Does string }
+type SettingChoice struct {
+	Value, Does string
+	Name        string // what kode calls it on the screen, "" for its value
+}
+
+func (c SettingChoice) shown() string { return cmp.Or(c.Name, c.Value) }
+
+// Shown is value, one that s can have, as the user knows it.
+func (s Setting) Shown(value string) string {
+	for _, c := range s.Choices {
+		if c.Value == value {
+			return c.shown()
+		}
+	}
+	return value
+}
 
 func (s Setting) usage() string {
 	values := make([]string, len(s.Choices))
@@ -38,15 +54,18 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 		return "", errors.New("/config needs a terminal; edit ~/.kode/config.yaml instead")
 	}
 	if key, value, ok := strings.Cut(args, "="); ok {
-		key, value = strings.ToLower(strings.TrimSpace(key)), strings.ToLower(strings.TrimSpace(value))
+		key, value = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
 		for _, s := range settings {
 			if s.Key != key {
 				continue
 			}
-			if !slices.ContainsFunc(s.Choices, func(c SettingChoice) bool { return c.Value == value }) {
+			i := slices.IndexFunc(s.Choices, func(c SettingChoice) bool {
+				return strings.EqualFold(c.Value, value) || strings.EqualFold(c.Name, value)
+			})
+			if i < 0 {
 				return "", errors.New("usage: " + s.usage())
 			}
-			return s.Set(ctx, value)
+			return s.Set(ctx, s.Choices[i].Value)
 		}
 		args = key
 	}
@@ -63,7 +82,7 @@ func settingsText(settings []Setting) string {
 	var b strings.Builder
 	b.WriteString("settings:")
 	for _, s := range settings {
-		_, _ = fmt.Fprintf(&b, "\n  %s: %s (%s)", s.Label, s.Value(), s.usage())
+		_, _ = fmt.Fprintf(&b, "\n  %s: %s (%s)", s.Label, s.Shown(s.Value()), s.usage())
 	}
 	return b.String()
 }
@@ -71,7 +90,7 @@ func settingsText(settings []Setting) string {
 func (r *Router) pickSetting(ctx context.Context, settings []Setting) (string, error) {
 	items := make([]ui.PickItem, len(settings))
 	for i, s := range settings {
-		items[i] = ui.PickItem{Label: s.Label, Note: s.Value()}
+		items[i] = ui.PickItem{Label: s.Label, Note: s.Shown(s.Value())}
 	}
 	i, ok, err := r.pick(ctx, "Settings", items)
 	if err != nil || !ok {
@@ -80,7 +99,7 @@ func (r *Router) pickSetting(ctx context.Context, settings []Setting) (string, e
 	s := settings[i]
 	choices := make([]ui.PickItem, len(s.Choices))
 	for i, c := range s.Choices {
-		choices[i] = ui.PickItem{Label: c.Value, Note: c.Does, Current: c.Value == s.Value()}
+		choices[i] = ui.PickItem{Label: c.shown(), Note: c.Does, Current: c.Value == s.Value()}
 	}
 	if i, ok, err = r.pick(ctx, s.Label, choices); err != nil || !ok {
 		return pickCancelled, err

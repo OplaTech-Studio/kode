@@ -17,7 +17,7 @@ func (r *repl) plainSettings() []slash.Setting {
 		Key: "permissions.default_mode", Label: "Mode at the start",
 		Choices: []slash.SettingChoice{
 			{Value: "default", Does: "asks before it changes a file or runs a command"},
-			{Value: "acceptEdits", Does: "changes files without asking"},
+			{Value: "acceptEdits", Name: "accept edits", Does: "changes files without asking"},
 			{Value: "auto", Does: "goes on by itself, in a sandbox and with a second model that judges"},
 			{Value: "plan", Does: "reads and plans, and changes nothing"},
 		},
@@ -82,6 +82,6 @@ func (r *repl) savePlain(s slash.Setting, keep func(value string), applies strin
 		}
 		saved, err := config.SavePlainSetting(path, s.Key, word)
 		keep(value)
-		return s.Label + ": " + value + savedNote(s.Key, word, ui.ShortenPath(path, r.app.Workspace.UserHomeDir, 0), saved, err) + applies, nil
+		return s.Label + ": " + s.Shown(value) + savedNote(s.Key, word, ui.ShortenPath(path, r.app.Workspace.UserHomeDir, 0), saved, err) + applies, nil
 	}
 }

@@ -12,6 +12,8 @@ func TestConfigChangesHowKodeStarts(t *testing.T) {
 	t.Parallel()
 	home, repo := newTUITestRepo(t, "http://127.0.0.1:1/v1", "")
 	send, screen, end := openSession(t, cliOptions{HomeDir: home, CWD: repo})
+	send("/config permissions.default_mode=acceptEdits\r")
+	waitForOutput(t, screen, "Mode at the start: accept edits, saved as permissions.default_mode")
 	for line, want := range map[string]string{
 		"/config permissions.default_mode=auto": "Mode at the start: auto, saved as permissions.default_mode",
 		"/config ui.bell=off":                   "Bell: off, saved as ui.bell",
