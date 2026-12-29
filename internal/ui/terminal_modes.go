@@ -64,10 +64,14 @@ func (e *Editor) RestoreTerminal() {
 	restore()
 }
 
+// noShellNote is what ctrl+z says where nothing could bring kode back with fg.
+const noShellNote = "ctrl+z needs a shell to go back to, and there is none"
+
 // suspend stops kode as ctrl+z stops any program, while the box is open, and shows the
 // box with what is in it again once the shell continues kode.
 func (e *Editor) suspend(st *editSession) {
 	if e.screen == nil || !e.screen.canStop() {
+		e.tell(noShellNote)
 		return
 	}
 	if e.screen.Active() {

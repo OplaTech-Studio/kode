@@ -48,6 +48,8 @@ func TestSuspendNeedsAShell(t *testing.T) {
 	r.scr.canStop = func() bool { return false }
 	r.scr.stop = func() { t.Error("stopped with no shell to continue kode") }
 	ch := r.readLine()
-	r.typeKeys(t, "a\x1ab\r")
+	r.typeKeys(t, "a\x1a")
+	r.waitScreen(t, "why nothing happens", shows(noShellNote))
+	r.typeKeys(t, "b\r")
 	wantLine(t, ch, "ab")
 }
