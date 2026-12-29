@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,5 +39,17 @@ func TestAReasonEndsWithASentence(t *testing.T) {
 		if got := FailureReason(content); got != want {
 			t.Errorf("%q\ngives %q\nwant  %q", content, got, want)
 		}
+	}
+}
+
+// The message of a turn is there to be read, so it breaks between words.
+func TestTheQuestionBeforeARewindBreaksBetweenWords(t *testing.T) {
+	t.Parallel()
+	const prompt = "Please explain in great detail how a hash table handles collisions"
+	p := NewPrompter(PrompterOptions{Styles: NewStyles(true)})
+	rows := p.rewindConfirmRows(RewindConfirmPrompt{Turn: 1, Prompt: prompt, Mode: RewindConversationOnly, TurnsRemoved: 1}, 59)
+	want := []string{"turn 1: Please explain in great detail how a hash table", "handles collisions", "conversation: remove 1 turn"}
+	if !slices.Equal(rows, want) {
+		t.Errorf("rows %q, want %q", rows, want)
 	}
 }

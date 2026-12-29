@@ -759,7 +759,7 @@ func (p *Prompter) ApproveProjectAgents(ctx context.Context, req ProjectAgentsPr
 			for i, a := range req.Agents {
 				rows = append(rows, textRows(w, a)...)
 				if i < len(req.Prompts) {
-					rows = append(rows, textRows(w, agentPromptPreview(req.Prompts[i])...)...)
+					rows = append(rows, proseRows(w, agentPromptPreview(req.Prompts[i])...)...)
 				}
 			}
 			return rows

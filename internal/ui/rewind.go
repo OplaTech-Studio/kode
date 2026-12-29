@@ -92,7 +92,7 @@ func (p *Prompter) PickRewindMode(ctx context.Context, turn RewindTurnSummary, t
 	}
 	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
 		title:    fmt.Sprintf("Rewind · before turn %d", turn.Turn),
-		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		body:     indented(func(w int) []string { return proseRows(w, rows...) }),
 		notes:    []string{rewindShellNote},
 		question: "What do you want to rewind?",
 		options: []dialogOption{
@@ -181,14 +181,14 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 func (p *Prompter) rewindConfirmRows(req RewindConfirmPrompt, width int) []string {
 	var out []string
 	if prompt := truncateRewindPreview(req.Prompt, 72); prompt != "" {
-		out = append(out, textRows(width, fmt.Sprintf("turn %d: %s", req.Turn, prompt))...)
+		out = append(out, proseRows(width, fmt.Sprintf("turn %d: %s", req.Turn, prompt))...)
 	}
 	if req.Mode == RewindBoth || req.Mode == RewindConversationOnly {
 		if req.TurnsRemoved > 0 {
-			out = append(out, textRows(width, fmt.Sprintf("conversation: remove %d %s",
+			out = append(out, proseRows(width, fmt.Sprintf("conversation: remove %d %s",
 				req.TurnsRemoved, plural(req.TurnsRemoved, "turn", "turns")))...)
 		} else {
-			out = append(out, textRows(width, "conversation: compacted earlier turns (history unchanged)")...)
+			out = append(out, proseRows(width, "conversation: compacted earlier turns (history unchanged)")...)
 		}
 	}
 	if req.Mode == RewindBoth || req.Mode == RewindCodeOnly {

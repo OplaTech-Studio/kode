@@ -615,3 +615,12 @@ func textRows(width int, lines ...string) []string {
 	}
 	return out
 }
+
+// proseRows is textRows for words to read, which breaks between them.
+func proseRows(width int, lines ...string) []string {
+	var out []string
+	for _, l := range lines {
+		out = append(out, wrapWords(SingleLineTermSafe(l), width)...)
+	}
+	return out
+}
