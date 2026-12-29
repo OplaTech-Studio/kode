@@ -59,8 +59,10 @@ func checkProgram(path, command string, source ServerSource) error {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("there is no program %s · check its command in %s", command, source.file())
-	case err == nil && (info.IsDir() || info.Mode()&0o111 == 0):
-		return fmt.Errorf("%s is no program that can be started · check its command in %s", command, source.file())
+	case err == nil && info.IsDir():
+		return fmt.Errorf("%s is a folder, not a program · check its command in %s", command, source.file())
+	case err == nil && info.Mode()&0o111 == 0:
+		return fmt.Errorf("the file %s is not marked as a program · chmod +x makes it one, or check its command in %s", command, source.file())
 	}
 	return nil // what else there is, its start tells
 }
@@ -82,7 +84,7 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		why = fmt.Sprintf("it did not answer within %s", srv.cfg.EffectiveTimeout())
 		if isLocal && local.noise.Load() != nil {
-			why += ", and prints what is no message of MCP: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+			why += "; it printed other text than MCP messages: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
 		}
 	default:
 		check = ""

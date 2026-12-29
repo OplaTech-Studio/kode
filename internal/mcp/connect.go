@@ -81,7 +81,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	}
 
 	if unset := srv.cfg.Unset(); len(unset) > 0 {
-		m.emitNoticeOnce(fmt.Sprintf("mcp server %q refers to variables that are not set: %s; their ${...} is passed on as it is", srv.name, strings.Join(unset, ", ")))
+		m.emitNoticeOnce(fmt.Sprintf("MCP server %q refers to variables that are not set: %s; their ${...} is passed on as it is", srv.name, strings.Join(unset, ", ")))
 	}
 
 	opCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
@@ -127,11 +127,11 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 // noteMissing says what of a server that is used cannot be used.
 func (m *Manager) noteMissing(srv *managedServer, got offer) {
 	if n := len(got.leftOut); n > 0 {
-		m.emitNoticeOnce(m.scrubAndSafe(fmt.Sprintf("mcp server %q is used without %d of its %d tools (/mcp tools %s lists them): %s",
+		m.emitNoticeOnce(m.scrubAndSafe(fmt.Sprintf("MCP server %q is used without %d of its %d tools (/mcp tools %s lists them): %s",
 			srv.name, n, n+len(got.tools), srv.name, got.leftOut[0]), 400))
 	}
 	if got.promptsErr != nil {
-		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is used without its prompts: %s", srv.name, got.promptsErr))
+		m.emitNoticeOnce(fmt.Sprintf("MCP server %q is used without its prompts: %s", srv.name, got.promptsErr))
 	}
 }
 
@@ -163,9 +163,9 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	srv.mu.Unlock()
 	switch {
 	case errors.As(err, new(refusedOffer)):
-		m.emitNoticeOnce(fmt.Sprintf("mcp server %q rejected: %s", srv.name, safeMsg))
+		m.emitNoticeOnce(fmt.Sprintf("MCP server %q rejected: %s", srv.name, safeMsg))
 	default:
-		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is not connected: %s", srv.name, safeMsg))
+		m.emitNoticeOnce(fmt.Sprintf("MCP server %q is not connected: %s", srv.name, safeMsg))
 	}
 	return errors.New(safeMsg)
 }
@@ -182,7 +182,7 @@ func (m *Manager) blockModified(srv *managedServer, client rpcConn, got offer) e
 	srv.lastErr = fmt.Sprintf("%s (/mcp trust %s)", TrustToolsModified, srv.name)
 	srv.mu.Unlock()
 	_ = client.Close()
-	msg := fmt.Sprintf("mcp server %q blocked: tools or prompts modified since trust — run /mcp trust %s", srv.name, srv.name)
+	msg := fmt.Sprintf("MCP server %q blocked: tools or prompts modified since trust — run /mcp trust %s", srv.name, srv.name)
 	m.emitNoticeOnce(msg)
 	return errors.New(msg)
 }

@@ -603,7 +603,7 @@ func (r *Router) pickAgents(ctx context.Context) (string, error) {
 	if hasProject && projTrust != agent.AgentTrustTrusted {
 		note := "untrusted"
 		if projTrust == agent.AgentTrustModified {
-			note = "modified since prior approval"
+			note = "changed since you trusted them"
 		}
 		items = append(items, ui.PickItem{
 			Label: trustProjectAgentsRow,

@@ -80,8 +80,8 @@ func TestSlashAgentsPickerFlagsProjectAgentsChangedSinceTrust(t *testing.T) {
 	writeAgentFile(t, filepath.Join(projectDir, "proj-one.md"), agentDoc("proj-one", "max_steps: 3\n"))
 	picker.picks = append(picker.picks, 1)
 	wantAgentsOutput(t, router, "/agents", "trusted 1 project sub-agent(s)")
-	if picker.seen[1].Note != "modified since prior approval" {
-		t.Fatalf("trust row note = %q, want modified since prior approval", picker.seen[1].Note)
+	if picker.seen[1].Note != "changed since you trusted them" {
+		t.Fatalf("trust row note = %q, want changed since you trusted them", picker.seen[1].Note)
 	}
 	if !asked.Modified {
 		t.Error("the approval dialog did not say the project agents changed since the last approval")

@@ -302,7 +302,7 @@ func TestProjectAgentsDialogShowsChangeNoteAndPreviewEdges(t *testing.T) {
 	raw := out.String()
 	for _, want := range []string{
 		"Project sub-agents · /tmp/repo",
-		"One or more .kode/agents/*.md files changed since prior approval.",
+		"One or more .kode/agents/*.md files changed since you trusted them.",
 		"│ (empty prompt)",
 		"│ " + strings.Repeat("x", 160) + "…",
 		"Trust these project sub-agents?",
@@ -314,7 +314,7 @@ func TestProjectAgentsDialogShowsChangeNoteAndPreviewEdges(t *testing.T) {
 	if strings.Contains(raw, "TAIL") {
 		t.Errorf("a long prompt line was shown past its preview:\n%s", raw)
 	}
-	changed, base := strings.Index(raw, "changed since prior approval"), strings.Index(raw, "sub-agent definitions live in .kode/agents")
+	changed, base := strings.Index(raw, "changed since you trusted them"), strings.Index(raw, "sub-agent definitions live in .kode/agents")
 	if changed < 0 || base < 0 || changed > base {
 		t.Errorf("the change note is not above the usual one (change %d, usual %d):\n%s", changed, base, raw)
 	}
@@ -324,7 +324,7 @@ func TestProjectAgentsDialogShowsChangeNoteAndPreviewEdges(t *testing.T) {
 	if _, err := p2.ApproveProjectAgents(context.Background(), ui.ProjectAgentsPrompt{WorktreeRoot: "/tmp/repo", Agents: []string{"reviewer: reviews"}}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out2.String(), "changed since prior approval") {
+	if strings.Contains(out2.String(), "changed since you trusted them") {
 		t.Errorf("an unmodified set of agents claims a change:\n%s", out2.String())
 	}
 }
@@ -480,8 +480,8 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 			req:  ui.MCPProjectPrompt{WorktreeRoot: "/tmp/repo", Sources: []string{".mcp.json", ".kode.yaml"}},
 			keys: "1", want: true,
 			has: []string{
-				"Project MCP configuration · /tmp/repo", "worktree: /tmp/repo",
-				"sources:  .mcp.json, .kode.yaml", "each server will still ask individually",
+				"Project MCP configuration · /tmp/repo", "folder:  /tmp/repo",
+				"sources: .mcp.json, .kode.yaml", "each server will still ask individually",
 				"Trust this project folder to configure MCP servers?", "1. Yes", "2. No (esc)",
 			},
 		},
@@ -489,14 +489,14 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 			name: "a folder without sources",
 			req:  ui.MCPProjectPrompt{WorktreeRoot: "/w"},
 			keys: "\x1b", want: false,
-			has:  []string{"Project MCP configuration · /w", "worktree: /w"},
+			has:  []string{"Project MCP configuration · /w", "folder:  /w"},
 			lack: []string{"sources:"},
 		},
 		{
 			name: "the folder path is escaped",
 			req:  ui.MCPProjectPrompt{WorktreeRoot: "/w\x1b[2J", Sources: []string{".mcp.json"}},
 			keys: "2", want: false,
-			has: []string{`Project MCP configuration · /w\x1b[2J`, `worktree: /w\x1b[2J`},
+			has: []string{`Project MCP configuration · /w\x1b[2J`, `folder:  /w\x1b[2J`},
 		},
 	}
 	for _, tc := range cases {
@@ -557,10 +557,10 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		"api_key:   DOCS_TOKEN (Bearer header to exact origin only)",
 		"offers:    search: Search the docs",
 		"offers:    fetch: Fetch a page",
-		"WARNING: This server's tools, their descriptions or schemas, or its prompts changed since prior approval (possible tool poisoning).",
-		"This server's configuration changed since prior approval.",
+		"WARNING: the tools of this server, what they say of themselves or its prompts have changed since you trusted it. That can be an attack.",
+		"The configuration of this server has changed since you trusted it.",
 		"This server requests access to the environment variables listed above.",
-		"Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.",
+		"It runs in the sandbox of kode, and each of its tools asks before it runs.",
 		"Re-trust modified MCP server docs?",
 		"1. Yes", "2. Yes, with network access", "3. No (esc)",
 	} {

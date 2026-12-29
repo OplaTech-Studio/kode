@@ -263,7 +263,7 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		return nil, err
 	}
 	for _, n := range mgr.Notices() {
-		a.warnOnce("mcp: " + n)
+		a.warnOnce(mcp.NoticeLine(n))
 	}
 	if err := reg.RegisterProvider(ctx, mgr.NewProvider()); err != nil {
 		_ = mgr.Close()

@@ -50,10 +50,11 @@ func TestWhyAServerDidNotComeUp(t *testing.T) {
 		want    string
 	}{
 		"no such program": {"/no/such/server", nil, "there is no program /no/such/server · " + check},
-		"no program":      {noProgram, nil, "is no program that can be started · " + check},
+		"no program":      {noProgram, nil, "notes.txt is not marked as a program · chmod +x makes it one, or " + check},
+		"a folder":        {filepath.Dir(noProgram), nil, " is a folder, not a program · " + check},
 		"it ends":         {"fake", starts("", false), "its program ended before it answered · " + check},
 		"it is silent":    {"fake", starts("", true), "it did not answer within 50ms · " + check},
-		"it talks":        {"fake", starts("hello there\nand more\n", true), "it did not answer within 50ms, and prints what is no message of MCP: hello there · " + check},
+		"it talks":        {"fake", starts("hello there\nand more\n", true), "it did not answer within 50ms; it printed other text than MCP messages: hello there · " + check},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

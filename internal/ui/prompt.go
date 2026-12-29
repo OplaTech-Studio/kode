@@ -750,7 +750,7 @@ func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksProm
 func (p *Prompter) ApproveProjectAgents(ctx context.Context, req ProjectAgentsPrompt) (bool, error) {
 	notes := []string{"These sub-agent definitions live in .kode/agents inside the repository; they still run under narrowed session permissions and never widen allow rules."}
 	if req.Modified {
-		notes = append([]string{"One or more .kode/agents/*.md files changed since prior approval."}, notes...)
+		notes = append([]string{"One or more .kode/agents/*.md files changed since you trusted them."}, notes...)
 	}
 	return p.trust(ctx, &approvalDialog{
 		title: "Project sub-agents · " + req.WorktreeRoot,
@@ -897,14 +897,14 @@ func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (A
 
 // ApproveMCPProject asks whether this repository folder may define project MCP servers.
 func (p *Prompter) ApproveMCPProject(ctx context.Context, req MCPProjectPrompt) (bool, error) {
-	rows := []string{"worktree: " + req.WorktreeRoot}
+	rows := []string{"folder:  " + req.WorktreeRoot}
 	if len(req.Sources) > 0 {
-		rows = append(rows, "sources:  "+strings.Join(req.Sources, ", "))
+		rows = append(rows, "sources: "+strings.Join(req.Sources, ", "))
 	}
 	return p.trust(ctx, &approvalDialog{
 		title:    "Project MCP configuration · " + TermSafe(req.WorktreeRoot),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
-		notes:    []string{"Project MCP definitions come from repository files; each server will still ask individually before connecting."},
+		notes:    []string{"These servers are written in files of this project. kode asks about each of them again before it connects."},
 		question: "Trust this project folder to configure MCP servers?",
 	})
 }
@@ -979,10 +979,10 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (C
 
 	var notes []string
 	if req.ToolsModified {
-		notes = append(notes, "WARNING: This server's tools, their descriptions or schemas, or its prompts changed since prior approval (possible tool poisoning).")
+		notes = append(notes, "WARNING: the tools of this server, what they say of themselves or its prompts have changed since you trusted it. That can be an attack.")
 	}
 	if req.DefinitionModified {
-		notes = append(notes, "This server's configuration changed since prior approval.")
+		notes = append(notes, "The configuration of this server has changed since you trusted it.")
 	}
 	if len(req.EnvKeys) > 0 || strings.TrimSpace(req.APIKeyEnv) != "" {
 		notes = append(notes, "This server requests access to the environment variables listed above.")
@@ -995,7 +995,7 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (C
 	if req.Network {
 		notes = append(notes, "It keeps the network access that you gave it; /mcp untrust takes it away.")
 	} else if req.Sandboxed {
-		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.",
+		notes = append(notes, "It runs in the sandbox of kode, and each of its tools asks before it runs.",
 			"A server that npx or uvx starts is downloaded first, and many ask a service on the internet: they need the network.")
 		options = slices.Insert(options, 1, dialogOption{label: "Yes, with network access", choice: ChoiceNetwork})
 	} else {

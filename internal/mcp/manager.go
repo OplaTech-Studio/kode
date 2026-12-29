@@ -1071,7 +1071,7 @@ func (m *Manager) emitNoticeOnce(msg string) {
 	}
 	m.mu.Unlock()
 	if !already && m.opts.OnNotice != nil {
-		m.opts.OnNotice("mcp: " + safe)
+		m.opts.OnNotice(NoticeLine(safe))
 	}
 }
 
@@ -1165,4 +1165,12 @@ func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string
 		s = scrub(s)
 	}
 	return s
+}
+
+// NoticeLine is a notice as a line of its own, where nothing else says what it is about.
+func NoticeLine(notice string) string {
+	if strings.Contains(notice, "MCP server ") {
+		return notice
+	}
+	return "mcp: " + notice
 }
