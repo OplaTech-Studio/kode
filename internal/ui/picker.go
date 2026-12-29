@@ -451,7 +451,10 @@ func (l *pickList) hint(width, most int, position bool) []string {
 func pickerLines(styles Styles, title string, list *pickList, cols, termRows int) []string {
 	head := "  " + styles.Bold(oneLine(title))
 	if list.filtering {
-		head += styles.Dim("  filter: ") + oneLine(string(list.query))
+		filter := styles.Dim("  filter: ") + oneLine(string(list.query))
+		if head += filter; visibleWidth(head) >= cols {
+			head = filter // what is typed has to be seen
+		}
 	}
 	l := layoutPicks(styles, list, cols)
 	visible, blanks, mostHint := len(l.rows), 1, 4
@@ -462,18 +465,18 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 		}
 	}
 	hint := list.hint(max(10, cols-3), mostHint, false)
+	taken := func() int {
+		n := 3 + len(hint) + l.noteRows + 2*blanks // the rule, the title and the row the cursor rests on
+		if l.noteRows > 0 {
+			n += blanks
+		}
+		return n
+	}
 	for _, position := range []bool{false, true} {
 		if termRows <= 0 {
 			break
 		}
 		hint = list.hint(max(10, cols-3), mostHint, position)
-		taken := func() int {
-			n := 3 + len(hint) + l.noteRows + 2*blanks // the rule, the title and the row the cursor rests on
-			if l.noteRows > 0 {
-				n += blanks
-			}
-			return n
-		}
 		if termRows-taken() < min(len(l.rows), 4) {
 			blanks = 0
 		}
@@ -487,6 +490,16 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	blank := make([]string, blanks)
 	start := max(0, min(list.cursor-visible/2, len(l.rows)-visible))
 	lines := slices.Concat([]string{styles.Dim(strings.Repeat("─", max(10, cols-1))), head}, blank, l.rows[start:start+visible])
+	// The list keeps its height while a filter shortens it, so that the rows stay where
+	// the eyes are.
+	height := len(list.items)
+	if list.filtering { // the other keys may need more rows
+		height += len(newPickList(list.items).hint(max(10, cols-3), mostHint, false)) - len(hint)
+	}
+	if termRows > 0 {
+		height = min(height, termRows-taken())
+	}
+	lines = append(lines, make([]string, max(0, height-visible))...)
 	if l.noteRows > 0 {
 		lines = append(lines, blank...)
 		for i := range l.noteRows {
