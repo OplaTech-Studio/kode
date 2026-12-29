@@ -48,7 +48,18 @@ func TestSuggestionIsTakenWithAKey(t *testing.T) {
 	}
 }
 
-// Enter alone sends nothing: the dim text is not the user's.
+// Enter alone sends nothing, as the dim text is not the user's, and takes nothing away.
+func TestEnterLeavesTheSuggestion(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 16)
+	line := r.readLine()
+	r.waitPrompt(t)
+	r.offer("run the tests")
+	r.waitText(t, "tab uses the suggested message")
+	r.typeKeys(t, "\r\t\r")
+	wantLine(t, line, "run the tests")
+}
+
 func TestSuggestionGoesWhenTheUserTypes(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 80, 16)

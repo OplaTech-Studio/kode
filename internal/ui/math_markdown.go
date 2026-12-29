@@ -24,6 +24,8 @@ var (
 	// shellName is a variable, as in $HOME/bin/$NAME. An equation may begin with such a
 	// name: $SSE = 2$.
 	shellName = textutil.Lazily(`^[A-Z_][A-Z0-9_]{2,}\s*[^\sA-Z0-9_=^\\]`)
+	// plainWord is a word of a text, and no name of a command such as \approx.
+	plainWord = textutil.Lazily(`(?:^|[^\\\pL])\pL{2,}[\s.,;:)]`)
 	mathName  = textutil.Lazily(`^\pL+\d*$`)
 )
 
@@ -73,9 +75,11 @@ func looksLikeMath(s string) bool {
 }
 
 // mathMayOpen reports whether a formula may begin at the dollar sign in front of s and end
-// in what is still to come.
+// in what is still to come. A number may also be a price, which the first word behind it
+// tells.
 func mathMayOpen(s string) bool {
-	return len(s) == 1 || len(s) < maxInlineMath && !isSpaceByte(s[1]) && !shellName.Get().MatchString(s[1:]) && (s[1] < '0' || s[1] > '9')
+	return len(s) == 1 || len(s) < maxInlineMath && !isSpaceByte(s[1]) && !shellName.Get().MatchString(s[1:]) &&
+		(s[1] < '0' || s[1] > '9' || !plainWord.Get().MatchString(s[1:]))
 }
 
 // math shows the formula at i in one row.

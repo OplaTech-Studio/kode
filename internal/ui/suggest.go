@@ -55,13 +55,14 @@ func (e *Editor) dropSuggestionLocked() {
 }
 
 // suggestionKeyLocked reports whether ev took the suggestion. A key that has
-// nothing to do with the text leaves it; every other one drops it.
+// nothing to do with the text leaves it, as enter does, which sends nothing that the
+// user has not typed or taken; every other one drops it.
 func (s *editSession) suggestionKeyLocked(ev inputEvent) (taken bool) {
 	if s.transient || ev.kind == keyText && ev.text == "" { // a key that has no meaning here
 		return false
 	}
 	switch ev.kind {
-	case keyShiftTab, keyMouse, keyPageUp, keyPageDown, keyCtrlHome, keyCtrlEnd, keyCtrlL, keyCtrlO, keyCtrlT, keyNotice:
+	case keyEnter, keyShiftTab, keyMouse, keyPageUp, keyPageDown, keyCtrlHome, keyCtrlEnd, keyCtrlL, keyCtrlO, keyCtrlT, keyNotice:
 		return false
 	}
 	text := s.editor.suggested.text

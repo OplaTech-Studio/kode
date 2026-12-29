@@ -528,6 +528,16 @@ func (s *SessionStore) Load(ctx context.Context, cwd, id string) (StoredSession,
 	return stored, err
 }
 
+// unknownSession says that the session asked for is not there, others may be. It is an
+// ErrSessionNotFound.
+type unknownSession string
+
+func (u unknownSession) Error() string {
+	return fmt.Sprintf("no session of this directory is called %q; /resume lists them", string(u))
+}
+
+func (unknownSession) Is(target error) bool { return target == ErrSessionNotFound }
+
 func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, rawSelector string) (string, error) {
 	sel := strings.TrimSpace(rawSelector)
 	if sel == "" || strings.EqualFold(sel, "latest") {
@@ -589,7 +599,7 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		case err != nil:
 			return "", err
 		case len(alike) == 0:
-			return "", ErrSessionNotFound
+			return "", unknownSession(sel)
 		case len(alike) == 1:
 			return alike[0], nil
 		}

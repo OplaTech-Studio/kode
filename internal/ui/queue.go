@@ -360,6 +360,8 @@ func (s *editSession) hintText(mode string) string {
 		return ""
 	case s.background && s.editor.onInterrupt != nil && mode != "":
 		mode = "esc to stop" // see escapeLocked
+	case s.editor.suggested.text != "" && s.placeholderText() == s.editor.suggested.text:
+		mode = strings.TrimSuffix("tab uses the suggested message · "+mode, " · ")
 	}
 	return s.agentHint(mode)
 }
