@@ -620,7 +620,8 @@ const declinedAtOnce = 100 * time.Millisecond
 // toolEntry formats a finished tool call, newline included: the call, and its
 // result under it when there is one. elapsed, when not negative, follows the
 // result. Line breaks inside the label or result show as ⏎ and every row is
-// cut to the terminal width, so a command or path cannot imitate other lines.
+// cut to the terminal width, so a command or path cannot imitate other lines;
+// why a call failed goes on in rows under it.
 func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome toolOutcome, elapsed time.Duration) string {
 	raw, target := splitToolLabel(riskLabel)
 	head := toolHead(agentName, riskLabel)
@@ -647,18 +648,39 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	var b strings.Builder
 	b.WriteString(mark + " " + r.styledHead(ellipsize(head, max(4, width-2))) + "\n")
 	if text != "" {
-		text = ellipsize(text, max(4, width-toolResultCols))
-		if outcome == toolOK {
-			text = r.styles.Dim(text)
-		} else {
-			text = r.styles.DiffDel(text)
+		rows, style := []string{ellipsize(text, max(4, width-toolResultCols))}, r.styles.Dim
+		if outcome != toolOK {
+			rows, style = wrapPlainLine(text, max(4, width-toolResultCols), 0), r.styles.DiffDel
 		}
-		b.WriteString(r.styles.Dim(toolResultIndent) + text + "\n")
+		for i, row := range rows {
+			lead := toolResultPad
+			if i == 0 {
+				lead = r.styles.Dim(toolResultIndent)
+			}
+			b.WriteString(lead + style(row) + "\n")
+		}
 	}
 	return b.String()
 }
 
 // toolResultIndent starts a tool's result row; toolResultPad lines further
+// maxReasonRunes is how much of why a call failed the user is shown.
+const maxReasonRunes = 240
+
+// FailureReason is why a call failed, for the user, out of what the model is told: the
+// sentences of its first line that are not too many to read.
+func FailureReason(content string) string {
+	reason := []rune(strings.TrimSpace(firstLine(content)))
+	if len(reason) <= maxReasonRunes {
+		return string(reason)
+	}
+	cut := string(reason[:maxReasonRunes-1])
+	if end := strings.LastIndex(cut, ". "); end > 0 {
+		return cut[:end+1]
+	}
+	return cut + "…"
+}
+
 // rows up under its text, toolResultCols columns in.
 const (
 	toolResultIndent = "  ⎿  "

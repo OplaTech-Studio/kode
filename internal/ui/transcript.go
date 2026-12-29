@@ -154,11 +154,11 @@ func (t *transcript) toolCall(tc llm.ToolCall) {
 	failed := ok && res.IsError
 	reason, outcome := "", toolOK
 	if failed {
-		reason = ellipsize(flatten(firstLine(res.Content)), 80)
+		reason = flatten(FailureReason(res.Content))
 		outcome = toolFailed
 	}
 	if what, note, _ := strings.Cut(firstLine(res.Content), "; feedback: "); failed && strings.HasSuffix(what, " was not approved") {
-		reason, outcome = "Declined: "+ellipsize(flatten(firstNonEmpty(note, "not done")), 80), toolDeclined
+		reason, outcome = "Declined: "+flatten(firstNonEmpty(FailureReason(note), "not done")), toolDeclined
 	}
 	if failed && tc.Name == "ask_user" && strings.HasPrefix(res.Content, "user ") { // closed it, with esc or Ctrl+C
 		reason, outcome = "Not answered", toolDeclined

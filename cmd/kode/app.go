@@ -735,7 +735,7 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 		OnToolDone: func(ev agent.ToolEvent, res agent.ToolResult) {
 			summary := strings.TrimSpace(res.Summary)
 			if res.IsError && (summary == "" || summary == "denied") { // the reason says more
-				summary = firstLineSummary(res.Content, 80)
+				summary = ui.FailureReason(res.Content)
 			}
 			c := call(ev)
 			if res.UserRejected {
@@ -786,7 +786,7 @@ func declinedSummary(tool, note string) string {
 	case tool == "ask_user", tool == "plan_submit" && note == "":
 		return "Not answered"
 	case note != "":
-		return "Declined: " + firstLineSummary(note, 120)
+		return "Declined: " + ui.FailureReason(note)
 	}
 	return "Declined: not done"
 }
