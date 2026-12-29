@@ -217,9 +217,10 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 	// 1. "first question" -> interrupted mid-stream via interruptCh.
 	// 2. "second question" -> completes cleanly.
 	// 3. "/cost" -> reports 1 completed turn.
-	// 4. "/doctor" -> reports diagnostics.
-	// 5. "/clear" -> resets history.
-	script := "first question\nsecond question\n/cost\n/doctor\n/clear\n"
+	// 4. "/context" -> says what fills the context.
+	// 5. "/doctor" -> reports diagnostics.
+	// 6. "/clear" -> resets history.
+	script := "first question\nsecond question\n/cost\n/context\n/doctor\n/clear\n"
 	var out bytes.Buffer
 	err := runApp(context.Background(), cliOptions{
 		CWD:         repoDir,
@@ -235,6 +236,7 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 		"interrupted",
 		"second answer ok",
 		"requests         1",
+		"  conversation  ",
 		"kode diagnostics:",
 		"conversation history cleared",
 	} {

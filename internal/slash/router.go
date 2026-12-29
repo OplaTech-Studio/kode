@@ -143,6 +143,7 @@ type Options struct {
 	CheckSQLite  func(context.Context) error
 	IndexStatus  func(context.Context) (codeindex.IndexStatus, error)
 	MemoryStatus func(context.Context) (string, error)
+	ContextUse   func() (string, error)
 	// TerminalGap says for /doctor what the terminal keeps from kode, or "".
 	TerminalGap func(context.Context) string
 	LookPath    func(string) (string, error)
@@ -368,6 +369,10 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[level]",
 		Description: "how much the model thinks before it answers",
 	}, r.handleEffort)
+	r.register(CommandSpec{
+		Name:        "context",
+		Description: "show what fills the context of the model",
+	}, r.handleContext)
 	r.register(CommandSpec{
 		Name:        "cost",
 		Description: "show tokens and cost for this session",
@@ -753,6 +758,13 @@ func (r *Router) pickKey(ctx context.Context, title string, items []ui.PickItem)
 // in a dialog.
 func cancelledByUser(err error) bool {
 	return errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled)
+}
+
+func (r *Router) handleContext(context.Context, string) (string, error) {
+	if r.opts.ContextUse == nil {
+		return "", errors.New("there is no conversation here")
+	}
+	return r.opts.ContextUse()
 }
 
 func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
