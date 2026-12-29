@@ -128,11 +128,12 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	case g.goal == "" && args == "stop" && !g.app.hasGoal(g.active.currentID()):
 		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "stop":
-		if g.goal == "" { // one from before, of the conversation that is open
-			g.sessionID = g.active.currentID()
+		if g.goal != "" {
+			return slash.Result{Output: g.end(goalStopped)}, nil
 		}
+		g.sessionID = g.active.currentID() // one from before, of the conversation that is open
 		g.app.goalDropped.Store(true)
-		return slash.Result{Output: g.end(goalStopped)}, nil
+		return slash.Result{Output: g.end("dropped, so /goal resume does not go on with it")}, nil
 	}
 	var before savedGoal
 	var err error

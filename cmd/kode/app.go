@@ -166,7 +166,7 @@ type app struct {
 	wake         *backgroundWake                                               // nil without a session that can be woken
 	loopStatus   atomic.Pointer[string]                                        // the running /loop; nil without one
 	goalState    atomic.Pointer[ui.GoalState]                                  // how the goal stands, or how the last one ended; nil without one
-	goalDropped  atomic.Bool                                                   // the user ended the goal for good, which esc does not
+	goalDropped  atomic.Bool                                                   // the user has a goal forgotten that was stopped
 	goalWaits    atomic.Bool                                                   // a turn that broke off goes on later, see goalLoop and goOn
 	teamworkOver func()                                                        // a /goal that waits for the run goes on
 	goesOn       atomic.Pointer[string]                                        // when a turn that broke off goes on; nil without one

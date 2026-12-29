@@ -450,6 +450,9 @@ func TestAGoalWhoseModelNeverAnswersCanBeStopped(t *testing.T) {
 	<-asked
 	send("/goal stop\r")
 	waitForOutput(t, out, "goal stopped · 0 turns")
+	waitForOutput(t, out, "/goal resume goes on with it")
+	send("/goal stop\r") // nothing goes on now, so it is the goal itself that shall go
+	waitForOutput(t, out, "goal dropped, so /goal resume does not go on with it")
 	send("/goal resume\r")
 	waitForOutput(t, out, "no goal to go on with")
 	end()

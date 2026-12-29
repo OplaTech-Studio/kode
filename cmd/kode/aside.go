@@ -51,7 +51,6 @@ func (r *repl) stopsWork(line string) bool {
 	case args != "stop" || r.opts.Interrupt == nil:
 		return false
 	case name == ui.GoalCommand && st != nil && st.Ended.IsZero():
-		r.app.goalDropped.Store(true)
 	case name == "loop" && r.loopCmd.isRun.Load():
 	default:
 		return false
