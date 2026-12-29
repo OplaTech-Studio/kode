@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -120,12 +121,12 @@ func TestBashModeRunsWithoutATurnAndJoinsTheNextMessage(t *testing.T) {
 
 	var out bytes.Buffer
 	err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, CommandRunner: shell.run, Terminal: ui.Terminal(fakeAppTTY{})},
-		strings.NewReader("!ls\r!false\rwhat failed?\r"), &out, &bytes.Buffer{})
+		strings.NewReader("!ls\r!false\r!serve &\rwhat failed?\r"), &out, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("runApp: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"└ main.go", "boom", "exit code 2"} {
+	for _, want := range []string{"└ main.go", "boom", "exit code 2", "with & has ended with this command"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -133,8 +134,8 @@ func TestBashModeRunsWithoutATurnAndJoinsTheNextMessage(t *testing.T) {
 	if strings.Contains(got, "\x1b]0;pwned") {
 		t.Errorf("an escape sequence from command output reached the terminal:\n%q", got)
 	}
-	if ran := shell.ran(); len(ran) != 2 || ran[0] != "ls" || ran[1] != "false" {
-		t.Fatalf("shell ran %q, want ls then false", ran)
+	if ran := shell.ran(); !slices.Equal(ran, []string{"ls", "false", "serve &"}) {
+		t.Fatalf("shell ran %q, want ls, false and serve", ran)
 	}
 	if shell.specs[0].Dir == "" || !strings.HasSuffix(shell.specs[0].Dir, "repo") {
 		t.Fatalf("command ran in %q, want the session's worktree", shell.specs[0].Dir)
@@ -142,7 +143,8 @@ func TestBashModeRunsWithoutATurnAndJoinsTheNextMessage(t *testing.T) {
 
 	reqs := model.requests()
 	want := ui.BashRun{Command: "ls", Stdout: "main.go\n\x1b]0;pwned\x07"}.ContextBlock() + "\n" +
-		ui.BashRun{Command: "false", Stderr: "boom", ExitCode: 2}.ContextBlock() + "\n\nwhat failed?"
+		ui.BashRun{Command: "false", Stderr: "boom", ExitCode: 2}.ContextBlock() + "\n" +
+		ui.BashRun{Command: "serve &", Stdout: "serve &", Stderr: endedWithCommand}.ContextBlock() + "\n\nwhat failed?"
 	if len(reqs) != 1 || reqs[0] != want {
 		t.Fatalf("model requests = %q\nwant one request whose user message is %q", reqs, want)
 	}

@@ -5,11 +5,16 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // interruptedExitCode is what a shell reports for a command stopped by Ctrl+C.
 const interruptedExitCode = 130
+
+// endedWithCommand stands under a command that started something with &: nothing of
+// it stays, and an empty output alone would read as if it did.
+const endedWithCommand = "[what you started with & has ended with this command; ask kode to run it in the background]"
 
 // runBashMode runs a command typed in bash mode ("!" on an empty input). Its
 // "! command" line is already on screen; what it printed follows under it.
@@ -44,6 +49,8 @@ func runBashMode(ctx context.Context, r *repl, command string) {
 	case err != nil:
 		r.renderer.Error(err.Error())
 		return
+	case agent.LeavesRunning(command):
+		run.Stderr = strings.TrimLeft(run.Stderr+"\n"+endedWithCommand, "\n")
 	}
 	r.renderer.BashOutput(run)
 	r.session.AddUserContext(run.ContextBlock())
