@@ -154,7 +154,8 @@ func TestErrorIsABlockWithOneBlankLineAroundIt(t *testing.T) {
 		"\n" +
 		"  next\n" +
 		"\n" +
-		"  interrupted\n" +
+		"  interrupted · type what kode should\n" +
+		"  do instead\n" +
 		"\n"
 	if out.String() != want {
 		t.Errorf("error blocks:\n%q\nwant:\n%q", out.String(), want)

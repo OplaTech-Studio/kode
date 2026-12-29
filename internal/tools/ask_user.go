@@ -143,7 +143,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 	if invalidMsg != "" {
 		return CallOutput{
 			Content: invalidMsg,
-			Summary: "invalid questions",
+			Summary: "the question of the model was incomplete, so it was not shown",
 			IsError: true,
 		}, nil
 	}
@@ -192,7 +192,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 		return CallOutput{
 			Content: "user cancelled the question dialog without answering; pause and ask how they want to proceed or wait for their next instruction",
 			Summary: "cancelled",
-			IsError: true,
+			IsError: true, UserRejected: true, Feedback: "closed without an answer",
 		}, nil
 	}
 

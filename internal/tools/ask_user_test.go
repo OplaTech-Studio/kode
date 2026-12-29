@@ -228,7 +228,7 @@ func TestAskUserToolStatusLineHasOneSummary(t *testing.T) {
 	_, label := reg.Risk("ask_user", args)
 	var buf strings.Builder
 	ui.NewRenderer(&buf, ui.NewStyles(true)).ToolStatus("main", label, out.Summary, false)
-	if got, want := strings.TrimSpace(buf.String()), "⏺ ask_user\n  ⎿  2 answers"; got != want {
+	if got, want := strings.TrimSpace(buf.String()), "⏺ Question\n  ⎿  2 answers"; got != want {
 		t.Fatalf("status = %q, want %q", got, want)
 	}
 }

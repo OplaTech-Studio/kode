@@ -827,7 +827,7 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 		{
 			name:       "declined at step 1 keeps the prompt",
 			steps:      []scriptedStep{toolResp(call("d", "edit_file"))},
-			wantNotice: "not approved",
+			wantNotice: "That step was not done",
 			wantLen:    4,
 		},
 		{

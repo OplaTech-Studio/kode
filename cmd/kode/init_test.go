@@ -734,8 +734,8 @@ func TestInitRespectsPlanModeAndEscapesControlSequencesInApprovalDiff(t *testing
 			defer func() { _ = inW.Close() }()
 			_, _ = io.WriteString(inW, "/init\r")
 			waitForOutput(t, &outBuf, "Do you want to create AGENTS.md?")
-			_, _ = io.WriteString(inW, "n\r")
-			waitForOutput(t, &outBuf, "[stopped: a tool action was not approved]")
+			_, _ = io.WriteString(inW, "3\r")
+			waitForOutput(t, &outBuf, "Stopped, as you said no. That step was not done")
 			_, _ = io.WriteString(inW, "/quit\r")
 		}()
 

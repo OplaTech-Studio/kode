@@ -757,7 +757,8 @@ func (a agentExecutorAdapter) Risk(name string, args json.RawMessage) (agent.Too
 func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args json.RawMessage) (agent.ToolResult, error) {
 	out, err := a.reg.Execute(ctx, name, args)
 	if err != nil {
-		return agent.ToolResult{}, err
+		// Ctrl+C at the question before a call is a no: the call did not start.
+		return agent.ToolResult{UserRejected: errors.Is(err, ui.ErrInputInterrupted)}, err
 	}
 	out = a.reg.withScreenNote(ctx, name, args, out)
 	res := agent.ToolResult{

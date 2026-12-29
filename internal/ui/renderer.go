@@ -675,7 +675,7 @@ func (r *Renderer) ErrorWithHint(msg, hint string) {
 // spaced like Error: the caller prints no blank line of its own.
 func (r *Renderer) Interrupted() {
 	r.rows.separate()
-	r.Info("interrupted")
+	r.Info("interrupted · type what kode should do instead")
 	r.rows.writeBlank()
 }
 
@@ -696,8 +696,11 @@ type toolOutcome uint8
 const (
 	toolOK toolOutcome = iota
 	toolFailed
-	toolDeclined // the user said no to its approval
+	toolDeclined // the user said no to its approval, or stopped it
 )
+
+// declinedAtOnce is less than anything takes that ran at all.
+const declinedAtOnce = 100 * time.Millisecond
 
 // toolEntry formats a finished tool call, newline included: the call, and its
 // result under it when there is one. elapsed, when not negative, follows the
@@ -715,7 +718,7 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	case toolDeclined:
 		text = firstNonEmpty(flatten(resultSummary), "Declined")
 	}
-	if elapsed >= 0 {
+	if elapsed >= 0 && (outcome != toolDeclined || elapsed > declinedAtOnce) {
 		if text == "" {
 			text = "Done"
 		}
@@ -811,6 +814,7 @@ var toolDisplayNames = map[string]string{
 	"artifact_write":     "Artifact",
 	"artifact_read":      "ReadArtifact",
 	"plan_submit":        "SubmitPlan",
+	"ask_user":           "Question",
 	"todo_write":         "TodoWrite",
 	"web_fetch":          "WebFetch",
 	"web_search":         "WebSearch",

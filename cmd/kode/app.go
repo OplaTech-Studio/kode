@@ -732,11 +732,10 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 			}
 			c := call(ev)
 			if res.UserRejected {
-				c.Declined = true
-				summary = "Declined"
-				if note := strings.TrimSpace(res.Feedback); note != "" {
-					summary += ": " + firstLineSummary(note, 120)
-				}
+				c.Declined, summary = true, declinedSummary(ev.ToolName, res.Feedback)
+			}
+			if res.IsError && res.Summary == agent.StoppedSummary {
+				c.Declined, summary = true, "Stopped"
 			}
 			c.Printed = res.Printed
 			for _, img := range res.Images {
@@ -772,6 +771,17 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 			}
 		},
 	}
+}
+
+// declinedSummary says what became of a call that the user said no to.
+func declinedSummary(tool, note string) string {
+	switch note = strings.TrimSpace(note); {
+	case note != "":
+		return "Declined: " + firstLineSummary(note, 120)
+	case tool == "ask_user", tool == "plan_submit":
+		return "Not answered"
+	}
+	return "Declined: not done"
 }
 
 // subagentFailure says why a sub-agent ended without an answer, or "" when

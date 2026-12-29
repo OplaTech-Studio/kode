@@ -28,14 +28,17 @@ const (
 	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
 	defaultMaxTurnInputTokens = 20_000_000
 	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"
-	skippedAfterRejection     = "skipped because an earlier tool call in this batch was not approved"
-	interruptedToolResult     = "interrupted before this tool call finished"
-	interruptedNote           = "[interrupted]"
-	declinedNote              = "[stopped: a tool action was not approved]"
-	cutOffNote                = "[reply cut off: output token limit reached]"
-	repeatedNote              = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
-	filteredNote              = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
-	emptyReplyNote            = "[the reply was empty]"
+	// StoppedSummary is the summary of a call that was stopped while it ran.
+	StoppedSummary        = "stopped"
+	skippedAfterRejection = "skipped because an earlier tool call in this batch was not approved"
+	interruptedToolResult = "interrupted before this tool call finished"
+	interruptedNote       = "[interrupted]"
+	declinedNote          = "Stopped, as you said no. That step was not done; the steps before it were. Type what to do instead, or /rewind to undo the turn."
+	oldDeclinedNote       = "[stopped: a tool action was not approved]" // in saved conversations
+	cutOffNote            = "[reply cut off: output token limit reached]"
+	repeatedNote          = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
+	filteredNote          = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
+	emptyReplyNote        = "[the reply was empty]"
 	// The first line of a message with the images that tools returned ends or
 	// begins with these.
 	toolImageNote     = "[untrusted image returned by tool]"
@@ -1220,7 +1223,10 @@ func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks
 	}()
 	if err != nil {
 		if hooks.OnToolDone != nil {
-			res.IsError, res.Summary = true, cmp.Or(res.Summary, "stopped")
+			res.IsError = true
+			if !res.UserRejected {
+				res.Summary = cmp.Or(res.Summary, StoppedSummary)
+			}
 			hooks.OnToolDone(ev, res)
 		}
 		return res, err
