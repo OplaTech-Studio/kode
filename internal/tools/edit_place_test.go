@@ -227,13 +227,13 @@ func prints(o *tools.CoreOptions, text string) {
 func TestALogBesideAFileIsCut(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a line of thirty bytes or so..\n", 600)
-	for command, cut := range map[string]bool{"head -1 a.go; cat a.go": true, "cat long.txt": false} {
+	log := "a line of thirty bytes or so..\n" + strings.Repeat("something is made now\n", 900)
+	for printed, cut := range map[string]bool{log: true, long: false} {
 		env := setupTestSuiteEnv(t, "auto")
-		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { prints(o, long) })
-		writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "a line of thirty bytes or so..\n")
-		writeWorktreeFile(t, env.ws.WorktreeRoot, "long.txt", long)
-		if out := execToolOK(t, reg, "bash", map[string]any{"command": command}).Content; strings.Contains(out, "[output truncated:") != cut {
-			t.Errorf("%s: cut is not %v in %d bytes", command, cut, len(out))
+		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { prints(o, printed) })
+		writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", long)
+		if out := execToolOK(t, reg, "bash", map[string]any{"command": "head -1 a.txt; cat a.txt"}).Content; strings.Contains(out, "[output truncated:") != cut {
+			t.Errorf("cut is not %v in %d bytes", cut, len(out))
 		}
 	}
 }

@@ -309,7 +309,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden)
 	rules, shown := t.state.countAsRead(ctx, ac, out.Content, before)
-	out.Rules, out.Text = rules, len(out.Content) <= 2*shown // else most of it is of something else
+	out.Rules, out.Text = rules, shown > len(out.Content)/2
 	out.Content = shorter(cmdStr, out.Content)
 	if agent.LeavesRunning(cmdStr) {
 		out.Content += endedWithItNote
@@ -378,8 +378,8 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 var place = regexp.MustCompile(`^(?:[^\s:]+:)?\s*\d+[:\t-]`)
 
 // showsOf returns which of texts output shows something of: one of its lines is a line of
-// that text and of no other.
-func showsOf(output string, texts map[changeTarget][]byte) map[changeTarget]bool {
+// that text and of no other. size is how much of output are lines of any of them.
+func showsOf(output string, texts map[changeTarget][]byte) (shown map[changeTarget]bool, size int) {
 	const most = 5000 // of a loop over several files
 	owners := map[string][]changeTarget{}
 	for f, text := range texts {
@@ -390,19 +390,25 @@ func showsOf(output string, texts map[changeTarget][]byte) map[changeTarget]bool
 			}
 		}
 	}
-	shown := map[changeTarget]bool{}
+	shown = map[changeTarget]bool{}
 	n := 0
 	for line := range strings.Lines(output) {
+		owned := false
 		for _, l := range []string{line, place.ReplaceAllString(line, "")} {
-			if of := owners[strings.TrimSpace(l)]; len(of) == 1 {
+			of := owners[strings.TrimSpace(l)]
+			if len(of) == 1 {
 				shown[of[0]] = true
 			}
+			owned = owned || len(of) > 0
+		}
+		if owned {
+			size += len(line)
 		}
 		if n++; n == most {
 			break
 		}
 	}
-	return shown
+	return shown, size
 }
 
 // maxMatching is how many files the patterns of one command may stand for.
@@ -442,24 +448,24 @@ func (s *sharedFSState) shownFiles(command string) map[changeTarget][sha256.Size
 // agent may edit them without a read_file of what it has just seen. As with
 // read_file, a part of a file is enough. A file that changed while the command ran
 // is left out: what was shown may be the old text. It returns the rules of the
-// directories that the agent has come to, and how many bytes the files have.
-func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output string, before map[changeTarget][sha256.Size]byte) (rules string, size int) {
+// directories that the agent has come to, and how many bytes of output are lines of files.
+func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output string, before map[changeTarget][sha256.Size]byte) (rules string, shown int) {
 	if len(before) == 0 {
 		return "", 0
 	}
 	texts := map[changeTarget][]byte{}
 	for f := range before {
 		texts[f], _, _, _ = s.readUnderPathLock(f.relPath, f.trackerKey)
-		size += len(texts[f])
 	}
 	var beside strings.Builder
-	for f := range showsOf(output, texts) {
+	files, shown := showsOf(output, texts)
+	for f := range files {
 		if sum := sha256Bytes(texts[f]); before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
 			ac.ReadTracker.Record(f.trackerKey, sum)
 			beside.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
 	}
-	return beside.String(), size
+	return beside.String(), shown
 }
 
 func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {

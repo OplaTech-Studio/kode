@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // GoalState is how a goal stands: for the rows above the input box while it is at work,
@@ -22,9 +24,10 @@ type GoalState struct {
 
 // GoalTurn is a turn that is over.
 type GoalTurn struct {
-	Took time.Duration
-	Cost float64
-	Came string // what came of it
+	Number int // the same for each attempt at a turn that breaks off
+	Took   time.Duration
+	Cost   float64
+	Came   string // what came of it
 }
 
 // Totals is how far the goal is, how long it took and what it cost.
@@ -59,12 +62,8 @@ func (g *GoalState) Page(now time.Time) string {
 		return b.String()
 	}
 	b.WriteString("\n| Turn | Took | Cost | What came of it |\n|---|---|---|---|\n")
-	first := g.Turn - len(g.Past)
-	if !g.Ended.IsZero() {
-		first++
-	}
-	for i, t := range g.Past {
-		_, _ = fmt.Fprintf(&b, "| %d | %s | $%.4f | %s |\n", first+i, formatDuration(t.Took), t.Cost, cell(t.Came))
+	for _, t := range g.Past {
+		_, _ = fmt.Fprintf(&b, "| %d | %s | $%.4f | %s |\n", t.Number, formatDuration(t.Took), t.Cost, cell(t.Came))
 	}
 	return b.String()
 }
@@ -94,9 +93,32 @@ func pinnedGoalRows(g *GoalState, styles Styles, cols int, now time.Time) []stri
 func (s *Screen) SetGoal(g *GoalState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.goal == nil && g != nil {
+		go s.goalClock()
+	}
 	s.goal = g
 	if s.on {
 		s.scheduleLocked()
+	}
+}
+
+// goalClock draws the rows of the goal again each second, for the time in them, until
+// there is none. While the goal waits nothing else may be drawn.
+func (s *Screen) goalClock() {
+	defer crash.Recover()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		<-tick.C
+		s.mu.Lock()
+		over := s.goal == nil
+		if !over && s.on {
+			s.scheduleLocked()
+		}
+		s.mu.Unlock()
+		if over {
+			return
+		}
 	}
 }
 

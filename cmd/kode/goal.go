@@ -165,9 +165,8 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
 	}
-	g.began, g.past = time.Now(), nil
+	g.began, g.past, g.now = time.Now(), nil, ""
 	g.turnBegins()
-	g.showStatus("the model works on it")
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
 	if g.check != "" {
@@ -204,8 +203,6 @@ func (g *goalLoop) Take() (sentLine, bool) {
 	text := g.next
 	g.next = ""
 	g.app.goalWaits.Store(false)
-	g.turnBegins()
-	g.showStatus(g.now)
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
 }
 
@@ -234,7 +231,7 @@ func (g *goalLoop) turnFailed(err error) {
 	wait := g.retries[g.failed]
 	g.failed++
 	g.came, g.now = "broke off: "+oneLine(scrubSecretsOnly(err.Error())), "the model goes on after an error"
-	g.turnOver()
+	g.turnOver(g.turns + 1)
 	g.showStatus(g.came + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
@@ -271,7 +268,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	if len(tasks) > 0 && g.turns < g.most {
 		g.now = "the model looks at what its sub-agents did"
 		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), plural(len(tasks), "sub-agent", "sub-agents"))
-		g.turnOver()
+		g.turnOver(g.turns)
 		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), plural(len(tasks), "sub-agent is", "sub-agents are")))
 		return
 	}
@@ -282,12 +279,15 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	if why != "" {
 		g.came = why
 	}
-	g.turnOver()
+	g.turnOver(g.turns)
 	if why != "" {
 		g.say(g.end(why))
 		return
 	}
 	g.next = next
+	if g.check == "" {
+		g.say(fmt.Sprintf("goal · turn %d of %d: %s", g.turns+1, g.most, g.now))
+	}
 	g.showStatus(g.now)
 	if len(commands) > 0 {
 		// The turn may wait for its end, or it is a server, which has none.
@@ -344,7 +344,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 		return g.lookAtAnswer(outcome.FinalMessage.Content)
 	}
 	g.say("checking the goal: " + ui.TermSafe(g.check))
-	g.showStatus("kode checks it: " + g.check)
+	g.show(g.turns, "kode checks it: "+g.check)
 	ctx, stop := g.interrupt(ctx)
 	defer stop()
 	code, output, err := g.runCheck(ctx)
@@ -429,41 +429,47 @@ func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
 	if g.asked {
 		g.came = "the model did not say that all of it holds"
 	}
-	if g.turns < g.most {
-		g.say(fmt.Sprintf("goal · turn %d of %d: %s", g.turns+1, g.most, g.now))
-	}
 	g.asked = true
 	return "", "This is from kode, not a message from the user. Go through the goal once more before it counts as reached. Take each point of it, and what follows from it although it is not written there, and show that it holds by running or reading something now, with cases that you have not tried yet. Repair what does not hold. Then end your answer with the line " +
 		goalReached + ". Only if something is missing that you cannot do, end it with " + goalNotReached + ": and what that is."
 }
 
-// showStatus shows how the goal stands, with what happens now.
+// showStatus shows how the goal stands before and in its next turn, with what happens now.
 func (g *goalLoop) showStatus(now string) {
-	status := fmt.Sprintf("goal %d/%d", g.turns, g.most)
-	g.app.loopStatus.Store(&status)
-	g.pin(g.state(min(g.turns+1, g.most), now))
+	g.show(min(g.turns+1, g.most), now)
 	g.save()
 }
 
-// state is how the goal stands at turn. It is read from other goroutines.
-func (g *goalLoop) state(turn int, now string) *ui.GoalState {
+// show shows how the goal stands at turn.
+func (g *goalLoop) show(turn int, now string) {
+	status := fmt.Sprintf("goal %d/%d", turn, g.most)
+	g.app.loopStatus.Store(&status)
 	before, router := g.spent, g.app.LLMRouter
-	st := &ui.GoalState{
-		Goal: g.goal, Check: g.check, Turn: turn, Most: g.most, Began: g.began, Limit: g.usd, Now: now, Past: slices.Clone(g.past),
-		Spent: func() float64 { return router.Summary().TotalCostUSD - before },
-	}
+	st := g.state(turn, now)
+	st.Spent = func() float64 { return router.Summary().TotalCostUSD - before }
 	g.app.goalState.Store(st)
-	return st
+	g.pin(st)
 }
 
+func (g *goalLoop) state(turn int, now string) *ui.GoalState {
+	return &ui.GoalState{Goal: g.goal, Check: g.check, Turn: turn, Most: g.most, Began: g.began, Limit: g.usd, Now: now, Past: slices.Clone(g.past)}
+}
+
+// turnBegins is for every turn while there is a goal, also one that the user or the end
+// of a sub-agent begins.
 func (g *goalLoop) turnBegins() {
+	if g.goal == "" {
+		return
+	}
 	g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
+	g.showStatus(cmp.Or(g.now, "the model works on it"))
 }
 
-// turnOver notes what came of the turn.
-func (g *goalLoop) turnOver() {
-	g.past = append(g.past, ui.GoalTurn{Took: time.Since(g.turnBegan), Cost: g.app.LLMRouter.Summary().TotalCostUSD - g.turnCost, Came: g.came})
-	g.turnBegins()
+// turnOver notes what came of the turn with this number.
+func (g *goalLoop) turnOver(number int) {
+	g.past = append(g.past, ui.GoalTurn{
+		Number: number, Took: time.Since(g.turnBegan), Cost: g.app.LLMRouter.Summary().TotalCostUSD - g.turnCost, Came: g.came,
+	})
 }
 
 // goalPage is what /goal shows.
@@ -475,7 +481,7 @@ func (a *app) goalPage() string {
 	case !st.Ended.IsZero():
 		return "there is no goal now, this was the last one:\n\n" + st.Page(time.Now())
 	}
-	return st.Page(time.Now()) + "\n`/goal stop` ends it, and so do esc and ctrl+c."
+	return st.Page(time.Now()) + "\n`/goal stop` ends it, and so does ctrl+c."
 }
 
 func (g *goalLoop) end(how string) string {
@@ -492,6 +498,7 @@ func (g *goalLoop) end(how string) string {
 	if !g.began.IsZero() { // else it is one of an earlier session
 		over, spent := g.state(turns, how), g.app.LLMRouter.Summary().TotalCostUSD-g.spent
 		over.Ended, over.Spent = time.Now(), func() float64 { return spent }
+		g.app.goalState.Store(over)
 		_, totals, _ = strings.Cut(over.Totals(over.Ended), " · ")
 		totals = " · " + totals
 	}

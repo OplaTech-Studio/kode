@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,6 +358,69 @@ func waitsForTheBackground(t *testing.T, a *app) {
 		if line, ok := g.Take(); !ok || !strings.Contains(line.text, "Go through the goal once more") {
 			t.Fatalf("after the wait: %+v, %v", line, ok)
 		}
+	}
+}
+
+// The rows, the line under the box and the page have the same turn, also when turns
+// break off and while the check runs, and say what happens at the moment.
+func TestAGoalSaysWhereItIs(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: &llm.Router{}}
+	var pinned *ui.GoalState
+	g := &goalLoop{app: a, active: &activeSession{}, goal: "g", most: 9, began: time.Now(), ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour, time.Hour},
+		pin: func(st *ui.GoalState) { pinned = st }, say: func(string) { /* nobody listens */ }}
+	at := func(turn int, now string) {
+		t.Helper()
+		if status := *a.loopStatus.Load(); pinned.Turn != turn || !strings.Contains(pinned.Now, now) || status != fmt.Sprintf("goal %d/9", turn) || a.goalState.Load() != pinned {
+			t.Errorf("turn %d, %q, %s; want turn %d, %q", pinned.Turn, pinned.Now, status, turn, now)
+		}
+	}
+	g.turnBegins()
+	at(1, "the model works on it")
+	g.turnFailed(errors.New("HTTP 500"))
+	at(1, "broke off: HTTP 500 · it goes on at ")
+	g.turnBegins() // the user has written something
+	at(1, "the model goes on after an error")
+	g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
+	at(2, "the model goes through it once more")
+	g.turnBegins()
+	g.turnFailed(errors.New("HTTP 500"))
+	var numbers []int
+	for _, turn := range pinned.Past {
+		numbers = append(numbers, turn.Number)
+	}
+	if want := []int{1, 1, 2}; !slices.Equal(numbers, want) {
+		t.Errorf("the turns have the numbers %v, want %v", numbers, want)
+	}
+	g.show(g.turns, "kode checks it")
+	at(1, "kode checks it")
+	if g.turnFailed(context.Canceled); pinned != nil || a.loopStatus.Load() != nil || a.goalState.Load().Now != "stopped" {
+		t.Errorf("after its end: %+v, %+v", pinned, a.goalState.Load())
+	}
+}
+
+// A goal that waits after an error ends with its conversation, and with ctrl+c.
+func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ keys, says string }{
+		"clear":  {"/clear\r", "goal stopped, as its conversation is closed"},
+		"ctrl+c": {"\x03", "goal stopped · "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"error":{"message":"The model is overloaded"}}`+"\n\n")
+			}))
+			t.Cleanup(srv.Close)
+			homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+			send("/goal it is done\r")
+			waitForOutput(t, out, "the goal goes on in 1m0s")
+			send(tc.keys)
+			waitForOutput(t, out, tc.says)
+			end()
+		})
 	}
 }
 

@@ -12,7 +12,7 @@ func goalAt(turn int, now string) *GoalState {
 	return &GoalState{
 		Goal: "every flag\nis in the | docs", Turn: turn, Most: 20, Began: time.Unix(100, 0), Now: now,
 		Spent: func() float64 { return 0.0073 },
-		Past:  []GoalTurn{{Took: 5 * time.Second, Cost: 0.0018, Came: "a|b\nc"}},
+		Past:  []GoalTurn{{Number: 1, Took: 5 * time.Second, Cost: 0.0018, Came: "a|b\nc"}},
 	}
 }
 
@@ -21,7 +21,9 @@ func TestTheGoalIsPinnedAboveTheBox(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 80, 20)
 	r.waitScreen(t, "the box", shows("────"))
+	r.scr.mu.Lock()
 	r.scr.now = func() time.Time { return time.Unix(172, 0) }
+	r.scr.mu.Unlock()
 	r.scr.SetTodos([]TodoItem{{Content: "one", Status: TodoInProgress}})
 	r.scr.SetTurnRunning(true)
 	r.scr.SetGoal(goalAt(2, "the model goes on"))
@@ -31,6 +33,10 @@ func TestTheGoalIsPinnedAboveTheBox(t *testing.T) {
 	if todo < 0 || goal < todo || box < goal || !strings.Contains(text, "└ the model goes on") {
 		t.Errorf("not the todos, the goal and the box in this order:\n%s", text)
 	}
+	r.scr.mu.Lock()
+	r.scr.now = func() time.Time { return time.Unix(173, 0) }
+	r.scr.mu.Unlock()
+	r.waitScreen(t, "the time that goes on by itself", shows("1m 13s"))
 	r.scr.SetGoal(nil)
 	r.waitScreen(t, "no goal", func(rows []string) bool { return !shows("◎ goal")(rows) })
 }

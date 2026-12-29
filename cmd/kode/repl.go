@@ -71,6 +71,9 @@ func (r *repl) betweenLines(ctx context.Context) {
 	if r.loopCmd.lineDone() {
 		r.goal.turnFailed(context.Canceled)
 	}
+	if r.goal.goal != "" {
+		r.goal.movedOn() // the line may have been /clear or /resume
+	}
 	r.opts.Background.atPrompt(ctx)
 	if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
 		if warning := r.app.markOpen(id); warning != "" {
@@ -181,6 +184,7 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 			return line, false, io.EOF
 		}
 		r.lastEmptyCtrlC = now
+		r.goal.turnFailed(context.Canceled) // one that waits for its next turn
 		r.editor.SetNotice("press ctrl+c again to exit (or type /quit)")
 		return line, false, nil
 	}
@@ -260,6 +264,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	defer quietStatusKey(r.tty)()
 	r.editor.DropSuggestion()
 	r.blocks.reset()
+	r.goal.turnBegins()
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
