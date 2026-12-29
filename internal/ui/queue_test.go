@@ -193,6 +193,16 @@ func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
 	}
 }
 
+func TestCtrlDDuringATurnSaysThatKodeEnds(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 80, 16)
+	r.typeKeys(t, "\x04\x04")
+	if rows := r.waitScreen(t, "the note", shows(leavesNote)); strings.Count(strings.Join(rows, "\n"), leavesNote) != 1 {
+		t.Errorf("pressed twice: %q", rows)
+	}
+}
+
 func TestSendNowMarksInTheQueueEndWithTheTurn(t *testing.T) {
 	t.Parallel()
 
@@ -270,6 +280,7 @@ func TestEscapeStopsTheTurn(t *testing.T) {
 		{"ends the edit of a queued message", "one\r\x1b[A" + esc, 0},
 		{"stops the turn", esc, 1},
 		{"stops it with a draft too", "draft" + esc, 2},
+		{"takes back the ctrl+d before it", "\x15\x04" + esc + "draft", 3},
 	} {
 		r.typeKeys(t, step.keys)
 		r.settle(t)
@@ -289,7 +300,7 @@ func TestEscapeStopsTheTurn(t *testing.T) {
 	})
 	r.typeKeys(t, esc+"x\r")
 	wantLine(t, ch, "x")
-	if got := stops.Load(); got != 2 {
+	if got := stops.Load(); got != 3 {
 		t.Errorf("%d stops after an Esc between turns", got)
 	}
 }

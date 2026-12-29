@@ -29,6 +29,9 @@ type queuedLine struct {
 	late bool
 }
 
+// ends reports whether q is the Ctrl+D that ends the session.
+func (q queuedLine) ends() bool { return q.eof }
+
 // sendable reports whether q can go into a running turn: plain text, as a
 // command, a bash-mode line or an image needs the prompt to run it.
 func (q queuedLine) sendable() bool {
@@ -52,6 +55,7 @@ const (
 	sendNowAction  = "ctrl+x send now"
 	sendingNowNote = "sending at the next step"
 	waitingNote    = "runs after this turn"
+	leavesNote     = "ctrl+d: kode ends after this turn"
 )
 
 // editQueuedHint is drawn in the empty box while messages are queued.
@@ -401,6 +405,8 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 	}
 	for i, q := range s.editor.queue {
 		if q.eof {
+			row++
+			frame.WriteString("\r\n" + s.editor.styles.Dim(shorten("  "+leavesNote, width)))
 			continue
 		}
 		text := q.text

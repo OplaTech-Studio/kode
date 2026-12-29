@@ -105,7 +105,10 @@ func (s *editSession) ctrlDLocked() (done bool, line string, err error) {
 	case s.background:
 		// Ends the session once the turn is over, as before the box took keys
 		// during a turn.
-		s.editor.enqueueLocked(queuedLine{eof: true})
+		if !slices.ContainsFunc(s.editor.queue, queuedLine.ends) {
+			s.editor.enqueueLocked(queuedLine{eof: true})
+		}
+		s.redrawLocked(true)
 		return false, "", nil
 	}
 	s.abandonLocked()

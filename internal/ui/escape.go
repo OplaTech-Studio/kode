@@ -1,5 +1,7 @@
 package ui
 
+import "slices"
+
 // Hints of a key that does something when it is pressed once more. It does so for as
 // long as the hint stands; every other key takes it away.
 const (
@@ -29,6 +31,9 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 		return false, "", nil
 	}
 	if s.background && s.editor.onInterrupt != nil {
+		// Who stops the turn stays, also when Ctrl+D came before.
+		s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
+		s.redrawLocked(true)
 		s.editor.onInterrupt()
 		return false, "", nil
 	}
