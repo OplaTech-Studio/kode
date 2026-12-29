@@ -59,8 +59,9 @@ type plotCanvas struct {
 	img                    *image.RGBA
 	sinY, cosY, sinP, cosP float64
 	size                   vec3
-	scale                  float64 // pixels for a unit
-	pen                    float64 // pixels for a thin line
+	scale                  float64           // pixels for a unit
+	pen                    float64           // pixels for a thin line
+	written                []image.Rectangle // where there is text
 }
 
 // draw is the picture of p seen from v, w x h pixels, on nothing.
@@ -364,8 +365,9 @@ func (c *plotCanvas) edge(name string, values []float64, at func(v float64) vec3
 	last := spot{x: math.Inf(-1)}
 	for _, v := range values {
 		s, p := tickText(v, values), c.spot(at(v))
-		if math.Hypot(p.x-last.x, p.y-last.y) >= apart {
-			c.text(beside(p, s, 9*c.pen), s)
+		// The first number of another axis may be there, at the corner of the two.
+		if to := beside(p, s, 9*c.pen); math.Hypot(p.x-last.x, p.y-last.y) >= apart && c.isFree(to, s) {
+			c.text(to, s)
 			last = p
 		}
 	}
@@ -418,8 +420,19 @@ const plotUnit = 2.1
 
 func (c *plotCanvas) textWidth(s string) float64 { return float64(len(s)*6-2) * plotUnit * c.pen }
 
+// place is where s stands with its middle at at, and a little around it.
+func (c *plotCanvas) place(at spot, s string) image.Rectangle {
+	w, h := c.textWidth(s)/2+3*c.pen, 3*plotUnit*c.pen+2*c.pen
+	return image.Rect(int(at.x-w), int(at.y-h), int(at.x+w), int(at.y+h))
+}
+
+func (c *plotCanvas) isFree(at spot, s string) bool {
+	return !slices.ContainsFunc(c.written, c.place(at, s).Overlaps)
+}
+
 // text writes s with its middle at at.
 func (c *plotCanvas) text(at spot, s string) {
+	c.written = append(c.written, c.place(at, s))
 	unit := plotUnit * c.pen
 	x := at.x - c.textWidth(s)/2
 	for _, ch := range s {

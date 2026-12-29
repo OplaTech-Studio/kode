@@ -562,6 +562,35 @@ func TestVTReflowCutsBetweenWords(t *testing.T) {
 	}
 }
 
+// A picture is hidden at the right edge and not cut in two, and the rows that a shaded
+// prompt gets are shaded from their first column.
+func TestVTReflowKeepsPicturesAndShades(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]string{"in cells": strings.Repeat(imageCell, 40), "of half blocks": "  " + strings.Repeat("\u2580", 38)} {
+		v := newVT(60, 5, 100)
+		v.write([]byte(row + "\n" + row + "\nnext\n"))
+		v.width = 20
+		v.reflow(len(v.lines), -1)
+		if n := len(v.lines); n != 4 || v.lineLen(0) != 40 {
+			t.Errorf("a picture %s has %d rows, the first %d columns", name, n, v.lineLen(0))
+		}
+	}
+	v := newVT(60, 5, 100)
+	v.write([]byte("\x1b[48;5;236m > a prompt that needs more than one row \x1b[0m\n"))
+	v.width = 20
+	v.reflow(len(v.lines), -1)
+	if len(v.lines) < 3 {
+		t.Fatalf("%d rows", len(v.lines))
+	}
+	for r := range v.lines[:len(v.lines)-1] {
+		for c, cl := range v.appendCells(nil, r) {
+			if cl.st.bg != colorIndexed|236 {
+				t.Errorf("row %d has no shade at column %d", r, c)
+			}
+		}
+	}
+}
+
 func TestVTReflowDropsRowsPastMaxLines(t *testing.T) {
 	t.Parallel()
 

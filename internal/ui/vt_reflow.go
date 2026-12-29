@@ -1,6 +1,9 @@
 package ui
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // reflow cuts the logical lines in rows [0, keep) again at the current
 // width: a row and the rows it autowrapped into become one line, which wraps
@@ -52,7 +55,7 @@ func (r *vtReflow) refitLine(i, keep int) int {
 	for j < keep && r.t.lines[j].cont {
 		j++
 	}
-	if j == i+1 && r.t.lineLen(i) <= r.w {
+	if j == i+1 && (r.t.lineLen(i) <= r.w || r.ofPicture(i)) {
 		r.copyRow(i)
 	} else {
 		r.recut(i, j)
@@ -60,7 +63,24 @@ func (r *vtReflow) refitLine(i, keep int) int {
 	return j
 }
 
-// copyRow keeps row i as it is: it already fits the width.
+// ofPicture reports whether row i is of a picture, in cells of its own or drawn with
+// half blocks. Cut in two, its halves would stand between the rows of the picture; as it
+// is, the window hides its right end.
+func (r *vtReflow) ofPicture(i int) bool {
+	r.buf = r.t.appendCells(r.buf[:0], i)
+	half := 0
+	for _, c := range r.buf {
+		if strings.HasPrefix(c.ch, imageCell) {
+			return true
+		}
+		if c.ch == "\u2580" || c.ch == "\u2584" {
+			half++
+		}
+	}
+	return half > r.w/4
+}
+
+// copyRow keeps row i as it is.
 func (r *vtReflow) copyRow(i int) {
 	t := r.t
 	if i == r.mark {
@@ -161,6 +181,10 @@ func (r *vtReflow) breakAt(row []cell) int {
 func (r *vtReflow) cut(curOff, markOff int, art uint8) {
 	first, hang := len(r.out), r.hang()
 	var row []cell
+	blank := blankCell
+	if len(r.buf) > 0 {
+		blank.st.bg = r.buf[0].st.bg // a prompt is shaded as a whole
+	}
 	pad, cur, mark := 0, -1, -1 // of the row; the cursor and the mark by their columns in it
 	end := func(keep, next int) {
 		if cur >= 0 && cur < keep {
@@ -177,7 +201,7 @@ func (r *vtReflow) cut(curOff, markOff int, art uint8) {
 		if mark >= 0 {
 			mark += next - keep
 		}
-		row, pad = append(slices.Repeat([]cell{blankCell}, next), rest...), next
+		row, pad = append(slices.Repeat([]cell{blank}, next), rest...), next
 	}
 	for k, c := range r.buf {
 		if c.w != 0 && len(row)+int(c.w) > r.w && len(row) > pad {

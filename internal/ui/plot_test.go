@@ -335,3 +335,15 @@ func TestThePlotFillsItsPictureFromEverySide(t *testing.T) {
 		}
 	}
 }
+
+// The first number of one axis does not go where that of another one is.
+func TestANumberTakesItsPlace(t *testing.T) {
+	t.Parallel()
+	c := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, 200, 200)), pen: 1}
+	c.text(spot{x: 100, y: 100}, "0.0")
+	for at, free := range map[spot]bool{{x: 100, y: 100}: false, {x: 125, y: 104}: false, {x: 100, y: 125}: true, {x: 160, y: 100}: true} {
+		if got := c.isFree(at, "0.0"); got != free {
+			t.Errorf("at %v: free %v, want %v", at, got, free)
+		}
+	}
+}
