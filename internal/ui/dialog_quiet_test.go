@@ -103,6 +103,47 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	}
 }
 
+// The key that answers can be pressed twice. The second press is no message, and does not
+// send the one that waits.
+func TestASecondPressOfTheAnswerGoesNowhere(t *testing.T) {
+	t.Parallel()
+
+	for name, key := range map[string]string{"enter": "\r", "a number": "1"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, pass := quietRig(t)
+			r.waitScreen(t, "the box", shows("────"))
+			r.typeKeys(t, "later")
+			r.waitScreen(t, "the message", shows("> later"))
+			r.ed.src.last.Store(0) // some time ago
+			done := make(chan error, 1)
+			go func() {
+				_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+				done <- err
+			}()
+			r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+			r.settle(t)
+			pass(testQuiet)
+			r.typeKeys(t, key)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			r.waitScreen(t, "the box again", shows("> later"))
+			for range 3 { // as a key that is held down
+				pass(testQuiet / 2)
+				r.typeKeys(t, key)
+				r.settle(t)
+			}
+			if got := r.draftText(); got != "later" {
+				t.Fatalf("the box has %q", got)
+			}
+			pass(testQuiet)
+			r.typeKeys(t, "1")
+			r.waitScreen(t, "what is typed then", shows("> later1"))
+		})
+	}
+}
+
 // Whoever waits for the question with idle hands is answered as soon as it can be seen.
 func TestAQuestionThatNobodyTypedBeforeIsAnsweredSoon(t *testing.T) {
 	t.Parallel()

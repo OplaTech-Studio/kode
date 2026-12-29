@@ -70,6 +70,8 @@ type quietTime struct {
 	until     time.Time
 	attention attention
 	message   messageKeys
+	answer    inputEvent // the last key that a question took
+	answered  time.Time
 }
 
 // waitForQuiet has an open dialog take no answer for that long: when the user did
@@ -155,6 +157,7 @@ func (e *Editor) tooEarly(ev inputEvent) int {
 // long the user stops between them.
 func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputEvent, error) {
 	m := &e.quiet.message
+	e.quiet.answer = inputEvent{}
 	for {
 		m.ahead = m.ahead && e.unread()
 		e.early = m.ahead && !e.screen.Active()
@@ -180,8 +183,23 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputE
 		case early > 0:
 			q.keysWent(early)
 		default:
+			e.quiet.answer, e.quiet.answered = ev, e.now()
 			return ev, nil
 		}
+	}
+}
+
+// nextKey returns the next key that is typed. The key that ended a question can be
+// pressed twice or held down: it is no part of the next message, and does not send it.
+func (e *Editor) nextKey() (inputEvent, error) {
+	for {
+		ev, err := e.readTyped()
+		last := e.quiet.answer
+		if err != nil || ev.kind != last.kind || ev.text != last.text || ev.kind != keyEnter && ev.text == "" ||
+			e.now().Sub(e.quiet.answered) >= e.dialogQuiet {
+			return ev, err
+		}
+		e.quiet.answered = e.now()
 	}
 }
 
