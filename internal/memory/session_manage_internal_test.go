@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -88,5 +89,14 @@ func TestAnUnknownSessionIsNamed(t *testing.T) {
 	err := error(unknownSession("banana"))
 	if !errors.Is(err, ErrSessionNotFound) || err.Error() != `no session of this directory is called "banana"; /resume lists them` {
 		t.Errorf("the person reads %v", err)
+	}
+}
+
+// A title typed with decomposed letters is as long as the same one typed otherwise.
+func TestAMarkedLetterCountsOnceInASessionName(t *testing.T) {
+	t.Parallel()
+	want := strings.TrimSpace(strings.Repeat("\u1ec7n ", 30))
+	if got := SessionName(strings.Repeat("e\u0323\u0302n ", 30)); got != want {
+		t.Errorf("SessionName = %q, want %q", got, want)
 	}
 }

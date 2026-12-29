@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -720,9 +721,10 @@ func deriveSessionTitle(history []llm.Message) string {
 	return "(compacted session)"
 }
 
-// SessionName is text as the one line, of limited length, that names a session.
+// SessionName is text as the one line, of limited length, that names a session. A letter
+// with its marks counts once, however it was typed.
 func SessionName(text string) string {
-	collapsed := strings.Join(strings.Fields(text), " ")
+	collapsed := norm.NFC.String(strings.Join(strings.Fields(text), " "))
 	whole := 0 // up to where no emoji of several runes is cut
 	for g := uniseg.NewGraphemes(collapsed); g.Next(); {
 		_, to := g.Positions()
