@@ -103,6 +103,31 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	}
 }
 
+// The review of a plan has one row for what it says, and tells of such a key too.
+func TestAPlanTellsOfAKeyThatCameTooSoon(t *testing.T) {
+	t.Parallel()
+
+	r, pass := quietRig(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true)
+		done <- err
+	}()
+	r.waitScreen(t, "the plan", shows("a approve"))
+	r.settle(t)
+	r.typeKeys(t, "a")
+	r.waitScreen(t, "the note about the key", shows("that key came before you could read this"))
+	pass(testQuiet)
+	r.typeKeys(t, "a")
+	r.waitScreen(t, "the ways to go on", func(rows []string) bool {
+		return shows("1")(rows) && !shows("that key came")(rows)
+	})
+	r.typeKeys(t, "1")
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
 // The key that answers can be pressed twice. The second press is no message, and does not
 // send the one that waits.
 func TestASecondPressOfTheAnswerGoesNowhere(t *testing.T) {
