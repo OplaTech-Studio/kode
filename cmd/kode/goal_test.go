@@ -446,7 +446,7 @@ func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 	}
 }
 
-// Between turns /btw answers at its place, and the next turn knows nothing of it.
+// Between turns /btw answers in its panel, and the next turn knows nothing of it.
 func TestASideQuestionStaysOutOfTheConversation(t *testing.T) {
 	t.Parallel()
 	url, asked := goalServer(t, "hello there", "it is blue", "done")
@@ -455,7 +455,7 @@ func TestASideQuestionStaysOutOfTheConversation(t *testing.T) {
 	send("hello\r")
 	waitForOutput(t, out, "hello there")
 	send("/btw\r")
-	waitForOutput(t, out, "usage: /btw <question>")
+	waitForOutput(t, out, "/btw <question> asks something beside the work")
 	send("/btw which colour?\r")
 	waitForOutput(t, out, "it is blue")
 	send("go on\r")

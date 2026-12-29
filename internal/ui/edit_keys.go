@@ -17,6 +17,9 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		return false, "", nil // the wheel or a resize, which means nothing here
 	}
 	s.editor.pet.keyPressed()
+	if s.asideKeyLocked(ev) {
+		return false, "", nil
+	}
 	if s.suggestionKeyLocked(ev) || s.agentKeyLocked(ev) {
 		return false, "", nil
 	}
@@ -152,7 +155,7 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		return false, "", nil
 	case s.acceptFileLocked(), !s.completeCommandLocked():
 		return false, "", nil
-	case s.background:
+	case s.background || s.asksAsideLocked():
 		if !s.atOnceLocked() {
 			s.queueLocked()
 		}

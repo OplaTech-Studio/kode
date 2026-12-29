@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 // unseenBlanks are blanks that nobody sees. An input method, as for Vietnamese, types
@@ -133,4 +135,19 @@ func commentText(raw string) string {
 		}
 		return r
 	}, raw)
+}
+
+// cutGraphemes returns the longest prefix of s that is at most n bytes and
+// ends on a grapheme cluster boundary.
+func cutGraphemes(s string, n int) string {
+	end := 0
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		_, to := g.Positions()
+		if to > n {
+			break
+		}
+		end = to
+	}
+	return s[:end]
 }

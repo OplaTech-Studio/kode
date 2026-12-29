@@ -10,17 +10,12 @@ func (a *Activity) Beside(text string) { a.printWhole(a.r.notice(text, a.r.style
 
 // Answer prints a line that the user sent beside the work and what came of it, as the
 // conversation has them and with room around, so that it can be read between the
-// rows of the work. What the model says is Markdown.
-func (a *Activity) Answer(line, answer string, ofModel bool) {
+// rows of the work.
+func (a *Activity) Answer(line, answer string) {
 	var b strings.Builder
 	b.WriteString("\n")
 	a.r.transcriptPrompt(&b, ">", line, 0)
-	if ofModel {
-		b.WriteString("\n")
-		a.r.markdown(&b, answer, nil)
-	} else {
-		b.WriteString(a.r.commandResult(answer))
-	}
+	b.WriteString(a.r.commandResult(answer))
 	b.WriteString("\n")
 	a.printWhole(b.String())
 }

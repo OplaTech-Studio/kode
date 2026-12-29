@@ -381,12 +381,12 @@ func answerFrom(q AskQuestion, text string) AskAnswer {
 	return a
 }
 
-// viewShown reports whether a view with a list of its own has the keys that
+// viewShown reports whether a view with rows of its own has the keys that
 // scroll.
 func (e *Editor) viewShown() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.view != nil || e.agents.view == boardView && !e.agents.list
+	return e.aside.open || e.view != nil || e.agents.view == boardView && !e.agents.list
 }
 
 // showViewLocked draws the list over the box, which has just been drawn in rows

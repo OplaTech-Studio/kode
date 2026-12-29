@@ -22,6 +22,10 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	s.moveToTopLocked(&frame, cols)
 	frame.WriteString("\r\x1b[J")
 	prefix := frame.Len()
+	if s.editor.aside.open && !s.done && !s.transient {
+		s.drawAsideLocked(&frame, prefix, width, termRows)
+		return
+	}
 
 	keyLines, petRows := s.aboveBoxLocked(cols, width, termRows)
 	row := s.drawPetLocked(&frame, petRows, cols)

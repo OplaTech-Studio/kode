@@ -451,8 +451,8 @@ func (r *Router) registerBuiltins() {
 	}, onSession(r.opts.Conversation.Loop))
 	r.register(CommandSpec{
 		Name:        ui.AsideCommand,
-		ArgHint:     "<question>",
-		Description: "ask something beside the work, also while kode works",
+		ArgHint:     "[question]",
+		Description: "ask something beside the work, in a panel of its own",
 	}, onSession(r.opts.Conversation.Aside))
 	r.register(CommandSpec{
 		Name:        "worktrees",

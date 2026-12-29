@@ -317,6 +317,7 @@ type Editor struct {
 	mu         sync.Mutex
 	history    []historyEntry
 	killed     killedText
+	aside      asidePanel
 	onHistory  func(HistoryEntry)
 	pasteCount int
 	// prompted: a prompt for a message was open before, so input that waits when
@@ -983,6 +984,8 @@ const (
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
 	keyShiftDown
+	keyShiftLeft
+	keyShiftRight
 )
 
 type inputEvent struct {
@@ -1272,21 +1275,6 @@ func (s *editSession) navigateHistory(delta int) {
 		s.setEntry(withoutImages(hist[target].text), hist[target].bash)
 		s.pastes = maps.Clone(hist[target].pastes)
 	}
-}
-
-// cutGraphemes returns the longest prefix of s that is at most n bytes and
-// ends on a grapheme cluster boundary.
-func cutGraphemes(s string, n int) string {
-	end := 0
-	g := uniseg.NewGraphemes(s)
-	for g.Next() {
-		_, to := g.Positions()
-		if to > n {
-			break
-		}
-		end = to
-	}
-	return s[:end]
 }
 
 func (e *Editor) recordHistoryLocked(line string, bash bool, pastes map[string]string) {

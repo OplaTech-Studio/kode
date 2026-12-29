@@ -12,12 +12,12 @@ import (
 
 const asideTimeout = 2 * time.Minute
 
-// aside is /btw between turns.
+// aside is /btw where there is no input box for its panel to cover.
 func (r *repl) aside(ctx context.Context, question string) (string, error) {
 	if question == "" {
 		return "", errors.New("usage: /" + ui.AsideCommand + " <question>, also while kode works; it does not become part of the conversation")
 	}
-	answer, err := r.askAside(ctx, question)
+	answer, err := r.askAside(ctx, question, nil, func(string) { /* it is printed as a whole */ })
 	if err != nil {
 		return "", err
 	}
@@ -25,10 +25,21 @@ func (r *repl) aside(ctx context.Context, question string) (string, error) {
 	return "", nil
 }
 
-func (r *repl) askAside(ctx context.Context, question string) (string, error) {
+func (r *repl) askAside(ctx context.Context, question string, earlier []ui.AsideExchange, said func(text string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, asideTimeout)
 	defer cancel()
-	return r.loop.Aside(ctx, question)
+	return r.loop.Aside(ctx, question, earlier, said)
+}
+
+// openAside shows the panel of questions beside the work, and has question answered in it.
+func (r *repl) openAside(ctx context.Context, question string) {
+	r.editor.OpenAside(r.active.currentID(), question, func(earlier []ui.AsideExchange, said func(text string)) (string, error) {
+		answer, err := r.askAside(ctx, question, earlier, said)
+		if err != nil {
+			err = errors.New(oneLine(scrubSecretsOnly(err.Error())))
+		}
+		return answer, err
+	})
 }
 
 // answerBeside runs line, typed while a turn is running, at once if that is
@@ -39,21 +50,15 @@ func (r *repl) answerBeside(ctx context.Context, line string) bool {
 	}
 	go func() {
 		defer crash.Recover()
-		var answer string
-		var err error
-		name, question, _ := slash.ParseSlash(line)
-		ofModel := name == ui.AsideCommand && question != ""
-		if ofModel {
-			answer, err = r.askAside(ctx, question)
-		} else {
-			var res slash.Result
-			res, err = r.router.Load().DispatchBeside(ctx, line)
-			answer = res.Output
+		if name, question, _ := slash.ParseSlash(line); name == ui.AsideCommand {
+			r.openAside(ctx, question)
+			return
 		}
+		res, err := r.router.Load().DispatchBeside(ctx, line)
 		if err != nil {
-			answer, ofModel = oneLine(scrubSecretsOnly(err.Error())), false
+			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
-		r.activity.Answer(line, answer, ofModel)
+		r.activity.Answer(line, res.Output)
 	}()
 	return true
 }

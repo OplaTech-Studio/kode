@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -63,18 +64,36 @@ func (l *Loop) askBeside(ctx context.Context, text string, onEvent func(llm.Stre
 	return resp, err
 }
 
-const asidePrompt = "[This is kode.] While the work goes on the user asks you something beside it. Answer from this conversation and what you know, in the language of the question and in at most 120 words: the answer first, in one sentence, then short paragraphs or a list. " +
+const asidePrompt = "[This is kode.] While the work goes on the user asks you something beside it. Answer from this conversation and what you know, in the language of the question and as short as it allows: the answer first, in one sentence, then short paragraphs or a list. " +
 	"Call no tool; when you would need one to know, say so. Neither the question nor your answer stays in the conversation, so promise nothing.\n\n"
 
 // Aside answers a question of the user about the conversation without becoming
-// part of it, also while a turn is running.
-func (l *Loop) Aside(ctx context.Context, question string) (string, error) {
-	resp, err := l.askBeside(ctx, asidePrompt+question, func(llm.StreamEvent) error { return nil })
-	if err != nil {
-		return "", err
+// part of it, also while a turn is running. The model sees the earlier ones too. said
+// gets the answer as it is written.
+func (l *Loop) Aside(ctx context.Context, question string, earlier []ui.AsideExchange, said func(text string)) (string, error) {
+	var text strings.Builder
+	text.WriteString(asidePrompt)
+	if len(earlier) > 0 {
+		text.WriteString("What the user asked beside the work before, and your answers:\n\n")
+		for _, x := range earlier {
+			text.WriteString("Question: " + x.Question + "\nAnswer: " + x.Answer + "\n\n")
+		}
+		text.WriteString("The question now:\n")
 	}
+	text.WriteString(question)
+	resp, err := l.askBeside(ctx, text.String(), func(ev llm.StreamEvent) error {
+		if ev.TextDelta != "" {
+			said(ev.TextDelta)
+		}
+		return nil
+	})
 	answer := strings.TrimSpace(resp.Message.Content)
-	if answer == "" {
+	switch {
+	case err != nil:
+		return answer, err
+	case answer == "" && len(resp.Message.ToolCalls) > 0:
+		return "", errors.New("the model wanted to look something up, and a question beside the work has no tools: ask it as a message")
+	case answer == "":
 		return "", errors.New("the model gave no answer")
 	}
 	return answer, nil

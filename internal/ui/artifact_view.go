@@ -130,24 +130,28 @@ type artifactUnit struct {
 	blank      bool
 }
 
+// markdownRows draws text as Markdown at width columns, without the margin that an
+// answer has in the conversation. imgBudget is the image data that it may take.
+func markdownRows(st Styles, text string, width int, imgBudget *int) []string {
+	var b strings.Builder
+	md := newMarkdownStream(&b, st, func() int { return max(minMarkdownWidth, width) + 3 }, nil, imgBudget)
+	md.started = true
+	_ = md.Write(TermSafe(text))
+	_ = md.Flush()
+	out := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	for i, r := range out {
+		out[i] = strings.TrimPrefix(r, "  ")
+	}
+	return out
+}
+
 // layoutArtifact renders text as Markdown at width columns, one source line
 // at a time so every row maps back to the lines it came from; a fenced code
 // block or a table renders whole. Code that renders one row per line keeps a
 // unit per line. Text is made terminal-safe here.
 func layoutArtifact(st Styles, text string, width int) (rows []string, rowUnit []int, units []artifactUnit) {
 	width = max(minMarkdownWidth, width)
-	render := func(src string) []string {
-		var b strings.Builder
-		md := newMarkdownStream(&b, st, func() int { return width + 3 }, nil, nil)
-		md.started = true
-		_ = md.Write(TermSafe(src))
-		_ = md.Flush()
-		out := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
-		for i, r := range out {
-			out[i] = strings.TrimPrefix(r, "  ")
-		}
-		return out
-	}
+	render := func(src string) []string { return markdownRows(st, src, width, nil) }
 	add := func(start, end int, rs []string, blank bool) {
 		u := artifactUnit{start: start, end: end, row0: len(rows), blank: blank}
 		for _, r := range rs {

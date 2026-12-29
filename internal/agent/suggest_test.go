@@ -8,6 +8,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // The request has to start with what the provider cached for the last one, and
@@ -84,20 +85,29 @@ func TestSuggestPromptOffersOnlyPlainMessages(t *testing.T) {
 // A side question sees the conversation and does not become part of it.
 func TestAsideAnswersBesideTheConversation(t *testing.T) {
 	t.Parallel()
-	client := &scriptedLoopClient{steps: []scriptedStep{textResp("The parser is ported."), textResp(" Two files. \n"), textResp(" ")}}
+	client := &scriptedLoopClient{steps: []scriptedStep{textResp("The parser is ported."), textResp(" Two files. \n"), textResp("a.go and b.go"), textResp(" ")}}
 	sess, loop := newTestLoop(t, client, &fakeToolExecutor{}, agent.LoopOptions{})
 	if _, err := loop.RunTurn(t.Context(), "port the parser", agent.TurnHooks{}); err != nil {
 		t.Fatal(err)
 	}
 	before := fmt.Sprint(sess.History())
-	if got, err := loop.Aside(t.Context(), "how many files?"); err != nil || got != "Two files." {
+	var said strings.Builder
+	saying := func(text string) { said.WriteString(text) }
+	if got, err := loop.Aside(t.Context(), "how many files?", nil, saying); err != nil || got != "Two files." {
 		t.Fatalf("Aside = %q, %v", got, err)
 	}
 	turn, ask := client.reqs[0].Messages, client.reqs[1].Messages
 	if n := len(turn); len(ask) != n+2 || fmt.Sprint(ask[:n]) != fmt.Sprint(turn) || !strings.HasSuffix(ask[n+1].Content, "\n\nhow many files?") {
 		t.Errorf("the request is not the conversation and the question: %+v", ask)
 	}
-	if _, err := loop.Aside(t.Context(), "and now?"); err == nil {
+	if _, err := loop.Aside(t.Context(), "which?", []ui.AsideExchange{{Question: "how many files?", Answer: "Two files."}}, saying); err != nil {
+		t.Fatal(err)
+	}
+	next := client.reqs[2].Messages
+	if last := next[len(next)-1].Content; !strings.HasSuffix(last, "Question: how many files?\nAnswer: Two files.\n\nThe question now:\nwhich?") || len(next) != len(ask) {
+		t.Errorf("the next question does not know the one before: %q", last)
+	}
+	if _, err := loop.Aside(t.Context(), "and now?", nil, saying); err == nil {
 		t.Error("an empty answer is no error")
 	}
 	if after := fmt.Sprint(sess.History()); after != before {

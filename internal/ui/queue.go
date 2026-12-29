@@ -211,10 +211,14 @@ func (s *editSession) atOnceLocked() bool {
 	}
 	s.editor.recordHistoryLocked(line, false, s.pastes)
 	s.clearLocked()
-	if strings.HasPrefix(line, "/"+AsideCommand+" ") {
-		s.notice = "kode answers that beside its work" // the model takes a while
-	}
 	return true
+}
+
+// asksAsideLocked reports whether the box holds a question beside the work, which is
+// answered in a panel of its own between turns too.
+func (s *editSession) asksAsideLocked() bool {
+	name, _, _ := strings.Cut(strings.TrimSpace(strings.Join(s.clusters, "")), " ")
+	return name == "/"+AsideCommand && !s.bash && !s.transient && s.editor.atOnce != nil
 }
 
 // endEditLocked handles the keys that end the edit of a queued message without

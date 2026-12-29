@@ -25,7 +25,7 @@ var sequenceKeys = map[string]keyKind{
 	"A": keyUp, "B": keyDown, "C": keyRight, "D": keyLeft, "Z": keyShiftTab,
 	"H": keyHome, "1~": keyHome, "7~": keyHome, "F": keyEnd, "4~": keyEnd, "8~": keyEnd,
 	"3~": keyDelete, "5~": keyPageUp, "6~": keyPageDown, "7^": keyCtrlHome, "8^": keyCtrlEnd,
-	"1;2A": keyShiftUp, "1;2B": keyShiftDown,
+	"1;2A": keyShiftUp, "1;2B": keyShiftDown, "1;2C": keyShiftRight, "1;2D": keyShiftLeft,
 }
 
 // readEscapeSequence reads what follows an ESC. A lone ESC, or one followed
