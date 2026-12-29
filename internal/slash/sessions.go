@@ -186,6 +186,9 @@ func sessionItems(list []memory.SessionMatch) []ui.PickItem {
 	items := make([]ui.PickItem, len(list))
 	for i, s := range list {
 		label := ui.TypedText(s.Title)
+		if s.Excerpt == label { // the match is the title itself
+			s.Excerpt = ""
+		}
 		if s.Excerpt != "" {
 			label = ui.ClipOneLine(label, pickTitleRunes)
 		}
