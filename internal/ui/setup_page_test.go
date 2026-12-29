@@ -324,6 +324,7 @@ func TestAStepBackKeepsWhatWasTyped(t *testing.T) {
 		{"Choose a provider", "custom\r"},
 		{"Base URL [", "https://llm.example/v1\r"},
 		{"API key for llm.example", "\x1b"},
+		{"Base URL [https://llm.example/v1]", "\x1b"},
 		{"Choose a provider", "\r"},
 		{"Base URL [https://llm.example/v1]", "\r"},
 		{"API key for llm.example", "sk-1\r"},

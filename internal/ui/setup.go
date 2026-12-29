@@ -177,10 +177,15 @@ func (s *setupRun) askProvider(ctx context.Context) (setupMove, error) {
 	if s.preset.Label == customProvider {
 		address = before.BaseURL
 	}
-	for {
-		idx, ok, err := s.p.Pick(ctx, "Choose a provider", items)
-		if err != nil || !ok {
-			return setupBack, err
+	// The address is the last thing that was asked for, so it is what a step back leads to.
+	for atAddress := s.preset.Label == customProvider; ; atAddress = false {
+		idx := len(presets)
+		if !atAddress {
+			picked, ok, err := s.p.Pick(ctx, "Choose a provider", items)
+			if err != nil || !ok {
+				return setupBack, err
+			}
+			idx = picked
 		}
 		if idx < len(presets) {
 			s.preset = presets[idx]
