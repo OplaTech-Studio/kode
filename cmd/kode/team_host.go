@@ -294,7 +294,13 @@ func (h *teamHost) CatchUp(ctx context.Context, m team.Member) (came []string, e
 // Leave implements team.Host.
 func (h *teamHost) Leave(ctx context.Context, m team.Member, am *agent.Member, over bool) error {
 	if am != nil {
-		am.Close(over)
+		failure := ""
+		if m.State == team.MemberFailed {
+			failure = "failed: " + m.Detail
+		} else if strings.HasPrefix(m.Detail, "stopped by ") {
+			failure = m.Detail
+		}
+		am.Close(over, failure)
 	}
 	if !over || !m.Spec.Worktree || !h.hasTree() {
 		return nil

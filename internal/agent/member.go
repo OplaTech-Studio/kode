@@ -57,7 +57,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 	m.place = place
 	setup, refused := s.setUpTask(&spec.Def, place, readOnly, auth)
 	if refused != "" {
-		m.Close(false)
+		m.Close(false, "")
 		return nil, errors.New(refused)
 	}
 	if spec.Tools != nil {
@@ -68,7 +68,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 		m.session, err = NewSession(SessionOptions{PrebuiltSnapshot: &prefix, Keeper: place.keeper})
 	}
 	if err != nil {
-		m.Close(false)
+		m.Close(false, "")
 		return nil, err
 	}
 	m.session.setHistory(spec.History)
@@ -119,11 +119,11 @@ func (m *Member) Changed() []string { return m.changed.list() }
 func (m *Member) Prefix() PrefixSnapshot { return m.session.Prefix() }
 
 // Close ends the tools of its worktree. over says that it does not come back,
-// which the hooks of the session's sub-agents are told. A worktree with
-// anything in it stays.
-func (m *Member) Close(over bool) {
+// which the hooks of the session's sub-agents are told, with why it ended if it was
+// not done. A worktree with anything in it stays.
+func (m *Member) Close(over bool, failure string) {
 	_ = m.place.close(m.changed.list())
 	if report := m.s.opts.Hooks.OnSubagent; over && report != nil {
-		report(SubagentEvent{Kind: SubagentFinished, Name: m.spec.Name, Background: true, StoppedByUser: true})
+		report(SubagentEvent{Kind: SubagentFinished, Name: m.spec.Name, Background: true, Failure: failure})
 	}
 }

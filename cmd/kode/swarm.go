@@ -417,7 +417,7 @@ func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
 		return slash.Result{}, errors.New("no team is at work")
 	case name == "":
 		s.app.notice(membersStop)
-		out, err := crew.End(ctx, "the user stopped it")
+		out, err := crew.End(ctx, team.ByUser)
 		return slash.Result{Output: strings.TrimSpace("the team has ended\n" + out)}, err
 	case !crew.Stop(name):
 		return slash.Result{}, fmt.Errorf("no member %q is at work", ui.TermSafe(name))

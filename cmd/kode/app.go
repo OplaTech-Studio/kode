@@ -793,8 +793,10 @@ func subagentFailure(ev agent.SubagentEvent) string {
 		return "Interrupted"
 	case ev.Err != nil:
 		return "Error: " + firstLineSummary(ev.Err.Error(), 120)
-	case ev.StoppedByUser:
+	case ev.StoppedByUser, ev.Failure == "stopped by "+team.ByUser:
 		return "Stopped by you"
+	case ev.Failure != "":
+		return firstLineSummary(strings.ToUpper(ev.Failure[:1])+ev.Failure[1:], 120)
 	case ev.Declined:
 		return "Stopped: an action was declined"
 	}

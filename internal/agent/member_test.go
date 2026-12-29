@@ -50,7 +50,7 @@ func TestAMemberTellsWhatItWritesAndMayAskAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer member.Close(false)
+	defer member.Close(false, "")
 	if _, err := member.Run(t.Context(), "write it", func() []string { return nil }); err != nil {
 		t.Fatal(err)
 	}

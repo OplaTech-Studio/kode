@@ -34,7 +34,8 @@ type Host interface {
 	// says which files that were. It is called between the steps of its work too.
 	CatchUp(ctx context.Context, m Member) (came []string, err error)
 	// Leave puts away the place of a member that has ended, or, when it is not
-	// over, that the next process goes on with. am is nil when it never began.
+	// over, that the next process goes on with. Its state and detail say why it is
+	// over. am is nil when it never began.
 	Leave(ctx context.Context, m Member, am *agent.Member, over bool) error
 	// Result shows what the members have handed in, all of it together, or runs
 	// a command on it and gives its output.
@@ -97,11 +98,29 @@ type seat struct {
 }
 
 var (
-	errStopped = errors.New("stopped by the user")
-	errLimit   = errors.New("the team is paused at a limit")
-	errPaused  = errors.New("the team is paused at a limit that the user has set; only they can let it go on")
-	errEnded   = errors.New("the team has ended; the user starts another one with /swarm")
+	errLimit  = errors.New("the team is paused at a limit")
+	errPaused = errors.New("the team is paused at a limit that the user has set; only they can let it go on")
+	errEnded  = errors.New("the team has ended; the user starts another one with /swarm")
 )
+
+// The ones who end a member or the team.
+const (
+	ByUser = "the user"
+	byLead = "the lead"
+)
+
+// ended is why a member goes that somebody has ended.
+type ended struct {
+	by     string
+	atWork bool // it was not done
+}
+
+func (e ended) Error() string {
+	if e.atWork {
+		return "stopped by " + e.by
+	}
+	return "ended by " + e.by
+}
 
 // NewCrew runs run until ctx ends. Its members, if it has any from before, wait
 // until Resume.
@@ -305,10 +324,11 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	done := context.WithoutCancel(ctx)
 	c.keep(c.countTime(done))
 	m, err := c.member(s.name)
+	by, somebody := errors.AsType[ended](why)
 	state, detail, next := MemberStopped, "", "A message to it starts it again, with all it knows."
 	switch {
-	case errors.Is(why, errStopped):
-		detail = "stopped by the user or the lead"
+	case somebody:
+		detail = by.Error()
 	case errors.Is(why, errLimit):
 		c.interrupted(done, s, m, am, err == nil)
 		return
@@ -321,6 +341,7 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 		state, detail = MemberFailed, why.Error()
 	}
 	if err == nil {
+		m.State, m.Detail = state, detail
 		err = c.host.Leave(done, m, am, true)
 	}
 	if err != nil {
@@ -332,7 +353,7 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	if state == MemberFailed {
 		kind = MsgTask
 	}
-	letter := !errors.Is(why, errStopped) || !c.Ended() // whoever ends the team knows
+	letter := !somebody || !c.Ended() // whoever ends the team knows
 	if letter {
 		text := fmt.Sprintf("%s has ended%s: %s. %s", s.name, at, detail, next)
 		c.insist(c.ctx, func() error { return c.write(done, s.name, kind, text) })
@@ -883,36 +904,38 @@ func (c *Crew) Send(ctx context.Context, m Message) error {
 }
 
 // Stop ends one member and reports whether it was there.
-func (c *Crew) Stop(name string) bool {
+func (c *Crew) Stop(name string) bool { return c.stop(name, ByUser) }
+
+func (c *Crew) stop(name, by string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.members[name]
 	if s != nil {
 		s.leaving = true
-		s.stop(errStopped)
+		s.stop(ended{by, !s.resting})
 	}
 	return s != nil
 }
 
-// stopAll ends every member and reports whether there was one. The team goes on.
+// stopAll ends every member for the lead and reports whether there was one. The team goes on.
 func (c *Crew) stopAll() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, s := range c.members {
 		s.leaving = true
-		s.stop(errStopped)
+		s.stop(ended{byLead, !s.resting})
 	}
 	return len(c.members) > 0
 }
 
 // End ends the run and every member, waits for them, and says where the result
 // is.
-func (c *Crew) End(ctx context.Context, why string) (string, error) {
-	err := c.store.EndRun(ctx, c.run.ID, RunStopped, why)
+func (c *Crew) End(ctx context.Context, by string) (string, error) {
+	err := c.store.EndRun(ctx, c.run.ID, RunStopped, by+" ended it")
 	c.mu.Lock()
 	c.ended = true
 	for _, s := range c.members {
-		s.stop(errStopped)
+		s.stop(ended{by, !s.resting})
 	}
 	c.mu.Unlock()
 	if err := errors.Join(err, c.Wait(ctx)); err != nil {

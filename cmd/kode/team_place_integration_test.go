@@ -539,7 +539,7 @@ func TestATeamGoesOnInTheNextProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer am.Close(false)
+		defer am.Close(false, "")
 	}
 	put(t, h.tree.record.Places["a"].Dir, "api/a.txt", "by a\n", 0o644)
 	put(t, h.tree.record.Places["b"].Dir, "api/a.txt", "by b\n", 0o644)
@@ -558,7 +558,7 @@ func TestATeamGoesOnInTheNextProcess(t *testing.T) {
 	if files, err := h.HandIn(t.Context(), owner("a")); err != nil || len(files) != 1 {
 		t.Fatalf("handed in %q, %v", files, err)
 	}
-	am.Close(false)
+	am.Close(false, "")
 	result := h.tree.record.Result.Dir
 	h.suspend()
 

@@ -71,7 +71,7 @@ func TestTheLeadHearsWhyAMemberEnded(t *testing.T) {
 		r.spawn("a")
 		r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
 		r.crew.Stop("a")
-		if mail := r.waitLead(); !strings.Contains(mail, "a has ended: stopped by the user or the lead") {
+		if mail := r.waitLead(); !strings.Contains(mail, "a has ended: ended by the user") {
 			t.Errorf("the lead gets\n%s", mail)
 		}
 	})

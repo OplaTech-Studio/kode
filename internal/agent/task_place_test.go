@@ -57,7 +57,7 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer member.Close(false)
+	defer member.Close(false, "")
 	out, err := member.Run(t.Context(), "look around", func() []string { return nil })
 	if err != nil || !strings.Contains(out.FinalMessage.Content, "it is free") || !strings.Contains(out.FinalMessage.Content, "2 of 4 steps used") {
 		t.Errorf("a member of a team, which has to know what it has left: %q, %v", out.FinalMessage.Content, err)

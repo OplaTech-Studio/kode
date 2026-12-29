@@ -203,6 +203,8 @@ type SubagentEvent struct {
 	// stopped, Declined one that ended with an action the user declined.
 	Err                     error
 	StoppedByUser, Declined bool
+	// Failure is why a member of a team ended before it was done.
+	Failure string
 	// Idle marks one that is still there, and works again when it is told to.
 	Idle bool
 }

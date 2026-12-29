@@ -76,7 +76,7 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	if err != nil {
 		return res, err
 	}
-	defer m.Close(false)
+	defer m.Close(false, "")
 	take := func() []string { return c.takeTold(name) }
 	out, err := m.Run(ctx, prompt, take)
 	for err == nil && out.StoppedByUser && !stopped.Load() {

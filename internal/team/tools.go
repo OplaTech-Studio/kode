@@ -509,7 +509,7 @@ func (c *Crew) anyDone(ctx context.Context) (bool, error) {
 
 func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, error) {
 	if name = strings.TrimPrefix(name, "@"); name != "" {
-		if !c.Stop(name) {
+		if !c.stop(name, byLead) {
 			return "", fmt.Errorf("%s is not at work", name)
 		}
 		return name + " ends after its current step", nil
@@ -521,7 +521,7 @@ func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, err
 	if done, err := c.anyDone(ctx); err != nil || !done && c.stopAll() {
 		return "every member has ended. No task was completed yet, so the team is still there: start its members again with team_spawn. To end it for good, call this once more", err
 	}
-	result, err := c.End(ctx, "the lead ended it")
+	result, err := c.End(ctx, byLead)
 	if err != nil {
 		return "", err
 	}
