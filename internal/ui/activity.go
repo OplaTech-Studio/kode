@@ -455,6 +455,9 @@ func (a *Activity) UserMessage(shown string) {
 // Info prints a dim notice between status lines, laid out like Renderer.Info.
 func (a *Activity) Info(text string) { a.print(a.r.notice(text, a.r.styles.Dim)) }
 
+// Warn is Info in the warning color.
+func (a *Activity) Warn(text string) { a.print(a.r.notice(text, a.r.styles.Warn)) }
+
 // print prints rows between status lines.
 func (a *Activity) print(rows string) {
 	a.mu.Lock()

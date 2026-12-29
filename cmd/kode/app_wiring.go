@@ -293,7 +293,7 @@ func (a *app) lspHintCallback() func(string) {
 		return nil
 	}
 	return func(hint string) {
-		a.notices.show(act, oneLine(strings.TrimPrefix(hint, "hint: ")))
+		a.notices.show(act.Info, oneLine(strings.TrimPrefix(hint, "hint: ")))
 	}
 }
 
@@ -334,10 +334,10 @@ func (a *app) attachCodeIndex(
 			act.Detail(fmt.Sprintf("semantic_search: indexing %d/%d files", done, total))
 		}
 		opts.OnEmbeddingStart = func(model string) {
-			a.notices.show(act, "embeddings: sending file contents to "+oneLine(model)+" for semantic search")
+			a.notices.show(act.Info, "embeddings: sending file contents to "+oneLine(model)+" for semantic search")
 		}
 		onWarning = func(warning string) {
-			a.notices.show(act, "semantic_search: "+oneLine(warning))
+			a.notices.show(act.Info, "semantic_search: "+oneLine(warning))
 		}
 	}
 	for dir, root := range reg.AddedRoots() {
@@ -441,7 +441,7 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	var onSyncWarn func(string)
 	if act := a.activity; act != nil {
 		onSyncWarn = func(w string) {
-			a.notices.show(act, "memory: "+oneLine(w))
+			a.notices.show(act.Info, "memory: "+oneLine(w))
 		}
 	}
 

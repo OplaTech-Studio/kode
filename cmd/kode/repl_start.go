@@ -223,6 +223,8 @@ func (r *repl) printResumeHint() {
 	}
 	if id := r.mover.id; id != "" {
 		_, _ = io.WriteString(r.stdout, r.styles.Dim("This session goes on in the background. Open it with: kode attach "+id)+"\n")
+	} else if !r.active.isSaved() {
+		_, _ = io.WriteString(r.stdout, r.styles.Warn("This session is not saved: what came last cannot be resumed.")+"\n")
 	} else if id, ok := r.active.savedID(); ok {
 		_, _ = io.WriteString(r.stdout, r.styles.Dim("Resume this session with: kode --resume "+ui.TermSafe(id))+"\n")
 	}

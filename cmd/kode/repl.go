@@ -46,6 +46,7 @@ func runInteractiveREPL(
 		return err
 	}
 	r.greet()
+	instance.checkStorage(ctx)
 	defer func() {
 		instance.leaveConversation(ctx)
 		instance.teamwork().leave()

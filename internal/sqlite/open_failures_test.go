@@ -3,9 +3,11 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -35,7 +37,7 @@ func TestLazyDBRefusesUnusablePaths(t *testing.T) {
 		{
 			name: "parent is a regular file",
 			path: func(*testing.T) string { return filepath.Join(blocker, "state.db") },
-			want: "create sqlite directory",
+			want: "create the folder of state.db",
 		},
 		{
 			name: "lock path is a directory",
@@ -46,7 +48,7 @@ func TestLazyDBRefusesUnusablePaths(t *testing.T) {
 				}
 				return p
 			},
-			want: "open sqlite lock",
+			want: "open the lock of the database",
 		},
 		{
 			name: "database path is a directory",
@@ -57,7 +59,7 @@ func TestLazyDBRefusesUnusablePaths(t *testing.T) {
 				}
 				return p
 			},
-			want: "ping sqlite",
+			want: "state.db: unable to open database file",
 		},
 	}
 	for _, tt := range tests {
@@ -146,5 +148,54 @@ func TestLazyDBRollsBackWhenMigrationDropsItsOwnHistory(t *testing.T) {
 	var n int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations WHERE version = 1;").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("applied migration 1 count = %d (err %v), want 1", n, err)
+	}
+}
+
+// A file that is no database is kept as it is under another name, by one process alone,
+// and only where somebody hears of it.
+func TestLazyDBKeepsADamagedFile(t *testing.T) {
+	t.Parallel()
+	notes := []sqlite.Migration{{Version: 1, Name: "create_notes", SQL: "CREATE TABLE notes (id INTEGER PRIMARY KEY);"}}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	files := map[string]string{"": "garbage, not a database\n", "-wal": "the last changes", "-shm": "their index"}
+	for part, content := range files {
+		if err := os.WriteFile(dbPath+part, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	silent := sqlite.NewLazy(dbPath, notes)
+	if _, err := silent.DB(t.Context()); !sqlite.IsDamaged(err) {
+		t.Errorf("without anybody to tell the error is %v", err)
+	}
+	if err := silent.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var told []string
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			lazy := sqlite.NewLazy(dbPath, notes)
+			lazy.KeepDamaged(func(kept string) { mu.Lock(); defer mu.Unlock(); told = append(told, kept) })
+			db, err := lazy.DB(t.Context())
+			if err == nil {
+				_, err = db.ExecContext(t.Context(), "INSERT INTO notes DEFAULT VALUES;")
+			}
+			if err = errors.Join(err, lazy.Close()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(told) != 1 {
+		t.Fatalf("the file was moved %d times: %q", len(told), told)
+	}
+	for part, want := range files {
+		if got, err := os.ReadFile(told[0] + part); err != nil || string(got) != want {
+			t.Errorf("%s is %q, %v; want %q", told[0]+part, got, err, want)
+		}
 	}
 }

@@ -484,7 +484,7 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	// killed in it, the team can only be found through the session.
 	asked := append(s.session.History(), llm.Message{Role: llm.RoleUser, Content: prompt})
 	if err := s.active.saveAs(ctx, s.app, s.session, asked); err != nil {
-		s.app.warnOnce("session not saved: " + err.Error())
+		s.app.warnLines(s.app.notSaved(err))
 	}
 	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits) + "\n/swarm board shows the team", AgentPrompt: prompt}, nil
 }

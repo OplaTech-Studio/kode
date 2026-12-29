@@ -332,7 +332,7 @@ func newApp(opts cliOptions) (*app, error) {
 	if strings.TrimSpace(opts.PrintPrompt) != "" {
 		disallowed = append(slices.Clone(disallowed), "ask_user") // nobody is there to answer
 	}
-	return &app{
+	a := &app{
 		saveEvery: cmp.Or(opts.SaveEvery, sessionSaves),
 
 		Config:            cfg,
@@ -365,7 +365,9 @@ func newApp(opts cliOptions) (*app, error) {
 		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, disallowed),
 		background:        opts.Background,
 		fleet:             fleet.Open(ws.HomeDir),
-	}, nil
+	}
+	stateDB.KeepDamaged(a.databaseKept)
+	return a, nil
 }
 
 func allStateMigrations() []sqlite.Migration {
@@ -422,7 +424,17 @@ func (a *app) warnOnce(text string) {
 	if a.activity != nil {
 		// Not cut to oneLine's 120 runes: the notice wraps, and a cut warning
 		// (an agent file's validation error, say) hides what to fix.
-		a.notices.show(a.activity, oneLineMax(text, maxWarningRunes))
+		a.notices.show(a.activity.Warn, oneLineMax(text, maxWarningRunes))
+	}
+}
+
+// warnLines is warnOnce for a text whose lines are to stay.
+func (a *app) warnLines(text string) {
+	if a.Logger != nil {
+		a.Logger.Warn(text)
+	}
+	if a.activity != nil {
+		a.notices.show(a.activity.Warn, text)
 	}
 }
 
@@ -436,7 +448,7 @@ type onceNotices struct {
 	seen map[string]bool
 }
 
-func (n *onceNotices) show(act *ui.Activity, text string) {
+func (n *onceNotices) show(print func(string), text string) {
 	n.mu.Lock()
 	if n.seen[text] {
 		n.mu.Unlock()
@@ -447,7 +459,7 @@ func (n *onceNotices) show(act *ui.Activity, text string) {
 	}
 	n.seen[text] = true
 	n.mu.Unlock()
-	act.Info(text)
+	print(text)
 }
 
 func (a *app) Close() error {

@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -20,7 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	_ "modernc.org/sqlite" // registers pure-Go "sqlite" database/sql driver with FTS5
+	driver "modernc.org/sqlite" // registers pure-Go "sqlite" database/sql driver with FTS5
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // ErrClosed is returned when DB is requested after Close has been called.
@@ -43,7 +46,12 @@ type LazyDB struct {
 	sem        chan struct{}
 	db         atomic.Pointer[sql.DB]
 	closed     atomic.Bool
+	onDamaged  func(kept string)
 }
+
+// LooksDamaged reports whether the file is no database, by its first bytes. It opens
+// nothing else, so it may be asked before the first DB.
+func (l *LazyDB) LooksDamaged() bool { return holdsSomethingElse(l.path) }
 
 // NewLazy constructs a LazyDB without touching the filesystem.
 func NewLazy(path string, migrations []Migration) *LazyDB {
@@ -57,6 +65,12 @@ func NewLazy(path string, migrations []Migration) *LazyDB {
 		sem:        make(chan struct{}, 1),
 	}
 }
+
+// KeepDamaged has a file that is no readable database moved aside, under a name of its
+// own beside it, and a new one begun. told gets that name. Without it, as when nobody
+// would hear of it, such a file is an error. Nothing of it is ever changed or deleted. It
+// is to be called before the first DB.
+func (l *LazyDB) KeepDamaged(told func(kept string)) { l.onDamaged = told }
 
 // DB opens and migrates the SQLite database on first call and returns the shared *sql.DB.
 func (l *LazyDB) DB(ctx context.Context) (*sql.DB, error) {
@@ -81,7 +95,10 @@ func (l *LazyDB) DB(ctx context.Context) (*sql.DB, error) {
 		return existing, nil
 	}
 
-	opened, err := openAndMigrate(ctx, l.path, l.migrations)
+	opened, kept, err := openAndMigrate(ctx, l.path, l.migrations, l.onDamaged != nil)
+	if kept != "" {
+		l.onDamaged(kept)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -102,26 +119,94 @@ func (l *LazyDB) Close() error {
 	return existing.Close()
 }
 
-func openAndMigrate(ctx context.Context, path string, migrations []Migration) (*sql.DB, error) {
+// openAndMigrate opens the file at path. With keepDamaged it moves one that is damaged
+// aside first, and kept is where it is then.
+func openAndMigrate(ctx context.Context, path string, migrations []Migration, keepDamaged bool) (db *sql.DB, kept string, err error) {
 	if strings.TrimSpace(path) == "" {
-		return nil, errors.New("sqlite database path is required")
+		return nil, "", errors.New("sqlite database path is required")
 	}
 	if err := ValidateMigrations(migrations); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create sqlite directory: %w", err)
+		return nil, "", fmt.Errorf("create the folder of %s: %w", filepath.Base(path), err)
 	}
+	// Two processes that find the same damaged file move it once: the second one waits
+	// here and opens the new one.
 	unlock, err := lockFile(ctx, path+".lock")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer unlock()
 
+	if db, err = openFile(ctx, path, migrations); keepDamaged && IsDamaged(err) {
+		if kept, err = moveAside(path); err != nil {
+			return nil, "", err
+		}
+		db, err = openFile(ctx, path, migrations)
+	}
+	return db, kept, err
+}
+
+// errNoDatabase is a file with something else in it. SQLite is not let near one: it would
+// delete the changes that wait beside it.
+var errNoDatabase = errors.New("the file is damaged: it does not begin like a database")
+
+// holdsSomethingElse reports whether the file at path begins like no database. One that is
+// empty, missing or cannot be read is for SQLite to judge.
+func holdsSomethingElse(path string) bool {
+	const magic = "SQLite format 3\x00"
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, len(magic))
+	n, _ := io.ReadFull(f, head)
+	return n > 0 && string(head[:n]) != magic
+}
+
+// IsDamaged reports whether err says that the file is no database, or a broken one.
+func IsDamaged(err error) bool {
+	if errors.Is(err, errNoDatabase) {
+		return true
+	}
+	failure, ok := errors.AsType[*driver.Error](err)
+	if !ok {
+		return false
+	}
+	code := failure.Code() & 0xff // the rest tells the kinds of one failure apart
+	return code == sqlite3.SQLITE_NOTADB || code == sqlite3.SQLITE_CORRUPT
+}
+
+// moveAside renames the database at path and the files that SQLite keeps beside it, which
+// may hold what is not in it yet. They go first: were kode killed in between, a new
+// database would take them for its own.
+func moveAside(path string) (kept string, err error) {
+	name := path + ".damaged-" + time.Now().Format("20060102-150405")
+	kept = name
+	for n := 2; ; n++ { // a rename would replace what was kept before
+		if _, err := os.Lstat(kept); err != nil {
+			break
+		}
+		kept = fmt.Sprintf("%s-%d", name, n)
+	}
+	for _, part := range []string{"-wal", "-shm", ""} {
+		if err := os.Rename(path+part, kept+part); err != nil && (part == "" || !errors.Is(err, fs.ErrNotExist)) {
+			return "", fmt.Errorf("%s is damaged and cannot be moved aside: %w", path, err)
+		}
+	}
+	return kept, nil
+}
+
+func openFile(ctx context.Context, path string, migrations []Migration) (*sql.DB, error) {
+	if holdsSomethingElse(path) {
+		return nil, fmt.Errorf("open %s: %w", path, errNoDatabase)
+	}
 	dsn := buildWALDSN(path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	// Single writer pool prevents intra-process SQLITE_BUSY contention while WAL allows fast reads.
 	db.SetMaxOpenConns(1)
@@ -129,7 +214,7 @@ func openAndMigrate(ctx context.Context, path string, migrations []Migration) (*
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlite %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	if err := runMigrations(ctx, db, migrations); err != nil {
 		_ = db.Close()
@@ -163,7 +248,7 @@ func reclaimFreePages(ctx context.Context, db *sql.DB) {
 func lockFile(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite lock %s: %w", path, err)
+		return nil, fmt.Errorf("open the lock of the database: %w", err)
 	}
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)

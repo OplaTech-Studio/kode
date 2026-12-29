@@ -130,7 +130,7 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	}
 	err := s.save(parentCtx, a, sess)
 	if err != nil {
-		a.warnOnce("session not saved: " + err.Error())
+		a.warnLines(a.notSaved(err))
 	}
 	if err == nil {
 		a.currentRemoteSync().WorkChanged(remotesync.DuringTurn)
@@ -362,6 +362,9 @@ func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) 
 	r.keepsMode, r.keepsModel = opts.PermissionMode == "", strings.TrimSpace(opts.ModelOverride) == ""
 	_, err := r.Resume(ctx, opts.ResumeSession)
 	r.keepsMode, r.keepsModel = false, false
+	if errors.Is(err, memory.ErrSessionNotFound) {
+		return fmt.Errorf("%w; kode without --resume or --continue starts a new one", err)
+	}
 	return err
 }
 
