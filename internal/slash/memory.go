@@ -655,7 +655,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		return "connected to memory-zone at " + ui.TermSafe(redactURL(cur.URL)), nil
 	}
 	envName := remoteAPIKeyEnv(cur)
-	zone := zoneAnswer{url: strings.TrimSpace(rawURL)}
+	zone := zoneAnswer{url: config.CompleteURL(rawURL)}
 	if r.canAsk() {
 		var ok bool
 		var err error

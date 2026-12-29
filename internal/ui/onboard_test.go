@@ -280,7 +280,7 @@ func TestRunOnboardingTypedURLFollowsTheURLRule(t *testing.T) {
 			// The rejected text is offered again as the default.
 			w.send(t, "Base URL ["+tc.typed+"]", "\r")
 			waitForCount(t, w.out, tc.wantErr, 2)
-			w.send(t, "Base URL", "\x15https://llm.corp.example/v1\r")
+			w.send(t, "Base URL", "\x15llm.corp.example/v1\r") // completed
 			w.send(t, "API key", "sk-corp-1\r")
 			w.send(t, "Main model", "corp\r")
 			w.send(t, "Memory Zone URL", "\r")

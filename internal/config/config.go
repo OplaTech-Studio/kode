@@ -1420,6 +1420,20 @@ func CheckBaseURL(raw string) error {
 	return nil
 }
 
+// CompleteURL is the URL that somebody meant who typed raw: an address without a scheme,
+// such as localhost:11434/v1, is on this machine by http or elsewhere by https.
+func CompleteURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	host, _, _ := strings.Cut(raw, "/")
+	switch {
+	case strings.Contains(raw, "://") || !strings.ContainsAny(host, ".:") && host != "localhost":
+		return raw
+	case IsLoopbackURL("http://" + raw):
+		return "http://" + raw
+	}
+	return "https://" + raw
+}
+
 // IsLoopbackURL reports whether raw points at this machine (localhost or a
 // loopback IP), where a missing API key or plain HTTP exposes nothing.
 func IsLoopbackURL(raw string) bool {

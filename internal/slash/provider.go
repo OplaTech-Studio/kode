@@ -443,6 +443,7 @@ func (r *Router) askBaseURL(ctx context.Context, label, def string) (string, boo
 			prompt = label + " (required)"
 			continue
 		}
+		v = config.CompleteURL(v)
 		if err := config.CheckBaseURL(v); err != nil {
 			prompt = label + " (" + ui.TermSafe(err.Error()) + ")"
 			def = v

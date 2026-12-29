@@ -432,6 +432,7 @@ func (p *Prompter) pickSetupProvider(ctx context.Context, current config.Provide
 		if baseURL, ok, err = p.readWithDefault(ctx, "Base URL", baseURL); err != nil || !ok {
 			return custom, config.ProviderConfig{}, false, err
 		}
+		baseURL = config.CompleteURL(baseURL)
 		if err := validateOnboardingURL(baseURL); err != nil {
 			p.setupLine(p.styles.DiffDel, err.Error())
 			continue
@@ -692,6 +693,7 @@ func (p *Prompter) readOnboardingRemoteURL(
 		if existingURL != "" && (strings.EqualFold(val, "off") || strings.EqualFold(val, "local")) {
 			return "", false, true, true, nil
 		}
+		val = config.CompleteURL(val)
 		if valErr := validateOnboardingURL(val); valErr != nil {
 			p.setupLine(p.styles.DiffDel, valErr.Error())
 			continue
