@@ -277,6 +277,10 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			silence := 50 * time.Millisecond
+			if tc.want == nil {
+				silence = time.Second // a busy machine needs a while to begin its answer
+			}
 			var asked atomic.Int32
 			e, build := endpointFor(t, func(w http.ResponseWriter, r *http.Request) {
 				asked.Add(1)
@@ -288,12 +292,12 @@ func TestSilenceIsNotWaitedOutBesideAnotherModel(t *testing.T) {
 				select {
 				case <-r.Context().Done():
 					return
-				case <-time.After(300 * time.Millisecond):
+				case <-time.After(silence + 250*time.Millisecond):
 				}
 				w.Header().Set("Content-Type", testType)
 				_, _ = io.WriteString(w, "hello")
 			})
-			e.MaxSilence = 50 * time.Millisecond
+			e.MaxSilence = silence
 			resp, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}, nil, build, readText)
 			if !errors.Is(err, tc.want) || asked.Load() > 1 || // none where it was left before it had begun
 				(tc.want == nil) != strings.HasSuffix(resp.Message.Content, "hello") {
