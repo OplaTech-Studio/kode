@@ -474,8 +474,9 @@ func FormatError(msg string) string {
 // httpRequestErrRE matches Go's *url.Error text: `Post "https://host/path": cause`.
 var httpRequestErrRE = regexp.MustCompile(`\b(?:Get|Post|Put|Patch|Delete|Head) "([^"]+)": (.+)$`)
 
-// dialErrRE matches the cause alone: "dial tcp host:443: connect: cause".
-var dialErrRE = regexp.MustCompile(`^dial tcp(?:: lookup)? (\S+?):? (.+)$`)
+// dialErrRE matches the cause alone: "dial tcp host:443: connect: cause", or
+// "lookup host: cause".
+var dialErrRE = regexp.MustCompile(`^(?:dial tcp(?:: lookup)?|lookup) (\S+?):? (.+)$`)
 
 // netFailures are the causes of a request that never reached a server.
 var netFailures = []string{
@@ -663,7 +664,6 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	return b.String()
 }
 
-// toolResultIndent starts a tool's result row; toolResultPad lines further
 // maxReasonRunes is how much of why a call failed the user is shown.
 const maxReasonRunes = 240
 
@@ -681,6 +681,7 @@ func FailureReason(content string) string {
 	return cut + "…"
 }
 
+// toolResultIndent starts a tool's result row; toolResultPad lines further
 // rows up under its text, toolResultCols columns in.
 const (
 	toolResultIndent = "  ⎿  "

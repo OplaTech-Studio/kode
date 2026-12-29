@@ -169,7 +169,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		log.Warn("web_fetch failed", zap.String("url", safeInputURL), zap.String("error", safeErr))
 		return CallOutput{
 			Content: "web_fetch failed: " + safeErr,
-			Summary: "fetch failed",
+			Summary: ui.FormatError(safeErr),
 			IsError: true,
 		}, nil
 	}

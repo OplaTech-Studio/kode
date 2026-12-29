@@ -673,7 +673,7 @@ func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool,
 			return nil, 0, false, nil
 		}
 		return nil, 0, false, &CallOutput{
-			Content: fmt.Sprintf("open %s: %v", relPath, err),
+			Content: fmt.Sprintf("open %s: %s", relPath, cannotRead(err)),
 			IsError: true,
 		}
 	}

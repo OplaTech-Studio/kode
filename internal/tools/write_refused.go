@@ -8,6 +8,17 @@ import (
 	"syscall"
 )
 
+// cannotRead says why a file could not be opened, without the name of a system call.
+func cannotRead(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "there is no such file"
+	case errors.Is(err, fs.ErrPermission):
+		return "its permissions forbid to read it; chmod u+r opens it"
+	}
+	return err.Error()
+}
+
 // writeProtected refuses a file without any write permission. Replacing it would work, as
 // that takes only its directory, and the user who has closed the file would never know.
 func writeProtected(relPath string, mode fs.FileMode) *CallOutput {

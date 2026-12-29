@@ -440,7 +440,7 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 	f, err := target.root.OpenFile(target.relInRoot, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: %v", displayPath, err),
+			Content: fmt.Sprintf("read_file %s: %s", displayPath, cannotRead(err)),
 			IsError: true,
 		}
 	}

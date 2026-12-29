@@ -173,7 +173,7 @@ func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		log.Warn("web_search failed", zap.String("provider", searchCfg.Provider), zap.String("error", safeErr))
 		return CallOutput{
 			Content: "web_search failed: " + safeErr,
-			Summary: "search failed",
+			Summary: ui.FormatError(safeErr),
 			IsError: true,
 		}, nil
 	}

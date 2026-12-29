@@ -381,10 +381,7 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 		if errors.Is(err, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
 			return mentionContent{unknown: true}, ""
 		}
-		if errors.Is(err, fs.ErrPermission) {
-			return c, "its permissions forbid to read it; chmod u+r opens it"
-		}
-		return c, err.Error()
+		return c, cannotRead(err)
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()

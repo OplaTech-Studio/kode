@@ -95,6 +95,7 @@ func TestFormatErrorRewritesOnlyTransportFailures(t *testing.T) {
 			`llm: Post "https://user:secret@api.example.invalid/v1/chat/completions": dial tcp: lookup api.example.invalid: no such host`,
 			"cannot reach api.example.invalid (no such host)",
 		},
+		{"lookup no-such-site.example: no such host", "cannot reach no-such-site.example (no such host)"},
 		{"unexpected EOF", "the connection broke before the answer was complete"},
 		{`Post "http://h/v1": unexpected EOF`, "the connection broke before the answer was complete"},
 		{"read stream: unexpected EOF", "the connection broke before the answer was complete"},
