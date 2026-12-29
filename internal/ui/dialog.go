@@ -160,7 +160,11 @@ func (d *approvalDialog) page(body []string, termRows, taken, inner int, st *dia
 	}
 	from := min(st.from, len(body)-(limit-1))
 	next = from + limit - 1
-	return append(body[from:next:next], styles.Dim(pageMark(from, next, len(body), inner))), next % len(body)
+	mark := pageMark(from, next, len(body), inner)
+	if st.typing { // v is a letter of the note
+		mark, _, _ = strings.Cut(mark, " (v ")
+	}
+	return append(body[from:next:next], styles.Dim(mark)), next % len(body)
 }
 
 // pageMark says that rows from to next of all are shown, and what v shows.

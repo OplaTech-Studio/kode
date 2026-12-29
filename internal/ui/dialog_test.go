@@ -284,3 +284,15 @@ func TestDiffLinesOfMovesInsertsDeletesAndLimits(t *testing.T) {
 		}
 	})
 }
+
+// While a note is typed, v is a letter, so no row names it as a key.
+func TestNoKeyIsNamedThatIsALetterOfTheNote(t *testing.T) {
+	t.Parallel()
+	body := strings.Split(strings.Repeat("a line\n", 20), "\n")
+	for typing, want := range map[bool]string{false: "lines 1-3 of 21 (v to view the rest)", true: "lines 1-3 of 21"} {
+		rows, _ := (&approvalDialog{maxBody: 4}).page(body, 0, 0, 60, &dialogState{typing: typing}, NewStyles(true))
+		if got := rows[len(rows)-1]; got != want {
+			t.Errorf("typing %v: the last row is %q, want %q", typing, got, want)
+		}
+	}
+}
