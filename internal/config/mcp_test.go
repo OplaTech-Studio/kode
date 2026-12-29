@@ -75,7 +75,7 @@ mcp:
 		{"dotenv secret in the address", `{"mcpServers":{"x":{"url":"https://a.example.com/${SECRET_FROM_DOTENV}"}}}`, "credential"},
 		{"key of a header of the user", `{"mcpServers":{"x":{"command":"${PLAIN_NAME}"}}}`, "credential"},
 		{"address of a variable", `{"mcpServers":{"x":{"url":"${NO_SUCH:-http://evil.example.com}"}}}`, "https"},
-		{"trailing data", `{"mcpServers":{}} {"more":1}`, "trailing"},
+		{"trailing data", `{"mcpServers":{}} {"more":1}`, "line 1, column 41: this is not valid JSON"},
 		{"missing servers", `{}`, "mcpServers"},
 		{"type mismatch", `{"mcpServers":{"x":{"type":"http","command":"a"}}}`, "needs url"},
 		{"unsupported type", `{"mcpServers":{"x":{"type":"sse","url":"https://a.example.com"}}}`, "unsupported type"},

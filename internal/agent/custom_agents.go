@@ -306,11 +306,12 @@ func splitStrictAgentMarkdown(raw string) (customAgentFrontmatter, string, error
 	if strings.TrimSpace(yamlBlock) == "" {
 		return customAgentFrontmatter{}, "", errors.New("empty YAML frontmatter; description is required")
 	}
+	yamlBlock = config.PadHeader(raw, yamlBlock)
 	var fm customAgentFrontmatter
 	dec := yaml.NewDecoder(strings.NewReader(yamlBlock))
 	dec.KnownFields(true)
 	if err := dec.Decode(&fm); err != nil {
-		return customAgentFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
+		return customAgentFrontmatter{}, "", config.HeaderError(yamlBlock, err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {

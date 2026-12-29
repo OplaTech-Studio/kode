@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"reflect"
 	"slices"
@@ -59,6 +58,27 @@ type mcpJSONWireDoc struct {
 	MCPServers map[string]json.RawMessage `json:"mcpServers"`
 }
 
+const mcpJSONShape = ` · it should look like {"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}`
+
+// plainJSONError tells where raw stops being JSON, or which part of it is of another
+// kind. It does not repeat the line, which may hold a key.
+func plainJSONError(raw []byte, err error) string {
+	upTo := func(at int64) []byte { return raw[:max(0, min(at-1, int64(len(raw))))] }
+	line := func(before []byte) int { return 1 + bytes.Count(before, []byte("\n")) }
+	if misfit, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		return fmt.Sprintf("line %d: a group {...} belongs here", line(upTo(misfit.Offset)))
+	}
+	broken, ok := errors.AsType[*json.SyntaxError](err)
+	if !ok {
+		return err.Error()
+	}
+	before := upTo(broken.Offset)
+	if strings.HasSuffix(err.Error(), "end of JSON input") {
+		return "it ends too early: a bracket or a quote is not closed"
+	}
+	return fmt.Sprintf("line %d, column %d: this is not valid JSON", line(before), len(before)-bytes.LastIndexByte(before, '\n'))
+}
+
 // ParseAndResolveProjectMCPJSON decodes and validates a repository's .mcp.json
 // (<= 1 MiB) and looks up what its servers take from the environment. Other
 // clients write fields that kode does not know, so those are ignored, and a
@@ -72,16 +92,11 @@ func ParseAndResolveProjectMCPJSON(raw []byte, cfg Config) (servers map[string]M
 		return nil, nil, errors.New(".mcp.json is empty")
 	}
 	var doc mcpJSONWireDoc
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	if err := dec.Decode(&doc); err != nil {
-		return nil, nil, fmt.Errorf("decode .mcp.json: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, nil, errors.New("decode .mcp.json: unexpected trailing JSON tokens")
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, errors.New(plainJSONError(raw, err) + mcpJSONShape)
 	}
 	if doc.MCPServers == nil {
-		return nil, nil, errors.New("decode .mcp.json: missing \"mcpServers\" object")
+		return nil, nil, errors.New("it has no \"mcpServers\"" + mcpJSONShape)
 	}
 
 	ignored := unknownMembers(trimmed, reflect.TypeFor[mcpJSONWireDoc]())

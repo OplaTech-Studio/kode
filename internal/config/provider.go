@@ -257,7 +257,7 @@ func (p ProviderConfig) defaultBaseURL() string {
 // validate checks a provider; field is its place in the config.
 func (p ProviderConfig) validate(field string) []error {
 	if !slices.Contains(Protocols, p.Protocol) {
-		return []error{fmt.Errorf("%s.protocol %q must be one of %v", field, p.Protocol, Protocols)}
+		return []error{wrongChoice(field+".protocol", p.Protocol, Protocols)}
 	}
 	errs := p.validateProtocolSettings(field)
 	if strings.TrimSpace(p.BaseURL) == "" {
@@ -267,10 +267,10 @@ func (p ProviderConfig) validate(field string) []error {
 		errs = append(errs, fmt.Errorf("%s.base_url: %w", field, err))
 	}
 	if !slices.Contains(validCacheModes, p.CacheMode) {
-		errs = append(errs, fmt.Errorf("%s.cache_mode %q must be one of %v", field, p.CacheMode, validCacheModes))
+		errs = append(errs, wrongChoice(field+".cache_mode", p.CacheMode, validCacheModes))
 	}
 	if !slices.Contains(validSendReasoning, p.SendReasoning) {
-		errs = append(errs, fmt.Errorf("%s.send_reasoning %q must be one of %v", field, p.SendReasoning, validSendReasoning))
+		errs = append(errs, wrongChoice(field+".send_reasoning", p.SendReasoning, validSendReasoning))
 	}
 	if p.Timeout <= 0 {
 		errs = append(errs, fmt.Errorf("%s.timeout must be > 0", field))

@@ -85,9 +85,9 @@ func TestToolPacksRejectsUnknownNames(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, global, project, want string }{
-		{"a typo in the user's config", "tools:\n  packs: [brwser]\n", "", `tools.packs[0] "brwser"`},
-		{"mcp is not a pack to turn on", "tools:\n  packs: [mcp]\n", "", `tools.packs[0] "mcp"`},
-		{"core cannot be deferred", "tools:\n  deferred: [core]\n", "", `tools.deferred[0] "core"`},
+		{"a typo in the user's config", "tools:\n  packs: [brwser]\n", "", `tools.packs[0] is "brwser"`},
+		{"mcp is not a pack to turn on", "tools:\n  packs: [mcp]\n", "", `tools.packs[0] is "mcp"`},
+		{"core cannot be deferred", "tools:\n  deferred: [core]\n", "", `tools.deferred[0] is "core"`},
 		{"a project cannot defer", "", "tools:\n  deferred: [mcp]\n", "tools.packs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

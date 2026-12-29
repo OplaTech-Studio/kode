@@ -771,8 +771,9 @@ func parseSkillMarkdown(raw string) (skillFrontmatter, string, error) {
 		return skillFrontmatter{}, "", err
 	}
 	var fm skillFrontmatter
+	block = config.PadHeader(raw, block)
 	if err := yaml.Unmarshal([]byte(block), &fm); err != nil {
-		return skillFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
+		return skillFrontmatter{}, "", config.HeaderError(block, err)
 	}
 	return fm, strings.TrimSpace(body), nil
 }

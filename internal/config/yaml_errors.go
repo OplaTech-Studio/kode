@@ -21,7 +21,27 @@ var (
 // configError tells what is wrong with the configuration raw in the words of the file and
 // not in those of its decoder: the line, the setting and what belongs there.
 func configError(path string, raw []byte, err error) error {
-	var said []string
+	return fmt.Errorf("%s cannot be used:\n  %s", path, strings.Join(plainYAMLErrors(raw, err), "\n  "))
+}
+
+// wrongChoice is the error of a setting that takes only some words.
+func wrongChoice(name, value string, choices []string) error {
+	last := len(choices) - 1
+	return fmt.Errorf("%s is %q, and should be %s or %s", name, value, strings.Join(choices[:last], ", "), choices[last])
+}
+
+// PadHeader is header, the YAML at the top of text, with a blank line for each line of
+// text before it, so that its decoder counts the lines as the file does.
+func PadHeader(text, header string) string {
+	return strings.Repeat("\n", strings.Count(text[:max(0, strings.Index(text, header))], "\n")) + header
+}
+
+// HeaderError is configError for such a header.
+func HeaderError(padded string, err error) error {
+	return errors.New("frontmatter: " + strings.Join(plainYAMLErrors([]byte(padded), err), "; "))
+}
+
+func plainYAMLErrors(raw []byte, err error) (said []string) {
 	var misfits *yaml.TypeError
 	if errors.As(err, &misfits) {
 		var doc yaml.Node
@@ -32,7 +52,7 @@ func configError(path string, raw []byte, err error) error {
 	} else {
 		said = append(said, plainSyntax(raw, err.Error()))
 	}
-	return fmt.Errorf("%s cannot be used:\n  %s", path, strings.Join(said, "\n  "))
+	return said
 }
 
 // setting is a value of a configuration file and where it stands.

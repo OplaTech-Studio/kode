@@ -53,12 +53,12 @@ func (t ToolsConfig) validate() []error {
 	var errs []error
 	for i, p := range t.Packs {
 		if !slices.Contains(offeredPacks, p) {
-			errs = append(errs, fmt.Errorf("tools.packs[%d] %q must be one of %v", i, p, offeredPacks))
+			errs = append(errs, wrongChoice(fmt.Sprintf("tools.packs[%d]", i), p, offeredPacks))
 		}
 	}
 	for i, p := range t.Deferred {
 		if !slices.Contains(deferrablePacks, p) {
-			errs = append(errs, fmt.Errorf("tools.deferred[%d] %q must be one of %v", i, p, deferrablePacks))
+			errs = append(errs, wrongChoice(fmt.Sprintf("tools.deferred[%d]", i), p, deferrablePacks))
 		}
 	}
 	return errs

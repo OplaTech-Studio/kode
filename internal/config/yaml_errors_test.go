@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Whoever breaks the configuration reads the line, the setting and what belongs there, and
@@ -43,5 +46,44 @@ func TestABrokenConfigurationIsExplained(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestABrokenHeaderNamesTheLineOfTheFile(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"---\nname: [broken\ndescription: d\n---\nBody\n": "frontmatter: line 2: this is not YAML any more",
+		"\n---\nname: a\nread_only: maybe\n---\nBody\n":   `frontmatter: line 4: read_only is "maybe", and should be true or false`,
+		"---\nname: a\n\tdescription: d\n---\nBody\n":     "frontmatter: line 3: a tab stands before the text",
+	} {
+		header, _, err := textutil.CutFrontmatter(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header = config.PadHeader(text, header)
+		var fields struct {
+			ReadOnly bool `yaml:"read_only"`
+		}
+		if err = yaml.Unmarshal([]byte(header), &fields); err == nil {
+			t.Fatalf("%q can be read", text)
+		}
+		if err = config.HeaderError(header, err); !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%q: %v, want %s", text, err, want)
+		}
+	}
+}
+
+func TestABrokenMCPFileNamesTheLine(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"{ this is not json\n":                 "line 1, column 3: this is not valid JSON · it should look like {",
+		"{\n \"mcpServers\": {\n  \"a\": {}\n": "it ends too early: a bracket or a quote is not closed · ",
+		"{\"mcpServers\":\n []}":               "line 2: a group {...} belongs here",
+		"{}":                                   "it has no \"mcpServers\" · it should look like {",
+		"{\"mcpServers\": {}} and more":        "line 1, column 20: this is not valid JSON",
+	} {
+		if _, _, err := config.ParseAndResolveProjectMCPJSON([]byte(text), config.Config{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %s", text, err, want)
+		}
 	}
 }

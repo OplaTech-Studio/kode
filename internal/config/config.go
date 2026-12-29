@@ -1080,7 +1080,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.Agents.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
-		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))
+		errs = append(errs, wrongChoice("permissions.default_mode", c.Permissions.DefaultMode, validPermissionModes))
 	}
 	for i, d := range c.Permissions.AllowDomains {
 		if _, err := NormalizeDomain(d); err != nil {
@@ -1367,7 +1367,7 @@ func ReadRegularFileMax(path string, maxBytes int) ([]byte, error) {
 
 func (r RemoteConfig) validate() []error {
 	if !slices.Contains(validRemoteModes, r.Mode) {
-		return []error{fmt.Errorf("remote.mode %q must be one of %v", r.Mode, validRemoteModes)}
+		return []error{fmt.Errorf("%w (/memory connect sets it up)", wrongChoice("remote.mode", r.Mode, validRemoteModes))}
 	}
 	if r.Share != "" && r.Share != ShareAll {
 		return []error{fmt.Errorf("remote.share %q must be %s, or left out", r.Share, ShareAll)}
@@ -1400,7 +1400,7 @@ func (w WebSearchConfig) validate() []error {
 		return nil
 	}
 	if !slices.Contains(validWebSearchProviders, prov) {
-		return []error{fmt.Errorf("web.search.provider %q must be one of %v", w.Provider, validWebSearchProviders)}
+		return []error{wrongChoice("web.search.provider", w.Provider, validWebSearchProviders)}
 	}
 	if rawURL == "" {
 		return []error{fmt.Errorf("web.search.url is required when web.search.provider is %q", prov)}
