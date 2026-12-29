@@ -246,7 +246,11 @@ func (l *pickList) press(ev inputEvent) (key rune, chosen bool) {
 		return 0, len(l.view) > 0
 	case keyText:
 		return l.typed(ev.text)
-	case keyPaste:
+	case keyPaste: // it is for the filter, never for the keys of a row
+		if !l.filtering && len(l.reserved) > 0 {
+			ev.text = strings.TrimPrefix(ev.text, "/")
+			l.filtering = true
+		}
 		l.edit(ev)
 	case keyBackspace, keyCtrlU, keyCtrlW:
 		l.edit(ev)

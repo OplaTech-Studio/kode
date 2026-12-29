@@ -34,3 +34,15 @@ func TestAListKeepsItsHeightAndItsWayOut(t *testing.T) {
 		}
 	}
 }
+
+// A paste goes into the filter also where letters are keys of a row, and the "/" that
+// opens the filter is no part of it.
+func TestAPasteIntoAListWithKeysOfItsOwnFilters(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]int{"/": 2, "/beta": 1, "d": 0} {
+		l := newPickList([]PickItem{{Label: "beta", Keys: []PickKey{{Key: 'd', Label: "remove"}}}, {Label: "one"}})
+		if _, chosen := l.press(inputEvent{kind: keyPaste, text: text}); chosen || !l.filtering || len(l.view) != want {
+			t.Errorf("%q: chosen %v, filtering %v, %d rows, want %d", text, chosen, l.filtering, len(l.view), want)
+		}
+	}
+}
