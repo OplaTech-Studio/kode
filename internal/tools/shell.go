@@ -544,6 +544,13 @@ var nestedSandbox = regexp.MustCompile(`sandbox_apply: Operation not permitted`)
 const nestedSandboxNote = "[Your commands run in a sandbox already, so this program cannot start its own: " +
 	"swift build, run and test take --disable-sandbox.]"
 
+// noTerminal matches what programs print that find no pseudo-terminal: the sandbox has none.
+var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
+
+const noTerminalNote = "[Your commands have no pseudo-terminal, so a program that draws in one, such as an editor or a notebook, cannot be tried from here, " +
+	"with script, expect, pty or tmux either. Look for no other way: check what works without one, such as the files and the kernel, " +
+	"then tell the user the command that opens it, and that you have not seen it open.]"
+
 // notAllowed is what a command prints that may not create a file. On some Linux
 // systems none may in the root of the project, see sandbox.Status.Gap.
 var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
@@ -555,6 +562,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 	case policy == nil:
 	case nestedSandbox.MatchString(out.Content):
 		out.Content += "\n" + nestedSandboxNote
+	case noTerminal.MatchString(out.Content):
+		out.Content += "\n" + noTerminalNote
 	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
 		out.Content += "\n" + moduleHomeNote
 	case gitRefused.MatchString(out.Content):
