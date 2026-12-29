@@ -298,6 +298,55 @@ func TestNoCurveIsLeftOut(t *testing.T) {
 	}
 }
 
+// A line that is no function of x is drawn as what it is.
+func TestCirclesAreRound(t *testing.T) {
+	far := func(p planePoint) float64 { return math.Hypot(p.x, p.y) }
+	for src, want := range map[string]float64{ // how far each point is from the middle
+		"x = -5..5\nx^2 + y^2 = 9":                             3,
+		"x = -5..5\ny = -5..5\nx² + y² = r^2\nr = 3":           0,
+		"t = 0..2pi\nx = r*cos(t)\ny = r*sin(t)\nr = 2":        2,
+		"type: line\nt = 0..2*pi, x = 2cos(t), y = 2sin(t)":    2,
+		"x = 0.1..0.9\ny=1: -log(x)\ny=0: -log(1-x)":           -1,
+		"x = -2..2\ny^2 = 1 - x^2\nline = x":                   1,
+		"type: scatter\nx = -2..2\nx^2 + y^2 = 1\nA: 0.5, 0.5": 1,
+	} {
+		c, err := parseChart(strings.Split(src, "\n"))
+		if want < 0 && err == nil && len(c.loops) == 0 && len(c.values) == 2 {
+			continue // the names of two lines
+		}
+		if want == 0 {
+			if err == nil {
+				t.Errorf("%s was drawn", src)
+			}
+			continue
+		}
+		if err != nil || len(c.loops) != 1 || len(c.loops[0].legs) < 100 {
+			t.Errorf("%s: %v, %d loops", src, err, len(c.loops))
+			continue
+		}
+		for _, leg := range c.loops[0].legs {
+			if math.Abs(far(leg[0])-want) > 0.01 {
+				t.Fatalf("%s goes through %v", src, leg[0])
+			}
+		}
+		if across := (c.xs[1] - c.xs[0]) / (c.hi - c.lo); math.Abs(across-float64(planeCols*chartCellW)/float64(planeRows*chartCellH)) > 0.2 && c.xs[1] > want+3 {
+			t.Errorf("%s is not round: %v by %v", src, c.xs[1]-c.xs[0], c.hi-c.lo)
+		}
+	}
+	for _, src := range []string{"x = -5..5\nx^2 + y^2 = -1", "x = -2..2\nmax(x, y) + foo(x) = 1", "t = 0..1\nx = t\ny = t^2\nw = t^3"} {
+		if _, err := parseChart(strings.Split(src, "\n")); err == nil {
+			t.Errorf("%s was drawn", src)
+		}
+	}
+	c, err := parseChart([]string{"x = -4..4", "2xy = 4"})
+	if err != nil || len(c.loops) != 1 || math.Abs(c.loops[0].legs[0][0].x*c.loops[0].legs[0][0].y-2) > 0.01 {
+		t.Errorf("2xy = 4: %v, %+v", err, c)
+	}
+	if got := showChart(t, "x = -2..2\n|x| + |y| = 1", true, 90); !strings.Contains(got, "█ |x| + |y| = 1") || !strings.Contains(got, "⠁") {
+		t.Errorf("the square on its corner is missing:\n%s", got)
+	}
+}
+
 func TestNoCurveIsPressedFlat(t *testing.T) {
 	for src, want := range map[string][2]float64{
 		"x = -6.28..6.28\nsin = sin(x)\nT5 = x - x^3/3! + x^5/5!": {5, 8},

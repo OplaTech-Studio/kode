@@ -71,17 +71,23 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 		return errChart
 	}
 	xGiven, yGiven := len(ranges) > 0, len(ranges) == 2
+	defs, err := c.loopsOf(ranges, defs)
+	if err != nil {
+		return err
+	}
 	isMap := yGiven && len(defs) > 0 && defs[len(defs)-1].name == "z"
 	lo, hi := vec3{x: math.Inf(1), y: math.Inf(1)}, vec3{x: math.Inf(-1), y: math.Inf(-1)}
 	reach := func(x, y float64) {
 		lo.x, hi.x, lo.y, hi.y = min(lo.x, x), max(hi.x, x), min(lo.y, y), max(hi.y, y)
 	}
-	for _, p := range c.points {
+	for _, p := range c.ends() {
 		reach(p.x, p.y)
 	}
-	for _, a := range c.arrows {
-		reach(a.from.x, a.from.y)
-		reach(a.to.x, a.to.y)
+	if len(c.loops) > 0 && ranges[0].name != "x" { // a parameter is no axis
+		ranges = nil
+	}
+	if math.IsInf(lo.x, 1) && len(c.loops) > 0 {
+		return errChart // no point of the plane fits the equation
 	}
 	if len(ranges) == 0 {
 		by := (hi.x - lo.x) / 20 // so that no point lies on the edge
@@ -99,7 +105,7 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	case isMap:
 		c.mapOf(x, ranges[1], defs)
 		return nil
-	case marks+len(defs) == 0:
+	case marks+len(defs)+len(c.loops) == 0:
 		return errChart
 	case yGiven:
 		defer func() { c.lo, c.hi = ranges[1].from, ranges[1].to }() // as the author wants it
@@ -109,10 +115,10 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	}
 	// A line may leave the field of the points, but does not press them flat.
 	low, high := math.Inf(-1), math.Inf(1)
-	if marks > 0 {
+	if marks+len(c.loops) > 0 {
 		low, high = lo.y-(hi.y-lo.y)/3, hi.y+(hi.y-lo.y)/3
 	}
-	if marks == 0 {
+	if marks+len(c.loops) == 0 {
 		low, high = c.together()
 	}
 	for _, line := range c.values {
@@ -124,8 +130,8 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	}
 	by := (hi.y - lo.y) / 12
 	c.lo, c.hi = widen(lo.y-by, hi.y+by)
-	if len(c.arrows) > 0 {
-		c.evenScale(xGiven, yGiven, float64(planeCols*chartCellW)/float64(planeRows*chartCellH))
+	if len(c.arrows)+len(c.loops) > 0 {
+		c.evenScale(xGiven && (yGiven || len(c.loops) == 0), yGiven, float64(planeCols*chartCellW)/float64(planeRows*chartCellH))
 	}
 	return nil
 }
@@ -262,6 +268,7 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 			}
 		}
 	}
+	c.drawLoops(p, float64(w), float64(h))
 	names := c.groups()
 	for i := range c.points {
 		if at := c.placed(c.points[i], float64(w), float64(h)); c.joined && i > 0 {
@@ -289,7 +296,8 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 
 // The colors go to the groups of points first, then to the lines, then to the arrows.
 func (c *chart) lineColor() int  { return len(c.groups()) }
-func (c *chart) arrowColor() int { return c.lineColor() + len(c.values) }
+func (c *chart) loopColor() int  { return c.lineColor() + len(c.values) }
+func (c *chart) arrowColor() int { return c.loopColor() + len(c.loops) }
 
 // paintField colors each place by its height and draws lines of equal height.
 func (c *chart) paintField(img *image.RGBA, cols, rows int) {

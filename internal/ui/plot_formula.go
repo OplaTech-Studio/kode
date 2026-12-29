@@ -271,6 +271,12 @@ func (p *formulaParser) atom() (formula, error) {
 			err = errFormula
 		}
 		return f, err
+	case p.take('|'):
+		f, err := p.choice()
+		if err == nil && !p.take('|') {
+			err = errFormula
+		}
+		return func(env map[string]float64) float64 { return math.Abs(f(env)) }, err
 	case unicode.IsDigit(r) || r == '.':
 		return p.number()
 	case p.take('√'):

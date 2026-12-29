@@ -233,6 +233,23 @@ func TestADragTurnsAPlot(t *testing.T) {
 	}
 }
 
+// A block may hold several shapes, and a way in one line.
+func TestShapesOfTheirOwnParameters(t *testing.T) {
+	p, err := parsePlot(strings.Split("t = 0..18.85\nx = 2*cos(t)\ny = 2*sin(t)\nz = 0.3*t\n\nu = 0..6.283\nv = 0..3.1416\nx = sin(v)*cos(u)\ny = sin(v)*sin(u)\nz = cos(v)", "\n"))
+	if err != nil || len(p.curves) != 1 || len(p.grids) != 1 {
+		t.Fatalf("a spiral and a ball: %v, %+v", err, p)
+	}
+	for _, src := range []string{"t = 0..6\nr(t) = (cos(t), sin(t), t)", "u = 0..5, v = 0..10\nu*sin(v), u*cos(v), 0.3*(v + u)"} {
+		if p, err := parsePlot(strings.Split(src, "\n")); err != nil || len(p.curves)+len(p.grids) != 1 {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+	p, err = parsePlot([]string{"x = -2..2", "y = -2..2", "z = x^2 - y^2", "path", "-2, -2 -> -0.5, -1.8 → 0.8, -1.4", "1, 1"})
+	if err != nil || len(p.paths) != 1 || len(p.paths[0]) != 4 || math.Abs(p.paths[0][2].z+1.32) > 1e-9 {
+		t.Fatalf("a way in one line: %v, %+v", err, p)
+	}
+}
+
 func TestPathLiesOnTheSurface(t *testing.T) {
 	p, err := parsePlot(strings.Split("x = -3..3\ny = -3..3\nz = x^2 + 3y^2\n1, 1, 9\npath\n2, 1\n1, 0\n0 0", "\n"))
 	if err != nil {

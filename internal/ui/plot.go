@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"math"
@@ -76,6 +77,39 @@ func parsePlot(lines []string) (*plot, error) {
 	if len(lines) > maxPlotLines {
 		return nil, errPlot
 	}
+	p, err := parseShape(lines)
+	if err != nil {
+		return parseShapes(lines)
+	}
+	return p, nil
+}
+
+// parseShapes reads the shapes of a block that a blank line keeps apart, such as a curve
+// and a ball, each with parameters of its own.
+func parseShapes(lines []string) (*plot, error) {
+	all := &plot{size: vec3{1, 1, 1}}
+	parts := 0
+	for part := range strings.SplitSeq(strings.Join(lines, "\n"), "\n\n") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		p, err := parseShape(strings.Split(part, "\n"))
+		if err != nil {
+			return nil, err
+		}
+		parts++
+		all.title = cmp.Or(all.title, p.title)
+		all.formulas = append(all.formulas, p.formulas...)
+		all.grids, all.curves, all.paths = append(all.grids, p.grids...), append(all.curves, p.curves...), append(all.paths, p.paths...)
+		all.points, all.of, all.arrows = append(all.points, p.points...), append(all.of, p.of...), append(all.arrows, p.arrows...)
+	}
+	if parts < 2 {
+		return nil, errPlot
+	}
+	return all, all.fit()
+}
+
+func parseShape(lines []string) (*plot, error) {
 	p := &plot{size: vec3{1, 1, 0.75}}
 	var ranges []plotRange
 	var defs []plotDef
@@ -89,6 +123,13 @@ func parsePlot(lines []string) (*plot, error) {
 			continue
 		}
 		name, value, ok := cutDef(line)
+		if xyz := triple(cmp.Or(value, line)); xyz != nil { // r(t) = (cos(t), sin(t), t)
+			for i, axis := range []string{"x", "y", "z"} {
+				defs = append(defs, plotDef{name: axis, text: xyz[i]})
+				p.formulas = append(p.formulas, axis+" = "+xyz[i])
+			}
+			continue
+		}
 		if !ok {
 			if err := p.addPoint(line); err != nil {
 				return nil, err
@@ -119,14 +160,44 @@ func parsePlot(lines []string) (*plot, error) {
 	if err := p.fit(); err != nil {
 		return nil, err
 	}
-	// A shape that is given by its parameters, such as a sphere, keeps its form, and
-	// vectors keep their angles.
+	p.keepForm(ranges)
+	return p, nil
+}
+
+// keepForm makes the axes equally long for a shape that is given by its parameters, such as
+// a sphere, and for vectors, which keep their angles.
+func (p *plot) keepForm(ranges []plotRange) {
 	if len(p.arrows) > 0 && len(ranges) == 0 || len(p.grids) > 0 && !slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == "x" || r.name == "y" }) {
 		dx, dy, dz := p.hi.x-p.lo.x, p.hi.y-p.lo.y, p.hi.z-p.lo.z
 		longest := max(dx, dy, dz)
 		p.size = vec3{max(0.1, dx/longest), max(0.1, dy/longest), max(0.1, dz/longest)}
 	}
-	return p, nil
+}
+
+// triple parts x, y and z that are given as formulas in one line, or returns nil: three
+// numbers are a point.
+func triple(s string) []string {
+	s = strings.TrimSpace(s)
+	if mathWhole(s) {
+		s = s[1 : len(s)-1]
+	}
+	depth, from := 0, 0
+	var out []string
+	for i, r := range s {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+		case r == ',' && depth == 0:
+			out, from = append(out, strings.TrimSpace(s[from:i])), i+1
+		}
+	}
+	out = append(out, strings.TrimSpace(s[from:]))
+	if len(out) != 3 || !strings.Contains(s, "(") || strings.Contains(s, arrowSigns) || strings.Contains(s, ":") {
+		return nil
+	}
+	return out
 }
 
 // moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2, or
@@ -279,6 +350,17 @@ func (p *plot) addPoint(line string) error {
 		if line = strings.Trim(after, ": "); line == "" {
 			return nil
 		}
+	}
+	if n := len(p.paths); n > 0 { // a way may be written in one line: 0, 0 -> 1, 2 -> 3, 1
+		steps := strings.Split(strings.ReplaceAll(line, "→", arrowSigns), arrowSigns)
+		for _, step := range steps[:len(steps)-1] {
+			pt, err := parsePoint(strings.TrimSpace(step))
+			if err != nil {
+				return err
+			}
+			p.paths[n-1] = append(p.paths[n-1], pt)
+		}
+		line = strings.TrimSpace(steps[len(steps)-1])
 	}
 	if a, ok, err := parseArrow(line, 3); ok {
 		p.arrows = append(p.arrows, a)

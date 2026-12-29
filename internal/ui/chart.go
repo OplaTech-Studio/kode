@@ -61,6 +61,7 @@ type chart struct {
 
 	points []planePoint
 	arrows []plotArrow
+	loops  []chartLoop
 	joined bool                       // the points are a path
 	field  func(x, y float64) float64 // the height of a map
 	heat   bool                       // the values are a matrix
@@ -94,7 +95,10 @@ func parseChart(lines []string) (*chart, error) {
 			defs = append(defs, d)
 			continue
 		}
-		key, value, _ := strings.Cut(line, ":")
+		key, value, colon := strings.Cut(line, ":")
+		if title, ok := strings.CutPrefix(line, "title "); ok && !colon { // as mermaid has it
+			key, value = "title", title
+		}
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "type":
@@ -170,7 +174,7 @@ func numbers(rows []string) ([]float64, error) {
 		if !named {
 			after = row
 		}
-		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return strings.ContainsRune(", ;\t()[]", r) }) {
+		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return strings.ContainsRune(", ;\t()[]|", r) }) {
 			v, err := strconv.ParseFloat(s, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				return nil, errChart
@@ -412,6 +416,9 @@ func (c *chart) legend(st Styles, width int) []string {
 			add(i+c.lineColor(), chartFill(st, i), name)
 		}
 	}
+	for i, l := range c.loops {
+		add(i+c.loopColor(), chartFill(st, i+len(c.values)), l.name)
+	}
 	for i, a := range c.arrows {
 		if a.name != "" {
 			add(i+c.arrowColor(), "→", a.name)
@@ -420,7 +427,18 @@ func (c *chart) legend(st Styles, width int) []string {
 	if len(names) == 0 {
 		return nil
 	}
-	return []string{clipStyled(strings.Join(names, "   "), width)}
+	rows := []string{names[0]}
+	for _, name := range names[1:] {
+		if last := rows[len(rows)-1] + "   " + name; visibleWidth(last) <= width {
+			rows[len(rows)-1] = last
+			continue
+		}
+		rows = append(rows, name)
+	}
+	for i := range rows {
+		rows[i] = clipStyled(rows[i], width)
+	}
+	return rows
 }
 
 func chartTint(st Styles, series int, s string) string {
@@ -698,6 +716,11 @@ func (c *chart) brailleRows(st Styles, cols, rows int) []string {
 		pts := c.curve(k, float64(w-1), float64(h-1))
 		for i := range len(pts) - 1 {
 			stroke(pts[i], pts[i+1], (k+c.lineColor())%maxChartSeries)
+		}
+	}
+	for i, l := range c.loops {
+		for _, leg := range l.legs {
+			stroke(c.placed(leg[0], float64(w-1), float64(h-1)), c.placed(leg[1], float64(w-1), float64(h-1)), (i+c.loopColor())%maxChartSeries)
 		}
 	}
 	for i, a := range c.arrows {
