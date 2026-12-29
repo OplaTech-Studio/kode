@@ -154,6 +154,10 @@ func TestMermaidThatStaysText(t *testing.T) {
 			t.Errorf("%q was drawn:\n%s", src, strings.Join(rows, "\n"))
 		}
 	}
+	const source = "flowchart LR\nC{A long question?} -->|yes| D[A long answer]\nC -->|no| E[Another long answer]"
+	if got := showBlock(t, "mermaid", source, false, 24); !strings.Contains(strings.Join(strings.Fields(got), " "), "-->|no| E[Another long answer]") {
+		t.Errorf("a diagram without room for it is not shown as it was written:\n%s", got)
+	}
 	got := showBlock(t, "mermaid", "gantt\n    title Plan", false, 60)
 	if !strings.Contains(got, "title Plan") {
 		t.Errorf("a kind that is not drawn: %q", got)

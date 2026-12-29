@@ -9,7 +9,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
-const relayAnswer = `Một đoạn văn dài mà cửa sổ hẹp phải bẻ thành nhiều dòng, rồi cửa sổ rộng lại phải nối các dòng đó lại như cũ, không để dòng nào cụt.
+const relayAnswer = relayText + relayDrawings
+
+const relayDrawings = "\n```chart\ntype: bar\nTháng một: 10\nTháng hai: 12\nTháng ba: 15\nTháng tư: 14\n```\n\n```mermaid\nflowchart LR\nA[Người dùng] --> B[Biểu mẫu đăng nhập] --> C{Mật khẩu đúng?}\nC -->|đúng| D[Trang chủ]\nC -->|sai| E[Báo lỗi]\n```\n"
+
+const relayText = `Một đoạn văn dài mà cửa sổ hẹp phải bẻ thành nhiều dòng, rồi cửa sổ rộng lại phải nối các dòng đó lại như cũ, không để dòng nào cụt.
 
 1. Mục đầu tiên cũng dài hơn một dòng của cửa sổ hẹp, nên phần sau của nó đứng thẳng dưới chữ đầu tiên của mục.
 
@@ -53,7 +57,7 @@ func (g relayRig) print(n int, at func()) {
 	g.r.Info("a notice that is long enough to need more than one row in a window as narrow as the one here")
 	out := g.r.BeginStream()
 	for i := 0; i < len(relayAnswer); i += n {
-		if i <= len(relayAnswer)/12 && len(relayAnswer)/12 < i+n {
+		if half := len(relayText) / 12; i <= half && half < i+n {
 			at()
 		}
 		if err := out.WriteText(relayAnswer[i:min(len(relayAnswer), i+n)]); err != nil {
