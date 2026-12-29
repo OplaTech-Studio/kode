@@ -57,6 +57,12 @@ func (r *Router) currentProvider() string {
 // never shown.
 func (r *Router) providerNote(name string) string {
 	p := r.opts.Config.Providers[name]
+	return ui.TermSafe(ui.URLHost(p.BaseURL)) + " · " + cmp.Or(r.providerUsage(name), "unused") + " · " + r.keyStatus(p)
+}
+
+// providerUsage tells what uses a provider, in this session or in the saved config, and is
+// "" when nothing does.
+func (r *Router) providerUsage(name string) string {
 	roles, choices := config.ProviderUsers(r.opts.Models.ModelsSnapshot(), name)
 	savedRoles, savedChoices := config.ProviderUsers(r.opts.Config.Models, name)
 	all := append(roles, savedRoles...)
@@ -70,10 +76,7 @@ func (r *Router) providerNote(name string) string {
 	if n := len(choices); n > 0 {
 		usage = joinUsage(usage, strconv.Itoa(n)+" "+pluralWord(n, "choice", "choices"))
 	}
-	if usage == "" {
-		usage = "unused"
-	}
-	return ui.TermSafe(ui.URLHost(p.BaseURL)) + " · " + usage + " · " + r.keyStatus(p)
+	return usage
 }
 
 func joinUsage(a, b string) string {

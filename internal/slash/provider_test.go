@@ -756,11 +756,16 @@ func TestProviderSignedWithAnAWSAccessKeyIsNotMissingAKey(t *testing.T) {
 	signed.AWS = config.AWSCredentials{AccessKeyID: config.NewSecret("ASIAX"), SecretAccessKey: config.NewSecret("aws-secret")}
 	router := slash.NewRouter(slash.Options{
 		Models: newTestLLMRouter(t, true), Session: &fakeSession{},
-		Config: config.Config{Providers: map[string]config.ProviderConfig{"missing": bedrock, "signed": signed}},
+		Config: config.Config{
+			Providers: map[string]config.ProviderConfig{"missing": bedrock, "signed": signed, "spare": bedrock, "here": {BaseURL: "http://localhost:11434/v1"}},
+			Models:    config.ModelsConfig{Main: config.ModelSpec{Provider: "missing", Model: "m"}, Fast: config.ModelSpec{Provider: "here", Model: "small"}},
+		},
 	})
 	for command, want := range map[string][]string{
 		"/doctor": {
-			"[warn] provider missing: https://bedrock-runtime.us-east-1.amazonaws.com, api key AWS_BEARER_TOKEN_BEDROCK is not set",
+			"[warn] provider missing: https://bedrock-runtime.us-east-1.amazonaws.com, api key AWS_BEARER_TOKEN_BEDROCK is not set · /provider",
+			"[info] provider spare: https://bedrock-runtime.us-east-1.amazonaws.com, unused, no key",
+			"[ok] provider here: http://localhost:11434/v1, no key, ",
 			"[ok] provider signed: https://bedrock-runtime.us-east-1.amazonaws.com, AWS access key, cache none",
 		},
 		"/provider": {"· no key", "· AWS access key"},
