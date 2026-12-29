@@ -439,7 +439,7 @@ func TestEditFileWriteSafetyConcurrentUniqueMatchAndReformatSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !unreadOut.IsError || !strings.Contains(unreadOut.Content, "read the file with read_file before changing it") {
+	if !unreadOut.IsError || !strings.Contains(unreadOut.Content, "has to be read first") {
 		t.Fatalf("expected unread edit_file to require read first, got: %+v", unreadOut)
 	}
 
@@ -510,7 +510,7 @@ func TestEditFileWriteSafetyConcurrentUniqueMatchAndReformatSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !staleOut.IsError || !strings.Contains(staleOut.Content, "file changed since last read, re-read it") {
+	if !staleOut.IsError || !strings.Contains(staleOut.Content, "has changed since it was read") {
 		t.Fatalf("expected stale disk mutation error, got: %+v", staleOut)
 	}
 
@@ -542,7 +542,7 @@ func TestEditFileWriteSafetyConcurrentUniqueMatchAndReformatSync(t *testing.T) {
 			if !eOut.IsError {
 				return nil
 			}
-			if !strings.Contains(eOut.Content, "file changed since last read") {
+			if !strings.Contains(eOut.Content, "has changed since it was read") {
 				return fmt.Errorf("unexpected edit failure: %s", eOut.Content)
 			}
 		}

@@ -633,7 +633,7 @@ func TestForgetReadMakesTheAgentReadAgain(t *testing.T) {
 	if err != nil || !out.IsError {
 		t.Fatalf("edit_file after ForgetRead = %+v, %v, want a refusal", out, err)
 	}
-	if !strings.Contains(out.Content, "read the file") {
+	if !strings.Contains(out.Content, "has to be read first") {
 		t.Errorf("refusal = %q, want it to ask for a read", out.Content)
 	}
 }

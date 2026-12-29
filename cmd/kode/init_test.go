@@ -303,7 +303,7 @@ func TestInitMergesExistingAgentsFileWithEditAndDiffAndRefreshesOnClear(t *testi
 	writeRefusal := blindWriteErr
 	mu.Unlock()
 
-	if !strings.Contains(writeRefusal, "read the file with read_file before changing it") {
+	if !strings.Contains(writeRefusal, "has to be read first") {
 		t.Fatalf("blind overwrite was not refused by ReadTracker: %q", writeRefusal)
 	}
 	if !strings.Contains(outBuf.String(), "Edit file · AGENTS.md") {

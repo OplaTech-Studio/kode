@@ -205,7 +205,7 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 		{del("g/config"), ".git metadata"},
 		{del("secrets/key"), "deny_paths"},
 		{del("s/key"), "deny_paths"},
-		{del("read"), "changed since last read"},
+		{del("read"), "changed since it was read"},
 		{del(filepath.Join(env.ws.HomeDir, ".env")), "outside the project"},
 		{move("a", ""), "path is required"},
 		{move("none", "x"), "does not exist"},
@@ -221,7 +221,7 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 		{move("a", "b/x"), "not a directory"},
 		{move("secrets/key", "x"), "deny_paths"},
 		{move("s/key", "x"), "deny_paths"},
-		{move("read", "x"), "changed since last read"},
+		{move("read", "x"), "changed since it was read"},
 	} {
 		out, err := reg.Execute(context.Background(), tc.call.name, mustJSON(t, tc.call.args))
 		if err != nil || !out.IsError || !strings.Contains(out.Content, tc.says) {

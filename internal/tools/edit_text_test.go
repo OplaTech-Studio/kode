@@ -102,7 +102,7 @@ func TestSeveralEditsAreApprovedAsOne(t *testing.T) {
 	execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
 	meanwhile = func() { writeWorktreeFile(t, env.ws.WorktreeRoot, "f", "a c, and more") }
 	out, err := reg.Execute(context.Background(), "edit_file", call)
-	if err != nil || !out.IsError || !strings.Contains(out.Content, "changed since last read") {
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "changed since it was read") {
 		t.Errorf("a file changed under the dialog: %+v, %v", out, err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "a c, and more" {

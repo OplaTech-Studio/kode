@@ -153,7 +153,7 @@ func (s *sharedFSState) readForRemoval(ac AgentContext, rm removal) ([]byte, os.
 	case !exists:
 		return refuse("file does not exist")
 	case ac.ReadTracker.Seen(rm.from.trackerKey) && !ac.ReadTracker.Matches(rm.from.trackerKey, sha256Bytes(content)):
-		return refuse("file changed since last read, re-read it")
+		return refuse(changedSinceRead)
 	case rm.op == deleteFileName:
 		return content, perm, nil
 	}

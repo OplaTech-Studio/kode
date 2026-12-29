@@ -85,7 +85,7 @@ func TestARefusedEditShowsNothingItCannotPlace(t *testing.T) {
 			writeWorktreeFile(t, env.ws.WorktreeRoot, "db", "SQLite\x00\n"+numbered())
 			for range 2 {
 				out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": tc.path, "old_text": tc.old, "new_text": "x"}))
-				if err != nil || !out.IsError || strings.Contains(out.Content, "\t") || !strings.Contains(out.Content, "read the file with read_file") {
+				if err != nil || !out.IsError || strings.Contains(out.Content, "\t") || !strings.Contains(out.Content, "has to be read first") {
 					t.Errorf("%+v, %v", out, err)
 				}
 			}
@@ -148,7 +148,7 @@ func TestARefusedWriteShowsASmallFile(t *testing.T) {
 			writeWorktreeFile(t, env.ws.WorktreeRoot, "app.js", tc.content)
 			call := mustJSON(t, map[string]any{"path": "app.js", "content": "export default 2\n"})
 			out, err := reg.Execute(t.Context(), "write_file", call)
-			if err != nil || !out.IsError || !strings.Contains(out.Content, "read the file with read_file") || strings.Contains(out.Content, "1\texport default 1") != tc.shown {
+			if err != nil || !out.IsError || !strings.Contains(out.Content, "has to be read first") || strings.Contains(out.Content, "1\texport default 1") != tc.shown {
 				t.Fatalf("the first write: %+v, %v", out, err)
 			}
 			if got, _ := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "app.js")); string(got) != tc.content {

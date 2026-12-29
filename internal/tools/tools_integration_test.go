@@ -282,7 +282,7 @@ func TestIntegrationFlockHelperProcess(t *testing.T) {
 				updated = true
 				break
 			}
-			if !strings.Contains(eOut.Content, "file changed since last read") {
+			if !strings.Contains(eOut.Content, "has changed since it was read") {
 				t.Fatalf("unexpected helper edit error: %s", eOut.Content)
 			}
 			time.Sleep(2 * time.Millisecond)

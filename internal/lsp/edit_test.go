@@ -158,12 +158,12 @@ func TestLanguageServerEditsNeedTheFileRead(t *testing.T) {
 	env, reg := newEditEnv(t, map[string]string{"textDocument/rename": `{"changes":{"ROOT/b.go":[` + editAt(0, 0, 0, 1, "y") + `]}}`},
 		map[string]string{"a.go": "x\n", "b.go": "x\n"})
 	args := map[string]any{"action": "rename", "path": "a.go", "line": 1, "column": 1, "new_name": "y"}
-	if out := callTool(t, reg, "lsp_edit", args); !out.IsError || !strings.Contains(out.Content, "read the file with read_file before changing it") {
+	if out := callTool(t, reg, "lsp_edit", args); !out.IsError || !strings.Contains(out.Content, "has to be read first") {
 		t.Errorf("an unread file: %q", out.Content)
 	}
 	callTool(t, reg, "read_file", map[string]any{"path": "a.go"})
 	env.writeFile(t, "a.go", "new first line\nx\n")
-	if out := callTool(t, reg, "lsp_edit", args); !out.IsError || !strings.Contains(out.Content, "file changed since last read") {
+	if out := callTool(t, reg, "lsp_edit", args); !out.IsError || !strings.Contains(out.Content, "has changed since it was read") {
 		t.Errorf("a file that changed since: %q", out.Content)
 	}
 	if got := env.readFile(t, "b.go"); got != "x\n" {

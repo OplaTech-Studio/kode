@@ -473,7 +473,7 @@ func TestTwoParallelTaskSubagentsEditSameFileWithoutLostEditsAndSerializePrompts
 					},
 				}
 			case last.Role == llm.RoleTool && strings.HasPrefix(last.ToolCallID, "e_"):
-				if strings.Contains(last.Content, "file changed since last read") {
+				if strings.Contains(last.Content, "has changed since it was read") {
 					// Re-read fresh file and retry edit!
 					return llm.ChatResponse{
 						Message: llm.Message{

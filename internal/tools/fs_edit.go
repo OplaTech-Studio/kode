@@ -543,13 +543,16 @@ func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) e
 // side, every line in it counts as changed.
 const maxDiffLines = 5000
 
+// changedSinceRead is said to the model and to the user, who sees it as the error.
+const changedSinceRead = "not done, as the file has changed since it was read; it has to be read again first"
+
 // staleReadMessage tells the model why an edit needs a fresh read: it never
 // read the file, or the file changed after it did.
 func staleReadMessage(op, relPath string, tracker *ReadTracker, key string) string {
 	if !tracker.Seen(key) {
-		return fmt.Sprintf("%s %s: read the file with read_file before changing it", op, relPath)
+		return fmt.Sprintf("%s %s: not done, as the file has to be read first", op, relPath)
 	}
-	return fmt.Sprintf("%s %s: file changed since last read, re-read it", op, relPath)
+	return fmt.Sprintf("%s %s: "+changedSinceRead, op, relPath)
 }
 
 func countLineDelta(before, after string) (added, removed int) {
