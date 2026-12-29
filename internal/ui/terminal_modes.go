@@ -10,9 +10,7 @@ func (e *Editor) rawMode() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	e.termMu.Lock()
-	e.rawRestore = restore
-	e.termMu.Unlock()
+	undo := e.untilRestored(restore)
 	pasteOn, pasteOff := enablePasteANSI, disablePasteANSI
 	if e.screen.Active() {
 		pasteOn, pasteOff = "", "" // on until fullscreen ends
@@ -20,11 +18,26 @@ func (e *Editor) rawMode() (func(), error) {
 	_, _ = io.WriteString(e.out, pasteOn)
 	return func() {
 		_, _ = io.WriteString(e.out, pasteOff)
+		undo()
+	}, nil
+}
+
+// untilRestored has a panic call restore, and what undoes the modes set before, as long
+// as the returned func, which calls restore too, was not.
+func (e *Editor) untilRestored(restore func()) (undo func()) {
+	e.termMu.Lock()
+	defer e.termMu.Unlock()
+	before := e.rawRestore
+	e.rawRestore = restore
+	if before != nil {
+		e.rawRestore = func() { restore(); before() }
+	}
+	return func() {
 		e.termMu.Lock()
-		e.rawRestore = nil
+		e.rawRestore = before
 		e.termMu.Unlock()
 		restore()
-	}, nil
+	}
 }
 
 // RestoreTerminal undoes what an open prompt set up: modified-key reporting,

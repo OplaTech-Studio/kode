@@ -525,7 +525,7 @@ func TestMemoryConnectDialogs(t *testing.T) {
 	t.Run("bad URL typed interactively", func(t *testing.T) {
 		t.Parallel()
 		h := newRemoteHome(t, remoteBaseYAML, "")
-		if _, err := h.router(t, &scriptDialogs{}, nil).Dispatch(ctx, "/memory connect ftp://zone.example"); err == nil || !strings.Contains(err.Error(), "not an absolute URL") {
+		if _, err := h.router(t, &scriptDialogs{}, nil).Dispatch(ctx, "/memory connect ftp://zone.example"); err == nil || !strings.Contains(err.Error(), "not a web address") {
 			t.Fatalf("interactive bad URL = %v", err)
 		}
 	})
@@ -533,7 +533,7 @@ func TestMemoryConnectDialogs(t *testing.T) {
 	t.Run("bad URL without a terminal", func(t *testing.T) {
 		t.Parallel()
 		h := newRemoteHome(t, remoteBaseYAML, "")
-		if _, err := h.router(t, nil, nil).Dispatch(ctx, "/memory connect not-a-url"); err == nil || !strings.Contains(err.Error(), "not an absolute URL") {
+		if _, err := h.router(t, nil, nil).Dispatch(ctx, "/memory connect not-a-url"); err == nil || !strings.Contains(err.Error(), "not a web address") {
 			t.Fatalf("non-interactive bad URL = %v", err)
 		}
 	})

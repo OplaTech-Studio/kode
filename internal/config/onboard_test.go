@@ -172,11 +172,11 @@ func TestValidateProviderBaseURLNeedsHTTPSExceptLoopback(t *testing.T) {
 		{url: "http://ollama.localhost/v1"},
 		{url: "http://evil.example/v1", wantErr: "must use https"},
 		{url: "http://localhost.evil.example/v1", wantErr: "must use https"},
-		{url: "http://", wantErr: "not an absolute URL"},
-		{url: "https://", wantErr: "not an absolute URL"},
-		{url: "https://:443/v1", wantErr: "not an absolute URL"},
-		{url: "api.openai.com/v1", wantErr: "not an absolute URL"},
-		{url: "ftp://files.example/v1", wantErr: "not an absolute URL"},
+		{url: "http://", wantErr: "not a web address"},
+		{url: "https://", wantErr: "not a web address"},
+		{url: "https://:443/v1", wantErr: "not a web address"},
+		{url: "api.openai.com/v1", wantErr: "not a web address"},
+		{url: "ftp://files.example/v1", wantErr: "not a web address"},
 	} {
 		t.Run(tc.url, func(t *testing.T) {
 			t.Parallel()

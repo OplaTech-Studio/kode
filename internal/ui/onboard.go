@@ -1,11 +1,8 @@
 package ui
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"slices"
@@ -22,7 +19,9 @@ import (
 type OnboardingResult struct {
 	Input         config.OnboardingInput
 	ProviderLabel string
-	Cancelled     bool
+	// Warnings are what will not work as it was set up, and what helps.
+	Warnings  []string
+	Cancelled bool
 }
 
 // OnboardingOptions configures RunOnboarding.
@@ -36,7 +35,8 @@ type OnboardingOptions struct {
 	// ListModels returns the models of the provider, to pick one from. Without
 	// it, or with an error, the user types a name.
 	ListModels func(ctx context.Context, p config.ProviderConfig) ([]llm.ModelInfo, error)
-	// SignIn signs the user in with ChatGPT; nil leaves that provider out.
+	// SignIn signs the user in with ChatGPT; nil leaves that provider out. It may
+	// print into the conversation.
 	SignIn func(ctx context.Context) error
 	// CheckRemote probes an optional Memory Zone server at baseURL once with
 	// key; nil skips the check.
@@ -47,6 +47,10 @@ type OnboardingOptions struct {
 type KeyCheck struct {
 	// Rejected is set when the provider refused the key (401 or 403).
 	Rejected bool
+	// Unreachable is set when nothing answered at the address.
+	Unreachable bool
+	// Stopped is set when the user did not wait for the answer.
+	Stopped bool
 	// Detail says why: the status for a rejected key, or why the key could
 	// not be checked; empty when the key was accepted.
 	Detail string
@@ -143,6 +147,7 @@ func (e *Editor) readOnboardingLine(ctx context.Context, prompt string, mask boo
 	defer restore()
 
 	line := onboardingLine{editor: e, ctx: ctx, prompt: prompt, mask: mask}
+	line.frame, _ = e.questionFrame()
 	return line.read()
 }
 
@@ -168,20 +173,23 @@ func (e *Editor) readOnboardingLineNotTTY(prompt string) (string, bool, error) {
 }
 
 // onboardingLine is the line of one onboarding prompt as it is typed: the text
-// so far and the terminal rows the last frame took.
+// so far and the frame that it is drawn in.
 type onboardingLine struct {
 	editor *Editor
 	ctx    context.Context
 	prompt string
 	mask   bool
 	text   textField
-	rows   int
+	frame  *inlineFrame
 }
 
 // read draws the line and takes keys until one ends the prompt.
 func (l *onboardingLine) read() (string, bool, error) {
 	l.redraw()
 	l.editor.screen.paintNow()
+	if l.editor.setup != nil {
+		_ = l.editor.discardTypeaheadLocked() // typed while a key was checked, for another question
+	}
 
 	for {
 		if err := l.ctx.Err(); err != nil {
@@ -214,29 +222,37 @@ func (l *onboardingLine) read() (string, bool, error) {
 	}
 }
 
-// redraw draws the line as it is now, replacing the rows the last frame took.
+// redraw draws the line as it is now, with the page of the setup above it and the keys
+// below, if it is a question of the setup.
 func (l *onboardingLine) redraw() {
-	cols, _, _ := l.editor.tty.Size()
-	if cols <= 0 {
-		cols = defaultTermWidth
-	}
+	e := l.editor
+	cols := e.cols()
 	lines, caret := onboardingLineFrame(l.prompt, l.text.clusters, l.text.cursor, l.mask, cols)
-	var b bytes.Buffer
-	if l.rows > 1 {
-		_, _ = fmt.Fprintf(&b, "\x1b[%dA", l.rows-1)
+	below := 0
+	if e.setup != nil {
+		keys, enter := []string{""}, "enter to go on"
+		if e.setup.enter != "" && l.text.empty() {
+			enter = e.setup.enter
+		}
+		for _, row := range wrapParts(enter+" · "+e.setup.leave, max(8, cols-5)) {
+			keys = append(keys, "    "+e.styles.Dim(row))
+		}
+		_, rows, _ := e.tty.Size()
+		below = len(keys)
+		lines = e.withPage(append(lines, keys...), cols, rows)
 	}
-	b.WriteString("\r\x1b[J")
-	b.WriteString(strings.Join(lines, "\r\n"))
-	b.WriteString("\r")
-	if caret > 0 {
-		_, _ = fmt.Fprintf(&b, "\x1b[%dC", caret)
-	}
-	l.rows = len(lines)
-	writeLive(l.editor.out, b.Bytes(), l.rows)
+	l.frame.drawAt(lines, cols, len(lines)-1-below, caret)
 }
 
-// finish leaves the last frame in the conversation and moves below it.
-func (l *onboardingLine) finish() { writeLive(l.editor.out, []byte("\r\n"), 0) }
+// finish leaves the last frame in the conversation and moves below it. The page of the
+// setup takes the question away: what it says of the answer comes next.
+func (l *onboardingLine) finish() {
+	if l.editor.setup != nil {
+		l.editor.setup.draw()
+		return
+	}
+	writeLive(l.editor.out, []byte("\r\n"), 0)
+}
 
 // edit applies a key that moves the caret or changes the text, and reports
 // whether the frame is to be drawn again: text with nothing to add leaves it
@@ -325,425 +341,6 @@ func sanitizeSingleLineInput(raw string) string {
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\n", "")
 	return s
-}
-
-// RunOnboarding runs an inline Claude Code-style provider setup wizard directly
-// inside the terminal. It writes no files itself; the caller persists the
-// returned OnboardingInput via config.SaveOnboarding.
-func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opts OnboardingOptions) (OnboardingResult, error) {
-	if !p.CanAnswer() {
-		return OnboardingResult{Cancelled: true}, nil
-	}
-	cancelled := func(err error) (OnboardingResult, error) { return OnboardingResult{Cancelled: true}, err }
-	home := opts.HomeLabel
-	if home == "" {
-		home = "~/.kode"
-	}
-
-	_, _ = io.WriteString(p.out, "\n")
-	for i, row := range wrapWords("kode setup — configure your default AI provider; /provider adds more (esc to cancel)", max(minHintLabel, p.termCols()-1)) {
-		if rest, ok := strings.CutPrefix(row, "kode setup"); ok && i == 0 {
-			_, _ = io.WriteString(p.out, p.styles.Accent("kode setup"))
-			row = rest
-		}
-		_, _ = io.WriteString(p.out, p.styles.Dim(row)+"\n")
-	}
-
-	const apiKeyEnv = "KODE_API_KEY"
-	preset, prov, apiKey, ok, err := p.askSetupProvider(ctx, current.Providers[config.DefaultProvider], apiKeyEnv, home, opts)
-	if err != nil || !ok {
-		return cancelled(err)
-	}
-	model, ctxWindow, ok, err := p.pickSetupModel(ctx, current, preset, prov, home, opts.ListModels)
-	if err != nil || !ok {
-		return cancelled(err)
-	}
-	fastModel := ""
-	if model == preset.Model {
-		fastModel = preset.FastModel
-	}
-
-	remoteIn, remoteOK, remoteErr := p.runOnboardingRemote(ctx, current.Remote, home, opts.CheckRemote)
-	if !remoteOK {
-		return cancelled(remoteErr)
-	}
-
-	return OnboardingResult{
-		Input: config.OnboardingInput{
-			BaseURL:       prov.BaseURL,
-			Protocol:      prov.Protocol,
-			SignIn:        prov.SignIn,
-			Model:         model,
-			FastModel:     fastModel,
-			ContextWindow: ctxWindow,
-			CacheMode:     preset.CacheMode,
-			APIKeyEnv:     apiKeyEnv,
-			APIKey:        apiKey,
-			Remote:        remoteIn,
-		},
-		ProviderLabel: preset.Label,
-	}, nil
-}
-
-// askSetupProvider asks for the provider and for its key or sign-in. Leaving the
-// question for the key goes back to the providers: another one was meant. apiKey
-// is the one to save, and prov has the one in use.
-func (p *Prompter) askSetupProvider(
-	ctx context.Context, current config.ProviderConfig, keyEnv, home string, opts OnboardingOptions,
-) (preset ProviderPreset, prov config.ProviderConfig, apiKey config.Secret, ok bool, err error) {
-	for {
-		if preset, prov, ok, err = p.pickSetupProvider(ctx, current, opts.SignIn != nil); err != nil || !ok {
-			return preset, prov, apiKey, false, err
-		}
-		p.setupLine(p.styles.Dim, "Provider: "+preset.Label)
-		if prov.SignIn != "" {
-			err = opts.SignIn(ctx)
-			return preset, prov, apiKey, err == nil, err
-		}
-		var kept bool
-		if apiKey, kept, ok, err = p.askSetupKey(ctx, current, prov, keyEnv, home, opts.CheckKey); err != nil {
-			return preset, prov, apiKey, false, err
-		}
-		if ok {
-			if prov.APIKey = apiKey; kept {
-				prov.APIKey = current.APIKey
-			}
-			return preset, prov, apiKey, true, nil
-		}
-		p.setupLine(p.styles.Dim, "another provider then, or esc to leave the setup")
-	}
-}
-
-// pickSetupProvider asks for the provider and, for a custom one, its base URL.
-// A custom one at the URL of the current provider is that one.
-func (p *Prompter) pickSetupProvider(ctx context.Context, current config.ProviderConfig, signIn bool) (ProviderPreset, config.ProviderConfig, bool, error) {
-	var presets []ProviderPreset
-	var items []PickItem
-	for _, preset := range providerPresets {
-		if preset.SignIn == "" || signIn {
-			presets = append(presets, preset)
-			items = append(items, PickItem{Label: preset.Label, Note: preset.Description})
-		}
-	}
-	idx, ok, err := p.Pick(ctx, "Choose a provider", append(items, CustomProviderItem))
-	if err != nil || !ok {
-		return ProviderPreset{}, config.ProviderConfig{}, false, err
-	}
-	if idx < len(presets) {
-		preset := presets[idx]
-		return preset, config.ProviderConfig{Protocol: cmp.Or(preset.Protocol, config.ProtocolOpenAI), BaseURL: preset.BaseURL, SignIn: preset.SignIn}, true, nil
-	}
-	custom := ProviderPreset{Label: "Custom", CacheMode: "none", ContextWindow: 128000}
-	baseURL := strings.TrimSpace(current.BaseURL)
-	for {
-		if baseURL, ok, err = p.readWithDefault(ctx, "Base URL", baseURL); err != nil || !ok {
-			return custom, config.ProviderConfig{}, false, err
-		}
-		baseURL = config.CompleteURL(baseURL)
-		if err := validateOnboardingURL(baseURL); err != nil {
-			p.setupLine(p.styles.DiffDel, err.Error())
-			continue
-		}
-		if config.SameBaseURL(current.BaseURL, baseURL) {
-			current.SignIn = "" // the URL of the plan with a key
-			return custom, current, true, nil
-		}
-		return custom, config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: baseURL}, true, nil
-	}
-}
-
-// pickSetupModel asks for the main model: from what the provider lists, or by
-// name when it lists nothing.
-func (p *Prompter) pickSetupModel(
-	ctx context.Context,
-	current config.Config,
-	preset ProviderPreset,
-	prov config.ProviderConfig,
-	home string,
-	list func(context.Context, config.ProviderConfig) ([]llm.ModelInfo, error),
-) (model string, contextWindow int, ok bool, err error) {
-	suggested := preset.Model
-	if old := current.Providers[config.DefaultProvider]; config.SameBaseURL(old.BaseURL, prov.BaseURL) && cmp.Or(old.Protocol, config.ProtocolOpenAI) == prov.Protocol {
-		suggested = cmp.Or(strings.TrimSpace(current.Models.Main.Model), suggested)
-	}
-	var models []llm.ModelInfo
-	if list != nil {
-		models, _ = list(ctx, prov) // without a list the user types the name
-		if err := ctx.Err(); err != nil {
-			return "", 0, false, err
-		}
-	}
-	if len(models) > 0 {
-		items := make([]PickItem, len(models), len(models)+1)
-		for i, m := range models {
-			items[i] = PickItem{Label: m.ID, Current: strings.EqualFold(m.ID, suggested)}
-			if m.ContextWindow > 0 {
-				items[i].Note = FormatTokens(m.ContextWindow) + " context"
-			}
-		}
-		idx, picked, err := p.Pick(ctx, "Choose the main model", append(items, PickItem{Label: "Type a model name…"}))
-		if err != nil || !picked {
-			return "", 0, false, err
-		}
-		if idx < len(models) {
-			m := models[idx]
-			if m.ContextWindow == 0 {
-				m.ContextWindow = p.setupContextWindow(current, preset, m.ID, home)
-			}
-			p.setupLine(p.styles.Dim, "Main model: "+m.ID)
-			return m.ID, m.ContextWindow, true, nil
-		}
-	}
-	for {
-		if model, ok, err = p.readWithDefault(ctx, "Main model", suggested); err != nil || !ok {
-			return "", 0, false, err
-		}
-		if model != "" {
-			return model, p.setupContextWindow(current, preset, model, home), true, nil
-		}
-		p.setupLine(p.styles.DiffDel, "model name is required")
-	}
-}
-
-func (p *Prompter) setupContextWindow(current config.Config, preset ProviderPreset, model, home string) int {
-	ctxWindow := preset.ContextWindow
-	switch choice, inChoices := current.Models.FindChoice(model); {
-	case model == current.Models.Main.Model && current.Models.Main.ContextWindow > 0:
-		return current.Models.Main.ContextWindow
-	case model == preset.Model:
-		return ctxWindow
-	case inChoices && choice.ContextWindow > 0:
-		return choice.ContextWindow
-	default:
-		p.setupLine(p.styles.Dim, fmt.Sprintf("assuming a %d-token context window for %s; set models.main.context_window in %s/config.yaml if it differs",
-			ctxWindow, model, home))
-		return ctxWindow
-	}
-}
-
-type setupSecretOpts struct {
-	label       string
-	baseURL     string
-	keyEnv      string
-	home        string
-	canKeep     bool
-	keepHint    string
-	allowEmpty  bool
-	requiredMsg string
-	check       func(context.Context, string, config.Secret) KeyCheck
-}
-
-// askSetupKey asks for the key of prov. The key is empty when the current one is
-// kept or none is needed, and done is false when the user cancelled.
-func (p *Prompter) askSetupKey(
-	ctx context.Context,
-	current, prov config.ProviderConfig,
-	keyEnv, home string,
-	check func(context.Context, config.ProviderConfig) KeyCheck,
-) (key config.Secret, kept, done bool, err error) {
-	// Vertex AI takes no key, only a credentials file that config.yaml names.
-	if prov.Protocol == config.ProtocolVertex {
-		return config.Secret{}, false, true, nil
-	}
-	if config.IsLoopbackURL(prov.BaseURL) {
-		// A model on this machine asks for none, a gateway may.
-		if check == nil || !check(ctx, prov).Rejected {
-			return config.Secret{}, false, true, nil
-		}
-		p.setupLine(p.styles.Dim, "this server wants a key")
-	}
-	var checkKey func(context.Context, string, config.Secret) KeyCheck
-	if check != nil {
-		checkKey = func(ctx context.Context, _ string, key config.Secret) KeyCheck {
-			prov.APIKey = key
-			return check(ctx, prov)
-		}
-	}
-	host := TermSafe(URLHost(prov.BaseURL))
-	// The current key belongs to the current host: sent to another one it
-	// would hand that host a credential it never issued.
-	canKeep := !current.APIKey.IsEmpty() &&
-		(current.APIKeyEnv == "" || current.APIKeyEnv == keyEnv) &&
-		config.SameOrigin(current.BaseURL, prov.BaseURL)
-	return p.readSetupSecret(ctx, setupSecretOpts{
-		label:       "API key for " + host,
-		baseURL:     prov.BaseURL,
-		keyEnv:      keyEnv,
-		home:        home,
-		canKeep:     canKeep,
-		keepHint:    "enter to keep the current key",
-		requiredMsg: "API key is required (or press esc for another provider)",
-		check:       checkKey,
-	})
-}
-
-func (p *Prompter) readSetupSecret(ctx context.Context, cfg setupSecretOpts) (key config.Secret, kept, done bool, err error) {
-	rejected := ""
-	hint, short := fmt.Sprintf("(%s, saved to %s/.env)", cfg.keyEnv, cfg.home), "("+cfg.keyEnv+")"
-	switch {
-	case cfg.canKeep:
-		hint, short = fmt.Sprintf("(%s, %s)", cfg.keyEnv, cfg.keepHint), "(enter keeps current)"
-	case cfg.allowEmpty:
-		hint, short = fmt.Sprintf("(%s, enter for no key)", cfg.keyEnv), "(enter for no key)"
-	}
-	for {
-		prompt := "  " + p.styles.Bold(cfg.label) + " " + p.styles.Dim(hint) + ": "
-		if visibleWidth(prompt)+minOnboardingInputCols > p.termCols()-1 {
-			prompt = "  " + p.styles.Bold(cfg.label) + " " + p.styles.Dim(short) + ": "
-		}
-		val, cancelledRead, readErr := p.editor.ReadSecretLine(ctx, prompt)
-		if readErr != nil || cancelledRead {
-			return config.Secret{}, false, false, readErr
-		}
-		val = strings.TrimSpace(val)
-		if val == "" {
-			switch {
-			case rejected != "":
-				return config.NewSecret(rejected), false, true, nil
-			case cfg.canKeep:
-				return config.Secret{}, true, true, nil
-			case cfg.allowEmpty:
-				return config.Secret{}, false, true, nil
-			default:
-				p.setupLine(p.styles.DiffDel, cfg.requiredMsg)
-				continue
-			}
-		}
-		if keyErr := config.CheckAPIKeyValue(val); keyErr != nil {
-			p.setupLine(p.styles.DiffDel, keyErr.Error())
-			continue
-		}
-		refused := p.checkSetupKey(ctx, cfg.baseURL, config.NewSecret(val), cfg.check)
-		if err := ctx.Err(); err != nil {
-			return config.Secret{}, false, false, err
-		}
-		if !refused {
-			return config.NewSecret(val), false, true, nil
-		}
-		rejected = val
-		hint, short = "(enter to keep the rejected key)", "(enter keeps it)"
-	}
-}
-
-// runOnboardingRemote asks an optional, Enter-skippable Memory Zone step at
-// the end of onboarding / /setup. Returning (nil, true, nil) leaves remote untouched.
-func (p *Prompter) runOnboardingRemote(
-	ctx context.Context,
-	existing config.RemoteConfig,
-	home string,
-	checkRemote func(context.Context, string, config.Secret) KeyCheck,
-) (*config.RemoteInput, bool, error) {
-	existingURL := ""
-	if existing.Mode == "sync" {
-		existingURL = strings.TrimSpace(existing.URL)
-	}
-	remoteURL, keepExisting, disableRemote, ok, err := p.readOnboardingRemoteURL(ctx, existingURL)
-	if !ok {
-		return nil, false, err
-	}
-	if keepExisting {
-		return nil, true, nil
-	}
-	if disableRemote {
-		return &config.RemoteInput{Mode: "local"}, true, nil
-	}
-
-	apiKeyEnv := strings.TrimSpace(existing.APIKeyEnv)
-	if apiKeyEnv == "" {
-		apiKeyEnv = config.DefaultRemoteAPIKeyEnv
-	}
-	host := TermSafe(URLHost(remoteURL))
-	canKeep := !existing.APIKey.IsEmpty() && config.SameOrigin(existing.URL, remoteURL)
-	isLoopback := config.IsLoopbackURL(remoteURL)
-	key, kept, done, err := p.readSetupSecret(ctx, setupSecretOpts{
-		label:       "Memory Zone API key for " + host,
-		baseURL:     remoteURL,
-		keyEnv:      apiKeyEnv,
-		home:        home,
-		canKeep:     canKeep,
-		keepHint:    "enter to keep current",
-		allowEmpty:  isLoopback,
-		requiredMsg: "API key is required for non-local Memory Zone (or press esc to cancel)",
-		check:       checkRemote,
-	})
-	if !done {
-		return nil, false, err
-	}
-	setKey := !kept && (!key.IsEmpty() || (!canKeep && isLoopback && !existing.APIKey.IsEmpty()))
-	return &config.RemoteInput{
-		Mode:      "sync",
-		URL:       remoteURL,
-		APIKeyEnv: apiKeyEnv,
-		SetKey:    setKey,
-		APIKey:    key,
-	}, true, nil
-}
-
-func (p *Prompter) readOnboardingRemoteURL(
-	ctx context.Context,
-	existingURL string,
-) (remoteURL string, keepExisting, disableRemote, ok bool, err error) {
-	hint := "(optional, enter to skip)"
-	if existingURL != "" {
-		hint = fmt.Sprintf("[%s] (enter to keep, 'off' to disable)", TermSafe(existingURL))
-	}
-	prompt := "  " + p.styles.Bold("Memory Zone URL") + " " + p.styles.Dim(hint) + ": "
-	for {
-		val, cancelled, readErr := p.editor.readOnboardingLine(ctx, prompt, false)
-		if readErr != nil || cancelled {
-			return "", false, false, false, readErr
-		}
-		val = strings.TrimSpace(val)
-		if val == "" {
-			return "", true, false, true, nil
-		}
-		if existingURL != "" && (strings.EqualFold(val, "off") || strings.EqualFold(val, "local")) {
-			return "", false, true, true, nil
-		}
-		val = config.CompleteURL(val)
-		if valErr := validateOnboardingURL(val); valErr != nil {
-			p.setupLine(p.styles.DiffDel, valErr.Error())
-			continue
-		}
-		return val, false, false, true, nil
-	}
-}
-
-// checkSetupKey tells the user what the provider says to key, and reports
-// whether it refuses it.
-func (p *Prompter) checkSetupKey(ctx context.Context, baseURL string, key config.Secret, check func(context.Context, string, config.Secret) KeyCheck) bool {
-	if check == nil {
-		return false
-	}
-	host := TermSafe(URLHost(baseURL))
-	p.setupLine(p.styles.Dim, "checking the key with "+host+"…")
-	res := check(ctx, baseURL, key)
-	switch {
-	case ctx.Err() != nil:
-	case res.Rejected:
-		p.setupLine(p.styles.DiffDel, fmt.Sprintf("%s rejected this key (%s); type it again, or press enter to keep it", host, res.Detail))
-	case res.Detail != "":
-		p.setupLine(p.styles.Dim, "could not check the key: "+res.Detail+"; saving it anyway")
-	}
-	return res.Rejected
-}
-
-// setupLine says msg on lines of its own in the wizard.
-func (p *Prompter) setupLine(style func(string) string, msg string) {
-	var b strings.Builder
-	for ln := range strings.SplitSeq(WrapPlainWords(TermSafe(msg), max(10, p.termCols()-3)), "\n") {
-		b.WriteString("  " + style(ln) + "\n")
-	}
-	_, _ = io.WriteString(p.out, b.String())
-}
-
-// termCols is the width the wizard lays its lines out for.
-func (p *Prompter) termCols() int {
-	cols, _, err := p.editor.tty.Size()
-	if err != nil || cols <= 0 {
-		return defaultTermWidth
-	}
-	return cols
 }
 
 // readWithDefault prompts for label, showing def in brackets, and returns

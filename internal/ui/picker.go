@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,12 +21,15 @@ import (
 type inlineFrame struct {
 	out  io.Writer
 	rows int // terminal rows the last draw occupied
+	// below is how many of them are under the cursor, which waits in a line prompt.
+	below int
 }
 
 func (f *inlineFrame) top(b *bytes.Buffer) {
-	if f.rows > 1 {
-		_, _ = fmt.Fprintf(b, "\x1b[%dA", f.rows-1)
+	if up := f.rows - 1 - f.below; up > 0 {
+		_, _ = fmt.Fprintf(b, "\x1b[%dA", up)
 	}
+	f.below = 0
 	b.WriteString("\r\x1b[J")
 }
 
@@ -171,27 +175,25 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 		return 0, 0, false, err
 	}
 	defer restore()
-	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
-
-	f := &inlineFrame{out: e.out}
+	f, done := e.questionFrame()
+	defer done()
 	list := newPickList(items)
+	list.leave = e.leaveHint()
 	for shown := false; ; shown = true {
 		cols, rows, _ := e.tty.Size()
 		if cols < 20 {
 			cols = defaultTermWidth
 		}
-		f.draw(pickerLines(e.styles, title, list, cols, rows), cols)
+		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows), cols, rows), cols)
 		if !shown {
 			e.dialogShownLocked()
 		}
 
 		if err := ctx.Err(); err != nil {
-			f.erase()
 			return 0, 0, false, err
 		}
 		ev, readErr := e.readInputEvent()
 		if readErr != nil {
-			f.erase()
 			if errors.Is(readErr, io.EOF) {
 				return 0, 0, false, nil
 			}
@@ -199,14 +201,11 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 		}
 		switch ev.kind {
 		case keyEscape, keyCtrlD:
-			f.erase()
 			return 0, 0, false, nil
 		case keyCtrlC:
-			f.erase()
 			return 0, 0, false, ErrInputInterrupted
 		}
 		if key, chosen := list.press(ev); chosen {
-			f.erase()
 			return list.view[list.cursor], key, true, nil
 		}
 	}
@@ -221,6 +220,7 @@ type pickList struct {
 	query    []rune
 	// filtering is set while letters filter, also before the first one.
 	filtering bool
+	leave     string // what the hint says of esc
 }
 
 func newPickList(items []PickItem) *pickList {
@@ -439,7 +439,7 @@ func (l *pickList) hint(width, most int, position bool) []string {
 	if len(l.reserved) > 0 { // what a key did stays
 		parts = append(parts, "/ filter", "enter select", "esc close")
 	} else {
-		parts = append(parts, "type to filter", "enter to select", "esc to cancel")
+		parts = append(parts, "type to filter", "enter to select", cmp.Or(l.leave, escCancels))
 	}
 	return hintRows(width, most, nav, parts...)
 }
@@ -494,7 +494,9 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	// the eyes are.
 	height := len(list.items)
 	if list.filtering { // the other keys may need more rows
-		height += len(newPickList(list.items).hint(max(10, cols-3), mostHint, false)) - len(hint)
+		whole := newPickList(list.items)
+		whole.leave = list.leave
+		height += len(whole.hint(max(10, cols-3), mostHint, false)) - len(hint)
 	}
 	if termRows > 0 {
 		height = min(height, termRows-taken())

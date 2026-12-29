@@ -261,8 +261,7 @@ type Editor struct {
 	// submittedImages are the images whose placeholders were in the last
 	// submitted line, until TakeImages hands them out.
 	submittedImages []llm.Image
-	// submittedBash reports that the last submitted line was sent from bash
-	// mode, until TakeBash hands it out.
+	// submittedBash: the last line was sent from bash mode, until TakeBash hands that out.
 	submittedBash bool
 	// pendingNotice is shown under the next input box until a key is pressed.
 	pendingNotice, lastNotice string
@@ -284,6 +283,7 @@ type Editor struct {
 	asking    int
 	stepAside func()
 	view      *agentView // the agent view while it is shown, guarded by mu
+	setup     *setupPage // while the setup has the screen, guarded by inputMu
 	// activity answers ctrl+o with sub-agent details; set by NewPrompter.
 	activity *Activity
 
@@ -449,7 +449,7 @@ func (e *Editor) startPump() {
 		defer crash.Recover()
 		e.inputMu.Lock()
 		defer e.inputMu.Unlock()
-		e.pumpInput(ctx)
+		e.pump(ctx)
 	}()
 }
 

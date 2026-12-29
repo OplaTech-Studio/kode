@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -113,19 +114,40 @@ func (a *app) runInteractiveOnboarding(
 	opts cliOptions,
 ) (summary string, notes []string, completed bool, err error) {
 	home := ui.TermSafe(ui.ShortenPath(a.Workspace.HomeDir, a.Workspace.UserHomeDir, 0))
+	// Whoever does not want to wait for an answer presses esc or Ctrl+C, and is asked again.
+	stoppable := func(parent context.Context, work func(context.Context)) (stopped bool) {
+		drainSignals(opts.InterruptCh) // pressed before there was something to stop
+		ctx, stop := withInterruptCancel(parent, opts.InterruptCh)
+		defer stop()
+		work(ctx)
+		return ctx.Err() != nil && parent.Err() == nil
+	}
 	res, err := prompter.RunOnboarding(ctx, a.Config, ui.OnboardingOptions{
 		HomeLabel: home,
-		CheckKey:  opts.checkKey,
-		ListModels: func(ctx context.Context, p config.ProviderConfig) ([]llm.ModelInfo, error) {
-			return opts.providerModels(ctx, p, a.chatGPT)
+		CheckKey: func(ctx context.Context, p config.ProviderConfig) (res ui.KeyCheck) {
+			if stoppable(ctx, func(ctx context.Context) { res = opts.checkKey(ctx, p) }) {
+				return ui.KeyCheck{Stopped: true}
+			}
+			return res
 		},
-		SignIn: func(ctx context.Context) error {
-			ctx, stop := withInterruptCancel(ctx, opts.InterruptCh)
-			defer stop()
-			return a.chatGPT.SignIn(ctx, a.openSignIn)
+		ListModels: func(ctx context.Context, p config.ProviderConfig) (models []llm.ModelInfo, err error) {
+			stoppable(ctx, func(ctx context.Context) { models, err = opts.providerModels(ctx, p, a.chatGPT) })
+			return models, err
 		},
-		CheckRemote: opts.checkRemote,
+		SignIn: func(ctx context.Context) (err error) {
+			if stoppable(ctx, func(ctx context.Context) { err = a.chatGPT.SignIn(ctx, a.openSignIn) }) {
+				return context.Canceled
+			}
+			return err
+		},
+		CheckRemote: func(ctx context.Context, baseURL string, key config.Secret) (res ui.KeyCheck) {
+			if stoppable(ctx, func(ctx context.Context) { res = opts.checkRemote(ctx, baseURL, key) }) {
+				return ui.KeyCheck{Stopped: true}
+			}
+			return res
+		},
 	})
+	drainSignals(opts.InterruptCh)
 	defer a.dropUnusedSignIn(ctx)
 	if errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled) {
 		return "", nil, false, nil
@@ -143,7 +165,7 @@ func (a *app) runInteractiveOnboarding(
 	if err := a.reloadConfig(opts); err != nil {
 		return "", nil, false, err
 	}
-	notes = append(notes, shadowedChoices(a.Config, res.Input, opts, home)...)
+	notes = slices.Concat(res.Warnings, notes, shadowedChoices(a.Config, res.Input, opts, home))
 
 	label := res.ProviderLabel
 	if label == "" {
@@ -162,7 +184,7 @@ func (a *app) runInteractiveOnboarding(
 			detail += " · memory-zone: off"
 		}
 	}
-	return fmt.Sprintf("saved %s (%s)", files, detail), notes, true, nil
+	return fmt.Sprintf("saved %s: %s", files, detail), notes, true, nil
 }
 
 // shadowedChoices names what the reloaded session uses instead of what the
@@ -238,7 +260,8 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 			return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", status)}
 		}
 	}
-	return ui.KeyCheck{Detail: err.Error()}
+	_, noConnection := errors.AsType[*net.OpError](err)
+	return ui.KeyCheck{Detail: err.Error(), Unreachable: noConnection}
 }
 
 const remoteCheckTimeout = 5 * time.Second
@@ -315,7 +338,7 @@ func runInitCommand(
 		return err
 	}
 	if !completed {
-		renderer.Info("setup cancelled (no files changed)")
+		renderer.Info(setupCancelled)
 		return nil
 	}
 	showSetup(renderer, summary, notes)
@@ -325,6 +348,6 @@ func runInitCommand(
 func showSetup(renderer *ui.Renderer, summary string, notes []string) {
 	renderer.Info("✓ " + summary)
 	for _, n := range notes {
-		renderer.Info(n)
+		renderer.Warn(n)
 	}
 }

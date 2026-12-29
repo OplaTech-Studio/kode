@@ -482,7 +482,7 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 	// lands, so the comparison ignores whitespace and line breaks.
 	transcript := out[strings.LastIndex(out, "\x1b[?1049l"):]
 	flat := strings.Join(strings.Fields(transcript), "")
-	for _, want := range []string{"kode setup", "Provider: Ollama (local)", "Main model", "✓ saved", "fresh-home/config.yaml (Ollama (local) ·"} {
+	for _, want := range []string{"kode setup", "Provider: Ollama (local)", "Main model", "✓ saved", "fresh-home/config.yaml: Ollama (local) ·"} {
 		if !strings.Contains(flat, strings.Join(strings.Fields(want), "")) {
 			t.Errorf("conversation after fullscreen misses %q:\n%s", want, transcript)
 		}

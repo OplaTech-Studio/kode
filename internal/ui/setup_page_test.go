@@ -1,0 +1,240 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+// startSetup runs the setup on r until the returned func has its result.
+func startSetup(t *testing.T, r *fullscreenRig, opts OnboardingOptions) (finish func() OnboardingResult) {
+	t.Helper()
+	done := make(chan OnboardingResult, 1)
+	go func() {
+		res, _ := r.p.RunOnboarding(r.ctx, config.DefaultConfig(), opts)
+		done <- res
+	}()
+	return func() OnboardingResult {
+		t.Helper()
+		select {
+		case res := <-done:
+			return res
+		case <-time.After(20 * time.Second):
+			t.Fatal("the setup did not end")
+			return OnboardingResult{}
+		}
+	}
+}
+
+// hasBox reports whether the input box is on the screen.
+func hasBox(rows []string) bool {
+	return slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(strings.TrimSpace(row), ">") })
+}
+
+// answer types keys once the screen shows question.
+func (r *fullscreenRig) answer(t *testing.T, question, keys string) []string {
+	t.Helper()
+	rows := r.waitScreen(t, question, shows(question))
+	r.typeKeys(t, keys)
+	return rows
+}
+
+// Between two questions of the setup there is no input box: a key that is typed while the
+// one before it is checked would end up in a message to the model.
+func TestWhatIsTypedWhileAKeyIsCheckedGoesNowhere(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 100, 30)
+	verdict := make(chan KeyCheck)
+	finish := startSetup(t, r, OnboardingOptions{CheckKey: func(context.Context, config.ProviderConfig) KeyCheck { return <-verdict }})
+	r.answer(t, "Choose a provider", "\r")
+	r.answer(t, "API key for api.openai.com", "sk-wrong\r")
+	rows := r.answer(t, "checking the key with api.openai.com", "sk-second\r")
+	if hasBox(rows) {
+		t.Errorf("the input box is on the screen while the key is checked:\n%s", strings.Join(rows, "\n"))
+	}
+	r.settle(t)
+	verdict <- KeyCheck{Rejected: true, Detail: "HTTP 401"}
+	rows = r.answer(t, "rejected this key", "sk-good\r")
+	if text := strings.Join(rows, "\n"); !strings.Contains(text, "enter to keep the rejected key") || strings.Contains(text, "•") {
+		t.Errorf("the next question begins with keys that were typed before it:\n%s", strings.Join(rows, "\n"))
+	}
+	verdict <- KeyCheck{}
+	r.answer(t, "Main model [", "\r")
+	r.answer(t, "Memory Zone URL", "\r")
+	if res := finish(); res.Input.APIKey.Value() != "sk-good" || len(res.Warnings) > 0 {
+		t.Errorf("the key is %q, the warnings %q", res.Input.APIKey.Value(), res.Warnings)
+	}
+	r.settle(t)
+	if got := r.draftText(); got != "" || r.ed.Queued(func(string) bool { return true }) {
+		t.Errorf("the input box holds %q after the setup", got)
+	}
+}
+
+// A step back takes away what no longer holds, and the label of a question says what Enter
+// does now.
+func TestTheSetupShowsOnlyWhatHolds(t *testing.T) {
+	t.Parallel()
+	for _, size := range [][2]int{{100, 30}, {60, 20}, {40, 15}, {30, 10}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, size[0], size[1])
+			finish := startSetup(t, r, OnboardingOptions{CheckKey: func(_ context.Context, p config.ProviderConfig) KeyCheck {
+				return KeyCheck{Rejected: !p.APIKey.IsEmpty(), Detail: "HTTP 401"}
+			}})
+			r.answer(t, "Choose a provider", "\r")
+			r.answer(t, "API key for", "sk-wrong\r")
+			r.answer(t, "keep", "sk-second")
+			r.waitScreen(t, "what Enter does now", func(rows []string) bool {
+				text := strings.Join(rows, "\n")
+				return strings.Contains(text, "•••••••••") && !strings.Contains(text, "enter to keep") && strings.Contains(text, "enter to go on")
+			})
+			r.typeKeys(t, "\x1b")
+			r.answer(t, "Choose a provider", "ollama\r")
+			rows := r.waitScreen(t, "the model", shows("Main model"))
+			if text := strings.Join(rows, "\n"); strings.Contains(text, "OpenAI") || strings.Contains(text, "API key") || strings.Count(text, "Provider: ") > 1 {
+				t.Errorf("the screen still shows the provider that was not taken:\n%s", text)
+			}
+			r.typeKeys(t, "\x1b")
+			r.answer(t, "Choose a provider", "\x1b")
+			if !finish().Cancelled {
+				t.Error("the setup was not left")
+			}
+		})
+	}
+}
+
+// The list of providers names the way out at every size, begins with a whole line, and
+// stays where it is while a filter shortens it.
+func TestTheListOfProvidersFitsAndStaysInItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, size := range [][2]int{{100, 30}, {80, 24}, {60, 20}, {40, 15}, {30, 10}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, size[0], size[1])
+			finish := startSetup(t, r, OnboardingOptions{})
+			at := func(rows []string) int { // the row under the rule
+				return slices.IndexFunc(rows, func(row string) bool { return strings.HasPrefix(strings.TrimSpace(row), "───") })
+			}
+			rows := r.waitScreen(t, "the list", shows("Choose a provider"))
+			first := strings.TrimSpace(rows[slices.IndexFunc(rows, func(row string) bool { return strings.TrimSpace(row) != "" })])
+			if !strings.HasPrefix(first, "kode setup") && !strings.HasPrefix(first, "───") || strings.HasSuffix(first, "…") {
+				t.Errorf("the screen begins with %q", first)
+			}
+			if !strings.Contains(strings.Join(rows, "\n"), "esc to leave") {
+				t.Errorf("the way out is cut:\n%s", strings.Join(rows, "\n"))
+			}
+			r.typeKeys(t, "op")
+			filtered := r.waitScreen(t, "the filter", shows("filter: op"))
+			if at(filtered) != at(rows) {
+				t.Errorf("the list moved from row %d to %d:\n%s", at(rows), at(filtered), strings.Join(filtered, "\n"))
+			}
+			r.typeKeys(t, "\x1b")
+			finish()
+		})
+	}
+}
+
+// In a terminal without fullscreen what stays is the header and one line for each answer.
+func TestTheSetupLeavesOneLineForEachAnswer(t *testing.T) {
+	t.Parallel()
+	term := newScrollTerm(80, 24)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	ed := NewEditor(EditorOptions{In: pr, Out: term, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	p := NewPrompter(PrompterOptions{Editor: ed, Out: term, Styles: NewStyles(true)})
+	screen := func() string {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		var rows []string
+		for _, r := range append(slices.Clone(term.back), term.scr...) {
+			rows = append(rows, strings.TrimRight(cellsText(r), " "))
+		}
+		return strings.TrimSpace(strings.Join(rows, "\n"))
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = p.RunOnboarding(t.Context(), config.DefaultConfig(), OnboardingOptions{})
+	}()
+	for _, step := range []struct{ question, keys string }{
+		{"Choose a provider", "\r"},
+		{"API key for", "\x1b"},
+		{"Choose a provider", "custom\r"},
+		{"Base URL [", "abc\r"},
+		{"is not a web address", "\r"},
+		{"API key for", "sk-1\r"},
+		{"Main model [", "\r"},
+		{"Memory Zone URL", "\r"},
+	} {
+		for deadline := time.Now().Add(20 * time.Second); !strings.Contains(screen(), step.question); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %q on the screen:\n%s", step.question, screen())
+			}
+		}
+		if _, err := io.WriteString(pw, step.keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	want := strings.Join([]string{
+		"kode setup — which model kode talks to; /provider adds more later",
+		"  Provider: https://api.openai.com/v1",
+		"  API key for api.openai.com: ••••••••",
+		"  Main model: gpt-4.1",
+		"  Memory Zone: none",
+	}, "\n")
+	if got := screen(); got != want {
+		t.Errorf("the setup leaves\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Whoever keeps a key that was rejected, or has no server running yet, reads at the end
+// what will not work and what helps.
+func TestTheSetupEndsWithWhatWillNotWork(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		check KeyCheck
+		keys  [][2]string
+		want  []string
+	}{
+		"a rejected key": {
+			KeyCheck{Rejected: true, Detail: "HTTP 401"},
+			[][2]string{{"Choose a provider", "\r"}, {"API key for", "sk-bad\r"}, {"keep the rejected key", "\r"}},
+			[]string{"api.openai.com does not accept the key", "/provider"},
+		},
+		"no network": {
+			KeyCheck{Unreachable: true, Detail: "GET /models: dial tcp: lookup api.openai.com: no such host"},
+			[][2]string{{"Choose a provider", "\r"}, {"API key for", "sk-any\r"}, {"not checked, as api.openai.com could not be reached", ""}},
+			[]string{"api.openai.com could not be reached", "/provider"},
+		},
+		"no server": {
+			KeyCheck{Unreachable: true, Detail: "connection refused"},
+			[][2]string{{"Choose a provider", "ollama\r"}, {"nothing answers at localhost:11434", ""}},
+			[]string{"Nothing answers at localhost:11434", "ollama serve", "/setup"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 100, 30)
+			finish := startSetup(t, r, OnboardingOptions{CheckKey: func(context.Context, config.ProviderConfig) KeyCheck { return tc.check }})
+			for _, step := range append(tc.keys, [2]string{"Main model [", "\r"}, [2]string{"Memory Zone URL", "\r"}) {
+				r.answer(t, step[0], step[1])
+			}
+			res := finish()
+			if len(res.Warnings) != 1 {
+				t.Fatalf("warnings: %q", res.Warnings)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.Warnings[0], want) {
+					t.Errorf("the warning is %q, want %q in it", res.Warnings[0], want)
+				}
+			}
+		})
+	}
+}

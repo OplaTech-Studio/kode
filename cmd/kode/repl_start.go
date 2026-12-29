@@ -311,7 +311,7 @@ func (r *repl) setUpFirst(ctx context.Context) (ok bool, err error) {
 		return false, err
 	}
 	if !completed {
-		r.renderer.Info("setup cancelled — run kode again or kode init when ready")
+		r.renderer.Info(setupCancelled + " — run kode again or kode init when ready")
 		return false, nil
 	}
 	showSetup(r.renderer, summary, notes)

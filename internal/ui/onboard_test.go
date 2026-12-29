@@ -28,19 +28,6 @@ func waitForOutput(t *testing.T, buf *lockedBuffer, substr string) {
 	t.Fatalf("timed out waiting for %q in output:\n%s", substr, stripANSI(buf.String()))
 }
 
-// waitForCount waits until substr shows n times in the output.
-func waitForCount(t *testing.T, buf *lockedBuffer, substr string, n int) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Count(stripANSI(buf.String()), substr) >= n {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d x %q in output:\n%s", n, substr, stripANSI(buf.String()))
-}
-
 func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 	t.Parallel()
 
@@ -269,18 +256,17 @@ func TestRunOnboardingTypedURLFollowsTheURLRule(t *testing.T) {
 		name, typed, wantErr string
 	}{
 		{"plain http to another host", "http://evil.example/v1", "must use https"},
-		{"scheme only", "http://", "not an absolute URL"},
-		{"not a URL", "my provider", "not an absolute URL"},
+		{"scheme only", "http://", "not a web address"},
+		{"not a URL", "my provider", "not a web address"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
 			w.send(t, "Custom base URL", "custom\r")
 			w.send(t, "Base URL [", tc.typed+"\r")
-			// The rejected text is offered again as the default.
-			w.send(t, "Base URL ["+tc.typed+"]", "\r")
-			waitForCount(t, w.out, tc.wantErr, 2)
-			w.send(t, "Base URL", "\x15llm.corp.example/v1\r") // completed
+			w.send(t, tc.wantErr, "")
+			// The prompt offers what is valid: Enter does not bring the same error again.
+			w.send(t, "Base URL [https://api.openai.com/v1]", "llm.corp.example/v1\r") // completed
 			w.send(t, "API key", "sk-corp-1\r")
 			w.send(t, "Main model", "corp\r")
 			w.send(t, "Memory Zone URL", "\r")
@@ -516,7 +502,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckRemote: checkRemote})
 		w.send(t, "Custom base URL", "ollama\r")
 		w.send(t, "Main model", "\r")
-		w.send(t, "Memory Zone URL (optional, enter to skip)", "http://insecure.example\r")
+		w.send(t, "Memory Zone URL (optional)", "http://insecure.example\r")
 		w.send(t, "must use https", "https://zone.example\r")
 		w.send(t, "Memory Zone API key for zone.example", "rk-wrong\r")
 		w.send(t, "zone.example rejected this key (HTTP 401)", "rk-good-secret\r")
@@ -540,7 +526,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
 		w.send(t, "Custom base URL", "ollama\r")
 		w.send(t, "Main model", "\r")
-		w.send(t, "Memory Zone URL (optional, enter to skip)", "http://127.0.0.1:8080\r")
+		w.send(t, "Memory Zone URL (optional)", "http://127.0.0.1:8080\r")
 		w.send(t, "enter for no key", "\r")
 		res := w.wait(t)
 
@@ -560,7 +546,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		wKeep := startWizard(t, cur, ui.OnboardingOptions{})
 		wKeep.send(t, "Custom base URL", "ollama\r")
 		wKeep.send(t, "Main model", "\r")
-		wKeep.send(t, "[https://zone.example] (enter to keep, 'off' to disable)", "\r")
+		wKeep.send(t, "enter to keep it, off to end its use", "\r")
 		if res := wKeep.wait(t); res.Input.Remote != nil {
 			t.Fatalf("expected Remote == nil when keeping existing, got %+v", res.Input.Remote)
 		}
@@ -568,7 +554,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		wOff := startWizard(t, cur, ui.OnboardingOptions{})
 		wOff.send(t, "Custom base URL", "ollama\r")
 		wOff.send(t, "Main model", "\r")
-		wOff.send(t, "[https://zone.example] (enter to keep, 'off' to disable)", "off\r")
+		wOff.send(t, "enter to keep it, off to end its use", "off\r")
 		if res := wOff.wait(t); res.Input.Remote == nil || res.Input.Remote.Mode != "local" {
 			t.Fatalf("expected Remote.Mode == local when typing off, got %+v", res.Input.Remote)
 		}

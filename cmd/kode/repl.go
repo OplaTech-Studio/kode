@@ -766,10 +766,13 @@ func drainSignals(ch <-chan os.Signal) (waited bool) {
 	}
 }
 
+// setupCancelled is said of a setup that was left before its end.
+const setupCancelled = "setup cancelled: nothing was saved"
+
 // setupOutcome is what /setup prints when it ends.
 func setupOutcome(summary string, notes []string, completed bool) string {
 	if !completed {
-		return "setup cancelled (no files changed)"
+		return setupCancelled
 	}
 	return strings.Join(append([]string{"✓ " + summary}, notes...), "\n  [info] ")
 }

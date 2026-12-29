@@ -318,7 +318,6 @@ func TestSetupGoesBackFromTheKeyAndAsksForThatOfALocalGateway(t *testing.T) {
 	}})
 	w.send(t, "Custom base URL", "deepseek\r")
 	w.send(t, "API key for api.deepseek.com", "\x1b")
-	w.send(t, "another provider then", "")
 	w.send(t, "to navigate", "custom\r")
 	w.send(t, "Base URL", "http://localhost:4000/v1\r")
 	w.send(t, "this server wants a key", "sk-local\r")
@@ -329,29 +328,47 @@ func TestSetupGoesBackFromTheKeyAndAsksForThatOfALocalGateway(t *testing.T) {
 	}
 }
 
-func TestRunOnboardingEscAtEveryPromptCancels(t *testing.T) {
+// Esc goes back by one question, whatever the question is, and leaves the setup at the
+// first one.
+func TestRunOnboardingEscGoesBackOneQuestion(t *testing.T) {
 	t.Parallel()
 
 	type typed struct{ waitFor, keys string }
+	const esc = "\x1b"
+	first := typed{"Choose a provider", esc}
 	for _, tc := range []struct {
 		name  string
 		list  bool
 		steps []typed
 	}{
-		{"custom base URL", false, []typed{{"Custom base URL", "custom\r"}, {"Base URL", "\x1b"}}},
-		{"API key, and then the providers", false, []typed{
-			{"Custom base URL", "\r"}, {"API key for api.openai.com", "\x1b"}, {"another provider then", ""}, {"to navigate", "\x1b"},
-		}},
+		{"custom base URL", false, []typed{{"Custom base URL", "custom\r"}, {"Base URL [", esc}, first}},
+		{"API key", false, []typed{{"Custom base URL", "\r"}, {"API key for api.openai.com", esc}, first}},
 		{"main model from the list", true, []typed{
-			{"Custom base URL", "\r"}, {"API key for api.openai.com", "sk-any\r"}, {"Choose the main model", "\x1b"},
+			{"Custom base URL", "\r"},
+			{"API key for api.openai.com", "sk-any\r"},
+			{"Choose the main model", esc},
+			{"enter to keep the key that you typed", esc},
+			first,
 		}},
-		{"main model by name", false, []typed{{"Custom base URL", "ollama\r"}, {"Main model", "\x1b"}}},
+		{"main model by name instead of from the list", true, []typed{
+			{"Custom base URL", "ollama\r"},
+			{"Choose the main model", "type a\r"},
+			{"Main model [", esc},
+			{"Choose the main model", esc},
+			first,
+		}},
+		{"main model by name", false, []typed{{"Custom base URL", "ollama\r"}, {"Main model [", esc}, first}},
 		{"Memory Zone URL", false, []typed{
-			{"Custom base URL", "ollama\r"}, {"Main model", "\r"}, {"Memory Zone URL", "\x1b"},
+			{"Custom base URL", "ollama\r"}, {"Main model [", "\r"}, {"Memory Zone URL", esc}, {"Main model [", esc}, first,
 		}},
 		{"Memory Zone API key", false, []typed{
-			{"Custom base URL", "ollama\r"}, {"Main model", "\r"},
-			{"Memory Zone URL", "https://zone.example\r"}, {"Memory Zone API key", "\x1b"},
+			{"Custom base URL", "ollama\r"},
+			{"Main model [", "\r"},
+			{"Memory Zone URL", "https://zone.example\r"},
+			{"Memory Zone API key", esc},
+			{"Memory Zone URL", esc},
+			{"Main model [", esc},
+			first,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -371,6 +388,34 @@ func TestRunOnboardingEscAtEveryPromptCancels(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a key that was typed is still there", func(t *testing.T) {
+		t.Parallel()
+		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
+		w.send(t, "Custom base URL", "\r")
+		w.send(t, "API key for api.openai.com", "sk-once\r")
+		w.send(t, "Main model [", esc)
+		w.send(t, "enter to keep the key that you typed", "\r")
+		w.send(t, "Main model [", "\r")
+		w.send(t, "Memory Zone URL", "\r")
+		if res := w.wait(t); res.Input.APIKey.Value() != "sk-once" {
+			t.Fatalf("the key is %q", res.Input.APIKey.Value())
+		}
+	})
+
+	t.Run("but not for another host", func(t *testing.T) {
+		t.Parallel()
+		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
+		w.send(t, "Custom base URL", "\r")
+		w.send(t, "API key for api.openai.com", "sk-once\r")
+		w.send(t, "Main model [", esc)
+		w.send(t, "enter to keep the key that you typed", esc)
+		w.send(t, "Choose a provider", "openrouter\r")
+		w.send(t, "API key for openrouter.ai (KODE_API_KEY, saved to", "\r")
+		w.send(t, "API key is required", esc)
+		w.send(t, "Choose a provider", esc)
+		w.wait(t)
+	})
 
 	t.Run("ctrl+c at the API key prompt is an interrupt", func(t *testing.T) {
 		t.Parallel()

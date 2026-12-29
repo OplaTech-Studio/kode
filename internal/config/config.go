@@ -1421,7 +1421,7 @@ func CheckBaseURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return fmt.Errorf("%q is not an absolute URL (for example https://api.openai.com/v1)", raw)
+		return fmt.Errorf("%q is not a web address: one begins with https:// (or http:// on this machine)", raw)
 	}
 	if u.Scheme != "https" && !IsLoopbackURL(raw) {
 		return fmt.Errorf("%q must use https (http is allowed only for localhost)", raw)
