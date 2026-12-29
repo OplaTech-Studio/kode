@@ -44,7 +44,7 @@ type linker struct {
 	links   bool
 	images  ImageProtocol
 	resolve func(string) (string, bool)
-	inCells bool
+	inCells atomic.Bool
 	// fullscreen is on: images are drawn in cells, or not at all.
 	fullscreen atomic.Bool
 	// screen turns the plots of the conversation in fullscreen.
@@ -64,12 +64,17 @@ func newLinker(opts LinkOptions) *linker {
 	if !opts.Enabled && opts.Images == ImageNone {
 		return nil
 	}
-	return &linker{links: opts.Enabled, images: opts.Images, inCells: opts.ImagesInCells, resolve: opts.ResolvePath}
+	lk := &linker{links: opts.Enabled, images: opts.Images, resolve: opts.ResolvePath}
+	lk.inCells.Store(opts.ImagesInCells)
+	return lk
 }
+
+// NoImagesInCells is for a terminal that has turned out not to show them.
+func (r *Renderer) NoImagesInCells() { r.links.inCells.Store(false) }
 
 func (lk *linker) linksOn() bool { return lk != nil && lk.links }
 func (lk *linker) imagesOn() bool {
-	return lk != nil && lk.images != ImageNone && (lk.inCells || !lk.fullscreen.Load())
+	return lk != nil && lk.images != ImageNone && (lk.inCells.Load() || !lk.fullscreen.Load())
 }
 
 // safeLinkURL validates raw as a hyperlink target: http, https or file

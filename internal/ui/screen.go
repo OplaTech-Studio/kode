@@ -146,6 +146,7 @@ type Screen struct {
 	// plotMu guards the plots that a drag can turn, and the one that it turns.
 	plotMu       sync.Mutex
 	plots        []*shownPlot
+	plotsHere    []uint32 // the numbers of those in this conversation
 	turning      *shownPlot
 	turnX, turnY int
 	drawing      bool
@@ -171,6 +172,7 @@ type Screen struct {
 	// pinned above the input box while paused at a breakpoint or step.
 	debugPause DebugPauseState
 	goal       *GoalState
+	wipe       bool // the terminal may still show what no longer fits
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -225,6 +227,7 @@ func (s *Screen) ClearConversation() bool {
 	s.vt.passthrough = s.passOnLocked
 	s.live, s.follow, s.topAbs, s.newBlocks, s.lastTool, s.prev = 0, true, 0, 0, false, nil
 	s.sel = selection{}
+	s.forgetPlaces()
 	s.scheduleLocked()
 	return true
 }
@@ -521,6 +524,7 @@ func (s *Screen) enter() error {
 	s.vt = newVT(s.cols, s.rows, maxScreenLines)
 	s.vt.passthrough = s.passOnLocked
 	s.dock = newVT(s.cols, s.rows, maxDockLines)
+	s.forgetPlaces()
 	s.on, s.live, s.follow, s.newBlocks, s.lastTool, s.prev = true, 0, true, 0, false, nil
 	s.dockRows, s.dockBoxTop = 0, 0
 	s.onFlag.Store(true)
@@ -816,6 +820,9 @@ func (s *Screen) syncSizeLocked() {
 	if cols != s.cols {
 		s.sel = selection{} // its cells move in a reflow
 	}
+	// Terminal.app lets what no longer fits flow back into the rows that are drawn then.
+	// The images that a terminal has may go with all else, so it is not for those.
+	s.wipe = s.wipe || cols < s.cols && len(s.images) == 0
 	s.resize(cols, rows)
 	if s.paged && s.other.vt != nil {
 		s.other.resize(cols, rows)
@@ -1063,6 +1070,7 @@ func (s *Screen) renderLocked() {
 	f := s.frameLocked()
 	var out bytes.Buffer
 	out.WriteString(syncStart + hideCursor)
+	s.wipeLocked(&out)
 	s.pill = pillRect{}
 	for i := 0; i < s.rows; i++ {
 		f.writeRow(&out, i)
@@ -1070,6 +1078,14 @@ func (s *Screen) renderLocked() {
 	f.writeCursor(&out)
 	out.WriteString(syncEnd)
 	_, _ = s.out.Write(out.Bytes())
+}
+
+// wipeLocked empties the terminal once, before all rows are drawn anew.
+func (s *Screen) wipeLocked(out *bytes.Buffer) {
+	if s.wipe {
+		s.wipe = false
+		out.WriteString("\x1b[2J")
+	}
 }
 
 // resetPrevLocked makes every row differ from what the last frame drew, so
@@ -1248,6 +1264,7 @@ func (s *Screen) renderOverlayLocked() {
 	out := &s.overlayBuf
 	out.Reset()
 	out.WriteString(syncStart + hideCursor)
+	s.wipeLocked(out)
 	var num [20]byte
 	for i := 0; i < s.rows; i++ {
 		row := ""

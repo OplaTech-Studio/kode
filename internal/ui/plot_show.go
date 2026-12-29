@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,27 +59,28 @@ func (m *markdownStream) drawPlot(p *plot) error {
 	if err := m.emitRows(append(rows, names.legend(m.styles, m.termWidth()-4)...)); err != nil {
 		return err
 	}
-	return m.emitWrappedSpans([]styledSpan{{text: p.caption() + hint, style: spanDim}}, "", 0, "", 0)
+	return m.emitWrappedSpans([]styledSpan{{text: strings.TrimPrefix(p.caption()+hint, " · "), style: spanDim}}, "", 0, "", 0)
 }
 
 // plotRows are the rows of the picture, and what else to say below it.
 func (m *markdownStream) plotRows(p *plot) (rows []string, hint string) {
 	width := m.termWidth() - 4
-	if !m.links.imagesOn() {
-		return halfBlocks(p.draw(plotFront, plotWidthPx, plotHeightPx, 1), min(width, halfPlotCols)), ""
+	var data []byte
+	if m.links.imagesOn() {
+		data = p.png(plotFront, plotSmooth)
 	}
-	data := p.png(plotFront, plotSmooth)
-	if *m.imgBudget < len(data) {
-		return halfBlocks(p.draw(plotFront, plotWidthPx, plotHeightPx, 1), min(width, halfPlotCols)), ""
+	if len(data) == 0 || *m.imgBudget < len(data) { // the numbers at its axes cannot be read
+		return halfBlocks(p.draw(plotFront, plotWidthPx, plotHeightPx, 1), min(width, halfPlotCols)), p.ranges()
 	}
 	*m.imgBudget -= len(data)
 	cols, high := imageCells(plotWidthPx, plotHeightPx, min(width, maxPlotCols), maxPlotRows)
 	if m.links.fullscreen.Load() {
+		number := imageNumber(data, cols, high)
 		if m.links.screen != nil {
-			m.links.screen.keepPlot(&shownPlot{number: imageNumber(data, cols, high), plot: p, view: plotFront, cols: cols, rows: high})
+			number = m.links.screen.keepPlot(&shownPlot{number: number, plot: p, view: plotFront, cols: cols, rows: high})
 			hint = " · drag to turn it"
 		}
-		return kittyCells(data, cols, high), hint
+		return numberedCells(number, data, cols, high), hint
 	}
 	if m.onImageRows != nil {
 		m.onImageRows(high - 1)
@@ -89,17 +91,32 @@ func (m *markdownStream) plotRows(p *plot) (rows []string, hint string) {
 	return []string{iterm2Image(data, cols, high)}, ""
 }
 
-func (s *Screen) keepPlot(p *shownPlot) {
+// keepPlot keeps p to be turned, and returns its number: one of its own when the
+// conversation has the same plot already.
+func (s *Screen) keepPlot(p *shownPlot) (number uint32) {
 	s.plotMu.Lock()
 	defer s.plotMu.Unlock()
+	for same := p.number; slices.Contains(s.plotsHere, p.number); {
+		same = (same*31 + 2) & 0xffffff
+		p.number = same | 1
+	}
+	s.plotsHere = append(s.plotsHere, p.number)
 	for _, old := range s.plots {
 		if old.number == p.number {
-			return // drawn again after a resize: it stays as it was turned
+			return p.number // the conversation is printed again: it stays as it was turned
 		}
 	}
 	if s.plots = append(s.plots, p); len(s.plots) > maxShownPlots {
 		s.plots = s.plots[1:]
 	}
+	return p.number
+}
+
+// forgetPlaces is for a conversation that is printed anew.
+func (s *Screen) forgetPlaces() {
+	s.plotMu.Lock()
+	defer s.plotMu.Unlock()
+	s.plotsHere = nil
 }
 
 // grabPlotLocked begins to turn the plot at p, if there is one.
@@ -170,6 +187,18 @@ func (s *Screen) drawTurned(p *shownPlot) {
 		}
 		s.plotMu.Unlock()
 	}
+}
+
+// ranges is how far the plot goes along each axis, as words of its caption.
+func (p *plot) ranges() string {
+	var b strings.Builder
+	for _, axis := range []struct {
+		name   string
+		lo, hi float64
+	}{{"x", p.lo.x, p.hi.x}, {"y", p.lo.y, p.hi.y}, {"z", p.lo.z, p.hi.z}} {
+		_, _ = fmt.Fprintf(&b, " · %s %.3g to %.3g", axis.name, axis.lo, axis.hi)
+	}
+	return b.String()
 }
 
 // caption is the title of a plot, or its formulas.

@@ -56,8 +56,11 @@ var cellMarks = []rune("\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F\u0346\u
 // the image itself. Its number comes from what it is, so that a Screen knows one that it
 // has sent before.
 func kittyCells(pngData []byte, cols, rows int) []string {
+	return numberedCells(imageNumber(pngData, cols, rows), pngData, cols, rows)
+}
+
+func numberedCells(id uint32, pngData []byte, cols, rows int) []string {
 	cols, rows = min(cols, len(cellMarks)), min(rows, len(cellMarks))
-	id := imageNumber(pngData, cols, rows)
 	out := make([]string, rows)
 	for r := range out {
 		var b strings.Builder
@@ -120,7 +123,7 @@ func (s *Screen) passOnLocked(seq []byte) {
 // imageCellRows shows raw, the bytes of an image, over at most maxCols x maxRows cells.
 // There are none where the terminal has no pictures in cells.
 func (lk *linker) imageCellRows(raw []byte, maxCols, maxRows int) []string {
-	if !lk.imagesOn() || !lk.inCells {
+	if !lk.imagesOn() || !lk.inCells.Load() {
 		return nil
 	}
 	d := drawable(raw, lk.images, min(maxCellImageWidthPx, 16*maxCols), min(maxCellImageHeightPx, 32*maxRows))

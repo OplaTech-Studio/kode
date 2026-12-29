@@ -41,7 +41,11 @@ func TestTerminalImagesPicksTheProtocol(t *testing.T) {
 		{map[string]string{"TERM_PROGRAM": "ghostty"}, "kitty"},
 		{map[string]string{"TERM": "xterm-kitty"}, "kitty"},
 		{map[string]string{"TERM_PROGRAM": "WezTerm"}, "kitty"},
-		{map[string]string{"TERM_PROGRAM": "iTerm.app"}, "iterm2"},
+		{map[string]string{"TERM_PROGRAM": "iTerm.app"}, "none"},
+		{map[string]string{"TERM_PROGRAM": "iTerm.app", "KODE_IMAGES": "iterm2"}, "iterm2"},
+		{map[string]string{"KONSOLE_VERSION": "221203"}, "kitty"},
+		{map[string]string{"KONSOLE_VERSION": "210800"}, "none"},
+		{map[string]string{"TERM": "xterm-256color", "KODE_IMAGES": "kitty"}, "kitty"},
 		{map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, "none"},
 		{map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "x"}, "none"},
 		{map[string]string{"TMUX": "x", "KODE_IMAGES": "kitty"}, "kitty"},
@@ -52,7 +56,7 @@ func TestTerminalImagesPicksTheProtocol(t *testing.T) {
 		if got := terminalImages(lookup); got != tc.want {
 			t.Errorf("terminalImages(%v) = %q, want %q", tc.env, got, tc.want)
 		}
-		if got, want := terminalImageCells(lookup), tc.want == "kitty" && tc.env["TERM_PROGRAM"] != "WezTerm"; got != want {
+		if got, want := terminalImageCells(lookup), tc.want == "kitty" && (tc.env["TERM_PROGRAM"] == "ghostty" || tc.env["TERM"] == "xterm-kitty"); got != want {
 			t.Errorf("terminalImageCells(%v) = %v, want %v", tc.env, got, want)
 		}
 	}
@@ -119,5 +123,17 @@ func TestTerminalEditorPrefersVisualThenEditor(t *testing.T) {
 		return "", false
 	}); len(got) != 2 || got[0] != "hx" || got[1] != "--clean" {
 		t.Errorf("configuredEditor = %v, want [hx --clean]", got)
+	}
+}
+
+func TestAnOldKittyLacksImageCells(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"kitty(0.26.5)": true, "kitty(0.27.1)": true, "kitty(0.28.0)": false, "kitty(0.51.1)": false, "kitty(1.2.3)": false,
+		"WezTerm 20240203": false, "ghostty 1.2.0": false, "kitty(0.x)": false, "": false,
+	} {
+		if got := LacksImageCells(name); got != want {
+			t.Errorf("LacksImageCells(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

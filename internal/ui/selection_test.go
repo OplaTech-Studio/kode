@@ -260,3 +260,49 @@ func TestALineCutAgainIsCopiedWhole(t *testing.T) {
 		t.Errorf("copied %q", got)
 	}
 }
+
+// The characters that draw a picture are no text to copy, and a drag over nothing else
+// leaves the clipboard alone.
+func TestAPictureOfHalfBlocksIsNotCopied(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestScreen(t, 40, 10, true)
+	copied := make(chan string, 4)
+	s.SetClipboard(func(text string) error { copied <- text; return nil })
+	row := "  " + strings.Repeat("\u2580\u2584", 10) + "\n"
+	_, _ = s.Write([]byte(row + row + "the caption\n"))
+	drag := func(y0, y1 int) {
+		s.mouse(mouseEvent{press: true, x: 1, y: y0})
+		s.mouse(mouseEvent{drag: true, x: 30, y: y1})
+		s.mouse(mouseEvent{release: true, x: 30, y: y1})
+	}
+	drag(1, 2)
+	drag(1, 3)
+	if got := <-copied; strings.TrimSpace(got) != "the caption" {
+		t.Errorf("copied %q", got)
+	}
+}
+
+// What a narrower window cuts off may flow back into the rows, so all is wiped once.
+func TestANarrowerWindowIsWipedOnce(t *testing.T) {
+	t.Parallel()
+	tty := newResizableTTY(60, 10)
+	var buf syncBuf
+	s := NewScreen(&buf, tty, NewStyles(true))
+	if err := s.enter(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.exit)
+	count := func() int { s.paintNow(); return strings.Count(buf.String(), "\x1b[2J") }
+	before := count()
+	tty.resize(80, 10)
+	s.resized()
+	if got := count(); got != before {
+		t.Errorf("a wider window is wiped: %d, before %d", got, before)
+	}
+	tty.resize(50, 10)
+	s.resized()
+	s.repaint()
+	if got := count(); got != before+1 {
+		t.Errorf("a narrower window is wiped %d times", got-before)
+	}
+}

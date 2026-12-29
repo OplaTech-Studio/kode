@@ -130,6 +130,14 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 	if r.opts.Background != nil {
 		leave = r.opts.Background.leave
 	}
+	var onTerminal func(name string)
+	if config.TerminalSaysItsVersion() {
+		onTerminal = func(name string) {
+			if config.LacksImageCells(name) {
+				r.renderer.NoImagesInCells()
+			}
+		}
+	}
 	return ui.NewEditor(ui.EditorOptions{
 		History:   history.Load(),
 		OnHistory: history.Append,
@@ -147,6 +155,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Screen:      r.screen,
 		Pet:         instance.Pet,
 		OnShiftTab:  func() string { return promptForMode(instance.Authorizer.CycleMode()) },
+		OnTerminal:  onTerminal,
 		OnInterrupt: r.opts.Interrupt,
 		Status:      func() (string, ui.Tone) { return "? for shortcuts", view().tone },
 		Footer:      func() (string, ui.Tone, string) { v := view(); return v.label, v.tone, instance.footerDetail() },

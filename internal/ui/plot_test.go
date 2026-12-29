@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/png"
 	"math"
@@ -218,11 +219,17 @@ func TestADragTurnsAPlot(t *testing.T) {
 		}
 	}
 	got = all()
-	// The same plot printed again, as after a resize, stays as it was turned.
+	// Printed again, as after /rewind, it stays as it was turned. A second one like it is
+	// another plot, which nobody has turned.
 	n := len(got)
+	r.scr.ClearConversation()
 	streamImages(out, wavePlot, 0)
 	if again := all(); len(again) != n {
 		t.Errorf("sent again: %d, before %d", len(again), n)
+	}
+	streamImages(out, wavePlot, 0)
+	if again := all(); len(again) != n+1 || again[n][1] == again[0][1] {
+		t.Errorf("the second one: %d pictures, before %d", len(again), n)
 	}
 }
 
@@ -345,5 +352,19 @@ func TestANumberTakesItsPlace(t *testing.T) {
 		if got := c.isFree(at, "0.0"); got != free {
 			t.Errorf("at %v: free %v, want %v", at, got, free)
 		}
+	}
+}
+
+// Without pictures the axes have no numbers that one could read, so the caption has them.
+func TestAPlotOfHalfBlocksSaysItsRanges(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	m := newMarkdownStream(&b, NewStyles(false), func() int { return 80 }, nil, nil)
+	if err := errors.Join(m.Write("```plot3d\nx = -3..3\ny = 0..1\nz = 2*x + y\n```\n"), m.Flush()); err != nil {
+		t.Fatal(err)
+	}
+	got := stripSGR(b.String())
+	if want := "z = 2*x + y · x -3 to 3 · y 0 to 1 · z -6 to 7"; !strings.Contains(got, want) {
+		t.Errorf("no %q in\n%s", want, got)
 	}
 }

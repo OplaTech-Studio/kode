@@ -191,7 +191,7 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 	axis, axisW := c.axis(planeRows)
 	cols := min(planeCols, max(8, width-axisW), len(cellMarks))
 	var area []string
-	if m.links.imagesOn() && m.links.inCells {
+	if m.links.imagesOn() && m.links.inCells.Load() {
 		if data := encodeFast(c.planePicture(cols, planeRows)); *m.imgBudget >= len(data) {
 			*m.imgBudget -= len(data)
 			area = kittyCells(data, cols, planeRows)

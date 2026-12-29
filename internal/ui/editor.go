@@ -253,6 +253,9 @@ type EditorOptions struct {
 	OnShiftTab func() string
 	// OnInterrupt stops the running turn, for Esc in the empty box during one.
 	OnInterrupt func()
+	// OnTerminal, when set, has the terminal asked for its name and version in
+	// fullscreen, and gets the answer, such as "kitty(0.26.5)".
+	OnTerminal func(name string)
 	// Status returns the hint drawn at the left under the input line and the
 	// tone that colors the prompt; an empty text draws no line.
 	Status func() (text string, tone Tone)
@@ -300,6 +303,7 @@ type Editor struct {
 	files       func() []string
 	onShiftTab  func() string
 	onInterrupt func()
+	onTerminal  func(name string)
 	status      func() (string, Tone)
 	footer      func() (string, Tone, string)
 	placeholder func() string
@@ -444,6 +448,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		files:       opts.Files,
 		onShiftTab:  opts.OnShiftTab,
 		onInterrupt: opts.OnInterrupt,
+		onTerminal:  opts.OnTerminal,
 		status:      opts.Status,
 		footer:      opts.Footer,
 		placeholder: opts.Placeholder,
@@ -535,6 +540,9 @@ func (e *Editor) SetFullscreen(ctx context.Context, on bool) error {
 	e.pumpCtx = ctx
 	e.pumpMu.Unlock()
 	e.startPump()
+	if e.onTerminal != nil {
+		e.screen.signal(askTerminalName)
+	}
 	return nil
 }
 
@@ -1230,72 +1238,6 @@ func (s *editSession) setEntry(text string, bash bool) {
 	s.setText(text, -1)
 }
 
-func (s *editSession) navigateHistory(delta int) {
-	if s.transient || s.browseQueueLocked(delta) {
-		return
-	}
-	hist := s.editor.history
-	if len(hist) == 0 {
-		return
-	}
-	target := s.historyCursor + delta
-	if target < 0 || target > len(hist) {
-		return
-	}
-	if s.historyCursor == len(hist) {
-		s.savedDraft = s.entry()
-		s.draftPastes = s.pastes
-	}
-	s.historyCursor = target
-	s.menuDismissed = true
-	if target == len(hist) {
-		s.setEntry(s.savedDraft.text, s.savedDraft.bash)
-		s.pastes = s.draftPastes
-		s.takeQueuedLocked(0, delta) // the history is older than the queue
-	} else {
-		s.setEntry(withoutImages(hist[target].text), hist[target].bash)
-		s.pastes = maps.Clone(hist[target].pastes)
-	}
-}
-
-func (e *Editor) recordHistoryLocked(line string, bash bool, pastes map[string]string) {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return
-	}
-	if n := len(e.history); n > 0 && e.history[n-1].text == line && e.history[n-1].bash == bash {
-		return
-	}
-	// Only the pastes whose placeholder is still in the line can come back.
-	size := len(line)
-	var kept map[string]string
-	for ph, text := range pastes {
-		if strings.Contains(line, ph) {
-			if kept == nil {
-				kept = make(map[string]string)
-			}
-			kept[ph] = text
-			size += len(text)
-		}
-	}
-	if size > maxHistoryEntryBytes {
-		return
-	}
-	pastes = kept
-	// A box open below the message stays past its newest entry.
-	below := e.draft != nil && e.draft.historyCursor == len(e.history)
-	e.history = append(e.history, historyEntry{text: line, bash: bash, pastes: pastes})
-	if over := len(e.history) - maxHistoryEntries; over > 0 {
-		e.history = slices.Delete(e.history, 0, over)
-	}
-	if below {
-		e.draft.historyCursor = len(e.history)
-	}
-	if e.onHistory != nil {
-		e.onHistory(HistoryEntry{Text: line, Bash: bash, Pastes: maps.Clone(pastes)})
-	}
-}
-
 // historySearch is an open Ctrl+R search: the query, the history index of
 // the shown match (-1 for none), and the input it replaced.
 type historySearch struct {
@@ -1408,18 +1350,6 @@ func fitHint(width int, drop string, parts ...string) string {
 		line = strings.Join(slices.DeleteFunc(slices.Clone(parts), func(p string) bool { return p == drop }), " · ")
 	}
 	return ellipsize(line, max(1, width))
-}
-
-// seedHistory turns saved prompts into history entries, keeping the newest.
-func seedHistory(saved []HistoryEntry) []historyEntry {
-	saved = saved[max(0, len(saved)-maxHistoryEntries):]
-	out := make([]historyEntry, 0, len(saved))
-	for _, h := range saved {
-		if strings.TrimSpace(h.Text) != "" {
-			out = append(out, historyEntry{text: h.Text, bash: h.Bash, pastes: maps.Clone(h.Pastes)})
-		}
-	}
-	return out
 }
 
 func (s *editSession) activeMenuItems() []SlashItem {

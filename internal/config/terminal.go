@@ -45,9 +45,10 @@ func terminalHyperlinks(lookup func(string) (string, bool)) bool {
 }
 
 // TerminalImages names the inline image protocol the terminal draws: "kitty"
-// (Ghostty, Kitty, WezTerm), "iterm2" (iTerm2) or "none". KODE_IMAGES set to
-// one of those decides outright; tmux gets "none" because it does not pass
-// image data through unless configured to.
+// (Ghostty, Kitty, WezTerm, Konsole since 22.04) or "none". KODE_IMAGES decides
+// outright, also for "iterm2": iTerm2 first asks its user whether a program may show a
+// picture, and versions before 3.7.7 print the data of the picture as text then. tmux
+// gets "none" because it does not pass image data through unless configured to.
 func TerminalImages() string {
 	return terminalImages(os.LookupEnv)
 }
@@ -66,25 +67,43 @@ func terminalImages(lookup func(string) (string, bool)) string {
 	switch get("TERM_PROGRAM") {
 	case "ghostty", "WezTerm":
 		return "kitty"
-	case "iTerm.app":
-		return "iterm2"
 	}
 	if term := get("TERM"); strings.Contains(term, "kitty") || strings.Contains(term, "ghostty") {
+		return "kitty"
+	}
+	if v, err := strconv.Atoi(get("KONSOLE_VERSION")); err == nil && v >= 220400 {
 		return "kitty"
 	}
 	return "none"
 }
 
 // TerminalImageCells reports whether the terminal shows an image in cells of text
-// (kitty's Unicode placeholders): Ghostty and Kitty do, WezTerm knows only the rest of
-// the protocol.
+// (kitty's Unicode placeholders). Only Ghostty and Kitty do: any other one that draws
+// pictures knows only the rest of the protocol, and shows the cells as odd characters.
 func TerminalImageCells() bool {
 	return terminalImageCells(os.LookupEnv)
 }
 
 func terminalImageCells(lookup func(string) (string, bool)) bool {
 	program, _ := lookup("TERM_PROGRAM")
-	return program != "WezTerm" && terminalImages(lookup) == "kitty"
+	term, _ := lookup("TERM")
+	known := program == "ghostty" || strings.Contains(term, "ghostty") || strings.Contains(term, "kitty")
+	return known && terminalImages(lookup) == "kitty"
+}
+
+// TerminalSaysItsVersion reports whether the terminal shows images in cells only since a
+// version that it has to be asked for.
+func TerminalSaysItsVersion() bool {
+	return strings.Contains(os.Getenv("TERM"), "kitty") && TerminalImageCells()
+}
+
+// LacksImageCells reports whether name, the terminal's answer, is of a kitty from before
+// 0.28: it shows the cells as odd characters. Debian 12 has such a one.
+func LacksImageCells(name string) bool {
+	version, ok := strings.CutPrefix(name, "kitty(0.")
+	minor, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(minor)
+	return ok && err == nil && n < 28
 }
 
 // TerminalPointers reports whether the terminal shows another mouse pointer when it is

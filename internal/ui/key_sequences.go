@@ -52,6 +52,8 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 			return escAtEnd(err)
 		}
 		return inputEvent{kind: applicationKeys[b2]}, nil
+	case strings.IndexByte("P_]^X", b1) >= 0 && e.moreArrives():
+		return e.readTerminalAnswer()
 	case b1 == '\r' || b1 == '\n':
 		// Alt/Option+Enter arrives as ESC CR.
 		return inputEvent{kind: keyNewline}, nil
@@ -60,6 +62,41 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	}
 	_ = e.bufIn.UnreadByte()
 	return inputEvent{kind: keyEscape}, nil
+}
+
+const (
+	askTerminalName = "\x1b[>q" // XTVERSION
+	// maxTerminalAnswer bounds what is kept of an answer.
+	maxTerminalAnswer = 1 << 10
+)
+
+// readTerminalAnswer reads what a terminal says of itself, up to its end. Nobody has typed
+// that, so it is no key and no text.
+func (e *Editor) readTerminalAnswer() (inputEvent, error) {
+	var said []byte
+	for e.bufIn.Buffered() > 0 || e.src.waitMore(pasteStall) {
+		b, err := e.bufIn.ReadByte()
+		if err != nil {
+			return inputEvent{}, notAtEnd(err)
+		}
+		if b == '\a' || b == '\\' && len(said) > 0 && said[len(said)-1] == 0x1b {
+			break
+		}
+		if len(said) < maxTerminalAnswer || b == 0x1b {
+			said = append(said, b)
+		}
+	}
+	if name, ok := strings.CutPrefix(string(said), ">|"); ok && e.onTerminal != nil {
+		e.onTerminal(strings.TrimRight(name, "\x1b"))
+	}
+	return inputEvent{}, nil
+}
+
+func notAtEnd(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }
 
 // altArrow reads a left or right arrow that is there already after the ESC: some terminals

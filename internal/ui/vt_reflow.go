@@ -3,6 +3,7 @@ package ui
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // reflow cuts the logical lines in rows [0, keep) again at the current
@@ -63,21 +64,43 @@ func (r *vtReflow) refitLine(i, keep int) int {
 	return j
 }
 
-// ofPicture reports whether row i is of a picture, in cells of its own or drawn with
-// half blocks. Cut in two, its halves would stand between the rows of the picture; as it
-// is, the window hides its right end.
+// ofPicture reports whether row i is of a picture or has a frame around it. Cut in two,
+// its halves would stand between the other rows; as it is, the window hides its right end.
 func (r *vtReflow) ofPicture(i int) bool {
 	r.buf = r.t.appendCells(r.buf[:0], i)
-	half := 0
-	for _, c := range r.buf {
-		if strings.HasPrefix(c.ch, imageCell) {
+	return ofPicture(r.buf) || framed(r.buf)
+}
+
+// ofPicture reports whether cells are a row of a picture, in cells of its own or drawn
+// with half blocks.
+func ofPicture(cells []cell) bool {
+	half, other := 0, 0
+	for _, c := range cells {
+		switch {
+		case strings.HasPrefix(c.ch, imageCell):
 			return true
-		}
-		if c.ch == "\u2580" || c.ch == "\u2584" {
+		case c.ch == "\u2580" || c.ch == "\u2584":
 			half++
+		case c.ch != " " && c.ch != "":
+			other++
 		}
 	}
-	return half > r.w/4
+	return half > 4 && half > other
+}
+
+// framed reports whether cells begin and end with a line of a frame, as the rows of a
+// table and of the banner do.
+func framed(cells []cell) bool {
+	first := slices.IndexFunc(cells, func(c cell) bool { return c.ch != " " })
+	if first < 0 {
+		return false
+	}
+	last := len(cells) - 1
+	for cells[last].ch == " " {
+		last--
+	}
+	line := func(c cell) bool { r, _ := utf8.DecodeRuneInString(c.ch); return r >= 0x2500 && r <= 0x257f }
+	return last > first && line(cells[first]) && line(cells[last])
 }
 
 // copyRow keeps row i as it is.

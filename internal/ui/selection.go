@@ -185,7 +185,7 @@ func (s *Screen) release() {
 	if link != "" && open != nil {
 		open(link)
 	}
-	if text != "" {
+	if strings.TrimSpace(text) != "" { // nothing to copy of a picture
 		go s.copy(text)
 	}
 }
@@ -276,9 +276,11 @@ func (s *Screen) selectedTextLocked() string {
 			c1 = min(b.col+1, len(cells))
 		}
 		var row strings.Builder
-		for _, c := range cells[min(c0, c1):c1] {
-			if c.w > 0 && !strings.HasPrefix(c.ch, imageCell) {
-				row.WriteString(c.ch)
+		if !ofPicture(cells) {
+			for _, c := range cells[min(c0, c1):c1] {
+				if c.w > 0 {
+					row.WriteString(c.ch)
+				}
 			}
 		}
 		text := row.String()

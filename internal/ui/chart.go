@@ -537,7 +537,7 @@ func (m *markdownStream) lineRows(c *chart, width int) []string {
 	axis, axisW := c.axis(chartHeight)
 	cols := max(8, width-axisW)
 	var area []string
-	if m.links.imagesOn() && m.links.inCells {
+	if m.links.imagesOn() && m.links.inCells.Load() {
 		cols = min(cols, len(cellMarks))
 		if data := encodeFast(c.linePicture(cols, chartHeight)); *m.imgBudget >= len(data) {
 			*m.imgBudget -= len(data)

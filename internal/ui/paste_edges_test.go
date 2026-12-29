@@ -125,3 +125,17 @@ func TestPasteDuringAClassicTurnWaitsInTheBox(t *testing.T) {
 		})
 	}
 }
+
+// What a terminal says of itself is not typed into the box. Its name goes to who asked.
+func TestAnAnswerOfTheTerminalIsNoText(t *testing.T) {
+	t.Parallel()
+	var names []string
+	in := "a\x1b_Gi=31;OK\x1b\\b\x1bP>|kitty(0.26.5)\x1b\\c\x1b]11;rgb:0/0/0\ad\x1bP1$r0m\x1b\\e\r"
+	ed := NewEditor(EditorOptions{In: strings.NewReader(in), Out: io.Discard, Terminal: screenTTY{80, 24}, OnTerminal: func(name string) { names = append(names, name) }})
+	if line, err := ed.ReadLine(t.Context(), "> "); err != nil || line != "abcde" {
+		t.Errorf("the box has %q (%v)", line, err)
+	}
+	if len(names) != 1 || names[0] != "kitty(0.26.5)" {
+		t.Errorf("names = %q", names)
+	}
+}

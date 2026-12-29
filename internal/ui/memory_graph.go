@@ -1045,7 +1045,7 @@ func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q
 		defer p.activity.hold()()
 		v := newMemoryGraphView(p.styles, q)
 		lk := p.pictures()
-		v.r.pictures = p.modernGraph.Load() && lk.imagesOn() && lk.inCells
+		v.r.pictures = p.modernGraph.Load() && lk.imagesOn() && lk.inCells.Load()
 		return true, p.editor.runMemoryGraph(ctx, v, src)
 	}
 	cols, rows := defaultTermWidth, 24
