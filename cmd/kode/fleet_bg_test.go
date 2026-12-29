@@ -55,6 +55,23 @@ func (s *leavingSession) send(text string) {
 	}
 }
 
+// answer presses key for the dialog that is in view until want is there. On a busy
+// machine a key right behind the first frame is one that was typed too early.
+func (s *leavingSession) answer(key, want string) {
+	s.t.Helper()
+	const early = "typed too early"
+	for range 3 {
+		before := strings.Count(s.out.String(), early)
+		s.send(key)
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && strings.Count(s.out.String(), early) == before; time.Sleep(5 * time.Millisecond) {
+			if strings.Contains(s.out.String(), want) {
+				return
+			}
+		}
+	}
+	waitForOutput(s.t, s.out, want)
+}
+
 func (s *leavingSession) ends() {
 	s.t.Helper()
 	select {
@@ -189,8 +206,7 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	if !strings.Contains(s.out.String(), "loop 1/3") {
 		t.Error("the loop is not named")
 	}
-	s.send("n")
-	waitForOutput(t, s.out, "not moved")
+	s.answer("n", "not moved")
 	waitForOutput(t, s.out, "Did: walk steps=4")
 	if n := len(r.model.requests("walk")); n != 5 || !r.s.store.Empty() {
 		t.Errorf("%d requests for the turn, sessions: %v", n, !r.s.store.Empty())
@@ -209,8 +225,7 @@ func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
 	waitForOutput(t, s.out, "← again moves this session")
 	s.send(pressLeft)
 	waitForOutput(t, s.out, "Do you trust the files in this folder?")
-	s.send("n")
-	waitForOutput(t, s.out, "no session works in it in the background")
+	s.answer("n", "no session works in it in the background")
 	s.send("/nosuch\r")
 	waitForOutput(t, s.out, "unknown command /nosuch")
 	s.send("\x04")
@@ -226,12 +241,12 @@ func TestBgAsksForTrustInTheFolder(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
 	for _, answer := range []string{"n", "y"} {
+		want := map[string]string{"n": "Workspace not trusted", "y": "kode attach"}[answer]
 		s := r.open()
 		s.send("/bg do it for me\r")
 		waitForOutput(t, s.out, "Do you trust the files in this folder?")
-		s.send(answer)
+		s.answer(answer, want)
 		if answer == "n" {
-			waitForOutput(t, s.out, "Workspace not trusted")
 			if !r.s.store.Empty() {
 				t.Error("it moved all the same")
 			}
