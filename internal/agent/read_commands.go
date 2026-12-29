@@ -179,6 +179,8 @@ func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
 		return e.findReadOnlyOK(args)
 	case "sed":
 		return e.sedReadOnlyOK(args)
+	case "awk", "gawk", "mawk", "nawk":
+		return e.awkReadOnlyOK(args)
 	case "echo", "which":
 		return 0, true
 	case "printf": // -v sets a variable
@@ -202,7 +204,7 @@ func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
 	}
 	spec, ok := readOnlyCmds[cmd]
 	if !ok {
-		return 0, false
+		return 0, showsMachine(cmd, args)
 	}
 	return e.specOK(spec, args)
 }

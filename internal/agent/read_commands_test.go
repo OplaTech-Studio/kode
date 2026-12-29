@@ -30,6 +30,10 @@ func TestReadingCommandsRunWithoutAQuestion(t *testing.T) {
 		"sed -n '1,20p' main.go", "sed -n 5p main.go", "sed -n '/^func a/,/^}/p' main.go", "sed 's/a/b/g' a.txt", "sed -n -e 1p -e '$p' a.txt", `sed -n '/[a-z]\/x/p;3q' a.txt`,
 		`echo "hi there"`, "echo ---; ls", `printf '%s\n' hi`, "test -f a.txt && echo yes", "[ -d sub ] && ls sub", "[ ! -f a.txt ]", "du -sh .", "stat a.txt", "file a.txt", "tree -L 2", "id", "date +%s",
 		"basename sub/c.go .go", "dirname /etc/x", "realpath .", "readlink -f a.txt", "node --version", "python3 --version", "go list ./...", "go list -m -json all", "go doc -all fmt.Println",
+		"top -l 1 -o mem -n 12 -stats pid,command,cpu,mem,power 2>&1 | head -40", "top -b -n1 | head", "pmset -g batt; pmset -g assertions 2>/dev/null | head -30", "ps aux", "ps -ef", "ps -eLf", "ps -axo pid,etime,command -r", "ps auxww | grep -i node | grep -v grep",
+		"ps -eo pid,ppid,%mem,etime,comm --sort=-%mem | head", "ps -Ao pid,%cpu,rss,comm -m", "ps -o etime= -p 12", "pgrep -fl gopls", "lsof -nP -iTCP -sTCP:LISTEN", "lsof -ti:3000", "lsof -i :8080", "df -h /", "free -m", "vm_stat | head -8; sysctl vm.swapusage",
+		"sysctl -n hw.memsize", "uptime", "sw_vers", "nproc", "sw_vers --productVersion",
+		`ps -Ao rss,comm | awk '/Brave|gopls/{s+=$1} END{printf "%.1f GB\n", s/1024/1024}'`, `awk -F: '$3 > 80 && NR>1 {print $1, $NF}' a.txt`, `awk 'NR==2' a.txt b.txt`, `awk '{print "a > b | c"}' a.txt`,
 		"git grep -n x", "git blame -L 1,5 a.txt", "git remote -v", "git tag -l", "git describe --tags --always", "git ls-tree -r HEAD --name-only",
 	))
 	runShellCases(t, f, ask(
@@ -42,6 +46,10 @@ func TestReadingCommandsRunWithoutAQuestion(t *testing.T) {
 		"rg --pre ./x.sh a", "rg --hostname-bin=./x a", "sort --compress-program=./x a.txt", "sort --comp ./x a.txt", "find . -exec id +", "diff -l a.txt b.txt", "git grep -Oless x", "sed '1e id' a.txt", "sed -n 1p a.txt -e '1e id'", "go list -toolexec=x ./...", "go vet ./...",
 		"yarn --version", "cargo --version", "node --version x",
 		"awk 'BEGIN{system(1)}' a.txt",
+		"pmset sleepnow", "pmset -a sleep 0", "sysctl -w vm.x=1", "sysctl vm.x=1", "hostname box", "ps aux | awk '{print > \"out\"}'", `awk '{print $1 >> "out"}' a.txt`, `awk '{print | "sh"}' a.txt`, "awk '{print $1,\n$2 > \"out\"}' a.txt", "gawk -i inplace '{print}' a.txt",
+		"top", "lsof -r 1 -i",
+		// They show the keys of other programs, or files anywhere.
+		"ps auxe", "ps -auxe", "ps -eaux", "ps -ef -u x", "ps -ef e", "ps -eO up", "ps eww 12", "ps -E", "ps axo pid,environ", "ps -o pid,environ", "COMMAND_MODE=legacy ps -e", "lsof", "lsof -D b -i", "awk 'BEGIN{print ENVIRON[\"KEY\"]}'", `awk 'BEGIN{while((getline l < "/etc/x")>0) n++}'`, "awk '1' o/secret.txt", "awk -f a.txt b.txt", `awk 'BEGIN{ARGV[1]="/etc/x";ARGC=2} 1'`,
 		// They read elsewhere.
 		"grep x o/secret.txt", "grep -rn x ~", "grep -f a.txt b.txt", "grep -R x .", "grep -e x o/secret.txt", "grep --regexp=x o/secret.txt", "rg x {wt}/o", "rg --files {wt}/o", `jq -n 'import "s" as $s {search: "/etc"}; $s'`, `jq 'include "s" {search:"/etc"}; .' a.txt`, "diff sub .", "cd sub; diff ../o ../sub", "rg -L x", "find {wt}/o", "find -L .", "find . -newer a.txt",
 		"find . -files0-from a.txt", "sort --files0-from=a.txt", "diff a.txt o/secret.txt", "diff -r sub linkdir-target", "jq . o/secret.txt", "jq -f a.txt b.txt", "sed -n p o/secret.txt", "sed -n 'r x' a.txt", "test -f ~/.ssh/id_rsa",

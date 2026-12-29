@@ -96,27 +96,27 @@ func (e *evaluation) scriptRunsCode(view []string) bool {
 // awkRunsCode reports whether an awk call may run a command: its program may,
 // or is not an argument kode can read.
 func awkRunsCode(args []string) bool {
-	program, ok := awkProgram(args)
-	return !ok || awkProgramRuns(program)
+	at, ok := awkProgramAt(args)
+	return !ok || awkProgramRuns(args[at])
 }
 
-// awkProgram returns the program of an awk call. ok is false when it is not an
-// argument kode can read: -f or another option, or none.
-func awkProgram(args []string) (program string, ok bool) {
+// awkProgramAt returns where the program of an awk call stands. ok is false when it is
+// not an argument kode can read: -f or another option, or none.
+func awkProgramAt(args []string) (at int, ok bool) {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "-F" || a == "-v":
 			if i++; i < len(args) && args[i] == anyWords {
-				return "", false
+				return 0, false
 			}
 		case a == "--" || strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
 		case strings.HasPrefix(a, "-"):
-			return "", false
+			return 0, false
 		default:
-			return a, true
+			return i, true
 		}
 	}
-	return "", false
+	return 0, false
 }
 
 // awkRedirectedRead matches a getline that reads a file the program names.
@@ -131,10 +131,13 @@ func awkOpensFiles(cmd string, args []string) bool {
 	default:
 		return false
 	}
-	program, found := awkProgram(args)
-	code, ok := awkCode(program)
+	at, found := awkProgramAt(args)
+	if !found {
+		return false
+	}
+	code, ok := awkCode(args[at])
 	code = strings.ReplaceAll(code, "\\\n", "") // a continued line is one
-	return found && ok && (strings.Contains(code, "ARGV") || awkRedirectedRead.MatchString(code))
+	return ok && (strings.Contains(code, "ARGV") || awkRedirectedRead.MatchString(code))
 }
 
 // awkProgramRuns reports whether program calls system or a function by name
