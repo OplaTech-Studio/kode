@@ -828,12 +828,20 @@ func (v *artifactView) handleRevisions(ev inputEvent) {
 	}
 }
 
+// heading is what the page is called: nobody has made the changes an artifact.
+func (i ArtifactInfo) heading() string {
+	if i.Kind == ArtifactDiff {
+		return "Diff"
+	}
+	return "Artifact"
+}
+
 // facts says what the artifact is, for the title: a revision of it, unless it
 // is a diff, and its status.
 func (i ArtifactInfo) facts(rev int) string {
 	switch {
 	case i.Kind == ArtifactDiff:
-		return i.Kind + " · " + oneLine(i.Status)
+		return oneLine(i.Status)
 	case rev != i.Revision:
 		return fmt.Sprintf("%s · revision %d of %d · %s", i.Kind, rev, i.Revision, statusLabel(i.Status))
 	}
@@ -855,7 +863,7 @@ func (v *artifactView) render() []string {
 	st := v.st
 	out := make([]string, 0, v.rows)
 
-	title := st.Bold("Artifact") + " · " + st.Bold(oneLine(v.info.Name)) + st.Dim(" · "+v.info.facts(v.rev))
+	title := st.Bold(v.info.heading()) + " · " + st.Bold(oneLine(v.info.Name)) + st.Dim(" · "+v.info.facts(v.rev))
 	if v.review {
 		title += " · " + st.Warn("waiting for your decision")
 	}

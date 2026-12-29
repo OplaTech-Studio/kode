@@ -65,7 +65,7 @@ func TestDiffInTheArtifactViewer(t *testing.T) {
 	}
 	v.resize(100, 20)
 	screen := strings.Join(v.render(), "\n")
-	if !strings.Contains(screen, "Artifact · worktree a · diff · 2 files · +2 -1") || strings.Contains(screen, "revision") {
+	if !strings.Contains(screen, "Diff · worktree a · 2 files · +2 -1") || strings.Contains(screen, "revision") {
 		t.Errorf("screen:\n%s", screen)
 	}
 	// v has no revisions to open; the cursor goes to the added lines, over two

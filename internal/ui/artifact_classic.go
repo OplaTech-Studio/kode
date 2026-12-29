@@ -45,7 +45,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 			question = strings.TrimSpace("Approve this plan? " + info.Approving)
 		}
 		choice, feedback, err := p.editor.runDialog(ctx, &approvalDialog{
-			title:    "Artifact · " + info.Name + " · " + info.facts(info.Revision),
+			title:    info.heading() + " · " + info.Name + " · " + info.facts(info.Revision),
 			question: question,
 			options:  classicArtifactOptions(info, review, open),
 			start:    start,
