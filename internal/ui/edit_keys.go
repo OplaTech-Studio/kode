@@ -115,6 +115,10 @@ func (s *editSession) ctrlCLocked() (done bool, line string, err error) {
 		// Everything typed goes, the pastes and images behind its placeholders
 		// included, and bash mode with it. A queued message taken back for
 		// editing is dropped.
+		if len(s.clusters) > 0 {
+			s.killLocked(0, len(s.clusters))
+			s.notice = "ctrl+y puts the text back"
+		}
 		s.clearLocked()
 		s.redrawLocked(false)
 		return false, "", nil
@@ -215,21 +219,8 @@ func (s *editSession) editKeyLocked(ev inputEvent) (handled bool) {
 		s.backspaceLocked()
 	case keyDelete:
 		s.deleteLocked()
-	case keyCtrlU:
-		if s.cursor > 0 {
-			s.setText(strings.Join(s.clusters[s.cursor:], ""), 0)
-			s.editedLocked()
-		}
-	case keyCtrlK:
-		if s.cursor < len(s.clusters) {
-			s.setText(strings.Join(s.clusters[:s.cursor], ""), s.cursor)
-			s.editedLocked()
-		}
-	case keyCtrlW:
-		s.deletePrevWord()
-		s.editedLocked()
 	default:
-		return false
+		return s.killKeyLocked(ev)
 	}
 	return true
 }
@@ -273,26 +264,6 @@ func (s *editSession) deleteLocked() {
 	s.forgetPlaceholder(removed)
 	s.recombineAroundCursor()
 	s.editedLocked()
-}
-
-// deletePrevWord deletes the word before the cursor and the space after it. The
-// placeholder of a paste or an image is a word.
-func (s *editSession) deletePrevWord() {
-	i := s.cursor
-	for i > 0 && strings.TrimSpace(s.clusters[i-1]) == "" {
-		i--
-	}
-	for start := i; i > 0 && strings.TrimSpace(s.clusters[i-1]) != ""; i-- {
-		if from, to := s.unitAt(i - 1); to-from > 1 {
-			if i == start {
-				i = from
-			}
-			break
-		}
-	}
-	removed := strings.TrimSpace(strings.Join(s.clusters[i:s.cursor], ""))
-	s.setText(strings.Join(s.clusters[:i], "")+strings.Join(s.clusters[s.cursor:], ""), i)
-	s.forgetPlaceholder(removed)
 }
 
 // unitAt returns the clusters from and before to that the cursor takes in one
@@ -352,10 +323,14 @@ func (s *editSession) moveKeyLocked(ev inputEvent) (handled bool) {
 			_, to := s.unitAt(s.cursor)
 			s.moveCursorLocked(to)
 		}
+	case keyWordLeft:
+		s.moveCursorLocked(wordBefore(s.clusters, s.cursor, s.unitAt))
+	case keyWordRight:
+		s.moveCursorLocked(wordAfter(s.clusters, s.cursor, s.unitAt))
 	case keyHome:
-		s.moveCursorLocked(0)
+		s.moveCursorLocked(s.cursorLineStart())
 	case keyEnd:
-		s.moveCursorLocked(len(s.clusters))
+		s.moveCursorLocked(s.cursorLineEnd())
 	case keyUp:
 		s.stepLocked(-1)
 	case keyDown:
@@ -375,8 +350,8 @@ func (s *editSession) moveCursorLocked(to int) {
 	}
 }
 
-// stepLocked moves the highlight of an open menu, around its ends, or goes
-// through the history when none is open.
+// stepLocked moves the highlight of an open menu, around its ends. When none is open
+// it moves between the rows of the text, and past them goes through the history.
 func (s *editSession) stepLocked(by int) {
 	n := len(s.activeMenuItems())
 	if n == 0 {
@@ -385,7 +360,9 @@ func (s *editSession) stepLocked(by int) {
 	}
 	switch {
 	case n == 0:
-		s.navigateHistory(by)
+		if !s.moveRowLocked(by) {
+			s.navigateHistory(by)
+		}
 	case by > 0:
 		s.menuIndex = (s.menuIndex + 1) % n
 	case s.menuIndex > 0:

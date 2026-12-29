@@ -219,3 +219,33 @@ func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
 		})
 	}
 }
+
+// Who goes on typing a message as a question opens finds all of it in the box.
+func TestTextTypedAsAQuestionOpensStaysInTheMessage(t *testing.T) {
+	t.Parallel()
+
+	r, pass := quietRig(t)
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "please al")
+	r.waitScreen(t, "the message", shows("> please al"))
+	done := make(chan AskResult, 1)
+	go func() {
+		res, _ := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
+		done <- res
+	}()
+	r.waitScreen(t, "the question", shows("Which one?"))
+	r.typeKeys(t, "so update the docs 1")
+	r.typeKeys(t, "\r")
+	r.waitScreen(t, "the note about enter", shows("(ignored 1 key typed too early)"))
+	pass(testQuiet)
+	r.typeKeys(t, "2")
+	select {
+	case res := <-done:
+		if res.Answers[0].Text() != "b" {
+			t.Errorf("answer = %+v, want b", res)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the question did not take the answer")
+	}
+	r.waitScreen(t, "the whole message", shows("> please also update the docs 1"))
+}

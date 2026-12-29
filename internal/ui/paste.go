@@ -28,6 +28,7 @@ const (
 type openPaste struct {
 	marker int
 	raw    []byte
+	cut    bool // more came than is taken
 	lost   bool // Ctrl+C gave up on it, and the rest of it may still come
 }
 
@@ -118,11 +119,14 @@ var ctrlCForms = []string{"\x03", "\x1b[99;5u", "\x1b[27;5;99~"}
 // up on it, and not a byte of its text.
 const pasteStall = 250 * time.Millisecond
 
+// pasteCutNote ends a paste that was too long, for the model.
+const pasteCutNote = "\n[cut here: a paste takes at most 1 MiB]"
+
 // readBracketedPasteBody reads a paste up to its end marker, from where an
 // interrupted read stopped. When the marker got lost, Ctrl+C is the way out.
 func (e *Editor) readBracketedPasteBody() (inputEvent, error) {
 	endMarker := []byte(pasteEndSeq)
-	raw := e.paste.raw
+	raw, cut := e.paste.raw, e.paste.cut
 	e.paste = openPaste{}
 	for {
 		if e.bufIn.Buffered() == 0 && !e.src.waitMore(pasteStall) {
@@ -137,7 +141,7 @@ func (e *Editor) readBracketedPasteBody() (inputEvent, error) {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			e.paste = openPaste{marker: len(pasteStartSeq), raw: raw}
+			e.paste = openPaste{marker: len(pasteStartSeq), raw: raw, cut: cut}
 			return inputEvent{}, err
 		}
 		raw = append(raw, b)
@@ -150,15 +154,16 @@ func (e *Editor) readBracketedPasteBody() (inputEvent, error) {
 		if len(raw) >= maxInputBytes+len(endMarker) {
 			keep := len(endMarker) - 1
 			copy(raw[maxInputBytes:], raw[len(raw)-keep:])
-			raw = raw[:maxInputBytes+keep]
+			raw, cut = raw[:maxInputBytes+keep], true
 		}
 	}
-	if len(raw) > maxInputBytes {
-		raw = raw[:maxInputBytes]
+	note := ""
+	if cut || len(raw) > maxInputBytes {
+		raw, note = raw[:maxInputBytes-len(pasteCutNote)], pasteCutNote
 	}
 	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return inputEvent{kind: keyPaste, text: sanitizeInputText(normalized, true)}, nil
+	return inputEvent{kind: keyPaste, text: sanitizeInputText(normalized, true) + note}, nil
 }
 
 // resumePaste reads the rest of a paste that was arriving when the input
@@ -196,6 +201,18 @@ func (e *Editor) pastedIntoBox(text string) {
 	e.mu.Unlock()
 	_ = e.discardTypeaheadLocked()
 	e.waitForQuiet(true)
+}
+
+// typedIntoBox puts text that came as a question opened behind the message the user
+// was typing, and reports whether there is one. It is not said to be lost then.
+func (e *Editor) typedIntoBox(text string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.draft == nil || len(e.draft.clusters) == 0 {
+		return false
+	}
+	e.draft.insertText(text)
+	return true
 }
 
 // discardTypeaheadLocked drops unread input, first from kode's own buffers and
@@ -325,6 +342,9 @@ func (s *editSession) collapsePasteLocked(text string) string {
 		return text
 	}
 	placeholder := s.newPlaceholder(&s.editor.pasteCount, func(n int) string {
+		if strings.HasSuffix(text, pasteCutNote) {
+			return fmt.Sprintf("[Pasted text #%d +%d lines, cut at 1 MiB]", n, lines)
+		}
 		return fmt.Sprintf("[Pasted text #%d +%d lines]", n, lines)
 	})
 	if s.pastes == nil {

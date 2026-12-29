@@ -320,6 +320,32 @@ func TestLoopSendsItsImageWithEveryRun(t *testing.T) {
 	}
 }
 
+// A message that the model cannot take is back in the box with its picture, to be sent
+// to another one.
+func TestARefusedPictureIsBackInTheBox(t *testing.T) {
+	t.Parallel()
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(shot, pngHeader, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := newLoopServer(t, 0)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("\x1b[200~" + shot + "\x1b[201~")
+	send(" what is this?\r")
+	waitForOutput(t, out, "does not accept images")
+	send(" Look.")
+	waitForOutput(t, out, "[Image #1] what is this? Look.")
+	refused := len(out.String())
+	send("\r")
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(out.String()[refused:], "does not accept images"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the picture was not sent again:\n%s", out.String()[refused:])
+		}
+	}
+	end()
+}
+
 // The timer behind a deadline stands still while the computer sleeps, so the
 // loop looks at the clock too.
 func TestLoopIsDueByTheClock(t *testing.T) {

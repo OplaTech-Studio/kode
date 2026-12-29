@@ -23,7 +23,7 @@ func TestNoCompleteKeySequenceIsReadAsEsc(t *testing.T) {
 		}
 	}
 	ed := NewEditor(EditorOptions{In: strings.NewReader("\x1bO"), Out: io.Discard, Terminal: screenTTY{80, 24}})
-	if ev, err := ed.readKey(); err != nil || ev.kind != keyEscape {
+	if ev, err := ed.readKey(); err != nil || ev.kind != keyText || ev.text != "" {
 		t.Errorf("Alt+O is read as %v (%v)", ev.kind, err)
 	}
 }

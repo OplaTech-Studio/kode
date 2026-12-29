@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -419,7 +421,7 @@ func MatchFileItems(all []string, query string) []string {
 	if len(all) == 0 {
 		return nil
 	}
-	qLower := strings.ToLower(strings.TrimPrefix(query, "./"))
+	qLower := strings.ToLower(composed(strings.TrimPrefix(query, "./")))
 
 	// Empty query ("@"): shallowest entries first, then alphabetical.
 	if qLower == "" {
@@ -436,6 +438,10 @@ func MatchFileItems(all []string, query string) []string {
 
 	return rankedFuzzyPaths(all, qLower)
 }
+
+// composed is a name with each accent in its letter, as it is typed. Apps on macOS
+// store the accents of a file name apart from the letters.
+func composed(name string) string { return norm.NFC.String(name) }
 
 // shallowFirstPaths lists every entry shallowest first, then alphabetically,
 // which is what an empty query shows.
@@ -456,11 +462,11 @@ func shallowFirstPaths(all []string) []string {
 func drillInPaths(all []string, qLower string) []string {
 	var children []scoredFileItem
 	for _, item := range all {
-		lower := strings.ToLower(item)
+		lower := strings.ToLower(composed(item))
 		if len(lower) <= len(qLower) || !strings.HasPrefix(lower, qLower) {
 			continue
 		}
-		rel := strings.TrimSuffix(item[len(qLower):], "/")
+		rel := strings.TrimSuffix(lower[len(qLower):], "/")
 		children = append(children, scoredFileItem{
 			path:  item,
 			depth: strings.Count(rel, "/"),
@@ -493,7 +499,7 @@ func rankedFuzzyPaths(all []string, qLower string) []string {
 
 	var matches []scoredFileItem
 	for _, item := range all {
-		clean := strings.TrimSuffix(item, "/")
+		clean := composed(strings.TrimSuffix(item, "/"))
 		lower := strings.ToLower(clean)
 		if !isRuneSubsequence(qRunes, lower) {
 			continue

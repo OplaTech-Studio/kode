@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultListSessionsLimit = 20
-	maxListSessionsLimit     = 100
+	maxListSessionsLimit     = 500
 	maxSessionTitleRunes     = 96
 )
 

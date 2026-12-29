@@ -245,3 +245,15 @@ func TestCodeInAListFitsANarrowTerminal(t *testing.T) {
 		}
 	}
 }
+
+// A pipe in code is no column, and what is too much for the header is still shown.
+func TestTableKeepsEveryWord(t *testing.T) {
+	t.Parallel()
+	src := "| Command | For | Note |\n|---|---|---|\n| `a|b` | dùng | x |\n| ``c`|d`` | `e\\|f` | y |\n| p | q | r | s |\n| a ` b | c | d |\n"
+	got := regexp.MustCompile(` +`).ReplaceAllString(renderMD(src, true, 80, 0), " ")
+	for _, row := range []string{"a|b │ dùng │ x", "c`|d │ e|f │ y", "p │ q │ r | s", "a ` b │ c │ d"} {
+		if !strings.Contains(got, row) {
+			t.Errorf("no row %q in\n%s", row, got)
+		}
+	}
+}

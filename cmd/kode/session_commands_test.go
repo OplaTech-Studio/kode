@@ -75,7 +75,7 @@ func TestForkLeavesTheOldSessionAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var handedBack []string
-	u.onConversationRewound = func(prompt string) { handedBack = append(handedBack, prompt) }
+	u.onConversationRewound = func(prompt string, _ []llm.Image) { handedBack = append(handedBack, prompt) }
 	prefix, oldID := r.session.Prefix(), r.active.currentID()
 
 	out, err := u.fork(ctx, "2")
@@ -109,7 +109,7 @@ func TestForkFromHereAndFromTheStart(t *testing.T) {
 	hist := threeTurns()
 	r, u := savedConversation(t, hist)
 	ctx := context.Background()
-	u.onConversationRewound = func(prompt string) {
+	u.onConversationRewound = func(prompt string, _ []llm.Image) {
 		if prompt != "first" {
 			t.Errorf("handed back %q", prompt)
 		}

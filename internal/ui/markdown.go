@@ -1442,6 +1442,15 @@ func splitTableRow(line string) []string {
 			i++
 			continue
 		}
+		if trimmed[i] == '`' { // a pipe in a code span is text
+			ticks := len(trimmed[i:]) - len(strings.TrimLeft(trimmed[i:], "`"))
+			if end := strings.Index(trimmed[i+ticks:], trimmed[i:i+ticks]); end >= 0 {
+				ticks += end + ticks
+			}
+			cur.WriteString(strings.ReplaceAll(trimmed[i:i+ticks], `\|`, "|"))
+			i += ticks - 1
+			continue
+		}
 		if trimmed[i] == '|' {
 			cells = append(cells, strings.TrimSpace(cur.String()))
 			cur.Reset()

@@ -24,7 +24,8 @@ type turnStateSnapshot struct {
 type historyTurn struct {
 	historyIdx int
 	prompt     string
-	typed      string // the prompt as the user typed it, line breaks kept
+	typed      string // the message as the user typed it, line breaks kept; commands of bash mode before it left out
+	images     []llm.Image
 	// begun means that a checkpoint before it holds its first steps, so the
 	// conversation cannot go back to where it started.
 	begun bool
@@ -34,6 +35,7 @@ type rewindTurnEntry struct {
 	turn            int
 	prompt          string
 	typed           string
+	images          []llm.Image
 	changedFiles    int
 	hasConversation bool
 	historyKeep     int
@@ -53,9 +55,9 @@ type rewindUI struct {
 	session  *agent.Session
 	active   *activeSession
 	// onConversationRewound runs once the conversation was cut back to
-	// before a turn, with that turn's prompt: the REPL puts it back in the
+	// before a turn, with that turn's prompt and pictures: the REPL puts it back in the
 	// input box and, in fullscreen, prints the shortened conversation again.
-	onConversationRewound func(prompt string)
+	onConversationRewound func(prompt string, images []llm.Image)
 }
 
 // noTurnsToRewind is what /rewind says at the start of a session.
@@ -232,7 +234,7 @@ func (u *rewindUI) rewindConversation(
 	u.active.rewindToBeforeTurn(selected.turn)
 	u.active.saveAfterRewind(ctx, u.app, u.session)
 	if u.onConversationRewound != nil {
-		u.onConversationRewound(selected.typed)
+		u.onConversationRewound(selected.typed, selected.images)
 	}
 	return true
 }
@@ -319,6 +321,7 @@ func (u *rewindUI) turns() []rewindTurnEntry {
 			turn:            turnNum,
 			prompt:          ht.prompt,
 			typed:           ht.typed,
+			images:          ht.images,
 			changedFiles:    counts[turnNum],
 			hasConversation: !ht.begun,
 			historyKeep:     ht.historyIdx,
@@ -347,11 +350,12 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 		if i+1 >= len(hist) {
 			continue
 		}
-		typed := typedTurnPrompt(m.Content)
+		_, message := ui.SplitBashContext(ui.StripContextBlocks(m.Content))
 		out = append(out, historyTurn{
 			historyIdx: i,
-			prompt:     strings.Join(strings.Fields(typed), " "),
-			typed:      typed,
+			prompt:     strings.Join(strings.Fields(typedTurnPrompt(m.Content)), " "),
+			typed:      typedTurnPrompt(message),
+			images:     m.Images,
 			begun:      len(out) == 0 && strings.Contains(hist[0].Content, agent.RunningTurnNote),
 		})
 	}

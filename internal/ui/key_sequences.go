@@ -1,0 +1,226 @@
+package ui
+
+import (
+	"errors"
+	"io"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// applicationKeys are the keys a terminal in application mode sends as ESC O and
+// one byte. The others, such as F1 to F4, are read as an empty key.
+var applicationKeys = map[byte]keyKind{
+	'A': keyUp, 'B': keyDown, 'C': keyRight, 'D': keyLeft, 'H': keyHome, 'F': keyEnd, 'M': keyEnter,
+}
+
+// altKeys are the keys that a terminal sends as ESC and the key itself while Alt
+// or Option is held: Option with an arrow arrives as b and f in Ghostty and
+// Terminal.app. Any other key with Alt means nothing.
+var altKeys = map[int]keyKind{'b': keyWordLeft, 'f': keyWordRight, 0x7f: keyCtrlW, 0x08: keyCtrlW}
+
+// sequenceKeys are the keys that a terminal sends as ESC [ and one of these.
+// Ctrl+Home and Ctrl+End are those of rxvt.
+var sequenceKeys = map[string]keyKind{
+	"A": keyUp, "B": keyDown, "C": keyRight, "D": keyLeft, "Z": keyShiftTab,
+	"H": keyHome, "1~": keyHome, "7~": keyHome, "F": keyEnd, "4~": keyEnd, "8~": keyEnd,
+	"3~": keyDelete, "5~": keyPageUp, "6~": keyPageDown, "7^": keyCtrlHome, "8^": keyCtrlEnd,
+	"1;2A": keyShiftUp, "1;2B": keyShiftDown,
+}
+
+// readEscapeSequence reads what follows an ESC. A lone ESC, or one followed
+// by a byte that starts no sequence (left unread), is the Esc key. A key that came
+// together with the ESC was pressed with Alt; one that came later was typed after it.
+func (e *Editor) readEscapeSequence() (inputEvent, error) {
+	together := e.bufIn.Buffered() > 0
+	if !e.moreArrives() {
+		return e.cutOff("\x1b", e.src.canceled())
+	}
+	b1, err := e.bufIn.ReadByte()
+	if err != nil {
+		return escAtEnd(err)
+	}
+	switch {
+	case b1 == '[':
+		return e.readControlSequence()
+	case b1 == 'O' && e.moreArrives():
+		b2, err := e.bufIn.ReadByte()
+		if err != nil {
+			return escAtEnd(err)
+		}
+		return inputEvent{kind: applicationKeys[b2]}, nil
+	case b1 == '\r' || b1 == '\n':
+		// Alt/Option+Enter arrives as ESC CR.
+		return inputEvent{kind: keyNewline}, nil
+	case together && b1 >= ' ' && b1 < utf8.RuneSelf:
+		return inputEvent{kind: altKeys[int(b1)]}, nil
+	}
+	_ = e.bufIn.UnreadByte()
+	return inputEvent{kind: keyEscape}, nil
+}
+
+// escAtEnd is the Esc key when nothing came after it but the end of the input.
+func escAtEnd(err error) (inputEvent, error) {
+	if errors.Is(err, io.EOF) {
+		return inputEvent{kind: keyEscape}, nil
+	}
+	return inputEvent{}, err
+}
+
+// readControlSequence reads what follows ESC [.
+func (e *Editor) readControlSequence() (inputEvent, error) {
+	if e.screen.Active() {
+		if next, err := e.bufIn.Peek(1); err == nil && next[0] == '<' {
+			return e.readMouseReport()
+		}
+	}
+
+	var read strings.Builder
+	for range 16 {
+		ch, err := e.bufIn.ReadByte()
+		if err != nil {
+			return e.cutOff("\x1b["+read.String(), err)
+		}
+		read.WriteByte(ch)
+		if ch >= 0x40 && ch <= 0x7e {
+			break
+		}
+	}
+
+	seq := read.String()
+	switch seq {
+	case "M":
+		return e.readX10Mouse()
+	case "200~":
+		return e.readBracketedPasteBody()
+	}
+	if kind, ok := sequenceKeys[seq]; ok {
+		return inputEvent{kind: kind}, nil
+	}
+	if ev, ok := modifiedSequence(seq); ok {
+		return ev, nil
+	}
+	return decodeModifiedKey(seq), nil
+}
+
+// modifiedSequence matches Home and End with Ctrl (any other modifiers too), and the
+// left and right arrow with Alt or Ctrl, as xterm sends them ("1;5H", "4;5~", "1;3D").
+func modifiedSequence(seq string) (inputEvent, bool) {
+	key, mods, ok := strings.Cut(seq[:max(0, len(seq)-1)], ";")
+	if !ok {
+		return inputEvent{}, false
+	}
+	bits := atoiPrefix(mods) - 1
+	ctrl, alt := bits&4 != 0, bits&2 != 0
+	switch key += seq[len(seq)-1:]; {
+	case ctrl && (key == "1H" || key == "1~" || key == "7~"):
+		return inputEvent{kind: keyCtrlHome}, true
+	case ctrl && (key == "1F" || key == "4~" || key == "8~"):
+		return inputEvent{kind: keyCtrlEnd}, true
+	case (ctrl || alt) && key == "1D":
+		return inputEvent{kind: keyWordLeft}, true
+	case (ctrl || alt) && key == "1C":
+		return inputEvent{kind: keyWordRight}, true
+	}
+	return inputEvent{}, false
+}
+
+// decodeModifiedKey reads the two reports of a key with modifiers: kitty's
+// "CSI code ; mods u" and xterm's "CSI 27 ; mods ; code ~". mods is 1 plus a
+// bit set (1 shift, 2 alt, 4 ctrl). Enter with any modifier is a line break;
+// with kitty's protocol on, Esc and Ctrl+letter also arrive this way and map
+// back to their legacy keys.
+func decodeModifiedKey(seq string) inputEvent {
+	var code, mods int
+	switch {
+	case strings.HasSuffix(seq, "u"):
+		fields := strings.Split(strings.TrimSuffix(seq, "u"), ";")
+		code = atoiPrefix(fields[0])
+		mods = 1
+		if len(fields) > 1 {
+			mods = atoiPrefix(fields[1])
+		}
+	case strings.HasPrefix(seq, "27;") && strings.HasSuffix(seq, "~"):
+		fields := strings.Split(strings.TrimSuffix(seq, "~"), ";")
+		if len(fields) != 3 {
+			return inputEvent{}
+		}
+		mods, code = atoiPrefix(fields[1]), atoiPrefix(fields[2])
+	default:
+		return inputEvent{}
+	}
+	if code <= 0 || mods <= 0 {
+		return inputEvent{}
+	}
+	bits := mods - 1
+	shift, ctrl := bits&1 != 0, bits&4 != 0
+	if code == kittyKeypadEnter {
+		code = '\r'
+	}
+	if code >= privateUseFirst && code <= privateUseLast {
+		return functionalKey(code, bits)
+	}
+	switch {
+	case code == '\r' || code == '\n':
+		if bits != 0 {
+			return inputEvent{kind: keyNewline}
+		}
+		return inputEvent{kind: keyEnter}
+	case code == 27:
+		return inputEvent{kind: keyEscape}
+	case code == '\t':
+		if shift {
+			return inputEvent{kind: keyShiftTab}
+		}
+		return inputEvent{kind: keyTab}
+	case bits&(2|4) == 0 && (code == 127 || code == 8):
+		return inputEvent{kind: keyBackspace}
+	case ctrl && code >= 'a' && code <= 'z':
+		return controlByteEvent(byte(code) & 0x1f)
+	case bits&(2|4) != 0:
+		return inputEvent{kind: altKeys[code]}
+	case bits&^1 == 0 && code >= 0x20 && code != 0x7f && code <= unicode.MaxRune:
+		return inputEvent{kind: keyText, text: typedText(string(rune(code)))}
+	}
+	return inputEvent{}
+}
+
+// functionalKey is one of kitty's functional keys: the keypad maps to what it stands
+// for, every other one (F-keys, media keys, page up) is dropped.
+func functionalKey(code, bits int) inputEvent {
+	ev, ok := kittyKeypad[code]
+	switch ctrl := bits&4 != 0; {
+	case !ok || ev.kind == keyText && bits&^1 != 0:
+		return inputEvent{}
+	case ctrl && ev.kind == keyHome:
+		ev.kind = keyCtrlHome
+	case ctrl && ev.kind == keyEnd:
+		ev.kind = keyCtrlEnd
+	}
+	return ev
+}
+
+// kitty's keyboard protocol reports keypad keys and other functional keys
+// with codes in Unicode's private use area.
+const (
+	privateUseFirst  = 0xE000
+	privateUseLast   = 0xF8FF
+	kittyKeypadEnter = 57414
+)
+
+// kittyKeypad maps kitty's keypad key codes to the key or text they stand for.
+var kittyKeypad = map[int]inputEvent{
+	57399: {kind: keyText, text: "0"}, 57400: {kind: keyText, text: "1"},
+	57401: {kind: keyText, text: "2"}, 57402: {kind: keyText, text: "3"},
+	57403: {kind: keyText, text: "4"}, 57404: {kind: keyText, text: "5"},
+	57405: {kind: keyText, text: "6"}, 57406: {kind: keyText, text: "7"},
+	57407: {kind: keyText, text: "8"}, 57408: {kind: keyText, text: "9"},
+	57409: {kind: keyText, text: "."}, 57410: {kind: keyText, text: "/"},
+	57411: {kind: keyText, text: "*"}, 57412: {kind: keyText, text: "-"},
+	57413: {kind: keyText, text: "+"}, 57415: {kind: keyText, text: "="},
+	57416: {kind: keyText, text: ","},
+	57417: {kind: keyLeft}, 57418: {kind: keyRight},
+	57419: {kind: keyUp}, 57420: {kind: keyDown},
+	57423: {kind: keyHome}, 57424: {kind: keyEnd},
+	57426: {kind: keyDelete},
+}

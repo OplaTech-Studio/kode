@@ -148,7 +148,7 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 	u.active.mu.Unlock()
 	u.active.saveBestEffort(ctx, u.app, u.session)
 	if before != nil && u.onConversationRewound != nil {
-		u.onConversationRewound(before.typed)
+		u.onConversationRewound(before.typed, before.images)
 	}
 	return fmt.Sprintf("forked from %s into a new session; files stay as they are\n/resume %s goes back to the one you left",
 		from, memory.ShortSessionID(oldID)), nil

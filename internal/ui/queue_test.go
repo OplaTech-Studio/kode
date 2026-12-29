@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // readLine ends the turn: the prompt asks for its next line.
@@ -123,7 +125,7 @@ func TestTheBoxKeepsItsTextWhenReadingIsCalledOff(t *testing.T) {
 	in, typed := io.Pipe()
 	var out lockedBuffer
 	ed := NewEditor(EditorOptions{In: in, Out: &out, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
-	ed.SetDraft("half a ")
+	ed.SetDraft("half a ", nil)
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
 	if line, err := ed.ReadLine(over, "> "); line != "" || !errors.Is(err, context.Canceled) {
@@ -226,9 +228,26 @@ func TestAnEditThatOutlivesItsTurnIsKeptInTheHistory(t *testing.T) {
 	}
 }
 
+// A message handed back keeps its pictures. When they are gone, so are their marks.
+func TestADraftComesWithItsPictures(t *testing.T) {
+	t.Parallel()
+	pic := llm.Image{MediaType: "image/png", Data: []byte("p")}
+	for _, tc := range []struct {
+		images []llm.Image
+		want   string
+	}{{[]llm.Image{pic}, "[Image #1] what is wrong?"}, {nil, "what is wrong?"}} {
+		ed := NewEditor(EditorOptions{In: strings.NewReader("?\r"), Out: io.Discard, Terminal: screenTTY{80, 24}})
+		ed.SetDraft("[Image #1] what is wrong", tc.images)
+		line, err := ed.ReadLine(t.Context(), "> ")
+		if got := ed.TakeImages(); err != nil || line != tc.want || len(got) != len(tc.images) {
+			t.Errorf("%q with %d pictures (%v), want %q with %d", line, len(got), err, tc.want, len(tc.images))
+		}
+	}
+}
+
 // Esc has other work first: it closes what is open and ends an edit. Only then
-// it stops the turn, and with text in the box it does not.
-func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
+// it stops the turn, and what is typed stays in the box.
+func TestEscapeStopsTheTurn(t *testing.T) {
 	t.Parallel()
 
 	const esc = "\x1b\x1b[99~"
@@ -243,9 +262,9 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 	}{
 		{"closes the key list", "?" + esc, 0},
 		{"leaves bash mode", "!" + esc, 0},
-		{"does nothing to a draft", "draft" + esc, 0},
-		{"ends the edit of a queued message", "\x15one\r\x1b[A" + esc, 0},
+		{"ends the edit of a queued message", "one\r\x1b[A" + esc, 0},
 		{"stops the turn", esc, 1},
+		{"stops it with a draft too", "draft" + esc, 2},
 	} {
 		r.typeKeys(t, step.keys)
 		r.settle(t)
@@ -253,6 +272,8 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 			t.Errorf("%s: %d stops, want %d", step.name, got, step.want)
 		}
 	}
+	r.waitScreen(t, "the draft", shows("> draft"))
+	r.typeKeys(t, "\x15")
 	ch := r.readLine()
 	wantLine(t, ch, "one")
 	ch = r.readLine()
@@ -263,7 +284,7 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 	})
 	r.typeKeys(t, esc+"x\r")
 	wantLine(t, ch, "x")
-	if got := stops.Load(); got != 1 {
+	if got := stops.Load(); got != 2 {
 		t.Errorf("%d stops after an Esc between turns", got)
 	}
 }

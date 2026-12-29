@@ -50,6 +50,7 @@ func (s *editSession) redrawLocked(showMenu bool) {
 		frame.WriteString(s.editor.styles.Dim(fitPlaceholder(TermSafe(ph), width-col)))
 	}
 	baseRow := row
+	s.textCol = col
 	layout := s.wrapInput(col, cols, width)
 	row, col = layout.draw(&frame, baseRow)
 	target := layout.cursorCell(s.cursor, s.done)

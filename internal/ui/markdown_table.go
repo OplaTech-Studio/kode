@@ -71,6 +71,10 @@ func (m *markdownStream) newTableDrawing(headers, lines []string) *tableDrawing 
 		for len(cells) < len(headers) {
 			cells = append(cells, "")
 		}
+		if last := len(headers) - 1; len(cells) > len(headers) {
+			// Nobody sees the source here: what is too much stays in the last column.
+			cells[last] = strings.Join(cells[last:], " | ")
+		}
 		td.body = append(td.body, m.styledCells(cells[:len(headers)], spanPlain))
 	}
 	return td

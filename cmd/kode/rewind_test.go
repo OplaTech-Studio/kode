@@ -128,7 +128,7 @@ func TestRewindModesConversationPersistenceTodosAndPrefixInvariance(t *testing.T
 	}
 
 	var rewoundPrompts []string
-	rw := &rewindUI{app: inst, session: sess, active: active, onConversationRewound: func(p string) {
+	rw := &rewindUI{app: inst, session: sess, active: active, onConversationRewound: func(p string, _ []llm.Image) {
 		rewoundPrompts = append(rewoundPrompts, p)
 	}}
 
@@ -460,6 +460,21 @@ func TestRewindCannotCutATurnItsCheckpointHasBegun(t *testing.T) {
 	}
 }
 
+// What goes back into the box is what was typed there: the pictures too, and not a
+// command of bash mode that was run before.
+func TestATurnRemembersItsMessageAsItWasTyped(t *testing.T) {
+	t.Parallel()
+	run := ui.BashRun{Command: "git status", Stdout: "clean"}.ContextBlock()
+	hist := []llm.Message{
+		{Role: llm.RoleUser, Content: run + "\n\n[Image #1] commit\nthis", Images: []llm.Image{{MediaType: "image/png"}}},
+		{Role: llm.RoleAssistant, Content: "done"},
+	}
+	turns := extractHistoryTurns(hist)
+	if len(turns) != 1 || turns[0].typed != "[Image #1] commit\nthis" || len(turns[0].images) != 1 || turns[0].prompt != "! git status [Image #1] commit this" {
+		t.Errorf("%+v", turns)
+	}
+}
+
 func TestACompactedTurnTakesNoTurnsWithIt(t *testing.T) {
 	t.Parallel()
 	turns := []rewindTurnEntry{{turn: 7, hasConversation: true}, {turn: 6, hasConversation: true}, {turn: 3}}
@@ -627,7 +642,7 @@ func TestRewindCommandRefusesUnknownTurnsAndTreatsCancelAsCancel(t *testing.T) {
 	r, u := savedConversation(t, threeTurns())
 	original := len(r.session.History())
 	var rewound []string
-	u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+	u.onConversationRewound = func(prompt string, _ []llm.Image) { rewound = append(rewound, prompt) }
 
 	feed := newKeyFeed(t)
 	u.prompter = feed.prompter()
@@ -763,7 +778,7 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 		r := newCompactedRewindRig(t)
 		u := r.ui()
 		var rewound []string
-		u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+		u.onConversationRewound = func(prompt string, _ []llm.Image) { rewound = append(rewound, prompt) }
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
@@ -861,7 +876,7 @@ func TestRewindBothRestoresRestorableFilesAndReportsSkippedOnes(t *testing.T) {
 	r.app.activity = ui.NewActivity(ui.NewRenderer(scr, ui.NewStyles(true)), false, nil)
 	u := r.ui()
 	var rewound []string
-	u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+	u.onConversationRewound = func(prompt string, _ []llm.Image) { rewound = append(rewound, prompt) }
 	feed := newKeyFeed(t)
 	u.prompter = feed.prompter()
 	done := startRewindCommand(u, "")
@@ -986,7 +1001,7 @@ func TestRewindConversationNeedsASessionAndACompactedTurnKeepsItsOwn(t *testing.
 		before := len(r.session.History())
 		for _, rw := range []*rewindUI{{app: r.app}, {app: r.app, session: r.session}, {app: r.app, active: r.active}} {
 			called := false
-			rw.onConversationRewound = func(string) { called = true }
+			rw.onConversationRewound = func(string, []llm.Image) { called = true }
 			out, err := rw.applyRewind(ctx, rewindTurnEntry{turn: 1, hasConversation: true}, ui.RewindConversationOnly, tools.RestorePlan{})
 			if err != nil || out != "✓ rewound to before turn 1" || called {
 				t.Errorf("applyRewind(%+v) = %q, %v", rw, out, err)

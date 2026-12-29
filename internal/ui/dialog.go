@@ -179,7 +179,7 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 		}
 	}
 	if st.ignored > 0 {
-		rows = append(rows, styles.Dim(fmt.Sprintf("(ignored %d %s typed too early)", st.ignored, plural(st.ignored, "key", "keys"))))
+		rows = append(rows, styles.Dim(ignoredNote(st.ignored)))
 	}
 	return rows
 }
@@ -342,6 +342,10 @@ func (s *dialogSession) endOfInput(readErr error) dialogAnswer {
 // noteEmpty keeps the left arrow from leaving while a note is being typed.
 func (s *dialogSession) noteEmpty() bool { return s.st.note.empty() }
 
+func ignoredNote(keys int) string {
+	return fmt.Sprintf("(ignored %d %s typed too early)", keys, plural(keys, "key", "keys"))
+}
+
 // ignoredKeys counts keys dropped as typed too early, as the box shows.
 func (s *dialogSession) ignoredKeys(keys int) {
 	s.st.ignored += keys
@@ -487,7 +491,7 @@ func (e *Editor) tooEarly(ev inputEvent) int {
 }
 
 // readAnswer returns the next key from read that can answer the open dialog;
-// early is told about those that cannot. leftIsFree says that ← does nothing in
+// early is told about those that cannot, but for text that goes on in the box. leftIsFree says that ← does nothing in
 // the dialog at the moment, so that the user can go with it. It is nil for what
 // is closed instead.
 func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() bool, early func(keys int)) (inputEvent, error) {
@@ -502,6 +506,9 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() b
 		n := e.tooEarly(ev)
 		if n == 0 {
 			return ev, nil
+		}
+		if ev.kind == keyText && e.typedIntoBox(ev.text) {
+			continue
 		}
 		early(n)
 	}

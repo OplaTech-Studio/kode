@@ -244,7 +244,7 @@ func TestApprovalDialogKeys(t *testing.T) {
 		{"a number picks directly", "2", ui.ChoicePersist, true, ""},
 		{"y is the first option", "Y", ui.ChoiceYes, true, ""},
 		{"n opens the note, enter sends it", "nuse go vet\r", ui.ChoiceNo, false, "use go vet"},
-		{"esc opens it too", "\x1buse go vet\r", ui.ChoiceNo, false, "use go vet"},
+		{"esc opens it too", "\x1b\x1b[99~use go vet\r", ui.ChoiceNo, false, "use go vet"},
 		{"an empty note is a plain no", "3\r", ui.ChoiceNo, false, ""},
 		{"esc in the note is a plain no", "3typed\x1b", ui.ChoiceNo, false, ""},
 		{"backspace edits the note", "nab\x7fc\r", ui.ChoiceNo, false, "ac"},

@@ -271,6 +271,9 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
+		if _, unsent := errors.AsType[agent.NotSentError](err); unsent {
+			r.editor.SetDraft(ui.TypedText(prompt), images)
+		}
 		r.app.modeWish.Store(nil)
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)

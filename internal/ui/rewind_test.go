@@ -66,7 +66,7 @@ func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 		t.Parallel()
 		// 1) "?" opens shortcut list -> first Esc closes it -> second Esc only arms -> typing "ok\r" submits "ok".
 		edHelp := ui.NewEditor(ui.EditorOptions{
-			In:       strings.NewReader("?\x1b\x1bok\r"),
+			In:       strings.NewReader("?\x1b\x1b\x1b[99~ok\r"),
 			Out:      &bytes.Buffer{},
 			Styles:   ui.NewStyles(true),
 			Terminal: newFakeTTY(80, 24),
@@ -78,7 +78,7 @@ func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 
 		// 2) "!" enters bash mode -> first Esc leaves bash mode -> second Esc only arms -> typing "hi\r" submits "hi".
 		edBash := ui.NewEditor(ui.EditorOptions{
-			In:       strings.NewReader("!\x1b\x1bhi\r"),
+			In:       strings.NewReader("!\x1b\x1b\x1b[99~hi\r"),
 			Out:      &bytes.Buffer{},
 			Styles:   ui.NewStyles(true),
 			Terminal: newFakeTTY(80, 24),
@@ -90,7 +90,7 @@ func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 
 		// 3) "/" opens slash menu -> Esc closes menu, second Esc on non-empty "/" buffer does not rewind -> "help\r" submits "/help".
 		edMenu := ui.NewEditor(ui.EditorOptions{
-			In:       strings.NewReader("/\x1b\x1bhelp\r"),
+			In:       strings.NewReader("/\x1b\x1b\x1b[99~help\r"),
 			Out:      &bytes.Buffer{},
 			Styles:   ui.NewStyles(true),
 			Terminal: newFakeTTY(80, 24),

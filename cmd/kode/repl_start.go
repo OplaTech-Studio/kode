@@ -404,12 +404,12 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 
 // showRewound draws the conversation as it is after a rewind and puts the message
 // it went back to into the input box.
-func (r *repl) showRewound(prompt string) {
+func (r *repl) showRewound(prompt string, images []llm.Image) {
 	if r.screen.ClearConversation() {
 		r.renderer.Transcript(r.session.History(), r.app.toolCallLabel)
 		r.renderer.BlankLine()
 	}
-	r.editor.SetDraft(prompt)
+	r.editor.SetDraft(prompt, images)
 }
 
 func (r *repl) newRouter() *slash.Router {

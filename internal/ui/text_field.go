@@ -65,7 +65,11 @@ func (f *textField) edit(ev inputEvent) {
 	case keyCtrlK:
 		f.deleteTo(len(f.clusters))
 	case keyCtrlW:
-		f.deleteTo(f.wordStart())
+		f.deleteTo(wordBefore(f.clusters, f.cursor, oneCluster))
+	case keyWordLeft:
+		f.cursor = wordBefore(f.clusters, f.cursor, oneCluster)
+	case keyWordRight:
+		f.cursor = wordAfter(f.clusters, f.cursor, oneCluster)
 	case keyLeft:
 		f.cursor = max(0, f.cursor-1)
 	case keyRight:
@@ -84,28 +88,14 @@ func (f *textField) deleteTo(to int) {
 	f.cursor = from
 }
 
-// wordStart is where the word before the caret begins.
-func (f *textField) wordStart() int {
-	at := f.cursor
-	for at > 0 && strings.TrimSpace(f.clusters[at-1]) == "" {
-		at--
-	}
-	for at > 0 && strings.TrimSpace(f.clusters[at-1]) != "" {
-		at--
-	}
-	return at
-}
+// oneCluster is what the caret of a small input takes in one step.
+func oneCluster(i int) (from, to int) { return i, i + 1 }
 
 // moveRow moves the caret by rows of the text as it is drawn width columns wide.
 func (f *textField) moveRow(by, width int) {
 	pos, end := wrapRows(f.clusters, 0, 0, width)
-	pos = append(pos, end)
-	want := pos[f.cursor]
-	want.row += by
-	for i, p := range pos {
-		if p.row == want.row && p.col <= want.col {
-			f.cursor = i
-		}
+	if to, ok := rowAway(append(pos, end), f.cursor, by); ok {
+		f.cursor = to
 	}
 }
 

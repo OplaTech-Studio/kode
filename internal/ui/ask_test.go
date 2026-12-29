@@ -572,6 +572,34 @@ func TestAskUserCountsEachOfSeveralQuickDigits(t *testing.T) {
 	}
 }
 
+// What is ticked and what is written both count when more than one answer may be given.
+func TestAskUserTakesTickedOptionsAndWords(t *testing.T) {
+	t.Parallel()
+	question := ui.AskQuestion{
+		Header: "Checks", Question: "Which checks?", MultiSelect: true,
+		Options: []ui.AskOption{{Label: "lint"}, {Label: "unit"}, {Label: "vuln"}},
+	}
+	for keys, want := range map[string]ui.AskAnswer{
+		"13\x1b[B\rand logs\r":             {Selected: []string{"lint", "vuln"}, Custom: "and logs"},
+		"1\x1b[A\rand logs\x1b\x1b[99~2\r": {Selected: []string{"lint", "unit"}},
+		"\x1b[A\rand logs\r":               {Custom: "and logs"},
+	} {
+		p, out := newAskPrompter(t, keys, true, 80)
+		res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+		if err != nil || len(res.Answers) != 1 || !slices.Equal(res.Answers[0].Selected, want.Selected) || res.Answers[0].Custom != want.Custom {
+			t.Errorf("%q gives %+v, %v; want %+v", keys, res, err, want)
+		}
+		if !strings.Contains(out.String(), "Checks: "+want.Text()+"\r\n") {
+			t.Errorf("%q: the summary does not say %q", keys, want.Text())
+		}
+	}
+	question.MultiSelect = false
+	p, _ := newAskPrompter(t, "\x1b[A\rother\r", true, 80)
+	if res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{question}}); err != nil || res.Answers[0].Text() != "other" {
+		t.Errorf("a single answer = %+v, %v", res, err)
+	}
+}
+
 // TestAskUserMovesBetweenTabsAndChecksTheSubmitTab: Tab and the arrows walk the
 // question tabs and the Submit tab; the Submit tab names every question still
 // open, ignores keys typed there, and Enter takes the user to the first one.
@@ -743,7 +771,7 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 		t.Parallel()
 		// Down Down, Enter opens the field, "half", Esc leaves it, a letter
 		// does nothing in the list, Enter reopens the field, Enter answers.
-		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rhalf\x1b"+"x\r\r", true, 80)
+		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rhalf\x1b\x1b[99~x\r\r", true, 80)
 		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
 			Header: "Name", Question: "Pick a name?",
 			Options: []ui.AskOption{{Label: "A"}, {Label: "B"}},

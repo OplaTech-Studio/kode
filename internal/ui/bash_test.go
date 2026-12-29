@@ -46,15 +46,15 @@ func TestEditorBashModeKeys(t *testing.T) {
 		{name: "bang after text is literal", input: "a!\r", want: "a!"},
 		{name: "bang typed before existing text is a message", input: "x\x01!\r", want: "!x"},
 		{name: "bang pasted into a non-empty box is a message", input: "x\x01\x1b[200~!\x1b[201~\r", want: "!x"},
-		{name: "esc leaves bash mode and keeps typing normal", input: "!\x1bls\r", want: "ls"},
-		{name: "esc keeps the typed command as text", input: "!pwd\x1b -P\r", want: "pwd -P"},
+		{name: "esc leaves bash mode and keeps typing normal", input: "!\x1b\x1b[99~ls\r", want: "ls"},
+		{name: "esc keeps the typed command as text", input: "!pwd\x1b\x1b[99~ -P\r", want: "pwd -P"},
 		{name: "backspace on an empty bash box leaves bash mode", input: "!\x7fls\r", want: "ls"},
 		{name: "backspace deletes the command before leaving", input: "!ls\x7f\x7f\x7fpwd\r", want: "pwd"},
 		{name: "ctrl+c on an empty bash box leaves bash mode", input: "!\x03x\r", want: "x"},
 		{name: "question mark is text in bash mode", input: "!?\r", want: "?", bash: true},
 		{name: "second bang is text", input: "!!\r", want: "!", bash: true},
 		{name: "pasted command starting with a bang", input: "\x1b[200~!echo hi\x1b[201~\r", want: "echo hi", bash: true},
-		{name: "enter on an empty bash box sends nothing", input: "!\r\x1bok\r", want: "ok"},
+		{name: "enter on an empty bash box sends nothing", input: "!\r\x1b\x1b[99~ok\r", want: "ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +69,7 @@ func TestEditorBashModeKeys(t *testing.T) {
 func TestEditorBashModeDrawsItsMarkerPlaceholderAndFooter(t *testing.T) {
 	t.Parallel()
 	// The first "!" arrives alone, so the empty bash box is drawn once.
-	ed, out := newBashEditor("!\x1b!ls\r", nil, nil)
+	ed, out := newBashEditor("!\x1b\x1b[99~!ls\r", nil, nil)
 	if got, bash := readSent(t, ed); got != "ls" || !bash {
 		t.Fatalf("sent (%q, bash %v)", got, bash)
 	}

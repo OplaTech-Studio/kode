@@ -569,7 +569,7 @@ func TestTheKeyListEndsWhereASentenceDoes(t *testing.T) {
 	t.Parallel()
 	rows := strings.Split(ui.FormatKeyList(slices.Concat(ui.HelpKeys, ui.FullscreenHelpKeys), 80), "\n")
 	for _, want := range []string{
-		"  esc                      stop the running turn, close the command menu…",
+		"  esc                      close the command menu, leave bash mode…",
 		"  shift+tab                cycle mode: default, accept edits, auto, plan…",
 		"  @                        mention files and directories…",
 		"  ctrl+l                   redraw the screen",

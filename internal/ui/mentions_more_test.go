@@ -334,6 +334,18 @@ func TestMatchFileItemsRanking(t *testing.T) {
 			query: "t",
 			want:  []string{"xt_t.go", "xtx.go"},
 		},
+		{
+			name:  "a name stored with its accents apart is found as it is typed",
+			files: []string{"ba\u0301o ca\u0301o.md", "bao.md"},
+			query: "b\u00e1o",
+			want:  []string{"ba\u0301o ca\u0301o.md"},
+		},
+		{
+			name:  "so is a directory",
+			files: []string{"ta\u0300i/", "ta\u0300i/a.md", "ta\u0300i/b/c.md"},
+			query: "t\u00e0i/",
+			want:  []string{"ta\u0300i/a.md", "ta\u0300i/b/c.md"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

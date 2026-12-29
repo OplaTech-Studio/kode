@@ -443,7 +443,7 @@ func lateAnswer(encoded string) string {
 	}
 	var parts []string
 	for _, a := range answers {
-		parts = append(parts, fmt.Sprintf("You asked: %s\nMy answer: %s", a.Question, cmp.Or(a.Custom, strings.Join(a.Selected, ", "))))
+		parts = append(parts, fmt.Sprintf("You asked: %s\nMy answer: %s", a.Question, a.Text()))
 	}
 	return strings.Join(parts, "\n\n")
 }

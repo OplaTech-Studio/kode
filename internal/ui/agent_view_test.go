@@ -414,7 +414,7 @@ func TestEnterOnAFilterOpensAndNeverStarts(t *testing.T) {
 	b.typeKeys(t, "\x06flaky\r")
 	b.waitDid(t, "open f1")
 	b.waitScreen(t, "the way back", shows("back from f1"))
-	b.typeKeys(t, "\x1bs:nonsense")
+	b.typeKeys(t, "\x1b\x1b[99~s:nonsense")
 	b.waitScreen(t, "the states there are", shows("no state nonsense"))
 	if slices.ContainsFunc(b.did, func(d string) bool { return strings.HasPrefix(d, "dispatch") }) {
 		t.Errorf("did %q", b.did)

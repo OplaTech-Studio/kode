@@ -819,22 +819,8 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:TestMemoryGraphViewKeys",
       "value": 51,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:decodeModifiedKey",
-      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -848,7 +834,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 2143,
+      "value": 1940,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

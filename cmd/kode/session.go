@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -364,12 +365,13 @@ func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) 
 	return err
 }
 
-// List is the saved sessions of this directory but the one that is open.
+// List is the saved sessions of this directory but the one that is open: as many as
+// the store lists, for the picker filters what is typed.
 func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, error) {
 	if r.app == nil || r.app.Sessions == nil {
 		return nil, nil
 	}
-	list, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 21)
+	list, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, math.MaxInt)
 	open := r.active.currentID()
 	return r.withShared(ctx, slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open })), err
 }

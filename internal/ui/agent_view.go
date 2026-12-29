@@ -304,7 +304,7 @@ func (v *agentView) submit(ctx context.Context, e *Editor, line string, images [
 	e.mu.Unlock()
 	switch {
 	case peek && !selected: // it was for a session that is gone
-		e.SetDraft(line)
+		e.SetDraft(line, nil)
 	case renaming != "":
 		v.act(e, func(ctx context.Context) (string, error) { return "", v.opts.Rename(ctx, renaming, text) })
 	case peek:
@@ -333,7 +333,7 @@ func (v *agentView) start(ctx context.Context, e *Editor, line string, images []
 		id, notice, err = v.opts.Dispatch(ctx, line, images)
 	}
 	if err != nil {
-		e.SetDraft(line)
+		e.SetDraft(line, nil)
 	}
 	e.mu.Lock()
 	v.say(notice, err)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/rivo/uniseg"
@@ -40,6 +41,14 @@ type AskAnswer struct {
 	Question string
 	Selected []string
 	Custom   string
+}
+
+// Text is the answer in one line: what is ticked, and what the user wrote.
+func (a AskAnswer) Text() string {
+	if a.Custom == "" {
+		return strings.Join(a.Selected, ", ")
+	}
+	return strings.Join(append(slices.Clone(a.Selected), a.Custom), ", ")
 }
 
 // AskResult reports all answers submitted by the user, or Cancelled when Esc/Ctrl+C/headless.
@@ -96,20 +105,7 @@ func (s *askTabState) answered() bool {
 	return len(s.chosen) > 0
 }
 
-func (s *askTabState) answerSummary() string {
-	if s.useCustom {
-		if txt := strings.TrimSpace(s.custom.String()); txt != "" {
-			return txt
-		}
-	}
-	var labels []string
-	for i, opt := range s.q.Options {
-		if s.chosen[i] {
-			labels = append(labels, opt.Label)
-		}
-	}
-	return strings.Join(labels, ", ")
-}
+func (s *askTabState) answerSummary() string { return s.toAnswer().Text() }
 
 func (s *askTabState) toAnswer() AskAnswer {
 	ans := AskAnswer{
@@ -117,10 +113,7 @@ func (s *askTabState) toAnswer() AskAnswer {
 		Question: s.q.Question,
 	}
 	if s.useCustom {
-		if txt := strings.TrimSpace(s.custom.String()); txt != "" {
-			ans.Custom = txt
-			return ans
-		}
+		ans.Custom = strings.TrimSpace(s.custom.String())
 	}
 	for i, opt := range s.q.Options {
 		if s.chosen[i] {
@@ -137,6 +130,7 @@ type askSession struct {
 	activeTab int  // 0..len(tabs)-1, or len(tabs) for Submit tab
 	typing    bool // true when editing "Type something else" inline
 	notice    string
+	ignored   int // keys typed too early
 	frame     inlineFrame
 }
 
@@ -181,7 +175,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, func(int) { /* keys typed too early are not counted here */ })
+		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, s.ignoredKeys)
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -200,6 +194,13 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 		}
 		s.redraw()
 	}
+}
+
+// ignoredKeys counts keys dropped as typed too early, as the question shows.
+func (s *askSession) ignoredKeys(keys int) {
+	s.ignored += keys
+	s.notice = ignoredNote(s.ignored)
+	s.redraw()
 }
 
 func (s *askSession) totalTabs() int {
@@ -294,7 +295,6 @@ func (s *askSession) handleNavigationText(text string) (bool, AskResult, error) 
 			return false, AskResult{}, nil
 		}
 		if tab.q.MultiSelect {
-			tab.useCustom = false
 			if tab.chosen[tab.cursor] {
 				delete(tab.chosen, tab.cursor)
 			} else {
@@ -314,7 +314,6 @@ func (s *askSession) handleNavigationText(text string) (bool, AskResult, error) 
 				return false, AskResult{}, nil
 			}
 			if tab.q.MultiSelect {
-				tab.useCustom = false
 				if tab.chosen[idx] {
 					delete(tab.chosen, idx)
 				} else {
@@ -351,7 +350,6 @@ func (s *askSession) handleEnter() (bool, AskResult, error) {
 	if tab.q.MultiSelect {
 		if !tab.answered() {
 			// Pressing Enter with nothing toggled yet selects the highlighted option.
-			tab.useCustom = false
 			tab.chosen[tab.cursor] = true
 		}
 		return s.advanceOrSubmit()
@@ -396,7 +394,9 @@ func (s *askSession) handleTypingEvent(ev inputEvent) (bool, AskResult, error) {
 		if typed == "" {
 			return false, AskResult{}, nil
 		}
-		clear(tab.chosen)
+		if !tab.q.MultiSelect {
+			clear(tab.chosen)
+		}
 		tab.useCustom = true
 		return s.advanceOrSubmit()
 
@@ -756,11 +756,7 @@ func (s *askSession) printFinalSummary(res AskResult) {
 	styles := s.editor.styles
 	var b strings.Builder
 	for _, a := range res.Answers {
-		val := a.Custom
-		if val == "" {
-			val = strings.Join(a.Selected, ", ")
-		}
-		b.WriteString("  " + styles.Dim(oneLine(a.Header)+": ") + oneLine(val) + "\r\n")
+		b.WriteString("  " + styles.Dim(oneLine(a.Header)+": ") + oneLine(a.Text()) + "\r\n")
 	}
 	_, _ = io.WriteString(s.editor.out, b.String())
 }

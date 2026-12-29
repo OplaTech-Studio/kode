@@ -18,7 +18,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -111,16 +110,17 @@ var HelpKeys = []HelpKey{
 	{Keys: "enter", Does: "send, or run the highlighted command; during a turn kode gets it at the next step"},
 	{Keys: "shift+enter / alt+enter", Does: "new line"},
 	{Keys: "\\ then enter", Does: "new line in any terminal, tmux included"},
-	{Keys: "↑/↓", Does: "browse input history, or move in the command menu"},
+	{Keys: "↑/↓", Does: "move between lines, then browse input history; or move in the command menu"},
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
-	{Keys: "esc", Does: "stop the running turn, close the command menu, or leave bash mode"},
+	{Keys: "esc", Does: "close the command menu, leave bash mode, or stop the running turn; the text in the box stays"},
 	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers; a click on a line that names the key opens what it stands for"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
 	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (/help artifacts)"},
-	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
+	{Keys: "ctrl+c", Does: "stop the running turn; between turns clear the input"},
+	{Keys: "ctrl+u, ctrl+k, ctrl+w", Does: "delete to the start or end of the line, or a word; ctrl+y puts back what was deleted last"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
 }
 
@@ -130,7 +130,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: running or last"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
-	{Keys: "↑/↓", Does: "browse input history, edit queued messages, or move in the command menu"},
+	{Keys: "↑/↓", Does: "move between lines, then browse input history and queued messages; or move in the command menu"},
 	{Keys: "↓ in an empty box", Does: "sub-agents: enter opens one to read and message it, x stops it"},
 	{Keys: "ctrl+x", Does: "send a message that waits behind a queued command now (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
@@ -316,6 +316,7 @@ type Editor struct {
 	inputMu    sync.Mutex
 	mu         sync.Mutex
 	history    []historyEntry
+	killed     killedText
 	onHistory  func(HistoryEntry)
 	pasteCount int
 	// prompted: a prompt for a message was open before, so input that waits when
@@ -604,13 +605,21 @@ func (e *Editor) pumpInput(ctx context.Context) {
 
 // SetDraft puts text into the input box the next ReadLine opens with, as if
 // it had been typed (used to hand a rewound prompt back for editing).
-func (e *Editor) SetDraft(text string) {
+func (e *Editor) SetDraft(text string, images []llm.Image) {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.draftLocked().setEntry(text, false)
+	marks := imageMark.FindAllString(text, -1)
+	if len(marks) != len(images) { // they are not there any more
+		text, marks = withoutImages(text), nil
+	}
+	box := e.draftLocked()
+	box.setEntry(text, false)
+	for i, mark := range marks {
+		box.images = append(box.images, attachedImage{placeholder: strings.TrimSpace(mark), image: images[i]})
+	}
 }
 
 // draftLocked returns the input box kept between prompts, creating an empty one.
@@ -953,6 +962,9 @@ const (
 	keyCtrlU
 	keyCtrlK
 	keyCtrlW
+	keyCtrlY // put back what ctrl+u, ctrl+k, ctrl+w or ctrl+c took out
+	keyWordLeft
+	keyWordRight
 	keyEscape
 	keyNewline // Shift/Alt/Ctrl+Enter: a line break inside the input
 	keyCtrlR   // reverse history search
@@ -1057,6 +1069,7 @@ var controlKeys = map[byte]keyKind{
 	0x16: keyCtrlV, // Ctrl+V
 	0x17: keyCtrlW, // Ctrl+W
 	0x18: keyCtrlX, // Ctrl+X
+	0x19: keyCtrlY, // Ctrl+Y
 	0x1a: keyCtrlZ, // Ctrl+Z
 }
 
@@ -1113,223 +1126,6 @@ func (e *Editor) readUTF8Text(first byte) inputEvent {
 	return inputEvent{kind: keyText, text: typedText(sb.String())}
 }
 
-// applicationKeys are the keys a terminal in application mode sends as ESC O and
-// one byte. The others, such as F1 to F4, are read as an empty key.
-var applicationKeys = map[byte]keyKind{
-	'A': keyUp, 'B': keyDown, 'C': keyRight, 'D': keyLeft, 'H': keyHome, 'F': keyEnd, 'M': keyEnter,
-}
-
-// readEscapeSequence reads what follows an ESC. A lone ESC, or one followed
-// by a byte that starts no sequence (left unread), is the Esc key.
-func (e *Editor) readEscapeSequence() (inputEvent, error) {
-	if !e.moreArrives() {
-		return e.cutOff("\x1b", e.src.canceled())
-	}
-
-	b1, err := e.bufIn.ReadByte()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return inputEvent{kind: keyEscape}, nil
-		}
-		return inputEvent{}, err
-	}
-
-	if b1 == 'O' && e.moreArrives() {
-		b2, err := e.bufIn.ReadByte()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return inputEvent{kind: keyEscape}, nil
-			}
-			return inputEvent{}, err
-		}
-		return inputEvent{kind: applicationKeys[b2]}, nil
-	}
-
-	if b1 == '\r' || b1 == '\n' {
-		// Alt/Option+Enter arrives as ESC CR.
-		return inputEvent{kind: keyNewline}, nil
-	}
-	if b1 != '[' {
-		_ = e.bufIn.UnreadByte()
-		return inputEvent{kind: keyEscape}, nil
-	}
-	if e.screen.Active() {
-		if next, err := e.bufIn.Peek(1); err == nil && next[0] == '<' {
-			return e.readMouseReport()
-		}
-	}
-
-	var seq strings.Builder
-	for i := 0; i < 16; i++ {
-		ch, err := e.bufIn.ReadByte()
-		if err != nil {
-			return e.cutOff("\x1b["+seq.String(), err)
-		}
-		seq.WriteByte(ch)
-		if ch >= 0x40 && ch <= 0x7e {
-			break
-		}
-	}
-
-	switch seq.String() {
-	case "A":
-		return inputEvent{kind: keyUp}, nil
-	case "B":
-		return inputEvent{kind: keyDown}, nil
-	case "C":
-		return inputEvent{kind: keyRight}, nil
-	case "D":
-		return inputEvent{kind: keyLeft}, nil
-	case "H", "1~", "7~":
-		return inputEvent{kind: keyHome}, nil
-	case "F", "4~", "8~":
-		return inputEvent{kind: keyEnd}, nil
-	case "3~":
-		return inputEvent{kind: keyDelete}, nil
-	case "Z":
-		return inputEvent{kind: keyShiftTab}, nil
-	case "1;2A":
-		return inputEvent{kind: keyShiftUp}, nil
-	case "1;2B":
-		return inputEvent{kind: keyShiftDown}, nil
-	case "5~":
-		return inputEvent{kind: keyPageUp}, nil
-	case "6~":
-		return inputEvent{kind: keyPageDown}, nil
-	case "M":
-		return e.readX10Mouse()
-	case "200~":
-		return e.readBracketedPasteBody()
-	default:
-		if ev, ok := ctrlHomeEnd(seq.String()); ok {
-			return ev, nil
-		}
-		if ev, ok := decodeModifiedKey(seq.String()); ok {
-			return ev, nil
-		}
-		return inputEvent{kind: keyText, text: ""}, nil
-	}
-}
-
-// ctrlHomeEnd matches Ctrl+Home and Ctrl+End (any other modifiers too) as
-// xterm ("1;5H", "1;5F", "4;5~") and rxvt ("7^", "8^") send them.
-func ctrlHomeEnd(seq string) (inputEvent, bool) {
-	switch seq {
-	case "7^":
-		return inputEvent{kind: keyCtrlHome}, true
-	case "8^":
-		return inputEvent{kind: keyCtrlEnd}, true
-	}
-	if len(seq) < 2 {
-		return inputEvent{}, false
-	}
-	key, mods, ok := strings.Cut(seq[:len(seq)-1], ";")
-	if !ok || (atoiPrefix(mods)-1)&4 == 0 {
-		return inputEvent{}, false
-	}
-	switch key + seq[len(seq)-1:] {
-	case "1H", "1~", "7~":
-		return inputEvent{kind: keyCtrlHome}, true
-	case "1F", "4~", "8~":
-		return inputEvent{kind: keyCtrlEnd}, true
-	}
-	return inputEvent{}, false
-}
-
-// decodeModifiedKey reads the two reports of a key with modifiers: kitty's
-// "CSI code ; mods u" and xterm's "CSI 27 ; mods ; code ~". mods is 1 plus a
-// bit set (1 shift, 2 alt, 4 ctrl). Enter with any modifier is a line break;
-// with kitty's protocol on, Esc and Ctrl+letter also arrive this way and map
-// back to their legacy keys.
-func decodeModifiedKey(seq string) (inputEvent, bool) {
-	var code, mods int
-	switch {
-	case strings.HasSuffix(seq, "u"):
-		fields := strings.Split(strings.TrimSuffix(seq, "u"), ";")
-		code = atoiPrefix(fields[0])
-		mods = 1
-		if len(fields) > 1 {
-			mods = atoiPrefix(fields[1])
-		}
-	case strings.HasPrefix(seq, "27;") && strings.HasSuffix(seq, "~"):
-		fields := strings.Split(strings.TrimSuffix(seq, "~"), ";")
-		if len(fields) != 3 {
-			return inputEvent{}, false
-		}
-		mods, code = atoiPrefix(fields[1]), atoiPrefix(fields[2])
-	default:
-		return inputEvent{}, false
-	}
-	if code <= 0 || mods <= 0 {
-		return inputEvent{}, false
-	}
-	bits := mods - 1
-	shift, ctrl := bits&1 != 0, bits&4 != 0
-	if code == kittyKeypadEnter {
-		code = '\r'
-	}
-	if code >= privateUseFirst && code <= privateUseLast {
-		// kitty's functional keys: the keypad maps to what it stands for,
-		// every other one (F-keys, media keys, page up) is dropped.
-		if ev, ok := kittyKeypad[code]; ok && (ev.kind != keyText || bits&^1 == 0) {
-			switch {
-			case ctrl && ev.kind == keyHome:
-				ev.kind = keyCtrlHome
-			case ctrl && ev.kind == keyEnd:
-				ev.kind = keyCtrlEnd
-			}
-			return ev, true
-		}
-		return inputEvent{}, true
-	}
-	switch {
-	case code == '\r' || code == '\n':
-		if bits != 0 {
-			return inputEvent{kind: keyNewline}, true
-		}
-		return inputEvent{kind: keyEnter}, true
-	case code == 27:
-		return inputEvent{kind: keyEscape}, true
-	case code == '\t':
-		if shift {
-			return inputEvent{kind: keyShiftTab}, true
-		}
-		return inputEvent{kind: keyTab}, true
-	case code == 127 || code == 8:
-		return inputEvent{kind: keyBackspace}, true
-	case ctrl && code >= 'a' && code <= 'z':
-		return controlByteEvent(byte(code) & 0x1f), true
-	case bits&^1 == 0 && code >= 0x20 && code != 0x7f && code <= unicode.MaxRune:
-		return inputEvent{kind: keyText, text: typedText(string(rune(code)))}, true
-	}
-	return inputEvent{}, true
-}
-
-// kitty's keyboard protocol reports keypad keys and other functional keys
-// with codes in Unicode's private use area.
-const (
-	privateUseFirst  = 0xE000
-	privateUseLast   = 0xF8FF
-	kittyKeypadEnter = 57414
-)
-
-// kittyKeypad maps kitty's keypad key codes to the key or text they stand for.
-var kittyKeypad = map[int]inputEvent{
-	57399: {kind: keyText, text: "0"}, 57400: {kind: keyText, text: "1"},
-	57401: {kind: keyText, text: "2"}, 57402: {kind: keyText, text: "3"},
-	57403: {kind: keyText, text: "4"}, 57404: {kind: keyText, text: "5"},
-	57405: {kind: keyText, text: "6"}, 57406: {kind: keyText, text: "7"},
-	57407: {kind: keyText, text: "8"}, 57408: {kind: keyText, text: "9"},
-	57409: {kind: keyText, text: "."}, 57410: {kind: keyText, text: "/"},
-	57411: {kind: keyText, text: "*"}, 57412: {kind: keyText, text: "-"},
-	57413: {kind: keyText, text: "+"}, 57415: {kind: keyText, text: "="},
-	57416: {kind: keyText, text: ","},
-	57417: {kind: keyLeft}, 57418: {kind: keyRight},
-	57419: {kind: keyUp}, 57420: {kind: keyDown},
-	57423: {kind: keyHome}, 57424: {kind: keyEnd},
-	57426: {kind: keyDelete},
-}
-
 // atoiPrefix parses the leading decimal digits of s (a sub-parameter after ':'
 // is ignored), or returns 0.
 func atoiPrefix(s string) int {
@@ -1378,6 +1174,7 @@ type editSession struct {
 	renderedCursorRow int
 	frameRows         int // rows the last redraw occupied
 	lastCols          int // terminal width on previous redraw for ghost-free SIGWINCH
+	textCol           int // column the text began at on the previous redraw
 	// queueHits are the send-now actions of the last frame, for clicks.
 	queueHits []queueHit
 	taken     queuedLine // the queued message being edited; seq 0 for none

@@ -260,8 +260,16 @@ func TestPasteIsCutAtTheInputCap(t *testing.T) {
 		e := NewEditor(EditorOptions{In: strings.NewReader(strings.Repeat("a", maxInputBytes+over) + pasteEndSeq + "x"), Out: io.Discard, Styles: NewStyles(false)})
 		ev, err := e.readBracketedPasteBody()
 		got := ev.text
-		if want := maxInputBytes + min(over, 0); err != nil || len(got) != want || strings.Trim(got, "a") != "" {
-			t.Errorf("%d over the cap: %d bytes, %v; want %d", over, len(got), err, want)
+		note := ""
+		if over > 0 {
+			note = pasteCutNote
+		}
+		if want := maxInputBytes + min(over, 0); err != nil || len(got) != want || strings.Trim(got, "a") != note {
+			t.Errorf("%d over the cap: %d bytes, %v; want %d and the note %q", over, len(got), err, want, note)
+		}
+		box := &editSession{editor: e}
+		if name := box.collapsePasteLocked(got); strings.Contains(name, "cut at 1 MiB") != (over > 0) {
+			t.Errorf("%d over the cap: the box shows %q", over, name)
 		}
 		if b, err := e.bufIn.ReadByte(); err != nil || b != 'x' {
 			t.Errorf("%d over the cap: the next key is %q, %v; want x", over, b, err)
