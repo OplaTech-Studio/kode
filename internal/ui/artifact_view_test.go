@@ -429,7 +429,7 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 	r.waitScreen(t, "the viewer", func(rows []string) bool {
 		s := strings.Join(rows, "\n")
 		return strings.Contains(s, "Artifact · cache-plan.md") && strings.Contains(s, "waiting for your decision") &&
-			strings.Contains(s, "a approve · r reject · s request changes (0 comments)") && !strings.Contains(s, "conversation so far")
+			strings.Contains(s, "a approve · r reject · c comment · s request changes · v revisions") && !strings.Contains(s, "conversation so far")
 	})
 	r.typeKeys(t, "j")
 	r.typeKeys(t, "cneeds numbers\r")
@@ -658,7 +658,7 @@ func TestArtifactListRowsActionsMediaAndPreview(t *testing.T) {
 		wantOK  bool
 		screen  []string
 	}{
-		{"enter opens", "\r", 0, ArtifactOpen, true, []string{"› plan.md  [open]  approve  reject  plan · rev 2", "Media · 2 items (enter to expand)", "Keyboard: ↑/↓ Navigate"}},
+		{"enter opens", "\r", 0, ArtifactOpen, true, []string{"› plan.md  [open]  approve  reject  plan · rev 2", "Media · 2 items (enter to expand)", "←/→ to choose what to do · enter to do it"}},
 		{"right arrow then enter approves", "\x1b[C\r", 0, ArtifactListApprove, true, []string{"[approve]"}},
 		{"left arrow wraps to reject", "\x1b[D\r", 0, ArtifactListReject, true, nil},
 		{"a docs row has open only", "\x1b[B\x1b[C\r", 1, ArtifactOpen, true, []string{`notes\x1b[31m.md  [open]`}},

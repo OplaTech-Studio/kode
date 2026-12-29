@@ -40,7 +40,7 @@ type ArtifactListOptions struct {
 }
 
 // ArtifactListKeys is the list's footer.
-const ArtifactListKeys = "Keyboard: ↑/↓ Navigate  ←/→ Action  p Preview  enter Open  ctrl+g Open in editor  esc Dismiss"
+const ArtifactListKeys = "↑/↓ to navigate · ←/→ to choose what to do · enter to do it · p preview · ctrl+g in your editor · esc to close"
 
 const artifactPreviewRows = 12
 
@@ -204,9 +204,15 @@ func (l *artifactList) entryRows(e listEntry, picked bool, w int) []string {
 	if r.Kind == "media" {
 		lead += "  "
 	}
-	name, detail := oneLine(r.Name), "  "+st.Dim(oneLine(r.Detail))
+	name := oneLine(r.Name)
+	behind := func(row string) string { // the detail, in whole parts, where there is room
+		if room := w - visibleWidth(row) - 2; room >= minHintLabel {
+			row += "  " + st.Dim(shorten(oneLine(r.Detail), room))
+		}
+		return clipStyled(row, w)
+	}
 	if !picked {
-		return []string{clipStyled(lead+name+detail, w)}
+		return []string{behind(lead + name)}
 	}
 	var acts []string
 	for j, a := range rowActions(r.Kind) {
@@ -218,17 +224,14 @@ func (l *artifactList) entryRows(e listEntry, picked bool, w int) []string {
 	}
 	what := strings.Join(acts, "  ")
 	if row := lead + st.Bold(name) + "  " + what; visibleWidth(row) <= w {
-		return []string{clipStyled(row+detail, w)}
+		return []string{behind(row)}
 	}
-	return []string{clipStyled(lead+st.Bold(name)+detail, w), clipStyled("      "+what, w)}
+	return []string{behind(lead + st.Bold(name)), clipStyled("      "+what, w)}
 }
 
 // footRows are the keys of the list, and what happened last.
 func (l *artifactList) footRows(w int) []string {
-	keys := []string{ArtifactListKeys}
-	if visibleWidth(ArtifactListKeys)+2 > w {
-		keys = hintRows(max(10, w-2), 3, "", strings.Split(ArtifactListKeys, "  ")...)
-	}
+	keys := hintRows(max(10, w-2), 3, "↑/↓ to navigate", strings.Split(ArtifactListKeys, hintSep)...)
 	rows := make([]string, 0, len(keys)+1)
 	for _, row := range keys {
 		rows = append(rows, l.st.Dim("  "+row))

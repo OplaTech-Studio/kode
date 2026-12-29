@@ -1112,7 +1112,7 @@ func (r *Renderer) BeginStream() *StreamSession {
 		if scr, ok := r.rows.w.(*Screen); ok {
 			s.md.keepIn(scr)
 		}
-		s.thought.keep, s.folded = r.keepThought, r.folded
+		s.thought.keep, s.thought.now, s.folded = r.keepThought, r.thinksNow, r.folded
 	}
 	return s
 }

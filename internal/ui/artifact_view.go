@@ -984,15 +984,19 @@ func (v *artifactView) actionBar(w int) string {
 	if v.isPlan() {
 		parts = append(parts, key("a", "approve"), key("r", "reject"))
 	}
+	comment := key("c", "comment")
 	n := unseen(v.comments)
 	comments := fmt.Sprintf("%d %s", n, plural(n, "comment", "comments"))
 	switch {
+	case v.info.waits(v.review) && n > 0:
+		parts = append(parts, key("s", "request changes ("+comments+")"), comment)
 	case v.info.waits(v.review):
-		parts = append(parts, key("s", "request changes ("+comments+")"))
+		parts = append(parts, comment, key("s", "request changes"))
 	case n > 0:
-		parts = append(parts, key("s", "send "+comments))
+		parts = append(parts, key("s", "send "+comments), comment)
+	default:
+		parts = append(parts, comment)
 	}
-	parts = append(parts, key("c", "comment"))
 	if v.info.Kind != ArtifactDiff {
 		parts = append(parts, key("v", "revisions"))
 	}
