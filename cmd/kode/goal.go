@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,7 @@ type goalLoop struct {
 	active    *activeSession
 	interrupt func(ctx context.Context) (context.Context, func()) // ends when the user presses Ctrl+C
 	say       func(line string)
+	pin       func(*ui.GoalState) // shows it above the input box, or no more
 	ready     chan struct{}
 	terminal  bool // whether the session stays open after a turn
 
@@ -61,6 +63,12 @@ type goalLoop struct {
 	failed      int       // turns in a row that broke off
 	beside      bool      // it waits for agents beside the conversation
 	retries     []time.Duration
+
+	began, turnBegan time.Time
+	turnCost         float64 // what the session had cost before the turn
+	came             string  // what came of the turn that is over
+	now              string  // what the next one is for
+	past             []ui.GoalTurn
 }
 
 // goalRetries are how long a goal waits after each of the turns in a row that broke
@@ -115,10 +123,10 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{Output: "what broke off does not go on by itself"}, nil
 	}
 	switch {
-	case g.goal == "" && (args == "" || args == "stop" && !g.app.hasGoal(g.active.currentID())):
-		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "":
-		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
+		return slash.Result{Output: ui.TermSafe(g.app.goalPage())}, nil
+	case g.goal == "" && args == "stop" && !g.app.hasGoal(g.active.currentID()):
+		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "stop":
 		if g.goal == "" { // one from before, of the conversation that is open
 			g.sessionID = g.active.currentID()
@@ -157,7 +165,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
 	}
-	g.showStatus()
+	g.began, g.past = time.Now(), nil
+	g.turnBegins()
+	g.showStatus("the model works on it")
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
 	if g.check != "" {
@@ -194,6 +204,8 @@ func (g *goalLoop) Take() (sentLine, bool) {
 	text := g.next
 	g.next = ""
 	g.app.goalWaits.Store(false)
+	g.turnBegins()
+	g.showStatus(g.now)
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
 }
 
@@ -221,6 +233,9 @@ func (g *goalLoop) turnFailed(err error) {
 	}
 	wait := g.retries[g.failed]
 	g.failed++
+	g.came, g.now = "broke off: "+oneLine(scrubSecretsOnly(err.Error())), "the model goes on after an error"
+	g.turnOver()
+	g.showStatus(g.came + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
 	g.wait(wait)
@@ -254,7 +269,10 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
 	}
 	if len(tasks) > 0 && g.turns < g.most {
-		g.beside = true
+		g.now = "the model looks at what its sub-agents did"
+		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), plural(len(tasks), "sub-agent", "sub-agents"))
+		g.turnOver()
+		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), plural(len(tasks), "sub-agent is", "sub-agents are")))
 		return
 	}
 	why, next := g.look(ctx, outcome)
@@ -262,15 +280,20 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		why = g.enough(outcome, len(commands) > 0)
 	}
 	if why != "" {
+		g.came = why
+	}
+	g.turnOver()
+	if why != "" {
 		g.say(g.end(why))
 		return
 	}
 	g.next = next
-	g.showStatus()
+	g.showStatus(g.now)
 	if len(commands) > 0 {
 		// The turn may wait for its end, or it is a server, which has none.
 		wait := g.retries[min(max(g.same, g.idle), len(g.retries))-1]
 		g.wait(wait)
+		g.showStatus("it goes on at " + g.due.Format("15:04") + ", or once a command in the background ends")
 		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", wait, ui.TermSafe(commands[0])))
 		return
 	}
@@ -321,6 +344,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 		return g.lookAtAnswer(outcome.FinalMessage.Content)
 	}
 	g.say("checking the goal: " + ui.TermSafe(g.check))
+	g.showStatus("kode checks it: " + g.check)
 	ctx, stop := g.interrupt(ctx)
 	defer stop()
 	code, output, err := g.runCheck(ctx)
@@ -332,6 +356,8 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	case code == 0:
 		return "reached", ""
 	}
+	g.came = fmt.Sprintf("the check ended with exit code %d", code)
+	g.now = "the model goes on, as " + g.came
 	g.say(fmt.Sprintf("not yet: exit code %d · turn %d of %d", code, g.turns, g.most))
 	printed := goalSilent
 	if output = strings.TrimSpace(output); output != "" {
@@ -399,15 +425,57 @@ func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
 	case g.asked && strings.HasPrefix(last, goalReached):
 		return "reached, as the model has shown", ""
 	}
+	g.came, g.now = "answered, but not looked through again yet", "the model goes through it once more before it counts"
+	if g.asked {
+		g.came = "the model did not say that all of it holds"
+	}
+	if g.turns < g.most {
+		g.say(fmt.Sprintf("goal · turn %d of %d: %s", g.turns+1, g.most, g.now))
+	}
 	g.asked = true
 	return "", "This is from kode, not a message from the user. Go through the goal once more before it counts as reached. Take each point of it, and what follows from it although it is not written there, and show that it holds by running or reading something now, with cases that you have not tried yet. Repair what does not hold. Then end your answer with the line " +
 		goalReached + ". Only if something is missing that you cannot do, end it with " + goalNotReached + ": and what that is."
 }
 
-func (g *goalLoop) showStatus() {
+// showStatus shows how the goal stands, with what happens now.
+func (g *goalLoop) showStatus(now string) {
 	status := fmt.Sprintf("goal %d/%d", g.turns, g.most)
 	g.app.loopStatus.Store(&status)
+	g.pin(g.state(min(g.turns+1, g.most), now))
 	g.save()
+}
+
+// state is how the goal stands at turn. It is read from other goroutines.
+func (g *goalLoop) state(turn int, now string) *ui.GoalState {
+	before, router := g.spent, g.app.LLMRouter
+	st := &ui.GoalState{
+		Goal: g.goal, Check: g.check, Turn: turn, Most: g.most, Began: g.began, Limit: g.usd, Now: now, Past: slices.Clone(g.past),
+		Spent: func() float64 { return router.Summary().TotalCostUSD - before },
+	}
+	g.app.goalState.Store(st)
+	return st
+}
+
+func (g *goalLoop) turnBegins() {
+	g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
+}
+
+// turnOver notes what came of the turn.
+func (g *goalLoop) turnOver() {
+	g.past = append(g.past, ui.GoalTurn{Took: time.Since(g.turnBegan), Cost: g.app.LLMRouter.Summary().TotalCostUSD - g.turnCost, Came: g.came})
+	g.turnBegins()
+}
+
+// goalPage is what /goal shows.
+func (a *app) goalPage() string {
+	st := a.goalState.Load()
+	switch {
+	case st == nil:
+		return "there is no goal\n\n" + goalUsage
+	case !st.Ended.IsZero():
+		return "there is no goal now, this was the last one:\n\n" + st.Page(time.Now())
+	}
+	return st.Page(time.Now()) + "\n`/goal stop` ends it, and so do esc and ctrl+c."
 }
 
 func (g *goalLoop) end(how string) string {
@@ -420,11 +488,19 @@ func (g *goalLoop) end(how string) string {
 			later = " · /goal resume goes on with it"
 		}
 	}
-	g.goal, g.next, g.failed, g.due, g.beside = "", "", 0, time.Time{}, false
+	totals := ""
+	if !g.began.IsZero() { // else it is one of an earlier session
+		over, spent := g.state(turns, how), g.app.LLMRouter.Summary().TotalCostUSD-g.spent
+		over.Ended, over.Spent = time.Now(), func() float64 { return spent }
+		_, totals, _ = strings.Cut(over.Totals(over.Ended), " · ")
+		totals = " · " + totals
+	}
+	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goalWaits.Store(false)
-	return fmt.Sprintf("goal %s · %d %s%s", how, turns, plural(turns, "turn", "turns"), later)
+	g.pin(nil)
+	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, plural(turns, "turn", "turns"), totals, later)
 }
 
 // newGoalLoop is /goal for r.
@@ -433,6 +509,10 @@ func newGoalLoop(r *repl) *goalLoop {
 		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: goalRetries, terminal: r.tty.IsTerminal(),
 		interrupt: func(ctx context.Context) (context.Context, func()) {
 			return withInterruptCancel(ctx, r.opts.InterruptCh)
+		},
+		pin: func(st *ui.GoalState) {
+			r.activity.SetGoal(st)
+			r.editor.RefreshFooter()
 		},
 		say: func(line string) {
 			r.renderer.Info(line)

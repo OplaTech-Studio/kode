@@ -71,6 +71,8 @@ func goalServer(t *testing.T, answers ...string) (url string, asked func() []str
 	}
 }
 
+var noPin = func(*ui.GoalState) { /* nobody looks */ }
+
 func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -90,8 +92,10 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 			send("/goal the docs name every flag\r")
 			waitForOutput(t, out, "shift+tab to auto lets it go on alone") // as a session starts in default mode
 			waitForOutput(t, out, tc.ends)
+			waitForOutput(t, out, fmt.Sprintf("goal · turn 2 of %d: the model goes through it once more before it counts", defaultGoalTurns))
 			send("/goal\r")
-			waitForOutput(t, out, "there is no goal")
+			waitForOutput(t, out, "there is no goal now, this was the last one")
+			waitForOutput(t, out, "answered, but not looked through again yet") // of the first turn
 			end()
 			got := asked()
 			if len(got) != tc.turns {
@@ -135,7 +139,8 @@ func TestAGoalCanGoOnLater(t *testing.T) {
 	send("/goal resume\r")
 	waitForOutput(t, out, "no goal to go on with")
 	send("/goal x2 usd=3 it is done\r")
-	waitForOutput(t, out, "goal not reached · 2 turns · /goal resume goes on with it")
+	waitForOutput(t, out, "goal not reached · 2 turns · ")
+	waitForOutput(t, out, " · /goal resume goes on with it")
 	end()
 
 	send, out, end = openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, ResumeSession: "latest"})
@@ -154,7 +159,7 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	t.Parallel()
 	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
 	goal := func() *goalLoop {
-		return &goalLoop{app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
+		return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
 	}
 	g := goal()
 	g.args, g.goal, g.turns, g.spent = "x9 usd=4 all is well", "all is well", 7, -1.5 // the session has cost nothing, 1.5 more than before
@@ -192,7 +197,7 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	t.Parallel()
 	instance := &app{LLMRouter: &llm.Router{}}
-	g := &goalLoop{app: instance, goal: "g", check: "make", most: 100}
+	g := &goalLoop{pin: noPin, app: instance, goal: "g", check: "make", most: 100}
 	enough := func(g *goalLoop, failure string, waiting bool) string {
 		g.failure = failure
 		return g.enough(agent.TurnOutcome{Steps: 9}, waiting)
@@ -208,13 +213,13 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
 	}
 	// A check that says nothing hides what the turns change.
-	g = &goalLoop{app: instance, goal: "g", check: "test -s out", most: 100}
+	g = &goalLoop{pin: noPin, app: instance, goal: "g", check: "test -s out", most: 100}
 	for i := range 3 * goalPatience {
 		if why := enough(g, "exit code 1. "+goalSilent, false); (why != "") != (i == 3*goalPatience-1) {
 			t.Errorf("turn %d with a silent check: %q", i+1, why)
 		}
 	}
-	g = &goalLoop{app: instance, goal: "g", check: "make", most: 100}
+	g = &goalLoop{pin: noPin, app: instance, goal: "g", check: "make", most: 100}
 	for i := range 2 * goalPatience {
 		if why := enough(g, "exit code 1: "+strings.Repeat("x", i+1), false); why != "" {
 			t.Errorf("given up although the failure changes: %q", why)
@@ -257,7 +262,7 @@ func TestTheCheckOfAGoalAsksForTheNetworkOnce(t *testing.T) {
 			if err := errors.Join(a.attachTools(t.Context(), tc.approver, nil), a.Authorizer.SetMode(tc.mode)); err != nil {
 				t.Fatal(err)
 			}
-			g := &goalLoop{app: a, goal: "g", check: "go test ./..."}
+			g := &goalLoop{pin: noPin, app: a, goal: "g", check: "go test ./..."}
 			for i, want := range tc.codes {
 				code, output, err := g.runCheck(t.Context())
 				if told := strings.Contains(output, "Do not change the code for that"); err != nil || code != want || told != (want != 0) {
@@ -291,7 +296,7 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 	if err := a.attachTools(t.Context(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	g := &goalLoop{app: a, goal: "g", check: "make check", say: func(string) { /* nobody listens */ },
+	g := &goalLoop{pin: noPin, app: a, goal: "g", check: "make check", say: func(string) { /* nobody listens */ },
 		interrupt: func(ctx context.Context) (context.Context, func()) { return ctx, func() { /* nobody presses it */ } }}
 	const claim = "Done.\n\n**GOAL NOT REACHED: the home directory is closed**"
 	for i, tc := range []struct {
@@ -335,6 +340,7 @@ func waitsForTheBackground(t *testing.T, a *app) {
 	t.Helper()
 	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} }, func() bool { return false })
 	g := &goalLoop{
+		pin: noPin,
 		app: a, active: &activeSession{}, goal: "g", most: 100, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ },
 		retries: []time.Duration{20 * time.Millisecond, time.Hour},
 	}
@@ -361,7 +367,7 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	var said []string
 	a := &app{LLMRouter: &llm.Router{}}
 	goal := func() *goalLoop {
-		return &goalLoop{app: a, active: &activeSession{}, goal: "g", most: 9, ready: make(chan struct{}, 1), retries: []time.Duration{50 * time.Millisecond, 60 * time.Millisecond}, say: func(line string) { said = append(said, line) }}
+		return &goalLoop{pin: noPin, app: a, active: &activeSession{}, goal: "g", most: 9, ready: make(chan struct{}, 1), retries: []time.Duration{50 * time.Millisecond, 60 * time.Millisecond}, say: func(line string) { said = append(said, line) }}
 	}
 	g := goal()
 	for i := range g.retries {
@@ -412,7 +418,7 @@ func TestTheLastLineSaysWhetherTheGoalIsReached(t *testing.T) {
 		"I ran the tests.\nGOAL REACHED": true, "I ran the tests.\n\n**GOAL REACHED**\n": true, "\n\nI ran the tests.\nGOAL REACHED": true,
 		"  I ran go test.\nGOAL REACHED": true, "GOAL REACHED": true, "GOAL REACHED\nnot quite": false,
 	} {
-		g := &goalLoop{goal: "g", most: 9, asked: true}
+		g := &goalLoop{goal: "g", most: 9, asked: true, say: func(string) { /* nobody listens */ }}
 		if over, _ := g.lookAtAnswer(answer); (over != "") != reached {
 			t.Errorf("%q: %q, want reached %v", answer, over, reached)
 		}
@@ -421,7 +427,7 @@ func TestTheLastLineSaysWhetherTheGoalIsReached(t *testing.T) {
 
 func TestAGoalNeedsASessionThatStaysOpen(t *testing.T) {
 	t.Parallel()
-	g := &goalLoop{app: &app{LLMRouter: &llm.Router{}}, active: &activeSession{}}
+	g := &goalLoop{pin: noPin, app: &app{LLMRouter: &llm.Router{}}, active: &activeSession{}}
 	if _, err := g.command(t.Context(), "all tests pass"); err == nil || !strings.Contains(err.Error(), "needs a terminal") || g.goal != "" {
 		t.Errorf("%v, goal %q", err, g.goal)
 	}
@@ -431,7 +437,7 @@ func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 	t.Parallel()
 	var said []string
 	active := &activeSession{id: "one"}
-	g := &goalLoop{app: &app{LLMRouter: &llm.Router{}}, active: active, sessionID: "one", goal: "g", next: "go on", most: 9, say: func(line string) { said = append(said, line) }}
+	g := &goalLoop{pin: noPin, app: &app{LLMRouter: &llm.Router{}}, active: active, sessionID: "one", goal: "g", next: "go on", most: 9, say: func(line string) { said = append(said, line) }}
 	if line, ok := g.Take(); !ok || !line.fromTeam || !strings.Contains(line.text, "go on") {
 		t.Fatalf("the next turn is %+v, %v", line, ok)
 	}

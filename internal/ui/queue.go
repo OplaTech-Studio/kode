@@ -191,6 +191,9 @@ func (s *editSession) queueLocked() {
 // AsideCommand asks something beside the work.
 const AsideCommand = "btw"
 
+// GoalCommand without arguments shows how the goal stands.
+const GoalCommand = "goal"
+
 // TasksCommand shows the whole task list, and what runs in the background.
 const TasksCommand = "tasks"
 
@@ -214,11 +217,12 @@ func (s *editSession) atOnceLocked() bool {
 	return true
 }
 
-// asksAsideLocked reports whether the box holds a question beside the work, which is
-// answered in a panel of its own between turns too.
-func (s *editSession) asksAsideLocked() bool {
-	name, _, _ := strings.Cut(strings.TrimSpace(strings.Join(s.clusters, "")), " ")
-	return name == "/"+AsideCommand && !s.bash && !s.transient && s.editor.atOnce != nil
+// opensPanelLocked reports whether the box holds a command that is answered in the
+// panel over the box, between turns too.
+func (s *editSession) opensPanelLocked() bool {
+	line := strings.TrimSpace(strings.Join(s.clusters, ""))
+	name, _, _ := strings.Cut(line, " ")
+	return (name == "/"+AsideCommand || line == "/"+GoalCommand) && !s.bash && !s.transient && s.editor.atOnce != nil
 }
 
 // endEditLocked handles the keys that end the edit of a queued message without

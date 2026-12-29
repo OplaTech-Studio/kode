@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -41,7 +42,7 @@ func TestASideQuestionOpensAPanelOverTheBox(t *testing.T) {
 	close(goOn)
 	got := r.waitScreen(t, "the answer", shows("It is blue."))
 	if at := slices.IndexFunc(got, func(row string) bool { return strings.Contains(row, "/btw which colour?") }); at < 0 ||
-		!strings.HasPrefix(got[at-1], "────") || !shows("line 03")(got) || !shows("esc closes · c copies")(got) || emptyBox(got) {
+		!strings.HasPrefix(got[at-1], "────") || !shows("line 03")(got) || !shows("esc closes · ctrl+y copies")(got) || emptyBox(got) {
 		t.Errorf("the panel is not at the place of the box:\n%s", strings.Join(got, "\n"))
 	}
 	for _, closes := range []string{" ", "\r", "\x1b\x1b[99~"} {
@@ -53,8 +54,9 @@ func TestASideQuestionOpensAPanelOverTheBox(t *testing.T) {
 		r.typeKeys(t, "/btw\r")
 		r.waitScreen(t, "the panel again", shows("It is blue."))
 	}
-	r.typeKeys(t, "go on") // is no key of the panel
-	r.waitScreen(t, "the text in the box", func(rows []string) bool { return shows("> go on")(rows) && !shows("It is blue.")(rows) })
+	r.typeKeys(t, "c") // a letter is text, also the first one
+	r.typeKeys(t, "ho xem")
+	r.waitScreen(t, "the text in the box", func(rows []string) bool { return shows("> cho xem")(rows) && !shows("It is blue.")(rows) })
 }
 
 func TestThePanelStepsThroughEarlierQuestions(t *testing.T) {
@@ -88,14 +90,14 @@ func TestThePanelStepsThroughEarlierQuestions(t *testing.T) {
 		return shows("… 2 older")(rows) && shows("/btw q3")(rows) && shows("/btw q7")(rows) && !shows("/btw q2")(rows) && shows("(8 of 8)")(rows)
 	})
 	for _, step := range []struct{ keys, want string }{
-		{"[", "the answer to q7"}, {"\x1b[1;2D", "the answer to q6"}, {"\x1b[Z", "the answer to q5"},
-		{"]", "the answer to q6"}, {"\x1b[1;2C", "the answer to q7"}, {"\t\t", "the answer to q1"},
+		{"\x1b[1;2D", "the answer to q7"}, {"\x1b[Z", "the answer to q6"},
+		{"\x1b[1;2C", "the answer to q7"}, {"\t\t", "the answer to q1"},
 	} {
 		r.typeKeys(t, step.keys)
 		r.waitScreen(t, step.want, shows(step.want))
 	}
-	r.typeKeys(t, "x")
-	r.waitScreen(t, "no other question", func(rows []string) bool { return shows("the answer to q1")(rows) && !shows("[ ] others")(rows) })
+	r.typeKeys(t, "\x18")
+	r.waitScreen(t, "no other question", func(rows []string) bool { return shows("the answer to q1")(rows) && !shows("tab others")(rows) })
 }
 
 func TestALongAnswerScrollsInThePanel(t *testing.T) {
@@ -155,8 +157,34 @@ func TestADialogCoversThePanel(t *testing.T) {
 	r.waitScreen(t, "the question", func(rows []string) bool {
 		return shows("Do you want to proceed?")(rows) && !shows("it is blue")(rows)
 	})
+	if r.ed.viewShown() {
+		t.Error("the keys that scroll are for the panel under the dialog")
+	}
 	if res := refuse(t, r, done); res.Approved {
 		t.Error("a no approves")
 	}
 	r.waitScreen(t, "the panel again", shows("it is blue"))
+}
+
+// A long question leaves room for its answer.
+func TestALongQuestionIsCutInThePanel(t *testing.T) {
+	t.Parallel()
+	r := asideRig(t, 20, func(string, []AsideExchange, func(string)) (string, error) { return "it is short", nil })
+	r.typeKeys(t, "/btw "+strings.Repeat("why ", 500)+"\r")
+	got := r.waitScreen(t, "the answer", shows("it is short"))
+	if n := strings.Count(strings.Join(got, "\n"), "why why"); !shows("…")(got) || !shows("line 01")(got) || n > 200 {
+		t.Errorf("the question covers the work:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestANoteStaysUpToDateInThePanel(t *testing.T) {
+	t.Parallel()
+	r := asideRig(t, 24, nil)
+	var asked atomic.Int32
+	go r.ed.OpenNote("/goal", func() string { return fmt.Sprintf("looked %d times", asked.Add(1)) })
+	r.waitScreen(t, "the note", func(rows []string) bool { return shows("/goal")(rows) && shows("looked")(rows) })
+	first := asked.Load()
+	r.waitScreen(t, "the note again", func([]string) bool { return asked.Load() > first })
+	r.typeKeys(t, "\t\x18 ") // it has no others
+	r.waitScreen(t, "the box", emptyBox)
 }

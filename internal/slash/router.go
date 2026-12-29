@@ -570,7 +570,8 @@ func ParseSlash(line string) (name, args string, ok bool) {
 var atOnce = map[string]func(args string) bool{
 	"help": anyArgs, "cost": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
 	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
-	"model": anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
+	ui.GoalCommand: func(args string) bool { return args == "" },
+	"model":        anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
 	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows, "mascot": onlyShows,
 }
 

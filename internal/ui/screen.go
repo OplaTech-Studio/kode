@@ -170,6 +170,7 @@ type Screen struct {
 	// debugPause holds the active debugger pause location and top locals,
 	// pinned above the input box while paused at a breakpoint or step.
 	debugPause DebugPauseState
+	goal       *GoalState
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -491,19 +492,9 @@ func (s *Screen) pinnedRowsLocked(avail int) []string {
 	if avail < 2 || s.flipped {
 		return nil
 	}
-	debugRows := s.pinnedDebugRowsLocked(avail)
-	rem := avail - len(debugRows)
-	var todoRows []string
-	if rem >= 2 {
-		todoRows = s.pinnedTodoRowsLocked(rem)
-	}
-	if len(debugRows) == 0 {
-		return todoRows
-	}
-	if len(todoRows) == 0 {
-		return debugRows
-	}
-	return slices.Concat(debugRows, todoRows)
+	goalRows := pinnedGoalRows(s.goal, s.styles, s.cols, s.now())
+	debugRows := s.pinnedDebugRowsLocked(avail - len(goalRows))
+	return slices.Concat(debugRows, s.pinnedTodoRowsLocked(avail-len(goalRows)-len(debugRows)), goalRows)
 }
 
 // enter switches to the alternate screen with mouse reporting and starts an

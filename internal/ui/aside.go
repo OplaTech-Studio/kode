@@ -27,6 +27,7 @@ type asidePanel struct {
 	of    string // the conversation that they are about
 	items []*asideItem
 	shown *asideItem
+	note  *asideNote // shown in place of them
 	open  bool
 	top   int // the first row of the answer that is shown
 	page  int // how many rows of it are
@@ -40,6 +41,32 @@ type asideItem struct {
 	drawn  time.Time
 }
 
+// asideNote is a text that the panel shows as it is at the moment.
+type asideNote struct {
+	title string
+	text  func() string // Markdown
+}
+
+// OpenNote shows text under title in the panel, again each second, and returns once the
+// panel is closed.
+func (e *Editor) OpenNote(title string, text func() string) {
+	n := &asideNote{title: title, text: text}
+	e.mu.Lock()
+	e.aside.note, e.aside.open, e.aside.top = n, true, 0
+	e.redrawActiveLocked()
+	e.mu.Unlock()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for shown := true; shown; {
+		<-tick.C
+		e.mu.Lock()
+		if shown = e.aside.open && e.aside.note == n; shown {
+			e.redrawActiveLocked()
+		}
+		e.mu.Unlock()
+	}
+}
+
 // OpenAside shows the panel of the conversation. With a question it has ask answer that,
 // and returns once it did.
 func (e *Editor) OpenAside(conversation, question string, ask AskAside) {
@@ -48,6 +75,7 @@ func (e *Editor) OpenAside(conversation, question string, ask AskAside) {
 	if p.of != conversation {
 		*p = asidePanel{of: conversation}
 	}
+	p.note = nil
 	if question == "" {
 		if p.open = p.shown != nil; !p.open && e.active != nil {
 			e.active.notice = "/" + AsideCommand + " <question> asks something beside the work"
@@ -96,14 +124,20 @@ func (e *Editor) asideSaid(it *asideItem, text string) {
 
 func (p *asidePanel) show(it *asideItem) { p.shown, p.top = it, 0 }
 
+// others reports whether there are other questions than the one that is shown.
+func (p *asidePanel) others() bool { return p.note == nil && len(p.items) > 1 }
+
 // step shows the question by places after the shown one, around the ends.
 func (p *asidePanel) step(by int) {
+	if !p.others() {
+		return
+	}
 	at := slices.Index(p.items, p.shown) + by
 	p.show(p.items[(at+len(p.items))%len(p.items)])
 }
 
 // asideKeyLocked handles the keys of the open panel and reports whether ev was one. Text
-// that is none closes it and goes into the box: the user writes on.
+// closes it and goes into the box: the user writes on, and a letter is always text.
 func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 	p := &s.editor.aside
 	if !p.open || s.transient {
@@ -116,8 +150,8 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 		if ev.text == "" {
 			return ev.ctrl != 0 // the wheel and a resize are not for it
 		}
-		if handled = s.asideLetterLocked(ev.text); !handled {
-			p.open = false
+		p.open = false
+		if ev.text != " " {
 			return false
 		}
 	case keyPaste, keyImage:
@@ -125,6 +159,14 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 		return false
 	case keyEscape, keyEnter, keyCtrlC, keyCtrlD:
 		p.open = false
+	case keyCtrlY:
+		if text := p.text(); text != "" && s.editor.screen != nil {
+			go s.editor.screen.copy(text) // it writes to the screen, which has the lock
+		}
+	case keyCtrlX:
+		if p.others() {
+			p.items = []*asideItem{p.shown}
+		}
 	case keyUp:
 		p.top--
 	case keyDown:
@@ -146,25 +188,12 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 	return true
 }
 
-func (s *editSession) asideLetterLocked(text string) (handled bool) {
-	p := &s.editor.aside
-	switch text {
-	case " ":
-		p.open = false
-	case "[":
-		p.step(-1)
-	case "]":
-		p.step(1)
-	case "c":
-		if p.shown.Answer != "" && s.editor.screen != nil {
-			go s.editor.screen.copy(p.shown.Answer) // it writes to the screen, which has the lock
-		}
-	case "x":
-		p.items = []*asideItem{p.shown}
-	default:
-		return false
+// text is the Markdown that the panel shows.
+func (p *asidePanel) text() string {
+	if p.note != nil {
+		return p.note.text()
 	}
-	return true
+	return p.shown.Answer
 }
 
 // drawAsideLocked draws the open panel at the place of the box, on at most two thirds of
@@ -172,14 +201,7 @@ func (s *editSession) asideLetterLocked(text string) (handled bool) {
 func (s *editSession) drawAsideLocked(frame *bytes.Buffer, prefix, width, termRows int) {
 	p, st := &s.editor.aside, s.editor.styles
 	rule := st.Dim(strings.Repeat("─", max(1, width)))
-	head := append([]string{rule}, p.earlierRows(st, width)...)
-	for i, row := range wrapWords(TermSafe(oneLine(p.shown.Question)), max(8, width-len(AsideCommand)-4)) {
-		lead := "/" + AsideCommand + " "
-		if i > 0 {
-			lead = strings.Repeat(" ", len(lead))
-		}
-		head = append(head, "  "+st.Accent(lead)+st.Bold(row))
-	}
+	head := append([]string{rule}, p.headRows(st, width, max(3, termRows/3))...)
 	body := p.answerRows(st, width)
 	p.rows, p.page = len(body), max(1, termRows*2/3-len(head)-4)
 	p.top = max(0, min(p.top, p.rows-p.page))
@@ -195,8 +217,12 @@ func (s *editSession) drawAsideLocked(frame *bytes.Buffer, prefix, width, termRo
 	s.finishFrameLocked(frame, prefix, len(rows)-1, 0, cellPos{row: len(rows) - 1})
 }
 
-// earlierRows are the newest questions before the one that is shown.
-func (p *asidePanel) earlierRows(st Styles, width int) []string {
+// headRows are the question that is shown, below the newest ones before it, in at most
+// most rows.
+func (p *asidePanel) headRows(st Styles, width, most int) []string {
+	if p.note != nil {
+		return []string{"  " + st.Accent(p.note.title)}
+	}
 	before := p.items[:max(0, slices.Index(p.items, p.shown))]
 	var rows []string
 	if n := len(before) - asideListed; n > 0 {
@@ -205,17 +231,30 @@ func (p *asidePanel) earlierRows(st Styles, width int) []string {
 	for _, it := range before {
 		rows = append(rows, "  "+st.Dim(ellipsize(TermSafe("/"+AsideCommand+" "+oneLine(it.Question)), max(8, width-2))))
 	}
+	question := wrapWords(TermSafe(oneLine(p.shown.Question)), max(8, width-len(AsideCommand)-4))
+	rows = rows[max(0, len(rows)+min(len(question), most)-most):]
+	if len(question) > most {
+		question = append(question[:most-1:most-1], "…")
+	}
+	for i, row := range question {
+		lead := "/" + AsideCommand + " "
+		if i > 0 {
+			lead = strings.Repeat(" ", len(lead))
+		}
+		rows = append(rows, "  "+st.Accent(lead)+st.Bold(row))
+	}
 	return rows
 }
 
 func (p *asidePanel) answerRows(st Styles, width int) []string {
 	it := p.shown
 	var rows []string
-	if it.Answer != "" {
+	if text := p.text(); text != "" {
 		noImages := 0 // the terminal draws them over the text around the box
-		rows = markdownRows(st, it.Answer, width-2, &noImages)
+		rows = markdownRows(st, text, width-2, &noImages)
 	}
 	switch {
+	case p.note != nil:
 	case it.failed != "":
 		rows = append(rows, styledRows(TermSafe(it.failed), max(8, width-2), st.Warn)...)
 	case !it.over && it.Answer == "":
@@ -227,14 +266,14 @@ func (p *asidePanel) answerRows(st Styles, width int) []string {
 // hint names the keys that do something now; end is the last row of the answer shown.
 func (p *asidePanel) hint(width, end int) string {
 	parts := []string{"esc closes"}
-	if p.shown.Answer != "" {
-		parts = append(parts, "c copies")
+	if p.note != nil || p.shown.Answer != "" {
+		parts = append(parts, "ctrl+y copies")
 	}
 	if p.rows > p.page {
 		parts = append(parts, fmt.Sprintf("↑/↓ scroll (%d of %d)", end, p.rows))
 	}
-	if n := len(p.items); n > 1 {
-		parts = append(parts, fmt.Sprintf("[ ] others (%d of %d)", slices.Index(p.items, p.shown)+1, n), "x forgets those")
+	if n := len(p.items); p.others() {
+		parts = append(parts, fmt.Sprintf("tab others (%d of %d)", slices.Index(p.items, p.shown)+1, n), "ctrl+x forgets those")
 	}
 	return fitHint(width, "", parts...)
 }

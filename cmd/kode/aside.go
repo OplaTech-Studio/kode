@@ -50,8 +50,12 @@ func (r *repl) answerBeside(ctx context.Context, line string) bool {
 	}
 	go func() {
 		defer crash.Recover()
-		if name, question, _ := slash.ParseSlash(line); name == ui.AsideCommand {
-			r.openAside(ctx, question)
+		switch name, args, _ := slash.ParseSlash(line); name {
+		case ui.AsideCommand:
+			r.openAside(ctx, args)
+			return
+		case ui.GoalCommand:
+			r.editor.OpenNote("/"+name, r.app.goalPage)
 			return
 		}
 		res, err := r.router.Load().DispatchBeside(ctx, line)

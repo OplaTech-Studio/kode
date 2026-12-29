@@ -155,7 +155,7 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 		return false, "", nil
 	case s.acceptFileLocked(), !s.completeCommandLocked():
 		return false, "", nil
-	case s.background || s.asksAsideLocked():
+	case s.background || s.opensPanelLocked():
 		if !s.atOnceLocked() {
 			s.queueLocked()
 		}

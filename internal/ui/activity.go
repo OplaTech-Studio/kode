@@ -460,9 +460,13 @@ func (a *Activity) print(rows string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.afterEntry = false
+	// A note after a tool call stands apart from it, and from the next one.
+	note := strings.TrimSpace(rows) != ""
+	if a.afterEntry = a.afterEntry && note && !strings.HasPrefix(rows, "\n"); a.afterEntry {
+		rows = "\n" + rows
+	}
 	a.clearLocked()
-	if strings.TrimSpace(rows) != "" {
+	if note {
 		markBlock(a.r.statusOut(), false)
 	}
 	_, _ = io.WriteString(a.r.out, rows)
