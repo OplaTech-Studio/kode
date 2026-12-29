@@ -81,6 +81,7 @@ func (m *markdownStream) showHeld(line string) error {
 func (m *markdownStream) forget() {
 	m.lineBuf.Reset()
 	m.tableRaw, m.formula, m.drawing, m.drawingOpen = nil, nil, nil, 0
+	m.drawn = false
 	m.progActive, m.progLayout, m.progOff, m.progRetry = false, inlineLayout{}, 0, 0
 }
 
