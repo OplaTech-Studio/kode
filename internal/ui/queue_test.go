@@ -218,8 +218,13 @@ func TestAnEditThatOutlivesItsTurnIsKeptInTheHistory(t *testing.T) {
 	r.typeKeys(t, "one\r\x1b[A!")
 	r.waitScreen(t, "the edit", shows("> one!"))
 	ch := r.readLine()
-	r.waitScreen(t, "the prompt", func(rows []string) bool { return shows("> one!")(rows) && !shows("editing")(rows) })
-	r.typeKeys(t, "\x1b[A\x1b[A\r")
+	const unsent = "this message was not sent yet · enter sends it"
+	r.waitScreen(t, "that it is still here", func(rows []string) bool {
+		return shows("> one!")(rows) && shows(unsent)(rows) && !shows("editing")(rows)
+	})
+	r.typeKeys(t, "!")
+	r.waitScreen(t, "the same while it is changed", func(rows []string) bool { return shows("> one!!")(rows) && shows(unsent)(rows) })
+	r.typeKeys(t, "\x7f\x1b[A\x1b[A\r")
 	wantLine(t, ch, "start")
 	r.ed.mu.Lock()
 	defer r.ed.mu.Unlock()

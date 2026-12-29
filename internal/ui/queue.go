@@ -24,6 +24,9 @@ type queuedLine struct {
 	// seq numbers the messages in the order they were first sent, from 1,
 	// and the queue is sorted by it.
 	seq int
+	// late marks what is left in the box of a message that was queued, but still
+	// being changed when the turn ended that was to take it.
+	late bool
 }
 
 // sendable reports whether q can go into a running turn: plain text, as a
@@ -274,7 +277,7 @@ func (s *editSession) promptLocked(prompt string) {
 		}
 		s.editor.recordHistoryLocked(strings.Join(s.clusters, ""), s.bash, s.pastes)
 		s.historyCursor = len(s.editor.history)
-		s.taken = queuedLine{}
+		s.taken = queuedLine{late: true}
 	}
 }
 
@@ -368,6 +371,8 @@ func (s *editSession) hintText(mode string) string {
 		return "editing a queued message · enter sends it at the next step · esc cancels"
 	case s.taken.seq != 0:
 		return "editing a queued message · enter puts it back · esc cancels"
+	case s.taken.late && len(s.clusters) > 0 && !s.menuOpen():
+		return "this message was not sent yet · enter sends it"
 	case s.bash:
 		return BashPrefix + " bash mode · esc to exit"
 	case len(s.clusters) > 0 && s.editor.agents.view == "":
