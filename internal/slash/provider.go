@@ -578,7 +578,7 @@ func (r *Router) askEndpointKey(
 		case val.IsEmpty() && optional:
 			return config.Secret{}, false, nil, true, nil
 		case val.IsEmpty():
-			prompt = label + " (required; esc to cancel)"
+			prompt = label + ", which is required"
 			continue
 		}
 		if keyErr := config.CheckAPIKeyValue(val.Value()); keyErr != nil {

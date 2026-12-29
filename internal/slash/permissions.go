@@ -20,6 +20,8 @@ type PermissionController interface {
 	CycleMode() string
 	// Modes lists every mode in shift+tab order; SetMode switches to one.
 	Modes() []string
+	// ModeDoes says what a mode does.
+	ModeDoes(name string) string
 	SetMode(name string) error
 	// Rules lists every rule with its source; RuleFile is the file a source
 	// is saved in ("" when it is not saved).
@@ -428,7 +430,7 @@ func (r *Router) pickMode(ctx context.Context) (string, error) {
 	cur := perms.Mode()
 	items := make([]ui.PickItem, len(modes))
 	for i, m := range modes {
-		items[i] = ui.PickItem{Label: m, Current: m == cur}
+		items[i] = ui.PickItem{Label: m, Note: perms.ModeDoes(m), Current: m == cur}
 	}
 	idx, ok, err := r.pick(ctx, "Permission mode", items)
 	if err != nil || !ok {

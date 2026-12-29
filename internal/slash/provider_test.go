@@ -425,7 +425,7 @@ func TestSlashProviderAdd(t *testing.T) {
 		if out := env.run(t, "/provider"); out != "cancelled" {
 			t.Fatalf("/provider = %q", out)
 		}
-		if l := env.dlg.secretLabels; len(l) != 2 || l[1] != "API key for api.openai.com (required; esc to cancel)" {
+		if l := env.dlg.secretLabels; len(l) != 2 || l[1] != "API key for api.openai.com, which is required" {
 			t.Errorf("secret labels = %q", l)
 		}
 		if env.file(t, "config.yaml") != providersConfig {

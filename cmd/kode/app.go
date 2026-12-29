@@ -1061,26 +1061,28 @@ func imageProtocol(name string) ui.ImageProtocol {
 }
 
 // modeInfo is how a permission mode shows in the editor: its short label at
-// the right of the footer, the tone that colors it and the prompt, and the
-// placeholder sentence in the empty input.
+// the right of the footer, what it does and the tone that colors it and the prompt.
 type modeInfo struct {
-	label, placeholder string
-	tone               ui.Tone
+	label, does string
+	tone        ui.Tone
 }
+
+// placeholder is the sentence in the empty input.
+func (m modeInfo) placeholder() string { return m.label + ": " + m.does + " (shift+tab to cycle)" }
 
 func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	switch mode {
 	case agent.ModeAcceptEdits:
-		return modeInfo{"accept edits", "accept edits: asks only before commands (shift+tab to cycle)", ui.ToneAccept}
+		return modeInfo{"accept edits", "asks only before commands", ui.ToneAccept}
 	case agent.ModeAuto:
 		if !sandbox {
-			return modeInfo{"auto", "auto: no sandbox here, so it asks before commands (shift+tab to cycle)", ui.ToneAuto}
+			return modeInfo{"auto", "no sandbox here, so it asks before commands", ui.ToneAuto}
 		}
-		return modeInfo{"auto", "auto: edits and runs commands without asking (shift+tab to cycle)", ui.ToneAuto}
+		return modeInfo{"auto", "edits and runs commands without asking", ui.ToneAuto}
 	case agent.ModePlan:
-		return modeInfo{"plan", "plan: changes no files, asks before commands (shift+tab to cycle)", ui.TonePlan}
+		return modeInfo{"plan", "changes no files, asks before commands", ui.TonePlan}
 	default:
-		return modeInfo{"default", "default: asks before edits and commands (shift+tab to cycle)", ui.ToneNormal}
+		return modeInfo{"default", "asks before edits and commands", ui.ToneNormal}
 	}
 }
 

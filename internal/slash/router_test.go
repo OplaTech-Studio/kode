@@ -419,6 +419,7 @@ func (f *fakePermController) CycleMode() string {
 	return f.modes[f.idx]
 }
 func (f *fakePermController) Modes() []string                   { return f.modes }
+func (f *fakePermController) ModeDoes(string) string            { return "" }
 func (f *fakePermController) SetMode(string) error              { return errors.New("not supported") }
 func (f *fakePermController) Rules() []config.PermissionRule    { return nil }
 func (f *fakePermController) RuleFile(config.RuleSource) string { return "" }

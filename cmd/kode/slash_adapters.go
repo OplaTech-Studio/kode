@@ -187,6 +187,15 @@ func (a authorizerSlashAdapter) Modes() []string {
 	return out
 }
 
+func (a authorizerSlashAdapter) ModeDoes(name string) string {
+	for _, m := range permissionModes {
+		if view := modeView(m, a.auth == nil || a.auth.SandboxAvailable()); view.label == name {
+			return view.does
+		}
+	}
+	return ""
+}
+
 func (a authorizerSlashAdapter) SetMode(name string) error {
 	for _, m := range permissionModes {
 		if modeView(m, true).label == name {

@@ -18,9 +18,10 @@ import (
 // modes named as agent spells them.
 type authPerms struct{ auth *agent.Authorizer }
 
-func (a authPerms) Mode() string      { return string(a.auth.Mode()) }
-func (a authPerms) CycleMode() string { return string(a.auth.CycleMode()) }
-func (a authPerms) Modes() []string   { return []string{"default", "acceptEdits", "auto", "plan"} }
+func (a authPerms) Mode() string                { return string(a.auth.Mode()) }
+func (a authPerms) CycleMode() string           { return string(a.auth.CycleMode()) }
+func (a authPerms) Modes() []string             { return []string{"default", "acceptEdits", "auto", "plan"} }
+func (a authPerms) ModeDoes(name string) string { return "does " + name }
 func (a authPerms) SetMode(name string) error {
 	return a.auth.SetMode(agent.Mode(name))
 }
