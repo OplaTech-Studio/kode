@@ -237,7 +237,7 @@ func TestPrompterRewindPickerAndDialogs(t *testing.T) {
 		if err != nil || confirmed {
 			t.Fatalf("the y typed before the dialog confirmed it: %v, %v", confirmed, err)
 		}
-		if !strings.Contains(scr.String(), "(ignored 2 keys typed too early)") {
+		if !strings.Contains(scr.String(), "those 2 keys came before you could read this") {
 			t.Fatalf("the dialog does not say that it ignored them: %q", scr.String())
 		}
 	})

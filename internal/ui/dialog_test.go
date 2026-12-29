@@ -75,7 +75,7 @@ func TestApprovalDialogLayout(t *testing.T) {
 			"|      (esc)                                    |",
 			"+-----------------------------------------------+",
 		}},
-		{"the note input", 50, dialogState{typing: true, note: textField{splitGraphemes("use vm_stat"), 11}, ignored: 2}, []string{
+		{"the note input", 50, dialogState{typing: true, note: textField{splitGraphemes("use vm_stat"), 11}, early: 2}, []string{
 			"+-----------------------------------------------+",
 			"| task-1 · Bash command                         |",
 			"|                                               |",
@@ -91,7 +91,8 @@ func TestApprovalDialogLayout(t *testing.T) {
 			"| Tell kode what to do differently              |",
 			"| > use vm_stat_                                |",
 			"| enter to send · esc to decline without a note |",
-			"| (ignored 2 keys typed too early)              |",
+			"| those 2 keys came before you could read this  |",
+			"| · press them again                            |",
 			"+-----------------------------------------------+",
 		}},
 	} {

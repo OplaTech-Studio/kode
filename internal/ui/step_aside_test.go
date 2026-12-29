@@ -29,7 +29,7 @@ func TestAQuestionTakesThePlaceOfTheWaitingPrompt(t *testing.T) {
 		case approved = <-answers:
 		case <-time.After(time.Second):
 			// The key came between the question's first frame and its first read.
-			r.waitText(t, "typed too early")
+			r.waitText(t, "came before you could read this")
 			r.typeKeys(t, "1")
 			approved = <-answers
 		}

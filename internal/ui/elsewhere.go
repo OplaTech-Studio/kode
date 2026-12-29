@@ -117,7 +117,7 @@ func (e *Editor) leaves(ev inputEvent, left bool) bool {
 // before, in fullscreen. What was typed before the user can see it answers no
 // dialog.
 func (e *Editor) Redraw() {
-	e.waitForQuiet(true)
+	e.waitForQuiet(e.dialogQuiet)
 	e.screen.reenter()
 	e.termMu.Lock()
 	if e.keysOn {

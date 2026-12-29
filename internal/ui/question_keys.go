@@ -59,6 +59,8 @@ const (
 	messagePauses = 10
 	// heldPauses is how long after a key the rest of a word can follow it.
 	heldPauses = 2
+	// seeingPart of a quiet time is what it takes to see a question and press a key.
+	seeingPart = 0.4
 )
 
 // quietTime is until when keys are no answer to the open dialog. The dialog sets
@@ -70,16 +72,13 @@ type quietTime struct {
 	message   messageKeys
 }
 
-// waitForQuiet starts the time an open dialog takes no answer when the user did
-// not open it here and now: they may have been typing something else as it
+// waitForQuiet has an open dialog take no answer for that long: when the user did
+// not open it here and now, they may have been typing something else as it
 // appeared.
-func (e *Editor) waitForQuiet(appeared bool) {
+func (e *Editor) waitForQuiet(wait time.Duration) {
 	e.quiet.mu.Lock()
 	defer e.quiet.mu.Unlock()
-	e.quiet.until = time.Time{}
-	if appeared {
-		e.quiet.until = e.now().Add(e.dialogQuiet)
-	}
+	e.quiet.until = e.now().Add(wait)
 }
 
 func (e *Editor) isQuiet() bool {
@@ -103,7 +102,7 @@ func (e *Editor) waitForPause(ctx context.Context) {
 // isWriting reports whether there is a message in the box, and a key came within
 // that many quiet times.
 func (e *Editor) isWriting(pauses int) bool {
-	if time.Since(time.Unix(0, e.src.last.Load())) >= time.Duration(pauses)*e.dialogQuiet {
+	if e.sinceKey() >= time.Duration(pauses)*e.dialogQuiet {
 		return false
 	}
 	e.mu.Lock()
@@ -114,6 +113,8 @@ func (e *Editor) isWriting(pauses int) bool {
 	}
 	return box != nil && !box.blankLocked()
 }
+
+func (e *Editor) sinceKey() time.Duration { return time.Since(time.Unix(0, e.src.last.Load())) }
 
 // questionOpens runs before the first frame of a question is drawn. What is typed
 // before that frame answers nothing.
@@ -127,10 +128,15 @@ func (e *Editor) questionOpens() {
 	}
 }
 
-// questionShown runs once that frame is drawn.
+// questionShown runs once that frame is drawn. Where no message is being written and
+// the keyboard was quiet, a key can only be too early for the eyes.
 func (e *Editor) questionShown() {
 	e.screen.paintNow()
-	e.waitForQuiet(true)
+	wait := e.dialogQuiet
+	if !e.isWriting(messagePauses) {
+		wait = max(wait-e.sinceKey(), time.Duration(seeingPart*float64(wait)))
+	}
+	e.waitForQuiet(wait)
 }
 
 // tooEarly returns how many keys ev has that cannot be meant for the open
@@ -140,7 +146,7 @@ func (e *Editor) tooEarly(ev inputEvent) int {
 	if e.isQuiet() && !e.quiet.message.ahead || ev.kind == keyCtrlC || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
 		return 0
 	}
-	e.waitForQuiet(true)
+	e.waitForQuiet(e.dialogQuiet)
 	return max(1, utf8.RuneCountInString(ev.text))
 }
 
@@ -169,7 +175,7 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputE
 		}
 		switch {
 		case !q.ownField() && e.forMessage(ev, q, early > 0):
-			e.waitForQuiet(true)
+			e.waitForQuiet(e.dialogQuiet)
 			q.keysWent(0)
 		case early > 0:
 			q.keysWent(early)

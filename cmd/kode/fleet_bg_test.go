@@ -64,7 +64,7 @@ func (s *leavingSession) answer(key, want string) {
 // machine a key right behind the first frame is one that was typed too early.
 func answerQuestion(t *testing.T, send func(string), out *lockedTestBuf, key, want string) {
 	t.Helper()
-	const early = "typed too early"
+	const early = "came before you could read this"
 	for range 3 {
 		before := strings.Count(out.String(), early)
 		send(key)

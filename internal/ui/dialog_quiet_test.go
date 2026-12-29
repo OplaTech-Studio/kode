@@ -52,10 +52,11 @@ func TestKeysTypedAsADialogAppearsAreNoAnswer(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			// Slower than the quiet time in all, but never quiet for that long.
+			pass(testQuiet / 3) // too soon to have seen it
 			for _, key := range []string{"\r", "1", "y", "a", "\r", "\r"} {
-				pass(testQuiet * 2 / 3)
 				r.typeKeys(t, key)
 				r.settle(t) // the key was handled at this time
+				pass(testQuiet * 2 / 3)
 			}
 			select {
 			case err := <-done:
@@ -86,9 +87,36 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	}()
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
 	r.typeKeys(t, "1")
-	r.waitScreen(t, "the note about the key", shows("(ignored 1 key typed too early)"))
+	const note = "that key came before you could read this · press it again"
+	r.waitScreen(t, "the note about the key", shows(note))
 	pass(testQuiet)
+	r.typeKeys(t, "\x1b[B")
+	r.waitScreen(t, "the note gone with the next key", func(rows []string) bool { return !shows(note)(rows) })
 	r.typeKeys(t, "1")
+	select {
+	case res := <-done:
+		if !res.Approved {
+			t.Errorf("answer = %+v, want the yes", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the dialog did not take the answer")
+	}
+}
+
+// Whoever waits for the question with idle hands is answered as soon as it can be seen.
+func TestAQuestionThatNobodyTypedBeforeIsAnsweredSoon(t *testing.T) {
+	t.Parallel()
+
+	r, pass := quietRig(t)
+	done := make(chan ApprovalResult, 1)
+	go func() {
+		res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+		done <- res
+	}()
+	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	r.settle(t)
+	pass(testQuiet / 2)
+	r.typeKeys(t, "\r")
 	select {
 	case res := <-done:
 		if !res.Approved {
@@ -118,7 +146,7 @@ func TestWhatTheUserOpenedDoesNotWait(t *testing.T) {
 			t.Parallel()
 			r := newFullscreenRig(t, 80, 24)
 			r.ed.dialogQuiet = time.Hour
-			r.ed.waitForQuiet(true)
+			r.ed.waitForQuiet(time.Hour)
 			before := r.buf.String()
 			done := make(chan struct{})
 			go func() {
@@ -156,7 +184,7 @@ func TestWhichEventsAreNoAnswerYet(t *testing.T) {
 	} {
 		now := time.Unix(0, 0)
 		e := NewEditor(EditorOptions{Out: io.Discard, Now: func() time.Time { return now }, DialogQuiet: time.Second})
-		e.waitForQuiet(true)
+		e.waitForQuiet(e.dialogQuiet)
 		now = now.Add(time.Second - 1)
 		if got := e.tooEarly(tt.ev); got != tt.want {
 			t.Errorf("%s: %d keys, want %d", tt.name, got, tt.want)

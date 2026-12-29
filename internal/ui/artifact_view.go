@@ -949,9 +949,11 @@ func (k *planKeys) takes(text string) bool {
 func (k *planKeys) says(string) (key, answer string) { return "", "" }
 
 func (k *planKeys) keysWent(early int) {
-	if early == 0 {
-		k.put(k.message())
+	if early > 0 {
+		k.put(earlyNote(early))
+		return
 	}
+	k.put(k.message())
 }
 
 // message is what the user types meanwhile, on the one row that a notice has.
@@ -1289,7 +1291,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		e.questionShown()
 	} else {
 		e.dialogShownLocked()
-		e.waitForQuiet(false)
+		e.waitForQuiet(0)
 	}
 	e.src.ctx = viewCtx
 	started = true

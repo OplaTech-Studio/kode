@@ -201,7 +201,7 @@ func (e *Editor) pastedIntoBox(text string) {
 	if text != "" { // a lone end marker is no paste
 		e.quiet.message.keys, e.quiet.message.typed = boxAll, true
 	}
-	e.waitForQuiet(true)
+	e.waitForQuiet(e.dialogQuiet)
 }
 
 // discardTypeaheadLocked drops unread input, first from kode's own buffers and

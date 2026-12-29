@@ -130,7 +130,7 @@ type askSession struct {
 	activeTab int  // 0..len(tabs)-1, or len(tabs) for Submit tab
 	typing    bool // true when editing "Type something else" inline
 	notice    string
-	ignored   int // keys typed too early
+	early     int // how many keys came too soon since one counted
 	frame     inlineFrame
 }
 
@@ -205,8 +205,8 @@ func (s *askSession) takes(text string) bool { return onlyDigits(text) }
 func (s *askSession) says(string) (key, answer string) { return "", "" }
 
 func (s *askSession) keysWent(early int) {
-	if s.ignored += early; early > 0 {
-		s.notice = ignoredNote(s.ignored)
+	if s.early += early; early > 0 {
+		s.notice = earlyNote(s.early)
 	}
 	s.redraw()
 }
@@ -223,7 +223,7 @@ func (s *askSession) isSubmitTab() bool {
 }
 
 func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
-	s.notice = ""
+	s.notice, s.early = "", 0
 	if ev.kind == keyCtrlC {
 		return true, AskResult{Cancelled: true}, ErrInputInterrupted
 	}

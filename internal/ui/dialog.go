@@ -53,7 +53,7 @@ type dialogState struct {
 	typing  bool // the feedback input is open
 	note    textField
 	full    bool     // the end of what was typed or pasted last did not fit in it
-	ignored int      // keys dropped because they were typed before the dialog showed
+	early   int      // how many keys came too soon since one counted
 	message []string // the rows about a message that is typed meanwhile
 	// canLeave says that the user can go and the dialog stays open.
 	canLeave bool
@@ -215,8 +215,8 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 	if len(st.message) > 0 {
 		rows = append(append(rows, ""), st.message...)
 	}
-	if st.ignored > 0 {
-		rows = append(rows, styledRows(ignoredNote(st.ignored), inner, styles.Dim)...)
+	if st.early > 0 {
+		rows = append(rows, styledRows(earlyNote(st.early), inner, styles.Warn)...)
 	}
 	return rows
 }
@@ -357,6 +357,7 @@ func (s *dialogSession) loop(ctx context.Context) dialogAnswer {
 		if ev.kind == keyCtrlC {
 			return s.stop(dialogAnswer{choice: s.no, err: ErrInputInterrupted})
 		}
+		s.st.early = 0
 		if answer, done := s.answerKey(ev); done {
 			return s.stop(answer)
 		}
@@ -398,12 +399,17 @@ func (s *dialogSession) says(message string) (key, answer string) {
 }
 
 func (s *dialogSession) keysWent(early int) {
-	s.st.ignored += early
+	s.st.early += early
 	s.draw()
 }
 
-func ignoredNote(keys int) string {
-	return fmt.Sprintf("(ignored %d %s typed too early)", keys, plural(keys, "key", "keys"))
+// earlyNote says what became of keys that came before the user can have read the
+// question, and what to do now.
+func earlyNote(keys int) string {
+	if keys == 1 {
+		return "that key came before you could read this · press it again"
+	}
+	return fmt.Sprintf("those %d keys came before you could read this · press them again", keys)
 }
 
 // stop erases the box and gives the answer that ends the dialog.
