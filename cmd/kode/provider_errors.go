@@ -103,9 +103,13 @@ func connectionReason(err error) string {
 func retryNotice(activity *ui.Activity, streams *turnStreams) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
 		if s := streams.take(); s != nil {
-			_ = s.Finish()
+			_ = s.Drop()
 			if s.WroteText() {
-				activity.Info("the answer broke off; asking for it again")
+				again := "the answer broke off; asking for it again"
+				if next.Most > 0 {
+					again += fmt.Sprintf(" (try %d of %d)", next.Attempt, next.Most)
+				}
+				activity.Info(again)
 			}
 		}
 		why := next.Err

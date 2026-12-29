@@ -48,7 +48,7 @@ func TestAnAnswerThatBreaksOffIsAskedForAgain(t *testing.T) {
 	send("go\r")
 	waitForOutput(t, out, "the whole answer")
 	end()
-	if got := out.String(); !strings.Contains(got, "the answer broke off; asking for it again") || strings.Contains(got, "interrupted") {
+	if got := out.String(); !strings.Contains(got, "the answer broke off; asking for it again (try 2 of 3)") || strings.Contains(got, "interrupted") {
 		t.Errorf("output = %q", got)
 	}
 

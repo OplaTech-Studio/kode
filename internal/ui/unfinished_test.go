@@ -85,3 +85,25 @@ func TestAnAnswerThatStandsStillSaysSo(t *testing.T) {
 		}
 	})
 }
+
+// TestAnAnswerThatComesAgainStandsThereOnce: the unfinished line of one that broke off
+// goes, the rows that were printed stay.
+func TestAnAnswerThatComesAgainStandsThereOnce(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	r := NewRenderer(&out, NewStyles(true))
+	r.SetInteractive(func() int { return 60 })
+	for _, answer := range []string{"The ans", "First line\nthe se", "First line\nthe second"} {
+		s := r.BeginStream()
+		_ = s.WriteText(answer)
+		if strings.HasSuffix(answer, "second") {
+			_ = s.Finish()
+		} else if err := s.Drop(); err != nil || !s.WroteText() {
+			t.Errorf("%q: %v, printed %t", answer, err, s.WroteText())
+		}
+	}
+	got := scrollback(&out)
+	if strings.Contains(got, "The ans") || strings.Count(got, "the se") != 1 || strings.Count(got, "First line") != 2 {
+		t.Errorf("the screen shows\n%s", got)
+	}
+}

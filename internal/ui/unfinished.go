@@ -77,6 +77,23 @@ func (m *markdownStream) showHeld(line string) error {
 	return m.flushMath()
 }
 
+// forget drops what m holds back, for an answer that comes again from its beginning.
+func (m *markdownStream) forget() {
+	m.lineBuf.Reset()
+	m.tableRaw, m.formula, m.drawing, m.drawingOpen = nil, nil, nil, 0
+	m.progActive, m.progLayout, m.progOff, m.progRetry = false, inlineLayout{}, 0, 0
+}
+
+// Drop ends the stream of an answer that broke off and is asked for again: the rows that
+// are printed stay, the unfinished line does not, as it would stand there twice.
+func (s *StreamSession) Drop() error {
+	if s.md != nil {
+		s.md.forget()
+		s.textBuf = utf8StreamSanitizer{}
+	}
+	return s.Finish()
+}
+
 // showUnfinished draws the line that is being written.
 func (s *StreamSession) showUnfinished() {
 	if s.unfinished == nil {
