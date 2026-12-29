@@ -121,9 +121,9 @@ func (t *transcript) user(m llm.Message) {
 		t.r.transcriptPrompt(&t.b, "!", strings.TrimSpace(run.Command), 0)
 		t.r.writeBashOutput(&t.b, run, transcriptMaxLines)
 	}
-	if text, more := capLines(TypedText(rest)); text != "" {
+	if text := strings.TrimSpace(strings.ReplaceAll(TypedText(rest), "\r\n", "\n")); text != "" {
 		t.begin()
-		t.r.transcriptPrompt(&t.b, ">", text, more)
+		t.r.transcriptPrompt(&t.b, ">", text, 0)
 		t.r.attached(&t.b, m.Images, &t.imgBudget)
 	}
 }
@@ -131,12 +131,9 @@ func (t *transcript) user(m llm.Message) {
 // assistant reprints an assistant message: its text as Markdown, then one
 // line per tool call.
 func (t *transcript) assistant(m llm.Message) {
-	if text, more := capLines(m.Content); text != "" {
+	if text := strings.TrimSpace(strings.ReplaceAll(m.Content, "\r\n", "\n")); text != "" {
 		t.begin()
 		t.r.markdown(&t.b, text, &t.imgBudget)
-		if more > 0 {
-			t.b.WriteString("  " + t.r.styles.Dim(fmt.Sprintf("… %d more lines", more)) + "\n")
-		}
 	}
 	for _, tc := range m.ToolCalls {
 		t.toolCall(tc)

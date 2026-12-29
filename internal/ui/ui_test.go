@@ -191,15 +191,15 @@ func TestTranscriptReprintsRestoredConversationCompactly(t *testing.T) {
 		}
 	})
 
-	t.Run("long messages are cut and a nil label falls back to the tool name", func(t *testing.T) {
+	t.Run("long messages stay whole and a nil label falls back to the tool name", func(t *testing.T) {
 		t.Parallel()
 		long := strings.TrimSuffix(strings.Repeat("line\n", 30), "\n")
 		got := render([]llm.Message{
-			{Role: llm.RoleUser, Content: "go"},
+			{Role: llm.RoleUser, Content: "go\n" + long},
 			{Role: llm.RoleAssistant, Content: long, ToolCalls: []llm.ToolCall{{Name: "grep", Arguments: `{"pattern":"x"}`}}},
 		}, nil)
-		if strings.Count(got, "line\n") != 12 || !strings.Contains(got, "  … 18 more lines\n") {
-			t.Fatalf("long answer not cut to 12 lines:\n%s", got)
+		if strings.Count(got, "line\n") != 60 || strings.Contains(got, "more lines") {
+			t.Fatalf("a part of a message is nowhere to be seen:\n%s", got)
 		}
 		if !strings.HasSuffix(got, "⏺ Search\n") {
 			t.Fatalf("tool call line missing:\n%s", got)

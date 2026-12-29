@@ -942,7 +942,7 @@ func toolSummary(label, sum string) string {
 
 const (
 	transcriptMaxTurns = 20 // user turns /resume reprints
-	transcriptMaxLines = 12 // lines kept per reprinted message
+	transcriptMaxLines = 12 // lines kept of what a command printed, and of what a sub-agent is asked
 )
 
 // transcriptPrompt writes a restored user prompt like the submitted input
