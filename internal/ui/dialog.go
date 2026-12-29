@@ -387,12 +387,12 @@ func (s *dialogSession) takes(text string) bool {
 	return onlyDigits(text) || (pick == viewKey || pick >= 0 && s.d.yesNo) && n == len(text) || pick >= 0 && s.d.options[pick].feedback && unicode.IsDigit(r)
 }
 
-// says takes a message that is nothing but yes or no for the answer.
+// says takes a message that is nothing but yes or no for the answer, also in Vietnamese.
 func (s *dialogSession) says(message string) (key, answer string) {
 	switch strings.ToLower(strings.TrimSpace(message)) {
-	case "y", "yes":
+	case "y", "yes", "ok", "okay", "có", "được", "đồng ý":
 		return "y", s.d.options[0].label
-	case "n", "no":
+	case "n", "no", "không":
 		return "n", s.d.options[s.d.noOption()].label
 	}
 	return "", ""
@@ -475,7 +475,7 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
 	pick := -1
 	switch ev.kind {
-	case keyUp:
+	case keyUp, keyShiftTab:
 		s.st.cursor = (s.st.cursor + len(s.d.options) - 1) % len(s.d.options)
 	case keyDown, keyTab:
 		s.st.cursor = (s.st.cursor + 1) % len(s.d.options)
