@@ -81,6 +81,19 @@ func (s *setupPage) during(style func(string) string, what string, work func()) 
 	s.cut(n)
 }
 
+// During runs work that comes between two questions, such as the check of a key, and shows
+// what it is. What is typed meanwhile is dropped: it was meant for a question, and the
+// input box would make a message of it.
+func (p *Prompter) During(what string, work func()) {
+	if !p.CanAnswer() {
+		work()
+		return
+	}
+	page := p.editor.openSetup()
+	defer page.close()
+	page.during(p.styles.Dim, what, work)
+}
+
 // draw shows the page without a question.
 func (s *setupPage) draw() {
 	_, rows, _ := s.editor.tty.Size()

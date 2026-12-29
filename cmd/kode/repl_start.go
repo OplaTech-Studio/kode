@@ -498,14 +498,20 @@ func (r *repl) newRouter() *slash.Router {
 			_, err := instance.StateDB.DB(checkCtx)
 			return err
 		},
-		IndexStatus:    instance.Index.Status,
-		MemoryStatus:   instance.memoryDoctorStatus,
-		ContextUse:     r.contextStatus,
-		Terminal:       r.terminal,
-		TerminalGap:    tmuxGap,
-		Setup:          r.setUpAgain,
-		CheckKey:       r.opts.checkKey,
-		CheckRemote:    r.opts.checkRemote,
+		IndexStatus:  instance.Index.Status,
+		MemoryStatus: instance.memoryDoctorStatus,
+		ContextUse:   r.contextStatus,
+		Terminal:     r.terminal,
+		TerminalGap:  tmuxGap,
+		Setup:        r.setUpAgain,
+		CheckKey: func(ctx context.Context, p config.ProviderConfig) (res ui.KeyCheck) {
+			r.prompter.During(checkingKey(p.BaseURL), func() { res = r.opts.checkKey(ctx, p) })
+			return res
+		},
+		CheckRemote: func(ctx context.Context, baseURL string, key config.Secret) (res ui.KeyCheck) {
+			r.prompter.During(checkingKey(baseURL), func() { res = r.opts.checkRemote(ctx, baseURL, key) })
+			return res
+		},
 		ConnectProject: instance.connectProject,
 		ProjectWaits:   instance.projectWaits,
 		ChatGPT:        instance.chatGPT,

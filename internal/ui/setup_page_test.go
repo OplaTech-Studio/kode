@@ -76,6 +76,30 @@ func TestWhatIsTypedWhileAKeyIsCheckedGoesNowhere(t *testing.T) {
 	}
 }
 
+// The same between two questions of a command: /provider checks a key too.
+func TestWhatIsTypedDuringACheckOfACommandGoesNowhere(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 20)
+	over, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		r.p.During("checking the key with api.example.com…", func() { <-over })
+	}()
+	rows := r.answer(t, "checking the key", "sk-second\r")
+	if hasBox(rows) {
+		t.Errorf("the input box is on the screen:\n%s", strings.Join(rows, "\n"))
+	}
+	r.settle(t)
+	close(over)
+	<-done
+	r.waitScreen(t, "the input box again", func(rows []string) bool {
+		return hasBox(rows) && !strings.Contains(strings.Join(rows, "\n"), "checking the key")
+	})
+	if got := r.draftText(); got != "" || r.ed.Queued(func(string) bool { return true }) {
+		t.Errorf("the input box holds %q", got)
+	}
+}
+
 // A step back takes away what no longer holds, and the label of a question says what Enter
 // does now.
 func TestTheSetupShowsOnlyWhatHolds(t *testing.T) {

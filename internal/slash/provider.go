@@ -449,7 +449,6 @@ func (r *Router) askBaseURL(ctx context.Context, label, def string) (string, boo
 		v = config.CompleteURL(v)
 		if err := config.CheckBaseURL(v); err != nil {
 			prompt = label + " (" + ui.TermSafe(err.Error()) + ")"
-			def = v
 			continue
 		}
 		return v, true, nil

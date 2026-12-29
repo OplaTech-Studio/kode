@@ -264,6 +264,10 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 	return ui.KeyCheck{Detail: err.Error(), Unreachable: noConnection}
 }
 
+func checkingKey(baseURL string) string {
+	return "checking the key with " + ui.URLHost(baseURL) + "…"
+}
+
 const remoteCheckTimeout = 5 * time.Second
 
 // checkRemote asks a memory-zone server once for its projects, which it answers
