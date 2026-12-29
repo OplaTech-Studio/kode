@@ -385,7 +385,7 @@ type tuiSwitch struct {
 // setting is the row of /config for it.
 func (t *tuiSwitch) setting() slash.Setting {
 	return slash.Setting{
-		Key: "tui", Label: "Screen",
+		Key: "ui.tui", Label: "Screen",
 		Choices: []slash.SettingChoice{
 			{Value: config.TUIFullscreen, Does: "input pinned at the bottom, mouse wheel scrolling"},
 			{Value: config.TUIClassic, Does: "inline, with the terminal's own scrollback"},

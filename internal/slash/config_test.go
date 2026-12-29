@@ -13,7 +13,7 @@ func TestConfigCommand(t *testing.T) {
 	newRouter := func(picker slash.SessionPicker) (*slash.Router, *string) {
 		value := "auto"
 		return slash.NewRouter(slash.Options{Picker: picker, Settings: []slash.Setting{
-			{Key: "other", Label: "Other", Value: func() string { return "x" }, Choices: []slash.SettingChoice{{Value: "x"}}},
+			{Key: "ui.other", Label: "Other", Value: func() string { return "x" }, Choices: []slash.SettingChoice{{Value: "x"}}},
 			{
 				Key: "prompt_suggestions", Label: "Suggested messages",
 				Choices: []slash.SettingChoice{{Value: "auto", Does: "when cheap"}, {Value: "off", Does: "never"}},
@@ -25,8 +25,11 @@ func TestConfigCommand(t *testing.T) {
 	for _, tc := range []struct{ line, want, value string }{
 		{"/config", "Suggested messages: auto (/config prompt_suggestions=auto|off)", "auto"},
 		{"/config Prompt_Suggestions = OFF", "now off", "off"},
+		{"/config suggested messages=off", "now off", "off"},
+		{"/config ui.other=y", "usage: /config ui.other=x", "auto"},
+		{"/config other=y", "usage: /config ui.other=x", "auto"},
 		{"/config prompt_suggestions=maybe", "usage: /config prompt_suggestions=auto|off", "auto"},
-		{"/config nosuch=1", `unknown setting "nosuch"`, "auto"},
+		{"/config nosuch=1", `unknown setting "nosuch"; there are `, "auto"},
 		{"/config off", `unknown setting "off"`, "auto"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {

@@ -39,6 +39,12 @@ func (s Setting) Shown(value string) string {
 	return value
 }
 
+// called reports whether the user means s by name: its key, the last part of that, or
+// what the list calls it.
+func (s Setting) called(name string) bool {
+	return name == s.Key || strings.EqualFold(name, s.Label) || name == s.Key[strings.LastIndexByte(s.Key, '.')+1:]
+}
+
 func (s Setting) usage() string {
 	values := make([]string, len(s.Choices))
 	for i, c := range s.Choices {
@@ -56,7 +62,7 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 	if key, value, ok := strings.Cut(args, "="); ok {
 		key, value = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
 		for _, s := range settings {
-			if s.Key != key {
+			if !s.called(key) {
 				continue
 			}
 			i := slices.IndexFunc(s.Choices, func(c SettingChoice) bool {
@@ -71,7 +77,11 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 	}
 	switch {
 	case args != "":
-		return "", fmt.Errorf("unknown setting %q; /config lists them", ui.TermSafe(args))
+		keys := make([]string, len(settings))
+		for i, s := range settings {
+			keys[i] = s.Key
+		}
+		return "", fmt.Errorf("unknown setting %q; there are %s", ui.TermSafe(args), strings.Join(keys, ", "))
 	case !r.canPick():
 		return settingsText(settings), nil
 	}
