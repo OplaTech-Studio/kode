@@ -13,6 +13,7 @@ const (
 	// maxInlineMath bounds a formula within a text, so that two prices far apart are
 	// none.
 	maxInlineMath   = 300
+	blanksTell      = 12 // so soon it shows whether "$ " begins a formula
 	maxFormulaLines = 60
 	formulaIndent   = 4
 )
@@ -27,6 +28,8 @@ var (
 	// plainWord is a word of a text, and no name of a command such as \approx.
 	plainWord = textutil.Lazily(`(?:^|[^\\\pL])\pL{2,}[\s.,;:)]`)
 	mathName  = textutil.Lazily(`^\pL+\d*$`)
+	// mathInBlanks tells a formula written as $ x^2 $ from two prices or two commands.
+	mathInBlanks = textutil.Lazily(`\\[A-Za-z]|\^`)
 )
 
 // mathSpan finds a formula that begins s: $…$, $$…$$, \(…\) or \[…\]. A dollar sign is
@@ -58,7 +61,7 @@ func mathSpan(s string) (formula string, length int, ok bool) {
 	if open != "$" {
 		return formula, length, strings.TrimSpace(formula) != ""
 	}
-	if isSpaceByte(formula[0]) || isSpaceByte(formula[at-1]) || length < len(s) && s[length] >= '0' && s[length] <= '9' {
+	if spaced := isSpaceByte(formula[0]); spaced != isSpaceByte(formula[at-1]) || spaced && !mathInBlanks.Get().MatchString(formula) || length < len(s) && s[length] >= '0' && s[length] <= '9' {
 		return "", 0, false
 	}
 	if r, _ := utf8.DecodeRuneInString(s[length:]); at > 2 && isWordRune(r) { // $HOME$PATH
@@ -78,7 +81,10 @@ func looksLikeMath(s string) bool {
 // in what is still to come. A number may also be a price, which the first word behind it
 // tells.
 func mathMayOpen(s string) bool {
-	return len(s) == 1 || len(s) < maxInlineMath && !isSpaceByte(s[1]) && !shellName.Get().MatchString(s[1:]) &&
+	if len(s) > 1 && isSpaceByte(s[1]) {
+		return len(s) < blanksTell || len(s) < maxInlineMath && mathInBlanks.Get().MatchString(s)
+	}
+	return len(s) == 1 || len(s) < maxInlineMath && !shellName.Get().MatchString(s[1:]) &&
 		(s[1] < '0' || s[1] > '9' || !plainWord.Get().MatchString(s[1:]))
 }
 

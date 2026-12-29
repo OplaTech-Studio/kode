@@ -22,6 +22,7 @@ const (
 	mathAccent                 // kids[0] with the mark text on it
 	mathFence                  // kids[0] between text and shut, as high as it is
 	mathGrid                   // cells in rows
+	mathBrace                  // kids[0] over a brace, or below one when text is "over"
 )
 
 type mathNode struct {
@@ -30,6 +31,7 @@ type mathNode struct {
 	kids       []*mathNode
 	rows       [][]*mathNode
 	word       bool // a name such as "log", with a space around it
+	prose      bool // words of a text, which stay apart in a small script too
 	big        bool // a sum, a product and the like, with its limits above and below
 }
 
@@ -109,10 +111,10 @@ func (p *mathParser) scripts(before []*mathNode) []*mathNode {
 			above = &mathNode{kind: mathText, text: strings.Repeat("′", n)}
 		case p.s != "" && p.s[0] == '_' && below == nil:
 			p.s = p.s[1:]
-			below = p.argument()
+			below = p.script()
 		case p.s != "" && p.s[0] == '^' && (above == nil || above.kind == mathText && strings.Trim(above.text, "′") == ""):
 			p.s = p.s[1:]
-			if next := p.argument(); above != nil {
+			if next := p.script(); above != nil {
 				above = mathOf(mathRow, above, next)
 			} else {
 				above = next
@@ -144,6 +146,26 @@ func (p *mathParser) argument() *mathNode {
 	_, w := utf8.DecodeRuneInString(p.s)
 	n := mathLetter(p.s[:w])
 	p.s = p.s[w:]
+	return n
+}
+
+// script is the argument of _ or ^. The blanks between its signs are left out, those of a
+// text are not.
+func (p *mathParser) script() *mathNode {
+	var keep func(n *mathNode)
+	keep = func(n *mathNode) {
+		if n == nil {
+			return
+		}
+		if n.prose {
+			n.text = strings.ReplaceAll(strings.TrimSpace(n.text), " ", "\u00a0")
+		}
+		for _, k := range n.kids {
+			keep(k)
+		}
+	}
+	n := p.argument()
+	keep(n)
 	return n
 }
 
@@ -266,7 +288,7 @@ func (p *mathParser) known(name string) *mathNode {
 			return p.argument()
 		}
 		limits = limits || name == "operatorname" && mathLimits[s]
-		return &mathNode{kind: mathText, text: strings.NewReplacer(`\,`, "", `\!`, "", `\_`, "_", `\ `, " ", `\%`, "%", `\&`, "&").Replace(s), word: name == "operatorname", big: limits}
+		return &mathNode{kind: mathText, text: strings.NewReplacer(`\,`, "", `\!`, "", `\_`, "_", `\ `, " ", `\%`, "%", `\&`, "&").Replace(s), word: name == "operatorname", big: limits, prose: true}
 	case "mathbb", "mathcal", "mathscr", "mathfrak":
 		return p.lettering(name)
 	case "left":
@@ -304,7 +326,7 @@ func (p *mathParser) dressed(name string) (n *mathNode, known bool) {
 		}
 		return n, true
 	case "underbrace", "overbrace":
-		return &mathNode{kind: mathText, text: p.argument().grouped(), big: true}, true
+		return &mathNode{kind: mathBrace, text: strings.TrimSuffix(name, "brace"), kids: []*mathNode{p.argument()}}, true
 	case "displaystyle", "textstyle":
 		return nil, true
 	case "mathbf", "boldsymbol", "bm", "mathit", "mathnormal", "boxed", "smash", "mathop", "mathrel", "mathbin":

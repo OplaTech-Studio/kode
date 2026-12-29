@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"strings"
 	"unicode/utf8"
 
@@ -29,6 +30,8 @@ func (n *mathNode) inline() string {
 		return mathMarked(n.kids[0].inline(), n.text)
 	case mathFence:
 		return n.text + strings.TrimSpace(n.kids[0].inline()) + n.shut
+	case mathBrace:
+		return n.kids[0].grouped()
 	case mathGrid:
 		var rows []string
 		for _, row := range n.rows {
@@ -77,7 +80,7 @@ func (n *mathNode) spaced(i int, kids []*mathNode) string {
 		if named := n.word || n.kind == mathScript && n.kids[0].word; !named || !open {
 			s += " "
 		}
-	case n.kind == mathFrac && i+1 < len(kids) && !kids[i+1].closes():
+	case (n.kind == mathFrac || n.kind == mathScript && n.kids[0].kind == mathBrace) && i+1 < len(kids) && !kids[i+1].closes():
 		s += " "
 	case n.kind == mathScript && i+1 < len(kids) && mathOpenEnd.Get().MatchString(s) && mathOpenEnd.Get().MatchString("_"+kids[i+1].firstLetter()):
 		s += " " // S_xy z is not S_xyz
@@ -87,6 +90,9 @@ func (n *mathNode) spaced(i int, kids []*mathNode) string {
 
 // mathOpenEnd is a script that has no small characters and no brackets.
 var mathOpenEnd = textutil.Lazily(`[_^][\pL\pM\d]+$`)
+
+// mathOneWord is a script that needs no brackets.
+var mathOneWord = textutil.Lazily(`^[\pL\pM\d]+$`)
 
 func (n *mathNode) firstLetter() string {
 	r, _ := utf8.DecodeRuneInString(n.inline())
@@ -207,7 +213,7 @@ func mathShift(n *mathNode, table map[rune]rune, mark string) string {
 	}
 	s = strings.ReplaceAll(s, " ", "")
 	bracketed := strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")
-	if uniseg.GraphemeClusterCount(s) > 1 && !bracketed && !mathOpenEnd.Get().MatchString("_"+s) {
+	if uniseg.GraphemeClusterCount(s) > 1 && !bracketed && !mathOneWord.Get().MatchString(s) {
 		s = "(" + s + ")"
 	}
 	return mark + s
@@ -314,6 +320,8 @@ func (n *mathNode) box() mathBox {
 		return n.kids[0].box().trimmed().between(n.text, n.shut)
 	case mathGrid:
 		return n.gridBox()
+	case mathBrace:
+		return n.braceBox(nil)
 	}
 	return mathLine(n.inline())
 }
@@ -391,6 +399,9 @@ func (n *mathNode) rootBox() mathBox {
 func (n *mathNode) scriptBox() mathBox {
 	base := n.kids[0].box()
 	below, above := n.kids[1], n.kids[2]
+	if n.kids[0].kind == mathBrace {
+		return n.kids[0].braceBox(cmp.Or(below, above))
+	}
 	if n.kids[0].big {
 		boxes, at := []mathBox{}, 0
 		if above != nil {
@@ -424,6 +435,33 @@ func (n *mathNode) scriptBox() mathBox {
 		side.rows[i] = padded(side.rows[i], side.w)
 	}
 	return beside(base, side)
+}
+
+// braceBox draws the brace of n and what is said of it.
+func (n *mathNode) braceBox(says *mathNode) mathBox {
+	in, label := n.kids[0].box().trimmed(), mathLine("")
+	if says != nil {
+		label = says.tight()
+	}
+	w := max(in.w, 3)
+	left := (w - 3) / 2
+	brace := func(from, mid, to string) mathBox {
+		return mathLine(from + strings.Repeat("─", left) + mid + strings.Repeat("─", w-3-left) + to)
+	}
+	if n.text == "over" {
+		parts := []mathBox{brace("╭", "┴", "╮"), in}
+		if says != nil {
+			parts = append([]mathBox{label}, parts...)
+		}
+		out := stack(0, parts...)
+		out.base = len(out.rows) - len(in.rows) + in.base
+		return out
+	}
+	parts := []mathBox{in, brace("╰", "┬", "╯")}
+	if says != nil {
+		parts = append(parts, label)
+	}
+	return stack(in.base, parts...)
 }
 
 // tight is the box of a limit or a script, without spaces around its signs.

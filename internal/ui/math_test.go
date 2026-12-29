@@ -37,6 +37,8 @@ func TestFormulasInOneRow(t *testing.T) {
 		`\operatorname*{arg\,max}_{x} f \not= \not\in A`:             "argmaxₓ f ≠ ∉ A",
 		`a \equiv b \pmod{n} \Longrightarrow W^{[l]}`:                "a ≡ b\u00a0(mod n) ⟹ W^[l]",
 		`\underbrace{a+b}_{n} \textcolor{red}{x} \nabla_{\hat{y}} L`: "(a + b)ₙ x∇_y\u0302 L",
+		`X \in \mathbb{R}^{n \times d_{\text{model}}}`:               "X ∈ ℝ^(n×d_model)", // and not (ℝ^n) times d
+		`x_{d_{\text{model}}} + a_{\text{two words}}`:                "x_(d_model) + a_(two\u00a0words)",
 		`\binom{n}{k}`:         "(n; k)",
 		`\overline{AB}`:        "A\u0304B\u0304",
 		`\left. x \right|_{0}`: "x|₀",
@@ -77,6 +79,19 @@ a ────→ b
   │───
  √│ b`},
 		{`x^2 + y^2 = z^2`, "\nx² + y² = z²"},
+		{`L = \underbrace{\frac{a}{b}}_{\text{the first part}} + \underbrace{c}_{=1}`, `
+          a
+L =      ───       +  c
+          b          ╰┬╯
+         ╰┬╯         =1
+    the first part`},
+		{`\overbrace{a + b + c}^{n}`, `
+    n
+╭───┴───╮
+a + b + c`},
+		{`\underbrace{x + y}`, `
+x + y
+╰─┬─╯`},
 	} {
 		var rows []string
 		for _, row := range parseMath(tt.in).box().rows {
@@ -157,7 +172,9 @@ func TestFormulasInAnAnswer(t *testing.T) {
 		"### Hàm $f(x)$":                                           "Hàm f(x)",
 		`$SSE = 2{,}4$, $SST = 6{,}0$ nên $R^2 = 0{,}6$`:           "SSE = 2,4, SST = 6,0 nên R² = 0,6",
 		`giảm $MSE$ thì $loss$ giảm, $HOME$PATH thì không`:         "giảm MSE thì loss giảm, $HOME$PATH thì không",
-		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`:         "Loss = 3, η lớn thì ‖w‖ nổ",
+		"| a | $ \\text{softmax}(QK^\\top)\\,V $ | $ x^2 $ |\n|---|---|---|\n| 1 | 2 | 3 |": "softmax(QKᵀ) V │ x²",
+		`tức là $ \max(0, xW_1) $ và giá $ 5 hay $ 6, chạy $ ls ~ rồi $ pwd`:                "tức là max(0, xW₁) và giá $ 5 hay $ 6, chạy $ ls ~ rồi $ pwd",
+		`$\text{Loss} = 3$, **$\eta$ lớn** thì $\|w\|$ nổ`:                                  "Loss = 3, η lớn thì ‖w‖ nổ",
 	} {
 		if got := show(in, 80); !strings.Contains(got, want) {
 			t.Errorf("%s\n got %q\nwant %q", in, got, want)
