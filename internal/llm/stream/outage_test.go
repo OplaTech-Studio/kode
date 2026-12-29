@@ -218,8 +218,8 @@ func TestWhoIsNotWaitedFor(t *testing.T) {
 		last     [2]int // the last try that was announced, of how many
 	}{
 		// Its address may be wrong, which has to be said soon.
-		"one that never answered":                {req: llm.ChatRequest{Patient: true}, last: [2]int{3, 10}},
-		"one whose answer nobody needs":          {answered: true, last: [2]int{3, 10}},
+		"one that never answered":                {req: llm.ChatRequest{Patient: true}, last: [2]int{3, 3}},
+		"one whose answer nobody needs":          {answered: true, last: [2]int{3, 3}},
 		"a gateway, when another model is there": {answered: true, status: http.StatusBadGateway, req: llm.ChatRequest{Patient: true, HasFallback: true}, last: [2]int{3, 3}},
 	} {
 		t.Run(name, func(t *testing.T) {

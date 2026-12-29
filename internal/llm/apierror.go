@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // maxAPIErrorMessageRunes caps the provider message shown to the user.
@@ -73,7 +74,7 @@ func NewAPIError(status *httpclient.StatusError, model string) *APIError {
 // are the message. Any other body comes back trimmed and capped.
 func ParseAPIErrorBody(body string) (message, param, code string) {
 	body = strings.TrimSpace(body)
-	if webPage.MatchString(body) {
+	if webPage.Get().MatchString(body) {
 		return capMessage(pageText(body)), "", ""
 	}
 	var list []json.RawMessage // Google may answer a streaming call with a list of one error
@@ -109,19 +110,19 @@ func ParseAPIErrorBody(body string) (message, param, code string) {
 }
 
 var (
-	webPage   = regexp.MustCompile(`(?i)^<(?:!doctype html|html)\b`)
-	pageTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	markup    = regexp.MustCompile(`(?is)<(?:script|style)\b.*?</(?:script|style)>|<[^>]*>`)
-	leadCode  = regexp.MustCompile(`^\s*[1-5]\d\d\b[\s:|-]*`)
+	webPage   = textutil.Lazily(`(?i)^<(?:!doctype html|html)\b`)
+	pageTitle = textutil.Lazily(`(?is)<title[^>]*>(.*?)</title>`)
+	markup    = textutil.Lazily(`(?is)<(?:script|style)\b.*?</(?:script|style)>|<[^>]*>`)
+	leadCode  = textutil.Lazily(`^\s*[1-5]\d\d\b[\s:|-]*`)
 )
 
 // pageText is the title of a web page, or all of its text when it has none, without the
 // status that mostly stands before the words.
 func pageText(page string) string {
-	if title := pageTitle.FindStringSubmatch(page); title != nil {
+	if title := pageTitle.Get().FindStringSubmatch(page); title != nil {
 		page = title[1]
 	}
-	return leadCode.ReplaceAllString(html.UnescapeString(markup.ReplaceAllString(page, " ")), "")
+	return leadCode.Get().ReplaceAllString(html.UnescapeString(markup.Get().ReplaceAllString(page, " ")), "")
 }
 
 // jsonText renders a JSON string as its text and a number as its digits;

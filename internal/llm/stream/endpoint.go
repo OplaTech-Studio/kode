@@ -287,6 +287,9 @@ func (p *patience) next(delay time.Duration, err error) llm.Retry {
 		next.Left = maxQuotaWait - time.Since(p.quota)
 	default:
 		next.Attempt, next.Most, next.Left = p.tries+1, p.most(), delay
+		if p.costly > 0 {
+			next.Most = min(next.Most, p.tries+fewAttempts-p.costly)
+		}
 		e := p.endpoint
 		for failed := p.tries; failed < next.Most-1; failed++ {
 			longest := httpclient.LongestBackoff(failed, cmp.Or(e.RetryBaseDelay, chatBaseDelay), cmp.Or(e.RetryMaxDelay, chatMaxDelay))
