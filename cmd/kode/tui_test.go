@@ -159,10 +159,10 @@ func TestFullscreenREPLShowsNewMessagePillAndClickJumpsToBottom(t *testing.T) {
 	send("\x1b[<64;5;5M\x1b[<64;5;5M")
 	waitFor("the pill", func(s string) bool { return strings.Contains(s, " Jump to bottom · ctrl+end ↓ ") })
 	close(release)
-	waitFor("the new message count", func(s string) bool { return strings.Contains(s, " 1 new message ↓ ") })
+	waitFor("the new message count", func(s string) bool { return strings.Contains(s, " 1 new message · ctrl+end ↓ ") })
 
 	// The input box takes the bottom 4 rows, so the pill is on row 6, right
-	// above it, its label centred: columns 21..38.
+	// above it, its label centred: columns 14 to 43.
 	mark := len(out.String())
 	send("\x1b[<0;25;6M")
 	waitFor("the jump to the bottom", func(s string) bool {

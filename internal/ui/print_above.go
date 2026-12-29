@@ -17,16 +17,22 @@ func (s *editSession) showSubagentDetailsLocked() {
 	if a == nil || s.transient {
 		return
 	}
-	if s.background || s.editor.screen.Active() {
+	if paged := s.editor.screen.Active(); s.background || paged {
 		go func() {
 			defer crash.Recover()
-			if note := a.toggleDetails(); note != "" {
+			page, note := a.toggleDetails(paged)
+			s.editor.openPage(allFolds, page)
+			if note != "" {
 				s.editor.tell(note)
 			}
 		}()
 		return
 	}
-	s.printOrTellLocked(a.detailsText())
+	text, note := a.detailsText(), noDetails
+	if text != "" {
+		text, note = a.printOnce(text)
+	}
+	s.printOrTellLocked(text, note)
 }
 
 // printOrTellLocked prints text above the box, or shows note under it until the

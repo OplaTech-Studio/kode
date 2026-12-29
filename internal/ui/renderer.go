@@ -36,7 +36,7 @@ type Renderer struct {
 	unfinished func(rows []string)
 	// keepThought takes the thinking a session shows only on ctrl+o; set by
 	// NewActivity.
-	keepThought func(text string) (link string)
+	keepThought func(p passage) (link string)
 }
 
 // rowCounter counts the line breaks written through it. It also notes
@@ -248,7 +248,7 @@ func shorten(s string, w int) string {
 	if end < len(cut)/2 {
 		return ellipsize(s, w)
 	}
-	return cut[:end] + "…"
+	return strings.TrimRight(cut[:end], " ") + "…"
 }
 
 // ShortenPath replaces homeDir with "~" and, when maxCols > 0 and the path is

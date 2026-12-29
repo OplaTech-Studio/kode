@@ -175,6 +175,8 @@ func (s *editSession) agentPageKeyLocked(ev inputEvent) bool {
 		if p.sel == "" {
 			p.sel = rows[max(0, slices.IndexFunc(rows, func(r agentRow) bool { return r.running }))].name
 		}
+	case ev.kind == keyCtrlO && isFold(p.view): // the key that opened it closes it
+		p.view = ""
 	case ev.kind == keyEscape && p.view != "" && !s.bash:
 		if p.board != nil && p.view != boardView {
 			p.view = boardView
@@ -198,7 +200,7 @@ func (s *editSession) forKodeLocked(ev inputEvent) bool {
 	if ev.kind == keyEnter {
 		return s.bash && !s.blankLocked() || strings.HasPrefix(strings.Join(s.clusters, ""), "/")
 	}
-	return ev.kind == keyCtrlO || ev.kind == keyCtrlT
+	return ev.kind == keyCtrlO && !isFold(s.editor.agents.view) || ev.kind == keyCtrlT
 }
 
 func (s *editSession) agentListKeyLocked(ev inputEvent) bool {

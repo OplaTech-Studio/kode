@@ -533,14 +533,14 @@ func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
 	for i, l := range labels {
 		subTool(a, i+1, l, "")
 	}
-	a.toggleDetails()
+	a.toggleDetails(false)
 	expanded := zone(a)
 	for _, want := range []string{"Bash(free -m)", "Read(/proc/meminfo)", "Bash(ps aux)", "5 tool uses"} {
 		if !strings.Contains(expanded, want) {
 			t.Errorf("expanded block misses %q:\n%s", want, expanded)
 		}
 	}
-	a.toggleDetails()
+	a.toggleDetails(false)
 	if strings.Contains(zone(a), "Bash(free -m)") {
 		t.Errorf("a second ctrl+o should collapse the block:\n%s", zone(a))
 	}
@@ -553,7 +553,7 @@ func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
 	out.mu.Unlock()
 
 	// With nothing running, ctrl+o prints every call and the answer.
-	a.toggleDetails()
+	a.toggleDetails(false)
 	got := scrollback(&out)
 	for _, want := range append([]string{"⏺ Task(Inspect memory usage)", "  ⎿  Bash(free -m)", "     Done (5 tool uses · 0s)", "     Memory is fine.", "     Swap is unused."}, "     Search(Swap)") {
 		if !strings.Contains(got, want) {
@@ -563,7 +563,7 @@ func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
 	// Pressed again it has nothing new to print, until the next turn.
 	before := scrollback(&out)
 	for range 5 {
-		if note := a.toggleDetails(); note == "" {
+		if _, note := a.toggleDetails(false); note == "" {
 			t.Error("ctrl+o again did not say that nothing is new")
 		}
 	}
@@ -571,7 +571,7 @@ func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
 		t.Errorf("ctrl+o again printed more:\n%s", strings.TrimPrefix(after, before))
 	}
 	a.Finish()
-	if text, note := a.detailsText(); text == "" || note != "" {
+	if text, note := a.printOnce(a.detailsText()); text == "" || note != "" {
 		t.Errorf("after the next turn the details are %q, %q", text, note)
 	}
 }
@@ -800,7 +800,17 @@ func TestTheEndOfWhatACommandPrintedIsShown(t *testing.T) {
 	if got := call("", false); strings.Count(got, "\n") > 3 {
 		t.Errorf("no output: %q", got)
 	}
-	if text := a.thoughtText(a.thoughts); !strings.Contains(text, "Bash(go test ./...)") || !strings.Contains(text, "ok a") {
+	if text := a.detailsText(); !strings.Contains(text, "  Bash(go test ./...)\n    ok a\n") {
 		t.Errorf("ctrl+o shows %q", text)
+	}
+	const reason = "python3: can't open file '/work/a/long/way/down/khong-co.py': [Errno 2] No such file or directory"
+	if got := call(reason, true); !strings.Contains(strings.Join(strings.Fields(got), " "), reason) || strings.Contains(got, "ctrl+o") {
+		t.Errorf("why a command failed: %q", got)
+	}
+	if got := call(strings.Repeat("very long ", 100), false); strings.Count(got, "\n") > 12 || !strings.Contains(got, "… long lines are cut (ctrl+o to show)") {
+		t.Errorf("a line of many rows: %q", got)
+	}
+	if text := strings.Join(strings.Fields(a.detailsText()), " "); strings.Count(text, "very long") != 100 || strings.Index(text, "very long") > strings.Index(text, "ok a") {
+		t.Errorf("the latest is not first or not whole in %q", text)
 	}
 }

@@ -312,9 +312,13 @@ func TestCtrlOInFullscreenShowsSubagentDetailsDuringATurn(t *testing.T) {
 	a.Done(parent, "", false)
 	a.Finish()
 	r.typeKeys(t, "\x0f")
-	r.waitScreen(t, "the details printed into the conversation", func(rows []string) bool {
+	r.waitScreen(t, "the details in the place of the conversation", func(rows []string) bool {
 		text := strings.Join(rows, "\n")
-		return strings.Count(text, "Task(Inspect memory usage)") == 2 && strings.Contains(text, "Memory is fine.")
+		return strings.Contains(text, "Task(Inspect memory usage)") && strings.Contains(text, "Memory is fine.") && strings.Contains(text, "esc back to kode")
+	})
+	r.typeKeys(t, "\x0f")
+	r.waitScreen(t, "the conversation again", func(rows []string) bool {
+		return shows("Task(Inspect memory usage)")(rows) && !shows("esc back to kode")(rows)
 	})
 }
 

@@ -190,14 +190,24 @@ func (m *markdownStream) keptMark(mark string) string {
 
 // block prints what lay draws for the terminal, and has a Screen that keeps it draw it
 // again for another size.
-func (r *Renderer) block(lay layBlock) {
+func (r *Renderer) block(lay layBlock) { _, _ = io.WriteString(r.out, r.blockText(lay)) }
+
+// blockText is what block prints.
+func (r *Renderer) blockText(lay layBlock) string {
 	s := r.screen()
 	if s == nil {
-		_, _ = io.WriteString(r.out, lay(r.cols(), 0))
-		return
+		return lay(r.cols(), 0)
 	}
 	cols, rows := s.size()
-	_, _ = io.WriteString(r.out, s.tagBlock(lay(cols, rows), lay))
+	return s.tagBlock(lay(cols, rows), lay)
+}
+
+// at is r for a terminal of cols columns. A block is drawn with it while its Screen holds
+// its lock, so that nothing it draws with may ask the Screen.
+func (r *Renderer) at(cols int) *Renderer {
+	other := *r
+	other.widthFn = func() int { return cols }
+	return &other
 }
 
 // keepBlock numbers a block that the conversation is about to show.

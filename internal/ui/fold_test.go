@@ -74,20 +74,38 @@ func TestAClickOpensWhatALineStandsFor(t *testing.T) {
 	}
 }
 
+// ctrl+o shows what was left out in the place of the conversation, each text under its
+// name, and leaves nothing in it.
+func TestCtrlOOpensAndClosesWhatWasLeftOut(t *testing.T) {
+	t.Parallel()
+	r := foldRig(t)
+	r.p.activity.keepThought(passage{"thought for 2s", strings.Repeat("three ways, and the simple one is best. ", 5)})
+	r.waitScreen(t, "the conversation", shows("37 lines before"))
+	for range 2 {
+		r.typeKeys(t, "\x0f")
+		rows := strings.Join(r.waitScreen(t, "the page", shows("printed line 00")), "\n")
+		if !strings.Contains(rows, "\n  thought for 2s\n    three ways") || !strings.Contains(rows, "\n  Bash(make test)\n    printed line 00") {
+			t.Errorf("the page:\n%s", rows)
+		}
+		r.typeKeys(t, "\x0f")
+		r.waitScreen(t, "the conversation again", func(rows []string) bool { return shows("37 lines before")(rows) && !shows("three ways")(rows) })
+	}
+}
+
 func TestTheOldestTextsAreForgotten(t *testing.T) {
 	var f foldStore
-	first := f.add("first")
+	first := f.add(passage{"", "first"})
 	var last string
 	for range maxFolds {
-		last = f.add("more")
+		last = f.add(passage{"", "more"})
 	}
 	if _, ok := f.text(first); ok {
 		t.Error("the first text is still there")
 	}
-	if text, ok := f.text(last); !ok || text != "more" {
-		t.Errorf("the last one: %q, %v", text, ok)
+	if text, ok := f.text(last); !ok || text.text != "more" {
+		t.Errorf("the last one: %v, %v", text, ok)
 	}
-	big := f.add(strings.Repeat("x", maxFoldBytes+1))
+	big := f.add(passage{"", strings.Repeat("x", maxFoldBytes+1)})
 	if _, ok := f.text(big); !ok || len(f.texts) != 1 {
 		t.Errorf("%d texts beside a very large one", len(f.texts))
 	}

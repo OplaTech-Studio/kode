@@ -82,7 +82,7 @@ type Activity struct {
 	runsMu   sync.Mutex
 	printed  string // what ctrl+o or ctrl+t printed last in this turn
 	runs     []*subRun
-	thoughts []string
+	thoughts []passage
 	folds    foldStore
 	turn     turnNote
 	// agentsChanged tells the input box that a sub-agent started or ended.
@@ -348,7 +348,7 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		}
 		entry = a.endRunLocked(run)
 	} else {
-		entry = a.r.toolEntry(c.Agent, c.Label, result, outcomeOf(c, isError), elapsed) + a.outputRows(c) + a.imageRows(c)
+		entry = a.callEntry(c, result, outcomeOf(c, isError), elapsed) + a.imageRows(c)
 	}
 
 	st := a.steps[sk]
@@ -385,28 +385,68 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 	a.afterChangeLocked()
 }
 
-// shownOutputLines is how many of the lines that a command printed stand under it: the
-// last ones, where the result of a test run and the reason of a failure are.
-const shownOutputLines = 3
+const (
+	// shownOutputLines is how many of the lines that a command printed stand under it: the
+	// last ones, where the result of a test run and the reason of a failure are.
+	shownOutputLines = 3
+	// maxOutputRows is how many rows they take at most when they are long.
+	maxOutputRows = 8
+)
 
-// outputRows is the end of what the command of c printed. ctrl+o shows the rest.
-func (a *Activity) outputRows(c ToolCall) string {
+// callEntry is what the conversation has of a finished call: its name, its result and
+// the end of what it printed. Whatever that leaves out ctrl+o shows.
+func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, elapsed time.Duration) string {
 	lines := strings.Split(strings.Trim(TermSafe(c.Printed), "\n"), "\n")
 	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
-	var b strings.Builder
-	row := func(text string) {
-		b.WriteString(toolResultPad + a.r.styles.Dim(ellipsize(text, max(4, a.r.cols()-1-toolResultCols))) + "\n")
+	more := max(0, len(lines)-shownOutputLines)
+	lines = lines[more:]
+	link := ""
+	if _, cut := a.r.outputRows(lines, maxOutputRows); more > 0 || cut {
+		link = a.keepThought(passage{toolHead(c.Agent, c.Label), c.Printed})
 	}
-	if more := len(lines) - shownOutputLines; more > 0 {
-		link := a.keepThought(toolHead(c.Agent, c.Label) + "\n" + c.Printed)
-		text := "… " + countOf(more, "line", "lines") + " before (ctrl+o to show)"
-		b.WriteString(toolResultPad + a.r.folded(a.r.styles.Dim(ellipsize(text, max(4, a.r.cols()-1-toolResultCols))), link) + "\n")
-		lines = lines[more:]
+	return a.r.blockText(func(cols, _ int) string {
+		r := a.r.at(cols)
+		var b strings.Builder
+		b.WriteString(r.toolEntry(c.Agent, c.Label, result, outcome, elapsed))
+		most := 0
+		if link != "" {
+			most = maxOutputRows
+		}
+		rows, cut := r.outputRows(lines, most)
+		note := ""
+		switch {
+		case more > 0:
+			note = "… " + countOf(more, "line", "lines") + " before (ctrl+o to show)"
+		case cut:
+			note = "… long lines are cut (ctrl+o to show)"
+		}
+		if note != "" {
+			b.WriteString(toolResultPad + r.folded(r.styles.Dim(ellipsize(note, max(4, cols-1-toolResultCols))), link) + "\n")
+		}
+		for _, row := range rows {
+			b.WriteString(toolResultPad + r.styles.Dim(row) + "\n")
+		}
+		return b.String()
+	})
+}
+
+// outputRows wraps lines into the column under a call, into about most rows (0: all of
+// them), and reports whether it had to cut some of the lines for that.
+func (r *Renderer) outputRows(lines []string, most int) (rows []string, cut bool) {
+	width := max(8, r.cols()-1-toolResultCols)
+	each := make([][]string, len(lines))
+	n := 0
+	for i, l := range lines {
+		each[i] = wrapPlainLine(l, width, min(leadingSpaces(l), width/3))
+		n += len(each[i])
 	}
-	for _, l := range lines {
-		row(strings.ReplaceAll(l, "\t", "    "))
+	for _, of := range each {
+		if room := max(1, most/max(1, len(lines))); most > 0 && n > most && len(of) > room {
+			of, cut = append(of[:room-1:room-1], ellipsize(of[room-1]+"…", width)), true
+		}
+		rows = append(rows, of...)
 	}
-	return b.String()
+	return rows, cut
 }
 
 const (

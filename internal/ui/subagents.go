@@ -200,23 +200,25 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 	return b.String()
 }
 
-// detailsText is what ctrl+o prints when no sub-agent runs: what the model
-// thought last and what was folded, and every call and the answer of the sub-agents that ended last.
-// With nothing new to print there is a note in its place.
-func (a *Activity) detailsText() (text, note string) {
+// noDetails is what ctrl+o says when there is nothing to show.
+const noDetails = "no thinking and no sub-agent in this session yet"
+
+// detailsText is what ctrl+o shows when no sub-agent runs: what the model thought and
+// what was folded, the latest first, and every call and the answer of the sub-agents
+// that ended last. It is empty when there is nothing.
+func (a *Activity) detailsText() string {
 	runs := a.endedRuns()
 	a.runsMu.Lock()
 	thoughts := slices.Clone(a.thoughts)
 	a.runsMu.Unlock()
-	if len(runs)+len(thoughts) == 0 {
-		return "", "no thinking and no sub-agent in this session yet"
-	}
 	var b strings.Builder
-	b.WriteString(a.thoughtText(thoughts))
+	for _, p := range slices.Backward(thoughts) {
+		b.WriteString(p.rows(a.r))
+	}
 	for _, run := range runs {
 		b.WriteString(a.subEntry(run, true))
 	}
-	return a.printOnce(b.String())
+	return b.String()
 }
 
 // printOnce is text, or a note when the key that asks for it was pressed again
@@ -233,22 +235,29 @@ func (a *Activity) printOnce(text string) (print, note string) {
 
 // toggleDetails answers ctrl+o where kode owns the output (fullscreen, or
 // during a turn): with sub-agents running it switches their blocks between
-// their latest tool calls and all of them; otherwise it prints the details of
-// the sub-agents that ended last, or returns a note when there are none to
-// print. It takes the output lock, so callers that hold the input run it on a
+// their latest tool calls and all of them; otherwise it shows the details of what
+// has ended. In fullscreen, paged, those are returned as a page, which leaves
+// nothing behind in the conversation; else they are printed. Without any there is a note.
+// It takes the output lock, so callers that hold the input run it on a
 // goroutine of its own.
-func (a *Activity) toggleDetails() (note string) {
+func (a *Activity) toggleDetails(paged bool) (page, note string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.live) > 0 {
 		a.clearLocked()
 		a.expanded = !a.expanded
 		a.drawLocked()
-		return ""
+		return "", ""
 	}
-	text, note := a.detailsText()
-	if note != "" {
-		return note
+	text := a.detailsText()
+	if text == "" {
+		return "", noDetails
+	}
+	if paged {
+		return "\n" + text, ""
+	}
+	if text, note = a.printOnce(text); note != "" {
+		return "", note
 	}
 	a.clearLocked()
 	markBlock(a.r.statusOut(), false)
@@ -258,5 +267,5 @@ func (a *Activity) toggleDetails() (note string) {
 	a.afterEntry = false
 	_, _ = io.WriteString(a.r.out, text)
 	a.drawLocked()
-	return ""
+	return "", ""
 }

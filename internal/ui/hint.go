@@ -149,7 +149,7 @@ func (s *editSession) footerLine(left string, width int) string {
 // a part of the conversation is out of sight.
 func (s *editSession) withScrollKey(left string, fits func(string) bool) string {
 	e := s.editor
-	if left == "" || strings.HasSuffix(left, scrollUpHint) || !e.screen.Active() || e.view != nil || e.agents.view == boardView {
+	if left == "" || strings.Contains(left, "pgup") || !e.screen.Active() || e.view != nil || e.agents.view == boardView {
 		return left
 	}
 	if more := left + hintSep + scrollUpHint; fits(more) {
