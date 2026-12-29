@@ -1086,7 +1086,7 @@ func (f *fakeTUI) Renderer() string { return f.cur }
 func (f *fakeTUI) SetRenderer(_ context.Context, name string) (string, error) {
 	f.set = append(f.set, name)
 	f.cur = name
-	return "renderer: " + name, nil
+	return "screen: " + name, nil
 }
 
 func TestTUICommandShowsAndSwitchesTheRenderer(t *testing.T) {
@@ -1095,9 +1095,9 @@ func TestTUICommandShowsAndSwitchesTheRenderer(t *testing.T) {
 	tui := &fakeTUI{cur: config.TUIFullscreen}
 	sr := slash.NewRouter(slash.Options{Models: newTestLLMRouter(t, true), Session: &fakeSession{}, TUI: tui})
 	for _, tc := range []struct{ line, want string }{
-		{"/tui", "renderer: fullscreen\n/tui classic switches to classic"},
-		{"/tui Classic", "renderer: classic"},
-		{"/tui", "renderer: classic\n/tui fullscreen switches to fullscreen"},
+		{"/tui", "screen: fullscreen\n/tui classic switches to classic"},
+		{"/tui Classic", "screen: classic"},
+		{"/tui", "screen: classic\n/tui fullscreen switches to fullscreen"},
 	} {
 		res, err := sr.Dispatch(context.Background(), tc.line)
 		if err != nil || res.Output != tc.want {

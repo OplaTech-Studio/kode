@@ -508,12 +508,12 @@ func (r *Router) registerSettings() {
 	r.register(CommandSpec{
 		Name:        "config",
 		ArgHint:     "[key=value]",
-		Description: "change settings: the renderer, suggested messages",
+		Description: "change settings, such as the bell or web search",
 	}, r.handleConfig)
 	r.register(CommandSpec{
 		Name:        "tui",
 		ArgHint:     "[fullscreen|classic]",
-		Description: "show or switch the renderer",
+		Description: "show or switch the screen: fullscreen or classic",
 		InConfig:    true,
 	}, r.handleTUI)
 	r.register(CommandSpec{
@@ -708,9 +708,9 @@ func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(args))
 	if r.opts.TUI == nil {
 		if name == "" {
-			return "renderer: classic (fullscreen needs a terminal)", nil
+			return "screen: classic (fullscreen needs a terminal)", nil
 		}
-		return "", errors.New("the renderer can only be switched on a terminal")
+		return "", errors.New("the screen can only be switched on a terminal")
 	}
 	switch name {
 	case "":
@@ -719,7 +719,7 @@ func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {
 		if cur == config.TUIClassic {
 			other = config.TUIFullscreen
 		}
-		return "renderer: " + cur + "\n/tui " + other + " switches to " + other, nil
+		return "screen: " + cur + "\n/tui " + other + " switches to " + other, nil
 	case config.TUIFullscreen, config.TUIClassic:
 		return r.opts.TUI.SetRenderer(ctx, name)
 	}

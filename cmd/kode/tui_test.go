@@ -219,12 +219,12 @@ func TestTUIFullscreenAfterClassicShowsTheConversation(t *testing.T) {
 	}
 	// What fullscreen printed into the scrollback when it ended.
 	printed := got[leave:]
-	for _, want := range []string{"> hello", "the classic answer", "> /tui fullscreen", "renderer: fullscreen"} {
+	for _, want := range []string{"> hello", "the classic answer", "> /tui fullscreen", "screen: fullscreen"} {
 		if !strings.Contains(printed, want) {
 			t.Errorf("fullscreen conversation misses %q:\n%s", want, printed)
 		}
 	}
-	if strings.Index(printed, "> /tui fullscreen") > strings.Index(printed, "renderer: fullscreen") {
+	if strings.Index(printed, "> /tui fullscreen") > strings.Index(printed, "screen: fullscreen") {
 		t.Errorf("the command's result is not under its line:\n%s", printed)
 	}
 }

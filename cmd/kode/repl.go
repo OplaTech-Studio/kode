@@ -385,7 +385,7 @@ type tuiSwitch struct {
 // setting is the row of /config for it.
 func (t *tuiSwitch) setting() slash.Setting {
 	return slash.Setting{
-		Key: "tui", Label: "Renderer",
+		Key: "tui", Label: "Screen",
 		Choices: []slash.SettingChoice{
 			{Value: config.TUIFullscreen, Does: "input pinned at the bottom, mouse wheel scrolling"},
 			{Value: config.TUIClassic, Does: "inline, with the terminal's own scrollback"},
@@ -428,9 +428,9 @@ func (t *tuiSwitch) SetRenderer(_ context.Context, name string) (string, error) 
 	}
 	path := ui.ShortenPath(t.cfgPath, t.homeDir, 0)
 	saved, err := config.SaveTUI(t.cfgPath, name)
-	msg := "renderer: " + name + savedNote("ui.tui", name, path, saved, err)
+	msg := "screen: " + name + savedNote("ui.tui", name, path, saved, err)
 	if t.envVar != "" {
-		msg += "\n" + t.envVar + " is set and decides the renderer at startup"
+		msg += "\n" + t.envVar + " is set and decides the screen at the start"
 	}
 	return msg, nil
 }

@@ -355,7 +355,7 @@ func (r *Router) memoryGraph(ctx context.Context, q ui.MemoryGraphQuery) (string
 		return "", errNoMemoryGraph
 	}
 	src := graphSource(r.opts.MemoryGraph)
-	const note = "the interactive graph needs the fullscreen renderer (/tui fullscreen)"
+	const note = "the interactive graph needs fullscreen (/tui fullscreen)"
 	if r.opts.GraphView == nil {
 		width := r.resultWidth()
 		if width <= 0 {
