@@ -351,14 +351,14 @@ func TestAnOpenDialogTakesTheNewSizeInFullscreen(t *testing.T) {
 		res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "go test ./...", CanPersistPrefix: true, PersistPrefixes: []string{"go test"}})
 		done <- res
 	}()
-	r.waitScreen(t, "the dialog", shows("don't ask again for commands starting with `go test` in this project"))
+	r.waitScreen(t, "the dialog", shows("don't ask again for `go test` commands in this project"))
 	for _, cols := range []int{50, 100, 44} {
 		r.tty.resize(cols, 24)
 		r.scr.resized()
 		r.waitScreen(t, "the whole answer at "+strconv.Itoa(cols)+" columns", func(rows []string) bool {
 			text := strings.Join(rows, " ")
 			closed := slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "+---") && strings.HasSuffix(row, "-+") })
-			return closed && strings.Contains(text, "go test`") && strings.Contains(text, "project") && !strings.Contains(text, "…")
+			return closed && strings.Contains(text, "test`") && strings.Contains(text, " commands") && strings.Contains(text, "project") && !strings.Contains(text, "…")
 		})
 	}
 	if res := refuse(t, r, done); res.Approved { // enter sends the refusal without a note

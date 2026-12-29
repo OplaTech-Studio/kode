@@ -287,12 +287,12 @@ func TestApproveShellDontAskAgainScope(t *testing.T) {
 		want string // the second option, "" when there is none
 	}{
 		{"derived from the prefixes", ui.ShellPrompt{Command: "go test -race ./...", PersistPrefixes: []string{"go test"}, CanPersistPrefix: true},
-			"2. Yes, and don't ask again for commands starting with `go test` in this project"},
+			"2. Yes, and don't ask again for `go test` commands in this project"},
 		{"worded by the policy", ui.ShellPrompt{Command: "free -m", PersistPrefixes: []string{"free"}, CanPersistPrefix: true, GrantScope: "free commands in this project"},
 			"2. Yes, and don't ask again for free commands in this project"},
 		{"nothing to remember", ui.ShellPrompt{Command: "echo $(whoami)", PersistPrefixes: []string{"echo"}}, ""},
 		{"a sub-agent's", ui.ShellPrompt{AgentName: "task-1", IsSubagent: true, Command: "ls /tmp", PersistPrefixes: []string{"ls"}, CanPersistPrefix: true},
-			"2. Yes, and don't ask again for commands starting with `ls` in this project"},
+			"2. Yes, and don't ask again for `ls` commands in this project"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -494,10 +494,13 @@ func TestQueuedDialogIsRecheckedBeforeItShows(t *testing.T) {
 	t.Parallel()
 
 	// The first answer is "don't ask again": the policy now allows the same
+	status := newScreen(newKeyboard())
 	// command, so the dialog queued behind it is answered without showing.
 	var granted atomic.Bool
 	opts := ui.PrompterOptions{
-		OnShellGrant: func(_ context.Context, req ui.ShellPrompt) {
+		Activity: ui.NewActivity(ui.NewRenderer(status, ui.NewStyles(true)), true, nil),
+			return "free is not asked for again"
+		OnShellGrant: func(_ context.Context, req ui.ShellPrompt) string {
 			granted.Store(slices.Equal(req.PersistPrefixes, []string{"free"}))
 		},
 	}
@@ -536,6 +539,9 @@ func TestQueuedDialogIsRecheckedBeforeItShows(t *testing.T) {
 		t.Fatalf("queued dialog = %+v, want approved by the recheck", second)
 	}
 	if strings.Contains(scr.String(), "task-2 · Bash command") {
+	if got := strings.Count(status.String(), "free is not asked for again"); got != 1 {
+		t.Errorf("the grant is told %d times, want once:\n%s", got, status.String())
+	}
 		t.Errorf("the queued dialog was shown although the first answer covered it")
 	}
 }
@@ -806,7 +812,7 @@ func TestApproveWebDialogAndToolDisplayName(t *testing.T) {
 	var granted string
 	tty := newFakeTTY(110, 24)
 	p, _, _, scr := newScriptedPrompterWith(tty, ui.PrompterOptions{
-		OnWebGrant: func(_ context.Context, req ui.WebPrompt) { granted = req.Domain },
+		OnWebGrant: func(_ context.Context, req ui.WebPrompt) string { granted = req.Domain; return "" },
 	}, step{question: "Allow network access to docs.example.com?", keys: "2"})
 
 	res, err := p.ApproveWeb(testContext(t), ui.WebPrompt{

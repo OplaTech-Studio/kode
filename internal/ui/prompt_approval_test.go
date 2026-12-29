@@ -97,7 +97,7 @@ func TestGrantAnswersReachTheCaller(t *testing.T) {
 		open := func(keys string, out *bytes.Buffer) *ui.Prompter {
 			return ui.NewPrompter(ui.PrompterOptions{
 				In: strings.NewReader(keys), Out: out, Styles: ui.NewStyles(true), Terminal: newFakeTTY(120, 24),
-				OnMCPGrant: func(_ context.Context, r ui.MCPToolPrompt) { granted = append(granted, r) },
+				OnMCPGrant: func(_ context.Context, r ui.MCPToolPrompt) string { granted = append(granted, r); return "" },
 			})
 		}
 		var out bytes.Buffer
@@ -197,7 +197,7 @@ func TestShellDialogOffersReadingADirectoryForTheSession(t *testing.T) {
 	var out bytes.Buffer
 	p := ui.NewPrompter(ui.PrompterOptions{
 		In: strings.NewReader("2"), Out: &out, Styles: ui.NewStyles(true), Terminal: newFakeTTY(120, 24),
-		OnShellGrant: func(_ context.Context, req ui.ShellPrompt) { granted = append(granted, req) },
+		OnShellGrant: func(_ context.Context, req ui.ShellPrompt) string { granted = append(granted, req); return "" },
 	})
 	req := ui.ShellPrompt{
 		AgentName: "main", Command: "cat /opt/data/report.csv",
@@ -222,7 +222,7 @@ func TestShellDialogOffersReadingADirectoryForTheSession(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if opts := optionsIn(out2.String()); len(opts) != 3 || !strings.Contains(opts[1], "commands starting with `free`") || strings.Contains(out2.String(), "allow reading /proc") {
+	if opts := optionsIn(out2.String()); len(opts) != 3 || !strings.Contains(opts[1], "`free` commands") || strings.Contains(out2.String(), "allow reading /proc") {
 		t.Errorf("options = %q, want the command grant and no directory answer:\n%s", opts, out2.String())
 	}
 }

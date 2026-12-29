@@ -262,8 +262,9 @@ type PrompterOptions struct {
 	Activity *Activity
 	// OnShellGrant, OnEditGrant, OnWebGrant and OnMCPGrant, when set, put in place
 	// the grant an answer gave ("don't ask again", "allow all edits") before the next
-	// queued dialog is rechecked. The tool applies it too; twice changes nothing.
-	OnShellGrant func(ctx context.Context, req ShellPrompt)
+	// queued dialog is rechecked. The tool applies it too; twice changes nothing. The
+	// notice is shown once the dialog is closed: until then no line can be printed.
+	OnShellGrant func(ctx context.Context, req ShellPrompt) (notice string)
 	// Mode is the permission mode of the session, the first offered for a plan.
 	Mode func() string
 	// Judge decides in place of the user, where ok is true.
@@ -272,8 +273,8 @@ type PrompterOptions struct {
 	// it is refused; nil or 0 is for ever.
 	Wait        func(ctx context.Context) time.Duration
 	OnEditGrant func(ctx context.Context, req EditPrompt)
-	OnWebGrant  func(ctx context.Context, req WebPrompt)
-	OnMCPGrant  func(ctx context.Context, req MCPToolPrompt)
+	OnWebGrant  func(ctx context.Context, req WebPrompt) (notice string)
+	OnMCPGrant  func(ctx context.Context, req MCPToolPrompt) (notice string)
 	// OnWait is told what the agent cannot go on without, for a caller that shows
 	// it somewhere else too, until done runs. A value of answers answers
 	// questions in place of the dialog; an approval has to be given in it.
@@ -289,14 +290,15 @@ type Prompter struct {
 	styles         Styles
 	nonInteractive bool
 	activity       *Activity
-	onShellGrant   func(ctx context.Context, req ShellPrompt)
+	onShellGrant   func(ctx context.Context, req ShellPrompt) string
 	wait           func(ctx context.Context) time.Duration
 	judge          func(ctx context.Context, req Request) (ApprovalResult, bool)
 	mode           func() string
 	onEditGrant    func(ctx context.Context, req EditPrompt)
-	onWebGrant     func(ctx context.Context, req WebPrompt)
-	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
+	onWebGrant     func(ctx context.Context, req WebPrompt) string
+	onMCPGrant     func(ctx context.Context, req MCPToolPrompt) string
 	queueMu        sync.Mutex
+	granted        string // the notice of the grant just given, guarded by queueMu
 	asking         askingAgents
 	modernGraph    atomic.Bool
 }
@@ -372,6 +374,10 @@ func (p *Prompter) begin(agentName string) (release func()) {
 	return func() {
 		p.editor.setWaiting(false)
 		hold()
+		if p.granted != "" && p.activity != nil {
+			p.activity.Info(p.granted)
+		}
+		p.granted = ""
 		p.queueMu.Unlock()
 		p.asking.add(agentName, -1)
 	}
@@ -569,7 +575,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		options:  append(options, refuseOption),
 	})
 	if res.Choice == ChoicePersist && p.onShellGrant != nil {
-		p.onShellGrant(ctx, req)
+		p.granted = p.onShellGrant(ctx, req)
 	}
 	return res, err
 }
@@ -612,7 +618,7 @@ func (p *Prompter) shellGrantScope(req ShellPrompt) string {
 	for i, pfx := range req.PersistPrefixes {
 		quoted[i] = "`" + pfx + "`"
 	}
-	return "commands starting with " + strings.Join(quoted, ", ") + inThisProject
+	return strings.Join(quoted, ", ") + " commands" + inThisProject
 }
 
 // ApproveExternalRead asks whether a file outside the workspace may be read:
@@ -707,7 +713,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 		options:  append(options, refuseOption),
 	})
 	if res.Choice == ChoicePersist && p.onWebGrant != nil {
-		p.onWebGrant(ctx, req)
+		p.granted = p.onWebGrant(ctx, req)
 	}
 	return res, err
 }
@@ -1063,7 +1069,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 		options:  append(options, refuseOption),
 	})
 	if res.Choice == ChoicePersist && p.onMCPGrant != nil {
-		p.onMCPGrant(ctx, req)
+		p.granted = p.onMCPGrant(ctx, req)
 	}
 	return res, err
 }

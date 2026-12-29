@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -30,27 +31,33 @@ func (g approvalGrants) authorizer(ctx context.Context) *agent.Authorizer {
 	return tools.AgentFromContext(ctx, g.app.Authorizer, nil).Authorizer
 }
 
-// saved tells the user when a grant that is in force could not be written down,
-// so that the question will come again in the next session.
-func (g approvalGrants) saved(err error) {
-	if err == nil || errors.Is(err, agent.ErrSubagentCannotWidenPolicy) || g.app.activity == nil {
-		return
+// saved says what kode does not ask any more and where to take that back, or that it
+// could not be written down, so that the question will come again in the next session.
+func (g approvalGrants) saved(what string, err error) (notice string) {
+	switch {
+	case errors.Is(err, agent.ErrSubagentCannotWidenPolicy):
+		return ""
+	case err != nil:
+		return oneLineMax("allowed for this session only, as it could not be saved: "+err.Error(), maxWarningRunes)
 	}
-	g.app.activity.Info(oneLineMax("allowed for this session only, as it could not be saved: "+err.Error(), maxWarningRunes))
+	return oneLineMax("kode does not ask again in this project for "+what+" · /permissions takes it back", maxWarningRunes)
 }
 
 // grantShell and grantEdits record the answer the way the tools do; a
 // read-only sub-agent cannot widen the policy, and its error changes nothing.
-func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) {
+func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) (notice string) {
 	auth := g.authorizer(ctx)
 	if auth == nil {
-		return
+		return ""
 	}
 	if req.CanPersistPrefix && len(req.PersistPrefixes) > 0 {
-		g.saved(auth.PersistShellPrefixes(req.PersistPrefixes))
-	} else if req.AllowReadDir != "" {
+		what := "`" + strings.Join(req.PersistPrefixes, "`, `") + "` commands, alone or inside a longer one"
+		return g.saved(what, auth.PersistShellPrefixes(req.PersistPrefixes))
+	}
+	if req.AllowReadDir != "" {
 		_ = auth.AllowReadDir(req.AllowReadDir)
 	}
+	return ""
 }
 
 func (g approvalGrants) grantEdits(ctx context.Context, _ ui.EditPrompt) {
@@ -59,16 +66,18 @@ func (g approvalGrants) grantEdits(ctx context.Context, _ ui.EditPrompt) {
 	}
 }
 
-func (g approvalGrants) grantWeb(ctx context.Context, req ui.WebPrompt) {
+func (g approvalGrants) grantWeb(ctx context.Context, req ui.WebPrompt) (notice string) {
 	if auth := g.authorizer(ctx); auth != nil {
-		g.saved(auth.PersistWebDomain(req.Domain))
+		return g.saved(req.Domain, auth.PersistWebDomain(req.Domain))
 	}
+	return ""
 }
 
-func (g approvalGrants) grantMCP(ctx context.Context, req ui.MCPToolPrompt) {
+func (g approvalGrants) grantMCP(ctx context.Context, req ui.MCPToolPrompt) (notice string) {
 	if auth := g.authorizer(ctx); auth != nil && auth.CanPersistMCPTool() {
-		g.saved(auth.PersistMCPTool(req.Tool))
+		return g.saved(req.Tool, auth.PersistMCPTool(req.Tool))
 	}
+	return ""
 }
 
 // headlessApprover answers approval prompts in -p mode, where no person can:

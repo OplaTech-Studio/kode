@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,12 +11,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// TestAGrantThatCannotBeSavedSaysSo: "don't ask again" holds for the session
-// even when permissions.yaml cannot be written, and the user hears that the
+// TestAGrantSaysWhatItMeans: "don't ask again" names what is not asked any more. It holds
+// for the session even when permissions.yaml cannot be written, and the user hears that the
 // question will come again.
-func TestAGrantThatCannotBeSavedSaysSo(t *testing.T) {
+func TestAGrantSaysWhatItMeans(t *testing.T) {
 	t.Parallel()
-	const said = "allowed for this session only, as it could not be saved"
 	for _, tc := range []struct {
 		name    string
 		blocked bool
@@ -39,17 +37,19 @@ func TestAGrantThatCannotBeSavedSaysSo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var out bytes.Buffer
-			g := (&app{Authorizer: auth, activity: ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)}).approvalGrants()
-			g.grantShell(t.Context(), ui.ShellPrompt{CanPersistPrefix: true, PersistPrefixes: []string{"make check"}})
-			g.grantWeb(t.Context(), ui.WebPrompt{Domain: "docs.example.com"})
-			g.grantMCP(t.Context(), ui.MCPToolPrompt{Tool: "mcp__docs__search"})
-			want := 0
-			if tc.blocked {
-				want = 3
-			}
-			if got := strings.Count(out.String(), said); got != want {
-				t.Errorf("the user was told %d times, want %d:\n%s", got, want, out.String())
+			g := (&app{Authorizer: auth}).approvalGrants()
+			for what, notice := range map[string]string{
+				"`make check` commands, alone or inside a longer one": g.grantShell(t.Context(), ui.ShellPrompt{CanPersistPrefix: true, PersistPrefixes: []string{"make check"}}),
+				"docs.example.com":  g.grantWeb(t.Context(), ui.WebPrompt{Domain: "docs.example.com"}),
+				"mcp__docs__search": g.grantMCP(t.Context(), ui.MCPToolPrompt{Tool: "mcp__docs__search"}),
+			} {
+				want := "kode does not ask again in this project for " + what + " · /permissions takes it back"
+				if tc.blocked {
+					want = "allowed for this session only, as it could not be saved"
+				}
+				if !strings.Contains(notice, want) {
+					t.Errorf("the user is told %q, want %q", notice, want)
+				}
 			}
 			if plan := auth.EvaluateShell("make check"); plan.Decision != agent.DecisionAllow {
 				t.Errorf("the grant is not in force: %+v", plan)
