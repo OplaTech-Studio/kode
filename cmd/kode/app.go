@@ -520,6 +520,9 @@ func (a *app) Close() error {
 	return errors.Join(errs...)
 }
 
+// logCols is the width of what is not read in a terminal.
+const logCols = 1000
+
 func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stderr io.Writer) error {
 	if opts.ShowVersion {
 		_, err := io.WriteString(stdout, currentVersion().String()+"\n")
@@ -572,6 +575,9 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		// Tool activity goes to stderr as plain done lines, so stdout carries
 		// only the answer. Structured JSON modes never emit ANSI on stderr either.
 		status := ui.NewRenderer(stderr, ui.NewStyles(jsonMode || instance.Config.NoColor || !isTerminalWriter(stderr)))
+		if !isTerminalWriter(stderr) { // nobody can widen a log to read the rest of a line
+			status.SetWidth(logCols)
+		}
 		for _, n := range instance.Config.Notices {
 			status.Warn(n)
 		}

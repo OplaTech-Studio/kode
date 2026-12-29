@@ -119,6 +119,9 @@ func (r *Renderer) SetInteractive(widthFn func() int) {
 	r.widthFn = widthFn
 }
 
+// SetWidth is for an output that is no terminal.
+func (r *Renderer) SetWidth(cols int) { r.widthFn = func() int { return cols } }
+
 // SetLinks turns on OSC 8 hyperlinks and inline images in streamed Markdown
 // and the /resume transcript, as the terminal supports them. It must be
 // called before streaming starts; the zero LinkOptions keeps plain text.
