@@ -270,7 +270,9 @@ func TestTheCheckOfAKeyCanBeStopped(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 100, 30)
 	stop, asked := make(chan struct{}), make(chan string, 4)
+	r.ed.mu.Lock()
 	r.ed.onInterrupt = func() { stop <- struct{}{} }
+	r.ed.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.p.RunOnboarding(r.ctx, config.DefaultConfig(), OnboardingOptions{CheckKey: func(_ context.Context, p config.ProviderConfig) KeyCheck {
