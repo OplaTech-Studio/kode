@@ -142,6 +142,15 @@ func (s *setupRun) result() OnboardingResult {
 	return res
 }
 
+// stopped is for when the user did not wait for an answer: esc goes back, as at every
+// question, and Ctrl+C leaves.
+func (s *setupRun) stopped() error {
+	if s.page.escaped.Load() {
+		return nil
+	}
+	return ErrInputInterrupted
+}
+
 // answered replaces what the open step has on the page with its answer.
 func (s *setupRun) answered(text string) {
 	s.page.cut(s.start)
@@ -241,7 +250,7 @@ func (s *setupRun) askKey(ctx context.Context) (setupMove, error) {
 		var res KeyCheck
 		s.page.during(s.p.styles.Dim, "looking for the server at "+host+"…", func() { res = s.opts.CheckKey(ctx, s.prov) })
 		if res.Stopped {
-			return setupBack, nil
+			return setupBack, s.stopped()
 		}
 		if res.Unreachable {
 			s.silent = host
@@ -304,12 +313,18 @@ func (s *setupRun) askModel(ctx context.Context) (setupMove, error) {
 		suggested = cmp.Or(strings.TrimSpace(s.current.Models.Main.Model), suggested)
 	}
 	var models []llm.ModelInfo
+	var listErr error
 	if s.opts.ListModels != nil && s.silent == "" {
 		s.page.during(s.p.styles.Dim, "asking "+URLHost(s.prov.BaseURL)+" for its models…", func() {
-			models, _ = s.opts.ListModels(ctx, s.prov) // without a list the user types the name
+			models, listErr = s.opts.ListModels(ctx, s.prov) // without a list the user types the name
 		})
 		if err := ctx.Err(); err != nil {
 			return setupBack, err
+		}
+		if errors.Is(listErr, context.Canceled) {
+			if err := s.stopped(); err != nil {
+				return setupBack, err
+			}
 		}
 	}
 	for {
@@ -407,13 +422,13 @@ func (s *setupRun) askSecret(ctx context.Context, q secretQuestion) (key setupKe
 		s.page.enter = "enter for no key"
 	}
 	defer func() { s.page.enter = "" }()
-	n := len(s.page.lines)
+	n, unchecked := len(s.page.lines), config.Secret{}
 	for {
 		val, left, err := s.p.editor.ReadSecretLine(ctx, func() string { return s.secretPrompt(q) })
 		if err != nil || left {
 			return setupKey{}, false, err
 		}
-		val = strings.TrimSpace(val)
+		val = cmp.Or(strings.TrimSpace(val), unchecked.Value())
 		if val == "" {
 			switch {
 			case !q.given.value.IsEmpty():
@@ -443,6 +458,11 @@ func (s *setupRun) askSecret(ctx context.Context, q secretQuestion) (key setupKe
 		case ctx.Err() != nil:
 			return setupKey{}, false, ctx.Err()
 		case res.Stopped:
+			if err := s.stopped(); err != nil {
+				return setupKey{}, false, err
+			}
+			s.page.say(s.p.styles.Dim, "you stopped the check of this key")
+			unchecked, s.page.enter = key.value, "enter to check it again"
 			continue
 		case !res.Rejected:
 			key.unasked = res.Unreachable
@@ -451,7 +471,7 @@ func (s *setupRun) askSecret(ctx context.Context, q secretQuestion) (key setupKe
 		}
 		s.wrong(n, fmt.Sprintf("%s rejected this key (%s): type it again", q.host, res.Detail))
 		key.refused = true
-		q.given, s.page.enter = key, "enter to keep the rejected key"
+		unchecked, q.given, s.page.enter = config.Secret{}, key, "enter to keep the rejected key"
 	}
 }
 

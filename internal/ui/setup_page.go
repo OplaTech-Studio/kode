@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 )
 
 // setupPage is the place that the setup has on the screen from its first question to its
@@ -19,6 +20,8 @@ type setupPage struct {
 	leave  string // what esc does at the open question
 	enter  string // what Enter does while nothing is typed, "" for going on
 	quiet  func() // undoes that typed keys are not echoed, nil in fullscreen
+	// escaped is set when esc, not Ctrl+C, stopped what ran between two questions.
+	escaped atomic.Bool
 }
 
 // openSetup takes the screen for the setup until close.
@@ -76,6 +79,7 @@ func (s *setupPage) cut(n int) { s.lines = s.lines[:min(n, len(s.lines))] }
 // during shows what kode does while work runs.
 func (s *setupPage) during(style func(string) string, what string, work func()) {
 	n := len(s.lines)
+	s.escaped.Store(false)
 	s.say(style, what)
 	work()
 	s.cut(n)
@@ -170,6 +174,7 @@ func (e *Editor) pump(ctx context.Context) {
 		case ev.kind == keyCtrlZ:
 			e.screen.suspend()
 		case ev.kind == keyEscape && e.onInterrupt != nil:
+			e.setup.escaped.Store(true)
 			e.onInterrupt()
 		}
 	}
