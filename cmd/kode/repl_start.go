@@ -55,10 +55,9 @@ type repl struct {
 	learn     *learner
 	router    atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
 
-	mover          *mover
-	ctxWarn        *contextWarning
-	pending        string // a message to send at once: from the command line, or of a command
-	lastEmptyCtrlC time.Time
+	mover   *mover
+	ctxWarn *contextWarning
+	pending string // a message to send at once: from the command line, or of a command
 }
 
 // newREPL opens the terminal and the input box on it.

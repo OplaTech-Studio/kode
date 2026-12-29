@@ -40,9 +40,8 @@ const (
 	// Pastes longer than this are shown as "[Pasted text #N +M lines]" and
 	// expanded on submit, as in Claude Code: redrawing a large paste on every key
 	// press is slow and a paste taller than the screen cannot be redrawn in place.
-	collapsePasteBytes    = 2048
-	collapsePasteLines    = 8
-	doubleEscRewindWindow = time.Second
+	collapsePasteBytes = 2048
+	collapsePasteLines = 8
 )
 
 // ErrInputInterrupted reports Ctrl+C: on an empty line in ReadLine, or at any
@@ -114,7 +113,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
 	{Keys: "esc", Does: "close the command menu, leave bash mode, or stop the running turn; the text in the box stays"},
-	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
+	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind); with text in the box, clear it"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers; a click on a line that names the key opens what it stands for"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
@@ -285,7 +284,7 @@ type EditorOptions struct {
 	// Screen, when set, is the output the editor's Out writes through; it
 	// lets SetFullscreen switch to the fullscreen renderer.
 	Screen *Screen
-	// Now overrides time.Now for double-Esc window checks in tests.
+	// Now overrides time.Now in tests.
 	Now func() time.Time
 	// OnLeave is what ← in an empty input box does; the notice it returns is
 	// shown under the box. It must not wait for anything.
@@ -341,7 +340,7 @@ type Editor struct {
 	// mode, until TakeBash hands it out.
 	submittedBash bool
 	// pendingNotice is shown under the next input box until a key is pressed.
-	pendingNotice string
+	pendingNotice, lastNotice string
 
 	// termMu guards rawRestore, the undo of the raw mode an open prompt set,
 	// which RestoreTerminal runs after a panic without taking the other locks,
@@ -1057,7 +1056,6 @@ type editSession struct {
 	menuMoved         bool // the highlight was moved with ↑/↓ since the last edit
 	menuDismissed     bool
 	showKeys          bool // the "?" shortcut list is open
-	lastEmptyEsc      time.Time
 	search            *historySearch
 	done              bool // submitted or abandoned: draw no status line
 	renderedCursorRow int
@@ -1150,7 +1148,6 @@ type historySearch struct {
 // false means the search ended and the key goes on to the editor as usual
 // (an arrow key, say, edits the accepted match).
 func (s *editSession) handleSearchKey(ev inputEvent) bool {
-	s.lastEmptyEsc = time.Time{}
 	hist := s.editor.history
 	if s.search == nil {
 		if s.taken.seq != 0 {

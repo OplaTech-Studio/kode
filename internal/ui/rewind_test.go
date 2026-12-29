@@ -14,6 +14,57 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+func TestASecondEscCountsForAsLongAsTheHintStands(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		ed := ui.NewEditor(ui.EditorOptions{In: pr, Out: io.Discard, Styles: ui.NewStyles(true), Terminal: newFakeTTY(80, 24), Now: time.Now})
+		var got error
+		done := false
+		go func() {
+			_, got = ed.ReadLine(t.Context(), "> ")
+			done = true
+		}()
+		press := func(key string) {
+			_, _ = io.WriteString(pw, key)
+			time.Sleep(80 * time.Millisecond) // the editor waits 50 ms for the rest of a sequence
+			synctest.Wait()
+		}
+		// Another key takes the hint away, and what it does with it. With text in the
+		// box two of them clear that.
+		for _, key := range []string{"\x1b", "x", "\x1b", "\x1b", "\x1b"} {
+			press(key)
+		}
+		if done {
+			t.Fatalf("an Esc without the hint ended ReadLine: %v", got)
+		}
+		time.Sleep(time.Minute)
+		press("\x1b")
+		if !done || !errors.Is(got, ui.ErrRewindRequested) {
+			t.Fatalf("Esc under the hint: ended %v, err = %v; want ErrRewindRequested", done, got)
+		}
+	})
+}
+
+func TestDoubleEscClearsTheTextAndCtrlYPutsItBack(t *testing.T) {
+	t.Parallel()
+	for keys, want := range map[string]string{
+		"draft\x1b\x1b\x1b[99~\x19\r": "draft",
+		"draft\x1b\x1b\x1b[99~new\r":  "new",
+		"draft\x1b\x1b[99~s\r":        "drafts",
+	} {
+		var out bytes.Buffer
+		ed := ui.NewEditor(ui.EditorOptions{In: strings.NewReader(keys), Out: &out, Styles: ui.NewStyles(true), Terminal: newFakeTTY(80, 24)})
+		if line, err := ed.ReadLine(context.Background(), "> "); err != nil || line != want {
+			t.Errorf("%q gives %q, %v; want %q", keys, line, err, want)
+		}
+		if !strings.Contains(out.String(), "press esc again to clear the text") {
+			t.Errorf("%q: nothing says what Esc does:\n%s", keys, out.String())
+		}
+	}
+}
+
 func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 	t.Parallel()
 
@@ -30,36 +81,6 @@ func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 		if !errors.Is(err, ui.ErrRewindRequested) || line != "" {
 			t.Fatalf("ReadLine = %q, %v; want \"\", ErrRewindRequested", line, err)
 		}
-	})
-
-	t.Run("double Esc outside window re-arms instead of rewinding", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			pr, pw := io.Pipe()
-			defer func() { _ = pw.Close() }()
-			ed := ui.NewEditor(ui.EditorOptions{In: pr, Out: io.Discard, Styles: ui.NewStyles(true), Terminal: newFakeTTY(80, 24), Now: time.Now})
-			var got error
-			done := false
-			go func() {
-				_, got = ed.ReadLine(t.Context(), "> ")
-				done = true
-			}()
-			esc := func(after time.Duration) {
-				time.Sleep(after)
-				_, _ = io.WriteString(pw, "\x1b")
-				time.Sleep(80 * time.Millisecond) // the editor waits 50 ms for the rest of a sequence
-				synctest.Wait()
-			}
-			esc(0)
-			esc(2 * time.Second)
-			if done {
-				t.Fatalf("a second Esc after the window ended ReadLine: %v", got)
-			}
-			esc(100 * time.Millisecond)
-			if !done || !errors.Is(got, ui.ErrRewindRequested) {
-				t.Fatalf("after a third Esc within the window: ended %v, err = %v; want ErrRewindRequested", done, got)
-			}
-		})
 	})
 
 	t.Run("Esc closes menus help and bash mode without falsely triggering rewind", func(t *testing.T) {

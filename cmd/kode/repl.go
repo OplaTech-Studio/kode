@@ -21,7 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const doubleCtrlCExitWindow = 2 * time.Second
+const exitHint = "press ctrl+c again to exit (or type /quit)"
 
 func runInteractiveREPL(
 	ctx context.Context,
@@ -106,7 +106,6 @@ func (r *repl) run(ctx context.Context) error {
 		if !ok || trimmed == "" {
 			continue
 		}
-		r.lastEmptyCtrlC = time.Time{}
 
 		// A line sent from bash mode runs as a shell command; its output
 		// sits right under its line, like a slash command's result.
@@ -193,13 +192,11 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		r.rewindByKey(ctx)
 		return line, false, nil
 	case errors.Is(err, ui.ErrInputInterrupted):
-		now := r.now()
-		if !r.lastEmptyCtrlC.IsZero() && now.Sub(r.lastEmptyCtrlC) <= doubleCtrlCExitWindow {
+		if r.editor.Repeats(exitHint) {
 			return line, false, io.EOF
 		}
-		r.lastEmptyCtrlC = now
 		r.goal.turnFailed(context.Canceled) // one that waits for its next turn
-		r.editor.SetNotice("press ctrl+c again to exit (or type /quit)")
+		r.editor.SetNotice(exitHint)
 		return line, false, nil
 	}
 	return line, false, err
@@ -207,7 +204,6 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 
 // rewindByKey is what esc esc in an empty input box does.
 func (r *repl) rewindByKey(ctx context.Context) {
-	r.lastEmptyCtrlC = time.Time{}
 	rewindCtx, stop := withInterruptCancel(ctx, r.opts.InterruptCh)
 	out, err := r.rewind.command(rewindCtx, "")
 	stop()

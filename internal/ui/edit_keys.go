@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 // handleEventLocked acts on one key or paste. done says that the read of the box
@@ -30,10 +29,7 @@ func (s *editSession) keyLocked(ev inputEvent) (done bool, line string, err erro
 	if s.suggestionKeyLocked(ev) || s.agentKeyLocked(ev) {
 		return false, "", nil
 	}
-	if ev.kind != keyEscape {
-		s.lastEmptyEsc = time.Time{}
-	}
-	s.notice = ""
+	s.editor.lastNotice, s.notice = s.notice, ""
 	if s.modeKeyLocked(&ev) {
 		return false, "", nil
 	}
@@ -71,7 +67,6 @@ func (s *editSession) keyListKeyLocked(ev inputEvent) (handled bool) {
 	switch {
 	case s.showKeys:
 		s.showKeys = false
-		s.lastEmptyEsc = time.Time{}
 		if ev.kind != keyEscape && !question {
 			return false
 		}
