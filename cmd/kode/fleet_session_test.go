@@ -24,6 +24,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -585,6 +586,43 @@ func TestTheRestOfASessionBeginsWithTheEndOfItsTurn(t *testing.T) {
 	b.publish(fleet.Report{State: fleet.Completed})
 	if b.hasRested(t.Context(), time.Minute) {
 		t.Error("it has rested for a minute as soon as the turn is over")
+	}
+}
+
+// The registry may be busy for longer than a write waits. A turn that was over then seemed
+// cut off, once its process had rested.
+func TestASessionDoesNotRestBeforeTheRegistryKnowsItsEnd(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	store := fleet.Open(home)
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Working, InTurn: true, Launch: json.RawMessage(`{}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	lazy := sqlite.NewLazy(filepath.Join(home, "fleet.db"), fleet.Migrations())
+	t.Cleanup(func() { _ = lazy.Close() })
+	db, err := lazy.DB(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(stmt string) {
+		t.Helper()
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, now: fleet.Report{State: fleet.Working, InTurn: true}, repl: &repl{app: &app{}}}
+	change(`CREATE TRIGGER busy BEFORE UPDATE OF state ON sessions BEGIN SELECT RAISE(ABORT, 'busy'); END`)
+	b.publish(fleet.Report{State: fleet.Completed, Summary: "done"})
+	if b.hasRested(t.Context(), 0) {
+		t.Error("it rests although its turn seems to go on")
+	}
+	change(`DROP TRIGGER busy`)
+	if !b.hasRested(t.Context(), 0) {
+		t.Error("it does not rest once the registry knows")
+	}
+	if row, err := store.Find(t.Context(), "aa11"); err != nil || row.State != fleet.Completed || row.InTurn {
+		t.Errorf("the registry has %+v, %v", row, err)
 	}
 }
 

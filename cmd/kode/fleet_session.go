@@ -66,6 +66,7 @@ type bgSession struct {
 	wt   taskWorktree // where it works, zero in place
 	free func()       // lets go of wt
 	now  fleet.Report // what was published last
+	owes bool         // the registry does not have now: writing it failed
 	// asking is set while a dialog is open, and under is what goes on behind it.
 	asking bool
 	under  fleet.Report
@@ -481,12 +482,14 @@ func (b *bgSession) noteChanges() {
 }
 
 // write changes the registry, also while the session ends.
-func (b *bgSession) write(what string, do func(ctx context.Context, id string) error) {
+func (b *bgSession) write(what string, do func(ctx context.Context, id string) error) (ok bool) {
 	ctx, cancel := context.WithTimeout(b.ctx, registryTimeout)
 	defer cancel()
-	if err := do(ctx, b.id); err != nil {
+	err := do(ctx, b.id)
+	if err != nil {
 		b.log(what, err)
 	}
+	return err == nil
 }
 
 func (b *bgSession) log(what string, err error) {
@@ -501,7 +504,25 @@ func (b *bgSession) publish(r fleet.Report) {
 	}
 	b.now = r
 	b.mu.Unlock()
-	b.write("publish", func(ctx context.Context, id string) error { return b.store.Publish(ctx, id, r) })
+	ok := b.write("publish", func(ctx context.Context, id string) error { return b.store.Publish(ctx, id, r) })
+	b.mu.Lock()
+	b.owes = !ok
+	b.mu.Unlock()
+}
+
+// told reports whether the registry has what the session does now, and writes it once more
+// when it has not: on a busy machine a turn that was over seemed cut off for ever. The
+// caller holds telling.
+func (b *bgSession) told() bool {
+	b.mu.Lock()
+	r, owes := b.now, b.owes
+	b.mu.Unlock()
+	if owes {
+		b.publish(r)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.owes
 }
 
 // line is text as the one line of a summary, without secrets.
@@ -641,6 +662,9 @@ func (b *bgSession) follow(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
+		b.telling.Lock()
+		b.told()
+		b.telling.Unlock()
 		b.mu.Lock()
 		if !b.open {
 			b.mu.Unlock()
@@ -971,7 +995,7 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	b.mu.Lock()
 	rests := b.open && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
-	if !rests || len(b.repl.app.staysHere()) > 0 {
+	if !rests || !b.told() || len(b.repl.app.staysHere()) > 0 {
 		return false
 	}
 	ok, err := b.store.Rest(ctx, b.id)
