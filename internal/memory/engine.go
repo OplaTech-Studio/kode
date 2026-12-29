@@ -158,7 +158,10 @@ func (st GraphStats) FactsSummary() string {
 
 // OutboxSummary renders the outbox counts for /doctor.
 func (st GraphStats) OutboxSummary() string {
-	out := fmt.Sprintf("%d outbox pending, %s", st.OutboxPending, plural(st.DeadLetter, "dead-letter row"))
+	out := fmt.Sprintf("%d waiting to be sent", st.OutboxPending)
+	if st.DeadLetter > 0 {
+		out += fmt.Sprintf(", %d that the server does not take", st.DeadLetter)
+	}
 	if failed := st.ServerFailure(); failed != "" {
 		out += ", " + failed
 	}

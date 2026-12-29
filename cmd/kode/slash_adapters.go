@@ -140,13 +140,13 @@ func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	remoteDesc := "remote=local"
+	remoteDesc := "on this machine only"
 	if a.Config.Remote.Mode == "sync" {
 		redacted := a.Config.Remote.URL
 		if u, pErr := url.Parse(redacted); pErr == nil {
 			redacted = u.Redacted()
 		}
-		remoteDesc = fmt.Sprintf("remote=sync (%s, %s)", redacted, st.OutboxSummary())
+		remoteDesc = fmt.Sprintf("Memory Zone at %s (%s)", redacted, st.OutboxSummary())
 		if rs := a.currentRemoteSync(); rs != nil {
 			if _, err := rs.CodeRepoKey(ctx, false); err != nil {
 				remoteDesc += "; this project is not on the server: " + whyNotConnected("the server", err)

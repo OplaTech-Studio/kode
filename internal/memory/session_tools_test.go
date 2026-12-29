@@ -336,7 +336,7 @@ func TestGraphStatsSummariesUseSingularForOne(t *testing.T) {
 	if got := one.FactsSummary(); got != "1 active fact (0 server)" {
 		t.Fatalf("FactsSummary = %q", got)
 	}
-	if got := one.OutboxSummary(); got != "2 outbox pending, 1 dead-letter row" {
+	if got := one.OutboxSummary(); got != "2 waiting to be sent, 1 that the server does not take" {
 		t.Fatalf("OutboxSummary = %q", got)
 	}
 	if got := (memory.GraphStats{ActiveFacts: 3}).FactsSummary(); got != "3 active facts (0 server)" {

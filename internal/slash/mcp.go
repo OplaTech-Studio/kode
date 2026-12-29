@@ -126,7 +126,7 @@ func (r *Router) mcpStatusText() string {
 	statuses := r.opts.MCP.Status()
 	notices := r.opts.MCP.Notices()
 	if len(statuses) == 0 && len(notices) == 0 {
-		return "no MCP servers yet; add one\n  for every project: under mcp.servers in ~/.kode/config.yaml\n  for this project:  in .mcp.json, or under mcp.servers in .kode.yaml"
+		return "no MCP servers yet; they are set up in\n  every project  ~/.kode/config.yaml, under mcp.servers\n  this project   .mcp.json, or .kode.yaml under mcp.servers"
 	}
 
 	var b strings.Builder

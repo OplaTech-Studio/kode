@@ -625,7 +625,7 @@ func TestDoctorReportsCodeIndexStatus(t *testing.T) {
 		{
 			name:   "embeddings on",
 			status: codeindex.IndexStatus{Files: 1600, Chunks: 5400, EmbeddedChunks: 5000, PendingEmbeddings: 400, EmbeddingModel: "text-embed-3", LastSync: synced},
-			want:   []string{"[ok] index: 1600 files, 5400 chunks", "embeddings text-embed-3 (5000 embedded, 400 pending)", "last sync 2026-12-15 10:04:05"},
+			want:   []string{"[ok] index: 1600 files in 5400 pieces", "embeddings text-embed-3 (5000 embedded, 400 pending)", "last looked at 2026-12-15 10:04:05"},
 		},
 		{
 			name:   "remote upload failing",
@@ -634,7 +634,7 @@ func TestDoctorReportsCodeIndexStatus(t *testing.T) {
 		},
 		{
 			name: "never built, embeddings off",
-			want: []string{"[ok] index: 0 files, 0 chunks", "embeddings off", "never synced"},
+			want: []string{"[info] index: not made yet", "embeddings off"},
 		},
 		{
 			name: "error",

@@ -947,7 +947,7 @@ func (r *Router) providerDoctorLines() []string {
 			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
 		}
 	} else if slices.Contains(r.opts.Config.Tools.Packs, config.PackWeb) {
-		lines = append(lines, "  [ok] web search: off, so the agent opens pages but cannot look for them · /config")
+		lines = append(lines, "  [info] web search: off, so the agent opens pages but cannot look for them · /config")
 	}
 	return lines
 }
@@ -1035,14 +1035,15 @@ func indexDoctorLine(ctx context.Context, status func(context.Context) (codeinde
 	if st.EmbeddingModel != "" {
 		emb = fmt.Sprintf("embeddings %s (%d embedded, %d pending)", st.EmbeddingModel, st.EmbeddedChunks, st.PendingEmbeddings)
 	}
-	lastSync := "never synced (builds on the first semantic_search)"
-	if !st.LastSync.IsZero() {
-		lastSync = "last sync " + st.LastSync.Local().Format(time.DateTime)
+	line := "  [info] index: not made yet; kode makes it when it first looks for code by its meaning, " + emb
+	if st.Files > 0 || !st.LastSync.IsZero() {
+		line = fmt.Sprintf("  [ok] index: %d %s in %d %s, %s",
+			st.Files, pluralWord(st.Files, "file", "files"),
+			st.Chunks, pluralWord(st.Chunks, "piece", "pieces"), emb)
 	}
-	line := fmt.Sprintf("  [ok] index: %d %s, %d %s, %s, %s",
-		st.Files, pluralWord(st.Files, "file", "files"),
-		st.Chunks, pluralWord(st.Chunks, "chunk", "chunks"),
-		emb, lastSync)
+	if !st.LastSync.IsZero() {
+		line += ", last looked at " + st.LastSync.Local().Format(time.DateTime)
+	}
 	if st.RemoteUpload != "" {
 		line += "\n  [warn] " + ui.TermSafe(st.RemoteUpload)
 	}

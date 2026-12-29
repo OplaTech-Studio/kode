@@ -183,7 +183,7 @@ func TestDoctorMemoryLineShowsDeadLettersAndSingularCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1 active fact (0 server)", "0 outbox pending", "1 dead-letter row"} {
+	for _, want := range []string{"1 active fact (0 server)", "0 waiting to be sent, 1 that the server does not take"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("/doctor memory line %q missing %q", line, want)
 		}
