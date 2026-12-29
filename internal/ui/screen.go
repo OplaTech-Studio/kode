@@ -91,6 +91,7 @@ type Screen struct {
 	// dockRows rows, the box itself from row dockBoxTop (the pet is above).
 	dock       *vt
 	dockRows   int
+	dockUp     int // how many of its rows are out of sight below, as the cursor is above
 	dockBoxTop int
 	cols       int
 	rows       int
@@ -348,7 +349,17 @@ func (s *Screen) dockPointLocked(x, y int) (row, col int, ok bool) {
 	if g.d == 0 || y-1 < top || y-1 >= s.rows {
 		return 0, 0, false
 	}
-	return s.dockRows - g.d + y - 1 - top, x - 1, true
+	return s.dockFirstLocked(g.d) + y - 1 - top, x - 1, true
+}
+
+// dockFirstLocked is the first row of the input box frame that shows when only d of
+// its rows fit: the last ones, or those around the cursor while it is above them.
+func (s *Screen) dockFirstLocked(d int) int {
+	end, row := s.dockRows-d, s.dock.row
+	first := min(max(end-s.dockUp, row-d/2), row-1)
+	first = min(max(first, 0), end)
+	s.dockUp = end - first
+	return first
 }
 
 // SetTodos updates the main agent's checklist for the pinned fullscreen view.
@@ -1150,7 +1161,7 @@ func (s *Screen) frameLocked() screenFrame {
 	f := screenFrame{s: s, g: s.layoutLocked()}
 	f.top = s.viewTopLocked(f.g)
 	f.liveTop = f.g.total - f.g.l
-	f.dockFirst = s.dockRows - f.g.d
+	f.dockFirst = s.dockFirstLocked(f.g.d)
 	f.todoTop = f.g.v + f.g.l
 	f.dockTop = f.todoTop + f.g.t
 	if f.g.t > 0 {
