@@ -74,7 +74,7 @@ func TestResumeGoesOnInTheModeOfTheSession(t *testing.T) {
 		}
 		return out.String()
 	}
-	const autoHint, planHint = "auto: file edits and sandboxed commands run without asking", "plan"
+	const autoHint, planHint = "auto: edits and runs commands without asking", "plan"
 	hint := regexp.MustCompile(`kode --resume (\S+)\n$`)
 	first := run(cliOptions{PermissionMode: "auto"}, "read ~/reports-2026\r\x04")
 	id := hint.FindStringSubmatch(first)

@@ -489,7 +489,7 @@ func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	if !strings.Contains(out.String(), "accept edits · enter to switch") || strings.Contains(out.String(), "acceptEdits") {
 		t.Errorf("expected Shift+Tab to cycle mode to accept edits, output:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "accept edits: file edits run without asking") || !strings.Contains(out.String(), "accept edits · ") {
+	if !strings.Contains(out.String(), "accept edits: asks only before commands") || !strings.Contains(out.String(), "accept edits · ") {
 		t.Errorf("expected the mode placeholder and footer label after Shift+Tab, output:\n%s", out.String())
 	}
 }

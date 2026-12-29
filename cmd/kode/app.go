@@ -1062,16 +1062,16 @@ type modeInfo struct {
 func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	switch mode {
 	case agent.ModeAcceptEdits:
-		return modeInfo{"accept edits", "accept edits: file edits run without asking, commands ask (shift+tab to cycle)", ui.ToneAccept}
+		return modeInfo{"accept edits", "accept edits: asks only before commands (shift+tab to cycle)", ui.ToneAccept}
 	case agent.ModeAuto:
 		if !sandbox {
-			return modeInfo{"auto", "auto: file edits run without asking, commands ask without an OS sandbox (shift+tab to cycle)", ui.ToneAuto}
+			return modeInfo{"auto", "auto: no sandbox here, so it asks before commands (shift+tab to cycle)", ui.ToneAuto}
 		}
-		return modeInfo{"auto", "auto: file edits and sandboxed commands run without asking (shift+tab to cycle)", ui.ToneAuto}
+		return modeInfo{"auto", "auto: edits and runs commands without asking (shift+tab to cycle)", ui.ToneAuto}
 	case agent.ModePlan:
-		return modeInfo{"plan", "plan: no file edits, commands ask (shift+tab to cycle)", ui.TonePlan}
+		return modeInfo{"plan", "plan: changes no files, asks before commands (shift+tab to cycle)", ui.TonePlan}
 	default:
-		return modeInfo{"default", "default: file edits and commands ask, reading does not (shift+tab to cycle)", ui.ToneNormal}
+		return modeInfo{"default", "default: asks before edits and commands (shift+tab to cycle)", ui.ToneNormal}
 	}
 }
 
