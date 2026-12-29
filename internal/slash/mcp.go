@@ -242,12 +242,6 @@ func (r *Router) pickMCP(ctx context.Context) (string, error) {
 		if st.Enabled && st.Trust == mcp.TrustTrusted {
 			canReconnectAny = true
 		}
-		enabledWord := "enabled"
-		if !st.Enabled {
-			enabledWord = "disabled"
-		}
-		detail := fmt.Sprintf("%s · %s · %s", ui.TermSafe(string(st.Source)), ui.TermSafe(string(st.Trust)), ui.TermSafe(string(st.State)))
-		note := fmt.Sprintf("%s · %s %s · %d %s", enabledWord, ui.TermSafe(st.Transport), ui.TermSafe(st.Endpoint), len(st.Tools), pluralWord(len(st.Tools), "tool", "tools"))
 		var keys []ui.PickKey
 		if st.Enabled && st.Trust == mcp.TrustTrusted {
 			keys = append(keys, ui.PickKey{Key: 'r', Label: "reconnect"})
@@ -261,16 +255,15 @@ func (r *Router) pickMCP(ctx context.Context) (string, error) {
 			keys = append(keys, ui.PickKey{Key: 'e', Label: "enable"})
 		}
 		items = append(items, ui.PickItem{
-			Detail: detail,
-			Label:  ui.TermSafe(st.Name),
-			Note:   note,
-			Keys:   slices.Clip(keys),
+			Label: ui.TermSafe(st.Name),
+			Note:  ui.TermSafe(mcpNote(st)),
+			Keys:  slices.Clip(keys),
 		})
 	}
 	if canReconnectAny {
 		items = append(items, ui.PickItem{
 			Label: "Reconnect all enabled servers",
-			Note:  "re-discovers tools and checks pinned digests",
+			Note:  "asks each for its tools again",
 		})
 	}
 
@@ -294,6 +287,26 @@ func (r *Router) pickMCP(ctx context.Context) (string, error) {
 		return r.opts.MCP.SetEnabled(ctx, chosen.Name, true)
 	}
 	return r.pickMCPServerAction(ctx, chosen)
+}
+
+// mcpNote says how a server is, for its row in the list, and why it is not connected.
+func mcpNote(st mcp.ServerStatus) string {
+	state := string(st.State)
+	switch {
+	case !st.Enabled:
+		state = "disabled"
+	case st.Trust == mcp.TrustUntrusted:
+		state = "not trusted yet"
+	case st.Trust != mcp.TrustTrusted:
+		state = "changed since you trusted it"
+	case st.State == mcp.ConnConnected:
+		state = fmt.Sprintf("connected · %d %s", len(st.Tools), pluralWord(len(st.Tools), "tool", "tools"))
+	case st.State == mcp.ConnError && st.Error != "":
+		state = "not connected: " + st.Error
+	case st.State == mcp.ConnError || st.State == mcp.ConnDisconnected:
+		state = "not connected"
+	}
+	return state + " · " + st.Endpoint + " · " + string(st.Source)
 }
 
 func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (string, error) {
@@ -328,7 +341,7 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		actions = append(actions, actionItem{kind: actTrust, label: label, note: ui.TermSafe(string(st.Trust))})
 	}
 	if st.Enabled && st.Trust == mcp.TrustTrusted {
-		actions = append(actions, actionItem{kind: actReconnect, label: "Reconnect", note: "re-initialize and verify tool digest"})
+		actions = append(actions, actionItem{kind: actReconnect, label: "Reconnect", note: "starts it again and checks that its tools are the same"})
 	}
 	if st.Enabled {
 		actions = append(actions, actionItem{kind: actDisable, label: "Disable", note: "disconnects immediately"})
