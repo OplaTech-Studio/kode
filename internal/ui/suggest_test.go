@@ -104,7 +104,7 @@ func TestSuggestionIsTakenOnlyWhereItShows(t *testing.T) {
 	r.typeKeys(t, "queued\r")
 	r.waitText(t, editQueuedHint)
 	r.typeKeys(t, "\x1b[A\x15") // its text erased, it is still being edited
-	r.waitText(t, "enter drops the queued message")
+	r.waitText(t, "enter drops this message")
 	r.ed.Suggest(r.ctx, never)
 
 	r = newFullscreenRig(t, 80, 16)

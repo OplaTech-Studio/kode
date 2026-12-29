@@ -346,7 +346,7 @@ func (s *editSession) hintText(mode string) string {
 	case s.notice != "":
 		return s.notice
 	case s.taken.seq != 0 && s.blankLocked():
-		return "enter drops the queued message · esc keeps it"
+		return "enter drops this message · esc keeps it"
 	case s.taken.seq != 0 && s.editor.goesLocked(s.messageLocked()):
 		return "editing a queued message · enter sends it at the next step · esc cancels"
 	case s.taken.seq != 0:

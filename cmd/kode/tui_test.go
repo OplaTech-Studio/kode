@@ -157,7 +157,7 @@ func TestFullscreenREPLShowsNewMessagePillAndClickJumpsToBottom(t *testing.T) {
 
 	// Two wheel notches up while the turn runs: the pump reads them.
 	send("\x1b[<64;5;5M\x1b[<64;5;5M")
-	waitFor("the pill", func(s string) bool { return strings.Contains(s, " Jump to bottom ↓ ") })
+	waitFor("the pill", func(s string) bool { return strings.Contains(s, " Jump to bottom · ctrl+end ↓ ") })
 	close(release)
 	waitFor("the new message count", func(s string) bool { return strings.Contains(s, " 1 new message ↓ ") })
 

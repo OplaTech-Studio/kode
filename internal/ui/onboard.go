@@ -340,7 +340,14 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		home = "~/.kode"
 	}
 
-	_, _ = io.WriteString(p.out, "\n"+p.styles.Accent("kode setup")+" "+p.styles.Dim("— configure your default AI provider; /provider adds more (esc to cancel)")+"\n")
+	_, _ = io.WriteString(p.out, "\n")
+	for i, row := range wrapWords("kode setup — configure your default AI provider; /provider adds more (esc to cancel)", max(minHintLabel, p.termCols()-1)) {
+		if rest, ok := strings.CutPrefix(row, "kode setup"); ok && i == 0 {
+			_, _ = io.WriteString(p.out, p.styles.Accent("kode setup"))
+			row = rest
+		}
+		_, _ = io.WriteString(p.out, p.styles.Dim(row)+"\n")
+	}
 
 	const apiKeyEnv = "KODE_API_KEY"
 	preset, prov, apiKey, ok, err := p.askSetupProvider(ctx, current.Providers[config.DefaultProvider], apiKeyEnv, home, opts)

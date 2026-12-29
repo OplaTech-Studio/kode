@@ -221,7 +221,7 @@ func checkInlineFrames(t *testing.T, out string, cols, rows int) {
 		if up != len(lines)-1 {
 			t.Errorf("frame %d drew %d rows but the next redraw moved up %d:\n%s", i, len(lines), up, strings.Join(lines, "\n"))
 		}
-		if len(lines) > rows-1 {
+		if len(lines) > rows { // one as tall can still be drawn again from its first row
 			t.Errorf("frame %d is %d rows tall on a %d-row terminal", i, len(lines), rows)
 		}
 		for _, ln := range lines {
@@ -821,7 +821,7 @@ func TestAskUserScrollsALongOptionListOnAShortTerminal(t *testing.T) {
 		p, out := newSizedAskPrompter(strings.Repeat("\x1b[B", 5)+"\r", true, 40, 12)
 		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
 			Header:   "Plan",
-			Question: strings.Repeat("which option ", 8),
+			Question: strings.Repeat("which option ", 16),
 			Options:  options,
 		}}})
 		if err != nil || res.Cancelled {

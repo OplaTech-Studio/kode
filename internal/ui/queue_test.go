@@ -70,10 +70,10 @@ func TestTheScreenSaysThatAQueuedMessageIsEdited(t *testing.T) {
 	}{
 		{"one\r", editQueuedHint, editing},
 		{up, "enter sends it at the next step · esc cancels", editQueuedHint},
-		{"\x15", "enter drops the queued message · esc keeps it", editQueuedHint},
+		{"\x15", "enter drops this message · esc keeps it", editQueuedHint},
 		{"new", "enter sends it at the next step", "drops"},
-		{"\x15?" + esc, "enter drops the queued message", "shift+tab"}, // esc closed the key list, not the edit
-		{" ", "enter drops the queued message", "sends it"},
+		{"\x15?" + esc, "enter drops this message", "shift+tab"}, // esc closed the key list, not the edit
+		{" ", "enter drops this message", "sends it"},
 		{esc + up, "enter sends it at the next step", "puts it back"},
 		{"\x01/", "enter puts it back", "next step"}, // a command cannot go into a running turn
 		{"\x7f", "enter sends it at the next step", "puts it back"},
@@ -102,7 +102,7 @@ func TestTheEditIsShownInANarrowTerminal(t *testing.T) {
 	r.typeKeys(t, "\x1b[A")
 	r.waitScreen(t, "the edit", shows("editing a queued message"))
 	r.typeKeys(t, "\x15")
-	r.waitScreen(t, "the emptied edit", shows("enter drops the queued message"))
+	r.waitScreen(t, "the emptied edit", shows("enter drops this message"))
 }
 
 func TestAPasteStaysWithItsQueuedMessage(t *testing.T) {

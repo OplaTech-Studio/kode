@@ -567,5 +567,5 @@ func (s *editSession) boardHint(width int) string {
 			return line
 		}
 	}
-	return cmp.Or(other, nextPaneHint)
+	return fitHint(width, "", nextPaneHint, other, "esc")
 }

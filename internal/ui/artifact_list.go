@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -135,67 +136,107 @@ func (l *artifactList) cycleAction(cur listEntry, has, back bool) {
 	l.action = (l.action + d) % k
 }
 
+// lines draws the list in cols columns and termRows rows (0: unknown). A short
+// window loses the blank rows, then rows of the preview, and shows the entries
+// around the cursor; the title and the keys stay.
 func (l *artifactList) lines(cols, termRows int) []string {
 	st := l.st
 	w := cols - 1
-	lines := []string{st.Dim(strings.Repeat("─", max(10, w))), "  " + st.Bold("Artifacts"), ""}
 	es := l.entries()
+	var rows []string
+	picked := []string(nil) // the entry under the cursor
+	for i, e := range es {
+		entry := l.entryRows(e, i == l.cursor, w)
+		rows = append(rows, entry[0])
+		if i == l.cursor {
+			picked = entry
+		}
+	}
 	if len(es) == 0 {
-		lines = append(lines, st.Dim("    no artifacts yet: in plan mode kode writes its plan here"))
+		rows = []string{st.Dim("    no artifacts yet: in plan mode kode writes its plan here")}
 	}
-	chrome := 7
+	foot := l.footRows(w)
+	var preview []string
 	if l.preview {
-		chrome += artifactPreviewRows + 2
+		preview = append(l.previewLines(w), "")
 	}
-	visible := len(es)
+	blank, visible := []string{""}, len(rows)
 	if termRows > 0 {
-		visible = max(1, min(visible, termRows-chrome))
+		if termRows < roomyRows {
+			blank = nil
+		}
+		// The rule, the title and the row the cursor rests on; a notice has its place kept.
+		left := termRows - 3 - 2*len(blank) - len(foot) - max(0, len(picked)-1)
+		if l.notice == "" {
+			left--
+		}
+		preview = preview[:min(len(preview), max(0, left-min(len(rows), 2)))]
+		visible = max(1, min(visible, left-len(preview)))
 	}
-	start := max(0, min(l.cursor-visible/2, len(es)-visible))
-	for i := start; i < min(len(es), start+visible); i++ {
-		e := es[i]
-		sel := i == l.cursor
-		if e.row < 0 {
-			verb := "expand"
-			if l.expanded {
-				verb = "collapse"
-			}
-			label := fmt.Sprintf("Media · %d %s (enter to %s)", l.mediaCount(), plural(l.mediaCount(), "item", "items"), verb)
-			if sel {
-				lines = append(lines, "  "+st.Accent("› ")+st.Dim(label))
-			} else {
-				lines = append(lines, "    "+st.Dim(label))
-			}
+	lines := slices.Concat([]string{st.Dim(strings.Repeat("─", max(10, w))), "  " + st.Bold("Artifacts")}, blank)
+	start := max(0, min(l.cursor-visible/2, len(rows)-visible))
+	for i := start; i < start+visible; i++ {
+		if i == l.cursor && len(picked) > 0 {
+			lines = append(lines, picked...)
 			continue
 		}
-		r := l.opts.Rows[e.row]
-		indent := ""
-		if r.Kind == "media" {
-			indent = "  "
-		}
-		name := oneLine(r.Name)
-		if !sel {
-			lines = append(lines, clipStyled("    "+indent+name+"  "+st.Dim(oneLine(r.Detail)), w))
-			continue
-		}
-		var acts []string
-		for j, a := range rowActions(r.Kind) {
-			if j == l.action {
-				acts = append(acts, st.Accent("["+a+"]"))
-			} else {
-				acts = append(acts, st.Dim(a))
-			}
-		}
-		lines = append(lines, clipStyled("  "+st.Accent("› ")+indent+st.Bold(name)+"  "+strings.Join(acts, "  ")+"  "+st.Dim(oneLine(r.Detail)), w))
+		lines = append(lines, rows[i])
 	}
-	if l.preview {
-		lines = append(lines, l.previewLines(w)...)
+	return slices.Concat(lines, preview, blank, foot)
+}
+
+// entryRows draws one entry, the one under the cursor with what can be done with it: on
+// a row of its own where the name leaves no room.
+func (l *artifactList) entryRows(e listEntry, picked bool, w int) []string {
+	st := l.st
+	lead := "    "
+	if picked {
+		lead = "  " + st.Accent("› ")
 	}
-	lines = append(lines, "", st.Dim("  "+ellipsize(ArtifactListKeys, max(10, w-2))))
+	if e.row < 0 {
+		verb := "expand"
+		if l.expanded {
+			verb = "collapse"
+		}
+		return []string{lead + st.Dim(fmt.Sprintf("Media · %d %s (enter to %s)", l.mediaCount(), plural(l.mediaCount(), "item", "items"), verb))}
+	}
+	r := l.opts.Rows[e.row]
+	if r.Kind == "media" {
+		lead += "  "
+	}
+	name, detail := oneLine(r.Name), "  "+st.Dim(oneLine(r.Detail))
+	if !picked {
+		return []string{clipStyled(lead+name+detail, w)}
+	}
+	var acts []string
+	for j, a := range rowActions(r.Kind) {
+		if j == l.action {
+			acts = append(acts, st.Accent("["+a+"]"))
+		} else {
+			acts = append(acts, st.Dim(a))
+		}
+	}
+	what := strings.Join(acts, "  ")
+	if row := lead + st.Bold(name) + "  " + what; visibleWidth(row) <= w {
+		return []string{clipStyled(row+detail, w)}
+	}
+	return []string{clipStyled(lead+st.Bold(name)+detail, w), clipStyled("      "+what, w)}
+}
+
+// footRows are the keys of the list, and what happened last.
+func (l *artifactList) footRows(w int) []string {
+	keys := []string{ArtifactListKeys}
+	if visibleWidth(ArtifactListKeys)+2 > w {
+		keys = hintRows(max(10, w-2), 3, "", strings.Split(ArtifactListKeys, "  ")...)
+	}
+	rows := make([]string, 0, len(keys)+1)
+	for _, row := range keys {
+		rows = append(rows, l.st.Dim("  "+row))
+	}
 	if l.notice != "" {
-		lines = append(lines, "  "+st.Warn(ellipsize(oneLine(l.notice), w-2)))
+		rows = append(rows, "  "+l.st.Warn(shorten(oneLine(l.notice), w-2)))
 	}
-	return lines
+	return rows
 }
 
 func (l *artifactList) previewLines(w int) []string {

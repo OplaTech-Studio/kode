@@ -312,7 +312,7 @@ func fitLabel(label, tail string, width int) (string, string) {
 	}
 	if uniseg.StringWidth(tail) > width-lw {
 		if width-lw > 3 {
-			return label, ellipsize(tail, width-lw)
+			return label, shorten(tail, width-lw)
 		}
 		return label, ""
 	}
@@ -338,77 +338,169 @@ func filterPickItems(items []PickItem, query string) []int {
 	return view
 }
 
-// pickerLines renders the picker frame for the rows in view. When they do not
-// fit the terminal height, a window of rows around the cursor is shown.
-func pickerLines(styles Styles, title string, list *pickList, cols, termRows int) []string {
-	items, view, cursor := list.items, list.view, list.cursor
+const (
+	// maxPickNoteRows bounds what is told of the highlighted row under a list.
+	maxPickNoteRows = 3
+	// minPickNoteCols is the least that the notes need to stand in a column.
+	minPickNoteCols = 12
+)
+
+// pickLayout is a picker drawn for a width, before its height is known.
+type pickLayout struct {
+	rows []string // one for each row in view
+	// note is what the highlighted row has no room for, told under the list in
+	// noteRows rows. They are as many for every row, so that the list stays where it
+	// is while the cursor moves.
+	note     []string
+	noteRows int
+}
+
+// layoutPicks draws the rows in view, each on one line.
+func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 	detailW, labelCol := 0, 0
-	for _, it := range items {
+	for _, it := range list.items {
 		detailW = max(detailW, uniseg.StringWidth(detailCell(it.Detail)))
 		labelCol = max(labelCol, uniseg.StringWidth(oneLine(it.Label)))
 	}
-	head := "  " + styles.Bold(oneLine(title))
-	if list.filtering {
-		head += styles.Dim("  filter: ") + oneLine(string(list.query))
+	gap := "  "
+	if detailW == 0 {
+		gap = ""
 	}
-	lines := []string{
-		styles.Dim(strings.Repeat("─", max(10, cols-1))),
-		head,
-		"",
+	room := cols - 1 - 4 - detailW - len(gap)
+	if room-labelCol < minPickNoteCols {
+		labelCol = 0 // each note follows its label
 	}
-	const chrome = 6 // rule, title, blank, blank, hint, and the row the cursor rests on
-	visible := len(view)
-	if termRows > 0 {
-		visible = max(1, min(visible, termRows-chrome))
-	}
-	if len(view) == 0 {
-		lines = append(lines, styles.Dim("    no matches"))
-		visible = 0
-	}
-	start := max(0, min(cursor-visible/2, len(view)-visible))
-	for vi := start; vi < start+visible; vi++ {
-		it := items[view[vi]]
+	var out pickLayout
+	for vi, at := range list.view {
+		it := list.items[at]
 		detail := detailCell(it.Detail)
 		detail += strings.Repeat(" ", detailW-uniseg.StringWidth(detail))
-		gap := "  "
-		if detailW == 0 {
-			gap = ""
-		}
-		tail := ""
+		label, tail := oneLine(it.Label), ""
 		if it.Note != "" {
 			tail += "  " + oneLine(it.Note)
 		}
 		if it.Current {
 			tail += "  (current)"
 		}
-		label := oneLine(it.Label)
+		text := label
 		if tail != "" {
 			// Notes line up in one column after the longest label.
-			label += strings.Repeat(" ", labelCol-uniseg.StringWidth(label))
+			label += strings.Repeat(" ", max(0, labelCol-uniseg.StringWidth(label)))
 		}
-		name, rest := fitLabel(label, tail, cols-1-4-detailW-len(gap))
-		if vi == cursor {
-			lines = append(lines, "  "+styles.Accent("› "+detail+gap+name+rest))
+		name, rest := fitLabel(label, tail, room)
+		if name != label || rest != tail {
+			full := strings.TrimSpace(tail)
+			if name != label { // else it can be read in the list
+				full = text + tail
+			}
+			more := capped(packParts(max(10, cols-1-6), strings.Split(full, hintSep)), maxPickNoteRows)
+			for i, row := range more {
+				more[i] = styles.Dim(row)
+			}
+			out.noteRows = max(out.noteRows, len(more))
+			if vi == list.cursor {
+				out.note = more
+			}
+		}
+		if vi == list.cursor {
+			out.rows = append(out.rows, "  "+styles.Accent("› "+detail+gap+name+rest))
 		} else {
-			lines = append(lines, "    "+styles.Dim(detail)+gap+name+styles.Dim(rest))
+			out.rows = append(out.rows, "    "+styles.Dim(detail)+gap+name+styles.Dim(rest))
 		}
 	}
-	parts := []string{"↑/↓ to navigate"}
-	if !list.filtering && len(view) > 0 {
+	if len(out.rows) == 0 {
+		out.rows = []string{styles.Dim("    no matches")}
+	}
+	return out
+}
+
+// capped is rows, at most most of them, the last ending in "…" when there are more.
+func capped(rows []string, most int) []string {
+	if len(rows) <= most {
+		return rows
+	}
+	return append(rows[:most-1:most-1], rows[most-1]+"…")
+}
+
+// hint is what the keys do. The position is told when the list is longer than its place.
+func (l *pickList) hint(width, most int, position bool) []string {
+	const nav = "↑/↓ to navigate"
+	var parts []string
+	if position {
+		parts = append(parts, fmt.Sprintf("%d/%d", l.cursor+1, len(l.view)))
+	}
+	parts = append(parts, nav)
+	if !l.filtering && len(l.view) > 0 {
 		// The highlighted row's keys come early, so a narrow footer keeps them.
-		for _, k := range items[view[cursor]].Keys {
+		for _, k := range l.items[l.view[l.cursor]].Keys {
 			parts = append(parts, string(k.Key)+" "+k.Label)
 		}
 	}
-	if len(list.reserved) > 0 { // what a key did stays
+	if len(l.reserved) > 0 { // what a key did stays
 		parts = append(parts, "/ filter", "enter select", "esc close")
 	} else {
 		parts = append(parts, "type to filter", "enter to select", "esc to cancel")
 	}
-	if visible < len(view) {
-		parts = append([]string{fmt.Sprintf("%d/%d", cursor+1, len(view))}, parts...)
+	return hintRows(width, most, nav, parts...)
+}
+
+// pickerLines renders the picker frame for the rows in view. When they do not
+// fit the terminal height, a window of rows around the cursor is shown. The
+// title, the highlighted row and the keys are always there: a short window
+// loses the blank rows first, then what is told under the list.
+func pickerLines(styles Styles, title string, list *pickList, cols, termRows int) []string {
+	head := "  " + styles.Bold(oneLine(title))
+	if list.filtering {
+		head += styles.Dim("  filter: ") + oneLine(string(list.query))
 	}
-	lines = append(lines, "", styles.Dim("  "+fitHint(max(10, cols-3), "↑/↓ to navigate", parts...)))
+	l := layoutPicks(styles, list, cols)
+	visible, blanks, mostHint := len(l.rows), 1, 4
+	if termRows > 0 {
+		mostHint = max(2, min(mostHint, termRows/4))
+		if len(list.reserved) > 0 { // nobody guesses these
+			mostHint++
+		}
+	}
+	hint := list.hint(max(10, cols-3), mostHint, false)
+	for _, position := range []bool{false, true} {
+		if termRows <= 0 {
+			break
+		}
+		hint = list.hint(max(10, cols-3), mostHint, position)
+		taken := func() int {
+			n := 3 + len(hint) + l.noteRows + 2*blanks // the rule, the title and the row the cursor rests on
+			if l.noteRows > 0 {
+				n += blanks
+			}
+			return n
+		}
+		if termRows-taken() < min(len(l.rows), 4) {
+			blanks = 0
+		}
+		if termRows-taken() < min(len(l.rows), 2) {
+			l.note, l.noteRows = nil, 0
+		}
+		if visible = max(1, min(len(l.rows), termRows-taken())); visible == len(l.rows) {
+			break
+		}
+	}
+	blank := make([]string, blanks)
+	start := max(0, min(list.cursor-visible/2, len(l.rows)-visible))
+	lines := slices.Concat([]string{styles.Dim(strings.Repeat("─", max(10, cols-1))), head}, blank, l.rows[start:start+visible])
+	if l.noteRows > 0 {
+		lines = append(lines, blank...)
+		for i := range l.noteRows {
+			row := ""
+			if i < len(l.note) {
+				row = "      " + l.note[i]
+			}
+			lines = append(lines, row)
+		}
+	}
+	lines = append(lines, blank...)
+	for _, row := range hint {
+		lines = append(lines, styles.Dim("  "+row))
+	}
 	return lines
 }
 

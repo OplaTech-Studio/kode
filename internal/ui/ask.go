@@ -432,6 +432,10 @@ func (s *askSession) cols() int {
 	return max(c, minAskWidth)
 }
 
+// roomyRows is the least height at which a question and its answers have blank rows between
+// them.
+const roomyRows = 14
+
 // minAskWidth is the width that the parts of a question need to be told apart.
 const minAskWidth = 16
 
@@ -442,28 +446,34 @@ func (s *askSession) redraw() {
 	_, termRows, _ := s.editor.tty.Size()
 	styles := s.editor.styles
 
-	head := []string{
-		styles.Dim(strings.Repeat("─", max(10, cols-1))),
-		s.renderTabBar(cols),
-		"",
-	}
-	var foot []string
-	for i, row := range s.editor.messageRows(cols-3, s, styles) {
-		if i == 0 {
-			foot = append(foot, "")
-		}
+	head := []string{styles.Dim(strings.Repeat("─", max(10, cols-1))), s.renderTabBar(cols), ""}
+	foot := []string{""}
+	for _, row := range s.editor.messageRows(cols-3, s, styles) {
 		foot = append(foot, "  "+row)
 	}
-	if s.notice != "" {
-		foot = append(foot, "", "  "+styles.Warn(s.notice))
+	if len(foot) > 1 {
+		foot = append(foot, "")
 	}
-	foot = append(foot, "", styles.Dim("  "+s.footerHint(max(20, cols-3))))
+	if s.notice != "" {
+		for _, row := range styledRows(TermSafe(s.notice), max(20, cols-3), styles.Warn) {
+			foot = append(foot, "  "+row)
+		}
+		foot = append(foot, "")
+	}
+	for _, row := range s.footerHint(max(20, cols-3)) {
+		foot = append(foot, styles.Dim("  "+row))
+	}
 
-	// The frame keeps one row free under the terminal height, so its top line
-	// never scrolls away and the redraw can still reach it.
+	// A frame taller than the terminal would lose its top line and could not be
+	// redrawn. A short window has no room for blank rows.
 	maxBody := 0
 	if termRows > 0 {
-		maxBody = max(3, termRows-1-len(head)-len(foot))
+		free := 1
+		if termRows < roomyRows {
+			free, head = 0, head[:2]
+			foot = slices.DeleteFunc(foot, func(row string) bool { return row == "" })
+		}
+		maxBody = max(3, termRows-free-len(head)-len(foot))
 	}
 	var body []string
 	if s.isSubmitTab() {
@@ -513,85 +523,120 @@ func (s *askSession) renderTabBar(cols int) string {
 	if cols < 64 {
 		sep = " "
 	}
-	return strings.Join(parts, sep)
+	bar := strings.Join(parts, sep)
+	if visibleWidth(bar) < cols {
+		return bar
+	}
+	// Only the open one has room, with its place among the others.
+	at := fmt.Sprintf("%d/%d ", s.activeTab+1, s.totalTabs())
+	name := "Submit"
+	if !s.isSubmitTab() {
+		name = s.tabs[s.activeTab].header
+	}
+	return parts[0] + " " + styles.Dim(at) + renderTab(ellipsize(oneLine(name), max(6, cols-14)), true, false)
 }
 
 // renderQuestionBody draws the question, its options and the custom-text row
 // in at most maxRows rows (0: no limit). When they do not fit, descriptions
 // shrink to one line each, then to the highlighted option's only, then go;
-// after that the question is cut and the option rows scroll with the cursor.
+// after that the other options have one row each and scroll with the cursor, and
+// a question longer than half of the rows is cut.
 func (s *askSession) renderQuestionBody(cols, maxRows int) []string {
 	styles := s.editor.styles
 	tab := s.tabs[s.activeTab]
 	wrapW := max(20, cols-4)
-
 	question := strings.Split(WrapPlainWords(oneLine(tab.q.Question), wrapW), "\n")
 
-	descW := max(16, cols-9)
-	labels := make([]string, len(tab.q.Options))
-	descs := make([][]string, len(tab.q.Options))
-	for i, opt := range tab.q.Options {
-		num := fmt.Sprintf("%d.", i+1)
-		box := ""
-		if tab.q.MultiSelect {
-			if tab.chosen[i] {
-				box = "[✓] "
-			} else {
-				box = "[ ] "
-			}
-		} else if tab.chosen[i] {
-			box = "✓ "
-		}
-		if i == tab.cursor {
-			labels[i] = "  " + styles.Accent("› "+ellipsize(num+" "+box+oneLine(opt.Label), max(16, cols-5)))
-		} else {
-			labels[i] = "    " + styles.Dim(num) + " " + ellipsize(box+oneLine(opt.Label), max(14, cols-8))
-		}
-		if desc := oneLine(opt.Description); desc != "" {
-			descs[i] = strings.Split(WrapPlainWords(desc, descW), "\n")
-		}
-	}
-
-	// optionRows lays out every option row, with descriptions in the given
-	// mode: 0 whole, 1 one line each, 2 the highlighted option's line, 3 none.
-	optionRows := func(mode int) []string {
-		var rows []string
-		for i, label := range labels {
-			rows = append(rows, label)
-			d := descs[i]
-			switch {
-			case len(d) == 0 || mode == 3 || mode == 2 && i != tab.cursor:
-				continue
-			case mode > 0 && len(d) > 1:
-				d = []string{truncateCells(d[0], descW-1) + "…"}
-			}
-			for _, dl := range d {
-				rows = append(rows, "       "+styles.Dim(dl))
-			}
-		}
-		return append(rows, s.renderCustomRow(cols))
-	}
-
 	var opts []string
-	for mode := range 4 {
-		opts = optionRows(mode)
+	from, to := 0, 0 // the rows of the highlighted option
+	for detail := askWhole; detail <= askLeast; detail++ {
+		opts = nil
+		for i := range tab.q.Options {
+			if i == tab.cursor {
+				from = len(opts)
+			}
+			opts = append(opts, s.optionRows(i, cols, detail)...)
+			if i == tab.cursor {
+				to = len(opts)
+			}
+		}
+		if tab.cursor == len(tab.q.Options) {
+			from, to = len(opts), len(opts)+1
+		}
+		opts = append(opts, s.renderCustomRow(cols))
 		if maxRows <= 0 || len(question)+len(opts) <= maxRows {
 			return append(questionLines(question, styles), opts...)
 		}
 	}
 
-	// Still too tall: keep at least one question row, then scroll the options
-	// (one row each now) so the highlighted one stays in view.
-	keepQ := max(1, min(len(question), maxRows-len(opts)))
+	keepQ := min(len(question), max(1, (maxRows+1)/2, maxRows-len(opts)))
+	if len(opts) > to-from { // that there are other answers is to be seen
+		keepQ = max(1, min(keepQ, maxRows-(to-from)-1))
+	}
 	if keepQ < len(question) {
-		question = append(question[:keepQ-1:keepQ-1], truncateCells(question[keepQ-1], wrapW-1)+"…")
+		question = append(question[:keepQ-1:keepQ-1], shorten(question[keepQ-1]+" "+question[keepQ], wrapW))
 	}
-	visible := max(1, maxRows-len(question))
-	if visible < len(opts) {
-		start := min(max(0, tab.cursor-visible/2), len(opts)-visible)
-		opts = opts[start : start+visible]
+	visible := min(len(opts), max(1, maxRows-len(question)))
+	start := min(max(0, (from+to-visible)/2), len(opts)-visible, from)
+	return append(questionLines(question, styles), opts[start:start+visible]...)
+}
+
+// How much of the options of a question is shown, from all to what a short window has
+// room for.
+const (
+	askWhole  = iota // all of each
+	askShort         // one row of each description
+	askPicked        // the description of the highlighted option alone
+	askLabels        // none
+	askLeast         // one row for each option but the highlighted one
+)
+
+// optionRows draws option i, its label wrapped under itself, with as much of its description as
+// detail says.
+func (s *askSession) optionRows(i, cols, detail int) []string {
+	styles := s.editor.styles
+	tab := s.tabs[s.activeTab]
+	opt, picked := tab.q.Options[i], i == tab.cursor
+	num, box := fmt.Sprintf("%d. ", i+1), ""
+	switch {
+	case tab.q.MultiSelect && tab.chosen[i]:
+		box = "[✓] "
+	case tab.q.MultiSelect:
+		box = "[ ] "
+	case tab.chosen[i]:
+		box = "✓ "
 	}
-	return append(questionLines(question, styles), opts...)
+	room := max(14, cols-5-len(num))
+	rows := wrapWords(box+oneLine(opt.Label), room)
+	if detail == askLeast && !picked && len(rows) > 1 {
+		rows = []string{shorten(box+oneLine(opt.Label), room)}
+	}
+	for k, row := range rows {
+		lead := num
+		if k > 0 {
+			lead = strings.Repeat(" ", len(num))
+		}
+		switch {
+		case picked && k == 0:
+			rows[k] = "  " + styles.Accent("› "+lead+row)
+		case picked:
+			rows[k] = "    " + styles.Accent(lead+row)
+		default:
+			rows[k] = "    " + styles.Dim(lead) + row
+		}
+	}
+	desc := oneLine(opt.Description)
+	if desc == "" || detail >= askLabels || detail == askPicked && !picked {
+		return rows
+	}
+	descW := max(16, cols-9)
+	if detail > askWhole {
+		desc = shorten(desc, descW)
+	}
+	for row := range strings.SplitSeq(WrapPlainWords(desc, descW), "\n") {
+		rows = append(rows, "       "+styles.Dim(row))
+	}
+	return rows
 }
 
 func questionLines(question []string, styles Styles) []string {
@@ -732,20 +777,20 @@ func (s *askSession) leftIsFree() bool {
 	return s.activeTab == 0
 }
 
-// footerHint lists the keys that work now within width; "↑/↓ to navigate"
-// is left out first when they do not fit.
-func (s *askSession) footerHint(width int) string {
+// footerHint lists the keys that work now in at most two rows of width columns;
+// "↑/↓ to navigate" is left out first when they do not fit.
+func (s *askSession) footerHint(width int) []string {
 	const nav = "↑/↓ to navigate"
 	// What the footer says of the key that confirms and the one that cancels.
 	const (
 		enterConfirm = "enter to confirm"
 		escCancel    = "esc to cancel"
 	)
-	hint := func(drop string, parts ...string) string {
+	hint := func(drop string, parts ...string) []string {
 		if s.editor.canLeave() && s.leftIsFree() {
 			parts = append(parts, "← to leave it open")
 		}
-		return fitHint(width, drop, parts...)
+		return hintRows(width, 2, drop, parts...)
 	}
 	switch {
 	case s.typing:

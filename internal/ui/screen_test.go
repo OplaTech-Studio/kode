@@ -579,7 +579,7 @@ func TestScreenDockSitsUnderLiveRegionAndHasTheCursor(t *testing.T) {
 	// of its own.
 	s.scrollBy(-2)
 	got = frame(s, buf)
-	if !strings.Contains(got[4], "Jump to bottom ↓") || strings.Contains(got[4], "pet") || got[5] != "---" {
+	if !strings.Contains(got[4], "Jump to bottom · ctrl+end ↓") || strings.Contains(got[4], "pet") || got[5] != "---" {
 		t.Errorf("pill row = %q, want it right above the box:\n%q", got[4], got)
 	}
 	// Hidden, the dock gives its rows back and the cursor goes to the
@@ -662,7 +662,7 @@ func TestPillPlacementAndLook(t *testing.T) {
 	for _, tc := range []struct {
 		n    int
 		want string
-	}{{0, "Jump to bottom ↓"}, {1, "1 new message ↓"}, {3, "3 new messages ↓"}} {
+	}{{0, "Jump to bottom · ctrl+end ↓"}, {1, "1 new message · ctrl+end ↓"}, {3, "3 new messages · ctrl+end ↓"}} {
 		if got := pillLabel(tc.n); got != tc.want {
 			t.Errorf("pillLabel(%d) = %q, want %q", tc.n, got, tc.want)
 		}
@@ -681,7 +681,7 @@ func TestPillPlacementAndLook(t *testing.T) {
 	if !strings.HasPrefix(got[7], "──") || !strings.HasSuffix(got[7], "──") {
 		t.Errorf("pill row = %q, want a rule across the row", got[7])
 	}
-	if !strings.Contains(got[7], " Jump to bottom ↓ ") || strings.Contains(got[7], "line") || got[8] != "input row" {
+	if !strings.Contains(got[7], " Jump to bottom · ctrl+end ↓ ") || strings.Contains(got[7], "line") || got[8] != "input row" {
 		t.Errorf("pill row = %q, want a rule with the label just above the live region:\n%q", got[7], got)
 	}
 
@@ -692,7 +692,7 @@ func TestPillPlacementAndLook(t *testing.T) {
 	}
 	c.scrollBy(-3)
 	got = frame(c, cbuf)
-	if strings.Contains(got[9], "x") || !strings.Contains(got[9], "Jump to bottom ↓") {
+	if strings.Contains(got[9], "x") || !strings.Contains(got[9], "Jump to bottom · ctrl+end ↓") {
 		t.Errorf("color pill row = %q", got[9])
 	}
 }
@@ -712,11 +712,11 @@ func TestScreenCountsNewBlocksOnlyWhileScrolledUp(t *testing.T) {
 	markBlock(s, true) // same group of tool lines
 	_, _ = io.WriteString(s, "  ✓ read_file b.go\n")
 	got := frame(s, buf)
-	if !strings.Contains(got[9], " 1 new message ↓ ") {
+	if !strings.Contains(got[9], " 1 new message · ctrl+end ↓ ") {
 		t.Errorf("one tool group: pill = %q", got[9])
 	}
 	markBlock(s, false) // an answer
-	if got := frame(s, buf); !strings.Contains(got[9], " 2 new messages ↓ ") {
+	if got := frame(s, buf); !strings.Contains(got[9], " 2 new messages · ctrl+end ↓ ") {
 		t.Errorf("tool group and answer: pill = %q", got[9])
 	}
 	// The view stayed put while lines arrived.
@@ -736,9 +736,9 @@ func TestPillClickJumpsToBottom(t *testing.T) {
 	writeLines(s, 1, 30)
 	s.scrollBy(-wheelLines)
 	frame(s, buf)
-	// The label " Jump to bottom ↓ " is 18 columns, from column 10 (0-based).
-	s.mouse(mouseEvent{press: true, x: 5, y: 10})
-	s.mouse(mouseEvent{press: true, x: 29, y: 10})
+	// The label " Jump to bottom · ctrl+end ↓ " is 29 columns, from column 5 (0-based).
+	s.mouse(mouseEvent{press: true, x: 4, y: 10})
+	s.mouse(mouseEvent{press: true, x: 36, y: 10})
 	s.mouse(mouseEvent{press: true, x: 20, y: 9})
 	if s.follow {
 		t.Fatal("a press outside the pill jumped to the bottom")

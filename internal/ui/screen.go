@@ -921,6 +921,17 @@ func (s *Screen) viewTopLocked(g layout) int {
 	return top
 }
 
+// canScroll reports whether the conversation is longer than the view.
+func (s *Screen) canScroll() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return false
+	}
+	g := s.layoutLocked()
+	return g.c > g.v
+}
+
 // scrollBy moves the view n lines down (negative: up).
 func (s *Screen) scrollBy(n int) {
 	s.mu.Lock()
@@ -996,15 +1007,13 @@ func (s *Screen) mouse(m mouseEvent) {
 	}
 }
 
-// pillLabel is what the pill says.
+// pillLabel is what the pill says: what is below the view, and the key that goes there.
 func pillLabel(newBlocks int) string {
-	switch {
-	case newBlocks == 1:
-		return "1 new message ↓"
-	case newBlocks > 1:
-		return strconv.Itoa(newBlocks) + " new messages ↓"
+	what := "Jump to bottom"
+	if newBlocks > 0 {
+		what = strconv.Itoa(newBlocks) + " new " + plural(newBlocks, "message", "messages")
 	}
-	return "Jump to bottom ↓"
+	return what + hintSep + "ctrl+end ↓"
 }
 
 // appendPill draws the pill centred on a row of its own: on a cleared row

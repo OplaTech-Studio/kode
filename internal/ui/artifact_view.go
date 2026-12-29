@@ -916,7 +916,7 @@ func (v *artifactView) render() []string {
 	}
 	out = append(out, panel...)
 
-	out = append(out, st.Dim(" "+ellipsize(oneLine(v.hint()), w-1)))
+	out = append(out, st.Dim(" "+refitHint(w-1, oneLine(v.hint()))))
 	return append(out, " "+v.actionBar(w-1))
 }
 
@@ -1000,7 +1000,7 @@ func (v *artifactView) actionBar(w int) string {
 	if !v.review {
 		parts = append(parts, key("q", "close"))
 	}
-	return clipStyled(strings.Join(parts, st.Dim(" · ")), w)
+	return clipStyled(strings.ReplaceAll(fitHint(w, "", parts...), hintSep, st.Dim(hintSep)), w)
 }
 
 // renderApprove offers the modes to continue in, below what approving does.
@@ -1021,7 +1021,7 @@ func (v *artifactView) renderApprove(rule string, w int) []string {
 			rows = append(rows, "    "+label)
 		}
 	}
-	return append(rows, st.Dim("  enter choose · esc back"))
+	return append(rows, st.Dim("  "+refitHint(w-2, "enter choose · esc back")))
 }
 
 func (v *artifactView) renderPanel(w int) []string {
@@ -1045,7 +1045,7 @@ func (v *artifactView) renderComment(rule string, w int) []string {
 	st := v.st
 	rows := []string{rule, " " + st.Bold(v.commentHead())}
 	rows = v.appendInputRows(rows, w)
-	return append(rows, st.Dim("  enter save · shift+enter new line · esc cancel"))
+	return append(rows, st.Dim("  "+refitHint(w-2, "enter save · shift+enter new line · esc cancel")))
 }
 
 // commentHead is what the comment is on, or that the plan is rejected.
@@ -1091,7 +1091,7 @@ func (v *artifactView) renderThread(rule string, w int) []string {
 	if v.pick < len(th) {
 		rows = v.appendCommentBody(rows, th[v.pick].Body, w)
 	}
-	return append(rows, st.Dim("  ↑/↓ choose · r resolve · e edit · d delete · esc close"))
+	return append(rows, st.Dim("  "+refitHint(w-2, "↑/↓ choose · r resolve · e edit · d delete · esc close")))
 }
 
 // commentRow is one comment of the thread: its lines, what became of it, who

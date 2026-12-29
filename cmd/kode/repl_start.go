@@ -165,7 +165,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		OnShiftTab:  func() string { return promptForMode(instance.Authorizer.CycleMode()) },
 		OnTerminal:  onTerminal,
 		OnInterrupt: r.opts.Interrupt,
-		Status:      func() (string, ui.Tone) { return "? for shortcuts", view().tone },
+		Status:      func() (string, ui.Tone) { return ui.ShortcutsHint, view().tone },
 		Footer:      func() (string, ui.Tone, string) { v := view(); return v.label, v.tone, instance.footerDetail() },
 		Placeholder: func() string { return view().placeholder },
 		Commands:    func() []ui.SlashItem { return slashMenu(r.router.Load()) },

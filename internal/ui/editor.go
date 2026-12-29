@@ -1238,16 +1238,6 @@ func (sr *historySearch) status(st Styles, width int) string {
 	return st.Dim(fitHint(width, "ctrl+r older", parts...))
 }
 
-// fitHint joins hint parts with " · " within width: when they do not fit,
-// the part equal to drop goes first, then the line is cut with "…".
-func fitHint(width int, drop string, parts ...string) string {
-	line := strings.Join(parts, " · ")
-	if uniseg.StringWidth(line) > width && drop != "" {
-		line = strings.Join(slices.DeleteFunc(slices.Clone(parts), func(p string) bool { return p == drop }), " · ")
-	}
-	return ellipsize(line, max(1, width))
-}
-
 func (s *editSession) activeMenuItems() []SlashItem {
 	if s.transient || s.bash || s.menuDismissed || s.editor.commands == nil {
 		return nil
@@ -1600,14 +1590,14 @@ func wrapWords(s string, width int) []string {
 }
 
 // fitPlaceholder cuts the placeholder to w columns, dropping a trailing
-// "(...)" aside before cutting the sentence itself.
+// "(...)" aside before the end of the sentence itself.
 func fitPlaceholder(ph string, w int) string {
 	if uniseg.StringWidth(ph) > w && strings.HasSuffix(ph, ")") {
 		if i := strings.LastIndex(ph, " ("); i > 0 {
 			ph = ph[:i]
 		}
 	}
-	return ellipsize(ph, w)
+	return shorten(ph, w)
 }
 
 // menuLinesLocked lays out the "/" menu rows under the input, scrolled so the
@@ -1654,50 +1644,6 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 		lines = append(lines, s.editor.styles.Dim("  "+hint))
 	}
 	return lines
-}
-
-// footerLine is the row under the input: the hint at the left, the mode and
-// its detail at the right. When both do not fit, the detail goes first, then
-// the hint.
-func (s *editSession) footerLine(left string, width int) string {
-	st := s.editor.styles
-	mode, tone, detail := "", ToneNormal, ""
-	if s.editor.footer != nil && !s.transient {
-		mode, tone, detail = s.editor.footerLocked()
-	}
-	left, mode, detail = TermSafe(left), TermSafe(mode), TermSafe(detail)
-	if left == "" && mode == "" {
-		return ""
-	}
-	rightText := mode
-	if detail != "" {
-		rightText += " · " + detail
-	}
-	lw, rw := uniseg.StringWidth(left), uniseg.StringWidth(rightText)
-	if left != "" && s.editor.screen.Active() && s.editor.view == nil && s.editor.agents.view != boardView {
-		// Fullscreen owns scrolling; say how when there is room.
-		if more := left + " · pgup to scroll"; uniseg.StringWidth(more)+rw+2 <= width {
-			left, lw = more, uniseg.StringWidth(more)
-		}
-	}
-	if mode != "" && lw+rw+2 > width && detail != "" {
-		detail, rightText = "", mode
-		rw = uniseg.StringWidth(rightText)
-	}
-	if lw+rw+2 > width && s.taken.seq == 0 && s.editor.agents.view == "" && s.editor.view == nil {
-		left, lw = "", 0
-	}
-	if mode == "" || rw >= width || (lw > 0 && lw+rw+2 > width) {
-		return st.Dim(truncateCells(left, width))
-	}
-	right := st.Status(mode, tone)
-	if tone == ToneNormal {
-		right = mode
-	}
-	if detail != "" {
-		right += st.Dim(" · " + detail)
-	}
-	return st.Dim(left) + strings.Repeat(" ", width-lw-rw) + right
 }
 
 func splitGraphemes(s string) []string {
