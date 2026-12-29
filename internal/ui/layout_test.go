@@ -282,7 +282,7 @@ func TestToolStatusLinesReadNameTargetSummary(t *testing.T) {
 		{"write_file new.go", "+12", "⏺ Write(new.go)\n  ⎿  Wrote 12 lines to new.go\n"},
 		{"delete_file old.go", "deleted", "⏺ Delete(old.go)\n  ⎿  deleted\n"},
 		{"move_file a.go -> b/a.go", "moved", "⏺ Move(a.go -> b/a.go)\n  ⎿  moved\n"},
-		{"bash: go test ./...", "pass, 0.4s", "⏺ Bash(go test ./...)\n  ⎿  pass\n"},
+		{"bash: go test ./...", "Done, 0.4s", "⏺ Bash(go test ./...)\n  ⎿  Done\n"},
 		{"bash: false", "exit 1, 0.1s", "⏺ Bash(false)\n  ⎿  exit 1\n"},
 		{"grep TODO", "3 matches", "⏺ Search(TODO)\n  ⎿  3 matches\n"},
 		{"memory_search: retry", "2 results", "⏺ memory_search(retry)\n  ⎿  2 results\n"},

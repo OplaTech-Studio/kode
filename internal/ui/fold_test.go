@@ -27,7 +27,7 @@ func foldRig(t *testing.T) *fullscreenRig {
 	c := ToolCall{Label: "Bash(make test)", Count: 1}
 	a.Start(c)
 	c.Printed = out.String()
-	a.Done(c, "pass", false)
+	a.Done(c, "Done", false)
 	return r
 }
 

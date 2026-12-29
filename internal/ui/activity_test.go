@@ -435,7 +435,7 @@ func TestSubagentBlockShowsLatestCallsThenCollapsesToDone(t *testing.T) {
 
 	var out lockedBuffer
 	a, parent, advance := subagentTurn(t, &out, 80)
-	subTool(a, 1, "bash: free -m", "pass, 0.0s")
+	subTool(a, 1, "bash: free -m", "Done, 0.0s")
 	subTool(a, 2, "read_file /proc/meminfo", "/proc/meminfo:1-50")
 	if got, want := zone(a), "⠋ Task(Inspect memory usage)\n"+
 		"  ⎿  Bash(free -m)\n"+
@@ -788,7 +788,7 @@ func TestTheEndOfWhatACommandPrintedIsShown(t *testing.T) {
 		c := ToolCall{Label: "bash: go test ./...", Step: 1, Count: 1}
 		a.Start(c)
 		c.Printed = printed
-		a.Done(c, "pass, 0.1s", isError)
+		a.Done(c, "Done, 0.1s", isError)
 		return out.String()[before:]
 	}
 	if got := call("ok a\n\nok b\nFAIL c\tone\nexit \x1b[31mred\n", false); !strings.HasSuffix(got, "\n     … 1 line before (ctrl+o to show)\n     ok b\n     FAIL c    one\n     exit \\x1b[31mred\n") {

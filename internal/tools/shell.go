@@ -901,7 +901,7 @@ func executeShellSpec(
 	return CallOutput{
 		Content: body,
 		Printed: printed,
-		Summary: fmt.Sprintf("pass, %.1fs", elapsed.Seconds()),
+		Summary: fmt.Sprintf("Done, %.1fs", elapsed.Seconds()),
 	}
 }
 

@@ -779,7 +779,7 @@ func toolDisplayName(raw string) string {
 }
 
 // toolResultText words a tool's result summary like Claude Code: "Read 120
-// lines", "Updated a.go with 3 additions and 1 removal", "pass". A shell
+// lines", "Updated a.go with 3 additions and 1 removal", "Done". A shell
 // command's own timing is dropped, since the row shows the call's time.
 func toolResultText(raw, target, sum string) string {
 	switch raw {

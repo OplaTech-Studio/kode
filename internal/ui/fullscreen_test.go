@@ -416,7 +416,7 @@ func TestSubagentBlockSitsUnderAShortConversationAboveTheBox(t *testing.T) {
 	parent := ToolCall{Agent: "main", Label: "task: Inspect memory usage", Step: 1, Index: 0, Count: 1}
 	a.Start(parent)
 	a.SubagentStart(parent, "task-1", "look", false)
-	subTool(a, 1, "bash: free -m", "pass, 0.0s")
+	subTool(a, 1, "bash: free -m", "Done, 0.0s")
 	got := r.waitScreen(t, "the sub-agent block", shows("Bash(free -m)"))
 	block := slices.IndexFunc(got, func(row string) bool { return strings.Contains(row, "Task(Inspect memory usage)") })
 	if block < 0 || block > 4 || got[2] != "line 03" {
