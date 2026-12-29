@@ -953,8 +953,14 @@ func (k *planKeys) says(string) (key, answer string) { return "", "" }
 
 func (k *planKeys) keysWent(early int) {
 	if early == 0 {
-		k.put(strings.Join(k.e.messageRows(k.cols/2, k, NewStyles(true)), " · "))
+		k.put(k.message())
 	}
+}
+
+// message is what the user types meanwhile, on the one row that a notice has.
+func (k *planKeys) message() string {
+	cols, _ := k.e.screen.size()
+	return strings.Join(k.e.messageRows(max(40, cols/2), k, NewStyles(true)), " · ")
 }
 
 func (v *artifactView) hint() string {
@@ -1277,6 +1283,10 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		e.screen.showOverlay(v.render())
 	}
 	v.canLeave = e.canLeave()
+	if v.review {
+		e.questionOpens()
+		v.notice = (&planKeys{artifactView: v, e: e}).message()
+	}
 	paint()
 	if v.review {
 		e.questionShown()

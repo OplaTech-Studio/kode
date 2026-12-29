@@ -74,7 +74,8 @@ func TestApproveShellIgnoresKeysTypedBeforeThePromptOnARealTTY(t *testing.T) {
 	master, slave := openTestPTY(t)
 	var out bytes.Buffer
 	p := NewPrompter(PrompterOptions{In: slave, Out: &out, Terminal: NewOSTerminal(slave, slave)})
-	if _, err := master.WriteString("try again"); err != nil {
+	p.editor.dialogQuiet = 100 * time.Millisecond
+	if _, err := master.WriteString("try again\r"); err != nil {
 		t.Fatalf("type into pty: %v", err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -90,7 +91,10 @@ func TestApproveShellIgnoresKeysTypedBeforeThePromptOnARealTTY(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	if _, err := master.WriteString("\r2\r"); err != nil {
+	if got := p.editor.draftText(); got != "try again" {
+		t.Errorf("the box has %q, want the message", got)
+	}
+	if _, err := master.WriteString("2\r"); err != nil {
 		t.Fatalf("answer prompt: %v", err)
 	}
 	select {

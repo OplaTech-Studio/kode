@@ -305,6 +305,7 @@ func newDialogSession(e *Editor, d *approvalDialog) *dialogSession {
 
 // firstFrame paints the box. No key typed before it can answer it.
 func (s *dialogSession) firstFrame() {
+	s.e.questionOpens()
 	s.draw()
 	s.e.questionShown()
 }

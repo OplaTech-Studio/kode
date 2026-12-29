@@ -115,14 +115,21 @@ func (e *Editor) isWriting(pauses int) bool {
 	return box != nil && !box.blankLocked()
 }
 
-// questionShown runs once the first frame of a question is drawn. What was typed
-// before it answers nothing.
-func (e *Editor) questionShown() {
-	e.screen.paintNow()
+// questionOpens runs before the first frame of a question is drawn. What is typed
+// before that frame answers nothing.
+func (e *Editor) questionOpens() {
+	if e.dialogQuiet > 0 && !e.screen.Active() { // nothing has read the terminal during the turn
+		e.src.waitMore(e.dialogQuiet / 50)
+	}
 	e.quiet.message = messageKeys{ahead: true}
 	if e.isWriting(messagePauses) {
-		e.quiet.message.keys = boxEnter
+		e.quiet.message.keys, e.quiet.message.typed = boxEnter, true
 	}
+}
+
+// questionShown runs once that frame is drawn.
+func (e *Editor) questionShown() {
+	e.screen.paintNow()
 	e.waitForQuiet(true)
 }
 
@@ -144,6 +151,7 @@ func (e *Editor) readAnswer(read func() (inputEvent, error), q question) (inputE
 	m := &e.quiet.message
 	for {
 		m.ahead = m.ahead && e.unread()
+		e.early = m.ahead && !e.screen.Active()
 		ev, err := read()
 		if err != nil {
 			return ev, err

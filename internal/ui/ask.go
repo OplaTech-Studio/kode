@@ -166,6 +166,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 		multiTab: len(tabs) > 1,
 		frame:    inlineFrame{out: e.out},
 	}
+	e.questionOpens()
 	s.redraw()
 	e.questionShown()
 

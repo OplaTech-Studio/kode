@@ -267,6 +267,9 @@ func typeOverAQuestion(t *testing.T, draft, shown, answer string, open func(r *f
 	done := make(chan error, 1)
 	go func() { done <- open(r) }()
 	r.waitScreen(t, "the question", shows(shown))
+	if draft != "" {
+		r.waitScreen(t, "where the message is", shows("your message waits in the input box"))
+	}
 	r.settle(t)
 	pass(quiet)
 	// A plan takes "a", and "add" begins with one. An input method takes letters back and
