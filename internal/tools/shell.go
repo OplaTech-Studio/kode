@@ -563,6 +563,7 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + officeNote(runtime.GOOS)
 	case t.state.refusedOutside(out.Content, policy):
 		out.Content += "\n" + closedOutsideNote
+		out.Printed += "\n" + closedOutsideShown
 	case closedRoot && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
 		out.Content += "\n" + closedRootNote
 	}
@@ -585,6 +586,7 @@ func (t *shellTool) commandPolicy(command string, network, background bool, hidd
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
 	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
 		out.Content += "\n" + signInNote
+		out.Printed += "\n" + hiddenSignInShown
 	}
 	return out
 }
@@ -791,6 +793,9 @@ func (t *shellTool) approveShellCommand(
 	}
 	if plan.NeedsNetwork && !strings.Contains(reason, "network") {
 		reason += "; it gets network access"
+	}
+	if sandboxed && ac.Authorizer.Mode() != agent.ModeAuto && agent.WritesOutside(plan.Reason) {
+		reason += yesDoesNotHelp
 	}
 	if ac.Authorizer.Mode() == agent.ModeAuto {
 		// Auto mode asks only for what the sandbox cannot contain or a rule

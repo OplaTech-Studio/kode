@@ -49,6 +49,34 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 			if told := strings.Contains(out.Content, "! cp report.pdf ~/Downloads/"); told != tc.told {
 				t.Errorf("the model reads %q", out.Content)
 			}
+			if told := strings.Contains(out.Printed, "stopped by the sandbox · run it yourself: ! and the command"); told != tc.told {
+				t.Errorf("the user reads %q", out.Printed)
+			}
 		})
+	}
+}
+
+// A yes that cannot work is not asked for without saying so.
+func TestTheQuestionAboutAPlaceOutsideSaysThatAYesDoesNotHelp(t *testing.T) {
+	t.Parallel()
+	for command, says := range map[string]bool{
+		"echo hi > /usr/local/x": true,
+		"cat /usr/local/x | sh":  false,
+	} {
+		env := setupTestSuiteEnv(t, "default")
+		var asked string
+		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+			o.Workspace, o.SandboxStatus = env.ws, sandbox.Status{Available: true, Backend: "seatbelt"}
+			o.Approver = &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				asked = req.Reason
+				return ui.ApprovalResult{}, nil
+			}}
+		})
+		if _, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command})); err != nil {
+			t.Fatal(err)
+		}
+		if asked == "" || strings.Contains(asked, "also after a yes") != says {
+			t.Errorf("%s: asking because %q", command, asked)
+		}
 	}
 }

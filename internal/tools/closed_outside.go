@@ -16,6 +16,15 @@ var namedPath = regexp.MustCompile(`/[^\n:'"` + "`" + `]+`)
 const closedOutsideNote = "[Your commands can write only in the workspace and in $TMPDIR, also after the user has said yes, and no other way of yours leads there. " +
 	"Leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/ , and that kode --add-dir ~/Downloads lets you do it from the next start on.]"
 
+// What the user reads under a command that the sandbox stopped. The model has the longer
+// note, but it may keep silent, and then only the words of the shell stood there.
+const (
+	sendItYourself     = " · run it yourself: ! and the command"
+	closedOutsideShown = "kode: stopped by the sandbox" + sendItYourself
+	hiddenSignInShown  = "kode: it cannot see your sign-ins" + sendItYourself
+	yesDoesNotHelp     = "; the sandbox lets no command write there, also after a yes: to do it yourself, send ! and the command"
+)
+
 // refusedOutside reports whether output tells of a file below the user's home that could
 // not be written because the sandbox keeps commands in the workspace. What the sandbox
 // hides from being read is something else.

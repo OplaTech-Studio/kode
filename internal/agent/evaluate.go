@@ -482,6 +482,14 @@ const compoundBlockReason = "compound shell block requires approval"
 // outsideWorkspaceSuffix follows a path that no root of the workspace holds.
 const outsideWorkspaceSuffix = " outside the workspace"
 
+const writesPrefix = "writes "
+
+// WritesOutside reports whether reason, of a ShellPlan, is that the command writes at a
+// place which no root of the workspace holds.
+func WritesOutside(reason string) bool {
+	return strings.HasPrefix(reason, writesPrefix) && strings.HasSuffix(reason, outsideWorkspaceSuffix)
+}
+
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	// "cmd &" stays in the sandbox and ends with the command, see procgroup.
 	if slices.ContainsFunc(st.Redirs, opensNumberRange) {
@@ -769,7 +777,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			}
 			switch use {
 			case useWrite:
-				return "writes " + p + outsideWorkspaceSuffix + through
+				return writesPrefix + p + outsideWorkspaceSuffix + through
 			case useChdir:
 				return "changes to " + p + outsideWorkspaceSuffix + through
 			default:
