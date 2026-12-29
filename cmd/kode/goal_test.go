@@ -402,9 +402,10 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 // A goal that waits after an error ends with its conversation, and with ctrl+c.
 func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ keys, says string }{
-		"clear":  {"/clear\r", "goal stopped, as its conversation is closed"},
-		"ctrl+c": {"\x03", "goal stopped · "},
+	for name, steps := range map[string][][2]string{ // what is typed, and what kode says then
+		"clear":                           {{"/clear\r", "goal stopped, as its conversation is closed"}},
+		"ctrl+c":                          {{"\x03", "goal stopped · "}},
+		"ctrl+c in the panel of the goal": {{"/goal", "go on until something is true"}, {"\r", "So far"}, {"\x03", "goal stopped · "}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -417,8 +418,10 @@ func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
 			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 			send("/goal it is done\r")
 			waitForOutput(t, out, "the goal goes on in 1m0s")
-			send(tc.keys)
-			waitForOutput(t, out, tc.says)
+			for _, step := range steps {
+				send(step[0])
+				waitForOutput(t, out, step[1])
+			}
 			end()
 		})
 	}

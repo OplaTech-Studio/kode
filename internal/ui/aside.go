@@ -157,8 +157,14 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 	case keyPaste, keyImage:
 		p.open = false
 		return false
-	case keyEscape, keyEnter, keyCtrlC, keyCtrlD:
+	case keyEscape, keyEnter, keyCtrlD:
 		p.open = false
+	case keyCtrlC:
+		p.open = false
+		if p.note != nil {
+			s.redrawLocked(true)
+			return false // it ends the goal that the page is about
+		}
 	case keyCtrlY:
 		if text := p.text(); text != "" && s.editor.screen != nil {
 			go s.editor.screen.copy(text) // it writes to the screen, which has the lock
