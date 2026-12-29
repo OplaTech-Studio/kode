@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func showChart(t *testing.T, src string, noColor bool, width int) string {
@@ -344,6 +346,28 @@ func TestCirclesAreRound(t *testing.T) {
 	}
 	if got := showChart(t, "x = -2..2\n|x| + |y| = 1", true, 90); !strings.Contains(got, "█ |x| + |y| = 1") || !strings.Contains(got, "⠁") {
 		t.Errorf("the square on its corner is missing:\n%s", got)
+	}
+}
+
+// Whatever a model writes, it is drawn or left as text, and soon.
+func TestBlocksOfAnyKindEnd(t *testing.T) {
+	parts := []string{"x", "y", "z", "t", "u", "f", "f'", "f(x)", "f(2)", "y^2", "xy", "=", " = ", "0..2pi", "-3..3", "x = -3..3", "y = -2..2", "t = 0..5", "f(x) = x^2", "\n", "\n", "\n\n", ",", ":", "(", ")", "|",
+		"+", "-", "^", "/", "sin(x)", "cos(t)", "exp", "1", "2.5", "-1, 2", "A: 1, 2", "->", "path", "type: scatter", "type: line", "type: heatmap", "type: histogram", "title: a", "series: a, b", "nan", "0"}
+	rnd := rand.New(rand.NewPCG(7, 8))
+	begin := time.Now()
+	for range 6000 {
+		var b strings.Builder
+		for range 1 + rnd.IntN(14) {
+			b.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		for _, lang := range []string{"chart", "plot3d"} {
+			if showBlock(t, lang, b.String(), true, 40+rnd.IntN(60)) == "" {
+				t.Fatalf("nothing is shown of\n%s", b.String())
+			}
+		}
+	}
+	if took := time.Since(begin); took > time.Minute {
+		t.Errorf("12000 blocks took %s", took)
 	}
 }
 
