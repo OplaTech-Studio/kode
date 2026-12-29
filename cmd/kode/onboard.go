@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -225,11 +226,15 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 
 // providerModels asks a provider that is not in use yet for its models.
 func (o cliOptions) providerModels(ctx context.Context, p config.ProviderConfig, chatGPT *signin.ChatGPT) ([]llm.ModelInfo, error) {
+	return o.keyCheckClient(p, chatGPT).ListModels(ctx)
+}
+
+func (o cliOptions) keyCheckClient(p config.ProviderConfig, chatGPT *signin.ChatGPT) providerClient {
 	rt := o.KeyCheckTransport
 	if rt == nil {
 		rt = httpclient.DefaultTransport(p.Timeout.Std())
 	}
-	return newProviderClient(p, httpclient.New(httpclient.WithTransport(rt)), chatGPT).ListModels(ctx)
+	return newProviderClient(p, httpclient.New(httpclient.WithTransport(rt)), chatGPT)
 }
 
 // dropUnusedSignIn ends a sign-in with ChatGPT that no provider in the config
@@ -251,7 +256,7 @@ func (a *app) dropUnusedSignIn(ctx context.Context) {
 func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.KeyCheck {
 	_, err := o.providerModels(ctx, p, nil)
 	if err == nil {
-		return ui.KeyCheck{}
+		return o.checkKeyAtWork(ctx, p)
 	}
 	if refused, ok := errors.AsType[stream.GetStatusError](err); ok {
 		switch status := refused.Status; {
@@ -262,6 +267,27 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 	}
 	_, noConnection := errors.AsType[*net.OpError](err)
 	return ui.KeyCheck{Detail: err.Error(), Unreachable: noConnection}
+}
+
+// checkKeyAtWork is for a provider that shows its models to everybody, so that the list
+// tells nothing about the key. Such a one looks at the key of a message before it looks at
+// the message, and an empty one costs nothing.
+func (o cliOptions) checkKeyAtWork(ctx context.Context, p config.ProviderConfig) ui.KeyCheck {
+	if p.APIKey.IsEmpty() || cmp.Or(p.Protocol, config.ProtocolOpenAI) != config.ProtocolOpenAI {
+		return ui.KeyCheck{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteCheckTimeout)
+	defer cancel()
+	anyone := p
+	anyone.APIKey = config.Secret{}
+	if _, err := o.providerModels(ctx, anyone, nil); err != nil {
+		return ui.KeyCheck{}
+	}
+	_, err := o.keyCheckClient(p, nil).StreamChat(ctx, llm.ChatRequest{}, func(llm.StreamEvent) error { return nil })
+	if refused, ok := errors.AsType[*llm.APIError](err); ok && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden) {
+		return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", refused.StatusCode)}
+	}
+	return ui.KeyCheck{}
 }
 
 func checkingKey(baseURL string) string {

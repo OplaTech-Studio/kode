@@ -148,8 +148,8 @@ func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
 		if strings.Contains(outBuf.String(), "sk-init-secret-777") || strings.Contains(outBuf.String(), "sk-init-rejected") {
 			t.Fatalf("kode init echoed raw API key to terminal")
 		}
-		if got := keys.calls(); len(got) != 3 || got[0] != "https://api.openai.com/v1/models" || got[2] != got[0] {
-			t.Fatalf("requests = %q, want GET https://api.openai.com/v1/models for each key and the list", got)
+		if got := keys.calls(); len(got) != 4 || got[0] != "https://api.openai.com/v1/models" || len(slices.Compact(got)) != 1 {
+			t.Fatalf("requests = %q, want GET https://api.openai.com/v1/models for each key, for none and for the list", got)
 		}
 		if !strings.Contains(outBuf.String(), "saved "+homeDir+"/config.yaml and "+homeDir+"/.env") {
 			t.Errorf("summary should name the real kode home:\n%s", outBuf.String())
@@ -401,6 +401,28 @@ func TestCheckKey(t *testing.T) {
 			t.Errorf("checkKey = %+v, want a warning", got)
 		}
 	})
+}
+
+// OpenRouter and others show their models to everybody, also to one with a wrong key.
+func TestAWrongKeyIsRefusedWhereTheModelsArePublic(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case r.Header.Get("Authorization") != "Bearer sk-good":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusBadRequest) // the message has no model
+		}
+	}))
+	t.Cleanup(srv.Close)
+	for key, want := range map[string]ui.KeyCheck{"sk-good": {}, "sk-bad": {Rejected: true, Detail: "HTTP 401"}, "": {}} {
+		p := config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: srv.URL + "/v1", APIKey: config.NewSecret(key)}
+		if got := (cliOptions{}).checkKey(t.Context(), p); got != want {
+			t.Errorf("checkKey with %q = %+v, want %+v", key, got, want)
+		}
+	}
 }
 
 func TestSetupWarnsWhenTheEnvironmentShadowsTheChoice(t *testing.T) {
