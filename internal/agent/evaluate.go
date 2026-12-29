@@ -773,7 +773,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			}
 			e.refuse = !e.userNamed(p)
 			if e.paths != nil && e.paths.lost && !filepath.IsAbs(p) && e.paths.inside(p) {
-				through = " after a cd that kode cannot follow"
+				through = ", as an earlier cd, or a command whose name stands in a variable, may have changed the directory"
 			}
 			switch use {
 			case useWrite:

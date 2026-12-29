@@ -187,7 +187,10 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	execToolOK(t, reg, "read_file", map[string]any{"path": "read"})
+	writeWorktreeFile(t, root, "read2", "read too")
+	execToolOK(t, reg, "read_file", map[string]any{"path": "read2"})
 	writeWorktreeFile(t, root, "read", "changed by hand")
+	writeWorktreeFile(t, root, "read2", "changed by hand")
 	before := treeOf(t, root)
 
 	for _, tc := range []struct {
@@ -196,7 +199,7 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 	}{
 		{del(""), "path is required"},
 		{del("none"), "does not exist"},
-		{del("dir"), "not a regular file"},
+		{del("dir"), "is a folder"},
 		{del("link"), "symbolic link"},
 		{del("."), "is a whole directory of the project"},
 		{del("../outside"), "outside the project"},
@@ -221,7 +224,7 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 		{move("a", "b/x"), "not a directory"},
 		{move("secrets/key", "x"), "deny_paths"},
 		{move("s/key", "x"), "deny_paths"},
-		{move("read", "x"), "changed since it was read"},
+		{move("read2", "x"), "changed since it was read"},
 	} {
 		out, err := reg.Execute(context.Background(), tc.call.name, mustJSON(t, tc.call.args))
 		if err != nil || !out.IsError || !strings.Contains(out.Content, tc.says) {
@@ -230,6 +233,29 @@ func TestDeleteAndMoveRefuse(t *testing.T) {
 	}
 	if got := treeOf(t, root); !maps.Equal(got, before) {
 		t.Errorf("the refused calls left %q, want %q", got, before)
+	}
+}
+
+// A file that has changed since it was read is refused once: a picture that a program has
+// filled cannot be read again, so there has to be a way on.
+func TestAChangedFileGoesWhenItIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	root := env.ws.WorktreeRoot
+	for _, call := range []toolCall{del("made"), move("made", "there")} {
+		execToolOK(t, reg, "write_file", map[string]any{"path": "made", "content": "x"})
+		writeWorktreeFile(t, root, "made", "\x00\x01 filled by a program")
+		for i, says := range []string{"changed since it was read", ""} {
+			out, err := reg.Execute(context.Background(), call.name, mustJSON(t, call.args))
+			if err != nil || out.IsError != (i == 0) || !strings.Contains(out.Content, says) {
+				t.Errorf("%v, time %d: %q (error %v), %v", call, i+1, out.Content, out.IsError, err)
+			}
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "there")); err != nil || !strings.Contains(string(got), "filled by a program") {
+		t.Errorf("the moved file holds %q, %v", got, err)
 	}
 }
 

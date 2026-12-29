@@ -690,8 +690,12 @@ func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool,
 		}
 	}
 	if !info.Mode().IsRegular() {
+		what := "%s is not a regular file"
+		if info.IsDir() {
+			what = "%s is a folder, and this takes files only"
+		}
 		return nil, 0, false, &CallOutput{
-			Content: fmt.Sprintf("%s is not a regular file", relPath),
+			Content: fmt.Sprintf(what, relPath),
 			IsError: true,
 		}
 	}

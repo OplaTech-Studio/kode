@@ -15,8 +15,8 @@ const closedRootKey = "\x00root"
 
 // closedRootNote comes with the first command and with each that failed for this reason.
 // A model that did not know wrote a program of 700 lines twice.
-const closedRootNote = "[On this system the programs that you run cannot create anything directly in the root of the project, only below the directories that are there; " +
-	"\"mkdir -p\" and \">\" can at the start of a command. Make what else has to be there with write_file first, such as node_modules/.keep or an empty go.sum.]"
+const closedRootNote = "[On this system the programs that you run cannot create or remove anything directly in the root of the project, only below the directories that are there; " +
+	"\"mkdir -p\" and \">\" can at the start of a command. Make what else has to be there with write_file first, such as node_modules/.keep or an empty go.sum, and take files away with delete_file or move_file; an empty folder stays.]"
 
 // firstTime reports whether the agent of ctx has not been told yet what key stands for.
 func firstTime(ctx context.Context, key string) bool {
