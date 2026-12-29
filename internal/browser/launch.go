@@ -81,6 +81,8 @@ func browserChildEnv(tmpDir string) []string {
 	return out
 }
 
+var errChromeExited = errors.New("headless chrome exited during startup")
+
 // chromeExitDetail adds Chrome's last output to a startup failure caused by
 // Chrome exiting (a closed pipe), so a bad binary or flag is diagnosable.
 func chromeExitDetail(proc *procgroup.Background, cause error) error {
@@ -94,7 +96,7 @@ func chromeExitDetail(proc *procgroup.Background, cause error) error {
 	}
 	tail, _ := proc.Tail(512)
 	if detail := ui.ClipOneLine(string(tail), 200); detail != "" {
-		return fmt.Errorf("headless chrome exited during startup: %s: %w", detail, cause)
+		return fmt.Errorf("%w: %s: %w", errChromeExited, detail, cause)
 	}
-	return fmt.Errorf("headless chrome exited during startup: %w", cause)
+	return fmt.Errorf("%w: %w", errChromeExited, cause)
 }

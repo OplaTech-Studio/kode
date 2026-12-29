@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -231,6 +232,14 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
 	// Clean up any stale exited handle before starting a fresh instance.
 	_ = m.shutdownBrowser(false)
 
+	cdp, t, err := m.start(ctx)
+	if errors.Is(err, errChromeExited) && ctx.Err() == nil {
+		cdp, t, err = m.start(ctx) // on a busy machine it ends by itself now and then
+	}
+	return cdp, t, err
+}
+
+func (m *Manager) start(ctx context.Context) (*cdpClient, *tab, error) {
 	locateFn := m.opts.LocateBinary
 	if locateFn == nil {
 		locateFn = func() (string, error) {

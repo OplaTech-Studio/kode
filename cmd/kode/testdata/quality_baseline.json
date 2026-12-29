@@ -197,7 +197,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:TestRedTeamBrowserCDPOnlyOverInheritedPipe",
-      "value": 64,
+      "value": 59,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

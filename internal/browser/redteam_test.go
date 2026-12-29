@@ -114,7 +114,13 @@ func (h *browserHarness) liveProcs() int {
 // in place of Chrome, so the manager starts, signals and reaps a real process
 // group without needing a browser installed.
 func startChromeStandIn(ctx context.Context, spec procgroup.Spec, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+	var pipes []*os.File // they close when it ends, as those of Chrome do
+	if _, err := os.Stat(filepath.Join(spec.Dir, "ends")); err == nil {
+		pipes = spec.ExtraFiles
+	}
 	return procgroup.StartBackground(ctx, procgroup.Spec{
+		ExtraFiles: pipes,
+
 		Path: os.Args[0],
 		Args: []string{"-test.run=^TestBrowserChromeStandInProcess$"},
 		Dir:  spec.Dir,
@@ -123,14 +129,35 @@ func startChromeStandIn(ctx context.Context, spec procgroup.Spec, opts procgroup
 }
 
 // TestBrowserChromeStandInProcess is the stand-in Chrome process: it idles
-// until the manager kills its process group. It returns at once in a normal
-// test run.
+// until the manager kills its process group, or ends by itself when its
+// profile says so. It returns at once in a normal test run.
 func TestBrowserChromeStandInProcess(t *testing.T) {
 	if os.Getenv("KODE_BROWSER_CHROME_STAND_IN") != "1" {
 		return
 	}
+	if _, err := os.Stat("ends"); err == nil {
+		return
+	}
 	for {
 		time.Sleep(time.Hour)
+	}
+}
+
+func closePipes(spec procgroup.Spec) {
+	for _, f := range spec.ExtraFiles {
+		_ = f.Close()
+	}
+}
+
+// endsOnce plays a Chrome that ends right after its first start.
+func endsOnce(t *testing.T) func(procgroup.Spec) error {
+	started, cdpSrv := false, newFakeCDPServer(t)
+	return func(spec procgroup.Spec) error {
+		if started {
+			return cdpSrv.attach(t, spec.ExtraFiles)
+		}
+		started = true
+		return os.WriteFile(filepath.Join(spec.Dir, "ends"), nil, 0o600)
 	}
 }
 
@@ -955,11 +982,15 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 		}
 	})
 
+	t.Run("Chrome that ends by itself is started once more", func(t *testing.T) {
+		if out := openWith(newMgr(time.Minute, endsOnce(t))); out.IsError {
+			t.Fatalf("it was not started again: %+v", out)
+		}
+	})
+
 	t.Run("Chrome closing the pipe fails the launch and cleans up", func(t *testing.T) {
 		mgr := newMgr(time.Minute, func(spec procgroup.Spec) error {
-			for _, f := range spec.ExtraFiles {
-				_ = f.Close()
-			}
+			closePipes(spec)
 			return nil
 		})
 		start := time.Now()
@@ -976,11 +1007,7 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 
 	t.Run("Chrome that never answers hits the startup timeout", func(t *testing.T) {
 		mgr := newMgr(2*time.Second, func(spec procgroup.Spec) error {
-			t.Cleanup(func() {
-				for _, f := range spec.ExtraFiles {
-					_ = f.Close()
-				}
-			})
+			t.Cleanup(func() { closePipes(spec) })
 			return nil
 		})
 		start := time.Now()
