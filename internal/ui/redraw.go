@@ -78,20 +78,23 @@ func (s *editSession) redrawLocked(showMenu bool) {
 
 // aboveBoxLocked is the "?" list, with the box (two rules and an empty input
 // row) under the pet: when they do not fit the terminal the pet goes, then the
-// list is cut.
+// list ends with where the rest is.
 func (s *editSession) aboveBoxLocked(cols, width, termRows int) (keyLines, petRows []string) {
-	if s.showKeys && !s.done {
-		keyLines = strings.Split(FormatKeyList(s.editor.helpKeys(), width), "\n")
-	}
 	petRows = s.petRowsLocked(cols)
+	if !s.showKeys || s.done {
+		return nil, petRows
+	}
 	const box = 3
-	if len(keyLines) > 0 && termRows > 0 {
-		if len(petRows)+box+len(keyLines) > termRows {
-			petRows = nil
-		}
-		if box+len(keyLines) > termRows {
-			keyLines = keyLines[:max(1, termRows-box)]
-		}
+	most, rest := 0, "/help lists all"
+	if s.editor.view != nil || s.editor.agents.view == boardView {
+		rest = "a taller window shows them"
+	}
+	if termRows > 0 {
+		most = max(1, termRows-box)
+	}
+	keyLines = strings.Split(FormatKeyList(s.editor.helpKeys(), width, most, rest), "\n")
+	if termRows > 0 && len(petRows)+box+len(keyLines) > termRows {
+		petRows = nil
 	}
 	return keyLines, petRows
 }

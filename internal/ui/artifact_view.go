@@ -115,10 +115,7 @@ var ArtifactViewerKeys = []HelpKey{
 
 // FormatArtifactKeys lists the viewer's keys for /help.
 func FormatArtifactKeys(width int) string {
-	if width <= 0 {
-		width = 1 << 10
-	}
-	return FormatKeyList(ArtifactViewerKeys, width)
+	return FormatKeyList(ArtifactViewerKeys, width, 0, "")
 }
 
 // artifactUnit is a run of source lines the cursor rests on as one, and the

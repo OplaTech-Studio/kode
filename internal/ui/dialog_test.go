@@ -145,7 +145,7 @@ func TestHelpKeysMentionCtrlOForSubagentDetails(t *testing.T) {
 		"classic":    HelpKeys,
 		"fullscreen": append(append([]HelpKey(nil), HelpKeys...), FullscreenHelpKeys...),
 	} {
-		list := FormatKeyList(keys, 120)
+		list := FormatKeyList(keys, 120, 0, "")
 		if !strings.Contains(list, "ctrl+o") || !strings.Contains(list, "sub-agent details") {
 			t.Errorf("%s key list misses ctrl+o:\n%s", name, list)
 		}

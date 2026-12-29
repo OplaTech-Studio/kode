@@ -426,11 +426,11 @@ func TestCtrlTHelpShortcutAndModifiedKeyDecoding(t *testing.T) {
 	t.Parallel()
 
 	r := newFullscreenRig(t, 100, 30)
-	fsHelp := FormatKeyList(r.ed.helpKeys(), 99)
+	fsHelp := FormatKeyList(r.ed.helpKeys(), 99, 0, "")
 	if !strings.Contains(fsHelp, "ctrl+t") {
 		t.Errorf("fullscreen ? help missing ctrl+t:\n%s", fsHelp)
 	}
-	classicHelp := FormatKeyList(HelpKeys, 99)
+	classicHelp := FormatKeyList(HelpKeys, 99, 0, "")
 	if !strings.Contains(classicHelp, "ctrl+t") {
 		t.Errorf("classic ? help missing ctrl+t:\n%s", classicHelp)
 	}

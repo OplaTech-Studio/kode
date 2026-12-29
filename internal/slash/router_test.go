@@ -876,9 +876,10 @@ func TestSlashHelpWrapsDescriptionsToTheTerminal(t *testing.T) {
 	}
 	wrapped := 0
 	for _, ln := range lines[1:] {
-		// Command rows, the keys heading and key rows start at the left;
-		// only continuation lines must sit in the description column.
-		if strings.HasPrefix(ln, "  /") || ln == "" || ln == "keys:" || (len(ln) > 2 && ln[2] != ' ') {
+		// Command rows, the keys heading and key rows start at the left, the rest
+		// of long arguments a little in; only continuation lines must sit in the
+		// description column.
+		if strings.HasPrefix(ln, "  /") || ln == "" || ln == "keys:" || (len(ln) > 2 && ln[2] != ' ') || (strings.HasPrefix(ln, "    ") && ln[4] != ' ') {
 			continue
 		}
 		wrapped++
@@ -894,6 +895,9 @@ func TestSlashHelpWrapsDescriptionsToTheTerminal(t *testing.T) {
 		if len([]rune(ln)) > 60-5 {
 			t.Errorf("line longer than 55 columns: %q", ln)
 		}
+	}
+	if args := "/mcp [tools|reconnect|enable|disable|trust|untrust|login|logout]"; !strings.Contains(strings.Join(strings.Fields(res.Output), ""), strings.ReplaceAll(args, " ", "")) {
+		t.Errorf("/help does not tell all that %q takes:\n%s", args, res.Output)
 	}
 	if !strings.Contains(res.Output, "\n  /rewind [turn]") {
 		t.Errorf("/help rows changed shape:\n%s", res.Output)

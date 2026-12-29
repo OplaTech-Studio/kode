@@ -264,14 +264,14 @@ func TestFullscreenHelpKeys(t *testing.T) {
 	t.Parallel()
 
 	r := newFullscreenRig(t, 100, 30)
-	list := FormatKeyList(r.ed.helpKeys(), 99)
+	list := FormatKeyList(r.ed.helpKeys(), 99, 0, "")
 	if strings.Count(list, "ctrl+l") != 1 || !strings.Contains(list, "redraw the screen") {
 		t.Errorf("ctrl+l row in fullscreen:\n%s", list)
 	}
 	if !strings.Contains(list, "fn+drag in Terminal.app") || !strings.Contains(list, "ctrl+home / ctrl+end") {
 		t.Errorf("fullscreen keys:\n%s", list)
 	}
-	if strings.Contains(FormatKeyList(HelpKeys, 99), "redraw") {
+	if strings.Contains(FormatKeyList(HelpKeys, 99, 0, ""), "redraw") {
 		t.Error("classic list says redraw")
 	}
 }

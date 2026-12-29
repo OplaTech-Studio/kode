@@ -574,28 +574,38 @@ func TestEditorSlashMenuMarksProjectSkillsInTheNameColumn(t *testing.T) {
 	}
 }
 
-// At 80 columns no key loses the end of a word, and "…" sends to /help.
-func TestTheKeyListEndsWhereASentenceDoes(t *testing.T) {
+// Whoever presses "?" reads all that a key does, at any width.
+func TestTheKeyListCutsNothing(t *testing.T) {
 	t.Parallel()
-	rows := strings.Split(ui.FormatKeyList(slices.Concat(ui.HelpKeys, ui.FullscreenHelpKeys), 80), "\n")
-	for _, want := range []string{
-		"  esc                      close the command menu, leave bash mode…",
-		"  shift+tab                cycle mode: default, accept edits, auto, plan…",
-		"  @                        mention files and directories…",
-		"  ctrl+l                   redraw the screen",
-	} {
-		if !slices.Contains(rows, want) {
-			t.Errorf("no row %q in\n%s", want, strings.Join(rows, "\n"))
+	keys := slices.Concat(ui.HelpKeys, ui.FullscreenHelpKeys)
+	for _, width := range []int{29, 39, 59, 79, 95} {
+		list := ui.FormatKeyList(keys, width, 0, "")
+		words := strings.Join(strings.Fields(list), " ")
+		for _, k := range ui.FullscreenHelpKeys {
+			if !strings.Contains(words, k.Does) || !strings.Contains(words, k.Keys) {
+				t.Errorf("%d columns: %q is not whole in\n%s", width, k.Does, list)
+			}
+		}
+		for row := range strings.SplitSeq(list, "\n") {
+			if uniseg.StringWidth(row) > width {
+				t.Errorf("%d columns: the row %q is wider", width, row)
+			}
 		}
 	}
-	for text, want := range map[string]string{
-		"commit the current changes, with a message":   "commit the current changes…",
-		"one two three four five six seven eight nine": "one two three four five six…",
-		"mộtchữrấtdàikhôngcócáchnàongắtrađượcởđâucả":   "mộtchữrấtdàikhôngcócáchnàong…",
-		"fits": "fits",
+}
+
+// A list that is longer than its place says so, and ends between two keys.
+func TestALongKeyListSaysWhereTheRestIs(t *testing.T) {
+	t.Parallel()
+	keys := []ui.HelpKey{{Keys: "a", Does: "one"}, {Keys: "b", Does: "two words that take two rows of it"}, {Keys: "c", Does: "three"}, {Keys: "d", Does: "four"}}
+	for most, want := range map[int]string{
+		5: "  a  one\n  b  two words that take two rows\n     of it\n  c  three\n  d  four",
+		4: "  a  one\n  b  two words that take two rows\n     of it\n  … 2 more · /help lists all",
+		3: "  a  one\n  … 3 more · /help lists all",
+		1: "  … 4 more · /help lists all",
 	} {
-		if got := ui.FormatKeyList([]ui.HelpKey{{Keys: "x", Does: text}}, 34); got != "  x  "+want {
-			t.Errorf("%q became %q, want %q", text, got, want)
+		if got := ui.FormatKeyList(keys, 34, most, "/help lists all"); got != want {
+			t.Errorf("in %d rows:\n%s\nwant\n%s", most, got, want)
 		}
 	}
 }
@@ -633,8 +643,8 @@ func TestFormatHelpAlignsByDisplayWidth(t *testing.T) {
 	if descCol != 2+30 {
 		t.Errorf("description column = %d, want the capped name column at 32:\n%s", descCol, got)
 	}
-	if !strings.Contains(got, "/tóm-tắt (project) [file]") || !strings.Contains(got, "…") {
-		t.Errorf("project marker or name ellipsis missing:\n%s", got)
+	if !strings.Contains(got, "/tóm-tắt (project) [file]") || !strings.Contains(got, "  /an-extremely-long-skill-name-that-goes-on\n") {
+		t.Errorf("project marker missing or a name cut:\n%s", got)
 	}
 	if len(lines) <= len(items) {
 		t.Fatalf("long description did not wrap:\n%s", got)

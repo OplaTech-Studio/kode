@@ -106,6 +106,7 @@ const (
 	memoryGraphDebounce = 150 * time.Millisecond
 	memoryGraphLoading  = 150 * time.Millisecond
 	memoryGraphFactRows = 3
+	minGraphRows        = 3 // of the picture, or there is none
 	maxGraphSearchRunes = 120
 	timelineSteps       = 40
 	timelineBigSteps    = 8
@@ -753,8 +754,8 @@ func (v *memoryGraphView) render() []string {
 	gh := v.graphHeight()
 	v.frame, v.frameTop = nil, 1
 	switch {
-	case gh < 3:
-		v.rows = append(v.rows[:0], v.st.Dim(ellipsize("  the terminal is too small for the memory graph · q to close", v.frameWidth())))
+	case gh < minGraphRows:
+		v.rows = append(v.rows[:0], v.st.Dim("  "+refitHint(v.frameWidth()-2, "the terminal is too small for the memory graph · q to close")))
 		return v.rows
 	case !v.loaded:
 		v.rows = v.centered(gh, []string{v.st.Dim("loading…")})
@@ -840,12 +841,11 @@ func (v *memoryGraphView) buildChrome() {
 	}
 	hint := "? keys · q close"
 	left := " " + v.st.Bold("Memory graph") + v.st.Dim(" · ") + name
-	gap := w - visibleWidth(left) - uniseg.StringWidth(hint)
-	if gap >= 2 {
-		v.title = left + strings.Repeat(" ", gap) + v.st.Dim(hint)
-	} else {
-		v.title = clipStyled(left, w)
+	if visibleWidth(left)+2+uniseg.StringWidth(hint) > w {
+		hint = "q close" // the title gives way to it
+		left = clipStyled(left, max(1, w-2-len(hint)))
 	}
+	v.title = clipStyled(left+strings.Repeat(" ", max(2, w-visibleWidth(left)-uniseg.StringWidth(hint)))+v.st.Dim(hint), w)
 
 	v.chrome = v.chrome[:0]
 	v.chrome = append(v.chrome, RenderLegend(v.st, w, memoryGraphGroups))
@@ -856,9 +856,12 @@ func (v *memoryGraphView) buildChrome() {
 	info := len(v.chrome)
 	switch {
 	case v.searching:
-		v.chrome = append(v.chrome, clipStyled("  "+v.st.Accent("/ ")+TermSafe(string(v.typed))+v.st.Accent("▏")+v.st.Dim("  enter to search · esc to cancel"), w))
+		typed := "  " + v.st.Accent("/ ") + TermSafe(string(v.typed)) + v.st.Accent("▏")
+		hint := fitHint(max(len("esc to cancel"), w-visibleWidth(typed)-2), "", "enter to search", "esc to cancel")
+		v.chrome = append(v.chrome, clipStyled(typed, max(1, w-2-uniseg.StringWidth(hint)))+v.st.Dim("  "+hint))
 	case v.help:
-		for ln := range strings.SplitSeq(FormatKeyList(MemoryGraphKeys, w), "\n") {
+		most := max(1, v.h-1-minGraphRows-len(v.chrome))
+		for ln := range strings.SplitSeq(FormatKeyList(MemoryGraphKeys, w, most, "/help graph lists all"), "\n") {
 			v.chrome = append(v.chrome, ln)
 		}
 	default:
@@ -1062,10 +1065,7 @@ func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q
 
 // FormatMemoryGraphKeys lists the memory graph's keys for /help.
 func FormatMemoryGraphKeys(width int) string {
-	if width <= 0 {
-		width = 1 << 10
-	}
-	return FormatKeyList(MemoryGraphKeys, width)
+	return FormatKeyList(MemoryGraphKeys, width, 0, "")
 }
 
 // runMemoryGraph runs the interactive view until it is closed. It owns the
