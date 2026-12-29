@@ -676,7 +676,7 @@ func (r *repl) showTurnError(ctx context.Context, err, waitedOut error) {
 		if waitedOut != nil {
 			r.renderer.ErrorWithHint(waitedOut.Error(), modelErrorHint(waitedOut))
 		}
-		r.renderer.Interrupted()
+		r.renderer.Interrupted(r.editor.Queued(func(string) bool { return true }))
 		return
 	}
 	r.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))

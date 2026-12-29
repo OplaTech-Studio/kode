@@ -269,7 +269,7 @@ func (l *promptLoop) dispatch(ctx context.Context, router *slash.Router, line st
 // was its run. A mistake in what the user typed in between does not stop it.
 func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
-		l.renderer.Interrupted()
+		l.renderer.Interrupted(false)
 	} else {
 		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
 	}

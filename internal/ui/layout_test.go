@@ -147,7 +147,7 @@ func TestErrorIsABlockWithOneBlankLineAroundIt(t *testing.T) {
 	r.Error("open config: permission denied while reading the project settings file")
 	r.Error("second failure")
 	r.Info("next")
-	r.Interrupted()
+	r.Interrupted(false)
 	want := "⏺ Read(a.go)\n" +
 		"\n" +
 		"  ✗ open config: permission denied\n" +

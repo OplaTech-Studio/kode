@@ -599,10 +599,15 @@ func (r *Renderer) ErrorWithHint(msg, hint string) {
 }
 
 // Interrupted ends a turn Ctrl+C stopped with a dim "interrupted" notice,
-// spaced like Error: the caller prints no blank line of its own.
-func (r *Renderer) Interrupted() {
+// spaced like Error: the caller prints no blank line of its own. next is set when a
+// message of the user waits, which goes now.
+func (r *Renderer) Interrupted(next bool) {
 	r.rows.separate()
-	r.Info("interrupted · type what kode should do instead")
+	then := "type what kode should do instead"
+	if next {
+		then = "the message that waited goes now"
+	}
+	r.Info("interrupted · " + then)
 	r.rows.writeBlank()
 }
 

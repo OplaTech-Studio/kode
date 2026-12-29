@@ -33,7 +33,10 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 	}
 	if s.background && s.editor.onInterrupt != nil {
 		// Who stops the turn stays, also when Ctrl+D came before.
-		s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
+		if slices.ContainsFunc(s.editor.queue, queuedLine.ends) {
+			s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
+			s.editor.pendingNotice = "kode stays open, as you stopped the turn"
+		}
 		s.redrawLocked(true)
 		s.editor.onInterrupt()
 		return false, "", nil

@@ -193,6 +193,21 @@ func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
 	}
 }
 
+// Who asked kode to end and then stops the turn stays, and reads why.
+func TestStoppingTheTurnAfterCtrlDSaysThatKodeStays(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 16)
+	r.ed.mu.Lock()
+	r.ed.onInterrupt = func() { /* the turn ends with the test */ }
+	r.ed.mu.Unlock()
+	r.typeKeys(t, "\x04")
+	r.waitScreen(t, "that kode ends", shows("kode ends after this turn"))
+	r.typeKeys(t, "\x1b")
+	r.waitScreen(t, "that it does not", func(rows []string) bool { return !shows("kode ends after this turn")(rows) })
+	r.readLine()
+	r.waitScreen(t, "why", shows("kode stays open, as you stopped the turn"))
+}
+
 func TestCtrlDDuringATurnSaysThatKodeEnds(t *testing.T) {
 	t.Parallel()
 

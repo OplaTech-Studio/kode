@@ -44,7 +44,7 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 	limited := &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: `{"error":{"message":"Rate limit reached for requests"}}`}
 	for _, answered := range []bool{false, true} {
 		var out bytes.Buffer
-		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true))}
+		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true)), editor: ui.NewEditor(ui.EditorOptions{})}
 		r.activity = ui.NewActivity(r.renderer, false, nil)
 		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
 		retryNotice(r.activity, streams)(llm.Retry{Attempt: 2, Most: 10, Err: limited})
