@@ -84,6 +84,7 @@ func TestTheLeftKeyStaysInACommentOnAPlan(t *testing.T) {
 	src := newFakeArtifact("plan", samplePlan)
 	done := startView(t, r.p, r.ctx, src, true)
 	r.waitScreen(t, "the viewer", shows("← leaves it open"))
+	r.settle(t) // a key from before it reads any would be of a message
 	r.typeKeys(t, "cac"+leftKey+"b\r")
 	r.waitScreen(t, "the comment", shows("comment saved"))
 	if got := src.snapshot(); len(got) != 1 || got[0].Body != "abc" || len(left) != 0 {

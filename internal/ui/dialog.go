@@ -509,11 +509,12 @@ func (s *dialogSession) picked(pick int) (dialogAnswer, bool) {
 	return dialogAnswer{}, false
 }
 
-// dialogShownLocked runs once a dialog's first frame is drawn: the frame is
-// painted, then keys typed before it are dropped, so none can answer it.
+// dialogShownLocked runs once the first frame of what the user has opened is drawn: keys
+// typed before it are dropped, and then it is painted. Every key that comes once it can be
+// seen is for it.
 func (e *Editor) dialogShownLocked() {
-	e.screen.paintNow()
 	_ = e.discardTypeaheadLocked()
+	e.screen.paintNow()
 }
 
 // viewKey is what keyOption returns for v when part of the body is hidden.
