@@ -118,6 +118,17 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 
 func TestTheJudgeAndTheSandbox(t *testing.T) {
 	t.Parallel()
+	off, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: t.TempDir(), HomeKodeDir: t.TempDir(), SandboxAvailable: true, SandboxOff: true, Shell: "zsh",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"kubectl get pods", "make", "npm test > out.txt", "FOO=1 make", "for f in *; do wc $f; done", "python3 x.py &"} {
+		if plan := off.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || needsPerson(plan.Reason) {
+			t.Errorf("with the sandbox off, %s: %v (%s), which the judge may not decide", cmd, plan.Decision, plan.Reason)
+		}
+	}
 	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", "")
 	inst, err := newApp(cliOptions{CWD: repo, HomeDir: home, PermissionMode: "auto"})
 	if err != nil {

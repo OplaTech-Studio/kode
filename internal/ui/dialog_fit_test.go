@@ -15,7 +15,7 @@ func TestADialogKeepsItsTitleAndAnswersInAShortWindow(t *testing.T) {
 		body: func(width int) []string {
 			return commandRows("python3 train.py --epochs 10 --rate 0.01\nls", width, styles)
 		},
-		notes:    []string{`Asking because: "python3" may change something, and no rule allows it yet`},
+		notes:    []string{`Asking because: "python3" may change something, and it is not allowed yet`},
 		question: "Do you want to proceed?",
 		options: []dialogOption{
 			{label: "Yes", choice: ChoiceYes},
@@ -44,7 +44,7 @@ func TestATightDialogShowsWhatAPermissionCovers(t *testing.T) {
 	d := &approvalDialog{
 		title:    "Bash command",
 		body:     func(width int) []string { return commandRows("ls -la && sleep 2", width, styles) },
-		notes:    []string{`Asking because: "sleep" may change something, and no rule allows it yet`},
+		notes:    []string{`Asking because: "sleep" may change something, and it is not allowed yet`},
 		question: "Do you want to proceed?",
 		options: []dialogOption{
 			{label: "Yes", choice: ChoiceYes},
@@ -68,7 +68,7 @@ func TestATightDialogShowsWhatAPermissionCovers(t *testing.T) {
 			continue // the reasons take more than one page there
 		}
 		if whole, last := show(size[0], size[1], &dialogState{viewed: true, from: next}); last != 0 ||
-			!strings.Contains(whole, "no rule allows it yet") || !strings.Contains(whole, "`sleep` commands in this project") || !strings.Contains(whole, "(v to go back)") {
+			!strings.Contains(whole, "it is not allowed yet") || !strings.Contains(whole, "`sleep` commands in this project") || !strings.Contains(whole, "(v to go back)") {
 			t.Errorf("%v after v: %s", size, whole)
 		}
 	}

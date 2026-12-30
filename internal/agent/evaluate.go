@@ -334,9 +334,10 @@ func unknownBefore(args []*syntax.Word) string {
 	return "kode cannot know beforehand what the shell makes of " + textutil.TruncateUTF8(word.String(), 60)
 }
 
-// notUnasked is why a command asks that no rule and no list allows.
+// notUnasked is why a command asks that no rule and no list allows. It names no rule, as
+// auto mode leaves what a rule says to the user.
 func notUnasked(name string) string {
-	return fmt.Sprintf("%q may change something, and no rule allows it yet", name)
+	return fmt.Sprintf("%q may change something, and it is not allowed yet", name)
 }
 
 // judge applies deny-free policy to one argv: wrappers, interpreters,
