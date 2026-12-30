@@ -37,6 +37,9 @@ type approvalDialog struct {
 	question string
 	options  []dialogOption
 	start    int // the option that the cursor is on at first
+	// whole has every answer but the refusal show the next page until the end of the body
+	// has been on the screen.
+	whole bool
 	// yesNo has y and n answer at once. It is for a question that the user has just
 	// asked for; elsewhere such a letter begins a message, or takes enter.
 	yesNo bool
@@ -50,6 +53,7 @@ type dialogState struct {
 	cursor  int
 	from    int  // the first row of the body that shows
 	viewed  bool // v was pressed: the rows of the body are what matters now
+	ended   bool // the end of the body has been on the screen
 	typing  bool // the feedback input is open
 	note    textField
 	full    bool     // the end of what was typed or pasted last did not fit in it
@@ -344,7 +348,14 @@ func (s *dialogSession) draw() {
 	s.st.message = s.e.messageRows(max(cols, dialogMinCols)-dialogSides, s, s.e.styles)
 	var lines []string
 	lines, s.hidden, s.next = s.d.lines(s.e.styles, cols, rows, s.st)
+	s.st.ended = s.st.ended || s.hidden == 0 || s.st.viewed && s.next == 0
 	s.f.draw(lines, cols)
+}
+
+// turnPage shows the next rows of the body. After a page that held all of it comes the
+// dialog as it was at first.
+func (s *dialogSession) turnPage() {
+	s.st.from, s.st.viewed = s.next, s.next > 0 || s.st.from > 0 || !s.st.viewed
 }
 
 // loop reads keys until one answers the dialog; every way it ends erases the
@@ -460,8 +471,7 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 	for i, r := range ev.text {
 		pick := s.d.keyOption(r, s.hidden > 0)
 		if pick == viewKey {
-			// After a page that held all of it comes the dialog as it was at first.
-			s.st.from, s.st.viewed = s.next, s.next > 0 || s.st.from > 0 || !s.st.viewed
+			s.turnPage()
 			continue
 		}
 		if pick < 0 {
@@ -470,7 +480,9 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 		if answer, done := s.picked(pick); done {
 			return answer, true
 		}
-		s.st.note.set(ev.text[i+utf8.RuneLen(r):])
+		if s.st.typing {
+			s.st.note.set(ev.text[i+utf8.RuneLen(r):])
+		}
 		break
 	}
 	return dialogAnswer{}, false
@@ -501,6 +513,11 @@ func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
 // picked moves the cursor to option pick and answers with it, unless it is the
 // feedback option, which opens the note instead.
 func (s *dialogSession) picked(pick int) (dialogAnswer, bool) {
+	if s.d.whole && !s.st.ended && pick != s.d.noOption() {
+		s.st.cursor = s.d.start
+		s.turnPage()
+		return dialogAnswer{}, false
+	}
 	s.st.cursor = pick
 	if !s.d.options[pick].feedback {
 		return dialogAnswer{choice: s.d.options[pick].choice}, true

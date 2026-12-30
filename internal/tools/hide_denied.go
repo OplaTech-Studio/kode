@@ -60,7 +60,7 @@ func (s *sharedFSState) projectHookPolicy(ctx context.Context) *sandbox.Policy {
 // hideDenied returns what the sandbox has to hide from the command of plan. asks
 // is set when kode cannot tell that and a person has to decide.
 func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command string, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
-	if !plan.HideDenied || !t.state.contained() {
+	if !plan.HideDenied || !t.state.contained(ac.Authorizer) {
 		return nil, false, nil
 	}
 	places, err := t.state.denied.find(ctx, ac.Authorizer)

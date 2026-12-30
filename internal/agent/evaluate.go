@@ -17,11 +17,14 @@ import (
 // evaluation is one EvaluateShell call: a snapshot of the policy plus a path
 // checker.
 type evaluation struct {
-	mode  Mode
-	deny  [][]string
-	ask   [][]string
-	allow [][]string
-	paths *pathChecker
+	// unheld says that the user has turned the sandbox off, elsewhere that an earlier part of the
+	// command went to another directory, and strayGit that the worktree is no repository.
+	unheld, elsewhere, strayGit bool
+	mode                        Mode
+	deny                        [][]string
+	ask                         [][]string
+	allow                       [][]string
+	paths                       *pathChecker
 
 	denyPaths  []string
 	forbids    bool                     // the bounds of the agent forbid paths
@@ -131,6 +134,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 		return cmp.Or(reader.forbidden(p), reader.readDenial(p, e.denyPaths, e.deny))
 	}
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
+	e.unheld, e.strayGit = a.sandboxOff, a.sandboxOff && !a.hasRepo()
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	if e.paths != nil {
@@ -389,12 +393,16 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	// territory (inside the worktree, outside .git and ~/.kode) so later
 	// leaves cannot escape through it. Bare cd, cd - and cd ~ still ask.
 	if cmd == "cd" && e.cdOK(inner) {
+		e.elsewhere = true
 		return leafVerdict{allow: true, usedPaths: true}
 	}
 	if matchesAllowRule(inner, e.allow) {
 		return leafVerdict{allow: true, direct: direct, mutates: mutatesPaths(cmd, inner)}
 	}
 	if n, ok := e.readOnlyOK(cmd, inner); ok {
+		if why := e.unheldRisk(cmd, inner[1:]); why != "" {
+			return unsafeVerdict(why)
+		}
 		if shellOwn[cmd] {
 			direct = nil
 		}

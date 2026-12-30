@@ -283,6 +283,25 @@ func TestApprovalDialogKeys(t *testing.T) {
 	})
 }
 
+// A yes to run outside the sandbox counts only once the end of the command has been on the
+// screen: until then it shows the next lines. A no counts at once.
+func TestACommandOutsideTheSandboxIsReadToItsEnd(t *testing.T) {
+	t.Parallel()
+	req := ui.ShellPrompt{Command: strings.Repeat("echo step\n", 14) + "echo LAST", Outside: true, PersistPrefixes: []string{"x"}, CanPersistPrefix: true}
+	for keys, want := range map[string]ui.Choice{"\r": ui.ChoiceNo, "1": ui.ChoiceNo, "2": ui.ChoiceNo, "\r\r": ui.ChoiceYes, "v\r": ui.ChoiceYes, "3\r": ui.ChoiceNo} {
+		p, out := answered(keys, 80)
+		res, err := p.ApproveShell(context.Background(), req)
+		if err != nil || res.Choice != want || strings.Contains(out.String(), "LAST") != (keys != "3\r") {
+			t.Errorf("%q = %+v, %v, and the end was on the screen: %v", keys, res, err, strings.Contains(out.String(), "LAST"))
+		}
+	}
+	req.Command = "kubectl get pods"
+	p, out := answered("\r", 80)
+	if res, err := p.ApproveShell(context.Background(), req); err != nil || !res.Approved || !res.ByPerson || !strings.Contains(out.String(), "Bash command outside the sandbox") {
+		t.Errorf("a short one: %+v, %v\n%s", res, err, out)
+	}
+}
+
 func TestApproveShellDontAskAgainScope(t *testing.T) {
 	t.Parallel()
 

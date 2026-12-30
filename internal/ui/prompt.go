@@ -551,6 +551,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 			return commandRows(req.Command, w, p.styles)
 		}),
 		maxBody:  maxCommandRows,
+		whole:    req.Outside,
 		notes:    askingBecause(req.Reason),
 		question: "Do you want to proceed?",
 		options:  append(options, refuseOption),

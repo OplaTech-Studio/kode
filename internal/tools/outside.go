@@ -29,16 +29,17 @@ const (
 	keysNote = "[The sandbox hides this place from your commands, as keys and settings of other programs are kept there. If the command needs it, " + runItOutside + "]"
 )
 
-// contained reports whether the commands of this session run in the sandbox.
-func (s *sharedFSState) contained() bool {
-	return s.sandboxStatus.Available && !s.cfg.Permissions.SandboxOff()
+// contained reports whether the commands of the agent that auth is for run in the sandbox.
+func (s *sharedFSState) contained(auth *agent.Authorizer) bool {
+	return s.sandboxStatus.Available && (!s.cfg.Permissions.SandboxOff() || auth.StaysInside())
 }
 
 // usersEnv is the environment of a command that runs outside the sandbox: that of one the
 // user types themselves, but without the places in PATH where commands of the agent can
-// write. It could have put a kubectl of its own there.
+// write. It could have put a kubectl of its own there. $TMPDIR stays the one that the agent
+// knows, as a command inside the sandbox may have left there what this one needs.
 func (s *sharedFSState) usersEnv() []string {
-	env := config.UserShellEnv(s.cfg)
+	env := withChildTmpDir(config.UserShellEnv(s.cfg), s.ws.SandboxTmpDir)
 	dirs := slices.DeleteFunc(filepath.SplitList(sandbox.EnvValue(env, "PATH")), func(dir string) bool {
 		return !filepath.IsAbs(dir) || s.agentWrites(dir)
 	})
@@ -62,7 +63,7 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	q = shellQuestion{command: args.Command, background: args.RunInBackground, outside: t.goesOutside(ctx, call)}
 	if q.outside {
 		var agreed bool
-		*plan = agent.ShellPlan{Decision: agent.DecisionAsk, Reason: t.outsideReason(*plan)}
+		*plan = agent.ShellPlan{Decision: agent.DecisionAsk, Reason: t.outsideReason(args.Command, *plan)}
 		if q.kinds, agreed = auth.Outside(args.Command); agreed && !t.state.ownSettings() {
 			plan.Decision = agent.DecisionAllow
 		}
@@ -102,10 +103,13 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 
 // outsideReason is why a command asks that is to run outside the sandbox: what that means,
 // and what the policy says of the command itself.
-func (t *shellTool) outsideReason(plan agent.ShellPlan) string {
+func (t *shellTool) outsideReason(command string, plan agent.ShellPlan) string {
 	reason := outsideReason
 	if len(t.state.cfg.Permissions.DenyPaths) > 0 {
 		reason += outsideReadsAlso
+	}
+	if namesGit.MatchString(command) {
+		reason += "; git also runs the hooks of this repository"
 	}
 	if plan.Decision == agent.DecisionAsk && plan.Reason != "" {
 		reason += "; " + plan.Reason
@@ -113,24 +117,44 @@ func (t *shellTool) outsideReason(plan agent.ShellPlan) string {
 	return reason
 }
 
-// settingsVariable matches variables that tell a program where its settings and keys are.
-var settingsVariable = regexp.MustCompile(`(?i)^(?:HOME|KUBE.*|HELM_.*|DOCKER_.*|XDG_.*|.*CONFIG.*|.*CREDENTIALS.*)$`)
+// settingsVariable matches variables that say where the clients that a person can agree to for
+// the session, and the git that they run, have their settings. usualSettings is where those
+// are without one, from the home of the user.
+var (
+	settingsVariable = regexp.MustCompile(`^(?:HOME|KUBECONFIG|KUBERC|DOCKER_CONFIG|DOCKER_CERT_PATH|GH_CONFIG_DIR|` +
+		`HELM_(?:CONFIG_HOME|DATA_HOME|CACHE_HOME|PLUGINS|REPOSITORY_CONFIG|REGISTRY_CONFIG)|` +
+		`XDG_(?:CONFIG|DATA|CACHE)_HOME|GIT_(?:DIR|CONFIG_GLOBAL|CONFIG_SYSTEM|EXEC_PATH))$`)
+	usualSettings = []string{
+		".kube/config", ".kube/kuberc", ".docker/config.json", ".config/gh/config.yml", ".config/gh/hosts.yml", ".gitconfig", ".config/git/config",
+	}
+)
 
-// ownSettings reports whether the environment has a program look for its settings where
-// commands of the agent can write. They could name a program to run, so no kind of command
-// is agreed to then.
+// ownSettings reports whether such a client would find its settings where commands of the
+// agent can write. They could name a program to run, so no kind of command is agreed to then.
 func (s *sharedFSState) ownSettings() bool {
-	return slices.ContainsFunc(config.UserShellEnv(s.cfg), func(kv string) bool {
-		name, value, _ := strings.Cut(kv, "=")
-		return settingsVariable.MatchString(name) && slices.ContainsFunc(filepath.SplitList(value), func(p string) bool {
-			return p != "" && (s.agentWrites(p) || !filepath.IsAbs(p) && strings.Contains(p, "/"))
-		})
+	var places []string
+	for _, kv := range config.UserShellEnv(s.cfg) {
+		if name, value, _ := strings.Cut(kv, "="); settingsVariable.MatchString(name) {
+			places = append(places, filepath.SplitList(value)...)
+		}
+	}
+	for _, p := range usualSettings {
+		places = append(places, filepath.Join(s.ws.UserHomeDir, p))
+	}
+	return slices.ContainsFunc(places, func(p string) bool {
+		if p == "" {
+			return false
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && filepath.IsAbs(p) {
+			p = real
+		}
+		return !filepath.IsAbs(p) || s.agentWrites(p)
 	})
 }
 
 // agentWrites reports whether p lies where commands in the sandbox can write.
 func (s *sharedFSState) agentWrites(p string) bool {
-	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectStateDir}, s.ws.AddedDirs...)
+	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectRoot, s.ws.ProjectStateDir}, s.ws.AddedDirs...)
 	return slices.ContainsFunc(own, func(dir string) bool { return holds(dir, p) })
 }
 
@@ -139,13 +163,13 @@ func (s *sharedFSState) agentWrites(p string) bool {
 // their yes. What a person has read and agreed to has to work.
 func (t *shellTool) goesOutside(ctx context.Context, call *shellCall) bool {
 	switch auth := call.ac.Authorizer; {
-	case !t.state.contained():
+	case !t.state.contained(auth) || auth.StaysInside():
 		return false
 	case call.args.Outside:
 		return true
 	case call.plan.Decision != agent.DecisionAsk || auth.Mode() == agent.ModeAuto || !ui.CanAsk(ctx, t.state.approver):
 		return false
-	case alwaysSignsIn.MatchString(call.args.Command):
+	case agent.SignsIn(call.args.Command):
 		return true
 	default:
 		return agent.WritesOutside(call.plan.Reason) && t.state.folderFor(ctx, auth, call.args.Command, call.plan.Reason) == ""
@@ -154,7 +178,7 @@ func (t *shellTool) goesOutside(ctx context.Context, call *shellCall) bool {
 
 // word is the question about a command, and the folder that a yes opens to it.
 func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, plan agent.ShellPlan) (prompt ui.ShellPrompt, folder string) {
-	auto, sandboxed := ac.Authorizer.Mode() == agent.ModeAuto, t.state.contained()
+	auto, sandboxed := ac.Authorizer.Mode() == agent.ModeAuto, t.state.contained(ac.Authorizer)
 	reason := plan.Reason
 	if q.background && !auto && !strings.Contains(reason, backgroundReason) {
 		reason += "; " + backgroundReason
@@ -196,10 +220,6 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 	}
 	return prompt, folder
 }
-
-// alwaysSignsIn matches commands that do nothing without a sign-in or a service of the user,
-// which the sandbox hides.
-var alwaysSignsIn = regexp.MustCompile(`(?:^|[;|&(\n])\s*(?:gh|glab|ssh|scp|sftp|kubectl|helm|docker|aws|gcloud|az)\s|\bgit\b(?:[^|;&\n]|\\\n)*\spush\b`)
 
 // needsSignIn matches commands that use a sign-in of the user, which the sandbox hides
 // (DefaultPolicy), and signInFailure what they print without one: the exit code is that of

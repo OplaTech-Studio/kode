@@ -75,7 +75,7 @@ func TestOnlyThePersonLetsACommandOutOfTheSandbox(t *testing.T) {
 		if r.asked[0].CanPersistPrefix {
 			t.Errorf("%s: a yes for the session is offered for what the agent writes itself: %+v", mode, r.asked[0])
 		}
-		if !slices.Contains(r.specs[0].Env, "GH_TOKEN=of-the-user") || sandbox.EnvValue(r.specs[0].Env, "PATH") != bin {
+		if !slices.Contains(r.specs[0].Env, "GH_TOKEN=of-the-user") || sandbox.EnvValue(r.specs[0].Env, "PATH") != bin || sandbox.EnvValue(r.specs[0].Env, "TMPDIR") != env.ws.SandboxTmpDir {
 			t.Errorf("%s: it does not run as a command of the user, or finds programs of the agent: PATH=%s", mode, sandbox.EnvValue(r.specs[0].Env, "PATH"))
 		}
 		if _, ran, outside = r.run(t, map[string]any{"command": "go test ./..."}); !ran || outside {
@@ -116,9 +116,42 @@ func TestAYesForTheSessionOutsideTheSandbox(t *testing.T) {
 			t.Errorf("%s ran without a question", command)
 		}
 	}
-	t.Setenv("KUBECONFIG", filepath.Join(env.ws.WorktreeRoot, "kubeconfig"))
-	if _, ran, _ := r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran {
-		t.Error("it ran without a question with settings that the agent can write")
+	elsewhere := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.Symlink(filepath.Join(env.ws.WorktreeRoot, "planted"), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "planted"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, place := range []string{filepath.Join(env.ws.WorktreeRoot, "kubeconfig"), "kubeconfig", elsewhere} {
+		t.Setenv("KUBECONFIG", place)
+		if _, ran, _ := r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran {
+			t.Errorf("it ran without a question with settings in %s, which the agent can write", place)
+		}
+	}
+}
+
+// The bounds of a member of a team hold whatever the user says of other commands, and also
+// with the sandbox turned off.
+func TestTheSandboxHoldsAnAgentWithBounds(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		env := setupTestSuiteEnv(t, "auto")
+		on := !off
+		env.cfg.Permissions.Sandbox = &on
+		if err := env.authorizer.AllowOutside([]string{"kubectl get"}); err != nil {
+			t.Fatal(err)
+		}
+		env.authorizer = env.authorizer.NarrowChild(false, nil).WithBounds(agent.Bounds{NoNetwork: true})
+		r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+		for _, command := range []string{"kubectl get pods", "python3 fetch.py"} {
+			if out, ran, _ := r.run(t, map[string]any{"command": command, "outside": true}); ran || len(r.asked) != 0 || !strings.Contains(out.Content, agent.OutOfBounds) {
+				t.Errorf("off %v: %s: ran %v, asked %+v, %q", off, command, ran, r.asked, out.Content)
+			}
+		}
+		if _, ran, outside := r.run(t, map[string]any{"command": "python3 fetch.py"}); !ran || outside {
+			t.Errorf("off %v: an ordinary command: ran %v, outside %v", off, ran, outside)
+		}
 	}
 }
 
@@ -127,7 +160,7 @@ func TestAYesIsNotWastedOnWhatTheSandboxStops(t *testing.T) {
 	t.Parallel()
 	for command, goesOut := range map[string]bool{
 		"echo hi > /usr/local/x": true, "gh pr view 47": true, "git push": true, "git add . && git push -u origin main": true,
-		"cat /usr/local/x | sh": false, "make": false, "echo push": false,
+		"cat /usr/local/x | sh": false, "make": false, "echo push": false, "git commit -m 'Images\n\ndocker compose starts them'": false,
 	} {
 		r := newOutsideRun(t, setupTestSuiteEnv(t, "default"), func(*tools.CoreOptions) {})
 		_, ran, outside := r.run(t, map[string]any{"command": command})

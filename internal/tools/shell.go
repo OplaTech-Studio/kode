@@ -147,7 +147,7 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
-	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && t.state.contained() && !call.args.Outside {
+	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && t.state.contained(call.ac.Authorizer) && !call.args.Outside {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
 		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
 			plan.Decision == agent.DecisionAsk && (call.plan.Decision == agent.DecisionDeny || call.plan.Decision == agent.DecisionAsk && words) {
@@ -156,6 +156,9 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	}
 	if call.plan.Decision == agent.DecisionDeny {
 		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
+	}
+	if call.args.Outside && call.ac.Authorizer.StaysInside() {
+		return call, &CallOutput{Content: "command denied: " + agent.OutOfBounds + ": its commands stay in the sandbox", Summary: "denied", IsError: true}
 	}
 	if call.args.Network && !call.args.Outside && !call.plan.NeedsNetwork {
 		call.asksNetwork, call.plan = true, call.ac.Authorizer.WithNetwork(call.plan)
@@ -248,8 +251,8 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 
 	call.approved = true
 	env := childEnv(t.state.cfg, t.state.ws)
-	if t.state.cfg.Permissions.SandboxOff() {
-		env = config.UserShellEnv(t.state.cfg)
+	if t.state.cfg.Permissions.SandboxOff() && !t.state.contained(ac.Authorizer) {
+		env = withChildTmpDir(config.UserShellEnv(t.state.cfg), t.state.ws.SandboxTmpDir)
 	}
 	if folder != "" {
 		env = append(env, "PATH=/usr/bin:/bin") // the cp of the system, and none that lies in the workspace
@@ -269,7 +272,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, env)
 	}
 
-	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
+	policy := t.commandPolicy(ac.Authorizer, cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
 	if question.outside {
 		policy = nil
 	}
@@ -564,8 +567,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 }
 
 // commandPolicy is what the sandbox lets a command do, nil where there is none.
-func (t *shellTool) commandPolicy(command string, network, background bool, hidden []string) *sandbox.Policy {
-	if !t.state.contained() {
+func (t *shellTool) commandPolicy(auth *agent.Authorizer, command string, network, background bool, hidden []string) *sandbox.Policy {
+	if !t.state.contained(auth) {
 		return nil
 	}
 	policy := t.state.sandboxPolicy(network)
