@@ -40,6 +40,9 @@ const (
 // ApprovalResult captures the user's approval decision and optional directional feedback.
 type ApprovalResult struct {
 	Approved bool
+	// ByPerson says that a person has read the question and answered it, and not a rule or
+	// a second model.
+	ByPerson bool
 	Choice   Choice
 	Feedback string
 }
@@ -428,7 +431,7 @@ func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResul
 	if choice == ChoiceNo {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo, Feedback: feedback}, nil
 	}
-	return ApprovalResult{Approved: true, Choice: choice}, nil
+	return ApprovalResult{Approved: true, ByPerson: true, Choice: choice}, nil
 }
 
 // refuseOption is the last answer of a dialog that asks on the model's

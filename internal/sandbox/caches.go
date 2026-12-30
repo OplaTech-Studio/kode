@@ -51,7 +51,7 @@ var moduleHomes = []moduleHome{
 		name:    "cargo",
 		refused: regexp.MustCompile("/(?:registry|git)/[^\n]*`\\s+Caused by:\\s+(?:Operation not permitted|Permission denied)"),
 		links: func(env []string) map[string][]string {
-			home := cmp.Or(envValue(env, "CARGO_HOME"), filepath.Join(envValue(env, "HOME"), ".cargo"))
+			home := cmp.Or(EnvValue(env, "CARGO_HOME"), filepath.Join(EnvValue(env, "HOME"), ".cargo"))
 			return map[string][]string{".": {filepath.Join(home, "config.toml"), filepath.Join(home, "config")}}
 		},
 		use: func(_ []string, dir string) []string { return []string{"CARGO_HOME=" + dir} },
@@ -70,8 +70,8 @@ func downloads(name, variable string, in ...string) moduleHome {
 		name:    name,
 		refused: regexp.MustCompile(`(?i)(?:permission ?(?:denied|error)|operation not permitted)[^\n]*/` + name + `\b`),
 		links: func(env []string) map[string][]string {
-			home, found := envValue(env, "HOME"), map[string][]string{}
-			places := []string{envValue(env, variable), filepath.Join(home, ".cache", name), filepath.Join(home, "Library", "Caches", name)}
+			home, found := EnvValue(env, "HOME"), map[string][]string{}
+			places := []string{EnvValue(env, variable), filepath.Join(home, ".cache", name), filepath.Join(home, "Library", "Caches", name)}
 			for _, dir := range in {
 				for _, place := range places {
 					if place == "" {
@@ -123,7 +123,7 @@ func goModules(env []string) string {
 
 func goPath(env []string) string {
 	first, _, _ := strings.Cut(GoSetting(env, "GOPATH"), string(filepath.ListSeparator))
-	return cmp.Or(first, filepath.Join(envValue(env, "HOME"), "go"))
+	return cmp.Or(first, filepath.Join(EnvValue(env, "HOME"), "go"))
 }
 
 // cacheWarning is what the go command says when it goes on without its cache.
@@ -188,8 +188,8 @@ func withSettings(env, settings []string) []string {
 	return append(out, settings...)
 }
 
-// envValue is the value of a variable in env, "" when it is not there.
-func envValue(env []string, name string) (value string) {
+// EnvValue is the value of a variable in env, "" when it is not there.
+func EnvValue(env []string, name string) (value string) {
 	for _, kv := range env {
 		if v, found := strings.CutPrefix(kv, name+"="); found {
 			value = v // the last one counts
@@ -201,10 +201,10 @@ func envValue(env []string, name string) (value string) {
 // GoSetting is the value of a setting of the go command: from env, or as stored
 // with "go env -w", which a variable replaces.
 func GoSetting(env []string, name string) string {
-	if value := envValue(env, name); value != "" {
+	if value := EnvValue(env, name); value != "" {
 		return value
 	}
-	file := envValue(env, "GOENV")
+	file := EnvValue(env, "GOENV")
 	if file == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
@@ -216,5 +216,5 @@ func GoSetting(env []string, name string) string {
 	if err != nil {
 		return ""
 	}
-	return envValue(strings.Split(string(raw), "\n"), name)
+	return EnvValue(strings.Split(string(raw), "\n"), name)
 }

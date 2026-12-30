@@ -260,17 +260,23 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		}
 	}
 
+	folder := ""
 	if plan.Decision == agent.DecisionAsk {
-		if denied, err := t.approveShellCommand(ctx, ac, cmdStr, plan, args.RunInBackground, forcedAsk); err != nil || denied != nil {
-			if err != nil {
-				return CallOutput{}, err
-			}
+		opened, denied, err := t.approveShellCommand(ctx, ac, cmdStr, plan, args.RunInBackground, forcedAsk)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		if denied != nil {
 			return *denied, nil
 		}
+		folder = opened
 	}
 
 	call.approved = true
 	env := childEnv(t.state.cfg, t.state.ws)
+	if folder != "" {
+		env = append(env, "PATH=/usr/bin:/bin") // the cp of the system, and none that lies in the workspace
+	}
 	var spec procgroup.Spec
 	if useDirectArgv {
 		spec = procgroup.Spec{
@@ -284,6 +290,9 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 
 	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
+	if policy != nil && folder != "" {
+		policy.ExtraWritePaths = append(policy.ExtraWritePaths, folder)
+	}
 	closedRoot := policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
 	if closedRoot {
 		t.state.makeInRoot(cmdStr)
@@ -705,7 +714,7 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 			return 0, "", errors.New("command denied by policy: " + plan.Reason)
 		}
 		if plan.Decision == agent.DecisionAsk {
-			denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, c.AsksNetwork != "")
+			_, denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, c.AsksNetwork != "")
 			if denied != nil {
 				err = errors.New(denied.Content)
 			}
@@ -771,15 +780,17 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	}, err
 }
 
+// approveShellCommand asks whether a command may run. denied is what the model reads when it
+// may not, and folder one outside the workspace that a person has opened to it.
 func (t *shellTool) approveShellCommand(
 	ctx context.Context,
 	ac AgentContext,
 	cmdStr string,
 	plan agent.ShellPlan,
 	runInBackground, forcedAsk bool,
-) (*CallOutput, error) {
+) (folder string, denied *CallOutput, err error) {
 	if !ui.CanAsk(ctx, t.state.approver) {
-		return &CallOutput{
+		return "", &CallOutput{
 			Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve it here. "+
 				"Retry with a form that runs without approval: commands already run in the workspace root, "+
 				"so run verification directly (for example `go test ./...`); `cd <dir-inside-workspace> && ...`, "+
@@ -805,7 +816,14 @@ func (t *shellTool) approveShellCommand(
 		reason += "; it gets network access"
 	}
 	if sandboxed && ac.Authorizer.Mode() != agent.ModeAuto && agent.WritesOutside(plan.Reason) {
-		reason += yesDoesNotHelp
+		if !runInBackground {
+			folder = t.state.folderFor(ctx, ac.Authorizer, cmdStr, plan.Reason)
+		}
+		if folder != "" { // the folder as it really is, and first: a long reason is cut
+			reason = "it writes in " + folder + ", and a yes opens that folder to this one command"
+		} else {
+			reason += yesDoesNotHelp
+		}
 	}
 	if ac.Authorizer.Mode() == agent.ModeAuto {
 		// Auto mode asks only for what the sandbox cannot contain or a rule
@@ -827,14 +845,14 @@ func (t *shellTool) approveShellCommand(
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("bash: approval: %w", err)
+		return "", nil, fmt.Errorf("bash: approval: %w", err)
 	}
 	if !res.Approved {
 		msg := "command was not approved"
 		if res.Feedback != "" {
 			msg += "; feedback: " + res.Feedback
 		}
-		return &CallOutput{
+		return "", &CallOutput{
 			Content:      msg,
 			Summary:      "rejected",
 			IsError:      true,
@@ -849,7 +867,10 @@ func (t *shellTool) approveShellCommand(
 			_ = ac.Authorizer.AllowReadDir(allowReadDir)
 		}
 	}
-	return nil, nil
+	if folder != "" && (!res.ByPerson || t.state.folderFor(ctx, ac.Authorizer, cmdStr, plan.Reason) != folder) {
+		folder = ""
+	}
+	return folder, nil, nil
 }
 
 // maxPrintedBytes is how much of the output of a command is kept for ctrl+o.

@@ -490,6 +490,47 @@ func WritesOutside(reason string) bool {
 	return strings.HasPrefix(reason, writesPrefix) && strings.HasSuffix(reason, outsideWorkspaceSuffix)
 }
 
+// harmlessOptions are those of cp that change nothing about where it writes. A copy of a
+// whole directory is not among them: what it writes is not in the command.
+var harmlessOptions = []string{"-f", "-i", "-n", "-p", "-v"}
+
+// CopiesTo is the place outside the workspace that command copies files to, for the reason
+// of its ShellPlan. It is "" unless the command is one plain cp whose words say everything,
+// so that whoever has read it knows what it writes: nothing in it is left to the shell, as a
+// wildcard is, which can stand for an option too.
+func CopiesTo(command, reason string) string {
+	prog, err := parseShell(command)
+	if !WritesOutside(reason) || err != nil || len(prog.Stmts) != 1 {
+		return ""
+	}
+	st := prog.Stmts[0]
+	call, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns)+len(st.Redirs) > 0 || st.Background || st.Coprocess || st.Negated {
+		return ""
+	}
+	words := make([]string, len(call.Args))
+	for i, w := range call.Args {
+		if words[i], ok = literalText(w); !ok || strings.ContainsAny(words[i], "*?[]{}") {
+			return ""
+		}
+	}
+	if len(words) == 0 || words[0] != "cp" {
+		return ""
+	}
+	files := words[1:]
+	for len(files) > 0 && slices.Contains(harmlessOptions, files[0]) {
+		files = files[1:]
+	}
+	if len(files) < 2 || slices.ContainsFunc(files, func(f string) bool { return strings.HasPrefix(f, "-") }) {
+		return ""
+	}
+	to := files[len(files)-1]
+	if reason != writesPrefix+to+outsideWorkspaceSuffix { // a source outside is another matter
+		return ""
+	}
+	return to
+}
+
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	// "cmd &" stays in the sandbox and ends with the command, see procgroup.
 	if slices.ContainsFunc(st.Redirs, opensNumberRange) {
