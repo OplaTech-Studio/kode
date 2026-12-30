@@ -477,7 +477,7 @@ func (e *Editor) pumpInput(ctx context.Context) {
 			return
 		}
 		if ev.kind == keyCtrlZ {
-			e.screen.suspend()
+			e.suspend(st)
 			continue
 		}
 		ev = e.resolveImageEvent(ctx, st, ev)
