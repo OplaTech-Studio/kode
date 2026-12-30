@@ -31,7 +31,7 @@ var looks = map[string]look{
 	"helm": {opts("n:", "namespace:", "kube-context:"), 1, []string{"list", "status", "history"}, opts("Aan:", "all-namespaces", "all", "namespace:", "kube-context:", "max:")},
 	"gh": {opts(""), 2, []string{
 		"pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status",
-		"run list", "run view", "release list", "release view", "repo view",
+		"run list", "run view", "release list", "release view", // not repo view, which takes the name of a server
 	}, opts("cL:s:l:", "comments", "log", "log-failed", "verbose", "limit:", "state:", "label:", "json:")},
 	"docker": {
 		opts(""), 1,

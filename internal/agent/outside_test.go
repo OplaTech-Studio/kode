@@ -70,7 +70,7 @@ func TestWhatAYesForTheSessionCoversOutsideTheSandbox(t *testing.T) {
 			t.Errorf("%s runs without a question, as %q", command, kinds)
 		}
 	}
-	for _, command := range []string{"kubectl delete pod web", "gh pr checkout 12", "gh api user", "gh pr -c list close 5", "gh -s pr list close 5", "aws s3 ls", "kubectl config view"} {
+	for _, command := range []string{"kubectl delete pod web", "gh pr checkout 12", "gh api user", "gh repo view elsewhere.example/o/r", "gh pr -c list close 5", "gh -s pr list close 5", "aws s3 ls", "kubectl config view"} {
 		if kinds, _ := auth.Outside(command); len(kinds) != 0 {
 			t.Errorf("%s can be agreed to for the session, as %q", command, kinds)
 		}

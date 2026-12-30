@@ -141,8 +141,12 @@ func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
 	if err := os.MkdirAll(own, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{own, clean} {
-		if err := os.WriteFile(filepath.Join(dir, "kubectl"), nil, 0o700); err != nil {
+	shims, shell := filepath.Join(t.TempDir(), "shims"), procgroup.DefaultShell().Name
+	if err := os.MkdirAll(shims, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(own, "kubectl"), filepath.Join(own, shell), filepath.Join(clean, "kubectl"), filepath.Join(shims, "kubectl")} {
+		if err := os.WriteFile(p, nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,9 +163,14 @@ func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
 	if _, ran, _ := r.run(t, get); !ran || len(r.asked) != 0 || sandbox.EnvValue(r.specs[0].Env, "PATH") != clean {
 		t.Errorf("with a link to the agent's directory first: ran %v, asked %+v", ran, r.asked)
 	}
-	t.Setenv("PATH", linkedProgram+string(filepath.ListSeparator)+clean)
-	if r.run(t, get); len(r.asked) != 1 {
-		t.Error("it ran a program of the agent without a question")
+	if got := r.specs[0].Path; got != filepath.Join("/bin", shell) {
+		t.Errorf("the shell is %s", got)
+	}
+	for i, first := range []string{linkedProgram, shims} {
+		t.Setenv("PATH", first+string(filepath.ListSeparator)+clean)
+		if r.run(t, get); len(r.asked) != i+1 {
+			t.Errorf("it ran the program in %s without a question", first)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -151,17 +152,30 @@ func (s *sharedFSState) ownSettings() bool {
 }
 
 // ownPrograms reports whether one of the programs that a person can agree to for the
-// session, or that may stand behind one, would be one that the agent can write.
+// session, or that may stand behind one, would be one that the agent can write, or a shim of
+// a version manager, which has a file of the project say what runs.
 func (s *sharedFSState) ownPrograms() bool {
 	dirs := filepath.SplitList(sandbox.EnvValue(s.usersEnv(), "PATH"))
 	return slices.ContainsFunc([]string{"kubectl", "helm", "gh", "docker", "git", "head", "tail", "wc", "grep"}, func(name string) bool {
 		for _, dir := range dirs {
 			if p := filepath.Join(dir, name); isFile(p) {
-				return s.agentWrites(p)
+				return s.agentWrites(p) || slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "shims")
 			}
 		}
 		return false
 	})
+}
+
+// usersShell is where the shell for a command outside the sandbox is. By its name alone it
+// would be looked for in the PATH of kode, which may have a directory of the project.
+func (s *sharedFSState) usersShell(env []string) string {
+	name := procgroup.DefaultShell().Name
+	for _, dir := range filepath.SplitList(sandbox.EnvValue(env, "PATH")) {
+		if p := filepath.Join(dir, name); isFile(p) && !s.agentWrites(p) {
+			return p
+		}
+	}
+	return filepath.Join("/bin", name)
 }
 
 func isFile(p string) bool {

@@ -270,6 +270,9 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		}
 	} else {
 		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, env)
+		if question.outside {
+			spec.Path = t.state.usersShell(env)
+		}
 	}
 
 	policy := t.commandPolicy(ac.Authorizer, cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
