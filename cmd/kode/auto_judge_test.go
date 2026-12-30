@@ -116,6 +116,31 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	}
 }
 
+func TestTheJudgeAndTheSandbox(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", "")
+	inst, err := newApp(cliOptions{CWD: repo, HomeDir: home, PermissionMode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	inst.activity = ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
+	j := &autoJudge{app: inst, auth: func(context.Context) *agent.Authorizer { return inst.Authorizer }, ask: func(context.Context, string) (string, error) {
+		return `{"allow": true, "reason": "x"}`, nil
+	}}
+	req := ui.ShellPrompt{AgentName: "ann", Command: "kubectl get pods", Reason: "critical in auto mode: x"}
+	if res, ok := j.decide(t.Context(), req.Request()); !ok || !res.Approved || res.ByPerson {
+		t.Errorf("a command in the sandbox: %+v, %v", res, ok)
+	}
+	req.Outside = true
+	if res, ok := j.decide(t.Context(), req.Request()); ok {
+		t.Errorf("it lets a command out of the sandbox: %+v", res)
+	}
+	if strings.Contains(judgeQuestion("", req.Request(), false), "NO sandbox") || !strings.Contains(judgeQuestion("", req.Request(), true), "NO sandbox") {
+		t.Error("the judge is not told whether there is a sandbox")
+	}
+}
+
 // The rule texts of the policy have to be known to needsPerson.
 func TestReasonsOfRulesNeedAPerson(t *testing.T) {
 	t.Parallel()

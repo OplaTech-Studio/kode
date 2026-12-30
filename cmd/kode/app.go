@@ -308,6 +308,7 @@ func newApp(opts cliOptions) (*app, error) {
 		PermissionsFilePath: ws.PermissionsFilePath,
 		SandboxTmpDir:       ws.SandboxTmpDir,
 		SandboxAvailable:    sbStatus.Available,
+		SandboxOff:          cfg.Permissions.SandboxOff(),
 		GlobalConfigPath:    filepath.Join(ws.HomeDir, "config.yaml"),
 		RepoRules:           cfg.RepoPermissions,
 		SessionAllow:        opts.Allow,
@@ -1074,12 +1075,16 @@ func (m modeInfo) placeholder() string {
 	return strings.Join([]string{whole + " (shift+tab to cycle)", whole + " (shift+tab)", whole, m.does, "shift+tab changes the mode"}, "\n")
 }
 
-func modeView(mode agent.Mode, sandbox bool) modeInfo {
+// modeView is how the screen shows mode; auth, if there is one, knows of the sandbox.
+func modeView(mode agent.Mode, auth *agent.Authorizer) modeInfo {
 	switch mode {
 	case agent.ModeAcceptEdits:
 		return modeInfo{"accept edits", "asks only before commands", ui.ToneAccept}
 	case agent.ModeAuto:
-		if !sandbox {
+		switch {
+		case auth != nil && auth.SandboxOff():
+			return modeInfo{"auto", "the sandbox is off, so a second model judges commands", ui.ToneAuto}
+		case auth != nil && !auth.SandboxAvailable():
 			return modeInfo{"auto", "no sandbox here, so it asks before commands", ui.ToneAuto}
 		}
 		return modeInfo{"auto", "edits and runs commands without asking", ui.ToneAuto}
@@ -1091,7 +1096,7 @@ func modeView(mode agent.Mode, sandbox bool) modeInfo {
 }
 
 // modeName is what the screen calls mode, such as "accept edits".
-func modeName(mode string) string { return modeView(agent.Mode(mode), true).label }
+func modeName(mode string) string { return modeView(agent.Mode(mode), nil).label }
 
 // oneLine makes untrusted text safe for a one-line notice: newlines are shown
 // as ⏎, controls are escaped, and long text is cut to 120 runes.

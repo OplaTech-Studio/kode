@@ -17,17 +17,15 @@ import (
 // namedPath matches an absolute path in what a program prints about it.
 var namedPath = regexp.MustCompile(`/[^\n:'"` + "`" + `]+`)
 
-const closedOutsideNote = "[Your commands can write only in the workspace and in $TMPDIR, and no other way of yours leads out. The one exception is a plain cp of single files, without wildcards, " +
-	"into Downloads, Documents, Desktop, Pictures, Music or Movies that the user is asked about and says yes to. " +
-	"Leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/ , and that kode --add-dir ~/Downloads lets you do it from the next start on.]"
+const closedOutsideNote = "[Your commands can write only in the workspace and in $TMPDIR. To write anywhere else, " + runItOutside + " " +
+	"When the user does not allow it, or nobody is there, leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/ , and that kode --add-dir ~/Downloads lets you do it from the next start on.]"
 
 // What the user reads under a command that the sandbox stopped. The model has the longer
 // note, but it may keep silent, and then only the words of the shell stood there.
 const (
-	sendItYourself     = " · to run it yourself, send ! and the command"
+	sendItYourself     = " · kode can ask you to run it outside, or send ! and the command yourself"
 	closedOutsideShown = "kode: stopped by the sandbox" + sendItYourself
 	hiddenSignInShown  = "kode: it cannot see your sign-ins" + sendItYourself
-	yesDoesNotHelp     = "; the sandbox lets no command write there, also after a yes: to do it yourself, send ! and the command"
 )
 
 // openable are the folders of the user's home that a yes can open, with what is below them:

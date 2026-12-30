@@ -12,6 +12,9 @@ import (
 const nobodyAnswered = "nobody answered, so this is refused: the user is away. Do not ask for it again. " +
 	"Go on another way or leave that part out, and say so in your final answer"
 
+// ShellCommandKind is the Kind of a Request for a command.
+const ShellCommandKind = "shell command"
+
 // Request is something that the model wants to do and that is not simply
 // allowed, as a judge reads it.
 type Request struct {
@@ -19,11 +22,7 @@ type Request struct {
 	Kind   string // such as "shell command"
 	Action string
 	Reason string // of the policy, for asking
-}
-
-// Request is what a judge reads of the prompt.
-func (r ShellPrompt) Request() Request {
-	return Request{Agent: r.AgentName, Kind: "shell command", Action: r.Command, Reason: r.Reason}
+	Person bool   // only a person can allow it
 }
 
 // Request is what a judge reads of the prompt.

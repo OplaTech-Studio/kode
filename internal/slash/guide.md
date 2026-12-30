@@ -29,7 +29,7 @@ MODELS
 
 PERMISSIONS
 - shift+tab changes the mode: default asks before edits and commands, accept edits asks before commands, auto has a second model judge instead of asking, plan changes nothing.
-- Commands run in a sandbox: they write in the project and in $TMPDIR, have no network unless the call asks for it, and cannot start apps or read ~/.kode. --add-dir <dir> adds a folder. Outside auto mode, a yes to a plain cp of single files into Downloads, Documents, Desktop, Pictures, Music or Movies opens that folder to that one command.
+- Commands run in a sandbox: they write in the project and in $TMPDIR, have no network unless the call asks for it, and cannot start apps or read ~/.kode. --add-dir <dir> adds a folder. What needs the user's keys or another place (kubectl, docker, ssh, gh, git push) runs outside the sandbox once the user has said yes to that command, also in auto mode: call bash with "outside": true. For kinds such as `kubectl get` they can say yes for the session. /config has a switch that turns the sandbox off for all commands from the next start; auto mode then has the second model judge what no rule allows. Outside auto mode, a yes to a plain cp of single files into Downloads, Documents, Desktop, Pictures, Music or Movies opens that folder to that one command.
 
 SETTINGS
 - /config changes the common ones. All are in ~/.kode/config.yaml; the commented example is application-config/config.example.yaml at github.com/OplaTech-Studio/kode. A project adds rules in AGENTS.md, skills in .kode/skills, hooks and MCP servers in .kode.yaml.

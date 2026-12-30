@@ -42,6 +42,7 @@ const (
 // their YAML tag.
 var plainSettings = map[string]string{
 	"permissions.default_mode": yamlStrTag,
+	"permissions.sandbox":      yamlBoolTag,
 	"ui.bell":                  yamlBoolTag,
 	"ui.memory_graph":          yamlStrTag,
 	"agent.keep_awake":         yamlBoolTag,

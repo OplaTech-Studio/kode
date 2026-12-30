@@ -1,0 +1,237 @@
+package tools
+
+import (
+	"context"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// A command runs outside the OS sandbox only when a person has read it and said yes, once or
+// for its kind until the session ends. No rule and no second model can say it for them.
+
+const (
+	outsideReason    = "it runs outside the OS sandbox, with your keys, the network and all your rights"
+	outsideReadsAlso = ", and can read what deny_paths hides"
+	nobodyLetsItOut  = "Only the user can let a command out of the sandbox, and nobody is here to ask. Go on without it, and in your answer give them the command on a line that starts with \"!\", to send it themselves."
+
+	runItOutside = "run it again with \"outside\": true. The user is asked then, and their yes is enough, so ask nothing in words first."
+
+	signInNote = "[The sandbox keeps your commands from the user's keys and sign-ins, such as those of git, gh, ssh, kubectl, docker and aws. " +
+		"If this command needs them, " + runItOutside + "]"
+	keysNote = "[The sandbox hides this place from your commands, as keys and settings of other programs are kept there. If the command needs it, " + runItOutside + "]"
+)
+
+// contained reports whether the commands of this session run in the sandbox.
+func (s *sharedFSState) contained() bool {
+	return s.sandboxStatus.Available && !s.cfg.Permissions.SandboxOff()
+}
+
+// usersEnv is the environment of a command that runs outside the sandbox: that of one the
+// user types themselves, but without the places in PATH where commands of the agent can
+// write. It could have put a kubectl of its own there.
+func (s *sharedFSState) usersEnv() []string {
+	env := config.UserShellEnv(s.cfg)
+	dirs := slices.DeleteFunc(filepath.SplitList(sandbox.EnvValue(env, "PATH")), func(dir string) bool {
+		return !filepath.IsAbs(dir) || s.agentWrites(dir)
+	})
+	return append(env, "PATH="+strings.Join(dirs, string(filepath.ListSeparator)))
+}
+
+// shellQuestion is what a person is asked about a command.
+type shellQuestion struct {
+	command    string
+	background bool
+	forced     bool     // the policy alone would allow it
+	outside    bool     // it is to run outside the sandbox
+	kinds      []string // the prefixes that a yes can cover for the session, when outside
+}
+
+// settle has everything beside the policy say its part about a command: whether it is to run
+// outside the sandbox, what deny_paths hides from it, hooks, and that it goes on in the
+// background. plan then says whether a person is asked, and the question what about.
+func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.ShellPlan) (q shellQuestion, hidden []string, err error) {
+	args, auth := call.args, call.ac.Authorizer
+	q = shellQuestion{command: args.Command, background: args.RunInBackground, outside: t.goesOutside(ctx, call)}
+	if q.outside {
+		var agreed bool
+		*plan = agent.ShellPlan{Decision: agent.DecisionAsk, Reason: t.outsideReason(*plan)}
+		if q.kinds, agreed = auth.Outside(args.Command); agreed && !t.state.ownSettings() {
+			plan.Decision = agent.DecisionAllow
+		}
+	}
+	hidden, unlisted, err := t.hideDenied(ctx, call.ac, args.Command, plan)
+	if err != nil {
+		return q, nil, err
+	}
+	// The policy alone would allow what is forced; the dialog must not approve it by
+	// re-checking the policy. A PreToolUse "ask" shares the policy's dialog, which names
+	// both reasons.
+	q.forced = call.asksNetwork || unlisted || q.outside
+	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision != agent.DecisionDeny {
+		if plan.Decision == agent.DecisionAllow {
+			plan.Decision, plan.Reason = agent.DecisionAsk, ""
+		}
+		plan.Reason = HookAskReason(askReason, plan.Reason)
+		q.forced = true
+	}
+	// A background process outlives the turn, so a person is asked. In auto mode
+	// it is enough that it stays in the sandbox and ends with the session.
+	if q.background && plan.Decision == agent.DecisionAllow && auth.Mode() != agent.ModeAuto {
+		plan.Decision, plan.Reason = agent.DecisionAsk, backgroundReason
+		q.forced = true
+	}
+	// Where the system has no sandbox, nothing runs without a person saying yes, whatever
+	// the authorizer decided. Who has turned it off has said so for all commands.
+	if !t.state.sandboxStatus.Available && !t.state.cfg.Permissions.SandboxOff() {
+		plan.Decision = agent.DecisionAsk
+		const note = "OS sandbox unavailable: the command would run unsandboxed"
+		if !strings.Contains(plan.Reason, "sandbox") {
+			plan.Reason = strings.TrimPrefix(plan.Reason+"; "+note, "; ")
+		}
+	}
+	return q, hidden, nil
+}
+
+// outsideReason is why a command asks that is to run outside the sandbox: what that means,
+// and what the policy says of the command itself.
+func (t *shellTool) outsideReason(plan agent.ShellPlan) string {
+	reason := outsideReason
+	if len(t.state.cfg.Permissions.DenyPaths) > 0 {
+		reason += outsideReadsAlso
+	}
+	if plan.Decision == agent.DecisionAsk && plan.Reason != "" {
+		reason += "; " + plan.Reason
+	}
+	return reason
+}
+
+// settingsVariable matches variables that tell a program where its settings and keys are.
+var settingsVariable = regexp.MustCompile(`(?i)^(?:HOME|KUBE.*|HELM_.*|DOCKER_.*|XDG_.*|.*CONFIG.*|.*CREDENTIALS.*)$`)
+
+// ownSettings reports whether the environment has a program look for its settings where
+// commands of the agent can write. They could name a program to run, so no kind of command
+// is agreed to then.
+func (s *sharedFSState) ownSettings() bool {
+	return slices.ContainsFunc(config.UserShellEnv(s.cfg), func(kv string) bool {
+		name, value, _ := strings.Cut(kv, "=")
+		return settingsVariable.MatchString(name) && slices.ContainsFunc(filepath.SplitList(value), func(p string) bool {
+			return p != "" && (s.agentWrites(p) || !filepath.IsAbs(p) && strings.Contains(p, "/"))
+		})
+	})
+}
+
+// agentWrites reports whether p lies where commands in the sandbox can write.
+func (s *sharedFSState) agentWrites(p string) bool {
+	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectStateDir}, s.ws.AddedDirs...)
+	return slices.ContainsFunc(own, func(dir string) bool { return holds(dir, p) })
+}
+
+// goesOutside reports whether a command is to run outside the sandbox: when the model asks
+// for that, and when a person is asked about it anyway and the sandbox would stop it after
+// their yes. What a person has read and agreed to has to work.
+func (t *shellTool) goesOutside(ctx context.Context, call *shellCall) bool {
+	switch auth := call.ac.Authorizer; {
+	case !t.state.contained():
+		return false
+	case call.args.Outside:
+		return true
+	case call.plan.Decision != agent.DecisionAsk || auth.Mode() == agent.ModeAuto || !ui.CanAsk(ctx, t.state.approver):
+		return false
+	case alwaysSignsIn.MatchString(call.args.Command):
+		return true
+	default:
+		return agent.WritesOutside(call.plan.Reason) && t.state.folderFor(ctx, auth, call.args.Command, call.plan.Reason) == ""
+	}
+}
+
+// word is the question about a command, and the folder that a yes opens to it.
+func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, plan agent.ShellPlan) (prompt ui.ShellPrompt, folder string) {
+	auto, sandboxed := ac.Authorizer.Mode() == agent.ModeAuto, t.state.contained()
+	reason := plan.Reason
+	if q.background && !auto && !strings.Contains(reason, backgroundReason) {
+		reason += "; " + backgroundReason
+	}
+	if plan.NeedsNetwork && !strings.Contains(reason, "network") {
+		reason += "; it gets network access"
+	}
+	if sandboxed && !auto && !q.outside && !q.background {
+		if folder = t.state.folderFor(ctx, ac.Authorizer, q.command, plan.Reason); folder != "" { // as it really is, and first: a long reason is cut
+			reason = "it writes in " + folder + ", and a yes opens that folder to this one command"
+		}
+	}
+	if auto {
+		// Auto mode asks only for what the sandbox cannot contain or a rule
+		// asks for; the dialog says so.
+		reason = "critical in auto mode: " + reason
+	}
+	prompt = ui.ShellPrompt{
+		AgentName:       ac.Name,
+		IsSubagent:      ac.IsSubagent,
+		Command:         q.command,
+		Reason:          reason,
+		Outside:         q.outside,
+		PersistPrefixes: persistOffer(ac.Authorizer, plan, q.background),
+		// Without the OS sandbox every command is asked for, whatever the policy says.
+		Recheck: func() bool {
+			return sandboxed && !q.forced && !q.background && ac.Authorizer.Reevaluate(q.command).Decision == agent.DecisionAllow
+		},
+	}
+	if q.outside {
+		prompt.PersistPrefixes = q.kinds
+		if len(q.kinds) > 0 {
+			prompt.GrantScope = "`" + strings.Join(q.kinds, "`, `") + "` commands outside the sandbox in this session"
+		}
+	}
+	prompt.CanPersistPrefix = len(prompt.PersistPrefixes) > 0
+	if sandboxed && !q.forced && !q.background && !prompt.CanPersistPrefix {
+		prompt.AllowReadDir = plan.AllowReadDir
+	}
+	return prompt, folder
+}
+
+// alwaysSignsIn matches commands that do nothing without a sign-in or a service of the user,
+// which the sandbox hides.
+var alwaysSignsIn = regexp.MustCompile(`(?:^|[;|&(\n])\s*(?:gh|glab|ssh|scp|sftp|kubectl|helm|docker|aws|gcloud|az)\s|\bgit\b(?:[^|;&\n]|\\\n)*\spush\b`)
+
+// needsSignIn matches commands that use a sign-in of the user, which the sandbox hides
+// (DefaultPolicy), and signInFailure what they print without one: the exit code is that of
+// the last command, such as the tail in "git push 2>&1 | tail". They only choose when to
+// add signInNote.
+var (
+	needsSignIn = regexp.MustCompile(`(?:^|[;|&(\n]|\bsudo\s)\s*(?:gh|glab|ssh|scp|sftp|kubectl|helm|docker|aws|gcloud|az)\s|` +
+		`\bgit\b(?:[^|;&\n]|\\\n)*\s(push|pull|fetch|clone|ls-remote|(?:remote|submodule)\b[^|;&\n]*\supdate)\b`)
+	signInFailure = regexp.MustCompile(`(?i)permission denied \(|host key verification failed|could not read (?:username|password)|authentication failed|` +
+		`\b(?:gh|glab) auth login\b|\.kube/config|docker daemon|unable to locate credentials`)
+)
+
+// refusedKeys reports whether output tells of a file that the sandbox hides from every
+// command because keys are kept there. kode's own directory is another matter: nothing in
+// it is for a command.
+func (s *sharedFSState) refusedKeys(output string) bool {
+	places := slices.DeleteFunc(s.sandboxPolicy(false).DenyReadPaths, func(p string) bool {
+		return pathguard.LexicallyWithin(s.ws.HomeDir, p) || pathguard.LexicallyWithin(p, s.ws.HomeDir)
+	})
+	for line := range strings.SplitSeq(output, "\n") {
+		p := namedPath.FindString(line)
+		if p != "" && refusedAccess.MatchString(line) && slices.ContainsFunc(places, func(place string) bool { return pathguard.LexicallyWithin(place, p) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
+	if policy != nil && needsSignIn.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
+		out.Content += "\n" + signInNote
+		out.Printed += "\n" + hiddenSignInShown
+	}
+	return out
+}

@@ -221,6 +221,8 @@ func (c ruleColumn[T]) writeTo(b *strings.Builder) {
 func (r *Router) sandboxLine() string {
 	st := r.opts.SandboxStatus
 	switch {
+	case r.opts.Config.Permissions.SandboxOff():
+		return "off, as permissions.sandbox in your config says: commands run with all your rights"
 	case st == nil:
 		return "not checked"
 	case st.Available:

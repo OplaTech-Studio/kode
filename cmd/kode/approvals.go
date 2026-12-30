@@ -50,6 +50,12 @@ func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) (not
 	if auth == nil {
 		return ""
 	}
+	if req.Outside {
+		if auth.AllowOutside(req.PersistPrefixes) != nil {
+			return ""
+		}
+		return oneLineMax("kode does not ask again for "+req.GrantScope, maxWarningRunes)
+	}
 	if req.CanPersistPrefix && len(req.PersistPrefixes) > 0 {
 		what := "`" + strings.Join(req.PersistPrefixes, "`, `") + "` commands, alone or inside a longer one"
 		return g.saved(what, auth.PersistShellPrefixes(req.PersistPrefixes))
@@ -124,6 +130,9 @@ func (h *headlessApprover) ApproveShell(ctx context.Context, req ui.ShellPrompt)
 	hint := "rerun with --allow <command prefix>"
 	if len(req.PersistPrefixes) > 0 {
 		hint = fmt.Sprintf("rerun with --allow %q", req.PersistPrefixes[0])
+	}
+	if req.Outside {
+		hint = "it asked to run outside the sandbox, which permissions.sandbox: false in ~/.kode/config.yaml lets every command do"
 	}
 	h.notice("denied bash: %s (no one can approve in -p mode; %s)", oneLine(req.Command), oneLine(hint))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil

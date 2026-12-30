@@ -72,27 +72,6 @@ type EditPrompt struct {
 // FileDiff is the change of one file.
 type FileDiff struct{ Path, OldContent, NewContent string }
 
-// ShellPrompt describes a pending shell command requiring user review.
-type ShellPrompt struct {
-	AgentName  string
-	IsSubagent bool
-	Command    string
-	// Reason is the policy's reason for asking, shown as "Asking because: …".
-	Reason           string
-	PersistPrefixes  []string
-	CanPersistPrefix bool
-	// GrantScope is what "Yes, and don't ask again for …" covers, worded by the
-	// permission policy; empty derives it from PersistPrefixes.
-	GrantScope string
-	// AllowReadDir is a non-secret external directory that the user may allow
-	// reading for this session when auto mode asks for a user-named outside read.
-	AllowReadDir string
-	// Recheck, when set, asks the permission policy again once the dialog's
-	// turn comes: true means an answer given meanwhile ("don't ask again" in a
-	// parallel agent's dialog) now allows the command, so it runs without asking.
-	Recheck func() bool
-}
-
 // ExternalReadPrompt describes a request to read a directory outside the active worktree.
 type ExternalReadPrompt struct {
 	AgentName  string
@@ -566,7 +545,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		options = appendGrant(options, "Yes, and allow reading "+dir+" for this session")
 	}
 	res, err := p.decide(ctx, &approvalDialog{
-		title: dialogTitle(req.AgentName, "Bash command"),
+		title: dialogTitle(req.AgentName, req.title()),
 		about: dialogTitle(req.AgentName, "Bash("+req.Command+")"),
 		body: indented(func(w int) []string {
 			return commandRows(req.Command, w, p.styles)
@@ -605,22 +584,6 @@ func appendGrant(options []dialogOption, label string) []dialogOption {
 
 // maxCommandRows is how many rows of a command an approval shows before v is pressed.
 const maxCommandRows = 10
-
-// shellGrantScope words what "don't ask again" covers for req, empty when
-// the answer cannot be offered.
-func (p *Prompter) shellGrantScope(req ShellPrompt) string {
-	if !req.CanPersistPrefix || len(req.PersistPrefixes) == 0 {
-		return ""
-	}
-	if scope := strings.TrimSpace(req.GrantScope); scope != "" {
-		return scope
-	}
-	quoted := make([]string, len(req.PersistPrefixes))
-	for i, pfx := range req.PersistPrefixes {
-		quoted[i] = "`" + pfx + "`"
-	}
-	return strings.Join(quoted, ", ") + " commands" + inThisProject
-}
 
 // ApproveExternalRead asks whether a file outside the workspace may be read:
 // once, or with its directory readable for the session, or not at all.

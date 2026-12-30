@@ -16,6 +16,7 @@ func TestConfigChangesHowKodeStarts(t *testing.T) {
 	waitForOutput(t, screen, "Mode at the start: accept edits, saved as permissions.default_mode")
 	for line, want := range map[string]string{
 		"/config permissions.default_mode=auto": "Mode at the start: auto, saved as permissions.default_mode",
+		"/config permissions.sandbox=off":       "Sandbox: off, saved as permissions.sandbox",
 		"/config ui.bell=off":                   "Bell: off, saved as ui.bell",
 		"/config ui.memory_graph=modern":        "Memory graph: modern, saved as ui.memory_graph",
 		"/config agent.keep_awake=off":          "Keep the computer awake: off, saved as agent.keep_awake",
@@ -29,7 +30,7 @@ func TestConfigChangesHowKodeStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"default_mode: auto", "bell: false", "memory_graph: modern", "keep_awake: false", "open_by_default: true"} {
+	for _, want := range []string{"default_mode: auto", "sandbox: false", "bell: false", "memory_graph: modern", "keep_awake: false", "open_by_default: true"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("the file has no %q:\n%s", want, raw)
 		}

@@ -60,7 +60,7 @@ func newAutoJudge(a *app) *autoJudge { return &autoJudge{app: a, auth: a.approva
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
-	if !auth.Unattended() || needsPerson(req.Reason) || main && !j.mayRefuse() {
+	if !auth.Unattended() || req.Person || needsPerson(req.Reason) || main && !j.mayRefuse() {
 		return ui.ApprovalResult{}, false
 	}
 	ask := j.ask
@@ -69,7 +69,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	}
 	limited, cancel := context.WithTimeout(ctx, judgeTimeout)
 	defer cancel()
-	answer, err := ask(limited, judgeQuestion(auth.Said(), req))
+	answer, err := ask(limited, judgeQuestion(auth.Said(), req, auth.SandboxOff()))
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
 		if main || ctx.Err() != nil {
@@ -118,14 +118,24 @@ func (j *autoJudge) count(allowed bool) {
 	}
 }
 
-func judgeQuestion(said string, req ui.Request) string {
+// noSandboxHere is what the judge reads when the user has turned the sandbox off: its
+// orders count on one.
+const noSandboxHere = "\n\nThere is NO sandbox in this session: the command runs with all rights of the user, and you are the only guard. " +
+	"Allow what works inside the project, such as building, testing, checking and changing its files, and what the user asked for in so many words. " +
+	"Refuse, unless they did, to write or delete outside the project, to read keys or private files, and to change the system."
+
+func judgeQuestion(said string, req ui.Request, noSandbox bool) string {
 	who := req.Agent
 	if who == "" {
 		who = "main"
 	}
-	return fmt.Sprintf("What the user typed in this session, in lower case, the newest last:\n<user>\n%s\n</user>\n\nThe agent %q wants to run this %s:\n<action>\n%s\n</action>\n\nWhy it is not simply allowed: %s",
+	question := fmt.Sprintf("What the user typed in this session, in lower case, the newest last:\n<user>\n%s\n</user>\n\nThe agent %q wants to run this %s:\n<action>\n%s\n</action>\n\nWhy it is not simply allowed: %s",
 		textutil.EscapeTag(textutil.TailUTF8(said, maxJudgeWords), "user"), who, req.Kind,
 		textutil.EscapeTag(textutil.Cut(req.Action, maxJudgeAction, "\n[the rest is left out: refuse]"), "action"), req.Reason)
+	if noSandbox && req.Kind == ui.ShellCommandKind {
+		question += noSandboxHere
+	}
+	return question
 }
 
 // readVerdict reads the answer of the judge; anything but the JSON it was asked

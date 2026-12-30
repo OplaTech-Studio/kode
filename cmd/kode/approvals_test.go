@@ -57,3 +57,30 @@ func TestAGrantSaysWhatItMeans(t *testing.T) {
 		})
 	}
 }
+
+// A yes for the session to run outside the sandbox is no rule, and nothing is saved.
+func TestAGrantToRunOutsideTheSandbox(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "state", "permissions.yaml")
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "default"}, WorktreeRoot: dir,
+		HomeKodeDir: filepath.Join(dir, ".kode"), PermissionsFilePath: rules, SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ui.ShellPrompt{Outside: true, CanPersistPrefix: true, PersistPrefixes: []string{"kubectl get"}, GrantScope: "`kubectl get` commands outside the sandbox in this session"}
+	if got, want := (&app{Authorizer: auth}).approvalGrants().grantShell(t.Context(), req), "kode does not ask again for "+req.GrantScope; got != want {
+		t.Errorf("the user is told %q, want %q", got, want)
+	}
+	if plan := auth.EvaluateShell("kubectl get pods"); plan.Decision != agent.DecisionAsk {
+		t.Errorf("it became a rule: %+v", plan)
+	}
+	if _, agreed := auth.Outside("kubectl get pods"); !agreed {
+		t.Error("it is not in force")
+	}
+	if _, err := os.Stat(rules); err == nil {
+		t.Error("it is written down")
+	}
+}

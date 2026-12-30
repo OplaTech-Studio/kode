@@ -329,7 +329,14 @@ type PermissionsConfig struct {
 	// AutoWait is how long a question waits for an answer in auto mode before
 	// it is refused and the task goes on; 0 is for ever.
 	AutoWait Duration `yaml:"auto_wait"`
+	// Sandbox is false when the user wants commands to run with all their rights. Only
+	// their own config can say so. What comes from a repository, such as its hooks and MCP
+	// servers, stays in the sandbox.
+	Sandbox *bool `yaml:"sandbox,omitempty"`
 }
+
+// SandboxOff reports whether the user has turned the sandbox off for commands.
+func (p PermissionsConfig) SandboxOff() bool { return p.Sandbox != nil && !*p.Sandbox }
 
 // HookEvent names one lifecycle hook event.
 type HookEvent string

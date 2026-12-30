@@ -1,0 +1,55 @@
+package ui
+
+import "strings"
+
+// ShellPrompt describes a pending shell command requiring user review.
+type ShellPrompt struct {
+	AgentName  string
+	IsSubagent bool
+	Command    string
+	// Reason is the policy's reason for asking, shown as "Asking because: …".
+	Reason string
+	// Outside says that the command is to run outside the OS sandbox. Only a person can
+	// allow that.
+	Outside          bool
+	PersistPrefixes  []string
+	CanPersistPrefix bool
+	// GrantScope is what "Yes, and don't ask again for …" covers, worded by the
+	// permission policy; empty derives it from PersistPrefixes.
+	GrantScope string
+	// AllowReadDir is a non-secret external directory that the user may allow
+	// reading for this session when auto mode asks for a user-named outside read.
+	AllowReadDir string
+	// Recheck, when set, asks the permission policy again once the dialog's
+	// turn comes: true means an answer given meanwhile ("don't ask again" in a
+	// parallel agent's dialog) now allows the command, so it runs without asking.
+	Recheck func() bool
+}
+
+func (r ShellPrompt) title() string {
+	if r.Outside {
+		return "Bash command outside the sandbox"
+	}
+	return "Bash command"
+}
+
+// Request is what a judge reads of the prompt.
+func (r ShellPrompt) Request() Request {
+	return Request{Agent: r.AgentName, Kind: ShellCommandKind, Action: r.Command, Reason: r.Reason, Person: r.Outside}
+}
+
+// shellGrantScope words what "don't ask again" covers for req, empty when
+// the answer cannot be offered.
+func (p *Prompter) shellGrantScope(req ShellPrompt) string {
+	if !req.CanPersistPrefix || len(req.PersistPrefixes) == 0 {
+		return ""
+	}
+	if scope := strings.TrimSpace(req.GrantScope); scope != "" {
+		return scope
+	}
+	quoted := make([]string, len(req.PersistPrefixes))
+	for i, pfx := range req.PersistPrefixes {
+		quoted[i] = "`" + pfx + "`"
+	}
+	return strings.Join(quoted, ", ") + " commands" + inThisProject
+}

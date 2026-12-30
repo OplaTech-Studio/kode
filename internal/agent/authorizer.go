@@ -94,7 +94,10 @@ type AuthorizerOptions struct {
 	PermissionsFilePath string
 	SandboxTmpDir       string // config.WorkspacePaths.SandboxTmpDir
 	SandboxAvailable    bool
-	Shell               string // what runs the commands; "" is procgroup.DefaultShell
+	// SandboxOff says that the user has turned the sandbox off: what the rules allow runs
+	// without it, and is not asked about for that.
+	SandboxOff bool
+	Shell      string // what runs the commands; "" is procgroup.DefaultShell
 	// GlobalConfigPath is ~/.kode/config.yaml, where /permissions saves rules
 	// for every project; empty leaves those rules read-only.
 	GlobalConfigPath string
@@ -123,7 +126,9 @@ type Authorizer struct {
 	packageDirs      []string
 	projectTmp       string // ~/.kode/projects/<id>/tmp, with the logs
 	sandboxTmp       string // the sandbox's TMPDIR
-	sandboxAvailable bool
+	sandboxAvailable bool   // and the user has not turned it off
+	hasSandbox       bool
+	sandboxOff       bool
 	isSubagent       bool
 	readOnly         bool
 	shell            string
@@ -157,6 +162,7 @@ type sessionPolicy struct {
 	denyMCPTools  []string
 	denyPaths     []string
 	allowReadDirs []string // session-only external directories approved for reading
+	outside       []string // prefixes of commands that may run outside the sandbox in this session
 	said          string   // what the user typed, in lower case
 	skillDirs     func() []string
 
@@ -295,7 +301,9 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		packageDirs:      opts.PackageDirs,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
 		sandboxTmp:       absOrEmpty(opts.SandboxTmpDir),
-		sandboxAvailable: opts.SandboxAvailable,
+		sandboxAvailable: opts.SandboxAvailable && !opts.SandboxOff,
+		sandboxOff:       opts.SandboxOff,
+		hasSandbox:       opts.SandboxAvailable,
 		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
 		session:          session,
 	}, nil
@@ -554,8 +562,11 @@ func (a *Authorizer) CheckEdit(_ string) Decision {
 // SandboxAvailable reports whether shell commands run inside the OS sandbox,
 // which auto mode relies on to run commands without asking.
 func (a *Authorizer) SandboxAvailable() bool {
-	return a.sandboxAvailable
+	return a.hasSandbox
 }
+
+// SandboxOff reports whether the user has turned the sandbox off for commands.
+func (a *Authorizer) SandboxOff() bool { return a.sandboxOff }
 
 // Reevaluate checks a shell command that is waiting for approval against the
 // live session state. The prompt layer calls it right before showing a queued

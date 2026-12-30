@@ -1,0 +1,187 @@
+package tools_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// outsideRun is a bash tool whose commands do not run: it keeps what they would run with, and
+// what a person was asked.
+type outsideRun struct {
+	reg      *tools.Registry
+	asked    []ui.ShellPrompt
+	specs    []procgroup.Spec
+	policies []*sandbox.Policy
+	answer   ui.ApprovalResult
+	prints   procgroup.Result
+}
+
+func newOutsideRun(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOptions)) *outsideRun {
+	t.Helper()
+	r := &outsideRun{answer: ui.ApprovalResult{Approved: true, ByPerson: true, Choice: ui.ChoiceYes}}
+	r.reg = newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			r.specs, r.policies = append(r.specs, spec), append(r.policies, p)
+			return r.prints, nil
+		}
+		o.Approver = &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+			r.asked = append(r.asked, req)
+			return r.answer, nil
+		}}
+		mut(o)
+	})
+	return r
+}
+
+// run returns what the model reads, whether the command ran, and whether it did so outside.
+func (r *outsideRun) run(t *testing.T, args map[string]any) (out tools.CallOutput, ran, outside bool) {
+	t.Helper()
+	before := len(r.specs)
+	out, err := r.reg.Execute(t.Context(), "bash", mustJSON(t, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran = len(r.specs) > before; ran {
+		outside = r.policies[len(r.policies)-1] == nil
+	}
+	return out, ran, outside
+}
+
+func TestOnlyThePersonLetsACommandOutOfTheSandbox(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bin")
+	for _, mode := range []string{"default", "auto"} {
+		env := setupTestSuiteEnv(t, mode)
+		planted := filepath.Join(env.ws.WorktreeRoot, "bin")
+		if err := os.MkdirAll(planted, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", strings.Join([]string{planted, "tools", bin}, string(filepath.ListSeparator)))
+		t.Setenv("GH_TOKEN", "of-the-user")
+		r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+		out, ran, outside := r.run(t, map[string]any{"command": "go test ./...", "outside": true})
+		if !ran || !outside || len(r.asked) != 1 || !r.asked[0].Outside || !strings.Contains(r.asked[0].Reason, "outside the OS sandbox") {
+			t.Fatalf("%s: after a yes: ran %v, outside %v, asked %+v, %+v", mode, ran, outside, r.asked, out)
+		}
+		if r.asked[0].CanPersistPrefix {
+			t.Errorf("%s: a yes for the session is offered for what the agent writes itself: %+v", mode, r.asked[0])
+		}
+		if !slices.Contains(r.specs[0].Env, "GH_TOKEN=of-the-user") || sandbox.EnvValue(r.specs[0].Env, "PATH") != bin {
+			t.Errorf("%s: it does not run as a command of the user, or finds programs of the agent: PATH=%s", mode, sandbox.EnvValue(r.specs[0].Env, "PATH"))
+		}
+		if _, ran, outside = r.run(t, map[string]any{"command": "go test ./..."}); !ran || outside {
+			t.Errorf("%s: the next command: ran %v, outside %v", mode, ran, outside)
+		}
+		for name, answer := range map[string]ui.ApprovalResult{
+			"a no": {ByPerson: true, Choice: ui.ChoiceNo}, "the yes of a model": {Approved: true, Choice: ui.ChoiceYes}, "that of a rule": {Approved: true, Choice: ui.ChoicePersist},
+		} {
+			r.answer = answer
+			if _, ran, _ = r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran {
+				t.Errorf("%s: it ran after %s", mode, name)
+			}
+		}
+		r.asked = nil
+		if out, ran, _ = r.run(t, map[string]any{"command": "rm -rf /", "outside": true}); ran || len(r.asked) != 0 || !strings.Contains(out.Content, "denied by policy") {
+			t.Errorf("%s: a forbidden command: ran %v, asked %+v, %+v", mode, ran, r.asked, out)
+		}
+	}
+}
+
+func TestAYesForTheSessionOutsideTheSandbox(t *testing.T) {
+	env := setupTestSuiteEnv(t, "auto")
+	r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+	r.answer.Choice = ui.ChoicePersist
+	r.run(t, map[string]any{"command": "kubectl get pods", "outside": true})
+	if len(r.asked) != 1 || r.asked[0].GrantScope != "`kubectl get` commands outside the sandbox in this session" {
+		t.Fatalf("asked %+v", r.asked)
+	}
+	if _, ran, outside := r.run(t, map[string]any{"command": "kubectl get pods -A", "outside": true}); !ran || !outside || len(r.asked) != 1 {
+		t.Errorf("the second: ran %v, outside %v, asked %d times", ran, outside, len(r.asked))
+	}
+	if saved, err := os.ReadFile(env.ws.PermissionsFilePath); err == nil && strings.Contains(string(saved), "kubectl") {
+		t.Errorf("it is written down: %s", saved)
+	}
+	r.answer = ui.ApprovalResult{ByPerson: true, Choice: ui.ChoiceNo}
+	for _, command := range []string{"kubectl delete pod web", "kubectl get pods; make"} {
+		if _, ran, _ := r.run(t, map[string]any{"command": command, "outside": true}); ran {
+			t.Errorf("%s ran without a question", command)
+		}
+	}
+	t.Setenv("KUBECONFIG", filepath.Join(env.ws.WorktreeRoot, "kubeconfig"))
+	if _, ran, _ := r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran {
+		t.Error("it ran without a question with settings that the agent can write")
+	}
+}
+
+// A yes to what the sandbox would stop has to work, and says that the command runs outside.
+func TestAYesIsNotWastedOnWhatTheSandboxStops(t *testing.T) {
+	t.Parallel()
+	for command, goesOut := range map[string]bool{
+		"echo hi > /usr/local/x": true, "gh pr view 47": true, "git push": true, "git add . && git push -u origin main": true,
+		"cat /usr/local/x | sh": false, "make": false, "echo push": false,
+	} {
+		r := newOutsideRun(t, setupTestSuiteEnv(t, "default"), func(*tools.CoreOptions) {})
+		_, ran, outside := r.run(t, map[string]any{"command": command})
+		if said := len(r.asked) == 1 && r.asked[0].Outside; !ran || outside != goesOut || said != goesOut {
+			t.Errorf("%s: ran %v, outside %v, asked %+v", command, ran, outside, r.asked)
+		}
+	}
+}
+
+func TestTheModelLearnsOfTheWayOut(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	hidden := filepath.Join(env.ws.UserHomeDir, ".kube", "config")
+	for name, tc := range map[string]struct {
+		command, printed string
+		told             bool
+	}{
+		"keys of a client":      {"kubectl get pods", "error: open " + hidden + ": operation not permitted", true},
+		"keys read by a script": {"make deploy", "open " + hidden + ": operation not permitted", true},
+		"a place outside":       {"make install", "cp: " + filepath.Join(env.ws.UserHomeDir, "report.pdf") + ": Operation not permitted", true},
+		"kode's own directory":  {"make x", "open " + env.ws.HomeDir + "/.env: operation not permitted", false},
+		"another failure":       {"make x", "make: *** [x] Error 1", false},
+	} {
+		r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+		r.prints = procgroup.Result{ExitCode: 1, Stderr: []byte(tc.printed + "\n")}
+		if out, _, _ := r.run(t, map[string]any{"command": tc.command}); strings.Contains(out.Content, `"outside": true`) != tc.told {
+			t.Errorf("%s: the model reads %q", name, out.Content)
+		}
+	}
+	r := newOutsideRun(t, env, func(o *tools.CoreOptions) { o.Approver = &fakeApprover{} })
+	if out, ran, _ := r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran || !strings.Contains(out.Content, `on a line that starts with "!"`) {
+		t.Errorf("where nobody can be asked: ran %v, %q", ran, out.Content)
+	}
+}
+
+func TestCommandsWithTheSandboxTurnedOff(t *testing.T) {
+	env := setupTestSuiteEnv(t, "default")
+	off := false
+	env.cfg.Permissions.Sandbox = &off
+	var err error
+	env.authorizer, err = agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, HomeKodeDir: env.ws.HomeDir, PermissionsFilePath: env.ws.PermissionsFilePath,
+		SandboxTmpDir: env.ws.SandboxTmpDir, SandboxAvailable: true, SandboxOff: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TOKEN", "of-the-user")
+	r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+	if _, ran, outside := r.run(t, map[string]any{"command": "go test ./..."}); !ran || !outside || len(r.asked) != 0 || !slices.Contains(r.specs[0].Env, "GH_TOKEN=of-the-user") {
+		t.Errorf("an allowed command: ran %v, outside %v, asked %+v", ran, outside, r.asked)
+	}
+	r.answer = ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes} // as the second model gives it
+	if _, ran, outside := r.run(t, map[string]any{"command": "make", "outside": true}); !ran || !outside || len(r.asked) != 1 || r.asked[0].Outside || strings.Contains(r.asked[0].Reason, "OS sandbox") {
+		t.Errorf("another command: ran %v, outside %v, asked %+v", ran, outside, r.asked)
+	}
+}

@@ -36,6 +36,7 @@ type shellArgs struct {
 	TimeoutMs       int    `json:"timeout_ms,omitempty"`
 	RunInBackground bool   `json:"run_in_background,omitempty"`
 	Network         bool   `json:"network,omitempty"`
+	Outside         bool   `json:"outside,omitempty"`
 }
 
 type shellTool struct {
@@ -68,6 +69,10 @@ func (t *shellTool) Spec() llm.ToolSpec {
     "network": {
       "type": "boolean",
       "description": "Ask for network access, also to serve on a port; without it only known commands such as curl or npm install get it."
+    },
+    "outside": {
+      "type": "boolean",
+      "description": "Ask the user to run it outside the sandbox, with their keys and rights: for kubectl, docker, ssh, gh or git push."
     }
   },
   "required": ["command"]
@@ -142,7 +147,7 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
-	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && call.ac.Authorizer.SandboxAvailable() {
+	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && t.state.contained() && !call.args.Outside {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
 		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
 			plan.Decision == agent.DecisionAsk && (call.plan.Decision == agent.DecisionDeny || call.plan.Decision == agent.DecisionAsk && words) {
@@ -152,7 +157,7 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	if call.plan.Decision == agent.DecisionDeny {
 		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
 	}
-	if call.args.Network && !call.plan.NeedsNetwork {
+	if call.args.Network && !call.args.Outside && !call.plan.NeedsNetwork {
 		call.asksNetwork, call.plan = true, call.ac.Authorizer.WithNetwork(call.plan)
 		if call.plan.Decision == agent.DecisionDeny {
 			return call, &CallOutput{Content: "network access denied: " + call.plan.Reason, Summary: "denied", IsError: true}
@@ -224,45 +229,14 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		return backgroundCapacityError(), nil
 	}
 
-	hidden, unlisted, err := t.hideDenied(ctx, ac, cmdStr, &plan)
+	question, hidden, err := t.settle(ctx, call, &plan)
 	if err != nil {
 		return CallOutput{}, err
 	}
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
-	// forcedAsk marks an ask the policy alone would allow; the dialog must not
-	// approve it by re-checking the policy.
-	// A PreToolUse "ask" shares the policy's dialog, which names both reasons.
-	forcedAsk := call.asksNetwork || unlisted
-	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision != agent.DecisionDeny {
-		if plan.Decision == agent.DecisionAllow {
-			plan.Decision, plan.Reason = agent.DecisionAsk, ""
-		}
-		plan.Reason = HookAskReason(askReason, plan.Reason)
-		useDirectArgv = false
-		forcedAsk = true
-	}
-	// A background process outlives the turn, so a person is asked. In auto mode
-	// it is enough that it stays in the sandbox and ends with the session.
-	if args.RunInBackground && plan.Decision == agent.DecisionAllow && ac.Authorizer.Mode() != agent.ModeAuto {
-		plan.Decision = agent.DecisionAsk
-		plan.Reason = backgroundReason
-		useDirectArgv = false
-		forcedAsk = true
-	}
-
-	// Never run outside the OS sandbox without a person saying yes, whatever the
-	// authorizer decided.
-	if !t.state.sandboxStatus.Available {
-		plan.Decision = agent.DecisionAsk
-		const note = "OS sandbox unavailable: the command would run unsandboxed"
-		if !strings.Contains(plan.Reason, "sandbox") {
-			plan.Reason = strings.TrimPrefix(plan.Reason+"; "+note, "; ")
-		}
-	}
-
 	folder := ""
 	if plan.Decision == agent.DecisionAsk {
-		opened, denied, err := t.approveShellCommand(ctx, ac, cmdStr, plan, args.RunInBackground, forcedAsk)
+		opened, denied, err := t.approveShellCommand(ctx, ac, question, plan)
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -274,8 +248,14 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 
 	call.approved = true
 	env := childEnv(t.state.cfg, t.state.ws)
+	if t.state.cfg.Permissions.SandboxOff() {
+		env = config.UserShellEnv(t.state.cfg)
+	}
 	if folder != "" {
 		env = append(env, "PATH=/usr/bin:/bin") // the cp of the system, and none that lies in the workspace
+	}
+	if question.outside {
+		env = t.state.usersEnv()
 	}
 	var spec procgroup.Spec
 	if useDirectArgv {
@@ -290,6 +270,9 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 
 	policy := t.commandPolicy(cmdStr, plan.NeedsNetwork, args.RunInBackground, hidden)
+	if question.outside {
+		policy = nil
+	}
 	if policy != nil && folder != "" {
 		policy.ExtraWritePaths = append(policy.ExtraWritePaths, folder)
 	}
@@ -531,20 +514,8 @@ func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
 	return out
 }
 
-// signInCommand matches commands that use a sign-in of the user, which the
-// sandbox hides (DefaultPolicy), and signInFailure what they print without one:
-// the exit code is that of the last command, such as the tail in "git push 2>&1
-// | tail". They only choose when to add signInNote.
-var (
-	signInCommand = regexp.MustCompile(`\b(gh|glab|ssh|scp|sftp)\s|\bgit\b(?:[^|;&\n]|\\\n)*\s(push|pull|fetch|clone|ls-remote|(?:remote|submodule)\b[^|;&\n]*\supdate)\b`)
-	signInFailure = regexp.MustCompile(`(?i)permission denied \(|host key verification failed|could not read (?:username|password)|authentication failed|\b(?:gh|glab) auth login\b`)
-)
-
 const moduleHomeNote = "[Your commands cannot write to the user's cache of downloaded modules. This project has a cache of its own from now on: " +
 	"run the command again, with \"network\": true.]"
-
-const signInNote = "[Your commands cannot read the user's SSH keys and GitHub or git sign-ins. If the command failed for that, " +
-	"do not try again: ask the user to send it as a command of their own, on a line that starts with \"!\".]"
 
 // nestedSandbox matches what macOS prints for a program that starts a sandbox of
 // its own, which it cannot do inside another.
@@ -580,6 +551,9 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
 	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(out.Content):
 		out.Content += "\n" + officeNote(runtime.GOOS)
+	case t.state.refusedKeys(out.Content) && !needsSignIn.MatchString(command):
+		out.Content += "\n" + keysNote
+		out.Printed += "\n" + hiddenSignInShown
 	case t.state.refusedOutside(out.Content, policy):
 		out.Content += "\n" + closedOutsideNote
 		out.Printed += "\n" + closedOutsideShown
@@ -591,7 +565,7 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 
 // commandPolicy is what the sandbox lets a command do, nil where there is none.
 func (t *shellTool) commandPolicy(command string, network, background bool, hidden []string) *sandbox.Policy {
-	if !t.state.sandboxStatus.Available {
+	if !t.state.contained() {
 		return nil
 	}
 	policy := t.state.sandboxPolicy(network)
@@ -600,14 +574,6 @@ func (t *shellTool) commandPolicy(command string, network, background bool, hidd
 	policy.PrivateLoopback = !network && !background
 	policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
 	return policy
-}
-
-func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
-	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
-		out.Content += "\n" + signInNote
-		out.Printed += "\n" + hiddenSignInShown
-	}
-	return out
 }
 
 // blindCommand and offlineViewer match what asks a service of the system that the
@@ -624,7 +590,7 @@ func explainBlind(out CallOutput, command string, policy *sandbox.Policy) CallOu
 	}
 	if m := blindCommand.FindStringSubmatch(command); m != nil {
 		out.Content += "\n[The sandbox keeps the system from answering " + m[1] + ", so what it says here, or that it says nothing, is no answer. " +
-			"Find it out another way, or ask the user to send the command as their own, on a line that starts with \"!\".]"
+			"Find it out another way, or " + runItOutside + "]"
 	}
 	if !policy.AllowNetwork && offlineViewer.MatchString(command) {
 		out.Content += "\n" + offlineNote
@@ -714,7 +680,7 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 			return 0, "", errors.New("command denied by policy: " + plan.Reason)
 		}
 		if plan.Decision == agent.DecisionAsk {
-			_, denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, c.AsksNetwork != "")
+			_, denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, shellQuestion{command: c.Command, forced: c.AsksNetwork != ""}, plan)
 			if denied != nil {
 				err = errors.New(denied.Content)
 			}
@@ -785,10 +751,12 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 func (t *shellTool) approveShellCommand(
 	ctx context.Context,
 	ac AgentContext,
-	cmdStr string,
+	q shellQuestion,
 	plan agent.ShellPlan,
-	runInBackground, forcedAsk bool,
 ) (folder string, denied *CallOutput, err error) {
+	if q.outside && !ui.CanAsk(ctx, t.state.approver) {
+		return "", &CallOutput{Content: nobodyLetsItOut, Summary: "approval required", IsError: true}, nil
+	}
 	if !ui.CanAsk(ctx, t.state.approver) {
 		return "", &CallOutput{
 			Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve it here. "+
@@ -802,50 +770,14 @@ func (t *shellTool) approveShellCommand(
 		}, nil
 	}
 
-	preview := persistOffer(ac.Authorizer, plan, runInBackground)
-	sandboxed := t.state.sandboxStatus.Available
-	allowReadDir := ""
-	if sandboxed && !forcedAsk && !runInBackground && len(preview) == 0 {
-		allowReadDir = plan.AllowReadDir
-	}
-	reason := plan.Reason
-	if runInBackground && ac.Authorizer.Mode() != agent.ModeAuto && !strings.Contains(reason, backgroundReason) {
-		reason += "; " + backgroundReason
-	}
-	if plan.NeedsNetwork && !strings.Contains(reason, "network") {
-		reason += "; it gets network access"
-	}
-	if sandboxed && ac.Authorizer.Mode() != agent.ModeAuto && agent.WritesOutside(plan.Reason) {
-		if !runInBackground {
-			folder = t.state.folderFor(ctx, ac.Authorizer, cmdStr, plan.Reason)
-		}
-		if folder != "" { // the folder as it really is, and first: a long reason is cut
-			reason = "it writes in " + folder + ", and a yes opens that folder to this one command"
-		} else {
-			reason += yesDoesNotHelp
-		}
-	}
-	if ac.Authorizer.Mode() == agent.ModeAuto {
-		// Auto mode asks only for what the sandbox cannot contain or a rule
-		// asks for; the dialog says so.
-		reason = "critical in auto mode: " + reason
-	}
-	t.state.hooks.NotifyApprovalNeeded(ctx, "bash requires approval: "+cmdStr)
-	res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
-		AgentName:        ac.Name,
-		IsSubagent:       ac.IsSubagent,
-		Command:          cmdStr,
-		Reason:           reason,
-		PersistPrefixes:  preview,
-		CanPersistPrefix: len(preview) > 0,
-		AllowReadDir:     allowReadDir,
-		// Without the OS sandbox every command is asked for, whatever the policy says.
-		Recheck: func() bool {
-			return sandboxed && !forcedAsk && !runInBackground && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
-		},
-	})
+	prompt, folder := t.word(ctx, ac, q, plan)
+	t.state.hooks.NotifyApprovalNeeded(ctx, "bash requires approval: "+q.command)
+	res, err := t.state.approver.ApproveShell(ctx, prompt)
 	if err != nil {
 		return "", nil, fmt.Errorf("bash: approval: %w", err)
+	}
+	if q.outside && !res.ByPerson { // no rule, no hook and no second model can say it for them
+		res.Approved = false
 	}
 	if !res.Approved {
 		msg := "command was not approved"
@@ -861,13 +793,16 @@ func (t *shellTool) approveShellCommand(
 		}, nil
 	}
 	if res.Choice == ui.ChoicePersist {
-		if len(preview) > 0 {
+		switch {
+		case q.outside:
+			_ = ac.Authorizer.AllowOutside(prompt.PersistPrefixes)
+		case len(prompt.PersistPrefixes) > 0:
 			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
-		} else if allowReadDir != "" {
-			_ = ac.Authorizer.AllowReadDir(allowReadDir)
+		case prompt.AllowReadDir != "":
+			_ = ac.Authorizer.AllowReadDir(prompt.AllowReadDir)
 		}
 	}
-	if folder != "" && (!res.ByPerson || t.state.folderFor(ctx, ac.Authorizer, cmdStr, plan.Reason) != folder) {
+	if folder != "" && (!res.ByPerson || t.state.folderFor(ctx, ac.Authorizer, q.command, plan.Reason) != folder) {
 		folder = ""
 	}
 	return folder, nil, nil

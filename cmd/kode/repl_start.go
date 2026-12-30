@@ -131,7 +131,7 @@ func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles u
 func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 	instance := r.app
 	view := func() modeInfo {
-		return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable())
+		return modeView(instance.Authorizer.Mode(), instance.Authorizer)
 	}
 	history := newPromptHistory(instance.Workspace.ProjectStateDir)
 	leave := r.mover.leaveKey

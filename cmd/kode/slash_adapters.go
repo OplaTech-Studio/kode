@@ -164,16 +164,16 @@ type authorizerSlashAdapter struct {
 // Mode and CycleMode name the mode the way the footer does ("accept edits").
 func (a authorizerSlashAdapter) Mode() string {
 	if a.auth == nil {
-		return modeView(agent.ModeDefault, false).label
+		return modeView(agent.ModeDefault, nil).label
 	}
-	return modeView(a.auth.Mode(), a.auth.SandboxAvailable()).label
+	return modeView(a.auth.Mode(), a.auth).label
 }
 
 func (a authorizerSlashAdapter) CycleMode() string {
 	if a.auth == nil {
-		return modeView(agent.ModeDefault, false).label
+		return modeView(agent.ModeDefault, nil).label
 	}
-	return modeView(a.auth.CycleMode(), a.auth.SandboxAvailable()).label
+	return modeView(a.auth.CycleMode(), a.auth).label
 }
 
 // permissionModes are the modes in shift+tab order.
@@ -182,14 +182,14 @@ var permissionModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, age
 func (a authorizerSlashAdapter) Modes() []string {
 	out := make([]string, len(permissionModes))
 	for i, m := range permissionModes {
-		out[i] = modeView(m, true).label
+		out[i] = modeView(m, nil).label
 	}
 	return out
 }
 
 func (a authorizerSlashAdapter) ModeDoes(name string) string {
 	for _, m := range permissionModes {
-		if view := modeView(m, a.auth == nil || a.auth.SandboxAvailable()); view.label == name {
+		if view := modeView(m, a.auth); view.label == name {
 			return view.does
 		}
 	}
@@ -198,7 +198,7 @@ func (a authorizerSlashAdapter) ModeDoes(name string) string {
 
 func (a authorizerSlashAdapter) SetMode(name string) error {
 	for _, m := range permissionModes {
-		if modeView(m, true).label == name {
+		if modeView(m, nil).label == name {
 			if a.auth == nil {
 				return errors.New("permission controller is not initialized")
 			}

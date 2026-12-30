@@ -147,6 +147,9 @@ type ranCommands struct {
 
 // opened is where outside the workspace the command i might write that no other command may.
 func (r ranCommands) opened(i int) string {
+	if r.policies[i] == nil { // outside the sandbox, which the question says
+		return ""
+	}
 	return strings.Join(r.policies[i].ExtraWritePaths, " ")
 }
 

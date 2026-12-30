@@ -77,6 +77,11 @@ func unsafeVerdict(reason string) leafVerdict {
 // command against the ask and allow rules and the built-in allowlists.
 func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	defer a.keepInBounds(&decided)
+	return a.evaluate(cmd, func(*evaluation) { /* as the session has it */ })
+}
+
+// evaluate is EvaluateShell under a policy that adjust changes for this one command.
+func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	if a.readOnly {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
@@ -89,6 +94,7 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 	e := a.newEvaluation(prog)
+	adjust(e)
 	deniedReason, nearDeny := e.scanRules(prog)
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
@@ -237,7 +243,7 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: v.network}
 	}
 	if v.allAllowed {
-		if !a.sandboxAvailable {
+		if !a.sandboxAvailable && !a.sandboxOff {
 			return ShellPlan{Decision: DecisionAsk, Reason: "no OS sandbox available: every command needs approval"}
 		}
 		return ShellPlan{Decision: DecisionAllow, DirectArgv: v.direct}

@@ -161,7 +161,7 @@ func TestBashRunsModelCommandsWithoutStartupFilesOrEqualsExpansion(t *testing.T)
 
 func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	t.Parallel()
-	env := setupTestSuiteEnv(t, "default")
+	env := setupTestSuiteEnv(t, "auto")
 	exit, says := 1, "denied"
 	opts := tools.CoreOptions{
 		Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.authorizer, ReadTracker: env.tracker,
@@ -183,7 +183,7 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 		if err != nil || !strings.Contains(out.Content, says) {
 			t.Fatalf("%s = %+v, %v", command, out, err)
 		}
-		return strings.Contains(out.Content, `on a line that starts with "!"`)
+		return strings.Contains(out.Content, `"outside": true`)
 	}
 	for command, want := range map[string]bool{
 		"git push -u origin main": true, "gh pr view 47": true, "git -C sub fetch": true, "cd sub && git pull": true,
