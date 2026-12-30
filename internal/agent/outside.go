@@ -14,7 +14,8 @@ import (
 // commands of one client that only show something, and the options that change neither what
 // it runs, nor which files it reads, nor where it sends the user's key.
 type look struct {
-	words int // how many words name a command, such as 2 for "pr list"
+	lead  optSpec // the options that may stand before the command
+	words int     // how many words name a command, such as 2 for "pr list"
 	kinds []string
 	opts  optSpec
 }
@@ -24,15 +25,16 @@ type look struct {
 // ponytail: no aws, gcloud or az, whose commands are too many to list. Add those that only
 // show something once someone needs them.
 var looks = map[string]look{
-	"kubectl": {1, []string{"get", "describe", "logs", "top"}, opts("Awpn:o:l:c:", "all-namespaces", "watch", "previous", "no-headers", "show-labels",
+	"kubectl": {opts("n:", "namespace:", "context:"), 1, []string{"get", "describe", "logs", "top"}, opts("Awpn:o:l:c:", "all-namespaces", "watch", "previous", "no-headers", "show-labels",
 		"timestamps", "all-containers", "namespace:", "output:", "selector:", "container:", "context:", "tail:", "since:", "sort-by:", "field-selector:")},
-	"helm": {1, []string{"list", "status", "history"}, opts("Aan:o:", "all-namespaces", "all", "namespace:", "output:", "kube-context:", "max:")},
-	"gh": {2, []string{
+	// Other forms of its output hold the values of a release, and so its keys.
+	"helm": {opts("n:", "namespace:", "kube-context:"), 1, []string{"list", "status", "history"}, opts("Aan:", "all-namespaces", "all", "namespace:", "kube-context:", "max:")},
+	"gh": {opts(""), 2, []string{
 		"pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status",
 		"run list", "run view", "release list", "release view", "repo view",
 	}, opts("cL:s:l:", "comments", "log", "log-failed", "verbose", "limit:", "state:", "label:", "json:")},
 	"docker": {
-		1,
+		opts(""), 1,
 		[]string{"ps", "images", "logs", "stats", "top", "port", "version", "info"},
 		opts("aqtn:", "all", "quiet", "no-trunc", "no-stream", "timestamps", "tail:", "since:", "until:", "format:"),
 	},
@@ -41,8 +43,8 @@ var looks = map[string]look{
 var (
 	// filters are commands behind such a one that read what it prints, and no file.
 	filters = regexp.MustCompile(`^(?:(?:head|tail)(?:\x00-(?:\d+|[nc]\x00?\d+))*|wc(?:\x00-[clmw]+)*|grep(?:\x00-[EFcinovwx]+)*\x00[^\x00-][^\x00]*)$`)
-	// outputForms are how kubectl and helm may write; the others can read a file.
-	outputForms = []string{"wide", "name", "json", "yaml", "table"}
+	// outputForms are how kubectl may write; the others can read a file.
+	outputForms = []string{"wide", "name", "json", "yaml"}
 	printsKeys  = regexp.MustCompile(`(?i)secret|token|credential|password`)
 )
 
@@ -116,17 +118,20 @@ func (a *Authorizer) StaysInside() bool {
 }
 
 // look is the kind of the command that words are, such as "kubectl get" for "kubectl -n web
-// get pods", or "" when it is none of looks. plain says that they name neither an address
-// nor a place on this machine, nor a key: a file that the command reads may be of the
-// agent's making.
+// get pods", or "" when it is none of looks. What the command is has to come first: a
+// client that does not know an option in front of it takes the next word for its value, so
+// "gh pr -c list close 5" closes. plain says that the words name neither an address nor a
+// place on this machine, nor a key: a file that the command reads may be of the agent's
+// making.
 func (a *Authorizer) look(words []string) (kind string, plain bool) {
 	l, known := looks[words[0]]
-	operands, _, ok := l.opts.parse(words[1:])
-	if !known || !ok || len(operands) < l.words {
+	lead, ok := l.lead.leading(words[1:])
+	rest := words[min(len(words), 1+lead):]
+	if !known || !ok || len(rest) < l.words {
 		return "", false
 	}
-	kind = strings.Join(operands[:l.words], " ")
-	if !slices.Contains(l.kinds, kind) {
+	kind = strings.Join(rest[:l.words], " ")
+	if _, _, ok = l.opts.parse(rest[l.words:]); !ok || !slices.Contains(l.kinds, kind) {
 		return "", false
 	}
 	plain = words[0] != "gh" || a.hasRepo() // it asks git here which repository this is
@@ -146,7 +151,7 @@ func (a *Authorizer) isPlain(before, word string) bool {
 	case !strings.HasPrefix(word, "--"):
 		return len(word) == 2 // its value stands alone, where it is looked at
 	case !joined:
-		return true
+		return word != "--"
 	}
 	if (name == "-o" || name == "--output") && !slices.Contains(outputForms, value) {
 		return false
@@ -173,25 +178,30 @@ func (a *Authorizer) leadsToFile(word string) bool {
 }
 
 // hasRepo reports whether the worktree has a .git of its own, which no tool of the agent can
-// write. In a directory without one, git would take files of the agent for a repository.
+// write. In a directory without one, or with an empty one, git would take files of the agent
+// for a repository.
 func (a *Authorizer) hasRepo() bool {
-	_, err := os.Lstat(filepath.Join(a.worktreeRoot, ".git"))
+	git := filepath.Join(a.worktreeRoot, ".git")
+	if info, err := os.Lstat(git); err == nil && info.Mode().IsRegular() {
+		return info.Size() > 0 // of a linked worktree
+	}
+	_, err := os.Lstat(filepath.Join(git, "HEAD"))
 	return err == nil
 }
 
-// unheldRisk is why a command that only reads asks when the user has turned the sandbox off,
-// or "". A repository of the agent's making could have git run a program, and what
-// deny_paths names is hidden from no one then.
-func (e *evaluation) unheldRisk(cmd string, args []string) string {
+// unlessUnheld is v, which allows a command, unless the user has turned the sandbox off and
+// only that made it harmless. A repository of the agent's making could have git run a
+// program, and what deny_paths names is hidden from no one then.
+func (e *evaluation) unlessUnheld(cmd string, args []string, v leafVerdict) leafVerdict {
 	switch {
 	case !e.unheld:
-		return ""
+		return v
 	case cmd == "git" && (e.elsewhere || e.strayGit):
-		return "without the sandbox, git may run a program that the files there name"
-	case len(e.denyPaths) > 0 && readsUnseen(cmd, args):
-		return "without the sandbox, it may print files that the user keeps closed"
+		return unsafeVerdict("without the sandbox, git may run a program that the files there name")
+	case len(e.denyPaths) > 0 && (readsUnseen(cmd, args) || pathMutators[cmd]):
+		return unsafeVerdict("without the sandbox, it may print files that the user keeps closed, or give them another name")
 	}
-	return ""
+	return v
 }
 
 // readsUnseen reports whether a command that only reads prints files that it does not name.
@@ -205,7 +215,9 @@ func readsUnseen(cmd string, args []string) bool {
 			return long && (strings.HasPrefix(a, "--r") || strings.HasPrefix(a, "--d")) || !long && strings.HasPrefix(a, "-") && strings.ContainsAny(a, "rRd")
 		})
 	case "git":
-		return slices.Contains([]string{"show", "log", "diff", "grep", "blame", "stash", "whatchanged"}, gitVerb(args))
+		verb := gitVerb(args)
+		return slices.Contains([]string{"show", "log", "diff", "grep", "blame", "stash", "whatchanged"}, verb) ||
+			verb == "status" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") && strings.Contains(a, "v") })
 	}
 	return false
 }

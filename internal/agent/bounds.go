@@ -76,6 +76,9 @@ func (a *Authorizer) WithBounds(b Bounds) *Authorizer {
 	}
 	c := *a
 	c.bounds = b
+	if c.StaysInside() { // also when the user has turned the sandbox off
+		c.sandboxAvailable, c.sandboxOff = c.hasSandbox, false
+	}
 	return &c
 }
 

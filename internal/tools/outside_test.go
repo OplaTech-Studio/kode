@@ -131,6 +131,40 @@ func TestAYesForTheSessionOutsideTheSandbox(t *testing.T) {
 	}
 }
 
+// A program that a link leads to is as much the agent's as one in its own directory.
+func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
+	env := setupTestSuiteEnv(t, "auto")
+	if err := env.authorizer.AllowOutside([]string{"kubectl get"}); err != nil {
+		t.Fatal(err)
+	}
+	own, clean := filepath.Join(env.ws.WorktreeRoot, "bin"), t.TempDir()
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{own, clean} {
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkedDir, linkedProgram := filepath.Join(t.TempDir(), "bin"), t.TempDir()
+	if err := os.Symlink(own, linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(own, "kubectl"), filepath.Join(linkedProgram, "kubectl")); err != nil {
+		t.Fatal(err)
+	}
+	r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+	get := map[string]any{"command": "kubectl get pods", "outside": true}
+	t.Setenv("PATH", linkedDir+string(filepath.ListSeparator)+clean)
+	if _, ran, _ := r.run(t, get); !ran || len(r.asked) != 0 || sandbox.EnvValue(r.specs[0].Env, "PATH") != clean {
+		t.Errorf("with a link to the agent's directory first: ran %v, asked %+v", ran, r.asked)
+	}
+	t.Setenv("PATH", linkedProgram+string(filepath.ListSeparator)+clean)
+	if r.run(t, get); len(r.asked) != 1 {
+		t.Error("it ran a program of the agent without a question")
+	}
+}
+
 // The bounds of a member of a team hold whatever the user says of other commands, and also
 // with the sandbox turned off.
 func TestTheSandboxHoldsAnAgentWithBounds(t *testing.T) {

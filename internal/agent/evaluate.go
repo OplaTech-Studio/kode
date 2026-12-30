@@ -400,17 +400,14 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		return leafVerdict{allow: true, direct: direct, mutates: mutatesPaths(cmd, inner)}
 	}
 	if n, ok := e.readOnlyOK(cmd, inner); ok {
-		if why := e.unheldRisk(cmd, inner[1:]); why != "" {
-			return unsafeVerdict(why)
-		}
 		if shellOwn[cmd] {
 			direct = nil
 		}
-		return leafVerdict{allow: true, direct: direct, usedPaths: n > 0}
+		return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0})
 	}
 	if e.mode == ModeAcceptEdits || e.mode == ModeAuto {
 		if n, ok := e.editOK(cmd, inner); ok {
-			return leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]}
+			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]})
 		}
 	}
 	reason := notUnasked(name)

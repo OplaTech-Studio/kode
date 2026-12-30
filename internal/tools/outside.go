@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -41,7 +42,7 @@ func (s *sharedFSState) contained(auth *agent.Authorizer) bool {
 func (s *sharedFSState) usersEnv() []string {
 	env := withChildTmpDir(config.UserShellEnv(s.cfg), s.ws.SandboxTmpDir)
 	dirs := slices.DeleteFunc(filepath.SplitList(sandbox.EnvValue(env, "PATH")), func(dir string) bool {
-		return !filepath.IsAbs(dir) || s.agentWrites(dir)
+		return s.agentWrites(dir)
 	})
 	return append(env, "PATH="+strings.Join(dirs, string(filepath.ListSeparator)))
 }
@@ -64,7 +65,7 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	if q.outside {
 		var agreed bool
 		*plan = agent.ShellPlan{Decision: agent.DecisionAsk, Reason: t.outsideReason(args.Command, *plan)}
-		if q.kinds, agreed = auth.Outside(args.Command); agreed && !t.state.ownSettings() {
+		if q.kinds, agreed = auth.Outside(args.Command); agreed && !t.state.ownSettings() && !t.state.ownPrograms() {
 			plan.Decision = agent.DecisionAllow
 		}
 	}
@@ -145,15 +146,38 @@ func (s *sharedFSState) ownSettings() bool {
 		if p == "" {
 			return false
 		}
-		if real, err := filepath.EvalSymlinks(p); err == nil && filepath.IsAbs(p) {
-			p = real
-		}
-		return !filepath.IsAbs(p) || s.agentWrites(p)
+		return s.agentWrites(p)
 	})
 }
 
-// agentWrites reports whether p lies where commands in the sandbox can write.
+// ownPrograms reports whether one of the programs that a person can agree to for the
+// session, or that may stand behind one, would be one that the agent can write.
+func (s *sharedFSState) ownPrograms() bool {
+	dirs := filepath.SplitList(sandbox.EnvValue(s.usersEnv(), "PATH"))
+	return slices.ContainsFunc([]string{"kubectl", "helm", "gh", "docker", "git", "head", "tail", "wc", "grep"}, func(name string) bool {
+		for _, dir := range dirs {
+			if p := filepath.Join(dir, name); isFile(p) {
+				return s.agentWrites(p)
+			}
+		}
+		return false
+	})
+}
+
+func isFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// agentWrites reports whether p, once its links are followed, lies where commands in the
+// sandbox can write. A relative path does, as it is one of the worktree.
 func (s *sharedFSState) agentWrites(p string) bool {
+	if !filepath.IsAbs(p) {
+		return true
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
 	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectRoot, s.ws.ProjectStateDir}, s.ws.AddedDirs...)
 	return slices.ContainsFunc(own, func(dir string) bool { return holds(dir, p) })
 }
@@ -202,6 +226,7 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 		Command:         q.command,
 		Reason:          reason,
 		Outside:         q.outside,
+		Unheld:          !sandboxed || q.outside,
 		PersistPrefixes: persistOffer(ac.Authorizer, plan, q.background),
 		// Without the OS sandbox every command is asked for, whatever the policy says.
 		Recheck: func() bool {

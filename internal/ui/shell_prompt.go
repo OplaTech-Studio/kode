@@ -11,7 +11,10 @@ type ShellPrompt struct {
 	Reason string
 	// Outside says that the command is to run outside the OS sandbox. Only a person can
 	// allow that.
-	Outside          bool
+	Outside bool
+	// Unheld says that no sandbox will hold the command, for whatever reason, so a yes
+	// counts only once all of it has been on the screen.
+	Unheld           bool
 	PersistPrefixes  []string
 	CanPersistPrefix bool
 	// GrantScope is what "Yes, and don't ask again for …" covers, worded by the
