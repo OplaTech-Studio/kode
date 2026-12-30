@@ -2,6 +2,7 @@ package teamwork
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -87,6 +88,31 @@ func TestARunKilledAnywhereEndsTheSame(t *testing.T) {
 		}) != change {
 			t.Errorf("no process died after change %d of %d", change, end)
 		}
+	}
+}
+
+// A run that is stopped in the middle of a change says that it was stopped, and not what
+// became of the transaction.
+func TestAStopInTheMiddleOfAChangeIsAStop(t *testing.T) {
+	t.Parallel()
+	p := crashWorld(t).process()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s, _, release, err := p.open(ctx, p.approved(testSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = s.commit(func(tx *txn) error {
+		stop()
+		for { // until the transaction was ended, which only its commit tells
+			if _, err := tx.tx.ExecContext(t.Context(), "SELECT 1;"); errors.Is(err, sql.ErrTxDone) {
+				return nil
+			}
+		}
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("the change ended with %v, want %v", err, context.Canceled)
 	}
 }
 

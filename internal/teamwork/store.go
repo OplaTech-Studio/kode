@@ -104,9 +104,16 @@ func (s *session) change(write func(*txn) error, events ...event) error {
 	return nil
 }
 
-func (s *session) commit(write func(*txn) error, events []event) error {
+func (s *session) commit(write func(*txn) error, events []event) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() {
+		// Once the caller has stopped, database/sql ends the transaction by itself, and says
+		// of the next statement only that there is none.
+		if stopped := s.life.Err(); stopped != nil && errors.Is(err, sql.ErrTxDone) {
+			err = stopped
+		}
+	}()
 	now := s.opts.Clock.Now()
 	worked := s.worked(now) - s.active // since the last change
 	tx, err := s.db.BeginTx(s.life, nil)
