@@ -203,7 +203,28 @@ func (k *kodeAt) sees(text string) {
 // seesAgain waits until text was drawn n times.
 func (k *kodeAt) seesAgain(text string, n int) {
 	k.t.Helper()
+	k.seesWhile(text, n, func() { /* only waits */ })
+}
+
+// answers types key until text was drawn n times. On a busy machine a key right behind the
+// first frame of a question comes too early, and kode says to press it again.
+func (k *kodeAt) answers(key, text string, n int) {
+	k.t.Helper()
+	early := func() int { return strings.Count(k.out.String(), "came before you could read this") }
+	said := early()
+	_, _ = io.WriteString(k.in, key)
+	k.seesWhile(text, n, func() {
+		if now := early(); now > said {
+			said = now
+			_, _ = io.WriteString(k.in, key)
+		}
+	})
+}
+
+func (k *kodeAt) seesWhile(text string, n int, meanwhile func()) {
+	k.t.Helper()
 	for end := time.Now().Add(60 * time.Second); strings.Count(k.out.String(), text) < n; time.Sleep(5 * time.Millisecond) {
+		meanwhile()
 		if time.Now().After(end) {
 			seen := ui.TermSafe(k.out.String())
 			k.t.Fatalf("kode never showed %q; the end of what it did:\n%s", text, seen[max(0, len(seen)-4000):])
@@ -227,10 +248,8 @@ func (k *kodeAt) submitShop() {
 
 func (k *kodeAt) approve() {
 	k.t.Helper()
-	_, _ = io.WriteString(k.in, "a")
-	k.sees("It starts at once: up to $5.00, 60 minutes")
-	_, _ = io.WriteString(k.in, "2") // and run in auto mode
-	k.sees("the lead has nothing to do")
+	k.answers("a", "It starts at once: up to $5.00, 60 minutes", 1)
+	k.answers("2", "the lead has nothing to do", 1) // and run in auto mode
 }
 
 func newShop(t *testing.T) (model *projectModel, home, repo string, git func(dir string, args ...string) string) {
@@ -368,10 +387,8 @@ func TestATeamworkRunIsPausedAndRevised(t *testing.T) {
 	k.sees("say what to change: /teamwork revise <what>")
 	k.say("/teamwork revise shorter names")
 	k.sees("The names are short")
-	_, _ = io.WriteString(k.in, "a")
-	k.seesAgain("It starts at once: up to $5.00, 60 minutes", 2)
-	_, _ = io.WriteString(k.in, "2")
-	k.sees("the report is /artifacts")
+	k.answers("a", "It starts at once: up to $5.00, 60 minutes", 2)
+	k.answers("2", "the report is /artifacts", 1)
 	k.quit()
 	reports, _ := filepath.Glob(filepath.Join(home, "projects", "*", "teamwork", "*", "final-report.md"))
 	if len(reports) != 1 {
