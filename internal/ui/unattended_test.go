@@ -52,7 +52,7 @@ func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
 		t.Errorf("the next question gives %+v, %v", res, err)
 	}
 	outside := ExternalReadPrompt{TargetPath: "/x/y", Directory: "/x"}
-	if scope, err := r.p.ApproveExternalRead(r.ctx, outside); scope != ReadDenied || !errors.Is(err, ReadRefusal(nobodyAnswered)) {
+	if scope, err := r.p.ApproveExternalRead(r.ctx, outside); scope != ReadDenied || !errors.Is(err, ReadRefusal(NobodyAnswered)) {
 		t.Errorf("a read outside gives %v, %v", scope, err)
 	}
 	// A judge has the last word about it, and nobody is asked.

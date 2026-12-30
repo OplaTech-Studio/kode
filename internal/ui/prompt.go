@@ -403,7 +403,7 @@ func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResul
 	if err != nil || nobody {
 		out := ApprovalResult{Approved: false, Choice: ChoiceNo}
 		if nobody {
-			out.Feedback = nobodyAnswered
+			out.Feedback = NobodyAnswered
 		}
 		return out, err
 	}
@@ -615,7 +615,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	})
 	switch {
 	case nobody && err == nil:
-		return ReadDenied, ReadRefusal(nobodyAnswered)
+		return ReadDenied, ReadRefusal(NobodyAnswered)
 	case err != nil:
 		return ReadDenied, err
 	case choice == ChoiceYes:

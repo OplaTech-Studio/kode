@@ -71,7 +71,7 @@ func TestAGrantToRunOutsideTheSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := ui.ShellPrompt{Outside: true, CanPersistPrefix: true, PersistPrefixes: []string{"kubectl get"}, GrantScope: "`kubectl get` commands outside the sandbox in this session"}
-	if got, want := (&app{Authorizer: auth}).approvalGrants().grantShell(t.Context(), req), "kode does not ask again for "+req.GrantScope; got != want {
+	if got, want := (&app{Authorizer: auth}).approvalGrants().grantShell(t.Context(), req), "kode does not ask again for "+req.GrantScope+" · /permissions takes it back"; got != want {
 		t.Errorf("the user is told %q, want %q", got, want)
 	}
 	if plan := auth.EvaluateShell("kubectl get pods"); plan.Decision != agent.DecisionAsk {

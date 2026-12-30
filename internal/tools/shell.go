@@ -287,8 +287,10 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		t.state.makeInRoot(cmdStr)
 	}
 
+	unasked := question.outside && plan.Decision == agent.DecisionAllow
 	if args.RunInBackground {
-		return t.startBackground(ctx, args, spec, policy)
+		out, err := t.startBackground(ctx, args, spec, policy)
+		return saysOutside(out, unasked), err
 	}
 
 	timeout := defaultShellTimeout
@@ -313,7 +315,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		out.Content += endedWithItNote
 	}
 	rewritten()
-	return out, nil
+	return saysOutside(out, unasked), nil
 }
 
 // endedWithItNote is for a command that starts something with &. Without it a model
@@ -789,6 +791,9 @@ func (t *shellTool) approveShellCommand(
 		msg := "command was not approved"
 		if res.Feedback != "" {
 			msg += "; feedback: " + res.Feedback
+			if q.outside && res.Feedback == ui.NobodyAnswered {
+				msg += handItOver
+			}
 		}
 		return "", &CallOutput{
 			Content:      msg,

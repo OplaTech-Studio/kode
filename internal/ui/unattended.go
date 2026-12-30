@@ -3,14 +3,27 @@ package ui
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
 
-// nobodyAnswered goes to the model instead of an answer. A refusal with a text
+// NobodyAnswered goes to the model instead of an answer. A refusal with a text
 // lets the turn go on.
-const nobodyAnswered = "nobody answered, so this is refused: the user is away. Do not ask for it again. " +
+const NobodyAnswered = "nobody answered, so this is refused: the user is away. Do not ask for it again. " +
 	"Go on another way or leave that part out, and say so in your final answer"
+
+// Declined is what the screen says of a call that was refused with note. What kode tells
+// the model when nobody was there is not for the user.
+func Declined(note string) string {
+	switch note = strings.TrimSpace(note); note {
+	case "":
+		return "Declined: not done"
+	case NobodyAnswered:
+		return "Declined: nobody answered in time"
+	}
+	return "Declined: " + flatten(FailureReason(note))
+}
 
 // ShellCommandKind is the Kind of a Request for a command.
 const ShellCommandKind = "shell command"

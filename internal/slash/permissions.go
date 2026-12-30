@@ -46,6 +46,13 @@ type MCPToolPermissionController interface {
 	EditMCPTool(src config.RuleSource, from, to config.RuleList, tool string) error
 }
 
+// OutsideController lists the kinds of commands that may run outside the sandbox in this
+// session, and takes one back (optional extension of PermissionController).
+type OutsideController interface {
+	OutsideKinds() []string
+	TakeBackOutside(kind string)
+}
+
 // RemoteTrust is this checkout's kode server trust (remote.yaml).
 type RemoteTrust struct {
 	Key, Server   string
@@ -164,6 +171,14 @@ func (r *Router) mcpTools() ([]config.MCPToolRule, MCPToolPermissionController) 
 	return mc.MCPTools(), mc
 }
 
+func (r *Router) outsideKinds() ([]string, OutsideController) {
+	oc, ok := r.opts.Permissions.(OutsideController)
+	if !ok || oc == nil {
+		return nil, nil
+	}
+	return oc.OutsideKinds(), oc
+}
+
 // remoteTrust is the checkout's remote trust; ok is false when none is recorded.
 func (r *Router) remoteTrust() (RemoteTrust, bool, error) {
 	if r.opts.RemoteTrust == nil {
@@ -250,6 +265,11 @@ func (r *Router) permissionsText() string {
 			heading: "mcp tools", rules: tools, label: mcpToolLabel, note: mcpToolNote,
 		}.writeTo(&b)
 	}
+	if kinds, _ := r.outsideKinds(); len(kinds) > 0 {
+		ruleColumn[string]{
+			heading: "outside the sandbox", rules: kinds, label: ui.TermSafe, note: func(string) string { return ruleSourceNote(config.SourceSession) },
+		}.writeTo(&b)
+	}
 	r.writeRemoteTrust(&b)
 	return b.String()
 }
@@ -319,6 +339,16 @@ func (r *Router) permissionRows() ([]permissionAction, error) {
 		rows = append(rows, permissionAction{
 			PickItem: ui.PickItem{Label: pickerMCPToolLabel(m), Note: ruleSourceNote(m.Source), Keys: editKeys(m.Source)},
 			run:      func(ctx context.Context, key rune) (string, error) { return r.editPickedMCPTool(ctx, mcpCtl, m, key) },
+		})
+	}
+	kinds, outsideCtl := r.outsideKinds()
+	for _, kind := range kinds {
+		rows = append(rows, permissionAction{
+			PickItem: ui.PickItem{Label: "outside the sandbox  " + ui.TermSafe(kind), Note: ruleSourceNote(config.SourceSession), Keys: revokeKeys},
+			run: func(context.Context, rune) (string, error) {
+				outsideCtl.TakeBackOutside(kind)
+				return "kode asks again before " + ui.TermSafe(kind) + " runs outside the sandbox", nil
+			},
 		})
 	}
 	trust, hasTrust, err := r.remoteTrust()

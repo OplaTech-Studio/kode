@@ -111,6 +111,20 @@ func (a *Authorizer) AllowOutside(kinds []string) error {
 	return nil
 }
 
+// OutsideKinds are the kinds that a person has agreed to, in order.
+func (a *Authorizer) OutsideKinds() []string {
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	return slices.Compact(slices.Sorted(slices.Values(a.session.outside)))
+}
+
+// TakeBackOutside has kode ask again about commands of kind.
+func (a *Authorizer) TakeBackOutside(kind string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
+	a.session.outside = slices.DeleteFunc(slices.Clone(a.session.outside), func(k string) bool { return k == kind })
+}
+
 // StaysInside reports whether the sandbox holds the commands of this agent whatever the user
 // says of others: its bounds promise that it reaches no network or no forbidden path.
 func (a *Authorizer) StaysInside() bool {

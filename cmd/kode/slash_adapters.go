@@ -229,6 +229,15 @@ func (a authorizerSlashAdapter) EditRule(src config.RuleSource, from, to config.
 	return a.auth.EditRule(src, from, to, prefix)
 }
 
+func (a authorizerSlashAdapter) OutsideKinds() []string {
+	if a.auth == nil {
+		return nil
+	}
+	return a.auth.OutsideKinds()
+}
+
+func (a authorizerSlashAdapter) TakeBackOutside(kind string) { a.auth.TakeBackOutside(kind) }
+
 func (a authorizerSlashAdapter) Domains() []config.DomainRule {
 	if a.auth == nil {
 		return nil

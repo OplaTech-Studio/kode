@@ -22,6 +22,8 @@ import (
 const (
 	outsideReason    = "it runs outside the OS sandbox, with your keys, the network and all your rights"
 	outsideReadsAlso = ", and can read what deny_paths hides"
+	unaskedOutside   = "kode: ran outside the sandbox, as you agreed for this session"
+	handItOver       = ". In that answer give them the command on a line that starts with \"!\", to send it themselves"
 	nobodyLetsItOut  = "Only the user can let a command out of the sandbox, and nobody is here to ask. Go on without it, and in your answer give them the command on a line that starts with \"!\", to send it themselves."
 
 	runItOutside = "run it again with \"outside\": true. The user is asked then, and their yes is enough, so ask nothing in words first."
@@ -113,7 +115,7 @@ func (t *shellTool) outsideReason(command string, plan agent.ShellPlan) string {
 	if namesGit.MatchString(command) {
 		reason += "; git also runs the hooks of this repository"
 	}
-	if plan.Decision == agent.DecisionAsk && plan.Reason != "" {
+	if plan.Decision == agent.DecisionAsk && plan.Reason != "" && !strings.HasSuffix(plan.Reason, agent.NotAllowedYet) {
 		reason += "; " + plan.Reason
 	}
 	return reason
@@ -229,7 +231,7 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 			reason = "it writes in " + folder + ", and a yes opens that folder to this one command"
 		}
 	}
-	if auto {
+	if auto && !q.outside {
 		// Auto mode asks only for what the sandbox cannot contain or a rule
 		// asks for; the dialog says so.
 		reason = "critical in auto mode: " + reason
@@ -285,6 +287,14 @@ func (s *sharedFSState) refusedKeys(output string) bool {
 		}
 	}
 	return false
+}
+
+// saysOutside tells the user of a command that left the sandbox without a question.
+func saysOutside(out CallOutput, unasked bool) CallOutput {
+	if unasked {
+		out.Printed = strings.TrimRight(out.Printed, "\n") + "\n" + unaskedOutside
+	}
+	return out
 }
 
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {

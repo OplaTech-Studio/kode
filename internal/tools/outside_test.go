@@ -104,8 +104,8 @@ func TestAYesForTheSessionOutsideTheSandbox(t *testing.T) {
 	if len(r.asked) != 1 || r.asked[0].GrantScope != "`kubectl get` commands outside the sandbox in this session" {
 		t.Fatalf("asked %+v", r.asked)
 	}
-	if _, ran, outside := r.run(t, map[string]any{"command": "kubectl get pods -A", "outside": true}); !ran || !outside || len(r.asked) != 1 {
-		t.Errorf("the second: ran %v, outside %v, asked %d times", ran, outside, len(r.asked))
+	if out, ran, outside := r.run(t, map[string]any{"command": "kubectl get pods -A", "outside": true}); !ran || !outside || len(r.asked) != 1 || !strings.HasSuffix(out.Printed, "kode: ran outside the sandbox, as you agreed for this session") {
+		t.Errorf("the second: ran %v, outside %v, asked %d times, and the user reads %q", ran, outside, len(r.asked), out.Printed)
 	}
 	if saved, err := os.ReadFile(env.ws.PermissionsFilePath); err == nil && strings.Contains(string(saved), "kubectl") {
 		t.Errorf("it is written down: %s", saved)
@@ -232,6 +232,11 @@ func TestTheModelLearnsOfTheWayOut(t *testing.T) {
 		if out, _, _ := r.run(t, map[string]any{"command": tc.command}); strings.Contains(out.Content, `"outside": true`) != tc.told {
 			t.Errorf("%s: the model reads %q", name, out.Content)
 		}
+	}
+	away := newOutsideRun(t, env, func(*tools.CoreOptions) {})
+	away.answer = ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: ui.NobodyAnswered}
+	if out, ran, _ := away.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran || !strings.Contains(out.Content, `on a line that starts with "!"`) {
+		t.Errorf("when nobody answered: ran %v, %q", ran, out.Content)
 	}
 	r := newOutsideRun(t, env, func(o *tools.CoreOptions) { o.Approver = &fakeApprover{} })
 	if out, ran, _ := r.run(t, map[string]any{"command": "kubectl get pods", "outside": true}); ran || !strings.Contains(out.Content, `on a line that starts with "!"`) {

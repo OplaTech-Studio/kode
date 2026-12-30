@@ -35,6 +35,9 @@ func (a authPerms) EditDomain(src config.RuleSource, from, to config.RuleList, d
 	return a.auth.EditDomain(src, from, to, domain)
 }
 
+func (a authPerms) OutsideKinds() []string      { return a.auth.OutsideKinds() }
+func (a authPerms) TakeBackOutside(kind string) { a.auth.TakeBackOutside(kind) }
+
 // mcpPerms is authPerms with the MCP tool extension /permissions offers.
 type mcpPerms struct{ authPerms }
 
@@ -173,6 +176,29 @@ func TestPermissionsPickerRows(t *testing.T) {
 	}
 	if len(rows[1].Keys) != 2 || len(rows[5].Keys) != 1 || rows[5].Keys[0].Label != "revoke" {
 		t.Fatalf("rule keys %+v, remote keys %+v", rows[1].Keys, rows[5].Keys)
+	}
+}
+
+// What the user has let out of the sandbox for the session is listed, and can be taken back.
+func TestPermissionsTakesBackWhatRunsOutsideTheSandbox(t *testing.T) {
+	t.Parallel()
+	f := newPermsFixture(t)
+	for range 2 {
+		if err := f.auth.AllowOutside([]string{"kubectl get", "docker ps"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := f.router(nil).Dispatch(t.Context(), "/permissions")
+	if err != nil || !strings.Contains(res.Output, "outside the sandbox:\n  docker ps    this session only\n  kubectl get  this session only") {
+		t.Fatalf("%v:\n%s", err, res.Output)
+	}
+	p := &scriptDialogs{picks: []pickAnswer{{idx: 6}}}
+	res, err = f.router(p).Dispatch(t.Context(), "/permissions")
+	if rows := p.items[0]; err != nil || rows[6].Label != "outside the sandbox  kubectl get" || !strings.Contains(res.Output, "kode asks again before kubectl get runs outside the sandbox") {
+		t.Fatalf("%v, %+v:\n%s", err, p.items, res.Output)
+	}
+	if left := f.auth.OutsideKinds(); len(left) != 1 || left[0] != "docker ps" {
+		t.Errorf("left are %q", left)
 	}
 }
 

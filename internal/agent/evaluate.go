@@ -338,10 +338,13 @@ func unknownBefore(args []*syntax.Word) string {
 	return "kode cannot know beforehand what the shell makes of " + textutil.TruncateUTF8(word.String(), 60)
 }
 
+// NotAllowedYet ends the reason of a command about which there is nothing more to say.
+const NotAllowedYet = ", and it is not allowed yet"
+
 // notUnasked is why a command asks that no rule and no list allows. It names no rule, as
 // auto mode leaves what a rule says to the user.
 func notUnasked(name string) string {
-	return fmt.Sprintf("%q may change something, and it is not allowed yet", name)
+	return fmt.Sprintf("%q may change something"+NotAllowedYet, name)
 }
 
 // judge applies deny-free policy to one argv: wrappers, interpreters,

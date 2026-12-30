@@ -783,13 +783,10 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 
 // declinedSummary says what became of a call that the user said no to.
 func declinedSummary(tool, note string) string {
-	switch note = strings.TrimSpace(note); {
-	case tool == "ask_user", tool == "plan_submit" && note == "":
+	if tool == "ask_user" || tool == "plan_submit" && strings.TrimSpace(note) == "" {
 		return "Not answered"
-	case note != "":
-		return "Declined: " + ui.FailureReason(note)
 	}
-	return "Declined: not done"
+	return ui.Declined(note)
 }
 
 // subagentFailure says why a sub-agent ended without an answer, or "" when

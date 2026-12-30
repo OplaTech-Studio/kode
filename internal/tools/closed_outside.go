@@ -23,7 +23,7 @@ const closedOutsideNote = "[Your commands can write only in the workspace and in
 // What the user reads under a command that the sandbox stopped. The model has the longer
 // note, but it may keep silent, and then only the words of the shell stood there.
 const (
-	sendItYourself     = " · kode can ask you to run it outside, or send ! and the command yourself"
+	sendItYourself     = " · to run it yourself, send ! and the command"
 	closedOutsideShown = "kode: stopped by the sandbox" + sendItYourself
 	hiddenSignInShown  = "kode: it cannot see your sign-ins" + sendItYourself
 )
