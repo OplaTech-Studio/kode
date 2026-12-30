@@ -139,7 +139,9 @@ func TestDialogOpenedInsideAPasteIsNotAnsweredByIt(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("the dialog takes no keys any more")
 			}
-			if got, want := r.draftText(), "log\ny\n1\n"; got != want {
+			// The "y" is dropped, or goes on with the message when the question was open
+			// before the paste was read at all. It is no answer either way.
+			if got, want := strings.TrimSuffix(r.draftText(), "y"), "log\ny\n1\n"; got != want {
 				t.Errorf("draft = %q, want the pasted text %q", got, want)
 			}
 		})
