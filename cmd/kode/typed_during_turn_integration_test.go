@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // busyModel reads a file with its first answer, and holds that answer until
@@ -46,6 +48,8 @@ func (m *busyModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		close(m.asked)
 		<-m.release
 		delta = `{"tool_calls":[` + toolCallJSON(0, "read_file", map[string]string{"path": "README.md"}) + `]}`
+	case strings.Contains(last, ui.SentOnHeader):
+		delta = `{"content":"nothing is left"}`
 	case strings.Contains(last, "how far are you"):
 		delta = `{"content":"half way through"}`
 	}
@@ -85,12 +89,13 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	goOn()
 	k.sees("Read names.txt")
 	k.sees("all is done")
+	k.sees("nothing is left")
 	k.quit()
 
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if len(model.seen) != 3 {
-		t.Fatalf("%d requests, want the first step, the question beside it and the second step", len(model.seen))
+	if len(model.seen) != 4 {
+		t.Fatalf("%d requests, want the first step, the question beside it, the second step and whether the work goes on", len(model.seen))
 	}
 	step := model.seen[2]
 	i := slices.IndexFunc(step, func(m string) bool {

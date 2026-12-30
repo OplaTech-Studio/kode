@@ -548,7 +548,7 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 		return streams.flush()
 	}
 	r.app.deliverAgentMail(r.session)
-	hooks.TakeUserMessages, hooks.OnUsage = r.app.takeAgentMail, r.app.swarm().used
+	hooks.TakeMail, hooks.OnUsage = r.app.takeAgentMail, r.app.swarm().used
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
@@ -560,11 +560,9 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 	return hooks
 }
 
-// sentMessages takes what background work left for the agent and the messages
-// the user sent into the running turn. Each message shows where it joins the
-// conversation, and the texts the model reads are returned.
-func (r *repl) sentMessages(turnCtx context.Context, sendNow func() []ui.SentNow) []string {
-	texts := r.app.takeAgentMail()
+// sentMessages takes the messages the user sent into the running turn. Each shows where it
+// joins the conversation, and the texts the model reads are returned.
+func (r *repl) sentMessages(turnCtx context.Context, sendNow func() []ui.SentNow) (texts []string) {
 	for _, m := range sendNow() {
 		texts = append(texts, r.showSentMessage(turnCtx, m))
 	}

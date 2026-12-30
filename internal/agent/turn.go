@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -27,7 +28,9 @@ type turnRun struct {
 	stopHookActive bool
 	said           string // what has come of the answer under way
 	sentOn         int    // how often in a row the model was sent on after a reply that led nowhere
-	begun          string // the text of replies that were cut off, which the next one goes on with
+	begun          string // the text of replies that the next one goes on with
+
+	spokeAt int // the step after which the user said something, 0 once the model was sent back
 
 	did        int             // tool calls, see minWork
 	ran        map[string]bool // what bash has started, see shellCalls
@@ -129,7 +132,7 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err error) {
 	notice := r.l.cutShortNote(resp, r.spend)
 	finalMsg := withoutCalls(resp.Message, notice)
-	if r.sendOn(step, finalMsg, notice) || notice == "" && r.tries(step, finalMsg) {
+	if r.sendOn(step, finalMsg, notice) || notice == "" && (r.sendBack(step, finalMsg) || r.tries(step, finalMsg)) {
 		return false, nil
 	}
 	if notice == "" && r.l.lifecycle != nil {
@@ -199,6 +202,32 @@ func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
 	return true
 }
 
+// answerSteps is how many steps the answer to a question in between can take. A turn that
+// ends later than that ends for its own reasons, unless its task list says otherwise.
+const answerSteps = 8
+
+// sendBack has the model go on with its work after a reply to what the user said in the
+// middle of it, and reports whether it did. Such a reply calls no tool and would end the
+// turn, and the user would have to say "go on" after every question.
+func (r *turnRun) sendBack(step int, reply llm.Message) bool {
+	since := r.spokeAt
+	r.spokeAt = 0
+	if since == 0 || strings.TrimSpace(reply.Content) == "" || step >= r.l.maxSteps || r.spend.stopNote() != "" {
+		return false
+	}
+	todos, found := LastTodos(r.history)
+	open := found && slices.ContainsFunc(todos, func(it ui.TodoItem) bool { return it.Status != ui.TodoCompleted })
+	if !open && step-since > answerSteps {
+		return false
+	}
+	const say = "answered what the user said while you worked] When the user told you to stop, to wait or to do something else, or you need an answer of theirs first, " +
+		"end here with one short sentence. When all of the work is done, say that in one. Otherwise it goes on: take its next step now, and do not repeat the answer."
+	r.begun += reply.Content + "\n\n" // when nothing is left to do, this is the answer of the turn
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say + usersLanguage})
+	r.whole = r.history
+	return true
+}
+
 // runTools runs the tool calls of one step, adds the step to the history and
 // reports whether the turn ends there.
 func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpec) (finished bool, err error) {
@@ -236,7 +265,11 @@ func (r *turnRun) betweenSteps(toolImages []llm.Image, spec config.ModelSpec) {
 	if r.ctx.Err() != nil {
 		return
 	}
-	if msg, ok := messageBetweenSteps(r.hooks.userMessages(), toolImages, spec); ok {
+	mail, fromUser := r.hooks.messages()
+	if len(fromUser) > 0 {
+		r.spokeAt = r.out.Steps
+	}
+	if msg, ok := messageBetweenSteps(append(mail, fromUser...), toolImages, spec); ok {
 		r.history = append(r.history, msg)
 		if len(msg.Images) > 0 {
 			r.l.forgetOldImages(r.history)

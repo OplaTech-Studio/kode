@@ -158,8 +158,11 @@ type TurnHooks struct {
 	// only between steps, once every tool call of the step has its result
 	// and before the next model request, and adds each as a user message to
 	// the turn. A turn that ends first never calls it, so the messages wait
-	// for the next turn.
+	// for the next turn. After an answer to one the model goes on with its work.
 	TakeUserMessages func() []string
+	// TakeMail is TakeUserMessages for what comes from others than the user: other
+	// agents, and commands in the background that have ended.
+	TakeMail func() []string
 	// BeforeStep runs before each model request of a turn, with the history so
 	// far in the Session: the prompt, and every step with all of its results. A
 	// caller can save it. When it returns true the turn ends right there, without
@@ -793,11 +796,15 @@ func (h TurnHooks) goesOn(ctx context.Context) bool {
 	return ctx.Err() != nil && h.GoesOn != nil && h.GoesOn()
 }
 
-func (h TurnHooks) userMessages() []string {
-	if h.TakeUserMessages == nil {
-		return nil
+// messages takes what others and the user have said since the step before.
+func (h TurnHooks) messages() (mail, fromUser []string) {
+	if h.TakeMail != nil {
+		mail = h.TakeMail()
 	}
-	return h.TakeUserMessages()
+	if h.TakeUserMessages != nil {
+		fromUser = h.TakeUserMessages()
+	}
+	return mail, fromUser
 }
 
 // openTurn returns the history with the user's message at its end, or why a hook

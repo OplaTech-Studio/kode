@@ -10,6 +10,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // reachRig is a session whose sub-agents call the tool "work", which runs work
@@ -141,7 +142,7 @@ func tellAt(t *testing.T, during string, texts ...string) (res agent.ToolResult,
 		}
 		read = nil
 		for _, m := range req.Messages[2:] {
-			if m.Role == llm.RoleUser {
+			if m.Role == llm.RoleUser && !ui.SaidByKode(m.Content) {
 				read = append(read, m.Content)
 			}
 		}

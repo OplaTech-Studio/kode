@@ -100,7 +100,7 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 	progress.OnUsage = m.spec.OnUsage
 	r := newChildReport(ToolEvent{AgentName: "main", ToolName: "team", Summary: m.spec.Name}, childStart{m.spec.Name, prompt, true}, progress)
 	hooks := r.hooks(progress)
-	hooks.TakeUserMessages = take
+	hooks.TakeMail = take
 	if m.spec.OnStep != nil {
 		hooks.BeforeStep = func() bool { m.spec.OnStep(m); return false }
 	}

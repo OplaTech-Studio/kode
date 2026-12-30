@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // userMessageTurn runs one turn of a main agent whose model asks for one
@@ -75,8 +77,8 @@ func TestUserMessageSentDuringATurnJoinsItAfterTheToolResults(t *testing.T) {
 		pending = nil
 		return out
 	})
-	if len(reqs) != 3 || takes != 2 {
-		t.Fatalf("requests = %d, takes = %d; want 3 requests and a take after each of the 2 tool steps", len(reqs), takes)
+	if len(reqs) != 4 || takes != 2 { // after the answer kode asks once whether anything is left
+		t.Fatalf("requests = %d, takes = %d; want 4 requests and a take after each of the 2 tool steps", len(reqs), takes)
 	}
 	if slices.ContainsFunc(reqs[0].Messages, func(m llm.Message) bool { return strings.Contains(m.Content, "fix the test") }) {
 		t.Fatal("the first request already carried the message sent during the turn")
@@ -92,7 +94,7 @@ func TestUserMessageSentDuringATurnJoinsItAfterTheToolResults(t *testing.T) {
 	// It is part of the session like any user message, so it is saved and
 	// comes back with /resume.
 	hist := sess.History()
-	if got := roles(hist); !slices.Equal(got, []llm.Role{llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleAssistant}) {
+	if got := roles(hist); !slices.Equal(got, []llm.Role{llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleAssistant, llm.RoleUser, llm.RoleAssistant}) {
 		t.Fatalf("history roles = %v", got)
 	}
 	if hist[3].Content != "also fix the test\n\nand the docs" {
@@ -169,4 +171,76 @@ func TestSubagentsNeverReceiveAMessageSentDuringTheTurn(t *testing.T) {
 	if childSaw || !mainSaw {
 		t.Fatalf("child saw the message: %v, main saw it: %v; want only the main agent", childSaw, mainSaw)
 	}
+}
+
+// An answer to what the user says in the middle of the work does not end the work: nobody
+// should have to say "go on" after a question.
+func TestTheWorkGoesOnAfterAnAnswerInBetween(t *testing.T) {
+	t.Parallel()
+	const work, answer = "", "It is half done."
+	long := slices.Repeat([]string{work}, 12)
+	for name, tc := range map[string]struct {
+		replies  []string // a tool call for work
+		mail     bool     // another agent speaks after the first step, not the user
+		openWork bool     // the task list has something open
+		sentBack int      // after how many requests kode sends the model back, 0 for never
+		final    string
+	}{
+		"a question while it works":              {replies: []string{work, answer, work, "All done."}, sentBack: 2, final: "All done."},
+		"a question that takes a look":           {replies: []string{work, work, work, answer, work, "All done."}, sentBack: 4, final: "All done."},
+		"nothing is left":                        {replies: []string{work, "The report.", "That was all."}, sentBack: 2, final: "The report.\n\nThat was all."},
+		"the end of long work, long after it":    {replies: append(slices.Clone(long), "All done."), final: "All done."},
+		"long after it, with work still open":    {replies: append(slices.Clone(long), answer, work, "All done."), openWork: true, sentBack: 13, final: "All done."},
+		"what another agent says is no question": {replies: []string{work, "Noted."}, mail: true, final: "Noted."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			asked, sent := 0, 0
+			client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+				if last := req.Messages[len(req.Messages)-1]; strings.HasPrefix(last.Content, ui.SentOnHeader+"answered what the user said") {
+					sent = asked
+				}
+				asked++
+				return replyOrWork(tc.replies, asked, tc.openWork)
+			}}
+			spoken := false
+			say := func() (said []string) {
+				if !spoken {
+					said = []string{"how far are you?"}
+				}
+				spoken = true
+				return said
+			}
+			hooks := agent.TurnHooks{TakeUserMessages: say}
+			if tc.mail {
+				hooks = agent.TurnHooks{TakeMail: say}
+			}
+			fine := func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "fine"}, nil
+			}
+			_, loop := newTestLoop(t, client, &fakeToolExecutor{tools: map[string]fakeTool{
+				"probe": simpleTool("probe", agent.ToolRiskReadOnly, fine), "todo_write": simpleTool("todo_write", agent.ToolRiskReadOnly, fine),
+			}}, agent.LoopOptions{DisableAutoRecall: true})
+			out, err := loop.RunTurn(t.Context(), "fix everything", hooks)
+			if err != nil || sent != tc.sentBack || asked != len(tc.replies) || out.FinalMessage.Content != tc.final {
+				t.Errorf("sent back after request %d of %d, want %d of %d; it ends with %q, want %q (%v)", sent, asked, tc.sentBack, len(tc.replies), out.FinalMessage.Content, tc.final, err)
+			}
+		})
+	}
+}
+
+// replyOrWork is reply n of replies, counted from 1, and a tool call where that is empty.
+// With openWork the first one writes a task list that has something open.
+func replyOrWork(replies []string, n int, openWork bool) llm.ChatResponse {
+	msg := llm.Message{Role: llm.RoleAssistant, Content: "one more than there should be"}
+	if n <= len(replies) {
+		msg.Content = replies[n-1]
+	}
+	if msg.Content == "" {
+		msg.ToolCalls = []llm.ToolCall{{ID: fmt.Sprint("c", n), Name: "probe", Arguments: fmt.Sprintf(`{"n":%d}`, n)}}
+	}
+	if openWork && n == 1 {
+		msg.ToolCalls = []llm.ToolCall{{ID: "t", Name: "todo_write", Arguments: `{"items":[{"id":"1","content":"fix","status":"in_progress"}]}`}}
+	}
+	return llm.ChatResponse{Message: msg}
 }

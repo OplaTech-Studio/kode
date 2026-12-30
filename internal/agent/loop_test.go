@@ -1202,7 +1202,7 @@ func TestLoopCompactionKeepsTheRunningTurnsPrompt(t *testing.T) {
 			step1 := toolResp(llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`})
 			step1.resp.Usage, step1.resp.HasUsage = llm.TokenUsage{InputTokens: 85000}, true
 			// The second reply is the compactor's when there is an earlier turn.
-			client := &scriptedLoopClient{steps: []scriptedStep{step1, textResp("summary"), textResp("done")}}
+			client := &scriptedLoopClient{steps: []scriptedStep{step1, textResp("summary"), textResp("done"), textResp("all of it")}}
 			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": read}}
 			sess, err := agent.NewSession(agent.SessionOptions{
 				Prefix:         agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},

@@ -351,7 +351,7 @@ func TestTextSentMidTurnDoesNotPushAScreenshotOut(t *testing.T) {
 	t.Parallel()
 
 	client := &scriptedLoopClient{steps: []scriptedStep{
-		shotStep("shot", "s1", 0), shotStep("note", "n1", 0), shotStep("shot", "s2", 0), textResp("done"),
+		shotStep("shot", "s1", 0), shotStep("note", "n1", 0), shotStep("shot", "s2", 0), textResp("done"), textResp("all of it"),
 	}}
 	loop := newShotLoop(t, client, 32000, nil)
 	step := 0
