@@ -44,7 +44,8 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 	if len(inputs) == 0 {
 		return nil, spent, nil
 	}
-	if c, err = c.signedIn(ctx); err != nil {
+	signed, err := c.signedIn(ctx)
+	if err != nil {
 		return nil, spent, err
 	}
 	size := len(inputs)
@@ -54,7 +55,7 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		size = 1
 	}
 	for batch := range slices.Chunk(inputs, size) {
-		got, tokens, err := c.embedBatch(ctx, model, batch)
+		got, tokens, err := c.embedBatch(ctx, signed, model, batch)
 		spent.InputTokens += tokens
 		if err != nil {
 			return nil, spent, err
@@ -64,11 +65,14 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 	return vectors, spent, nil
 }
 
-func (c *Client) embedBatch(ctx context.Context, model string, inputs []string) (vectors [][]float32, tokens int, err error) {
+func (c *Client) embedBatch(ctx context.Context, signed *Client, model string, inputs []string) (vectors [][]float32, tokens int, err error) {
 	method, body := c.embedCall(model, inputs)
 	var resp embedResponse
-	if err := c.endpoint.Embed(ctx, model, &resp, func(ctx context.Context) (*http.Request, error) {
-		return c.post(ctx, model, method, "application/json", body)
+	if err := signed.endpoint.Embed(ctx, model, &resp, func(ctx context.Context) (*http.Request, error) {
+		if err := c.renew(ctx, signed); err != nil {
+			return nil, err
+		}
+		return signed.post(ctx, model, method, "application/json", body)
 	}); err != nil {
 		return nil, 0, err
 	}

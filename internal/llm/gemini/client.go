@@ -39,6 +39,7 @@ type Client struct {
 	// quotaProject goes with the token of a login: Google's libraries send it,
 	// and some services refuse a login without one.
 	quotaProject string
+	unused       bool // no request was made with the token yet
 }
 
 // NewClient constructs a Client.
@@ -70,7 +71,22 @@ func (c *Client) signedIn(ctx context.Context) (*Client, error) {
 	}
 	e := *c.endpoint
 	e.APIKey = token
-	return &Client{endpoint: &e, models: c.models, quotaProject: quotaProject}, nil
+	return &Client{endpoint: &e, models: c.models, quotaProject: quotaProject, unused: true}, nil
+}
+
+// renew gives signed, which came from signedIn, the token that is good now, unless this is the
+// first request with it. The wait before another try can be longer than a token lasts.
+func (c *Client) renew(ctx context.Context, signed *Client) error {
+	if c.tokens == nil || signed.unused {
+		signed.unused = false
+		return nil
+	}
+	now, err := c.signedIn(ctx)
+	if err != nil {
+		return err
+	}
+	signed.endpoint.APIKey, signed.quotaProject = now.endpoint.APIKey, now.quotaProject
+	return nil
 }
 
 func (c *Client) header() http.Header {
@@ -98,11 +114,16 @@ func (c *Client) post(ctx context.Context, model, method, accept string, body an
 // StreamChat streams an assistant turn over SSE, which ends with the reason
 // why the model stopped.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	c, err := c.signedIn(ctx)
+	signed, err := c.signedIn(ctx) // Chat does not start without a key
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
-	return c.endpoint.Chat(ctx, req, onEvent, c.chatRequest, decodeChat)
+	return signed.endpoint.Chat(ctx, req, onEvent, func(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {
+		if err := c.renew(ctx, signed); err != nil {
+			return nil, err
+		}
+		return signed.chatRequest(ctx, req)
+	}, decodeChat)
 }
 
 // ListModels lists the models that can chat.
