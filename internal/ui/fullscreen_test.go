@@ -62,13 +62,18 @@ func (r *fullscreenRig) settle(t *testing.T) {
 	r.typeKeys(t, "\x1b[99~") // a sequence that means nothing
 }
 
-// refuse answers the open dialog with no and returns what done brings. What is typed
-// between the first frame of a dialog and the moment it listens is dropped, so on a busy
-// machine once may not be enough.
+// refuse answers the open dialog with no and returns what done brings.
 func refuse[T any](t *testing.T, r *fullscreenRig, done <-chan T) (res T) {
 	t.Helper()
+	return decide(t, r, "\x1b[A\r\r", done)
+}
+
+// decide answers the open dialog with keys. What is typed between the first frame of a dialog
+// and the moment it listens is dropped, so on a busy machine once may not be enough.
+func decide[T any](t *testing.T, r *fullscreenRig, keys string, done <-chan T) (res T) {
+	t.Helper()
 	for range 30 {
-		go func() { _, _ = io.WriteString(r.in, "\x1b[A\r\r") }() // nobody may read it any more
+		go func() { _, _ = io.WriteString(r.in, keys) }() // nobody may read it any more
 		select {
 		case res = <-done:
 			return res
@@ -197,8 +202,7 @@ func TestInputBoxStaysDuringATurnAndQueuesMessages(t *testing.T) {
 		close(done)
 	}()
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
-	r.typeKeys(t, "1")
-	<-done
+	decide(t, r, "1", done)
 	r.waitScreen(t, "the draft back after the approval", shows("> sec"))
 
 	// The turn ends: the queued message is sent at once, then the draft
