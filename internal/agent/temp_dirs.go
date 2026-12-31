@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 // newDirs are the calls in a command that go to a directory below $TMPDIR, the place of
@@ -51,15 +53,31 @@ func (c *pathChecker) tmpArgv(words []*syntax.Word) (argv []string, named bool) 
 	for i, w := range words {
 		text, ok := safeArgvWord(w)
 		if !ok {
-			below, inTmp := belowVar(w, "TMPDIR")
-			if !inTmp || i == 0 || strings.Contains(below, somePID) || c.throughLink(below) || strings.ContainsAny(c.tmpDir, " \t") {
+			if text, named = c.tmpPath(w); !named || i == 0 {
 				return nil, false
 			}
-			text, named = c.tmpDir+below, true
 		}
 		argv = append(argv, text)
 	}
 	return argv, named
+}
+
+// inTmpDir reports whether p, as it is written, is $TMPDIR or lies below it.
+func (c *pathChecker) inTmpDir(p string) bool {
+	_, in := pathguard.LexicalRel(c.tmpDir, p)
+	return in && c.tmpDir != "" && filepath.IsAbs(p)
+}
+
+// tmpPath is the path that w names by $TMPDIR, the directory that kode sets.
+func (c *pathChecker) tmpPath(w *syntax.Word) (path string, ok bool) {
+	if c == nil || c.tmpSet || c.tmpDir == "" || w == nil || len(w.Parts) == 0 {
+		return "", false
+	}
+	below, inTmp := belowVar(w, "TMPDIR")
+	if !inTmp || strings.Contains(below, somePID) || c.throughLink(below) || strings.ContainsAny(c.tmpDir, " \t") {
+		return "", false
+	}
+	return c.tmpDir + below, true
 }
 
 // tempDir is what a variable holds: a path below $TMPDIR, or, with none, a directory

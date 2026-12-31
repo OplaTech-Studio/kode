@@ -1093,7 +1093,7 @@ func modeView(mode agent.Mode, auth *agent.Authorizer) modeInfo {
 	case agent.ModeAuto:
 		switch {
 		case auth != nil && auth.SandboxOff():
-			return modeInfo{"auto", "the sandbox is off, so a second model judges commands", ui.ToneAuto}
+			return modeInfo{"auto", "the sandbox is off: builds and tests run, a second model judges the rest", ui.ToneAuto}
 		case auth != nil && !auth.SandboxAvailable():
 			return modeInfo{"auto", "no sandbox here, so it asks before commands", ui.ToneAuto}
 		}

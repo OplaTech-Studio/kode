@@ -41,7 +41,7 @@ func (r *repl) plainSettings() []slash.Setting {
 	return []slash.Setting{
 		mode,
 		r.switchSetting("permissions.sandbox", "Sandbox", "holds commands in the project and away from your keys; one that needs more asks you",
-			"commands run with all your rights, as if you typed them; auto mode has a second model judge each one", &sandboxed, func() string {
+			"commands run with all your rights, as if you typed them; auto mode runs builds and tests at once and has a second model judge the rest", &sandboxed, func() string {
 				cfg.Permissions.Sandbox = &sandboxed
 				r.app.Authorizer.SetSandboxOff(!sandboxed)
 				return " · from now on"

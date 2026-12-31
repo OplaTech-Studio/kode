@@ -55,6 +55,11 @@ type evaluation struct {
 	asked string
 	// nearAsk is set when one of its calls nearly matches an ask rule.
 	nearAsk bool
+	printed map[*syntax.CallExpr]bool // see findPrinted
+	// patterns are those that the shell completes in the build that is looked at, and wroteTmp
+	// says that a build before it has printed into $TMPDIR.
+	patterns []string
+	wroteTmp bool
 	// unseen is set once deny_paths would have a person look at what auto mode
 	// otherwise leaves to the sandbox.
 	unseen bool
@@ -117,6 +122,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 		plan.GitLooks = looks
 		return plan
 	}
+	e.findPrinted(prog)
 	leaves, complexControl := splitLeaves(prog)
 	if len(leaves) == 0 {
 		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
@@ -314,7 +320,7 @@ func safeRedirs(st *syntax.Stmt) bool {
 }
 
 func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
-	if st.Background || st.Negated || st.Coprocess || !safeRedirs(st) {
+	if st.Background || st.Negated || st.Coprocess || !safeRedirs(st) && !e.writesToTmp(st) {
 		return unsafeVerdict("redirection or background operator requires approval")
 	}
 	switch c := st.Cmd.(type) {
@@ -326,6 +332,12 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 		v.direct = nil
 		return v
 	case *syntax.CallExpr:
+		if v, ok := e.judgeBuild(c); ok {
+			if !safeRedirs(st) {
+				v.usedPaths, e.wroteTmp = true, true
+			}
+			return v
+		}
 		if len(c.Assigns) > 0 || len(c.Args) == 0 {
 			return unsafeVerdict("inline environment assignment requires approval")
 		}
@@ -346,9 +358,12 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 			v.direct = nil // direct exec would silently drop the redirection
 		}
 		return v
-	default:
-		return unsafeVerdict(compoundBlockReason)
+	case *syntax.DeclClause:
+		if e.exportsForBuild(c) && len(st.Redirs) == 0 {
+			return leafVerdict{allow: true}
+		}
 	}
+	return unsafeVerdict(compoundBlockReason)
 }
 
 // unknownBefore is why a command asks that has a word which only the shell completes.
@@ -436,6 +451,9 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		if n, ok := e.editOK(cmd, inner); ok {
 			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: mutatesPaths(cmd, inner), makes: pathMutators[cmd]})
 		}
+	}
+	if paths, ok := e.buildsProject(inner); ok {
+		return leafVerdict{allow: true, usedPaths: paths}
 	}
 	reason := notUnasked(name)
 	if _, reads := readOnlyCmds[cmd]; reads {

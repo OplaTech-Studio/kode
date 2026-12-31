@@ -251,7 +251,7 @@ func (r *Router) sandboxLine() string {
 	st := r.opts.SandboxStatus
 	switch {
 	case r.sandboxOff():
-		return r.whySandboxOff() + ": commands run with all your rights"
+		return r.whySandboxOff() + ": commands run with all your rights; auto mode runs builds and tests at once"
 	case st == nil:
 		return "not checked"
 	case st.Available:

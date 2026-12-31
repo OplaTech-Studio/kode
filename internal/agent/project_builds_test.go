@@ -1,0 +1,170 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+// builder is an authorizer for a project with a few files, with the sandbox turned off or on.
+func builder(t *testing.T, mode agent.Mode, off bool, perms config.PermissionsConfig) *agent.Authorizer {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside")
+	for _, dir := range []string{filepath.Join(root, ".git"), filepath.Join(root, "web", "src"), outside, filepath.Join(base, "tmp")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"repo/away": outside, "repo/my link": outside, "repo/web/l": outside, "tmp/out": outside} {
+		if err := os.Symlink(to, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for file, text := range map[string]string{filepath.Join(root, ".git", "HEAD"): "ref: refs/heads/main\n", filepath.Join(outside, "x"): "not ours\n"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	perms.DefaultMode = string(mode)
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: perms, WorktreeRoot: root, HomeKodeDir: filepath.Join(base, "home"), SandboxTmpDir: filepath.Join(base, "tmp"),
+		SandboxAvailable: true, SandboxOff: off,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return auth
+}
+
+var builds = []string{
+	"go test ./...", "go build ./...", "go vet ./cmd/... ./internal/x", "go fmt ./...", "gofmt -l .", "gofmt -w web", "go test -race -count=1 -run 'TestA|TestB$' ./internal/agent",
+	"go test ./... -run TestX -v", "go test -timeout 5m -tags=integration ./x -args -update", "go -C web test ./...", "go build -o bin/kode ./cmd/kode", "go build -o $TMPDIR/kode ./cmd/kode",
+	"go test -coverprofile=$TMPDIR/c.out ./...", `go test "-coverprofile=cover.out" ./...`, "golangci-lint run", "golangci-lint run --fix --timeout 5m ./web/...", "golangci-lint run -c .golangci.yml",
+	"npm test", "npm run test", "npm run lint", "npm run build", "npm run typecheck --silent", "npm test -- --run src/a.test.ts", "npm --prefix web test", "npm run test -w @shop/web", "npm run lint -- --fix",
+	"yarn test --coverage", "yarn run build", "pnpm -r test", "pnpm --filter web run build", "bun test", "bun run lint", "pnpm test cart", "npm test -- --watchAll=false -t 'adds a line'",
+	"tsc --noEmit", "tsc -p web/tsconfig.json --noEmit", "eslint . --ext .ts,.tsx --max-warnings=0", "eslint --fix src", "vitest run", "vitest run src/a.test.ts --coverage", "jest --ci --runInBand",
+	"pytest", "pytest -q tests/test_a.py::TestA::test_b", "pytest -x -k 'a and not b' --tb=short", "python -m pytest -q", "python3 -m pytest tests -n auto", "pytest -p no:cacheprovider -q",
+	"ruff check .", "ruff check --fix src", "ruff format --check .", "mypy src --strict", "cargo test", "cargo build --release", "cargo check --all-targets", "cargo clippy --all-targets -- -D warnings",
+	"cargo fmt --all -- --check", "cargo test parse -- --nocapture", "make test", "make -j4 build lint", "make -C web test", "make check",
+	// what stands around them
+	"cd web && go test ./...", "go test ./... 2>&1", "go test ./... 2>&1 | tail -50", "go test ./... | grep FAIL", "go vet ./... && go test ./...", "npm run lint && npm test", "go build ./... ; go test ./...",
+	"go test ./... > $TMPDIR/out.txt 2>&1", `go test ./... > "$TMPDIR/out.txt" 2>&1; tail -50 "$TMPDIR/out.txt"`, "go test ./... &> $TMPDIR/out.txt", "CGO_ENABLED=0 go test ./...", "CI=1 npm test 2>&1 | tail -20",
+	"GOOS=linux GOARCH=arm64 go build -o $TMPDIR/k ./cmd/kode", "time go test ./...", "timeout 300 npm test", "rm -rf web/dist && npm run build", "cd $TMPDIR && go test ./...", "NODE_ENV=test npm test || true",
+	"go test ./... > /dev/null", "gofmt -l . && git status --short", `go test ./...; echo "exit: $?"`, "go test ./... | tail -5; echo ${PIPESTATUS[0]}", "set -o pipefail; npm test 2>&1 | tail -20",
+	"set -euo pipefail && go build ./...", "npm test 2>&1 | tee $TMPDIR/out.txt", "npm test | tee -a $TMPDIR/out.txt | tail", "mv web/a web/b && go build ./...", "go build -o /dev/null ./cmd/x",
+	`go build -ldflags "-s -w" ./...`, "go build -ldflags='-s -w -X main.version=1.2' -o bin/x ./cmd/x", "make -j 4 test", "make -j8 check", "python -m mypy src", "python3 -m ruff check .", "pytest -rA -q",
+	"pytest --log-cli-level=INFO --asyncio-mode=auto --reruns 2", "gofmt -l web/*.go", "pytest web/s*", "GOWORK=off go build ./...", "GOTOOLCHAIN=local go vet ./...", "env CI=1 npm test", "env CI=1 NO_COLOR=1 npm test",
+	"export CI=1 && npm test", "export CI=1 GOWORK=off; go test ./...", "go -C web test -coverprofile=c.out ./...", "npm --prefix web run lint", "make -C web -j2 test", "vitest run --reporter=verbose",
+	"npm test -w web -- --coverage", "go test ./... > $TMPDIR/a.txt; go vet ./... > $TMPDIR/b.txt", "cd web && npm test > $TMPDIR/a.txt; npm run lint", `go test ./...; echo "exit $?."`, "npm t", "cargo clippy -- -Dwarnings", "pytest -W error::DeprecationWarning", "pytest -W ignore -q", "go -C web vet -v ./...", "go vet main.go", "make --jobs=4 test", "cd web && pytest --cov-report=xml:src/x",
+	`echo "exit $?: done"; npm test`, "jest --config web/jest.config.js", "ruff check --config web/ruff.toml .", "golangci-lint run -E govet,errcheck",
+}
+
+// The second model decides about each of these, and with it a person where there is none.
+var notBuilds = []string{
+	"go generate ./...", "go run ./cmd/kode", "go install ./...", "go get x", "go mod tidy", "go tool x", "npx tsc", "bunx vitest", "npm install", "npm ci", "npm run deploy", "npm publish", "npm run release",
+	"npm run test:e2e", "yarn lint", "pnpm build", "yarn", "npm exec vitest", "pip install x", "cargo run", "cargo install x", "cargo publish", "cargo +nightly test", "make", "make install", "make test deploy",
+	"make deploy", "./test.sh", "./node_modules/.bin/eslint .", "python test.py", "python -c 'import pytest'", "python -m http.server", "python -m pytest_x", "ruff clean", "vitest", "vitest init browser", "tsx a.ts",
+	// options that start another program, or read or write elsewhere
+	"go test -exec ./x ./...", "go test --exec=./x ./...", "go build -toolexec ./x ./...", "go vet -vettool=./x ./...", "go build -o /tmp/x ./...", "go build -o ../x ./...", "go test -o=/tmp/x ./x",
+	"go build -overlay o.json ./...", "go build -ldflags '-extld=./x' ./...", "go test -coverprofile=/tmp/c ./...", "go test -coverprofile ../c ./...", "go test ../other/...", "go test /srv/other/...", "go -C /srv test ./...",
+	"go -C .. test ./...", "go test ./away/...", "go build -modfile=../go.mod ./...", "go test -outputdir=$HOME ./...", "go test ./... -args -out=/etc/x", "gofmt -w /srv/x", "gofmt -cpuprofile=x .",
+	"golangci-lint run -c /srv/x.yml", "golangci-lint run --config=../x.yml", "golangci-lint run --out-format=json:/srv/x", "golangci-lint custom", "golangci-lint cache clean",
+	"npm --prefix ../x test", "npm --prefix=/srv/x test", "npm test --script-shell=./x", "npm run build -- --publish always", "npm run build -- publish", "npm test -- --config=/srv/x", "npm test -- --globalSetup ./x",
+	"yarn --cwd /srv/x test", "bun --preload ./x test", "bun test --preload ./x", "pnpm -C ../x test", "pnpm -C.. test", "tsc -p /srv/x", "tsc --outDir /srv/x", "tsc @args.txt", "eslint -c /srv/x .",
+	"eslint --rulesdir x .", "eslint --plugin x .", "eslint . --output-file=/srv/x", "eslint --config='my link/x' .", "vitest run --config /srv/x", "jest --config '{\"globalSetup\":\"/srv/x\"}'",
+	"jest --config /srv/x", "pytest /srv/x", "pytest -c /srv/x", "pytest -c/srv/x", "pytest --rootdir=../x", "pytest -p evil", "pytest -pevil", "pytest -o addopts=-pevil", "pytest --basetemp=.", "pytest @args.txt",
+	"pytest --junitxml=/srv/x.xml", "pytest --cov-report=xml:/srv/x", "ruff check --config /srv/x .", "ruff check --config \"extend='/srv/x'\" .", "mypy --python-executable ./x src", "mypy --install-types src",
+	"cargo test --manifest-path=/srv/Cargo.toml", "cargo build --config build.rustc-wrapper=./x", "cargo build --target-dir /srv/x", "cargo clippy -- -C linker=./x", "cargo build -- x", "cargo -Zunstable test",
+	"make -f /srv/Makefile test", "make -C .. test", "make -C.. test", "make test SHELL=./x", "make test CC=./x", "make --eval='$(shell x)' test", "go test ./... --", "npm test ~/x", "pytest --rootdir=~/x",
+	// settings that name a program, a path or an address, and what else stands around
+	"PATH=./bin go test ./...", "GOFLAGS=-toolexec=./x go test ./...", "NODE_OPTIONS=--require=./x npm test", "CC=./x go build ./...", "PYTEST_ADDOPTS=-pevil pytest", "RUSTC_WRAPPER=./x cargo build",
+	"GOPROXY=http://x go build ./...", "CI=$(x) npm test", "CI=/srv npm test", "TMPDIR=/srv go test ./... > $TMPDIR/x", "CI=1 cat web/a", "npm_config_script_shell=./x npm test", "CI=1",
+	"cd .. && go test ./...", "cd /srv && npm test", "cd ~ && make test", "cd away && go test ./...", "go test ./... > /srv/x", "go test ./... > ../x", "go test ./... > .git/config", "go test ./... > $TMPDIR/../x",
+	"go test ./... > $TMPDIR/a > /srv/x", "go test ./... < /srv/x", "go test ./... &", "! go test ./...", "go test $(x)", "go test $PKG", "go test ./... | sh", "go test ./... | tee /srv/x", "go test ./... | xargs rm",
+	// what an attacker has found
+	"echo 'test:;touch OWNED' | make -f - test", "echo x | make -f- test", "echo x | make --file=- test", "go test -mod=mod example.com/evil", "go test example.com/evil", "go build example.com/evil/cmd", "go vet x/y",
+	"go build -modfile=web/go.mod ./...", "GO111MODULE=off go test ./x", "npm --lo exec run test", "npm --lo install run test", "npm --log publish run test", "npm --loglevel exec run test", "yarn --cw add test",
+	"bun --filter add test", "bun --cwd x test", "npm test > $TMPDIR/out/x", "npm test | tee $TMPDIR/out/x", "make -Caway test", "make -kCaway test", "cd web && make -Cl test", "make -fawayfile test",
+	"pnpm -Caway test", "pytest -cawayfile", "eslint -oawayfile .", "ruff check -oawayfile .", "go -C web build -o l/bin .", "go -C web test -coverprofile=l/cover .", "go -C web test ./l", "make -C web -C l test",
+	"make -C web -f l/Makefile test", "npm --prefix web test -- l/x", "yarn --cwd web test l/x", "vitest run --root web l/x", "mypy -m @args.txt", "pytest -k @args.txt", "ruff check --select @args.txt .",
+	"cargo clippy -- -D @args.txt", "jest --reporters=./evil.js", "jest --coverageReporters=./evil.js", "vitest run --reporter ./evil.ts", "vitest run --environment ./evil.ts", "vitest run --pool ./evil.ts",
+	"eslint -f ./evil.js .", "npm test -- --reporter ./evil.js", "jest --reporters evil", `ruff check --config 'cache-dir="\u002fsrv\u002fcache"' .`, "jest -t --globalSetup=./x", "pytest -k -pevil", "pytest --tb",
+	"set -x; npm test", "set -- a; npm test", "set -o vi; npm test", "npm test | tee web/x", "npm test | tee $TMPDIR/a web/x", "echo $HOME; npm test", "echo ${?:-$(x)}; npm test", "export PATH=./x; npm test", "export CI; npm test",
+	"declare CI=1; npm test", "env -i npm test", "env PATH=./x npm test", "GOWORK=./go.work go test ./...", "GOTOOLCHAIN=go1.99 go test ./...", "go build -ldflags '-s -linkmode=external' ./...",
+	"go build -ldflags '-X main.a=b -extld=x' ./...", "pytest */x.py", "pytest *.py", "gofmt -w ../*.go", "gofmt -w a*/x", "pytest -pno:x -pevil", "make -j ./x test", "python -m pip install x", "pytest -W error::evil.Cls -p x",
+	`pytest ""`, `npm test ""`, "go test -o= ./x", "mypy --config-file= src", `make -C "" test`, `eslint ''`,
+	`echo 'test:;touch OWNED' | tee $TMPDIR/Makefile && make -C $TMPDIR test`, "cat web/a | tee $TMPDIR/x", "npm test; echo x | tee $TMPDIR/x", "tee $TMPDIR/x", "npm test | cat | tee $TMPDIR/x web/x",
+	"go -C web test -skip -ldflags=-s ./l", "go test -skip -ldflags=-s example.com/evil", "go test -run '-ldflags=-s' ./x example.com/evil", "make -f -j 4 lint test", "pytest -c -rA web/x",
+	`echo "$?[PATH=5]" && npm test`, `echo "$?[TMPDIR=5]" && npm test`, "echo $?[1]; npm test", "make -C we? test", "make -C we? -f l/Makefile test", "go -C we? test ./l", "go -C web vet ./sr?",
+	"go -C web test -outputdir=src -coverprofile=deep/cover .", "bun --cwd=web test l/x", "bun --cwd run test", "make -f4 test", "go test example.com/evil.go", "go vet example.com/evil/x.go",
+	`jest --config '{"globalSetup":"./evil.js"}'`, `ruff check --config 'extend="web/x"' .`, "pytest -W error::evil.Cls", "pytest -W error::web.x",
+	"gofmt 'test:;touch OWNED #' 2>&1 | tee $TMPDIR/Makefile; make -C $TMPDIR test", "gofmt 'test:;touch OWNED #' > $TMPDIR/Makefile 2>&1; make -C $TMPDIR test",
+	"gofmt 'test:;touch OWNED #' > $TMPDIR/Makefile 2>&1; cd $TMPDIR && make test", "gofmt 'x' > $TMPDIR/m 2>&1; make -f $TMPDIR/m test", `echo "$?:F:PATH=5:h" && npm test`, "echo $?:F:PATH=5:h; npm test",
+	`echo $?:"F:PATH=5:h"; npm test`, "npm -w w* run test", "pnpm -F w* run test", "go -C web test -run ./s* ./x", "go test -run w* ./x", "pytest -k w* tests", "go test ./x -args -test.cpuprofile=l/prof",
+	"go test ./x -args -out=l/prof", "npm -w web test -- l/x", "pnpm --filter ./web test l/x", "bun --filter=./web test l/x", "pnpm -r test l/x",
+	"mv web x && pytest x", "go() { x; }; go test ./...", "eval go test ./...", "sudo make test", "sh -c 'go test ./...'", "echo x > $TMPDIR/x", "cat web/a > $TMPDIR/x", "if go test ./...; then x; fi",
+}
+
+// With the sandbox turned off auto mode runs builds and tests of the project at once, and
+// leaves everything else to the second model.
+func TestBuildsRunAtOnceWithoutTheSandbox(t *testing.T) {
+	t.Parallel()
+	auth := builder(t, agent.ModeAuto, true, config.PermissionsConfig{})
+	for _, command := range builds {
+		if plan := auth.EvaluateShell(command); plan.Decision != agent.DecisionAllow {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		} else if plan.NeedsNetwork {
+			t.Errorf("%s needs the network", command)
+		}
+	}
+	for _, command := range notBuilds {
+		if plan := auth.EvaluateShell(command); plan.Decision == agent.DecisionAllow {
+			t.Errorf("%s: runs at once", command)
+		}
+	}
+}
+
+// Everywhere else they are judged as before.
+func TestBuildsAskAsBeforeElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModePlan} {
+		auth := builder(t, mode, true, config.PermissionsConfig{})
+		for _, command := range []string{"go test ./...", "npm test", "make test", "CI=1 pytest", "go test ./... > $TMPDIR/x"} {
+			if plan := auth.EvaluateShell(command); plan.Decision != agent.DecisionAsk {
+				t.Errorf("%s: %s: %s", mode, command, plan.Decision)
+			}
+		}
+	}
+	rules := config.PermissionsConfig{AskCommands: []string{"go test"}, DenyCommands: []string{"npm test"}, DenyPaths: []string{"secrets/**", "web/secrets/**"}}
+	rules.AskCommands = append(rules.AskCommands, "make test", "pytest -x")
+	auth := builder(t, agent.ModeAuto, true, rules)
+	for command, want := range map[string]agent.Decision{
+		"go test ./...": agent.DecisionAsk, "CI=1 go test ./...": agent.DecisionAsk, "cd web && go test ./... | tail": agent.DecisionAsk, "npm test": agent.DecisionDeny, "CI=1 npm test": agent.DecisionDeny,
+		"time npm test": agent.DecisionDeny, "pytest secrets/x.py": agent.DecisionAsk, "go vet ./...": agent.DecisionAllow, "pytest": agent.DecisionAllow,
+		"go -C web test ./...": agent.DecisionAsk, "make -C web test": agent.DecisionAsk, "make build test": agent.DecisionAsk, "python -m pytest -x": agent.DecisionAsk, "go build ./... && go -C web test .": agent.DecisionAsk,
+		"cd web && pytest --cov-report=xml:secrets/x": agent.DecisionAsk, "npm --prefix web test -- secrets/x": agent.DecisionAsk, "make -kCsecrets test": agent.DecisionAsk, "pytest --cov-report=xml:secrets/x": agent.DecisionAsk, "golangci-lint run --out-format=json:secrets/x": agent.DecisionAsk, "jest --config secrets/x.js": agent.DecisionAsk,
+	} {
+		if plan := auth.EvaluateShell(command); plan.Decision != want {
+			t.Errorf("%s: %s (%s), want %s", command, plan.Decision, plan.Reason, want)
+		}
+	}
+	for _, rule := range []string{"tee", "echo", "set", "env"} {
+		auth := builder(t, agent.ModeAuto, true, config.PermissionsConfig{AskCommands: []string{rule}})
+		for _, command := range []string{"pytest | tee $TMPDIR/x", "pytest; echo x", "set -e; pytest", "env CI=1 pytest"} {
+			if plan := auth.EvaluateShell(command); strings.Contains(command, rule) != (plan.Decision != agent.DecisionAllow) {
+				t.Errorf("with a question before %s, %s: %s", rule, command, plan.Decision)
+			}
+		}
+	}
+	if plan := builder(t, agent.ModeAuto, false, config.PermissionsConfig{}).EvaluateShell("go test -exec ./x ./..."); plan.Decision == agent.DecisionAllow {
+		t.Error("with the sandbox on, -exec runs at once")
+	}
+}
