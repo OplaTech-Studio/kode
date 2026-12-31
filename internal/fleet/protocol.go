@@ -23,6 +23,7 @@ const (
 	frameResize frameKind = 'Z' // client: size as JSON
 	frameOutput frameKind = 'O' // session: what goes to the terminal
 	frameLeave  frameKind = 'L' // session: it lets the terminal go, and why
+	frameEvent  frameKind = 'E' // session: a Change as JSON, to who watches it
 )
 
 const maxFrame = 1 << 20
@@ -33,6 +34,9 @@ const (
 	askStop   = "stop"
 	askLook   = "look" // there is something new in the inbox
 	askYield  = "yield"
+	// The two below came later. A session that does not know them says so.
+	askWatch     = "watch"     // send the conversation, and what changes in it
+	askInterrupt = "interrupt" // end the turn, not the session
 )
 
 type hello struct {

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"slices"
@@ -182,6 +183,20 @@ func ToolSummary(label string) string {
 		return strings.TrimSpace(verb + " " + target)
 	}
 	return strings.TrimSpace(toolDisplayName(name) + " " + target)
+}
+
+// toolPast is what a tool did, for a list of steps.
+var toolPast = map[string]string{
+	"read_file": "Read", "read_outline": "Read", "list_dir": "Listed", "glob": "Searched", "grep": "Searched", "semantic_search": "Searched",
+	"edit_file": "Edited", "notebook_edit": "Edited", "lsp_edit": "Edited", "write_file": "Wrote", "artifact_write": "Wrote", "delete_file": "Deleted", "move_file": "Moved",
+	"bash": "Ran", "bash_output": "Waited", "bash_kill": "Stopped", "terminal_start": "Ran", "terminal_type": "Typed", "explore_codebase": "Agent", "task": "Agent",
+	"web_fetch": "Fetched", "web_search": "Searched", "todo_write": "Planned", "skill": "Used", "ask_user": "Asked", "plan_submit": "Planned",
+}
+
+// ToolDone says what a tool call did and on what, given its label.
+func ToolDone(label string) (what, how string) {
+	name, target := splitToolLabel(label)
+	return cmp.Or(toolPast[name], toolDisplayName(name)), target
 }
 
 // PlainMarkdownLine is the first line of text that says something, without the

@@ -34,18 +34,22 @@ type HostEvents struct {
 	Resized  func()
 	Detached func()
 	// Stop is the wish that the session ends, Look that it reads its inbox, and
-	// Yield that its process ends between two steps for another one to go on.
-	Stop, Look, Yield func()
+	// Yield that its process ends between two steps for another one to go on. Interrupt
+	// ends the turn under way, as Ctrl+C does.
+	Stop, Look, Yield, Interrupt func()
 }
 
 // Host is the socket of a running session.
 type Host struct {
 	Path, Key string
+	Feed      *Feed // the conversation, for those that watch it
 
 	term    *Terminal
 	events  HostEvents
 	ln      net.Listener
-	tempDir string // removed with the host, "" when the socket is in dir
+	tempDir string          // removed with the host, "" when the socket is in dir
+	life    context.Context // ends with Close
+	end     context.CancelFunc
 
 	mu    sync.Mutex
 	shown *outbox // of the attached terminal
@@ -58,7 +62,8 @@ type Host struct {
 // path. A path does not say who may connect: a command in a sandbox runs as the
 // same user, so a client also has to know the key, which only the registry has.
 func Listen(ctx context.Context, dir string, term *Terminal, events HostEvents) (*Host, error) {
-	h := &Host{Path: filepath.Join(dir, "s"), Key: rand.Text(), term: term, events: events}
+	life, end := context.WithCancel(context.WithoutCancel(ctx))
+	h := &Host{life: life, end: end, Path: filepath.Join(dir, "s"), Key: rand.Text(), Feed: NewFeed(), term: term, events: events}
 	if len(h.Path) > maxSocketPath {
 		temp, err := os.MkdirTemp("", socketDirPrefix+"*") // 0700
 		if err != nil {
@@ -92,6 +97,7 @@ func removeSocket(path string) {
 
 // Close lets the attached terminal go and removes the socket.
 func (h *Host) Close() {
+	h.end()
 	if out := h.letGo("the session has ended"); out != nil {
 		select {
 		case <-out.sent:
@@ -166,8 +172,13 @@ func (h *Host) answer(conn net.Conn) {
 	case askAttach:
 		h.attach(conn, hi, refuse)
 		return
+	case askWatch:
+		h.watch(conn)
+		return
 	case askStop:
 		event = h.events.Stop
+	case askInterrupt:
+		event = h.events.Interrupt
 	case askYield:
 		event = h.events.Yield
 	case askLook:

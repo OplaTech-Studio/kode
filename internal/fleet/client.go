@@ -74,6 +74,9 @@ func AskToLook(ctx context.Context, s Session) error { return askOnce(ctx, s, as
 // another process then goes on with.
 func AskToYield(ctx context.Context, s Session) error { return askOnce(ctx, s, askYield) }
 
+// AskToInterrupt asks the process of s to end the turn that it is in.
+func AskToInterrupt(ctx context.Context, s Session) error { return askOnce(ctx, s, askInterrupt) }
+
 func askOnce(ctx context.Context, s Session, what string) error {
 	conn, err := ask(ctx, s, hello{Ask: what})
 	if err != nil {

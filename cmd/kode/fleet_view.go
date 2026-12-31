@@ -297,7 +297,7 @@ func (v *fleetView) reply(ctx context.Context, id, text string) (string, error) 
 		return "", err
 	}
 	if row.State == fleet.Working || row.State == fleet.Queued {
-		return "sent; " + row.Name + " reads it after this turn", nil
+		return "sent; " + row.Name + " reads it after this step", nil
 	}
 	return "sent to " + row.Name, nil
 }

@@ -85,6 +85,9 @@ type bgSession struct {
 	away     awayWork
 	restedAt time.Time // when it began to wait at the prompt
 	taking   bool      // a message is out of the inbox, and its turn has not ended
+
+	talk      *liveTalk // what others see that watch, nil before the session is open
+	turnBegan time.Time
 }
 
 // awayWork is what happened while no terminal was attached.
@@ -135,7 +138,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer b.term.Close()
 	b.host, err = fleet.Listen(ctx, store.Dir(row.ID), b.term, fleet.HostEvents{
 		Attached: b.onAttached, Resized: b.onResized, Detached: b.onDetached,
-		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield,
+		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield, Interrupt: b.term.Interrupt,
 	})
 	if err != nil {
 		return err
@@ -272,10 +275,13 @@ func (b *bgSession) opened(r *repl) {
 	}
 	b.telling.Lock()
 	defer b.telling.Unlock()
+	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: r.app.toolCallLabel}
+	b.talk.saved(r.session.History())
 	b.mu.Lock()
 	b.open = true
 	limits, last := b.limits, b.now
 	b.mu.Unlock()
+	b.showStatus(last)
 	u := last.Usage
 	r.app.LLMRouter.CountFrom(llm.UsageSummary{Turns: u.Steps, InputTokens: u.InputTokens, CachedInputTokens: u.CachedInputTokens,
 		OutputTokens: u.OutputTokens, TotalCostUSD: u.CostUSD, HasCostUSD: u.HasCost})
@@ -470,7 +476,10 @@ func (b *bgSession) atPrompt(ctx context.Context) {
 	}
 	b.mu.Lock()
 	b.restedAt, b.taking = time.Now(), false
+	now := b.now
 	b.mu.Unlock()
+	b.talk.saved(b.repl.session.History()) // a command may have changed it
+	b.showStatus(now)
 	b.noteChanges()
 }
 
@@ -507,6 +516,7 @@ func (b *bgSession) publish(r fleet.Report) {
 	}
 	b.now = r
 	b.mu.Unlock()
+	b.showStatus(r)
 	ok := b.write("publish", func(ctx context.Context, id string) error { return b.store.Publish(ctx, id, r) })
 	b.mu.Lock()
 	b.owes = !ok
@@ -564,6 +574,10 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 		return false
 	}
 	hooks.GoesOn = b.goesOn
+	typed := hooks.TakeUserMessages
+	hooks.TakeUserMessages = func() []string { return append(b.sentMeanwhile(ctx), typed()...) }
+	b.talk.failed("")
+	b.talk.watch(&hooks, b.repl.session.History)
 	out, err := loop.RunTurnWithImages(ctx, prompt, images, hooks)
 	if err != nil && errors.Is(context.Cause(ctx), errTimeLimit) {
 		err = errTimeLimit
@@ -572,7 +586,25 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	b.mu.Lock()
 	b.outcome, b.err = out, err
 	b.mu.Unlock()
+	b.showTurnEnd(err)
 	return out, err
+}
+
+// sentMeanwhile takes the messages that came through the inbox while the turn runs, for the
+// model to read before its next step. Like every other one they count as arrived with the
+// first save that holds them. One with pictures waits for the end of the turn.
+func (b *bgSession) sentMeanwhile(ctx context.Context) (texts []string) {
+	for {
+		text, ok, err := b.store.TakeText(b.ctx, b.id, b.savedRevision())
+		if err != nil {
+			b.log("take a message", err)
+		}
+		if err != nil || !ok {
+			return texts
+		}
+		texts = append(texts, b.repl.showSentMessage(ctx, ui.SentNow{Shown: text, Text: text}))
+		b.repl.app.unanswered.Store(true)
+	}
 }
 
 // takeSlot waits until the session may ask the model, or the turn ends.

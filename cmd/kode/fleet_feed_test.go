@@ -1,0 +1,153 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+func TestAConversationAsEntries(t *testing.T) {
+	t.Parallel()
+	label := func(name, args string) string {
+		var in struct{ Path, Command string }
+		_ = json.Unmarshal([]byte(args), &in)
+		return name + " " + in.Path + in.Command
+	}
+	call := func(id, name, args string) llm.ToolCall { return llm.ToolCall{ID: id, Name: name, Arguments: args} }
+	got := entriesOf([]llm.Message{
+		{Role: llm.RoleUser, Content: ui.CheckpointHeader + " all of it"},
+		{Role: llm.RoleAssistant, Content: "I have read that."},
+		{Role: llm.RoleUser, Content: ui.ContextBlock("artifact_comments", "hidden") + "\n\nfix it", Images: []llm.Image{{}, {}}},
+		{Role: llm.RoleAssistant, Content: "  Looking.\r\n", ReasoningContent: "not shown", ToolCalls: []llm.ToolCall{
+			call("1", "read_file", `{"path":"a.go"}`), call("2", "bash", `{"command":"go test ./..."}`), call("3", "strange", `{}`)}},
+		{Role: llm.RoleTool, ToolCallID: "1", Content: "secret text of the file"},
+		{Role: llm.RoleTool, ToolCallID: "2", Content: "exit 1", IsError: true},
+		{Role: llm.RoleTool, ToolCallID: "3", Content: "ok"},
+		{Role: llm.RoleUser, Content: ui.StopFeedbackHeader + "go on"},
+		{Role: llm.RoleAssistant, Content: "**Done.**"},
+	}, nil, label)
+	want := []fleet.Entry{
+		{Kind: "note", Text: "What came before was summarized."}, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
+		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("entries:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// screen is somebody who watches a session.
+type screen struct {
+	t      *testing.T
+	feed   *fleet.Feed
+	status sessionStatus
+	all    []fleet.Entry
+	pos    uint64
+}
+
+func (r *fleetRig) watch(id string) *screen {
+	r.t.Helper()
+	s := &screen{t: r.t, feed: fleet.NewFeed()}
+	ready := make(chan struct{})
+	go func() {
+		if err := fleet.Watch(r.t.Context(), r.row(id), s.feed, func() { close(ready) }); err != nil && !errors.Is(err, fleet.ErrLost) && r.t.Context().Err() == nil {
+			r.t.Errorf("watch: %v", err)
+		}
+	}()
+	<-ready
+	return s
+}
+
+// wait returns once ok accepts what the screen shows.
+func (s *screen) wait(what string, ok func(all []fleet.Entry, now sessionStatus) bool) {
+	s.t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		changes, pos := s.feed.Since(s.pos)
+		s.pos = pos
+		for _, c := range changes {
+			switch {
+			case c.Cut != nil:
+				s.all = s.all[:min(*c.Cut, len(s.all))]
+			case c.Entry != nil && c.At == len(s.all):
+				s.all = append(s.all, *c.Entry)
+			case c.Entry != nil:
+				s.all[c.At] = *c.Entry
+			default:
+				s.status = sessionStatus{}
+				if err := json.Unmarshal(c.Status, &s.status); err != nil {
+					s.t.Fatal(err)
+				}
+			}
+		}
+		if ok(s.all, s.status) {
+			return
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("no %s; it shows %+v, %+v", what, s.all, s.status)
+		}
+	}
+}
+
+// Who watches a session sees the message, the steps and the answer as they come, and what is
+// sent meanwhile is read before the next step.
+func TestASessionIsSeenWhileItWorks(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("steps=1 look at it")
+	r.waitAsked("look at it")
+	s := r.watch(id)
+	me := fleet.Entry{Kind: fleet.EntryMe, Text: "steps=1 look at it"}
+	s.wait("message", func(all []fleet.Entry, now sessionStatus) bool {
+		return slices.Equal(all, []fleet.Entry{me}) && now.InTurn && now.State == fleet.Working && now.Since > 0
+	})
+	if err := r.s.store.Send(t.Context(), id, fleet.Message{Text: "and the other one"}); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, err := r.s.store.Pending(t.Context(), id); err != nil || !slices.Equal(waiting, []string{"and the other one"}) {
+		t.Errorf("waiting: %q, %v", waiting, err)
+	}
+	release()
+	want := []fleet.Entry{me, {Kind: fleet.EntryStep, What: "Read", How: "a.txt"}, {Kind: fleet.EntryMe, Text: "and the other one"}, {Kind: fleet.EntryText, Text: "Did: and the other one"}}
+	s.wait("answer", func(all []fleet.Entry, now sessionStatus) bool {
+		// Then kode has the model go on with the work, and that answer comes too.
+		return len(all) == len(want)+1 && strings.HasPrefix(all[1].How, "a.txt") && all[1].State == "" && slices.Equal(all[2:4], want[2:]) && now.State == fleet.Completed && !now.InTurn && now.Since == 0
+	})
+	if n := len(r.model.requests("look at it")); n != 1 {
+		t.Errorf("the message did not come before the next step: %d requests without it", n)
+	}
+	r.wait(id, "the message settled", func(fleet.Session) bool {
+		n, err := r.s.store.Waiting(t.Context(), id)
+		return err == nil && n == 0
+	})
+
+	// A second look, after the turn, shows the same.
+	again := r.watch(id)
+	again.wait("saved conversation", func(all []fleet.Entry, _ sessionStatus) bool { return slices.Equal(all, s.all) })
+}
+
+func TestATurnIsInterruptedFromOutside(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	defer release()
+	id := r.start("begin")
+	r.waitAsked("begin")
+	s := r.watch(id)
+	if err := fleet.AskToInterrupt(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("end of the turn", func(all []fleet.Entry, now sessionStatus) bool {
+		return !now.InTurn && now.State == fleet.Idle && !slices.ContainsFunc(all, func(e fleet.Entry) bool { return e.Kind == fleet.EntryFail })
+	})
+	if row := r.row(id); !row.Alive || row.Summary != "interrupted by you" {
+		t.Errorf("the session: %+v", fmt.Sprint(row.State, row.Summary, row.Alive))
+	}
+}

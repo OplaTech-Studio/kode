@@ -1,0 +1,289 @@
+package fleet
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+)
+
+// Entry is one thing of a conversation as another screen shows it: a message, a piece of the
+// answer, or a step.
+type Entry struct {
+	Kind   string `json:"kind"`             // one of the Entry constants
+	Text   string `json:"text,omitempty"`   // what was written, or what a note says
+	What   string `json:"what,omitempty"`   // of a step, such as "Read"
+	How    string `json:"how,omitempty"`    // and on what
+	State  string `json:"state,omitempty"`  // of a step: StepRuns, StepFailed or "" when it is done
+	Images int    `json:"images,omitempty"` // that came with a message
+}
+
+const (
+	EntryMe   = "me"   // the user wrote it
+	EntryText = "text" // the model did, in Markdown
+	EntryStep = "step"
+	EntryNote = "note" // kode says it
+	EntryFail = "fail" // why a turn broke off
+
+	StepRuns   = "runs"
+	StepFailed = "failed"
+)
+
+// maxEntryText is how much of one entry another screen gets: more than anybody reads there.
+const maxEntryText = 400 << 10
+
+// Change is one change of a Feed. Exactly one of its parts is there.
+type Change struct {
+	Cut    *int            `json:"cut,omitempty"` // no more than so many entries are left of those from before
+	At     int             `json:"at,omitempty"`  // where Entry stands, in place of what was there
+	Entry  *Entry          `json:"entry,omitempty"`
+	Status json.RawMessage `json:"status,omitempty"`
+}
+
+// Feed is a conversation and how it stands, for others that show it. It is no list of
+// events: each entry has the number of its last change, so whoever knows the number up to
+// which they have everything gets what is new after it, however long they were away, and
+// nothing twice.
+type Feed struct {
+	mu      sync.Mutex
+	entries []Entry
+	changed []uint64 // of each entry
+	pos     uint64
+	cuts    []feedCut
+	status  json.RawMessage
+	stated  uint64 // when status changed
+	wake    chan struct{}
+}
+
+// feedCut says that only n entries were left at pos.
+type feedCut struct {
+	pos uint64
+	n   int
+}
+
+// maxCuts is how many a feed remembers. Who missed more gets everything anew.
+const maxCuts = 32
+
+// NewFeed returns an empty feed.
+func NewFeed() *Feed { return &Feed{wake: make(chan struct{})} }
+
+func (f *Feed) moved() uint64 {
+	f.pos++
+	close(f.wake)
+	f.wake = make(chan struct{})
+	return f.pos
+}
+
+// Sync makes the feed hold entries. What is the same already does not change.
+func (f *Feed) Sync(entries []Entry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(entries) < len(f.entries) {
+		f.cut(len(entries))
+	}
+	for i, e := range entries {
+		f.set(i, e)
+	}
+}
+
+// Apply makes a change that another feed had.
+func (f *Feed) Apply(c Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case c.Cut != nil:
+		f.cut(max(0, min(*c.Cut, len(f.entries))))
+	case c.Entry != nil && c.At >= 0 && c.At <= len(f.entries):
+		f.set(c.At, *c.Entry)
+	case c.Status != nil:
+		f.setStatus(c.Status)
+	}
+}
+
+func (f *Feed) cut(n int) {
+	if n == len(f.entries) {
+		return
+	}
+	f.entries, f.changed = f.entries[:n], f.changed[:n]
+	f.cuts = append(f.cuts, feedCut{pos: f.moved(), n: n})
+	if over := len(f.cuts) - maxCuts; over > 0 {
+		f.cuts = slices.Delete(f.cuts, 0, over)
+		f.cuts[0].n = 0 // it stands for those that are forgotten
+	}
+}
+
+func (f *Feed) set(i int, e Entry) {
+	if len(e.Text) > maxEntryText {
+		rest := len(e.Text) - maxEntryText
+		e.Text = textutil.TruncateUTF8(e.Text, maxEntryText) + fmt.Sprintf("\n\n(%d KB more, which only the terminal shows)", rest>>10+1)
+	}
+	if i < len(f.entries) && f.entries[i] == e {
+		return
+	}
+	at := f.moved()
+	if i == len(f.entries) {
+		f.entries, f.changed = append(f.entries, e), append(f.changed, at)
+		return
+	}
+	f.entries[i], f.changed[i] = e, at
+}
+
+// SetStatus says how the session stands. v is what its reader decodes.
+func (f *Feed) SetStatus(v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return // a plain struct always encodes
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setStatus(raw)
+}
+
+func (f *Feed) setStatus(raw json.RawMessage) {
+	if !bytes.Equal(raw, f.status) {
+		f.status, f.stated = raw, f.moved()
+	}
+}
+
+// Since returns what is new after pos, and up to where that goes. 0 is the beginning.
+func (f *Feed) Since(pos uint64) (changes []Change, now uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if pos > f.pos {
+		pos = 0 // of another feed
+	}
+	left, cut := len(f.entries), pos == 0
+	if cut {
+		left = 0
+	}
+	for _, c := range f.cuts {
+		if c.pos > pos {
+			left, cut = min(left, c.n), true
+		}
+	}
+	if cut {
+		changes = append(changes, Change{Cut: &left})
+	}
+	for i, at := range f.changed {
+		if at > pos {
+			e := f.entries[i]
+			changes = append(changes, Change{At: i, Entry: &e})
+		}
+	}
+	if f.stated > pos {
+		changes = append(changes, Change{Status: f.status})
+	}
+	return changes, f.pos
+}
+
+// Wait returns once there is something after pos, or with the error of ctx.
+func (f *Feed) Wait(ctx context.Context, pos uint64) error {
+	for {
+		f.mu.Lock()
+		now, wake := f.pos, f.wake
+		f.mu.Unlock()
+		if now != pos {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wake:
+		}
+	}
+}
+
+// watchEvery is the least time between two looks at a feed: what is written faster arrives in
+// larger pieces.
+const watchEvery = 40 * time.Millisecond
+
+// wholeFrame ends the first batch of a watch, which holds everything.
+var wholeFrame = []byte(`{}`)
+
+// watch sends the changes of the feed until the client goes.
+func (h *Host) watch(conn net.Conn) {
+	_ = conn.SetDeadline(time.Time{})
+	if writeJSONFrame(conn, frameReply, reply{Version: protocolVersion}) != nil {
+		return
+	}
+	ctx, end := context.WithCancel(h.life)
+	defer end()
+	go func() {
+		defer crash.Recover()
+		defer end()
+		_, _, _ = readFrame(conn) // it says nothing more, so this returns when it is gone
+	}()
+	for pos := uint64(0); ; {
+		changes, now := h.Feed.Since(pos)
+		for _, c := range changes {
+			_ = conn.SetWriteDeadline(time.Now().Add(helloTimeout))
+			if writeJSONFrame(conn, frameEvent, c) != nil {
+				return
+			}
+		}
+		if pos == 0 && writeFrame(conn, frameEvent, wholeFrame) != nil {
+			return
+		}
+		pos = now
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(watchEvery):
+		}
+		if h.Feed.Wait(ctx, pos) != nil {
+			return
+		}
+	}
+}
+
+// Watch has into follow the conversation of s until ctx ends or the process of the session
+// does, which is ErrLost. ready is called once into holds everything.
+func Watch(ctx context.Context, s Session, into *Feed, ready func()) error {
+	conn, err := ask(ctx, s, hello{Ask: askWatch})
+	if err != nil {
+		return err
+	}
+	unhook := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		unhook()
+		_ = conn.Close()
+	}()
+	var first []Entry
+	var status json.RawMessage
+	for whole := false; ; {
+		kind, body, err := readFrame(conn)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return ErrLost
+		}
+		var c Change
+		if kind != frameEvent || json.Unmarshal(body, &c) != nil {
+			continue
+		}
+		switch {
+		case whole:
+			into.Apply(c)
+		case c.Entry != nil:
+			first = append(first, *c.Entry)
+		case c.Status != nil:
+			status = c.Status
+		case bytes.Equal(body, wholeFrame):
+			// In one go, so that what into has already does not blink.
+			into.Sync(first)
+			if status != nil {
+				into.Apply(Change{Status: status})
+			}
+			whole = true
+			ready()
+		}
+	}
+}

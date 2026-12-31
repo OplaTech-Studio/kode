@@ -77,6 +77,48 @@ func (s *Store) Take(ctx context.Context, id, questionID string, revision int64)
 	return m, true, nil
 }
 
+// TakeText takes the next message when it is one of text alone, which a turn that runs can
+// read between two steps. The order of the messages stays: one that is something else, such as
+// one with a picture, holds up those behind it.
+func (s *Store) TakeText(ctx context.Context, id string, revision int64) (text string, ok bool, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	err = db.QueryRowContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id =
+		(SELECT MIN(id) FROM inbox WHERE session = ? AND taken = 0) AND resume = 0 AND question_id = '' AND images = ''
+		RETURNING text;`, toMillis(s.now()), revision, id).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("take message for background session %s: %w", id, err)
+	}
+	return text, true, nil
+}
+
+// Pending returns the messages that no process has taken yet, oldest first, without their
+// pictures.
+func (s *Store) Pending(ctx context.Context, id string) (texts []string, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT text FROM inbox WHERE session = ? AND taken = 0 AND question_id = '' AND resume = 0 ORDER BY id;`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		texts = append(texts, text)
+	}
+	return texts, rows.Err()
+}
+
 // AnswerArrived reports whether the session has taken the answer to a question.
 // The error is ErrAnswered when it came too late: the session has another one.
 func (s *Store) AnswerArrived(ctx context.Context, id, questionID string) (arrived bool, err error) {
