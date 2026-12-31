@@ -69,6 +69,8 @@ type leafVerdict struct {
 	direct    []string // argv to exec without a shell when allowed
 	mutates   bool     // may create, move or link paths
 	usedPaths bool     // approval relied on path checks
+	makes     bool     // may add a name to a directory
+	listed    bool     // approval relied on what a pattern matches now
 	// review marks what auto mode still asks about even inside the sandbox:
 	// network use, ask rules, risky options and privilege wrappers.
 	review bool
@@ -171,6 +173,7 @@ type shellVerdict struct {
 	persist    []string // [p] candidates of the leaves that asked
 	direct     []string // argv to exec without a shell, when the command is one leaf
 	mutated    bool     // a leaf can create, move or link paths
+	made       bool     // a leaf can add names, which a later pattern then matches too
 	network    bool     // a leaf needs the network
 	review     bool     // auto mode asks about something the sandbox would contain
 	readDir    string   // directory auto mode may offer to add for reading
@@ -198,10 +201,11 @@ func (v *shellVerdict) judgeLeaves(e *evaluation, leaves []*syntax.Stmt) {
 
 // add folds the verdict of one leaf into what the command allows so far.
 func (v *shellVerdict) add(leaf leafVerdict) {
-	if leaf.allow && v.mutated && leaf.usedPaths {
+	if leaf.allow && (v.mutated && leaf.usedPaths || v.made && leaf.listed) {
 		leaf = unsafeVerdict("an earlier command can create or move paths, so later path checks cannot be trusted")
 	}
 	v.mutated = v.mutated || leaf.mutates
+	v.made = v.made || leaf.makes || leaf.mutates
 	v.network = v.network || leaf.network
 	v.review = v.review || leaf.review || leaf.network
 	if leaf.allow {
@@ -323,7 +327,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 		}
 		if !ok {
 			argv, ok = e.readsMatches(c.Args)
-			defer func() { v.direct = nil }() // the shell has to list the files
+			defer func() { v.direct, v.listed = nil, true }() // the shell has to list the files
 		}
 		if !ok || len(argv) == 0 {
 			return unsafeVerdict(unknownBefore(c.Args))
@@ -421,7 +425,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	if e.mode == ModeAcceptEdits || e.mode == ModeAuto {
 		if n, ok := e.editOK(cmd, inner); ok {
-			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: mutatesPaths(cmd, inner)})
+			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: mutatesPaths(cmd, inner), makes: pathMutators[cmd]})
 		}
 	}
 	reason := notUnasked(name)

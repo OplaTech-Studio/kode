@@ -302,7 +302,7 @@ func writesOperands(cmd string, view []string) bool {
 }
 
 // mutatesPaths reports whether a command may have a path lead somewhere else than before.
-// What mkdir and touch make is where its path says.
+// What mkdir and touch make is where its path says, but a pattern may match it.
 func mutatesPaths(cmd string, argv []string) bool {
 	if cmd == "git" {
 		return !isGitReadOnly(argv[1:])
@@ -416,8 +416,9 @@ func (e *evaluation) editOK(cmd string, argv []string) (int, bool) {
 		return 0, false
 	}
 	words := append(operands, paths...)
-	for _, w := range words {
-		if !e.paths.writable(w) || (spec.noRoot && e.paths.isRoot(w)) {
+	for i, w := range words {
+		goes := spec.noRoot || cmd == "mv" && i < len(operands)-1 // from where it is
+		if !e.paths.writable(w) || goes && e.paths.isRoot(w) {
 			return 0, false
 		}
 	}

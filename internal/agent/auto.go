@@ -44,7 +44,8 @@ func isPlain(v *syntax.ParamExp) bool {
 	return v.Param != nil && !v.Excl && !v.Length && v.Index == nil && v.Slice == nil && v.Repl == nil && v.Exp == nil
 }
 
-// somePID stands for "$$" in a path. Nobody can have made a file with it in its name.
+// somePID stands for "$$" in a path. A file with it in its name is there only when somebody
+// has made one for each process id, so it is used where the sandbox holds the command.
 var somePID = "$$-" + rand.Text()
 
 // belowVar reports whether w is "$name" or a path below it.

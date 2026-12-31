@@ -52,7 +52,7 @@ func (c *pathChecker) tmpArgv(words []*syntax.Word) (argv []string, named bool) 
 		text, ok := safeArgvWord(w)
 		if !ok {
 			below, inTmp := belowVar(w, "TMPDIR")
-			if !inTmp || i == 0 || c.throughLink(below) || strings.ContainsAny(c.tmpDir, " \t") {
+			if !inTmp || i == 0 || strings.Contains(below, somePID) || c.throughLink(below) || strings.ContainsAny(c.tmpDir, " \t") {
 				return nil, false
 			}
 			text, named = c.tmpDir+below, true

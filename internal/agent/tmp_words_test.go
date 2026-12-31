@@ -30,6 +30,8 @@ func TestThePlaceForTemporaryFilesIsItsOwn(t *testing.T) {
 		`grep -rn foo "$TMPDIR"`:                       DecisionAllow,
 		`cp go.mod "$TMPDIR/x.mod"`:                    DecisionAllow,
 		`mkdir -p "$TMPDIR/a" && cp a.go "$TMPDIR/a/"`: DecisionAllow,
+		`mv a.go "$TMPDIR/a.go"`:                       DecisionAllow,
+		`mv "$TMPDIR/a.go" .`:                          DecisionAllow,
 		`rm -rf "$TMPDIR/a"`:                           DecisionAllow,
 		`echo "=== a"`:                                 DecisionAllow,
 
@@ -44,6 +46,13 @@ func TestThePlaceForTemporaryFilesIsItsOwn(t *testing.T) {
 		`export TMPDIR=/etc && cat "$TMPDIR/passwd"`:        DecisionAsk,
 		`cat "$TMPDIR/$(whoami)"`:                           DecisionAsk,
 		`cp ~/.ssh/id "$TMPDIR/k"`:                          DecisionAsk,
+		`touch './--pre=sh' && rg x *`:                      DecisionAsk, // the pattern matches it by then
+		`mkdir ./-S && grep -r x *`:                         DecisionAsk,
+		`mv . "$TMPDIR/gone"`:                               DecisionAsk,
+		`mv ` + root + ` "$TMPDIR/gone"`:                    DecisionAsk,
+		`mv "$TMPDIR" gone`:                                 DecisionAsk,
+		`cd "$TMPDIR/copy" && go list .`:                    DecisionAsk, // go asks git there
+		`cat "$TMPDIR/tree/l$$/secret.txt"`:                 DecisionAsk,
 		`echo =ls`:                                          DecisionAsk,
 		`echo ''=ls`:                                        DecisionAsk,
 	} {
