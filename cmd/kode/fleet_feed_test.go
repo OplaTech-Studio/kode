@@ -38,12 +38,46 @@ func TestAConversationAsEntries(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "I beg\n\n" + agent.InterruptedNote},
 	}, nil, label)
 	want := []fleet.Entry{
-		{Kind: "note", Text: "What came before was summarized."}, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
+		summarized, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
 		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
 		{Kind: "me", Text: "more"}, {Kind: "text", Text: "I beg"}, stoppedHere,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("entries:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A summary takes the place of the conversation for the model, and not for who reads it.
+func TestASummaryTakesNothingFromTheScreen(t *testing.T) {
+	t.Parallel()
+	me := func(text string) llm.Message { return llm.Message{Role: llm.RoleUser, Content: text} }
+	it := func(text string) llm.Message { return llm.Message{Role: llm.RoleAssistant, Content: text} }
+	first, second := []llm.Message{me(ui.CheckpointHeader + " one"), it("read")}, []llm.Message{me(ui.CheckpointHeader + " two"), it("read")}
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	for i, tc := range []struct {
+		history []llm.Message
+		want    string
+	}{
+		{[]llm.Message{me("a"), it("A"), me("b"), it("B")}, "a A b B"},
+		{append(slices.Clone(first), me("b"), it("B")), "a A | b B"}, // the last messages stay as they were
+		{append(slices.Clone(first), me("b"), it("B"), me("c"), it("C")), "a A | b B c C"},
+		{append(slices.Clone(second), me("d")), "a A | b B c C | d"},
+		{append(slices.Clone(second), me("d"), it("D")), "a A | b B c C | d D"},
+		{[]llm.Message{me("new")}, "new"}, // after /clear
+	} {
+		l.saved(tc.history)
+		changes, _ := l.feed.Since(0)
+		var got []string
+		for _, c := range changes {
+			if c.Entry != nil && *c.Entry == summarized {
+				got = append(got, "|")
+			} else if c.Entry != nil {
+				got = append(got, c.Entry.Text)
+			}
+		}
+		if text := strings.Join(got, " "); text != tc.want {
+			t.Errorf("step %d shows %q, want %q", i, text, tc.want)
+		}
 	}
 }
 

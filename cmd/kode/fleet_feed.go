@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,12 +48,30 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 	return out
 }
 
-// stoppedHere stands where a turn was cut off.
-var stoppedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
+// stoppedHere stands where a turn was cut off, and summarized where the conversation was
+// compacted: for the model it begins there.
+var (
+	stoppedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
+	summarized  = fleet.Entry{Kind: fleet.EntryNote, Text: "What came before was summarized for the model."}
+)
+
+// maxKept bounds the entries from before a summary that a session goes on to show.
+const maxKept = 20000
+
+// afterSummary puts what a screen showed before a summary in front of now, which begins with
+// one. The last messages are often left as they were, and stand behind it then.
+func afterSummary(before, now []fleet.Entry) []fleet.Entry {
+	same := min(len(before), len(now)-1)
+	for same > 0 && !slices.Equal(before[len(before)-same:], now[1:1+same]) {
+		same--
+	}
+	before = before[:len(before)-same]
+	return slices.Concat(before[max(0, len(before)-maxKept):], now)
+}
 
 func userEntries(m llm.Message, clean *eventScrubber) []fleet.Entry {
 	if strings.HasPrefix(m.Content, ui.CheckpointHeader) {
-		return []fleet.Entry{{Kind: fleet.EntryNote, Text: "What came before was summarized."}}
+		return []fleet.Entry{summarized}
 	}
 	if ui.SaidByKode(m.Content) {
 		return nil
@@ -90,12 +109,14 @@ type liveTalk struct {
 	clean *eventScrubber
 	label func(name, args string) string
 
-	mu    sync.Mutex
-	base  []fleet.Entry
-	text  strings.Builder // that the model has written in this step
-	calls []liveCall
-	fail  string
-	due   bool // tell runs soon
+	mu      sync.Mutex
+	base    []fleet.Entry
+	summary string          // that the conversation begins with now
+	kept    []fleet.Entry   // from before it
+	text    strings.Builder // that the model has written in this step
+	calls   []liveCall
+	fail    string
+	due     bool // tell runs soon
 }
 
 // tellEvery is how often what the model writes is passed on.
@@ -111,10 +132,20 @@ func (l *liveTalk) saved(history []llm.Message) {
 	if l == nil {
 		return
 	}
-	base := entriesOf(history, l.clean, l.label)
+	base, summary := entriesOf(history, l.clean, l.label), ""
+	if len(base) > 0 && base[0] == summarized {
+		summary = history[0].Content
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.base = base
+	if summary != l.summary {
+		if l.kept = nil; summary != "" {
+			all := afterSummary(l.base, base)
+			l.kept = all[:len(all)-len(base)]
+		}
+		l.summary = summary
+	}
+	l.base = slices.Concat(l.kept, base)
 	l.text.Reset()
 	l.calls = nil
 	l.tell()
