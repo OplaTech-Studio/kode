@@ -675,7 +675,10 @@ type CheckCommand struct {
 	// AsksNetwork has Asker get the permission for the network, too, where the command
 	// does not show that it needs it. It says why, for whoever decides.
 	AsksNetwork string
-	Timeout     time.Duration
+	// Unseen says that no person has read the command: what deny_paths forbids is closed to
+	// it then.
+	Unseen  bool
+	Timeout time.Duration
 }
 
 // OfflineFailure is what a command printed that looks like that of one that needs the
@@ -711,6 +714,12 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 			c.Network = plan.NeedsNetwork
 		}
 	}
+	var hidden []string
+	if c.Unseen {
+		if hidden, err = (&shellTool{state: st}).hiddenFromCheck(ctx, c.Command); err != nil {
+			return 0, "", err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	spec := procgroup.DefaultShell().Spec(c.Command, c.Workspace.WorktreeRoot, childEnv(st.cfg, c.Workspace))
@@ -718,6 +727,7 @@ func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, 
 	policy := sandbox.DefaultPolicy(c.Workspace, c.Network)
 	policy.AddedDirs = c.Workspace.AddedDirs
 	policy.ReadOnlyPaths = append(policy.ReadOnlyPaths, st.defaultAuth.SkillDirs()...)
+	policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
 	res, err := st.runner(ctx, spec, &policy)
 	output = strings.TrimSpace(string(res.Stdout) + "\n" + string(res.Stderr))
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

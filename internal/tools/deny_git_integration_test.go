@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -241,6 +242,36 @@ func TestIntegrationGitShowsOtherFilesUnasked(t *testing.T) {
 	}
 }
 
+// Rules against a command that reads close a file as deny_paths does: to a command that
+// nobody has read, to what is typed, and to the check of a goal.
+func TestIntegrationReadRulesHoldWhereNobodyLooks(t *testing.T) {
+	env := setupTestSuiteEnv(t, "default")
+	root := env.ws.WorktreeRoot
+	gitWithSecret(t, root, "last commit")
+	asked := []string{}
+	reg := deniedGitRegistry(t, env, agent.ModeAuto, &asked, "Read(secrets/**)")
+	for _, command := range []string{"git show HEAD", "cat a.txt; git log -p", "grep -r TOPSECRET .", "python3 -c 'print(open(\"secrets/api.txt\").read())'"} {
+		if code, out, err := reg.RunCheck(t.Context(), tools.CheckCommand{Command: command, Workspace: env.ws, Unseen: true, Timeout: time.Minute}); strings.Contains(out, gitSecret) || err == nil && code == 0 {
+			t.Errorf("the check %s: %d %q %v", command, code, out, err)
+		}
+	}
+	if code, out, err := reg.RunCheck(t.Context(), tools.CheckCommand{Command: "git log -1 --stat && cat a.txt", Workspace: env.ws, Unseen: true, Timeout: time.Minute}); code != 0 || err != nil || !strings.Contains(out, "a") {
+		t.Errorf("a harmless check: %d %q %v", code, out, err)
+	}
+	if out := bashSays(t, reg, "grep -r TOPSECRET ."); strings.Contains(out, gitSecret) {
+		t.Errorf("a command: %q", out)
+	}
+
+	reg = deniedGitRegistry(t, env, agent.ModeBypass, &asked, "Read(secrets/**)")
+	for i, call := range []map[string]any{{"command": "sh"}, {"id": "bg_1", "text": "git log --oneline\n", "wait_for": "two"}, {"id": "bg_1", "text": "git --no-pager show HEAD\n", "wait_ms": 500}} {
+		asked = asked[:0]
+		out, err := reg.Execute(t.Context(), []string{"terminal_start", "terminal_type", "terminal_type"}[i], mustJSON(t, call))
+		if err != nil || strings.Contains(out.Content, gitSecret) || (len(asked) > 0) != (i == 2) {
+			t.Errorf("%v: asked %q, %q %v", call, asked, out.Content, err)
+		}
+	}
+}
+
 func bashSays(t *testing.T, reg *tools.Registry, command string) string {
 	t.Helper()
 	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
@@ -251,7 +282,7 @@ func bashSays(t *testing.T, reg *tools.Registry, command string) string {
 }
 
 // deniedGitRegistry has a person who says no, and writes down why they were asked.
-func deniedGitRegistry(t *testing.T, env *testSuiteEnv, mode agent.Mode, asked *[]string) *tools.Registry {
+func deniedGitRegistry(t *testing.T, env *testSuiteEnv, mode agent.Mode, asked *[]string, rules ...string) *tools.Registry {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -262,7 +293,10 @@ func deniedGitRegistry(t *testing.T, env *testSuiteEnv, mode agent.Mode, asked *
 		t.Fatalf("no sandbox: %s", status.Detail)
 	}
 	none := 0
-	_ = denyingRegistry(t, env, mode, &none, "secrets/**")
+	if len(rules) == 0 {
+		rules = []string{"secrets/**"}
+	}
+	_ = denyingRegistry(t, env, mode, &none, rules...)
 	return newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.SandboxStatus, o.SelfExecutable = status, self
 		o.Approver = &fakeApprover{interactive: true, onShell: func(p ui.ShellPrompt) (ui.ApprovalResult, error) {

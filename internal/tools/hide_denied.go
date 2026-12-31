@@ -85,6 +85,22 @@ func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command str
 	return places, false, nil
 }
 
+// hiddenFromCheck is what the sandbox has to hide from a command that kode runs by itself
+// and that nobody has read, or an error when it may not run.
+func (t *shellTool) hiddenFromCheck(ctx context.Context, command string) ([]string, error) {
+	auth := t.state.defaultAuth
+	plan := auth.EvaluateShell(command)
+	plan.HideDenied = true
+	hidden, asks, err := t.hideDenied(ctx, AgentContext{Authorizer: auth}, command, &plan)
+	if err == nil && !asks {
+		asks, err = t.askAboutGit(ctx, auth, &plan)
+	}
+	if err == nil && (asks || plan.Decision == agent.DecisionDeny) {
+		err = errors.New("the check may not run: " + plan.Reason)
+	}
+	return hidden, err
+}
+
 var namesGit = regexp.MustCompile(`\bgit\b`)
 
 func inGitDir(p string) bool {

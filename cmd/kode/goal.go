@@ -54,6 +54,7 @@ type goalLoop struct {
 	turns, most int
 	usd, spent  float64   // the limit, and what the session had cost before
 	asked       bool      // the model was asked to go through the goal, or to show why the check cannot pass
+	unseen      bool      // the model has chosen the check in auto mode, where nobody read it
 	network     string    // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
 	last        string    // what the check said after the turn before
@@ -162,6 +163,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
 	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
+	g.unseen = g.app.modeStarted.Load() && g.app.autoMode()
 	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
@@ -409,7 +411,7 @@ func saysNotReached(line string) string {
 // a test cannot even open a port on this machine without, and no work of the model
 // would ever make it pass.
 func (g *goalLoop) runCheck(ctx context.Context) (code int, output string, err error) {
-	check := tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout, Network: g.network == goalOnline}
+	check := tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout, Network: g.network == goalOnline, Unseen: g.unseen}
 	code, output, err = g.app.Tools.RunCheck(ctx, check)
 	why := tools.OfflineFailure(output)
 	if err != nil || code == 0 || check.Network || why == "" {
