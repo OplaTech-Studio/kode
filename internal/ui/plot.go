@@ -3,7 +3,6 @@ package ui
 import (
 	"cmp"
 	"errors"
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -25,6 +24,7 @@ const plotLang = "plot3d"
 
 const (
 	maxPlotLines   = 5000
+	maxPathPoints  = 2000 // each is a line and two discs
 	plotSurfaceRes = 60
 	plotCurveRes   = 600
 )
@@ -52,6 +52,9 @@ type plotDef struct {
 	of         []string // the names in brackets behind the name: f(x)
 	f          formula
 	calls      map[string]int // how often f works out other curves
+	steps      int            // how much f works out itself
+	names      []string       // all names in text
+	isNumber   bool           // text is a number, and no curve
 }
 
 // newDef reads what stands on both sides of a "=".
@@ -151,10 +154,11 @@ func parseShape(lines []string) (*plot, error) {
 			p.formulas = append(p.formulas, name+" = "+value)
 		}
 	}
-	if err := compile(defs, ranges); err != nil {
+	work, err := compile(defs, ranges)
+	if err != nil {
 		return nil, err
 	}
-	if err := p.sample(ranges, defs); err != nil {
+	if err := p.sample(ranges, defs, work); err != nil {
 		return nil, err
 	}
 	if err := p.fit(); err != nil {
@@ -235,16 +239,26 @@ func parseRange(name, from, to string) (plotRange, error) {
 	return plotRange{name: name, from: lo, to: hi}, nil
 }
 
+// maxPlotDefs is how many formulas a picture may have. Each is held against all others.
+const maxPlotDefs = 50
+
 // compile parses the formulas, which may use each other's names, and puts each behind
-// those that it uses.
-func compile(defs []plotDef, ranges []plotRange) error {
+// those that it uses. work is how many steps they take together for one place of a picture.
+func compile(defs []plotDef, ranges []plotRange) (work int, err error) {
+	if len(defs) > maxPlotDefs {
+		return 0, errPlot
+	}
+	for i, d := range defs {
+		_, err := constant(d.text)
+		defs[i].isNumber, defs[i].names = err == nil, formulaNames.Get().FindAllString(d.text, -1)
+	}
 	for i, d := range defs {
 		scope := scopeOf(d.name, defs, ranges)
 		f, err := parseFormulaAmong(d.text, scope)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		defs[i].f, defs[i].calls = f, scope.calls
+		defs[i].f, defs[i].calls, defs[i].steps = f, scope.calls, scope.steps
 	}
 	left := slices.Clone(defs)
 	for i := range defs {
@@ -252,20 +266,20 @@ func compile(defs []plotDef, ranges []plotRange) error {
 			return !slices.ContainsFunc(left, func(other plotDef) bool { return d.uses(other.name) })
 		})
 		if next < 0 { // they go round in a circle
-			return errPlot
+			return 0, errPlot
 		}
 		defs[i] = left[next]
 		left = slices.Delete(left, next, next+1)
 	}
-	return affordable(defs)
+	return workOf(defs), nil
 }
 
 // scopeOf is what the formula of the definition name may use: all others, but not itself.
-func scopeOf(name string, defs []plotDef, ranges []plotRange) formulaScope {
+func scopeOf(name string, defs []plotDef, ranges []plotRange) *formulaScope {
 	isRange := func(s string) bool {
 		return slices.ContainsFunc(ranges, func(r plotRange) bool { return r.name == s })
 	}
-	scope := formulaScope{calls: map[string]int{}}
+	scope := &formulaScope{calls: map[string]int{}}
 	if len(ranges) == 1 {
 		scope.over = ranges[0].name
 	}
@@ -273,7 +287,7 @@ func scopeOf(name string, defs []plotDef, ranges []plotRange) formulaScope {
 		return isRange(s) || s != name && slices.ContainsFunc(defs, func(d plotDef) bool { return d.name == s })
 	}
 	scope.curve = func(s string) curveAt {
-		at := slices.IndexFunc(defs, func(d plotDef) bool { return s != name && d.name == s && !d.isNumber() })
+		at := slices.IndexFunc(defs, func(d plotDef) bool { return s != name && d.name == s && !d.isNumber })
 		if at < 0 {
 			return nil
 		}
@@ -293,41 +307,54 @@ func scopeOf(name string, defs []plotDef, ranges []plotRange) formulaScope {
 
 // valueAt is the curve name where the variable over is v. The defs stand in their order.
 func valueAt(defs []plotDef, name, over string, v float64, env map[string]float64) float64 {
-	there := maps.Clone(env)
-	there[over] = v
-	for _, d := range defs {
-		there[d.name] = d.f(there)
-		if d.name == name {
+	// What stood in env goes back when it is done. A copy of env would take longer than most
+	// curves do.
+	var was [maxPlotDefs + 1]float64
+	was[maxPlotDefs], env[over] = env[over], v
+	n := 0
+	for n < len(defs) {
+		d := defs[n]
+		was[n], env[d.name] = env[d.name], d.f(env)
+		if n++; d.name == name {
 			break
 		}
 	}
-	return there[name]
+	v = env[name]
+	for n--; n >= 0; n-- {
+		env[defs[n].name] = was[n]
+	}
+	env[over] = was[maxPlotDefs]
+	return v
 }
 
-// maxPlotWork is how many formulas may be worked out for one place of a picture.
-const maxPlotWork = 2000
+const (
+	// maxPlotSteps is how many steps of formulas a picture may take, about a tenth of a second.
+	maxPlotSteps = 4_000_000
+	// curveSteps is what it takes to ask a curve elsewhere, beside working it out.
+	curveSteps = 8
+)
 
-// affordable refuses curves that ask each other so often that the terminal would stand
-// still: each that takes two values of the one before it doubles the work.
-func affordable(defs []plotDef) error {
+// workOf counts the steps of all defs for one place of a picture. Curves may ask each other so
+// often that the terminal would stand still: each that takes two values of the one before it
+// doubles the work.
+func workOf(defs []plotDef) int {
 	work := 0
 	upTo := map[string]int{}
 	for _, d := range defs {
-		work++
+		work += 1 + d.steps
 		for name, times := range d.calls {
-			work += times * upTo[name]
-		}
-		if work > maxPlotWork {
-			return errPlot
+			if cost, ok := upTo[name]; ok { // sin is none of the defs
+				work = min(work+times*(curveSteps+len(defs)+cost), maxPlotSteps+1)
+			}
 		}
 		upTo[d.name] = work
 	}
-	return nil
+	return work
 }
 
-// uses reports whether the formula of d has name in it, or its slope.
+// uses reports whether the formula of d, which is compiled, has name in it, or its slope.
 func (d plotDef) uses(name string) bool {
-	return d.name != name && slices.ContainsFunc(formulaNames.Get().FindAllString(d.text, -1), func(s string) bool {
+	return d.name != name && slices.ContainsFunc(d.names, func(s string) bool {
 		return s == name || strings.TrimRight(s, "'") == name
 	})
 }
@@ -337,7 +364,7 @@ func constant(s string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if v := f(nil); !math.IsNaN(v) && !math.IsInf(v, 0) {
+	if v := f(nil); hasPlace(v) {
 		return v, nil
 	}
 	return 0, errPlot
@@ -345,6 +372,9 @@ func constant(s string) (float64, error) {
 
 // addPoint reads a row of numbers, or the line after which they are a path.
 func (p *plot) addPoint(line string) error {
+	if len(p.paths) > 0 && len(p.paths[len(p.paths)-1]) > maxPathPoints || strings.Count(line, arrowSigns) > maxPathPoints {
+		return errPlot
+	}
 	if after, ok := strings.CutPrefix(line, "path"); ok {
 		p.paths = append(p.paths, nil)
 		if line = strings.Trim(after, ": "); line == "" {
@@ -402,7 +432,7 @@ func parsePoint(line string) (vec3, error) {
 	v := [3]float64{2: math.NaN()}
 	for i := range f {
 		n, err := strconv.ParseFloat(f[i], 64)
-		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		if err != nil || !hasPlace(n) {
 			return vec3{}, errPlot
 		}
 		v[i] = n
@@ -410,8 +440,8 @@ func parsePoint(line string) (vec3, error) {
 	return vec3{v[0], v[1], v[2]}, nil
 }
 
-// sample turns the formulas into points.
-func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
+// sample turns the formulas into points, each of which takes work steps.
+func (p *plot) sample(ranges []plotRange, defs []plotDef, work int) error {
 	zs := 0
 	for _, d := range defs {
 		if d.name == "z" {
@@ -421,7 +451,7 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
 	if zs == 0 && len(p.points)+len(p.paths)+len(p.arrows) > 0 && len(ranges) == 0 {
 		return nil
 	}
-	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 {
+	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 || work*p.places(len(ranges))*zs > maxPlotSteps {
 		return errPlot
 	}
 	env := map[string]float64{}
@@ -466,6 +496,18 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef) error {
 	return nil
 }
 
+// places is how often each formula is worked out for a curve, or for a surface over two ranges.
+func (p *plot) places(ranges int) int {
+	if ranges == 1 {
+		return plotCurveRes + 1
+	}
+	n := (plotSurfaceRes + 1) * (plotSurfaceRes + 1)
+	for _, pts := range append(p.paths, p.points) {
+		n += len(pts) // they may lie on the surface
+	}
+	return n
+}
+
 // lift puts the points without a z on the surface.
 func (p *plot) lift(z func(x, y float64) float64) {
 	for _, pts := range append([][]vec3{p.points}, p.paths...) {
@@ -477,10 +519,11 @@ func (p *plot) lift(z func(x, y float64) float64) {
 	}
 }
 
-func (v vec3) finite() bool {
-	s := v.x + v.y + v.z
-	return !math.IsNaN(s) && !math.IsInf(s, 0)
-}
+func (v vec3) finite() bool { return hasPlace(v.x) && hasPlace(v.y) && hasPlace(v.z) }
+
+// hasPlace reports whether v is a number that has a place in a picture. The distance of two
+// of them, and its square, are numbers as well: a larger one would end in no place at all.
+func hasPlace(v float64) bool { return math.Abs(v) < 1e150 }
 
 // fit finds the box of the plot. A formula that shoots up at a pole does not
 // flatten the rest: z ends where nearly all of its values are.

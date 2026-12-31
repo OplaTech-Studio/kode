@@ -4,11 +4,15 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // The kinds of a chart for those who work with data and functions: points in a plane with
@@ -38,7 +42,7 @@ func (c *chart) addPoint(line string) error {
 	}
 	p := planePoint{}
 	if key, ys, ok := strings.Cut(line, ":"); ok {
-		if x, err := strconv.ParseFloat(strings.TrimSpace(key), 64); err == nil {
+		if x, err := strconv.ParseFloat(strings.TrimSpace(key), 64); err == nil && hasPlace(x) {
 			values, err := numbers([]string{ys})
 			for i, y := range values {
 				of := ""
@@ -96,15 +100,15 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 			ranges[0].from, ranges[0].to = widen(lo.x, hi.x)
 		}
 	}
-	if err := compile(defs, ranges); err != nil {
+	work, err := compile(defs, ranges)
+	if err != nil {
 		return err
 	}
 	x := ranges[0]
 	c.xs = []float64{x.from, x.to}
 	switch {
 	case isMap:
-		c.mapOf(x, ranges[1], defs)
-		return nil
+		return c.mapOf(x, ranges[1], defs, work)
 	case marks+len(defs)+len(c.loops) == 0:
 		return errChart
 	case yGiven:
@@ -161,9 +165,12 @@ func (c *chart) together() (low, high float64) {
 }
 
 // mapOf makes c a map of z over x and y.
-func (c *chart) mapOf(x, y plotRange, defs []plotDef) {
-	env := map[string]float64{}
-	c.field = func(px, py float64) float64 {
+func (c *chart) mapOf(x, y plotRange, defs []plotDef, work int) error {
+	if 2*work*(2*planeCols+1)*(2*planeRows+1) > maxPlotSteps { // its heights are found twice
+		return errChart
+	}
+	c.work = work
+	c.field = func(env map[string]float64, px, py float64) float64 {
 		env[x.name], env[y.name] = px, py
 		for _, d := range defs {
 			env[d.name] = d.f(env)
@@ -174,6 +181,7 @@ func (c *chart) mapOf(x, y plotRange, defs []plotDef) {
 	if c.title == "" {
 		c.title = "z = " + defs[len(defs)-1].text
 	}
+	return nil
 }
 
 // groups are the names of the kinds of points, in the order they came.
@@ -226,10 +234,11 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 // heights are the lowest and the highest value of the map.
 func (c *chart) heights(cols, rows int) (lo, hi float64) {
 	lo, hi = math.Inf(1), math.Inf(-1)
+	env := map[string]float64{}
 	for i := range cols*2 + 1 {
 		for j := range rows*2 + 1 {
-			v := c.field(c.xs[0]+(c.xs[1]-c.xs[0])*float64(i)/float64(cols*2), c.lo+(c.hi-c.lo)*float64(j)/float64(rows*2))
-			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			v := c.field(env, c.xs[0]+(c.xs[1]-c.xs[0])*float64(i)/float64(cols*2), c.lo+(c.hi-c.lo)*float64(j)/float64(rows*2))
+			if hasPlace(v) {
 				lo, hi = min(lo, v), max(hi, v)
 			}
 		}
@@ -299,27 +308,61 @@ func (c *chart) lineColor() int  { return len(c.groups()) }
 func (c *chart) loopColor() int  { return c.lineColor() + len(c.values) }
 func (c *chart) arrowColor() int { return c.loopColor() + len(c.loops) }
 
-// paintField colors each place by its height and draws lines of equal height.
+// maxMapSteps is how many steps of formulas a map may take, which the processors share.
+const maxMapSteps = 60_000_000
+
+// paintField colors each place by its height and draws lines of equal height. For a formula
+// that takes long, places beside each other share a height.
 func (c *chart) paintField(img *image.RGBA, cols, rows int) {
 	lo, hi := c.heights(cols, rows)
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	level := make([]int, w+1)
-	for y := range h {
-		left := -1
-		for x := range w {
-			v := c.field(c.xs[0]+(c.xs[1]-c.xs[0])*float64(x)/float64(w), c.hi-(c.hi-c.lo)*float64(y)/float64(h))
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				left, level[x] = -1, -1
+	share := 1
+	for (w/share)*(h/share)*c.work > maxMapSteps {
+		share++
+	}
+	bands := runtime.GOMAXPROCS(0)
+	var wg sync.WaitGroup
+	for i := range bands {
+		wg.Go(func() {
+			defer crash.Recover()
+			c.paintBand(img, lo, hi, share, h*i/bands, h*(i+1)/bands)
+		})
+	}
+	wg.Wait()
+}
+
+// paintBand paints the rows of img from from to to.
+func (c *chart) paintBand(img *image.RGBA, lo, hi float64, share, from, to int) {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	env := map[string]float64{}
+	height, level, above := make([]float64, w), make([]int, w), make([]int, w)
+	for y := max(0, from-1); y < to; y++ { // the row before the first says where lines are
+		copy(above, level)
+		if y%share == 0 || y < from {
+			for x := range w {
+				if x%share > 0 {
+					height[x], level[x] = height[x-1], level[x-1]
+					continue
+				}
+				v := c.field(env, c.xs[0]+(c.xs[1]-c.xs[0])*float64(x)/float64(w), c.hi-(c.hi-c.lo)*float64(y-y%share)/float64(h))
+				t := (v - lo) / (hi - lo)
+				if height[x], level[x] = t, int(t*planeLevels); !hasPlace(v) {
+					height[x], level[x] = math.NaN(), -1 // nothing is there
+				}
+			}
+		}
+		if y < from {
+			continue
+		}
+		for x, at := range level {
+			if math.IsNaN(height[x]) {
 				continue
 			}
-			t := (v - lo) / (hi - lo)
-			at := int(t * planeLevels)
-			col := mixColor(plotColor(t), color.RGBA{24, 26, 34, 255}, 0.18)
-			if left >= 0 && at != left || y > 0 && level[x] >= 0 && at != level[x] {
+			col := mixColor(plotColor(height[x]), color.RGBA{24, 26, 34, 255}, 0.18)
+			if x > 0 && level[x-1] >= 0 && at != level[x-1] || y > 0 && above[x] >= 0 && at != above[x] {
 				col = mixColor(col, color.RGBA{255, 255, 255, 255}, 0.45)
 			}
 			img.SetRGBA(x, y, col)
-			left, level[x] = at, at
 		}
 	}
 }

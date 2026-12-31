@@ -65,8 +65,11 @@ var errFormula = errors.New("not a formula")
 
 const maxFormulaDepth = 100
 
+// maxFormulaBytes is far above what somebody writes by hand.
+const maxFormulaBytes = 2000
+
 type formulaParser struct {
-	formulaScope
+	*formulaScope
 	rest  string
 	depth int
 }
@@ -80,7 +83,11 @@ type formulaScope struct {
 	over string
 	// calls counts how often a formula works out each curve elsewhere.
 	calls map[string]int
+	// steps counts what a formula itself works out: its numbers, names and functions.
+	steps int
 }
+
+func noCurve(string) curveAt { return nil }
 
 // curveAt is the value of a curve at v.
 type curveAt func(v float64, env map[string]float64) float64
@@ -95,11 +102,14 @@ var formulaSigns = []string{
 // names that known accepts. "2x" and "2(x+1)" multiply; "x if x > 0 else 0" and
 // "x > 0 ? x : 0" choose.
 func parseFormula(s string, known func(string) bool) (formula, error) {
-	return parseFormulaAmong(s, formulaScope{known: known, curve: func(string) curveAt { return nil }})
+	return parseFormulaAmong(s, &formulaScope{known: known, curve: noCurve})
 }
 
 // parseFormulaAmong is parseFormula among curves.
-func parseFormulaAmong(s string, scope formulaScope) (formula, error) {
+func parseFormulaAmong(s string, scope *formulaScope) (formula, error) {
+	if len(s) > maxFormulaBytes {
+		return nil, errFormula
+	}
 	p := &formulaParser{formulaScope: scope, rest: strings.NewReplacer(formulaSigns...).Replace(s)}
 	f, err := p.choice()
 	if err == nil && p.peek() != 0 {
@@ -173,24 +183,32 @@ var formulaTests = map[rune]func(a, b float64) bool{
 
 // compare is a sum or a condition: 0 < x < 1.
 func (p *formulaParser) compare() (formula, error) {
-	a, err := p.sum()
-	holds := formula(nil)
+	first, err := p.sum()
+	var tests []func(a, b float64) bool
+	var sides []formula
 	for err == nil {
 		sign := p.peek()
 		test, ok := formulaTests[sign]
+		if !ok && len(tests) == 0 {
+			return first, nil
+		}
 		if !ok {
-			if holds != nil {
-				a = holds
-			}
-			return a, nil
+			return func(env map[string]float64) float64 {
+				left := first(env)
+				for i, test := range tests { // each side once: a second time doubles the work of all within it
+					right := sides[i](env)
+					if !test(left, right) {
+						return 0
+					}
+					left = right
+				}
+				return 1
+			}, nil
 		}
 		p.take(sign)
-		left, before, b := a, holds, formula(nil)
-		b, err = p.sum()
-		holds = func(env map[string]float64) float64 {
-			return truth(test(left(env), b(env)) && (before == nil || before(env) != 0))
-		}
-		a = b
+		side := formula(nil)
+		side, err = p.sum()
+		tests, sides = append(tests, test), append(sides, side)
 	}
 	return nil, err
 }
@@ -252,6 +270,7 @@ func (p *formulaParser) signed() (formula, error) {
 	p.take('+')
 	base, err := p.atom()
 	for err == nil && p.take('!') {
+		p.steps++
 		n := base
 		base = func(env map[string]float64) float64 { return math.Gamma(n(env) + 1) }
 	}
@@ -263,6 +282,7 @@ func (p *formulaParser) signed() (formula, error) {
 }
 
 func (p *formulaParser) atom() (formula, error) {
+	p.steps++
 	r := p.peek()
 	switch {
 	case p.take('('):
@@ -366,6 +386,7 @@ func (p *formulaParser) applied(name string, f curveAt) (formula, error) {
 // letters is a product of names of one letter: xy, πx.
 func (p *formulaParser) letters(name string) (formula, error) {
 	product := func(map[string]float64) float64 { return 1 }
+	p.steps += len(name)
 	for _, r := range name {
 		before, one := product, string(r)
 		v, isConst := formulaConsts[one]

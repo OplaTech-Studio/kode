@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"image"
 	"image/color"
+	"iter"
 	"math"
 	"slices"
 	"strconv"
@@ -262,15 +263,37 @@ func (c *plotCanvas) disc(at spot, r float64, col color.RGBA) {
 
 // line draws from a to b as a row of discs, thick pixels wide.
 func (c *plotCanvas) line(a, b spot, thick float64, col color.RGBA) {
-	n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
-	for i := range n + 1 {
-		t := float64(i) / float64(n)
-		at := spot{x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t}
+	size := c.img.Rect.Size()
+	for at := range placesBetween(a, b, float64(size.X), float64(size.Y), thick) {
 		if thick < 2 {
 			c.set(int(at.x), int(at.y), col)
 			continue
 		}
 		c.disc(at, thick/2, col)
+	}
+}
+
+// placesBetween steps from a to b, a pixel at a time, as far as that is on a field of w x h or
+// at most margin beside it: a line is as long as the numbers that a model writes are large.
+func placesBetween(a, b spot, w, h, margin float64) iter.Seq[spot] {
+	return func(yield func(spot) bool) {
+		n := math.Floor(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
+		from, to := 0.0, 1.0
+		for _, way := range [2][3]float64{{a.x, b.x - a.x, w}, {a.y, b.y - a.y, h}} {
+			start, by, end := way[0], way[1], way[2]
+			if by != 0 {
+				in, out := (-margin-1-start)/by, (end+margin+1-start)/by
+				from, to = max(from, min(in, out)), min(to, max(in, out))
+			}
+		}
+		for i := math.Floor(from * n); i <= min(n, math.Floor(to*n)+1); i++ {
+			if t := i / n; !yield(spot{x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t}) {
+				return
+			}
+			if i+1 == i {
+				return // the steps are smaller than such a number can tell
+			}
+		}
 	}
 }
 

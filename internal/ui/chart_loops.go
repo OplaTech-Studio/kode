@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"math"
 	"slices"
 	"strings"
 )
@@ -18,30 +17,30 @@ const (
 	paramRes = 600
 )
 
-// equation reads a definition whose left side is a formula of y, and reports false for one
-// whose left side is a name. An equation that cannot be read is an error, since what stands
-// behind its "=" alone would be another line.
-func equation(d plotDef, besideY bool) (f formula, ok bool, err error) {
+// equation reads a definition whose left side is a formula of y, with the steps it takes, and
+// returns no formula for one whose left side is a name. An equation that cannot be read is an
+// error, since what stands behind its "=" alone would be another line.
+func equation(d plotDef, besideY bool) (f formula, steps int, err error) {
 	names := formulaNames.Get().FindAllString(d.name, -1)
 	has := func(axis string) bool { // xy is x times y
 		return slices.ContainsFunc(names, func(n string) bool { return strings.Trim(n, "xy") == "" && strings.Contains(n, axis) })
 	}
 	if !has("y") || d.name == "y" || besideY && !has("x") || strings.Contains(d.name, "=") {
-		return nil, false, nil // y = ..., -y^2 as the name of a line beside y, or y=1: -ln(x)
+		return nil, 0, nil // y = ..., -y^2 as the name of a line beside y, or y=1: -ln(x)
 	}
-	known := func(s string) bool { return s == "x" || s == "y" }
-	left, err := parseFormula(d.name, known)
+	scope := &formulaScope{known: func(s string) bool { return s == "x" || s == "y" }, curve: noCurve}
+	left, err := parseFormulaAmong(d.name, scope)
 	if err != nil {
 		if has("x") {
-			return nil, false, errChart
+			return nil, 0, errChart
 		}
-		return nil, false, nil
+		return nil, 0, nil
 	}
-	right, err := parseFormula(d.text, known)
+	right, err := parseFormulaAmong(d.text, scope)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
-	return func(env map[string]float64) float64 { return left(env) - right(env) }, true, nil
+	return func(env map[string]float64) float64 { return left(env) - right(env) }, scope.steps, nil
 }
 
 // loops takes the equations and the curves of a parameter out of defs, follows them, and
@@ -54,25 +53,36 @@ func (c *chart) loopsOf(ranges []plotRange, defs []plotDef) ([]plotDef, error) {
 		return nil, c.followParameter(ranges[0], defs)
 	}
 	var rest []plotDef
+	var equations []formula
+	work := 0
 	for _, d := range defs {
-		f, ok, err := equation(d, named("y"))
+		f, steps, err := equation(d, named("y"))
+		work += steps
 		switch {
 		case err != nil:
 			return nil, err
-		case !ok:
+		case f == nil:
 			rest = append(rest, d)
 			continue
+		case work*(loopRes+1)*(loopRes+1) > maxPlotSteps:
+			return nil, errChart
 		case len(ranges) == 0 || ranges[0].name != "x" || len(ranges) == 2 && ranges[1].name != "y":
 			return nil, errChart
 		}
-		x, y := ranges[0], ranges[len(ranges)-1]
-		c.loops = append(c.loops, chartLoop{name: d.name + " = " + d.text, legs: zeroLine(f, x, y)})
+		c.loops, equations = append(c.loops, chartLoop{name: d.name + " = " + d.text}), append(equations, f)
+	}
+	for i, f := range equations {
+		c.loops[i].legs = zeroLine(f, ranges[0], ranges[len(ranges)-1])
 	}
 	return rest, nil
 }
 
 func (c *chart) followParameter(t plotRange, defs []plotDef) error {
-	if err := compile(defs, []plotRange{t}); err != nil {
+	work, err := compile(defs, []plotRange{t})
+	if err == nil && work*(paramRes+1) > maxPlotSteps {
+		err = errChart
+	}
+	if err != nil {
 		return err
 	}
 	name := ""
@@ -127,24 +137,31 @@ func (c *chart) ends() []planePoint {
 	return all
 }
 
-func (p planePoint) finite() bool { return !math.IsNaN(p.x+p.y) && !math.IsInf(p.x+p.y, 0) }
+func (p planePoint) finite() bool { return hasPlace(p.x) && hasPlace(p.y) }
 
 // zeroLine is where f of x and y is zero, in short pieces: one through each cell of a grid
 // whose corners lie on both sides of the line.
 func zeroLine(f formula, x, y plotRange) (legs [][2]planePoint) {
 	env := map[string]float64{}
-	corner := func(i, j int) (planePoint, float64) {
-		p := planePoint{x: x.from + (x.to-x.from)*float64(i)/loopRes, y: y.from + (y.to-y.from)*float64(j)/loopRes}
-		env["x"], env["y"] = p.x, p.y
-		return p, f(env)
+	place := func(i, j int) planePoint {
+		return planePoint{x: x.from + (x.to-x.from)*float64(i)/loopRes, y: y.from + (y.to-y.from)*float64(j)/loopRes}
 	}
+	var values [loopRes + 1][loopRes + 1]float64 // up to four cells ask for a corner
+	for i := range values {
+		for j := range values[i] {
+			p := place(i, j)
+			env["x"], env["y"] = p.x, p.y
+			values[i][j] = f(env)
+		}
+	}
+	corner := func(i, j int) (planePoint, float64) { return place(i, j), values[i][j] }
 	for i := range loopRes {
 		for j := range loopRes {
 			var cut []planePoint
 			a, va := corner(i, j)
 			for _, next := range [4][2]int{{i + 1, j}, {i + 1, j + 1}, {i, j + 1}, {i, j}} {
 				b, vb := corner(next[0], next[1])
-				if (va < 0) != (vb < 0) && !math.IsNaN(va+vb) && !math.IsInf(va-vb, 0) {
+				if (va < 0) != (vb < 0) && hasPlace(va) && hasPlace(vb) {
 					t := va / (va - vb)
 					cut = append(cut, planePoint{x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t})
 				}

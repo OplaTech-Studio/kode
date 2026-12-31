@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -276,6 +277,111 @@ func TestCurvesUseEachOther(t *testing.T) {
 	for _, src := range [][]string{{"z = sigmoid"}, {"f = x^2", "z = f(y)"}} {
 		if _, err := parsePlot(append([]string{"x = -1..1", "y = -1..1"}, src...)); err == nil {
 			t.Errorf("%q was drawn, a function of nobody knows what", src)
+		}
+	}
+}
+
+// Each side of a condition is worked out once, however deep it lies: 0 < (0 < x < 1) < 1.
+func TestConditionsWorkOutEachSideOnce(t *testing.T) {
+	asked := 0
+	scope := &formulaScope{known: func(s string) bool { return s == "x" }, curve: func(name string) curveAt {
+		if name != "f" {
+			return nil
+		}
+		return func(v float64, _ map[string]float64) float64 { asked++; return v }
+	}}
+	formula := "f(x)"
+	for range 20 {
+		formula = "(0 <= " + formula + " <= 9)"
+	}
+	f, err := parseFormulaAmong(formula, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := f(map[string]float64{"x": 3}); v != 1 || asked != 1 {
+		t.Errorf("it is %v, and f was asked %d times", v, asked)
+	}
+	for src, want := range map[string]float64{"1 < 2 < 3": 1, "1 < 3 < 2": 0, "3 < 1 < 2": 0, "1 < 2 > 1 = 1": 1, "2 = 2 ≠ 3": 1} {
+		if v, err := constant(src); err != nil || v != want {
+			t.Errorf("%s is %v, %v", src, v, err)
+		}
+	}
+}
+
+// What would take too long is shown as it was written, and what a course asks for is drawn.
+func TestChartsThatAreTooMuchStayText(t *testing.T) {
+	const field = "x = -3..3\ny = -3..3\n"
+	sum := func(what string, n int) string { return "x" + strings.Repeat(what, n) }
+	for name, tt := range map[string]struct {
+		lang, src string
+		drawn     bool
+	}{
+		"a map":               {chartLang, field + "z = 3*(1-x)^2*exp(-(x^2) - (y+1)^2) - 10*(x/5 - x^3 - y^5)*exp(-x^2-y^2) - 1/3*exp(-(x+1)^2 - y^2)", true},
+		"a map of slopes":     {chartLang, field + "f(x) = x^4 - 3x^2\nz = f''(x) + f'(x)*y", true},
+		"a map of a long sum": {chartLang, field + "z = " + sum("+x*y", 400), false},
+		"a circle":            {chartLang, field + "x^2 + y^2 = 4", true},
+		"many circles":        {chartLang, field + strings.Repeat("x^2 + y^2 = 4\n", 40), false},
+		"a long sum":          {chartLang, "x = 0..1\ny = " + sum("+x", 900), true},
+		"one that is longer":  {chartLang, "x = 0..1\ny = " + sum("+x", 1100), false},
+		"many names":          {chartLang, "x = 0..1\n" + strings.Repeat("a = 1\n", 60) + "y = x", false},
+		"a surface":           {plotLang, field + "z = sin(x)*cos(y)", true},
+		"a heavy surface":     {plotLang, field + "z = " + sum("+x*y", 490) + "\na = " + sum("+x*y", 490), false},
+	} {
+		got := showBlock(t, tt.lang, tt.src, false, 80)
+		if drawn := !strings.Contains(got, "= 0..1") && !strings.Contains(got, "= -3..3"); drawn != tt.drawn {
+			t.Errorf("%s: drawn is %v", name, drawn)
+		}
+	}
+}
+
+// Numbers that are too large for a picture neither end kode nor keep it drawing.
+func TestLargeNumbersInAChart(t *testing.T) {
+	for _, src := range []string{
+		"x = -3..3\ny = -3..3\nz = 1e300*x*exp(9*y)", "type: scatter\n1e300, 1\n1, -1e300", "type: histogram\n1e308\n-1e308", "x = 0..1\ny = 0..1\n0, 0 -> 1e149, 1",
+		"x = 0..1\ny = 0..1\npath\n0, 0\n1e149, 0.5", "a: 1e308\nb: -1e308", "x = 0..1e200\ny = x",
+	} {
+		_ = showBlock(t, chartLang, src, false, 80)
+		_ = showBlock(t, plotLang, src, false, 80)
+	}
+	steps := 0
+	for _, far := range []float64{2000, 1e12, 1e149} {
+		for at := range placesBetween(spot{x: -far, y: 10}, spot{x: far, y: 12}, 100, 50, 3) {
+			if steps++; at.x > -10 && at.x < 110 && (at.y < 9 || at.y > 13) {
+				t.Fatalf("a line to %g passes %v", far, at)
+			}
+		}
+	}
+	if steps > 400 {
+		t.Errorf("%d steps on a field of 100", steps)
+	}
+	var all []spot
+	for at := range placesBetween(spot{x: 1, y: 1}, spot{x: 6, y: 3}, 100, 50, 0) {
+		all = append(all, at)
+	}
+	if len(all) != 7 || all[0] != (spot{x: 1, y: 1}) || all[6] != (spot{x: 6, y: 3}) {
+		t.Errorf("a line within the field: %v", all)
+	}
+}
+
+// However many processors share a map, and wherever the parts meet, it is the same one.
+func TestTheProcessorsPaintOneMap(t *testing.T) {
+	c, err := parseChart([]string{"x = -3..3", "y = -3..3", "z = ln(x) + y^2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, share := range []int{1, 3} {
+		paint := func(bands int) []uint8 {
+			img := image.NewRGBA(image.Rect(0, 0, 90, 71))
+			for i := range bands {
+				c.paintBand(img, -3, 9, share, 71*i/bands, 71*(i+1)/bands)
+			}
+			return img.Pix
+		}
+		one := paint(1)
+		for _, bands := range []int{2, 7, 71} {
+			if !bytes.Equal(one, paint(bands)) {
+				t.Errorf("%d parts, with a height for %d places: another picture", bands, share)
+			}
 		}
 	}
 }

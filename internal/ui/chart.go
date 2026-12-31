@@ -62,9 +62,11 @@ type chart struct {
 	points []planePoint
 	arrows []plotArrow
 	loops  []chartLoop
-	joined bool                       // the points are a path
-	field  func(x, y float64) float64 // the height of a map
-	heat   bool                       // the values are a matrix
+	joined bool // the points are a path
+	// field is the height of a map, which takes work steps; env is for its own use.
+	field func(env map[string]float64, x, y float64) float64
+	work  int
+	heat  bool // the values are a matrix
 }
 
 var errChart = errors.New("nothing to chart")
@@ -176,7 +178,7 @@ func numbers(rows []string) ([]float64, error) {
 		}
 		for s := range strings.FieldsFuncSeq(after, func(r rune) bool { return strings.ContainsRune(", ;\t()[]|", r) }) {
 			v, err := strconv.ParseFloat(s, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			if err != nil || !hasPlace(v) {
 				return nil, errChart
 			}
 			values = append(values, v)
@@ -232,7 +234,7 @@ func (c *chart) addRow(label, value string) error {
 		if s == "-" || s == "" {
 			v, err = math.NaN(), nil
 		}
-		if err != nil || math.IsInf(v, 0) {
+		if err != nil || !hasPlace(v) && !math.IsNaN(v) {
 			return errChart
 		}
 		if len(c.labels) == 0 {
@@ -281,7 +283,7 @@ func helpers(defs []plotDef) map[string]bool {
 	helps, ofY := map[string]bool{}, map[string]bool{"y": true}
 	for i := len(defs) - 1; i >= 0; i-- {
 		for _, d := range defs[:i] {
-			if defs[i].uses(d.name) && (ofY[defs[i].name] || d.isNumber()) {
+			if defs[i].uses(d.name) && (ofY[defs[i].name] || d.isNumber) {
 				helps[d.name], ofY[d.name] = true, ofY[d.name] || ofY[defs[i].name]
 			}
 		}
@@ -291,17 +293,16 @@ func helpers(defs []plotDef) map[string]bool {
 
 var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*'*`)
 
-func (d plotDef) isNumber() bool {
-	_, err := constant(d.text)
-	return err == nil
-}
-
 // sample turns formulas of x into lines.
 func (c *chart) sample(x plotRange, ys []plotDef) error {
 	if len(c.labels) > 0 || len(ys) == 0 {
 		return errChart
 	}
-	if err := compile(ys, []plotRange{x}); err != nil {
+	work, err := compile(ys, []plotRange{x})
+	if err == nil && work*(chartCurveRes+1) > maxPlotSteps {
+		err = errChart
+	}
+	if err != nil {
 		return err
 	}
 	env := map[string]float64{}
@@ -311,7 +312,7 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 		for i, y := range ys { // each behind those that it uses
 			v := y.f(env)
 			env[y.name] = v
-			if math.IsInf(v, 0) {
+			if !hasPlace(v) {
 				v = math.NaN()
 			}
 			lines[i] = append(lines[i], v)
@@ -703,11 +704,8 @@ func (c *chart) brailleRows(st Styles, cols, rows int) []string {
 		if !a.shown(float64(h)) || !b.shown(float64(h)) {
 			return
 		}
-		n := int(max(math.Abs(b.x-a.x), math.Abs(b.y-a.y))) + 1
-		for j := range n + 1 {
-			t := float64(j) / float64(n)
-			x := min(w-1, max(0, int(math.Round(a.x+(b.x-a.x)*t))))
-			y := min(h-1, max(0, int(math.Round(a.y+(b.y-a.y)*t))))
+		for at := range placesBetween(a, b, float64(w), float64(h), float64(w)) { // what is beside the field lies on its edge
+			x, y := min(w-1, max(0, int(math.Round(at.x)))), min(h-1, max(0, int(math.Round(at.y))))
 			dots[y/4*cols+x/2] |= brailleBit[y&3][x&1]
 			owner[y/4*cols+x/2] = of
 		}
