@@ -140,6 +140,13 @@ func guardByMounts(policy Policy, roots, canonDenies []string) error {
 		}
 	}
 	beside := filepath.Dir(keep[0])
+	if policy.AllowNetwork {
+		for _, p := range policy.ClosedSockets {
+			if p, err := filepath.EvalSymlinks(p); err == nil && !slices.Contains(covered, p) && !underAny(p, covered) {
+				covered = append(covered, p)
+			}
+		}
+	}
 	for _, denied := range covered {
 		if err := coverUp(beside, denied); err != nil {
 			return err

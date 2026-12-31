@@ -3,6 +3,7 @@
 package sandbox_test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,5 +182,35 @@ func TestALinkedWorktreeOnLinux(t *testing.T) {
 		if res := box.run(command); res.ExitCode == 0 {
 			t.Errorf("%s: it worked", command)
 		}
+	}
+}
+
+// A command with network reaches no container daemon, which would start whatever it is told
+// outside the sandbox, and any other socket still.
+func TestTheSocketsOfContainerDaemonsOnLinux(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := sandbox.Detect(self).Gap(t.Context()) == ""
+	box := newLinuxBox(t, map[string]string{"a.txt": "a"})
+	base := filepath.Dir(box.worktree)
+	daemon, agent := filepath.Join(base, ".docker", "run", "docker.sock"), filepath.Join(base, "a.sock")
+	for _, socket := range []string{daemon, agent} {
+		if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		l, err := new(net.ListenConfig).Listen(t.Context(), "unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+	}
+	box.policy.AllowNetwork = true
+	if res := box.run("[ -S " + agent + " ]"); res.ExitCode != 0 {
+		t.Errorf("a socket of another kind is gone: %s", res.Stderr)
+	}
+	if res := box.run("[ -S " + daemon + " ]"); (res.ExitCode != 0) != works {
+		t.Errorf("the socket of docker: exit %d, want it covered: %v", res.ExitCode, works)
 	}
 }

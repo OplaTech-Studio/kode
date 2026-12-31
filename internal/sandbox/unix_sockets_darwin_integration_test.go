@@ -49,6 +49,18 @@ func TestUnixSocketsOnlyInTheTmpDir(t *testing.T) {
 			t.Errorf("%s: %q %q", name, res.Stdout, res.Stderr)
 		}
 	}
+	// With network it reaches them, but for the daemons that start containers.
+	f.policy.AllowNetwork = true
+	reach := func() bool {
+		return strings.Contains(string(f.sh(t, socket+`zsocket `+outside+` && echo connected`).Stdout), "connected")
+	}
+	if !reach() {
+		t.Error("a command with network does not reach the socket of another program")
+	}
+	if f.policy.ClosedSockets = []string{short}; reach() {
+		t.Error("a command with network reaches the socket of a container daemon")
+	}
+	f.policy.AllowNetwork = false
 	if conn, err := dialer.DialContext(t.Context(), "unix", outside); err != nil {
 		t.Errorf("the other program's socket is gone: %v", err)
 	} else {

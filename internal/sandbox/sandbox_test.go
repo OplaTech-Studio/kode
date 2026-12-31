@@ -200,13 +200,16 @@ func TestSeatbeltProfileDeniesEverythingNotExplicitlyAllowed(t *testing.T) {
 		t.Errorf("profile must hide processes outside the sandbox:\n%s", profile)
 	}
 
-	pol.AllowNetwork = true
+	docker := filepath.Join(base, ".docker", "run")
+	pol.AllowNetwork, pol.ClosedSockets = true, []string{docker}
 	netProfile, err := sandbox.BuildSeatbeltProfile(pol)
 	if err != nil {
 		t.Fatalf("BuildSeatbeltProfile(network): %v", err)
 	}
-	if !strings.Contains(netProfile, "(allow network*)") {
-		t.Errorf("AllowNetwork=true must allow network:\n%s", netProfile)
+	// The last rule that fits counts.
+	allow, deny := strings.Index(netProfile, "(allow network*)"), strings.Index(netProfile, `(deny network-outbound (remote unix-socket (subpath "`)
+	if allow < 0 || deny < allow || !strings.Contains(netProfile[deny:], docker+`")))`) {
+		t.Errorf("AllowNetwork=true must allow network, but for the container daemons:\n%s", netProfile)
 	}
 }
 

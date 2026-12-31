@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -44,6 +45,10 @@ type Policy struct {
 	// directories of skills. What is denied inside one of them stays denied.
 	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
 	AllowNetwork  bool     `json:"allow_network"`
+	// ClosedSockets are the sockets of container daemons, or directories that hold them. A
+	// daemon starts whatever it is told outside the sandbox, so not even a command with
+	// network reaches one. Linux covers those that are there, where it has mounts.
+	ClosedSockets []string `json:"closed_sockets,omitempty"`
 	// AllowLocalDebug permits a debug adapter inside the sandbox to trace child
 	// processes in the same sandbox instance (macOS system-debug, same-sandbox
 	// task ports, and loopback-only sockets for Apple's debugserver stub) while
@@ -130,7 +135,27 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 		DenyReadPaths: deny,
 		ReadOnlyPaths: readOnly,
 		AllowNetwork:  allowNetwork,
+		ClosedSockets: containerSockets(ws.UserHomeDir),
 	}
+}
+
+// containerSockets are the places where the daemons of Docker, Podman, containerd and what is
+// built on them listen, those in home first.
+func containerSockets(home string) (out []string) {
+	if home != "" {
+		for _, rel := range []string{".docker/run", ".docker/desktop", ".colima", ".config/colima", ".orbstack/run", ".rd/docker.sock", ".lima", ".local/share/containers/podman"} {
+			out = append(out, filepath.Join(home, filepath.FromSlash(rel)))
+		}
+	}
+	// Without root they listen in the directory of the user, and Podman on macOS beside TMPDIR.
+	own := filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+	out = append(out, filepath.Join(os.TempDir(), "podman"))
+	for _, dir := range []string{"/run", "/var/run", own} {
+		for _, name := range []string{"docker.sock", "docker", "containerd", "containerd-rootless", "podman", "crio", "cri-dockerd.sock", "k0s", "k3s", "buildkit"} {
+			out = append(out, filepath.Join(dir, name))
+		}
+	}
+	return out
 }
 
 // CanonicalPath resolves symlinks on p or on its deepest existing ancestor when
@@ -468,7 +493,7 @@ func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
 	}
 	if policy.AllowNetwork {
 		b.WriteString(seatbeltNetwork)
-		return nil
+		return closeSeatbeltSockets(b, policy.ClosedSockets)
 	}
 	sockets, err := canonicalPaths(policy.LocalUnixSockets)
 	if err != nil {
@@ -484,6 +509,23 @@ func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
 		}
 		socket := "unix-socket (subpath \"" + esc + "\")"
 		b.WriteString("(allow network-outbound (remote " + socket + "))\n(allow network-bind network-inbound (local " + socket + "))\n")
+	}
+	return nil
+}
+
+// closeSeatbeltSockets takes the sockets below paths out of what a command with network may
+// reach.
+func closeSeatbeltSockets(b *strings.Builder, paths []string) error {
+	closed, err := canonicalPaths(paths)
+	if err != nil {
+		return err
+	}
+	for _, p := range closed {
+		esc, err := escapeSBPLString(p)
+		if err != nil {
+			return err
+		}
+		b.WriteString("(deny network-outbound (remote unix-socket (subpath \"" + esc + "\")))\n")
 	}
 	return nil
 }
