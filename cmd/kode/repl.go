@@ -558,7 +558,13 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 	}
 	r.learn.watch(&hooks)
 	hooks.OnStepStart = r.activity.Thinking
-	hooks.OnStreamDelta = streams.writeDelta
+	r.app.unanswered.Store(false)
+	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
+		if strings.TrimSpace(ev.TextDelta) != "" {
+			r.app.unanswered.Store(false)
+		}
+		return streams.writeDelta(ev)
+	}
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return streams.flush()
 	}
@@ -580,6 +586,7 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 func (r *repl) sentMessages(turnCtx context.Context, sendNow func() []ui.SentNow) (texts []string) {
 	for _, m := range sendNow() {
 		texts = append(texts, r.showSentMessage(turnCtx, m))
+		r.app.unanswered.Store(true)
 	}
 	return texts
 }

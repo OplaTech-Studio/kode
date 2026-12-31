@@ -98,6 +98,13 @@ func (e *Editor) TakeSendNow() []SentNow {
 	return out
 }
 
+// HasSendNow reports whether TakeSendNow has something to take.
+func (e *Editor) HasSendNow() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.ContainsFunc(e.queue, e.goesLocked)
+}
+
 // markSendNowLocked marks the queued message at index to be sent into the
 // running turn, or with index < 0 the oldest one that waits, and reports
 // whether it marked one.

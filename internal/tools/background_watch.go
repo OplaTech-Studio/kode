@@ -26,7 +26,7 @@ func (r *Registry) AwaitLine(ctx context.Context, id string, line *regexp.Regexp
 	if e.term != nil {
 		return e.awaitRow(ctx, line)
 	}
-	read, _, err := r.fsState.bg.await(ctx, id, line, math.MaxInt64)
+	read, _, err := r.fsState.bg.await(ctx, id, line, math.MaxInt64, nil)
 	if err != nil {
 		return ""
 	}

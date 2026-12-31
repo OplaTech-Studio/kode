@@ -346,24 +346,31 @@ func TestSlowHelperProcess(*testing.T) {
 	os.Exit(0)
 }
 
-// Who waited for a line and got another one waits still, and is told of wake_me.
-func TestAWaitThatCameToNothing(t *testing.T) {
+// A wait of minutes ends when the user writes, for the agent that they write to.
+func TestAWaitEndsWhenTheUserWrites(t *testing.T) {
 	t.Parallel()
-	running := procgroup.BackgroundState{Running: true}
-	for name, c := range map[string]struct {
-		read     incrementalRead
-		filtered bool
-		want     bool
-	}{
-		"silence":                       {incrementalRead{state: running}, false, true},
-		"silence, for a line":           {incrementalRead{state: running}, true, true},
-		"other lines than the one":      {incrementalRead{state: running, hadRawBytes: true}, true, true},
-		"the line":                      {incrementalRead{state: running, hadRawBytes: true, matchedLines: 1}, true, false},
-		"something, where all is asked": {incrementalRead{state: running, hadRawBytes: true}, false, false},
-		"the end":                       {incrementalRead{}, true, false},
-	} {
-		if got := c.read.cameToNothing(c.filtered); got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
+	bg := newBackgroundManager(func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+		return procgroup.StartBackground(ctx, procgroup.Spec{
+			Path: os.Args[0], Args: []string{"-test.run=^TestSlowHelperProcess$"}, Env: []string{"KODE_SLOW_HELPER=1"},
+		}, opts)
+	}, nil)
+	t.Cleanup(func() { _ = bg.Close() })
+	if _, err := bg.Start(context.Background(), "slow", procgroup.Spec{}, nil, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	st := &sharedFSState{bg: bg, userWrote: func() bool { return time.Since(began) > 300*time.Millisecond }}
+	wait := func(ctx context.Context) string {
+		out, err := newBashOutputTool(st).Execute(ctx, json.RawMessage(`{"id":"bg_1","filter":"never","wait_seconds":60}`))
+		if err != nil || out.IsError {
+			t.Fatal(out, err)
 		}
+		return out.Content
+	}
+	if got := wait(context.Background()); !strings.Contains(got, "status: running") || !strings.Contains(got, "because the user has sent a message") {
+		t.Errorf("the main agent waits on: %s", got)
+	}
+	if got := wait(WithAgentContext(context.Background(), AgentContext{Name: "task-1", IsSubagent: true})); strings.Contains(got, "status: running") {
+		t.Errorf("a sub-agent, to whom nobody wrote, stops waiting: %s", got)
 	}
 }

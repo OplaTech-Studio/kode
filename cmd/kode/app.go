@@ -169,6 +169,7 @@ type app struct {
 	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one
 	goalState    atomic.Pointer[ui.GoalState] // how the goal stands, or how the last one ended; nil without one
 	goalDropped  atomic.Bool                  // the user has a goal forgotten that was stopped
+	unanswered   atomic.Bool                  // the user has said something into the turn, and the model nothing since
 	looksAgain   atomic.Pointer[string]       // when the model wakes by itself, see laterWake
 	goalWaits    atomic.Bool                  // a turn that broke off goes on later, see goalLoop and goOn
 	teamworkOver func()                       // a /goal that waits for the run goes on

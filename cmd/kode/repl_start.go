@@ -383,6 +383,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 			instance.wake.changed()
 		})
 		instance.Tools.WakesOnEnd()
+		instance.Tools.EndWaitsWhen(func() bool { return instance.unanswered.Load() || r.editor.HasSendNow() })
 	}
 	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity)); err != nil {
 		return err

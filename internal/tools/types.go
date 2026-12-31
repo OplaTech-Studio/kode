@@ -358,6 +358,7 @@ type sharedFSState struct {
 	added         []addedDir
 	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
 	wakes         atomic.Bool        // see Registry.WakesOnEnd
+	userWrote     func() bool        // see Registry.EndWaitsWhen
 
 	defaultAuth    *agent.Authorizer
 	defaultTracker *ReadTracker

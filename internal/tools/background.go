@@ -374,7 +374,7 @@ func (m *backgroundManager) Close() error {
 
 // await reads the new output of a process once the process has ended, a new line
 // matches filter, or wait is over.
-func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp.Regexp, wait time.Duration) (incrementalRead, bool, error) {
+func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp.Regexp, wait time.Duration, cut func() bool) (incrementalRead, bool, error) {
 	e, ok := m.lookup(id)
 	if !ok {
 		return incrementalRead{}, false, nil
@@ -395,9 +395,11 @@ func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp
 	}
 	look := time.NewTicker(often)
 	defer look.Stop()
-	for waiting := wait > 0; ; {
+	for waiting, short := wait > 0, false; ; {
 		if ended := !e.proc.State().Running; ended || !waiting {
-			return e.read(from, filter), true, nil
+			read := e.read(from, filter)
+			read.cutShort = short && !ended
+			return read, true, nil
 		}
 		if filter != nil {
 			read := e.read(from, filter)
@@ -413,6 +415,8 @@ func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp
 			waiting = false
 		case <-e.proc.Done():
 		case <-look.C:
+			short = cut != nil && cut()
+			waiting = !short
 		}
 	}
 }
@@ -424,16 +428,11 @@ type incrementalRead struct {
 	hadRawBytes  bool
 	matchedLines int
 	next         int64 // where the next read goes on
+	cutShort     bool  // somebody else has something to say
 }
 
 // longWaitSeconds is from when on a wait is one that a session need not sit through.
 const longWaitSeconds = 60
-
-// cameToNothing reports whether somebody who waited, with a filter or for anything at all,
-// waits still.
-func (r incrementalRead) cameToNothing(filtered bool) bool {
-	return r.state.Running && r.matchedLines == 0 && (filtered || !r.hadRawBytes)
-}
 
 // read returns what the process printed since from, and moves the cursor past
 // it, or with a filter only that of the filter.
@@ -666,7 +665,11 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		return e.look(false), nil
 	}
 	wait := atMost(max(0, args.WaitSeconds), time.Second, maxOutputWait)
-	snap, ok, err := t.state.bg.await(ctx, id, re, wait)
+	var cut func() bool
+	if !AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker).IsSubagent {
+		cut = t.state.userWrote
+	}
+	snap, ok, err := t.state.bg.await(ctx, id, re, wait, cut)
 	if err != nil {
 		return CallOutput{}, err
 	}
@@ -702,8 +705,11 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		}
 	}
 
-	if t.state.wakes.Load() && args.WaitSeconds >= longWaitSeconds && snap.cameToNothing(re != nil) {
-		b.WriteString("\nThis takes longer. If nothing else is left to do, do not wait on in this turn: set wake_me with this id and a pattern, and end the turn, so that the user can go on with you meanwhile.")
+	switch {
+	case snap.cutShort:
+		b.WriteString("\n[kode ended this wait early, because the user has sent a message that has no answer yet.]")
+	case t.state.wakes.Load() && args.WaitSeconds >= longWaitSeconds && snap.state.Running && snap.matchedLines == 0:
+		b.WriteString("\n[kode: this goes on without anybody waiting for it. A turn that ends now costs nothing, the user can go on meanwhile, and wake_me begins the next turn at a line of it or at a time.]")
 	}
 
 	out := CallOutput{Content: b.String(), Summary: summary}
@@ -911,8 +917,13 @@ func (s *sharedFSState) newsOfEnd() string {
 	if !s.wakes.Load() {
 		return ""
 	}
-	return "\nyou are told when it ends, also after your turn: go on, or end your turn if nothing else is left to do. The tool wake_me wakes you earlier: at a time, or when it prints a line that you name"
+	return "\nyou are told when it ends, also after your turn: go on, or end your turn if nothing else is left to do. wake_me begins a turn earlier: at a time, or at a line of its output"
 }
+
+// EndWaitsWhen has the main agent wait for no background process while wrote says that the
+// user has sent something into the turn that is not answered: they would be minutes later.
+// It is set before the first turn.
+func (r *Registry) EndWaitsWhen(wrote func() bool) { r.fsState.userWrote = wrote }
 
 // WakesOnEnd says that this session begins a turn when a background process ends.
 func (r *Registry) WakesOnEnd() { r.fsState.wakes.Store(true) }
