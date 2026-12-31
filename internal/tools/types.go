@@ -127,6 +127,8 @@ type ReadTracker struct {
 	mu     sync.RWMutex
 	hashes map[string][32]byte
 	told   map[string]toldNews // what the language server said last of a file
+	// renumbered is of notebooks whose cells have no ids.
+	renumbered map[string]renumbering
 }
 
 // NewReadTracker allocates an empty per-agent ReadTracker.
@@ -134,6 +136,8 @@ func NewReadTracker() *ReadTracker {
 	return &ReadTracker{
 		hashes: make(map[string][32]byte),
 		told:   make(map[string]toldNews),
+
+		renumbered: make(map[string]renumbering),
 	}
 }
 
@@ -225,6 +229,7 @@ func (t *ReadTracker) Reset() {
 	t.mu.Lock()
 	clear(t.hashes)
 	clear(t.told)
+	clear(t.renumbered)
 	t.mu.Unlock()
 }
 

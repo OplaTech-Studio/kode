@@ -112,30 +112,72 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *denied, nil
 	}
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	relPath, trackerKey := target.relPath, target.trackerKey
+	return t.state.changeFile(ctx, ac, fileEdit{
+		op: "edit_file", target: target,
+		unread: func(disk []byte) CallOutput { return t.state.refuseUnread(ctx, ac, target, disk, args.Edits) },
+		change: func(content string) (changedText, *CallOutput) {
+			edited, note, failed := applyEdits(target.relPath, content, args.Edits)
+			return changedText{content: edited, note: note}, failed
+		},
+	})
+}
 
-	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
-	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
+// fileEdit is what a tool does to a file that is there.
+type fileEdit struct {
+	op     string
+	target changeTarget
+	// unread answers when the agent does not know the file as it is now.
+	unread func(disk []byte) CallOutput
+	// change works out the new content. It is asked for the preview, and again for what
+	// is on disk once the locks are held.
+	change func(content string) (changedText, *CallOutput)
+}
+
+type changedText struct {
+	content string
+	note    string // for the model, behind what was done
+	// does and shown are of a change that a person reads as something else than lines of
+	// the file: what is done, as "replace cell 3", and the text before it and after, given
+	// the content of the file after it.
+	does  string
+	shown func(after string) (was, is string)
+}
+
+func (c changedText) asRead(before, after string) (was, is string) {
+	if c.shown == nil {
+		return before, after
+	}
+	return c.shown(after)
+}
+
+// changeFile takes an edit through the rules that hold for every one: the agent knows
+// the file as it is, the person agrees where one has to, and commitLockedWrite writes.
+func (s *sharedFSState) changeFile(ctx context.Context, ac AgentContext, e fileEdit) (CallOutput, error) {
+	relPath, trackerKey := e.target.relPath, e.target.trackerKey
+
+	// Pre-validate read-before-edit hash and the edit itself before showing any prompt.
+	preBytes, _, exists, preErr := s.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
 		return *preErr, nil
 	}
 	if !exists {
 		return CallOutput{
-			Content: fmt.Sprintf("edit_file %s: file does not exist (use write_file to create a new file)", relPath),
+			Content: fmt.Sprintf("%s %s: file does not exist (use write_file to create a new file)", e.op, relPath),
 			IsError: true,
 		}, nil
 	}
 	if !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
-		return t.state.refuseUnread(ctx, ac, target, preBytes, args.Edits), nil
+		return e.unread(preBytes), nil
 	}
-	preStr := string(preBytes)
-	previewNew, note, matchErr := applyEdits(relPath, preStr, args.Edits)
-	if matchErr != nil {
-		return *matchErr, nil
+	made, failed := e.change(string(preBytes))
+	if failed != nil {
+		return *failed, nil
 	}
 
-	if target.ask {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "edit_file", Path: relPath, OldContent: preStr, NewContent: previewNew})
+	if e.target.ask {
+		req := ui.EditPrompt{Operation: e.op, Path: relPath, Does: made.does}
+		req.OldContent, req.NewContent = made.asRead(string(preBytes), made.content)
+		denyOut, err := s.promptEditApproval(ctx, ac, req)
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -144,24 +186,18 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}
 	}
 
-	out, err := t.state.commitLockedWrite(ctx, ac, "edit_file", relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
-		if !diskExists {
+	out, err := s.commitLockedWrite(ctx, ac, e.op, relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
+		if !diskExists || !ac.ReadTracker.Matches(trackerKey, sha256Bytes(diskBytes)) {
 			return "", 0, &CallOutput{
-				Content: staleReadMessage("edit_file", relPath, ac.ReadTracker, trackerKey),
+				Content: staleReadMessage(e.op, relPath, ac.ReadTracker, trackerKey),
 				IsError: true,
 			}
 		}
-		if !ac.ReadTracker.Matches(trackerKey, sha256Bytes(diskBytes)) {
-			return "", 0, &CallOutput{
-				Content: staleReadMessage("edit_file", relPath, ac.ReadTracker, trackerKey),
-				IsError: true,
-			}
-		}
-		edited, _, out := applyEdits(relPath, string(diskBytes), args.Edits)
-		return edited, 0, out
-	})
-	if err == nil && !out.IsError && note != "" {
-		out.Content += "\n" + note
+		made, failed = e.change(string(diskBytes))
+		return made.content, 0, failed
+	}, func(before, after string) (string, string) { return made.asRead(before, after) })
+	if err == nil && !out.IsError && made.note != "" {
+		out.Content += "\n" + made.note
 	}
 	return out, err
 }
@@ -251,7 +287,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 			perm = 0o644
 		}
 		return *args.Content, perm, nil
-	})
+	}, nil)
 }
 
 func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, trackerKey string, denied *CallOutput) {
@@ -360,12 +396,14 @@ func (s *sharedFSState) readUnderPathLock(relPath, trackerKey string) ([]byte, o
 // builds content A, (2) writes it atomically via *os.Root, (3) runs post-edit
 // hooks and (4) re-reads B, updating the agent ReadTracker. Then, with both
 // locks released, (5) it hands B to the optional LSP diagnostics callback, so
-// a slow or starting language server never holds up other writes.
+// a slow or starting language server never holds up other writes. asRead, where
+// there is one, turns the file before and after into what a person reads of the change.
 func (s *sharedFSState) commitLockedWrite(
 	ctx context.Context,
 	ac AgentContext,
 	op, relPath, trackerKey string,
 	compute func(diskBytes []byte, perm os.FileMode, exists bool) (string, os.FileMode, *CallOutput),
+	asRead func(before, after string) (was, is string),
 ) (CallOutput, error) {
 	res, err := s.writeLocked(ctx, ac, op, relPath, trackerKey, compute)
 	if err != nil || res.failed != nil {
@@ -377,8 +415,12 @@ func (s *sharedFSState) commitLockedWrite(
 
 	slashRel := filepath.ToSlash(relPath)
 	done := "updated " + slashRel
+	was, is := res.oldContent, res.contentB
+	if asRead != nil {
+		was, is = asRead(was, is)
+	}
 	var notes []string
-	if delta := formatLineDelta(res.oldContent, res.contentB); delta != "" {
+	if delta := formatLineDelta(was, is); delta != "" {
 		notes = append(notes, delta)
 		if op == "write_file" {
 			// The whole file was replaced, also the part a partial read left out.
@@ -416,7 +458,7 @@ func (s *sharedFSState) commitLockedWrite(
 	return CallOutput{
 		Content: strings.Join(parts, "\n"),
 		Summary: summary,
-		Changes: []ui.FileDiff{{Path: slashRel, OldContent: res.oldContent, NewContent: res.contentB}},
+		Changes: []ui.FileDiff{{Path: slashRel, OldContent: was, NewContent: is}},
 	}, nil
 }
 

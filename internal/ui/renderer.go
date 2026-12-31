@@ -740,6 +740,7 @@ var toolDisplayNames = map[string]string{
 	"read_file":          "Read",
 	"edit_file":          "Update",
 	"write_file":         "Write",
+	"notebook_edit":      "NotebookEdit",
 	"delete_file":        "Delete",
 	"move_file":          "Move",
 	"lsp_edit":           "Refactor",
@@ -802,6 +803,9 @@ func toolResultText(raw, target, sum string) string {
 		}
 	case "edit_file", "write_file":
 		return editResultText(raw, target, toolSummary(raw+" "+target, sum))
+	case "notebook_edit":
+		file, _, _ := strings.Cut(target, ": ") // behind it stands what is done to which cell
+		return editResultText(raw, file, toolSummary(raw+" "+file, sum))
 	}
 	return toolSummary(raw+" "+target, sum)
 }

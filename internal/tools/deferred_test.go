@@ -66,9 +66,10 @@ func TestDeferredToolsLeaveTheRequest(t *testing.T) {
 		finder        bool
 	}{
 		{"nothing is deferred by default", []tools.Tool{mcpTool}, nil, []string{"mcp__git__log"}, nil, false},
-		{"mcp", []tools.Tool{mcpTool}, []string{"mcp"}, nil, []string{"mcp__git__log"}, true},
-		{"a deferred pack is on without being listed", []tools.Tool{browserTool}, []string{"browser"}, nil, []string{"browser_open"}, true},
-		{"no finder when there is nothing to find", nil, []string{"mcp", "browser"}, nil, nil, false},
+		{"mcp", []tools.Tool{mcpTool}, []string{"mcp"}, nil, []string{"mcp__git__log", "notebook_edit"}, true},
+		{"a deferred pack is on without being listed", []tools.Tool{browserTool}, []string{"browser"}, nil, []string{"browser_open", "notebook_edit"}, true},
+		{"what few sessions need goes with the others", nil, []string{"mcp", "browser"}, nil, []string{"notebook_edit"}, true},
+		{"and is offered where nothing is looked up", nil, []string{}, []string{"notebook_edit"}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -114,10 +115,11 @@ func TestLargeServersAreDeferred(t *testing.T) {
 				list = append(list, namedTool{name: tool, desc: strings.Repeat("x", tc.each)})
 			}
 			reg := deferringRegistry(t, list, tc.deferred...)
-			if left := specNames(reg.DeferredSpecs()); len(left) != tc.want {
+			left := specNames(reg.DeferredSpecs())
+			if servers := slices.DeleteFunc(slices.Clone(left), func(name string) bool { return !strings.HasPrefix(name, "mcp__") }); len(servers) != tc.want {
 				t.Errorf("deferred %v", left)
 			}
-			if offered := specNames(reg.Specs()); slices.Contains(offered, "mcp__a__one") != (tc.want == 0) || slices.Contains(offered, "tool_search") != (tc.want > 0) || !slices.Contains(offered, "read_file") {
+			if offered := specNames(reg.Specs()); slices.Contains(offered, "mcp__a__one") != (tc.want == 0) || slices.Contains(offered, "tool_search") != (len(left) > 0) || !slices.Contains(offered, "read_file") {
 				t.Errorf("offered %v", offered)
 			}
 		})
@@ -251,11 +253,17 @@ func TestUseToolIsJudgedByItsTarget(t *testing.T) {
 func TestFindersAreUnknownWhileNothingIsDeferred(t *testing.T) {
 	t.Parallel()
 
-	reg := deferringRegistry(t, nil, "mcp")
-	for name, args := range map[string]string{"use_tool": `{"name":"browser_open","arguments":{}}`, "tool_search": `{"query":"browser"}`} {
-		out, err := reg.Execute(context.Background(), name, json.RawMessage(args))
-		if err != nil || !out.IsError || out.Content != fmt.Sprintf("unknown tool %q", name) {
-			t.Errorf("%s: %+v, %v", name, out, err)
+	for who, reg := range map[string]*tools.Registry{
+		"nothing is to be looked up": deferringRegistry(t, nil),
+		"the servers have no tools": newCoreTestRegistry(t, setupTestSuiteEnv(t, "auto"), func(o *tools.CoreOptions) {
+			o.Selection = tools.NewSelection(config.ToolsConfig{Deferred: []string{"mcp"}}, nil, []string{"core"})
+		}),
+	} {
+		for name, args := range map[string]string{"use_tool": `{"name":"browser_open","arguments":{}}`, "tool_search": `{"query":"browser"}`} {
+			out, err := reg.Execute(context.Background(), name, json.RawMessage(args))
+			if err != nil || !out.IsError || out.Content != fmt.Sprintf("unknown tool %q", name) {
+				t.Errorf("%s, %s: %+v, %v", who, name, out, err)
+			}
 		}
 	}
 }

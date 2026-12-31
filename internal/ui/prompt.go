@@ -58,6 +58,9 @@ type EditPrompt struct {
 	Path       string
 	OldContent string
 	NewContent string
+	// Does says what is done when that is not simply an edit of the file, such as "delete
+	// cell 3"; the contents are then of that part of it.
+	Does string
 	// NewPath is where move_file puts the file; its content stays the same.
 	NewPath string
 	// Also are the other files the same change touches, as a rename does.
@@ -484,6 +487,9 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		what, question = "Move file", "Do you want to move "+base+"?"
 	case "pin to":
 		what, question = "Pin to memory", "Do you want to pin this line?"
+	}
+	if req.Does != "" {
+		what, question = strings.ToUpper(req.Does[:1])+req.Does[1:], "Do you want to "+req.Does+" in "+base+"?"
 	}
 	where := req.Path
 	if n := len(req.Also); n > 0 {

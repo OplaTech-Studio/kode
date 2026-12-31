@@ -23,7 +23,7 @@ const pdfTimeout = 30 * time.Second
 
 // showFile turns a file into what the model gets: numbered lines, an image,
 // the text of a PDF, or the cells of a notebook. A range of lines asks for the
-// notebook's own JSON, which is what edit_file changes.
+// notebook's own JSON.
 func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, args readFileArgs) CallOutput {
 	refuse := func(why string) CallOutput {
 		return CallOutput{Content: fmt.Sprintf("read_file %s: %s", path, why), IsError: true}
@@ -121,6 +121,7 @@ func (t *notebookText) UnmarshalJSON(raw []byte) error {
 
 type notebook struct {
 	Cells []struct {
+		ID      notebookText `json:"id"`
 		Type    string       `json:"cell_type"`
 		Source  notebookText `json:"source"`
 		Outputs []struct {
@@ -133,23 +134,51 @@ type notebook struct {
 	} `json:"cells"`
 }
 
+// validCellID reports whether the notebook format allows id.
+func validCellID(id string) bool {
+	return id != "" && len(id) <= 64 && strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
+}
+
+// decodeNotebook reads a notebook. An id that is not valid, or that several cells have,
+// names no cell and is left out.
+func decodeNotebook(data []byte) (nb notebook, err error) {
+	if err := json.Unmarshal(data, &nb); err != nil {
+		return nb, err
+	}
+	uses := map[notebookText]int{}
+	for _, c := range nb.Cells {
+		uses[c.ID]++
+	}
+	for i, c := range nb.Cells {
+		if uses[c.ID] > 1 || !validCellID(string(c.ID)) {
+			nb.Cells[i].ID = ""
+		}
+	}
+	return nb, nil
+}
+
 var colorCodes = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 // showNotebook lists the cells of a Jupyter notebook with their outputs, and
 // attaches its first pictures. ok is false when data is no notebook with cells.
+// It names notebook_edit, which the model may have to look up: nothing else does.
 func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
-	var nb notebook
-	if json.Unmarshal(data, &nb) != nil || len(nb.Cells) == 0 {
+	nb, err := decodeNotebook(data)
+	if err != nil || nb.Cells == nil {
 		return CallOutput{}, false
 	}
 	var out CallOutput
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "file: %s (notebook, %d %s; edit_file changes its JSON, which start_line shows)\n", path, len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
+	_, _ = fmt.Fprintf(&b, "file: %s (notebook, %d %s; change a cell with "+notebookEditName+", which tool_search finds when it is not among your tools; start_line shows the JSON)\n", path, len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
 	section := func(head, text string) {
 		_, _ = fmt.Fprintf(&b, "[%s]\n%s\n", head, strings.TrimRight(text, "\n"))
 	}
 	for i, cell := range nb.Cells {
-		section(fmt.Sprintf("cell %d, %s", i+1, cell.Type), string(cell.Source))
+		head := fmt.Sprintf("cell %d, %s", i+1, cell.Type)
+		if cell.ID != "" {
+			head += ", id " + string(cell.ID)
+		}
+		section(head, string(cell.Source))
 		for _, o := range cell.Outputs {
 			text := string(o.Text + o.Data["text/plain"])
 			if o.ErrorName != "" {
@@ -171,6 +200,9 @@ func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
 				section(fmt.Sprintf("output of cell %d", i+1), text)
 			}
 		}
+	}
+	if len(nb.Cells) == 0 {
+		b.Write(data)
 	}
 	out.Content = strings.TrimRight(b.String(), "\n")
 	if len(out.Content) > maxReadOutputBytes {

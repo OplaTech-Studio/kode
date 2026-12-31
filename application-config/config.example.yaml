@@ -152,7 +152,8 @@ hooks:
   # stderr feedback; any other non-zero exit logs a bounded warning.
   # Project .kode.yaml hooks run inside the OS sandbox after folder trust.
   # A matcher for bash is asked about terminal_start, too, which runs a command
-  # in a terminal. terminal_type has what is typed there.
+  # in a terminal. terminal_type has what is typed there. One for edit_file is
+  # asked about notebook_edit, too, which changes a cell of a Jupyter notebook.
   # PreToolUse:
   #   - matcher: "^(bash|edit_file|write_file)$"
   #     command: ["/path/to/pre-tool-check"]

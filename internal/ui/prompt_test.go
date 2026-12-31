@@ -144,6 +144,8 @@ func TestApproveDialogsOfChangesToFiles(t *testing.T) {
 	}{
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "1 - gone", "Do you want to delete a.go?"}},
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.png", OldContent: "\x89\x00\x01"}, []string{"Delete file · a.png", "binary file, 3 bytes"}},
+		{ui.EditPrompt{Operation: "notebook_edit", Path: "d/lab.ipynb", OldContent: "w = 1\n", NewContent: "w = 2\n", Does: "replace cell 3 and clear its outputs"},
+			[]string{"Replace cell 3 and clear its outputs · d/lab.ipynb", "1 - w = 1", "1 + w = 2", "Do you want to replace cell 3 and clear its outputs in lab.ipynb?"}},
 		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\x00\n", NewContent: "g\x00\n", Also: []ui.FileDiff{
 			{Path: "b.go", OldContent: "f()\n", NewContent: "g()\n"}, {Path: "c.dat", OldContent: "\x00", NewContent: "\x00\x00"},
 		}}, []string{"binary file, 3 bytes", "b.go", "- f()", "+ g()", "c.dat", "binary file, 1 byte"}},

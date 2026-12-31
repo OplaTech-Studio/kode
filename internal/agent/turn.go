@@ -232,9 +232,10 @@ func (r *turnRun) sendBack(step int, reply llm.Message) bool {
 // reports whether the turn ends there.
 func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpec) (finished bool, err error) {
 	r.sentOn, r.begun = 0, ""
-	r.noteWork(resp.Message.ToolCalls)
 	assistantMsg := cloneMessage(resp.Message)
-	toolMsgs, action, batchErr := r.l.executeToolBatch(r.ctx, step, directCalls(r.prefix.Tools, assistantMsg.ToolCalls), &r.subagentsLeft, r.hooks)
+	calls := directCalls(r.prefix.Tools, assistantMsg.ToolCalls)
+	r.noteWork(calls)
+	toolMsgs, action, batchErr := r.l.executeToolBatch(r.ctx, step, calls, &r.subagentsLeft, r.hooks)
 	toolImages := takeImages(toolMsgs)
 	r.history = append(r.history, assistantMsg)
 	r.history = append(r.history, toolMsgs...)

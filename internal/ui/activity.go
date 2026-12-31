@@ -314,6 +314,8 @@ func writingText(tool string, n int) string {
 	switch tool {
 	case "write_file", "edit_file":
 		what = "a file"
+	case "notebook_edit":
+		what = "a cell"
 	case "artifact_write":
 		what = "a document"
 	case "bash":

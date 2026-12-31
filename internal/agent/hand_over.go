@@ -160,7 +160,7 @@ func (r *turnRun) noteWork(calls []llm.ToolCall) {
 	r.did += len(calls)
 	for _, c := range calls {
 		switch c.Name {
-		case "edit_file", "write_file":
+		case "edit_file", "write_file", "notebook_edit":
 			r.did += minWork
 		case "bash":
 			var in struct{ Command string }

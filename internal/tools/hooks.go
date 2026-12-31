@@ -753,6 +753,10 @@ type matchedLifecycleHook struct {
 	regexErr error
 }
 
+// guardedLike names the tool whose hooks a newer one has as well: who guards the commands of
+// bash guards those that get a terminal, and who guards edits guards those of a cell.
+var guardedLike = map[string]string{terminalStartName: "bash", notebookEditName: "edit_file"}
+
 func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matchedLifecycleHook {
 	if len(hooks) == 0 {
 		return nil
@@ -775,8 +779,7 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 			out = append(out, matchedLifecycleHook{hook: item, label: label, regexErr: err})
 			continue
 		}
-		// Who guards the commands of bash guards those that get a terminal as well.
-		if re.MatchString(target) || target == terminalStartName && re.MatchString("bash") {
+		if like := guardedLike[target]; re.MatchString(target) || like != "" && re.MatchString(like) {
 			out = append(out, matchedLifecycleHook{hook: item, label: label})
 		}
 	}

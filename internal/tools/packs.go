@@ -21,7 +21,7 @@ var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackTerm
 var packTools = map[string][]string{
 	config.PackCore: {
 		"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "explore_codebase", "glob", "grep",
-		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
+		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", notebookEditName, "read_file", "read_outline", "semantic_search",
 		"skill", "start_mode", "kode_info", "task", "todo_write", "wake_me", "write_file",
 	},
 	config.PackWeb: {"web_fetch", "web_search"},
@@ -38,7 +38,7 @@ var packTools = map[string][]string{
 
 // seldom are tools of the core pack that few sessions need. Where the model looks tools up at
 // all, it finds these too, by the group named here.
-var seldom = map[string]string{"wake_me": "wake"}
+var seldom = map[string]string{notebookEditName: "notebook", "wake_me": "wake"}
 
 // PackOf returns the pack of a tool, or "" for a name kode does not know.
 func PackOf(name string) string {

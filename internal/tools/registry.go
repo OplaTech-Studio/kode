@@ -290,6 +290,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		readsSkills(st, newReadFileTool),
 		newEditFileTool(st),
 		newWriteFileTool(st),
+		newNotebookEditTool(st),
 		newDeleteFileTool(st),
 		newMoveFileTool(st),
 		readsSkills(st, newGlobTool),
@@ -545,7 +546,7 @@ func (r *Registry) executeWithHooks(ctx context.Context, t Tool, name string, ar
 		return markRewrittenCall(out, args, preDec.UpdatedInput), nil
 	}
 
-	// 3. Run PostToolUse hooks (holding per-path lock for edit_file/write_file so
+	// 3. Run PostToolUse hooks (holding per-path lock for a tool that writes one file so
 	// read_file never observes a torn in-place formatter rewrite).
 	postCtx, postErr := r.runPostToolUse(ctx, ac, name, ev.CallID, args, out)
 	if postErr != nil {
@@ -638,7 +639,7 @@ const maxRewrittenArgsNote = 1024
 // in confirmHookAsk.
 func handlesHookAsk(name string) bool {
 	switch name {
-	case "bash", "edit_file", "write_file", "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search",
+	case "bash", "edit_file", "write_file", notebookEditName, "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search",
 		"browser_open", "browser_click", "debug_start", "debug_attach", "debug_break", "debug_eval":
 		return true
 	}
@@ -665,7 +666,7 @@ func (r *Registry) runPostToolUse(
 	run := func() (string, error) {
 		return st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
 	}
-	if (name != "edit_file" && name != "write_file") || out.IsError || !st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
+	if (name != "edit_file" && name != "write_file" && name != notebookEditName) || out.IsError || !st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
 		return run()
 	}
 	var target struct {

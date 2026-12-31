@@ -98,7 +98,7 @@ func TestReadFileShowsNotebookCells(t *testing.T) {
  "nbformat": 4
 }`)
 	out := readFile(t, reg, map[string]any{"path": "n.ipynb"})
-	const want = `file: n.ipynb (notebook, 3 cells; edit_file changes its JSON, which start_line shows)
+	const want = `file: n.ipynb (notebook, 3 cells; change a cell with notebook_edit, which tool_search finds when it is not among your tools; start_line shows the JSON)
 [cell 1, markdown]
 # Title
 text

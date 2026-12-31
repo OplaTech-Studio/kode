@@ -56,6 +56,7 @@ var refusedCalls = map[string][]refusedCall{
 	"lsp_query":       {{"main", `{"action":"diagnostics","path":"secrets/hidden_zebra.go"}`}, {"main", `{"action":"diagnostics","path":"link.go"}`}},
 	"memory_upsert":   {{"plan", `{"subject":"a","predicate":"b","object":"c"}`}},
 	"move_file":       {{"main", `{"path":"secrets/hidden_zebra.go","new_path":"a.go"}`}, {"plan", `{"path":"main.go","new_path":"b.go"}`}},
+	"notebook_edit":   {{"main", `{"path":"../x.ipynb","action":"delete","cell":"1"}`}, {"plan", `{"path":"main.ipynb","action":"delete","cell":"1"}`}},
 	"plan_submit":     {{"explore", `{"name":"p"}`}},
 	"read_file":       {{"main", `{"path":"secrets/hidden_zebra.go"}`}, {"main", `{"path":"link.go"}`}},
 	"read_outline":    {{"main", `{"path":"secrets"}`}, {"main", `{"path":"link.go"}`}},

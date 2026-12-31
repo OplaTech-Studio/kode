@@ -366,7 +366,7 @@ func isKnownNonReadOnlyTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "bash", "bash_output", "bash_kill", "terminal_start", "terminal_type", "edit_file", "write_file", "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search", "todo_write", "artifact_write", "memory_upsert", ToolSearchName, UseToolName:
+	case "bash", "bash_output", "bash_kill", "terminal_start", "terminal_type", "edit_file", "write_file", "notebook_edit", "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search", "todo_write", "artifact_write", "memory_upsert", ToolSearchName, UseToolName:
 		return true
 	default:
 		return false

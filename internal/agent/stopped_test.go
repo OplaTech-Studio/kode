@@ -165,6 +165,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		return toolResp(llm.ToolCall{ID: "b", Name: "bash", Arguments: string(args)})
 	}
 	write := toolResp(llm.ToolCall{ID: "w", Name: "write_file", Arguments: "{}"})
+	cell := toolResp(llm.ToolCall{ID: "n", Name: agent.UseToolName, Arguments: `{"name":"notebook_edit","arguments":{}}`})
 	look := toolResp(llm.ToolCall{ID: "r", Name: "read_file", Arguments: "{}"})
 	answer := func(command string) scriptedStep {
 		return textResp("Ready.\n\n```bash\ncd lab\n" + command + "\n```\nHave fun.")
@@ -179,6 +180,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		"another interpreter":    {[]scriptedStep{write, run(".venv/bin/python lab.py"), answer("python lab.py")}, "python lab.py"},
 		"a program never run":    {[]scriptedStep{write, answer(`euporie notebook "Lab MNIST.ipynb"`)}, "euporie notebook"},
 		"a notebook not opened":  {[]scriptedStep{write, run("jupyter nbconvert --execute testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`, for the pane on the left")}, "testdata/lab.ipynb"},
+		"a cell changed":         {[]scriptedStep{cell, inline("the lab is `testdata/lab.ipynb`")}, "testdata/lab.ipynb"},
 		"a notebook opened":      {[]scriptedStep{write, run("tool/bin/euporie-notebook testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`")}, ""},
 		"no such notebook":       {[]scriptedStep{write, inline("call it other.ipynb if you like")}, ""},
 		"only asked for help":    {[]scriptedStep{write, run("euporie notebook --help | head"), answer("euporie notebook lab.ipynb")}, "euporie notebook"},
@@ -191,7 +193,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tools := map[string]fakeTool{}
-			for _, name := range []string{"write_file", "bash", "read_file"} {
+			for _, name := range []string{"write_file", "bash", "read_file", agent.UseToolName} {
 				tools[name] = simpleTool(name, agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "ok"}, nil
 				})
