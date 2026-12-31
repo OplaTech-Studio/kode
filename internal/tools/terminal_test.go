@@ -345,3 +345,25 @@ func TestSlowHelperProcess(*testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	os.Exit(0)
 }
+
+// Who waited for a line and got another one waits still, and is told of wake_me.
+func TestAWaitThatCameToNothing(t *testing.T) {
+	t.Parallel()
+	running := procgroup.BackgroundState{Running: true}
+	for name, c := range map[string]struct {
+		read     incrementalRead
+		filtered bool
+		want     bool
+	}{
+		"silence":                       {incrementalRead{state: running}, false, true},
+		"silence, for a line":           {incrementalRead{state: running}, true, true},
+		"other lines than the one":      {incrementalRead{state: running, hadRawBytes: true}, true, true},
+		"the line":                      {incrementalRead{state: running, hadRawBytes: true, matchedLines: 1}, true, false},
+		"something, where all is asked": {incrementalRead{state: running, hadRawBytes: true}, false, false},
+		"the end":                       {incrementalRead{}, true, false},
+	} {
+		if got := c.read.cameToNothing(c.filtered); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}

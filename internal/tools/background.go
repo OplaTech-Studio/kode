@@ -426,6 +426,15 @@ type incrementalRead struct {
 	next         int64 // where the next read goes on
 }
 
+// longWaitSeconds is from when on a wait is one that a session need not sit through.
+const longWaitSeconds = 60
+
+// cameToNothing reports whether somebody who waited, with a filter or for anything at all,
+// waits still.
+func (r incrementalRead) cameToNothing(filtered bool) bool {
+	return r.state.Running && r.matchedLines == 0 && (filtered || !r.hadRawBytes)
+}
+
 // read returns what the process printed since from, and moves the cursor past
 // it, or with a filter only that of the filter.
 func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRead {
@@ -681,9 +690,6 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	case !snap.hadRawBytes:
 		b.WriteString("(no new output)")
 		summary += ", no new output"
-		if snap.state.Running && args.WaitSeconds >= 60 && t.state.wakes.Load() {
-			b.WriteString("\nIf nothing else is left to do, do not wait on: set wake_me and end your turn, which costs nothing meanwhile.")
-		}
 	case re != nil && snap.matchedLines == 0:
 		b.WriteString("(no new line matches filter; call without it to see what is new)")
 		summary += ", 0 matches"
@@ -694,6 +700,10 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		if re != nil {
 			summary += fmt.Sprintf(", %d matched", snap.matchedLines)
 		}
+	}
+
+	if t.state.wakes.Load() && args.WaitSeconds >= longWaitSeconds && snap.cameToNothing(re != nil) {
+		b.WriteString("\nThis takes longer. If nothing else is left to do, do not wait on in this turn: set wake_me with this id and a pattern, and end the turn, so that the user can go on with you meanwhile.")
 	}
 
 	out := CallOutput{Content: b.String(), Summary: summary}
