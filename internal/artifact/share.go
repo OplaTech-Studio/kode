@@ -34,13 +34,17 @@ const cutPlanNote = "\n\n[the rest is left out: an artifact holds no more]\n"
 // fit cuts p to what an artifact may hold. What stands in the place of a credential may be
 // longer than that was, so a plan near a limit grows over it when it is shared.
 func (p *sharedPlan) fit() {
-	p.Meta.Name = textutil.TruncateUTF8(p.Meta.Name, MaxNameBytes)
+	p.Meta.Name, p.Meta.SessionID = textutil.TruncateUTF8(p.Meta.Name, MaxNameBytes), textutil.TruncateUTF8(p.Meta.SessionID, MaxNameBytes)
+	p.Meta.Reason = textutil.TruncateUTF8(p.Meta.Reason, MaxCommentBytes)
 	if len(p.Text) > MaxContentBytes {
 		p.Text = textutil.TruncateUTF8(p.Text, MaxContentBytes-len(cutPlanNote)) + cutPlanNote
 	}
 	p.Comments = p.Comments[:min(len(p.Comments), MaxComments)]
 	for i, c := range p.Comments {
 		p.Comments[i].Body, p.Comments[i].Quote = textutil.TruncateUTF8(c.Body, MaxCommentBytes), textutil.TruncateUTF8(c.Quote, MaxQuoteBytes)
+		if p.Comments[i].ID = textutil.TruncateUTF8(c.ID, MaxNameBytes); c.Author != AuthorAgent {
+			p.Comments[i].Author = AuthorUser
+		}
 	}
 }
 
@@ -123,13 +127,14 @@ func (s *Store) PutPlan(it memory.WorkItem) error {
 	case len(p.Text) > MaxContentBytes || len(p.Comments) > MaxComments:
 		return fmt.Errorf("%w: it is longer than can be kept", memory.ErrUnusableWork)
 	}
+	p.fit() // the other kode may have had other limits
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, err := s.Get(it.ID); err == nil && old.From == "" {
 		return nil
 	}
 	m := p.Meta
-	m.ID, m.Name, m.From, m.MediaFile = it.ID, name, it.Meta.Machine, ""
+	m.ID, m.Name, m.From, m.MediaFile = it.ID, name, textutil.TruncateUTF8(it.Meta.Machine, MaxNameBytes), ""
 	if m.From == "" {
 		m.From = "another machine"
 	}

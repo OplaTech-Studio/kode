@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/artifact"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -203,7 +204,7 @@ func TestNothingIsLostWhenTheNetworkEnds(t *testing.T) {
 // goes out once that is mended.
 func TestWhatTheServerRefusesIsNotTakenForSent(t *testing.T) {
 	t.Parallel()
-	for status, arrives := range map[int]bool{400: false, 401: true, 403: true, 404: true, 413: false, 422: false, 429: true, 500: true} {
+	for status, arrives := range map[int]bool{400: false, 401: true, 403: true, 404: true, 405: true, 407: true, 409: true, 410: false, 413: false, 415: true, 422: false, 426: true, 429: true, 500: true} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
 			var refuses atomic.Bool
@@ -259,5 +260,76 @@ func TestWhatIsGoneAlreadyKeepsNothingHere(t *testing.T) {
 	b.sync(t)
 	if got := b.planNames(t); !slices.Contains(got, "new") {
 		t.Errorf("B has %q", got)
+	}
+}
+
+// Of a project that is there already a server may only say that. What it can do stays known
+// then, or is asked for again.
+func TestAProjectThatIsThereKeepsWhatTheServerCan(t *testing.T) {
+	t.Parallel()
+	for _, known := range []bool{true, false} {
+		var gone, conflict atomic.Bool
+		_, a, b := sharing(t, func(w http.ResponseWriter, r *http.Request) bool {
+			switch {
+			case r.Method == http.MethodPut && gone.CompareAndSwap(true, false):
+				http.Error(w, `{"detail":"no such project"}`, http.StatusNotFound)
+			case r.Method == http.MethodPost && r.URL.Path == "/projects" && conflict.CompareAndSwap(true, false):
+				http.Error(w, `{"detail":"it exists"}`, http.StatusConflict)
+			default:
+				return false
+			}
+			return true
+		})
+		if known {
+			a.sync(t)
+			gone.Store(true)
+		}
+		conflict.Store(true)
+		a.writePlan(t, "roof", "1. x\n")
+		_ = a.syncer.Sync(t.Context()) // the server says that the project is gone, or that it is there
+		a.sync(t)
+		a.sync(t)
+		b.sync(t)
+		if got := b.planNames(t); !slices.Equal(got, []string{"roof"}) || conflict.Load() || gone.Load() {
+			t.Errorf("known before %v: B has %q", known, got)
+		}
+	}
+}
+
+// A plan that was left out is asked for once more by the next kode, which may know how to
+// take it in, and the user is not told again when it does not.
+func TestAPlanLeftOutIsTriedAtTheNextStart(t *testing.T) {
+	t.Parallel()
+	var refuses atomic.Int32
+	server, a, b := sharing(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/work/plan/") && refuses.Load() > 0 {
+			refuses.Add(-1)
+			http.Error(w, `{"detail":"no"}`, http.StatusUnprocessableEntity)
+			return true
+		}
+		return false
+	})
+	a.writePlan(t, "large", strings.Repeat("many different words, such as these; ", 2000)+memory.NewUUIDv7())
+	a.sync(t)
+	server.mu.Lock()
+	for i := range server.work { // no list has it then
+		long := *server.work[i].Content + strings.Repeat(" ", 1<<20)
+		server.work[i].Content = &long
+	}
+	server.mu.Unlock()
+	refuses.Store(2)
+	b.sync(t)
+	restart := func() {
+		b.syncer = b.newSyncer(t, b.serverURL, 2*time.Second)
+		b.sync(t)
+		b.sync(t)
+	}
+	restart()
+	if got := b.planNames(t); len(got) != 0 || !slices.Equal(b.leftOut, []string{"plan large"}) || refuses.Load() != 0 {
+		t.Fatalf("B has %q, the user was told of %q, and %d refusals are left", got, b.leftOut, refuses.Load())
+	}
+	restart()
+	if got := b.planNames(t); !slices.Equal(got, []string{"large"}) || len(b.leftOut) != 1 {
+		t.Errorf("at the start after that B has %q, and the user was told of %q", got, b.leftOut)
 	}
 }

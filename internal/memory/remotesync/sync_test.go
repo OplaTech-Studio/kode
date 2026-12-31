@@ -459,6 +459,8 @@ type syncFixture struct {
 	place    memory.WorkMeta
 	notes    remotesync.UserNotes
 	leftOut  []string // what the user was told of
+
+	serverURL string
 }
 
 // newSyncFixture builds a repository with originURL, a sync-mode graph whose
@@ -484,7 +486,7 @@ func newSyncFixture(t *testing.T, serverURL, originURL string, timeout time.Dura
 	f.graph = sqlitegraph.New(sqlitegraph.Options{DB: f.lazyDB, EnableOutbox: true, OutboxKey: f.keys.KeyOrEmpty})
 	f.sessions, f.work = memory.NewSessionStore(f.lazyDB), memory.NewSharedWork(f.lazyDB)
 	f.plans = artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts"))
-	f.syncer = f.newSyncer(t, serverURL, timeout)
+	f.syncer, f.serverURL = f.newSyncer(t, serverURL, timeout), serverURL
 	return f
 }
 

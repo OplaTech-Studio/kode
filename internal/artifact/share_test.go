@@ -370,3 +370,30 @@ func TestTakePlansReportsAnUnreadableRevision(t *testing.T) {
 		t.Fatalf("TakePlans = %v, want ErrNotFound", err)
 	}
 }
+
+// Another kode may have other limits, or none. What arrives is cut to those of this one.
+func TestPutPlanKeepsToTheLimits(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s := storeAt(filepath.Join(t.TempDir(), "artifacts"), "sess", &now)
+	long := strings.Repeat("é", 100_000)
+	it := workItem("0000000000000000000b", long, packedPlan(t, sharedPlan{
+		Meta:     Meta{Name: "a.md", Kind: KindPlan, Status: StatusRejected, Reason: long, SessionID: long},
+		Text:     "x\n",
+		Comments: []Comment{{ID: long, LineStart: 1, LineEnd: 1, Body: long, Quote: long, Author: long}, {ID: "c2", Body: "fine", Author: AuthorAgent}},
+	}))
+	if err := s.PutPlan(it); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Get(it.ID)
+	if err != nil || len(m.Reason) != MaxCommentBytes || len(m.SessionID) != MaxNameBytes || len(m.From) != MaxNameBytes {
+		t.Errorf("a reason of %d bytes, a session of %d, a machine of %d: %v", len(m.Reason), len(m.SessionID), len(m.From), err)
+	}
+	comments, err := s.Comments(it.ID)
+	if err != nil || len(comments) != 2 {
+		t.Fatalf("%d comments: %v", len(comments), err)
+	}
+	if c := comments[0]; len(c.Body) != MaxCommentBytes || len(c.Quote) != MaxQuoteBytes || len(c.ID) != MaxNameBytes || c.Author != AuthorUser || comments[1].Author != AuthorAgent || comments[1].Body != "fine" {
+		t.Errorf("a comment of %d bytes, a quote of %d, an id of %d, by %.20q; and %+v", len(c.Body), len(c.Quote), len(c.ID), c.Author, comments[1])
+	}
+}

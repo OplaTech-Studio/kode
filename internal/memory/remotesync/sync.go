@@ -472,6 +472,8 @@ type Syncer struct {
 	notesReady        bool            // the server has a project for them
 	resent            bool            // this session has sent again what the server failed at
 	leftOut           map[string]bool // what onLeftOut was told of, by kind and id
+	asksServer        bool            // the project is there, but the server has not said what it can do
+	triedLeftOut      bool            // what an earlier process left out was asked for once more
 
 	noSearch moment // see SearchFacts
 
@@ -984,6 +986,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.asksServer {
+		s.ensuredProjectKey = "" // it may tell now what it can do
+	}
 	if err := s.ensureProjectLocked(ctx, key); err != nil {
 		return fmt.Errorf("ensure remote project: %w", err)
 	}
@@ -1018,17 +1023,22 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 // ensureProjectLocked provisions the project row for key on kode server
 // (id ProjectIDForKey(key), named after key) once per key per session. The
-// server keeps an existing row and its name; 409 also means it exists. s.mu
-// is held.
+// server keeps an existing row and its name; 409 also means it exists, and leaves
+// what is known of the server as it was. s.mu is held.
 func (s *Syncer) ensureProjectLocked(ctx context.Context, key string) error {
 	if s.ensuredProjectKey == key {
 		return nil
 	}
 	info, err := s.client.EnsureProject(ctx, ProjectIDForKey(key), key)
-	if err != nil && statusCode(err) != http.StatusConflict {
+	switch {
+	case err == nil:
+		s.server, s.asksServer = info, false
+	case statusCode(err) != http.StatusConflict:
 		return err
+	default:
+		s.asksServer = s.server.Instance == "" && len(s.server.Features) == 0
 	}
-	s.ensuredProjectKey, s.server = key, info
+	s.ensuredProjectKey = key
 	return nil
 }
 

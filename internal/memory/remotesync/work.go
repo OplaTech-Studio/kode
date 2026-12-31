@@ -101,8 +101,7 @@ func (c *Client) listWork(ctx context.Context, projectID string, after int64) (p
 func (c *Client) getWork(ctx context.Context, projectID, kind, id string) (memory.WorkItem, error) {
 	var raw json.RawMessage
 	err := c.roomy().DoJSON(ctx, http.MethodGet, workRoute(projectID, kind, id), nil, &raw)
-	never := isPermanentStatus(statusCode(err)) && !refusesCaller(err) && statusCode(err) != http.StatusNotFound
-	if never || errors.Is(err, httpclient.ErrBodyTooLarge) {
+	if refusesItem(err) || errors.Is(err, httpclient.ErrBodyTooLarge) {
 		err = fmt.Errorf("%w: %w", memory.ErrUnusableWork, err)
 	}
 	if err != nil {
@@ -114,6 +113,12 @@ func (c *Client) getWork(ctx context.Context, projectID, kind, id string) (memor
 func (c *Client) putWork(ctx context.Context, projectID string, it memory.WorkItem) error {
 	body := map[string]any{"title": it.Title, "meta": it.Meta, "content": it.Content}
 	return c.roomy().DoJSON(ctx, http.MethodPut, workRoute(projectID, it.Kind, it.ID), body, nil)
+}
+
+// refusesItem reports whether the server says of an item itself that it will never do. Any
+// other refusal is about the key, the route or the server, and may be gone the next time.
+func refusesItem(err error) bool {
+	return slices.Contains([]int{http.StatusBadRequest, http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}, statusCode(err))
 }
 
 // deleteWork takes an item from the server, which may have it no more either.
@@ -260,6 +265,9 @@ func (s *Syncer) pullWorkLocked(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.tryLeftOut(ctx, projectID, after); err != nil {
+		return err
+	}
 	for range maxPagesPerSync {
 		page, err := s.client.listWork(ctx, projectID, after)
 		if err != nil {
@@ -278,6 +286,9 @@ func (s *Syncer) pullWorkLocked(ctx context.Context, projectID string) error {
 			switch {
 			case errors.Is(err, memory.ErrUnusableWork): // all that comes after it is still news
 				s.leaveOut(it, err)
+				if it.LeftOut = true; it.Kind == memory.WorkPlan && it.ID != "" {
+					items = append(items, it)
+				}
 			case err != nil:
 				return err
 			default:
@@ -294,6 +305,33 @@ func (s *Syncer) pullWorkLocked(ctx context.Context, projectID string) error {
 			return nil
 		}
 	}
+	return nil
+}
+
+// tryLeftOut asks once more, at the first sync of a process, for the plans that were left
+// out: this kode may be a newer one, or the server have been in the way.
+func (s *Syncer) tryLeftOut(ctx context.Context, projectID string, after int64) error {
+	if s.triedLeftOut {
+		return nil
+	}
+	items, err := s.work.LeftOutPlans(ctx)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		err := s.takePlan(ctx, projectID, it)
+		if errors.Is(err, memory.ErrUnusableWork) {
+			continue // the user knows
+		}
+		if err == nil {
+			it.LeftOut = false
+			err = s.work.ApplyWork(ctx, after, []memory.WorkItem{it})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	s.triedLeftOut = true
 	return nil
 }
 
@@ -397,7 +435,7 @@ func (s *Syncer) sendWork(ctx context.Context, projectID string, items []memory.
 			return err
 		}
 		// One that the server will never take does not keep the others here.
-		if err != nil && !errors.Is(err, memory.ErrWorkTooLarge) && (refusesCaller(err) || !isPermanentStatus(statusCode(err))) {
+		if err != nil && !errors.Is(err, memory.ErrWorkTooLarge) && !refusesItem(err) {
 			return err
 		}
 		if err := s.work.WorkSent(ctx, it); err != nil {

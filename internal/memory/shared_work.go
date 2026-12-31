@@ -77,6 +77,8 @@ type WorkItem struct {
 	Deleted   bool
 	// Stamp tells the versions of an own item apart.
 	Stamp string
+	// LeftOut says that this kode could not take in what the server has of it.
+	LeftOut bool
 }
 
 // SharedSession is the content of a WorkSession item.
@@ -182,6 +184,20 @@ func (w *SharedWork) ApplyWork(ctx context.Context, seq int64, items []WorkItem)
 	})
 }
 
+// leftOut stands for the content of a plan that could not be taken in.
+const leftOut = "left out"
+
+// LeftOutPlans returns the plans of other machines that could not be taken in.
+func (w *SharedWork) LeftOutPlans(ctx context.Context) (items []WorkItem, err error) {
+	err = w.each(ctx, func(rows *sql.Rows) error {
+		it := WorkItem{Kind: WorkPlan}
+		err := rows.Scan(&it.ID, &it.Title)
+		items = append(items, it)
+		return err
+	}, `SELECT id, title FROM shared_work WHERE kind = ? AND NOT mine AND content = ? ORDER BY id;`, WorkPlan, leftOut)
+	return items, err
+}
+
 func applyItem(ctx context.Context, tx *sql.Tx, it WorkItem, own bool) error {
 	switch {
 	case own && it.Deleted && it.Kind == WorkSummary:
@@ -200,6 +216,9 @@ func applyItem(ctx context.Context, tx *sql.Tx, it WorkItem, own bool) error {
 	content := it.Content
 	if it.Kind != WorkSummary {
 		content = "" // a session is fetched when it is opened, and plans are kept with the others
+	}
+	if it.LeftOut {
+		content = leftOut
 	}
 	return runStatements(ctx, tx, statement{`
 		INSERT INTO shared_work (kind, id, mine, title, meta_json, content, updated_at) VALUES (?, ?, 0, ?, ?, ?, ?)
