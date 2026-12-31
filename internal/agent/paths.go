@@ -40,6 +40,9 @@ type pathChecker struct {
 	// strayed are the directories outside of all that, which a cd may lead to. Only the rules
 	// against reading ask for them: what is out there is asked about anyway, or allowed.
 	strayed []string
+	// aside are the directories that a program is told to work in, as "tar -C" is, by the
+	// words of its call.
+	aside map[syntax.Node][]string
 	// at is where each word and statement runs, as far as trace can tell.
 	at      map[syntax.Node]string
 	newDirs newDirs // the calls that go below tmpDir by a variable
@@ -246,6 +249,38 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 			target, ok := cdTarget(view)
 			c.lost = c.lost || c.searched || !ok || words.inexact() || c.throughLink(target)
 			c.enter(target)
+			if last := view[len(view)-1]; words.inexact() || !ok && (len(view) == 1 || isCdOption(last)) {
+				c.stray(c.home) // "cd" alone goes there, and "cd $D" may
+			}
+		}
+	}
+	c.worksIn(call, words.known)
+}
+
+// worksIn notes the directories that the options of a call have its program work in.
+func (c *pathChecker) worksIn(call *syntax.CallExpr, argv []string) {
+	for i, a := range argv {
+		dir, given := "", false
+		for _, option := range []string{"--directory=", "--chdir=", "-C"} {
+			if rest, ok := strings.CutPrefix(a, option); ok && rest != "" {
+				dir, given = rest, true
+			}
+		}
+		if slices.Contains([]string{"-C", "--directory", "--chdir"}, a) && i+1 < len(argv) {
+			dir, given = argv[i+1], true
+		}
+		if !given {
+			continue
+		}
+		for _, p := range slices.Concat(c.from(dir), c.outsideFrom(dir)) {
+			if place := c.landsAt(p); isDir(place) {
+				if c.aside == nil {
+					c.aside = map[syntax.Node][]string{}
+				}
+				for _, w := range call.Args {
+					c.aside[w] = append(c.aside[w], place)
+				}
+			}
 		}
 	}
 }
@@ -319,6 +354,23 @@ func (c *pathChecker) outsideFrom(p string) (out []string) {
 		out = append(out, d+"/"+p)
 	}
 	return out
+}
+
+// elsewhere is what p, a path in the word w, names outside the directories that from knows.
+// sure says that it is this file and no other: kode knows where the word stands, or there is
+// no file of that name here.
+func (c *pathChecker) elsewhere(w *syntax.Word, p string) (places []string, sure bool) {
+	if c == nil || p == "" || filepath.IsAbs(c.expandTilde(p)) {
+		return nil, false
+	}
+	for _, d := range c.aside[w] {
+		places = append(places, d+"/"+p)
+	}
+	if dir := c.at[w]; dir != "" {
+		return append(places, dir+"/"+p), true
+	}
+	here := func(q string) bool { _, err := os.Lstat(c.landsAt(q)); return err == nil }
+	return append(places, c.outsideFrom(p)...), !slices.ContainsFunc(c.from(p), here)
 }
 
 // setsCdpath reports whether prog may give cd other directories to search:

@@ -125,6 +125,7 @@ type AuthorizerOptions struct {
 // Everything else is per agent and immutable after construction: the
 // worktree root, read-only narrowing, and a child's extra deny rules.
 type Authorizer struct {
+	walk         *sync.Map // the spellings of rules, see Walking
 	worktreeRoot string
 	addedDirs    []string // inside the workspace like the worktree
 	homeKodeDir  string
@@ -481,7 +482,11 @@ func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules
 	if why := a.readDenialOf(rel, denyPaths, denyRules); why != "" || !filepath.IsAbs(rel) {
 		return why
 	}
-	for _, dir := range a.addedDirs {
+	if strings.HasPrefix(rel, "/.vol/") && len(denyPaths)+len(denyRules) > 0 {
+		return fmt.Sprintf("reading %q is blocked, as a file named by its number may be one that deny_paths forbids", rel)
+	}
+	// An agent in a worktree of its own reaches the checkout of the session from there.
+	for _, dir := range append(slices.Clone(a.addedDirs), a.session.rootDir) {
 		if below, ok := pathguard.LexicalRel(dir, rel); ok {
 			return a.readDenialOf(filepath.ToSlash(below), denyPaths, denyRules)
 		}
@@ -491,7 +496,7 @@ func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules
 
 func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]string) string {
 	covers := func(pat string) bool {
-		return slices.ContainsFunc(a.session.spellings(a.expandHome(pat)), func(p string) bool { return matchesReadPathRule(rel, p) })
+		return slices.ContainsFunc(a.spellings(a.expandHome(pat)), func(p string) bool { return matchesReadPathRule(rel, p) })
 	}
 	for _, pat := range denyPaths {
 		if covers(pat) {
@@ -501,30 +506,77 @@ func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]
 	return matchReadDenyCommandRules(rel, denyRules, covers)
 }
 
-// ruleForms are the spellings of an absolute read rule, as long as what it names is still
-// the file or directory at.
+// Walking returns a copy for a look at many files, which works out only once what the read
+// rules lead to. It is not for longer: a link may come to lead somewhere else.
+func (a *Authorizer) Walking() *Authorizer {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.walk = &sync.Map{}
+	return &c
+}
+
+func (a *Authorizer) spellings(rule string) []string {
+	if a.walk == nil {
+		return a.session.spellings(rule)
+	}
+	if known, ok := a.walk.Load(rule); ok {
+		return known.([]string)
+	}
+	forms := a.session.spellings(rule)
+	a.walk.Store(rule, forms)
+	return forms
+}
+
+// ruleForms are the spellings of a read rule, as long as what it names, or the nearest
+// directory above it that is there, is still the one at place.
 type ruleForms struct {
 	forms []string
-	at    os.FileInfo // nil when nothing was there
+	place string
+	at    os.FileInfo
+}
+
+// nearest is the first of p and the directories above it that is there.
+func nearest(p string) (place string, at os.FileInfo) {
+	for {
+		if info, err := os.Stat(p); err == nil || p == filepath.Dir(p) {
+			return p, info
+		}
+		p = filepath.Dir(p)
+	}
 }
 
 // spellings returns a read rule in every form in which it can name a file: as it is
-// written, with the links of an absolute one followed, as a file is checked by where it lands
-// too, and relative to the root of the workspace where it leads there.
+// written, with its links followed, as a file is checked by where it lands too, and relative
+// to the root of the workspace where it leads there.
 func (s *sessionPolicy) spellings(rule string) []string {
 	p := strings.Trim(strings.TrimSpace(rule), `"'`)
-	if !filepath.IsAbs(p) {
-		return []string{rule}
+	if strings.Contains(p, "{") && strings.Contains(p, "/") {
+		if alternatives, _ := expandBraces(p); len(alternatives) > 1 {
+			out := []string{p}
+			for _, one := range alternatives {
+				out = append(out, s.spellings(one)...)
+			}
+			return out
+		}
 	}
-	named, pattern := namedPart(p)
-	now, _ := os.Stat(named)
+	at := p
+	if !filepath.IsAbs(p) {
+		if !strings.Contains(strings.TrimPrefix(p, "./"), "/") || s.rootDir == "" {
+			return []string{rule} // a name, which counts everywhere
+		}
+		at = s.rootDir + "/" + p
+	}
+	named, pattern := namedPart(at)
+	place, now := nearest(named)
 	if known, ok := s.followed.Load(p); ok {
-		if was := known.(ruleForms); was.at == nil && now == nil || was.at != nil && now != nil && os.SameFile(was.at, now) {
+		if was := known.(ruleForms); was.place == place && os.SameFile(was.at, now) {
 			return was.forms
 		}
 	}
 	out := []string{p}
-	if real, err := pathguard.Resolve(named); err == nil && filepath.Join(real, pattern) != p {
+	if real, err := pathguard.Resolve(named); err == nil && (real != named || filepath.IsAbs(p) && filepath.Join(real, pattern) != p) {
 		out = append(out, filepath.Join(real, pattern))
 	}
 	for _, p := range out {
@@ -532,7 +584,7 @@ func (s *sessionPolicy) spellings(rule string) []string {
 			out = append(out, inside)
 		}
 	}
-	s.followed.Store(p, ruleForms{out, now})
+	s.followed.Store(p, ruleForms{out, place, now})
 	return out
 }
 
@@ -581,10 +633,16 @@ func (a *Authorizer) CheckReadThroughLinks(root, slashRel string) (Decision, str
 	return DecisionAllow, ""
 }
 
+const dataVolume = "/System/Volumes/Data"
+
 func (a *Authorizer) normalizeReadTarget(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return ""
+	}
+	// Under this name macOS has the volume with the files of the users once more.
+	if n := len(dataVolume); len(p) > n && p[n] == '/' && strings.EqualFold(p[:n], dataVolume) {
+		p = p[n:]
 	}
 	if filepath.IsAbs(p) && a.worktreeRoot != "" {
 		if rel, ok := pathguard.LexicalRel(a.worktreeRoot, filepath.Clean(p)); ok {

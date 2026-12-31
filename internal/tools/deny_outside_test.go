@@ -51,7 +51,14 @@ func deniedHome(t *testing.T, env *testSuiteEnv) (home string) {
 
 func denyingRegistry(t *testing.T, env *testSuiteEnv, mode agent.Mode, asked *int, rules ...string) *tools.Registry {
 	t.Helper()
-	env.cfg.Permissions = config.PermissionsConfig{DefaultMode: string(mode), DenyPaths: rules}
+	env.cfg.Permissions = config.PermissionsConfig{DefaultMode: string(mode)}
+	for _, rule := range rules {
+		if strings.HasPrefix(rule, "Read(") {
+			env.cfg.Permissions.DenyCommands = append(env.cfg.Permissions.DenyCommands, rule)
+		} else {
+			env.cfg.Permissions.DenyPaths = append(env.cfg.Permissions.DenyPaths, rule)
+		}
+	}
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, AddedDirs: env.ws.AddedDirs, HomeKodeDir: env.ws.HomeDir,
 		PermissionsFilePath: env.ws.PermissionsFilePath, SandboxTmpDir: env.ws.SandboxTmpDir, SandboxAvailable: true,

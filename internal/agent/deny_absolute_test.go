@@ -100,3 +100,32 @@ func TestReadRuleWrittenThroughALink(t *testing.T) {
 		}
 	}
 }
+
+// A relative rule through a link closes what the link leads to as well, one with braces each
+// place that it lists, and an agent in a worktree of its own does not read in the checkout of
+// the session what is closed there.
+func TestReadRulesByWhereTheyLead(t *testing.T) {
+	t.Parallel()
+	root, task := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"releases/3", "docs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("releases/3", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"current/pw.txt", "./current/*.txt", "{current,docs/closed}/**", root + "/{none,current}/**"} {
+		auth := denyAuthorizer(t, root, config.PermissionsConfig{DenyPaths: []string{rule}})
+		for _, a := range []*agent.Authorizer{auth, auth.WithWorktreeRoot(task)} {
+			for _, p := range []string{root + "/current/pw.txt", root + "/releases/3/pw.txt", "/System/Volumes/Data" + root + "/current/pw.txt", "/.vol/16777234/12345"} {
+				if dec, _ := a.CheckRead(p); dec != agent.DecisionDeny {
+					t.Errorf("%s does not close %s", rule, p)
+				}
+			}
+			if dec, why := a.CheckRead(root + "/docs/pw.txt"); dec == agent.DecisionDeny {
+				t.Errorf("%s closes docs/pw.txt: %s", rule, why)
+			}
+		}
+	}
+}

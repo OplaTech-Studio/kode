@@ -253,6 +253,9 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 			stays.fine = !words.inexact() && t.make(in.dir, view[1:])
 		case chdirCmds[name]:
 			t.pushed = t.pushed || name == "pushd"
+			if before := words.known[:len(words.known)-len(view)]; slices.ContainsFunc(before, func(w string) bool { return w != "builtin" && w != "noglob" && w != "nocorrect" }) {
+				return place{} // "command cd" and "env cd" start a program, which moves only itself
+			}
 			target, ok := cdTarget(view)
 			if !ok || words.inexact() || len(call.Assigns) > 0 || t.c.throughLink(target) {
 				return place{}

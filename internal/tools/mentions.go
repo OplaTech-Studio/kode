@@ -521,7 +521,7 @@ func (s *sharedFSState) readMentionDir(relOS string, auth *agent.Authorizer) (me
 		displayDir = baseSlash + "/"
 	}
 
-	dir := mentionDir{s: s, root: root, below: below, base: baseSlash, auth: auth}
+	dir := mentionDir{s: s, root: root, below: below, base: baseSlash, auth: auth.Walking()}
 	var names []string
 	for _, d := range dirEntries {
 		if name, kept := dir.entry(d); kept {

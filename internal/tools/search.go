@@ -524,7 +524,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 		rules = s.ignoreRules(root, walkRoot)
 	}
 
-	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
+	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer.Walking()
 	var out walkedFiles
 	err := fs.WalkDir(root.FS(), filepath.ToSlash(walkRoot), func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {

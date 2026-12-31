@@ -414,6 +414,11 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 		case cmd == "git":
 			denial, unsure := e.firstDenied(call.Args[1:], gitPaths)
 			near = graver(near, graver(denial, unsure))
+			if slices.Contains(view, "mv") {
+				near = graver(near, e.movesDenied(call.Args[1:]))
+			}
+		case cmd == "mv":
+			near = graver(near, e.movesDenied(call.Args[1:]))
 		case e.guardsReads() && awkOpensFiles(cmd, view[1:]):
 			near = graver(near, awkOpens)
 		case readDenyCommands[cmd]:
@@ -428,6 +433,30 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 		}
 	}
 	return "", near
+}
+
+// movesDenied returns why a move asks: one of words is a directory with something below it
+// that a rule names, and that would have another name then. Where a sandbox holds the
+// command, that keeps what it hides at its place.
+func (e *evaluation) movesDenied(words []*syntax.Word) string {
+	if e.paths == nil || e.held && e.mode != ModeBypass {
+		return ""
+	}
+	closed := e.closed()
+	for _, w := range words {
+		texts, _ := pathTexts(w)
+		for _, text := range texts {
+			for _, p := range e.paths.from(e.paths.named(text)) {
+				dir := e.paths.landsAt(p)
+				for _, named := range closed {
+					if _, below := pathguard.LexicalRel(dir, named); below && dir != named && isDir(dir) {
+						return fmt.Sprintf("it moves %s, which deny_paths forbids, to another name", named)
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // mayNameFile reports whether a word kode cannot read may be a file that cmd,
@@ -504,6 +533,9 @@ func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) [
 	return "", unsure
 }
 
+// procCwd is the directory of the program that is given the path, as Linux names it.
+var procCwd = textutil.Lazily(`^/proc/(self|thread-self)/cwd/+`)
+
 // deniedWord judges the paths w may name against deny_paths and the read
 // rules; candidates picks the parts of the text that may be paths. denial is
 // why one must not be read, unsure why the check could not follow them all.
@@ -517,7 +549,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	}
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
-		for _, p := range candidates(e.paths.named(text)) {
+		for _, p := range candidates(procCwd.Get().ReplaceAllString(e.paths.named(text), "./")) {
 			for i, at := range e.paths.from(p) {
 				why, all := e.deniedAt(at, pattern)
 				switch {
@@ -529,9 +561,12 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 					unsure = graver(unsure, matchesUnlisted)
 				}
 			}
-			for _, at := range e.paths.outsideFrom(p) {
-				if why, _ := e.deniedAt(at, pattern); why != "" {
+			places, sure := e.paths.elsewhere(w, p)
+			for _, at := range places {
+				if why, _ := e.deniedAt(at, pattern); why != "" && sure {
 					return why, ""
+				} else if why != "" {
+					unsure = why
 				}
 			}
 		}
@@ -542,6 +577,9 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	for _, tail := range tails {
 		for _, p := range candidates(e.paths.named(tail)) {
 			unsure = graver(unsure, e.covered(p))
+			if e.paths != nil && p != "" && (e.mode == ModeBypass || !e.held) { // nothing else hides it
+				unsure = graver(unsure, e.covered(filepath.Join(e.paths.home, p)))
+			}
 		}
 	}
 	return "", unsure

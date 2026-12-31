@@ -463,6 +463,7 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 
 // denyFunc reports the worktree-relative paths auth's read rules refuse.
 func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
+	auth = auth.Walking()
 	return func(slashRel string) bool {
 		dec, _ := auth.CheckRead(slashRel)
 		return dec == agent.DecisionDeny

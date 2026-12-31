@@ -19,19 +19,16 @@ const maxDeniedPlaces = 1000
 // workspace, and those that a rule names by an absolute path. With an error it
 // returns those that it can name.
 func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err error) {
-	a.session.mu.RLock()
-	rules := slices.Clone(a.session.denyPaths)
-	a.session.mu.RUnlock()
 	inside := false
 	var unnamed error
-	for _, rule := range rules {
+	for _, rule := range a.readRules() {
 		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(a.expandHome(rule)), `"'`)) {
 			if !filepath.IsAbs(p) || a.session.anchor(p) != "" {
 				inside = true
 				continue
 			}
 			// One that leads into the workspace through a link hides what is below there too.
-			inside = inside || slices.ContainsFunc(a.session.spellings(p), func(form string) bool { return !filepath.IsAbs(form) })
+			inside = inside || slices.ContainsFunc(a.spellings(p), func(form string) bool { return !filepath.IsAbs(form) })
 			for _, all := range []string{"/", "/**", "/*"} {
 				p = strings.TrimSuffix(p, all)
 			}
@@ -58,6 +55,7 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 }
 
 func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []string, err error) {
+	a = a.Walking()
 	mayBe := a.deniedNames()
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		switch {
@@ -94,7 +92,9 @@ type deniedNames struct {
 	all   bool
 }
 
-func (a *Authorizer) deniedNames() (d deniedNames) {
+// readRules are the patterns of deny_paths, and those of the rules against a command that
+// reads, such as Read(.env).
+func (a *Authorizer) readRules() []string {
 	a.session.mu.RLock()
 	rules, denyRules := slices.Clone(a.session.denyPaths), slices.Concat(a.session.denyRules, a.extraDeny)
 	a.session.mu.RUnlock()
@@ -102,9 +102,33 @@ func (a *Authorizer) deniedNames() (d deniedNames) {
 		rules = append(rules, pat)
 		return false
 	})
+	return rules
+}
+
+// closedPlaces are the files and directories that the read rules name, up to the first
+// pattern in them, whether they are there or not. A rule that is only a name has none.
+func (a *Authorizer) closedPlaces() (places []string) {
+	for _, rule := range a.readRules() {
+		for _, form := range a.spellings(a.expandHome(rule)) {
+			form = strings.Trim(strings.TrimSpace(form), `"'`)
+			if !filepath.IsAbs(form) {
+				if !strings.Contains(form, "/") {
+					continue
+				}
+				form = filepath.Join(a.worktreeRoot, form)
+			}
+			if named, _ := namedPart(form); named != a.worktreeRoot && named != "/" {
+				places = append(places, named)
+			}
+		}
+	}
+	return places
+}
+
+func (a *Authorizer) deniedNames() (d deniedNames) {
 	var forms []string
-	for _, rule := range rules {
-		forms = append(forms, a.session.spellings(a.expandHome(rule))...)
+	for _, rule := range a.readRules() {
+		forms = append(forms, a.spellings(a.expandHome(rule))...)
 	}
 	for _, form := range forms {
 		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(form), `"'`)) {

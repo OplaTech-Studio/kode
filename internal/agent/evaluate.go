@@ -40,6 +40,7 @@ type evaluation struct {
 	// "" when it uses none.
 	separators string
 	userNamed  func(path string) bool
+	closed     func() []string // the places that the read rules name
 	// refuse is set with a review reason that the model can avoid by itself:
 	// a place that the user has not named, or with rewrite a command that kode
 	// cannot check as it is written.
@@ -127,7 +128,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: plan.Reason + writeItPlainly}
 	}
 	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
-	plan.HideDenied = alone && e.held && len(e.denyPaths) > 0
+	plan.HideDenied = alone && e.held && e.guardsReads()
 	plan.Unseen = plan.HideDenied && e.unseen
 	plan.GitLooks = looks
 	return plan
@@ -149,6 +150,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	e.readDenial = func(p string) string {
 		return cmp.Or(reader.forbidden(p), reader.readDenial(p, e.denyPaths, e.deny))
 	}
+	e.closed = a.closedPlaces
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.held, e.unheld, e.strayGit = a.hasSandbox && !off, off, off && !a.hasRepo()
 	e.paths = newPathChecker(a)
