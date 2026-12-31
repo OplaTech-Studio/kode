@@ -43,6 +43,8 @@ type ResolvedAdapter struct {
 	BinarySHA256 string
 	// Attach says that the adapter is to debug a process it did not start.
 	Attach bool
+	// Hidden is what the sandbox keeps from it and from the program, beside the usual.
+	Hidden []string
 }
 
 // Starter spawns a resolved debug adapter and returns its framed DAP stream.
@@ -81,7 +83,7 @@ func buildAdapterSandboxPolicy(ws config.WorkspacePaths, extraWriteDirs []string
 	return policy
 }
 
-func wrapAdapterSpec(ctx context.Context, spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, sockDirs []string, attach bool) (procgroup.Spec, error) {
+func wrapAdapterSpec(ctx context.Context, spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, sockDirs []string, attach bool, hidden []string) (procgroup.Spec, error) {
 	// Landlock keeps a process from tracing any outside its own sandbox, so
 	// there an attached debugger runs without; the user was asked.
 	if !sb.status.Available || (attach && sb.status.Backend == "landlock") {
@@ -89,6 +91,7 @@ func wrapAdapterSpec(ctx context.Context, spec procgroup.Spec, ws config.Workspa
 		return spec, nil
 	}
 	policy := buildAdapterSandboxPolicy(ws, sockDirs, sockDirs, attach)
+	policy.DenyReadPaths = append(slices.Clone(policy.DenyReadPaths), hidden...)
 	return sandbox.Wrap(ctx, sb.selfExe, spec, policy)
 }
 
@@ -141,7 +144,7 @@ func startAdapter(procCtx context.Context, adapter ResolvedAdapter, args []strin
 		Args: slices.Concat(adapter.Spec.Args, args),
 		Dir:  dir,
 		Env:  env,
-	}, ws, sb, sockDirs, adapter.Attach)
+	}, ws, sb, sockDirs, adapter.Attach, adapter.Hidden)
 	if err != nil {
 		return nil, err
 	}

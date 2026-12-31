@@ -120,7 +120,7 @@ func (g *Guard) Locate(p string) (Location, error) {
 		// No filepath.Join: it would collapse "link/.." before the link is followed.
 		p = g.worktree + string(filepath.Separator) + p
 	}
-	abs, err := resolve(p)
+	abs, err := Resolve(p)
 	if err != nil {
 		return Location{}, err
 	}
@@ -310,10 +310,10 @@ func LexicallyWithin(dir, target string) bool {
 	return ok
 }
 
-// resolve walks abs component by component, following symlinks the way the
+// Resolve walks abs component by component, following symlinks the way the
 // kernel does, so ".." applies to the resolved parent. Components that do not
 // exist yet are appended as written.
-func resolve(abs string) (string, error) {
+func Resolve(abs string) (string, error) {
 	// Split the raw path: filepath.Clean would fold "link/.." lexically.
 	parts := strings.Split(abs, string(filepath.Separator))
 	cur := string(filepath.Separator)

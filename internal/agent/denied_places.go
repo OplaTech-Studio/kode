@@ -30,6 +30,8 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 				inside = true
 				continue
 			}
+			// One that leads into the workspace through a link hides what is below there too.
+			inside = inside || slices.ContainsFunc(a.session.spellings(p), func(form string) bool { return !filepath.IsAbs(form) })
 			for _, all := range []string{"/", "/**", "/*"} {
 				p = strings.TrimSuffix(p, all)
 			}
@@ -100,8 +102,12 @@ func (a *Authorizer) deniedNames() (d deniedNames) {
 		rules = append(rules, pat)
 		return false
 	})
+	var forms []string
 	for _, rule := range rules {
-		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(a.expandHome(rule)), `"'`)) {
+		forms = append(forms, a.session.spellings(a.expandHome(rule))...)
+	}
+	for _, form := range forms {
+		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(form), `"'`)) {
 			p, ofAll := strings.CutSuffix(strings.TrimSuffix(foldPath(filepath.ToSlash(p)), "/**"), "/*")
 			switch last := path.Base(p); {
 			case strings.Contains(last, "**"), last == ".", last == "/": // "./*" is all of the root

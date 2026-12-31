@@ -174,6 +174,7 @@ type sessionPolicy struct {
 	rootDir  string
 	root     os.FileInfo // of rootDir; nil when there is none
 	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside
+	followed sync.Map    // absolute read rule -> its ruleForms
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -487,12 +488,7 @@ func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules
 
 func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]string) string {
 	covers := func(pat string) bool {
-		pat = a.expandHome(pat)
-		if matchesReadPathRule(rel, pat) {
-			return true
-		}
-		inside := a.session.anchor(pat)
-		return inside != "" && matchesReadPathRule(rel, inside)
+		return slices.ContainsFunc(a.session.spellings(a.expandHome(pat)), func(p string) bool { return matchesReadPathRule(rel, p) })
 	}
 	for _, pat := range denyPaths {
 		if covers(pat) {
@@ -500,6 +496,52 @@ func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]
 		}
 	}
 	return matchReadDenyCommandRules(rel, denyRules, covers)
+}
+
+// ruleForms are the spellings of an absolute read rule, as long as what it names is still
+// the file or directory at.
+type ruleForms struct {
+	forms []string
+	at    os.FileInfo // nil when nothing was there
+}
+
+// spellings returns a read rule in every form in which it can name a file: as it is
+// written, with the links of an absolute one followed, as a file is checked by where it lands
+// too, and relative to the root of the workspace where it leads there.
+func (s *sessionPolicy) spellings(rule string) []string {
+	p := strings.Trim(strings.TrimSpace(rule), `"'`)
+	if !filepath.IsAbs(p) {
+		return []string{rule}
+	}
+	named, pattern := namedPart(p)
+	now, _ := os.Stat(named)
+	if known, ok := s.followed.Load(p); ok {
+		if was := known.(ruleForms); was.at == nil && now == nil || was.at != nil && now != nil && os.SameFile(was.at, now) {
+			return was.forms
+		}
+	}
+	out := []string{p}
+	if real, err := pathguard.Resolve(named); err == nil && filepath.Join(real, pattern) != p {
+		out = append(out, filepath.Join(real, pattern))
+	}
+	for _, p := range out {
+		if inside := s.anchor(p); inside != "" {
+			out = append(out, inside)
+		}
+	}
+	s.followed.Store(p, ruleForms{out, now})
+	return out
+}
+
+// namedPart parts an absolute rule into the directory or file that it names and the pattern
+// for what is below, if it has one.
+func namedPart(p string) (named, pattern string) {
+	at := strings.IndexAny(p, `*?[{\`)
+	if at < 0 {
+		return filepath.Clean(p), ""
+	}
+	slash := strings.LastIndexByte(p[:at], '/')
+	return filepath.Clean(p[:slash+1]), p[slash+1:]
 }
 
 // anchor returns a read rule that names an absolute path inside the workspace

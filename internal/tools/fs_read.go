@@ -218,6 +218,18 @@ func (s *sharedFSState) workspaceReadDeny(ac AgentContext, target resolvedReadTa
 	return nil
 }
 
+// outsideReadDeny applies deny rules to a path outside the workspace, both as it is spelled
+// and where it lands. What a call names may be neither: ~/x, ../x.
+func (s *sharedFSState) outsideReadDeny(ctx context.Context, spelled string, loc pathguard.Location) *CallOutput {
+	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
+	for _, p := range []string{spelled, loc.Abs} {
+		if dec, reason := auth.CheckRead(p); dec == agent.DecisionDeny {
+			return &CallOutput{Content: readFileErrorPrefix + reason, IsError: true}
+		}
+	}
+	return nil
+}
+
 func deniedTarget(out *CallOutput) resolvedReadTarget {
 	return resolvedReadTarget{denied: out}
 }
@@ -326,6 +338,9 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 
 	displayAbs = filepath.Clean(rawPath)
 	loc, denied := st.checkReadable(displayAbs)
+	if denied == nil {
+		denied = st.outsideReadDeny(ctx, displayAbs, loc)
+	}
 	if denied != nil {
 		return deniedTarget(denied), "", "", false
 	}

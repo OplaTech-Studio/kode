@@ -69,6 +69,9 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	if out, err := m.authorizeDebugStart(ctx, ac, resolved, mode, slashRel, req.Args, shellPlan); out != nil || err != nil {
 		return deref(out), err
 	}
+	if ac.Authorizer.Mode() == agent.ModeAuto { // nobody has seen what the program reads
+		resolved.Hidden, _ = ac.Authorizer.DeniedPlaces(ctx)
+	}
 	return m.open(ctx, opening{
 		tool: "debug_start", adapter: resolved, request: "launch", args: launchArgs,
 		label: fmt.Sprintf("launched %s %s", mode, slashRel),

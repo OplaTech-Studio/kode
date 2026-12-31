@@ -56,3 +56,47 @@ func TestReadRuleWrittenAsAnAbsolutePathInTheWorkspace(t *testing.T) {
 		}
 	}
 }
+
+// So does one that names a directory of the workspace through a link somewhere else, and
+// when the link comes to lead elsewhere the rule goes with it.
+func TestReadRuleWrittenThroughALink(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"secrets", "docs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(outside, "link")
+	lead := func(to string) {
+		_ = os.Remove(link)
+		if err := os.Symlink(filepath.Join(root, to), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, perms := range []config.PermissionsConfig{
+		{DenyPaths: []string{link}},
+		{DenyPaths: []string{link + "/**"}},
+		{DenyPaths: []string{link + "/*.txt"}},
+		{DenyPaths: []string{link + "/{db,key}.txt"}},
+		{DenyCommands: []string{"Read(" + link + "/**)"}},
+	} {
+		_ = os.Remove(link)
+		auth := denyAuthorizer(t, root, perms)
+		denied := func(p string) bool {
+			dec, _ := auth.CheckRead(p)
+			return dec == agent.DecisionDeny
+		}
+		if denied("secrets/db.txt") || denied("docs/db.txt") {
+			t.Errorf("%v %v: denied before the link is there", perms.DenyPaths, perms.DenyCommands)
+		}
+		lead("secrets")
+		if !denied("secrets/db.txt") || !denied(filepath.Join(root, "secrets", "db.txt")) || !denied(filepath.Join(link, "db.txt")) || denied("docs/db.txt") {
+			t.Errorf("%v %v do not deny what the link leads to alone", perms.DenyPaths, perms.DenyCommands)
+		}
+		lead("docs")
+		if denied("secrets/db.txt") || !denied("docs/db.txt") {
+			t.Errorf("%v %v do not go with the link", perms.DenyPaths, perms.DenyCommands)
+		}
+	}
+}

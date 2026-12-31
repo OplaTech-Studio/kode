@@ -529,6 +529,11 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 					unsure = graver(unsure, matchesUnlisted)
 				}
 			}
+			for _, at := range e.paths.outsideFrom(p) {
+				if why, _ := e.deniedAt(at, pattern); why != "" {
+					return why, ""
+				}
+			}
 		}
 	}
 	// "$d/.env" names the file whatever $d is, so it asks. The directory is

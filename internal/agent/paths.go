@@ -37,6 +37,9 @@ type pathChecker struct {
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
 	lost bool
+	// strayed are the directories outside of all that, which a cd may lead to. Only the rules
+	// against reading ask for them: what is out there is asked about anyway, or allowed.
+	strayed []string
 	// at is where each word and statement runs, as far as trace can tell.
 	at      map[syntax.Node]string
 	newDirs newDirs // the calls that go below tmpDir by a variable
@@ -285,8 +288,11 @@ func isLiteral(w *syntax.Word) bool {
 }
 
 func (c *pathChecker) enter(target string) {
-	for _, p := range c.from(target) {
+	c.stray(c.outsideFrom(target)...)
+	places := c.from(target)
+	for i, p := range places {
 		if len(c.dirs) > maxDirs || !c.inside(p) {
+			c.stray(places[i:]...)
 			c.lost = true
 			return
 		}
@@ -294,6 +300,25 @@ func (c *pathChecker) enter(target string) {
 			c.dirs = append(c.dirs, dir)
 		}
 	}
+}
+
+func (c *pathChecker) stray(places ...string) {
+	for _, p := range places {
+		if dir := c.landsAt(p); len(c.strayed) < maxDirs && isDir(dir) && !slices.Contains(c.strayed, dir) {
+			c.strayed = append(c.strayed, dir)
+		}
+	}
+}
+
+// outsideFrom is what p, which is no absolute path, names from each directory in strayed.
+func (c *pathChecker) outsideFrom(p string) (out []string) {
+	if c == nil || p == "" || filepath.IsAbs(c.expandTilde(p)) {
+		return nil
+	}
+	for _, d := range c.strayed {
+		out = append(out, d+"/"+p)
+	}
+	return out
 }
 
 // setsCdpath reports whether prog may give cd other directories to search:
