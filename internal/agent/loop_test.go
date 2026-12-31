@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -970,6 +971,32 @@ func TestClearHistoryRefreshesPrebuiltPrefix(t *testing.T) {
 	}
 	if got := sess.Prefix().SystemMessage.Content; !strings.Contains(got, "memory-v2") {
 		t.Errorf("prefix after /clear = %q, want the refreshed MEMORY.md", got)
+	}
+}
+
+// The user wants the conversation gone, also when what comes in place of the prefix cannot be
+// read. The old prefix stays then, and the error says so.
+func TestClearHistoryWithoutANewPrefixStillClears(t *testing.T) {
+	t.Parallel()
+	schema := `{"type":"object"}`
+	opts := agent.PrefixOptions{BaseSystemPrompt: "Sys", ToolsLoader: func() []llm.ToolSpec {
+		return []llm.ToolSpec{{Name: "look", Parameters: json.RawMessage(schema)}}
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.AddUserContext("something private")
+	before := sess.Prefix()
+	schema = "{broken"
+	if err := sess.ClearHistory(); err == nil || !strings.Contains(err.Error(), "stay in force") {
+		t.Errorf("the error is %v", err)
+	}
+	if n := len(sess.History()); n != 0 {
+		t.Errorf("%d messages are left", n)
+	}
+	if after := sess.Prefix(); !reflect.DeepEqual(after, before) {
+		t.Error("the prefix is another one")
 	}
 }
 

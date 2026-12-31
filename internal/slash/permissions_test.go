@@ -589,21 +589,21 @@ func TestPermissionsRuleMoveKey(t *testing.T) {
 
 func TestPermissionsRepositoryRuleIsReadOnly(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-
-	f := newPermsFixture(t)
-	before := readTextFile(t, f.permFn)
-	p := &scriptDialogs{picks: []pickAnswer{{3, 0}}}
-	res, err := f.router(p).Dispatch(ctx, "/permissions")
-	want := "git push comes from the repository's .kode.yaml; edit that file to change it"
-	if err != nil || res.Output != want {
-		t.Fatalf("= (%+v, %v), want %q", res, err, want)
-	}
-	if len(p.questions) != 0 {
-		t.Errorf("the reply asked %q", p.questions)
-	}
-	if after := readTextFile(t, f.permFn); after != before {
-		t.Errorf("permissions.yaml changed: %s", after)
+	for _, key := range []rune{0, 'm', 'd'} { // no key is offered, and one that comes all the same does nothing
+		f := newPermsFixture(t)
+		before := readTextFile(t, f.permFn)
+		p := &scriptDialogs{picks: []pickAnswer{{3, key}}}
+		res, err := f.router(p).Dispatch(t.Context(), "/permissions")
+		want := "git push comes from the repository's .kode.yaml; edit that file to change it"
+		if err != nil || res.Output != want {
+			t.Fatalf("%q: = (%+v, %v), want %q", key, res, err, want)
+		}
+		if len(p.questions) != 0 {
+			t.Errorf("%q: the reply asked %q", key, p.questions)
+		}
+		if after := readTextFile(t, f.permFn); after != before {
+			t.Errorf("%q: permissions.yaml changed: %s", key, after)
+		}
 	}
 }
 
