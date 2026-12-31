@@ -594,18 +594,24 @@ func (e *evaluation) covered(name string) string {
 	return e.readDenial(lands)
 }
 
-// gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the
-// pathspecs ":/.env" and ":(top).env" all name .env.
+// gitPaths returns what may be the path in a git operand: "HEAD:.env", ":0:.env" and the
+// pathspecs ":/.env" and ":(top).env" all name .env. A colon can be part of a name too.
 func gitPaths(text string) []string {
-	i := strings.LastIndexByte(text, ':')
-	if i < 0 {
-		return nil
+	var paths []string
+	for i, r := range text {
+		if r != ':' {
+			continue
+		}
+		p := text[i+1:]
+		if strings.HasPrefix(p, "(") {
+			var magic string
+			if magic, p, _ = strings.Cut(p, ")"); strings.Contains(magic, "exclude") {
+				continue // it is left out
+			}
+		}
+		paths = append(paths, strings.TrimLeft(p, "/"))
 	}
-	text = text[i+1:]
-	if strings.HasPrefix(text, "(") {
-		_, text, _ = strings.Cut(text, ")")
-	}
-	return []string{strings.TrimLeft(text, "/")}
+	return paths
 }
 
 // mayHide reports whether the words kode cannot read could complete one of

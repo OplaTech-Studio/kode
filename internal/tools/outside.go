@@ -77,10 +77,14 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	if err != nil {
 		return q, nil, err
 	}
+	copied, err := t.askAboutGit(ctx, auth, plan)
+	if err != nil {
+		return q, nil, err
+	}
 	// The policy alone would allow what is forced; the dialog must not approve it by
 	// re-checking the policy. A PreToolUse "ask" shares the policy's dialog, which names
 	// both reasons.
-	q.forced = call.asksNetwork || unlisted || q.outside
+	q.forced = call.asksNetwork || unlisted || copied || q.outside
 	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision != agent.DecisionDeny {
 		if plan.Decision == agent.DecisionAllow {
 			plan.Decision, plan.Reason = agent.DecisionAsk, ""

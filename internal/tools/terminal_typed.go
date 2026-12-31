@@ -167,9 +167,16 @@ func (t *terminalTypeTool) hides(ctx context.Context, auth *agent.Authorizer, po
 func (t *terminalTypeTool) mayType(ctx context.Context, e *backgroundEntry, args terminalTypeArgs) (denied *CallOutput, err error) {
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
 	reason, always := "", trustTyping
+	plan := t.rules(ctx, ac.Authorizer, e, args)
+	copied, err := t.state.gitTells(ctx, ac.Authorizer, plan.GitLooks)
+	if err != nil {
+		return nil, err
+	}
 	if asks := hookForceAskFromContext(ctx); asks != "" {
 		reason, always = HookAskReason(asks, ""), 0
-	} else if plan := t.rules(ctx, ac.Authorizer, e, args); plan.Unsure && e.term.trusts(trustUnsure) {
+	} else if copied != "" && plan.Decision != agent.DecisionDeny {
+		reason, always = copied, 0
+	} else if plan.Unsure && e.term.trusts(trustUnsure) {
 		return nil, nil
 	} else if plan.Decision != agent.DecisionAllow {
 		reason, always = plan.Reason, 0

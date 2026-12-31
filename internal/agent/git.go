@@ -31,15 +31,19 @@ var (
 		"diff-filter:", "abbrev::", "full-index", "binary", "no-prefix", "function-context", "merge-base",
 	}
 	gitLogShort = gitDiffShort + "n:#ig"
-	gitLogLong  = append(slices.Clone(gitDiffLong),
+	gitLogLong  = slices.Concat(gitDiffLong, gitLogWalk)
+	// gitLogWalk are the options of git log that pick commits and say how one is written.
+	gitLogWalk = append([]string{"follow"}, gitLogWalkHere...)
+	// gitLogWalkHere are those that leave a file its name.
+	gitLogWalkHere = []string{
 		"oneline", "graph", "decorate::", "no-decorate", "all", "branches::", "tags::", "remotes::",
 		"max-count:", "skip:", "since:", "until:", "after:", "before:", "author:", "committer:", "grep:",
 		"regexp-ignore-case", "all-match", "invert-grep", "reverse", "first-parent", "merges", "no-merges",
-		"format:", "pretty::", "abbrev-commit", "no-abbrev-commit", "date:", "relative-date", "follow",
+		"format:", "pretty::", "abbrev-commit", "no-abbrev-commit", "date:", "relative-date",
 		"topo-order", "date-order", "author-date-order", "left-right", "cherry-pick", "cherry-mark",
 		"boundary", "full-history", "simplify-by-decoration", "source", "walk-reflogs", "parents",
 		"children", "max-parents:", "min-parents:", "no-walk::", "ancestry-path",
-	)
+	}
 )
 
 // gitReadOnlySubs are the git subcommands that run without asking. Their

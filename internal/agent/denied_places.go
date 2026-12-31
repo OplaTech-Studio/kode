@@ -132,3 +132,33 @@ func (d deniedNames) matches(p string) bool {
 	}
 	return d.all || is(filepath.Base(p), d.names) || len(d.below) > 0 && is(filepath.Base(filepath.Dir(p)), d.below)
 }
+
+// FirstDenied returns the first of names, slash paths below the directory top, that must not
+// be read, or "". They are taken as they are written, as nothing may be there.
+func (a *Authorizer) FirstDenied(top string, names []string) string {
+	mayBe := a.deniedNames()
+	mayBe.all = mayBe.all || len(a.bounds.Forbidden) > 0
+	above := false
+	for d := top; !above && d != filepath.Dir(d); d = filepath.Dir(d) {
+		above = mayBe.matches(d)
+	}
+	dirs := map[string]bool{".": above} // whether one or a directory above it may be meant
+	var suspect func(rel string) bool
+	suspect = func(rel string) bool {
+		dir := path.Dir(rel)
+		if _, known := dirs[dir]; !known {
+			dirs[dir] = suspect(dir)
+		}
+		return dirs[dir] || mayBe.matches(filepath.Join(top, rel))
+	}
+	for _, rel := range names {
+		if rel == "" || path.IsAbs(rel) || !suspect(rel) {
+			continue
+		}
+		p := filepath.Join(top, rel)
+		if dec, _ := a.CheckRead(p); dec == DecisionDeny {
+			return p
+		}
+	}
+	return ""
+}

@@ -37,6 +37,8 @@ func (a *Authorizer) EvaluateTyped(t Typed) (decided ShellPlan) {
 		return ShellPlan{Decision: DecisionDeny, Reason: "a read-only sub-agent types into no program"}
 	}
 	defer a.keepInBounds(&decided)
+	var looks []GitLook
+	defer func() { decided.GitLooks = looks }()
 	ask := func(reason string) ShellPlan { return ShellPlan{Decision: DecisionAsk, Reason: reason} }
 	read := a.readTyped(t)
 	if read.whole && !t.Unsure && t.Open == "" && strings.TrimSpace(t.New) == "" {
@@ -50,6 +52,9 @@ func (a *Authorizer) EvaluateTyped(t Typed) (decided ShellPlan) {
 		denied, near := e.scanRules(now)
 		if denied != "" {
 			return ShellPlan{Decision: DecisionDeny, Reason: denied}
+		}
+		if e.guardsReads() {
+			looks = e.gitLooks(now, []string{a.worktreeRoot}, 0)
 		}
 		if plan := e.unasked(now, near, a.userHome); plan.Decision != DecisionAllow {
 			plan.NeedsNetwork = false // the program has it or not since its start

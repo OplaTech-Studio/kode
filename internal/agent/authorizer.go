@@ -80,6 +80,9 @@ type ShellPlan struct {
 	// deny_paths forbids hidden from it (DeniedPlaces). Unseen says that it may
 	// not run without that, as kode cannot see what it reads.
 	HideDenied, Unseen bool
+	// GitLooks are the git commands of it that may print the content of files which they do
+	// not name. A person or the second model decides when a denied one is among them.
+	GitLooks []GitLook
 	// Unsure says that a person is asked only because kode cannot tell whether a rule is
 	// meant, so that they can say so for all that comes (EvaluateTyped).
 	Unsure bool

@@ -107,8 +107,14 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
+	var looks []GitLook
+	if e.guardsReads() {
+		looks = e.gitLooks(prog, []string{a.worktreeRoot}, 0)
+	}
 	if e.mode == ModeBypass {
-		return e.unasked(prog, nearDeny, a.userHome)
+		plan := e.unasked(prog, nearDeny, a.userHome)
+		plan.GitLooks = looks
+		return plan
 	}
 	leaves, complexControl := splitLeaves(prog)
 	if len(leaves) == 0 {
@@ -123,6 +129,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
 	plan.HideDenied = alone && e.held && len(e.denyPaths) > 0
 	plan.Unseen = plan.HideDenied && e.unseen
+	plan.GitLooks = looks
 	return plan
 }
 

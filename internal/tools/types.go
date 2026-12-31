@@ -379,6 +379,7 @@ type sharedFSState struct {
 
 	pathLocks pathLockTable
 	denied    deniedFiles
+	gitCopies gitCopies
 	hooks     *hookExecutor
 	bg        *backgroundManager
 
