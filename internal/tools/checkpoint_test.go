@@ -912,3 +912,69 @@ func TestCheckpointRewindAfterInterruptedHookKeepsFileRestorable(t *testing.T) {
 		})
 	}
 }
+
+// endsAfter is a context that ends once it was asked so often whether it has.
+type endsAfter struct {
+	context.Context
+	left *int
+}
+
+func (c endsAfter) Err() error {
+	if *c.left--; *c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// What a restore has put back before it was stopped is not the work of somebody else, and the
+// next one goes on with the rest.
+func TestARestoreThatWasStoppedGoesOn(t *testing.T) {
+	t.Parallel()
+	stopped := 0
+	for looks := 1; looks <= 4; looks++ {
+		for _, clearTurns := range []bool{true, false} {
+			stopped += restoreStopped(t, looks, clearTurns)
+		}
+	}
+	if stopped < 4 {
+		t.Errorf("only %d were stopped, so this shows little", stopped)
+	}
+}
+
+// restoreStopped restores three files, stopped after looks at whether to go on, then again,
+// and returns how many of the two did not come to their end.
+func restoreStopped(t *testing.T, looks int, clearTurns bool) (stopped int) {
+	t.Helper()
+	const session = "01950000-0000-7000-8000-000000000001"
+	env, reg, _ := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+	names := []string{"f0.txt", "f1.txt", "f2.txt"}
+	for _, name := range names {
+		writeWorktreeFile(t, env.ws.WorktreeRoot, name, "before\n")
+	}
+	reg.BeginTurn(session, 1)
+	for _, name := range names {
+		execToolOK(t, reg, "read_file", map[string]any{"path": name})
+		execToolOK(t, reg, "edit_file", map[string]any{"path": name, "old_text": "before", "new_text": "after"})
+	}
+	reg.EndTurn()
+	for try, left := range []int{looks, 1000} {
+		plan, err := reg.PlanRestore(session, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range plan.Files {
+			if !f.Restorable {
+				t.Errorf("after %d looks, try %d: %s cannot be put back: %s", looks, try, f.RelPath, f.Reason)
+			}
+		}
+		if _, err := reg.ExecuteRestore(endsAfter{t.Context(), &left}, plan, clearTurns); err != nil {
+			stopped++
+		}
+	}
+	for _, name := range names {
+		if raw, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, name)); err != nil || string(raw) != "before\n" {
+			t.Errorf("after %d looks: %s holds %q, %v", looks, name, raw, err)
+		}
+	}
+	return stopped
+}

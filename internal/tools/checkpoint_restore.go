@@ -436,8 +436,20 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 		return out, nil
 	}
 	st := r.fsState
-	var appliedPaths []string
+	applied, err := st.restoreFiles(ctx, plan, &out)
+	switch {
+	case st.checkpoints == nil:
+	case err == nil && clearTurns:
+		_ = st.checkpoints.DiscardTurnsFrom(plan.SessionID, plan.FromTurn)
+	case len(applied) > 0: // also when it was stopped: the next look at them would take what is here now for the work of others
+		_ = st.checkpoints.clearRestoredPathsFrom(plan.SessionID, plan.FromTurn, applied)
+	}
+	return out, err
+}
 
+// restoreFiles puts the files of plan back and returns the paths of those that are, with an
+// error too.
+func (s *sharedFSState) restoreFiles(ctx context.Context, plan RestorePlan, out *RestoreOutcome) (applied []string, err error) {
 	// A moved file is put back before it is removed from where it went.
 	files := slices.Clone(plan.Files)
 	slices.SortStableFunc(files, func(a, b RestoreFilePlan) int {
@@ -446,7 +458,7 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 	skippedGroups := make(map[string]string)
 	for _, fp := range files {
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return applied, err
 		}
 		if !fp.Restorable {
 			out.Skipped = append(out.Skipped, fp)
@@ -457,8 +469,8 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 			skipReason = movedTogetherReason(first)
 		} else {
 			var err error
-			if skipReason, err = st.applySingleFileRestore(ctx, fp); err != nil {
-				return out, err
+			if skipReason, err = s.applySingleFileRestore(ctx, fp); err != nil {
+				return applied, err
 			}
 		}
 		if skipReason != "" {
@@ -469,25 +481,17 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 			skippedGroups[fp.movedGroup] = fp.RelPath
 			continue
 		}
-		if st.defaultTracker != nil {
-			st.defaultTracker.Forget(fp.trackerKey)
+		if s.defaultTracker != nil {
+			s.defaultTracker.Forget(fp.trackerKey)
 		}
-		appliedPaths = append(appliedPaths, fp.RelPath)
+		applied = append(applied, fp.RelPath)
 		if fp.Action == RestoreActionDelete {
 			out.Deleted = append(out.Deleted, fp.RelPath)
 		} else {
 			out.Restored = append(out.Restored, fp.RelPath)
 		}
 	}
-
-	if st.checkpoints != nil {
-		if clearTurns {
-			_ = st.checkpoints.DiscardTurnsFrom(plan.SessionID, plan.FromTurn)
-		} else if len(appliedPaths) > 0 {
-			_ = st.checkpoints.clearRestoredPathsFrom(plan.SessionID, plan.FromTurn, appliedPaths)
-		}
-	}
-	return out, nil
+	return applied, nil
 }
 
 func removalLast(fp RestoreFilePlan) int {
