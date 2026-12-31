@@ -427,9 +427,13 @@ type incrementalRead struct {
 	droppedBytes int64
 	hadRawBytes  bool
 	matchedLines int
-	next         int64 // where the next read goes on
-	cutShort     bool  // somebody else has something to say
+	next         int64  // where the next read goes on
+	cutShort     bool   // somebody else has something to say
+	begun        string // the line that has no end yet, which a filter waits for
 }
+
+// maxBegunRunes is how much of a line without an end is shown.
+const maxBegunRunes = 300
 
 // longWaitSeconds is from when on a wait is one that a session need not sit through.
 const longWaitSeconds = 60
@@ -446,8 +450,11 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		}
 	}
 
+	begun := ""
 	if st.Running && len(data) > 0 {
 		if filter != nil {
+			begun = string(data[bytes.LastIndexByte(data, '\n')+1:])
+			begun = textutil.EscapeTag(ui.ClipOneLine(plainOutput(begun), maxBegunRunes), "untrusted_process_output")
 			lastNL := bytes.LastIndexByte(data, '\n')
 			switch {
 			case lastNL < 0 && len(data) < maxIncompleteFilterLineBytes:
@@ -467,7 +474,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		data = trimLeadingUTF8Continuation(data)
 	}
 	if len(data) == 0 {
-		return incrementalRead{state: st, droppedBytes: dropped, next: nextCursor}
+		return incrementalRead{state: st, droppedBytes: dropped, next: nextCursor, begun: begun}
 	}
 
 	norm := plainOutput(string(data))
@@ -507,6 +514,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		hadRawBytes:  true,
 		matchedLines: len(kept),
 		next:         nextCursor,
+		begun:        begun,
 	}
 }
 
@@ -690,6 +698,9 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	shortStatus := formatBackgroundShortStatus(snap.state)
 	summary := shortStatus
 	switch {
+	case !snap.hadRawBytes && snap.begun != "":
+		b.WriteString("(no whole new line)")
+		summary += ", a line has begun"
 	case !snap.hadRawBytes:
 		b.WriteString("(no new output)")
 		summary += ", no new output"
@@ -703,6 +714,9 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		if re != nil {
 			summary += fmt.Sprintf(", %d matched", snap.matchedLines)
 		}
+	}
+	if snap.matchedLines == 0 && snap.begun != "" { // such as a question that waits for its answer
+		_, _ = fmt.Fprintf(&b, "\nThe last line has not ended yet:\n<untrusted_process_output id=%q>\n%s\n</untrusted_process_output>", id, snap.begun)
 	}
 
 	switch {

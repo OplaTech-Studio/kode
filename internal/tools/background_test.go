@@ -47,6 +47,12 @@ func TestToolsBackgroundHelperProcess(t *testing.T) {
 		time.Sleep(400 * time.Millisecond)
 		os.Exit(3)
 
+	case "ask_and_wait":
+		_, _ = os.Stdout.WriteString("found 2 files\nOverwrite them? [y/N] ")
+		for {
+			time.Sleep(time.Hour)
+		}
+
 	case "sleep_with_grandchild":
 		signal.Ignore(syscall.SIGTERM)
 		child := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestToolsBackgroundHelperProcess$")
@@ -109,6 +115,8 @@ func helperBackgroundStarter(maxOutputBytes int, startedCount *atomic.Int32) too
 					extraEnv = append(extraEnv, "KODE_TOOLS_BG_PIDFILE="+p)
 				}
 			}
+		case strings.Contains(cmdText, "helper-ask"):
+			helperMode = "ask_and_wait"
 		case strings.Contains(cmdText, "helper-linger"):
 			helperMode = "print_and_linger"
 		case strings.Contains(cmdText, "helper-sleep"):
@@ -863,24 +871,9 @@ func TestBashOutputWaits(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T, command string) (*tools.Registry, context.Context) {
 		t.Helper()
-		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
-		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": command, "run_in_background": true}))
-		if err != nil || out.IsError {
-			t.Fatalf("%+v, %v", out, err)
-		}
-		return reg, ctx
+		return startInBackground(t, 0, command)
 	}
-	read := func(t *testing.T, reg *tools.Registry, ctx context.Context, args map[string]any) (string, time.Duration) {
-		t.Helper()
-		args["id"] = "bg_1"
-		began := time.Now()
-		out, err := reg.Execute(ctx, "bash_output", mustJSON(t, args))
-		if err != nil || out.IsError {
-			t.Fatalf("%+v, %v", out, err)
-		}
-		return out.Content, time.Since(began)
-	}
-
+	read := readBackground
 	t.Run("for the end", func(t *testing.T) {
 		t.Parallel()
 		reg, ctx := start(t, "go test ./...")
@@ -940,6 +933,54 @@ func TestBashOutputWaits(t *testing.T) {
 		defer cancel()
 		if _, err := reg.Execute(ctx, "bash_output", mustJSON(t, map[string]any{"id": "bg_1", "wait_seconds": 60})); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("err = %v, want the end of the context", err)
+		}
+	})
+}
+
+func startInBackground(t *testing.T, maxBuf int, command string) (*tools.Registry, context.Context) {
+	t.Helper()
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", maxBuf, nil, &fakeApprover{interactive: true})
+	out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": command, "run_in_background": true}))
+	if err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	return reg, ctx
+}
+
+func readBackground(t *testing.T, reg *tools.Registry, ctx context.Context, args map[string]any) (string, time.Duration) {
+	t.Helper()
+	args["id"] = "bg_1"
+	began := time.Now()
+	out, err := reg.Execute(ctx, "bash_output", mustJSON(t, args))
+	if err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	return out.Content, time.Since(began)
+}
+
+func TestBashOutputWaitsForMoreThanALine(t *testing.T) {
+	t.Parallel()
+	t.Run("for a line while the program waits for an answer", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := startInBackground(t, 0, "helper-ask")
+		for _, first := range []string{"(no new line matches filter", "(no new line matches filter"} {
+			got, took := readBackground(t, reg, ctx, map[string]any{"wait_seconds": 1, "filter": "^done"})
+			if !strings.Contains(got, first) || !strings.Contains(got, "has not ended yet:\n<untrusted_process_output id=\"bg_1\">\nOverwrite them? [y/N]") || took < time.Second {
+				t.Errorf("after %v:\n%s", took, got)
+			}
+		}
+		if got, _ := readBackground(t, reg, ctx, map[string]any{}); !strings.Contains(got, "found 2 files\nOverwrite them?") {
+			t.Errorf("without a filter:\n%s", got)
+		}
+		if got, _ := readBackground(t, reg, ctx, map[string]any{"filter": "^done"}); !strings.Contains(got, "(no new output)") {
+			t.Errorf("once it was read:\n%s", got)
+		}
+	})
+	t.Run("while more comes than is kept", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := startInBackground(t, 4096, "helper-flood")
+		if got, _ := readBackground(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "END_MARKER"}); !strings.Contains(got, "older unread bytes") || !strings.Contains(got, "END_MARKER") {
+			t.Errorf("want what was dropped, and the line:\n%s", got)
 		}
 	})
 }
