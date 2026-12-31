@@ -50,7 +50,8 @@ func (e WrongCodeError) Error() string {
 type Device struct {
 	ID      string    `json:"id"`
 	Name    string    `json:"name"`
-	Hash    string    `json:"hash"` // of its secret, which only the device has
+	Hash    string    `json:"hash"` // of its cookie, which only the device has
+	Page    string    `json:"page"` // hash of what its page keeps
 	Created time.Time `json:"created"`
 	Seen    time.Time `json:"seen"`
 	// Push is where the device takes notifications, nil when it wants none.
@@ -113,45 +114,54 @@ func (d *Door) CodeOpen() bool {
 	return readState(d.codePath(), &open) == nil && d.now().Before(open.Expires)
 }
 
+// Proof is what a device shows with each request.
+type Proof struct {
+	Cookie string
+	// Page is kept by the page itself. A browser sends a cookie to every port of a computer,
+	// also to a program there that would like to answer for the user. What a page keeps
+	// stays with its port.
+	Page string
+}
+
 // SignIn takes the code from a new device and returns what it is known by from then on.
-func (d *Door) SignIn(code, name string) (secret string, dev Device, err error) {
+func (d *Door) SignIn(code, name string) (proof Proof, dev Device, err error) {
 	unlock, err := config.LockFile(d.codePath())
 	if err != nil {
-		return "", dev, err
+		return proof, dev, err
 	}
 	defer unlock()
 	var open openCode
 	switch err := readState(d.codePath(), &open); {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", dev, ErrCodeEnded
+		return proof, dev, ErrCodeEnded
 	case err != nil:
-		return "", dev, err
+		return proof, dev, err
 	case !d.now().Before(open.Expires) || open.Tries < 1:
 		_ = os.Remove(d.codePath())
-		return "", dev, ErrCodeEnded
+		return proof, dev, ErrCodeEnded
 	}
 	if !sameText(hashOf(open.Salt+plainCode(code)), open.Hash) {
 		// Written before it is answered: many that try at once share the tries.
 		if open.Tries--; open.Tries < 1 {
-			return "", dev, errors.Join(ErrCodeEnded, os.Remove(d.codePath()))
+			return proof, dev, errors.Join(ErrCodeEnded, os.Remove(d.codePath()))
 		}
 		if err := writeState(d.codePath(), open); err != nil {
-			return "", dev, err
+			return proof, dev, err
 		}
-		return "", dev, WrongCodeError{Left: open.Tries}
+		return proof, dev, WrongCodeError{Left: open.Tries}
 	}
 	if err := os.Remove(d.codePath()); err != nil { // it works once, or not at all
-		return "", dev, err
+		return proof, dev, err
 	}
-	key := randomText()
-	dev = Device{ID: randomText()[:12], Name: deviceName(name), Hash: hashOf(key), Created: d.now(), Seen: d.now()}
+	key, page := randomText(), randomText()
+	dev = Device{ID: randomText()[:12], Name: deviceName(name), Hash: hashOf(key), Page: hashOf(page), Created: d.now(), Seen: d.now()}
 	err = d.change(func(all []Device) ([]Device, error) {
 		if len(all) >= maxDevices {
 			return nil, fmt.Errorf("%d devices are signed in already: sign one out first", len(all))
 		}
 		return append(all, dev), nil
 	})
-	return dev.ID + "." + key, dev, err
+	return Proof{Cookie: dev.ID + "." + key, Page: page}, dev, err
 }
 
 // plainCode is code as it was made, however it was typed.
@@ -171,16 +181,18 @@ func deviceName(name string) string {
 	return "a device"
 }
 
-// Known returns the device that secret belongs to.
-func (d *Door) Known(secret string) (Device, bool) {
-	id, key, ok := strings.Cut(secret, ".")
+// Known returns the device that proof belongs to. With secure its cookie is enough: the browser
+// sends that one over HTTPS alone, and Safari throws away what a page keeps after a week
+// without a visit, which would lock out somebody who is far from the computer.
+func (d *Door) Known(proof Proof, secure bool) (Device, bool) {
+	id, key, ok := strings.Cut(proof.Cookie, ".")
 	all, err := d.Devices()
 	if err != nil || !ok {
 		return Device{}, false
 	}
-	hash := hashOf(key)
+	hash, page := hashOf(key), hashOf(proof.Page)
 	for _, dev := range all {
-		if dev.ID == id && sameText(hash, dev.Hash) {
+		if dev.ID == id && sameText(hash, dev.Hash) && (secure || sameText(page, dev.Page)) {
 			if d.now().Sub(dev.Seen) >= seenEvery {
 				d.noteUse(id)
 			}

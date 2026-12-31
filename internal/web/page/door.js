@@ -1,5 +1,5 @@
 import { $, axolotl, el } from './ui.js'
-import { ask } from './api.js'
+import { ask, keep } from './api.js'
 
 const letters = /[^A-HJKMNP-Z2-9]/g
 
@@ -44,7 +44,8 @@ export function openDoor({ machine, code, ended, then }) {
       enter.disabled = true
       say('')
       try {
-        await ask('sign-in', { code: given, name: name.value }, { quietly: true })
+        const { keep: secret } = await ask('sign-in', { code: given, name: name.value }, { quietly: true })
+        keep(secret)
         door.hidden = true
         door.replaceChildren()
         then()

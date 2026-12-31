@@ -359,11 +359,16 @@ func (s *Server) setCookie(w http.ResponseWriter, here origin, secret string, li
 func (s *Server) here(r *http.Request) origin { return s.origins[strings.ToLower(r.Host)] }
 
 func (s *Server) device(r *http.Request) (Device, bool) {
-	c, err := r.Cookie(cookieName(s.here(r)))
+	here := s.here(r)
+	c, err := r.Cookie(cookieName(here))
 	if err != nil {
 		return Device{}, false
 	}
-	return s.opts.Door.Known(c.Value)
+	page := r.Header.Get("Kode-Page")
+	if page == "" {
+		page = r.URL.Query().Get("kept") // the request for the events can have no header of its own
+	}
+	return s.opts.Door.Known(Proof{Cookie: c.Value, Page: page}, here.secure())
 }
 
 // known lets only devices in that have signed in.
@@ -399,7 +404,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &in) {
 		return
 	}
-	secret, dev, err := s.opts.Door.SignIn(in.Code, in.Name)
+	proof, dev, err := s.opts.Door.SignIn(in.Code, in.Name)
 	if wrong, ok := errors.AsType[WrongCodeError](err); ok {
 		answer(w, http.StatusForbidden, problem{Code: "wrong", Text: "That is not the code.", Left: wrong.Left})
 		return
@@ -412,10 +417,10 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		s.failed(w, "sign in", err)
 		return
 	}
-	s.setCookie(w, s.here(r), secret, cookieLife)
+	s.setCookie(w, s.here(r), proof.Cookie, cookieLife)
 	s.opts.Log(fmt.Sprintf("%s signed in", dev.Name))
 	s.tell(func(st *stream) bool { return st.device != dev.ID }, "device", map[string]string{"name": dev.Name})
-	answer(w, http.StatusOK, map[string]string{"name": dev.Name})
+	answer(w, http.StatusOK, map[string]string{"name": dev.Name, "keep": proof.Page})
 }
 
 // deviceRow is a device as the page shows it, without its hash.

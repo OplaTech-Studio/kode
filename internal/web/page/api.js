@@ -13,11 +13,17 @@ export class Problem extends Error {
 let signedOut = () => {}
 export const onSignedOut = f => { signedOut = f }
 
-export async function ask(path, body, { quietly = false, time = 30000 } = {}) {
-  const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+// What kode gave this page to keep when it signed in. The cookie goes to every port of the
+// computer, and this only to kode.
+export const kept = () => localStorage.getItem('kept') || ''
+export const keep = text => localStorage.setItem('kept', text)
+
+export async function ask(path, body, { quietly = false, time = 30000, last = false } = {}) {
+  const headers = { 'Kode-Page': kept() }
+  const options = body === undefined ? { headers } : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
   let answer, said
   try {
-    answer = await fetch('/api/' + path, { ...options, signal: AbortSignal.timeout(time) })
+    answer = await fetch('/api/' + path, { ...options, keepalive: last, signal: AbortSignal.timeout(time) })
     said = await answer.json()
   } catch {
     throw new Problem('lost', 'kode does not answer. Is the computer awake, and kode web still running?')

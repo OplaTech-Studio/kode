@@ -1,5 +1,5 @@
 import { $, axolotl, draw, el, icon, wide } from './ui.js'
-import { ask, onSignedOut } from './api.js'
+import { ask, kept, onSignedOut } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
@@ -32,7 +32,7 @@ function listen() {
   events?.close()
   clearTimeout(silent)
   silent = setTimeout(() => lost(true), 5000)
-  const about = new URLSearchParams({ page, front: document.hidden ? '' : '1' })
+  const about = new URLSearchParams({ page, kept: kept(), front: document.hidden ? '' : '1' })
   if (open) {
     about.set('session', open)
     about.set('after', talkOf(open).place)
@@ -138,7 +138,7 @@ wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
 document.addEventListener('visibilitychange', () => {
   if (!inside) return
-  if (document.hidden) fetch('/api/front', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page, front: false }) }).catch(() => {})
+  if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
   else listen()
 })
 addEventListener('online', () => { if (inside) listen() })

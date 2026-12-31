@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -71,22 +72,32 @@ func header(name, value string) func(*http.Request) {
 	}
 }
 
-// signIn returns the cookie of a new device.
-func (r *rig) signIn(t *testing.T, host, name string) *http.Cookie {
+// visitor is a device that has signed in: its cookie, and what its page keeps.
+type visitor struct {
+	*http.Cookie
+	kept string
+}
+
+// signIn returns a new device.
+func (r *rig) signIn(t *testing.T, host, name string) visitor {
 	t.Helper()
 	code, err := r.door.NewCode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := r.call("POST", host, "/api/sign-in", `{"code":"`+code+`","name":"`+name+`"}`)
-	if w.Code != http.StatusOK || len(w.Result().Cookies()) != 1 {
+	var says struct{ Keep string }
+	if err := json.Unmarshal(w.Body.Bytes(), &says); err != nil || w.Code != http.StatusOK || len(w.Result().Cookies()) != 1 {
 		t.Fatalf("sign in: %d %s", w.Code, w.Body)
 	}
-	return w.Result().Cookies()[0]
+	return visitor{Cookie: w.Result().Cookies()[0], kept: says.Keep}
 }
 
-func with(c *http.Cookie) func(*http.Request) {
-	return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value}) }
+func with(v visitor) func(*http.Request) {
+	return func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: v.Name, Value: v.Value})
+		r.Header.Set("Kode-Page", v.kept)
+	}
 }
 
 func TestStrangersAreRefused(t *testing.T) {
@@ -238,6 +249,35 @@ func TestTriesAtTheSameMomentAreCounted(t *testing.T) {
 	}
 }
 
+// A browser sends the cookie to every port of the computer, so another program there has it.
+func TestTheCookieAloneOpensNothingOverHTTP(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	home, other, away := r.signIn(t, local, "Mac"), r.signIn(t, local, "iPad"), r.signIn(t, public, "iPhone")
+	for name, c := range map[string]struct {
+		host, path string
+		from       visitor
+		want       int
+	}{
+		"the page":                    {local, "/api/devices", home, 200},
+		"the cookie alone":            {local, "/api/devices", visitor{home.Cookie, ""}, 401},
+		"what another page keeps":     {local, "/api/devices", visitor{home.Cookie, other.kept}, 401},
+		"the events":                  {local, "/api/events", visitor{home.Cookie, ""}, 401},
+		"over HTTPS, a week later":    {public, "/api/devices", visitor{away.Cookie, ""}, 200},
+		"the cookie of HTTPS on HTTP": {local, "/api/devices", visitor{&http.Cookie{Name: "kode", Value: away.Value}, ""}, 401},
+	} {
+		if w := r.call("GET", c.host, c.path, "", with(c.from)); w.Code != c.want {
+			t.Errorf("%s: %d, want %d", name, w.Code, c.want)
+		}
+	}
+	if w := r.call("GET", local, "/api/door", "", with(visitor{home.Cookie, ""})); !strings.Contains(w.Body.String(), `"signedIn":false,"device":""`) {
+		t.Errorf("the door says %s", w.Body)
+	}
+	if raw, err := os.ReadFile(filepath.Join(r.home, "web", "devices.json")); err != nil || strings.Contains(string(raw), home.kept) {
+		t.Errorf("the disk has what the page keeps: %v", err)
+	}
+}
+
 func TestTheCookieIsForThisSiteAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -283,13 +323,13 @@ func (r *rig) serve(t *testing.T) string {
 }
 
 // open connects c to the events and returns their lines.
-func open(t *testing.T, address string, c *http.Cookie) *bufio.Reader {
+func open(t *testing.T, address string, v visitor) *bufio.Reader {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/api/events", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/api/events?kept="+v.kept, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(c)
+	req.AddCookie(v.Cookie)
 	res, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)

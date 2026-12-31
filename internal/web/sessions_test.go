@@ -144,7 +144,7 @@ func (p *pageCopy) hear(t *testing.T, kind, id, data string) {
 
 // listen hears events until enough says so. With most the connection breaks after so many lines,
 // or once nothing more comes.
-func (p *pageCopy) listen(t *testing.T, address string, c *http.Cookie, most int, enough func() bool) {
+func (p *pageCopy) listen(t *testing.T, address string, v visitor, most int, enough func() bool) {
 	t.Helper()
 	patience := 20 * time.Second
 	if most > 0 {
@@ -156,7 +156,8 @@ func (p *pageCopy) listen(t *testing.T, address string, c *http.Cookie, most int
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(c)
+	req.AddCookie(v.Cookie)
+	req.Header.Set("Kode-Page", v.kept)
 	req.Header.Set("Last-Event-ID", p.id)
 	res, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil && most > 0 {
@@ -308,7 +309,6 @@ func TestAMessageArrivesOnce(t *testing.T) {
 	}
 }
 
-// A conversation of thousands of steps comes in pieces, and quickly.
 // A second tap finds the answer given, and another device is told that it came too late.
 func TestAnAnswerCountsOnce(t *testing.T) {
 	t.Parallel()
@@ -317,7 +317,7 @@ func TestAnAnswerCountsOnce(t *testing.T) {
 	first, second := r.signIn(t, local, "phone"), r.signIn(t, local, "tablet")
 	body := `{"session":"a","question":"q1","digest":"d","option":1,"note":"later"}`
 	for i, tc := range []struct {
-		from *http.Cookie
+		from visitor
 		body string
 		want int
 	}{{first, body, 200}, {first, body, 200}, {second, body, 409}, {second, strings.Replace(body, "q1", "", 1), 409}, {second, `{"session":"a","option":"1"}`, 400}} {
