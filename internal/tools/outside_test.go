@@ -142,10 +142,13 @@ func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	shims, shell := filepath.Join(t.TempDir(), "shims"), procgroup.DefaultShell().Name
-	if err := os.MkdirAll(shims, 0o700); err != nil {
-		t.Fatal(err)
+	scratch := filepath.Join(env.ws.SandboxTmpDir, "bin")
+	for _, dir := range []string{shims, scratch} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, p := range []string{filepath.Join(own, "kubectl"), filepath.Join(own, shell), filepath.Join(clean, "kubectl"), filepath.Join(shims, "kubectl")} {
+	for _, p := range []string{filepath.Join(own, "kubectl"), filepath.Join(own, shell), filepath.Join(clean, "kubectl"), filepath.Join(shims, "kubectl"), filepath.Join(scratch, "kubectl")} {
 		if err := os.WriteFile(p, nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -159,9 +162,11 @@ func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
 	}
 	r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
 	get := map[string]any{"command": "kubectl get pods", "outside": true}
-	t.Setenv("PATH", linkedDir+string(filepath.ListSeparator)+clean)
-	if _, ran, _ := r.run(t, get); !ran || len(r.asked) != 0 || sandbox.EnvValue(r.specs[0].Env, "PATH") != clean {
-		t.Errorf("with a link to the agent's directory first: ran %v, asked %+v", ran, r.asked)
+	for i, first := range []string{linkedDir, scratch} {
+		t.Setenv("PATH", first+string(filepath.ListSeparator)+clean)
+		if _, ran, _ := r.run(t, get); !ran || len(r.asked) != 0 || sandbox.EnvValue(r.specs[i].Env, "PATH") != clean {
+			t.Errorf("with %s first, where the agent writes: ran %v, asked %+v", first, ran, r.asked)
+		}
 	}
 	if got := r.specs[0].Path; got != filepath.Join("/bin", shell) {
 		t.Errorf("the shell is %s", got)

@@ -199,7 +199,7 @@ func (s *sharedFSState) agentWrites(p string) bool {
 	if real, err := filepath.EvalSymlinks(p); err == nil {
 		p = real
 	}
-	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectRoot, s.ws.ProjectStateDir}, s.ws.AddedDirs...)
+	own := append([]string{s.ws.WorktreeRoot, s.ws.ProjectRoot, s.ws.ProjectStateDir, s.ws.SandboxTmpDir}, s.ws.AddedDirs...)
 	return slices.ContainsFunc(own, func(dir string) bool { return holds(dir, p) })
 }
 
