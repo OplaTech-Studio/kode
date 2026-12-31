@@ -23,9 +23,16 @@ func (s *editSession) redrawLocked(showMenu bool) {
 		return
 	}
 	cols, termRows, _ := s.editor.tty.Size()
-	if cols < 20 {
-		cols = defaultTermWidth
+	if rows := narrowRows(cols); rows != nil && !s.done && s.editor.screen == nil {
+		var frame bytes.Buffer
+		s.moveToTopLocked(&frame, cols)
+		frame.WriteString("\r\x1b[J")
+		prefix := frame.Len()
+		frame.WriteString(strings.Join(rows, "\r\n"))
+		s.finishFrameLocked(&frame, prefix, len(rows)-1, 0, cellPos{row: len(rows) - 1})
+		return
 	}
+	cols = drawnCols(cols)
 	// Everything is drawn within cols-1, so no row ends in the last column
 	// and makes the terminal wrap on its own.
 	width := cols - 1

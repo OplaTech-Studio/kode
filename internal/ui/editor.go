@@ -1397,14 +1397,10 @@ func (s *editSession) emitLocked(frame []byte, prefix, rows, boxTop int) {
 	writeLive(out, frame, rows)
 }
 
-// cols is the terminal width, or the default when it is unknown or too narrow
-// to draw in.
+// cols is the width that is drawn in.
 func (s *editSession) cols() int {
 	cols, _, _ := s.editor.tty.Size()
-	if cols < 20 {
-		return defaultTermWidth
-	}
-	return cols
+	return drawnCols(cols)
 }
 
 // moveToTopLocked moves the cursor up to the first row of the last redraw.

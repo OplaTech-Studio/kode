@@ -119,9 +119,7 @@ func PinnedDebugRows(st DebugPauseState, styles Styles, cols, maxRows int) []str
 	if !st.Paused || maxRows < 2 {
 		return nil
 	}
-	if cols < 20 {
-		cols = defaultTermWidth
-	}
+	cols = drawnCols(cols)
 	width := cols - 1
 	headLabel := debugHeaderLabel(st)
 	headText := fitHint(max(6, width-4), "/debug stop", headLabel, "/debug stop")

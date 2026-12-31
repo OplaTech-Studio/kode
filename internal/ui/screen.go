@@ -832,9 +832,7 @@ func (s *Screen) keepMargin(on bool) {
 // may ask without the lock.
 func (s *Screen) size() (int, int) {
 	cols, rows, _ := s.tty.Size()
-	if cols < 20 {
-		cols = defaultTermWidth
-	}
+	cols = drawnCols(cols)
 	return cols, max(2, rows)
 }
 
@@ -1143,6 +1141,11 @@ func (s *Screen) renderLocked() {
 		return
 	}
 	s.syncSizeLocked()
+	if cols, _, _ := s.tty.Size(); narrowRows(cols) != nil {
+		_, _ = io.WriteString(s.out, syncStart+hideCursor+"\x1b[2J\x1b[H"+strings.Join(narrowRows(cols), "\r\n")+syncEnd)
+		s.prev = nil // all of it is drawn anew once there is room
+		return
+	}
 	s.resetPrevLocked()
 	if s.overlayOn {
 		s.renderOverlayLocked()

@@ -181,9 +181,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 	_ = e.discardTypeaheadLocked() // the user opens a list, and every key that comes once it is there is for it
 	for shown := false; ; shown = true {
 		cols, rows, _ := e.tty.Size()
-		if cols < 20 {
-			cols = defaultTermWidth
-		}
+		cols = drawnCols(cols)
 		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows-e.pageRows(cols, rows)), cols, rows), cols)
 		if !shown {
 			e.screen.paintNow()

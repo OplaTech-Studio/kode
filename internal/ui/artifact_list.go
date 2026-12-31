@@ -366,9 +366,7 @@ func (r *artifactListRun) turn() (artifactListEnd, bool) {
 // the dialog as shown, which drops the keys typed before it appeared.
 func (r *artifactListRun) draw() {
 	cols, rows, _ := r.e.tty.Size()
-	if cols < 20 {
-		cols = defaultTermWidth
-	}
+	cols = drawnCols(cols)
 	r.f.draw(r.l.lines(cols, rows), cols)
 	if !r.shown {
 		r.e.dialogShownLocked()
