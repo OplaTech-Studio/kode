@@ -92,6 +92,7 @@ func (e RefusedError) Error() string { return e.Why }
 
 const (
 	listEvery       = 700 * time.Millisecond // how soon a change that another process made shows
+	listRarely      = 7                      // looks for one, while no page is open and a phone waits for news
 	maxMessageBytes = 24 << 20               // with the pictures in it, as text
 	maxText         = 200 << 10
 	maxPictures     = 8
@@ -103,14 +104,17 @@ const (
 func (s *Server) watchList(ctx context.Context) {
 	tick := time.NewTicker(listEvery)
 	defer tick.Stop()
-	for {
+	for n := 0; ; n++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		if s.wanted() {
+		switch open, phone := s.wanted(); {
+		case open || phone && n%listRarely == 0:
 			s.lookAtList(ctx)
+		case !phone:
+			s.alerts = alerts{} // what happens meanwhile is no news later
 		}
 	}
 }

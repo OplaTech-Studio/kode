@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,15 +101,16 @@ func (s *Server) notify(ctx context.Context, all []alert) {
 		s.opts.Log("read the devices: " + err.Error())
 		return
 	}
+	devices = slices.DeleteFunc(devices, func(d Device) bool { return d.Push == nil || s.inFront(d.ID) })
+	if len(devices) == 0 {
+		return
+	}
 	key, err := s.opts.Door.pushKey()
 	if err != nil {
 		s.opts.Log("read the key for notifications: " + err.Error())
 		return
 	}
 	for _, dev := range devices {
-		if dev.Push == nil || s.inFront(dev.ID) {
-			continue
-		}
 		go func() {
 			defer crash.Recover()
 			for _, one := range all {
@@ -149,24 +151,13 @@ func (s *Server) inFront(device string) bool {
 	return false
 }
 
-// wanted reports whether anybody hears of what the list says: a page or a phone.
-func (s *Server) wanted() bool {
+// wanted reports who hears of what the list says: a page that is open, or a phone.
+func (s *Server) wanted() (open, phone bool) {
 	s.mu.Lock()
-	open := len(s.streams) > 0
+	open = len(s.streams) > 0
 	s.mu.Unlock()
-	if open {
-		return true
-	}
 	devices, err := s.opts.Door.Devices()
-	if err != nil {
-		return false
-	}
-	for _, dev := range devices {
-		if dev.Push != nil {
-			return true
-		}
-	}
-	return false
+	return open, err == nil && slices.ContainsFunc(devices, func(d Device) bool { return d.Push != nil })
 }
 
 // front takes from a page whether it is the one that the user sees.

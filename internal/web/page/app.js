@@ -140,7 +140,7 @@ wide.addEventListener('change', route)
 document.addEventListener('visibilitychange', () => {
   if (!inside) return
   if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
-  else listen()
+  listen() // a phone may not come to it any more, so the line above says it too
 })
 addEventListener('online', () => { if (inside) listen() })
 // On a phone the keyboard covers the page: the height follows what is left.

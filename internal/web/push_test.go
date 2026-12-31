@@ -129,13 +129,12 @@ func TestAPhoneIsToldOnce(t *testing.T) {
 	service.status.Store(http.StatusGone) // the browser has thrown its subscription away
 	r.notify(t.Context(), []alert{{Session: "b", Title: "Second"}})
 	<-service.got
-	for deadline := time.Now().Add(5 * time.Second); r.wanted() && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		r.mu.Lock()
-		delete(r.streams, st)
-		r.mu.Unlock()
+	waits := true
+	for deadline := time.Now().Add(5 * time.Second); waits && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		_, waits = r.wanted()
 	}
-	if r.wanted() || len(service.got) != 0 {
-		t.Errorf("wanted after the end of the subscription: %v, %d messages more", r.wanted(), len(service.got))
+	if waits || len(service.got) != 0 {
+		t.Errorf("wanted after the end of the subscription: %v, %d messages more", waits, len(service.got))
 	}
 }
 
