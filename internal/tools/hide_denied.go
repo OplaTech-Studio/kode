@@ -17,10 +17,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
-// deniedFiles keeps what Authorizer.DeniedPlaces found for an agent.
+// deniedFiles keeps what Authorizer.DeniedPlaces found for the hooks of the project, which
+// may run after every edit. A command of the model gets a list of its own each time: the one
+// before it may have made or moved such a file, and a list of before would show it.
 type deniedFiles struct {
 	mu     sync.Mutex
-	auth   *agent.Authorizer
 	places []string
 	err    error
 	until  time.Time
@@ -34,7 +35,7 @@ func (d *deniedFiles) find(ctx context.Context, auth *agent.Authorizer) ([]strin
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	start := time.Now()
-	if d.auth == auth && start.Before(d.until) {
+	if start.Before(d.until) {
 		return d.places, d.err
 	}
 	places, err := auth.DeniedPlaces(ctx)
@@ -42,7 +43,7 @@ func (d *deniedFiles) find(ctx context.Context, auth *agent.Authorizer) ([]strin
 		return nil, ctx.Err()
 	}
 	end := time.Now()
-	d.auth, d.places, d.err, d.until = auth, places, err, end.Add(lookingShare*end.Sub(start))
+	d.places, d.err, d.until = places, err, end.Add(lookingShare*end.Sub(start))
 	return places, err
 }
 
@@ -63,7 +64,7 @@ func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command str
 	if !plan.HideDenied || !t.state.contained(ac.Authorizer) {
 		return nil, false, nil
 	}
-	places, err := t.state.denied.find(ctx, ac.Authorizer)
+	places, err := ac.Authorizer.DeniedPlaces(ctx)
 	switch {
 	case ctx.Err() != nil:
 		return nil, false, ctx.Err()

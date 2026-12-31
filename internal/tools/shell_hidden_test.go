@@ -99,6 +99,20 @@ func TestDeniedFilesAreHiddenFromCommands(t *testing.T) {
 	}
 }
 
+// A command does not see a forbidden file that the one just before it has made.
+func TestAForbiddenFileIsHiddenAsSoonAsItIsThere(t *testing.T) {
+	t.Parallel()
+	h := newHiding(t, "*.pem")
+	for i := range 20 {
+		h.run("python3 make.py")
+		name := fmt.Sprintf("new%d.pem", i)
+		writeWorktreeFile(t, h.root, name, "x")
+		if _, hid, _ := h.run("python3 x.py"); !slices.Contains(hid, name) {
+			t.Fatalf("%s is there and not hidden: %q", name, hid)
+		}
+	}
+}
+
 // The model hears of the files that a command wanted, and of no others.
 func TestTheModelHearsWhichFileWasHidden(t *testing.T) {
 	t.Parallel()
