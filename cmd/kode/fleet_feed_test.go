@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -33,10 +34,13 @@ func TestAConversationAsEntries(t *testing.T) {
 		{Role: llm.RoleTool, ToolCallID: "3", Content: "ok"},
 		{Role: llm.RoleUser, Content: ui.StopFeedbackHeader + "go on"},
 		{Role: llm.RoleAssistant, Content: "**Done.**"},
+		{Role: llm.RoleUser, Content: "more"},
+		{Role: llm.RoleAssistant, Content: "I beg\n\n" + agent.InterruptedNote},
 	}, nil, label)
 	want := []fleet.Entry{
 		{Kind: "note", Text: "What came before was summarized."}, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
 		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
+		{Kind: "me", Text: "more"}, {Kind: "text", Text: "I beg"}, stoppedHere,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("entries:\n%+v\nwant\n%+v", got, want)

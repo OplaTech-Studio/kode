@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/web"
+)
+
+// webOf is what kode web knows of the sessions of the rig.
+func (r *fleetRig) webOf() *webSessions {
+	r.t.Helper()
+	w, err := newWebSessions(r.home, func(line string) { r.t.Log(line) })
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	w.launch = r.launch
+	r.t.Cleanup(w.Close)
+	return w
+}
+
+func (r *fleetRig) webRow(w *webSessions, id string) web.Row {
+	r.t.Helper()
+	rows, err := w.List(r.t.Context())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	i := slices.IndexFunc(rows, func(row web.Row) bool { return row.ID == id })
+	if i < 0 {
+		r.t.Fatalf("no session %s in %+v", id, rows)
+	}
+	return rows[i]
+}
+
+// follow shows a session as a page does.
+func (r *fleetRig) follow(w *webSessions, id string) *screen {
+	s := &screen{t: r.t, feed: fleet.NewFeed()}
+	ctx, end := context.WithCancel(r.t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Follow(ctx, id, s.feed)
+	}()
+	r.t.Cleanup(func() { end(); <-done })
+	return s
+}
+
+func answered(text string) func([]fleet.Entry, sessionStatus) bool {
+	return func(all []fleet.Entry, now sessionStatus) bool {
+		return !now.InTurn && len(all) > 0 && all[len(all)-1] == fleet.Entry{Kind: fleet.EntryText, Text: "Did: " + text}
+	}
+}
+
+// A session begins on the page, goes on there, ends, and goes on again in another process, and
+// the page shows it all the time.
+func TestTheWebStartsAndFollowsASession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	if _, err := w.Start(t.Context(), r.repo, web.Message{Text: "begin"}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a folder where kode never was: %v", err)
+	}
+	first := r.start("make it known")
+	r.waitState(first, fleet.Completed)
+	folders, err := w.Folders(t.Context())
+	if err != nil || len(folders) != 1 || folders[0] != (web.Folder{Path: r.repo, Name: "notes"}) {
+		t.Fatalf("folders: %+v, %v", folders, err)
+	}
+	for _, mode := range []string{"bypassPermissions", "everything"} {
+		if _, err := w.Start(t.Context(), r.repo, web.Message{Text: "begin", Mode: mode}); !errors.As(err, new(web.RefusedError)) {
+			t.Errorf("mode %s: %v", mode, err)
+		}
+	}
+	id, err := w.Start(t.Context(), r.repo, web.Message{Text: "write a poem", Mode: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.follow(w, id)
+	s.wait("answer", answered("write a poem"))
+	if row := r.webRow(w, id); row.State != web.RowDone || row.Place != "notes" || row.Mode != "plan" || row.Only != "" || row.When == 0 || row.Now != "Did: write a poem" {
+		t.Errorf("the row: %+v", row)
+	}
+	if now, err := w.Send(t.Context(), id, web.Message{Text: "another one", Mode: "acceptEdits"}); err != nil || now != id {
+		t.Fatalf("sent to %q, %v", now, err)
+	}
+	s.wait("second answer", func(all []fleet.Entry, now sessionStatus) bool {
+		return answered("another one")(all, now) && now.Mode == "acceptEdits"
+	})
+	if err := w.End(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("end", func(all []fleet.Entry, now sessionStatus) bool { return now.State == fleet.Stopped && len(all) == 4 })
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "and a third"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("third answer", func(all []fleet.Entry, now sessionStatus) bool {
+		return answered("and a third")(all, now) && len(all) == 6 && now.Mode == "acceptEdits"
+	})
+	if err := w.Rename(t.Context(), id, "poems"); err != nil || r.webRow(w, id).Title != "poems" {
+		t.Errorf("renamed: %v, %+v", err, r.webRow(w, id))
+	}
+	for what, err := range map[string]error{"stop": w.Stop(t.Context(), "zz"), "end": w.End(t.Context(), "zz")} {
+		if !errors.Is(err, fleet.ErrNotFound) {
+			t.Errorf("%s a session that is not there: %v", what, err)
+		}
+	}
+	if _, err := w.Send(t.Context(), id, web.Message{Images: [][]byte{[]byte("no picture")}}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a picture that is none: %v", err)
+	}
+}
+
+// A conversation of a terminal is there to read while it is open, and goes on here once it is not.
+func TestTheWebShowsAConversationOfATerminal(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	term := r.open()
+	term.send("remember 7\r")
+	waitForOutput(t, term.out, "Did: remember 7")
+	w := r.webOf()
+	var row web.Row
+	for deadline := time.Now().Add(20 * time.Second); row.Only == ""; time.Sleep(20 * time.Millisecond) {
+		rows, err := w.List(t.Context())
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("the list: %+v, %v", rows, err)
+		}
+		if len(rows) == 1 {
+			row = rows[0]
+		}
+	}
+	if !strings.HasPrefix(row.ID, savedMark) || !strings.Contains(row.Only, "/bg") {
+		t.Errorf("the row: %+v", row)
+	}
+	s := r.follow(w, row.ID)
+	s.wait("conversation", answered("remember 7"))
+	if _, err := w.Send(t.Context(), row.ID, web.Message{Text: "add 1"}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a message beside the terminal: %v", err)
+	}
+	term.send("add 2\r")
+	s.wait("what the terminal adds", answered("add 2"))
+	term.send("\x04")
+	term.ends()
+	id, err := w.Send(t.Context(), row.ID, web.Message{Text: "add 3"})
+	if err != nil || strings.HasPrefix(id, savedMark) {
+		t.Fatalf("after the terminal: %q, %v", id, err)
+	}
+	r.follow(w, id).wait("the rest", func(all []fleet.Entry, now sessionStatus) bool { return answered("add 3")(all, now) && len(all) == 6 })
+	if rows, err := w.List(t.Context()); err != nil || len(rows) != 1 || rows[0].ID != id {
+		t.Errorf("the list has it twice: %+v, %v", rows, err)
+	}
+}
+
+func TestTheWebSettingsAreTheUsersAlone(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte("web:\n  listen: 10.0.0.2:7717\n  url: https://kode.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := config.UserWeb(home); err != nil || cfg.Listen != "10.0.0.2:7717" || cfg.URL != "https://kode.example.com" {
+		t.Errorf("web: %+v, %v", cfg, err)
+	}
+}

@@ -32,6 +32,7 @@ const (
 	maxStreams      = 48 // open at once, over all devices
 	maxOfOneDevice  = 8
 	requestTime     = 30 * time.Second
+	messageTime     = 3 * time.Minute
 	streamWriteTime = 15 * time.Second
 	beatEvery       = 20 * time.Second // so that both ends notice a broken connection
 	doorEvery       = time.Second      // how soon a device that was signed out elsewhere is gone
@@ -47,6 +48,8 @@ type Options struct {
 	URLs    []string // others that people open, with HTTPS in front
 	Machine string   // the name of this computer, for the page
 	Log     func(string)
+
+	Sessions Sessions
 }
 
 // Server is the page and what is behind it.
@@ -56,8 +59,14 @@ type Server struct {
 	files   map[string]pageFile
 	mux     *http.ServeMux
 
+	sent sent
+
 	mu      sync.Mutex
+	life    context.Context // while it serves
 	streams map[*stream]bool
+	entered int // streams so far
+	talks   map[string]*talk
+	list    []byte // of the sessions, as the pages have it
 }
 
 // New returns a server for opts.
@@ -65,7 +74,7 @@ func New(opts Options) (*Server, error) {
 	if err := CheckListen(opts.Listen); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}}
+	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}}
 	for _, o := range originsOf(opts.Listen) {
 		s.origins[o.host] = o
 	}
@@ -86,6 +95,12 @@ func New(opts Options) (*Server, error) {
 	s.mux.HandleFunc("GET /api/events", s.known(s.events))
 	s.mux.HandleFunc("GET /api/devices", s.known(s.devices))
 	s.mux.HandleFunc("POST /api/devices/sign-out", s.known(s.signOut))
+	s.mux.HandleFunc("GET /api/folders", s.known(s.folders))
+	s.mux.HandleFunc("POST /api/send", s.known(s.send))
+	s.mux.HandleFunc("POST /api/start", s.known(s.begin))
+	s.mux.HandleFunc("POST /api/stop", s.known(s.about("stop the session", func(ctx context.Context, id, _ string) error { return opts.Sessions.Stop(ctx, id) })))
+	s.mux.HandleFunc("POST /api/rename", s.known(s.about("rename the session", opts.Sessions.Rename)))
+	s.mux.HandleFunc("POST /api/end", s.known(s.about("end the session", func(ctx context.Context, id, _ string) error { return opts.Sessions.End(ctx, id) })))
 	return s, nil
 }
 
@@ -97,10 +112,15 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: maxHeaderBytes,
 		ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	go func() {
-		defer crash.Recover()
-		s.watchDoor(ctx)
-	}()
+	s.mu.Lock()
+	s.life = ctx
+	s.mu.Unlock()
+	for _, watch := range []func(context.Context){s.watchDoor, s.watchList} {
+		go func() {
+			defer crash.Recover()
+			watch(ctx)
+		}()
+	}
 	go func() {
 		defer crash.Recover()
 		<-ctx.Done()
@@ -169,10 +189,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusForbidden, "origin", "This request does not come from the page of kode.")
 		return
 	}
+	most, within := int64(maxRequestBytes), requestTime
+	if r.URL.Path == "/api/send" || r.URL.Path == "/api/start" { // with pictures, over a phone
+		most, within = maxMessageBytes, messageTime
+	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(requestTime))
-	_ = rc.SetWriteDeadline(time.Now().Add(requestTime))
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	_ = rc.SetReadDeadline(time.Now().Add(within))
+	_ = rc.SetWriteDeadline(time.Now().Add(within))
+	r.Body = http.MaxBytesReader(w, r.Body, most)
 	if !api {
 		s.file(w, r)
 		return

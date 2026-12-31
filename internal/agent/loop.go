@@ -32,7 +32,7 @@ const (
 	StoppedSummary        = "stopped"
 	skippedAfterRejection = "skipped because an earlier tool call in this batch was not approved"
 	interruptedToolResult = "interrupted before this tool call finished"
-	interruptedNote       = "[interrupted]"
+	InterruptedNote       = "[interrupted]"
 	declinedNote          = "Stopped, as you said no. That step was not done; the steps before it were. Type what to do instead, or /rewind to undo the turn."
 	oldDeclinedNote       = "[stopped: a tool action was not approved]" // in saved conversations
 	cutOffNote            = "[reply cut off: output token limit reached]"

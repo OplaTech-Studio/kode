@@ -1,0 +1,247 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+)
+
+// Sessions is what the page shows and does. cmd/kode has it, from the registry of background
+// sessions and the saved conversations. Every id that it is asked about comes from outside.
+type Sessions interface {
+	// List returns the sessions, those that changed last first.
+	List(ctx context.Context) ([]Row, error)
+	// Folders are the places where a new session can begin.
+	Folders(ctx context.Context) ([]Folder, error)
+	// Follow keeps feed as the conversation of a session is, until ctx ends.
+	Follow(ctx context.Context, id string, feed *fleet.Feed)
+	// Send gives a session a message, which reads it once. now is the id of the session from
+	// then on: a saved conversation gets one that runs.
+	Send(ctx context.Context, id string, m Message) (now string, err error)
+	// Stop ends the turn of a session.
+	Stop(ctx context.Context, id string) error
+	// Start begins a session and returns its id.
+	Start(ctx context.Context, folder string, m Message) (id string, err error)
+	Rename(ctx context.Context, id, name string) error
+	// End ends a session for good. Its conversation stays saved.
+	End(ctx context.Context, id string) error
+}
+
+// Row is a session in the list.
+type Row struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Place string `json:"place"` // the folder and the branch
+	State string `json:"state"` // one of the Row constants
+	Now   string `json:"now"`   // what it wants, does or has found
+	When  int64  `json:"when"`  // of its last change, in milliseconds
+	Mode  string `json:"mode"`
+	// Waiting are the messages that it has not read yet.
+	Waiting []string `json:"waiting,omitempty"`
+	// Only says that it can only be read here, and why.
+	Only string `json:"only,omitempty"`
+}
+
+const (
+	RowAsks  = "asks"
+	RowWorks = "works"
+	RowDone  = "done"
+	RowWrong = "wrong"
+)
+
+// Folder is a place for a new session.
+type Folder struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// Message is what the user sends from the page.
+type Message struct {
+	Text   string
+	Mode   string // that the session is to have from then on, "" for the one it has
+	Images [][]byte
+}
+
+// RefusedError is why something was not done, in words for the user.
+type RefusedError struct{ Why string }
+
+func (e RefusedError) Error() string { return e.Why }
+
+const (
+	listEvery       = 700 * time.Millisecond // how soon a change that another process made shows
+	maxMessageBytes = 24 << 20               // with the pictures in it, as text
+	maxText         = 200 << 10
+	maxPictures     = 8
+	keptKeys        = 500
+)
+
+// watchList tells the pages when the list of the sessions is another one. The sessions are
+// processes of their own, and what they write can only be looked at.
+func (s *Server) watchList(ctx context.Context) {
+	tick := time.NewTicker(listEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		s.mu.Lock()
+		none := len(s.streams) == 0
+		s.mu.Unlock()
+		if none {
+			continue
+		}
+		s.lookAtList(ctx)
+	}
+}
+
+// lookAtList looks once.
+func (s *Server) lookAtList(ctx context.Context) {
+	rows, err := s.opts.Sessions.List(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.opts.Log("list the sessions: " + err.Error())
+		}
+		return
+	}
+	body, err := json.Marshal(map[string]any{"sessions": rows})
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if string(body) == string(s.list) {
+		return
+	}
+	s.list = body
+	for st := range s.streams {
+		s.push(st, event{kind: "list", body: body})
+	}
+}
+
+// sent remembers what was sent, so that a message which the page sends again, as it has heard
+// nothing of the first time, counts once.
+type sent struct {
+	mu   sync.Mutex
+	keys []string // the oldest first
+	done map[string]*sentOnce
+}
+
+type sentOnce struct {
+	over chan struct{} // closed once id and err are there
+	id   string
+	err  error
+}
+
+// once does what goes by key, unless that was done. What failed may be tried again.
+func (s *sent) once(ctx context.Context, key string, do func() (string, error)) (string, error) {
+	s.mu.Lock()
+	if one, ok := s.done[key]; ok {
+		s.mu.Unlock()
+		select {
+		case <-one.over:
+			return one.id, one.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if s.done == nil {
+		s.done = map[string]*sentOnce{}
+	}
+	one := &sentOnce{over: make(chan struct{})}
+	s.keys, s.done[key] = append(s.keys, key), one
+	if len(s.keys) > keptKeys {
+		delete(s.done, s.keys[0])
+		s.keys = slices.Delete(s.keys, 0, 1)
+	}
+	s.mu.Unlock()
+	one.id, one.err = do()
+	close(one.over)
+	if one.err != nil {
+		s.mu.Lock()
+		delete(s.done, key)
+		s.mu.Unlock()
+	}
+	return one.id, one.err
+}
+
+type messageBody struct {
+	Session string   `json:"session"`
+	Folder  string   `json:"folder"`
+	Key     string   `json:"key"` // of this message, made by the page
+	Text    string   `json:"text"`
+	Mode    string   `json:"mode"`
+	Images  [][]byte `json:"images"`
+}
+
+// message reads one, for a session that is there or for a new one.
+func (s *Server) message(w http.ResponseWriter, r *http.Request, in *messageBody) bool {
+	if !read(w, r, in) {
+		return false
+	}
+	if len(in.Key) < 16 || len(in.Key) > 64 || len(in.Text) > maxText || len(in.Images) > maxPictures || strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
+		refuse(w, http.StatusBadRequest, "form", "A message needs a text of at most 200 KB, and has room for 8 pictures.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) send(w http.ResponseWriter, r *http.Request, _ Device) {
+	var in messageBody
+	if !s.message(w, r, &in) {
+		return
+	}
+	id, err := s.sent.once(r.Context(), in.Session+" "+in.Key, func() (string, error) {
+		return s.opts.Sessions.Send(context.WithoutCancel(r.Context()), in.Session, Message{Text: in.Text, Mode: in.Mode, Images: in.Images})
+	})
+	s.done(w, "send the message", err, map[string]string{"session": id})
+}
+
+func (s *Server) begin(w http.ResponseWriter, r *http.Request, _ Device) {
+	var in messageBody
+	if !s.message(w, r, &in) {
+		return
+	}
+	id, err := s.sent.once(r.Context(), " "+in.Key, func() (string, error) {
+		return s.opts.Sessions.Start(context.WithoutCancel(r.Context()), in.Folder, Message{Text: in.Text, Mode: in.Mode, Images: in.Images})
+	})
+	s.done(w, "start the session", err, map[string]string{"session": id})
+}
+
+// about reads a request that names a session and does something with it.
+func (s *Server) about(what string, do func(ctx context.Context, id, text string) error) func(http.ResponseWriter, *http.Request, Device) {
+	return func(w http.ResponseWriter, r *http.Request, _ Device) {
+		var in struct{ Session, Text string }
+		if read(w, r, &in) {
+			s.done(w, what, do(r.Context(), in.Session, in.Text), struct{}{})
+		}
+	}
+}
+
+func (s *Server) folders(w http.ResponseWriter, r *http.Request, _ Device) {
+	folders, err := s.opts.Sessions.Folders(r.Context())
+	s.done(w, "list the folders", err, map[string]any{"folders": folders})
+}
+
+// done answers with v, or with why it was not done.
+func (s *Server) done(w http.ResponseWriter, what string, err error, v any) {
+	refused, isRefused := errors.AsType[RefusedError](err)
+	switch {
+	case err == nil:
+		answer(w, http.StatusOK, v)
+	case isRefused:
+		refuse(w, http.StatusConflict, "refused", refused.Why)
+	case errors.Is(err, fleet.ErrNotFound):
+		refuse(w, http.StatusNotFound, "gone", "That session is not there any more.")
+	default:
+		s.failed(w, what, err)
+	}
+}

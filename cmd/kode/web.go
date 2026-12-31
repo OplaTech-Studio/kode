@@ -65,7 +65,12 @@ func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.
 	}
 	tty := ui.NewOSTerminal(stdin, stdout)
 	w := &webTerminal{door: web.NewDoor(home), out: stdout, tty: tty, styles: ui.NewStyles(!isTerminalWriter(stdout))}
-	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say})
+	sessions, err := newWebSessions(home, w.say)
+	if err != nil {
+		return err
+	}
+	defer sessions.Close()
+	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Sessions: sessions})
 	if err != nil {
 		return err
 	}

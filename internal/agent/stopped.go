@@ -52,7 +52,7 @@ func withoutStopNotes(history []llm.Message) []llm.Message {
 }
 
 // cutShortNote ends an answer that was stopped in the middle.
-const cutShortNote = "\n\n" + interruptedNote
+const cutShortNote = "\n\n" + InterruptedNote
 
 func isCutShort(m llm.Message) bool {
 	return m.Role == llm.RoleAssistant && len(m.ToolCalls) == 0 && strings.HasSuffix(m.Content, cutShortNote)
@@ -60,5 +60,5 @@ func isCutShort(m llm.Message) bool {
 
 func isStopNote(m llm.Message) bool {
 	text := strings.TrimSpace(m.Content)
-	return m.Role == llm.RoleAssistant && m.State == nil && (text == interruptedNote || text == declinedNote || text == oldDeclinedNote || text == repeatedStepsNote)
+	return m.Role == llm.RoleAssistant && m.State == nil && (text == InterruptedNote || text == declinedNote || text == oldDeclinedNote || text == repeatedStepsNote)
 }

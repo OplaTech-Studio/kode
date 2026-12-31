@@ -1,0 +1,93 @@
+// Makes elements of the blocks that kode has made of an answer. What a model wrote arrives as
+// text and numbers, and goes into the page as text and numbers.
+import { el, svg } from './ui.js'
+import { chart, legend } from './chart.js'
+
+const mathSpace = 'http://www.w3.org/1998/Math/MathML'
+const mathTags = new Set(['mrow', 'mi', 'mn', 'mo', 'mtext', 'mfrac', 'msqrt', 'mroot', 'msub', 'msup', 'msubsup', 'munder', 'mover', 'munderover', 'mtable', 'mtr', 'mtd'])
+
+function formula(tree) {
+  if (typeof tree === 'string') return document.createTextNode(tree)
+  const [tag, ...inside] = tree
+  const e = document.createElementNS(mathSpace, mathTags.has(tag) ? tag : 'mrow')
+  for (const part of inside) {
+    if (Array.isArray(part) || typeof part === 'string') e.append(formula(part))
+    else if (part.accent) e.setAttribute('accent', 'true')
+  }
+  return e
+}
+
+function maths(tree, says, block) {
+  const e = document.createElementNS(mathSpace, 'math')
+  if (block) e.setAttribute('display', 'block')
+  e.setAttribute('aria-label', says)
+  e.append(formula(tree))
+  return e
+}
+
+const styles = [['b', 'strong'], ['i', 'em'], ['x', 's'], ['c', 'code'], ['d', 'small']]
+
+export function span(s) {
+  if (s.m) return maths(s.m, s.t, false)
+  const style = s.y || ''
+  let e = document.createTextNode(s.t)
+  const colour = { k: 'hl-key', s: 'hl-text', n: 'hl-number' }[/[ksn]/.exec(style)?.[0]]
+  if (colour) e = el('span', { class: colour }, e)
+  for (const [letter, tag] of styles) if (style.includes(letter)) e = el(tag, {}, e)
+  if (s.a && /^(https?:\/\/|mailto:)/i.test(s.a)) e = el('a', { href: s.a, target: '_blank', rel: 'noopener noreferrer' }, e)
+  return e
+}
+const spans = list => (list || []).map(span)
+
+// list makes nested lists of items with levels.
+function list(items) {
+  const top = el('div', { class: 'lists' })
+  const open = [] // of the lists that are not over: { level, tag, e }
+  for (const item of items) {
+    const level = item.n || 0, tag = item.mark ? 'ol' : 'ul'
+    while (open.length && (open.at(-1).level > level || open.at(-1).level === level && open.at(-1).tag !== tag)) open.pop()
+    if (!open.length || open.at(-1).level < level) {
+      const e = el(tag, item.mark ? { start: parseInt(item.mark, 10) || 1 } : {})
+      ;(open.at(-1)?.e.lastElementChild || top).append(e)
+      open.push({ level, tag, e })
+    }
+    open.at(-1).e.append(el('li', {}, spans(item.s)))
+  }
+  return top.childElementCount === 1 ? top.firstElementChild : top
+}
+
+function drawing(d, says) {
+  const w = 8.4, h = 18, e = svg('svg', { class: 'drawing', viewBox: `0 0 ${d.w * w} ${d.h * h}`, width: d.w * w, height: d.h * h, role: 'img', 'aria-label': says })
+  e.append(svg('path', { class: 'lines', d: d.lines.map(([a, b, c, f]) => `M${a * w / 2} ${b * h / 2}L${c * w / 2} ${f * h / 2}`).join('') }))
+  for (const [x, y, way] of d.arrows) {
+    const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way] // from where the line comes
+    e.append(svg('path', { class: 'lines', d: `M${(x + .5 + dx / 2) * w} ${(y + .5 + dy / 2) * h}L${(x + .5) * w} ${(y + .5) * h}` }), svg('path', { class: 'arrow', d: 'M-4 3L0 -4L4 3Z', transform: `translate(${(x + .5) * w} ${(y + .5) * h}) rotate(${way * 90})` }))
+  }
+  for (const t of d.texts) {
+    const text = svg('text', { x: t.x * w, y: (t.y + .72) * h, textLength: [...t.t].length * w, lengthAdjust: 'spacingAndGlyphs' })
+    text.textContent = t.t
+    e.append(text)
+  }
+  return el('div', { class: 'wide-one' }, e)
+}
+
+const makers = {
+  p: b => el('p', {}, spans(b.s)),
+  h: b => el('h' + Math.min(6, (b.n || 1) + 1), {}, spans(b.s)), // the title of the session is the h1
+  quote: b => el('blockquote', {}, spans(b.s)),
+  list: b => list(b.items || []),
+  rule: () => el('hr'),
+  code: b => el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)]))),
+  math: b => maths(b.m, b.says, true),
+  table: b => {
+    const [head = [], ...rows] = b.rows, side = i => b.sides?.[i] ? { class: 'to-' + b.sides[i] } : {}
+    return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, i) => el('th', side(i), spans(c))))),
+      el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c))))))))
+  },
+  chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart), legend(b.legend)),
+  picture: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), /^data:image\/png;base64,/.test(b.picture) && el('img', { src: b.picture, alt: b.says || 'A picture' }), legend(b.legend), b.says && el('p', { class: 'foot', text: b.says })),
+  drawing: b => drawing(b.drawing, b.says),
+  wait: () => el('p', { class: 'foot', text: 'Drawing…' }),
+}
+
+export const block = b => (makers[b.k] || makers.p)(b)

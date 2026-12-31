@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"image"
 	"image/color"
@@ -411,29 +412,43 @@ func (m *markdownStream) chartRows(c *chart, width int) []string {
 	return c.barRows(m.styles, width)
 }
 
-// legend is the row that says which color is which.
-func (c *chart) legend(st Styles, width int) []string {
-	var names []string
-	add := func(i int, mark, name string) {
-		names = append(names, chartTint(st, i%maxChartSeries, mark)+" "+TermSafe(name))
+// legendName is what a color of a chart stands for. fill is the series whose sign goes with it
+// where there are no colors, and mark another sign, if there is one.
+type legendName struct {
+	color, fill int
+	mark, name  string
+}
+
+func (c *chart) legendNames() (names []legendName) {
+	add := func(i, fill int, mark, name string) {
+		names = append(names, legendName{i % maxChartSeries, fill, mark, name})
 	}
 	if groups := c.groups(); len(groups) > 1 || len(groups) == 1 && groups[0] != "" {
 		for i, name := range groups {
-			add(i, "●", name)
+			add(i, 0, "●", name)
 		}
 	}
 	if !c.heat && len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil && c.field == nil) {
 		for i, name := range c.series {
-			add(i+c.lineColor(), chartFill(st, i), name)
+			add(i+c.lineColor(), i, "", name)
 		}
 	}
 	for i, l := range c.loops {
-		add(i+c.loopColor(), chartFill(st, i+len(c.values)), l.name)
+		add(i+c.loopColor(), i+len(c.values), "", l.name)
 	}
 	for i, a := range c.arrows {
 		if a.name != "" {
-			add(i+c.arrowColor(), "→", a.name)
+			add(i+c.arrowColor(), 0, "→", a.name)
 		}
+	}
+	return names
+}
+
+// legend is the row that says which color is which.
+func (c *chart) legend(st Styles, width int) []string {
+	var names []string
+	for _, l := range c.legendNames() {
+		names = append(names, chartTint(st, l.color, cmp.Or(l.mark, chartFill(st, l.fill)))+" "+TermSafe(l.name))
 	}
 	if len(names) == 0 {
 		return nil

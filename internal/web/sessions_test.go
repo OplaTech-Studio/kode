@@ -1,0 +1,320 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// fakeSessions has the sessions "a" and "b", whose conversations the test writes.
+type fakeSessions struct {
+	mu      sync.Mutex
+	rows    []Row
+	feeds   map[string]*fleet.Feed
+	sent    []string
+	follows int
+}
+
+func newFakeSessions() *fakeSessions {
+	return &fakeSessions{rows: []Row{{ID: "a", Title: "First", State: RowWorks}, {ID: "b", Title: "Second", State: RowDone}}, feeds: map[string]*fleet.Feed{"a": fleet.NewFeed(), "b": fleet.NewFeed()}}
+}
+
+func (f *fakeSessions) List(context.Context) ([]Row, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.rows), nil
+}
+
+func (f *fakeSessions) Folders(context.Context) ([]Folder, error) {
+	return []Folder{{Path: "/x/notes", Name: "notes"}}, nil
+}
+
+func (f *fakeSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
+	f.mu.Lock()
+	f.follows++
+	from := f.feeds[id]
+	f.mu.Unlock()
+	if from == nil {
+		return
+	}
+	for pos := uint64(0); ctx.Err() == nil; {
+		changes, now := from.Since(pos)
+		for _, c := range changes {
+			feed.Apply(c)
+		}
+		pos = now
+		_ = from.Wait(ctx, pos)
+	}
+}
+
+func (f *fakeSessions) Send(_ context.Context, id string, m Message) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.feeds[id] == nil {
+		return "", fleet.ErrNotFound
+	}
+	if m.Text == "refuse" {
+		return "", RefusedError{Why: "Not now."}
+	}
+	f.sent = append(f.sent, id+": "+m.Text)
+	return id, nil
+}
+
+func (f *fakeSessions) Stop(context.Context, string) error { return nil }
+
+func (f *fakeSessions) Start(_ context.Context, folder string, m Message) (string, error) {
+	if folder != "/x/notes" {
+		return "", RefusedError{Why: "A session begins in a folder where kode was before."}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, "new: "+m.Text)
+	return "c", nil
+}
+
+func (f *fakeSessions) Rename(context.Context, string, string) error { return nil }
+func (f *fakeSessions) End(context.Context, string) error            { return nil }
+
+// pageCopy is what a page has made of the events that it heard.
+type pageCopy struct {
+	id      string
+	entries []setEntry
+	status  string
+	list    string
+}
+
+func (p *pageCopy) hear(t *testing.T, kind, id, data string) {
+	t.Helper()
+	switch kind {
+	case "list":
+		p.list = data
+	case "talk":
+		var e talkEvent
+		if err := json.Unmarshal([]byte(data), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Cut != nil && *e.Cut < len(p.entries) {
+			p.entries = p.entries[:*e.Cut]
+		}
+		for _, s := range e.Set {
+			if s.At > len(p.entries) {
+				t.Fatalf("entry %d comes before %d", s.At, len(p.entries))
+			}
+			if s.At == len(p.entries) {
+				p.entries = append(p.entries, setEntry{})
+			}
+			s.Blocks = append(slices.Clone(p.entries[s.At].Blocks[:s.From]), s.Blocks...)
+			s.From = 0
+			p.entries[s.At] = s
+		}
+		if e.Status != nil {
+			p.status = string(e.Status)
+		}
+		if id != "" {
+			p.id = id
+		}
+	}
+}
+
+// listen hears events until enough says so. With most the connection breaks after so many lines,
+// or once nothing more comes.
+func (p *pageCopy) listen(t *testing.T, address string, c *http.Cookie, most int, enough func() bool) {
+	t.Helper()
+	patience := 20 * time.Second
+	if most > 0 {
+		patience = 150 * time.Millisecond
+	}
+	ctx, end := context.WithTimeout(t.Context(), patience)
+	defer end()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/api/events?session=a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(c)
+	req.Header.Set("Last-Event-ID", p.id)
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil && most > 0 {
+		return // on a busy machine it broke before it was there
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	in := bufio.NewReader(res.Body)
+	kind, id := "", ""
+	for n := 0; most == 0 || n < most; n++ {
+		line, err := in.ReadString('\n')
+		if err != nil && most > 0 {
+			return
+		}
+		if err != nil {
+			t.Fatalf("the stream ends: %v; the page has %+v", err, p.entries)
+		}
+		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ": ")
+		switch name {
+		case "id":
+			id = value
+		case "event":
+			kind = value
+		case "data":
+			p.hear(t, kind, id, value)
+			id = ""
+		}
+		if enough != nil && enough() {
+			return
+		}
+	}
+}
+
+// has reports whether the page shows what the feed holds.
+func (p *pageCopy) has(want []fleet.Entry) bool {
+	if len(p.entries) != len(want) {
+		return false
+	}
+	for i, e := range want {
+		got := p.entries[i]
+		if got.Kind != e.Kind || got.State != e.State || e.Kind != fleet.EntryText && got.Text != e.Text {
+			return false
+		}
+		if e.Kind == fleet.EntryText {
+			if raw, _ := json.Marshal(got.Blocks); string(raw) != wantBlocks(e.Text, i == len(want)-1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func wantBlocks(text string, more bool) string {
+	t := talk{marks: ui.NewPages(), made: map[int]madeText{}}
+	raw, _ := json.Marshal(t.blocks(0, text, more))
+	return string(raw)
+}
+
+// The connection breaks after every line that the server may have sent, while the conversation
+// goes on, and in the end the page has all of it, each thing once.
+func TestNothingIsLostOrDoubleWhenTheConnectionBreaks(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	address := r.serve(t)
+	phone := r.signIn(t, local, "iPhone")
+	feed := r.sessions.feeds["a"]
+	var now []fleet.Entry
+	p := &pageCopy{}
+	for round := range 60 {
+		switch round % 6 {
+		case 0:
+			now = append(now, fleet.Entry{Kind: fleet.EntryMe, Text: fmt.Sprint("say ", round)})
+		case 1:
+			now = append(now, fleet.Entry{Kind: fleet.EntryStep, What: "Read", How: "a.go", State: fleet.StepRuns})
+		case 2:
+			now[len(now)-1].State = ""
+		case 3:
+			now = append(now, fleet.Entry{Kind: fleet.EntryText, Text: "# One\n\ntwo"})
+		case 4:
+			now[len(now)-1].Text += "\n\n- three\n- four"
+		case 5:
+			if round%12 == 5 {
+				now = now[:len(now)-2] // the user goes back
+			}
+		}
+		feed.Sync(now)
+		feed.SetStatus(map[string]int{"round": round})
+		p.listen(t, address, phone, 1+round%17, nil)
+	}
+	p.listen(t, address, phone, 0, func() bool { return p.has(now) && p.status == `{"round":59}` })
+
+	other := &pageCopy{} // a device that comes only now
+	other.listen(t, address, phone, 0, func() bool { return other.has(now) && other.list != "" })
+	r.sessions.mu.Lock()
+	defer r.sessions.mu.Unlock()
+	if r.sessions.follows != 1 {
+		t.Errorf("the session is followed %d times", r.sessions.follows)
+	}
+}
+
+// Of a text that grows only the blocks that change are sent.
+func TestOnlyTheEndOfATextIsSentAgain(t *testing.T) {
+	t.Parallel()
+	feed := fleet.NewFeed()
+	v := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
+	text := "one\n\n" + strings.Repeat("long ", 1000) + "\n\nlast"
+	feed.Sync([]fleet.Entry{{Kind: fleet.EntryText, Text: text}})
+	if first := v.next(); len(first) != 1 || len(first[0].body) < 5000 || first[0].id == "" {
+		t.Fatalf("at first: %d events", len(first))
+	}
+	feed.Sync([]fleet.Entry{{Kind: fleet.EntryText, Text: text + " words"}})
+	then := v.next()
+	if len(then) != 1 || len(then[0].body) > 200 || !strings.Contains(string(then[0].body), `"from":2`) || !strings.Contains(string(then[0].body), "last words") {
+		t.Errorf("then: %d events, %.300s", len(then), then[0].body)
+	}
+	if again := v.next(); again != nil {
+		t.Errorf("nothing new is %d events", len(again))
+	}
+}
+
+// A message that the page sends twice, as it has heard no answer, arrives once.
+func TestAMessageArrivesOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	phone := r.signIn(t, local, "iPhone")
+	send := func(key, text string) int {
+		return r.call("POST", local, "/api/send", fmt.Sprintf(`{"session":"a","key":%q,"text":%q}`, key, text), with(phone)).Code
+	}
+	const one, two = "0123456789abcdef", "0123456789abcdeX"
+	answers := make(chan int, 20)
+	for range 20 {
+		go func() { answers <- send(one, "push it") }()
+	}
+	for range 20 {
+		if code := <-answers; code != 200 {
+			t.Errorf("answer %d", code)
+		}
+	}
+	if code := send(two, "refuse"); code != 409 {
+		t.Errorf("a refusal: %d", code)
+	}
+	if code := send(two, "push it"); code != 200 { // the first try has not gone out
+		t.Errorf("after a refusal: %d", code)
+	}
+	if want := []string{"a: push it", "a: push it"}; !slices.Equal(r.sessions.sent, want) {
+		t.Errorf("sent: %q", r.sessions.sent)
+	}
+}
+
+// A conversation of thousands of steps comes in pieces, and quickly.
+func TestALongConversation(t *testing.T) {
+	t.Parallel()
+	feed := fleet.NewFeed()
+	var all []fleet.Entry
+	for i := range 2000 {
+		all = append(all, fleet.Entry{Kind: fleet.EntryStep, What: "Read", How: fmt.Sprint(i, ".go")}, fleet.Entry{Kind: fleet.EntryText, Text: "Looking at **" + fmt.Sprint(i) + "**."})
+	}
+	feed.Sync(all)
+	v := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
+	began := time.Now()
+	events := v.next()
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("it takes %v", took)
+	}
+	if len(events) != 10 || events[0].id != "" || events[9].id == "" {
+		t.Fatalf("%d events", len(events))
+	}
+	p := &pageCopy{}
+	for _, e := range events {
+		p.hear(t, e.kind, e.id, string(e.body))
+	}
+	if !p.has(all) {
+		t.Errorf("the page has %d entries", len(p.entries))
+	}
+}

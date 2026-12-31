@@ -32,8 +32,12 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 		case llm.RoleUser:
 			out = append(out, userEntries(m, clean)...)
 		case llm.RoleAssistant:
-			if text := strings.TrimSpace(strings.ReplaceAll(m.Content, "\r\n", "\n")); text != "" {
+			text, cut := strings.CutSuffix(strings.TrimSpace(strings.ReplaceAll(m.Content, "\r\n", "\n")), agent.InterruptedNote)
+			if text = strings.TrimSpace(text); text != "" {
 				out = append(out, fleet.Entry{Kind: fleet.EntryText, Text: clean.CleanModelText(text)})
+			}
+			if cut {
+				out = append(out, stoppedHere)
 			}
 			for _, call := range m.ToolCalls {
 				out = append(out, stepEntry(label(call.Name, call.Arguments), clean, map[bool]string{true: fleet.StepFailed}[failed[call.ID]]))
@@ -42,6 +46,9 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 	}
 	return out
 }
+
+// stoppedHere stands where a turn was cut off.
+var stoppedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
 
 func userEntries(m llm.Message, clean *eventScrubber) []fleet.Entry {
 	if strings.HasPrefix(m.Content, ui.CheckpointHeader) {
@@ -134,6 +141,9 @@ func (l *liveTalk) tell() {
 		all = append(all, c.entry)
 	}
 	if l.fail != "" {
+		if n := len(all); n > 0 && all[n-1] == stoppedHere {
+			all = all[: n-1 : n-1] // the reason says it too
+		}
 		all = append(all, fleet.Entry{Kind: fleet.EntryFail, Text: l.fail})
 	}
 	l.feed.Sync(all)
@@ -195,7 +205,7 @@ func (l *liveTalk) call(ev agent.ToolEvent, state string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	entry := stepEntry(ev.Summary, l.clean, state)
+	entry := stepEntry(l.label(ev.ToolName, ev.Arguments), l.clean, state)
 	for i := range l.calls {
 		if l.calls[i].id == ev.CallID {
 			l.calls[i].entry = entry

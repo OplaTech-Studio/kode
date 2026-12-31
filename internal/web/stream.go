@@ -1,19 +1,25 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // stream is an open connection on which a page hears what happens.
 type stream struct {
 	device string
-	out    chan event
+	out    chan event // about the list and the devices
+	talk   chan event // about the conversation; who has more waits until this is taken
 	end    context.CancelFunc
+	number int  // the order in which they came
+	ended  bool // to make room
 }
 
 type event struct {
@@ -23,13 +29,13 @@ type event struct {
 
 // maxBehind is how many events a page may lag behind before its connection is closed. It
 // connects again by itself, and catches up.
-const maxBehind = 256
+const maxBehind = 64
 
 // events is the connection on which the page of dev hears what happens.
 func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 	ctx, end := context.WithCancel(r.Context())
 	defer end()
-	st := &stream{device: dev.ID, out: make(chan event, maxBehind), end: end}
+	st := &stream{device: dev.ID, out: make(chan event, maxBehind), talk: make(chan event), end: end}
 	if !s.enter(st) {
 		refuse(w, http.StatusTooManyRequests, "many", "Too many pages of kode are open.")
 		return
@@ -47,6 +53,23 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 	if !send("retry: 1000\n\n") {
 		return
 	}
+	s.mu.Lock()
+	if s.list != nil {
+		s.push(st, event{kind: "list", body: s.list})
+	}
+	s.mu.Unlock()
+	if id := r.URL.Query().Get("session"); id != "" {
+		t, err := s.openTalk(id)
+		if err != nil {
+			return
+		}
+		defer s.closeTalk(t)
+		v := &showing{t: t, pos: t.parsePlace(cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after")))}
+		go func() {
+			defer crash.Recover()
+			s.showTalk(ctx, st, v)
+		}()
+	}
 	beat := time.NewTicker(beatEvery)
 	defer beat.Stop()
 	for {
@@ -56,6 +79,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 			return
 		case <-beat.C:
 		case e := <-st.out:
+			text = e.String()
+		case e := <-st.talk:
 			text = e.String()
 		}
 		if !send(text) {
@@ -73,18 +98,49 @@ func (e event) String() string {
 	return b.String()
 }
 
+// showTalk sends what is new in a conversation until ctx ends.
+func (s *Server) showTalk(ctx context.Context, st *stream, v *showing) {
+	for {
+		for _, e := range v.next() {
+			select {
+			case st.talk <- e: // it waits for a slow page, and then sends what is so by then
+			case <-ctx.Done():
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(talkEvery):
+		}
+		if v.t.feed.Wait(ctx, v.pos) != nil {
+			return
+		}
+	}
+}
+
+// enter lets a stream in. One device has room for some pages; with one more the oldest ends, as
+// a phone that changes its network leaves connections behind that nobody has closed.
 func (s *Server) enter(st *stream) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var oldest *stream
 	same := 0
 	for other := range s.streams {
-		if other.device == st.device {
-			same++
+		if other.device == st.device && !other.ended {
+			if same++; oldest == nil || other.number < oldest.number {
+				oldest = other
+			}
 		}
 	}
-	if len(s.streams) >= maxStreams || same >= maxOfOneDevice {
+	if same >= maxOfOneDevice {
+		oldest.ended = true
+		oldest.end()
+	} else if len(s.streams) >= maxStreams {
 		return false
 	}
+	s.entered++
+	st.number = s.entered
 	s.streams[st] = true
 	return true
 }
@@ -105,14 +161,18 @@ func (s *Server) tell(to func(*stream) bool, kind string, v any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for st := range s.streams {
-		if !to(st) {
-			continue
+		if to(st) {
+			s.push(st, event{kind: kind, body: body})
 		}
-		select {
-		case st.out <- event{kind: kind, body: body}:
-		default:
-			st.end() // it is too far behind
-		}
+	}
+}
+
+// push sends an event to one page without waiting for it. s.mu is held.
+func (s *Server) push(st *stream, e event) {
+	select {
+	case st.out <- e:
+	default:
+		st.end() // it is too far behind
 	}
 }
 

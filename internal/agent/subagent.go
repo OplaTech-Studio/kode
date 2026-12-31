@@ -679,7 +679,7 @@ func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, start child
 	if err != nil && !start.background && ctx.Err() == nil && !errors.Is(err, llm.ErrSpendCap) {
 		// Its own failure: the agent that started it goes on, and so do those beside it.
 		out.Incomplete, out.Notice = true, "[it failed: "+err.Error()+"]"
-		out.FinalMessage.Content = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(out.FinalMessage.Content), interruptedNote))
+		out.FinalMessage.Content = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(out.FinalMessage.Content), InterruptedNote))
 		return out, nil
 	}
 	return out, err

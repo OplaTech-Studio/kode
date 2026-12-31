@@ -135,6 +135,10 @@ func TestASessionIsWatched(t *testing.T) {
 		t.Error(err)
 	}
 	r.want(t, "interrupt")
+	if err := AskToSetMode(t.Context(), r.session(), "plan"); err != nil {
+		t.Error(err)
+	}
+	r.want(t, "mode plan")
 	r.host.Close()
 	for _, s := range screens {
 		if err := <-s.ended; !errors.Is(err, ErrLost) && !errors.Is(err, context.Canceled) {

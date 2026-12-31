@@ -101,6 +101,10 @@ func (p *inlineParser) math(i int) (int, bool) {
 	shown := p.s[i : i+n]
 	if node := parseMath(formula); !node.tooMuch() {
 		shown = strings.TrimSpace(node.inline())
+		if p.page {
+			p.b.addMath(shown, spanPlain, node)
+			return i + n, true
+		}
 	}
 	p.b.add(TermSafe(shown), spanPlain)
 	return i + n, true

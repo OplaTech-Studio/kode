@@ -1,13 +1,15 @@
-import { $, draw, el, icon } from './ui.js'
+import { $, draw, el, icon, wide } from './ui.js'
 import { ask, onSignedOut } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
+import { drawList, openNew } from './list.js'
+import { openMore, show, take, talkOf, told } from './chat.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
 for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
 $('#fresh').append('New session')
 
-let events = null, machine = 'this computer'
+let events = null, silent = 0, machine = 'this computer', rows = [], open = null, inside = false
 
 // lost says on both panes that the computer does not answer.
 function lost(yes) {
@@ -16,24 +18,48 @@ function lost(yes) {
     el('span', { text: 'It may be asleep. kode tries again by itself, and what you type here is kept.' }))] : []))
 }
 
+const heard = () => {
+  clearTimeout(silent)
+  silent = setTimeout(() => { lost(true); listen() }, 45000) // a beat comes every 20 seconds
+  lost(false)
+}
+
+// listen hears what happens from now on, and first whatever has since the last time.
 function listen() {
   events?.close()
-  let silent = setTimeout(() => lost(true), 5000)
-  events = new EventSource('/api/events')
-  events.onopen = () => {
-    clearTimeout(silent)
-    lost(false)
+  clearTimeout(silent)
+  silent = setTimeout(() => lost(true), 5000)
+  const about = new URLSearchParams()
+  if (open) {
+    about.set('session', open)
+    about.set('after', talkOf(open).place)
   }
-  events.onerror = async () => {
+  const mine = events = new EventSource('/api/events?' + about)
+  mine.onopen = heard
+  mine.onerror = async () => {
+    if (mine !== events) return
     clearTimeout(silent)
     silent = setTimeout(() => lost(true), 5000)
     // An event stream does not say why it ended: this device may be signed out.
-    if (events.readyState === EventSource.CLOSED) {
+    if (mine.readyState === EventSource.CLOSED) {
       await ask('devices').catch(() => {})
-      if (events) setTimeout(listen, 2000)
+      if (mine === events) setTimeout(() => { if (mine === events) listen() }, 2000)
     }
   }
-  events.addEventListener('device', e => note(`${JSON.parse(e.data).name} has signed in`))
+  const on = (kind, f) => mine.addEventListener(kind, e => {
+    if (mine !== events) return
+    heard()
+    f(JSON.parse(e.data), e.lastEventId)
+  })
+  on('beat', () => {})
+  on('device', d => note(`${d.name} has signed in`))
+  on('talk', (t, place) => take(t, t.more ? '' : place))
+  on('list', l => {
+    rows = l.sessions
+    drawList(rows, open)
+    told(rows.find(r => r.id === open))
+    if (!open && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
+  })
 }
 
 // note shows a line for a moment.
@@ -43,16 +69,34 @@ function note(text) {
     el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => openDevices(leave) }), el('button', { class: 'link', text: 'OK', onclick: () => tip.replaceChildren() }))))
 }
 
+function route() {
+  if (!inside) return
+  const [view, id] = location.hash.slice(1).split('/')
+  const now = view === 'chat' && id ? decodeURIComponent(id) : null
+  $('#app').dataset.view = now ? 'chat' : 'list'
+  $('#list').inert = !wide.matches && !!now
+  $('#chat').inert = !now
+  if (now !== open || !events) {
+    open = now
+    show(open)
+    drawList(rows, open)
+    told(rows.find(r => r.id === open))
+    listen()
+  }
+}
+
 function enter() {
+  inside = true
   $('#app').hidden = false
   $('#machine').replaceChildren(el('span', { class: 'dot' }), `${machine}, connected`)
-  $('#rows').replaceChildren(el('p', { class: 'none', text: 'No sessions yet.' }))
-  listen()
+  route()
 }
 
 function leave() {
+  inside = false
   events?.close()
   events = null
+  clearTimeout(silent)
   if ($('#sheet').open) $('#sheet').close()
   start()
 }
@@ -75,6 +119,14 @@ async function start() {
 
 onSignedOut(leave)
 $('#devices').onclick = () => openDevices(leave)
+$('#fresh').onclick = openNew
+$('#more').onclick = openMore
+$('#back').onclick = () => { location.hash = '' }
+addEventListener('hashchange', route)
+wide.addEventListener('change', route)
+// A phone that was asleep has lost the connection and does not say so.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && inside) listen() })
+addEventListener('online', () => { if (inside) listen() })
 // On a phone the keyboard covers the page: the height follows what is left.
 visualViewport?.addEventListener('resize', () => {
   document.documentElement.style.setProperty('--high', visualViewport.height + 'px')

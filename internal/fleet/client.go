@@ -77,8 +77,17 @@ func AskToYield(ctx context.Context, s Session) error { return askOnce(ctx, s, a
 // AskToInterrupt asks the process of s to end the turn that it is in.
 func AskToInterrupt(ctx context.Context, s Session) error { return askOnce(ctx, s, askInterrupt) }
 
+// AskToSetMode gives s the permission mode that the user has chosen for it elsewhere.
+func AskToSetMode(ctx context.Context, s Session, mode string) error {
+	return askFor(ctx, s, hello{Ask: askMode, Name: mode})
+}
+
 func askOnce(ctx context.Context, s Session, what string) error {
-	conn, err := ask(ctx, s, hello{Ask: what})
+	return askFor(ctx, s, hello{Ask: what})
+}
+
+func askFor(ctx context.Context, s Session, hi hello) error {
+	conn, err := ask(ctx, s, hi)
 	if err != nil {
 		return err
 	}

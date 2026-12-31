@@ -79,7 +79,7 @@ func (s *Store) Take(ctx context.Context, id, questionID string, revision int64)
 
 // TakeText takes the next message when it is one of text alone, which a turn that runs can
 // read between two steps. The order of the messages stays: one that is something else, such as
-// one with a picture, holds up those behind it.
+// one with a picture, or a command of kode, holds up those behind it.
 func (s *Store) TakeText(ctx context.Context, id string, revision int64) (text string, ok bool, err error) {
 	db, err := s.open(ctx)
 	if err != nil {
@@ -87,6 +87,7 @@ func (s *Store) TakeText(ctx context.Context, id string, revision int64) (text s
 	}
 	err = db.QueryRowContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id =
 		(SELECT MIN(id) FROM inbox WHERE session = ? AND taken = 0) AND resume = 0 AND question_id = '' AND images = ''
+		AND substr(ltrim(text), 1, 1) NOT IN ('/', '!')
 		RETURNING text;`, toMillis(s.now()), revision, id).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil

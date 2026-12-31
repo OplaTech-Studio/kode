@@ -37,6 +37,7 @@ const (
 	// The two below came later. A session that does not know them says so.
 	askWatch     = "watch"     // send the conversation, and what changes in it
 	askInterrupt = "interrupt" // end the turn, not the session
+	askMode      = "mode"      // work in the permission mode that Name says
 )
 
 type hello struct {

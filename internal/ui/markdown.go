@@ -47,9 +47,10 @@ const (
 // styledSpan is a run of text in one style. link is its validated hyperlink
 // target, or empty.
 type styledSpan struct {
-	text  string
-	style spanStyle
-	link  string
+	text    string
+	style   spanStyle
+	link    string
+	formula *mathNode // that text shows, for a page
 }
 
 // spanBuilder collects styled text, merging adjacent runs of one style and
@@ -73,6 +74,11 @@ func (b *spanBuilder) addLinked(text string, st spanStyle, link string) {
 	}
 	b.style, b.link = st, link
 	b.cur.WriteString(text)
+}
+
+// addMath adds a formula, which a page shows as one and a terminal as text.
+func (b *spanBuilder) addMath(text string, st spanStyle, formula *mathNode) {
+	b.out = append(b.spans(), styledSpan{text: text, style: st, formula: formula})
 }
 
 func (b *spanBuilder) spans() []styledSpan {
@@ -948,11 +954,7 @@ func sgrPrefixForStyle(st spanStyle) string {
 // images from lk (nil for neither). A drawable local image prints no text; it
 // is appended to imgs, when not nil, to be drawn below the line.
 func parseInline(s string, lk *linker, imgs *[]inlineImage) []styledSpan {
-	return parseInlineDepth(s, 0, lk, imgs)
-}
-
-func parseInlineDepth(s string, depth int, lk *linker, imgs *[]inlineImage) []styledSpan {
-	p := inlineParser{s: s, depth: depth, lk: lk, imgs: imgs}
+	p := inlineParser{s: s, lk: lk, imgs: imgs}
 	return p.parse()
 }
 
@@ -974,6 +976,7 @@ type inlineParser struct {
 	depth int
 	lk    *linker
 	imgs  *[]inlineImage
+	page  bool // for a page, see PageBlocks: formulas stay what they are
 	b     spanBuilder
 	memo  map[string]closerMemo
 }
@@ -1028,7 +1031,12 @@ func (p *inlineParser) nested(inner string, extra spanStyle, setLink bool, targe
 		p.b.addLinked(inner, extra, target)
 		return
 	}
-	for _, sp := range parseInlineDepth(inner, p.depth+1, p.lk, p.imgs) {
+	within := inlineParser{s: inner, depth: p.depth + 1, lk: p.lk, imgs: p.imgs, page: p.page}
+	for _, sp := range within.parse() {
+		if sp.formula != nil {
+			p.b.addMath(sp.text, sp.style|extra, sp.formula)
+			continue
+		}
 		if setLink {
 			sp.link = target
 		}
@@ -1206,6 +1214,10 @@ func (p *inlineParser) link(i int, image bool) (int, bool) {
 			return closeParen + 1, true
 		}
 		label = imageLabel(label)
+	}
+	if p.page && mailAddress.MatchString(href) {
+		p.nested(label, spanUnderline, true, href)
+		return closeParen + 1, true
 	}
 	if p.lk.linksOn() {
 		if target, hint, ok := p.lk.mdTarget(label, href); ok {

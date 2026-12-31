@@ -138,7 +138,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer b.term.Close()
 	b.host, err = fleet.Listen(ctx, store.Dir(row.ID), b.term, fleet.HostEvents{
 		Attached: b.onAttached, Resized: b.onResized, Detached: b.onDetached,
-		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield, Interrupt: b.term.Interrupt,
+		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield, Interrupt: b.term.Interrupt, SetMode: b.setMode,
 	})
 	if err != nil {
 		return err
@@ -275,7 +275,7 @@ func (b *bgSession) opened(r *repl) {
 	}
 	b.telling.Lock()
 	defer b.telling.Unlock()
-	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: r.app.toolCallLabel}
+	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel}
 	b.talk.saved(r.session.History())
 	b.mu.Lock()
 	b.open = true
@@ -461,6 +461,22 @@ func (b *bgSession) savedRevision() int64 {
 	b.repl.active.mu.Lock()
 	defer b.repl.active.mu.Unlock()
 	return b.repl.active.revision
+}
+
+// setMode is shift+tab from another place. Bypass is not to be had that way.
+func (b *bgSession) setMode(mode string) {
+	b.mu.Lock()
+	r, now, open := b.repl, b.now, b.open
+	b.mu.Unlock()
+	if !open || !slices.Contains(webModes, agent.Mode(mode)) {
+		return
+	}
+	if err := r.app.Authorizer.SetMode(agent.Mode(mode)); err != nil {
+		b.log("change the mode", err)
+		return
+	}
+	r.editor.Redraw()
+	b.showStatus(now)
 }
 
 func (b *bgSession) settle() { b.write("settle messages", b.store.Settle) }

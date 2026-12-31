@@ -27,14 +27,16 @@ type rig struct {
 	door *Door
 	home string
 	at   time.Time
+
+	sessions *fakeSessions
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{home: t.TempDir(), at: time.Now()}
+	r := &rig{home: t.TempDir(), at: time.Now(), sessions: newFakeSessions()}
 	r.door = NewDoor(r.home)
 	r.door.now = func() time.Time { return r.at }
-	s, err := New(Options{Door: r.door, Listen: local, URLs: []string{"https://" + public}, Machine: "MacBook", Log: func(line string) { t.Log(line) }})
+	s, err := New(Options{Door: r.door, Listen: local, URLs: []string{"https://" + public}, Machine: "MacBook", Log: func(line string) { t.Log(line) }, Sessions: r.sessions})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +126,12 @@ func TestStrangersAreRefused(t *testing.T) {
 		"a path that is not there":            {"GET", local, "/api/secrets", "", []func(*http.Request){with(home)}, 404},
 		"a way out of the page":               {"GET", local, "/../devices.json", "", []func(*http.Request){with(home)}, 404},
 		"the wrong method":                    {"POST", local, "/", `{}`, []func(*http.Request){with(home)}, 404},
+		"a message from a stranger":           {"POST", local, "/api/send", `{"session":"a","key":"0123456789abcdef","text":"x"}`, nil, 401},
+		"a message from elsewhere":            {"POST", local, "/api/send", `{"session":"a","key":"0123456789abcdef","text":"x"}`, []func(*http.Request){with(home), header("Origin", "http://evil.example")}, 403},
+		"a message without a key":             {"POST", local, "/api/send", `{"session":"a","text":"x"}`, []func(*http.Request){with(home)}, 400},
+		"a message without a word":            {"POST", local, "/api/send", `{"session":"a","key":"0123456789abcdef","text":" "}`, []func(*http.Request){with(home)}, 400},
+		"no such session":                     {"POST", local, "/api/send", `{"session":"zz","key":"0123456789abcdef","text":"x"}`, []func(*http.Request){with(home)}, 404},
+		"a folder that kode refuses":          {"POST", local, "/api/start", `{"folder":"/etc","key":"0123456789abcdef","text":"x"}`, []func(*http.Request){with(home)}, 409},
 		"a sign-in without a code":            {"POST", local, "/api/sign-in", `{"code":"K4TQ-9XWM","name":"x"}`, nil, 410},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -342,18 +350,35 @@ func TestASignOutEndsTheOpenPage(t *testing.T) {
 	}
 }
 
+// One device has room for so many pages. With one more the oldest ends, and the new one is let in.
 func TestADeviceCannotTakeAllConnections(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	address := r.serve(t)
 	phone, other := r.signIn(t, local, "iPhone"), r.signIn(t, local, "iPad")
+	stays := open(t, address, other)
+	oldest := open(t, address, phone)
 	for range maxOfOneDevice {
 		open(t, address, phone)
 	}
-	if w := r.call("GET", local, "/api/events", "", with(phone)); w.Code != http.StatusTooManyRequests {
-		t.Errorf("one more: %d", w.Code)
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, oldest) // however it ends
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the oldest page of the device is still open")
 	}
-	open(t, address, other)
+	r.signIn(t, local, "Pixel")
+	for said := ""; !strings.Contains(said, "Pixel"); {
+		line, err := stays.ReadString('\n')
+		if err != nil {
+			t.Fatalf("the page of another device has ended: %v", err)
+		}
+		said += line
+	}
 }
 
 func TestWhereKodeListens(t *testing.T) {

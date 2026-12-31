@@ -399,9 +399,24 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 	if err != nil {
 		return nil, fmt.Errorf("query sessions for cwd: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
+	return scanSummaries(rows)
+}
 
-	var out []SessionSummary
+// ListRecent returns the newest sessions of the project, whatever directory they are of.
+func (s *SessionStore) ListRecent(ctx context.Context, limit int) ([]SessionSummary, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM sessions ORDER BY updated_at DESC, id DESC LIMIT ?;`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query recent sessions: %w", err)
+	}
+	return scanSummaries(rows)
+}
+
+func scanSummaries(rows *sql.Rows) (out []SessionSummary, err error) {
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		sum, err := scanSummary(rows)
 		if err != nil {

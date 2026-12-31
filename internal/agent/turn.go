@@ -315,7 +315,7 @@ func (r *turnRun) fail(err error) (TurnOutcome, error) {
 		r.handOver()
 		return r.out, nil
 	}
-	r.finish(llm.Message{Role: llm.RoleAssistant, Content: strings.TrimLeft(strings.TrimSpace(r.said)+"\n\n"+interruptedNote, "\n")}, interruptedNote, err)
+	r.finish(llm.Message{Role: llm.RoleAssistant, Content: strings.TrimLeft(strings.TrimSpace(r.said)+"\n\n"+InterruptedNote, "\n")}, InterruptedNote, err)
 	return r.out, err
 }
 

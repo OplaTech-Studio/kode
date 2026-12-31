@@ -37,6 +37,8 @@ type HostEvents struct {
 	// Yield that its process ends between two steps for another one to go on. Interrupt
 	// ends the turn under way, as Ctrl+C does.
 	Stop, Look, Yield, Interrupt func()
+	// SetMode is the permission mode that the user has chosen in another place.
+	SetMode func(mode string)
 }
 
 // Host is the socket of a running session.
@@ -179,6 +181,8 @@ func (h *Host) answer(conn net.Conn) {
 		event = h.events.Stop
 	case askInterrupt:
 		event = h.events.Interrupt
+	case askMode:
+		event = func() { h.events.SetMode(hi.Name) }
 	case askYield:
 		event = h.events.Yield
 	case askLook:
