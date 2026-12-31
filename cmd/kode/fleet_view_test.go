@@ -818,7 +818,7 @@ func TestTheListAgreesToAutoModeWithASecondLine(t *testing.T) {
 	t.Parallel()
 	r := newViewRig(t, "permissions:\n  default_mode: auto\n")
 	v, _ := r.view("")
-	r.s.confirm = v.confirmByEnter // as `view` has it once the folder is trusted
+	r.s.confirm = v.confirmByEnter(errConfirmAuto) // as `view` has it once the folder is trusted
 	keys := v.options("")
 
 	if _, _, err := keys.Dispatch(t.Context(), "fix the login test", nil); !errors.Is(err, errConfirmAuto) {

@@ -52,6 +52,8 @@ type evaluation struct {
 	// asked is why the command asks when an ask rule matches one of its calls,
 	// wherever it stands.
 	asked string
+	// nearAsk is set when one of its calls nearly matches an ask rule.
+	nearAsk bool
 	// unseen is set once deny_paths would have a person look at what auto mode
 	// otherwise leaves to the sandbox.
 	unseen bool
@@ -104,7 +106,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
 	if e.mode == ModeBypass {
-		return e.unasked(prog, a.userHome)
+		return e.unasked(prog, nearDeny, a.userHome)
 	}
 	leaves, complexControl := splitLeaves(prog)
 	if len(leaves) == 0 {

@@ -14,14 +14,20 @@ import (
 // whether they mean it. After a no it goes on in the default mode. A background session was
 // agreed to where it was started.
 func (r *repl) startsBypassed(ctx context.Context) error {
-	if r.opts.Background != nil || !r.app.Authorizer.Bypasses() {
+	if !r.app.Authorizer.Bypasses() {
 		return nil
 	}
-	yes, err := r.agreeToMode(ctx, modeName(string(agent.ModeBypass)))
-	if err != nil && !errors.Is(err, ui.ErrInputInterrupted) || yes {
-		return err
+	mode, agreed := agent.ModeDefault, r.opts.Background != nil
+	if !agreed {
+		var err error
+		if agreed, err = r.agreeToMode(ctx, modeName(string(agent.ModeBypass))); err != nil && !errors.Is(err, ui.ErrInputInterrupted) {
+			return err
+		}
 	}
-	return r.app.Authorizer.SetMode(agent.ModeDefault)
+	if agreed {
+		mode = agent.ModeBypass
+	}
+	return r.app.Authorizer.SetMode(mode)
 }
 
 // agreeToMode reports whether the user wants mode, which only bypass permissions is asked

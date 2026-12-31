@@ -32,6 +32,10 @@ func TestBypassAsksNothingButTheRulesOfTheUser(t *testing.T) {
 		"umask 077; f=\"$HOME/x\"; [ -e \"$f\" ] || { echo no; }": agent.DecisionAllow, "sleep 9 &": agent.DecisionAllow, "echo $(whoami) > /tmp/x": agent.DecisionAllow,
 		"git push": agent.DecisionAsk, "make && git push origin main": agent.DecisionAsk,
 		"rm -rf /": agent.DecisionAsk, "sudo rm -rf /*": agent.DecisionAsk, "rm -rf ~": agent.DecisionAsk, "rm -rf \"$HOME\"/": agent.DecisionAsk, "cd x; rm -r ${HOME}/*": agent.DecisionAsk,
+		"bash -c 'rm -rf ~'": agent.DecisionAsk, "eval rm -rf /": agent.DecisionAsk, "rm -rf \"${HOME:?}\"": agent.DecisionAsk, "rm -rf ~/{*,.*}": agent.DecisionAsk,
+		"find ~ -delete": agent.DecisionAsk, "find build -delete": agent.DecisionAllow, "rm -rf ~/.cache/x": agent.DecisionAllow,
+		// what nearly matches a rule, or names a path that is closed
+		"git -C sub push": agent.DecisionAsk, "npx npm publish": agent.DecisionAsk, "cp .env x": agent.DecisionAsk, "source .env": agent.DecisionAsk,
 		"rm -rf /usr": agent.DecisionAsk, "rm -rf " + home: agent.DecisionAsk,
 		"npm publish": agent.DecisionDeny, "cat .env": agent.DecisionDeny,
 	} {
@@ -79,6 +83,15 @@ func TestShiftTabOffersBypassOnlyToWhoHasChosenIt(t *testing.T) {
 	for _, m := range seen() {
 		if m == agent.ModeBypass {
 			t.Fatal("shift+tab leads to it")
+		}
+	}
+	started, _, _ := newTestAuthorizer(t, config.PermissionsConfig{DefaultMode: "bypassPermissions"})
+	if err := started.SetMode(agent.ModeDefault); err != nil { // the answer to the warning was no
+		t.Fatal(err)
+	}
+	for range 5 {
+		if started.CycleMode() == agent.ModeBypass {
+			t.Fatal("after a no shift+tab leads to it")
 		}
 	}
 	if err := auth.SetMode(agent.ModeBypass); err != nil {

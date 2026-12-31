@@ -142,7 +142,7 @@ func notMoved(err error) error {
 func (m *mover) trust(ctx context.Context) error {
 	s := newSupervisor(m.repl.app.Workspace.HomeDir)
 	defer s.Close()
-	s.confirm = m.repl.prompter.ConfirmStart
+	s.confirm, s.confirmRisk = m.repl.prompter.ConfirmStart, m.repl.prompter.ConfirmRisk
 	return s.trust(ctx, m.repl.app)
 }
 
@@ -150,7 +150,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	r := m.repl
 	s := newSupervisor(r.app.Workspace.HomeDir)
 	defer s.Close()
-	s.confirm = r.prompter.ConfirmStart
+	s.confirm, s.confirmRisk = r.prompter.ConfirmStart, r.prompter.ConfirmRisk
 	if r.opts.LaunchSession != nil {
 		s.launch = r.opts.LaunchSession
 	}

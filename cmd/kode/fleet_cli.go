@@ -228,7 +228,7 @@ func (s *supervisor) startFromShell(ctx context.Context, opts cliOptions, stdin 
 	tty := ui.NewOSTerminal(stdin, stdout)
 	if tty.IsTerminal() && isTerminalWriter(stdout) {
 		p := ui.NewPrompter(ui.PrompterOptions{In: stdin, Out: stdout, Terminal: tty, Styles: ui.NewStyles(false)})
-		s.confirm = p.ConfirmStart
+		s.confirm, s.confirmRisk = p.ConfirmStart, p.ConfirmRisk
 	}
 	limits, err := s.startLimits(opts)
 	if err != nil {

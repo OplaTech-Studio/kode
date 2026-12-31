@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -30,10 +31,18 @@ func (a *Authorizer) Bypasses() bool {
 	return a.modeLocked() == ModeBypass
 }
 
-// unasked is the plan for a command in ModeBypass that no rule forbids.
-func (e *evaluation) unasked(prog *syntax.File, home string) ShellPlan {
+// unasked is the plan for a command in ModeBypass that no rule forbids. near is why a deny
+// rule may forbid it: a near match, and a path of deny_paths that it names, are asked
+// about, but not each word that kode cannot read.
+func (e *evaluation) unasked(prog *syntax.File, near, home string) ShellPlan {
 	reason := e.asked
-	if place := wipes(prog, home); reason == "" && place != "" {
+	if reason == "" && !pathsUnclear[near] && !unreadable[near] {
+		reason = near
+	}
+	if reason == "" && e.nearAsk {
+		reason = "it may match an ask rule"
+	}
+	if place := wipes(prog, home, 0); reason == "" && place != "" {
 		reason = fmt.Sprintf("it deletes %s with all that is in it", place)
 	}
 	if reason != "" {
@@ -42,38 +51,59 @@ func (e *evaluation) unasked(prog *syntax.File, home string) ShellPlan {
 	return ShellPlan{Decision: DecisionAllow, NeedsNetwork: true}
 }
 
-// homeWord is how a command names the home of the user at the start of a word.
-var homeWord = regexp.MustCompile(`^(?:~|\$HOME|\$\{HOME\})(/|$)`)
+var (
+	// homeWord is how a command names the home of the user at the start of a word, and
+	// allBelow how it names all that is in a directory at the end of one.
+	homeWord = regexp.MustCompile(`^(?:~|\$HOME|\$\{HOME[^}]*\})(/|$)`)
+	allBelow = regexp.MustCompile(`(?:/+[*?.{},]*)+$`)
+)
 
 // wipes is the root, a directory right below it, or the home of the user, when a command of
 // prog deletes that whole place: the one mistake after which nothing is left to ask about.
 //
-// ponytail: it reads the words of rm as they stand, not a variable or a cd before it. Trace
-// those once such a deletion has happened.
-func wipes(prog *syntax.File, home string) (place string) {
+// ponytail: it reads the words as they stand, not another variable, a cd before them or what
+// a pipe brings to a shell. Trace those once such a deletion has happened.
+func wipes(prog *syntax.File, home string, depth int) (place string) {
 	syntax.Walk(prog, func(n syntax.Node) bool {
-		call, ok := n.(*syntax.CallExpr)
-		if !ok || place != "" {
-			return place == ""
+		if place != "" {
+			return false
 		}
-		words := make([]string, len(call.Args))
-		for i, w := range call.Args {
-			words[i] = asWritten(w)
-		}
-		for len(words) > 0 && !deleters[normCmd(words[0])] {
-			words, _ = unwrapLiberal(words)
-		}
-		for _, word := range words[min(1, len(words)):] {
-			if p := strings.TrimSuffix(homeWord.ReplaceAllString(word, home+"$1"), "/*"); filepath.IsAbs(p) || strings.HasSuffix(word, "/*") && p == "" {
-				p = filepath.Clean("/" + p)
-				if filepath.Dir(p) == "/" || pathguard.LexicallyWithin(p, home) {
-					place = word
+		if st, ok := n.(*syntax.Stmt); ok && depth < maxShellDepth {
+			if script, _, found, _ := shellString(st); found {
+				if sub, err := parseShell(script); err == nil {
+					place = wipes(sub, home, depth+1)
 				}
 			}
+		}
+		if call, ok := n.(*syntax.CallExpr); ok && place == "" {
+			place = wipedBy(call, home)
 		}
 		return place == ""
 	})
 	return place
+}
+
+func wipedBy(call *syntax.CallExpr, home string) string {
+	words := make([]string, len(call.Args))
+	for i, w := range call.Args {
+		words[i] = asWritten(w)
+	}
+	deletes := func(words []string) bool {
+		return deleters[normCmd(words[0])] || normCmd(words[0]) == "find" && slices.ContainsFunc(words, func(w string) bool { return w == "-delete" || deleters[normCmd(w)] })
+	}
+	for len(words) > 0 && !deletes(words) {
+		words, _ = unwrapLiberal(words)
+	}
+	for _, word := range words[min(1, len(words)):] {
+		p := homeWord.ReplaceAllString(word, home+"$1")
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		if p = filepath.Clean("/" + allBelow.ReplaceAllString(p, "")); filepath.Dir(p) == "/" || pathguard.LexicallyWithin(p, home) {
+			return word
+		}
+	}
+	return ""
 }
 
 // asWritten is the text of w without its quotes, with a variable as it stands there.

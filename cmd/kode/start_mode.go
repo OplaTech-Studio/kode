@@ -13,6 +13,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -93,6 +94,13 @@ func (t startModeTool) command(ctx context.Context, raw json.RawMessage) (line, 
 		goal = `check="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(in.Check) + `" ` + goal
 	case in.Mode == "loop":
 		goal = cmp.Or(in.Every, "10m") + " " + goal
+		_, _, message, err := parseLoop(goal)
+		if err != nil {
+			return "", err.Error()
+		}
+		if _, _, isCommand := slash.ParseSlash(message); isCommand {
+			return "", "a loop that you start sends a message: only the user gives commands, such as /config, that change what you may do"
+		}
 	}
 	return "/" + in.Mode + " " + goal, ""
 }

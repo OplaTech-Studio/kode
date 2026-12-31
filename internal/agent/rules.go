@@ -390,8 +390,11 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	if len(words.known) == 0 {
 		return "", ""
 	}
-	if asks, _ := matchRules(words.known, e.ask); asks && e.asked == "" {
+	switch asks, nearly := matchRules(words.known, e.ask); {
+	case asks && e.asked == "":
 		e.asked = matchesAsk(words.known)
+	case nearly:
+		e.nearAsk = true
 	}
 	exact, nr := matchRules(words.known, e.deny)
 	switch {

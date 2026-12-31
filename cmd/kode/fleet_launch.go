@@ -101,6 +101,8 @@ type supervisor struct {
 	store *fleet.Store
 	// confirm asks the user, or is nil when nobody can answer.
 	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
+	// confirmRisk is confirm for what may do harm; nil where confirm is.
+	confirmRisk func(ctx context.Context, title, question string, notes ...string) (bool, error)
 	// launch starts the process of a session.
 	launch func(ctx context.Context, row fleet.Session) error
 	kill   func(pid int, sig syscall.Signal) error
@@ -496,14 +498,14 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 	// The user names auto mode for this session, or is asked: a default that suits
 	// a session in front of them is not enough.
 	if mode.GoesAlone() && opts.PermissionMode != string(mode) {
-		name, does := "auto", "It approves its own edits and every command that the sandbox can contain, also while nobody looks."
+		confirm, name, does := s.confirm, "auto", "It approves its own edits and every command that the sandbox can contain, also while nobody looks."
 		if mode == agent.ModeBypass {
-			name, does = modeName(string(mode)), "It runs everything with all your rights, also what deletes, and no person and no model looks at it first."
+			confirm, name, does = s.confirmRisk, modeName(string(mode)), "It runs everything with all your rights, also what deletes, and no person and no model looks at it first."
 		}
-		if s.confirm == nil {
+		if confirm == nil {
 			return fleet.Session{}, fmt.Errorf("%s mode runs commands without asking, and nobody watches a background session: name it with --permission-mode %s, or pick another mode", name, mode)
 		}
-		ok, err := s.confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", does)
+		ok, err := confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", does)
 		if err != nil {
 			return fleet.Session{}, err
 		}

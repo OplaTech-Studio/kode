@@ -26,7 +26,10 @@ var errUsageMode = errors.New("usage: /mode <default|accept edits|auto|plan|bypa
 // closeToLimit is the share of a limit from which the view warns.
 const closeToLimit = 0.8
 
-var errConfirmAuto = errors.New("auto mode: the session approves its own edits and commands while nobody looks; enter again starts it")
+var (
+	errConfirmAuto   = errors.New("auto mode: the session approves its own edits and commands while nobody looks; enter again starts it")
+	errConfirmBypass = errors.New("bypass permissions: the session runs everything with all your rights, and nobody looks at it; enter again starts it")
+)
 
 // fleetView is `kode agents`: the sessions of the registry in the agent view.
 type fleetView struct {
@@ -76,11 +79,11 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 		prompter: ui.NewPrompter(ui.PrompterOptions{Editor: editor, Out: screen, Styles: styles}),
 		term:     &attacher{editor: editor, tty: tty, out: stdout},
 	}
-	s.confirm = v.prompter.ConfirmStart
+	s.confirm, s.confirmRisk = v.prompter.ConfirmStart, v.prompter.ConfirmRisk
 	if err := s.trust(ctx, a); err != nil {
 		return err
 	}
-	s.confirm = v.confirmByEnter
+	s.confirm, s.confirmRisk = v.confirmByEnter(errConfirmAuto), v.confirmByEnter(errConfirmBypass)
 	if err := editor.SetFullscreen(ctx, true); err != nil {
 		return err
 	}
@@ -107,13 +110,15 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 }
 
 // confirmByEnter has the user send a line a second time to agree to what it
-// starts, as a dialog would hide the list.
-func (v *fleetView) confirmByEnter(context.Context, string, string, ...string) (bool, error) {
-	if v.agreed != "" && v.agreed == v.prompt {
-		return true, nil
+// starts, as a dialog would hide the list. asks says what that is.
+func (v *fleetView) confirmByEnter(asks error) func(context.Context, string, string, ...string) (bool, error) {
+	return func(context.Context, string, string, ...string) (bool, error) {
+		if v.agreed != "" && v.agreed == v.prompt {
+			return true, nil
+		}
+		v.agreed = v.prompt // another one is not agreed to
+		return false, asks
 	}
-	v.agreed = v.prompt // another one is not agreed to
-	return false, errConfirmAuto
 }
 
 func (v *fleetView) options(selected string) ui.AgentViewOptions {

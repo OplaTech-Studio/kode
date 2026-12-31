@@ -748,6 +748,9 @@ func Load(opts ...Option) (Config, error) {
 // validates it: the last steps of Load, shared with the onboarding writer.
 func finishLoad(cfg Config, getEnv func(string) (string, bool)) (Config, error) {
 	applyEnvOverrides(&cfg, getEnv)
+	if v, _ := getEnv("KODE_PERMISSION_MODE"); strings.TrimSpace(v) == bypassPermissions {
+		return Config{}, errors.New("KODE_PERMISSION_MODE cannot turn on bypassPermissions, as a project may set variables: start kode with --dangerously-skip-permissions")
+	}
 	applyDurationDefaults(&cfg)
 
 	if err := cfg.Validate(); err != nil {
@@ -1052,7 +1055,9 @@ func applyHookDurationDefaults(h *HooksConfig) {
 }
 
 // PermissionModes are the modes that a session can start in.
-var PermissionModes = []string{"default", "acceptEdits", "auto", "plan", "bypassPermissions"}
+var PermissionModes = []string{"default", "acceptEdits", "auto", "plan", bypassPermissions}
+
+const bypassPermissions = "bypassPermissions"
 
 var (
 	validRemoteModes        = []string{"local", "sync"}

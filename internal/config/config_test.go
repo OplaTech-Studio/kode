@@ -1222,3 +1222,14 @@ func TestPromptSuggestionsSetting(t *testing.T) {
 		})
 	}
 }
+
+// A variable may come from the directory that kode starts in, such as with direnv.
+func TestTheEnvironmentCannotTurnOnBypassPermissions(t *testing.T) {
+	t.Parallel()
+	for mode, refused := range map[string]bool{"auto": false, "bypassPermissions": true} {
+		_, err := config.Load(config.WithEnvLookup(func(name string) (string, bool) { return mode, name == "KODE_PERMISSION_MODE" }))
+		if got := err != nil && strings.Contains(err.Error(), "--dangerously-skip-permissions"); got != refused {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+}

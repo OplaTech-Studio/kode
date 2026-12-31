@@ -150,7 +150,7 @@ type sessionPolicy struct {
 	mu   sync.RWMutex
 	mode Mode
 	// sandboxOff says that the user has turned the sandbox off for commands, and bypass that
-	// they have been in ModeBypass, which shift+tab offers from then on.
+	// they have agreed to ModeBypass (SetMode), which shift+tab offers from then on.
 	sandboxOff, bypass bool
 	sources            ruleSources
 	// The compiled rules are replaced as a whole on every change, never
@@ -290,7 +290,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
 		},
 	}
-	session.sandboxOff, session.bypass = opts.SandboxOff, mode == ModeBypass
+	session.sandboxOff = opts.SandboxOff
 	session.compileLocked()
 	// A root that cannot be read leaves absolute rules matching as written.
 	session.rootDir = absOrEmpty(opts.WorktreeRoot)
