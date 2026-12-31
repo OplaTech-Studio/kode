@@ -858,15 +858,15 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 		_ = f.Chmod(perm)
 	}
 
-	_, writeErr := f.Write(data)
-	closeErr := f.Close()
-	if writeErr != nil {
-		_ = root.Remove(tmpRel)
-		return writeErr
+	// Synced before the rename: a power cut may else leave the new name with nothing in it.
+	// Whether the rename itself is on the disk by then does not matter, the old file is whole.
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
 	}
-	if closeErr != nil {
+	if err = errors.Join(err, f.Close()); err != nil {
 		_ = root.Remove(tmpRel)
-		return closeErr
+		return err
 	}
 
 	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
