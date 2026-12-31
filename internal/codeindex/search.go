@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -559,8 +560,12 @@ func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingC
 }
 
 // refusesInput reports whether err is the answer to a text that the endpoint will not take
-// the next time either. An answer without a status, such as one with too few vectors, is.
+// the next time either. An answer without a status, such as one with too few vectors, is, but
+// not one that was cut off on the way.
 func refusesInput(err error) bool {
+	if _, cut := errors.AsType[*json.SyntaxError](err); cut || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
 	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
 		return slices.Contains([]int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}, status.StatusCode)
 	}

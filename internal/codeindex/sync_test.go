@@ -2,8 +2,10 @@ package codeindex_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -300,7 +302,7 @@ type rejectingEmbedder struct {
 	mu          sync.Mutex
 	poisonSends int
 	maxInput    int
-	status      int // of the refusal; 0 has none
+	refusal     error // nil is one without a status
 }
 
 func (r *rejectingEmbedder) Embed(_ context.Context, inputs []string) (string, [][]float32, bool, error) {
@@ -311,8 +313,8 @@ func (r *rejectingEmbedder) Embed(_ context.Context, inputs []string) (string, [
 		r.maxInput = max(r.maxInput, len(in))
 		if strings.Contains(in, "POISON") {
 			r.poisonSends++
-			if r.status != 0 {
-				return "emb", nil, true, &httpclient.StatusError{StatusCode: r.status}
+			if r.refusal != nil {
+				return "emb", nil, true, r.refusal
 			}
 			return "emb", nil, true, errors.New("400 invalid input")
 		}
@@ -368,18 +370,27 @@ func TestBackgroundEmbeddingSkipsRejectedChunksAndCapsInput(t *testing.T) {
 	}
 }
 
-// A chunk that failed because the endpoint was busy is tried again at the next sync, and one
-// that it will not take is not.
+// A chunk that failed because the endpoint was busy, or its answer was cut off, is tried again
+// at the next sync, and one that it will not take is not.
 func TestOnlyARefusedChunkIsGivenUp(t *testing.T) {
 	t.Parallel()
-	for status, again := range map[int]bool{http.StatusServiceUnavailable: true, http.StatusTooManyRequests: true, http.StatusRequestEntityTooLarge: false} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	status := func(code int) error { return &httpclient.StatusError{StatusCode: code} }
+	for name, tc := range map[string]struct {
+		refusal error
+		again   bool
+	}{
+		"busy": {status(http.StatusServiceUnavailable), true}, "too often": {status(http.StatusTooManyRequests), true}, "too large": {status(http.StatusRequestEntityTooLarge), false},
+		"a body that was cut":     {fmt.Errorf("read embeddings response: %w", io.ErrUnexpectedEOF), true},
+		"JSON that ends too soon": {fmt.Errorf("decode embeddings response: %w", json.Unmarshal([]byte(`{"data":[`), &struct{}{})), true},
+		"a vector too few":        {errors.New("embeddings count mismatch: got 0, want 1"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			work := filepath.Join(t.TempDir(), "repo")
 			writeTree(t, work, map[string]string{
 				"a.go": "package p\n\nfunc A() {}\n", "b.go": "package p\n\nfunc Poison() string { return \"POISON\" }\n", "c.go": "package p\n\nfunc C() {}\n",
 			})
-			emb := &rejectingEmbedder{status: status}
+			emb := &rejectingEmbedder{refusal: tc.refusal}
 			idx, _ := newTestIndexer(t, newTestStore(t), work, codeindex.IndexerOptions{Embedder: emb})
 			sent := func() int {
 				emb.mu.Lock()
@@ -398,7 +409,7 @@ func TestOnlyARefusedChunkIsGivenUp(t *testing.T) {
 			if _, err := idx.Sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if moreThan(first) != again {
+			if moreThan(first) != tc.again {
 				t.Errorf("sent %d times, then %d", first, sent())
 			}
 		})
