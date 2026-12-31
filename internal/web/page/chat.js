@@ -4,7 +4,7 @@ import { ask } from './api.js'
 import { block } from './blocks.js'
 import { attached, newKey, withFiles } from './send.js'
 
-const shownAtOnce = 160 // groups; what is older comes with a tap
+const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
 const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
 
 // known are the conversations that were open since the page began, so that one comes back at once.
@@ -50,7 +50,7 @@ function groups(entries) {
 const counted = {
   Read: n => `read ${n} ${n === 1 ? 'file' : 'files'}`, Edited: n => `edited ${n}`, Wrote: n => `wrote ${n}`, Deleted: n => `deleted ${n}`, Moved: n => `moved ${n}`,
   Ran: n => `ran ${n} ${n === 1 ? 'command' : 'commands'}`, 'You ran': n => `you ran ${n} ${n === 1 ? 'command' : 'commands'}`,
-  Searched: n => n === 1 ? 'searched' : `searched ${n} times`, Agent: n => `started ${n} ${n === 1 ? 'agent' : 'agents'}`, Planned: () => 'planned', Fetched: n => `fetched ${n} ${n === 1 ? 'page' : 'pages'}`,
+  Searched: n => n === 1 ? 'searched' : `searched ${n} times`, Agent: n => `started ${n} ${n === 1 ? 'agent' : 'agents'}`, Planned: () => 'planned', Asked: () => 'asked you', Listed: () => 'listed files', Waited: () => 'waited', Used: n => `used ${n} ${n === 1 ? 'skill' : 'skills'}`, Fetched: n => `fetched ${n} ${n === 1 ? 'page' : 'pages'}`,
 }
 function summary(steps) {
   const by = new Map()
@@ -116,8 +116,7 @@ const atEnd = () => box().scrollHeight - box().scrollTop - box().clientHeight < 
 function draw(first) {
   const t = open, talk = $('#talk'), stay = !first && !atEnd()
   let all = groups(t.entries)
-  t.from ??= Math.max(0, all.length - shownAtOnce)
-  if (t.from > all.length) t.from = Math.max(0, all.length - shownAtOnce)
+  if (t.from === null && all.length || t.from > all.length) t.from = Math.max(0, all.length - shownAtOnce)
   const earlier = t.from
   all = all.slice(t.from)
   if (first) talk.replaceChildren()
@@ -152,12 +151,13 @@ function put(e, g) {
   return e
 }
 
+// more shows what came before, and leaves the view where it is.
 function more() {
-  const before = box().scrollHeight - box().scrollTop
-  open.from = Math.max(0, open.from - shownAtOnce)
-  $('#talk').replaceChildren()
-  open.dirty = 0
-  draw()
+  const before = box().scrollHeight - box().scrollTop, button = $('#earlier'), until = open.from
+  if (!button) return
+  open.from = Math.max(0, until - shownAtOnce)
+  button.after(...groups(open.entries).slice(open.from, until).map(g => put(make(g.kind, open.entries.slice(g.at, g.at + g.n)), g)))
+  if (!open.from) button.remove()
   box().scrollTop = box().scrollHeight - before
 }
 
@@ -279,7 +279,10 @@ function dock() {
 
 const jump = () => {
   const e = el('button', { class: 'new', id: 'new', text: 'New below', hidden: true, onclick: () => box().scrollTo({ top: box().scrollHeight, behavior: calm.matches ? 'auto' : 'smooth' }) })
-  box().onscroll = () => { if (atEnd()) e.hidden = true }
+  box().onscroll = () => {
+    if (atEnd()) e.hidden = true
+    if (box().scrollTop < 300) more()
+  }
   return e
 }
 
