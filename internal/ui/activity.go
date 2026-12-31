@@ -733,13 +733,13 @@ func (a *Activity) hold() func() {
 	a.clearLocked()
 	heldAt := a.now()
 	return func() {
+		defer a.mu.Unlock()
 		waited := a.now().Sub(heldAt)
 		for k, rc := range a.running {
 			rc.started = rc.started.Add(waited)
 			a.running[k] = rc
 		}
 		a.drawLocked()
-		a.mu.Unlock()
 	}
 }
 

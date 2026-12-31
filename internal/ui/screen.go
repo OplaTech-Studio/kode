@@ -683,16 +683,21 @@ func (s *Screen) watchSignalsLocked() {
 
 // resized redraws everything at the new size, then the input box.
 func (s *Screen) resized() {
-	s.mu.Lock()
-	on, hook := s.on, s.onResize
-	if on {
-		s.prev = nil
-		s.renderLocked()
-	}
-	s.mu.Unlock()
-	if on && hook != nil {
+	if hook := s.repaintAll(); hook != nil {
 		hook()
 	}
+}
+
+// repaintAll returns what is to be called once the lock is free.
+func (s *Screen) repaintAll() (hook func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return nil
+	}
+	s.prev = nil
+	s.renderLocked()
+	return s.onResize
 }
 
 // suspend handles Ctrl+Z: it leaves the alternate screen and puts the

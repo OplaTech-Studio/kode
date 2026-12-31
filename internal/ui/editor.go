@@ -458,12 +458,13 @@ func (e *Editor) startPump() {
 // keys go to the screen.
 func (e *Editor) pumpInput(ctx context.Context) {
 	e.src.ctx = ctx
-	e.mu.Lock()
-	st := e.draftLocked()
-	st.background = true
-	e.active = st
-	st.redrawLocked(true)
-	e.mu.Unlock()
+	var st *editSession
+	e.locked(func() {
+		st = e.draftLocked()
+		st.background = true
+		e.active = st
+		st.redrawLocked(true)
+	})
 	defer func() {
 		e.mu.Lock()
 		if e.active == st {
@@ -641,10 +642,10 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	stopBlink := e.startPetBlink(ctx, st)
 	defer stopBlink()
 
-	e.mu.Lock()
-	st.notice, e.pendingNotice = e.pendingNotice, ""
-	st.redrawLocked(true)
-	e.mu.Unlock()
+	e.locked(func() {
+		st.notice, e.pendingNotice = e.pendingNotice, ""
+		st.redrawLocked(true)
+	})
 
 	ahead := !transient && e.typedAhead()
 	for {
@@ -727,9 +728,7 @@ func (e *Editor) startResizeWatcher(ctx context.Context, st *editSession) func()
 			case <-ctx.Done():
 				return
 			case <-sigCh:
-				e.mu.Lock()
-				st.redrawLocked(true)
-				e.mu.Unlock()
+				e.locked(func() { st.redrawLocked(true) })
 			}
 		}
 	}()
@@ -769,11 +768,11 @@ func (e *Editor) startPetBlink(ctx context.Context, st *editSession) func() {
 			case <-ticker.C:
 				if name := e.pet.shownFrame(); name != last {
 					last = name
-					e.mu.Lock()
-					if !st.done {
-						st.redrawLocked(true)
-					}
-					e.mu.Unlock()
+					e.locked(func() {
+						if !st.done {
+							st.redrawLocked(true)
+						}
+					})
 				}
 			}
 		}
@@ -795,9 +794,7 @@ func (e *Editor) drainPendingResize(st *editSession) {
 			resized = true
 		default:
 			if resized {
-				e.mu.Lock()
-				st.redrawLocked(true)
-				e.mu.Unlock()
+				e.locked(func() { st.redrawLocked(true) })
 			}
 			return
 		}

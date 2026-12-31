@@ -9,6 +9,15 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+// locked runs do with the lock of the editor and gives it back also when do panics: what puts
+// the terminal in order on the way out takes it too, and kode would hang with a fault that
+// nobody gets to see.
+func (e *Editor) locked(do func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	do()
+}
+
 func (s *editSession) redrawLocked(showMenu bool) {
 	if s.hits = (dockHits{}); s.covered {
 		return
