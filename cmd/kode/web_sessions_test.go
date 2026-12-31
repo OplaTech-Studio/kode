@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -119,6 +120,31 @@ func TestTheWebStartsAndFollowsASession(t *testing.T) {
 	}
 	if _, err := w.Send(t.Context(), id, web.Message{Images: [][]byte{[]byte("no picture")}}); !errors.As(err, new(web.RefusedError)) {
 		t.Errorf("a picture that is none: %v", err)
+	}
+}
+
+// A mode holds from the moment in which it is chosen, also while the session works or asks.
+func TestTheWebChangesTheModeAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("WRITE a file")
+	s := r.follow(w, id)
+	s.asked("out.txt")
+	for _, mode := range []string{"bypassPermissions", "everything"} {
+		if err := w.SetMode(t.Context(), id, mode); !strings.Contains(fmt.Sprint(err), "cannot be chosen here") {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+	if err := w.SetMode(t.Context(), id, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the mode", func(_ []fleet.Entry, now sessionStatus) bool { return now.Mode == "plan" })
+	if row := r.webRow(w, id); row.Mode != "plan" || row.State != web.RowAsks {
+		t.Errorf("the row: %+v", row)
+	}
+	if err := w.SetMode(t.Context(), "zzzzzz", "plan"); !errors.Is(err, fleet.ErrNotFound) {
+		t.Errorf("a session that is not there: %v", err)
 	}
 }
 

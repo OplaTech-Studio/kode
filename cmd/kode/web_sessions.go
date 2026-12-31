@@ -524,6 +524,18 @@ func notTrusted(err error) error {
 // webModes are those that the page can choose. Bypass is not one of them.
 var webModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModePlan, agent.ModeAuto}
 
+// SetMode implements web.Sessions.
+func (w *webSessions) SetMode(ctx context.Context, id, mode string) error {
+	row, err := w.store.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if openElsewhere(row) {
+		return web.RefusedError{Why: openInTerminal}
+	}
+	return w.setMode(ctx, &row, mode)
+}
+
 // setMode gives a session the mode that the user has chosen on the page, "" for the one it has.
 func (w *webSessions) setMode(ctx context.Context, row *fleet.Session, mode string) error {
 	if mode == "" || mode == row.Mode {

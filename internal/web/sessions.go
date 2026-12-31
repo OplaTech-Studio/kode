@@ -36,6 +36,8 @@ type Sessions interface {
 	// Changes are what has changed in the files of a session.
 	Changes(ctx context.Context, id string) (Changes, error)
 	Rename(ctx context.Context, id, name string) error
+	// SetMode gives a session another mode at once, also while it works.
+	SetMode(ctx context.Context, id, mode string) error
 	// End ends a session for good. Its conversation stays saved.
 	End(ctx context.Context, id string) error
 }
