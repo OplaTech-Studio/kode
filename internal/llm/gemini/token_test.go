@@ -75,7 +75,9 @@ func TestEachTryHasATokenThatIsGood(t *testing.T) {
 			v := &awayVertex{away: 2}
 			c := NewClient(Options{Endpoint: stream.Endpoint{
 				Protocol: config.ProtocolVertex, BaseURL: "https://vertex.example/v1", APIKey: config.NewSecret(`{"type":"authorized_user"}`),
-				HTTPClient: httpclient.New(httpclient.WithTransport(v)), RetryBaseDelay: 20 * time.Minute, RetryMaxDelay: 40 * time.Minute,
+				HTTPClient: httpclient.New(httpclient.WithTransport(v)),
+				// A wait is anything up to these, so they are so long that none is too short.
+				RetryBaseDelay: 1000 * time.Hour, RetryMaxDelay: 2000 * time.Hour,
 			}, Project: "p", Location: "l"})
 			var err error
 			if embeds {
