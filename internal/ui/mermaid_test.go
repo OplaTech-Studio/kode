@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -157,6 +158,66 @@ func TestFlowchartsOfAllShapesHold(t *testing.T) {
 		all := strings.Join(rows, "\n")
 		if got := strings.Count(all, "box %") + strings.Count(all, "choice %") + strings.Count(all, "round %"); got != n {
 			t.Fatalf("%d of %d boxes\n%s\n%s", got, n, b.String(), all)
+		}
+	}
+}
+
+// The crossings are what they are when each line is held against each other one.
+func TestCrossingsAreCounted(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 500 {
+		l := &flowLayout{layers: make([][]*flowNode, 2), spans: make([][]*flowSpan, 2)}
+		for i := range l.layers {
+			for range 1 + rnd.IntN(9) {
+				l.layers[i] = append(l.layers[i], &flowNode{})
+			}
+			giveSlots(l.layers[i])
+		}
+		want := 0
+		for range rnd.IntN(20) {
+			s := &flowSpan{a: l.layers[0][rnd.IntN(len(l.layers[0]))], b: l.layers[1][rnd.IntN(len(l.layers[1]))]}
+			for _, o := range l.spans[0] {
+				if (s.a.slot-o.a.slot)*(s.b.slot-o.b.slot) < 0 {
+					want++
+				}
+			}
+			l.spans[0] = append(l.spans[0], s)
+		}
+		if got := l.crossings(); got != want {
+			t.Fatalf("%d crossings, want %d", got, want)
+		}
+	}
+}
+
+// The largest diagrams, and texts that ask for more than one of that size, take a bounded
+// amount of work. Allocations count it.
+func TestLargeDiagramsTakeLittleWork(t *testing.T) {
+	chain := func(nodes, edges int) string {
+		var b strings.Builder
+		for i := range nodes - 1 {
+			_, _ = fmt.Fprintf(&b, "n%d -->|yes| n%d\n", i, i+1)
+		}
+		for i := range edges - nodes + 1 { // over all that is between
+			_, _ = fmt.Fprintf(&b, "n%d --> n%d\n", i%8, nodes-1-i/8%16)
+		}
+		return b.String()
+	}
+	says := "sequenceDiagram\n"
+	for i := range 200 {
+		says += fmt.Sprintf("p%d->>p%d: some words that are said here %d\n", i%20, (i*7+1)%20, i)
+	}
+	for name, src := range map[string]string{
+		"many layers":     "graph TD\n" + chain(119, 239),
+		"from the left":   "graph LR\n" + chain(119, 239),
+		"what may be":     "graph TD\n" + chain(30, 100),
+		"nodes in a line": "graph TD\n" + strings.Repeat("a & ", 3000) + "a --> " + strings.Repeat("b & ", 3000) + "b",
+		"new ones":        "graph TD\n" + strings.Repeat("a & b & c & d --> e & f & g & h\n", 390),
+		"many words":      "graph TD\na[" + strings.Repeat("word ", 20000) + "] --> b",
+		"much is said":    says,
+	} {
+		lines := strings.Split(src, "\n")
+		if got := testing.AllocsPerRun(1, func() { _, _ = drawMermaid(lines, NewStyles(true), 120) }); got > 900_000 {
+			t.Errorf("%s: %.0f allocations", name, got)
 		}
 	}
 }

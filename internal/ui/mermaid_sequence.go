@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -127,12 +128,18 @@ func (s *sequence) part(line string, m []string) {
 }
 
 func (s *sequence) draw(st Styles, width int) ([]string, error) {
-	for wrap := 44; wrap >= flowMinWrap; wrap-- {
-		if at, w := s.columns(wrap); w <= width {
-			return s.paint(st, at, w, wrap), nil
-		}
+	const widest = 44
+	// The wider the texts may be, the wider is the diagram.
+	fit := sort.Search(widest+1-flowMinWrap, func(i int) bool {
+		_, w := s.columns(flowMinWrap + i)
+		return w > width
+	})
+	if fit == 0 {
+		return nil, errMermaid
 	}
-	return nil, errMermaid
+	wrap := flowMinWrap + fit - 1
+	at, w := s.columns(wrap)
+	return s.paint(st, at, w, wrap), nil
 }
 
 func textWidth(lines []string) (w int) {

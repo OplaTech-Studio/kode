@@ -16,6 +16,7 @@ const mermaidLang = "mermaid"
 
 const (
 	maxMermaidLines = 400
+	maxMermaidBytes = 32 << 10
 	maxFlowNodes    = 120
 	maxFlowEdges    = 240
 )
@@ -40,7 +41,7 @@ type flowNode struct {
 	// edge over a layer, a label is one with the text of the edge.
 	lines       []string
 	bend, label bool
-	layer       int
+	layer, slot int // the slot is its place in the order of the layer
 	along, over int // size along the layers, and over them
 	at          int // its place along the layer
 }
@@ -66,7 +67,11 @@ func drawMermaid(lines []string, st Styles, width int) ([]string, error) {
 		return nil, errMermaid
 	}
 	var body []string
+	size := 0
 	for _, line := range lines {
+		if size += len(line); size > maxMermaidBytes {
+			return nil, errMermaid
+		}
 		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "%%") {
 			body = append(body, line)
 		}
@@ -204,6 +209,9 @@ func (f *flow) statement(line string, group int) error {
 		if err != nil {
 			return err
 		}
+		if len(f.edges)+len(before)*len(nodes) > maxFlowEdges {
+			return errMermaid
+		}
 		for _, a := range before {
 			for _, b := range nodes {
 				e := link
@@ -241,6 +249,9 @@ func (f *flow) nodeList(line string, group int) (nodes []*flowNode, rest string,
 			return nil, "", errMermaid
 		}
 		n := f.node(m[1])
+		if len(f.nodes) > maxFlowNodes {
+			return nil, "", errMermaid
+		}
 		if n.group == 0 {
 			n.group = group
 		}

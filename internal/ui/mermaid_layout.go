@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/rivo/uniseg"
@@ -16,6 +17,9 @@ const (
 	flowSweeps  = 24
 	flowMinWrap = 10
 	flowMaxWrap = 30
+	// maxFlowSpans bounds the pieces that long edges are cut into, one for each layer that they
+	// pass. Nobody can follow the lines of a diagram with so many.
+	maxFlowSpans = 3000
 )
 
 // flowSpan is the part of an edge between two layers next to each other.
@@ -43,10 +47,20 @@ func (f *flow) draw(st Styles, width int) ([]string, error) {
 	if f.across {
 		turns = append(turns, false)
 	}
+	l := &flowLayout{flow: f}
+	l.rank()
+	if !l.split() {
+		return nil, errMermaid
+	}
+	l.order() // it does not ask how large the boxes are, or where the layers go
 	for _, across := range turns {
-		f.across = across
+		if f.across = across; l.least() > width {
+			continue
+		}
 		for wrap := flowMaxWrap; wrap >= flowMinWrap; wrap -= 5 {
-			l := f.layout(wrap)
+			l.measure(wrap)
+			l.place()
+			l.route()
 			if w, _ := l.canvas(); w <= width {
 				return l.paint(st, width), nil
 			}
@@ -55,19 +69,35 @@ func (f *flow) draw(st Styles, width int) ([]string, error) {
 	return nil, errMermaid
 }
 
-func (f *flow) layout(wrap int) *flowLayout {
-	l := &flowLayout{flow: f}
-	l.rank()
-	l.measure(wrap)
-	l.split()
-	l.order()
-	l.place()
-	l.route()
-	return l
+// least is the width that the diagram needs at the very least: a cell for each box or line that
+// stands beside others, and two between them.
+func (l *flowLayout) least() int {
+	n := len(l.layers)
+	if !l.across {
+		n = 0
+		for _, layer := range l.layers {
+			n = max(n, len(layer))
+		}
+	}
+	return 3*n - 2
 }
 
-// measure breaks the texts and finds the sizes of the boxes.
+// measure breaks the texts and finds the sizes of the boxes and of the labels.
 func (l *flowLayout) measure(wrap int) {
+	for _, layer := range l.layers {
+		for _, n := range layer {
+			if !n.bend {
+				continue
+			}
+			w := uniseg.StringWidth(n.text)
+			switch n.along, n.over = 1, 1; {
+			case n.label && l.across:
+				n.over = w + 2
+			case n.label:
+				n.along = w
+			}
+		}
+	}
 	for _, n := range l.nodes {
 		n.lines = nil
 		for part := range strings.SplitSeq(n.text, "\n") {
@@ -113,16 +143,32 @@ func (l *flowLayout) portsOf(n *flowNode) int {
 // evenWrap breaks s into as few lines as width asks for, none much shorter than the
 // others.
 func evenWrap(s string, width int) []string {
-	best := wrapWords(s, width)
-	word := textWidth(strings.Fields(s)) // which is not to be broken
-	for w := width - 1; len(best) > 1 && w >= max(word, flowMinWrap); w-- {
-		next := wrapWords(s, w)
-		if len(next) > len(best) {
-			break
-		}
-		best = next
+	clusters := splitGraphemes(s)
+	lines := func(w int) int {
+		_, end := wrapRows(clusters, 0, 0, w)
+		return end.row
 	}
-	return best
+	least := max(textWidth(strings.Fields(s)), flowMinWrap) // no word is to be broken
+	if most := lines(width); most > 0 && least < width {
+		width = least + sort.Search(width-least, func(i int) bool { return lines(least+i) <= most })
+	}
+	return wrapClusters(clusters, width)
+}
+
+// wrapClusters is wrapWords for a text that is parted already.
+func wrapClusters(clusters []string, width int) []string {
+	pos, end := wrapRows(clusters, 0, 0, max(1, width))
+	rows := make([]strings.Builder, end.row+1)
+	for i, cl := range clusters {
+		if cl != "\n" {
+			rows[pos[i].row].WriteString(cl)
+		}
+	}
+	out := make([]string, len(rows))
+	for i := range rows {
+		out[i] = strings.TrimRight(rows[i].String(), " \t")
+	}
+	return out
 }
 
 // rank puts each node into a layer below all that lead to it. An edge that closes a
@@ -234,8 +280,16 @@ func (e *flowEdge) gap() int {
 	return 1
 }
 
-// split cuts the edges at each layer that they pass.
-func (l *flowLayout) split() {
+// split cuts the edges at each layer that they pass, and reports false when they are too many.
+func (l *flowLayout) split() bool {
+	pieces := 0
+	for _, e := range l.edges {
+		a, b := e.ends()
+		pieces += b.layer - a.layer
+	}
+	if pieces > maxFlowSpans {
+		return false
+	}
 	last := 0
 	for _, n := range l.nodes {
 		last = max(last, n.layer)
@@ -261,13 +315,9 @@ func (l *flowLayout) split() {
 		}
 		from := a
 		for at := a.layer + 1; at < b.layer; at++ {
-			bend := &flowNode{bend: true, layer: at, along: 1, over: 1}
+			bend := &flowNode{bend: true, layer: at}
 			if e.label != "" && at == labelAt {
 				bend.label, bend.text = true, strings.ReplaceAll(e.label, "\n", " ")
-				w := uniseg.StringWidth(bend.text)
-				if bend.along = w; l.across {
-					bend.along, bend.over = 1, w+2
-				}
 			}
 			l.layers[at] = append(l.layers[at], bend)
 			l.spans[from.layer] = append(l.spans[from.layer], &flowSpan{a: from, b: bend, edge: e, tail: tail && from == a})
@@ -275,6 +325,10 @@ func (l *flowLayout) split() {
 		}
 		l.spans[from.layer] = append(l.spans[from.layer], &flowSpan{a: from, b: b, edge: e, tail: tail && from == a, head: head})
 	}
+	for _, layer := range l.layers {
+		giveSlots(layer)
+	}
+	return true
 }
 
 // order moves the nodes of each layer beside those that they are linked to, and keeps
@@ -297,6 +351,9 @@ func (l *flowLayout) order() {
 		}
 	}
 	l.layers = best
+	for _, layer := range best {
+		giveSlots(layer)
+	}
 }
 
 func (l *flowLayout) saved() [][]*flowNode {
@@ -308,46 +365,52 @@ func (l *flowLayout) saved() [][]*flowNode {
 }
 
 func (l *flowLayout) sortLayer(at int, down bool) {
-	sum, n := map[*flowNode]float64{}, map[*flowNode]float64{}
+	layer := l.layers[at]
+	sum, n := make([]float64, len(layer)), make([]float64, len(layer))
 	if down && at > 0 {
-		place := places(l.layers[at-1])
 		for _, s := range l.spans[at-1] {
-			sum[s.b] += place[s.a]
-			n[s.b]++
+			sum[s.b.slot] += float64(s.a.slot)
+			n[s.b.slot]++
 		}
 	} else if !down && at < len(l.layers)-1 {
-		place := places(l.layers[at+1])
 		for _, s := range l.spans[at] {
-			sum[s.a] += place[s.b]
-			n[s.a]++
+			sum[s.a.slot] += float64(s.b.slot)
+			n[s.a.slot]++
 		}
 	}
-	own := places(l.layers[at])
-	key := func(v *flowNode) float64 {
-		if n[v] == 0 {
-			return own[v]
+	for i := range layer {
+		if n[i] == 0 {
+			sum[i], n[i] = float64(i), 1 // it stays where it is
 		}
-		return sum[v] / n[v]
 	}
-	slices.SortStableFunc(l.layers[at], func(a, b *flowNode) int { return cmp.Compare(key(a), key(b)) })
+	slices.SortStableFunc(layer, func(a, b *flowNode) int { return cmp.Compare(sum[a.slot]/n[a.slot], sum[b.slot]/n[b.slot]) })
+	giveSlots(layer)
 }
 
-func places(layer []*flowNode) map[*flowNode]float64 {
-	out := make(map[*flowNode]float64, len(layer))
+func giveSlots(layer []*flowNode) {
 	for i, n := range layer {
-		out[n] = float64(i)
+		n.slot = i
 	}
-	return out
 }
 
+// crossings counts the pairs of lines between two layers that cross: the one that begins first
+// ends behind the other.
 func (l *flowLayout) crossings() (n int) {
 	for i, spans := range l.spans[:len(l.spans)-1] {
-		up, down := places(l.layers[i]), places(l.layers[i+1])
-		for j, s := range spans {
-			for _, t := range spans[j+1:] {
-				if (up[s.a]-up[t.a])*(down[s.b]-down[t.b]) < 0 {
-					n++
-				}
+		ways := slices.Clone(spans)
+		slices.SortFunc(ways, func(s, t *flowSpan) int {
+			return cmp.Or(cmp.Compare(s.a.slot, t.a.slot), cmp.Compare(s.b.slot, t.b.slot))
+		})
+		// A tree of sums: how many of those before end at a slot or in front of it. To hold
+		// each line against each other one took seconds for a large diagram.
+		ended := make([]int, len(l.layers[i+1])+1)
+		for before, s := range ways {
+			n += before
+			for at := s.b.slot + 1; at > 0; at -= at & -at {
+				n -= ended[at]
+			}
+			for at := s.b.slot + 1; at < len(ended); at += at & -at {
+				ended[at]++
 			}
 		}
 	}
@@ -429,14 +492,14 @@ func (n *flowNode) middle() float64 { return float64(n.at) + float64(n.along-1)/
 // layer before, or after, or both. Neighbours that would lie on each other share the way.
 func (l *flowLayout) align(at int, down, both bool) {
 	layer := l.layers[at]
-	sum, weight := map[*flowNode]float64{}, map[*flowNode]float64{}
+	sum, weight := make([]float64, len(layer)), make([]float64, len(layer))
 	pull := func(n, to *flowNode) {
 		w := 1.0
 		if n.bend && to.bend {
 			w = 6 // a long edge is straight first of all
 		}
-		sum[n] += w * to.middle()
-		weight[n] += w
+		sum[n.slot] += w * to.middle()
+		weight[n.slot] += w
 	}
 	if at > 0 && (down || both) {
 		for _, s := range l.spans[at-1] {
@@ -460,8 +523,8 @@ func (l *flowLayout) align(at int, down, both bool) {
 			offsets[i] = offsets[i-1] + float64(layer[i-1].along+l.room(layer[i-1], n))
 		}
 		want, w := float64(n.at), 0.01
-		if weight[n] > 0 {
-			want, w = sum[n]/weight[n]-float64(n.along-1)/2, weight[n]
+		if weight[i] > 0 {
+			want, w = sum[i]/weight[i]-float64(n.along-1)/2, weight[i]
 		}
 		blocks = append(blocks, block{i, i, w * (want - offsets[i]), w})
 		for len(blocks) > 1 {

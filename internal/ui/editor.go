@@ -1486,21 +1486,7 @@ func wrapRows(clusters []string, first, indent, width int) ([]cellPos, cellPos) 
 
 // wrapWords splits s into rows of at most width columns at spaces, cutting
 // only words wider than a row; trailing spaces of a row are dropped.
-func wrapWords(s string, width int) []string {
-	clusters := splitGraphemes(s)
-	pos, end := wrapRows(clusters, 0, 0, max(1, width))
-	rows := make([]strings.Builder, end.row+1)
-	for i, cl := range clusters {
-		if cl != "\n" {
-			rows[pos[i].row].WriteString(cl)
-		}
-	}
-	out := make([]string, len(rows))
-	for i := range rows {
-		out[i] = strings.TrimRight(rows[i].String(), " \t")
-	}
-	return out
-}
+func wrapWords(s string, width int) []string { return wrapClusters(splitGraphemes(s), width) }
 
 // fitPlaceholder is the first line of the placeholder that w columns have room for: each
 // says it in fewer words than the one before.
