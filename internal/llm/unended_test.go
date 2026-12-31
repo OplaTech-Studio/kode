@@ -145,3 +145,15 @@ func TestAnAnswerThatTheUserStopsIsCounted(t *testing.T) {
 		}
 	})
 }
+
+// Nobody has seen any of an answer that is only wanted whole, as for /compact, so it is asked
+// for again when it broke off.
+func TestAnAnswerThatNobodyListensToIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	forEachProtocol(t, func(t *testing.T, protocol string) {
+		r, requests := unendedRouter(t, protocol, func(_ context.Context, say func(string) error) { _ = say("half an ans") })
+		if resp, err := askOnce(t.Context(), t, r, nil); err != nil || resp.Message.Content != "whole" || requests.Load() != 2 {
+			t.Errorf("%q after %d requests: %v", resp.Message.Content, requests.Load(), err)
+		}
+	})
+}

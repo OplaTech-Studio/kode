@@ -142,6 +142,15 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		return r.checkCap()
 	})
 	var began time.Time
+	if notice := RetryNoticeFromContext(ctx); notice != nil || onEvent == nil {
+		// An answer that nobody has seen any of may be asked for again once it broke off.
+		ctx = WithRetryNotice(ctx, func(next Retry) {
+			began = time.Time{}
+			if notice != nil {
+				notice(next)
+			}
+		})
+	}
 	resp, err := c.Client.StreamChat(ctx, req, func(ev StreamEvent) error {
 		if began.IsZero() {
 			began = time.Now()
