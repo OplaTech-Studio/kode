@@ -204,7 +204,7 @@ func TestGrepReadsNoFileOfKodesUnderAnotherName(t *testing.T) {
 	}
 }
 
-// Only a command that names a viewer of processes gets one, and none with network.
+// Only a command that does nothing but view processes sees them.
 func TestWhoSeesTheProcessesOfTheMachine(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "auto")
@@ -217,7 +217,7 @@ func TestWhoSeesTheProcessesOfTheMachine(t *testing.T) {
 	})
 	for command, want := range map[string]bool{
 		"ps aux": true, "ps aux | sort -nrk 3 | head": true, "echo x; ps -A": true, "top -l 1 | head": true, "lsof -nP -iTCP -sTCP:LISTEN": true, "(ps)": true, "pgrep -fl node": true,
-		"ls": false, "cat maps top.txt": false, "echo tops": false, "go test ./...": false,
+		"ps aux; ls -l | sed -n 1p x": false, "ls": false, "cat maps top.txt": false, "echo tops": false, "go test ./...": false,
 	} {
 		got = nil
 		if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command})); err != nil || got == nil || got.SeeProcesses != want {
@@ -244,6 +244,23 @@ func TestAnEmptyAnswerOfABlindCommandIsExplained(t *testing.T) {
 		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
 		if err != nil || out.IsError || strings.Contains(out.Content, "[") != (want != "") || !strings.Contains(out.Content, want) {
 			t.Errorf("%q: %+v, %v; want %q", command, out, err, want)
+		}
+	}
+}
+
+// ps beside another program stays in the sandbox, which macOS words as if ps were forbidden.
+func TestWhyPsDoesNotRunIsExplained(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{ExitCode: 126, Stderr: []byte("zsh:1: operation not permitted: ps\n")}, nil
+		}
+	})
+	for command, want := range map[string]bool{"f() { ps aux; }; f": true, "ls -l; ps aux": false, "ps aux": false} {
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		if err != nil || strings.Contains(out.Content, "in a command that does nothing else") != want {
+			t.Errorf("%q: %+v, %v; want it explained: %v", command, out, err, want)
 		}
 	}
 }

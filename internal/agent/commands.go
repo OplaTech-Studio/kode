@@ -355,8 +355,8 @@ func dangerousUse(cmd string, argv []string) string {
 	case "go":
 		return goRisk(argv[1:])
 	case "ps":
-		if slices.ContainsFunc(argv[1:], func(a string) bool { return strings.HasPrefix(a, "-") && strings.Contains(a, "E") }) {
-			return "ps -E shows the environment of other programs, which often holds keys"
+		if psShowsEnvironment(argv[1:]) {
+			return psRisk
 		}
 	case "find":
 		for _, a := range argv[1:] {

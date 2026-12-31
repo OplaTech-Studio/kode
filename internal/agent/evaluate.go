@@ -21,11 +21,15 @@ type evaluation struct {
 	// off, elsewhere that an earlier part of the command went to another directory, and
 	// strayGit that the worktree is no repository.
 	held, unheld, elsewhere, strayGit bool
-	mode                              Mode
-	deny                              [][]string
-	ask                               [][]string
-	allow                             [][]string
-	paths                             *pathChecker
+	// texts are the variables that the command sets to something else than numbers.
+	texts map[string]bool
+	// goSet says that the command may change by what go finds its modules.
+	goSet bool
+	mode  Mode
+	deny  [][]string
+	ask   [][]string
+	allow [][]string
+	paths *pathChecker
 
 	denyPaths  []string
 	forbids    bool                     // the bounds of the agent forbid paths
@@ -161,6 +165,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	e.held, e.unheld, e.strayGit = a.hasSandbox && !off, off, off && !a.hasRepo()
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
+	e.texts = textVars(prog)
 	if e.paths != nil {
 		e.paths.trace(prog, e.paths.worktree)
 	}
@@ -668,6 +673,9 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
+	if len(argv) > 0 && normCmd(argv[0]) == "ps" && slices.ContainsFunc(call.Assigns, func(a *syntax.Assign) bool { return a.Name == nil || !harmlessForPs(a.Name.Value) }) {
+		return e.unclear("sets a variable by which " + psRisk), false
+	}
 	e.unseen = e.unseen || words.nameHidden() || codeRunner && e.runsHiddenCode(words)
 	// Without rules a variable may still name the program: build tools are often
 	// run that way. A glob or brace in its place has no such use.
@@ -678,7 +686,11 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 		return "", false
 	}
 	reason, network := "", false
-	for _, reading := range words.readings() {
+	readings := words.readings()
+	if normCmd(argv[0]) == "ps" { // a word left out would make a value of the next one
+		readings = [][]string{psWords(call, e.texts)}
+	}
+	for _, reading := range readings {
 		why, needs := e.reviewWords(reading, words.inexact())
 		reason, network = cmp.Or(reason, why), network || needs
 	}
@@ -729,6 +741,11 @@ func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 	for i, view := range views {
 		cmd := normCmd(view[0])
 		switch {
+		case i > 0 && cmd == "ps" && slices.ContainsFunc(argv[:len(argv)-len(view)], func(a string) bool {
+			name, _, sets := strings.Cut(a, "=")
+			return sets && !strings.HasPrefix(name, "-") && !harmlessForPs(name)
+		}):
+			return e.unclear("sets a variable by which " + psRisk), v.network
 		case detaches(cmd, view):
 			return e.unclear("hands the command to a server outside the sandbox"), v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):

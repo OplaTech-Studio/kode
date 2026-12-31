@@ -337,9 +337,6 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 // started a web server that way, and then looked in the browser for what was wrong.
 const endedWithItNote = "\n[what this command started with & has ended with it; run_in_background keeps a server running]"
 
-// viewsProcesses matches a command that looks at what runs on the machine.
-var viewsProcesses = regexp.MustCompile(`(?:^|[\s;|&(/])(?:ps|top|lsof|pgrep)(?:\s|$|[;|&)])`)
-
 // atMost is n units, or most when that is less; a huge n must not overflow.
 func atMost(n int, unit, most time.Duration) time.Duration {
 	return time.Duration(min(n, int(most/unit))) * unit
@@ -553,6 +550,13 @@ var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|(?:fail
 const noTerminalNote = "[Commands of the bash tool have no pseudo-terminal, also with script, expect or tmux. " +
 	"terminal_start runs a program in one, shows you its screen, and terminal_type types into it. When you do not have it, look for it with tool_search.]"
 
+// noViewer matches what the shell of macOS prints for a viewer of processes that the sandbox
+// did not let out.
+var noViewer = regexp.MustCompile(`(?i)operation not permitted: (?:/bin/|/usr/bin/|/usr/sbin/)?(?:ps|top|lsof)\b|\b(?:ps|top|lsof): operation not permitted`)
+
+const noViewerNote = "[ps, top, lsof and pgrep see the processes of the machine only in a command that does nothing else: " +
+	"with plain options, and behind them no more than filters such as grep, head and awk. Run the rest in another command.]"
+
 // notAllowed is what a command prints that may not create a file. On some Linux
 // systems none may in the root of the project, see sandbox.Status.Gap.
 var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
@@ -564,6 +568,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 	case policy == nil:
 	case nestedSandbox.MatchString(out.Content):
 		out.Content += "\n" + nestedSandboxNote
+	case !policy.SeeProcesses && noViewer.MatchString(out.Content):
+		out.Content += "\n" + noViewerNote
 	case noTerminal.MatchString(out.Content):
 		out.Content += "\n" + noTerminalNote
 	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
@@ -590,7 +596,7 @@ func (t *shellTool) commandPolicy(auth *agent.Authorizer, command string, networ
 		return nil
 	}
 	policy := t.state.sandboxPolicy(network)
-	policy.SeeProcesses = !network && viewsProcesses.MatchString(command)
+	policy.SeeProcesses = !network && agent.ViewsProcesses(command)
 	// Nobody could reach a server that goes on in a network of its own.
 	policy.PrivateLoopback = !network && !background
 	policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)

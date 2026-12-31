@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -13,7 +12,7 @@ import (
 var machineCmds = map[string]optSpec{
 	"ps": opts("AaCcefHhjLlMmrSTvwXxZ"+"G:g:N:O:o:p:q:s:t:U:u:",
 		"cols:", "columns:", "forest", "format:", "headers", "lines:", "no-headers", "pid:", "ppid:", "rows:", "sort:", "user:", "width:"),
-	"pgrep":    opts("afilnovxc"+"g:G:P:s:t:u:U:", "count", "full", "ignore-case", "list-full", "list-name", "newest", "oldest", "parent:", "exact"),
+	"pgrep":    opts("afilnovxc"+"d:g:G:P:s:t:u:U:", "count", "full", "ignore-case", "list-full", "list-name", "newest", "oldest", "parent:", "exact"),
 	"top":      opts("bcFHhiRSu" + "d:E:e:l:n:O:o:p:s:U:w:"),
 	"lsof":     opts("abnOPRtUVwl" + "c:d:g:i::p:s:u:"),
 	"df":       opts("aHhIiklmPTYgb"+"t:x:", "all", "block-size:", "human-readable", "inodes", "local", "output::", "portability", "print-type", "si", "total", "type:"),
@@ -42,7 +41,7 @@ func showsMachine(cmd string, args []string) bool {
 	}
 	switch cmd {
 	case "ps":
-		return !psShowsEnvironment(args, operands)
+		return !psShowsEnvironment(args)
 	case "pgrep":
 		return true
 	case "top": // else it takes the screen and does not end
@@ -57,22 +56,6 @@ func showsMachine(cmd string, args []string) bool {
 		return true
 	}
 	return len(operands) == 0
-}
-
-// psEvery matches an option word of ps that means the same in every reading.
-var psEvery = regexp.MustCompile(`^-(?:-.*|[AaeFfHjLlMmTwy]*(?:o.*)?)$`)
-
-// psShowsEnvironment reports whether ps may print the environment of programs: for an "e"
-// without a dash, or for a column. The ps of Linux takes "-auxe" for "auxe" when there is
-// no user xe, so an "e" stands only beside options that it cannot read in two ways.
-func psShowsEnvironment(args, operands []string) bool {
-	every := slices.ContainsFunc(args, func(a string) bool {
-		return strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "e")
-	})
-	return slices.ContainsFunc(operands, func(o string) bool { return every || strings.ContainsAny(o, "eE") }) ||
-		slices.ContainsFunc(args, func(a string) bool {
-			return strings.Contains(strings.ToLower(a), "env") || every && strings.HasPrefix(a, "-") && !psEvery.MatchString(a)
-		})
 }
 
 // awkReadOnlyOK reports whether awk only prints what it works out of readable files, and
