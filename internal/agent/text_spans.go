@@ -2,6 +2,7 @@ package agent
 
 import (
 	"slices"
+	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -33,7 +34,7 @@ func TextSpans(command string, keep func(file string) bool) (spans [][2]int) {
 			if len(n.Args) == 0 {
 				return true
 			}
-			if name := normCmd(n.Args[0].Lit()); patternCmds[name].valued != "-F -v" { // a program of awk writes files
+			if name := normCmd(n.Args[0].Lit()); !strings.HasSuffix(name, "awk") { // a program of awk writes files
 				skipPattern(n, text)
 			}
 		}

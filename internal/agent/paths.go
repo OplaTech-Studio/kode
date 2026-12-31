@@ -700,6 +700,31 @@ func (c *pathChecker) everywhere(p string, ok func(string) bool) bool {
 	return c != nil && !c.lost && !slices.ContainsFunc(c.from(p), func(q string) bool { return !ok(q) })
 }
 
+// there reports whether p names something that exists, from any directory the command may be
+// in, and with plain whether that is no directory.
+func (c *pathChecker) there(p string, plain bool) bool {
+	return slices.ContainsFunc(c.from(p), func(q string) bool {
+		if c != nil && !filepath.IsAbs(q) {
+			q = filepath.Join(c.worktree, q)
+		}
+		if info, err := os.Stat(q); err == nil {
+			return !plain || !info.IsDir()
+		}
+		return pathExists(q)
+	})
+}
+
+// begun reports whether p is the beginning of a name that is there.
+func (c *pathChecker) begun(p string) bool {
+	return slices.ContainsFunc(c.from(p), func(q string) bool {
+		if c != nil && !filepath.IsAbs(q) {
+			q = filepath.Join(c.worktree, q)
+		}
+		names, err := filepath.Glob(globEscape.Replace(q) + "*")
+		return err == nil && len(names) > 0
+	})
+}
+
 // landsAt is the absolute path p resolves to, or p when it does not resolve.
 func (c *pathChecker) landsAt(p string) string {
 	if c == nil {

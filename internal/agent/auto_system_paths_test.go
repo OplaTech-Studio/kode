@@ -221,7 +221,8 @@ func TestAutoModeTakesNoTextForAPath(t *testing.T) {
 	}
 	// The empty word is the suffix of BSD sed. GNU sed takes it for the script,
 	// and the next word for a file.
-	blank := []string{`sed -i '' '/^func X(/{/}/q;}' x`, `sed -i '' '/"github.com\/x"/d' x`, "sed -i '' -e '/abc/d' x"}
+	allowed = append(allowed, "sed -i '' -e '/abc/d' x")
+	blank := []string{`sed -i '' '/^func X(/{/}/q;}' x`, `sed -i '' '/"github.com\/x"/d' x`}
 	if runtime.GOOS == "linux" {
 		refused = append(refused, blank...)
 	} else {

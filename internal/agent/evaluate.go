@@ -488,6 +488,7 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	if depth == 0 || e.shows {
 		skipPrinted(prog, skip, e.shown)
 	}
+	fed := fedWords(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
@@ -500,7 +501,10 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		case *syntax.Redirect:
 			markRedirect(n, skip, uses)
 		case *syntax.Word:
-			if !skip[n] {
+			if fed[n] {
+				reason = e.fedOutside(n)
+			}
+			if !skip[n] && reason == "" {
 				reason = e.outsidePath(n, uses[n])
 				if len(e.ask) > 0 && hidesSubscriptCode(n) {
 					reason = cmp.Or(reason, hiddenSubscript)
@@ -606,7 +610,12 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return "", false
 	}
 	skip[call.Args[0]] = true
-	skipPattern(call, skip)
+	files, reads := skipPattern(call, skip)
+	for _, name := range append(files, slices.DeleteFunc(reads, func(p string) bool { return !e.paths.there(p, true) })...) {
+		if why := e.outsidePath(nameWord(name), useRead); why != "" {
+			return why, false
+		}
+	}
 	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
 	if !found {

@@ -381,9 +381,85 @@ func xargsCommand(argv []string) ([]string, bool) {
 // patternCmd is a command whose first operand is a pattern or a program and
 // not a file, unless an option gave it.
 type patternCmd struct {
-	pattern, file string // options that give it in the next word, and in a file
+	pattern, file string // options whose value is one, and whose value is a file
 	valued        string // other options whose value is no file
+	suffixed      string // options behind which the rest of the word is their own
+	filed         string // options in file that give no pattern
 	onlyFiles     bool   // no operand is a pattern
+	anywhere      bool   // an option may stand behind the operands
+}
+
+// What the value of an option of a patternCmd is.
+const (
+	noValue = iota
+	givesPattern
+	givesFile
+	otherValue
+)
+
+// option is what stands in an option word of a patternCmd: the kind of value that its last
+// option takes, and that value when it is in the same word.
+type option struct {
+	kind     int
+	value    string
+	attached bool
+	given    bool // it stands for the pattern
+}
+
+// option reads text. Short options may stand together: "-ne1p" is "-n -e 1p".
+func (c patternCmd) option(text string) option {
+	kinds := []struct {
+		options string
+		kind    int
+	}{{c.pattern, givesPattern}, {c.file, givesFile}, {c.valued, otherValue}}
+	if strings.HasPrefix(text, "--") {
+		name, value, attached := strings.Cut(text, "=")
+		for _, k := range kinds {
+			for _, o := range strings.Fields(k.options) {
+				if len(name) > 2 && strings.HasPrefix(o, name) {
+					return option{k.kind, value, attached, k.kind == givesPattern || k.kind == givesFile && !isOption(c.filed, o)}
+				}
+			}
+		}
+		return option{}
+	}
+	for i := 1; i < len(text); i++ {
+		short := "-" + text[i:i+1]
+		if isOption(c.suffixed, short) {
+			break
+		}
+		for _, k := range kinds {
+			if isOption(k.options, short) {
+				return option{k.kind, text[i+1:], i+1 < len(text), k.kind == givesPattern || k.kind == givesFile && !isOption(c.filed, short)}
+			}
+		}
+	}
+	return option{}
+}
+
+// givesBehind reports whether an option anywhere in args gives the pattern, so that no operand
+// is one, as in "grep FILE -e x".
+func (c patternCmd) givesBehind(args []*syntax.Word) bool {
+	if !c.anywhere {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		text, ok := literalText(args[i])
+		if !ok || len(text) < 2 || text[0] != '-' {
+			continue
+		}
+		if text == "--" {
+			return false
+		}
+		o := c.option(text)
+		if o.given {
+			return true
+		}
+		if o.kind != noValue && !o.attached {
+			i++
+		}
+	}
+	return false
 }
 
 // The options that give a patternCmd its pattern or program in the next word,
@@ -393,12 +469,34 @@ const (
 	patternFileOpts = "-f --file"
 )
 
+var (
+	grepCmd = patternCmd{pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m -d -D --after-context --before-context --max-count --include --exclude --exclude-dir", anywhere: true}
+	gawkCmd = patternCmd{pattern: "-e --source", file: "-f -E -i -l --file --exec --include --load", filed: "-i -l --include --load", valued: "-F -v --field-separator --assign", suffixed: "-d -D -L -o -p"}
+	awkCmd  = patternCmd{file: "-f", valued: "-F -v"}
+	sedCmd  = patternCmd{pattern: "-e --expression", file: patternFileOpts, suffixed: "-i", anywhere: true}
+)
+
+// onLinux is there where the programs are those of Linux, and here the one of macOS: they take
+// values behind options that have none in the other.
+func onLinux(there, here patternCmd) patternCmd {
+	if runtime.GOOS == "linux" {
+		return there
+	}
+	return here
+}
+
+// withValued is c with more options that take a value.
+func (c patternCmd) withValued(options string) patternCmd {
+	c.valued += " " + options
+	return c
+}
+
 var patternCmds = map[string]patternCmd{
-	"grep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m -d -D"}, "egrep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m"}, "fgrep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m"},
-	"rg":  {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m -g -t -T -r -j -d --glob --type --type-not --max-count --max-depth --replace --sort"},
-	"sed": {pattern: "-e --expression", file: patternFileOpts},
-	"awk": {file: patternFileOpts, valued: "-F -v"}, "gawk": {file: patternFileOpts, valued: "-F -v"}, "mawk": {file: "-f", valued: "-F -v"},
-	"cut": {valued: "-d", onlyFiles: true}, "sort": {valued: "-t -k", onlyFiles: true},
+	"grep": grepCmd, "egrep": grepCmd, "fgrep": grepCmd,
+	"rg":  {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -E -M -m -g -t -T -r -j -d --glob --type --type-not --max-count --max-depth --replace --sort --encoding --max-columns --iglob --sortr", anywhere: true},
+	"sed": onLinux(sedCmd.withValued("-l --line-length"), sedCmd), "awk": onLinux(gawkCmd, awkCmd), "gawk": gawkCmd, "mawk": awkCmd,
+	"cut":  {valued: "-d -f -c -b --delimiter --fields --characters --bytes --output-delimiter", onlyFiles: true, anywhere: true},
+	"sort": {file: "-o -T --output --temporary-directory --files0-from --random-source", valued: "-t -k -S --field-separator --key --buffer-size --parallel --batch-size", onlyFiles: true, anywhere: true},
 }
 
 // textCmds work on their operands as text and open none.
@@ -439,63 +537,90 @@ func skipPrinted(prog *syntax.File, skip map[*syntax.Word]bool, shown map[*synta
 }
 
 // skipPattern marks the pattern of a search command as no path: "/api/v1" and
-// "/start/,/end/p" are not files.
-func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
+// "/start/,/end/p" are not files. It returns files that stand behind options that stand
+// together, and what a script of sed reads when it is there.
+func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) (files, reads []string) {
 	args := call.Args
 	name, _ := literalText(args[0])
 	if handled, nextName, nextArgs := skipSpecialPattern(normCmd(name), args, skip); handled {
-		return
+		return nil, nil
 	} else if nextArgs != nil {
 		name, args = nextName, nextArgs
 	}
-	cmd, ok := patternCmds[normCmd(name)]
+	name = normCmd(name)
+	cmd, ok := patternCmds[name]
 	if !ok {
-		return
+		return nil, nil
 	}
-	given, options := cmd.onlyFiles || slices.ContainsFunc(args, func(w *syntax.Word) bool { return w.Lit() == "--files" }), true
+	pattern := func(w *syntax.Word) {
+		skip[w] = true
+		if text, ok := literalText(w); ok && name == "sed" {
+			reads = append(reads, sedReads(text)...)
+		}
+	}
+	given := cmd.onlyFiles || cmd.givesBehind(args[1:]) || slices.ContainsFunc(args, func(w *syntax.Word) bool { return w.Lit() == "--files" })
+	options := true
 	for i := 1; i < len(args); i++ {
 		text, ok := literalText(args[i])
 		switch {
 		case !ok:
-			return
-		case text == "" && normCmd(name) == "sed" && runtime.GOOS != "linux" && strings.HasSuffix(args[i-1].Lit(), "i"):
+			return files, reads
+		case text == "" && name == "sed" && runtime.GOOS != "linux" && strings.HasSuffix(args[i-1].Lit(), "i"):
 			// The empty suffix of BSD sed -i. GNU sed takes it for the script and
 			// the next word for a file.
 			if script, ok := literalText(args[min(i+1, len(args)-1)]); !ok || pathExists(script) {
-				return
+				return files, reads
 			}
 		case options && text == "--":
 			options = false
 		case options && len(text) > 1 && text[0] == '-':
-			option := text
-			if text[1] != '-' {
-				option = "-" + text[len(text)-1:] // "-rnf x" is "-r -n -f x"
-			}
+			o := cmd.option(text)
+			given = given || o.given
 			switch {
-			case text[1] != '-' && isOption(cmd.pattern+" "+cmd.valued, text[:2]) && len(text) > 2:
-				skip[args[i]] = true // the value is in the same word
-				given = given || isOption(cmd.pattern, text[:2])
-			case isOption(cmd.pattern, option):
-				given = true
-				if i++; i < len(args) {
-					skip[args[i]] = true
-				}
-			case isOption(cmd.file, option):
-				given = true
+			case o.kind == noValue:
+			case o.kind == givesFile && o.attached:
+				files = append(files, o.value)
+			case o.kind == givesFile:
 				i++
-			case isOption(cmd.valued, option):
+			case o.attached:
+				skip[args[i]] = true
+				if name == "sed" {
+					reads = append(reads, sedReads(o.value)...)
+				}
+			default:
 				if i++; i < len(args) {
-					skip[args[i]] = true
+					pattern(args[i])
 				}
 			}
 		case !given:
-			skip[args[i]] = true
-			return
-		default:
-			return
+			pattern(args[i])
+			given = true
 		}
 	}
+	return files, reads
 }
+
+// sedRead matches the command of sed that reads a file, whose name goes to the end of the line,
+// or a letter that looks like it.
+var sedRead = textutil.Lazily(`[rR]`)
+
+// sedReads returns the files that script may read. Each has to be looked for, as the letter
+// stands in many other places.
+func sedReads(script string) (files []string) {
+	if isSafeSedScript(script) || sedShows.MatchString(script) {
+		return nil
+	}
+	for line := range strings.Lines(script) {
+		for _, at := range sedRead.Get().FindAllStringIndex(line, maxSedReads) {
+			if name := strings.TrimSpace(line[at[1]:]); strings.Contains(name, "/") {
+				files = append(files, name)
+			}
+		}
+	}
+	return files
+}
+
+const maxSedReads = 5000
 
 func pathExists(p string) bool {
 	_, err := os.Lstat(p)

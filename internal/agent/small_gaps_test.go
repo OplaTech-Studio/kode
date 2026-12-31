@@ -1,11 +1,64 @@
 package agent_test
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
+
+// A file outside stays one however the options in front of it are put together, and a pattern
+// that looks like a path stays a pattern.
+func TestOptionsThatStandTogetherHideNoFile(t *testing.T) {
+	t.Parallel()
+	auth, worktree, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	outside := filepath.Join(filepath.Dir(worktree), "other", "f.txt")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("OUTSIDE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"sed -ne1p OUT", "sed -Ene 1p OUT", "sed --expression=1p OUT", "sed --expr=1p OUT", "sed -nf x OUT", "sed --file=x OUT", "sed -i.before 1d OUT",
+		"grep -ie. OUT", "grep -rie . OUT", "grep --regexp=. OUT", "grep --reg=. OUT", "grep -fx OUT", "grep -vfx OUT", "grep --file=x OUT", "grep -m1 . OUT", "grep -im 1 . OUT",
+		"rg -ie. OUT", "rg --regexp=. OUT", "awk -vx=1 1 OUT", "awk -fx OUT", "sort -t, OUT", "cut -d, -f1 OUT", "cut -f1 -d , OUT",
+		"cat <<EOF | xargs cat\nOUT\nEOF", "xargs -n1 cat <<EOF\nx OUT\nEOF", "while read -r f; do cat \"$f\"; done <<EOF\nOUT\nEOF",
+		"cat <<'EOF' | while read -r f; do cat \"$f\"; done\nx\nOUT\nEOF", "mapfile -t all <<EOF\nOUT\nEOF\ncat \"${all[@]}\"",
+		"xargs cat <<EOF\n\"OUT\"\nEOF", "while IFS=, read -r a b; do cat \"$b\"; done <<EOF\nx,OUT\nEOF", "sh -c 'xargs cat' <<EOF\nOUT\nEOF", "cat <<EOF | sh -c 'xargs cat'\nOUT\nEOF", `echo "x OUT" | xargs cat`, `xargs cat <<< "x OUT"`,
+		"grep OUT -e .", "grep -r OUT -ie .", "sed OUT -ne p", "sed -n OUT -e 1p", "rg OUT -e .", "sort -ok OUT", "sort -Tk OUT", "gawk -dv 1 OUT", "rg -Ekoi8-r . OUT", "grep -vfOUT x", "sed -nfOUT x",
+		"sed 'r OUT' x", "sed -ne 'r OUT' x", "sed --expression='1r OUT' x", "sed '/a/rOUT' x",
+		"sed '/i/Ir OUT' x", "sed '/i/Mr OUT' x", `sed '\#i#r OUT' x`, "sed 'r ./../other/f.txt' x", "sed 'r x/../../other/f.txt' x",
+		"while read -r n; do cat \"$n.txt\"; done <<EOF\nDIR/f\nEOF", "xargs -I{} cat {}.txt <<< DIR/f", "while IFS='|' read -r a b; do cat \"$b\"; done <<EOF\nx|OUT\nEOF",
+		"awk '{print $1}' <<EOF | xargs cat\nOUT\nEOF", "cat > list <<EOF\nOUT\nEOF\nxargs cat < list", "echo OUT > list; cat list | xargs cat", "read -r f <<EOF\nOUT\nEOF\ncat \"$f\"",
+		"while read -r f; do while read -r l; do echo \"$l\"; done < \"$f\"; done <<EOF\nOUT\nEOF", "while read -r f; do echo \"$(<\"$f\")\"; done <<EOF\nOUT\nEOF", "while read -r f; do files+=(\"$f\"); done <<EOF\nOUT\nEOF\ncat \"${files[@]}\"",
+		"while read -r d; do cat \"$d/other/f.txt\"; done <<EOF\n..\nEOF", "parallel cat <<EOF\nOUT\nEOF", "while read -r f; do echo \"$f\"; done <<EOF | xargs cat\nOUT\nEOF", "{ read -r f; } <<EOF\nOUT\nEOF\ncat \"$f\"",
+		"cat > ./list <<EOF\nOUT\nEOF\necho x >> list; xargs cat < list", "while IFS='#' read -r a b; do cat \"$b\"; done <<EOF\nx#OUT\nEOF", "sed '" + strings.Repeat("s/r/r/;", 80) + "r OUT' x", "while read -r p; do grep x \"$p\"; done <<EOF\nOUT\nEOF",
+	} {
+		if plan := auth.EvaluateShell(strings.NewReplacer("OUT", outside, "DIR", filepath.Dir(outside)).Replace(cmd)); plan.Decision == agent.DecisionAllow {
+			t.Errorf("%q reads a file outside unasked", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"grep -rie /api/v1 .", "grep -rne '/start' x", "grep --regexp=/api/v1 x", "grep -r /api/v1 .", "rg -ie /api/v1 .", "rg -g '*.go' -e /api .", "grep -A3 /api x", "grep -nA 3 /api x",
+		"sed -ne '/start/,/end/p' x", "sed -n '/start/,/end/p' x", "sed --expression='/a/d' x", "sed -E -e '/a/d' -e '/b/d' x", "sed -i.before '/a/d' x", "awk -F: '/root/ {print $1}' x", "sort -t/ -k2 x", "cut -d/ -f1 x",
+		"cat <<EOF > notes\n/etc/passwd\nEOF", "python3 - <<EOF\nprint('/etc/passwd')\nEOF", "cat <<EOF | xargs cat\nx\nEOF",
+		"cat > main.go <<'EOF'\npackage main // x\n\nvar a = 1 / 2 /* y */\n// see /etc/passwd\nEOF\nfind . -name '*.go' | xargs gofmt -l", "cat > Dockerfile <<'EOF'\nWORKDIR /usr\nCOPY . /etc\nEOF\nwhile read -r l; do echo \"$l\"; done < Dockerfile",
+		"while read -r at; do echo \"$at\"; done <<EOF\n/api/v1/users\nEOF", "sed 's/ r /abc/' x", "sed -E 's#(a) r #/etc/#' x", "grep -r 'x' . --include '*.go' -A 3", "sort x -k 2 -t /",
+		"sed '/a/,/r/{s/x/y/}' x", "sed 's/, r/, R/;/x/d' x", `sed -i '5a\    r /tmp/x' x`, "sed -i 's/for /for r /; /tmp/d' x", "xargs echo <<< '1 / 2'", "echo 'a / b' | xargs echo", `read -r a b <<< "1 / 2"; echo "$a"`,
+		"while read -r path code; do echo \"$path -> $code\"; done <<EOF\n/ 200\n/etc 404\nEOF", `printf 'GET /\nGET /health\n' | while read -r m p; do grep -c "$p" x; done`,
+		"while read -r p; do grep -c \"$p\" x; done <<EOF\n/ 1\n/health 2\n// a comment\n- see ../docs\nEOF", "cat <<EOF | while read -r l; do echo \"$l\" >> x; done\nlocation / {\nroot /srv/none/x;\nEOF",
+		"sed -i '/^FROM/a WORKDIR /tmp' x", "sed -i '$a TMPDIR /var/tmp' x", "while read -r l; do grep -qxF \"$l\" x || echo \"$l\" >> x; done <<EOF\n/tmp\n/home\nEOF",
+		"tee a.go <<'EOF' | xargs echo\npackage a // x\nEOF", "while read -r from to; do sed -i \"s#$from#$to#g\" x; done <<EOF\n../old ../new\nEOF",
+	} {
+		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
+			t.Errorf("%q = %v (%s), want it allowed", cmd, plan.Decision, plan.Reason)
+		}
+	}
+}
 
 // ps prints the environment of a program, with its keys, for a letter or a variable. What a
 // command sees of the machine, it sees by plain viewers alone.
