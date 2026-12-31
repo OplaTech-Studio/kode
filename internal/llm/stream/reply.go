@@ -39,7 +39,9 @@ type Reply struct {
 	text      strings.Builder
 	reasoning strings.Builder
 	toolCalls toolCallAssembler
-	received  int
+	// received is how many bytes the answer keeps, and wrote how many of them the model
+	// has written, each once: that is what it costs.
+	received, wrote int
 	// textLoop and reasoningLoop hold the shortened text once it repeats itself.
 	textLoop, reasoningLoop watched
 	// begun is set once text was given to someone who cannot be shown another
@@ -73,6 +75,7 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 	if err := r.Grow(len(ev.TextDelta) + len(ev.ReasoningDelta)); err != nil {
 		return err
 	}
+	r.wrote += len(ev.TextDelta) + len(ev.ReasoningDelta)
 	r.begun = r.begun || ev.TextDelta != "" && !r.again
 	r.text.WriteString(ev.TextDelta)
 	r.reasoning.WriteString(ev.ReasoningDelta)
@@ -88,6 +91,9 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 func (r *Reply) AddToolCall(d ToolCallDelta) error {
 	if err := r.Grow(len(d.Arguments)); err != nil {
 		return err
+	}
+	if !d.Counted {
+		r.wrote += len(d.Arguments)
 	}
 	looping, err := r.toolCalls.add(d)
 	if looping {
@@ -111,6 +117,10 @@ func (r *Reply) Writes(tool string, n int) error {
 	}
 	return r.onEvent(llm.StreamEvent{ToolName: tool, ToolBytes: n})
 }
+
+// Wrote counts n bytes that the model has written and that do not come with Emit or
+// AddToolCall, such as the arguments of a call that is added once it is whole.
+func (r *Reply) Wrote(n int) { r.wrote += n }
 
 // Grow counts n bytes that the answer keeps. Each frame has its own cap; this
 // one is for the whole turn, so a server that never stops cannot grow the
@@ -172,6 +182,7 @@ func StatusCode(raw []byte) int {
 // ended with err. The output is an estimate, unless more was reported, and the input is
 // left at 0 when nobody has named it. known is false when nothing says that the provider
 // has worked on it: one that is overloaded opens an answer to refuse it, and bills nothing.
+// One that has begun to answer has read the input, though nothing of its answer came.
 func (r *Reply) spent(err error) (usage llm.TokenUsage, known bool) {
 	_, refused := errors.AsType[*httpclient.StatusError](err)
 	switch {
@@ -181,11 +192,11 @@ func (r *Reply) spent(err error) (usage llm.TokenUsage, known bool) {
 		usage = *r.Usage
 	case r.SoFar != nil && (r.received > 0 || !refused):
 		usage = *r.SoFar
-	case r.received == 0:
+	case r.received == 0 && (!r.taken || refused):
 		return usage, false
 	}
 	usage.Estimated = true
-	usage.OutputTokens = max(usage.OutputTokens, llm.EstimateTokens(r.received))
+	usage.OutputTokens = max(usage.OutputTokens, llm.EstimateTokens(r.wrote))
 	return usage, true
 }
 

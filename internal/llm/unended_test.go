@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
+	"github.com/OplaTech-Studio/kode/internal/llm/gemini"
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/llm/responses"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
@@ -31,6 +34,14 @@ var wireAnswers = map[string]struct{ begun, more, ended string }{
 			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n",
 		more:  `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":TEXT}}`,
 		ended: `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}` + "\n\n" + `data: {"type":"message_stop"}`,
+	},
+	config.ProtocolResponses: {
+		more:  `data: {"type":"response.output_text.delta","output_index":0,"delta":TEXT}`,
+		ended: `data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":1}}}`,
+	},
+	config.ProtocolGemini: {
+		more:  `data: {"candidates":[{"content":{"parts":[{"text":TEXT}]}}]}`,
+		ended: `data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`,
 	},
 }
 
@@ -57,10 +68,12 @@ func unendedRouter(t *testing.T, protocol string, first func(ctx context.Context
 	}))
 	t.Cleanup(srv.Close)
 	at := stream.Endpoint{Protocol: protocol, BaseURL: srv.URL, APIKey: config.NewSecret("a-made-up-key"), RetryBaseDelay: time.Millisecond, RetryMaxDelay: time.Millisecond}
-	client := llm.Client(openai.NewClient(openai.Options{Endpoint: at}))
-	if protocol == config.ProtocolAnthropic {
-		client = anthropic.NewClient(at, llm.CacheModeNone)
-	}
+	client := map[string]func() llm.Client{
+		config.ProtocolOpenAI:    func() llm.Client { return openai.NewClient(openai.Options{Endpoint: at}) },
+		config.ProtocolAnthropic: func() llm.Client { return anthropic.NewClient(at, llm.CacheModeNone) },
+		config.ProtocolResponses: func() llm.Client { return responses.NewClient(responses.Options{Endpoint: at}) },
+		config.ProtocolGemini:    func() llm.Client { return gemini.NewClient(gemini.Options{Endpoint: at}) },
+	}[protocol]()
 	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1000, OutputPer1M: 1000}}})
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +167,49 @@ func TestAnAnswerThatNobodyListensToIsAskedForAgain(t *testing.T) {
 		r, requests := unendedRouter(t, protocol, func(_ context.Context, say func(string) error) { _ = say("half an ans") })
 		if resp, err := askOnce(t.Context(), t, r, nil); err != nil || resp.Message.Content != "whole" || requests.Load() != 2 {
 			t.Errorf("%q after %d requests: %v", resp.Message.Content, requests.Load(), err)
+		}
+	})
+}
+
+// Who has begun to answer has read the input, and bills it, whatever comes after.
+func TestAnAnswerWithoutAWordCostsItsInput(t *testing.T) {
+	t.Parallel()
+	forEachProtocol(t, func(t *testing.T, protocol string) {
+		r, requests := unendedRouter(t, protocol, func(context.Context, func(string) error) { /* and gone */ })
+		if resp, err := askOnce(t.Context(), t, r, nil); err != nil || resp.Message.Content != "whole" || requests.Load() != 2 {
+			t.Fatalf("%q after %d requests: %v", resp.Message.Content, requests.Load(), err)
+		}
+		want := 1010 // about 1000 of the first, which is an estimate, and 10 of the second
+		if protocol == config.ProtocolAnthropic {
+			want = 2000 // it says so itself, at the beginning of each
+		}
+		if got := r.Summary().InputTokens; got < want || got > want+100 {
+			t.Errorf("counted %d in", got)
+		}
+	})
+}
+
+// A word counts once, however often it comes in the frames of a protocol.
+func TestABrokenAnswerIsNotCountedTwice(t *testing.T) {
+	t.Parallel()
+	forEachProtocol(t, func(t *testing.T, protocol string) {
+		text := strings.Repeat("each of these words is one of many; ", 100) // 900 tokens
+		r, _ := unendedRouter(t, protocol, func(ctx context.Context, say func(string) error) {
+			for i := range 10 {
+				_ = say(fmt.Sprint(i, text[i*360:(i+1)*360]))
+			}
+			<-ctx.Done()
+		})
+		ctx, stop := context.WithCancel(t.Context())
+		heard := 0
+		_, _ = askOnce(ctx, t, r, func(ev llm.StreamEvent) error {
+			if heard += len(ev.TextDelta); heard >= len(text) {
+				stop()
+			}
+			return nil
+		})
+		if got := r.Summary().OutputTokens; got < 850 || got > 950 {
+			t.Errorf("counted %d out", got)
 		}
 	})
 }

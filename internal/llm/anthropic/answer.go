@@ -210,6 +210,9 @@ func (a *answer) begin(index int, raw json.RawMessage) error {
 	if err := a.reply.Grow(len(raw)); err != nil {
 		return err
 	}
+	if kind == "redacted_thinking" {
+		a.reply.Wrote(len(raw))
+	}
 	if err := a.addText(b, b.Text); err != nil {
 		return err
 	}
@@ -241,6 +244,7 @@ func (a *answer) extend(index int, raw json.RawMessage) error {
 	if err := a.reply.Grow(len(delta.Signature) + len(delta.JSON)); err != nil {
 		return err
 	}
+	a.reply.Wrote(len(delta.JSON))
 	b.Signature += delta.Signature
 	b.arguments.WriteString(delta.JSON)
 	if delta.JSON != "" && b.Type == "tool_use" {
@@ -288,7 +292,7 @@ func (a *answer) finish() error {
 	for _, b := range a.blocks {
 		p, ok := b.part()
 		if b.Type == "tool_use" && usable {
-			if err := a.reply.AddToolCall(stream.ToolCallDelta{Index: calls, ID: b.ID, Name: b.Name, Arguments: b.input()}); err != nil {
+			if err := a.reply.AddToolCall(stream.ToolCallDelta{Index: calls, ID: b.ID, Name: b.Name, Arguments: b.input(), Counted: b.arguments.Len() > 0}); err != nil {
 				return err
 			}
 			calls++

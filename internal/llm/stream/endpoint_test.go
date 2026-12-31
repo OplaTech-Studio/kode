@@ -314,7 +314,7 @@ func TestAnswersWithoutAnEndAreSpent(t *testing.T) {
 		"it broke":                                    {nil, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 400) }, 3000, 300, ""},
 		"it broke after the first count":              {first, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 400) }, 3000, 300, ""},
 		"the user stopped it":                         {first, nil, func(stop context.CancelFunc, r *stream.Reply) error { _ = say(r, 400); stop(); return context.Canceled }, 1000, 100, ""},
-		"it broke before anything came":               {nil, nil, func(context.CancelFunc, *stream.Reply) error { return io.ErrUnexpectedEOF }, 0, 0, ""},
+		"it broke before anything came":               {nil, nil, func(context.CancelFunc, *stream.Reply) error { return io.ErrUnexpectedEOF }, 3000, 0, ""},
 		"the provider opened it to refuse it": {first, nil, func(_ context.CancelFunc, r *stream.Reply) error {
 			return r.Fail(http.StatusServiceUnavailable, []byte("overloaded"))
 		}, 0, 0, ""},

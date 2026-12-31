@@ -48,6 +48,7 @@ type wireUsage struct {
 type functionCall struct {
 	id, name  string
 	arguments strings.Builder
+	counted   bool // the arguments came in parts
 }
 
 // decoder collects one answer. Its maps are by output index.
@@ -157,6 +158,8 @@ func (d *decoder) itemAdded(ev event) error {
 func (d *decoder) argumentsDelta(ev event) error {
 	c := d.call(ev.OutputIndex)
 	c.arguments.WriteString(ev.Delta)
+	c.counted = true
+	d.reply.Wrote(len(ev.Delta))
 	if err := d.reply.Grow(len(ev.Delta)); err != nil || c.name == "" {
 		return err
 	}
@@ -175,6 +178,12 @@ func (d *decoder) itemDone(ev event) error {
 	d.items[ev.OutputIndex] = ev.Item
 	if _, err := d.readCall(ev); err != nil {
 		return err
+	}
+	var item struct {
+		Encrypted string `json:"encrypted_content"` // thoughts that nobody is shown, in base64
+	}
+	if json.Unmarshal(ev.Item, &item) == nil {
+		d.reply.Wrote(len(item.Encrypted) * 3 / 4)
 	}
 	return d.reply.Grow(len(ev.Item))
 }
@@ -236,7 +245,7 @@ func (d *decoder) finish(ev event, reason string) error {
 	}
 	for i, index := range slices.Sorted(maps.Keys(d.calls)) {
 		c := d.calls[index]
-		if err := d.reply.AddToolCall(stream.ToolCallDelta{Index: i, ID: c.id, Name: c.name, Arguments: c.arguments.String()}); err != nil {
+		if err := d.reply.AddToolCall(stream.ToolCallDelta{Index: i, ID: c.id, Name: c.name, Arguments: c.arguments.String(), Counted: c.counted}); err != nil {
 			return err
 		}
 	}

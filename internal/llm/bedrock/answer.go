@@ -214,6 +214,7 @@ func (a *answer) reason(ev streamEvent) error {
 	if err := a.reply.Grow(len(d.Signature) + len(d.Redacted)); err != nil {
 		return err
 	}
+	a.reply.Wrote(len(d.Redacted))
 	p.thought = append(p.thought, d.Text...)
 	p.signature = append(p.signature, d.Signature...)
 	p.encrypted = append(p.encrypted, d.Redacted...)

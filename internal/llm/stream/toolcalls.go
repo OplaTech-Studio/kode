@@ -21,6 +21,7 @@ type ToolCallDelta struct {
 	ID        string
 	Name      string
 	Arguments string
+	Counted   bool // the arguments were counted as they came, see Reply.Wrote
 }
 
 type toolCallBuilder struct {
