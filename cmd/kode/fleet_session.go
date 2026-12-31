@@ -982,19 +982,22 @@ func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnsw
 			return false
 		case <-tick.C:
 		}
-		m, ok, err := b.store.Take(b.ctx, b.id, q.ID, b.savedRevision())
+		text, ok, err := b.store.Answer(b.ctx, b.id, q.ID)
+		if err == nil && ok {
+			var a ui.OutsideAnswer
+			if a, ok = answerFor(q, text); !ok {
+				// It is for something else than what is asked, so it answers nothing.
+				b.write("drop an answer to another question", func(ctx context.Context, id string) error { return b.store.DropAnswer(ctx, id, q.ID) })
+				continue
+			}
+			if _, ok, err = b.store.Take(b.ctx, b.id, q.ID, b.savedRevision()); ok {
+				answers <- a
+				return true
+			}
+		}
 		if err != nil {
 			b.log("take an answer", err)
 		}
-		if err != nil || !ok {
-			continue
-		}
-		if a, ok := answerFor(q, m.Text); ok {
-			answers <- a
-			return true
-		}
-		// It is for something else than what is asked, so it answers nothing.
-		b.write("drop an answer to another question", func(ctx context.Context, id string) error { return b.store.DropAnswer(ctx, id, q.ID) })
 	}
 }
 

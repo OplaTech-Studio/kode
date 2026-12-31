@@ -120,6 +120,20 @@ func (s *Store) Pending(ctx context.Context, id string) (texts []string, err err
 	return texts, rows.Err()
 }
 
+// Answer returns the answer to a question that waits for the session. It stays there: whoever
+// sent it hears that it counts once it is taken, so it is read before.
+func (s *Store) Answer(ctx context.Context, id, questionID string) (text string, ok bool, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT text FROM inbox WHERE session = ? AND question_id = ? AND taken = 0;`, id, questionID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return text, err == nil, err
+}
+
 // AnswerArrived reports whether the session has taken the answer to a question.
 // The error is ErrAnswered when it came too late: the session has another one.
 func (s *Store) AnswerArrived(ctx context.Context, id, questionID string) (arrived bool, err error) {

@@ -112,6 +112,27 @@ func TestTurnStoppedMarksOnlyAPausedSessionWithoutAProcess(t *testing.T) {
 	}
 }
 
+// Whoever sent an answer hears that it counts, so reading it does not take it yet.
+func TestAnAnswerThatWasReadIsNotTaken(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "a1", "one", "do it")
+	question := &Question{ID: "q1", Parts: []QuestionPart{{Text: "Which?"}}}
+	if err := errors.Join(s.Publish(t.Context(), "a1", Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: question}),
+		s.Send(t.Context(), "a1", Message{Text: "this one", QuestionID: "q1"})); err != nil {
+		t.Fatal(err)
+	}
+	if text, ok, err := s.Answer(t.Context(), "a1", "q1"); !ok || err != nil || text != "this one" {
+		t.Errorf("Answer = %q, %v, %v", text, ok, err)
+	}
+	if arrived, err := s.AnswerArrived(t.Context(), "a1", "q1"); err != nil || arrived {
+		t.Errorf("AnswerArrived once it was read = %v, %v; want false", arrived, err)
+	}
+	if _, ok, err := s.Answer(t.Context(), "a1", "q2"); ok || err != nil {
+		t.Errorf("an answer to another question: %v, %v", ok, err)
+	}
+}
+
 // The inbox tells whether a question was answered, drops an answer the session
 // did not use, takes back an unsent message and counts what waits.
 func TestInboxAnswersAndWaitingCount(t *testing.T) {
