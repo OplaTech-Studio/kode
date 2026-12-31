@@ -131,8 +131,46 @@ func TestFormulasOfAnyKindHold(t *testing.T) {
 			}
 		}
 	}
-	deep := strings.Repeat(`\frac{`, 5000)
+	deep := strings.Repeat(`\frac{`, maxMathBytes/len(`\frac{`))
 	_ = parseMath(deep).box()
+}
+
+// A level within a level costs as much as the one around it, and no more. Allocations count
+// the work, as a second depends on what else the machine does.
+func TestNestedFormulasTakeLittleWork(t *testing.T) {
+	const levels = 25 // which took seconds when each of them was worked out twice
+	for _, level := range []string{`a_q{`, `a_{bc}{`, `a_{x `, `ab^{\frac ab `, `a^{b/`, `\frac ab\sum_{`, `\sqrt{x+`, `\xrightarrow{`, `\hat{x `, `\underbrace{x `, `\left(x_{`} {
+		formula := strings.Repeat(level, levels) + "b" + strings.Repeat("}", levels)
+		if got := testing.AllocsPerRun(1, func() {
+			n := parseMath(formula)
+			_, _ = n.tooMuch(), n.lines(20)
+		}); got > 40_000 {
+			t.Errorf("%s in itself %d times: %.0f allocations", level, levels, got)
+		}
+	}
+}
+
+// Some commands repeat what is in them, so that a short formula asks for megabytes. It is
+// shown as it was written then, all of it.
+func TestAFormulaThatIsTooMuchStaysText(t *testing.T) {
+	doubled := strings.Repeat(`\overset{a}{\xrightarrow{`, 20) + "b" + strings.Repeat("}}", 20)
+	for name, formula := range map[string]string{
+		"doubled":  doubled,
+		"long":     strings.Repeat("x + ", maxMathBytes/4) + "y",
+		"a grid":   `\begin{matrix}` + strings.Repeat("x", 1900) + strings.Repeat(`\\`, 1000) + `\end{matrix}`,
+		"overline": strings.Repeat(`\overline`, 100) + "{" + strings.Repeat("x", 2000) + "}",
+	} {
+		got := showText(t, "$$"+formula+"$$\n", true, 80)
+		if want := strings.Join(strings.Fields(formula), ""); !strings.Contains(strings.Join(strings.Fields(got), ""), want) {
+			t.Errorf("%s: %d bytes are shown as %d, and not as they were written", name, len(formula), len(got))
+		}
+	}
+	if got := showText(t, "so $"+strings.Repeat(`\overset{a}{\xrightarrow{`, 11)+"b"+strings.Repeat("}}", 11)+"$ holds\n", true, 80); len(got) > 2000 || !strings.Contains(got, `\overset`) {
+		t.Errorf("within a text: %d bytes", len(got))
+	}
+	if !parseMath(doubled).tooMuch() || parseMath(`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`).tooMuch() {
+		t.Error("the bound is in the wrong place")
+	}
 }
 
 func TestSmallCharactersMatch(t *testing.T) {

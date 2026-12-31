@@ -33,6 +33,7 @@ type mathNode struct {
 	word       bool // a name such as "log", with a space around it
 	prose      bool // words of a text, which stay apart in a small script too
 	big        bool // a sum, a product and the like, with its limits above and below
+	mathDrawn
 }
 
 func mathOf(kind mathKind, kids ...*mathNode) *mathNode { return &mathNode{kind: kind, kids: kids} }
@@ -40,6 +41,11 @@ func mathOf(kind mathKind, kids ...*mathNode) *mathNode { return &mathNode{kind:
 const (
 	maxMathBytes = 4096
 	maxMathDepth = 60
+	// maxMathOut is how many bytes a piece of a formula may take, in one row or as a box.
+	// Some commands repeat what is in them, so that a short text can ask for megabytes.
+	maxMathOut = 8 * maxMathBytes
+	// maxMathWork bounds the bytes that are written for a formula and all of its pieces.
+	maxMathWork = 8 * maxMathOut
 )
 
 type mathParser struct {
@@ -47,8 +53,12 @@ type mathParser struct {
 	depth int
 }
 
-// parseMath reads a formula. What it does not know stays as the letters it is made of.
+// parseMath reads a formula. What it does not know stays as the letters it is made of. One
+// that is too long is not read: see tooMuch.
 func parseMath(s string) *mathNode {
+	if len(s) > maxMathBytes {
+		return &mathNode{kind: mathText, text: s, mathDrawn: mathDrawn{rowWork: maxMathWork + 1}}
+	}
 	p := &mathParser{s: strings.ReplaceAll(s, "{,}", ",")} // 2{,}4 is a decimal comma
 	row := p.row("")
 	for p.s != "" { // a bracket or an end too many
@@ -152,21 +162,31 @@ func (p *mathParser) argument() *mathNode {
 // script is the argument of _ or ^. The blanks between its signs are left out, those of a
 // text are not.
 func (p *mathParser) script() *mathNode {
-	var keep func(n *mathNode)
-	keep = func(n *mathNode) {
-		if n == nil {
-			return
-		}
-		if n.prose {
-			n.text = strings.ReplaceAll(strings.TrimSpace(n.text), " ", "\u00a0")
-		}
-		for _, k := range n.kids {
-			keep(k)
-		}
-	}
 	n := p.argument()
-	keep(n)
+	n.reword(func(n *mathNode) string {
+		if n.prose {
+			return strings.ReplaceAll(strings.TrimSpace(n.text), " ", "\u00a0")
+		}
+		return n.text
+	})
 	return n
+}
+
+// reword gives n and all below it another text, and reports whether one of them changed.
+func (n *mathNode) reword(text func(*mathNode) string) (changed bool) {
+	if n == nil {
+		return false
+	}
+	if s := text(n); s != n.text {
+		n.text, changed = s, true
+	}
+	for _, k := range n.kids {
+		changed = k.reword(text) || changed
+	}
+	if changed {
+		n.mathDrawn = mathDrawn{} // it was drawn with the text before
+	}
+	return changed
 }
 
 // raw is the text of a group in braces, as it stands there.
@@ -343,7 +363,7 @@ func (p *mathParser) dressed(name string) (n *mathNode, known bool) {
 		return mathOf(mathRow, &mathNode{kind: mathText, text: "\u00a0"}, mathOf(mathScript, arrow, below, above)), true
 	case "overset", "stackrel", "underset":
 		script, base := p.argument(), p.argument()
-		on := &mathNode{kind: mathText, text: strings.TrimSpace(base.inline()), big: true}
+		on := &mathNode{kind: mathText, text: strings.TrimSpace(base.inline()), big: true, mathDrawn: mathDrawn{rowWork: base.rowWork}}
 		if name == "underset" {
 			return mathOf(mathScript, on, script, nil), true
 		}
@@ -387,18 +407,7 @@ func (p *mathParser) option() *mathNode {
 func (p *mathParser) lettering(name string) *mathNode {
 	n := p.argument()
 	if name == "mathbb" {
-		var letters func(n *mathNode)
-		letters = func(n *mathNode) {
-			if s, ok := mathDouble[n.text]; ok {
-				n.text = s
-			}
-			for _, k := range n.kids {
-				if k != nil {
-					letters(k)
-				}
-			}
-		}
-		letters(n)
+		n.reword(func(n *mathNode) string { return cmp.Or(mathDouble[n.text], n.text) })
 	} else if len(n.kids) == 1 && n.kids[0].text == "L" || n.text == "L" {
 		return &mathNode{kind: mathText, text: "ℒ"}
 	}

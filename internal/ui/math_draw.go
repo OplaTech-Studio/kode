@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"iter"
 	"strings"
 	"unicode/utf8"
 
@@ -10,11 +11,84 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
+// mathDrawn is what a node looks like. Those around it ask for that more than once, and each
+// level that is worked out twice doubles the time for all below it.
+type mathDrawn struct {
+	row  string
+	full mathBox
+	// How many bytes were written for each, with all that is below; 0 for not drawn yet.
+	rowWork, fullWork int
+}
+
 // inline is the formula in one row.
 func (n *mathNode) inline() string {
-	switch n.kind {
-	case mathText:
+	if n.kind == mathText {
 		return n.text
+	}
+	if n.rowWork == 0 {
+		n.row = n.oneRow()
+		n.rowWork = mathWork(len(n.row))
+		for k := range n.below() {
+			n.rowWork += k.rowWork
+		}
+		if n.rowWork > maxMathWork {
+			n.row = ""
+		}
+	}
+	return n.row
+}
+
+// box draws n in as many rows as it needs.
+func (n *mathNode) box() mathBox {
+	if n.fullWork == 0 {
+		n.full = n.rowsOf()
+		size := 0
+		for _, row := range n.full.rows {
+			size += 1 + len(row)
+		}
+		n.fullWork = mathWork(size)
+		for k := range n.below() {
+			n.fullWork += k.fullWork
+		}
+		if n.fullWork > maxMathWork {
+			n.full = mathLine("")
+		}
+	}
+	return n.full
+}
+
+// mathWork is what a piece of size bytes costs. One that is too large takes all there is, so
+// that nothing is made of it by those around it.
+func mathWork(size int) int {
+	if size > maxMathOut {
+		return maxMathWork + 1
+	}
+	return 1 + size
+}
+
+// below are the nodes that n is made of.
+func (n *mathNode) below() iter.Seq[*mathNode] {
+	return func(yield func(*mathNode) bool) {
+		for _, row := range append(n.rows, n.kids) {
+			for _, k := range row {
+				if k != nil && !yield(k) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// tooMuch reports whether the formula is over a bound. What was drawn of it is of no use
+// then, and it is shown as it was written.
+func (n *mathNode) tooMuch() bool {
+	n.inline()
+	n.box()
+	return max(n.rowWork, n.fullWork) > maxMathWork
+}
+
+func (n *mathNode) oneRow() string {
+	switch n.kind {
 	case mathFrac:
 		over := strings.TrimSpace(n.kids[0].inline())
 		if strings.ContainsAny(over, " /") && !mathWhole(over) { // a product over a line needs none
@@ -82,7 +156,7 @@ func (n *mathNode) spaced(i int, kids []*mathNode) string {
 		}
 	case (n.kind == mathFrac || n.kind == mathScript && n.kids[0].kind == mathBrace) && i+1 < len(kids) && !kids[i+1].closes():
 		s += " "
-	case n.kind == mathScript && i+1 < len(kids) && mathOpenEnd.Get().MatchString(s) && mathOpenEnd.Get().MatchString("_"+kids[i+1].firstLetter()):
+	case n.kind == mathScript && i+1 < len(kids) && mathOpenEnd.Get().MatchString(s) && mathOpenEnd.Get().MatchString("_"+firstLetter(kids[i+1].inline())):
 		s += " " // S_xy z is not S_xyz
 	}
 	return s
@@ -94,8 +168,8 @@ var mathOpenEnd = textutil.Lazily(`[_^][\pL\pM\d]+$`)
 // mathOneWord is a script that needs no brackets.
 var mathOneWord = textutil.Lazily(`^[\pL\pM\d]+$`)
 
-func (n *mathNode) firstLetter() string {
-	r, _ := utf8.DecodeRuneInString(n.inline())
+func firstLetter(s string) string {
+	r, _ := utf8.DecodeRuneInString(s)
 	return string(r)
 }
 
@@ -107,15 +181,19 @@ func (n *mathNode) relation() bool {
 }
 
 // lines are the boxes of a formula that is wider than w, one below the other, or nothing
-// when it cannot be parted.
+// when it cannot be parted, or only with more work than it is worth.
 func (n *mathNode) lines(w int) []mathBox {
 	var out []mathBox
+	work := 0
 	for from := 0; from < len(n.kids); {
 		var fits mathBox
 		to := 0
 		for i := from + 1; i <= len(n.kids); i++ {
 			if i < len(n.kids) && !n.kids[i].relation() {
 				continue
+			}
+			if work += i - from; work > maxMathWork/4 {
+				return nil
 			}
 			b := mathOf(mathRow, n.kids[from:i]...).box()
 			if from > 0 {
@@ -158,8 +236,8 @@ func mathJoin(b *strings.Builder, next string) {
 	before := strings.TrimRight(b.String(), " ")
 	if next == " − " || next == " + " {
 		last := ""
-		if g := []rune(before); len(g) > 0 {
-			last = string(g[len(g)-1])
+		if r, size := utf8.DecodeLastRuneInString(before); size > 0 {
+			last = string(r)
 		}
 		if last == "" || strings.Contains("=(,[{<>≤≥≠≈≔→⇒∈·×+−/|:;∼", last) {
 			next = strings.TrimSpace(next)
@@ -304,8 +382,7 @@ func stack(base int, boxes ...mathBox) mathBox {
 	return out
 }
 
-// box draws n in as many rows as it needs.
-func (n *mathNode) box() mathBox {
+func (n *mathNode) rowsOf() mathBox {
 	switch n.kind {
 	case mathRow:
 		return n.rowBox()
@@ -528,6 +605,13 @@ func (n *mathNode) gridBox() mathBox {
 			widths[j] = max(widths[j], b.w)
 			high = high || !b.flat()
 		}
+	}
+	size := 0
+	for _, w := range widths {
+		size += w * len(n.rows)
+	}
+	if size > maxMathOut {
+		return mathLine(strings.Repeat(" ", size)) // too much, and most of it blank
 	}
 	lines := strings.HasPrefix(n.text, "align") || strings.HasPrefix(n.text, "gather") || n.text == "split" || n.text == "equation"
 	out := mathBox{}

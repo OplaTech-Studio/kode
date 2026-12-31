@@ -49,6 +49,7 @@ func mathSpan(s string) (formula string, length int, ok bool) {
 	if open == "" {
 		return "", 0, false
 	}
+	s = s[:min(len(s), len(open)+maxInlineMath+len(shut)+utf8.UTFMax)] // with the letter behind it
 	at := strings.Index(s[len(open):], shut)
 	for open == "$" && at > 0 && s[len(open)+at-1] == '\\' { // \$ is a sign of the formula
 		next := strings.Index(s[len(open)+at+1:], shut)
@@ -97,7 +98,11 @@ func (p *inlineParser) math(i int) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	p.b.add(TermSafe(strings.TrimSpace(parseMath(formula).inline())), spanPlain)
+	shown := p.s[i : i+n]
+	if node := parseMath(formula); !node.tooMuch() {
+		shown = strings.TrimSpace(node.inline())
+	}
+	p.b.add(TermSafe(shown), spanPlain)
 	return i + n, true
 }
 
@@ -125,16 +130,21 @@ func (m *markdownStream) mathLine(line string) (bool, error) {
 		m.formula = nil
 		return false, nil
 	case closed:
+		node := parseMath(formula)
+		if node.tooMuch() {
+			return true, m.flushMath()
+		}
 		indent := len(m.formula[0]) - len(strings.TrimLeft(m.formula[0], " "))
 		m.formula = nil
-		return true, m.emitFormula(formula, strings.TrimSpace(rest), indent)
+		return true, m.emitFormula(node, strings.TrimSpace(rest), indent)
 	case text == "" || len(m.formula) >= maxFormulaLines:
 		return true, m.flushMath()
 	}
 	return true, nil
 }
 
-// flushMath prints the lines of a formula that did not end as they are.
+// flushMath prints the lines of a formula that did not end, or that is too much to draw, as
+// they are.
 func (m *markdownStream) flushMath() error {
 	lines := m.formula
 	m.formula = nil
@@ -151,7 +161,7 @@ func (m *markdownStream) flushMath() error {
 
 // emitFormula shows a formula as it stands in a book, or in one row that wraps when it is
 // wider than the terminal.
-func (m *markdownStream) emitFormula(formula, after string, indent int) error {
+func (m *markdownStream) emitFormula(node *mathNode, after string, indent int) error {
 	inList := m.lastBlock == blockList && indent > 0
 	if err := m.beginBlock(blockCode); err != nil {
 		return err
@@ -162,7 +172,6 @@ func (m *markdownStream) emitFormula(formula, after string, indent int) error {
 		indent = formulaIndent
 	}
 	pad := strings.Repeat(" ", indent)
-	node := parseMath(formula)
 	box := node.box()
 	if after != "" {
 		box = beside(box, mathLine(after))
