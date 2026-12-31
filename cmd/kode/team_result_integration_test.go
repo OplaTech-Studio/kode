@@ -91,7 +91,11 @@ func TestTheLeadTestsWhatItsTeamHandedIn(t *testing.T) {
 // that is where the user had asked for it.
 func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 	r := newTreeRig(t)
-	h := &teamHost{app: r.app, run: team.Run{ID: "res2"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	dir := t.TempDir()
+	host := func() *teamHost {
+		return &teamHost{app: r.app, run: team.Run{ID: "res2"}, dir: dir, wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	}
+	h := host()
 	deliver := func(want string) {
 		t.Helper()
 		out, err := h.Deliver(t.Context())
@@ -139,6 +143,12 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 	deliver("not committed: 1 file")
 	setMode(agent.ModeAuto)
 	deliver("has all of it already")
+	tree.Suspend()
+	h = host() // as the next process does
+	deliver("has all of it already")
+	if tree, err = h.openTree(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	handIn("ann", "api/new.txt", "one\ntwo\n") // what came later goes on top
 	deliver("not committed: 1 file")
 	if got := r.read(r.repo, "api/new.txt") + r.read(r.repo, "old.txt"); got != "one\ntwo\nthe user is at it\n" {

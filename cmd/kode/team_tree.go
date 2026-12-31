@@ -48,6 +48,8 @@ const treeRecordName = "worktrees.json"
 type treeRecord struct {
 	Result treePlace            `json:"result"`
 	Places map[string]treePlace `json:"places"` // by the name of the agent
+	// Delivered is the state of the result that the user's checkout has got.
+	Delivered string `json:"delivered,omitempty"`
 }
 
 // treePlace is a worktree and the state of the result that it has.
@@ -386,6 +388,21 @@ func (t *teamTree) ResultTree() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.record.Result.Tree
+}
+
+// Delivered is the state of the result that the user's checkout has got, "" for none.
+func (t *teamTree) Delivered() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.record.Delivered
+}
+
+// SetDelivered notes that the checkout has got state, also for the next process.
+func (t *teamTree) SetDelivered(state string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.record.Delivered = state
+	return t.save()
 }
 
 // Dir is the worktree of an agent, or "" when it has none.

@@ -68,9 +68,7 @@ type teamHost struct {
 	tree   *teamTree        // nil until a member needs a worktree
 	saved  map[string]int64 // the revisions of the saved conversations
 	joined []string         // the names of all members
-	// delivered is the state of the result that the user's checkout has got.
-	delivered string
-	plain     error // why this folder stays without git, once that was asked
+	plain  error            // why this folder stays without git, once that was asked
 }
 
 // Check says why a member cannot be started like that, before it is.
@@ -355,9 +353,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h.mu.Lock()
-	since := h.delivered
-	h.mu.Unlock()
+	since := tree.Delivered()
 	changes, state, err := tree.Handed(ctx, since)
 	switch {
 	case err != nil:
@@ -392,10 +388,11 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	if err := h.app.applyPatch(ctx, changes.patch); err != nil {
 		return "", err
 	}
-	h.mu.Lock()
-	h.delivered = state
-	h.mu.Unlock()
-	return "in the user's checkout now, not committed: " + changes.summary(), nil
+	text := "in the user's checkout now, not committed: " + changes.summary()
+	if err := tree.SetDelivered(state); err != nil {
+		text += "\nwhich kode could not write down, and will not know when it starts again: " + err.Error()
+	}
+	return text, nil
 }
 
 // lastOf keeps the end of a long output, where tests say what failed.
@@ -425,16 +422,15 @@ func (h *teamHost) Over(ctx context.Context) string {
 	if !h.hasTree() {
 		return ""
 	}
-	dir, state := "", ""
+	dir, delivered := "", false
 	tree, err := h.openTree(ctx) // this process may not have needed it yet
 	if err == nil {
-		state = tree.ResultTree()
+		delivered = tree.Delivered() == tree.ResultTree()
 		dir, err = tree.Close(ctx)
 		err = errors.Join(err, tree.Discard(ctx, checksPlace))
 	}
 	h.mu.Lock()
 	h.tree = nil
-	delivered := state != "" && h.delivered == state
 	h.mu.Unlock()
 	switch {
 	case err != nil:
