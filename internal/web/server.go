@@ -38,8 +38,8 @@ const (
 	requestTime     = 30 * time.Second
 	messageTime     = 3 * time.Minute
 	streamWriteTime = 15 * time.Second
-	beatEvery       = 20 * time.Second // so that both ends notice a broken connection
-	doorEvery       = time.Second      // how soon a device that was signed out elsewhere is gone
+	beatEvery       = 8 * time.Second // so that both ends notice a broken connection
+	doorEvery       = time.Second     // how soon a device that was signed out elsewhere is gone
 )
 
 //go:embed page

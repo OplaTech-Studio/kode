@@ -33,7 +33,7 @@ const (
 	skippedAfterRejection = "skipped because an earlier tool call in this batch was not approved"
 	interruptedToolResult = "interrupted before this tool call finished"
 	InterruptedNote       = "[interrupted]"
-	declinedNote          = "Stopped, as you said no. That step was not done; the steps before it were. Type what to do instead, or /rewind to undo the turn."
+	DeclinedNote          = "Stopped, as you said no. That step was not done; the steps before it were. Type what to do instead, or /rewind to undo the turn."
 	oldDeclinedNote       = "[stopped: a tool action was not approved]" // in saved conversations
 	cutOffNote            = "[reply cut off: output token limit reached]"
 	repeatedNote          = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
@@ -1180,7 +1180,7 @@ const (
 func (b batchContinuation) endNote() string {
 	switch b {
 	case batchStopWithoutFeedback:
-		return declinedNote
+		return DeclinedNote
 	case batchRepeated:
 		return repeatedStepsNote
 	default:

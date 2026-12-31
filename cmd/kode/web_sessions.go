@@ -116,7 +116,10 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	case fleet.Failed:
 		out.State = web.RowWrong
 	case fleet.Stopped:
-		out.State = map[bool]string{true: web.RowDone, false: web.RowWrong}[row.Summary == "stopped by you"]
+		out.State = web.RowWrong
+		if row.Summary == "stopped by you" {
+			out.State, out.Now = web.RowDone, "Stopped by you"
+		}
 	default:
 		out.State = web.RowDone
 	}
@@ -343,7 +346,7 @@ func plainToolLabel(name, args string) string {
 			return name + ": " + oneLine(text)
 		}
 	}
-	return name + ": "
+	return name
 }
 
 // editCounts says how many lines an edit adds and removes, "" for any other call.
@@ -383,7 +386,7 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 		return "", web.RefusedError{Why: openInTerminal}
 	}
 	if name := terminalCommand(m.Text); name != "" {
-		return "", web.RefusedError{Why: "/" + name + " shows something that only a terminal has. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
+		return "", web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
 	}
 	if err := w.setMode(ctx, &row, m.Mode); err != nil {
 		return "", err

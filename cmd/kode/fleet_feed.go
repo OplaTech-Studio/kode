@@ -18,10 +18,10 @@ import (
 // entriesOf is a conversation as another screen shows it: what the user wrote, what the model
 // answered, and one step for each tool call. label names a call as the terminal does.
 func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, args string) string) []fleet.Entry {
-	failed := map[string]bool{}
+	results := map[string]llm.Message{}
 	for _, m := range history {
-		if m.Role == llm.RoleTool && m.IsError {
-			failed[m.ToolCallID] = true
+		if m.Role == llm.RoleTool {
+			results[m.ToolCallID] = m
 		}
 	}
 	var out []fleet.Entry
@@ -34,25 +34,32 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 			out = append(out, userEntries(m, clean)...)
 		case llm.RoleAssistant:
 			text, cut := strings.CutSuffix(strings.TrimSpace(strings.ReplaceAll(m.Content, "\r\n", "\n")), agent.InterruptedNote)
-			if text = strings.TrimSpace(text); text != "" {
+			switch text = strings.TrimSpace(text); text {
+			case "":
+			case agent.DeclinedNote: // which names a command that only a terminal has
+				out = append(out, declinedHere)
+			default:
 				out = append(out, fleet.Entry{Kind: fleet.EntryText, Text: clean.CleanModelText(text)})
 			}
 			if cut {
 				out = append(out, stoppedHere)
 			}
 			for _, call := range m.ToolCalls {
-				out = append(out, stepEntry(label(call.Name, call.Arguments), clean, map[bool]string{true: fleet.StepFailed}[failed[call.ID]]))
+				res := results[call.ID]
+				out = append(out, doneEntry(label(call.Name, call.Arguments), clean, res.Content, res.IsError))
 			}
 		}
 	}
 	return out
 }
 
-// stoppedHere stands where a turn was cut off, and summarized where the conversation was
+// stoppedHere stands where a turn was cut off, declinedHere where the user ended it with a no,
+// and summarized where the conversation was
 // compacted: for the model it begins there.
 var (
-	stoppedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
-	summarized  = fleet.Entry{Kind: fleet.EntryNote, Text: "What came before was summarized for the model."}
+	stoppedHere  = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
+	declinedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped, as you said no. The steps before it were done."}
+	summarized   = fleet.Entry{Kind: fleet.EntryNote, Text: "What came before was summarized for the model."}
 )
 
 // maxKept bounds the entries from before a summary that a session goes on to show.
@@ -90,6 +97,21 @@ func userEntries(m llm.Message, clean *eventScrubber) []fleet.Entry {
 func stepEntry(label string, clean *eventScrubber, state string) fleet.Entry {
 	what, how := ui.ToolDone(label)
 	return fleet.Entry{Kind: fleet.EntryStep, What: what, How: clean.Clean(how), State: state}
+}
+
+// doneEntry is the step of a call that has the result content.
+func doneEntry(label string, clean *eventScrubber, content string, isError bool) fleet.Entry {
+	if !isError {
+		return stepEntry(label, clean, "")
+	}
+	// Every tool writes a refusal like this, with the words that came with it.
+	what, word, _ := strings.Cut(content, "; feedback: ")
+	if !strings.HasSuffix(what, "was not approved") || strings.Contains(what, "\n") {
+		return stepEntry(label, clean, fleet.StepFailed)
+	}
+	e := stepEntry(label, clean, fleet.StepRefused)
+	e.Text = clean.Clean(oneLine(word))
+	return e
 }
 
 // sessionStatus is how a session stands, for a screen that watches it.
@@ -199,11 +221,11 @@ func (l *liveTalk) watch(hooks *agent.TurnHooks, history func() []llm.Message) {
 		return delta(ev)
 	}
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
-		l.call(ev, fleet.StepRuns)
+		l.call(ev, stepEntry(l.label(ev.ToolName, ev.Arguments), l.clean, fleet.StepRuns))
 		start(ev)
 	}
 	hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
-		l.call(ev, map[bool]string{true: fleet.StepFailed}[res.IsError])
+		l.call(ev, doneEntry(l.label(ev.ToolName, ev.Arguments), l.clean, res.Content, res.IsError || res.UserRejected))
 		if done != nil {
 			done(ev, res)
 		}
@@ -230,13 +252,12 @@ func (l *liveTalk) wrote(piece string) {
 }
 
 // call notes a tool call of the main agent; those of sub-agents are theirs.
-func (l *liveTalk) call(ev agent.ToolEvent, state string) {
+func (l *liveTalk) call(ev agent.ToolEvent, entry fleet.Entry) {
 	if ev.AgentName != "" {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	entry := stepEntry(l.label(ev.ToolName, ev.Arguments), l.clean, state)
 	for i := range l.calls {
 		if l.calls[i].id == ev.CallID {
 			l.calls[i].entry = entry

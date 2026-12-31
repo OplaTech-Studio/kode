@@ -21,7 +21,7 @@ type Entry struct {
 	Text   string `json:"text,omitempty"`   // what was written, or what a note says
 	What   string `json:"what,omitempty"`   // of a step, such as "Read"
 	How    string `json:"how,omitempty"`    // and on what
-	State  string `json:"state,omitempty"`  // of a step: StepRuns, StepFailed or "" when it is done
+	State  string `json:"state,omitempty"`  // of a step: one of the Step constants, or "" when it is done
 	Images int    `json:"images,omitempty"` // that came with a message
 }
 
@@ -32,8 +32,9 @@ const (
 	EntryNote = "note" // kode says it
 	EntryFail = "fail" // why a turn broke off
 
-	StepRuns   = "runs"
-	StepFailed = "failed"
+	StepRuns    = "runs"
+	StepFailed  = "failed"
+	StepRefused = "refused" // it was not done, and Text is what was said to that
 )
 
 // maxEntryText is how much of one entry another screen gets: more than anybody reads there.

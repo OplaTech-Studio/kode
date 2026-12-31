@@ -47,6 +47,32 @@ func TestAConversationAsEntries(t *testing.T) {
 	}
 }
 
+// What was refused did not run, and the page does not say that it did.
+func TestARefusedStepSaysSo(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]fleet.Entry{
+		"command was not approved":                         {State: fleet.StepRefused},
+		"command was not approved; feedback: use docs/":    {State: fleet.StepRefused, Text: "use docs/"},
+		"network access to example.com was not approved":   {State: fleet.StepRefused},
+		"the pull request was not approved\nexit status 1": {State: fleet.StepFailed},
+		"exit status 1": {State: fleet.StepFailed},
+		"nothing was typed, as it was not approved; feedback: not that one": {State: fleet.StepRefused, Text: "not that one"},
+	} {
+		want.Kind, want.What, want.How = fleet.EntryStep, "Ran", "rm -rf build"
+		if got := doneEntry(plainToolLabel("bash", `{"command":"rm -rf build"}`), nil, content, true); got != want {
+			t.Errorf("%q is %+v, want %+v", content, got, want)
+		}
+	}
+	all := entriesOf([]llm.Message{
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "ask_user", Arguments: `{"questions":[]}`}}},
+		{Role: llm.RoleTool, ToolCallID: "1", Content: "Retry: No"},
+		{Role: llm.RoleAssistant, Content: agent.DeclinedNote},
+	}, nil, plainToolLabel)
+	if want := []fleet.Entry{{Kind: fleet.EntryStep, What: "Asked"}, declinedHere}; !slices.Equal(all, want) {
+		t.Errorf("entries: %+v", all)
+	}
+}
+
 // A summary takes the place of the conversation for the model, and not for who reads it.
 func TestASummaryTakesNothingFromTheScreen(t *testing.T) {
 	t.Parallel()
