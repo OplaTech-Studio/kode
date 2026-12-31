@@ -138,15 +138,16 @@ func TestTheTerminalAndThePageCloseTheQuestionOfEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	q = s.asked("out.txt")
-	before := len(a.seen.String())
 	if err := w.Answer(t.Context(), id, q.ID, ui.OutsideAnswer{Digest: q.Digest, Option: 1}); err != nil {
 		t.Fatal(err)
 	}
 	s.wait("end", answered("WRITE it again"))
 	waitForOutput(t, a.seen, "Did: WRITE it again")
-	if shown := a.seen.String()[before:]; r.written() != "written\n" || strings.Contains(shown, "Do you want to") {
-		t.Errorf("the file has %q; the terminal shows %q", r.written(), shown)
+	if r.written() != "written\n" {
+		t.Errorf("the file has %q", r.written())
 	}
+	a.typed <- "is it closed here\r" // an open question would take it for something else
+	s.wait("a message from the terminal", answered("is it closed here"))
 	if now := r.row(id).Mode; now != "default" && now != "acceptEdits" {
 		t.Errorf("mode %q", now)
 	}

@@ -40,6 +40,17 @@ func (r *fleetRig) webRow(w *webSessions, id string) web.Row {
 	return rows[i]
 }
 
+// restedRow is webRow once the session works no more: the registry hears of the end of a
+// turn a moment after the page.
+func (r *fleetRig) restedRow(w *webSessions, id string) web.Row {
+	r.t.Helper()
+	row := r.webRow(w, id)
+	for deadline := time.Now().Add(20 * time.Second); row.State == web.RowWorks && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		row = r.webRow(w, id)
+	}
+	return row
+}
+
 // follow shows a session as a page does.
 func (r *fleetRig) follow(w *webSessions, id string) *screen {
 	s := &screen{t: r.t, feed: fleet.NewFeed()}
@@ -85,7 +96,7 @@ func TestTheWebStartsAndFollowsASession(t *testing.T) {
 	}
 	s := r.follow(w, id)
 	s.wait("answer", answered("write a poem"))
-	if row := r.webRow(w, id); row.State != web.RowDone || row.Place != "notes" || row.Mode != "plan" || row.Only != "" || row.When == 0 || row.Now != "Did: write a poem" {
+	if row := r.restedRow(w, id); row.State != web.RowDone || row.Place != "notes" || row.Mode != "plan" || row.Only != "" || row.When == 0 || row.Now != "Did: write a poem" {
 		t.Errorf("the row: %+v", row)
 	}
 	if now, err := w.Send(t.Context(), id, web.Message{Text: "another one", Mode: "acceptEdits"}); err != nil || now != id {
