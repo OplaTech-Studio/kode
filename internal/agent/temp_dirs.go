@@ -42,6 +42,26 @@ func (c *pathChecker) cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
 	return below, ok && (c == nil || !c.throughLink(below))
 }
 
+// tmpArgv is the argv of a command that names $TMPDIR, which kode sets, with the directory
+// in its place. named is false when none of its words does, or one cannot be read.
+func (c *pathChecker) tmpArgv(words []*syntax.Word) (argv []string, named bool) {
+	if c == nil || c.tmpSet || c.tmpDir == "" {
+		return nil, false
+	}
+	for i, w := range words {
+		text, ok := safeArgvWord(w)
+		if !ok {
+			below, inTmp := belowVar(w, "TMPDIR")
+			if !inTmp || i == 0 || c.throughLink(below) || strings.ContainsAny(c.tmpDir, " \t") {
+				return nil, false
+			}
+			text, named = c.tmpDir+below, true
+		}
+		argv = append(argv, text)
+	}
+	return argv, named
+}
+
 // tempDir is what a variable holds: a path below $TMPDIR, or, with none, a directory
 // that mktemp has made.
 type tempDir struct{ below string }

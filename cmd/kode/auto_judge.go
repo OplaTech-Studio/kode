@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -21,6 +23,8 @@ import (
 
 const (
 	judgeTimeout = 45 * time.Second
+	// judgePatience is how long the fast model alone is waited for.
+	judgePatience = 15 * time.Second
 	// maxJudgeRefusals in a row bring the question to the user: the main agent
 	// does not find another way, or the judge is wrong. Other agents tell theirs,
 	// and there are too many of them for a user to answer.
@@ -52,13 +56,17 @@ type autoJudge struct {
 	app  *app
 	auth func(ctx context.Context) *agent.Authorizer
 	ask  func(ctx context.Context, question string) (string, error) // nil for the fast model
+	// patience is judgePatience, or less in a test.
+	patience time.Duration
 
 	mu       sync.Mutex
 	refusals int    // in a row
 	last     string // why it refused last
 }
 
-func newAutoJudge(a *app) *autoJudge { return &autoJudge{app: a, auth: a.approvalGrants().authorizer} }
+func newAutoJudge(a *app) *autoJudge {
+	return &autoJudge{app: a, auth: a.approvalGrants().authorizer, patience: judgePatience}
+}
 
 // decide implements ui.PrompterOptions.Judge. When it leaves a question to the user that it
 // should have answered, the result says why.
@@ -167,24 +175,60 @@ func readVerdict(answer string) (allow bool, reason string, ok bool) {
 	return *v.Allow, strings.TrimRight(ui.ClipOneLine(v.Reason, maxJudgeReason), ". "), true
 }
 
-// askModels asks the fast model, and the main one when that is too slow, fails, or says
-// something else than yes or no: the user should not have to answer for a poor model.
+// verdict is what one model said.
+type verdict struct {
+	answer string
+	asked  config.ModelSpec
+	err    error
+}
+
+// askModels asks the fast model, and the main one too when that fails, says something else
+// than yes or no, or is slow: the user should not have to answer for a poor model. The
+// first yes or no counts. Both together have judgeTimeout, as an agent waits for them.
 func (j *autoJudge) askModels(ctx context.Context, question string) (string, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, judgeTimeout, fmt.Errorf("no answer within %s", judgeTimeout))
+	defer cancel()
 	router := j.app.LLMRouter
-	answer, asked, err := askOnce(ctx, router, router.Fast, question)
-	if _, _, ok := readVerdict(answer); err == nil && ok || ctx.Err() != nil {
-		return answer, err
+	answers := make(chan verdict, 2)
+	ask := func(model func() (llm.Client, config.ModelSpec, error)) {
+		go func() {
+			defer crash.Recover()
+			var v verdict
+			v.answer, v.asked, v.err = askOnce(ctx, router, model, question)
+			answers <- v
+		}()
 	}
-	if err != nil {
-		router.FailOver(asked, err, false)
+	ask(router.Fast)
+	slow := time.NewTimer(j.patience)
+	defer slow.Stop()
+	for waiting, both := 1, false; ; {
+		var last verdict
+		select {
+		case last = <-answers:
+			waiting--
+			if _, _, ok := readVerdict(last.answer); last.err == nil && ok {
+				return last.answer, nil
+			}
+			if last.err != nil && !both {
+				router.FailOver(last.asked, last.err, false)
+			}
+		case <-slow.C:
+			if fast, main := router.ModelsSnapshot().Fast, router.ModelsSnapshot().Main; fast.Model == "" || llm.SameModel(fast, main) {
+				continue // it would only have more to do
+			}
+		}
+		if ctx.Err() != nil || both && waiting == 0 {
+			return last.answer, cmp.Or(context.Cause(ctx), last.err)
+		}
+		if !both {
+			both = true
+			waiting++
+			ask(router.Main)
+		}
 	}
-	answer, _, err = askOnce(ctx, router, router.Main, question)
-	return answer, err
 }
 
 func askOnce(ctx context.Context, router *llm.Router, model func() (llm.Client, config.ModelSpec, error), question string) (answer string, asked config.ModelSpec, err error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, judgeTimeout, fmt.Errorf("no answer within %s", judgeTimeout))
-	defer cancel()
 	client, spec, err := model()
 	if err != nil {
 		return "", spec, err

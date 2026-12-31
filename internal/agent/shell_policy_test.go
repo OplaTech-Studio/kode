@@ -434,9 +434,17 @@ func TestShellAcceptEditsFilesystemCommands(t *testing.T) {
 	t.Run("an earlier command that can create or move paths makes later path checks ask", func(t *testing.T) {
 		runShellCases(t, f, ask(
 			"mv linkdir-target newdir && cat newdir/link",
+			"cp README.md x && cat x",
+		))
+	})
+	t.Run("what mkdir and touch make is where its path says", func(t *testing.T) {
+		runShellCases(t, f, allow(
 			"mkdir d && ls d",
 			"touch a && cat a",
-			"cp README.md x && cat x",
+		))
+		runShellCases(t, f, ask(
+			"mkdir d && cat d/../../outside",
+			"mkdir d && ln -s /etc d/l && cat d/l/hosts",
 		))
 	})
 }

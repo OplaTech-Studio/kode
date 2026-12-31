@@ -301,11 +301,13 @@ func writesOperands(cmd string, view []string) bool {
 	return edit || pathMutators[cmd]
 }
 
+// mutatesPaths reports whether a command may have a path lead somewhere else than before.
+// What mkdir and touch make is where its path says.
 func mutatesPaths(cmd string, argv []string) bool {
 	if cmd == "git" {
 		return !isGitReadOnly(argv[1:])
 	}
-	return pathMutators[cmd]
+	return pathMutators[cmd] && cmd != "mkdir" && cmd != "touch"
 }
 
 // networkUses are the subcommands, of one word or two, that need the network. A tool

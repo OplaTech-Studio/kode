@@ -374,6 +374,11 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 	if err != nil || len(saved) != 1 {
 		t.Fatal(saved, err)
 	}
+	for until := time.Now().Add(30 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) { // and marked after that
+		if _, err := os.Stat(a.openMark(saved[0].ID)); err == nil {
+			break
+		}
+	}
 	v := &fleetView{supervisor: r.s, app: a}
 	if said, err := v.bring(t.Context(), saved[0]); err == nil || !strings.Contains(err.Error(), "/bg there") || !r.s.store.Empty() {
 		t.Errorf("brought back: %q, %v", said, err)

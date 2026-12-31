@@ -317,6 +317,10 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 			return unsafeVerdict("inline environment assignment requires approval")
 		}
 		argv, ok := extractSafeArgv(c.Args)
+		if inTmp, named := e.paths.tmpArgv(c.Args); !ok && named {
+			argv, ok = inTmp, true
+			defer func() { v.direct = nil }() // the shell knows where that is
+		}
 		if !ok {
 			argv, ok = e.readsMatches(c.Args)
 			defer func() { v.direct = nil }() // the shell has to list the files
@@ -417,7 +421,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	if e.mode == ModeAcceptEdits || e.mode == ModeAuto {
 		if n, ok := e.editOK(cmd, inner); ok {
-			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]})
+			return e.unlessUnheld(cmd, inner[1:], leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: mutatesPaths(cmd, inner)})
 		}
 	}
 	reason := notUnasked(name)

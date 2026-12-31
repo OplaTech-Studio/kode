@@ -148,7 +148,7 @@ func extractSafeArgv(words []*syntax.Word) ([]string, bool) {
 }
 
 // safeArgvWord returns the text of w, or false when zsh could read w another
-// way. A word may not start with "=" (zsh replaces "=cmd" with the path of cmd,
+// way. A word may not start with a bare "=" (zsh replaces "=cmd" with the path of cmd,
 // also after an empty quoted prefix such as ”=zsh) or with "~".
 func safeArgvWord(w *syntax.Word) (string, bool) {
 	if len(w.Parts) == 0 {
@@ -164,7 +164,18 @@ func safeArgvWord(w *syntax.Word) (string, bool) {
 		}
 	}
 	token := sb.String()
-	return token, !startsWithExpansion(token)
+	return token, !startsWithExpansion(token) || token[0] == '=' && beginsQuoted(w)
+}
+
+// beginsQuoted reports whether the first character of w stands in quotes, as in '=== x'.
+func beginsQuoted(w *syntax.Word) bool {
+	switch p := w.Parts[0].(type) {
+	case *syntax.SglQuoted:
+		return p.Value != ""
+	case *syntax.DblQuoted:
+		return len(p.Parts) > 0
+	}
+	return false
 }
 
 // signWords are unquoted words that find and test take, and what they get.

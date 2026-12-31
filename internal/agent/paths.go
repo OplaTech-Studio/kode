@@ -32,6 +32,7 @@ type pathChecker struct {
 	packageDirs   []string
 	tmp           []*pathguard.Guard // the two tmp dirs of the project, once they exist
 	tmpDir        string             // what $TMPDIR is for a command
+	tmpGuard      *pathguard.Guard   // its place in tmp, which a command may also write to; nil until it exists
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
@@ -475,6 +476,12 @@ func newPathChecker(a *Authorizer) *pathChecker {
 	for _, dir := range []string{a.projectTmp, a.sandboxTmp} {
 		if t, err := pathguard.New(dir, ""); dir != "" && err == nil {
 			c.tmp = append(c.tmp, t)
+			if dir == a.sandboxTmp {
+				c.tmpGuard = t
+				if info, err := os.Stat(dir); err == nil {
+					c.roots = append(c.roots, info) // not to be deleted as a whole
+				}
+			}
 		}
 	}
 	return c
@@ -540,14 +547,17 @@ func (c *pathChecker) inside(p string) bool {
 	if c.passes(p, (*pathguard.Guard).CheckRead) {
 		return true
 	}
-	if len(c.tmp) == 0 {
+	return slices.ContainsFunc(c.tmp, func(tmp *pathguard.Guard) bool { return c.lands(p, tmp) })
+}
+
+// lands reports whether p resolves into the directory of g.
+func (c *pathChecker) lands(p string, g *pathguard.Guard) bool {
+	loc, err := c.guard.Locate(p)
+	if err != nil {
 		return false
 	}
-	loc, err := c.guard.Locate(p)
-	return err == nil && slices.ContainsFunc(c.tmp, func(tmp *pathguard.Guard) bool {
-		t, err := tmp.Locate(loc.Abs)
-		return err == nil && t.InWorktree
-	})
+	in, err := g.Locate(loc.Abs)
+	return err == nil && in.InWorktree
 }
 
 // passes reports whether check lets p through for the worktree or, when it
@@ -810,16 +820,16 @@ func (c *pathChecker) list(pattern string) (names []string, ok bool) {
 }
 
 // readable reports whether p lies inside the worktree or an added directory
-// and outside ~/.kode.
-func (c *pathChecker) readable(p string) bool {
-	return c.everywhere(p, func(q string) bool { return c.passes(q, (*pathguard.Guard).CheckRead) })
-}
+// and outside ~/.kode, or in the temporary directory of the project.
+func (c *pathChecker) readable(p string) bool { return c.everywhere(p, c.inside) }
 
-// writable also keeps p out of git metadata. Besides identity,
+// writable is readable without the logs of kode, and also keeps p out of git metadata. Besides identity,
 // any component spelled ".git" in any case counts, which covers a .git that
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
-	if !c.everywhere(p, func(q string) bool { return c.passes(q, (*pathguard.Guard).CheckWrite) }) {
+	if !c.everywhere(p, func(q string) bool {
+		return c.passes(q, (*pathguard.Guard).CheckWrite) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
+	}) {
 		return false
 	}
 	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
