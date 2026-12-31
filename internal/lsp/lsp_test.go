@@ -49,6 +49,8 @@ type fakeOpts struct {
 	silentAfter int
 	// publishDelay delays every publishDiagnostics notification.
 	publishDelay time.Duration
+	// publishAfter holds every publishDiagnostics notification back until it is closed.
+	publishAfter <-chan struct{}
 	// unversioned publishes diagnostics without a document version.
 	unversioned bool
 	// stopReadingAfterInit makes the server stop reading stdin once initialized,
@@ -445,6 +447,13 @@ func (s *fakeLSPServer) handleDocSync(uri string, version int, text string) {
 			"method":  "textDocument/publishDiagnostics",
 			"params":  params,
 		})
+	}
+	if s.opts.publishAfter != nil {
+		go func() {
+			<-s.opts.publishAfter
+			publish()
+		}()
+		return
 	}
 	if s.opts.publishDelay > 0 {
 		time.AfterFunc(s.opts.publishDelay, publish)
@@ -938,12 +947,14 @@ func TestQuerySyncsDiskChangesAndWaitsForTheQueriedFile(t *testing.T) {
 
 func TestQueryWaitsForDiagnosticsAPostEditWaitGaveUpOn(t *testing.T) {
 	t.Parallel()
-	env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{publishDelay: 400 * time.Millisecond}, diagWait: 250 * time.Millisecond})
+	ready := make(chan struct{})
+	env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{publishAfter: ready}, diagWait: time.Second})
 	ctx := context.Background()
 	src := "package main\n\nvar x = undefinedIdent\n"
 	if out := env.postEdit(t, ctx, "main.go", src); !strings.Contains(out, "pending") {
 		t.Fatalf("post-edit output = %q, want a pending note from the slow server", out)
 	}
+	time.AfterFunc(50*time.Millisecond, func() { close(ready) }) // while the query waits
 	out, err := env.mgr.Query(ctx, lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "main.go"})
 	if err != nil || !strings.Contains(out, "undefined: undefinedIdent") {
 		t.Fatalf("Query = (%q, %v), want the diagnostics that arrived after the post-edit wait", out, err)
