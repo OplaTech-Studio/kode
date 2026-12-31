@@ -5,6 +5,10 @@ import "strings"
 // WebConfig configures outbound web fetching and optional web search. It comes
 // only from the global config: a project .kode.yaml cannot set it.
 type WebConfig struct {
+	// Listen is where kode web listens, and URL the address that people open when something
+	// with HTTPS stands in front of it. internal/web checks both.
+	Listen string `yaml:"listen"`
+	URL    string `yaml:"url"`
 	// AllowPrivate (default false) permits web_fetch to reach loopback and
 	// private-network addresses (still requiring https for non-loopback hosts).
 	AllowPrivate bool            `yaml:"allow_private"`

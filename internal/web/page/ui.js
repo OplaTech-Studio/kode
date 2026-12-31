@@ -1,0 +1,81 @@
+// The small parts that every view uses. Nothing here or elsewhere makes HTML out of text:
+// what a model, a file or a person wrote goes into the page as text only.
+
+export const $ = (what, from = document) => from.querySelector(what)
+export const calm = matchMedia('(prefers-reduced-motion: reduce)')
+export const wide = matchMedia('(min-width: 860px)')
+
+// el makes an element. A prop that begins with "on" is a listener, "class" and "text" are what
+// they say, false and null leave an attribute out, and the rest are attributes.
+export function el(tag, props = {}, ...children) {
+  const e = document.createElement(tag)
+  for (const [name, value] of Object.entries(props)) {
+    if (value === false || value === null || value === undefined) continue
+    if (name.startsWith('on')) e.addEventListener(name.slice(2), value)
+    else if (name === 'class') e.className = value
+    else if (name === 'text') e.textContent = value
+    else if (name === 'value') e.value = value
+    else e.setAttribute(name, value === true ? '' : value)
+  }
+  e.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false))
+  return e
+}
+
+export const svg = (tag, props = {}, ...children) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [name, value] of Object.entries(props)) if (value !== null && value !== undefined) e.setAttribute(name, value)
+  e.append(...children)
+  return e
+}
+
+const paths = {
+  back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14M5 12h14'], send: ['M12 19V6M6 11l6-6 6 6'], next: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
+  yes: ['M5 12.5l4.5 4.5L19 7.5'], no: ['M6 6l12 12M18 6L6 18'], more: ['M5 12h.01M12 12h.01M19 12h.01'], stop: ['M7 7h10v10H7z'],
+  device: ['M9.5 3h5A2.5 2.5 0 0 1 17 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3z', 'M11 18h2'],
+}
+export const icon = name => svg('svg', { class: 'i i-' + name, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...paths[name].map(d => svg('path', { d })))
+
+// The axolotl of kode, from the same drawing that the terminal shows.
+const ink = { P: '#FFA7BE', G: '#5EDBB8', D: '#8B6CDC', E: '#2D3142', C: '#FF7F7F', Y: '#FFD166' }
+const looks = {
+  idle: ['.G...DDDDDD...G.', '..G.DPPPPPPD.G..', 'GGGPPPPPPPPPPGGG', '.GPPEPPPPPPEPPG.', '...CPPPPPPPC....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
+  blink: ['.G...DDDDDD...G.', '..G.DPPPPPPD.G..', 'GGGPEPPPPPPEPGGG', '.GPPPEPPPPEPPPG.', '...CEPPPPPPE....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
+  error: ['.C...DDDDDD...C.', '..C.DPPPPPPD.C..', 'CCCPPPPPPPPPPCCC', '.CPPEPPPPPPEPPC.', '...CPPPPPPPC....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
+}
+export function draw(e, look = e.dataset.look) {
+  const dots = looks[look].flatMap((row, y) => [...row].map((c, x) => ink[c] && svg('rect', { x, y, width: 1.02, height: 1.02, fill: ink[c] })).filter(Boolean))
+  e.replaceChildren(svg('svg', { viewBox: '0 0 16 8', 'shape-rendering': 'crispEdges', 'aria-hidden': 'true' }, ...dots))
+}
+export const axolotl = (look = 'idle') => {
+  const e = el('span', { class: 'axolotl', 'data-look': look })
+  draw(e)
+  return e
+}
+setInterval(() => {
+  if (calm.matches || document.hidden) return
+  const all = document.querySelectorAll('.axolotl[data-look=idle]')
+  all.forEach(e => draw(e, 'blink'))
+  setTimeout(() => all.forEach(e => draw(e)), 160)
+}, 3800)
+
+// sheet opens a panel over the page and returns it.
+export function sheet(title, ...content) {
+  const d = $('#sheet')
+  if (d.open) d.close()
+  d.replaceChildren(el('div', { class: 'sheet' },
+    el('header', {}, el('h2', { id: 'sheet-title', text: title }), el('button', { class: 'icon', 'aria-label': 'Close', onclick: () => d.close() }, icon('no'))), ...content))
+  d.onclick = e => { if (e.target === d) d.close() }
+  d.showModal()
+  return d
+}
+
+// ago is when something was, in as few words as a row has room for.
+export function ago(when, now = Date.now()) {
+  const at = new Date(when), minutes = Math.floor((now - at) / 60000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return minutes + 'm'
+  const day = new Date(now)
+  if (at.toDateString() === day.toDateString()) return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (now - at < 6 * 864e5) return at.toLocaleDateString([], { weekday: 'short' })
+  return at.toLocaleDateString([], { day: 'numeric', month: 'short' })
+}

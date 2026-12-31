@@ -53,6 +53,9 @@ func runHelper(name string, args []string) {
 func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, isFleet, err := parseFleetCommand(args)
 	if !isFleet {
+		opts, opts.Web.given, err = parseWebCommand(args)
+	}
+	if !isFleet && !opts.Web.given {
 		opts, err = parseFlags(args)
 	}
 	if len(args) == 0 && opensAgents(stdin, stdout) {
@@ -69,10 +72,13 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	opts.SecretEnv = secretEnv
 
 	run := runApp
-	if isFleet || opts.Fleet.start {
+	switch {
+	case isFleet || opts.Fleet.start:
 		run = runFleet
+	case opts.Web.given:
+		run = runWeb
 	}
-	if opts.PrintPrompt != "" || opts.ShowVersion || isFleet || opts.Fleet.start {
+	if opts.PrintPrompt != "" || opts.ShowVersion || isFleet || opts.Fleet.start || opts.Web.given {
 		ctx, stop := signal.NotifyContext(context.Background(), append([]os.Signal{os.Interrupt}, endSignals...)...)
 		defer stop()
 

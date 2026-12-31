@@ -1,0 +1,379 @@
+// Package web serves the page on which the user goes on with their sessions from another
+// device. Whoever signs in there acts as the user on this machine, so it refuses whatever it
+// does not know: a host, an origin, a device, a path.
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
+
+const (
+	maxRequestBytes = 64 << 10
+	maxHeaderBytes  = 16 << 10
+	maxConnections  = 200
+	maxStreams      = 48 // open at once, over all devices
+	maxOfOneDevice  = 8
+	requestTime     = 30 * time.Second
+	streamWriteTime = 15 * time.Second
+	beatEvery       = 20 * time.Second // so that both ends notice a broken connection
+	doorEvery       = time.Second      // how soon a device that was signed out elsewhere is gone
+)
+
+//go:embed page
+var pageFiles embed.FS
+
+// Options are what a server needs.
+type Options struct {
+	Door    *Door
+	Listen  string   // an address that CheckListen takes
+	URLs    []string // others that people open, with HTTPS in front
+	Machine string   // the name of this computer, for the page
+	Log     func(string)
+}
+
+// Server is the page and what is behind it.
+type Server struct {
+	opts    Options
+	origins map[string]origin // by the Host that a request names
+	files   map[string]pageFile
+	mux     *http.ServeMux
+
+	mu      sync.Mutex
+	streams map[*stream]bool
+}
+
+// New returns a server for opts.
+func New(opts Options) (*Server, error) {
+	if err := CheckListen(opts.Listen); err != nil {
+		return nil, err
+	}
+	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}}
+	for _, o := range originsOf(opts.Listen) {
+		s.origins[o.host] = o
+	}
+	for _, address := range opts.URLs {
+		o, err := parseOrigin(address)
+		if err != nil {
+			return nil, err
+		}
+		s.origins[o.host] = o
+	}
+	var err error
+	if s.files, err = readPage(); err != nil {
+		return nil, err
+	}
+	s.mux = http.NewServeMux()
+	s.mux.HandleFunc("GET /api/door", s.door)
+	s.mux.HandleFunc("POST /api/sign-in", s.signIn)
+	s.mux.HandleFunc("GET /api/events", s.known(s.events))
+	s.mux.HandleFunc("GET /api/devices", s.known(s.devices))
+	s.mux.HandleFunc("POST /api/devices/sign-out", s.known(s.signOut))
+	return s, nil
+}
+
+// Serve answers on l until ctx ends.
+func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	srv := &http.Server{
+		Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: maxHeaderBytes,
+		ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	go func() {
+		defer crash.Recover()
+		s.watchDoor(ctx)
+	}()
+	go func() {
+		defer crash.Recover()
+		<-ctx.Done()
+		_ = srv.Close() // the streams never end by themselves
+	}()
+	err := srv.Serve(&fewConnections{Listener: l, free: make(chan struct{}, maxConnections)})
+	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// fewConnections accepts no more connections at once than fit into free.
+type fewConnections struct {
+	net.Listener
+	free chan struct{}
+}
+
+func (l *fewConnections) Accept() (net.Conn, error) {
+	l.free <- struct{}{}
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		<-l.free
+		return nil, err
+	}
+	return &countedConn{Conn: conn, done: func() { <-l.free }}, nil
+}
+
+type countedConn struct {
+	net.Conn
+	once sync.Once
+	done func()
+}
+
+func (c *countedConn) Close() error {
+	c.once.Do(c.done)
+	return c.Conn.Close()
+}
+
+// The page has all of its scripts and styles in files of its own, so that nothing which a
+// model wrote can ever run in it.
+const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; " +
+	"manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// ServeHTTP implements http.Handler: it checks who asks before anything else sees the request.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", contentPolicy)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
+	here, ok := s.origins[strings.ToLower(r.Host)]
+	if !ok {
+		// A foreign name that leads here is how a page of somebody else would talk to kode.
+		refuse(w, http.StatusMisdirectedRequest, "host", "kode web is not open under this address. Open one that kode web names, or set web.url in ~/.kode/config.yaml; a proxy in front has to pass the Host header on.")
+		return
+	}
+	api := strings.HasPrefix(r.URL.Path, "/api/")
+	switch from := r.Header.Get("Origin"); {
+	case from != "" && from != here.String(),
+		from == "" && r.Method != http.MethodGet && r.Method != http.MethodHead,
+		api && r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin":
+		refuse(w, http.StatusForbidden, "origin", "This request does not come from the page of kode.")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(requestTime))
+	_ = rc.SetWriteDeadline(time.Now().Add(requestTime))
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	if !api {
+		s.file(w, r)
+		return
+	}
+	if _, pattern := s.mux.Handler(r); pattern == "" {
+		refuse(w, http.StatusNotFound, "path", "There is nothing here.")
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+type pageFile struct {
+	body []byte
+	kind string
+	tag  string
+}
+
+func readPage() (map[string]pageFile, error) {
+	files := map[string]pageFile{}
+	entries, err := pageFiles.ReadDir("page")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		body, err := pageFiles.ReadFile("page/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(body)
+		files["/"+e.Name()] = pageFile{body: body, kind: mime.TypeByExtension(path.Ext(e.Name())), tag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+	}
+	files["/"] = files["/index.html"]
+	return files, nil
+}
+
+// file answers with a file of the page, which holds nothing of the user.
+func (s *Server) file(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.files[r.URL.Path]
+	if !ok || r.Method != http.MethodGet && r.Method != http.MethodHead {
+		refuse(w, http.StatusNotFound, "path", "There is nothing here.")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache") // asked for each time, and sent when it is another one
+	w.Header().Set("ETag", f.tag)
+	w.Header().Set("Content-Type", f.kind)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.body))
+}
+
+// problem is what the page is told when something does not work. Code is for the page, and
+// Text for the user.
+type problem struct {
+	Code string `json:"code"`
+	Text string `json:"text"`
+	Left int    `json:"left,omitempty"` // tries for a sign-in code
+}
+
+func refuse(w http.ResponseWriter, status int, code, text string) {
+	answer(w, status, problem{Code: code, Text: text})
+}
+
+func answer(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v) // the other end is gone when that fails
+}
+
+// failed answers for something that went wrong on this machine. What it was is for the
+// terminal of kode web, as it may name files.
+func (s *Server) failed(w http.ResponseWriter, what string, err error) {
+	s.opts.Log(what + ": " + err.Error())
+	refuse(w, http.StatusInternalServerError, "failed", "That did not work: "+what+". kode web says more in its terminal.")
+}
+
+// read decodes the body of a request into v. Only a script can send JSON, and a browser asks
+// before it lets one of another page do so.
+func read(w http.ResponseWriter, r *http.Request, v any) bool {
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/json" {
+		refuse(w, http.StatusUnsupportedMediaType, "kind", "This needs JSON.")
+		return false
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		if _, large := errors.AsType[*http.MaxBytesError](err); large {
+			refuse(w, http.StatusRequestEntityTooLarge, "large", "That is too much for one message.")
+			return false
+		}
+		refuse(w, http.StatusBadRequest, "form", "kode cannot read this request.")
+		return false
+	}
+	return true
+}
+
+const cookieLife = 180 * 24 * time.Hour
+
+// cookieName is the name of the cookie of a device. Over HTTPS the browser itself keeps it to
+// this one host.
+func cookieName(here origin) string {
+	if here.secure() {
+		return "__Host-kode"
+	}
+	return "kode"
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, here origin, secret string, life time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName(here), Value: secret, Path: "/", MaxAge: int(life.Seconds()),
+		HttpOnly: true, Secure: here.secure(), SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (s *Server) here(r *http.Request) origin { return s.origins[strings.ToLower(r.Host)] }
+
+func (s *Server) device(r *http.Request) (Device, bool) {
+	c, err := r.Cookie(cookieName(s.here(r)))
+	if err != nil {
+		return Device{}, false
+	}
+	return s.opts.Door.Known(c.Value)
+}
+
+// known lets only devices in that have signed in.
+func (s *Server) known(next func(http.ResponseWriter, *http.Request, Device)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		dev, ok := s.device(r)
+		if !ok {
+			refuse(w, http.StatusUnauthorized, "sign-in", "This device is not signed in.")
+			return
+		}
+		next(w, r, dev)
+	}
+}
+
+// door tells the page what to show first. It says nothing about the user to a stranger but
+// the name of the computer, which the sign-in needs.
+func (s *Server) door(w http.ResponseWriter, r *http.Request) {
+	dev, ok := s.device(r)
+	answer(w, http.StatusOK, map[string]any{"machine": s.opts.Machine, "signedIn": ok, "device": dev.Name, "codeOpen": s.opts.Door.CodeOpen()})
+}
+
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code, Name string }
+	if !read(w, r, &in) {
+		return
+	}
+	secret, dev, err := s.opts.Door.SignIn(in.Code, in.Name)
+	if wrong, ok := errors.AsType[WrongCodeError](err); ok {
+		answer(w, http.StatusForbidden, problem{Code: "wrong", Text: "That is not the code.", Left: wrong.Left})
+		return
+	}
+	switch {
+	case errors.Is(err, ErrCodeEnded):
+		refuse(w, http.StatusGone, "ended", "This code has ended.")
+		return
+	case err != nil:
+		s.failed(w, "sign in", err)
+		return
+	}
+	s.setCookie(w, s.here(r), secret, cookieLife)
+	s.opts.Log(fmt.Sprintf("%s signed in", dev.Name))
+	s.tell(func(st *stream) bool { return st.device != dev.ID }, "device", map[string]string{"name": dev.Name})
+	answer(w, http.StatusOK, map[string]string{"name": dev.Name})
+}
+
+// deviceRow is a device as the page shows it, without its hash.
+type deviceRow struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Created time.Time `json:"created"`
+	Seen    time.Time `json:"seen"`
+	This    bool      `json:"this"`
+}
+
+func (s *Server) devices(w http.ResponseWriter, _ *http.Request, dev Device) {
+	all, err := s.opts.Door.Devices()
+	if err != nil {
+		s.failed(w, "list the devices", err)
+		return
+	}
+	rows := make([]deviceRow, len(all))
+	for i, d := range all {
+		rows[i] = deviceRow{ID: d.ID, Name: d.Name, Created: d.Created, Seen: d.Seen, This: d.ID == dev.ID}
+	}
+	answer(w, http.StatusOK, map[string]any{"devices": rows})
+}
+
+func (s *Server) signOut(w http.ResponseWriter, r *http.Request, dev Device) {
+	var in struct{ ID string }
+	if !read(w, r, &in) {
+		return
+	}
+	if err := s.opts.Door.SignOut(in.ID); errors.Is(err, ErrNoDevice) {
+		refuse(w, http.StatusNotFound, "gone", "That device is signed out already.")
+		return
+	} else if err != nil {
+		s.failed(w, "sign the device out", err)
+		return
+	}
+	s.closeGone()
+	if in.ID == dev.ID {
+		s.setCookie(w, s.here(r), "", -time.Second)
+	}
+	answer(w, http.StatusOK, struct{}{})
+}

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#fbfbf9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131615" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex">
+<title>kode</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="app" data-view="list" hidden>
+  <section class="pane" id="list" aria-label="Sessions">
+    <header class="bar"><h1><span class="axolotl" data-look="idle"></span>kode</h1><button class="icon" id="devices" aria-label="Devices and notifications"></button></header>
+    <div class="lost" role="status"></div>
+    <p class="machine" id="machine"></p>
+    <div class="scroll"><div id="tip"></div><nav id="rows" aria-label="Sessions"></nav></div>
+    <div class="under"><button class="main" id="fresh"></button></div>
+  </section>
+  <section class="pane" id="chat" aria-label="Conversation">
+    <header class="bar"><button class="icon" id="back" aria-label="Back to the sessions"></button><div class="name"><h1 class="cut" id="title"></h1><p class="foot cut" id="where"></p></div><button class="icon" id="more" aria-label="More for this session"></button></header>
+    <div class="lost" role="status"></div>
+    <div class="scroll" id="scroll"><div class="talk" id="talk" role="log" aria-live="polite"></div></div>
+    <div class="dock" id="dock"></div>
+  </section>
+</div>
+<main class="pane" id="door" hidden></main>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<noscript>kode needs JavaScript on this page.</noscript>
+</body>
+</html>

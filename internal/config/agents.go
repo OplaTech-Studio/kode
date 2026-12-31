@@ -63,6 +63,12 @@ func UserAgents(home string) (AgentsConfig, error) {
 	return cfg.Agents, err
 }
 
+// UserWeb is UserAgents for the web section.
+func UserWeb(home string) (WebConfig, error) {
+	cfg, err := Load(WithGlobalConfigPath(filepath.Join(home, "config.yaml")))
+	return cfg.Web, err
+}
+
 func (a AgentsConfig) validate() []error {
 	var errs []error
 	if a.MaxRunning < 1 {

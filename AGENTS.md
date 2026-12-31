@@ -46,6 +46,7 @@ internal/
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
   browser/                      headless Chrome/Chromium CDP tools over --remote-debugging-pipe (no DevTools TCP port) with isolated 0700 profiles
+  web/                          kode web: the page on which the user goes on from another device (sign-in codes, devices, host and origin checks, events, the embedded files in page/)
   fleet/                        background sessions: registry (~/.kode/fleet.db), lease per session, versioned frame protocol on a unix socket, virtual terminal
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
   dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools

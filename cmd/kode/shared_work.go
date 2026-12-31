@@ -25,11 +25,15 @@ const (
 	leftRecently = 24 * time.Hour
 )
 
-// place is this machine and the state of the worktree, for the other machines.
-func (a *app) place(ctx context.Context) memory.WorkMeta {
+func machineName() string {
 	host, _ := os.Hostname()
 	host, _, _ = strings.Cut(host, ".")
-	m := memory.WorkMeta{Machine: cmp.Or(host, "a machine without a name"), Folder: filepath.Base(a.Workspace.WorktreeRoot)}
+	return cmp.Or(host, "a machine without a name")
+}
+
+// place is this machine and the state of the worktree, for the other machines.
+func (a *app) place(ctx context.Context) memory.WorkMeta {
+	m := memory.WorkMeta{Machine: machineName(), Folder: filepath.Base(a.Workspace.WorktreeRoot)}
 	if st, ok, err := a.gitStatus(ctx); err == nil && ok {
 		m.Branch, m.Changed = st.Branch, st.Changed
 	}

@@ -110,6 +110,7 @@ type cliOptions struct {
 	// Background is set in the process of a background session.
 	Background *bgSession
 	Fleet      fleetOptions
+	Web        webOptions
 	// LaunchSession replaces how the process of a background session is started,
 	// for tests; nil starts it.
 	LaunchSession func(ctx context.Context, row fleet.Session) error

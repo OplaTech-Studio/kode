@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/web"
+)
+
+// freePort is a port that nothing listens on now.
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, string(body)
+}
+
+// Started by a service manager, kode web serves until it is told to end, writes no code into
+// the log, and a second one does not take its place.
+func TestKodeWebAsAService(t *testing.T) {
+	t.Parallel()
+	home, listen := t.TempDir(), freePort(t)
+	opts, ok, err := parseWebCommand([]string{"web", "--listen", listen, "--url", "https://kode.example.com"})
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	opts.HomeDir = home
+	ctx, stop := context.WithCancel(t.Context())
+	var out lockedTestBuf
+	done := make(chan error, 1)
+	go func() { done <- runWeb(ctx, opts, strings.NewReader(""), &out, io.Discard) }()
+	waitForOutput(t, &out, "run kode web in a terminal")
+	if got := out.String(); got != "kode is open at https://kode.example.com\nrun kode web in a terminal for a sign-in code\n" {
+		t.Errorf("it says %q", got)
+	}
+	if status, body := get(t, "http://"+listen+"/"); status != 200 || !strings.Contains(body, "<title>kode</title>") {
+		t.Errorf("the page: %d %.200s", status, body)
+	}
+	if status, _ := get(t, "http://"+listen+"/api/devices"); status != 401 {
+		t.Errorf("a stranger gets %d", status)
+	}
+	var second bytes.Buffer
+	if err := runWeb(ctx, opts, strings.NewReader(""), &second, io.Discard); err == nil || !strings.Contains(err.Error(), "runs already") {
+		t.Errorf("the second one: %v, %q", err, second.String())
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Errorf("at its end: %v", err)
+	}
+	if status, _ := get(t, "http://"+listen+"/"); status != 0 {
+		t.Errorf("it still answers: %d", status)
+	}
+	for _, args := range [][]string{{"web", "app"}, {"web", "--port", "1"}} {
+		if _, ok, err := parseWebCommand(args); !ok || err == nil {
+			t.Errorf("%v: %v, %v", args, ok, err)
+		}
+	}
+	opts.Web.listen = "0.0.0.0:7717"
+	if err := runWeb(t.Context(), opts, strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "HTTPS in front") {
+		t.Errorf("open to everybody: %v", err)
+	}
+}
+
+func TestTheKeysOfKodeWeb(t *testing.T) {
+	t.Parallel()
+	door := web.NewDoor(t.TempDir())
+	var out lockedTestBuf
+	w := &webTerminal{door: door, out: &out, styles: ui.NewStyles(true), address: "http://localhost:7717"}
+	keys, done := make(chan byte), make(chan error, 1)
+	go func() { done <- w.keys(t.Context(), keys) }()
+	codes := regexp.MustCompile(`type  ([A-Z2-9]{4}-[A-Z2-9]{4})\n`)
+	waitForOutput(t, &out, "q close")
+	first := codes.FindStringSubmatch(out.String())
+	if first == nil || strings.Count(out.String(), "\n") < 20 {
+		t.Fatalf("it shows\n%s", out.String())
+	}
+	if _, _, err := door.SignIn(first[1], "iPhone"); err != nil {
+		t.Fatal(err)
+	}
+	keys <- 'n'
+	waitForOutput(t, &out, "Devices   iPhone, now")
+	if all := codes.FindAllStringSubmatch(out.String(), -1); len(all) != 2 || all[0][1] == all[1][1] {
+		t.Errorf("the codes: %q", all)
+	}
+	keys <- '1' // means nothing before the list is there
+	keys <- 'd'
+	waitForOutput(t, &out, "  1  iPhone  now\n")
+	keys <- '2'
+	keys <- '1'
+	waitForOutput(t, &out, "iPhone is signed out.")
+	if left, err := door.Devices(); err != nil || len(left) != 0 {
+		t.Errorf("signed in: %v, %v", left, err)
+	}
+	keys <- 'd'
+	waitForOutput(t, &out, "No device has signed in yet.")
+	keys <- 'q'
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("q does not end it")
+	}
+}
+
+// Where kode is open is the user's to say, not that of a repository.
+func TestAProjectSaysNothingAboutTheWeb(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", "")
+	if err := os.WriteFile(filepath.Join(repo, ".kode.yaml"), []byte("web:\n  listen: 10.0.0.1:7717\n  url: https://evil.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := newApp(cliOptions{CWD: repo, HomeDir: home}); err == nil || !strings.Contains(err.Error(), "web") {
+		t.Errorf("a project sets %+v, %v", a.Config.Web, err)
+	}
+}
