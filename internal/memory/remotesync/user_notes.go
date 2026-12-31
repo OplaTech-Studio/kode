@@ -157,7 +157,7 @@ func (s *Syncer) sendNotes(ctx context.Context, project string, lines []string, 
 		if gone[id] {
 			continue
 		}
-		if err := s.client.DoJSON(ctx, http.MethodDelete, workRoute(project, workNote, id), nil, nil); err != nil {
+		if err := s.client.deleteWork(ctx, project, workNote, id); err != nil {
 			return nil, err
 		}
 	}
@@ -179,11 +179,12 @@ func (s *Syncer) readNotes(ctx context.Context, project string, st *notesState) 
 			clear(gone)
 			continue
 		}
-		for _, w := range page.Items {
-			line := ""
-			if w.Content != nil {
-				line = memory.PinnedLine(*w.Content)
+		for _, raw := range page.Items {
+			w, err := readWork(raw)
+			if err != nil {
+				continue // no line of kode; it is left there
 			}
+			line := memory.PinnedLine(w.Content)
 			delete(there, w.ID)
 			delete(gone, w.ID)
 			switch {

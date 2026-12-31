@@ -47,6 +47,10 @@ const (
 // ErrWorkTooLarge is returned for a session that the server would not take.
 var ErrWorkTooLarge = errors.New("too large to be shared")
 
+// ErrUnusableWork is why an item of another machine cannot be kept here, now or later: it is
+// not what kode knows. A disk that is full is no such reason.
+var ErrUnusableWork = errors.New("kode cannot use it")
+
 // WorkMeta is what a list tells about an item.
 type WorkMeta struct {
 	Machine string `json:"machine,omitempty"`
@@ -403,10 +407,10 @@ func PackWork(v any) (string, error) {
 func UnpackWork(content string, v any) error {
 	zr, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(content)))
 	if err != nil {
-		return fmt.Errorf("unpack shared work: %w", err)
+		return fmt.Errorf("%w: unpack shared work: %w", ErrUnusableWork, err)
 	}
 	if err := json.NewDecoder(io.LimitReader(zr, maxUnpackedWork)).Decode(v); err != nil {
-		return fmt.Errorf("unpack shared work: %w", err)
+		return fmt.Errorf("%w: unpack shared work: %w", ErrUnusableWork, err)
 	}
 	return nil
 }

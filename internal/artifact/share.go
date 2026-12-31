@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // shareAge is how long after its last change an artifact is still sent to the other
@@ -25,6 +26,22 @@ type sharedPlan struct {
 	Meta     Meta      `json:"meta"`
 	Text     string    `json:"text"`
 	Comments []Comment `json:"comments,omitempty"`
+}
+
+// cutPlanNote ends a plan that was cut to what an artifact may hold.
+const cutPlanNote = "\n\n[the rest is left out: an artifact holds no more]\n"
+
+// fit cuts p to what an artifact may hold. What stands in the place of a credential may be
+// longer than that was, so a plan near a limit grows over it when it is shared.
+func (p *sharedPlan) fit() {
+	p.Meta.Name = textutil.TruncateUTF8(p.Meta.Name, MaxNameBytes)
+	if len(p.Text) > MaxContentBytes {
+		p.Text = textutil.TruncateUTF8(p.Text, MaxContentBytes-len(cutPlanNote)) + cutPlanNote
+	}
+	p.Comments = p.Comments[:min(len(p.Comments), MaxComments)]
+	for i, c := range p.Comments {
+		p.Comments[i].Body, p.Comments[i].Quote = textutil.TruncateUTF8(c.Body, MaxCommentBytes), textutil.TruncateUTF8(c.Quote, MaxQuoteBytes)
+	}
 }
 
 // own is Get for an artifact that is about to be changed, which only the machine may
@@ -83,22 +100,28 @@ func (s *Store) PlanContent(id string) (string, error) {
 		comments[i].Body, comments[i].Quote = memory.ScrubSecrets(c.Body), memory.ScrubSecrets(c.Quote)
 	}
 	m.Name = memory.ScrubSecrets(m.Name)
-	return memory.PackWork(sharedPlan{Meta: m, Text: memory.ScrubSecrets(text), Comments: comments})
+	p := sharedPlan{Meta: m, Text: memory.ScrubSecrets(text), Comments: comments}
+	p.fit()
+	return memory.PackWork(p)
 }
 
 // PutPlan keeps an artifact of another machine, to be read here. One of this machine
-// with the same id stays as it is.
+// with the same id stays as it is. The error is memory.ErrUnusableWork for one that can
+// never be kept.
 func (s *Store) PutPlan(it memory.WorkItem) error {
 	var p sharedPlan
 	if err := memory.UnpackWork(it.Content, &p); err != nil {
 		return err
 	}
-	name, err := checkName(p.Meta.Name)
-	if err != nil {
-		return err
-	}
-	if !validID(it.ID) || p.Meta.Kind == KindMedia || len(p.Text) > MaxContentBytes || len(p.Comments) > MaxComments {
-		return fmt.Errorf("artifact %q of %s cannot be kept here", name, it.Meta.Machine)
+	// An older kode sends a name that has grown, see fit.
+	name, err := checkName(textutil.TruncateUTF8(p.Meta.Name, MaxNameBytes))
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", memory.ErrUnusableWork, err)
+	case !validID(it.ID) || p.Meta.Kind == KindMedia:
+		return fmt.Errorf("%w: it is no plan or report", memory.ErrUnusableWork)
+	case len(p.Text) > MaxContentBytes || len(p.Comments) > MaxComments:
+		return fmt.Errorf("%w: it is longer than can be kept", memory.ErrUnusableWork)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

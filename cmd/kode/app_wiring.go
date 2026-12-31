@@ -515,6 +515,12 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 			}
 			failed.Do(func() { say("memory: " + whyNotConnected(serverHost(rem.URL), err)) })
 		},
+		OnLeftOut: func(it memory.WorkItem, why error) {
+			if a.Logger != nil {
+				a.Logger.Warn("shared work left out", zap.String("kind", it.Kind), zap.String("id", it.ID), zap.Error(why))
+			}
+			say(ui.TermSafe(fmt.Sprintf("memory: the %s %q of %s is left out here: %v", cmp.Or(it.Kind, "item"), textutil.TruncateUTF8(cmp.Or(it.Title, it.ID), 80), cmp.Or(it.Meta.Machine, "another machine"), why)))
+		},
 		OnConnected: func() {
 			line := "memory: connected to " + serverHost(rem.URL)
 			if st, err := a.MemoryGraph.Stats(ctx); err == nil {

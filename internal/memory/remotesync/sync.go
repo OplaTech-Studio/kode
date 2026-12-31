@@ -430,6 +430,9 @@ type Options struct {
 	OnError func(error)
 	// OnConnected is told of the first sync that works, on that goroutine too.
 	OnConnected func()
+	// OnLeftOut is told, once for each, what another machine has shared and this one cannot
+	// keep. It runs within a sync, and must neither wait for one nor touch the terminal.
+	OnLeftOut func(it memory.WorkItem, why error)
 }
 
 // Syncer coordinates remote_repo_key trust confirmation, ordered outbox pushes,
@@ -448,6 +451,7 @@ type Syncer struct {
 	place     func(ctx context.Context) memory.WorkMeta
 	notes     *UserNotes
 	onError   func(error)
+	onLeftOut func(memory.WorkItem, error)
 	connected func() // nil once it was called
 	retryBase time.Duration
 	// now and sleep schedule background retries; tests replace them to check
@@ -465,8 +469,9 @@ type Syncer struct {
 	mu                sync.Mutex
 	ensuredProjectKey string
 	server            ServerInfo
-	notesReady        bool // the server has a project for them
-	resent            bool // this session has sent again what the server failed at
+	notesReady        bool            // the server has a project for them
+	resent            bool            // this session has sent again what the server failed at
+	leftOut           map[string]bool // what onLeftOut was told of, by kind and id
 
 	noSearch moment // see SearchFacts
 
@@ -511,6 +516,7 @@ func New(opts Options) *Syncer {
 		place:     opts.Place,
 		notes:     opts.Notes,
 		onError:   opts.OnError,
+		onLeftOut: opts.OnLeftOut,
 		connected: opts.OnConnected,
 		retryBase: defaultRetryBase,
 		now:       time.Now,
@@ -767,6 +773,13 @@ func isRetryable(err error) bool {
 
 func isPermanentStatus(code int) bool {
 	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
+}
+
+// refusesCaller reports whether the server refused who asks, and not what was sent: that goes
+// out once the key works.
+func refusesCaller(err error) bool {
+	code := statusCode(err)
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
 func statusCode(err error) int {
@@ -1076,8 +1089,7 @@ func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) er
 				// The project is gone on the server: provision it again next run.
 				s.ensuredProjectKey = ""
 				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
-			case statusCode(pushErr) == http.StatusUnauthorized, statusCode(pushErr) == http.StatusForbidden:
-				// The caller was refused, not the row: it goes out once the key works.
+			case refusesCaller(pushErr):
 				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
 			case isPermanentStatus(statusCode(pushErr)):
 				if err := s.store.DeadLetterOutbox(ctx, item.Seq, pushErr.Error()); err != nil {

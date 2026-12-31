@@ -3,6 +3,7 @@ package remotesync
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
@@ -74,10 +76,20 @@ func (c *Client) roomy() *Client {
 
 // workPage is one page of GET /projects/{id}/work.
 type workPage struct {
-	Instance  string     `json:"instance"`
-	NextAfter int64      `json:"next_after"`
-	HasMore   bool       `json:"has_more"`
-	Items     []wireWork `json:"items"`
+	Instance  string            `json:"instance"`
+	NextAfter int64             `json:"next_after"`
+	HasMore   bool              `json:"has_more"`
+	Items     []json.RawMessage `json:"items"` // each by itself: one may be nothing that kode knows
+}
+
+// readWork reads an item of a list. Of one that kode does not know it returns what it can
+// tell, for the user.
+func readWork(raw json.RawMessage) (memory.WorkItem, error) {
+	var w wireWork
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return w.item(), fmt.Errorf("%w: %w", memory.ErrUnusableWork, err)
+	}
+	return w.item(), nil
 }
 
 func (c *Client) listWork(ctx context.Context, projectID string, after int64) (page workPage, err error) {
@@ -87,14 +99,30 @@ func (c *Client) listWork(ctx context.Context, projectID string, after int64) (p
 }
 
 func (c *Client) getWork(ctx context.Context, projectID, kind, id string) (memory.WorkItem, error) {
-	var w wireWork
-	err := c.roomy().DoJSON(ctx, http.MethodGet, workRoute(projectID, kind, id), nil, &w)
-	return w.item(), err
+	var raw json.RawMessage
+	err := c.roomy().DoJSON(ctx, http.MethodGet, workRoute(projectID, kind, id), nil, &raw)
+	never := isPermanentStatus(statusCode(err)) && !refusesCaller(err) && statusCode(err) != http.StatusNotFound
+	if never || errors.Is(err, httpclient.ErrBodyTooLarge) {
+		err = fmt.Errorf("%w: %w", memory.ErrUnusableWork, err)
+	}
+	if err != nil {
+		return memory.WorkItem{}, err
+	}
+	return readWork(raw)
 }
 
 func (c *Client) putWork(ctx context.Context, projectID string, it memory.WorkItem) error {
 	body := map[string]any{"title": it.Title, "meta": it.Meta, "content": it.Content}
 	return c.roomy().DoJSON(ctx, http.MethodPut, workRoute(projectID, it.Kind, it.ID), body, nil)
+}
+
+// deleteWork takes an item from the server, which may have it no more either.
+func (c *Client) deleteWork(ctx context.Context, projectID, kind, id string) error {
+	err := c.DoJSON(ctx, http.MethodDelete, workRoute(projectID, kind, id), nil, nil)
+	if statusCode(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // SharesWork reports whether the conversations and plans of this project go to the
@@ -241,11 +269,19 @@ func (s *Syncer) pullWorkLocked(ctx context.Context, projectID string) error {
 			// A backup from before, or the project was deleted: all is new there.
 			return s.work.ForgetWork(ctx, source)
 		}
-		items := make([]memory.WorkItem, len(page.Items))
-		for i, w := range page.Items {
-			items[i] = w.item()
-			if err := s.takePlan(ctx, projectID, items[i]); err != nil {
+		items := make([]memory.WorkItem, 0, len(page.Items))
+		for _, raw := range page.Items {
+			it, err := readWork(raw)
+			if err == nil {
+				err = s.takePlan(ctx, projectID, it)
+			}
+			switch {
+			case errors.Is(err, memory.ErrUnusableWork): // all that comes after it is still news
+				s.leaveOut(it, err)
+			case err != nil:
 				return err
+			default:
+				items = append(items, it)
 			}
 		}
 		if page.NextAfter > after {
@@ -259,6 +295,21 @@ func (s *Syncer) pullWorkLocked(ctx context.Context, projectID string) error {
 		}
 	}
 	return nil
+}
+
+// leaveOut tells once that an item of another machine stays on the server.
+func (s *Syncer) leaveOut(it memory.WorkItem, why error) {
+	key := it.Kind + "/" + it.ID
+	if s.leftOut[key] {
+		return
+	}
+	if s.leftOut == nil {
+		s.leftOut = map[string]bool{}
+	}
+	s.leftOut[key] = true
+	if s.onLeftOut != nil {
+		s.onLeftOut(it, why)
+	}
 }
 
 func (s *Syncer) takePlan(ctx context.Context, projectID string, it memory.WorkItem) error {
@@ -310,7 +361,7 @@ func (s *Syncer) pushWorkLocked(ctx context.Context, projectID string) error {
 		}
 	}
 	for _, it := range gone {
-		if err := s.client.DoJSON(ctx, http.MethodDelete, workRoute(projectID, it.Kind, it.ID), nil, nil); err != nil {
+		if err := s.client.deleteWork(ctx, projectID, it.Kind, it.ID); err != nil {
 			return err
 		}
 		if err := s.work.WorkGone(ctx, it.Kind, it.ID); err != nil {

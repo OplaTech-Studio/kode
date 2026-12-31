@@ -458,6 +458,7 @@ type syncFixture struct {
 	plans    *artifact.Store
 	place    memory.WorkMeta
 	notes    remotesync.UserNotes
+	leftOut  []string // what the user was told of
 }
 
 // newSyncFixture builds a repository with originURL, a sync-mode graph whose
@@ -505,6 +506,7 @@ func (f *syncFixture) newSyncer(t *testing.T, serverURL string, timeout time.Dur
 		Plans:      f.plans,
 		Place:      func(context.Context) memory.WorkMeta { return f.place },
 		Notes:      &f.notes,
+		OnLeftOut:  func(it memory.WorkItem, _ error) { f.leftOut = append(f.leftOut, it.Kind+" "+it.Title) },
 	})
 	t.Cleanup(func() { _ = s.Close() })
 	return s

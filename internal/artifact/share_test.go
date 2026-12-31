@@ -247,8 +247,8 @@ func TestPutPlanRefusesBadSharedContent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := s.PutPlan(tc.item); err == nil {
-				t.Fatalf("PutPlan accepted %s", tc.name)
+			if err := s.PutPlan(tc.item); !errors.Is(err, memory.ErrUnusableWork) {
+				t.Fatalf("PutPlan of %s: %v", tc.name, err)
 			}
 		})
 	}
