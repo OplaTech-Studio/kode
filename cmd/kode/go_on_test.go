@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -67,5 +69,33 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 	broken(overloaded)
 	if !g.drop() || g.drop() || waits() {
 		t.Error("the user cannot end it")
+	}
+}
+
+// After a rewind nothing takes up the work again that the user has just taken back.
+func TestARewindEndsWhatWasToGoOn(t *testing.T) {
+	t.Parallel()
+	a, active := &app{LLMRouter: &llm.Router{}}, &activeSession{id: "one"}
+	var said []string
+	say := func(line string) { said = append(said, line) }
+	r := &repl{
+		editor: ui.NewEditor(ui.EditorOptions{In: strings.NewReader(""), Out: io.Discard, Styles: ui.NewStyles(true)}),
+		goOn:   &goOn{app: a, session: active.currentID, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string) { /* it says when it goes on */ }},
+		goal:   &goalLoop{pin: noPin, app: a, active: active, sessionID: "one", goal: "g", most: 9, began: time.Now(), ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: say},
+	}
+	overloaded := errors.New("HTTP 500: overloaded")
+	r.goOn.mine = true
+	r.goOn.turnFailed(overloaded)
+	r.goal.turnFailed(overloaded)
+	if r.goOn.next == "" || r.goal.goal == "" || !a.goalWaits.Load() {
+		t.Fatal("nothing waits, so this shows nothing")
+	}
+	said = nil
+	r.showRewound("the first message", nil)
+	if text := r.goOn.before("another"); text != "another" || r.goal.goal != "" || a.goalWaits.Load() {
+		t.Errorf("the next message goes out as %q, and the goal is %q", text, r.goal.goal)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], goalStopped) {
+		t.Errorf("the user hears %q", said)
 	}
 }

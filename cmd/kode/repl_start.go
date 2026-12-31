@@ -459,8 +459,11 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 }
 
 // showRewound draws the conversation as it is after a rewind and puts the message
-// it went back to into the input box.
+// it went back to into the input box. What was to go on by itself, a turn that had broken off
+// or a goal, does not: it would take up the work that the user has just taken back.
 func (r *repl) showRewound(prompt string, images []llm.Image) {
+	r.goOn.drop()
+	r.goal.turnFailed(context.Canceled)
 	if r.screen.ClearConversation() {
 		r.renderer.Transcript(r.session.History(), r.app.toolCallLabel)
 		r.renderer.BlankLine()
