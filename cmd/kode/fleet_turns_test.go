@@ -374,10 +374,8 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 	if err != nil || len(saved) != 1 {
 		t.Fatal(saved, err)
 	}
-	for until := time.Now().Add(30 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) { // and marked after that
-		if _, err := os.Stat(a.openMark(saved[0].ID)); err == nil {
-			break
-		}
+	if _, err := os.Stat(a.openMark(saved[0].ID)); err != nil {
+		t.Errorf("it is saved and not marked as open: %v", err)
 	}
 	v := &fleetView{supervisor: r.s, app: a}
 	if said, err := v.bring(t.Context(), saved[0]); err == nil || !strings.Contains(err.Error(), "/bg there") || !r.s.store.Empty() {
@@ -404,6 +402,35 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 	}
 	if left, err := os.ReadDir(filepath.Dir(a.openMark("x"))); err != nil || len(left) != 0 {
 		t.Errorf("%d marks are left, %v", len(left), err)
+	}
+}
+
+// The first turn may take hours, and another terminal lists the conversation as soon as it is
+// saved. It is marked as open by then, so that nobody takes it from this one.
+func TestAConversationIsMarkedBeforeItsFirstSave(t *testing.T) {
+	t.Parallel()
+	seen := make(chan string, 9)
+	var other *app
+	srv := newFakeSSEServer(t, func(int, int) []string {
+		saved, err := other.Sessions.ListByCWD(context.Background(), other.Workspace.CWD, 5)
+		if err == nil && len(saved) == 1 {
+			_, err = os.Stat(other.openMark(saved[0].ID))
+		}
+		seen <- fmt.Sprintf("%d saved, %v", len(saved), err)
+		return sseAnswerFrames("All done.")
+	})
+	home, repo := newTUITestRepo(t, srv.URL, "")
+	other, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	send, out, end := openSession(t, cliOptions{HomeDir: home, CWD: repo})
+	send("begin\r")
+	waitForOutput(t, out, "All done.")
+	end()
+	if got := <-seen; got != "1 saved, <nil>" {
+		t.Errorf("during the first turn: %s", got)
 	}
 }
 

@@ -309,6 +309,9 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	defer quietStatusKey(r.tty)()
 	r.editor.DropSuggestion()
 	r.leaveToOther(ctx)
+	if r.opts.Background == nil {
+		r.app.markOpen(r.active.currentID()) // before the first save shows a new one to other terminals
+	}
 	r.blocks.reset()
 	r.goal.turnBegins()
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
