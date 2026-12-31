@@ -19,7 +19,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -104,7 +106,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	}
 	switch row.State {
 	case fleet.NeedsInput:
-		out.State = web.RowAsks
+		out.State, out.Now = web.RowAsks, wants(row)
 	case fleet.Working, fleet.Queued:
 		out.State = web.RowWorks
 	case fleet.Failed:
@@ -118,6 +120,18 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 		out.Only = openInTerminal
 	}
 	return out
+}
+
+// wants is what a session that waits for the user wants, in a line.
+func wants(row fleet.Session) string {
+	what, ok := strings.CutPrefix(row.Summary, asksForPermission)
+	if !ok {
+		return row.Summary
+	}
+	if command, ok := strings.CutPrefix(what, "Bash("); ok {
+		return "Run " + strings.TrimSuffix(command, ")") + "?"
+	}
+	return what + "?"
 }
 
 // saved returns the newest conversations of every project, by the path of its database. One
@@ -292,12 +306,42 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 func plainToolLabel(name, args string) string {
 	var in map[string]any
 	_ = json.Unmarshal([]byte(args), &in) // one that was cut off has no words
+	path, _ := in["path"].(string)
+	if counts := editCounts(name, []byte(args)); counts != "" && path != "" {
+		return name + ": " + oneLine(path) + counts
+	}
 	for _, key := range []string{"path", "command", "pattern", "query", "url", "description", "name", "text", "id"} {
 		if text, ok := in[key].(string); ok && strings.TrimSpace(text) != "" {
 			return name + ": " + oneLine(text)
 		}
 	}
 	return name + ": "
+}
+
+// editCounts says how many lines an edit adds and removes, "" for any other call.
+func editCounts(tool string, args []byte) string {
+	type edit struct {
+		Old string `json:"old_text"`
+		New string `json:"new_text"`
+	}
+	var in struct {
+		edit
+		Edits   []edit
+		Content string
+	}
+	if tool != "edit_file" && tool != "write_file" || json.Unmarshal(args, &in) != nil {
+		return ""
+	}
+	if tool == "write_file" { // what was there before is not known here
+		_, added, _ := ui.DiffText("", in.Content)
+		return fmt.Sprintf("  +%d", added)
+	}
+	added, deleted := 0, 0
+	for _, e := range append(in.Edits, in.edit) {
+		_, more, fewer := ui.DiffText(e.Old, e.New)
+		added, deleted = added+more, deleted+fewer
+	}
+	return fmt.Sprintf("  +%d -%d", added, deleted)
 }
 
 // Send implements web.Sessions. A conversation that no session has gets one, whose id is
@@ -309,6 +353,9 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	}
 	if openElsewhere(row) {
 		return "", web.RefusedError{Why: openInTerminal}
+	}
+	if name := terminalCommand(m.Text); name != "" {
+		return "", web.RefusedError{Why: "/" + name + " shows something that only a terminal has. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
 	}
 	if err := w.setMode(ctx, &row, m.Mode); err != nil {
 		return "", err
@@ -325,6 +372,86 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 		w.log(fmt.Sprintf("start %s: %v", row.Name, err))
 	}
 	return row.ID, nil
+}
+
+// webCommands are the commands of kode that do their work without a terminal to show it.
+var webCommands = []string{"compact", "goal", "loop", "init", "challenge"}
+
+// terminalCommand returns the name of the command that text is, when it is one whose answer
+// or menu shows only in a terminal: nobody would see it, and the session would wait.
+func terminalCommand(text string) string {
+	line, ok := strings.CutPrefix(strings.TrimSpace(text), "/")
+	name, _, _ := strings.Cut(line, " ")
+	if !ok || slices.Contains(webCommands, name) || !slash.IsBuiltin(name) {
+		return ""
+	}
+	return name
+}
+
+// Answer implements web.Sessions. It returns once the session has taken the answer.
+func (w *webSessions) Answer(ctx context.Context, id, question string, a ui.OutsideAnswer) error {
+	row, err := w.store.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !row.Alive || question == "" { // without a question it would be a message
+		return fleet.ErrAnswered
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	if err := w.store.Send(ctx, row.ID, fleet.Message{Text: string(raw), QuestionID: question}); err != nil {
+		return err
+	}
+	arrived, err := w.awaitArrival(ctx, row.ID, question, answerTime)
+	if err == nil && !arrived {
+		return web.RefusedError{Why: "The session does not take the answer. It may be busy: look again in a moment."}
+	}
+	return err
+}
+
+// answerTime is how long the page waits to hear that an answer counts.
+const answerTime = 25 * time.Second
+
+// Changes implements web.Sessions: what git says of the folder of the session, and without that
+// what kode has done to files.
+func (w *webSessions) Changes(ctx context.Context, id string) (web.Changes, error) {
+	dir, transcript, err := w.placeOf(ctx, id)
+	if err != nil {
+		return web.Changes{}, err
+	}
+	a, err := newApp(cliOptions{HomeDir: w.home, CWD: dir, PermissionMode: string(agent.ModeDefault)})
+	if err != nil {
+		return web.Changes{}, err
+	}
+	defer func() { _ = a.Close() }()
+	if err := w.trust(ctx, a); err != nil {
+		return web.Changes{}, notTrusted(err)
+	}
+	changes, err := a.uncommittedChanges(ctx)
+	if err != nil || len(changes.files) == 0 { // no repository, or all of it is in a commit
+		if err := a.attachTools(ctx, nil, nil); err != nil {
+			return web.Changes{}, err
+		}
+		if changes, err = a.sessionChanges(transcript); err != nil {
+			return web.Changes{}, err
+		}
+	}
+	if len(changes.files) == 0 {
+		return web.Changes{Summary: "Nothing has changed.", Files: []ui.PageBlock{}}, nil
+	}
+	return web.Changes{Summary: changes.summary(), Files: changes.blocks()}, nil
+}
+
+// placeOf is where a session works, and the id of its conversation.
+func (w *webSessions) placeOf(ctx context.Context, id string) (dir, transcript string, err error) {
+	if strings.HasPrefix(id, savedMark) {
+		sum, _, err := w.findSaved(ctx, id)
+		return sum.CWD, sum.ID, err
+	}
+	row, err := w.store.Find(ctx, id)
+	return cmp.Or(row.CWD, row.Origin), row.SessionID, err
 }
 
 // session returns the background session id, and makes one for a saved conversation.

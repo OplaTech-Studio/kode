@@ -17,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -100,6 +101,19 @@ func (c gitChanges) fileAt(line int) string {
 		path = f.path
 	}
 	return path
+}
+
+// blocks are the changes for the page of kode web, file by file.
+func (c gitChanges) blocks() (out []ui.PageBlock) {
+	lines := strings.Split(strings.TrimSuffix(c.text, "\n"), "\n")
+	for i, f := range c.files {
+		end := len(lines)
+		if i+1 < len(c.files) {
+			end = c.files[i+1].line - 2 // and the empty line before it
+		}
+		out = append(out, ui.PatchBlock(lines[f.line-1], lines[f.line:end]))
+	}
+	return out
 }
 
 // changesSince reads what wt holds beyond the commit base.

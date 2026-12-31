@@ -106,14 +106,22 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .go { margin-left: auto; background: var(--accent); color: var(--on-accent) } .go:hover { background: var(--accent) }
 .go.stop { background: var(--label); color: var(--bg) }
 .ask { display: grid; gap: 12px; padding: 8px 4px 0 }
-.ask h2 { font-size: var(--body); font-weight: 600 }
-.ask .box { max-height: 34dvh; overflow: auto; padding: 12px 14px } .ask .box.diff { padding: 8px 0 }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+.ask h2 { font-size: var(--body); font-weight: 600; outline: 0 }
+/* All of what is asked about can be read: it scrolls, and no line of it goes on beside the screen. */
+.what { max-height: 34dvh; overflow: auto; border-radius: 14px; display: grid; gap: 8px; align-content: start; overscroll-behavior: contain }
+.what.plan { max-height: 52dvh; background: var(--surface); padding: 14px; gap: 12px } .what.plan .box { background: var(--raised) } .what.parts { max-height: 58dvh; gap: 16px; border-radius: 0 }
+.what > .box { overflow: visible; min-width: 0 } .what > pre.box { white-space: pre-wrap; overflow-wrap: anywhere }
+.ask fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0 } .ask legend { padding: 0 0 8px; font-weight: 600 }
+.ask .items { overflow: visible } .ask .items label { font-weight: 400; color: inherit; font-size: inherit; cursor: pointer } .items input[type=radio] { width: 24px; height: 24px; accent-color: var(--accent); flex: none }
+.ask .from { overflow-wrap: anywhere } .ask .sub { overflow-wrap: anywhere } .picks { display: grid; gap: 8px } .also { width: 100% }
+.early button, [aria-busy=true] button { opacity: .5; pointer-events: none } .ask button:disabled { opacity: .45 }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px } .two > * { padding: 6px 12px; line-height: 1.25; text-align: center }
 .also { min-height: 44px; font-size: var(--sub); font-weight: 600; color: var(--accent); text-align: center }
 .note { display: grid; gap: 12px }
 .note textarea, .line { width: 100%; background: var(--surface); border-radius: 14px; padding: 12px 14px; min-height: 48px; resize: none }
-.diff { font: .8125rem/1.55 var(--mono); padding: 8px 0 } .diff > div { min-width: max-content }
-.diff span { display: block; padding: 0 14px 0 0; white-space: pre } .diff i { font-style: normal; display: inline-block; width: 3.4em; text-align: right; padding-right: 1em; color: var(--label-2) }
+.box.diff { font: .8125rem/1.55 var(--mono); padding: 8px 0 }
+.diff div > span { display: grid; grid-template-columns: 3.4em 1fr; padding-right: 14px } .diff span > span { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; padding-left: 2ch; text-indent: -2ch } .diff i { font-style: normal; text-align: right; padding-right: 1em; color: var(--label-2) }
+.file-change summary { list-style: none; min-height: 44px; display: flex; align-items: center; gap: 8px; font-size: var(--sub); font-weight: 600; cursor: pointer } .file-change[open] summary .i { rotate: 90deg }
 .diff .a { background: var(--accent-soft) } .diff .d { background: var(--bad-soft) }
 .count { display: flex; justify-content: space-between; align-items: center; gap: 12px } .plus { color: var(--accent) } .minus { color: var(--bad) }
 

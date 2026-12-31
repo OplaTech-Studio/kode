@@ -144,6 +144,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 		return err
 	}
 	defer b.host.Close()
+	b.showQuestion(struct{}{})
 	self, _ := procgroup.Inspect(os.Getpid()) // without it nobody sends this process a signal
 	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
 		return err
@@ -427,13 +428,15 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 		}
 		switch {
 		case m.QuestionID != "":
-			return sentLine{text: lateAnswer(m.Text)}, true
+			if text := lateAnswer(m.Text); text != "" {
+				return sentLine{text: text}, true
+			}
 		case !m.Resume:
 			return sentLine{text: m.Text, images: m.Images}, true
 		case b.repl.session.InTurn():
 			return sentLine{resume: true}, true
 		}
-		b.settle() // there is no turn to go on with
+		b.settle() // there is no turn to go on with, or the approval is not asked for any more
 	}
 }
 
@@ -444,11 +447,14 @@ func (b *bgSession) setTaking(on bool) {
 }
 
 // lateAnswer words the answer to a question that was asked in a turn which is
-// over, for a model that may not know the question any more.
+// over, for a model that may not know the question any more. An approval has no words: what
+// it was about is over.
 func lateAnswer(encoded string) string {
 	var answers []ui.AskAnswer
 	if json.Unmarshal([]byte(encoded), &answers) != nil {
-		return encoded
+		var a ui.OutsideAnswer
+		_ = json.Unmarshal([]byte(encoded), &a) // what is neither has no words
+		answers = a.Answers
 	}
 	var parts []string
 	for _, a := range answers {
@@ -877,29 +883,37 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, textutil.Plural(open, "file", "files"), commits, textutil.Plural(commits, "commit", "commits")))
 }
 
-// onWait publishes what the agent waits for. An answer to its questions may come
-// through the inbox.
-func (b *bgSession) onWait(w ui.Wait) (<-chan ui.AskResult, func()) {
+const asksForPermission = "asks for permission: "
+
+// onWait publishes what the agent waits for, and takes an answer to exactly that through the
+// inbox.
+func (b *bgSession) onWait(w ui.Wait) (<-chan ui.OutsideAnswer, func()) {
 	b.telling.Lock()
 	defer b.telling.Unlock()
+	id := strconv.FormatInt(time.Now().UnixNano(), 36)
+	page := w.Page
 	b.mu.Lock()
 	b.asking, b.under = true, b.now
 	r := fleet.Report{State: fleet.NeedsInput, Waiting: fleet.WaitPermission, InTurn: b.now.InTurn, Usage: b.now.Usage,
-		Summary: "asks for permission: " + b.line(w.Title)}
+		Summary: asksForPermission + b.line(w.Title), AsksFor: id}
 	b.mu.Unlock()
-	answers := make(chan ui.AskResult, 1)
+	if w.Ask != nil {
+		r.Waiting, r.Summary = fleet.WaitQuestion, b.line(w.Ask.Questions[0].Question)
+		page.Parts = b.cleanQuestions(*w.Ask)
+		page = page.Signed()
+		r.Question = registryQuestion(id, page.Parts)
+	}
+	page.ID = id
+	b.publish(r)
+	b.showQuestion(page)
+	answers := make(chan ui.OutsideAnswer, 1)
 	closed := make(chan struct{})
 	var looking sync.WaitGroup
 	var came bool // an answer from outside
-	if w.Ask != nil {
-		r.Waiting, r.Summary = fleet.WaitQuestion, b.line(w.Ask.Questions[0].Question)
-		r.Question = b.question(*w.Ask)
-		looking.Go(func() {
-			defer crash.Recover()
-			came = b.awaitAnswer(r.Question.ID, answers, closed)
-		})
-	}
-	b.publish(r)
+	looking.Go(func() {
+		defer crash.Recover()
+		came = b.awaitAnswer(page, answers, closed)
+	})
 	if r.InTurn {
 		b.giveSlot() // others may work while the user thinks
 	}
@@ -912,33 +926,54 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.AskResult, func()) {
 		b.asking = false
 		next := b.under
 		b.mu.Unlock()
+		b.showQuestion(struct{}{})
 		b.publish(next)
-		// From here on nobody can answer it. What came too late is dropped, unless
-		// the process ends: then it is for the next one.
-		if used := came && len(answers) == 0; r.Question != nil && !used && b.life.Err() == nil {
-			b.write("drop an answer that came too late", func(ctx context.Context, id string) error {
-				return b.store.DropAnswer(ctx, id, r.Question.ID)
-			})
+		// From here on nobody can answer it.
+		used := came && len(answers) == 0
+		switch {
+		case used && w.Ask == nil:
+			b.write("note that the answer is used", func(ctx context.Context, session string) error { return b.store.SettleAnswer(ctx, session, id) })
+		case !used && (w.Ask == nil || b.life.Err() == nil):
+			// It came too late. Words are for the next process when this one ends; a yes is not.
+			b.write("drop an answer that came too late", func(ctx context.Context, session string) error { return b.store.DropAnswer(ctx, session, id) })
 		}
 	}
 }
 
-func (b *bgSession) question(p ui.AskPrompt) *fleet.Question {
-	q := &fleet.Question{ID: strconv.FormatInt(time.Now().UnixNano(), 36)}
-	for _, part := range p.Questions {
-		out := fleet.QuestionPart{Header: b.clean.Clean(part.Header), Text: b.clean.Clean(part.Question), Multi: part.MultiSelect}
+// showQuestion tells the screens that watch the session what it asks, struct{}{} for nothing.
+func (b *bgSession) showQuestion(v any) {
+	if b.host != nil {
+		b.host.Feed.SetAsks(v)
+	}
+}
+
+// cleanQuestions are those of the agent as they are written down.
+func (b *bgSession) cleanQuestions(p ui.AskPrompt) (out []ui.AskQuestion) {
+	for _, q := range p.Questions {
+		q.Header, q.Question, q.Options = b.clean.Clean(q.Header), b.clean.Clean(q.Question), slices.Clone(q.Options)
+		for i, o := range q.Options {
+			q.Options[i].Description = b.clean.Clean(o.Description)
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+func registryQuestion(id string, parts []ui.AskQuestion) *fleet.Question {
+	q := &fleet.Question{ID: id}
+	for _, part := range parts {
+		out := fleet.QuestionPart{Header: part.Header, Text: part.Question, Multi: part.MultiSelect}
 		for _, o := range part.Options {
-			out.Options = append(out.Options, fleet.Option{Label: o.Label, Description: b.clean.Clean(o.Description)})
+			out.Options = append(out.Options, fleet.Option{Label: o.Label, Description: o.Description})
 		}
 		q.Parts = append(q.Parts, out)
 	}
 	return q
 }
 
-// awaitAnswer looks for an answer in the inbox until the question is closed, and
+// awaitAnswer looks for an answer to q in the inbox until the question is closed, and
 // reports whether there was one.
-func (b *bgSession) awaitAnswer(questionID string, answers chan<- ui.AskResult, closed <-chan struct{}) (came bool) {
-	defer crash.Recover()
+func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnswer, closed <-chan struct{}) (came bool) {
 	tick := time.NewTicker(answerPoll)
 	defer tick.Stop()
 	for {
@@ -947,19 +982,33 @@ func (b *bgSession) awaitAnswer(questionID string, answers chan<- ui.AskResult, 
 			return false
 		case <-tick.C:
 		}
-		m, ok, err := b.store.Take(b.ctx, b.id, questionID, b.savedRevision())
+		m, ok, err := b.store.Take(b.ctx, b.id, q.ID, b.savedRevision())
 		if err != nil {
 			b.log("take an answer", err)
 		}
 		if err != nil || !ok {
 			continue
 		}
-		var res ui.AskResult
-		if json.Unmarshal([]byte(m.Text), &res.Answers) == nil {
-			answers <- res
+		if a, ok := answerFor(q, m.Text); ok {
+			answers <- a
+			return true
 		}
-		return true
+		// It is for something else than what is asked, so it answers nothing.
+		b.write("drop an answer to another question", func(ctx context.Context, id string) error { return b.store.DropAnswer(ctx, id, q.ID) })
 	}
+}
+
+// answerFor reads an answer to q. It has the digest of what was shown; only the view of the
+// sessions, which shows the questions of the agent from the registry, sends the bare answers.
+func answerFor(q ui.PageQuestion, text string) (a ui.OutsideAnswer, ok bool) {
+	if len(q.Parts) > 0 && json.Unmarshal([]byte(text), &a.Answers) == nil {
+		return a, true
+	}
+	a = ui.OutsideAnswer{}
+	if json.Unmarshal([]byte(text), &a) != nil || a.Digest != q.Digest {
+		return a, false
+	}
+	return a, len(a.Answers) == len(q.Parts)
 }
 
 func (b *bgSession) onAttached(by string) {

@@ -22,6 +22,7 @@ type fakeSessions struct {
 	rows    []Row
 	feeds   map[string]*fleet.Feed
 	sent    []string
+	asks    string // the id of the question that is open
 	follows int
 }
 
@@ -80,6 +81,21 @@ func (f *fakeSessions) Start(_ context.Context, folder string, m Message) (strin
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, "new: "+m.Text)
 	return "c", nil
+}
+
+func (f *fakeSessions) Answer(_ context.Context, id, question string, a ui.OutsideAnswer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if question == "" || question != f.asks {
+		return fleet.ErrAnswered
+	}
+	f.asks = ""
+	f.sent = append(f.sent, fmt.Sprint(id, " answers ", a.Option, " ", a.Digest, " ", a.Note))
+	return nil
+}
+
+func (f *fakeSessions) Changes(_ context.Context, id string) (Changes, error) {
+	return Changes{Summary: "1 file in " + id, Files: []ui.PageBlock{}}, nil
 }
 
 func (f *fakeSessions) Rename(context.Context, string, string) error { return nil }
@@ -293,6 +309,28 @@ func TestAMessageArrivesOnce(t *testing.T) {
 }
 
 // A conversation of thousands of steps comes in pieces, and quickly.
+// A second tap finds the answer given, and another device is told that it came too late.
+func TestAnAnswerCountsOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.sessions.asks = "q1"
+	first, second := r.signIn(t, local, "phone"), r.signIn(t, local, "tablet")
+	body := `{"session":"a","question":"q1","digest":"d","option":1,"note":"later"}`
+	for i, tc := range []struct {
+		from *http.Cookie
+		body string
+		want int
+	}{{first, body, 200}, {first, body, 200}, {second, body, 409}, {second, strings.Replace(body, "q1", "", 1), 409}, {second, `{"session":"a","option":"1"}`, 400}} {
+		w := r.call("POST", local, "/api/answer", tc.body, with(tc.from))
+		if w.Code != tc.want || w.Code == 409 && !strings.Contains(w.Body.String(), `"answered"`) {
+			t.Errorf("answer %d: %d %s, want %d", i, w.Code, w.Body, tc.want)
+		}
+	}
+	if got := strings.Join(r.sessions.sent, "|"); got != "a answers 1 d later" {
+		t.Errorf("the session got %q", got)
+	}
+}
+
 func TestALongConversation(t *testing.T) {
 	t.Parallel()
 	feed := fleet.NewFeed()

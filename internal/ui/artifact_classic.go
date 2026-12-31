@@ -38,6 +38,10 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		return ArtifactDecision{}, err
 	}
 	p.printArtifact(info, text, comments)
+	ask := p.editor.runDialog
+	if review {
+		ask = p.editor.showDialog // ViewArtifact has told of the plan
+	}
 	isPlan := info.Kind == "plan"
 	for {
 		open := unseen(comments)
@@ -47,7 +51,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 			start = first
 			question = strings.TrimSpace("Approve this plan? " + info.Approving)
 		}
-		choice, feedback, err := p.editor.runDialog(ctx, &approvalDialog{
+		choice, feedback, err := ask(ctx, &approvalDialog{
 			title:    info.heading() + " · " + info.Name + " · " + info.facts(info.Revision),
 			question: question,
 			options:  classicArtifactOptions(info, modes, review, open),

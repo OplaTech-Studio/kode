@@ -52,6 +52,7 @@ type screen struct {
 	t      *testing.T
 	feed   *fleet.Feed
 	status sessionStatus
+	asks   ui.PageQuestion
 	all    []fleet.Entry
 	pos    uint64
 }
@@ -83,6 +84,11 @@ func (s *screen) wait(what string, ok func(all []fleet.Entry, now sessionStatus)
 				s.all = append(s.all, *c.Entry)
 			case c.Entry != nil:
 				s.all[c.At] = *c.Entry
+			case c.Asks != nil:
+				s.asks = ui.PageQuestion{}
+				if err := json.Unmarshal(c.Asks, &s.asks); err != nil {
+					s.t.Fatal(err)
+				}
 			default:
 				s.status = sessionStatus{}
 				if err := json.Unmarshal(c.Status, &s.status); err != nil {

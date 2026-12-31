@@ -47,6 +47,21 @@ func (r ShellPrompt) title() string {
 	return "Bash command"
 }
 
+// asks is the question for a screen that does not show the title.
+func (r ShellPrompt) asks() string {
+	where := ""
+	if r.Outside {
+		where = " outside the sandbox"
+	}
+	switch {
+	case r.Into != "":
+		return "Type this into " + ClipOneLine(r.Into, 60) + "?"
+	case r.Terminal:
+		return "Run this program in a terminal" + where + "?"
+	}
+	return "Run this command" + where + "?"
+}
+
 func (r ShellPrompt) about() string {
 	if r.Into != "" {
 		return "Type(" + r.Command + ")"

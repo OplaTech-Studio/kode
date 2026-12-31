@@ -145,6 +145,12 @@ func (s *Store) DropAnswer(ctx context.Context, id, questionID string) error {
 	return err
 }
 
+// SettleAnswer marks the answer to a question as used. It is for one that no transcript will
+// have.
+func (s *Store) SettleAnswer(ctx context.Context, id, questionID string) error {
+	return s.settle(ctx, id, `taken > 0 AND question_id = ?`, questionID)
+}
+
 // TakeBack removes a message that was sent last and that no process has taken.
 func (s *Store) TakeBack(ctx context.Context, id string, m Message) error {
 	db, err := s.open(ctx)

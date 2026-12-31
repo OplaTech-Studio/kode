@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // Sessions is what the page shows and does. cmd/kode has it, from the registry of background
@@ -29,6 +30,11 @@ type Sessions interface {
 	Stop(ctx context.Context, id string) error
 	// Start begins a session and returns its id.
 	Start(ctx context.Context, folder string, m Message) (id string, err error)
+	// Answer gives a session the answer to a question that it asks. fleet.ErrAnswered says
+	// that it is not open any more, or is another one than was shown.
+	Answer(ctx context.Context, id, question string, a ui.OutsideAnswer) error
+	// Changes are what has changed in the files of a session.
+	Changes(ctx context.Context, id string) (Changes, error)
 	Rename(ctx context.Context, id, name string) error
 	// End ends a session for good. Its conversation stays saved.
 	End(ctx context.Context, id string) error
@@ -67,6 +73,12 @@ type Message struct {
 	Text   string
 	Mode   string // that the session is to have from then on, "" for the one it has
 	Images [][]byte
+}
+
+// Changes are what has changed in files.
+type Changes struct {
+	Summary string         `json:"summary"`
+	Files   []ui.PageBlock `json:"files"`
 }
 
 // RefusedError is why something was not done, in words for the user.
@@ -216,6 +228,28 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request, _ Device) {
 	s.done(w, "start the session", err, map[string]string{"session": id})
 }
 
+// answerQuestion takes the answer to what a session asks. One that comes twice from a page
+// counts once, and so does one from two devices: the first of them.
+func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request, dev Device) {
+	var in struct {
+		Session  string
+		Question string
+		ui.OutsideAnswer
+	}
+	if !read(w, r, &in) {
+		return
+	}
+	_, err := s.sent.once(r.Context(), "answer "+dev.ID+" "+in.Session+" "+in.Question, func() (string, error) {
+		return "", s.opts.Sessions.Answer(context.WithoutCancel(r.Context()), in.Session, in.Question, in.OutsideAnswer)
+	})
+	s.done(w, "answer the question", err, struct{}{})
+}
+
+func (s *Server) changes(w http.ResponseWriter, r *http.Request, _ Device) {
+	changes, err := s.opts.Sessions.Changes(r.Context(), r.URL.Query().Get("session"))
+	s.done(w, "list the changes", err, changes)
+}
+
 // about reads a request that names a session and does something with it.
 func (s *Server) about(what string, do func(ctx context.Context, id, text string) error) func(http.ResponseWriter, *http.Request, Device) {
 	return func(w http.ResponseWriter, r *http.Request, _ Device) {
@@ -239,6 +273,8 @@ func (s *Server) done(w http.ResponseWriter, what string, err error, v any) {
 		answer(w, http.StatusOK, v)
 	case isRefused:
 		refuse(w, http.StatusConflict, "refused", refused.Why)
+	case errors.Is(err, fleet.ErrAnswered):
+		refuse(w, http.StatusConflict, "answered", "This was answered elsewhere, or kode does not ask it any more.")
 	case errors.Is(err, fleet.ErrNotFound):
 		refuse(w, http.StatusNotFound, "gone", "That session is not there any more.")
 	default:

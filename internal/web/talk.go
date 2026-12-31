@@ -115,6 +115,7 @@ type talkEvent struct {
 	Cut     *int            `json:"cut,omitempty"`
 	Set     []setEntry      `json:"set,omitempty"`
 	Status  json.RawMessage `json:"status,omitempty"`
+	Asks    json.RawMessage `json:"asks,omitempty"` // a ui.PageQuestion, {} for none
 	More    bool            `json:"more,omitempty"` // another event with the rest comes at once
 }
 
@@ -187,8 +188,10 @@ func (v *showing) next() (out []event) {
 				add(false)
 			}
 			one.Set = append(one.Set, v.entry(c.At, *c.Entry, c.At == lastAt))
-		default:
+		case c.Status != nil:
 			one.Status = c.Status
+		default:
+			one.Asks = c.Asks
 		}
 	}
 	add(true)

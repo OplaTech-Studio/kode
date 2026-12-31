@@ -23,11 +23,12 @@ type PageBlock struct {
 	Sides []string      `json:"sides,omitempty"` // of its columns: "", "middle" or "right"
 	Math  any           `json:"m,omitempty"`     // MathML: a tag, its attributes, and what is in it
 
-	Chart   *PageChart   `json:"chart,omitempty"`
-	Legend  []PageColor  `json:"legend,omitempty"`
-	Picture string       `json:"picture,omitempty"` // a PNG as a data URL
-	Says    string       `json:"says,omitempty"`    // what a picture or drawing shows, in words
-	Drawing *PageDrawing `json:"drawing,omitempty"`
+	Chart   *PageChart     `json:"chart,omitempty"`
+	Legend  []PageColor    `json:"legend,omitempty"`
+	Picture string         `json:"picture,omitempty"` // a PNG as a data URL
+	Says    string         `json:"says,omitempty"`    // what a picture or drawing shows, in words
+	Drawing *PageDrawing   `json:"drawing,omitempty"`
+	Diff    []PageDiffLine `json:"diff,omitempty"` // of the file that Says names
 }
 
 // The kinds of a PageBlock.
@@ -43,6 +44,7 @@ const (
 	pageChart   = "chart"
 	pagePicture = "picture"
 	pageDrawing = "drawing"
+	pageDiff    = "diff"
 	pageWait    = "wait" // it is being written and shows once it is whole
 )
 

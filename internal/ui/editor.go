@@ -274,7 +274,7 @@ type Editor struct {
 	keysOn     bool
 
 	// onWait and onLeave are those of PrompterOptions and EditorOptions.
-	onWait  func(Wait) (answers <-chan AskResult, done func())
+	onWait  func(Wait) (answers <-chan OutsideAnswer, done func())
 	onLeave func() (notice string)
 
 	agents agentPanel

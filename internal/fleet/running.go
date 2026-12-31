@@ -122,13 +122,16 @@ type Report struct {
 	Summary  string
 	Result   string // "" keeps the last one
 	Question *Question
-	Usage    Usage
+	// AsksFor is the id of an approval that is open, which an answer has. What it is about
+	// is in the feed of the session.
+	AsksFor string
+	Usage   Usage
 }
 
 // Publish writes r and, when the state is another one than before, the time and
 // an event.
 func (s *Store) Publish(ctx context.Context, id string, r Report) error {
-	question, questionID := "", ""
+	question, questionID := "", r.AsksFor
 	if r.Question != nil {
 		question, questionID = encode(r.Question), r.Question.ID
 	}

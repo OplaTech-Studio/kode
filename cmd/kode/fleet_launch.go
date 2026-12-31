@@ -260,20 +260,21 @@ func (s *supervisor) send(ctx context.Context, row fleet.Session, m fleet.Messag
 	return nil
 }
 
-// awaitArrival waits for a moment until the session has taken the answer to a
-// question. The error is fleet.ErrAnswered when it has another one.
-func (s *supervisor) awaitArrival(ctx context.Context, id, questionID string) error {
-	for deadline := time.Now().Add(s.patience); time.Now().Before(deadline); {
+// awaitArrival waits for as long as patience until the session has taken the answer to a
+// question. The error is fleet.ErrAnswered when it has another one, and without one arrived
+// says whether it did; otherwise the answer is kept for it.
+func (s *supervisor) awaitArrival(ctx context.Context, id, questionID string, patience time.Duration) (arrived bool, err error) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); {
 		if arrived, err := s.store.AnswerArrived(ctx, id, questionID); arrived || err != nil {
-			return err
+			return arrived, err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(answerPoll / 2):
 		}
 	}
-	return nil // it is kept
+	return false, nil
 }
 
 // stop ends the process of a session, which saves first, and the turn it is in.

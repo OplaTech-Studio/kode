@@ -98,7 +98,7 @@ func (p *Prompter) planModes() (choices []PlanModeChoice, first int) {
 		return choices, 0
 	}
 	now := p.mode()
-	if now == "bypassPermissions" {
+	if now == bypassMode {
 		choices = append(slices.Clip(choices), PlanModeChoice{"Yes, and bypass permissions", now})
 	}
 	return choices, max(0, slices.IndexFunc(choices, func(c PlanModeChoice) bool { return c.Mode == now }))
@@ -1211,10 +1211,20 @@ func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review 
 	if !review {
 		return p.showArtifact(ctx, src, false)
 	}
-	defer p.editor.waitsForApproval("Review the plan")()
+	modes, _ := p.planModes()
+	w := Wait{Title: "Review the plan"}
+	if p.editor.onWait != nil {
+		w.Page = planQuestion(src, modes)
+	}
 	var dec ArtifactDecision
-	nobody, err := p.attended(ctx, planPatience*p.patience(ctx), func(ctx context.Context) (err error) {
-		dec, err = p.showArtifact(ctx, src, true)
+	nobody, err := p.attended(ctx, planPatience*p.patience(ctx), func(ctx context.Context) error {
+		outside, err := p.editor.askOutside(ctx, w, func(ctx context.Context) (err error) {
+			dec, err = p.showArtifact(ctx, src, true)
+			return err
+		})
+		if outside != nil {
+			dec = planDecision(*outside, src, modes)
+		}
 		return err
 	})
 	if nobody {

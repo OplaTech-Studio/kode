@@ -27,9 +27,14 @@ type dialogOption struct {
 type approvalDialog struct {
 	title string
 	about string // what a list of sessions says instead of the title, if anything
+	// asks and from are the question for another screen, where the title does not show, and
+	// who puts it. Without asks that shows question and title.
+	asks, from string
 	// body returns the styled rows of what is asked about, each at most
 	// width columns; nil when there is nothing to show.
 	body func(width int) []string
+	// blocks is what body shows for another screen, all of it; nil for the rows of body.
+	blocks func() []PageBlock
 	// maxBody caps the body rows shown until v is pressed, which goes through them
 	// page by page. 0 leaves only the screen height.
 	maxBody  int
@@ -283,7 +288,24 @@ func dialogCursor(styles Styles) string {
 // Choice and, for the feedback option, the text typed (empty: a plain no).
 // Keys that belong to a message the user is typing do not answer it. Ctrl+C and Ctrl+D
 // return ErrInputInterrupted; the end of the input picks the refusal.
-func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, string, error) {
+func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (choice Choice, note string, err error) {
+	w := Wait{Title: cmp.Or(d.about, d.title)}
+	if e.onWait != nil {
+		w.Page = d.forPage()
+	}
+	outside, err := e.askOutside(ctx, w, func(ctx context.Context) (err error) {
+		choice, note, err = e.showDialog(ctx, d)
+		return err
+	})
+	if outside != nil {
+		a := d.outsideAnswer(w.Page, *outside)
+		return a.choice, a.note, nil
+	}
+	return choice, note, err
+}
+
+// showDialog is runDialog for the terminal alone.
+func (e *Editor) showDialog(ctx context.Context, d *approvalDialog) (Choice, string, error) {
 	e.waitForPause(ctx)
 	e.lockInput()
 	defer e.unlockInput()
@@ -294,7 +316,6 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	}
 	defer restore()
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
-	defer e.waitsForApproval(cmp.Or(d.about, d.title))()
 
 	s := newDialogSession(e, d)
 	s.firstFrame()

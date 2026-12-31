@@ -7,9 +7,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
-
-	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // This file is for a session whose user may be somewhere else than at its
@@ -39,49 +36,26 @@ func (s *SessionScreen) Leave() {
 }
 
 // Wait is what the agent cannot go on without: an approval, named by Title, or
-// answers to the questions of Ask.
+// answers to the questions of Ask. Page is all of it for another screen.
 type Wait struct {
 	Title string
 	Ask   *AskPrompt
-}
-
-// waitsForApproval tells onWait about an approval until the func it returns runs.
-func (e *Editor) waitsForApproval(title string) (done func()) {
-	if e.onWait == nil {
-		return func() { /* nobody is told of the wait */ }
-	}
-	_, done = e.onWait(Wait{Title: title})
-	return done
+	Page  PageQuestion
 }
 
 // askElsewhereToo asks in the dialog and through onWait, and returns the answer
 // that comes first.
-func (e *Editor) askElsewhereToo(ctx context.Context, req AskPrompt) (AskResult, error) {
-	answers, done := e.onWait(Wait{Ask: &req})
-	defer done()
-	asking, stop := context.WithCancel(ctx)
-	defer stop()
-	from := make(chan AskResult, 1)
-	var looking sync.WaitGroup
-	looking.Go(func() {
-		defer crash.Recover()
-		select {
-		case res := <-answers:
-			from <- res
-			stop()
-		case <-asking.Done():
-		}
+func (e *Editor) askElsewhereToo(ctx context.Context, req AskPrompt) (res AskResult, err error) {
+	outside, err := e.askOutside(ctx, Wait{Ask: &req, Page: PageQuestion{Title: askTitle(req), Parts: req.Questions}.Signed()}, func(ctx context.Context) (err error) {
+		res, err = e.runAskSession(ctx, req)
+		return err
 	})
-	res, err := e.runAskSession(asking, req)
-	stop()
-	looking.Wait() // an answer that was taken counts
-	select {
-	case res = <-from:
-		(&askSession{editor: e}).printFinalSummary(res)
-		return res, nil
-	default:
+	if outside == nil {
 		return res, err
 	}
+	res = AskResult{Answers: outside.Answers}
+	(&askSession{editor: e}).printFinalSummary(res)
+	return res, nil
 }
 
 // reportKeys has the terminal report modified keys until the func it returns

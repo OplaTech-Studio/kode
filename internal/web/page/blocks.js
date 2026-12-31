@@ -71,7 +71,16 @@ function drawing(d, says) {
   return el('div', { class: 'wide-one' }, e)
 }
 
+const signs = { a: '+ ', d: '- ', m: '  ' }
+
+// diff is a change line by line, with the numbers that the lines have in the file.
+export const diff = lines => el('div', { class: 'box diff' }, el('div', {}, lines.map(l => el('span', { class: l.k || null }, el('i', { text: l.n || '' }), el('span', { text: (signs[l.k] || '  ') + l.t })))))
+
+// changed counts the lines of a change.
+export const changed = lines => lines.length > 0 && el('span', { class: 'foot num' }, el('span', { class: 'plus', text: '+' + lines.filter(l => l.k === 'a').length }), ' ', el('span', { class: 'minus', text: '-' + lines.filter(l => l.k === 'd').length }))
+
 const makers = {
+  diff: b => diff(b.diff || []),
   p: b => el('p', {}, spans(b.s)),
   h: b => el('h' + Math.min(6, (b.n || 1) + 1), {}, spans(b.s)), // the title of the session is the h1
   quote: b => el('blockquote', {}, spans(b.s)),

@@ -77,11 +77,15 @@ func TestATerminalThatShowedASessionIsPutBack(t *testing.T) {
 type waits struct {
 	mu      sync.Mutex
 	seen    []string
-	answers chan AskResult
+	page    PageQuestion // of the last
+	answers chan OutsideAnswer
 }
 
-func (w *waits) onWait(what Wait) (<-chan AskResult, func()) {
+func (w *waits) onWait(what Wait) (<-chan OutsideAnswer, func()) {
 	w.note("waits " + what.Title)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.page = what.Page
 	return w.answers, func() { w.note("done") }
 }
 
@@ -105,13 +109,13 @@ func TestAQuestionTakesAnAnswerFromElsewhere(t *testing.T) {
 	ask := AskPrompt{Questions: []AskQuestion{{Header: "Color", Question: "Which color?", Options: []AskOption{{Label: "Red"}, {Label: "Blue"}}}}}
 	for name, answer := range map[string]func(r *fullscreenRig, w *waits){
 		"from elsewhere": func(_ *fullscreenRig, w *waits) {
-			w.answers <- AskResult{Answers: []AskAnswer{{Header: "Color", Selected: []string{"Blue"}}}}
+			w.answers <- OutsideAnswer{Answers: []AskAnswer{{Header: "Color", Selected: []string{"Blue"}}}}
 		},
 		"in the dialog": func(r *fullscreenRig, _ *waits) { r.typeKeys(t, "2") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, w := newFullscreenRig(t, 80, 20), &waits{answers: make(chan AskResult, 1)}
+			r, w := newFullscreenRig(t, 80, 20), &waits{answers: make(chan OutsideAnswer, 1)}
 			r.ed.onWait = w.onWait
 			done := make(chan AskResult, 1)
 			go func() { res, _ := r.p.AskUser(r.ctx, ask); done <- res }()

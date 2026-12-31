@@ -200,7 +200,7 @@ func TestOneOfTwoAnswersCounts(t *testing.T) {
 	time.Sleep(dialogQuiet + 200*time.Millisecond)
 	a.typed <- "1"
 	if err := r.s.store.Send(t.Context(), id, answerTo(row, "No")); err == nil {
-		err = r.s.awaitArrival(t.Context(), id, row.Question.ID)
+		_, err = r.s.awaitArrival(t.Context(), id, row.Question.ID, r.s.patience)
 		result := r.waitState(id, fleet.Completed).Result
 		if took := strings.Contains(result, `"No"`); took != (err == nil) || err != nil && !errors.Is(err, fleet.ErrAnswered) {
 			t.Errorf("it went on with %q, and the one who said No was told: %v", result, err)

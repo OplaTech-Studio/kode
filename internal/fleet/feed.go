@@ -45,6 +45,7 @@ type Change struct {
 	At     int             `json:"at,omitempty"`  // where Entry stands, in place of what was there
 	Entry  *Entry          `json:"entry,omitempty"`
 	Status json.RawMessage `json:"status,omitempty"`
+	Asks   json.RawMessage `json:"asks,omitempty"` // what it asks the user, {} for nothing
 }
 
 // Feed is a conversation and how it stands, for others that show it. It is no list of
@@ -57,9 +58,15 @@ type Feed struct {
 	changed []uint64 // of each entry
 	pos     uint64
 	cuts    []feedCut
-	status  json.RawMessage
-	stated  uint64 // when status changed
+	status  feedPart
+	asks    feedPart
 	wake    chan struct{}
+}
+
+// feedPart is one that is there once, and when it changed.
+type feedPart struct {
+	raw json.RawMessage
+	at  uint64
 }
 
 // feedCut says that only n entries were left at pos.
@@ -103,7 +110,9 @@ func (f *Feed) Apply(c Change) {
 	case c.Entry != nil && c.At >= 0 && c.At <= len(f.entries):
 		f.set(c.At, *c.Entry)
 	case c.Status != nil:
-		f.setStatus(c.Status)
+		f.put(&f.status, c.Status)
+	case c.Asks != nil:
+		f.put(&f.asks, c.Asks)
 	}
 }
 
@@ -136,19 +145,24 @@ func (f *Feed) set(i int, e Entry) {
 }
 
 // SetStatus says how the session stands. v is what its reader decodes.
-func (f *Feed) SetStatus(v any) {
+func (f *Feed) SetStatus(v any) { f.tell(&f.status, v) }
+
+// SetAsks says what the session asks the user, struct{}{} that it asks nothing.
+func (f *Feed) SetAsks(v any) { f.tell(&f.asks, v) }
+
+func (f *Feed) tell(part *feedPart, v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return // a plain struct always encodes
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.setStatus(raw)
+	f.put(part, raw)
 }
 
-func (f *Feed) setStatus(raw json.RawMessage) {
-	if !bytes.Equal(raw, f.status) {
-		f.status, f.stated = raw, f.moved()
+func (f *Feed) put(part *feedPart, raw json.RawMessage) {
+	if !bytes.Equal(raw, part.raw) {
+		part.raw, part.at = raw, f.moved()
 	}
 }
 
@@ -177,8 +191,11 @@ func (f *Feed) Since(pos uint64) (changes []Change, now uint64) {
 			changes = append(changes, Change{At: i, Entry: &e})
 		}
 	}
-	if f.stated > pos {
-		changes = append(changes, Change{Status: f.status})
+	if f.status.at > pos {
+		changes = append(changes, Change{Status: f.status.raw})
+	}
+	if f.asks.at > pos {
+		changes = append(changes, Change{Asks: f.asks.raw})
 	}
 	return changes, f.pos
 }
@@ -256,7 +273,7 @@ func Watch(ctx context.Context, s Session, into *Feed, ready func()) error {
 		_ = conn.Close()
 	}()
 	var first []Entry
-	var status json.RawMessage
+	var parts []Change // that are no entries
 	for whole := false; ; {
 		kind, body, err := readFrame(conn)
 		if ctx.Err() != nil {
@@ -274,13 +291,13 @@ func Watch(ctx context.Context, s Session, into *Feed, ready func()) error {
 			into.Apply(c)
 		case c.Entry != nil:
 			first = append(first, *c.Entry)
-		case c.Status != nil:
-			status = c.Status
+		case c.Status != nil || c.Asks != nil:
+			parts = append(parts, c)
 		case bytes.Equal(body, wholeFrame):
 			// In one go, so that what into has already does not blink.
 			into.Sync(first)
-			if status != nil {
-				into.Apply(Change{Status: status})
+			for _, part := range parts {
+				into.Apply(part)
 			}
 			whole = true
 			ready()

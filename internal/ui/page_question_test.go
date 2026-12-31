@@ -1,0 +1,183 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// everyApproval are the questions that another screen shows and answers, with the answer that
+// is given there and what comes of it.
+var everyApproval = map[string]struct {
+	open   func(r *fullscreenRig) (any, error)
+	shows  string // is in what the other screen gets
+	labels string // of the answers
+	answer OutsideAnswer
+	want   any
+}{
+	"command": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make\ngit push", Reason: "it uses the network", CanPersistPrefix: true, PersistPrefixes: []string{"git push"}})
+	}, `"asks":"Run this command?","body":[{"k":"code","lines":[[{"t":"make"}],[{"t":"git push"}]]}],"notes":["It uses the network"]`,
+		"Yes|Yes, and don't ask again for `git push` commands in this project|No, and tell kode what to do differently",
+		OutsideAnswer{Option: 1}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoicePersist}},
+	"no, with a word": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveShell(r.ctx, ShellPrompt{AgentName: "tester", Command: "rm x", Outside: true, Unheld: true})
+	}, `"from":"tester","asks":"Run this command outside the sandbox?"`, "Yes|No, and tell kode what to do differently",
+		OutsideAnswer{Option: 1, Note: " move it instead\n"}, ApprovalResult{Choice: ChoiceNo, Feedback: "move it instead"}},
+	"an answer that is none": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+	}, `"title":"Bash command"`, "Yes|No, and tell kode what to do differently",
+		OutsideAnswer{Option: 7}, ApprovalResult{Choice: ChoiceNo}},
+	"typing": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "yes\n", Into: "npm init"})
+	}, `"asks":"Type this into npm init?"`, "Yes|No, and tell kode what to do differently", OutsideAnswer{}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceYes}},
+	"edit": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "edit_file", Path: "web/index.html", OldContent: "a\nb\n", NewContent: "a\nc\x1b[2J\n"})
+	}, `"from":"Edit file · web/index.html","asks":"Make this edit to index.html?","body":[{"k":"diff","says":"web/index.html","diff":[{"n":1,"t":"a"},{"k":"d","n":2,"t":"b"},{"k":"a","n":2,"t":"c\\x1b[2J"}]}]`,
+		"Yes|Yes, allow all edits this session|No, and tell kode what to do differently", OutsideAnswer{Option: 1}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceAutoEdit}},
+	"move": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "move_file", Path: "a.go", NewPath: "b/a.go"})
+	}, `[{"t":"a.go"}],[{"t":"to b/a.go"}]`, "Yes|Yes, allow all edits this session|No, and tell kode what to do differently", OutsideAnswer{}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceYes}},
+	"read outside": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveExternalRead(r.ctx, ExternalReadPrompt{TargetPath: "/etc/hosts", Directory: "/etc"})
+	}, `"asks":"Allow this read?","body":[{"k":"code","lines":[[{"t":"/etc/hosts"}]]}]`, "Yes, this file once|Yes, and allow reading /etc for this session|No", OutsideAnswer{Option: 1}, ReadDirectory},
+	"a site": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveWeb(r.ctx, WebPrompt{Tool: "web_fetch", Domain: "go.dev", URL: "https://go.dev/doc", CanPersistDomain: true})
+	}, `"asks":"Allow network access to go.dev?"`, "Yes, allow once|Yes, and don't ask again for go.dev in this project|No, and tell kode what to do differently", OutsideAnswer{}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceYes}},
+	"trust": {func(r *fullscreenRig) (any, error) {
+		return r.p.ApproveProjectHooks(r.ctx, ProjectHooksPrompt{WorktreeRoot: "/w", Hooks: []string{"post_edit: make fmt"}})
+	}, `"from":"Project hooks · /w"`, "Yes|No", OutsideAnswer{Option: 1}, false},
+}
+
+func TestAnotherScreenShowsAndAnswersEveryApproval(t *testing.T) {
+	t.Parallel()
+	for name, tc := range everyApproval {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 100, 24), &waits{answers: make(chan OutsideAnswer, 1)}
+			r.ed.onWait = w.onWait
+			var got any
+			var err error
+			done := make(chan struct{})
+			go func() { defer close(done); got, err = tc.open(r) }()
+			w.told(t)
+			raw, _ := json.Marshal(w.page)
+			if !strings.Contains(string(raw), tc.shows) {
+				t.Errorf("shows %s\nwant %s", raw, tc.shows)
+			}
+			var labels []string
+			for i, o := range w.page.Options {
+				labels = append(labels, o.Label)
+				if o.Yes == (i == len(w.page.Options)-1) {
+					t.Errorf("answer %d: %+v", i, o)
+				}
+			}
+			if all := strings.Join(labels, "|"); all != tc.labels || len(w.page.Digest) != 64 {
+				t.Errorf("answers %q, want %q; digest %q", all, tc.labels, w.page.Digest)
+			}
+			w.answers <- tc.answer
+			waitDone(t, done)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %+v, %v, want %+v", got, err, tc.want)
+			}
+			r.waitScreen(t, "the end of the dialog", func(rows []string) bool { return !shows("❯")(rows) && !shows("1.")(rows) })
+		})
+	}
+}
+
+// told waits until the session has said what it waits for.
+func (w *waits) told(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		w.mu.Lock()
+		n := len(w.seen)
+		w.mu.Unlock()
+		if n > 0 {
+			return
+		}
+	}
+	t.Fatal("nobody was told of the question")
+}
+
+func waitDone(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question is still open")
+	}
+}
+
+// A plan is approved for what was read, and never into bypass.
+func TestAnotherScreenDecidesAboutAPlan(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer OutsideAnswer
+		change string
+		want   ArtifactDecision
+	}{
+		"approved":            {answer: OutsideAnswer{Option: 2}, want: ArtifactDecision{Action: ArtifactApprove, Mode: "default"}},
+		"into bypass":         {answer: OutsideAnswer{Option: 3}, want: ArtifactDecision{Action: ArtifactReject}},
+		"refused with a word": {answer: OutsideAnswer{Option: 4, Note: "smaller"}, want: ArtifactDecision{Action: ArtifactReject, Reason: "smaller"}},
+		"changed since":       {change: "# Another plan", want: ArtifactDecision{Action: ArtifactReject, Reason: "The plan changed while I was reading it. Submit it again."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 100, 24), &waits{answers: make(chan OutsideAnswer, 1)}
+			r.ed.onWait, r.p.mode = w.onWait, func() string { return bypassMode }
+			src := newFakeArtifact("plan", samplePlan)
+			done := startView(t, r.p, r.ctx, src, true)
+			w.told(t)
+			if n := len(w.page.Options); n != 4 || len(w.page.Body) == 0 || strings.Contains(w.page.Options[2].Label, "bypass") {
+				t.Fatalf("the plan: %+v", w.page)
+			}
+			tc.answer.Digest = w.page.Digest
+			if tc.change != "" {
+				src.mu.Lock()
+				src.revs = append(src.revs, tc.change)
+				src.info.Revision++
+				src.mu.Unlock()
+			}
+			w.answers <- tc.answer
+			if res := waitView(t, done); res.err != nil || res.dec != tc.want {
+				t.Errorf("decided %+v, want %+v", res, tc.want)
+			}
+		})
+	}
+}
+
+// What is too large to be shown can only be refused where it is not seen.
+func TestAQuestionTooLargeForAnotherScreen(t *testing.T) {
+	t.Parallel()
+	d := &approvalDialog{title: "Edit file · a", question: "Do you want to make this edit to a?", options: []dialogOption{{label: "Yes", choice: ChoiceYes}, refuseOption},
+		blocks: func() []PageBlock {
+			return diffBlocks(FileDiff{Path: "a", NewContent: strings.Repeat("<line>\n", 40000)})
+		}}
+	q := d.forPage()
+	raw, err := json.Marshal(q)
+	if err != nil || len(raw) > 2000 || len(q.Options) != 1 || q.Options[0].Yes || !strings.Contains(q.Notes[0], "too long") {
+		t.Errorf("%d bytes: %+v, %v", len(raw), q.Options, err)
+	}
+	if a := d.outsideAnswer(q, OutsideAnswer{}); a.choice != ChoiceNo {
+		t.Errorf("its only answer is %+v", a)
+	}
+}
+
+// Who interrupts in the terminal has not said yes, whatever arrives meanwhile.
+func TestAnInterruptInTheTerminalStands(t *testing.T) {
+	t.Parallel()
+	r, w := newFullscreenRig(t, 80, 20), &waits{answers: make(chan OutsideAnswer, 1)}
+	r.ed.onWait = w.onWait
+	outside, err := r.ed.askOutside(r.ctx, Wait{}, func(ctx context.Context) error {
+		w.answers <- OutsideAnswer{}
+		<-ctx.Done()
+		return ErrInputInterrupted
+	})
+	if outside != nil || !errors.Is(err, ErrInputInterrupted) {
+		t.Errorf("answered %+v, %v", outside, err)
+	}
+}

@@ -263,7 +263,7 @@ type PrompterOptions struct {
 	// OnWait is told what the agent cannot go on without, for a caller that shows
 	// it somewhere else too, until done runs. A value of answers answers
 	// questions in place of the dialog; an approval has to be given in it.
-	OnWait func(w Wait) (answers <-chan AskResult, done func())
+	OnWait func(w Wait) (answers <-chan OutsideAnswer, done func())
 }
 
 // Prompter serializes permission dialogs across concurrent agents onto a single
@@ -444,10 +444,12 @@ func indented(rows func(width int) []string) func(width int) []string {
 	}
 }
 
+const becausePrefix = "Asking because: "
+
 // askingBecause is the dim line that gives the policy's reason for asking.
 func askingBecause(reason string, left ...ApprovalResult) (notes []string) {
 	if reason = strings.TrimSpace(reason); reason != "" {
-		notes = append(notes, "Asking because: "+reason)
+		notes = append(notes, becausePrefix+reason)
 	}
 	for _, l := range left {
 		if l.Feedback != "" { // of a judge that did not decide
@@ -513,6 +515,7 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 			}
 			return rows
 		}),
+		blocks:   req.pageBody,
 		question: question,
 		options:  append(options, refuseOption),
 	})
@@ -554,10 +557,13 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		body: indented(func(w int) []string {
 			return commandRows(req.Command, w, p.styles)
 		}),
+		blocks:   func() []PageBlock { return commandBlocks(req.Command) },
 		maxBody:  maxCommandRows,
 		whole:    req.Unheld,
 		notes:    askingBecause(req.Reason, left),
 		question: "Do you want to proceed?",
+		asks:     req.asks(),
+		from:     strings.TrimSuffix(dialogTitle(req.AgentName, ""), " · "),
 		options:  append(options, refuseOption),
 	})
 	if res.Choice == ChoicePersist && p.onShellGrant != nil && req.Into == "" { // who typed keeps that grant

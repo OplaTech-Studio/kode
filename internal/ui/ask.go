@@ -19,16 +19,16 @@ const (
 
 // AskOption is one selectable choice inside an AskQuestion.
 type AskOption struct {
-	Label       string
-	Description string
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
 }
 
 // AskQuestion represents one question tab inside an interactive AskPrompt.
 type AskQuestion struct {
-	Header      string
-	Question    string
-	Options     []AskOption
-	MultiSelect bool
+	Header      string      `json:"header,omitempty"`
+	Question    string      `json:"question"`
+	Options     []AskOption `json:"options,omitempty"`
+	MultiSelect bool        `json:"multi,omitempty"`
 }
 
 // AskPrompt configures an interactive multi-tab question dialog (Claude Code style).
@@ -38,10 +38,10 @@ type AskPrompt struct {
 
 // AskAnswer captures the user's selected option(s) or custom typed text for one question.
 type AskAnswer struct {
-	Header   string
-	Question string
-	Selected []string
-	Custom   string
+	Header   string   `json:"header,omitempty"`
+	Question string   `json:"question"`
+	Selected []string `json:"selected,omitempty"`
+	Custom   string   `json:"custom,omitempty"`
 }
 
 // Text is the answer in one line: what is ticked, and what the user wrote.

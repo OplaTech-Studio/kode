@@ -1,7 +1,8 @@
 // One conversation: what is in it, and the field below it.
 import { $, axolotl, calm, el, icon, sheet } from './ui.js'
 import { ask } from './api.js'
-import { block } from './blocks.js'
+import { block, diff } from './blocks.js'
+import { answeredElsewhere, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 
 const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
@@ -31,6 +32,10 @@ export function take(event, place) {
     t.dirty = Math.min(t.dirty, s.i)
   }
   if (event.status) t.status = event.status
+  if (event.asks) {
+    if (t === open && t.asks && t.asks.id !== event.asks.id && $('.ask')) answeredElsewhere()
+    t.asks = event.asks.id ? event.asks : null
+  }
   if (place) t.place = place
   t.mine = t.mine.filter(m => !t.entries.some((e, i) => i >= m.at && e.kind === 'me' && e.text === m.text))
   if (t === open && !event.more) draw()
@@ -56,7 +61,7 @@ function summary(steps) {
   const by = new Map()
   for (const s of steps) {
     const what = counted[s.what] ? s.what : ''
-    by.set(what, (by.get(what) || []).concat(s.how))
+    by.set(what, (by.get(what) || []).concat((s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, ''))) // without what an edit counts
   }
   const files = new Set(['Read', 'Edited', 'Wrote']) // one that is read twice is one file
   const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
@@ -138,6 +143,7 @@ function draw(first) {
   })
   kids.slice(all.length).forEach(k => k.remove())
   t.dirty = t.entries.length
+  dock()
   $('#earlier')?.remove()
   if (earlier) talk.prepend(el('button', { class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
   tail(t)
@@ -170,11 +176,11 @@ function tail(t) {
   }
   const waiting = [...new Set([...(row?.waiting || []), ...t.mine.map(m => m.text)])]
   const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.length && !t.status.inTurn
-  const key = JSON.stringify([waiting, works, t.status.state])
+  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting])
   if (e.key === key) return
   e.key = key
   e.replaceChildren(...waiting.flatMap(text => [el('div', { class: 'me', text }), el('p', { class: 'foot wait', text: t.status.inTurn ? 'Read after this step' : 'Sent' })]),
-    ...works ? [el('p', { class: 'busy' }, axolotl(), el('span', {}, t.status.state === 'queued' ? 'Waits for its turn' : 'Working', el('span', { class: 'num', id: 'clock' })))] : [])
+    ...t.status.waiting === 'limit' ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works ? [el('p', { class: 'busy' }, axolotl(), el('span', {}, t.status.state === 'queued' ? 'Waits for its turn' : 'Working', el('span', { class: 'num', id: 'clock' })))] : [])
   tick()
 }
 
@@ -201,7 +207,6 @@ export function show(id) {
   open.dirty = 0
   $('#dock').replaceChildren()
   draw(true)
-  dock()
 }
 
 // told is called with the row of the open conversation each time that the list has changed.
@@ -240,9 +245,30 @@ function face() {
   go.setAttribute('aria-label', name)
 }
 
+// dock is what stands below the conversation: what kode asks, why nothing can be sent, or the
+// field for a message.
 function dock() {
-  const field = $('#text')
-  if (row?.only) return $('#dock').replaceChildren(el('p', { class: 'only sub', text: row.only }), jump())
+  const field = $('#text'), q = open.asks
+  // A session that an older kode runs does not say what it asks.
+  const asks = q === undefined && open.status.state === 'needs_input' && open.status.waiting !== 'limit'
+  if (q) {
+    if ($('.ask')?.id === 'ask-' + q.id) return
+    const t = open, view = question(open.id, q, why => {
+      if (t.asks === q) t.asks = null
+      if (why) answeredElsewhere(why)
+      if (t === open) { dock(); tail(t) }
+    })
+    view.id = 'ask-' + q.id
+    keep()
+    $('#dock').replaceChildren(jump(), view)
+    view.arrived()
+    return
+  }
+  const only = row?.only || asks && 'It waits for an answer in the terminal.'
+  if (only) {
+    if ($('.only')?.textContent !== only) $('#dock').replaceChildren(el('p', { class: 'only sub', text: only }), jump())
+    return
+  }
   const mode = open.mode || row?.mode || open.status.mode || 'default'
   if (field) {
     if (document.activeElement !== $('#mode') && modes.some(([m]) => m === mode)) $('#mode').value = mode
@@ -377,8 +403,16 @@ export function openMore() {
     } }))
     name.select()
   }
+  const changes = async () => {
+    try {
+      const { summary, files } = await ask('changes?session=' + encodeURIComponent(id))
+      sheet('What changed', el('p', { class: 'sub', text: summary }), files.map(f => el('details', { class: 'file-change', open: files.length < 4 }, el('summary', {}, icon('next'), el('span', { class: 'cut', text: f.says })), f.diff && diff(f.diff))))
+    } catch (problem) {
+      bad.textContent = problem.message
+    }
+  }
   const saved = id.startsWith('saved-')
-  const d = sheet(title, el('div', { class: 'items' }, el('button', { text: 'Rename', onclick: rename }),
+  const d = sheet(title, el('div', { class: 'items' }, el('button', { text: 'Rename', onclick: rename }), el('button', { text: 'Show what changed', onclick: changes }),
     !saved && el('button', { text: 'Compact the conversation', onclick: does('send', { key: newKey(), text: '/compact' }) }),
     !saved && el('button', { class: 'danger', text: 'End this session', onclick: does('end') })), bad)
 }

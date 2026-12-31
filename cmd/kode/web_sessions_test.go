@@ -104,6 +104,14 @@ func TestTheWebStartsAndFollowsASession(t *testing.T) {
 	s.wait("third answer", func(all []fleet.Entry, now sessionStatus) bool {
 		return answered("and a third")(all, now) && len(all) == 6 && now.Mode == "acceptEdits"
 	})
+	for text, name := range map[string]string{"/model": "model", " /rewind 2": "rewind", "/compact the poems": "", "/my-skill": "", "/etc/hosts": "", "say /model": ""} {
+		if got := terminalCommand(text); got != name {
+			t.Errorf("%q is the command %q, want %q", text, got, name)
+		}
+	}
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/model"}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a menu that nobody sees: %v", err)
+	}
 	if err := w.Rename(t.Context(), id, "poems"); err != nil || r.webRow(w, id).Title != "poems" {
 		t.Errorf("renamed: %v, %+v", err, r.webRow(w, id))
 	}
