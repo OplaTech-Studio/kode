@@ -219,9 +219,9 @@ func TestExternalKodeHomeReadRefusedWithoutPrompt(t *testing.T) {
 }
 
 func TestExternalReadFileOnlyGrantsNoDirectory(t *testing.T) {
-	t.Parallel()
-	env := setupTestSuiteEnv(t, "default")
 	outside := t.TempDir()
+	t.Setenv("HOME", filepath.Dir(outside)) // the tests may themselves run below a hidden directory
+	env := setupTestSuiteEnv(t, "default")
 	for _, name := range []string{"a.txt", "b.txt", ".env"} {
 		if err := os.WriteFile(filepath.Join(outside, name), []byte("content of "+name+"\n"), 0o600); err != nil {
 			t.Fatal(err)

@@ -258,10 +258,10 @@ func TestRegistrySortsSpecsAndTruncatesLargeOutputToTmp(t *testing.T) {
 }
 
 func TestOSRootSandboxBlocksTraversalSymlinksAndKodeHome(t *testing.T) {
-	t.Parallel()
+	outsideDir := t.TempDir()
+	t.Setenv("HOME", filepath.Dir(outsideDir)) // the tests may themselves run below a hidden directory
 	env := setupTestSuiteEnv(t, "acceptEdits")
 
-	outsideDir := t.TempDir()
 	outsideSecret := filepath.Join(outsideDir, "outside.txt")
 	if err := os.WriteFile(outsideSecret, []byte("outside-secret\n"), 0o600); err != nil {
 		t.Fatalf("write outside: %v", err)

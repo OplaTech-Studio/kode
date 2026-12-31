@@ -73,7 +73,7 @@ func holds(outer, inner string) bool {
 // at their start: a repository, an app, a directory of commands, or files that a hidden link
 // in the home leads to, such as ~/.zshrc.
 func (s *sharedFSState) runsByItself(dir string) bool {
-	if strings.Contains(dir, "/.") || strings.Contains(strings.ToLower(dir)+"/", ".app/") {
+	if agent.HiddenFrom(s.ws.UserHomeDir, dir) || strings.Contains(strings.ToLower(dir)+"/", ".app/") {
 		return true
 	}
 	has := func(name string) bool { _, err := os.Lstat(name); return err == nil }

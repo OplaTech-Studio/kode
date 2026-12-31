@@ -267,7 +267,7 @@ func (c *pathChecker) grantableReadDir(p string) (string, bool) {
 			return "", false
 		}
 	}
-	if hasHiddenSegment(unp) || c.touchesSecrets(canon) {
+	if HiddenFrom(c.home, canon) || c.touchesSecrets(canon) {
 		return "", false
 	}
 	return canon, true
@@ -289,6 +289,18 @@ func (c *pathChecker) touchesSecrets(dir string) bool {
 		secret := filepath.Join(c.home, filepath.FromSlash(rel))
 		return within(secret, dir) || within(dir, secret)
 	})
+}
+
+// HiddenFrom reports whether dir, a real path, lies in a directory whose name begins with a
+// dot. For one in the home of the user only what is below the home counts: where the home
+// itself lies, as in a sandbox, hides nothing in it from the user.
+func HiddenFrom(home, dir string) bool {
+	if canon, err := filepath.EvalSymlinks(home); err == nil {
+		if rel, ok := pathguard.LexicalRel(canon, dir); ok {
+			dir = rel
+		}
+	}
+	return hasHiddenSegment(dir)
 }
 
 func hasHiddenSubpath(root, abs string) bool {

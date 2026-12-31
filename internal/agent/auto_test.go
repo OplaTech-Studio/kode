@@ -247,3 +247,30 @@ func TestAutoModeAllowReadDirSharesSessionGrantAndBlocksSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestHiddenIsWhatLiesBelowTheHome(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, link := filepath.Join(base, ".box", "home"), filepath.Join(base, "link")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{home, link} {
+		for dir, want := range map[string]bool{
+			home + "/notes": false, home + "/.ssh": true, home + "/notes/.cache/x": true, home: false, base + "/.box/other": true, base + "/.box/home2": true, "/srv/a": false, "/srv/.a/b": true,
+		} {
+			if got := agent.HiddenFrom(h, dir); got != want {
+				t.Errorf("from %s, %s is hidden: %v", h, dir, got)
+			}
+		}
+	}
+	if !agent.HiddenFrom("", "/srv/.a") || agent.HiddenFrom("", "/srv/a") {
+		t.Error("without a home all of the path counts")
+	}
+}
