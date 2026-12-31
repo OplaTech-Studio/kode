@@ -578,18 +578,18 @@ func TestCommandAnswerThatIsLongIsShownFromItsStart(t *testing.T) {
 		return frame(s, buf)
 	}
 	writeLines(s, 1, 20)
-	if got := answer("/cost", "one\ntwo"); got[8] != "    two" {
+	if got := answer("/cost", "one\ntwo"); got[8] != "     two" {
 		t.Errorf("a short answer: %q", got)
 	}
 	rows := make([]string, 10)
 	for i := range rows {
 		rows[i] = "row " + itoa(i+1)
 	}
-	if got := answer("/help", strings.Join(rows, "\n")); got[0] != " > /help" || got[1] != "  └ row 01" {
+	if got := answer("/help", strings.Join(rows, "\n")); got[0] != " > /help" || got[1] != "  ⎿  row 01" {
 		t.Errorf("a long answer: %q", got)
 	}
 	s.jumpToBottom()
-	if got := frame(s, buf); got[8] != "    row 10" {
+	if got := frame(s, buf); got[8] != "     row 10" {
 		t.Errorf("after ctrl+end: %q", got)
 	}
 }

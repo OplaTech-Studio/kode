@@ -58,7 +58,9 @@ type CallOutput struct {
 	Rules string
 	// Printed is the end of what a command printed, for the user. Content has it
 	// for the model, with notes of kode around it.
-	Printed      string
+	Printed string
+	// Changes are the files that the call changed, for the user.
+	Changes      []ui.FileDiff
 	Images       []llm.Image
 	Summary      string
 	IsError      bool

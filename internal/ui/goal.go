@@ -95,7 +95,7 @@ func pinnedGoalRows(g *GoalState, styles Styles, cols int, now time.Time) []stri
 	pad := strings.Repeat(" ", max(0, width-uniseg.StringWidth(mark)-uniseg.StringWidth(goal)-uniseg.StringWidth(far)))
 	return []string{
 		"  " + styles.Accent(mark) + styles.Bold(goal) + pad + styles.Dim(far),
-		"  " + styles.Dim(ellipsize("└ "+TermSafe(oneLine(g.Now)), width)),
+		"  " + styles.Dim(ellipsize("⎿  "+TermSafe(oneLine(g.Now)), width)),
 	}
 }
 

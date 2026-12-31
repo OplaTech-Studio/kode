@@ -195,19 +195,19 @@ func TestArtifactsListAtATerminalPreviewsAndEdits(t *testing.T) {
 		note, err = u.command(ctx, "")
 	}()
 
-	feed.see(t, "› notes.md  [open]")
+	feed.see(t, "❯ notes.md  [open]")
 	feed.press(t, "p")
 	feed.see(t, "alpha\r\n    beta")
 	// Down to the Media group: its preview names the items behind enter.
 	feed.press(t, "\x1b[B")
 	feed.see(t, "enter shows the media items")
 	feed.press(t, "\r")
-	feed.see(t, "› Media · 1 item (enter to collapse)")
+	feed.see(t, "❯ Media · 1 item (enter to collapse)")
 	feed.press(t, "\x1b[B")
 	feed.see(t, "shot.png · media ·")
 	// Back up to the document and open it in the editor.
 	feed.press(t, "\x1b[A\x1b[A")
-	feed.see(t, "› notes.md")
+	feed.see(t, "❯ notes.md")
 	feed.press(t, "\x07")
 	feed.see(t, "saved your edit as revision 2 of notes.md")
 	feed.press(t, "\x04")
@@ -275,13 +275,13 @@ func TestArtifactsListApprovesAndRejectsPlansAtATerminal(t *testing.T) {
 
 	// → picks approve, then the plan-mode dialog, which starts on the first
 	// choice while the session is in plan mode. Esc cancels it.
-	feed.see(t, "› newer.md  [open]  approve  reject")
+	feed.see(t, "❯ newer.md  [open]  approve  reject")
 	feed.press(t, "\x1b[C")
 	feed.see(t, "[approve]")
 	feed.press(t, "\r")
 	feed.see(t, "Approve plan · newer.md")
 	feed.press(t, "\x1b")
-	feed.see(t, "› newer.md  [open]  approve  reject")
+	feed.see(t, "❯ newer.md  [open]  approve  reject")
 	if mode := inst.Authorizer.Mode(); mode != agent.ModePlan {
 		t.Fatalf("cancelled approval left the mode at %s", mode)
 	}
@@ -291,19 +291,19 @@ func TestArtifactsListApprovesAndRejectsPlansAtATerminal(t *testing.T) {
 	feed.press(t, "\r")
 	feed.see(t, "Yes, auto-accept edits")
 	feed.press(t, "\r")
-	feed.see(t, "› newer.md")
+	feed.see(t, "❯ newer.md")
 	feed.see(t, "approved · just now")
 
 	// Down to the older plan, whose rejection names its reason. Esc at the
 	// reason leaves the plan as it was.
 	feed.press(t, "\x1b[B")
-	feed.see(t, "› older.md")
+	feed.see(t, "❯ older.md")
 	feed.press(t, "\x1b[C\x1b[C")
 	feed.see(t, "[reject]")
 	feed.press(t, "\r")
 	feed.see(t, "Why reject older.md? (sent to kode)")
 	feed.press(t, "\x1b")
-	feed.see(t, "› older.md  [open]  approve  reject")
+	feed.see(t, "❯ older.md  [open]  approve  reject")
 	if got, _ := u.store.Get(older.ID); got.Status == artifact.StatusRejected {
 		t.Fatal("a cancelled rejection was saved")
 	}
@@ -358,14 +358,14 @@ func TestArtifactsListOpensAnArtifactFromTheRow(t *testing.T) {
 		defer close(done)
 		note, err2 = u.command(ctx, "")
 	}()
-	feed.see(t, "› notes.md  [open]")
+	feed.see(t, "❯ notes.md  [open]")
 	feed.press(t, "\r")
 	feed.see(t, "Artifact · notes.md · doc · revision 1 · draft")
 	// A document's dialog offers a comment and then Done.
 	feed.see(t, "1. Add a comment (by line number)")
 	feed.press(t, "\x1b[B")
 	feed.press(t, "\r")
-	feed.see(t, "› notes.md  [open]")
+	feed.see(t, "❯ notes.md  [open]")
 	feed.press(t, "\x04")
 	<-done
 	if err2 != nil {
@@ -785,7 +785,7 @@ func TestArtifactsListLeavesOnCtrlCAndOnEscape(t *testing.T) {
 				defer close(done)
 				note, err2 = u.command(ctx, "")
 			}()
-			feed.see(t, "› notes.md  [open]")
+			feed.see(t, "❯ notes.md  [open]")
 			feed.press(t, tc.key)
 			<-done
 			if err2 != nil || note != "" {
@@ -804,7 +804,7 @@ func TestArtifactsListLeavesOnCtrlCAndOnEscape(t *testing.T) {
 		defer close(done)
 		_, err3 = u.command(cancelled, "")
 	}()
-	feed.see(t, "› notes.md  [open]")
+	feed.see(t, "❯ notes.md  [open]")
 	cancel()
 	// A list that has already left reads no key: nobody may wait for that.
 	go func() { _, _ = io.WriteString(feed.in, "\x1b[B") }()
@@ -842,7 +842,7 @@ func TestArtifactsListReportsArtifactsItCannotRead(t *testing.T) {
 		_, err := u.command(ctx, "")
 		done <- err
 	}()
-	feed.see(t, "› plan.md")
+	feed.see(t, "❯ plan.md")
 	if err := os.Remove(filepath.Join(u.store.Dir(), doc.ID, "revisions", "1.md")); err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +858,7 @@ func TestArtifactsListReportsArtifactsItCannotRead(t *testing.T) {
 		_, err := u.command(ctx, "")
 		done <- err
 	}()
-	feed.see(t, "› plan.md")
+	feed.see(t, "❯ plan.md")
 	if err := os.Remove(filepath.Join(u.store.Dir(), plan.ID, "meta.json")); err != nil {
 		t.Fatal(err)
 	}

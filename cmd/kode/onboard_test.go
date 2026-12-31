@@ -509,6 +509,10 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 			t.Errorf("conversation after fullscreen misses %q:\n%s", want, transcript)
 		}
 	}
+	// The banner stands over the setup, once.
+	if at := strings.Index(flat, "·cwd:"); at < 0 || at > strings.Index(flat, "kodesetup") || strings.Count(flat, "·cwd:") != 1 {
+		t.Errorf("not one banner, over the setup:\n%s", transcript)
+	}
 }
 
 func TestSlashProviderAddsAProviderTheSessionUsesAtOnce(t *testing.T) {

@@ -272,7 +272,7 @@ func TestEditorFileMentionMenuFullscreenMode(t *testing.T) {
 	}()
 
 	rig.typeKeys(t, "explain @int/ui/ed")
-	rig.waitScreen(t, "@ menu showing internal/ui/editor.go", shows("› internal/ui/editor.go"))
+	rig.waitScreen(t, "@ menu showing internal/ui/editor.go", shows("❯ internal/ui/editor.go"))
 
 	rig.typeKeys(t, "\t")
 	rig.waitScreen(t, "completed @internal/ui/editor.go", shows("> explain @internal/ui/editor.go"))

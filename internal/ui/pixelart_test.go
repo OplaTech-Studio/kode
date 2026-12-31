@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,6 @@ func TestEmbeddedAxolotlRendersAsHalfBlocks(t *testing.T) {
 	t.Parallel()
 
 	lines := AxolotlWelcome(NewStyles(false))
-	// 20 px tall, but the last 4 pixel rows are empty and are trimmed.
 	if len(lines) != 8 {
 		t.Fatalf("welcome renders %d terminal rows, want 8", len(lines))
 	}
@@ -25,12 +25,36 @@ func TestEmbeddedAxolotlRendersAsHalfBlocks(t *testing.T) {
 		if strings.Trim(visible, " ▀▄") != "" {
 			t.Errorf("row %d has text besides half blocks and spaces: %q", i, visible)
 		}
-		if w := uniseg.StringWidth(visible); w != 36 {
-			t.Errorf("row %d is %d columns wide, want 36", i, w)
+		if w := uniseg.StringWidth(visible); w != 32 {
+			t.Errorf("row %d is %d columns wide, want 32", i, w)
 		}
 	}
-	if AxolotlWelcome(NewStyles(true)) != nil {
-		t.Error("NO_COLOR must not get a color sprite")
+	shape := AxolotlWelcome(NewStyles(true))
+	for i, row := range shape {
+		if uniseg.StringWidth(row) != 32 || strings.Contains(row, "\x1b") {
+			t.Errorf("NO_COLOR: row %d = %q, want 32 columns without colors", i, row)
+		}
+	}
+	if len(shape) != 8 || !strings.Contains(shape[3], "█▀") {
+		t.Errorf("NO_COLOR: %q, want the same animal with open eyes", shape)
+	}
+}
+
+// The mascot looks straight ahead: only the light in its eyes is on one side.
+func TestTheMascotIsEven(t *testing.T) {
+	t.Parallel()
+	pack, err := axolotlPack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rows := range pack.welcome {
+		for y, row := range rows {
+			other := []byte(row)
+			slices.Reverse(other)
+			if plain := strings.NewReplacer("W", "E"); plain.Replace(row) != plain.Replace(string(other)) {
+				t.Errorf("%s: row %d is not the same on both sides: %s", name, y, row)
+			}
+		}
 	}
 }
 
@@ -61,7 +85,7 @@ func TestBannerDrawsAWelcomeBoxAroundTheSpriteAndSessionInfo(t *testing.T) {
 	var out bytes.Buffer
 	art := []string{"\x1b[38;2;1;2;3m▀▀\x1b[0m", "\x1b[38;2;1;2;3m▄ \x1b[0m"}
 	NewRenderer(&out, NewStyles(false)).Banner(BannerInfo{
-		Version: "v0.1.0", CWD: "/r" + strings.Repeat("x", 200),
+		Version: "v0.1.0", Model: "some-model · high", CWD: "/r" + strings.Repeat("x", 200),
 		Art: art, ArtWidth: 2, Width: 80,
 	})
 	if !strings.Contains(out.String(), "\x1b[38;2;1;2;3m") {
@@ -76,7 +100,7 @@ func TestBannerDrawsAWelcomeBoxAroundTheSpriteAndSessionInfo(t *testing.T) {
 		t.Errorf("box is %d columns wide in an 80-column terminal", width)
 	}
 	text := strings.Join(lines, "\n")
-	for _, want := range []string{"kode v0.1.0", "axolotl loaf edition", "cwd: …", "/help for commands · ? for shortcuts"} {
+	for _, want := range []string{"kode v0.1.0", "some-model · high", "cwd: …", "/help for commands"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("banner lacks %q:\n%s", want, text)
 		}

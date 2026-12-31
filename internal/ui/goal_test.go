@@ -30,7 +30,7 @@ func TestTheGoalIsPinnedAboveTheBox(t *testing.T) {
 	got := r.waitScreen(t, "the goal", shows("turn 2 of 20 · 1m 12s · $0.0073"))
 	text := strings.Join(got, "\n")
 	todo, goal, box := strings.Index(text, "Todos (0/1)"), strings.Index(text, "◎ goal every flag is in the | docs"), strings.LastIndex(text, "\n>")
-	if todo < 0 || goal < todo || box < goal || !strings.Contains(text, "└ the model goes on") {
+	if todo < 0 || goal < todo || box < goal || !strings.Contains(text, "⎿  the model goes on") {
 		t.Errorf("not the todos, the goal and the box in this order:\n%s", text)
 	}
 	r.scr.mu.Lock()

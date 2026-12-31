@@ -710,8 +710,8 @@ func TestBannerIntroOnlyForTheColorSpriteOnAScreen(t *testing.T) {
 		t.Error("banner on a plain writer animates")
 	}
 	for name, info := range map[string]BannerInfo{
-		"custom text mascot": {Version: "v", CWD: "/", Mascot: "o_o", Width: 80, Intro: true},
-		"intro not asked":    welcomeBanner(80, false),
+		"no mascot":       {Version: "v", CWD: "/", Width: 80, Intro: true},
+		"intro not asked": welcomeBanner(80, false),
 	} {
 		s, _, _ := introScreen(t, 80, 24)
 		NewRenderer(s, styles).Banner(info)

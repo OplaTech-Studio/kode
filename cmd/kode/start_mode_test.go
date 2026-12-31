@@ -28,7 +28,7 @@ func TestTheModelStartsTheModeThatTheUserAsksFor(t *testing.T) {
 	send("\x1b[B\r")
 	waitForPlain(t, out, no)
 	send(message + "\r")
-	for deadline := time.Now().Add(15 * time.Second); strings.Count(plainOutput(out.String()), "› Yes") < 2; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); strings.Count(plainOutput(out.String()), "❯ Yes") < 2; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the second message is not asked about")
 		}

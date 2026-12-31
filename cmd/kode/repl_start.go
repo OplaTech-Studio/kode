@@ -26,7 +26,6 @@ type repl struct {
 	opts    cliOptions
 	now     func() time.Time
 	pressed *atomic.Bool // see interruptNote
-	mascot  fileMascot
 
 	stdout   io.Writer
 	out      io.Writer // screen, or stdout without one
@@ -43,6 +42,8 @@ type repl struct {
 	session *agent.Session
 	loop    *agent.Loop
 	active  *activeSession // nil until there is a session
+	// welcomed says that the banner stands over the first setup already.
+	welcomed bool
 	// openElsewhere is the id of a conversation that another terminal has open, too,
 	// until this one goes on in a copy.
 	openElsewhere string
@@ -67,7 +68,6 @@ type repl struct {
 func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles ui.Styles, stdin io.Reader, stdout io.Writer, opts cliOptions, pressed *atomic.Bool) *repl {
 	r := &repl{
 		app: instance, opts: opts, now: opts.Now, pressed: pressed,
-		mascot: fileMascot{path: filepath.Join(instance.Workspace.HomeDir, "mascot.txt")},
 		stdout: stdout, out: stdout, tty: opts.Terminal, styles: styles, renderer: renderer,
 		blocks: &turnBlocks{}, ctxWarn: &contextWarning{}, pending: strings.TrimSpace(opts.InitialPrompt),
 	}
@@ -300,6 +300,10 @@ func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 	return func() { _ = r.editor.SetFullscreen(ctx, false) }
 }
 
+// setupWithBannerRows is the height of a window that has room for the banner over the
+// first question of the setup.
+const setupWithBannerRows = 30
+
 // setUpFirst runs the first-run onboarding, as Claude Code does, when
 // ~/.kode/config.yaml does not exist and no API key (or local endpoint) is
 // configured yet. It comes once fullscreen is on, so the wizard and its result
@@ -308,6 +312,11 @@ func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 func (r *repl) setUpFirst(ctx context.Context) (ok bool, err error) {
 	if !r.tty.IsTerminal() || !config.NeedsOnboarding(r.app.Workspace.HomeDir, r.app.Config) {
 		return true, nil
+	}
+	if r.termHeight() >= setupWithBannerRows {
+		r.welcome("")
+		r.welcomed = true
+		r.renderer.BlankLine()
 	}
 	summary, notes, completed, err := r.app.runInteractiveOnboarding(ctx, r.prompter, r.opts)
 	if err != nil {
@@ -322,23 +331,32 @@ func (r *repl) setUpFirst(ctx context.Context) (ok bool, err error) {
 	return true, nil
 }
 
-// greet prints the banner and what the user should know about the settings.
-func (r *repl) greet() {
+// welcome prints the banner, with the model that answers when there is one already.
+func (r *repl) welcome(model string) {
 	ws := r.app.Workspace
 	banner := ui.BannerInfo{
-		Version: currentVersion().Version,
+		Version: currentVersion().short(),
+		Model:   model,
 		CWD:     ws.CWD,
 		HomeDir: ws.UserHomeDir,
 	}
 	if isTerminalWriter(r.stdout) {
-		pick := pickStartupMascot(r.mascot, r.styles)
-		banner.Mascot, banner.Art, banner.ArtWidth = pick.Mascot, pick.Art, pick.ArtWidth
+		banner.Art, banner.ArtWidth = ui.AxolotlWelcome(r.styles), ui.AxolotlWidth()
 		banner.Width, banner.Height = r.termWidth(), r.termHeight()
-		// The color sprite greets for about a second; the prompt takes keys
-		// meanwhile.
-		banner.Intro = pick.Art != nil
+		// The sprite greets for about a second; the prompt takes keys meanwhile.
+		banner.Intro = true
 	}
 	r.renderer.Banner(banner)
+}
+
+// greet prints the banner, unless the setup stands under it, and what the user should
+// know about the settings.
+func (r *repl) greet() {
+	if !r.welcomed {
+		r.welcome(r.app.modelDetail())
+	}
+	r.welcomed = false
+	ws := r.app.Workspace
 	// Settings the project config asked for but was not allowed to change.
 	for _, n := range r.app.Config.Notices {
 		r.renderer.Warn(n)
@@ -475,7 +493,6 @@ func (r *repl) newRouter() *slash.Router {
 		Compactor:     sessionCompactorAdapter{app: instance, session: r.session, router: instance.LLMRouter, active: r.active},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
-		Mascot:        r.mascot,
 		Permissions:   authorizerSlashAdapter{auth: instance.Authorizer},
 		RemoteTrust:   appRemoteTrust{app: instance},
 		GitStatus:     instance.gitStatus,

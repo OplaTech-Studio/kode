@@ -106,7 +106,7 @@ func TestArtifactViewCodeBlockIsOneUnitWhenItWrapsAndItsSelectionIsDroppedOnResi
 	if s, e := v.selectedLines(); s != 7 || e != 7 {
 		t.Fatalf("after resize the selection is %d-%d, want just line 7", s, e)
 	}
-	if plain := rendered(v); !strings.Contains(plain, "› ") || strings.Contains(plain, "▌") {
+	if plain := rendered(v); !strings.Contains(plain, "❯ ") || strings.Contains(plain, "▌") {
 		t.Fatalf("the dropped range is still drawn as selected:\n%s", plain)
 	}
 }
@@ -340,7 +340,7 @@ func TestArtifactViewThreadShowsStatesAndHandlesNavigationAndErrors(t *testing.T
 		"[3-5] user · sent · spans lines",
 		"[3] user · resolved · resolved one",
 		"[3] agent · open · open one",
-		"› [3-5] user · sent · spans lines",
+		"❯ [3-5] user · sent · spans lines",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("thread lacks %q:\n%s", want, plain)
@@ -348,11 +348,11 @@ func TestArtifactViewThreadShowsStatesAndHandlesNavigationAndErrors(t *testing.T
 	}
 	// down, down, down wraps around; up steps back; tab moves down.
 	_, _ = keys(v, key(keyDown))
-	if !strings.Contains(rendered(v), "› [3] user · resolved · resolved one") {
+	if !strings.Contains(rendered(v), "❯ [3] user · resolved · resolved one") {
 		t.Fatalf("down did not pick the second comment:\n%s", rendered(v))
 	}
 	_, _ = keys(v, key(keyDown))
-	if !strings.Contains(rendered(v), "› [3] agent · open · open one") {
+	if !strings.Contains(rendered(v), "❯ [3] agent · open · open one") {
 		t.Fatalf("second down did not pick the third comment:\n%s", rendered(v))
 	}
 	_, _ = keys(v, key(keyDown))

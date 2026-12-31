@@ -142,15 +142,15 @@ func TestApproveDialogsOfChangesToFiles(t *testing.T) {
 		req  ui.EditPrompt
 		want []string
 	}{
-		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "-gone", "Do you want to delete a.go?"}},
+		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "1 - gone", "Do you want to delete a.go?"}},
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.png", OldContent: "\x89\x00\x01"}, []string{"Delete file · a.png", "binary file, 3 bytes"}},
 		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\x00\n", NewContent: "g\x00\n", Also: []ui.FileDiff{
 			{Path: "b.go", OldContent: "f()\n", NewContent: "g()\n"}, {Path: "c.dat", OldContent: "\x00", NewContent: "\x00\x00"},
-		}}, []string{"binary file, 3 bytes", "b.go", "-f()", "+g()", "c.dat", "binary file, 1 byte"}},
+		}}, []string{"binary file, 3 bytes", "b.go", "- f()", "+ g()", "c.dat", "binary file, 1 byte"}},
 		{ui.EditPrompt{Operation: "move_file", Path: "d/a.go", OldContent: "same\n", NewPath: "e/b\u202e.go"}, []string{"Move file · d/a.go", `to e/b\u202e.go`, "Do you want to move a.go?"}},
 		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\n", NewContent: "g\n", Also: []ui.FileDiff{
 			{Path: "d/b\x1b[2J.go", OldContent: "same\nf()\n", NewContent: "same\ng()\n"}, {Path: "c.go", OldContent: "x f\n", NewContent: "x g\n"},
-		}}, []string{"Edit files · a.go and 2 more", "-f", "+g", `d/b\x1b[2J.go`, "-f()", "+g()", "c.go", "Do you want to make these edits to 3 files?"}},
+		}}, []string{"Edit files · a.go and 2 more", "- f", "+ g", `d/b\x1b[2J.go`, "- f()", "+ g()", "c.go", "Do you want to make these edits to 3 files?"}},
 	} {
 		p, out := answered("1", 80)
 		if res, err := p.ApproveEdit(context.Background(), tc.req); err != nil || !res.Approved {
@@ -182,7 +182,7 @@ func TestApproveEditDialogOptions(t *testing.T) {
 		if got := optionsIn(out.String()); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("options = %q, want %q", got, want)
 		}
-		for _, s := range []string{"Edit file · retry.go", "Do you want to make this edit to retry.go?", "-a", "+b"} {
+		for _, s := range []string{"Edit file · retry.go", "Do you want to make this edit to retry.go?", "1 - a", "1 + b"} {
 			if !strings.Contains(out.String(), s) {
 				t.Errorf("dialog missing %q:\n%s", s, out.String())
 			}
@@ -403,7 +403,7 @@ func TestApproveShellShowsTheWholeCommand(t *testing.T) {
 func TestApproveEditShowsTheEndOfALongDiff(t *testing.T) {
 	t.Parallel()
 
-	steps := []step{{"+row 300", "1"}}
+	steps := []step{{"+ row 300", "1"}}
 	for range 300 / 18 { // rows on a page
 		steps = slices.Insert(steps, 0, step{"v to view the rest", "v"})
 	}
@@ -412,7 +412,7 @@ func TestApproveEditShowsTheEndOfALongDiff(t *testing.T) {
 	if err != nil || !res.Approved {
 		t.Fatalf("ApproveEdit = (%+v, %v), want approved", res, err)
 	}
-	if !strings.Contains(scr.String(), "of 301 (v to view the start)") {
+	if !strings.Contains(scr.String(), "of 300 (v to view the start)") {
 		t.Errorf("the last page does not say that it is the end")
 	}
 }

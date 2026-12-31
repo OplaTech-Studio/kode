@@ -203,7 +203,7 @@ func (v *agentView) readLine(ctx context.Context, e *Editor) (string, error) {
 		stop()
 	}
 	e.mu.Unlock()
-	return e.ReadLine(reading, "› ")
+	return e.ReadLine(reading, "❯ ")
 }
 
 // follow keeps the rows up to date.

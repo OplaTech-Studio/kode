@@ -74,22 +74,22 @@ func TestCommandResultPrintsALaidOutTableUnchangedAt80Columns(t *testing.T) {
 	r.SetInteractive(func() int { return 80 })
 	r.CommandResult(help)
 	want := strings.Join([]string{
-		"  └ available commands:",
-		"      /help                   show commands and keys",
-		"      /model [name] [effort]  pick the model and reasoning effort for this",
-		"                              session; names outside models.choices keep the",
-		"                              old context window",
-		"      /resume [id|#|latest]   restore an earlier session of this project",
+		"  ⎿  available commands:",
+		"       /help                   show commands and keys",
+		"       /model [name] [effort]  pick the model and reasoning effort for this",
+		"                               session; names outside models.choices keep the",
+		"                               old context window",
+		"       /resume [id|#|latest]   restore an earlier session of this project",
 		"",
-		"    keys:",
-		"      ctrl+c                  clear the input, or stop the running turn",
+		"     keys:",
+		"       ctrl+c                  clear the input, or stop the running turn",
 		"",
 	}, "\n")
 	if out.String() != want {
 		t.Errorf("help at 80 columns:\n%s\nwant:\n%s", out.String(), want)
 	}
-	if CommandResultWidth(80) != 75 {
-		t.Errorf("CommandResultWidth(80) = %d, want 75", CommandResultWidth(80))
+	if CommandResultWidth(80) != 74 {
+		t.Errorf("CommandResultWidth(80) = %d, want 74", CommandResultWidth(80))
 	}
 
 	// With colors, a badge becomes its mark before wrapping, so the wrapped
@@ -98,11 +98,11 @@ func TestCommandResultPrintsALaidOutTableUnchangedAt80Columns(t *testing.T) {
 	r = NewRenderer(&out, NewStyles(false))
 	r.SetInteractive(func() int { return 80 })
 	r.CommandResult("doctor:\n  [ok] provider openai (https://api.openai.com/v1, cache_mode=auto): api key loaded from OPENAI_API_KEY\n  [info] tool rg: not found in PATH, grep falls back to the slower built-in scanner here")
-	wantColor := "  \x1b[2m└\x1b[0m doctor:\n" +
-		"      \x1b[32m✓\x1b[0m provider openai (https://api.openai.com/v1, cache_mode=auto): api key\n" +
-		"        loaded from OPENAI_API_KEY\n" +
-		"      \x1b[2m· tool rg: not found in PATH, grep falls back to the slower built-in\x1b[0m\n" +
-		"        \x1b[2mscanner here\x1b[0m\n"
+	wantColor := "\x1b[2m  ⎿  \x1b[0mdoctor:\n" +
+		"       \x1b[32m✓\x1b[0m provider openai (https://api.openai.com/v1, cache_mode=auto): api key\n" +
+		"         loaded from OPENAI_API_KEY\n" +
+		"       \x1b[2m· tool rg: not found in PATH, grep falls back to the slower built-in\x1b[0m\n" +
+		"         \x1b[2mscanner here\x1b[0m\n"
 	if out.String() != wantColor {
 		t.Errorf("badges at 80 columns:\n%q\nwant:\n%q", out.String(), wantColor)
 	}

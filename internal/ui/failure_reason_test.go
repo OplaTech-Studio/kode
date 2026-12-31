@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Why a call failed is there to the end, in rows of its own where one is not enough.
@@ -14,13 +15,13 @@ func TestTheWholeReasonOfAFailureIsShown(t *testing.T) {
 	for _, cols := range []int{60, 100, 160} {
 		var out bytes.Buffer
 		r := NewRenderer(&out, NewStyles(true)).at(cols)
-		got := r.toolEntry("", "write_file locked2/x.txt", FailureReason(why), toolFailed, 0)
+		got := r.toolEntry("", "write_file locked2/x.txt", FailureReason(why), toolFailed, 2*time.Second)
 		for i, row := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
 			if visibleWidth(row) >= cols || i > 1 && !strings.HasPrefix(row, toolResultPad) {
 				t.Errorf("at %d columns: row %q", cols, row)
 			}
 		}
-		if !strings.Contains(strings.Join(strings.Fields(got), " "), "Error: "+why+" (0.0s)") {
+		if !strings.Contains(strings.Join(strings.Fields(got), " "), "Error: "+why+" (2.0s)") {
 			t.Errorf("at %d columns:\n%s", cols, got)
 		}
 	}

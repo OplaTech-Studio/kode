@@ -301,7 +301,7 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 		}
 		if v.sel == groupPrefix+g.title {
 			at = len(lines)
-			lines = append(lines, st.Accent("› "+title))
+			lines = append(lines, st.Accent("❯ "+title))
 		} else {
 			lines = append(lines, "  "+st.Bold(title))
 		}
@@ -366,7 +366,7 @@ func (v *agentView) rowLine(st Styles, r SessionRow, more, nameW, width int) str
 		mark = "*"
 	}
 	if v.sel == r.ID {
-		return clipStyled(st.Accent("› "+mark+" "+name)+"  "+summary+pad+st.Dim(tail), width)
+		return clipStyled(st.Accent("❯ "+mark+" "+name)+"  "+summary+pad+st.Dim(tail), width)
 	}
 	switch r.State {
 	case "needs_input":

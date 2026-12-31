@@ -128,7 +128,7 @@ func TestPickStartsOnTheCurrentRowAndAlignsNotes(t *testing.T) {
 		t.Fatalf("Pick = (%d, %v, %v), want the current row (1) on Enter", idx, ok, err)
 	}
 	plain := stripANSI(out.String())
-	if !strings.Contains(plain, "› gpt-5    400k context  (current)") || !strings.Contains(plain, "gpt-4.1  1M context") {
+	if !strings.Contains(plain, "❯ gpt-5    400k context  (current)") || !strings.Contains(plain, "gpt-4.1  1M context") {
 		t.Fatalf("rows not aligned or current not marked:\n%q", plain)
 	}
 }

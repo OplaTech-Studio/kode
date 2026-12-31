@@ -130,6 +130,7 @@ func FormatArtifactKeys(width int) string {
 // cursor skips.
 type artifactUnit struct {
 	start, end int // 1-based source lines
+	num        int // the line of the file that a line of a diff is, 0 for none
 	row0, row1 int
 	blank      bool
 }
@@ -906,7 +907,7 @@ func (v *artifactView) render() []string {
 		case u >= lo && u <= hi && (v.anchor >= 0 || u == v.cursor):
 			bar = st.Accent("▌ ")
 			if v.anchor < 0 {
-				bar = st.Accent("› ")
+				bar = st.Accent("❯ ")
 			}
 		}
 		mark := "   "
@@ -918,9 +919,13 @@ func (v *artifactView) render() []string {
 			}
 		}
 		num := "    "
-		if first && !unit.blank {
-			num = fmt.Sprintf("%4d", unit.start)
-			if unit.start > 9999 {
+		line := unit.start
+		if v.info.Kind == ArtifactDiff {
+			line = unit.num
+		}
+		if first && !unit.blank && line > 0 {
+			num = fmt.Sprintf("%4d", line)
+			if line > 9999 {
 				num = "····"
 			}
 			num = st.Dim(num)
@@ -1156,7 +1161,7 @@ func (v *artifactView) appendCommentBody(rows []string, body string, w int) []st
 // the one chosen.
 func pickedRow(chosen bool, text string, st Styles) string {
 	if chosen {
-		return "  " + st.Accent("› "+text)
+		return "  " + st.Accent("❯ "+text)
 	}
 	return "    " + text
 }

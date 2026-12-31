@@ -16,7 +16,7 @@ func TestAnAnswerBesideTheWorkStandsApart(t *testing.T) {
 	_, _ = io.WriteString(r.Out(), "before\n")
 	a.Answer("/model small", "model set to small\nsaved")
 	_, _ = io.WriteString(r.Out(), "after\n")
-	want := "before\n\n> /model small\n  \u2514 model set to small\n    saved\n\nafter\n"
+	want := "before\n\n> /model small\n  ⎿  model set to small\n     saved\n\nafter\n"
 	if got := out.String(); got != want {
 		t.Errorf("shown:\n%s\nwant:\n%s", got, want)
 	}

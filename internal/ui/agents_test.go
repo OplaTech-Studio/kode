@@ -72,7 +72,7 @@ func TestTheUserOpensASubagentAndTellsIt(t *testing.T) {
 	r.typeKeys(t, down)
 	rows := r.waitScreen(t, "the list", shows("x to stop"))
 	list := strings.Join(rows, "\n")
-	if i, j := strings.Index(list, "› Task(Read path)"), strings.Index(list, "  Task(Write path)"); i < 0 || j < i {
+	if i, j := strings.Index(list, "❯ Task(Read path)"), strings.Index(list, "  Task(Write path)"); i < 0 || j < i {
 		t.Fatalf("want both tasks in call order, the first highlighted:\n%s", list)
 	}
 	r.typeKeys(t, "\r")
@@ -89,7 +89,7 @@ func TestTheUserOpensASubagentAndTellsIt(t *testing.T) {
 	r.a.Start(read)
 	r.waitText(t, "Read(proxy.go)")
 	r.a.Done(read, "12 lines", false)
-	r.waitText(t, "12 lines (")
+	r.waitText(t, "12 lines")
 	r.typeKeys(t, "only the tests\r")
 	r.waitText(t, "> only the tests")
 	r.waitText(t, "Message task-2") // the box is empty again
@@ -257,7 +257,7 @@ func TestABackgroundSubagentIsListedAndHasNoBlock(t *testing.T) {
 	}
 	r.waitText(t, "↓ for sub-agents")
 	r.typeKeys(t, down)
-	r.waitText(t, "› Task(Slow check)  Read(a.go)")
+	r.waitText(t, "❯ Task(Slow check)  Read(a.go)")
 	a.Done(call, "", false)
 	a.SubagentEnd("task-1", "fine", "")
 	r.waitText(t, "done · 1 tool use")

@@ -164,7 +164,7 @@ func TestWhatIsSentFromTheListIsNoConversation(t *testing.T) {
 	}, boardRows()...)
 	b.typeKeys(t, "/resume\r")
 	rows := b.waitScreen(t, "the question", shows("Bring a conversation back"))
-	if shows("› /resume")(rows) {
+	if shows("❯ /resume")(rows) {
 		t.Errorf("the line stands above the question:\n%s", strings.Join(rows, "\n"))
 	}
 }
@@ -173,11 +173,11 @@ func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 100, 24, nil, boardRows()...)
 	got := b.waitScreen(t, "the rows and the box", func(rows []string) bool {
-		return shows("api client retries")(rows) && shows("› describe a task")(rows)
+		return shows("api client retries")(rows) && shows("❯ describe a task")(rows)
 	})
 	order := []string{
 		"1 awaiting input · 1 working · 1 completed · 1 failed", "Needs input", "api client retries", "Working", "dark mode toggle",
-		"Completed", "cli flag docs", "flaky test", "› describe a task", "enter to open · space to reply",
+		"Completed", "cli flag docs", "flaky test", "❯ describe a task", "enter to open · space to reply",
 	}
 	for i := 1; i < len(order); i++ {
 		if at(t, got, order[i-1]) >= at(t, got, order[i]) {
@@ -185,7 +185,7 @@ func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 		}
 	}
 	for row, want := range map[string]string{
-		"api client retries": "› * api client retries  Should it retry on 429?",
+		"api client retries": "❯ * api client retries  Should it retry on 429?",
 		"dark mode toggle":   "  * dark mode toggle",
 		"flaky test":         "failed: HTTP 500",
 	} {
@@ -209,12 +209,12 @@ func TestEachLineStartsASessionOfItsOwn(t *testing.T) {
 	b.waitDid(t, "dispatch new2: write the docs, please? yes! (0 images)")
 	b.waitScreen(t, "both, the new one highlighted", func(rows []string) bool {
 		return shows("fix the login")(rows) && slices.ContainsFunc(rows, func(row string) bool {
-			return strings.Contains(row, "write the docs") && strings.Contains(row, "› *")
+			return strings.Contains(row, "write the docs") && strings.Contains(row, "❯ *")
 		})
 	})
 	b.typeKeys(t, "ab\r")
 	b.waitScreen(t, "the refusal", shows("a session needs a task of a few words"))
-	b.waitScreen(t, "the text again", shows("› ab"))
+	b.waitScreen(t, "the text again", shows("❯ ab"))
 	b.typeKeys(t, "\x15/model other\r")
 	b.waitDid(t, "command /model other")
 	b.waitScreen(t, "its result", shows("model: other"))
@@ -253,7 +253,7 @@ func TestANewSessionKeepsTheHighlight(t *testing.T) {
 	b.waitDid(t, "dispatch new1: write the docs (0 images)")
 	b.waitScreen(t, "the new session highlighted", func(rows []string) bool {
 		return slices.ContainsFunc(rows, func(row string) bool {
-			return strings.Contains(row, "write the docs") && strings.Contains(row, "› *")
+			return strings.Contains(row, "write the docs") && strings.Contains(row, "❯ *")
 		})
 	})
 }
@@ -337,7 +337,7 @@ func TestThePanelAnswersAQuestion(t *testing.T) {
 	b := openBoard(t, 100, 30, nil, boardRows()...)
 	b.typeKeys(t, " ")
 	got := b.waitScreen(t, "the panel", shows("needs input for 12m"))
-	for _, want := range []string{"Should it retry on 429?", "1. Retry — with backoff", "2. Fail", "› a number, or an answer in your own words"} {
+	for _, want := range []string{"Should it retry on 429?", "1. Retry — with backoff", "2. Fail", "❯ a number, or an answer in your own words"} {
 		at(t, got, want)
 	}
 	b.typeKeys(t, "2\r")
@@ -345,7 +345,7 @@ func TestThePanelAnswersAQuestion(t *testing.T) {
 	b.typeKeys(t, "1\r") // a second answer goes nowhere
 	b.settle(t)
 	b.typeKeys(t, "\x1b[B") // to the next session, which works
-	b.waitScreen(t, "the next session", shows("› reply to dark mode toggle"))
+	b.waitScreen(t, "the next session", shows("❯ reply to dark mode toggle"))
 	b.typeKeys(t, "also the footer\r")
 	b.waitDid(t, "reply w1: also the footer")
 	b.typeKeys(t, "/model big\r")
@@ -551,7 +551,7 @@ func TestAFailedStartKeepsTheText(t *testing.T) {
 	})
 	b.typeKeys(t, "a long task\r")
 	b.waitScreen(t, "why", shows("the disk is full"))
-	b.waitScreen(t, "the text", shows("› a long task"))
+	b.waitScreen(t, "the text", shows("❯ a long task"))
 }
 
 // The panel is about one session. When that leaves the list, what the user typed
@@ -578,7 +578,7 @@ func TestAReplyGoesToNoOtherSession(t *testing.T) {
 	b.waitScreen(t, "the text", shows("yes, delete the old table"))
 	b.typeKeys(t, "\x15\x1b")
 	b.waitScreen(t, "the list", func(rows []string) bool {
-		return !shows("not on the list any more")(rows) && shows("› * dark mode toggle")(rows)
+		return !shows("not on the list any more")(rows) && shows("❯ * dark mode toggle")(rows)
 	})
 }
 

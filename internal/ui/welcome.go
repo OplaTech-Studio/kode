@@ -27,13 +27,13 @@ type welcomeLine struct {
 
 // welcomeBox prints the startup banner as a rounded box: the mascot on the left,
 // the session info on the right. A Screen draws it again for another size.
-func (r *Renderer) welcomeBox(b BannerInfo, tagline string, textMascot bool) {
+func (r *Renderer) welcomeBox(b BannerInfo) {
 	if b.Width <= 0 {
 		b.Width = defaultTermWidth
 	}
 	s := r.screen()
 	if s == nil {
-		text, art := r.welcomeRows(b, tagline, textMascot)
+		text, art := r.welcomeRows(b)
 		_, _ = io.WriteString(r.out, text)
 		markBannerArt(r.rows.w, art)
 		return
@@ -41,7 +41,7 @@ func (r *Renderer) welcomeBox(b BannerInfo, tagline string, textMascot bool) {
 	lay := func(cols, rows int) (string, bannerArt) {
 		at := b
 		at.Width, at.Height = cols, rows
-		text, art := r.welcomeRows(at, tagline, textMascot)
+		text, art := r.welcomeRows(at)
 		lines := strings.SplitAfter(text, "\n")
 		for k := range art.rows {
 			line := &lines[len(lines)-art.below-art.rows+k]
@@ -59,9 +59,9 @@ func (r *Renderer) welcomeBox(b BannerInfo, tagline string, textMascot bool) {
 
 // welcomeRows draws the welcome box for the size in b. Long values end in "…", and a
 // terminal too narrow for both columns keeps only the text. One too short for all
-// of it gives up the mascot, then the blank rows and the tagline, so that the frame
+// of it gives up the mascot, then the blank rows and the model, so that the frame
 // is closed and says what runs.
-func (r *Renderer) welcomeRows(b BannerInfo, tagline string, textMascot bool) (string, bannerArt) {
+func (r *Renderer) welcomeRows(b BannerInfo) (string, bannerArt) {
 	inner := b.Width - welcomeSides
 	art, artW, gap := b.Art, b.ArtWidth, welcomeGap
 	high := 1 << 10
@@ -75,7 +75,7 @@ func (r *Renderer) welcomeRows(b BannerInfo, tagline string, textMascot bool) (s
 			high -= len(r.pet.Rows()) // it stands above the input box while there is no mascot
 		}
 	}
-	texts := welcomeTexts(b, tagline, textW, high-2)
+	texts := welcomeTexts(b, textW, high-2)
 	pad := 1 // the blank rows above and below
 	if max(len(art), len(texts))+4 > high {
 		pad = 0
@@ -86,23 +86,19 @@ func (r *Renderer) welcomeRows(b BannerInfo, tagline string, textMascot bool) (s
 		natural = max(natural, uniseg.StringWidth(t.text))
 	}
 	textW = max(1, min(textW, welcomeTextMax, natural))
-	if sw := AxolotlWidth(); textMascot && art != nil && sw > 0 && inner-sw-gap >= welcomeTextMin {
-		// As wide as the box around the color sprite, so it keeps its width
-		// with colors off; the text column takes the difference.
-		textW = max(textW, min(inner-sw-gap, welcomeTextMax, natural)+sw-artW)
-	}
 
 	contentW := artW + gap + textW
 	border := r.styles.Accent
 	var out strings.Builder
 	out.WriteString(border("╭"+strings.Repeat("─", contentW+2)+"╮") + "\n")
 	rows := max(len(art), len(texts)) + 2*pad
+	middle := pad + max(0, len(art)-len(texts))/2 // the text stands beside the middle of the mascot
 	for i := range rows {
 		cell, text := strings.Repeat(" ", artW), strings.Repeat(" ", textW)
 		if j := i - pad; j >= 0 && j < len(art) {
 			cell = art[j]
 		}
-		if j := i - pad; j >= 0 && j < len(texts) {
+		if j := i - middle; j >= 0 && j < len(texts) {
 			style := r.styles.Dim
 			if texts[j].bold {
 				style = r.styles.Bold
@@ -119,37 +115,32 @@ func (r *Renderer) welcomeRows(b BannerInfo, tagline string, textMascot bool) (s
 	// The cursor is under the bottom border; the last mascot row is
 	// rows+1-len(art) rows above it.
 	a := bannerArt{rows: len(art), below: rows + 1 - len(art), col: welcomeArtCol}
-	if b.Intro && !textMascot {
+	if b.Intro && !r.styles.NoColor() {
 		a.intro = axolotlIntro()
 	}
 	return out.String(), a
 }
 
 // welcomeTexts are the rows of the session info, width columns wide at most, in at most
-// high rows as far as they can be left out: the blank ones and the tagline first,
-// then the key that the row under the input box names, too.
-func welcomeTexts(b BannerInfo, tagline string, width, high int) []welcomeLine {
+// high rows as far as they can be left out: the blank ones first, then the model, which
+// the row under the input box names, too.
+func welcomeTexts(b BannerInfo, width, high int) []welcomeLine {
 	width = min(width, welcomeTextMax)
-	name := welcomeLine{text: TermSafe("kode " + b.Version), bold: true}
-	cwd := "cwd: " + ShortenPath(TermSafe(b.CWD), TermSafe(b.HomeDir), max(4, width-len("cwd: ")))
-	// A pointer to help, not a second fake prompt above the real one.
-	help := func(rows int) (out []welcomeLine) {
-		for _, row := range hintRows(width, rows, "", "/help for commands", ShortcutsHint) {
-			out = append(out, welcomeLine{text: row})
+	name := []welcomeLine{{text: TermSafe("kode " + b.Version), bold: true}}
+	where := []welcomeLine{{text: "cwd: " + ShortenPath(TermSafe(b.CWD), TermSafe(b.HomeDir), max(4, width-len("cwd: ")))}}
+	help := []welcomeLine{{text: "/help for commands"}}
+	var model []welcomeLine
+	if b.Model != "" {
+		model = []welcomeLine{{text: TermSafe(b.Model)}}
+	}
+	blank := []welcomeLine{{}}
+	for _, texts := range [][]welcomeLine{
+		slices.Concat(name, model, blank, where, blank, help),
+		slices.Concat(name, model, where, help),
+	} {
+		if len(texts) <= high {
+			return texts
 		}
-		return out
 	}
-	var tag []welcomeLine
-	if tagline != "" {
-		tag = []welcomeLine{{text: tagline}}
-	}
-	where, blank := []welcomeLine{{text: cwd}}, []welcomeLine{{}}
-	most := slices.Concat([]welcomeLine{name}, tag, blank, where, blank, help(2))
-	switch {
-	case len(most) <= high:
-		return most
-	case len(tag)+4 <= high:
-		return slices.Concat([]welcomeLine{name}, tag, where, help(high-2-len(tag)))
-	}
-	return slices.Concat([]welcomeLine{name}, where, help(1))
+	return slices.Concat(name, where, help)
 }

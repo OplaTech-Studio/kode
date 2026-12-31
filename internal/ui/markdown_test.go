@@ -228,8 +228,8 @@ func TestEditorCtrlLMenuAlignmentAndShadedPrompt(t *testing.T) {
 	}
 	// The menu lists names only, aligned to one column; argument hints show
 	// dim after the cursor once a name is typed.
-	if !strings.Contains(stripANSI(raw), "› /permissions      Show or cycle permission mode") {
-		t.Errorf("expected aligned slash menu with › selector, got:\n%s", stripANSI(raw))
+	if !strings.Contains(stripANSI(raw), "❯ /permissions      Show or cycle permission mode") {
+		t.Errorf("expected aligned slash menu with ❯ selector, got:\n%s", stripANSI(raw))
 	}
 	if !strings.Contains(raw, "\x1b[48;5;236;38;5;252m") {
 		t.Errorf("expected shaded user prompt on submit when color is enabled")

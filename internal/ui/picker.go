@@ -408,7 +408,7 @@ func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 			}
 		}
 		if vi == list.cursor {
-			out.rows = append(out.rows, "  "+styles.Accent("› "+detail+gap+name+rest))
+			out.rows = append(out.rows, "  "+styles.Accent("❯ "+detail+gap+name+rest))
 		} else {
 			out.rows = append(out.rows, "    "+styles.Dim(detail)+gap+name+styles.Dim(rest))
 		}

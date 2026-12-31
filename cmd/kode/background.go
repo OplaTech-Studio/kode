@@ -185,18 +185,23 @@ func (b appBackgroundAdapter) KillBackground(ctx context.Context, id string) (sl
 // answers.
 func (a *app) planning() bool { return a.Authorizer != nil && a.Authorizer.Mode() == agent.ModePlan }
 
+// modelDetail is the model that answers now, with its effort.
+func (a *app) modelDetail() string {
+	if a.LLMRouter == nil {
+		return ""
+	}
+	inUse := a.LLMRouter.ModelsSnapshot().Main
+	if a.planning() {
+		if _, strong, err := a.LLMRouter.Strong(); err == nil {
+			inUse = strong
+		}
+	}
+	return strings.Trim(inUse.Model+" · "+inUse.ReasoningEffort, " ·")
+}
+
 // footerDetail is the model and what goes on beside the conversation.
 func (a *app) footerDetail() string {
-	var parts []string
-	if a.LLMRouter != nil {
-		inUse := a.LLMRouter.ModelsSnapshot().Main
-		if a.planning() {
-			if _, strong, err := a.LLMRouter.Strong(); err == nil {
-				inUse = strong
-			}
-		}
-		parts = append(parts, inUse.Model, inUse.ReasoningEffort)
-	}
+	parts := []string{a.modelDetail()}
 	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {
 		running += reg.RunningBackgroundCount()

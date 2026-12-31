@@ -403,45 +403,6 @@ func newFakeMultiTurnServer(t *testing.T, interruptCh chan<- os.Signal, unblockT
 	return srv
 }
 
-func TestFileMascotSaveLoadResetAndTamperedFile(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "kode-home", "mascot.txt")
-	store := fileMascot{path: path}
-	if got := store.Load(); got != ui.DefaultMascot {
-		t.Errorf("Load without a file = %q, want the default", got)
-	}
-
-	cat := " /\\_/\\\n( o.o )"
-	if err := store.Save(cat); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	if got := store.Load(); got != cat {
-		t.Errorf("Load after Save = %q, want %q", got, cat)
-	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("mascot file mode = %v (err %v), want 0600", info.Mode().Perm(), err)
-	}
-
-	// A hand-edited or tampered file must not reach the terminal raw.
-	if err := os.WriteFile(path, []byte("evil\x1b]52;c;ZXZpbA==\x07"), 0o600); err != nil {
-		t.Fatalf("tamper: %v", err)
-	}
-	if got := store.Load(); got != ui.DefaultMascot {
-		t.Errorf("Load of tampered file = %q, want the default", got)
-	}
-
-	if err := store.Reset(); err != nil {
-		t.Fatalf("Reset: %v", err)
-	}
-	if err := store.Reset(); err != nil {
-		t.Errorf("Reset without a file: %v", err)
-	}
-	if got := store.Load(); got != ui.DefaultMascot {
-		t.Errorf("Load after Reset = %q, want the default", got)
-	}
-}
-
 func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	t.Parallel()
 
@@ -563,29 +524,6 @@ func TestHeadlessApproverDeniesWithOneLineNotice(t *testing.T) {
 	}
 	if strings.ContainsRune(stderr.String(), 0x1b) || !strings.Contains(lines[0], "⏎") {
 		t.Errorf("shell notice must be one escaped line: %q", lines[0])
-	}
-}
-
-func TestStartupMascotPrefersCustomThenColorSpriteThenASCII(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	m := fileMascot{path: filepath.Join(dir, "mascot.txt")}
-
-	color := pickStartupMascot(m, ui.NewStyles(false))
-	if len(color.Art) == 0 || color.ArtWidth == 0 || color.Mascot != "" {
-		t.Errorf("no custom mascot + colors on = %+v, want the color sprite", color)
-	}
-	plain := pickStartupMascot(m, ui.NewStyles(true))
-	if len(plain.Art) != 0 || plain.Mascot != ui.DefaultMascot {
-		t.Errorf("no custom mascot + NO_COLOR = %+v, want the ASCII default", plain)
-	}
-	if err := m.Save("(^_^)"); err != nil {
-		t.Fatal(err)
-	}
-	custom := pickStartupMascot(m, ui.NewStyles(false))
-	if len(custom.Art) != 0 || custom.Mascot != "(^_^)" {
-		t.Errorf("custom mascot = %+v, want the user's own art even with colors on", custom)
 	}
 }
 
@@ -1369,8 +1307,8 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 		strings.Index(picker, "newer session") > strings.Index(picker, "older session") {
 		t.Fatalf("picker rows missing time, count or newest-first order:\n%q", picker)
 	}
-	// The notice is the command's result, under its "└", ahead of the transcript.
-	if !strings.Contains(got, "└\x1b[0m resumed session") && !strings.Contains(got, "└ resumed session") {
+	// The notice is the command's result, under its "⎿", ahead of the transcript.
+	if !strings.Contains(got, "⎿  \x1b[0mresumed session") && !strings.Contains(got, "⎿  resumed session") {
 		t.Errorf("resumed session notice should read as the command result:\n%q", got)
 	}
 	restored := got[strings.LastIndex(got, "resumed session"):]

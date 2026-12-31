@@ -193,7 +193,7 @@ func (l *artifactList) entryRows(e listEntry, picked bool, w int) []string {
 	st := l.st
 	lead := "    "
 	if picked {
-		lead = "  " + st.Accent("› ")
+		lead = "  " + st.Accent("❯ ")
 	}
 	if e.row < 0 {
 		verb := "expand"

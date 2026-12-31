@@ -103,3 +103,14 @@ func columnRows(label, does string, nameW, width int) []string {
 	}
 	return append(head, rows...)
 }
+
+// keyRow styles a row of FormatKeyList: what a key does is dim beside it.
+func keyRow(row string, styles Styles) string {
+	keys := strings.TrimLeft(row, " ")
+	at := strings.Index(keys, "  ")
+	if at < 0 || len(row)-len(keys) > 2 {
+		return styles.Dim(row)
+	}
+	at += len(row) - len(keys)
+	return row[:at] + styles.Dim(row[at:])
+}

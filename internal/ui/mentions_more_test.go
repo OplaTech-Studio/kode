@@ -194,7 +194,7 @@ func TestEditorMentionMenuStaysClosedForBrokenQuotes(t *testing.T) {
 			t.Errorf("turn %d = %q, want %q", i+1, got, w)
 		}
 	}
-	if strings.Contains(out.String(), "›") {
+	if strings.Contains(out.String(), "❯") {
 		t.Errorf("a mention the menu cannot offer opened the menu:\n%q", out.String())
 	}
 }
@@ -236,31 +236,31 @@ func TestEditorMentionMenuScrollsAndFollowsALateFileList(t *testing.T) {
 	}
 	files.set(names...)
 	r.ed.RefreshMenu()
-	r.waitScreen(t, "the menu the finished scan offers", shows("› f00.txt"))
+	r.waitScreen(t, "the menu the finished scan offers", shows("❯ f00.txt"))
 	r.waitScreen(t, "the position of the first entry", shows("1/12"))
 
 	r.typeKeys(t, strings.Repeat(down, 8))
-	r.waitScreen(t, "the ninth entry scrolled into view", shows("› f08.txt"))
+	r.waitScreen(t, "the ninth entry scrolled into view", shows("❯ f08.txt"))
 	r.waitScreen(t, "the counter at 9/12", shows("9/12"))
 
 	r.typeKeys(t, up)
-	r.waitScreen(t, "the eighth entry", shows("› f07.txt"))
+	r.waitScreen(t, "the eighth entry", shows("❯ f07.txt"))
 	r.typeKeys(t, up)
 	r.waitScreen(t, "the counter at 7/12", shows("7/12"))
 	r.typeKeys(t, strings.Repeat(up, 6))
 	r.waitScreen(t, "the window scrolled back to the first entry", func(rows []string) bool {
 		text := strings.Join(rows, "\n")
-		return strings.Contains(text, "› f00.txt") && strings.Contains(text, "1/12")
+		return strings.Contains(text, "❯ f00.txt") && strings.Contains(text, "1/12")
 	})
 
 	r.typeKeys(t, down+down)
-	r.waitScreen(t, "the third entry", shows("› f02.txt"))
+	r.waitScreen(t, "the third entry", shows("❯ f02.txt"))
 	files.set("only.go")
 	r.ed.RefreshMenu()
-	r.waitScreen(t, "the single entry the shorter scan left", shows("› only.go"))
+	r.waitScreen(t, "the single entry the shorter scan left", shows("❯ only.go"))
 
 	r.typeKeys(t, "\x1b[27u")
-	r.waitGone(t, "› only.go")
+	r.waitGone(t, "❯ only.go")
 
 	files.set("later.go")
 	r.ed.RefreshMenu()

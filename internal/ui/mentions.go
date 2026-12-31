@@ -458,7 +458,7 @@ func (s *editSession) fileMenuLinesLocked(cols int) []string {
 	for i := s.menuTop; i < s.menuTop+visible; i++ {
 		label := ellipsize(SingleLineTermSafe(matches[i]), maxLabelW)
 		if i == s.menuIndex {
-			lines = append(lines, s.editor.styles.Accent("› "+label))
+			lines = append(lines, s.editor.styles.Accent("❯ "+label))
 		} else {
 			lines = append(lines, "  "+label)
 		}

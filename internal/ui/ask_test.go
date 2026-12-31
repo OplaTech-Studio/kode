@@ -438,7 +438,7 @@ func askFrameWith(t *testing.T, out string, want ...string) string {
 func askFieldRow(t *testing.T, frame string) string {
 	t.Helper()
 	for _, row := range strings.Split(frame, "\r\n") {
-		if strings.Contains(row, "› 3.") {
+		if strings.Contains(row, "❯ 3.") {
 			return row
 		}
 	}
@@ -721,9 +721,9 @@ func checkAskFieldCut(t *testing.T, out string) {
 		suffix   string
 		contains string
 	}{
-		{17, "  › 3. …", "_c", ""},    // typed at the end of a long text
-		{18, "  › 3. _z", "z…", ""},   // Home
-		{19, "  › 3. …z", "c_", "…z"}, // End
+		{17, "  ❯ 3. …", "_c", ""},    // typed at the end of a long text
+		{18, "  ❯ 3. _z", "z…", ""},   // Home
+		{19, "  ❯ 3. …z", "c_", "…z"}, // End
 	} {
 		if w.n >= len(frames) {
 			t.Fatalf("only %d frames, want frame %d", len(frames), w.n)
@@ -778,24 +778,24 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 		}
 
 		checkAskSteps(t, out.String(), []askStep{
-			{3, "› 3. _"},      // Space opened the empty field
-			{4, "› 3. _"},      // Enter on the empty field answered nothing
-			{6, "› 3. abc_"},   // typed
-			{7, "› 3. ab_c"},   // Left
-			{8, "› 3. abc_"},   // Right
-			{9, "› 3. _abc"},   // Home
-			{10, "› 3. a_bc"},  // Right
-			{11, "› 3. a_c"},   // Delete took the b
-			{12, "› 3. ac_"},   // End
-			{13, "› 3. a_c"},   // Left
-			{14, "› 3. _c"},    // Ctrl+U took the a, kept the c
-			{15, "› 3. b_c"},   // typed before the caret
-			{16, "› 3. _c"},    // Backspace took the b
-			{17, "› 3. …zzzz"}, // the text is wider than the field
-			{18, "› 3. _zzzz"}, // Home: the caret at its start
-			{19, "› 3. …zzzz"}, // End: the caret at its end
-			{20, "› 3. _"},     // Ctrl+U cleared it
-			{21, "› 3. xd_"},   // typed again
+			{3, "❯ 3. _"},      // Space opened the empty field
+			{4, "❯ 3. _"},      // Enter on the empty field answered nothing
+			{6, "❯ 3. abc_"},   // typed
+			{7, "❯ 3. ab_c"},   // Left
+			{8, "❯ 3. abc_"},   // Right
+			{9, "❯ 3. _abc"},   // Home
+			{10, "❯ 3. a_bc"},  // Right
+			{11, "❯ 3. a_c"},   // Delete took the b
+			{12, "❯ 3. ac_"},   // End
+			{13, "❯ 3. a_c"},   // Left
+			{14, "❯ 3. _c"},    // Ctrl+U took the a, kept the c
+			{15, "❯ 3. b_c"},   // typed before the caret
+			{16, "❯ 3. _c"},    // Backspace took the b
+			{17, "❯ 3. …zzzz"}, // the text is wider than the field
+			{18, "❯ 3. _zzzz"}, // Home: the caret at its start
+			{19, "❯ 3. …zzzz"}, // End: the caret at its end
+			{20, "❯ 3. _"},     // Ctrl+U cleared it
+			{21, "❯ 3. xd_"},   // typed again
 		})
 		checkAskFieldCut(t, out.String())
 		checkAskFramesUnchanged(t, out.String(), 22, 23, 21)
@@ -816,7 +816,7 @@ func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
 		if len(res.Answers) != 1 || res.Answers[0].Custom != "half" {
 			t.Fatalf("answers = %+v, want the text kept through Esc", res.Answers)
 		}
-		askFrameWith(t, out.String(), "› 3. Type something else: half")
+		askFrameWith(t, out.String(), "❯ 3. Type something else: half")
 	})
 
 	t.Run("an answer given as text keeps its check when the cursor leaves", func(t *testing.T) {
@@ -866,7 +866,7 @@ func TestAskUserScrollsALongOptionListOnAShortTerminal(t *testing.T) {
 		}
 		frames := askFrames(out.String())
 		last := frames[max(0, len(frames)-2)]
-		if !strings.Contains(last, "› 6. opt6") {
+		if !strings.Contains(last, "❯ 6. opt6") {
 			t.Errorf("the highlighted option is not in view:\n%s", last)
 		}
 		if strings.Contains(last, "1. opt1") {

@@ -166,7 +166,7 @@ func (f boardFrame) leadMood() mood {
 // has the keys.
 func (f boardFrame) mark(pane boardPane, chosen bool) string {
 	if chosen && f.pane == pane {
-		return f.st.Accent("› ")
+		return f.st.Accent("❯ ")
 	}
 	return "  "
 }
@@ -434,7 +434,7 @@ func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int, c
 		title := strings.Repeat(" ", idW-uniseg.StringWidth(t.ID)) + t.ID + " " + label(t.Title)
 		switch title = ellipsize(title, w-2); {
 		case t.key() == chosen && f.pane == paneTasks:
-			title = f.st.Accent("› " + title)
+			title = f.st.Accent("❯ " + title)
 		case t.Group == BoardDone:
 			title = "  " + f.st.Dim(title)
 		default:
@@ -550,7 +550,7 @@ func (f boardFrame) namesLine(title string, members []BoardMember, from, to, y i
 	for i, m := range members[from:to] {
 		name := f.st.Dim(oneLine(m.Name))
 		if from+i == f.at(paneTeam) && f.pane == paneTeam {
-			at, name = i, f.st.Accent("› ")+agentName(f.st, m.Look, oneLine(m.Name))
+			at, name = i, f.st.Accent("❯ ")+agentName(f.st, m.Look, oneLine(m.Name))
 		}
 		names = append(names, name)
 	}
@@ -693,7 +693,7 @@ func (f boardFrame) cards(members []BoardMember, gap bool, room int) []string {
 			}
 			name := "  " + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			if start+i == f.at(paneTeam) && f.pane == paneTeam {
-				name = f.st.Accent("› ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
+				name = f.st.Accent("❯ ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			}
 			text := []string{name, "  " + f.tinted(m, ellipsize(f.state(m), textW-2)), "  " + f.st.Dim(f.cardUsage(m, textW-2))}
 			for len(lines) < len(art) {

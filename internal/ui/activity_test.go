@@ -35,20 +35,29 @@ func (b *lockedBuffer) String() string {
 // nothing on screen.
 var cursorVisibility = regexp.MustCompile(`\x1b\[\?25[hl]`)
 
-// screenText replays carriage-return erase-line sequences the way a terminal
+// erasesLive takes the status zone away: its last row, or all from some rows up.
+var erasesLive = regexp.MustCompile("(?:\x1b\\[(\\d+)A)?\r\x1b\\[(?:2K|J)")
+
+// screenText replays the sequences that erase the status zone the way a terminal
 // does, returning what stays in the scrollback.
 func screenText(raw string) string {
 	raw = cursorVisibility.ReplaceAllString(raw, "")
-	var out strings.Builder
-	for i, part := range strings.Split(raw, "\r\x1b[2K") {
-		if i > 0 {
-			s := out.String()
-			out.Reset()
-			out.WriteString(s[:strings.LastIndex(s, "\n")+1])
+	out := ""
+	for {
+		at := erasesLive.FindStringSubmatchIndex(raw)
+		if at == nil {
+			return strings.ReplaceAll(out+raw, "\r\n", "\n")
 		}
-		out.WriteString(part)
+		out += raw[:at[0]]
+		up := 0
+		if at[2] >= 0 {
+			up, _ = strconv.Atoi(raw[at[2]:at[3]])
+		}
+		for range up {
+			out = out[:strings.LastIndex(out, "\n")]
+		}
+		out, raw = out[:strings.LastIndex(out, "\n")+1], raw[at[1]:]
 	}
-	return out.String()
 }
 
 func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
@@ -114,7 +123,7 @@ func TestActivitySpinnerLineIsTransient(t *testing.T) {
 	a.Done(ToolCall{Agent: "task-1", Label: "read_file a.go", Step: 1, Index: 0, Count: 1}, "", false)
 	a.Finish()
 
-	want := "  note between lines\n⏺ Bash(go test ./...)\n  ⎿  exit 0 (3.0s)\n\n⏺ task-1 · Read(a.go)\n  ⎿  Done (0.0s)\n"
+	want := "  note between lines\n⏺ Bash(go test ./...)\n  ⎿  exit 0 (3.0s)\n\n⏺ task-1 · Read(a.go)\n  ⎿  Done\n"
 	got := screenText(out.String())
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q (no spinner remnants)", got, want)

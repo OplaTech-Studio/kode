@@ -56,12 +56,12 @@ func TestREPLSeparatesEveryBlockWithOneBlankLine(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"⏺ let me look\n\n⏺ Read(",            // answer, blank, tool group
-		"note.txt",                            //
-		"\n\n⏺ it says hello\n",               // tool group, blank, answer
-		"\n\n  ✗ usage: /memory",              // the turn's blank line before the next command's error
-		"/memory clear\n\n  └ session usage:", // the error's one blank line, then the next result
-		"output tokens    8\n\n",              // a command result ends with one blank line
+		"⏺ let me look\n\n⏺ Read(",             // answer, blank, tool group
+		"note.txt",                             //
+		"\n\n⏺ it says hello\n",                // tool group, blank, answer
+		"\n\n  ✗ usage: /memory",               // the turn's blank line before the next command's error
+		"/memory clear\n\n  ⎿  session usage:", // the error's one blank line, then the next result
+		"output tokens    8\n\n",               // a command result ends with one blank line
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
@@ -82,7 +82,7 @@ func TestREPLTurnErrorEndsWithTheStandardBlankLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	i, j := strings.Index(got, "  ✗ cannot reach"), strings.Index(got, "  └ commands:")
+	i, j := strings.Index(got, "  ✗ cannot reach"), strings.Index(got, "  ⎿  commands:")
 	if i < 0 || j < i {
 		t.Fatalf("want the error block before the /help result:\n%s", got)
 	}

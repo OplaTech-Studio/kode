@@ -126,7 +126,7 @@ func TestBashModeRunsWithoutATurnAndJoinsTheNextMessage(t *testing.T) {
 		t.Fatalf("runApp: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"└ main.go", "boom", "exit code 2", "with & has ended with this command"} {
+	for _, want := range []string{"⎿  main.go", "boom", "exit code 2", "with & has ended with this command"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -169,7 +169,7 @@ func TestBashModeOutputSurvivesResume(t *testing.T) {
 		strings.NewReader("and now?\n"), &out, &bytes.Buffer{}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	if !strings.Contains(out.String(), "! ls") || !strings.Contains(out.String(), "└ main.go") {
+	if !strings.Contains(out.String(), "! ls") || !strings.Contains(out.String(), "⎿  main.go") {
 		t.Errorf("/resume must show the bash command and its output:\n%s", out.String())
 	}
 	reqs := model.requests()
@@ -196,7 +196,7 @@ func TestBashModeCtrlCStopsTheCommandAndKeepsTheSession(t *testing.T) {
 		t.Fatalf("runApp: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"partial", "[interrupted]", "exit code 130", "└ echo after"} {
+	for _, want := range []string{"partial", "[interrupted]", "exit code 130", "⎿  echo after"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}

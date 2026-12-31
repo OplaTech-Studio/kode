@@ -213,7 +213,7 @@ func TestBashOutputShowsStreamsExitCodeAndEscapesControlSequences(t *testing.T) 
 		t.Fatalf("escape sequences from command output reached the terminal: %q", got)
 	}
 	plain := stripANSI(got)
-	for _, want := range []string{"  └ built", "    no rule", "    exit code 2"} {
+	for _, want := range []string{"  ⎿  built", "     no rule", "     exit code 2"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in:\n%s", want, plain)
 		}
@@ -224,7 +224,7 @@ func TestBashOutputShowsStreamsExitCodeAndEscapesControlSequences(t *testing.T) 
 
 	out.Reset()
 	r.BashOutput(ui.BashRun{Command: "true"})
-	if plain := stripANSI(out.String()); plain != "  └ (no output)\n" {
+	if plain := stripANSI(out.String()); plain != "  ⎿  (no output)\n" {
 		t.Errorf("empty output = %q", plain)
 	}
 }
@@ -239,7 +239,7 @@ func TestTranscriptShowsBashCommandsWithTheirOutput(t *testing.T) {
 	var out bytes.Buffer
 	ui.NewRenderer(&out, ui.NewStyles(true)).Transcript(history, nil)
 	got := out.String()
-	for _, want := range []string{"! ls\n  └ main.go\n", "> what is in main.go?\n", "! false\n  └ exit code 1\n"} {
+	for _, want := range []string{"! ls\n  ⎿  main.go\n", "> what is in main.go?\n", "! false\n  ⎿  exit code 1\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}

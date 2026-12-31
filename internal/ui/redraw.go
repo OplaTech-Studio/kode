@@ -277,7 +277,7 @@ func (s *editSession) belowBoxLocked(frame *bytes.Buffer, showMenu bool, keyLine
 	}
 	if len(lines) == 0 {
 		for _, ln := range keyLines {
-			lines = append(lines, s.editor.styles.Dim(ln))
+			lines = append(lines, keyRow(ln, s.editor.styles))
 		}
 	}
 	if s.search != nil && !s.done {

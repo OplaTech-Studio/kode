@@ -764,6 +764,7 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	res := agent.ToolResult{
 		Content:      out.Content,
 		Printed:      out.Printed,
+		Changes:      out.Changes,
 		Images:       out.Images,
 		Summary:      out.Summary,
 		IsError:      out.IsError,

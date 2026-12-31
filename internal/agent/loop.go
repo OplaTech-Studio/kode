@@ -62,7 +62,8 @@ const (
 // ToolResult is the consumer-side execution result returned by a ToolExecutor.
 type ToolResult struct {
 	Content      string
-	Printed      string // the end of what a command printed, for the user
+	Printed      string        // the end of what a command printed, for the user
+	Changes      []ui.FileDiff // the files that the call changed, for the user
 	Images       []llm.Image
 	Summary      string
 	IsError      bool

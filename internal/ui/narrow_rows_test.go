@@ -85,7 +85,7 @@ func TestTheMenuShowsWhatACommandTakesWholeOrNotAtAll(t *testing.T) {
 		}
 		r.ed.mu.Unlock()
 		r.typeKeys(t, "/resume")
-		text := strings.Join(r.waitScreen(t, "the menu", shows("› /resume ")), "\n")
+		text := strings.Join(r.waitScreen(t, "the menu", shows("❯ /resume ")), "\n")
 		if strings.Contains(text, takes) != whole || !whole && strings.Contains(text, "[id") {
 			t.Errorf("%d columns:\n%s", cols, text)
 		}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,33 +19,54 @@ const ArtifactDiff = "diff"
 // maxDiffLineRunes is how much of one line of a diff is shown.
 const maxDiffLineRunes = 2000
 
-// layoutDiff is layoutArtifact for a diff: each line is a unit of its own. A
-// line that no hunk can hold heads a file.
+// hunkStart is where a hunk begins in the old and in the new file, by its header
+// "@@ -12,3 +14,5 @@".
+func hunkStart(header string) (was, is int) {
+	at := func(field, sign string) int {
+		n, _, _ := strings.Cut(strings.TrimPrefix(field, sign), ",")
+		line, _ := strconv.Atoi(n)
+		return line
+	}
+	if f := strings.Fields(header); len(f) > 2 {
+		return at(f[1], "-"), at(f[2], "+")
+	}
+	return 0, 0
+}
+
+// layoutDiff is layoutArtifact for a diff: each line is a unit of its own, with
+// the number that it has in the file. A line that no hunk can hold heads a file.
 func layoutDiff(st Styles, text string, width int) (rows []string, rowUnit []int, units []artifactUnit) {
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	// Line ends of Windows show only where a change is about them.
 	windows := !slices.ContainsFunc(lines, func(l string) bool {
 		return l != "" && strings.ContainsRune(" +-", rune(l[0])) && !strings.HasPrefix(l, "+++ ") && !strings.HasPrefix(l, "--- ") && !strings.HasSuffix(l, "\r")
 	})
+	was, is := 0, 0 // the next lines of the old and the new file, 0 outside a hunk
 	for i, line := range lines {
 		if windows {
 			line = strings.TrimSuffix(line, "\r")
 		}
-		style := st.Bold
+		style, num := st.Bold, 0
 		switch {
-		case line == "" || strings.HasPrefix(line, " "), strings.HasPrefix(line, `\`):
+		case strings.HasPrefix(line, " "):
+			style, num = TermSafe, is
+			was, is = was+1, is+1
+		case line == "" || line[0] == '\\':
 			style = TermSafe
 		case line[0] == '+':
-			style = st.DiffAdd
+			style, num = st.DiffAdd, is
+			is++
 		case line[0] == '-':
-			style = st.DiffDel
+			style, num = st.DiffDel, was
+			was++
 		case line[0] == '@':
 			style = st.Dim
+			was, is = hunkStart(line)
 		}
 		if n := utf8.RuneCountInString(line); n > maxDiffLineRunes {
 			line = string([]rune(line)[:maxDiffLineRunes]) + " … " + strconv.Itoa(n-maxDiffLineRunes) + " more characters"
 		}
-		u := artifactUnit{start: i + 1, end: i + 1, row0: len(rows), blank: line == ""}
+		u := artifactUnit{start: i + 1, end: i + 1, num: num, row0: len(rows), blank: line == ""}
 		for _, row := range wrapDiffLine(TermSafe(strings.ReplaceAll(line, "\t", codeTabSpaces)), max(8, width)) {
 			rows = append(rows, style(row))
 			rowUnit = append(rowUnit, len(units))
@@ -101,18 +123,25 @@ func NewDiffSource(name, summary, text string) *DiffSource {
 // DiffText is the hunks between two versions of a file as a DiffSource shows
 // them, and how many lines they add and remove.
 func DiffText(before, after string) (hunks string, added, deleted int) {
-	lines, _ := diffLines("", before, after, -1)
 	var b strings.Builder
-	for _, l := range lines {
-		switch {
-		case l.kind == diffInsert:
-			added++
-		case l.kind == diffDelete:
-			deleted++
-		case l.kind == diffMeta && (strings.HasPrefix(l.text, "--- ") || strings.HasPrefix(l.text, "+++ ")):
-			continue // the heading of the file names it
+	notes, places := diffOf(before, after)
+	for _, note := range notes {
+		b.WriteString(note + "\n")
+	}
+	for _, h := range places {
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.oldStart, h.oldCount, h.newStart, h.newCount)
+		for _, op := range h.ops {
+			sign := " "
+			switch op.kind {
+			case diffInsert:
+				sign = "+"
+				added++
+			case diffDelete:
+				sign = "-"
+				deleted++
+			}
+			b.WriteString(sign + op.text + "\n")
 		}
-		b.WriteString(l.text + "\n")
 	}
 	return b.String(), added, deleted
 }

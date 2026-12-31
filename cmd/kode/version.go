@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"runtime/debug"
 	"strings"
 )
@@ -54,6 +55,12 @@ func resolveVersion(ver, rev, built string, info *debug.BuildInfo) versionInfo {
 	}
 	return versionInfo{Version: ver, Commit: rev, Date: built}
 }
+
+// short is the version for the banner: without the commit that git describe adds, which
+// --version tells.
+func (v versionInfo) short() string { return describedCommit.ReplaceAllString(v.Version, "") }
+
+var describedCommit = regexp.MustCompile(`-g[0-9a-f]{7,}`)
 
 // String is the `kode --version` line, e.g.
 // "kode v0.1.0 (commit 1a2b3c4, built 2026-12-17T00:00:00Z)".

@@ -167,7 +167,7 @@ func TestArtifactViewScrollsAndMovesTheCursor(t *testing.T) {
 		fmt.Fprintf(&b, "line %d\n", i)
 	}
 	v := newTestView(t, newFakeArtifact("doc", b.String()), false, 60, 20)
-	if got := v.render()[2]; !strings.Contains(got, "line 1") || !strings.HasPrefix(got, "› ") {
+	if got := v.render()[2]; !strings.Contains(got, "line 1") || !strings.HasPrefix(got, "❯ ") {
 		t.Fatalf("first body row = %q", got)
 	}
 	_, _ = keys(v, key(keyPageDown))
@@ -598,12 +598,12 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	waitFor("the list", func(s string) bool { return strings.Contains(s, "› plan.md  [open]  approve  reject") })
+	waitFor("the list", func(s string) bool { return strings.Contains(s, "❯ plan.md  [open]  approve  reject") })
 	<-listens
 	before := tty.log()
 	_, _ = io.WriteString(pw, "p\x1b[B") // with the preview, whose rows are kept
 	waitFor("the preview", func(s string) bool {
-		return strings.Contains(s, "› notes.md") && strings.Contains(s, "the text of notes.md")
+		return strings.Contains(s, "❯ notes.md") && strings.Contains(s, "the text of notes.md")
 	})
 	_, _ = io.WriteString(pw, "\x07") // ctrl+g
 	select {
@@ -658,7 +658,7 @@ func TestArtifactListRowsActionsMediaAndPreview(t *testing.T) {
 		wantOK  bool
 		screen  []string
 	}{
-		{"enter opens", "\r", 0, ArtifactOpen, true, []string{"› plan.md  [open]  approve  reject  plan · rev 2", "Media · 2 items (enter to expand)", "←/→ to choose what to do · enter to do it"}},
+		{"enter opens", "\r", 0, ArtifactOpen, true, []string{"❯ plan.md  [open]  approve  reject  plan · rev 2", "Media · 2 items (enter to expand)", "←/→ to choose what to do · enter to do it"}},
 		{"right arrow then enter approves", "\x1b[C\r", 0, ArtifactListApprove, true, []string{"[approve]"}},
 		{"left arrow wraps to reject", "\x1b[D\r", 0, ArtifactListReject, true, nil},
 		{"a docs row has open only", "\x1b[B\x1b[C\r", 1, ArtifactOpen, true, []string{`notes\x1b[31m.md  [open]`}},

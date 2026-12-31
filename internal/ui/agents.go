@@ -308,7 +308,7 @@ func (s *editSession) agentLinesLocked(cols int) []string {
 		pad := strings.Repeat(" ", nameW-uniseg.StringWidth(r.title)+2)
 		status := ellipsize(oneLine(r.status), max(4, cols-nameW-6))
 		if top+i == at {
-			lines = append(lines, st.Accent("› "+r.title+pad+status))
+			lines = append(lines, st.Accent("❯ "+r.title+pad+status))
 		} else {
 			lines = append(lines, "  "+r.title+pad+st.Dim(status))
 		}

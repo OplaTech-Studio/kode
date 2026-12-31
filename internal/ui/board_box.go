@@ -123,7 +123,7 @@ func (f boardFrame) box(pane boardPane, title, count, right string, lines []stri
 // title is the name of a pane and how many there are in it.
 func (f boardFrame) title(pane boardPane, name, count string) string {
 	if f.pane == pane {
-		return f.st.Accent("› "+name) + f.st.Dim(" · "+count)
+		return f.st.Accent("❯ "+name) + f.st.Dim(" · "+count)
 	}
 	return f.st.Bold(name) + f.st.Dim(" · "+count)
 }

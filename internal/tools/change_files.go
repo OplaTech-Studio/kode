@@ -119,6 +119,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 
 	lines := []string{fmt.Sprintf("updated %d %s:", len(files), textutil.Plural(len(files), "file", "files"))}
 	var shown string
+	var changed []ui.FileDiff
 	var interrupted error
 	for _, f := range files {
 		s.checkpoints.recordPostWrite(f.relPath, []byte(f.New))
@@ -128,6 +129,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 			interrupted = err
 			continue
 		}
+		changed = append(changed, ui.FileDiff{Path: filepath.ToSlash(f.relPath), OldContent: f.Old, NewContent: after})
 		line := fmt.Sprintf("%s (%s)", filepath.ToSlash(f.relPath), formatLineDelta(f.Old, after))
 		if after != f.New {
 			line += ", reformatted by " + outcome.label()
@@ -147,7 +149,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 	if shown != "" {
 		lines = append(lines, "updated region of the file you named:", shown)
 	}
-	return CallOutput{Content: strings.Join(lines, "\n"), Summary: fmt.Sprintf("%d %s updated", len(files), textutil.Plural(len(files), "file", "files"))}, nil
+	return CallOutput{Content: strings.Join(lines, "\n"), Summary: fmt.Sprintf("%d %s updated", len(files), textutil.Plural(len(files), "file", "files")), Changes: changed}, nil
 }
 
 // putAll writes every file or, when one cannot be written, puts back those

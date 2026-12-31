@@ -416,6 +416,7 @@ func (s *sharedFSState) commitLockedWrite(
 	return CallOutput{
 		Content: strings.Join(parts, "\n"),
 		Summary: summary,
+		Changes: []ui.FileDiff{{Path: slashRel, OldContent: res.oldContent, NewContent: res.contentB}},
 	}, nil
 }
 

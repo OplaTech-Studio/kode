@@ -56,3 +56,14 @@ func TestResolveVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestTheBannerHasNoCommitInItsVersion(t *testing.T) {
+	t.Parallel()
+	for version, want := range map[string]string{
+		"v0.1.1": "v0.1.1", "v0.1.1-15-g4b32c323": "v0.1.1-15", "v0.1.1-15-g4b32c323-dirty": "v0.1.1-15-dirty", "dev": "dev", "v1.0.0-gamma": "v1.0.0-gamma",
+	} {
+		if got := (versionInfo{Version: version}).short(); got != want {
+			t.Errorf("%s: %s, want %s", version, got, want)
+		}
+	}
+}

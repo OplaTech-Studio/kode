@@ -162,23 +162,54 @@ func renderHalfBlocks(rows []string, pal map[byte]rgb) []string {
 
 var axolotlPack = sync.OnceValues(func() (pixelPack, error) { return parsePixelPack(axolotlJSON) })
 
-// AxolotlWelcome returns kode's color welcome sprite as terminal rows, or nil
-// when colors are off (NO_COLOR, dumb terminals, pipes) or the pack is invalid.
+// AxolotlWelcome returns kode's welcome sprite as terminal rows, only its shape when
+// colors are off, or nil when the pack is invalid.
 func AxolotlWelcome(s Styles) []string {
-	if s.NoColor() {
-		return nil
-	}
 	p, err := axolotlPack()
 	if err != nil {
 		return nil
 	}
+	if s.NoColor() {
+		return renderShape(p.welcomeFrame("idle"))
+	}
 	return p.welcomeRows("idle")
 }
 
-// welcomeRows renders a welcome frame, nil when the pack has none of that
-// name. Every frame keeps the height of the tallest, so the art never changes
-// size between frames.
+// eyeKey is the palette key of the eyes and the mouth.
+const eyeKey = 'E'
+
+// renderShape is renderHalfBlocks without colors: the body in the color of the text, the
+// eyes and the mouth left open in it.
+func renderShape(rows []string) []string {
+	drawn := func(y, x int) bool { return y < len(rows) && rows[y][x] != '.' && rows[y][x] != eyeKey }
+	var out []string
+	for y := 0; y < len(rows); y += 2 {
+		var b strings.Builder
+		for x := range len(rows[y]) {
+			switch top, bot := drawn(y, x), drawn(y+1, x); {
+			case top && bot:
+				b.WriteString("█")
+			case top:
+				b.WriteString("▀")
+			case bot:
+				b.WriteString("▄")
+			default:
+				b.WriteString(" ")
+			}
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// welcomeRows renders a welcome frame, nil when the pack has none of that name.
 func (p pixelPack) welcomeRows(name string) []string {
+	return renderHalfBlocks(p.welcomeFrame(name), p.palette)
+}
+
+// welcomeFrame is the pixels of a welcome frame. Every frame keeps the height of the
+// tallest, so the art never changes size between frames.
+func (p pixelPack) welcomeFrame(name string) []string {
 	rows, ok := p.welcome[name]
 	if !ok {
 		return nil
@@ -187,7 +218,7 @@ func (p pixelPack) welcomeRows(name string) []string {
 	for _, f := range p.welcome {
 		keep = max(keep, len(trimBlankRows(f)))
 	}
-	return renderHalfBlocks(rows[:keep], p.palette)
+	return rows[:keep]
 }
 
 // introSteps is the banner axolotl's greeting: a frame of the welcome set and

@@ -500,10 +500,10 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 			if req.NewPath != "" {
 				return textRows(w, "to "+req.NewPath)
 			}
-			rows := changeRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			rows := changedRows(changedLines(req.OldContent, req.NewContent), w, p.styles)
 			for _, f := range req.Also {
 				rows = append(append(rows, ""), textRows(w, f.Path)...)
-				rows = append(rows, changeRows(f.Path, f.OldContent, f.NewContent, w, p.styles)...)
+				rows = append(rows, changedRows(changedLines(f.OldContent, f.NewContent), w, p.styles)...)
 			}
 			return rows
 		}),
@@ -514,14 +514,6 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		p.onEditGrant(ctx, req)
 	}
 	return res, err
-}
-
-// changeRows shows the diff of one file, or that a binary file is replaced.
-func changeRows(path, before, after string, width int, styles Styles) []string {
-	if strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0) {
-		return []string{fmt.Sprintf("binary file, %d bytes, %d after", len(before), len(after))}
-	}
-	return diffRows(path, before, after, width, styles)
 }
 
 // ApproveShell shows the whole command, wrapped and lightly highlighted, with
@@ -1196,73 +1188,12 @@ const (
 	diffEqual diffOpKind = iota
 	diffDelete
 	diffInsert
-	diffMeta // file and hunk headers
+	diffMeta // a note, not a line of the file
 )
 
 type diffOp struct {
 	kind diffOpKind
 	text string
-}
-
-// diffLines returns the diff as unstyled lines (headers carry diffMeta) with
-// at most limit body lines, and how many body lines were left out. A negative
-// limit keeps every line.
-func diffLines(relPath, oldContent, newContent string, limit int) ([]diffOp, int) {
-	if oldContent == newContent {
-		return []diffOp{{kind: diffMeta, text: "(no content changes)"}}, 0
-	}
-
-	oldLines := textutil.SplitNormalizedLines(oldContent)
-	newLines := textutil.SplitNormalizedLines(newContent)
-
-	var out []diffOp
-	if len(oldLines) == 0 && oldContent == "" {
-		out = append(out, diffOp{kind: diffMeta, text: "--- /dev/null"})
-	} else {
-		out = append(out, diffOp{kind: diffMeta, text: "--- a/" + relPath})
-	}
-	out = append(out, diffOp{kind: diffMeta, text: "+++ b/" + relPath})
-
-	ops := computeDiffOps(oldLines, newLines)
-	hunks := buildDiffHunks(ops, diffContextLines)
-
-	for _, note := range invisibleChanges(oldContent, newContent, len(hunks) == 0) {
-		out = append(out, diffOp{kind: diffMeta, text: note})
-	}
-
-	renderedBody := 0
-	truncated := 0
-	for _, h := range hunks {
-		out = append(out, diffOp{kind: diffMeta, text: fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.oldStart, h.oldCount, h.newStart, h.newCount)})
-		for _, op := range h.ops {
-			if limit >= 0 && renderedBody >= limit {
-				truncated++
-				continue
-			}
-			renderedBody++
-			prefix := " "
-			switch op.kind {
-			case diffDelete:
-				prefix = "-"
-			case diffInsert:
-				prefix = "+"
-			}
-			out = append(out, diffOp{kind: op.kind, text: prefix + op.text})
-		}
-	}
-	return out, truncated
-}
-
-func styleDiffLine(l diffOp, styles Styles) string {
-	switch l.kind {
-	case diffMeta:
-		return styles.Dim(l.text)
-	case diffDelete:
-		return styles.DiffDel(l.text)
-	case diffInsert:
-		return styles.DiffAdd(l.text)
-	}
-	return styles.Plain(l.text)
 }
 
 // invisibleChanges says what a line diff leaves out: other line endings and a

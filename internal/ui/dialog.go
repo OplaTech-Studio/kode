@@ -611,23 +611,6 @@ func spansText(spans []styledSpan, styles Styles) string {
 	return b.String()
 }
 
-// diffRows lays a diff out for a dialog body: hunk headers dim, removed
-// lines red, added green, each wrapped to width. The file headers are left
-// out; the title names the file.
-func diffRows(path, oldContent, newContent string, width int, styles Styles) []string {
-	lines, _ := diffLines(path, oldContent, newContent, -1)
-	var out []string
-	for _, l := range lines {
-		if l.kind == diffMeta && (strings.HasPrefix(l.text, "--- ") || strings.HasPrefix(l.text, "+++ ")) {
-			continue
-		}
-		for _, seg := range wrapDiffLine(TermSafe(expandTabs(l.text)), width) {
-			out = append(out, styleDiffLine(diffOp{kind: l.kind, text: seg}, styles))
-		}
-	}
-	return out
-}
-
 // textRows wraps untrusted lines to width for a dialog body. Each is shown as
 // it is, with its line breaks and tabs as escapes, as an answer is about the
 // exact path or command.

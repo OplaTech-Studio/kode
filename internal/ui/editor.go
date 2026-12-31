@@ -1546,7 +1546,7 @@ func (s *editSession) menuLinesLocked(cols int) []string {
 		// accent color, other rows with the name plain and the
 		// description dim.
 		if i == s.menuIndex {
-			lines = append(lines, s.editor.styles.Accent("› "+label+pad+desc))
+			lines = append(lines, s.editor.styles.Accent("❯ "+label+pad+desc))
 		} else {
 			lines = append(lines, "  "+label+pad+s.editor.styles.Dim(desc))
 		}

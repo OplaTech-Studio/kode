@@ -15,6 +15,34 @@ type tableDrawing struct {
 	body [][][]styledSpan
 	colW []int
 	pad  int // the blanks on each side of a cell
+	side []cellSide
+}
+
+// cellSide is where the text of a column stands.
+type cellSide uint8
+
+const (
+	sideLeft cellSide = iota
+	sideMiddle
+	sideRight
+)
+
+// columnSides reads the sides from the row under the header: ":-:" is the middle and
+// "-:" the right.
+func columnSides(separator string) []cellSide {
+	cells := splitTableRow(separator)
+	out := make([]cellSide, len(cells))
+	for i, cell := range cells {
+		cell = strings.TrimSpace(cell)
+		switch {
+		case !strings.HasSuffix(cell, ":"):
+		case strings.HasPrefix(cell, ":"):
+			out[i] = sideMiddle
+		default:
+			out[i] = sideRight
+		}
+	}
+	return out
 }
 
 // flushTable draws the table collected in tableRaw: a bordered table when the
@@ -34,6 +62,7 @@ func (m *markdownStream) flushTable() error {
 	}
 	err := m.emitBlock(func(m *markdownStream) error {
 		td := m.newTableDrawing(headers, raw[2:])
+		td.side = columnSides(raw[1])
 		if !td.fitColumns(m.innerWidth()) {
 			return m.emitTableRows(td.head, td.body)
 		}
@@ -234,9 +263,13 @@ func (td *tableDrawing) rowLine(cells [][]styledSpan, wrapped [][][]styledSpan, 
 		if line < len(wrapped[c]) {
 			seg = wrapped[c][line]
 		}
-		b.WriteString(strings.Repeat(" ", td.pad))
+		free, before := max(0, td.colW[c]-spansWidth(seg)), 0
+		if c < len(td.side) {
+			before = []int{sideLeft: 0, sideMiddle: free / 2, sideRight: free}[td.side[c]]
+		}
+		b.WriteString(strings.Repeat(" ", td.pad+before))
 		b.WriteString(td.m.renderSpans(seg))
-		b.WriteString(strings.Repeat(" ", max(0, td.colW[c]-spansWidth(seg))+td.pad))
+		b.WriteString(strings.Repeat(" ", free-before+td.pad))
 		b.WriteString(td.m.styles.Dim("│"))
 	}
 	return b.String()

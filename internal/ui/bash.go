@@ -97,7 +97,7 @@ func cutTag(s, name string) (text, rest string, ok bool) {
 
 // BashOutput prints what a bash-mode command printed under its "! command"
 // line: stdout as is, stderr in red, then "exit code N" in red when it
-// failed, after a "└" like a slash command's result.
+// failed, after a "⎿" like a slash command's result.
 func (r *Renderer) BashOutput(run BashRun) {
 	markBlock(r.rows.w, false)
 	var b strings.Builder
@@ -133,7 +133,7 @@ func (r *Renderer) writeBashOutput(b *strings.Builder, run BashRun) {
 	}
 	for i, row := range rows {
 		if i == 0 {
-			b.WriteString("  " + r.styles.Dim("└") + " " + row + "\n")
+			b.WriteString(r.styles.Dim(toolResultIndent) + row + "\n")
 			continue
 		}
 		b.WriteString(strings.Repeat(" ", commandResultIndent) + row + "\n")

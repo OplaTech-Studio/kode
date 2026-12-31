@@ -652,7 +652,7 @@ func (s *askSession) optionRows(i, cols, detail int) []string {
 		}
 		switch {
 		case picked && k == 0:
-			rows[k] = "  " + styles.Accent("› "+lead+row)
+			rows[k] = "  " + styles.Accent("❯ "+lead+row)
 		case picked:
 			rows[k] = "    " + styles.Accent(lead+row)
 		default:
@@ -692,16 +692,16 @@ func (s *askSession) renderCustomRow(cols int) string {
 	selected := tab.cursor == customIdx
 	switch {
 	case s.typing:
-		prefix := "› " + customNum + " "
+		prefix := "❯ " + customNum + " "
 		w := cols - 1 - 2 - uniseg.StringWidth(prefix)
 		if tab.custom.empty() {
 			return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles) + styles.Dim(shorten(customOptionLabel, w-1))
 		}
 		return "  " + styles.Accent(prefix) + caretField(tab.custom, w, styles)
 	case selected && typed != "":
-		return "  " + styles.Accent("› "+customNum+" "+customOptionLabel+": "+typed)
+		return "  " + styles.Accent("❯ "+customNum+" "+customOptionLabel+": "+typed)
 	case selected:
-		return "  " + styles.Accent("› "+customNum+" "+customOptionLabel)
+		return "  " + styles.Accent("❯ "+customNum+" "+customOptionLabel)
 	case typed != "" && tab.useCustom:
 		return "    " + styles.Dim(customNum) + " ✓ " + typed
 	default:

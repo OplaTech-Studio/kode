@@ -61,14 +61,6 @@ type Compactor interface {
 	Compact(ctx context.Context, focus string) (string, error)
 }
 
-// MascotStore keeps the banner mascot outside any repository, in ~/.kode.
-type MascotStore interface {
-	// Load returns the saved mascot, or the default when none is saved.
-	Load() string
-	Save(art string) error
-	Reset() error
-}
-
 // PinnedMemoryStore manages ~/.kode/projects/<repo-id>/MEMORY.md (<= 150 lines).
 type PinnedMemoryStore interface {
 	Path() string
@@ -154,7 +146,6 @@ type Options struct {
 	Terminal    func() string
 	TerminalGap func(context.Context) string
 	LookPath    func(string) (string, error)
-	Mascot      MascotStore
 	Permissions PermissionController
 	// RemoteTrust shows and revokes this checkout's remote memory trust in
 	// /permissions; nil leaves the row out.
@@ -403,11 +394,6 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[copy]",
 		Description: "show the working directory, git branch and project",
 	}, r.handleCwd)
-	r.register(CommandSpec{
-		Name:        "mascot",
-		ArgHint:     "[description|reset]",
-		Description: "show, redraw or reset the banner mascot",
-	}, r.handleMascot)
 	r.registerTurn(CommandSpec{
 		Name:        "init",
 		ArgHint:     "[focus]",
@@ -591,7 +577,7 @@ var atOnce = map[string]func(args string) bool{
 	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
 	ui.GoalCommand: func(args string) bool { return args == "" },
 	"model":        anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
-	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows, "mascot": onlyShows,
+	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows,
 }
 
 func anyArgs(string) bool { return true }
@@ -1102,88 +1088,6 @@ func redactURL(raw string) string {
 		return "(unparseable base_url)"
 	}
 	return u.Redacted()
-}
-
-const mascotSystemPrompt = `You draw small ASCII art mascots for a terminal coding assistant called kode.
-Reply with the art only: no prose, no code fences.
-At most 8 lines and at most 24 characters per line.
-Use printable ASCII characters only: no tabs, no color or escape codes.
-Keep it recognizable and friendly.`
-
-// mascotMaxOutputTokens caps one drawing. The art itself is under 100 tokens,
-// but a reasoning model spends the same budget on hidden reasoning first: with
-// 400 it can stop at finish_reason "length" before writing a single character.
-const mascotMaxOutputTokens = 4096
-
-func (r *Router) handleMascot(ctx context.Context, args string) (string, error) {
-	if r.opts.Mascot == nil {
-		return "", errors.New("mascot store is not initialized")
-	}
-	switch strings.ToLower(args) {
-	case "":
-		return "current mascot:\n" + r.opts.Mascot.Load() +
-			"\n(/mascot <description> draws a new one, /mascot reset restores the default)", nil
-	case "reset":
-		if err := r.opts.Mascot.Reset(); err != nil {
-			return "", err
-		}
-		return "mascot reset to the default:\n" + r.opts.Mascot.Load(), nil
-	}
-	art, err := r.drawMascot(ctx, args)
-	if err != nil {
-		return "", err
-	}
-	if err := r.opts.Mascot.Save(art); err != nil {
-		return "", err
-	}
-	return "mascot updated, shown from the next start:\n" + art, nil
-}
-
-// drawMascot asks the fast model for art. Model output is untrusted, so it must
-// pass ui.ValidateMascot (no escape or bidi characters, at most 8x24); when the
-// first drawing does not, the model gets one more try with the reason.
-func (r *Router) drawMascot(ctx context.Context, description string) (string, error) {
-	if r.opts.Models == nil {
-		return "", errors.New("model router is not initialized")
-	}
-	client, spec, err := r.opts.Models.Fast()
-	if err != nil {
-		return "", err
-	}
-	msgs := []llm.Message{
-		{Role: llm.RoleSystem, Content: mascotSystemPrompt},
-		{Role: llm.RoleUser, Content: "Draw: " + description},
-	}
-	var lastErr error
-	for range 2 {
-		resp, err := client.StreamChat(ctx, llm.ChatRequest{
-			Model:           spec.Model,
-			Messages:        msgs,
-			MaxTokens:       mascotMaxOutputTokens,
-			ReasoningEffort: spec.ReasoningEffort,
-		}, nil)
-		if err != nil {
-			return "", err
-		}
-		if resp.HasUsage {
-			r.opts.Models.RecordUsage(spec, resp.Usage)
-		}
-		// Asking again with the same budget would be cut off the same way.
-		if resp.FinishReason == "length" && strings.TrimSpace(resp.Message.Content) == "" {
-			return "", fmt.Errorf("%s used its whole %d-token budget before drawing anything; "+
-				"lower its reasoning_effort or pick a non-reasoning fast model", spec.Model, mascotMaxOutputTokens)
-		}
-		art, vErr := ui.ValidateMascot(resp.Message.Content)
-		if vErr == nil {
-			return art, nil
-		}
-		lastErr = vErr
-		msgs = append(msgs, resp.Message, llm.Message{
-			Role:    llm.RoleUser,
-			Content: "That does not fit: " + vErr.Error() + ". Draw it again within the limits.",
-		})
-	}
-	return "", fmt.Errorf("the model could not draw a valid mascot: %w", lastErr)
 }
 
 // relativeTime says how long ago t was: "just now", "5m ago", "3h ago",

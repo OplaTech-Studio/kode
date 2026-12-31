@@ -70,7 +70,7 @@ func TestUnsentCommentsGoWithTheNextMessage(t *testing.T) {
 	const waiting = "2 comments for kode with your next message"
 	for name, keys := range map[string][]string{
 		"report.md": {"3. Done", "3"},
-		"":          {"› report.md", "\r", "3. Done", "3", "› report.md", "\r", "3. Done", "3", "› report.md", "\x04"},
+		"":          {"❯ report.md", "\r", "3. Done", "3", "❯ report.md", "\r", "3. Done", "3", "❯ report.md", "\x04"},
 	} {
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()

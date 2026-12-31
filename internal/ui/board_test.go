@@ -84,7 +84,7 @@ func (r *teamRig) open(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.waitText(t, "Message the lead")
-	r.waitText(t, "› Tasks · 1/4")
+	r.waitText(t, "❯ Tasks · 1/4")
 }
 
 func TestTheBoardIsInTheListOfAgents(t *testing.T) {
@@ -93,7 +93,7 @@ func TestTheBoardIsInTheListOfAgents(t *testing.T) {
 	r.waitText(t, "↓ for the team")
 	r.typeKeys(t, down)
 	rows := strings.Join(r.waitScreen(t, "the list", shows("board")), "\n")
-	if !strings.Contains(rows, "swarm 1/4") || strings.Contains(rows, "› board") {
+	if !strings.Contains(rows, "swarm 1/4") || strings.Contains(rows, "❯ board") {
 		t.Errorf("the list has the board, and highlights who works:\n%s", rows)
 	}
 	r.typeKeys(t, up+"x") // the board cannot be stopped
@@ -199,14 +199,14 @@ func TestTheKeysOfTheBoard(t *testing.T) {
 	const tab, ctrlX = "\t", "\x18"
 	r := newTeamRig(t)
 	r.open(t)
-	r.waitText(t, "› ■ 2 mend the cart") // what goes on, not what is done
+	r.waitText(t, "❯ ■ 2 mend the cart") // what goes on, not what is done
 	r.waitText(t, "done when: the total is right")
 	r.typeKeys(t, down+down)
-	r.waitText(t, "› □ 4 write it down")
+	r.waitText(t, "❯ □ 4 write it down")
 	r.typeKeys(t, "\r")
 	r.waitText(t, "no agent has this yet")
 	r.typeKeys(t, tab)
-	r.waitText(t, "› Team")
+	r.waitText(t, "❯ Team")
 	r.typeKeys(t, down)
 	r.waitText(t, "you try things")
 	r.typeKeys(t, "\r")
@@ -218,7 +218,7 @@ func TestTheKeysOfTheBoard(t *testing.T) {
 	r.typeKeys(t, "be quick\r")
 	r.waitText(t, "> be quick")
 	r.typeKeys(t, esc)
-	r.waitText(t, "› Team")
+	r.waitText(t, "❯ Team")
 	if got := r.asked(); !slices.Equal(got, []string{"stop bo", "tell ann: be quick"}) {
 		t.Errorf("the box asked for %q", got)
 	}
@@ -233,7 +233,7 @@ func TestTheKeysOfTheBoard(t *testing.T) {
 	r.typeKeys(t, "\x06")
 	r.waitText(t, "✗ task 3 blocked")
 	r.typeKeys(t, tab)
-	r.waitText(t, "› Tasks")
+	r.waitText(t, "❯ Tasks")
 	r.typeKeys(t, "?")
 	r.waitText(t, "show the tasks as a list or as a kanban board")
 }
@@ -299,7 +299,7 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 	r.open(t)
 	r.typeKeys(t, "\x13")
 	r.waitText(t, "Waiting · 1")
-	rows := r.rowsWith(t, "› 2 mend the cart")
+	rows := r.rowsWith(t, "❯ 2 mend the cart")
 	head := slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, "Waiting · 1") })
 	for name, title := range map[string]string{"Waiting": "4 write", "Working": "2 mend", "Blocked": "3 try", "Done": "1 read"} {
 		if !strings.HasPrefix(under(rows[head], name, rows[head+1]), " "+title) {
@@ -307,15 +307,15 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 		}
 	}
 	r.typeKeys(t, "\x1b[C")
-	r.waitText(t, "› 3 try the payment")
+	r.waitText(t, "❯ 3 try the payment")
 	r.typeKeys(t, "\x1b[C\x1b[C")
-	r.waitText(t, "› 1 read the cart")
+	r.waitText(t, "❯ 1 read the cart")
 	r.typeKeys(t, "\x1b[D\x1b[D\x1b[D\x1b[D"+down)
-	r.waitText(t, "› 4 write it down")
+	r.waitText(t, "❯ 4 write it down")
 
 	r.tty.resize(90, 40)
 	r.scr.resized()
-	r.waitText(t, "› □ 4 write it down") // the list
+	r.waitText(t, "❯ □ 4 write it down") // the list
 	r.typeKeys(t, "\x13")
 	r.waitText(t, "ctrl+s for kanban")
 	r.typeKeys(t, "\x13")
@@ -452,11 +452,11 @@ func TestAClickOnTheBoardChoosesAndOpens(t *testing.T) {
 		r.typeKeys(t, fmt.Sprintf("\x1b[<0;%d;%dM\x1b[<0;%d;%dm", x, y+1, x, y+1))
 	}
 	click("3 try the payment")
-	r.waitText(t, "› ! 3 try the payment")
+	r.waitText(t, "❯ ! 3 try the payment")
 	click("the total is a float")
-	r.waitText(t, "› Activity")
+	r.waitText(t, "❯ Activity")
 	click("4 write it down")
-	r.waitText(t, "› □ 4 write it down")
+	r.waitText(t, "❯ □ 4 write it down")
 	click("4 write it down")
 	r.waitText(t, "no agent has this yet")
 	if r.queued() != 0 {
@@ -890,7 +890,7 @@ func TestWhoWorksHasTheAxolotls(t *testing.T) {
 		"some work":               {teamBoard{data: bigTeam(5, 12, 19)}, 239, 44, 3, []string{"blocked · 1: m7", "idle · 16: m0, m1, m2, m3, m4, m6, m8"}},
 		"all work":                {teamBoard{data: bigTeam(everybody...)}, 239, 70, 20, []string{"20 of 20 at work"}},
 		"more than there is room": {teamBoard{data: bigTeam(everybody...)}, 110, 36, 6, []string{"also at work · 14: m6, m7"}},
-		"an idle one is chosen":   {teamBoard{data: bigTeam(5), pane: paneTeam, sel: [boardPanes]string{paneTeam: "m19"}}, 90, 36, 1, []string{"idle · 18: … ", "› m19"}},
+		"an idle one is chosen":   {teamBoard{data: bigTeam(5), pane: paneTeam, sel: [boardPanes]string{paneTeam: "m19"}}, 90, 36, 1, []string{"idle · 18: … ", "❯ m19"}},
 		"a low page":              {teamBoard{data: bigTeam(5, 12, 19)}, 84, 24, 0, []string{"m5 ", "blocked · 1: m7", "idle · 16: m0"}},
 		"nobody works":            {teamBoard{data: bigTeam()}, 150, 40, 0, []string{"0 of 20 at work", "idle · 19: m0"}},
 	} {

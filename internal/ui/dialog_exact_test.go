@@ -233,7 +233,7 @@ func TestDiffNamesChangesTheLinesDoNotShow(t *testing.T) {
 		{"a new file", "", "a\r\n", ""},
 		{"an emptied file", "a\n", "", ""},
 	} {
-		text := strings.Join(diffRows("run.sh", c.from, c.to, 80, NewStyles(true)), "\n")
+		text := strings.Join(changedRows(changedLines(c.from, c.to), 80, NewStyles(true)), "\n")
 		if text == "" {
 			t.Errorf("%s: the dialog has no body although the file changes", c.name)
 		}

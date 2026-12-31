@@ -152,10 +152,10 @@ func TestALongLineOfADiffBreaksBetweenWords(t *testing.T) {
 	t.Parallel()
 	line := "This is a small stub holding a plan and these notes, nothing more."
 	for name, rows := range map[string][]string{
-		"the question": diffRows("a.md", "", line, 40, NewStyles(true))[1:],
-		"/diff":        first(layoutDiff(NewStyles(true), "+"+line, 40)),
+		"1 + ": changedRows(changedLines("", line), 44, NewStyles(true)),
+		"+":    first(layoutDiff(NewStyles(true), "+"+line, 40)),
 	} {
-		if want := []string{"+This is a small stub holding a plan ", "↳ and these notes, nothing more."}; !slices.Equal(rows[:2], want) {
+		if want := []string{name + "This is a small stub holding a plan ", strings.Repeat(" ", len(name)-len("+")+len(name)/4) + "↳ and these notes, nothing more."}; !slices.Equal(rows[:2], want) {
 			t.Errorf("%s: %q, want %q", name, rows, want)
 		}
 	}

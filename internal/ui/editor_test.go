@@ -558,7 +558,7 @@ func TestEditorSlashMenuMarksProjectSkillsInTheNameColumn(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	if !strings.Contains(got, "› /greet-user (project)") {
+	if !strings.Contains(got, "❯ /greet-user (project)") {
 		t.Fatalf("project marker not next to the name:\n%q", got)
 	}
 	for _, row := range strings.Split(got, "\r\n") {
@@ -1282,7 +1282,7 @@ func TestEditorMenuScrollsOnlyWhenTheHighlightLeavesTheWindow(t *testing.T) {
 	}
 	fs := frames(out.String())
 	live := stripANSI(fs[len(fs)-2])
-	if !strings.Contains(live, "› /cmd11") || !strings.Contains(live, "/cmd12") || strings.Contains(live, "/cmd04") {
+	if !strings.Contains(live, "❯ /cmd11") || !strings.Contains(live, "/cmd12") || strings.Contains(live, "/cmd04") {
 		t.Errorf("the window should stay on cmd05..cmd12 with cmd11 highlighted:\n%s", live)
 	}
 }

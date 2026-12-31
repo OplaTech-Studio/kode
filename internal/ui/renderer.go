@@ -174,16 +174,16 @@ func (r *Renderer) Out() io.Writer { return r.out }
 // Styles returns the active style configuration.
 func (r *Renderer) Styles() Styles { return r.styles }
 
-// BannerInfo is what the startup banner shows. Mascot is empty when output is
-// not a terminal, which keeps the one-line header for pipes and logs.
+// BannerInfo is what the startup banner shows.
 type BannerInfo struct {
 	Version string
+	// Model is what answers, with its effort; "" leaves the row out.
+	Model   string
 	CWD     string
 	HomeDir string
-	Mascot  string
-	// Art is a color sprite drawn by kode itself (see AxolotlWelcome), each row
-	// exactly ArtWidth columns wide. It is printed as is, without TermSafe; it
-	// takes precedence over Mascot.
+	// Art is kode's axolotl (see AxolotlWelcome), each row exactly ArtWidth
+	// columns wide. It is printed as is, without TermSafe. Without it, as when
+	// the output is no terminal, the banner is one line.
 	Art      []string
 	ArtWidth int
 	// Width is the terminal width in columns, used to fit the welcome box;
@@ -201,27 +201,12 @@ type BannerInfo struct {
 // left of the session info, or one dim line when there is no mascot (output
 // is not a terminal).
 func (r *Renderer) Banner(b BannerInfo) {
-	if b.Mascot == "" && len(b.Art) == 0 {
+	if len(b.Art) == 0 {
 		line := "kode " + b.Version + " · cwd: " + ShortenPath(b.CWD, b.HomeDir, 0)
 		_, _ = io.WriteString(r.out, r.styles.Dim(line)+"\n")
 		return
 	}
-	tagline := "axolotl loaf edition"
-	if len(b.Art) == 0 {
-		// Text mascots come from the user or a model: escape them and pad each
-		// row to the widest one.
-		rows := strings.Split(b.Mascot, "\n")
-		b.ArtWidth = 0
-		for _, row := range rows {
-			b.ArtWidth = max(b.ArtWidth, uniseg.StringWidth(TermSafe(row)))
-		}
-		for _, row := range rows {
-			safe := TermSafe(row)
-			b.Art = append(b.Art, safe+strings.Repeat(" ", b.ArtWidth-uniseg.StringWidth(safe)))
-		}
-		tagline = ""
-	}
-	r.welcomeBox(b, tagline, tagline == "")
+	r.welcomeBox(b)
 }
 
 // ellipsize shortens s to at most w columns, ending in "…" when it was cut.
@@ -312,13 +297,13 @@ func (r *Renderer) Line(text string) {
 	_, _ = io.WriteString(r.out, strings.Join(r.layoutPlain(TermSafe(text), r.cols()-1), "\n")+"\n")
 }
 
-// commandResultIndent is where a slash command's output starts: "  └ " on
+// commandResultIndent is where a slash command's output starts: toolResultIndent on
 // its first line, spaces on the rest.
-const commandResultIndent = 4
+const commandResultIndent = toolResultCols
 
 // CommandResultWidth is the width a slash command lays out its output to for
 // a terminal cols wide, so CommandResult prints it unchanged: the output
-// starts at column 4 and stops short of the last column.
+// starts at column 5 and stops short of the last column.
 func CommandResultWidth(cols int) int {
 	if cols <= 0 {
 		cols = defaultTermWidth
@@ -327,7 +312,7 @@ func CommandResultWidth(cols int) int {
 }
 
 // CommandResult prints a slash command's output under the command line:
-// "└" before the first line, the rest indented to match. Lines that fit
+// "⎿" before the first line, the rest indented to match. Lines that fit
 // CommandResultWidth print as laid out; longer ones wrap with their spacing
 // kept and continuation rows under their text.
 func (r *Renderer) CommandResult(text string) {
@@ -351,7 +336,7 @@ func (r *Renderer) commandResult(text string) string {
 	for i, ln := range lines {
 		switch {
 		case i == 0:
-			b.WriteString("  " + r.styles.Dim("└") + " " + ln + "\n")
+			b.WriteString(r.styles.Dim(toolResultIndent) + ln + "\n")
 		case ln == "":
 			b.WriteString("\n")
 		default:
@@ -631,9 +616,6 @@ const (
 	toolDeclined // the user said no to its approval, or stopped it
 )
 
-// declinedAtOnce is less than anything takes that ran at all.
-const declinedAtOnce = 100 * time.Millisecond
-
 // toolEntry formats a finished tool call, newline included: the call, and its
 // result under it when there is one. elapsed, when not negative, follows the
 // result. Line breaks inside the label or result show as ⏎ and every row is
@@ -651,10 +633,10 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	case toolDeclined:
 		text = firstNonEmpty(flatten(resultSummary), "Declined")
 	}
-	if elapsed >= 0 && (outcome != toolDeclined || elapsed > declinedAtOnce) {
-		if text == "" {
-			text = "Done"
-		}
+	if elapsed >= 0 && text == "" {
+		text = "Done"
+	}
+	if elapsed >= time.Second { // less says nothing
 		text += fmt.Sprintf(" (%.1fs)", elapsed.Seconds())
 	}
 	width := r.cols() - 1

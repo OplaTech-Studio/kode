@@ -29,6 +29,8 @@ type ToolCall struct {
 	Printed string
 	// Images, passed to Done, are what the tool gave the model to look at.
 	Images [][]byte
+	// Changes, passed to Done, are the files that the call changed.
+	Changes []FileDiff
 }
 
 const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -396,8 +398,8 @@ const (
 	maxOutputRows = 8
 )
 
-// callEntry is what the conversation has of a finished call: its name, its result and
-// the end of what it printed. Whatever that leaves out ctrl+o shows.
+// callEntry is what the conversation has of a finished call: its name, its result, the
+// end of what it printed and what it changed. Whatever that leaves out ctrl+o shows.
 func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, elapsed time.Duration) string {
 	lines := strings.Split(strings.Trim(TermSafe(c.Printed), "\n"), "\n")
 	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
@@ -407,6 +409,7 @@ func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, ela
 	if _, cut := a.r.outputRows(lines, maxOutputRows); more > 0 || cut {
 		link = a.keepThought(passage{toolHead(c.Agent, c.Label), c.Printed})
 	}
+	change := a.changeOf(c)
 	return a.r.blockText(func(cols, _ int) string {
 		r := a.r.at(cols)
 		var b strings.Builder
@@ -428,6 +431,9 @@ func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, ela
 		}
 		for _, row := range rows {
 			b.WriteString(toolResultPad + r.styles.Dim(row) + "\n")
+		}
+		for _, row := range r.changeRows(change) {
+			b.WriteString(toolResultPad + row + "\n")
 		}
 		return b.String()
 	})
@@ -836,7 +842,11 @@ func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	if len(more) > 0 {
 		line, rows = line+"\r\n"+strings.Join(more, "\r\n"), rows+len(more)
 	}
-	return a.blockRowsLocked(cols, rows, now), line, rows
+	if !a.afterEntry {
+		return a.blockRowsLocked(cols, rows, now), line, rows
+	}
+	// What goes on stands as far under the last call as the next one will.
+	return append([]string{""}, a.blockRowsLocked(cols, rows+1, now)...), line, rows
 }
 
 // statusLineLocked is the status line laid out in cols columns and how many
