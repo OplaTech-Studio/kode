@@ -82,6 +82,9 @@ func reapOrphans() {
 	}
 }
 
+// reapSession has nothing to do: the jobs of a shell that has ended are orphans of kode.
+func reapSession(int) { /* see reapOrphans */ }
+
 // waitKilled reaps pid, polling so a process stuck in the kernel cannot hang kode.
 func waitKilled(pid int) {
 	deadline := time.Now().Add(time.Second)

@@ -12,6 +12,10 @@ type ShellPrompt struct {
 	// Outside says that the command is to run outside the OS sandbox. Only a person can
 	// allow that.
 	Outside bool
+	// Terminal says that the command gets a terminal, whose screen kode reads.
+	Terminal bool
+	// Into names the program in a terminal that Command is typed into, "" for a command.
+	Into string
 	// Unheld says that no sandbox will hold the command, for whatever reason, so a yes
 	// counts only once all of it has been on the screen.
 	Unheld           bool
@@ -30,15 +34,33 @@ type ShellPrompt struct {
 }
 
 func (r ShellPrompt) title() string {
-	if r.Outside {
+	switch {
+	case r.Into != "":
+		return "Type into " + ClipOneLine(r.Into, 60)
+	case r.Terminal && r.Outside:
+		return "Program in a terminal, outside the sandbox"
+	case r.Terminal:
+		return "Program in a terminal"
+	case r.Outside:
 		return "Bash command outside the sandbox"
 	}
 	return "Bash command"
 }
 
+func (r ShellPrompt) about() string {
+	if r.Into != "" {
+		return "Type(" + r.Command + ")"
+	}
+	return "Bash(" + r.Command + ")"
+}
+
 // Request is what a judge reads of the prompt.
 func (r ShellPrompt) Request() Request {
-	return Request{Agent: r.AgentName, Kind: ShellCommandKind, Action: r.Command, Reason: r.Reason, Person: r.Outside, Unheld: r.Unheld}
+	kind := ShellCommandKind
+	if r.Into != "" {
+		kind = "input for a program that runs in a terminal"
+	}
+	return Request{Agent: r.AgentName, Kind: kind, Action: r.Command, Reason: r.Reason, Person: r.Outside, Unheld: r.Unheld}
 }
 
 // shellGrantScope words what "don't ask again" covers for req, empty when

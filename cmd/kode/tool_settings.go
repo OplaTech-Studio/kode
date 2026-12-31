@@ -55,6 +55,7 @@ func (s *toolSettings) settings() []slash.Setting {
 	for _, p := range []struct{ pack, label, does string }{
 		{config.PackWeb, "Web tools", "read web pages and PDFs, and search with web search"},
 		{config.PackBrowser, "Browser tools", "open an app in a browser, click through it, look at it"},
+		{config.PackTerminal, "Terminal tools", "run a program that draws in a terminal, such as an editor, and type into it"},
 		{config.PackDebug, "Debugger tools", "stop a Go program at a line and look at its values"},
 		{config.PackArtifacts, "Artifacts", "plans and documents that you read and comment on in kode"},
 	} {

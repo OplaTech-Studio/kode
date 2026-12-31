@@ -129,7 +129,7 @@ func TestSessionOnBedrock(t *testing.T) {
 		filepath.Join(home, ".env"):            "export AWS_ACCESS_KEY_ID=ASIAX\nexport AWS_SECRET_ACCESS_KEY=aws-secret\nexport AWS_SESSION_TOKEN=aws-token\n",
 		filepath.Join(home, "config.yaml"): "providers:\n  aws: {protocol: bedrock, region: us-east-1, base_url: '" + srv.URL + "', cache_mode: ephemeral_blocks}\n" +
 			"models:\n  main: {provider: aws, model: us.anthropic.claude-opus-5-6, context_window: 1000000}\n" +
-			"tools:\n  packs: [web, browser, debug, artifacts]\nweb:\n  search: {provider: searxng, url: 'http://127.0.0.1:1'}\n",
+			"tools:\n  packs: [web, browser, terminal, debug, artifacts]\nweb:\n  search: {provider: searxng, url: 'http://127.0.0.1:1'}\n",
 	}
 	for path, content := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

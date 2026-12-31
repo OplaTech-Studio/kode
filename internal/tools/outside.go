@@ -54,6 +54,7 @@ func (s *sharedFSState) usersEnv() []string {
 type shellQuestion struct {
 	command    string
 	background bool
+	terminal   bool
 	forced     bool     // the policy alone would allow it
 	outside    bool     // it is to run outside the sandbox
 	kinds      []string // the prefixes that a yes can cover for the session, when outside
@@ -64,7 +65,7 @@ type shellQuestion struct {
 // background. plan then says whether a person is asked, and the question what about.
 func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.ShellPlan) (q shellQuestion, hidden []string, err error) {
 	args, auth := call.args, call.ac.Authorizer
-	q = shellQuestion{command: args.Command, background: args.RunInBackground, outside: t.goesOutside(ctx, call)}
+	q = shellQuestion{command: args.Command, background: args.RunInBackground, terminal: call.size != nil, outside: t.goesOutside(ctx, call)}
 	if q.outside {
 		var agreed bool
 		*plan = agent.ShellPlan{Decision: agent.DecisionAsk, Reason: t.outsideReason(args.Command, *plan)}
@@ -242,6 +243,7 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 		Command:         q.command,
 		Reason:          reason,
 		Outside:         q.outside,
+		Terminal:        q.terminal,
 		Unheld:          !sandboxed || q.outside,
 		PersistPrefixes: persistOffer(ac.Authorizer, plan, q.background),
 		// Without the OS sandbox every command is asked for, whatever the policy says.

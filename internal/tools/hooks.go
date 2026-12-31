@@ -775,7 +775,8 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 			out = append(out, matchedLifecycleHook{hook: item, label: label, regexErr: err})
 			continue
 		}
-		if re.MatchString(target) {
+		// Who guards the commands of bash guards those that get a terminal as well.
+		if re.MatchString(target) || target == terminalStartName && re.MatchString("bash") {
 			out = append(out, matchedLifecycleHook{hook: item, label: label})
 		}
 	}

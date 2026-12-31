@@ -60,6 +60,8 @@ var refusedCalls = map[string][]refusedCall{
 	"read_file":       {{"main", `{"path":"secrets/hidden_zebra.go"}`}, {"main", `{"path":"link.go"}`}},
 	"read_outline":    {{"main", `{"path":"secrets"}`}, {"main", `{"path":"link.go"}`}},
 	"semantic_search": {{"main", `{"query":"zebra","path":"secrets"}`}},
+	"terminal_start":  {{"main", `{"command":"forbidden now"}`}, {"plan", `{"command":"vi"}`}},
+	"terminal_type":   {{"explore", `{"id":"bg_1"}`}, {"main", `{"id":"bg_1","text":"x"}`}},
 	"web_fetch":       {{"main", `{"url":"https://denied.example/x"}`}, {"main", `{"url":"https://me:pw@a.example/"}`}},
 	"web_search":      {{"main", `{"query":"a denied provider"}`}},
 	"write_file":      {{"main", `{"path":"../x.go","content":"x"}`}, {"plan", `{"path":"main.go","content":"x"}`}},
@@ -82,7 +84,7 @@ func TestNoHookRunsForARefusedCall(t *testing.T) {
 	var hookRuns atomic.Int32
 	inst := deniedZebraAppWith(t, `
 tools:
-  packs: [web, browser, debug, artifacts]
+  packs: [web, browser, terminal, debug, artifacts]
 web:
   search: {provider: searxng, url: "https://search.denied.example"}
 permissions:

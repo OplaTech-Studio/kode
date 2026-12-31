@@ -929,7 +929,7 @@ func readOnlyExcludedTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "start_mode", "web_fetch", "web_search", "bash_output", "bash_kill":
+	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "start_mode", "web_fetch", "web_search", "bash_output", "bash_kill", "terminal_start", "terminal_type":
 		return true
 	default:
 		return false

@@ -1329,7 +1329,7 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	}
 	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
 
-	appendConfig(t, homeDir, "tools:\n  packs: [web, browser, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n")
+	appendConfig(t, homeDir, "tools:\n  packs: [web, browser, terminal, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n")
 
 	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {
@@ -1342,8 +1342,8 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	if err := instance.attachTools(context.Background(), headless, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 38 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 38 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 40 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 40 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
 	}
 	if _, ok := instance.Tools.Get("web_search"); !ok {
 		t.Fatal("expected web_search tool registered when web.search is configured")

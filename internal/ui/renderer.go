@@ -735,6 +735,8 @@ var toolDisplayNames = map[string]string{
 	"bash":               "Bash",
 	"bash_output":        "BashOutput",
 	"bash_kill":          "BashKill",
+	"terminal_start":     "Terminal",
+	"terminal_type":      "Type",
 	"read_file":          "Read",
 	"edit_file":          "Update",
 	"write_file":         "Write",

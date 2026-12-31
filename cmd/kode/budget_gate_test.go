@@ -345,7 +345,7 @@ func TestToolPackBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := captureFirstRequest(t, false,
-		"tools:\n  packs: [web, browser, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:1\n")
+		"tools:\n  packs: [web, browser, terminal, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:1\n")
 	got, err := measurePacks(body)
 	if err != nil {
 		t.Fatal(err)

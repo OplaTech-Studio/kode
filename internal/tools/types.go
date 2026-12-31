@@ -59,6 +59,8 @@ type CallOutput struct {
 	// Printed is the end of what a command printed, for the user. Content has it
 	// for the model, with notes of kode around it.
 	Printed string
+	// Screen says that Printed is what stands on the screen of a program.
+	Screen bool
 	// Changes are the files that the call changed, for the user.
 	Changes      []ui.FileDiff
 	Images       []llm.Image

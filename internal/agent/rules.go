@@ -261,7 +261,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 	if !e.hasDeny() && !e.forbids && len(e.ask) == 0 {
 		return "", ""
 	}
-	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
+	data := map[*syntax.Word]bool{} // here-document bodies, patterns and names of commands, not operands
 	e.created = e.created || reorders(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
@@ -276,6 +276,10 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		case *syntax.CallExpr:
 			reason, why = e.denyCall(n)
 			e.moved = e.moved || changesDir(n)
+			if len(n.Args) > 0 { // without a slash it comes from PATH, not from the directory
+				name := n.Args[0].Lit()
+				data[n.Args[0]] = name != "" && !strings.Contains(name, "/")
+			}
 		case *syntax.Redirect:
 			if n.Hdoc != nil {
 				data[n.Hdoc] = true

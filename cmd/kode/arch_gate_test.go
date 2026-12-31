@@ -328,6 +328,9 @@ func spelledString(e ast.Expr, byName map[string]string) (string, bool) {
 var terminalPathAllowedFiles = map[string]bool{
 	"internal/agent/paths.go":            true,
 	"internal/sandbox/landlock_linux.go": true,
+	// They name the other end of a pseudo-terminal that kode has just made for a child.
+	"internal/procgroup/terminal_darwin.go": true,
+	"internal/procgroup/terminal_linux.go":  true,
 }
 
 func isTerminalDevicePath(p string) bool {

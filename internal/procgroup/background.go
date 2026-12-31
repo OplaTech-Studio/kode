@@ -23,6 +23,11 @@ type BackgroundOptions struct {
 	// Timeout optionally bounds total background execution time; <= 0 runs
 	// until natural exit or Kill().
 	Timeout time.Duration
+	// Terminal, when set, is what the process reads from and writes to, instead of
+	// nothing and a pipe. It is closed when the process has ended.
+	Terminal *Terminal
+	// OnOutput gets what the process writes to its terminal, as it comes.
+	OnOutput func([]byte)
 	// OnExit runs asynchronously once the process and its group have exited
 	// and been reaped.
 	OnExit func()
@@ -154,6 +159,8 @@ type Background struct {
 	out    *ringBuffer
 	done   chan struct{}
 
+	terminal *Terminal // nil for a process without one
+
 	mu       sync.Mutex
 	running  bool
 	exitCode int
@@ -166,6 +173,12 @@ type Background struct {
 // while honoring optional opts.Timeout and full group/orphan reaping on exit or Kill.
 func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*Background, error) {
 	defer closeFiles(spec.ExtraFiles)
+	started := false
+	defer func() {
+		if !started && opts.Terminal != nil {
+			opts.Terminal.Close()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -190,6 +203,9 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 	// share one pipe descriptor across fd 1 and fd 2, preserving output order.
 	cmd.Stdout = out
 	cmd.Stderr = out
+	if opts.Terminal != nil {
+		opts.Terminal.attach(cmd)
+	}
 	setGroupCancel(cmd)
 
 	statusR, err := attachExtraFiles(cmd, spec)
@@ -207,6 +223,7 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 		return nil, fmt.Errorf("start %s: %w", spec.Path, err)
 	}
 	closeExtraFiles(cmd)
+	started = true
 
 	b := &Background{
 		ctx:     procCtx,
@@ -216,11 +233,21 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 		done:    make(chan struct{}),
 		running: true,
 	}
-	go b.wait(statusR, opts.OnExit)
+	var read <-chan struct{}
+	if opts.Terminal != nil {
+		b.terminal = opts.Terminal
+		read = b.terminal.started(func(p []byte) {
+			_, _ = out.Write(p)
+			if opts.OnOutput != nil {
+				opts.OnOutput(p)
+			}
+		})
+	}
+	go b.wait(statusR, read, opts.OnExit)
 	return b, nil
 }
 
-func (b *Background) wait(statusR *os.File, onExit func()) {
+func (b *Background) wait(statusR *os.File, read <-chan struct{}, onExit func()) {
 	defer func() {
 		if statusR != nil {
 			_ = statusR.Close()
@@ -236,6 +263,10 @@ func (b *Background) wait(statusR *os.File, onExit func()) {
 	reapGroup(b.cmd.Process.Pid)
 	untrack(b.cmd.Process.Pid)
 	reapOrphans()
+	if b.terminal != nil {
+		reapSession(b.cmd.Process.Pid)
+		b.terminal.finish(read)
+	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}

@@ -57,6 +57,7 @@ type backgroundEntry struct {
 	policy    *sandbox.Policy
 	startedAt time.Time
 	proc      *procgroup.Background
+	term      *terminalSession // nil for a process without a terminal
 
 	metaMu  sync.Mutex
 	endedAt time.Time
@@ -99,7 +100,9 @@ func (e *backgroundEntry) snapshot(tailBytes int) BackgroundSnapshot {
 
 	var tailStr string
 	var omitted int64
-	if tailBytes > 0 {
+	if e.term != nil {
+		tailStr = e.term.text()
+	} else if tailBytes > 0 {
 		rawTail, om := e.proc.Tail(tailBytes)
 		omitted = om
 		if om > 0 {
@@ -230,6 +233,7 @@ func (m *backgroundManager) Start(
 	spec procgroup.Spec,
 	policy *sandbox.Policy,
 	timeout time.Duration,
+	term *terminalSession,
 ) (string, error) {
 	m.mu.Lock()
 	if m.closed {
@@ -250,8 +254,9 @@ func (m *backgroundManager) Start(
 		command:   cmdDisplay,
 		policy:    policy,
 		startedAt: time.Now(),
+		term:      term,
 	}
-	proc, err := m.starter(ctx, spec, policy, procgroup.BackgroundOptions{
+	opts := procgroup.BackgroundOptions{
 		Timeout: timeout,
 		OnExit: func() {
 			entry.markEnded(time.Now())
@@ -260,7 +265,11 @@ func (m *backgroundManager) Start(
 			m.mu.Unlock()
 			m.notifyChange()
 		},
-	})
+	}
+	if term != nil {
+		opts.Terminal, opts.OnOutput = term.device, term.took
+	}
+	proc, err := m.starter(ctx, spec, policy, opts)
 
 	m.mu.Lock()
 	m.starting--
@@ -635,6 +644,9 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		re = compiled
 	}
 
+	if e, ok := t.state.bg.lookup(id); ok && e.term != nil {
+		return e.look(false), nil
+	}
 	wait := atMost(max(0, args.WaitSeconds), time.Second, maxOutputWait)
 	snap, ok, err := t.state.bg.await(ctx, id, re, wait)
 	if err != nil {

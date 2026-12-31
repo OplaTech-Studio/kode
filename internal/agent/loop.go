@@ -63,6 +63,7 @@ const (
 type ToolResult struct {
 	Content      string
 	Printed      string        // the end of what a command printed, for the user
+	Screen       bool          // Printed is the screen of a program in a terminal
 	Changes      []ui.FileDiff // the files that the call changed, for the user
 	Images       []llm.Image
 	Summary      string

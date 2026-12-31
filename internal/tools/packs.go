@@ -14,7 +14,7 @@ import (
 const mcpToolPrefix = "mcp__"
 
 // optionalPacks are the packs tools.packs turns on, in the order shown.
-var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackDebug, config.PackArtifacts}
+var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackTerminal, config.PackDebug, config.PackArtifacts}
 
 // packTools names every built-in tool and the pack it is offered with; a
 // test holds it equal to what a session with every pack registers.
@@ -32,6 +32,7 @@ var packTools = map[string][]string{
 	config.PackDebug: {
 		"debug_attach", "debug_break", "debug_continue", "debug_eval", "debug_stack", "debug_start", "debug_step", "debug_stop",
 	},
+	config.PackTerminal:  {"terminal_start", "terminal_type"},
 	config.PackArtifacts: {"artifact_read", "artifact_write", "plan_submit"},
 }
 

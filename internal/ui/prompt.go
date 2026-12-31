@@ -544,7 +544,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	}
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, req.title()),
-		about: dialogTitle(req.AgentName, "Bash("+req.Command+")"),
+		about: dialogTitle(req.AgentName, req.about()),
 		body: indented(func(w int) []string {
 			return commandRows(req.Command, w, p.styles)
 		}),
@@ -554,7 +554,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		question: "Do you want to proceed?",
 		options:  append(options, refuseOption),
 	})
-	if res.Choice == ChoicePersist && p.onShellGrant != nil {
+	if res.Choice == ChoicePersist && p.onShellGrant != nil && req.Into == "" { // who typed keeps that grant
 		p.granted = p.onShellGrant(ctx, req)
 	}
 	return res, err

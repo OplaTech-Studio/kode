@@ -40,7 +40,8 @@ type shellArgs struct {
 }
 
 type shellTool struct {
-	state *sharedFSState
+	state      *sharedFSState
+	inTerminal bool // its programs get a terminal, see terminalStartTool
 }
 
 func newShellTool(st *sharedFSState) Tool {
@@ -125,9 +126,10 @@ type shellCall struct {
 	args        shellArgs
 	ac          AgentContext
 	plan        agent.ShellPlan
-	asksNetwork bool // the model says so, and the command does not show it
-	movedTmp    bool // see tmpInside
-	approved    bool // nothing keeps it from running any more
+	asksNetwork bool          // the model says so, and the command does not show it
+	movedTmp    bool          // see tmpInside
+	size        *terminalSize // of the terminal that it runs in, nil without one
+	approved    bool          // nothing keeps it from running any more
 }
 
 func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
@@ -148,6 +150,9 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	}
 	call.ac.Authorizer = call.ac.Authorizer.PinSandbox()
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
+	if t.inTerminal {
+		call.plan = call.ac.Authorizer.EvaluateInTerminal(call.args.Command)
+	}
 	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && t.state.contained(call.ac.Authorizer) && !call.args.Outside {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
 		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
@@ -155,6 +160,11 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 			call.args.Command, call.plan, call.movedTmp = moved, plan, true
 		}
 	}
+	defer func() {
+		if t.inTerminal { // what it will be told to open nobody knows yet, whoever agrees to its start
+			call.plan.HideDenied, call.plan.Unseen = true, true
+		}
+	}()
 	if call.plan.Decision == agent.DecisionDeny {
 		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
 	}
@@ -289,6 +299,10 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 
 	unasked := question.outside && plan.Decision == agent.DecisionAllow
+	if call.size != nil {
+		out, err := t.startInTerminal(ctx, call, spec, policy, question.outside)
+		return saysOutside(out, unasked), err
+	}
 	if args.RunInBackground {
 		out, err := t.startBackground(ctx, args, spec, policy)
 		return saysOutside(out, unasked), err
@@ -474,7 +488,7 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 	if args.TimeoutMs > 0 {
 		bgTimeout = atMost(args.TimeoutMs, time.Millisecond, maxBackgroundTimeout)
 	}
-	id, err := t.state.bg.Start(ctx, args.Command, spec, policy, bgTimeout)
+	id, err := t.state.bg.Start(ctx, args.Command, spec, policy, bgTimeout, nil)
 	if errors.Is(err, errBackgroundLimitReached) {
 		return backgroundCapacityError(), nil
 	}
@@ -536,10 +550,8 @@ const nestedSandboxNote = "[Your commands run in a sandbox already, so this prog
 // noTerminal matches what programs print that find no pseudo-terminal: the sandbox has none.
 var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
 
-const noTerminalNote = "[Your commands have no pseudo-terminal, so a program that draws in one, such as an editor or a notebook, cannot be seen from here, " +
-	"with script, expect, pty or tmux either: look for no way to get one. But start the very command that you will give to the user, every word of it, with < /dev/null and a time limit: " +
-	"a wrong word or a missing file is told before a screen is needed. Check the rest, such as the files and the kernel, without the program. " +
-	"Then tell the user that command, and that you have not seen it open.]"
+const noTerminalNote = "[Commands of the bash tool have no pseudo-terminal, also with script, expect or tmux. " +
+	"terminal_start runs a program in one, shows you its screen, and terminal_type types into it. When you do not have it, look for it with tool_search.]"
 
 // notAllowed is what a command prints that may not create a file. On some Linux
 // systems none may in the root of the project, see sandbox.Status.Gap.

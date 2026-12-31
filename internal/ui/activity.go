@@ -27,6 +27,9 @@ type ToolCall struct {
 	Declined bool
 	// Printed, passed to Done, is what a command printed. Its last lines are shown.
 	Printed string
+	// Screen says that Printed is what stands on the screen of a program, of which more
+	// is shown.
+	Screen bool
 	// Images, passed to Done, are what the tool gave the model to look at.
 	Images [][]byte
 	// Changes, passed to Done, are the files that the call changed.
@@ -394,6 +397,8 @@ const (
 	// shownOutputLines is how many of the lines that a command printed stand under it: the
 	// last ones, where the result of a test run and the reason of a failure are.
 	shownOutputLines = 3
+	// shownScreenLines is how many of the lines on the screen of a program do.
+	shownScreenLines = 14
 	// maxOutputRows is how many rows they take at most when they are long.
 	maxOutputRows = 8
 )
@@ -403,7 +408,11 @@ const (
 func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, elapsed time.Duration) string {
 	lines := strings.Split(strings.Trim(TermSafe(c.Printed), "\n"), "\n")
 	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
-	more := max(0, len(lines)-shownOutputLines)
+	most := shownOutputLines
+	if c.Screen {
+		most = shownScreenLines
+	}
+	more := max(0, len(lines)-most)
 	lines = lines[more:]
 	link := ""
 	if _, cut := a.r.outputRows(lines, maxOutputRows); more > 0 || cut {
@@ -415,7 +424,7 @@ func (a *Activity) callEntry(c ToolCall, result string, outcome toolOutcome, ela
 		var b strings.Builder
 		b.WriteString(r.toolEntry(c.Agent, c.Label, result, outcome, elapsed))
 		most := 0
-		if link != "" {
+		if link != "" && !c.Screen {
 			most = maxOutputRows
 		}
 		rows, cut := r.outputRows(lines, most)

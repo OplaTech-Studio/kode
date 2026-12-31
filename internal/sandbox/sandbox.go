@@ -66,6 +66,10 @@ type Policy struct {
 	// neither the internet nor what listens on this machine. Wrap takes it back
 	// where the system has no such thing, as macOS.
 	PrivateLoopback bool `json:"private_loopback,omitempty"`
+	// Terminal is the pseudo-terminal that kode made for the command, such as
+	// /dev/ttys012. The command may use it and make terminals of its own, but reaches
+	// none that somebody else has.
+	Terminal string `json:"terminal,omitempty"`
 	// OwnMounts tells the Linux helper that it may mount; Wrap sets it.
 	OwnMounts bool `json:"own_mounts,omitempty"`
 }
@@ -268,14 +272,17 @@ const seatbeltNetwork = `(allow network*)
 // debugserver reads machdep.virtual_address_size to strip pointer
 // authentication bits from thread registers; without it every PC it reports
 // still carries the PAC signature and no frame resolves to a function.
-// LLDB reads the program's output from a pseudo-terminal; the extension limits
-// the terminals to those a process in the sandbox made itself. file-read-data is
-// named because the base profile denies it by name, which beats a wildcard.
+// LLDB reads the program's output from a pseudo-terminal.
 const seatbeltLocalDebug = `(allow system-debug)
 (allow mach-priv-task-port (target same-sandbox))
 (allow mach-task-name (target same-sandbox))
 (allow sysctl-read (sysctl-name "machdep.virtual_address_size"))
-(allow pseudo-tty)
+` + seatbeltOwnTerminals
+
+// seatbeltOwnTerminals lets a command make pseudo-terminals: the extension limits those it
+// reaches to the ones a process in the sandbox made itself. file-read-data is named because
+// the base profile denies it by name, which beats a wildcard.
+const seatbeltOwnTerminals = `(allow pseudo-tty)
 (allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
 (allow file-read* file-read-data file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 `
@@ -427,6 +434,14 @@ func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
 (allow mach-lookup (global-name "com.apple.sysmond"))
 `)
 	}
+	if policy.Terminal != "" {
+		b.WriteString(seatbeltOwnTerminals)
+		// The command has it open. By its name it opens it as /dev/tty only: the system gives
+		// the number to somebody else one day, and a process may have outlived the command.
+		if err := writeSBPLRule(b, "allow file-ioctl", "literal", []string{policy.Terminal}); err != nil {
+			return err
+		}
+	}
 	if policy.AllowLocalDebug {
 		b.WriteString(seatbeltLocalDebug)
 		if policy.AllowAttach {
@@ -522,6 +537,16 @@ wait $!
 echo $? >&3
 kill -9 -1`
 
+// terminalReaper is seatbeltReaper for a command in a terminal. Ctrl+C there is for the
+// command and not for the reaper. The command gets the two signals back from zsh, as sh
+// cannot reset what was ignored when it began.
+const terminalReaper = `trap 'kill -9 -1 2>/dev/null; exit 143' HUP TERM
+trap '' INT QUIT
+/bin/zsh -fc 'trap - INT QUIT; exec "$@"' kode-terminal "$@" <&0 3>&- &
+wait $!
+echo $? >&3
+kill -9 -1`
+
 // WrapForSeatbelt rewrites spec to run under sandboxExecPath with a compiled SBPL
 // profile, behind seatbeltReaper, and sets TMPDIR to policy.ProjectTmpDir when
 // configured.
@@ -550,7 +575,11 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 	// macOS kills a traced process along with its tracer. The debugger lets go
 	// of it when its connection closes, so an attached one is not reaped.
 	if !policy.AllowAttach {
-		args = append(args, "/bin/sh", "-c", seatbeltReaper, "kode-sandbox")
+		reaper := seatbeltReaper
+		if policy.Terminal != "" {
+			reaper = terminalReaper
+		}
+		args = append(args, "/bin/sh", "-c", reaper, "kode-sandbox")
 	}
 	args = append(append(args, spec.Path), spec.Args...)
 

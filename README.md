@@ -200,11 +200,12 @@ By default every edit shows its diff and waits. Press `esc` twice to rewind the 
 ## It works with code the way you do
 
 - **Your language servers.** After every edit kode reads the diagnostics of `gopls`, `rust-analyzer`, Pyright or the TypeScript server, follows definitions and callers, and renames a symbol in every file as one change with one approval.
+- **Programs that need a terminal.** Editors, notebooks, REPLs and installers that ask questions: kode starts them in a terminal of their own, reads the screen and types. Your rules for commands hold for what it types, too.
 - **A real debugger.** Breakpoints, stepping and variables in Go, Python, JavaScript, TypeScript and native programs. It can attach to a Go or native process of yours that is already running.
 - **A browser of its own.** Your installed Chrome or Chromium, headless and with a fresh profile: it clicks through your page, reads the console and the requests, and takes screenshots.
 - **A fast index.** Checking a repository of 5,000 files for changes takes about 25.8 ms on an Apple M4. Outlines come from tree-sitter, search from full text and, if you want, embeddings.
 
-Nobody pays for a tool that is not used: the model finds the debugger and the browser when the work calls for them, and they are in no request before that. `/config` connects web search: Brave, Tavily or a SearXNG server of your own.
+Nobody pays for a tool that is not used: the model finds the terminal, the debugger and the browser when the work calls for them, and they are in no request before that. `/config` connects web search: Brave, Tavily or a SearXNG server of your own.
 
 ## Your model, your tools
 

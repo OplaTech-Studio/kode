@@ -11,6 +11,7 @@ const (
 	PackCore      = "core"
 	PackWeb       = "web"
 	PackBrowser   = "browser"
+	PackTerminal  = "terminal"
 	PackDebug     = "debug"
 	PackArtifacts = "artifacts"
 	// PackMCP is every tool of the configured MCP servers.
@@ -18,8 +19,8 @@ const (
 )
 
 var (
-	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackDebug, PackArtifacts}
-	deferrablePacks = []string{PackMCP, PackBrowser, PackDebug}
+	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackTerminal, PackDebug, PackArtifacts}
+	deferrablePacks = []string{PackMCP, PackBrowser, PackTerminal, PackDebug}
 )
 
 // ToolsConfig chooses which tools the model is offered. Every offered tool's
@@ -46,7 +47,7 @@ func (t *ToolsConfig) deferTheRest() {
 		return
 	}
 	t.DeferredByDefault = true
-	t.Deferred = slices.DeleteFunc([]string{PackBrowser, PackDebug}, func(p string) bool { return slices.Contains(t.Packs, p) })
+	t.Deferred = slices.DeleteFunc([]string{PackBrowser, PackTerminal, PackDebug}, func(p string) bool { return slices.Contains(t.Packs, p) })
 }
 
 func (t ToolsConfig) validate() []error {

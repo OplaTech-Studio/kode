@@ -751,7 +751,7 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 			if res.IsError && res.Summary == agent.StoppedSummary {
 				c.Declined, summary = true, "Stopped"
 			}
-			c.Printed, c.Changes = res.Printed, res.Changes
+			c.Printed, c.Screen, c.Changes = res.Printed, res.Screen, res.Changes
 			for _, img := range res.Images {
 				c.Images = append(c.Images, img.Data)
 			}

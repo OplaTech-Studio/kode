@@ -297,6 +297,8 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		newShellTool(st),
 		newBashOutputTool(st),
 		newBashKillTool(st),
+		newTerminalStartTool(st),
+		newTerminalTypeTool(st),
 		newAskUserTool(st),
 		newTodoWriteTool(st),
 		newWebFetchTool(st),
@@ -764,6 +766,7 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	res := agent.ToolResult{
 		Content:      out.Content,
 		Printed:      out.Printed,
+		Screen:       out.Screen,
 		Changes:      out.Changes,
 		Images:       out.Images,
 		Summary:      out.Summary,

@@ -95,15 +95,22 @@ func wipedBy(call *syntax.CallExpr, home string) string {
 		words, _ = unwrapLiberal(words)
 	}
 	for _, word := range words[min(1, len(words)):] {
-		p := homeWord.ReplaceAllString(word, home+"$1")
-		if !filepath.IsAbs(p) {
-			continue
-		}
-		if p = filepath.Clean("/" + allBelow.ReplaceAllString(p, "")); filepath.Dir(p) == "/" || pathguard.LexicallyWithin(p, home) {
+		if isWholePlace(word, home) {
 			return word
 		}
 	}
 	return ""
+}
+
+// isWholePlace reports whether a word names the root, a directory right below it, or the
+// home of the user.
+func isWholePlace(word, home string) bool {
+	p := homeWord.ReplaceAllString(word, home+"$1")
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	p = filepath.Clean("/" + allBelow.ReplaceAllString(p, ""))
+	return filepath.Dir(p) == "/" || pathguard.LexicallyWithin(p, home)
 }
 
 // asWritten is the text of w without its quotes, with a variable as it stands there.

@@ -34,7 +34,7 @@ func loadWith(t *testing.T, global, project string) (config.Config, error) {
 
 func TestToolPacks(t *testing.T) {
 	t.Parallel()
-	both := []string{"browser", "debug"}
+	both := []string{"browser", "terminal", "debug"}
 
 	for _, tc := range []struct {
 		name, global, project string
@@ -44,15 +44,15 @@ func TestToolPacks(t *testing.T) {
 		notice                string   // part of the one expected notice
 	}{
 		{name: "the model finds browser and debug by default", want: []string{"web", "artifacts"}, deferred: both},
-		{name: "the user's list replaces the default", global: "tools:\n  packs: [browser]\n", want: []string{"browser"}, deferred: []string{"debug"}},
+		{name: "the user's list replaces the default", global: "tools:\n  packs: [browser]\n", want: []string{"browser"}, deferred: []string{"terminal", "debug"}},
 		{name: "an empty list leaves core", global: "tools:\n  packs: []\n", want: []string{}, deferred: both},
 		{name: "nothing is deferred", global: "tools:\n  deferred: []\n", want: []string{"web", "artifacts"}, deferred: []string{}},
-		{name: "core may be named", global: "tools:\n  packs: [core, debug]\n", want: []string{"core", "debug"}, deferred: []string{"browser"}},
-		{name: "a project leaves packs out", global: "tools:\n  packs: [web, browser, debug]\n", project: "tools:\n  packs: [core, debug]\n", want: []string{"debug"}, off: []string{"web", "browser"}},
-		{name: "a project can leave every pack out", project: "tools:\n  packs: []\n", want: []string{}, off: []string{"web", "artifacts", "browser", "debug"}},
+		{name: "core may be named", global: "tools:\n  packs: [core, debug]\n", want: []string{"core", "debug"}, deferred: []string{"browser", "terminal"}},
+		{name: "a project leaves packs out", global: "tools:\n  packs: [web, browser, debug]\n", project: "tools:\n  packs: [core, debug]\n", want: []string{"debug"}, off: []string{"web", "browser", "terminal"}},
+		{name: "a project can leave every pack out", project: "tools:\n  packs: []\n", want: []string{}, off: []string{"web", "artifacts", "browser", "terminal", "debug"}},
 		{name: "a project without the setting changes nothing", project: "tools: {}\n", want: []string{"web", "artifacts"}, deferred: both},
 		{name: "a project cannot turn a pack on", global: "tools:\n  deferred: []\n", project: "tools:\n  packs: [web, browser]\n", want: []string{"web"}, off: []string{"artifacts"}, notice: `ignored tools.packs "browser"`},
-		{name: "a project's unknown pack is ignored", project: "tools:\n  packs: [web, everything]\n", want: []string{"web"}, off: []string{"artifacts", "browser", "debug"}, notice: `ignored tools.packs "everything"`},
+		{name: "a project's unknown pack is ignored", project: "tools:\n  packs: [web, everything]\n", want: []string{"web"}, off: []string{"artifacts", "browser", "terminal", "debug"}, notice: `ignored tools.packs "everything"`},
 		{name: "deferred packs", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser]\n", want: []string{"web"}, deferred: []string{"mcp", "browser"}},
 		{name: "a project leaves a deferred pack out, not the user's servers", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser, debug]\n", project: "tools:\n  packs: [debug]\n", want: []string{}, deferred: []string{"mcp", "debug"}, off: []string{"web", "browser"}},
 	} {
