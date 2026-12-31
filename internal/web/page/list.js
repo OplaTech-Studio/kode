@@ -10,28 +10,49 @@ const parts = [
   ['Earlier', () => true],
 ]
 
-const now = r => ({
-  asks: () => el('span', { class: 'wants cut', text: r.now }),
-  works: () => [el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span', { class: 'sub cut', text: r.now })],
-  wrong: () => el('span', { class: 'wrong cut', text: r.now }),
-  done: () => el('span', { class: 'sub cut', text: r.now || (r.only ? 'Open in a terminal' : '') }),
-}[r.state] || (() => null))()
+// known are the rows on the screen. They change in place: a new one under the finger would
+// lose the tap.
+const known = new Map()
 
-const row = (r, open) => el('a', { class: 'row', href: '#chat/' + r.id, 'aria-current': r.id === open ? 'true' : null },
-  el('b', { class: 'cut', text: r.title }), el('span', { class: 'foot num', text: ago(r.when) }), el('span', { class: 'now' }, now(r)), el('span', { class: 'foot cut', text: r.place }))
+const put = (e, text) => { if (e.textContent !== text) e.textContent = text }
+
+function row(r, open) {
+  let e = known.get(r.id)
+  if (!e) {
+    const [title, when, sign, now, place] = [el('b', { class: 'cut' }), el('span', { class: 'foot num' }), el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span'), el('span', { class: 'foot cut' })]
+    e = { a: el('a', { class: 'row', href: '#chat/' + r.id }, title, when, el('span', { class: 'now' }, sign, now), place), title, when, sign, now, place }
+    known.set(r.id, e)
+  }
+  put(e.title, r.title)
+  put(e.when, ago(r.when))
+  put(e.now, r.now || (r.only ? 'Open in a terminal' : ''))
+  put(e.place, r.place)
+  e.sign.hidden = r.state !== 'works'
+  e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
+  if (r.id === open) e.a.setAttribute('aria-current', 'true')
+  else e.a.removeAttribute('aria-current')
+  return e.a
+}
+
+const heads = new Map(parts.map(([name]) => [name, el('h2', { class: 'part', text: name })]))
+const none = el('p', { class: 'none', text: 'No sessions yet. Start one here, or with kode on the computer.' })
 
 // drawList shows rows in their groups. The group that needs the user comes first.
 export function drawList(rows, open) {
-  const nav = $('#rows'), focused = document.activeElement?.closest?.('#rows .row')?.getAttribute('href')
-  const left = new Set(rows), out = []
+  const nav = $('#rows'), left = new Set(rows), out = []
   for (const [name, is] of parts) {
     const mine = rows.filter(r => left.has(r) && is(r))
     if (!mine.length) continue
     mine.forEach(r => left.delete(r))
-    out.push(el('h2', { class: 'part', text: name }), ...mine.map(r => row(r, open)))
+    out.push(heads.get(name), ...mine.map(r => row(r, open)))
   }
-  nav.replaceChildren(...out.length ? out : [el('p', { class: 'none', text: 'No sessions yet. Start one here, or with kode on the computer.' })])
-  if (focused) nav.querySelector(`.row[href="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true })
+  if (!out.length) out.push(none)
+  if (out.length !== nav.children.length || out.some((e, i) => nav.children[i] !== e)) {
+    const focused = document.activeElement
+    nav.replaceChildren(...out)
+    if (nav.contains(focused)) focused.focus({ preventScroll: true })
+  }
+  for (const id of known.keys()) if (!rows.some(r => r.id === id)) known.delete(id)
   const asks = rows.filter(r => r.state === 'asks').length
   document.title = asks ? `(${asks}) kode` : 'kode'
   if (asks) navigator.setAppBadge?.(asks).catch(() => {})

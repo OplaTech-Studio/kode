@@ -134,6 +134,7 @@ $('#fresh').onclick = openNew
 $('#more').onclick = openMore
 $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
+setInterval(() => { if (inside && rows.length) drawList(rows, open) }, 30000) // "now" becomes "1m"
 wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
 document.addEventListener('visibilitychange', () => {
