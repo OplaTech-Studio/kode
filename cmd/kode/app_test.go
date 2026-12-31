@@ -216,7 +216,7 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 	// Session script:
 	// 1. "first question" -> interrupted mid-stream via interruptCh.
 	// 2. "second question" -> completes cleanly.
-	// 3. "/cost" -> reports 1 completed turn.
+	// 3. "/cost" -> reports the completed turn, and the other one if something came of it.
 	// 4. "/context" -> says what fills the context.
 	// 5. "/doctor" -> reports diagnostics.
 	// 6. "/clear" -> resets history.
@@ -231,11 +231,20 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 		t.Fatalf("runApp REPL: %v", err)
 	}
 
+	// Turn 2 has the prompt of the interrupted turn, what had come of its answer,
+	// and its own prompt; both prompts are one message when nothing had come yet.
+	if len(seenMessageCounts) != 2 || !slices.Contains([]int{0, 2}, seenMessageCounts[1]-seenMessageCounts[0]) {
+		t.Fatalf("seenMessageCounts = %v, want turn 2 to have what turn 1 had said", seenMessageCounts)
+	}
+	requests := "requests         1"
+	if seenMessageCounts[1] > seenMessageCounts[0] {
+		requests = "requests         2" // the provider bills what it had written
+	}
 	rendered := out.String()
 	for _, want := range []string{
 		"interrupted",
 		"second answer ok",
-		"requests         1",
+		requests,
 		"  conversation  ",
 		"kode diagnostics:",
 		"conversation history cleared",
@@ -243,12 +252,6 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("REPL output missing %q:\n%s", want, rendered)
 		}
-	}
-
-	// Turn 2 has the prompt of the interrupted turn, what had come of its answer,
-	// and its own prompt; both prompts are one message when nothing had come yet.
-	if len(seenMessageCounts) != 2 || !slices.Contains([]int{0, 2}, seenMessageCounts[1]-seenMessageCounts[0]) {
-		t.Errorf("seenMessageCounts = %v, want turn 2 to have what turn 1 had said", seenMessageCounts)
 	}
 }
 
