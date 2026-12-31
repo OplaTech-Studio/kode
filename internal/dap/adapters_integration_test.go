@@ -278,6 +278,9 @@ func TestIntegrationDelveAttachesToARunningProcess(t *testing.T) {
 	env := newRealEnv(t, nil)
 	pid, progress := attachTarget(t, env, map[string]string{
 		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc main() {\n\tfor n := 0; n < 2000; n++ {\n\t\tfmt.Println(n)\n\t\ttime.Sleep(20 * time.Millisecond)\n\t}\n}\n",
+		// Most Linux systems let a debugger into its own children alone, unless a process
+		// asks for more (Yama). The numbers are PR_SET_PTRACER and PR_SET_PTRACER_ANY.
+		"trace_linux.go": "package main\n\nimport \"syscall\"\n\nfunc init() {\n\t_, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL, 0x59616d61, ^uintptr(0), 0)\n}\n",
 	}, "go", "build", "-gcflags=all=-N -l", "-buildvcs=false", "-o", "ticker", ".")
 	testAttach(t, env, pid, progress, `{"file":"main.go","line":10}`)
 }

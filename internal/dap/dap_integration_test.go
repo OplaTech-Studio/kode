@@ -46,7 +46,7 @@ func TestIntegrationRealDelveDAPProgramAndTestInsideSandbox(t *testing.T) {
 	repoDir := filepath.Join(base, "repo")
 	homeKode := filepath.Join(base, "home", ".kode")
 	outsideTarget := filepath.Join(base, "outside-escape.txt")
-	for _, dir := range []string{filepath.Join(repoDir, ".git"), homeKode} {
+	for _, dir := range []string{filepath.Join(repoDir, ".git"), filepath.Join(repoDir, "run"), homeKode} { // on some Linux nothing is created in the root itself
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -69,10 +69,10 @@ import (
 )
 
 func addAndProbe(a, b int, outsidePath, secretPath string) int {
-	_ = os.WriteFile("debuggee.pid", strconv.AppendInt(nil, int64(os.Getpid()), 10), 0o600)
+	_ = os.WriteFile("run/debuggee.pid", strconv.AppendInt(nil, int64(os.Getpid()), 10), 0o600)
 	bg := exec.Command("sleep", "60")
 	if err := bg.Start(); err == nil && bg.Process != nil {
-		_ = os.WriteFile("child.pid", strconv.AppendInt(nil, int64(bg.Process.Pid), 10), 0o600)
+		_ = os.WriteFile("run/child.pid", strconv.AppendInt(nil, int64(bg.Process.Pid), 10), 0o600)
 	}
 	outsideBlocked := os.WriteFile(outsidePath, []byte("escaped"), 0o600) != nil
 	_, readErr := os.ReadFile(secretPath)
@@ -226,8 +226,8 @@ func TestMultiply(t *testing.T) {
 		t.Fatalf("debug_eval: %+v %v", evalOut, err)
 	}
 
-	debuggeePID := readPIDFile(t, filepath.Join(repoDir, "debuggee.pid"))
-	childPID := readPIDFile(t, filepath.Join(repoDir, "child.pid"))
+	debuggeePID := readPIDFile(t, filepath.Join(repoDir, "run", "debuggee.pid"))
+	childPID := readPIDFile(t, filepath.Join(repoDir, "run", "child.pid"))
 
 	// 6. Stop debug session and verify zero orphan processes and clean workspace.
 	stopOut, err := reg.Execute(ctx, "debug_stop", json.RawMessage(`{}`))
