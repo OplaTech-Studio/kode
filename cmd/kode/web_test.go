@@ -92,6 +92,19 @@ func TestKodeWebAsAService(t *testing.T) {
 	}
 }
 
+// What a repository or a server says is shown as text, and moves nothing in the terminal.
+func TestWhatIsLoggedIsText(t *testing.T) {
+	t.Parallel()
+	var out lockedTestBuf
+	w := &webTerminal{out: &out, styles: ui.NewStyles(true)}
+	w.say("list the changes: \x1b]0;title\x07\x1b[2J")
+	w.warn("open \x1b[31mx\u202e")
+	w.sayAll("one\n\x1b[Atwo\n")
+	if got := out.String(); strings.ContainsAny(got, "\x1b\x07\u202e") || strings.Count(got, "\n") != 4 {
+		t.Errorf("the terminal gets %q", got)
+	}
+}
+
 func TestTheKeysOfKodeWeb(t *testing.T) {
 	t.Parallel()
 	door := web.NewDoor(t.TempDir())

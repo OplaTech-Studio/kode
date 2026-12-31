@@ -309,7 +309,7 @@ func (w *webTerminal) print(lines ...string) {
 }
 
 // say is a line about what happens on the page.
-func (w *webTerminal) say(line string) { w.print("  " + w.styles.Dim(line)) }
+func (w *webTerminal) say(line string) { w.print("  " + w.styles.Dim(termSafe(line))) }
 
 func (w *webTerminal) warn(line string) { w.print("  " + w.styles.Warn(termSafe(line))) }
 
@@ -458,7 +458,7 @@ func (w *webTerminal) listDevices() ([]web.Device, error) {
 
 func (w *webTerminal) signOut(d web.Device) {
 	if err := w.door.SignOut(d.ID); err != nil && !errors.Is(err, web.ErrNoDevice) {
-		w.print("  " + w.styles.Warn(err.Error()))
+		w.warn(err.Error())
 		return
 	}
 	w.print("  " + termSafe(d.Name) + " is signed out.")
