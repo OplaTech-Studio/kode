@@ -164,6 +164,7 @@ func TestAnAnswerWaitsForThePanel(t *testing.T) {
 	r.typeKeys(t, "/btw\r")
 	r.waitScreen(t, "the answer", shows("it is late"))
 	r.typeKeys(t, " ")
+	r.waitScreen(t, "the box again", emptyBox) // or the key would close the next panel
 	r.ed.OpenAside("s2", "", nil)
 	r.waitScreen(t, "nothing of the other conversation", shows("asks something beside the work"))
 }
