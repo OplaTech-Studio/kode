@@ -71,7 +71,7 @@ var agentEditCases = []agentEditCase{
 			writeAgentFile(t, path, "")
 			return true, "", nil
 		},
-		wantOut: []string{"[warn] validation failed: file size 0 outside (0, 1048576]"},
+		wantOut: []string{"[warn] validation failed: agent definition size 0 outside (0, 1048576]"},
 	},
 	{
 		name: "editor wrote more than 1 MiB",
@@ -79,7 +79,7 @@ var agentEditCases = []agentEditCase{
 			writeAgentFile(t, path, agentDoc("mine", "")+strings.Repeat("x", agent.MaxCustomAgentFileBytes))
 			return true, "", nil
 		},
-		wantOut: []string{"[warn] validation failed: file size", "outside (0, 1048576]"},
+		wantOut: []string{"[warn] validation failed: agent definition size", "outside (0, 1048576]"},
 	},
 	{
 		name: "editor replaced the file with a directory",
@@ -92,7 +92,7 @@ var agentEditCases = []agentEditCase{
 			}
 			return true, "", nil
 		},
-		wantOut: []string{"[warn] validation failed: not a regular file"},
+		wantOut: []string{"[warn] validation failed: agent definition must be a regular file"},
 	},
 }
 

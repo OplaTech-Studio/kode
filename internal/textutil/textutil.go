@@ -5,6 +5,7 @@ package textutil
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -152,4 +153,41 @@ func CodeFence(code string) string {
 		}
 	}
 	return strings.Repeat("`", longest+1)
+}
+
+// OneLine is s as one line of at most maxRunes, with single spaces and without what nobody
+// sees and a model still reads: control and format characters (bidi controls, zero-width
+// characters, BOM, soft hyphen) and the Unicode tag block. maxRunes of 0 is no limit.
+func OneLine(s string, maxRunes int) string {
+	var b strings.Builder
+	prevSpace := true
+	for _, r := range s {
+		if unseen(r) {
+			if unicode.IsSpace(r) && !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	cleaned := strings.TrimSpace(b.String())
+	runes := []rune(cleaned)
+	if maxRunes > 3 && len(runes) > maxRunes {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	return cleaned
+}
+
+// unseen reports runes that a user cannot see and a model still reads.
+func unseen(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE007F)
 }

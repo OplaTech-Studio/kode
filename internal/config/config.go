@@ -1355,6 +1355,27 @@ func readConfigFile(path string) ([]byte, error) {
 	return ReadRegularFileMax(path, maxConfigFileBytes)
 }
 
+// OpenRegular opens name in root when it is a regular file of at least one byte and at most
+// maxBytes. It opens without blocking, so a FIFO or device fails at once. flags are added to
+// those that open it, and size is there also when it is too large.
+func OpenRegular(root *os.Root, name string, maxBytes int64, flags int) (f *os.File, size int64, err error) {
+	if f, err = root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0); err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+	case !info.Mode().IsRegular():
+		err = errors.New("must be a regular file")
+	case info.Size() == 0 || info.Size() > maxBytes:
+		size, err = info.Size(), fmt.Errorf("size %d outside (0, %d]", info.Size(), maxBytes)
+	default:
+		return f, info.Size(), nil
+	}
+	_ = f.Close()
+	return nil, size, err
+}
+
 // ReadRegularFileMax reads path only when it is a regular file of at most
 // maxBytes. It opens without blocking, so a FIFO or device fails at once.
 func ReadRegularFileMax(path string, maxBytes int) ([]byte, error) {

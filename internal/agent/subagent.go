@@ -211,7 +211,7 @@ func normalizeFrozenAgents(in []CustomAgent) ([]CustomAgent, map[string]CustomAg
 		if ValidateAgentName(item.Name) != nil {
 			continue
 		}
-		desc := sanitizeAgentSingleLine(item.Description, MaxCustomAgentDescRunes)
+		desc := descLine(item.Description)
 		if desc == "" || strings.TrimSpace(item.Body) == "" {
 			continue
 		}

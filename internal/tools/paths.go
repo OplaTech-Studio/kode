@@ -155,7 +155,7 @@ func (s *sharedFSState) fileName(p string) (string, bool) {
 // canonicalNames returns the absolute path p with the links above its last
 // component followed, so that a link still is one, and with all of them.
 func canonicalNames(p string) []string {
-	return []string{filepath.Join(canonicalOrClean(filepath.Dir(p)), filepath.Base(p)), canonicalOrClean(p)}
+	return []string{filepath.Join(sandbox.CanonicalOrClean(filepath.Dir(p)), filepath.Base(p)), sandbox.CanonicalOrClean(p)}
 }
 
 func (s *sharedFSState) lstat(name string) (os.FileInfo, error) {

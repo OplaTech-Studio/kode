@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -351,13 +352,13 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		open, dir, ours := st.getOrOpenTmpRoot, st.ws.TmpDir, true
 		if inTmpDir(st.ws.SandboxTmpDir, loc.Abs) {
 			dir, ours = st.ws.SandboxTmpDir, false
-			open = func() (*os.Root, error) { return st.openAndCacheExternalRoot(canonicalOrClean(dir)) }
+			open = func() (*os.Root, error) { return st.openAndCacheExternalRoot(sandbox.CanonicalOrClean(dir)) }
 		}
 		tmpRoot, openErr := open()
 		if openErr != nil {
 			return deniedTarget(&CallOutput{Content: "open tmp root: " + openErr.Error(), IsError: true}), "", "", false
 		}
-		rel, relErr := filepath.Rel(canonicalOrClean(dir), loc.Abs)
+		rel, relErr := filepath.Rel(sandbox.CanonicalOrClean(dir), loc.Abs)
 		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
 			return deniedTarget(&CallOutput{Content: "invalid tmp path", IsError: true}), "", "", false
 		}

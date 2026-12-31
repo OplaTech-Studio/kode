@@ -14,8 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -226,7 +224,7 @@ func ParseCustomAgentMarkdown(raw, fallbackName string, models config.ModelsConf
 		return CustomAgent{}, nil, err
 	}
 
-	desc := sanitizeAgentSingleLine(fm.Description, MaxCustomAgentDescRunes)
+	desc := descLine(fm.Description)
 	if desc == "" {
 		return CustomAgent{}, nil, errors.New("description is required in frontmatter")
 	}
@@ -393,35 +391,6 @@ func ComposeCustomAgentSystemPrompt(def CustomAgent, effectiveReadOnly bool) str
 	}
 	return fmt.Sprintf("%s\n\n%s<custom_agent_instructions name=%q source=%q>\n%s\n</custom_agent_instructions>",
 		core, originNote, def.Name, sourceAttr, safeBody)
-}
-
-func sanitizeAgentSingleLine(s string, maxRunes int) string {
-	var b strings.Builder
-	prevSpace := true
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE007F) {
-			if unicode.IsSpace(r) && !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		if unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		b.WriteRune(r)
-		prevSpace = false
-	}
-	cleaned := ui.TermSafe(strings.TrimSpace(b.String()))
-	runes := []rune(cleaned)
-	if maxRunes > 3 && len(runes) > maxRunes {
-		return string(runes[:maxRunes-3]) + "..."
-	}
-	return cleaned
 }
 
 // LoadCustomAgents discovers custom sub-agent definitions from ~/.kode/agents/*.md
@@ -713,7 +682,7 @@ func (s *userAgentScan) loadAgent(fname string) (CustomAgent, bool) {
 		s.notef("user agent %s skipped: resolves into git metadata", absFile)
 		return CustomAgent{}, false
 	}
-	rawBytes, readErr := readBoundedAgentBytes(s.root, fname)
+	rawBytes, readErr := ReadAgentFile(s.root, fname, 0)
 	if readErr != nil {
 		s.notef("user agent %s skipped: %v", absFile, readErr)
 		return CustomAgent{}, false
@@ -826,7 +795,7 @@ func (c *CustomAgentsCatalog) scanProjectAgents(
 			notef("project agent %s skipped: resolves outside the worktree, into git metadata or kode home", display)
 			continue
 		}
-		rawBytes, readErr := readBoundedAgentBytes(wsRoot, relOS)
+		rawBytes, readErr := ReadAgentFile(wsRoot, relOS, 0)
 		if readErr != nil {
 			notef("project agent %s skipped: %v", display, readErr)
 			continue
@@ -909,36 +878,6 @@ func listAgentMarkdownFiles(root *os.Root, relDir string) ([]string, error) {
 	return names, nil
 }
 
-func readBoundedAgentBytes(root *os.Root, relOS string) ([]byte, error) {
-	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("agent definition must be a regular file")
-	}
-	if info.Size() == 0 || info.Size() > MaxCustomAgentFileBytes {
-		return nil, fmt.Errorf("agent definition size %d outside (0, %d]", info.Size(), MaxCustomAgentFileBytes)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxCustomAgentFileBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 || len(raw) > MaxCustomAgentFileBytes {
-		return nil, fmt.Errorf("agent definition exceeds %d MiB cap", MaxCustomAgentFileBytes>>20)
-	}
-	if bytes.IndexByte(raw[:min(len(raw), agentBinarySniffBytes)], 0) >= 0 {
-		return nil, errors.New("agent definition contains binary NUL byte")
-	}
-	return raw, nil
-}
-
 func cloneCustomAgent(a CustomAgent) CustomAgent {
 	a.Tools = slices.Clone(a.Tools)
 	return a
@@ -953,4 +892,29 @@ func cloneCustomAgents(in []CustomAgent) []CustomAgent {
 		out[i] = cloneCustomAgent(a)
 	}
 	return out
+}
+
+// descLine is the description of a custom agent as it is shown and given to the model.
+func descLine(s string) string {
+	return textutil.OneLine(ui.TermSafe(textutil.OneLine(s, 0)), MaxCustomAgentDescRunes)
+}
+
+// ReadAgentFile reads the definition of a custom agent. flags are added to those that open it,
+// such as syscall.O_NOFOLLOW.
+func ReadAgentFile(root *os.Root, name string, flags int) ([]byte, error) {
+	f, _, err := config.OpenRegular(root, name, MaxCustomAgentFileBytes, flags)
+	if err != nil {
+		return nil, fmt.Errorf("agent definition %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, MaxCustomAgentFileBytes+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case len(raw) == 0 || len(raw) > MaxCustomAgentFileBytes:
+		return nil, fmt.Errorf("agent definition exceeds %d MiB cap", MaxCustomAgentFileBytes>>20)
+	case bytes.IndexByte(raw[:min(len(raw), agentBinarySniffBytes)], 0) >= 0:
+		return nil, errors.New("agent definition contains binary NUL byte")
+	}
+	return raw, nil
 }

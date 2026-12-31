@@ -172,6 +172,21 @@ func CanonicalPath(p string) (string, error) {
 	}
 }
 
+// CanonicalOrClean is CanonicalPath, or p cleaned and absolute where that cannot be told.
+func CanonicalOrClean(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
+	if c, err := CanonicalPath(p); err == nil {
+		return c
+	}
+	abs, err := filepath.Abs(p)
+	if err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(p)
+}
+
 // seatbeltBase is the fixed part of every profile. It denies by default and
 // then grants only what ordinary dev tools (sh/zsh, go, git, rg, coreutils)
 // were observed to need. Leaving an operation out is what blocks it: there is

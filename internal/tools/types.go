@@ -438,7 +438,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		cfg:                 opts.Config,
 		ws:                  opts.Workspace,
 		wsRoot:              opts.WorkspaceRoot,
-		canonWorktree:       canonicalOrClean(opts.Workspace.WorktreeRoot),
+		canonWorktree:       sandbox.CanonicalOrClean(opts.Workspace.WorktreeRoot),
 		guards:              guards,
 		added:               added,
 		defaultAuth:         opts.Authorizer,
@@ -501,20 +501,6 @@ func (s *sharedFSState) trackerKeyForRel(name string) string {
 		return filepath.Clean(name)
 	}
 	return filepath.Join(s.canonWorktree, filepath.Clean(name))
-}
-
-func canonicalOrClean(p string) string {
-	if strings.TrimSpace(p) == "" {
-		return ""
-	}
-	if c, err := sandbox.CanonicalPath(p); err == nil {
-		return c
-	}
-	abs, err := filepath.Abs(p)
-	if err == nil {
-		return filepath.Clean(abs)
-	}
-	return filepath.Clean(p)
 }
 
 func defaultCommandRunner(selfExe string, status sandbox.Status) CommandRunner {

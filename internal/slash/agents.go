@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -363,7 +362,7 @@ func (r *Router) finishAgentEdit(
 	var lines []string
 	lines = append(lines, fmt.Sprintf("%s %s (%s)", verb, short, editorNote))
 
-	raw, readErr := readRegularAgentFromRoot(dirRoot, fileName)
+	raw, readErr := agent.ReadAgentFile(dirRoot, fileName, syscall.O_NOFOLLOW)
 	if readErr != nil {
 		lines = append(lines, "  [warn] validation failed: "+ui.TermSafe(readErr.Error()))
 	} else {
@@ -382,25 +381,6 @@ func (r *Router) finishAgentEdit(
 	}
 	lines = append(lines, "  [info] "+prefixRefreshReminder)
 	return strings.Join(lines, "\n"), nil
-}
-
-func readRegularAgentFromRoot(dirRoot *os.Root, fileName string) ([]byte, error) {
-	f, err := dirRoot.OpenFile(fileName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	if info.Size() == 0 || info.Size() > agent.MaxCustomAgentFileBytes {
-		return nil, fmt.Errorf("file size %d outside (0, %d]", info.Size(), agent.MaxCustomAgentFileBytes)
-	}
-	return io.ReadAll(io.LimitReader(f, agent.MaxCustomAgentFileBytes))
 }
 
 // prepareWritableAgentDir validates and creates (0700) ~/.kode/agents or

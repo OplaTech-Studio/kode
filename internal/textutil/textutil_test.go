@@ -90,3 +90,18 @@ func TestEscapeTag(t *testing.T) {
 		}
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		in, want string
+		max      int
+	}{
+		{"  a\tb\r\n\n c ", "a b c", 0}, {"a\u200bb\u202ec\U000e0041\x1b[31m", "abc[31m", 0}, {"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", "\u00e9\u00e9...", 5},
+		{"abcde", "abcde", 5}, {"", "", 5}, {"\u200b", "", 0},
+	} {
+		if got := textutil.OneLine(c.in, c.max); got != c.want {
+			t.Errorf("OneLine(%q, %d) = %q, want %q", c.in, c.max, got, c.want)
+		}
+	}
+}

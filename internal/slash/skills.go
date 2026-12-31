@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
@@ -747,7 +747,7 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 		return fmt.Errorf("name %q is a built-in command", name)
 	}
 
-	desc := sanitizeSingleLine(fm.Description, maxSkillDescRunes)
+	desc := textutil.OneLine(fm.Description, maxSkillDescRunes)
 	if desc == "" {
 		desc = extractFallbackDescription(body, maxSkillDescRunes)
 	}
@@ -763,7 +763,7 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 
 	entry.name = name
 	entry.description = desc
-	entry.argHint = sanitizeSingleLine(argHintRaw, maxSkillArgHintRunes)
+	entry.argHint = textutil.OneLine(argHintRaw, maxSkillArgHintRunes)
 	entry.disableModelInvocation = fm.manualOnly()
 	return nil
 }
@@ -804,22 +804,11 @@ func expandSkillArguments(body, args string) string {
 // readBoundedSkillText reads at most limit bytes of a SKILL.md; truncated
 // reports that the file is longer than that.
 func readBoundedSkillText(root *os.Root, relOS string, limit int64) (string, bool, error) {
-	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, _, err := config.OpenRegular(root, relOS, maxSkillFileBytes, 0)
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("SKILL.md %w", err)
 	}
 	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return "", false, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", false, errors.New("SKILL.md must be a regular file")
-	}
-	if info.Size() == 0 || info.Size() > maxSkillFileBytes {
-		return "", false, fmt.Errorf("SKILL.md size %d outside (0, %d]", info.Size(), maxSkillFileBytes)
-	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return "", false, err
@@ -847,10 +836,10 @@ func buildSkillGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, []string, e
 	}
 	var allowed []string
 	if ws.HomeDir != "" {
-		allowed = append(allowed, canonicalOrClean(filepath.Join(ws.HomeDir, "skills")))
+		allowed = append(allowed, sandbox.CanonicalOrClean(filepath.Join(ws.HomeDir, "skills")))
 	}
 	if ws.UserHomeDir != "" {
-		allowed = append(allowed, canonicalOrClean(filepath.Join(ws.UserHomeDir, ".kode", "skills")))
+		allowed = append(allowed, sandbox.CanonicalOrClean(filepath.Join(ws.UserHomeDir, ".kode", "skills")))
 	}
 	return guards, allowed, nil
 }
@@ -881,31 +870,6 @@ func (c *Catalog) isAllowedUserSkillFile(absPath string) bool {
 
 func isInsideAnyDir(allowedDirs []string, absResolved string) bool {
 	return slices.ContainsFunc(allowedDirs, func(dir string) bool { return pathguard.LexicallyWithin(dir, absResolved) })
-}
-
-func canonicalOrClean(p string) string {
-	s := filepath.Clean(p)
-	for rest := ""; ; {
-		if resolved, err := filepath.EvalSymlinks(s); err == nil {
-			if rest == "" {
-				return resolved
-			}
-			return filepath.Join(resolved, rest)
-		}
-		parent := filepath.Dir(s)
-		if parent == s {
-			if rest == "" {
-				return s
-			}
-			return filepath.Join(s, rest)
-		}
-		if rest == "" {
-			rest = filepath.Base(s)
-		} else {
-			rest = filepath.Join(filepath.Base(s), rest)
-		}
-		s = parent
-	}
 }
 
 func expandTilde(p, userHome string) string {
@@ -941,43 +905,7 @@ func extractFallbackDescription(body string, maxRunes int) string {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "```") {
 			continue
 		}
-		return sanitizeSingleLine(trimmed, maxRunes)
+		return textutil.OneLine(trimmed, maxRunes)
 	}
 	return ""
-}
-
-func sanitizeSingleLine(s string, maxRunes int) string {
-	var b strings.Builder
-	prevSpace := true
-	for _, r := range s {
-		if isBidiOrControlRune(r) {
-			if unicode.IsSpace(r) && !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		if unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		b.WriteRune(r)
-		prevSpace = false
-	}
-	cleaned := strings.TrimSpace(b.String())
-	runes := []rune(cleaned)
-	if maxRunes > 3 && len(runes) > maxRunes {
-		return string(runes[:maxRunes-3]) + "..."
-	}
-	return cleaned
-}
-
-// isBidiOrControlRune reports runes a user cannot see in /help but a model
-// still reads: C0/C1 controls, format characters (bidi controls, zero-width
-// characters, BOM, soft hyphen) and the Unicode tag block.
-func isBidiOrControlRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE007F)
 }
