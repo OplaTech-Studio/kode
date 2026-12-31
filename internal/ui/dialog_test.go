@@ -30,6 +30,17 @@ func memoryDialog(styles Styles) *approvalDialog {
 	}
 }
 
+func TestAQuestionSaysWhyTheJudgeLeftIt(t *testing.T) {
+	t.Parallel()
+	got := askingBecause("x", ApprovalResult{Feedback: "the second model did not answer: no connection"})
+	if want := "You decide, as the second model did not answer: no connection"; len(got) != 2 || got[1] != want {
+		t.Errorf("the notes are %q", got)
+	}
+	if got := askingBecause("x", ApprovalResult{}); len(got) != 1 {
+		t.Errorf("without a judge the notes are %q", got)
+	}
+}
+
 func TestApprovalDialogLayout(t *testing.T) {
 	t.Parallel()
 

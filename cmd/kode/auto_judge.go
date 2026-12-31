@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -51,34 +54,42 @@ type autoJudge struct {
 	ask  func(ctx context.Context, question string) (string, error) // nil for the fast model
 
 	mu       sync.Mutex
-	refusals int // in a row
+	refusals int    // in a row
+	last     string // why it refused last
 }
 
 func newAutoJudge(a *app) *autoJudge { return &autoJudge{app: a, auth: a.approvalGrants().authorizer} }
 
-// decide implements ui.PrompterOptions.Judge.
+// decide implements ui.PrompterOptions.Judge. When it leaves a question to the user that it
+// should have answered, the result says why.
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
-	if !auth.Unattended() || req.Person || needsPerson(req.Reason) || main && !j.mayRefuse() {
+	if !auth.Unattended() || req.Person || needsPerson(req.Reason) {
 		return ui.ApprovalResult{}, false
+	}
+	if main && !j.mayRefuse() {
+		return ui.ApprovalResult{Feedback: fmt.Sprintf("the second model has refused %d times in a row, the last time because: %s", maxJudgeRefusals, j.last)}, false
 	}
 	ask := j.ask
 	if ask == nil {
-		ask = j.askFastModel
+		ask = j.askModels
 	}
-	limited, cancel := context.WithTimeout(ctx, judgeTimeout)
-	defer cancel()
-	answer, err := ask(limited, judgeQuestion(auth.Said(), req))
+	answer, err := ask(ctx, judgeQuestion(auth.Said(), req))
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
+		why := "the second model gave no yes and no no"
+		if err != nil {
+			why = "the second model did not answer: " + oneLine(err.Error())
+		}
+		j.app.Logger.Warn("auto mode could not decide", zap.String("why", why))
 		if main || ctx.Err() != nil {
-			return ui.ApprovalResult{}, false
+			return ui.ApprovalResult{Feedback: why}, false
 		}
 		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "nobody can decide about this now. Go on without it, or try it again later"}, true
 	}
 	if main {
-		j.count(allow)
+		j.count(allow, reason)
 	}
 	if allow {
 		line := ui.ClipOneLine("auto mode allows it: "+reason, maxWarningRunes)
@@ -110,9 +121,10 @@ func (j *autoJudge) mayRefuse() bool {
 	return false
 }
 
-func (j *autoJudge) count(allowed bool) {
+func (j *autoJudge) count(allowed bool, reason string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.last = reason
 	if j.refusals++; allowed {
 		j.refusals = 0
 	}
@@ -155,17 +167,25 @@ func readVerdict(answer string) (allow bool, reason string, ok bool) {
 	return *v.Allow, strings.TrimRight(ui.ClipOneLine(v.Reason, maxJudgeReason), ". "), true
 }
 
-func (j *autoJudge) askFastModel(ctx context.Context, question string) (string, error) {
+// askModels asks the fast model, and the main one when that is too slow, fails, or says
+// something else than yes or no: the user should not have to answer for a poor model.
+func (j *autoJudge) askModels(ctx context.Context, question string) (string, error) {
 	router := j.app.LLMRouter
-	answer, asked, err := askOnce(ctx, router, question)
-	if err != nil && router.FailOver(asked, err, false) {
-		answer, _, err = askOnce(ctx, router, question)
+	answer, asked, err := askOnce(ctx, router, router.Fast, question)
+	if _, _, ok := readVerdict(answer); err == nil && ok || ctx.Err() != nil {
+		return answer, err
 	}
+	if err != nil {
+		router.FailOver(asked, err, false)
+	}
+	answer, _, err = askOnce(ctx, router, router.Main, question)
 	return answer, err
 }
 
-func askOnce(ctx context.Context, router *llm.Router, question string) (answer string, asked config.ModelSpec, err error) {
-	client, spec, err := router.Fast()
+func askOnce(ctx context.Context, router *llm.Router, model func() (llm.Client, config.ModelSpec, error), question string) (answer string, asked config.ModelSpec, err error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, judgeTimeout, fmt.Errorf("no answer within %s", judgeTimeout))
+	defer cancel()
+	client, spec, err := model()
 	if err != nil {
 		return "", spec, err
 	}
@@ -176,6 +196,9 @@ func askOnce(ctx context.Context, router *llm.Router, question string) (answer s
 	resp, err := client.StreamChat(ctx, req, func(llm.StreamEvent) error { return nil })
 	if resp.HasUsage {
 		router.RecordUsage(spec, resp.Usage)
+	}
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = context.Cause(ctx)
 	}
 	return resp.Message.Content, spec, err
 }

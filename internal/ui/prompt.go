@@ -442,11 +442,16 @@ func indented(rows func(width int) []string) func(width int) []string {
 }
 
 // askingBecause is the dim line that gives the policy's reason for asking.
-func askingBecause(reason string) []string {
-	if reason = strings.TrimSpace(reason); reason == "" {
-		return nil
+func askingBecause(reason string, left ...ApprovalResult) (notes []string) {
+	if reason = strings.TrimSpace(reason); reason != "" {
+		notes = append(notes, "Asking because: "+reason)
 	}
-	return []string{"Asking because: " + reason}
+	for _, l := range left {
+		if l.Feedback != "" { // of a judge that did not decide
+			notes = append(notes, "You decide, as "+l.Feedback)
+		}
+	}
+	return notes
 }
 
 // ApproveEdit shows the diff of an edit_file or write_file (or a MEMORY.md
@@ -530,8 +535,9 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	if res, ok := p.judged(ctx, req.Request()); ok {
-		return res, nil
+	left, ok := p.judged(ctx, req.Request())
+	if ok {
+		return left, nil
 	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
@@ -552,7 +558,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		}),
 		maxBody:  maxCommandRows,
 		whole:    req.Unheld,
-		notes:    askingBecause(req.Reason),
+		notes:    askingBecause(req.Reason, left),
 		question: "Do you want to proceed?",
 		options:  append(options, refuseOption),
 	})
@@ -592,11 +598,11 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
-	if res, ok := p.judged(ctx, req.Request()); ok {
-		if res.Approved {
-			return ReadFileOnly, nil
-		}
-		return ReadDenied, ReadRefusal(res.Feedback)
+	left, ok := p.judged(ctx, req.Request())
+	if ok && left.Approved {
+		return ReadFileOnly, nil
+	} else if ok {
+		return ReadDenied, ReadRefusal(left.Feedback)
 	}
 	defer p.begin(req.AgentName)()
 
@@ -605,6 +611,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	d := &approvalDialog{
 		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
 		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
+		notes:    askingBecause("", left),
 		question: "Do you want to allow this read?",
 		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
 	}
@@ -632,8 +639,9 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	if res, ok := p.judged(ctx, req.Request()); ok {
-		return res, nil
+	left, ok := p.judged(ctx, req.Request())
+	if ok {
+		return left, nil
 	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
@@ -673,7 +681,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 	res, err := p.decide(ctx, &approvalDialog{
 		title:    dialogTitle(req.AgentName, title),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
-		notes:    askingBecause(req.Reason),
+		notes:    askingBecause(req.Reason, left),
 		question: question,
 		options:  append(options, refuseOption),
 	})
@@ -993,8 +1001,9 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	if res, ok := p.judged(ctx, req.Request()); ok {
-		return res, nil
+	left, ok := p.judged(ctx, req.Request())
+	if ok {
+		return left, nil
 	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
@@ -1030,7 +1039,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 	res, err := p.decide(ctx, &approvalDialog{
 		title:    dialogTitle(req.AgentName, title),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
-		notes:    askingBecause(req.Reason),
+		notes:    askingBecause(req.Reason, left),
 		question: question,
 		options:  append(options, refuseOption),
 	})

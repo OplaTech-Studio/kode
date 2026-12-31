@@ -511,6 +511,7 @@ func executeInteractiveChatTurn(
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
 	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
+	r.activity.Thinking(0) // hooks and the memory come before the first step, and may take a while
 	outcome, err = r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
 	endTurn()
 	r.activity.Finish()

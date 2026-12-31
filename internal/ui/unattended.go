@@ -55,7 +55,7 @@ func (r MCPToolPrompt) Request() Request {
 }
 
 // judged asks the judge, if there is one, instead of the user. ok is false when a
-// person has to decide.
+// person has to decide, and Feedback then why the judge did not, if it should have.
 func (p *Prompter) judged(ctx context.Context, req Request) (res ApprovalResult, ok bool) {
 	if p.judge == nil {
 		return ApprovalResult{}, false

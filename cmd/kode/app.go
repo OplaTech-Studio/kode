@@ -722,6 +722,12 @@ func (a *app) confirmSubagentHookAsk(approver tools.Approver) func(context.Conte
 // compactingLine stands in the status line while a summary is written.
 const compactingLine = "Compacting the conversation…"
 
+// showCompacting says so also at the start of a turn, before its first step has begun.
+func showCompacting(activity *ui.Activity) {
+	activity.Thinking(0)
+	activity.Detail(compactingLine)
+}
+
 // activityHooks reports tool progress and budget actions through activity.
 func activityHooks(activity *ui.Activity) agent.TurnHooks {
 	call := func(ev agent.ToolEvent) ui.ToolCall {
@@ -751,7 +757,7 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 			}
 			activity.Done(c, summary, res.IsError)
 		},
-		OnCompacting: func() { activity.Detail(compactingLine) },
+		OnCompacting: func() { showCompacting(activity) },
 		OnBudgetAction: func(act agent.BudgetAction) {
 			if act.Summary != "" {
 				activity.Info(act.Summary)
