@@ -136,11 +136,21 @@ func TestMain(m *testing.M) {
 		_, _ = os.Stderr.WriteString("the test binary is not kode without " + execMainEnv + "\n")
 		os.Exit(3)
 	}
+	forgetTerminal()
 	if err := leaveKodesHome(); err != nil {
 		_, _ = os.Stderr.WriteString("cannot prepare a home for the tests: " + err.Error() + "\n")
 		os.Exit(3)
 	}
 	os.Exit(m.Run())
+}
+
+// forgetTerminal has the tests run as in a terminal of which nothing is known. In Ghostty or
+// WezTerm kode writes more than elsewhere, and a test would hold that against it.
+func forgetTerminal() {
+	for _, name := range []string{"TERM_PROGRAM", "TMUX", "COLORTERM", "NO_COLOR", "WT_SESSION", "VTE_VERSION", "KONSOLE_VERSION", "KODE_IMAGES", "KODE_HYPERLINKS"} {
+		_ = os.Unsetenv(name)
+	}
+	_ = os.Setenv("TERM", "xterm-256color")
 }
 
 // leaveKodesHome gives the tests a home of their own when their temporary directory lies
