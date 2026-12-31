@@ -530,7 +530,8 @@ func (b *bgSession) log(what string, err error) {
 	_, _ = fmt.Fprintf(b.errs, "%s %s: %s\n", time.Now().Format(time.DateTime), what, b.line(err.Error()))
 }
 
-// publish writes r to the registry. The caller holds telling.
+// publish writes r to the registry, and then tells the screens that watch the session: what
+// they show can be found there. The caller holds telling.
 func (b *bgSession) publish(r fleet.Report) {
 	b.mu.Lock()
 	if b.now.InTurn && !r.InTurn {
@@ -538,8 +539,8 @@ func (b *bgSession) publish(r fleet.Report) {
 	}
 	b.now = r
 	b.mu.Unlock()
-	b.showStatus(r)
 	ok := b.write("publish", func(ctx context.Context, id string) error { return b.store.Publish(ctx, id, r) })
+	b.showStatus(r)
 	b.mu.Lock()
 	b.owes = !ok
 	b.mu.Unlock()
