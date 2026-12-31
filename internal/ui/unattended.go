@@ -36,6 +36,7 @@ type Request struct {
 	Action string
 	Reason string // of the policy, for asking
 	Person bool   // only a person can allow it
+	Unheld bool   // no sandbox will hold the command
 }
 
 // Request is what a judge reads of the prompt.

@@ -35,7 +35,7 @@ const (
 
 // contained reports whether the commands of the agent that auth is for run in the sandbox.
 func (s *sharedFSState) contained(auth *agent.Authorizer) bool {
-	return s.sandboxStatus.Available && (!s.cfg.Permissions.SandboxOff() || auth.StaysInside())
+	return s.sandboxStatus.Available && !auth.SandboxOff()
 }
 
 // usersEnv is the environment of a command that runs outside the sandbox: that of one the
@@ -95,7 +95,7 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	}
 	// Where the system has no sandbox, nothing runs without a person saying yes, whatever
 	// the authorizer decided. Who has turned it off has said so for all commands.
-	if !t.state.sandboxStatus.Available && !t.state.cfg.Permissions.SandboxOff() {
+	if !t.state.sandboxStatus.Available && !auth.SandboxOff() {
 		plan.Decision = agent.DecisionAsk
 		const note = "OS sandbox unavailable: the command would run unsandboxed"
 		if !strings.Contains(plan.Reason, "sandbox") {

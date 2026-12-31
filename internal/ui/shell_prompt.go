@@ -38,7 +38,7 @@ func (r ShellPrompt) title() string {
 
 // Request is what a judge reads of the prompt.
 func (r ShellPrompt) Request() Request {
-	return Request{Agent: r.AgentName, Kind: ShellCommandKind, Action: r.Command, Reason: r.Reason, Person: r.Outside}
+	return Request{Agent: r.AgentName, Kind: ShellCommandKind, Action: r.Command, Reason: r.Reason, Person: r.Outside, Unheld: r.Unheld}
 }
 
 // shellGrantScope words what "don't ask again" covers for req, empty when

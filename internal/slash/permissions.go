@@ -46,9 +46,11 @@ type MCPToolPermissionController interface {
 	EditMCPTool(src config.RuleSource, from, to config.RuleList, tool string) error
 }
 
-// OutsideController lists the kinds of commands that may run outside the sandbox in this
-// session, and takes one back (optional extension of PermissionController).
+// OutsideController says whether the user has turned the sandbox off, lists the kinds of
+// commands that may run outside it in this session, and takes one back (optional extension
+// of PermissionController).
 type OutsideController interface {
+	SandboxOff() bool
 	OutsideKinds() []string
 	TakeBackOutside(kind string)
 }
@@ -171,6 +173,11 @@ func (r *Router) mcpTools() ([]config.MCPToolRule, MCPToolPermissionController) 
 	return mc.MCPTools(), mc
 }
 
+func (r *Router) sandboxOff() bool {
+	oc, ok := r.opts.Permissions.(OutsideController)
+	return ok && oc.SandboxOff()
+}
+
 func (r *Router) outsideKinds() ([]string, OutsideController) {
 	oc, ok := r.opts.Permissions.(OutsideController)
 	if !ok || oc == nil {
@@ -236,7 +243,7 @@ func (c ruleColumn[T]) writeTo(b *strings.Builder) {
 func (r *Router) sandboxLine() string {
 	st := r.opts.SandboxStatus
 	switch {
-	case r.opts.Config.Permissions.SandboxOff():
+	case r.sandboxOff():
 		return "off, as permissions.sandbox in your config says: commands run with all your rights"
 	case st == nil:
 		return "not checked"

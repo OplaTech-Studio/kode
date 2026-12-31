@@ -236,6 +236,8 @@ func (a authorizerSlashAdapter) OutsideKinds() []string {
 	return a.auth.OutsideKinds()
 }
 
+func (a authorizerSlashAdapter) SandboxOff() bool { return a.auth != nil && a.auth.SandboxOff() }
+
 func (a authorizerSlashAdapter) TakeBackOutside(kind string) { a.auth.TakeBackOutside(kind) }
 
 func (a authorizerSlashAdapter) Domains() []config.DomainRule {

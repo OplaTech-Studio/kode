@@ -36,11 +36,15 @@ func (r *repl) plainSettings() []slash.Setting {
 		cfg.UI.MemoryGraph = v
 		r.prompter.SetModernGraph(v == config.MemoryGraphModern)
 	}, "")
-	sandboxed := !cfg.Permissions.SandboxOff()
+	sandboxed := !r.app.Authorizer.SandboxOff()
 	return []slash.Setting{
 		mode,
 		r.switchSetting("permissions.sandbox", "Sandbox", "holds commands in the project and away from your keys; one that needs more asks you",
-			"commands run with all your rights, as if you typed them; auto mode has a second model judge each one", &sandboxed, func() string { return nextStart }),
+			"commands run with all your rights, as if you typed them; auto mode has a second model judge each one", &sandboxed, func() string {
+				cfg.Permissions.Sandbox = &sandboxed
+				r.app.Authorizer.SetSandboxOff(!sandboxed)
+				return " · from now on"
+			}),
 		graph,
 		r.switchSetting("ui.bell", "Bell", "rings when a long turn is over or a question is open, and you are not at the keyboard",
 			"never rings", &cfg.UI.Bell, func() string { r.screen.SetBell(cfg.UI.Bell); return "" }),

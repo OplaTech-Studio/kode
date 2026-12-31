@@ -36,6 +36,7 @@ func (a authPerms) EditDomain(src config.RuleSource, from, to config.RuleList, d
 }
 
 func (a authPerms) OutsideKinds() []string      { return a.auth.OutsideKinds() }
+func (a authPerms) SandboxOff() bool            { return a.auth.SandboxOff() }
 func (a authPerms) TakeBackOutside(kind string) { a.auth.TakeBackOutside(kind) }
 
 // mcpPerms is authPerms with the MCP tool extension /permissions offers.

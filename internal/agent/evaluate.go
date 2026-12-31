@@ -17,14 +17,15 @@ import (
 // evaluation is one EvaluateShell call: a snapshot of the policy plus a path
 // checker.
 type evaluation struct {
-	// unheld says that the user has turned the sandbox off, elsewhere that an earlier part of the
-	// command went to another directory, and strayGit that the worktree is no repository.
-	unheld, elsewhere, strayGit bool
-	mode                        Mode
-	deny                        [][]string
-	ask                         [][]string
-	allow                       [][]string
-	paths                       *pathChecker
+	// held says that the sandbox will hold the command, unheld that the user has turned it
+	// off, elsewhere that an earlier part of the command went to another directory, and
+	// strayGit that the worktree is no repository.
+	held, unheld, elsewhere, strayGit bool
+	mode                              Mode
+	deny                              [][]string
+	ask                               [][]string
+	allow                             [][]string
+	paths                             *pathChecker
 
 	denyPaths  []string
 	forbids    bool                     // the bounds of the agent forbid paths
@@ -108,12 +109,12 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	}
 	verdict := newShellVerdict(complexControl)
 	verdict.judgeLeaves(e, leaves)
-	plan := verdict.settle(a, e, prog, nearDeny)
-	if e.mode == ModeAuto && a.sandboxAvailable && plan.Decision == DecisionAsk && unreadable[plan.Reason] {
+	plan := verdict.settle(e, prog, nearDeny)
+	if e.mode == ModeAuto && e.held && plan.Decision == DecisionAsk && unreadable[plan.Reason] {
 		return ShellPlan{Decision: DecisionDeny, Reason: plan.Reason + writeItPlainly}
 	}
 	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
-	plan.HideDenied = alone && a.sandboxAvailable && len(e.denyPaths) > 0
+	plan.HideDenied = alone && e.held && len(e.denyPaths) > 0
 	plan.Unseen = plan.HideDenied && e.unseen
 	return plan
 }
@@ -122,6 +123,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 // rules, what the user said and the bounds, plus the path checker that follows
 // the paths and cd of prog.
 func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
+	off := a.SandboxOff()
 	a.session.mu.RLock()
 	e := &evaluation{shown: map[*syntax.Stmt]bool{}, mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
 	said := a.session.said
@@ -134,7 +136,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 		return cmp.Or(reader.forbidden(p), reader.readDenial(p, e.denyPaths, e.deny))
 	}
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
-	e.unheld, e.strayGit = a.sandboxOff, a.sandboxOff && !a.hasRepo()
+	e.held, e.unheld, e.strayGit = a.hasSandbox && !off, off, off && !a.hasRepo()
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	if e.paths != nil {
@@ -210,8 +212,8 @@ func (v *shellVerdict) add(leaf leafVerdict) {
 }
 
 // settle turns the tally into the plan for the whole command.
-func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) ShellPlan {
-	if e.mode == ModeAuto && a.sandboxAvailable && len(e.denyPaths) > 0 {
+func (v *shellVerdict) settle(e *evaluation, prog *syntax.File, nearDeny string) ShellPlan {
+	if e.mode == ModeAuto && e.held && len(e.denyPaths) > 0 {
 		// The sandbox can hide the files that deny_paths names, so it need not
 		// be seen what the command reads.
 		if pathsUnclear[nearDeny] {
@@ -226,7 +228,7 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 	// asks, and approving it once is not offered as a [p] prefix. So does a
 	// path outside the worktree that the user named; one that only the model
 	// thought of is refused with the reason.
-	if !v.allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !v.review {
+	if !v.allAllowed && e.mode == ModeAuto && e.held && !v.review {
 		plan, why, dir, network := e.autoPlan(prog, nearDeny, v.direct)
 		if plan != nil {
 			return *plan
@@ -247,7 +249,7 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: v.network}
 	}
 	if v.allAllowed {
-		if !a.sandboxAvailable && !a.sandboxOff {
+		if !e.held && !e.unheld {
 			return ShellPlan{Decision: DecisionAsk, Reason: "no OS sandbox available: every command needs approval"}
 		}
 		return ShellPlan{Decision: DecisionAllow, DirectArgv: v.direct}

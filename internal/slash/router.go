@@ -894,7 +894,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	if r.opts.SandboxStatus != nil {
 		sb := *r.opts.SandboxStatus
 		switch {
-		case r.opts.Config.Permissions.SandboxOff():
+		case r.sandboxOff():
 			lines = append(lines, "  [warn] sandbox: off, as permissions.sandbox in your config says: commands run with all your rights; /config turns it on")
 		case sb.Available && sb.Coverage != "":
 			lines = append(lines, "  [ok] sandbox: "+sb.Coverage)

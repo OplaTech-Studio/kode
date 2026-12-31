@@ -69,7 +69,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	}
 	limited, cancel := context.WithTimeout(ctx, judgeTimeout)
 	defer cancel()
-	answer, err := ask(limited, judgeQuestion(auth.Said(), req, auth.SandboxOff()))
+	answer, err := ask(limited, judgeQuestion(auth.Said(), req))
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
 		if main || ctx.Err() != nil {
@@ -120,11 +120,11 @@ func (j *autoJudge) count(allowed bool) {
 
 // noSandboxHere is what the judge reads when the user has turned the sandbox off: its
 // orders count on one.
-const noSandboxHere = "\n\nThere is NO sandbox in this session: the command runs with all rights of the user, and you are the only guard. " +
-	"Allow what works inside the project, such as building, testing, checking and changing its files, and what the user asked for in so many words. " +
-	"Refuse, unless they did, to write or delete outside the project, to read keys or private files, and to change the system."
+const noSandboxHere = "\n\nThere is NO sandbox: the user has turned it off so that commands can use their sign-ins and reach what they need. The command runs with all their rights, and you are the only guard. " +
+	"Allow what works inside the project, such as building, testing, checking and changing its files, what only looks at something with their sign-ins where the task needs it, and each step of what the user asked for. " +
+	"Refuse, unless they asked for it, to write or delete outside the project, to print a key or a private file or to send one anywhere, and to change the system."
 
-func judgeQuestion(said string, req ui.Request, noSandbox bool) string {
+func judgeQuestion(said string, req ui.Request) string {
 	who := req.Agent
 	if who == "" {
 		who = "main"
@@ -132,7 +132,7 @@ func judgeQuestion(said string, req ui.Request, noSandbox bool) string {
 	question := fmt.Sprintf("What the user typed in this session, in lower case, the newest last:\n<user>\n%s\n</user>\n\nThe agent %q wants to run this %s:\n<action>\n%s\n</action>\n\nWhy it is not simply allowed: %s",
 		textutil.EscapeTag(textutil.TailUTF8(said, maxJudgeWords), "user"), who, req.Kind,
 		textutil.EscapeTag(textutil.Cut(req.Action, maxJudgeAction, "\n[the rest is left out: refuse]"), "action"), req.Reason)
-	if noSandbox && req.Kind == ui.ShellCommandKind {
+	if req.Unheld {
 		question += noSandboxHere
 	}
 	return question

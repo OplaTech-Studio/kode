@@ -174,14 +174,28 @@ func TestAnAgreedCommandIsNotAProgramOfTheAgent(t *testing.T) {
 	}
 }
 
+// What the sandbox allowed runs in it, also when the user turns it off before it starts.
+func TestTurningTheSandboxOffDoesNotReachACommandThatIsJudged(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	r := newOutsideRun(t, env, func(o *tools.CoreOptions) {
+		o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			env.authorizer.SetSandboxOff(true)
+			return ui.ApprovalResult{Approved: true, ByPerson: true, Choice: ui.ChoiceYes}, nil
+		}}
+	})
+	if _, ran, outside := r.run(t, map[string]any{"command": "make"}); !ran || outside {
+		t.Errorf("ran %v, outside %v", ran, outside)
+	}
+}
+
 // The bounds of a member of a team hold whatever the user says of other commands, and also
 // with the sandbox turned off.
 func TestTheSandboxHoldsAnAgentWithBounds(t *testing.T) {
 	t.Parallel()
 	for _, off := range []bool{false, true} {
 		env := setupTestSuiteEnv(t, "auto")
-		on := !off
-		env.cfg.Permissions.Sandbox = &on
+		env.authorizer.SetSandboxOff(off)
 		if err := env.authorizer.AllowOutside([]string{"kubectl get"}); err != nil {
 			t.Fatal(err)
 		}
@@ -246,19 +260,19 @@ func TestTheModelLearnsOfTheWayOut(t *testing.T) {
 
 func TestCommandsWithTheSandboxTurnedOff(t *testing.T) {
 	env := setupTestSuiteEnv(t, "default")
-	off := false
-	env.cfg.Permissions.Sandbox = &off
-	var err error
-	env.authorizer, err = agent.NewAuthorizer(agent.AuthorizerOptions{
-		Config: env.cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, HomeKodeDir: env.ws.HomeDir, PermissionsFilePath: env.ws.PermissionsFilePath,
-		SandboxTmpDir: env.ws.SandboxTmpDir, SandboxAvailable: true, SandboxOff: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("GH_TOKEN", "of-the-user")
 	r := newOutsideRun(t, env, func(*tools.CoreOptions) {})
-	if _, ran, outside := r.run(t, map[string]any{"command": "go test ./..."}); !ran || !outside || len(r.asked) != 0 || !slices.Contains(r.specs[0].Env, "GH_TOKEN=of-the-user") {
+	if _, ran, outside := r.run(t, map[string]any{"command": "go test ./..."}); !ran || outside {
+		t.Fatalf("with the sandbox on: ran %v, outside %v", ran, outside)
+	}
+	env.authorizer.SetSandboxOff(true) // counts for the next command
+	defer func() {
+		env.authorizer.SetSandboxOff(false)
+		if _, ran, outside := r.run(t, map[string]any{"command": "go test ./..."}); !ran || outside {
+			t.Errorf("turned on again: ran %v, outside %v", ran, outside)
+		}
+	}()
+	if _, ran, outside := r.run(t, map[string]any{"command": "go test ./..."}); !ran || !outside || len(r.asked) != 0 || !slices.Contains(r.specs[1].Env, "GH_TOKEN=of-the-user") {
 		t.Errorf("an allowed command: ran %v, outside %v, asked %+v", ran, outside, r.asked)
 	}
 	r.answer = ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes} // as the second model gives it

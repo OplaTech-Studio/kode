@@ -147,7 +147,9 @@ func TestTheJudgeAndTheSandbox(t *testing.T) {
 	if res, ok := j.decide(t.Context(), req.Request()); ok {
 		t.Errorf("it lets a command out of the sandbox: %+v", res)
 	}
-	if strings.Contains(judgeQuestion("", req.Request(), false), "NO sandbox") || !strings.Contains(judgeQuestion("", req.Request(), true), "NO sandbox") {
+	held := judgeQuestion("", req.Request())
+	req.Unheld = true
+	if strings.Contains(held, "NO sandbox") || !strings.Contains(judgeQuestion("", req.Request()), "NO sandbox") {
 		t.Error("the judge is not told whether there is a sandbox")
 	}
 }

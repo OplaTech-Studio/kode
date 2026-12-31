@@ -119,22 +119,21 @@ type AuthorizerOptions struct {
 // Everything else is per agent and immutable after construction: the
 // worktree root, read-only narrowing, and a child's extra deny rules.
 type Authorizer struct {
-	worktreeRoot     string
-	addedDirs        []string // inside the workspace like the worktree
-	homeKodeDir      string
-	userHome         string // what "~" and $HOME expand to
-	packageDirs      []string
-	projectTmp       string // ~/.kode/projects/<id>/tmp, with the logs
-	sandboxTmp       string // the sandbox's TMPDIR
-	sandboxAvailable bool   // and the user has not turned it off
-	hasSandbox       bool
-	sandboxOff       bool
-	isSubagent       bool
-	readOnly         bool
-	shell            string
-	extraDeny        [][]string // a sub-agent's own deny rules
-	bounds           Bounds     // of a member of a team
-	session          *sessionPolicy
+	worktreeRoot string
+	addedDirs    []string // inside the workspace like the worktree
+	homeKodeDir  string
+	userHome     string // what "~" and $HOME expand to
+	packageDirs  []string
+	projectTmp   string // ~/.kode/projects/<id>/tmp, with the logs
+	sandboxTmp   string // the sandbox's TMPDIR
+	hasSandbox   bool
+	pinnedOff    *bool // see PinSandbox; nil follows the session
+	isSubagent   bool
+	readOnly     bool
+	shell        string
+	extraDeny    [][]string // a sub-agent's own deny rules
+	bounds       Bounds     // of a member of a team
+	session      *sessionPolicy
 }
 
 // sessionPolicy is the live permission state of one session.
@@ -148,9 +147,11 @@ type sessionPolicy struct {
 	permissionsFile  string
 	globalConfigPath string
 
-	mu      sync.RWMutex
-	mode    Mode
-	sources ruleSources
+	mu   sync.RWMutex
+	mode Mode
+	// sandboxOff says that the user has turned the sandbox off for commands.
+	sandboxOff bool
+	sources    ruleSources
 	// The compiled rules are replaced as a whole on every change, never
 	// written in place, so readers may keep a snapshot of the slices.
 	allowRules    [][]string
@@ -288,24 +289,23 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
 		},
 	}
+	session.sandboxOff = opts.SandboxOff
 	session.compileLocked()
 	// A root that cannot be read leaves absolute rules matching as written.
 	session.rootDir = absOrEmpty(opts.WorktreeRoot)
 	session.root, _ = os.Stat(opts.WorktreeRoot)
 
 	return &Authorizer{
-		worktreeRoot:     session.rootDir,
-		addedDirs:        slices.Clone(opts.AddedDirs),
-		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
-		userHome:         userHome,
-		packageDirs:      opts.PackageDirs,
-		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
-		sandboxTmp:       absOrEmpty(opts.SandboxTmpDir),
-		sandboxAvailable: opts.SandboxAvailable && !opts.SandboxOff,
-		sandboxOff:       opts.SandboxOff,
-		hasSandbox:       opts.SandboxAvailable,
-		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
-		session:          session,
+		worktreeRoot: session.rootDir,
+		addedDirs:    slices.Clone(opts.AddedDirs),
+		homeKodeDir:  absOrEmpty(opts.HomeKodeDir),
+		userHome:     userHome,
+		packageDirs:  opts.PackageDirs,
+		projectTmp:   projectTmpDir(opts.PermissionsFilePath),
+		sandboxTmp:   absOrEmpty(opts.SandboxTmpDir),
+		hasSandbox:   opts.SandboxAvailable,
+		shell:        cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
+		session:      session,
 	}, nil
 }
 
@@ -566,7 +566,34 @@ func (a *Authorizer) SandboxAvailable() bool {
 }
 
 // SandboxOff reports whether the user has turned the sandbox off for commands.
-func (a *Authorizer) SandboxOff() bool { return a.sandboxOff }
+// It is false for an agent that the sandbox holds all the same.
+func (a *Authorizer) SandboxOff() bool {
+	if a.StaysInside() {
+		return false
+	}
+	if a.pinnedOff != nil {
+		return *a.pinnedOff
+	}
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	return a.session.sandboxOff
+}
+
+// SetSandboxOff turns the sandbox off or on for all commands that start from now on.
+func (a *Authorizer) SetSandboxOff(off bool) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
+	a.session.sandboxOff = off
+}
+
+// PinSandbox is a that stays with what SandboxOff says now. A command is judged and run with
+// one, as it would otherwise run without the sandbox that it was allowed for when the user
+// turns that off in between.
+func (a *Authorizer) PinSandbox() *Authorizer {
+	c, off := *a, a.SandboxOff()
+	c.pinnedOff = &off
+	return &c
+}
 
 // Reevaluate checks a shell command that is waiting for approval against the
 // live session state. The prompt layer calls it right before showing a queued

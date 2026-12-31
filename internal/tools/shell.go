@@ -146,6 +146,7 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	case call.args.RunInBackground && call.ac.Authorizer.Mode() == agent.ModePlan:
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
+	call.ac.Authorizer = call.ac.Authorizer.PinSandbox()
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
 	if moved, made, words := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command && t.state.contained(call.ac.Authorizer) && !call.args.Outside {
 		plan := call.ac.Authorizer.EvaluateShell(moved)
@@ -251,7 +252,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 
 	call.approved = true
 	env := childEnv(t.state.cfg, t.state.ws)
-	if t.state.cfg.Permissions.SandboxOff() && !t.state.contained(ac.Authorizer) {
+	if ac.Authorizer.SandboxOff() {
 		env = withChildTmpDir(config.UserShellEnv(t.state.cfg), t.state.ws.SandboxTmpDir)
 	}
 	if folder != "" {
