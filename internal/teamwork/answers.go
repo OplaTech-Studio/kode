@@ -87,7 +87,7 @@ func (a *gateAnswer) check() Problems {
 	if a.Verdict != verdictPass && a.Verdict != verdictFail {
 		out = append(out, fmt.Sprintf("verdict is %q: it must be pass or fail", a.Verdict))
 	}
-	if len(a.Checked) == 0 {
+	if !slices.ContainsFunc(a.Checked, func(s string) bool { return strings.TrimSpace(s) != "" }) {
 		out = append(out, "checked is empty: say what you looked at")
 	}
 	for i := range a.Findings {

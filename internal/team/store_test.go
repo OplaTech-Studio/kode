@@ -198,6 +198,13 @@ func TestWhoMayChangeATask(t *testing.T) {
 		{"the lead hands it to nobody known", team.Lead, team.TaskChange{Owner: "c"}, `no member "c"`, "1:claimed/a"},
 		{"the lead frees it", team.Lead, team.TaskChange{Free: true}, "", "1:ready/"},
 		{"the lead cancels it", team.Lead, team.TaskChange{State: team.TaskCancelled}, "", "1:cancelled/a"},
+		// A state holds, whatever stands beside it.
+		{"it is cancelled and freed", team.Lead, team.TaskChange{State: team.TaskCancelled, Free: true}, "", "1:cancelled/a"},
+		{"it is cancelled, with its owner", team.Lead, team.TaskChange{State: team.TaskCancelled, Owner: "a"}, "", "1:cancelled/a"},
+		{"it is cancelled, with another owner", team.Lead, team.TaskChange{State: team.TaskCancelled, Owner: "b"}, "", "1:cancelled/b"},
+		{"it has failed, with another owner", team.Lead, team.TaskChange{State: team.TaskFailed, Owner: "b"}, "", "1:failed/b"},
+		{"it is blocked and freed", team.Lead, team.TaskChange{State: team.TaskBlocked, Free: true}, "", "1:blocked/a"},
+		{"a note alone", team.Lead, team.TaskChange{Note: "soon"}, "", "1:claimed/a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,6 +216,9 @@ func TestWhoMayChangeATask(t *testing.T) {
 				wantErr(t, err, tc.err)
 			}
 			wantStates(t, s, tc.want)
+			if next, ok, err := s.NextTask(t.Context(), runID, "b"); err != nil || ok && next.State.Over() || ok && tc.change.State != "" {
+				t.Errorf("b is given %+v, %v", next, err)
+			}
 		})
 	}
 }

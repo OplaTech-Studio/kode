@@ -64,11 +64,37 @@ type taskArgs struct {
 	ID int `json:"id"`
 }
 
-type updateArgs struct {
+type reportArgs struct {
 	ID    int       `json:"id"`
 	State TaskState `json:"state"`
 	Note  string    `json:"note"`
-	Owner *string   `json:"owner"`
+}
+
+type manageArgs struct {
+	ID    int        `json:"id"`
+	State *TaskState `json:"state"`
+	Note  string     `json:"note"`
+	Owner *string    `json:"owner"`
+}
+
+// change is what the lead asks for. An owner of "" frees the task, but in a call that has ""
+// for the state as well it is only filled in, as is one beside a state.
+func (a manageArgs) change() (TaskChange, error) {
+	out := TaskChange{Note: strings.TrimSpace(a.Note)}
+	if a.State != nil {
+		out.State = *a.State
+	}
+	if out.State != "" && !slices.Contains([]TaskState{TaskCancelled, TaskFailed, TaskBlocked}, out.State) {
+		return out, fmt.Errorf("a task is set to cancelled, failed or blocked, not to %s; its owner or the board says the rest", out.State)
+	}
+	if a.Owner != nil {
+		out.Owner = strings.TrimPrefix(strings.TrimSpace(*a.Owner), "@")
+		out.Free = out.Owner == "" && a.State == nil
+	}
+	if out == (TaskChange{}) {
+		return out, errors.New(`nothing to change: give a state, an owner or a note; an owner of "" without a state frees the task`)
+	}
+	return out, nil
 }
 
 type completeArgs struct {
@@ -123,7 +149,7 @@ var (
 			Owns        []string
 		}) (string, error) {
 			to := strings.TrimPrefix(a.To, "@")
-			if len(a.Owns) > 0 {
+			if a.Owns = given(a.Owns); len(a.Owns) > 0 {
 				if err := d.crew.grant(ctx, to, a.Owns); err != nil {
 					return "", fmt.Errorf("nothing was sent: %w", err)
 				}
@@ -155,7 +181,10 @@ var (
 		})
 	toolTaskReport = newTool("task_update", "Say how your task goes: blocked (note what you need; the lead reads it at once), failed, or in_progress again.",
 		`"id":{"type":"integer"},"state":{"type":"string","enum":["in_progress","blocked","failed"]},"note":{"type":"string"}`, `"id","state","note"`,
-		func(ctx context.Context, d desk, a updateArgs) (string, error) {
+		func(ctx context.Context, d desk, a reportArgs) (string, error) {
+			if a.State == "" {
+				return "", errors.New("say how it goes: the state is blocked, failed or in_progress")
+			}
 			if err := d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, d.name, TaskChange{State: a.State, Note: a.Note}); err != nil {
 				return "", err
 			}
@@ -191,15 +220,17 @@ var (
 		func(ctx context.Context, d desk, a createArgs) (string, error) { return d.crew.createAll(ctx, a) })
 	toolTaskManage = newTool("task_update", "Change a task: hand it to another owner (\"\" frees it for anybody), or set it to cancelled, failed or blocked. A note says why.",
 		`"id":{"type":"integer"},"state":{"type":"string","enum":["cancelled","failed","blocked"]},"owner":{"type":"string"},"note":{"type":"string"}`, `"id"`,
-		func(ctx context.Context, d desk, a updateArgs) (string, error) {
-			change := TaskChange{State: a.State, Note: a.Note}
-			if a.Owner != nil {
-				change.Owner = strings.TrimPrefix(*a.Owner, "@")
-				change.Free = change.Owner == ""
+		func(ctx context.Context, d desk, a manageArgs) (string, error) {
+			change, err := a.change()
+			if err == nil {
+				err = d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, Lead, change)
 			}
-			err := d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, Lead, change)
+			if err != nil {
+				return "", err
+			}
 			d.crew.boardChanged()
-			return "changed", err
+			t, err := d.crew.task(ctx, a.ID)
+			return fmt.Sprintf("task %d is %s now; its owner is %s", t.ID, t.State, orNobody(t.Owner)), err
 		})
 	toolStatus = newTool("team_status", "The members with what they do and what they used, and the board. You need not ask while they work: their mail comes to you by itself.", ``, ``,
 		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Status(ctx) })
@@ -426,8 +457,8 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	}
 	for _, m := range a.Members {
 		spec := MemberSpec{Role: m.Role, Agent: m.Agent, Model: m.Model, Transcript: c.run.ID + "-" + m.Name}
-		if len(*m.Owns) > 0 || m.Runs {
-			spec.Worktree, spec.Owns = true, *m.Owns
+		if owns := given(*m.Owns); len(owns) > 0 || m.Runs {
+			spec.Worktree, spec.Owns = true, owns
 		}
 		name := strings.TrimPrefix(m.Name, "@")
 		if err := c.Spawn(ctx, name, spec); err != nil {

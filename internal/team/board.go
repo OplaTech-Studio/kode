@@ -1,11 +1,13 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,7 +38,7 @@ func (s *Store) CreateTask(ctx context.Context, runID, by string, in NewTask) (i
 		}
 		if _, err := c.exec(`INSERT INTO team_tasks (run_id, id, title, description, state, owner, accept_json, created_by, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			runID, id, c.scrub(in.Title), c.scrub(in.Description), TaskPending, in.Owner, c.scrubbed(in.Accept), by, c.at, c.at); err != nil {
+			runID, id, c.scrub(in.Title), c.scrub(in.Description), TaskPending, in.Owner, c.scrubbed(given(in.Accept)), by, c.at, c.at); err != nil {
 			return err
 		}
 		for _, dep := range in.DependsOn {
@@ -178,11 +180,17 @@ func (s *Store) NextTask(ctx context.Context, runID, by string) (t Task, ok bool
 	return t, ok, err
 }
 
+// given is list without what is blank in it: models fill in what they mean to leave out.
+func given(list []string) []string {
+	return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return strings.TrimSpace(s) == "" })
+}
+
 // TaskChange is what to change of a task; what is empty stays.
 type TaskChange struct {
 	State TaskState
 	Note  string
-	// Owner hands the task to another member; Free takes it from its owner.
+	// Owner hands the task to another member; Free takes it from its owner. Both open it
+	// again, unless State says what it is.
 	Owner string
 	Free  bool
 }
@@ -199,18 +207,16 @@ func (s *Store) UpdateTask(ctx context.Context, runID string, id int, by string,
 			return err
 		}
 		state, owner := t.State, t.Owner
-		if in.State != "" {
-			state = in.State
-		}
 		switch {
-		case in.Free:
-			owner, state = "", TaskPending
 		case in.Owner != "" && in.Owner != t.Owner:
 			if err := c.checkOwner(in.Owner); err != nil {
 				return err
 			}
 			owner, state = in.Owner, TaskPending
+		case in.Free && in.State == "":
+			owner, state = "", TaskPending
 		}
+		state = cmp.Or(in.State, state) // a task that was cancelled does not go to anybody else
 		note := t.Note
 		if in.Note != "" {
 			note = c.scrub(in.Note)
@@ -266,6 +272,7 @@ func mayComplete(t Task, by string) error {
 // CompleteTask marks a task done and opens the ones that waited for it.
 // evidence is what shows that it is done; without any, why says why not.
 func (s *Store) CompleteTask(ctx context.Context, runID string, id int, by string, evidence []string, why string) error {
+	evidence = given(evidence)
 	if len(evidence) == 0 && strings.TrimSpace(why) == "" {
 		return errors.New("say what shows that it is done (files, commands with their exit codes, findings with their places), or why there is nothing to show")
 	}

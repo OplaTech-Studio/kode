@@ -61,3 +61,62 @@ func TestATaskThatIsStuckGoesToAnotherMember(t *testing.T) {
 		t.Errorf("without a team: %+v, %v", res, err)
 	}
 }
+
+// Models fill in the fields that they mean to leave out. A blank one changes nothing.
+func TestBlankFieldsOfACallChangeNothing(t *testing.T) {
+	t.Parallel()
+	for args, want := range map[string]string{
+		`{"id":1,"state":"cancelled","owner":"","note":""}`:     "1:cancelled/a",
+		`{"id":1,"state":"failed","owner":"","note":"no key"}`:  "1:failed/a",
+		`{"id":1,"state":"","owner":"","note":"it takes long"}`: "1:claimed/a",
+		`{"id":1,"state":"","owner":"@b","note":""}`:            "1:claimed/b",
+		`{"id":1,"owner":""}`:                                   "1:ready/", // as the tool says
+		`{"id":1,"owner":"","note":"a has enough to do"}`:       "1:ready/",
+		`{"id":1,"state":"","owner":"","note":""}`:              "nothing to change",
+		`{"id":1}`: "nothing to change",
+		`{"id":1,"state":"in_progress","owner":"b"}`: "cancelled, failed or blocked",
+	} {
+		t.Run(args, func(t *testing.T) {
+			t.Parallel()
+			r := newCrewRig(t, team.Limits{}, dutiful)
+			for _, name := range []string{"a", "b"} {
+				must(t, r.store.PutMember(t.Context(), runID, name, team.MemberSpec{Role: "reviews"}))
+			}
+			addTask(t, r.store, team.NewTask{Title: "look", Owner: "a"})
+			got, failed := r.leadCalls(t, "task_update", args)
+			if failed != !strings.HasPrefix(want, "1:") {
+				t.Fatalf("it says %q", got)
+			}
+			if failed {
+				if !strings.Contains(got, want) {
+					t.Errorf("it says %q", got)
+				}
+				want = "1:claimed/a"
+			}
+			wantStates(t, r.store, want)
+		})
+	}
+
+	r := newCrewRig(t, team.Limits{}, func(string, []llm.Message) (llm.Message, error) { return say("done") })
+	if got, failed := r.leadCalls(t, "team_spawn", `{"members":[{"name":"ann","role":"reads","agent":"","model":"","owns":[""],"runs_commands":false}]}`); failed || !strings.Contains(got, "can change no file: ann") {
+		t.Errorf("a member that owns nothing: %q", got)
+	}
+	if got, failed := r.leadCalls(t, "team_message", `{"to":"ann","message":"go on","owns":[""]}`); failed || got != "sent" {
+		t.Errorf("a message that gives nothing: %q", got)
+	}
+	if got, failed := r.leadCalls(t, "task_create", `{"tasks":[{"title":"look","description":"at it","owner":"","depends_on":[],"accept":[""]}]}`); failed {
+		t.Errorf("a task for anybody: %q", got)
+	}
+	if got, failed := r.leadCalls(t, "task_complete", `{"id":1,"evidence":["", " "],"no_evidence":""}`); !failed || !strings.Contains(got, "say what shows that it is done") {
+		t.Errorf("without evidence: %q", got)
+	}
+}
+
+// leadCalls runs a tool as the model of the lead calls it.
+func (r *crewRig) leadCalls(t *testing.T, tool, args string) (says string, failed bool) {
+	t.Helper()
+	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	res, err := lead.Execute(t.Context(), tool, []byte(args))
+	must(t, err)
+	return res.Content, res.IsError
+}

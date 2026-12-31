@@ -197,6 +197,7 @@ func TestGateAnswerProblems(t *testing.T) {
 	}{
 		{"pass", gateAnswer{Verdict: "pass", Checked: []string{"x"}, Findings: []finding{{Severity: "minor", File: "./a/b.go:3:7", Text: "x"}}}, nil},
 		{"verdict without a reason", gateAnswer{Verdict: "fail", Checked: []string{"x"}, Findings: []finding{{Severity: "minor", Text: "x"}}}, []string{"no finding is blocking"}},
+		{"blanks filled in", gateAnswer{Verdict: verdictPass, Checked: []string{"", " "}}, []string{"checked is empty"}},
 		{"nothing filled in", gateAnswer{Findings: []finding{{}}}, []string{`verdict is ""`, "checked is empty", `the severity ""`, "finding 1 has no text"}},
 		{"a file elsewhere", gateAnswer{Verdict: "fail", Checked: []string{"x"}, Findings: []finding{blocking("/tmp/x.go", "x")}}, []string{`"/tmp/x.go", must be a plain path`}},
 	} {
