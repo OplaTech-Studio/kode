@@ -104,7 +104,7 @@ func otherKeyEnvUser(cfg Config, env string) string {
 		return "web.search"
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.MCP.Servers)) {
-		if srv := cfg.MCP.Servers[name]; env != "" && (srv.APIKeyEnv == env || slices.Contains(srv.EnvKeys, env)) {
+		if srv := cfg.MCP.Servers[name]; env != "" && (srv.APIKeyEnv == env || slices.Contains(srv.EnvKeys, env) || slices.Contains(srv.Variables(), env)) {
 			return "MCP server " + name
 		}
 	}

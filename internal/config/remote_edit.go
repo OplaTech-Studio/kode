@@ -1,11 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -70,12 +72,19 @@ func (in RemoteInput) normalized() (RemoteInput, error) {
 	return in, nil
 }
 
-// withOwnKeyEnv moves a new key to a variable of its own when a provider or web
-// search reads the configured one, whose key it would replace.
+// withOwnKeyEnv moves a new key to a variable of its own when a provider, web
+// search or an MCP server reads the configured one, whose key it would replace.
 func (in RemoteInput) withOwnKeyEnv(old Config) RemoteInput {
-	if in.SetKey && !in.APIKey.IsEmpty() && RemoteKeyEnvUser(old, in.APIKeyEnv) != "" {
-		in.APIKeyEnv = DefaultRemoteAPIKeyEnv
+	if !in.SetKey || in.APIKey.IsEmpty() {
+		return in
 	}
+	name := cmp.Or(in.APIKeyEnv, strings.TrimSpace(old.Remote.APIKeyEnv), DefaultRemoteAPIKeyEnv)
+	for n := 1; RemoteKeyEnvUser(old, name) != ""; n++ {
+		if name = DefaultRemoteAPIKeyEnv; n > 1 {
+			name += "_" + strconv.Itoa(n)
+		}
+	}
+	in.APIKeyEnv = name
 	return in
 }
 
