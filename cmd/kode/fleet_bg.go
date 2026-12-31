@@ -179,7 +179,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 		}
 		return old.ID, m.goOn(ctx, s, old, instruction)
 	}
-	clean := newEventScrubber(r.app.Config)
+	clean := r.app.scrubber()
 	title := instruction
 	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
 		title = turns[0].typed

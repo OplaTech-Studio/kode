@@ -1097,6 +1097,20 @@ func (m *Manager) addServerSecrets(srv config.MCPServerConfig) {
 	}
 }
 
+// Secrets returns the credentials of all servers, those of the project's .mcp.json too, which
+// nothing may show.
+func (m *Manager) Secrets() (all []config.Secret) {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, srv := range m.servers {
+		all = append(all, srv.cfg.Secrets()...)
+	}
+	return all
+}
+
 func (m *Manager) recordSecret(s config.Secret) {
 	if s.IsEmpty() {
 		return

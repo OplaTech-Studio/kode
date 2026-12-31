@@ -469,7 +469,7 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 	}
 	row.SessionID, row.Limits = memory.NewUUIDv7(), d.limits
 	// The list and its JSON are no place for a key that was pasted by mistake.
-	clean := newEventScrubber(a.Config)
+	clean := a.scrubber()
 	said := clean.Clean(d.prompt)
 	row.Prompt, row.Name = memory.SessionName(said), cmp.Or(clean.Clean(d.name), nameFromPrompt(said))
 	row.State, row.Summary = fleet.Queued, "starts"

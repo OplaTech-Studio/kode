@@ -396,7 +396,7 @@ func (s *supervisor) printLogs(ctx context.Context, row fleet.Session, stdout io
 	out := ui.NewRenderer(stdout, ui.NewStyles(a.Config.NoColor || !isTerminalWriter(stdout)))
 	if cwd := cmp.Or(row.CWD, row.Origin); cwd != "" {
 		if hist, err := a.Sessions.History(ctx, cwd, row.SessionID); err == nil && len(hist) > 0 {
-			redactMessages(hist, newEventScrubber(a.Config))
+			redactMessages(hist, a.scrubber())
 			out.Transcript(hist, a.toolCallLabel)
 			out.BlankLine()
 		}

@@ -65,7 +65,7 @@ func (a *app) saveReplaced(msgs []llm.Message) string {
 			msgs[i].Images, msgs[i].Content = nil, m.Content+agent.AgedImagesNote
 		}
 	}
-	scrub := newEventScrubber(a.Config)
+	scrub := a.scrubber()
 	redactMessages(msgs, scrub)
 	for i, m := range msgs {
 		if m.Role == llm.RoleAssistant {

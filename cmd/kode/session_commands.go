@@ -187,7 +187,7 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 	}
 
 	hist, lost := r.app.wholeConversation(hist)
-	scrub := newEventScrubber(r.app.Config)
+	scrub := r.app.scrubber()
 	redactMessages(hist, scrub)
 	out := exportedSession{Format: "kode-session", Version: 1, ID: id, ExportedAt: time.Now().UTC(), Messages: hist}
 	if saved, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, id); err == nil {

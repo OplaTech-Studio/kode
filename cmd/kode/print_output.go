@@ -17,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -178,6 +179,24 @@ type eventScrubber struct {
 func newEventScrubber(cfg config.Config) *eventScrubber {
 	return &eventScrubber{literals: sortedScrubberLiterals(configScrubberSecrets(cfg))}
 }
+
+// hideServers has s hide the credentials of all MCP servers: those that only the .mcp.json of
+// the project names are known once m has read it. It is to be called before s is in use.
+func (s *eventScrubber) hideServers(m *mcp.Manager) *eventScrubber {
+	seen := map[string]bool{}
+	for _, lit := range s.literals {
+		seen[lit] = true
+	}
+	for _, secret := range m.Secrets() {
+		if len(secret.Value()) >= minMCPSecret {
+			addScrubberSecret(seen, secret.Value())
+		}
+	}
+	s.literals = sortedScrubberLiterals(seen)
+	return s
+}
+
+func (a *app) scrubber() *eventScrubber { return newEventScrubber(a.Config).hideServers(a.MCP) }
 
 // minMCPSecret is the least length of a value of an MCP server that is hidden: the shorter
 // ones are settings, such as "true", which would leave holes in every text.
@@ -935,7 +954,7 @@ func runStructuredOneShotPrint(
 	startedAt time.Time,
 	nowFn func() time.Time,
 ) error {
-	scrubber := newEventScrubber(run.instance.Config)
+	scrubber := run.instance.scrubber()
 	run.in.schema.redactWith(scrubber.CleanModelText)
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
@@ -952,6 +971,7 @@ func runStructuredOneShotPrint(
 	if err := run.instance.attachTools(ctx, run.approver, run.activity); err != nil {
 		return report.failStart(err)
 	}
+	scrubber.hideServers(run.instance.MCP)
 	sess, loop, err := openPrintSession(ctx, run.instance, run.approver, run.activity, activeSess, run.resume)
 	if err != nil {
 		return report.failStart(err)

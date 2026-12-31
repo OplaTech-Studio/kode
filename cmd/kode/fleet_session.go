@@ -177,7 +177,7 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 		return opts, err
 	}
 	defer func() { _ = a.Close() }()
-	b.cfg, b.clean = a.Config.Agents, newEventScrubber(a.Config)
+	b.cfg, b.clean = a.Config.Agents, a.scrubber()
 	if isolated {
 		wt, err := a.sessionWorktree(ctx, row.ID)
 		if err != nil {
