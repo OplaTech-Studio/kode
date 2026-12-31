@@ -66,15 +66,19 @@ func TestATaskThatIsStuckGoesToAnotherMember(t *testing.T) {
 func TestBlankFieldsOfACallChangeNothing(t *testing.T) {
 	t.Parallel()
 	for args, want := range map[string]string{
-		`{"id":1,"state":"cancelled","owner":"","note":""}`:     "1:cancelled/a",
-		`{"id":1,"state":"failed","owner":"","note":"no key"}`:  "1:failed/a",
-		`{"id":1,"state":"","owner":"","note":"it takes long"}`: "1:claimed/a",
-		`{"id":1,"state":"","owner":"@b","note":""}`:            "1:claimed/b",
-		`{"id":1,"owner":""}`:                                   "1:ready/", // as the tool says
-		`{"id":1,"owner":"","note":"a has enough to do"}`:       "1:ready/",
-		`{"id":1,"state":"","owner":"","note":""}`:              "nothing to change",
-		`{"id":1}`: "nothing to change",
-		`{"id":1,"state":"in_progress","owner":"b"}`: "cancelled, failed or blocked",
+		`{"id":1,"state":"cancelled","owner":"","note":""}`:      "1:cancelled/a",
+		`{"id":1,"state":"failed","owner":"","note":"no key"}`:   "1:failed/a",
+		`{"id":1,"state":"","owner":"","note":"it takes long"}`:  "1:claimed/a",
+		`{"id":1,"state":"","owner":"@b","note":""}`:             "1:claimed/b",
+		`{"id":1,"owner":""}`:                                    "1:ready/", // as the tool says
+		`{"id":1,"owner":"","note":"a has enough to do"}`:        "1:ready/",
+		`{"id":1,"state":"","owner":"","note":""}`:               "nothing to change",
+		`{"id":1,"state":null,"owner":"","note":""}`:             "nothing to change",
+		`{"id":1,"state":null,"owner":null,"note":"it goes on"}`: "1:claimed/a",
+		`{"id":1,"state":null,"owner":"b","note":null}`:          "1:claimed/b",
+		`{"id":1,"state":7,"owner":"b"}`:                         "state: ",
+		`{"id":1}`:                                               "nothing to change",
+		`{"id":1,"state":"in_progress","owner":"b"}`:             "cancelled, failed or blocked",
 	} {
 		t.Run(args, func(t *testing.T) {
 			t.Parallel()

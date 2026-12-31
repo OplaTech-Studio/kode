@@ -71,18 +71,20 @@ type reportArgs struct {
 }
 
 type manageArgs struct {
-	ID    int        `json:"id"`
-	State *TaskState `json:"state"`
-	Note  string     `json:"note"`
-	Owner *string    `json:"owner"`
+	ID    int             `json:"id"`
+	State json.RawMessage `json:"state"`
+	Note  string          `json:"note"`
+	Owner *string         `json:"owner"`
 }
 
 // change is what the lead asks for. An owner of "" frees the task, but in a call that has ""
-// for the state as well it is only filled in, as is one beside a state.
+// or null for the state as well it is only filled in, as is one beside a state.
 func (a manageArgs) change() (TaskChange, error) {
 	out := TaskChange{Note: strings.TrimSpace(a.Note)}
 	if a.State != nil {
-		out.State = *a.State
+		if err := json.Unmarshal(a.State, &out.State); err != nil {
+			return out, fmt.Errorf("state: %w", err)
+		}
 	}
 	if out.State != "" && !slices.Contains([]TaskState{TaskCancelled, TaskFailed, TaskBlocked}, out.State) {
 		return out, fmt.Errorf("a task is set to cancelled, failed or blocked, not to %s; its owner or the board says the rest", out.State)
