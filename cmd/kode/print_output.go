@@ -547,6 +547,13 @@ func (d *assistantDeltaStream) Flush() string {
 	return emit
 }
 
+// Drop forgets what is held back of an answer that broke off.
+func (d *assistantDeltaStream) Drop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.vt, d.pending, d.inKey = vtStripper{}, "", false
+}
+
 // opensPrivateKey reports whether the last block that s begins is a private key.
 func opensPrivateKey(s string) bool {
 	line, _, _ := strings.Cut(s[strings.LastIndex(s, "-----BEGIN "):], "\n")
@@ -841,6 +848,7 @@ func enableStructuredStream(
 	baseStart, baseDone := hooks.OnToolStart, hooks.OnToolDone
 
 	hooks.OnStepStart = func(_ int) {
+		deltas.Drop() // of a model that stopped in the middle, whose place another one takes
 		orderer.Flush()
 	}
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {

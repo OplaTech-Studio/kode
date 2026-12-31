@@ -557,7 +557,10 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 		startTool(ev)
 	}
 	r.learn.watch(&hooks)
-	hooks.OnStepStart = r.activity.Thinking
+	hooks.OnStepStart = func(step int) {
+		streams.drop() // of a model that stopped in the middle, whose place another one takes
+		r.activity.Thinking(step)
+	}
 	r.app.unanswered.Store(false)
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
 		if strings.TrimSpace(ev.TextDelta) != "" {
@@ -654,6 +657,17 @@ func (s *turnStreams) take() *ui.StreamSession {
 	active := s.active
 	s.active = nil
 	return active
+}
+
+// drop ends the stream of an answer that is asked for again, and reports whether some of its
+// text had been shown.
+func (s *turnStreams) drop() (shown bool) {
+	stream := s.take()
+	if stream == nil {
+		return false
+	}
+	_ = stream.Drop()
+	return stream.WroteText()
 }
 
 // flush ends the stream of the answer so far; a turn without one does nothing.

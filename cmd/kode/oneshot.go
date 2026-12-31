@@ -72,6 +72,13 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 			told.Do(func() { run.status.Warn(retryReason(next.Err) + "; waiting until it is back") })
 		}
 	})
+	startStep := hooks.OnStepStart
+	hooks.OnStepStart = func(n int) {
+		step.Reset() // of a model that stopped in the middle, whose place another one takes
+		if startStep != nil {
+			startStep(n)
+		}
+	}
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
 		if run.in.schema == nil {
 			step.WriteString(ev.TextDelta)

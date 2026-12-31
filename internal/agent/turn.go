@@ -38,12 +38,28 @@ type turnRun struct {
 	sentToTry  bool
 }
 
-// listen keeps what the model says, for a turn that is stopped in the middle of it.
+// listen keeps what the model says, for a turn that is stopped in the middle of it. What came
+// of an answer is lost when it is asked for again, of the same model or another one.
 func (r *turnRun) listen() {
-	if show := r.hooks.OnStreamDelta; show != nil {
-		r.hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-			r.said += ev.TextDelta
-			return show(ev)
+	show := r.hooks.OnStreamDelta
+	if show == nil {
+		return
+	}
+	r.hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
+		r.said += ev.TextDelta
+		return show(ev)
+	}
+	if notice := llm.RetryNoticeFromContext(r.ctx); notice != nil {
+		r.ctx = llm.WithRetryNotice(r.ctx, func(next llm.Retry) {
+			r.said = ""
+			notice(next)
+		})
+	}
+	start := r.hooks.OnStepStart
+	r.hooks.OnStepStart = func(step int) {
+		r.said = ""
+		if start != nil {
+			start(step)
 		}
 	}
 }

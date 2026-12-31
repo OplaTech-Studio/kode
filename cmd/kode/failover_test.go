@@ -57,3 +57,39 @@ func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
 		t.Errorf("notice %q", got)
 	}
 }
+
+// Where a model stops in the middle of its answer for good and another one takes over, the
+// answer of that one is printed as it is.
+func TestPrintHasNothingOfAnAnswerThatBrokeOff(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if body.Model == "test-main" {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"half of it"}}]}`+"\n\ndata: {\"choices\n\n")
+			return
+		}
+		for _, frame := range sseAnswerFrames("all of it") {
+			_, _ = io.WriteString(w, frame+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	home, repo := newTUITestRepo(t, srv.URL, "    fallbacks: [backup]\n  choices:\n    - {model: backup, context_window: 50000}\n")
+	print := func(format string) string {
+		var stdout, stderr bytes.Buffer
+		if err := runApp(t.Context(), cliOptions{CWD: repo, HomeDir: home, PrintPrompt: "go", OutputFormat: format}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		return stdout.String()
+	}
+	if got := print(outputFormatText); strings.TrimSpace(got) != "all of it" {
+		t.Errorf("as text: %q", got)
+	}
+	// What was streamed stands; the last word had not gone out yet.
+	if got := print(outputFormatStreamJSON); strings.Contains(got, "itall") || !strings.Contains(got, `"result":"all of it"`) {
+		t.Errorf("as a stream: %s", got)
+	}
+}

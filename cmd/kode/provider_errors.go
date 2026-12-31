@@ -111,15 +111,12 @@ func connectionReason(err error) string {
 // had printed.
 func retryNotice(activity *ui.Activity, streams *turnStreams) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
-		if s := streams.take(); s != nil {
-			_ = s.Drop()
-			if s.WroteText() {
-				again := "the answer broke off; asking for it again"
-				if next.Most > 0 {
-					again += fmt.Sprintf(" (try %d of %d)", next.Attempt, next.Most)
-				}
-				activity.Info(again)
+		if streams.drop() {
+			again := "the answer broke off; asking for it again"
+			if next.Most > 0 {
+				again += fmt.Sprintf(" (try %d of %d)", next.Attempt, next.Most)
 			}
+			activity.Info(again)
 		}
 		why := next.Err
 		if status, ok := errors.AsType[*httpclient.StatusError](why); ok {

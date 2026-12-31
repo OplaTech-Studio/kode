@@ -312,3 +312,30 @@ func TestLoopEndsTheTurnOfAModelThatRepeatsItself(t *testing.T) {
 	}
 	assertValidHistory(t, sess.History())
 }
+
+// retriedClient breaks off after some words, says others at the next try, and is stopped then.
+type retriedClient struct {
+	llm.Client
+	stop context.CancelFunc
+}
+
+func (c retriedClient) StreamChat(ctx context.Context, _ llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	_ = onEvent(llm.StreamEvent{TextDelta: "the first try, which is lost. "})
+	llm.RetryNoticeFromContext(ctx)(llm.Retry{Attempt: 2, Most: 3})
+	_ = onEvent(llm.StreamEvent{TextDelta: "the second try"})
+	c.stop()
+	return llm.ChatResponse{}, ctx.Err()
+}
+
+func TestAStoppedTurnKeepsOnlyTheLastTry(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	told := 0
+	sess, loop := newTestLoop(t, retriedClient{stop: cancel}, &fakeToolExecutor{tools: map[string]fakeTool{}}, agent.LoopOptions{})
+	_, err := loop.RunTurn(llm.WithRetryNotice(ctx, func(llm.Retry) { told++ }), "go", agent.TurnHooks{OnStreamDelta: func(llm.StreamEvent) error { return nil }})
+	history := sess.History()
+	if kept := history[len(history)-1].Content; err == nil || told != 1 || !strings.HasPrefix(kept, "the second try") {
+		t.Errorf("%v, told %d times, kept %q", err, told, kept)
+	}
+}
