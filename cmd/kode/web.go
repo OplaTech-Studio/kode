@@ -189,7 +189,7 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		}
 		urls = []string{address}
 	}
-	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Client: httpclient.New(), Sessions: w.sessions})
+	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Client: httpclient.New(), Push: web.NewPushClient(), Sessions: w.sessions})
 	if err != nil {
 		return err
 	}

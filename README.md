@@ -155,6 +155,16 @@ Start work, close the terminal, come back later. `kode agents` lists the session
 
 In a git repository each of them starts in a worktree of its own, so they never overwrite each other's files or yours. Each is a process of its own too: one that crashes takes no other with it, and opening it starts it again from its transcript.
 
+### kode web: the same sessions on your phone
+
+Leave the computer, take the work with you. `kode web` shows a code in the terminal; scan it with your phone, and you read what kode writes while it writes it, formulas, charts and diffs included. Answer what it asks, tell it something while it works, stop it, or start the next session.
+
+<p align="center">
+  <img src="assets/readme/web.png" width="880" alt="kode web on three phones. The first lists the sessions: two need you, one asks to edit index.html and one to run git push origin main; one is working, and two are done. The second shows an answer about gradient descent with its formula and a chart of the loss after each step. The third asks before an edit: the change to index.html with removed lines in red and added lines in green, and the answers No, Yes, and Yes, allow all edits this session.">
+</p>
+
+It opens where you say: over Tailscale, for your own devices alone; in your home network; or at an address of your own with HTTPS in front. A code lets one device in, once, and you can sign each of them out. A yes from the phone counts only for exactly what the phone showed. Put it on the Home Screen, and it tells you when a session needs you or long work is done. A session that is open in a terminal can be read there; `/bg` hands it over.
+
 ## Fewer tokens for the same work
 
 The same model for every agent, six real tasks on two open source repositories, graded by hidden tests and checklists:

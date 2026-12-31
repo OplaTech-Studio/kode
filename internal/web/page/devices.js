@@ -1,5 +1,6 @@
 import { ago, el, icon, sheet } from './ui.js'
 import { ask } from './api.js'
+import { notifySwitch } from './notify.js'
 
 const seen = d => {
   if (d.this) return 'This device'
@@ -12,7 +13,7 @@ export async function openDevices(left) {
   const list = el('div', { class: 'items', 'aria-busy': 'true' })
   const wrong = el('p', { class: 'err', role: 'alert' })
   sheet('Devices', list, wrong,
-    el('p', { class: 'sub' }, 'Lost a device? Sign it out here or with ', el('code', { text: 'kode web' }), ' on the computer. It ends at once.'))
+    el('p', { class: 'sub' }, 'Lost a device? Sign it out here or with ', el('code', { text: 'kode web' }), ' on the computer. It ends at once.'), notifySwitch(text => { wrong.textContent = text }))
   const out = d => async e => {
     e.target.disabled = true
     try {

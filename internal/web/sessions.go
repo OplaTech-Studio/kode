@@ -51,6 +51,10 @@ type Row struct {
 	Mode  string `json:"mode"`
 	// Waiting are the messages that it has not read yet.
 	Waiting []string `json:"waiting,omitempty"`
+	// Asked is the question that is open, and Wants what a notification says: what the
+	// session wants or that it is done, without a word of a command or of what it found.
+	Asked string `json:"-"`
+	Wants string `json:"-"`
 	// Only says that it can only be read here, and why.
 	Only string `json:"only,omitempty"`
 }
@@ -105,13 +109,9 @@ func (s *Server) watchList(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		s.mu.Lock()
-		none := len(s.streams) == 0
-		s.mu.Unlock()
-		if none {
-			continue
+		if s.wanted() {
+			s.lookAtList(ctx)
 		}
-		s.lookAtList(ctx)
 	}
 }
 
@@ -123,6 +123,9 @@ func (s *Server) lookAtList(ctx context.Context) {
 			s.opts.Log("list the sessions: " + err.Error())
 		}
 		return
+	}
+	if news := s.alerts.next(rows, time.Now()); len(news) > 0 {
+		s.notify(ctx, news)
 	}
 	body, err := json.Marshal(map[string]any{"sessions": rows})
 	if err != nil {

@@ -135,7 +135,7 @@ const dialogQuiet = 500 * time.Millisecond
 var endSignals = []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
 
 func printUsage(w io.Writer) {
-	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n       kode agents | attach | logs | stop | respawn | rm\n\n"+
+	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n       kode agents | attach | logs | stop | respawn | rm | web\n\n"+
 		"kode starts an interactive session; a prompt given as an argument is sent as\n"+
 		"its first message. First-time setup runs automatically if not configured yet;\n"+
 		"run `kode init` (or `/setup` inside a session) to reconfigure. kode -p <prompt>\n"+
@@ -184,6 +184,8 @@ func printUsage(w io.Writer) {
 		"  kode attach|logs|stop|respawn|rm <id or name>\n"+
 		"                                Open one, read it, end its process, start that again,\n"+
 		"                                take it off the list (its conversation stays)\n"+
+		"  kode web                      Go on with them from the phone or any browser\n"+
+		"                                (kode web --help)\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
 		"Text piped or redirected into kode -p is attached to the prompt as data, up to\n"+

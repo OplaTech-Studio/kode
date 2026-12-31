@@ -1,15 +1,18 @@
-import { $, draw, el, icon, wide } from './ui.js'
+import { $, axolotl, draw, el, icon, wide } from './ui.js'
 import { ask, onSignedOut } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
 import { openMore, show, take, talkOf, told } from './chat.js'
+import { newKey } from './send.js'
+import { settled, startWorker } from './notify.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
 for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
 $('#fresh').append('New session')
 
-let events = null, silent = 0, machine = 'this computer', rows = [], open = null, inside = false
+const page = newKey() // tells this page from others of the same device
+let retry = 0, events = null, silent = 0, machine = 'this computer', rows = [], open = null, inside = false
 
 // lost says on both panes that the computer does not answer.
 function lost(yes) {
@@ -29,7 +32,7 @@ function listen() {
   events?.close()
   clearTimeout(silent)
   silent = setTimeout(() => lost(true), 5000)
-  const about = new URLSearchParams()
+  const about = new URLSearchParams({ page, front: document.hidden ? '' : '1' })
   if (open) {
     about.set('session', open)
     about.set('after', talkOf(open).place)
@@ -58,6 +61,7 @@ function listen() {
     rows = l.sessions
     drawList(rows, open)
     told(rows.find(r => r.id === open))
+    settled(rows)
     if (!open && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
   })
 }
@@ -106,14 +110,21 @@ async function start() {
   const scanned = /^#[A-Za-z0-9-]{8,9}$/.test(location.hash) ? location.hash.slice(1).toUpperCase().replace(/-/g, '') : ''
   if (scanned) history.replaceState(null, '', location.pathname)
   try {
-    const door = await ask('door', undefined, { quietly: true })
+    const door = await ask('door', undefined, { quietly: true, time: 8000 })
     machine = door.machine
-    if (door.signedIn) return enter()
+    if (door.signedIn) {
+      $('#door').hidden = true
+      return enter()
+    }
     openDoor({ machine, code: scanned, ended: scanned && !door.codeOpen, then: enter })
   } catch (problem) {
+    clearTimeout(retry)
+    retry = setTimeout(start, 5000)
+    if ($('#door .away')) return // it stands there already
     $('#door').hidden = false
-    $('#door').replaceChildren(el('div', { class: 'in' }, el('h1', { text: 'kode is not answering' }), el('p', { class: 'sub', text: problem.message }),
-      el('button', { class: 'main', text: 'Try again', onclick: () => { $('#door').hidden = true; start() } })))
+    $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: 'kode is not answering' }),
+      el('p', { class: 'sub', text: problem.code === 'lost' ? 'The computer may be asleep, or kode web is not running there. This page goes on by itself once it answers.' : problem.message }),
+      el('button', { class: 'main', text: 'Try again', onclick: start })))
   }
 }
 
@@ -125,11 +136,16 @@ $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
 wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && inside) listen() })
+document.addEventListener('visibilitychange', () => {
+  if (!inside) return
+  if (document.hidden) fetch('/api/front', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page, front: false }) }).catch(() => {})
+  else listen()
+})
 addEventListener('online', () => { if (inside) listen() })
 // On a phone the keyboard covers the page: the height follows what is left.
 visualViewport?.addEventListener('resize', () => {
   document.documentElement.style.setProperty('--high', visualViewport.height + 'px')
   scrollTo(0, 0)
 })
+startWorker(session => { location.hash = 'chat/' + session })
 start()

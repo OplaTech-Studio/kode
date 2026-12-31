@@ -14,16 +14,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -51,6 +54,8 @@ type Options struct {
 	Log     func(string)
 	// Client asks the address that people open whether it leads here.
 	Client *httpclient.Client
+	// Push goes to the push services of the browsers.
+	Push *httpclient.WebClient
 
 	Sessions Sessions
 }
@@ -71,6 +76,8 @@ type Server struct {
 	entered int // streams so far
 	talks   map[string]*talk
 	list    []byte // of the sessions, as the pages have it
+
+	alerts alerts // of the loop that looks at the list
 }
 
 // New returns a server for opts.
@@ -99,6 +106,9 @@ func New(opts Options) (*Server, error) {
 	s.mux.HandleFunc("GET /api/events", s.known(s.events))
 	s.mux.HandleFunc("GET /api/devices", s.known(s.devices))
 	s.mux.HandleFunc("POST /api/devices/sign-out", s.known(s.signOut))
+	s.mux.HandleFunc("POST /api/front", s.known(s.front))
+	s.mux.HandleFunc("GET /api/notifications", s.known(s.notifications))
+	s.mux.HandleFunc("POST /api/notifications", s.known(s.subscribe))
 	s.mux.HandleFunc("GET /api/folders", s.known(s.folders))
 	s.mux.HandleFunc("POST /api/send", s.known(s.send))
 	s.mux.HandleFunc("POST /api/start", s.known(s.begin))
@@ -231,11 +241,43 @@ func readPage() (map[string]pageFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(body)
-		files["/"+e.Name()] = pageFile{body: body, kind: mime.TypeByExtension(path.Ext(e.Name())), tag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+		files["/"+e.Name()] = newPageFile(e.Name(), body)
+	}
+	for name, icon := range map[string]struct {
+		size   int
+		ground bool
+	}{"icon-180.png": {180, true}, "icon-192.png": {192, true}, "icon-512.png": {512, true}, "badge.png": {96, false}} {
+		body, err := ui.AppIcon(icon.size, icon.ground)
+		if err != nil {
+			return nil, err
+		}
+		files["/"+name] = newPageFile(name, body)
 	}
 	files["/"] = files["/index.html"]
+	// The worker keeps the page for a time without a network, so it changes when that does.
+	names, all := slices.Sorted(maps.Keys(files)), sha256.New()
+	names = slices.DeleteFunc(names, func(name string) bool { return name == workerFile || name == "/index.html" })
+	for _, name := range names {
+		_, _ = io.WriteString(all, name+files[name].tag)
+	}
+	list, err := json.Marshal(names)
+	if err != nil {
+		return nil, err
+	}
+	head := fmt.Sprintf("const version = \"kode-%x\", files = %s\n", all.Sum(nil)[:8], list)
+	files[workerFile] = newPageFile(workerFile, append([]byte(head), files[workerFile].body...))
 	return files, nil
+}
+
+const workerFile = "/worker.js"
+
+func newPageFile(name string, body []byte) pageFile {
+	kind := mime.TypeByExtension(path.Ext(name))
+	if path.Ext(name) == ".webmanifest" {
+		kind = "application/manifest+json"
+	}
+	sum := sha256.Sum256(body)
+	return pageFile{body: body, kind: kind, tag: `"` + hex.EncodeToString(sum[:8]) + `"`}
 }
 
 // file answers with a file of the page, which holds nothing of the user.

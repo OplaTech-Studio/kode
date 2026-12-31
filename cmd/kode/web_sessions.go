@@ -100,13 +100,17 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 func folderName(dir string) string { return filepath.Base(cmp.Or(dir, "/")) }
 
 func (w *webSessions) row(row fleet.Session) web.Row {
-	out := web.Row{ID: row.ID, Title: cmp.Or(row.Name, row.Prompt, row.ID), Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
+	title := cmp.Or(row.Name, oneLine(row.Prompt), row.ID)
+	if strings.HasPrefix(oneLine(row.Prompt), title) { // the name is its beginning, and there is room for more
+		title = oneLine(row.Prompt)
+	}
+	out := web.Row{ID: row.ID, Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
 	if row.Branch != "" {
 		out.Place += " · " + row.Branch
 	}
 	switch row.State {
 	case fleet.NeedsInput:
-		out.State, out.Now = web.RowAsks, wants(row)
+		out.State, out.Now, out.Asked = web.RowAsks, wants(row), row.Since.String()+row.Summary
 	case fleet.Working, fleet.Queued:
 		out.State = web.RowWorks
 	case fleet.Failed:
@@ -116,10 +120,34 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	default:
 		out.State = web.RowDone
 	}
+	out.Wants = inGeneral(row, out.State)
 	if openElsewhere(row) {
 		out.Only = openInTerminal
 	}
 	return out
+}
+
+// inGeneral says what a session wants or has done without a word of what it is about: a
+// notification lies on a locked phone.
+func inGeneral(row fleet.Session, state string) string {
+	what, permission := strings.CutPrefix(row.Summary, asksForPermission)
+	switch {
+	case state == web.RowDone:
+		return "It is done."
+	case state == web.RowWrong:
+		return "It stopped before it was done."
+	case row.Waiting == fleet.WaitLimit:
+		return "It has reached a limit."
+	case !permission:
+		return "It has a question."
+	case strings.HasPrefix(what, "Bash("):
+		return "It wants to run a command."
+	case strings.HasPrefix(what, "Edit file"), strings.HasPrefix(what, "Create file"), strings.HasPrefix(what, "Write file"):
+		return "It wants to change a file."
+	case strings.HasPrefix(what, "Review the plan"):
+		return "It has a plan for you to read."
+	}
+	return "It asks for your permission."
 }
 
 // wants is what a session that waits for the user wants, in a line.

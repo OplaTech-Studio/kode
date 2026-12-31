@@ -1,0 +1,215 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
+
+const (
+	// longWork is how long a session has to have worked for its end to be told: who asked
+	// for something short waits for it.
+	longWork = time.Minute
+	// alertAfter is how long a session has to stand as it does before anybody is told. An
+	// answer that is given at once, or the next message, is quicker.
+	alertAfter = 4 * time.Second
+)
+
+// alert is a message to the phone of the user: that a session needs them, or that long work
+// is over. It names the session and says what kind of thing it wants, and nothing of a
+// command, a file or an answer.
+type alert struct {
+	Session string   `json:"session"`
+	Title   string   `json:"title,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Gone    bool     `json:"gone,omitempty"` // take the one from before away
+	Waiting []string `json:"waiting"`        // the sessions that need the user now
+
+	urgent bool
+}
+
+// watched is what alerts knows of a session.
+type watched struct {
+	state string
+	asked string    // the question that is open
+	began time.Time // when the work began that is not over
+	since time.Time // when it came to stand so
+	over  bool      // it was told, or there is nothing to tell
+	sent  bool      // a message about it is on the phone
+}
+
+// alerts finds out what the user is to be told. It lives in the loop that looks at the list.
+type alerts struct {
+	seen map[string]watched
+}
+
+// next returns what is to be told now, given the list as it is. The first list tells nothing:
+// what stands in it is no news.
+func (a *alerts) next(rows []Row, now time.Time) (out []alert) {
+	first := a.seen == nil
+	seen := map[string]watched{}
+	var waiting []string
+	for _, row := range rows {
+		if row.State == RowAsks {
+			waiting = append(waiting, row.ID)
+		}
+	}
+	for _, row := range rows {
+		was, known := a.seen[row.ID]
+		is := was
+		if !known || was.state != row.State || was.asked != row.Asked {
+			is = watched{state: row.State, asked: row.Asked, began: was.began, since: now, over: first || !known && row.State != RowAsks && row.State != RowWorks}
+			if was.state == RowAsks && was.sent {
+				out = append(out, alert{Session: row.ID, Gone: true})
+			}
+			if is.began.IsZero() && (row.State == RowWorks || row.State == RowAsks) {
+				is.began = now
+			}
+		}
+		ended := row.State == RowDone || row.State == RowWrong
+		if ended && (is.began.IsZero() || is.since.Sub(is.began) < longWork) {
+			is.over = true
+		}
+		if !is.over && row.State != RowWorks && now.Sub(is.since) >= alertAfter {
+			is.over, is.sent = true, true
+			out = append(out, alert{Session: row.ID, Title: row.Title, Text: row.Wants, urgent: row.State == RowAsks})
+		}
+		if ended && is.over {
+			is.began = time.Time{}
+		}
+		seen[row.ID] = is
+	}
+	a.seen = seen
+	for i := range out {
+		out[i].Waiting = waiting
+	}
+	return out
+}
+
+// notify tells the devices that want it, but for those that have the page in front of them.
+func (s *Server) notify(ctx context.Context, all []alert) {
+	devices, err := s.opts.Door.Devices()
+	if err != nil {
+		s.opts.Log("read the devices: " + err.Error())
+		return
+	}
+	key, err := s.opts.Door.pushKey()
+	if err != nil {
+		s.opts.Log("read the key for notifications: " + err.Error())
+		return
+	}
+	for _, dev := range devices {
+		if dev.Push == nil || s.inFront(dev.ID) {
+			continue
+		}
+		go func() {
+			defer crash.Recover()
+			for _, one := range all {
+				s.tellDevice(ctx, dev, key, one)
+			}
+		}()
+	}
+}
+
+func (s *Server) tellDevice(ctx context.Context, dev Device, key pushKey, one alert) {
+	u, err := url.Parse(dev.Push.Endpoint)
+	if err != nil || one.Gone && strings.HasSuffix(u.Hostname(), ".push.apple.com") {
+		return // Safari ends the subscription of a page that gets messages and shows nothing
+	}
+	text, err := json.Marshal(one)
+	if err != nil {
+		return
+	}
+	topic := sha256.Sum256([]byte(one.Session))
+	err = s.deliver(ctx, *dev.Push, key, text, b64.EncodeToString(topic[:])[:32], one.urgent)
+	if errors.Is(err, errUnsubscribed) {
+		err = s.opts.Door.Subscribe(dev.ID, nil)
+	}
+	if err != nil && ctx.Err() == nil {
+		s.opts.Log("notify " + dev.Name + ": " + err.Error())
+	}
+}
+
+// inFront reports whether a device shows the page now.
+func (s *Server) inFront(device string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for st := range s.streams {
+		if st.device == device && st.front && !st.ended {
+			return true
+		}
+	}
+	return false
+}
+
+// wanted reports whether anybody hears of what the list says: a page or a phone.
+func (s *Server) wanted() bool {
+	s.mu.Lock()
+	open := len(s.streams) > 0
+	s.mu.Unlock()
+	if open {
+		return true
+	}
+	devices, err := s.opts.Door.Devices()
+	if err != nil {
+		return false
+	}
+	for _, dev := range devices {
+		if dev.Push != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// front takes from a page whether it is the one that the user sees.
+func (s *Server) front(w http.ResponseWriter, r *http.Request, dev Device) {
+	var in struct {
+		Page  string
+		Front bool
+	}
+	if !read(w, r, &in) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for st := range s.streams {
+		if st.device == dev.ID && st.page == in.Page {
+			st.front = in.Front
+		}
+	}
+	answer(w, http.StatusOK, struct{}{})
+}
+
+// notifications tells a page the key that its browser needs, and whether it has them.
+func (s *Server) notifications(w http.ResponseWriter, _ *http.Request, dev Device) {
+	key, err := s.opts.Door.pushKey()
+	var public string
+	if err == nil {
+		public, err = key.public()
+	}
+	s.done(w, "read the key for notifications", err, map[string]any{"key": public, "on": dev.Push != nil})
+}
+
+// subscribe turns the notifications of a device on, and with an empty body off.
+func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, dev Device) {
+	var in Subscription
+	if !read(w, r, &in) {
+		return
+	}
+	to := &in
+	if in == (Subscription{}) {
+		to = nil
+	} else if err := in.check(); err != nil {
+		refuse(w, http.StatusBadRequest, "form", "kode cannot use the push service of this browser: "+err.Error()+".")
+		return
+	}
+	s.done(w, "keep the subscription", s.opts.Door.Subscribe(dev.ID, to), struct{}{})
+}

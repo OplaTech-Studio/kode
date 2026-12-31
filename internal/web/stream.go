@@ -18,8 +18,10 @@ type stream struct {
 	out    chan event // about the list and the devices
 	talk   chan event // about the conversation; who has more waits until this is taken
 	end    context.CancelFunc
-	number int  // the order in which they came
-	ended  bool // to make room
+	page   string // a name that the page made up for itself
+	front  bool   // the user sees it
+	number int    // the order in which they came
+	ended  bool   // to make room
 }
 
 type event struct {
@@ -35,7 +37,7 @@ const maxBehind = 64
 func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 	ctx, end := context.WithCancel(r.Context())
 	defer end()
-	st := &stream{device: dev.ID, out: make(chan event, maxBehind), talk: make(chan event), end: end}
+	st := &stream{device: dev.ID, out: make(chan event, maxBehind), talk: make(chan event), end: end, page: r.URL.Query().Get("page"), front: r.URL.Query().Get("front") != ""}
 	if !s.enter(st) {
 		refuse(w, http.StatusTooManyRequests, "many", "Too many pages of kode are open.")
 		return

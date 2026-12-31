@@ -53,6 +53,8 @@ type Device struct {
 	Hash    string    `json:"hash"` // of its secret, which only the device has
 	Created time.Time `json:"created"`
 	Seen    time.Time `json:"seen"`
+	// Push is where the device takes notifications, nil when it wants none.
+	Push *Subscription `json:"push,omitempty"`
 }
 
 // openCode is the code that a new device may sign in with. Only its hash is on the disk.
@@ -198,6 +200,19 @@ func (d *Door) noteUse(id string) {
 			}
 		}
 		return all, nil
+	})
+}
+
+// Subscribe keeps where a device takes notifications, nil for none.
+func (d *Door) Subscribe(id string, to *Subscription) error {
+	return d.change(func(all []Device) ([]Device, error) {
+		for i := range all {
+			if all[i].ID == id {
+				all[i].Push = to
+				return all, nil
+			}
+		}
+		return nil, ErrNoDevice
 	})
 }
 
