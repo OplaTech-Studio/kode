@@ -333,6 +333,8 @@ type PermissionsConfig struct {
 	// their own config can say so. What comes from a repository, such as its hooks and MCP
 	// servers, stays in the sandbox.
 	Sandbox *bool `yaml:"sandbox,omitempty"`
+	// SkipBypassWarning is set once the user has read what the mode bypassPermissions means.
+	SkipBypassWarning bool `yaml:"skip_bypass_warning,omitempty"`
 }
 
 // SandboxOff reports whether the user has turned the sandbox off for commands.
@@ -1049,9 +1051,11 @@ func applyHookDurationDefaults(h *HooksConfig) {
 	}
 }
 
+// PermissionModes are the modes that a session can start in.
+var PermissionModes = []string{"default", "acceptEdits", "auto", "plan", "bypassPermissions"}
+
 var (
 	validRemoteModes        = []string{"local", "sync"}
-	validPermissionModes    = []string{"default", "acceptEdits", "auto", "plan"}
 	validWebSearchProviders = []string{"searxng", "brave", "tavily"}
 )
 
@@ -1086,8 +1090,8 @@ func (c Config) Validate() error {
 	errs = append(errs, c.LSP.validate()...)
 	errs = append(errs, c.Agents.validate()...)
 
-	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
-		errs = append(errs, wrongChoice("permissions.default_mode", c.Permissions.DefaultMode, validPermissionModes))
+	if !slices.Contains(PermissionModes, c.Permissions.DefaultMode) {
+		errs = append(errs, wrongChoice("permissions.default_mode", c.Permissions.DefaultMode, PermissionModes))
 	}
 	for i, d := range c.Permissions.AllowDomains {
 		if _, err := NormalizeDomain(d); err != nil {

@@ -495,6 +495,7 @@ func (r *repl) newRouter() *slash.Router {
 		ApproveAgents: r.prompter.ApproveProjectAgents,
 		EditAgentFile: newAgentEditorRunner(instance, r.prompter, runOnTerminal, nil),
 		SandboxStatus: &sbStatus,
+		AgreeToMode:   r.agreeToMode,
 		SecretEnv:     r.opts.SecretEnv,
 		ToolPacks:     instance.toolSelection.Summary(),
 		CheckSQLite: func(checkCtx context.Context) error {

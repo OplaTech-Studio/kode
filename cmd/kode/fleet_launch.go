@@ -83,7 +83,7 @@ func sessionOptions(home string, row fleet.Session) (cliOptions, error) {
 }
 
 // modesByPower lists the permission modes, the least permissive first.
-var modesByPower = []agent.Mode{agent.ModePlan, agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto}
+var modesByPower = []agent.Mode{agent.ModePlan, agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModeBypass}
 
 func stricterMode(a, b agent.Mode) agent.Mode {
 	for _, m := range modesByPower {
@@ -495,17 +495,20 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 	mode := a.Authorizer.Mode()
 	// The user names auto mode for this session, or is asked: a default that suits
 	// a session in front of them is not enough.
-	if mode == agent.ModeAuto && opts.PermissionMode != string(agent.ModeAuto) {
-		if s.confirm == nil {
-			return fleet.Session{}, errors.New("auto mode runs commands without asking, and nobody watches a background session: name it with --permission-mode auto, or pick another mode")
+	if mode.GoesAlone() && opts.PermissionMode != string(mode) {
+		name, does := "auto", "It approves its own edits and every command that the sandbox can contain, also while nobody looks."
+		if mode == agent.ModeBypass {
+			name, does = modeName(string(mode)), "It runs everything with all your rights, also what deletes, and no person and no model looks at it first."
 		}
-		ok, err := s.confirm(ctx, "Auto mode in the background", "Let this session work without asking you?",
-			"It approves its own edits and every command that the sandbox can contain, also while nobody looks.")
+		if s.confirm == nil {
+			return fleet.Session{}, fmt.Errorf("%s mode runs commands without asking, and nobody watches a background session: name it with --permission-mode %s, or pick another mode", name, mode)
+		}
+		ok, err := s.confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", does)
 		if err != nil {
 			return fleet.Session{}, err
 		}
 		if !ok {
-			return fleet.Session{}, errors.New("not started: auto mode was not confirmed")
+			return fleet.Session{}, fmt.Errorf("not started: %s mode was not confirmed", name)
 		}
 	}
 	main := a.LLMRouter.ModelsSnapshot().Main
@@ -521,7 +524,7 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 	return fleet.Session{
 		ID: hex.EncodeToString(id), Origin: a.Workspace.CWD, Launch: launch,
 		Provider: main.Provider, Model: main.Model, Effort: main.ReasoningEffort,
-		Mode: string(mode), Unwatched: mode == agent.ModeAuto,
+		Mode: string(mode), Unwatched: mode.GoesAlone(),
 	}, nil
 }
 

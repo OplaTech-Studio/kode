@@ -178,6 +178,13 @@ func (r *Router) sandboxOff() bool {
 	return ok && oc.SandboxOff()
 }
 
+func (r *Router) whySandboxOff() string {
+	if r.opts.Config.Permissions.SandboxOff() {
+		return "off, as permissions.sandbox in your config says"
+	}
+	return "off in this session"
+}
+
 func (r *Router) outsideKinds() ([]string, OutsideController) {
 	oc, ok := r.opts.Permissions.(OutsideController)
 	if !ok || oc == nil {
@@ -244,7 +251,7 @@ func (r *Router) sandboxLine() string {
 	st := r.opts.SandboxStatus
 	switch {
 	case r.sandboxOff():
-		return "off, as permissions.sandbox in your config says: commands run with all your rights"
+		return r.whySandboxOff() + ": commands run with all your rights"
 	case st == nil:
 		return "not checked"
 	case st.Available:
@@ -474,6 +481,11 @@ func (r *Router) pickMode(ctx context.Context) (string, error) {
 	idx, ok, err := r.pick(ctx, "Permission mode", items)
 	if err != nil || !ok {
 		return pickCancelled, err
+	}
+	if r.opts.AgreeToMode != nil {
+		if yes, err := r.opts.AgreeToMode(ctx, modes[idx]); err != nil || !yes {
+			return pickCancelled, err
+		}
 	}
 	if err := perms.SetMode(modes[idx]); err != nil {
 		return "", err

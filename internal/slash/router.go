@@ -174,6 +174,9 @@ type Options struct {
 	ApproveAgents func(ctx context.Context, req ui.ProjectAgentsPrompt) (bool, error)
 	EditAgentFile func(ctx context.Context, path string) (opened bool, notice string, err error)
 	SandboxStatus *sandbox.Status
+	// AgreeToMode asks the user whether they mean it before a mode that asks nothing any more
+	// begins, which is named as /permissions lists it; nil never asks.
+	AgreeToMode func(ctx context.Context, mode string) (bool, error)
 	// SecretEnv is what startup did with the secrets exported in kode's
 	// environment; nil leaves the line out.
 	SecretEnv *config.SecretEnvStatus
@@ -895,7 +898,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		sb := *r.opts.SandboxStatus
 		switch {
 		case r.sandboxOff():
-			lines = append(lines, "  [warn] sandbox: off, as permissions.sandbox in your config says: commands run with all your rights; /config turns it on")
+			lines = append(lines, "  [warn] sandbox: "+r.whySandboxOff()+": commands run with all your rights")
 		case sb.Available && sb.Coverage != "":
 			lines = append(lines, "  [ok] sandbox: "+sb.Coverage)
 		case sb.Available:

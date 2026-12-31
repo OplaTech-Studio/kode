@@ -103,6 +103,9 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
+	if e.mode == ModeBypass {
+		return e.unasked(prog, a.userHome)
+	}
 	leaves, complexControl := splitLeaves(prog)
 	if len(leaves) == 0 {
 		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}

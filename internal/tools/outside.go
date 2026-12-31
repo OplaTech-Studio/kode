@@ -89,7 +89,7 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	}
 	// A background process outlives the turn, so a person is asked. In auto mode
 	// it is enough that it stays in the sandbox and ends with the session.
-	if q.background && plan.Decision == agent.DecisionAllow && auth.Mode() != agent.ModeAuto {
+	if q.background && plan.Decision == agent.DecisionAllow && !auth.Mode().GoesAlone() {
 		plan.Decision, plan.Reason = agent.DecisionAsk, backgroundReason
 		q.forced = true
 	}
@@ -218,7 +218,7 @@ func (t *shellTool) goesOutside(ctx context.Context, call *shellCall) bool {
 
 // word is the question about a command, and the folder that a yes opens to it.
 func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, plan agent.ShellPlan) (prompt ui.ShellPrompt, folder string) {
-	auto, sandboxed := ac.Authorizer.Mode() == agent.ModeAuto, t.state.contained(ac.Authorizer)
+	auto, sandboxed := ac.Authorizer.Mode().GoesAlone(), t.state.contained(ac.Authorizer)
 	reason := plan.Reason
 	if q.background && !auto && !strings.Contains(reason, backgroundReason) {
 		reason += "; " + backgroundReason
@@ -231,7 +231,7 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 			reason = "it writes in " + folder + ", and a yes opens that folder to this one command"
 		}
 	}
-	if auto && !q.outside {
+	if ac.Authorizer.Mode() == agent.ModeAuto && !q.outside {
 		// Auto mode asks only for what the sandbox cannot contain or a rule
 		// asks for; the dialog says so.
 		reason = "critical in auto mode: " + reason

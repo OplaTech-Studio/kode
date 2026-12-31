@@ -396,9 +396,9 @@ func (a *app) basePrompt(approver tools.Approver, offered []llm.ToolSpec) string
 	return tools.PromptFor(base, offered)
 }
 
-// autoMode reports whether the session is in auto mode now.
+// autoMode reports whether the session goes on without asking now.
 func (a *app) autoMode() bool {
-	return a.Authorizer != nil && a.Authorizer.Mode() == agent.ModeAuto
+	return a.Authorizer != nil && a.Authorizer.Mode().GoesAlone()
 }
 
 // notice prints one dim line of untrusted text (made safe) in the
@@ -1091,6 +1091,8 @@ func modeView(mode agent.Mode, auth *agent.Authorizer) modeInfo {
 			return modeInfo{"auto", "no sandbox here, so it asks before commands", ui.ToneAuto}
 		}
 		return modeInfo{"auto", "edits and runs commands without asking", ui.ToneAuto}
+	case agent.ModeBypass:
+		return modeInfo{"bypass permissions", "runs everything without asking anybody", ui.ToneBypass}
 	case agent.ModePlan:
 		return modeInfo{"plan", "changes no files, asks before commands", ui.TonePlan}
 	default:

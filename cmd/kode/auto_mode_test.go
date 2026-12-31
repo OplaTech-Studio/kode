@@ -179,7 +179,7 @@ func TestPermissionsAdapterSwitchesModesByTheirFooterNames(t *testing.T) {
 	t.Parallel()
 	instance := newMemoryTestApp(t, "")
 	ad := authorizerSlashAdapter{auth: instance.Authorizer}
-	if got := ad.Modes(); strings.Join(got, ",") != "default,accept edits,auto,plan" {
+	if got := ad.Modes(); strings.Join(got, ",") != "default,accept edits,auto,plan,bypass permissions" {
 		t.Fatalf("Modes = %q", got)
 	}
 	if err := ad.SetMode("auto"); err != nil || instance.Authorizer.Mode() != agent.ModeAuto || ad.Mode() != "auto" {

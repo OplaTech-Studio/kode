@@ -199,6 +199,11 @@ func (p *Prompter) ConfirmStart(ctx context.Context, title, question string, not
 	return p.trust(ctx, &approvalDialog{title: title, notes: notes, question: question})
 }
 
+// ConfirmRisk is ConfirmStart about what may do harm: enter alone says no.
+func (p *Prompter) ConfirmRisk(ctx context.Context, title, question string, notes ...string) (bool, error) {
+	return p.trust(ctx, &approvalDialog{title: title, notes: notes, question: question, start: 1})
+}
+
 // ConfirmList is ConfirmStart about a list of things.
 func (p *Prompter) ConfirmList(ctx context.Context, title, question string, items []string, note string) (bool, error) {
 	return p.trust(ctx, &approvalDialog{

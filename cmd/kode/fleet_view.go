@@ -21,7 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-var errUsageMode = errors.New("usage: /mode <default|accept edits|auto|plan>")
+var errUsageMode = errors.New("usage: /mode <default|accept edits|auto|plan|bypass permissions>")
 
 // closeToLimit is the share of a limit from which the view warns.
 const closeToLimit = 0.8
@@ -352,9 +352,9 @@ func (v *fleetView) command(ctx context.Context, line string) (notice string, ha
 		if args == "" {
 			return "", true, false, errUsageMode
 		}
-		mode := strings.ToLower(strings.ReplaceAll(args, " ", ""))
-		if mode == "acceptedits" { // on the screen it is "accept edits"
-			mode = "acceptEdits"
+		mode := strings.ReplaceAll(args, " ", "") // on the screen it is "accept edits"
+		if i := slices.IndexFunc(config.PermissionModes, func(m string) bool { return strings.EqualFold(m, mode) }); i >= 0 {
+			mode = config.PermissionModes[i]
 		}
 		if checkMode(mode) != nil {
 			return "", true, false, errUsageMode

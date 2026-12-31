@@ -92,6 +92,8 @@ func ModeLabel(m agent.Mode) string {
 		return "auto"
 	case agent.ModePlan:
 		return "plan"
+	case agent.ModeBypass:
+		return "bypass permissions"
 	}
 	return "default (approve each edit)"
 }
@@ -353,7 +355,7 @@ func (t *submitTool) unattended(m Meta, auth *agent.Authorizer) tools.CallOutput
 			Summary: "handed in · nobody to approve it",
 		}
 	}
-	if auth == nil || auth.Mode() != agent.ModeAuto {
+	if auth == nil || !auth.Mode().GoesAlone() {
 		return failure("plan_submit: no one can approve in -p mode; the plan is saved as an artifact (run with --permission-mode auto to accept plans without asking)")
 	}
 	if _, err := t.opts.Store.SetStatus(m.ID, StatusApproved, ""); err != nil {
@@ -440,6 +442,9 @@ func (t *submitTool) decide(m Meta, dec Decision, open []Comment, auth *agent.Au
 		mode := dec.Mode
 		if mode == "" || mode == agent.ModePlan {
 			mode = agent.ModeDefault
+		}
+		if dec.Unasked && auth.Bypasses() {
+			mode = agent.ModeBypass // nobody has chosen another one
 		}
 		if auth != nil {
 			if err := auth.SetMode(mode); err != nil {

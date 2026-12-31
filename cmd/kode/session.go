@@ -438,7 +438,9 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	}
 	// An error is a mode this version does not know: the current one stays.
 	if r.keepsMode && res.Session.Mode != "" {
-		_ = r.app.Authorizer.SetMode(res.Session.Mode)
+		if res.Session.Mode != agent.ModeBypass || r.app.Config.Permissions.SkipBypassWarning {
+			_ = r.app.Authorizer.SetMode(res.Session.Mode)
+		}
 	}
 	if r.keepsModel {
 		r.goOnWith(res.Session.Model)

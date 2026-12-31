@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -97,15 +99,21 @@ func opensAgents(stdin io.Reader, stdout io.Writer) bool {
 func addSessionFlags(fs *flag.FlagSet, opts *cliOptions) {
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
-	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
+	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto, plan or bypassPermissions mode")
+	fs.BoolFunc("dangerously-skip-permissions", "the same as --permission-mode bypassPermissions", func(value string) error {
+		if yes, err := strconv.ParseBool(value); err != nil || !yes {
+			return err
+		}
+		opts.PermissionMode = string(agent.ModeBypass)
+		return nil
+	})
 }
 
 func checkMode(mode string) error {
-	switch mode {
-	case "", "default", "acceptEdits", "auto", "plan":
+	if mode == "" || slices.Contains(config.PermissionModes, mode) {
 		return nil
 	}
-	return fmt.Errorf("--permission-mode %q: want default, acceptEdits, auto or plan", mode)
+	return fmt.Errorf("--permission-mode %q: want one of %s", mode, strings.Join(config.PermissionModes, ", "))
 }
 
 // addBackgroundFlags adds --bg and what goes with it.

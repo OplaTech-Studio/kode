@@ -146,7 +146,12 @@ func printUsage(w io.Writer) {
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
 		"      --add-dir <dir>           Work in this directory too; repeatable\n"+
-		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
+		"      --permission-mode <mode>  Start in default, acceptEdits, auto, plan or\n"+
+		"                                bypassPermissions mode\n"+
+		"      --dangerously-skip-permissions\n"+
+		"                                The same as --permission-mode bypassPermissions: run\n"+
+		"                                everything with all your rights and ask nobody. Only\n"+
+		"                                your deny and ask rules still hold\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved. Each\n"+
 		"                                part of a && b is judged by itself; reading needs none\n"+

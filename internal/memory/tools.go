@@ -483,7 +483,7 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, store
 	if store == nil {
 		return "not pinned: MEMORY.md is not configured; the fact is still recorded", false, nil
 	}
-	auto := t.opts.PinUnasked || ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
+	auto := t.opts.PinUnasked || ac.Authorizer != nil && ac.Authorizer.Mode().GoesAlone()
 	ap := t.opts.Approver
 	if !auto && !ui.CanAsk(ctx, ap) {
 		return "pin refused: pinning to MEMORY.md needs the user's approval and no one can approve here; the fact is still recorded", false, nil

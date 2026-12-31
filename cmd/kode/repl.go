@@ -54,6 +54,9 @@ func runInteractiveREPL(
 	if err := r.openSession(ctx); err != nil || r.mover.moved {
 		return err
 	}
+	if err := r.startsBypassed(ctx); err != nil {
+		return err
+	}
 	instance.startStayingAwake(ctx)
 
 	// Every block the loop prints ends with one blank line, so the input box

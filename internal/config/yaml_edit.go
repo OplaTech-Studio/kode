@@ -38,11 +38,15 @@ const (
 	yamlBoolTag = "!!bool"
 )
 
+// SkipBypassWarningKey is the setting behind PermissionsConfig.SkipBypassWarning.
+const SkipBypassWarningKey = "permissions.skip_bypass_warning"
+
 // plainSettings are the settings of one word that SavePlainSetting changes, with
 // their YAML tag.
 var plainSettings = map[string]string{
 	"permissions.default_mode": yamlStrTag,
 	"permissions.sandbox":      yamlBoolTag,
+	SkipBypassWarningKey:       yamlBoolTag,
 	"ui.bell":                  yamlBoolTag,
 	"ui.memory_graph":          yamlStrTag,
 	"agent.keep_awake":         yamlBoolTag,

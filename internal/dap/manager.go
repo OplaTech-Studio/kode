@@ -957,6 +957,7 @@ func (m *Manager) authorizeDebugStart(
 	needsAsk := false
 	reason := ""
 	switch {
+	case curMode == agent.ModeBypass && shellPlan.Decision != agent.DecisionAsk:
 	case curMode == agent.ModeDefault || curMode == agent.ModeAcceptEdits:
 		needsAsk = true
 		reason = fmt.Sprintf("launching debug target in %s mode executes repository code", curMode)
@@ -1000,6 +1001,7 @@ func (m *Manager) authorizeEvalExpr(
 	reason := ""
 	outside := m.outsideReason(pure)
 	switch {
+	case curMode == agent.ModeBypass:
 	case outside != "":
 		needsAsk = true
 		reason = outside

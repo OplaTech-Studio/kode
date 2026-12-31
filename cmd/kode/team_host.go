@@ -344,7 +344,7 @@ const maxNamedFiles = 12 // in the question about them
 // it when the team has ended.
 func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	mode := h.app.Authorizer.Mode()
-	asks := mode != agent.ModeAuto && mode != agent.ModeAcceptEdits
+	asks := !mode.GoesAlone() && mode != agent.ModeAcceptEdits
 	if mode == agent.ModePlan || asks && h.app.confirmHere == nil {
 		return "", errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
 	}

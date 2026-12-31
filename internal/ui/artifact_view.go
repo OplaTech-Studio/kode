@@ -78,23 +78,30 @@ type ArtifactDecision struct {
 	Interrupted bool
 }
 
+// PlanModeChoice is an answer that approves a plan, and the mode that it goes on in.
+type PlanModeChoice struct{ Label, Mode string }
+
 // PlanModeChoices are the answers that approve a plan, as Claude Code words
 // them when it leaves plan mode, with the mode each one continues in.
-var PlanModeChoices = []struct{ Label, Mode string }{
+var PlanModeChoices = []PlanModeChoice{
 	{"Yes, auto-accept edits", "acceptEdits"},
 	{"Yes, and run in auto mode", "auto"},
 	{"Yes, approve each edit", "default"},
 }
 
-// planMode is the answer that the cursor is on at first, the one with the mode of
-// the session: enter must not leave auto mode, or a run for the night waits at its
-// first question.
-func (p *Prompter) planMode() int {
+// planModes are the answers for this session, one more where nobody is asked about
+// anything, and the one that the cursor is on at first, with the mode of the session: enter
+// must not leave auto mode, or a run for the night waits at its first question.
+func (p *Prompter) planModes() (choices []PlanModeChoice, first int) {
+	choices = PlanModeChoices
 	if p.mode == nil {
-		return 0
+		return choices, 0
 	}
 	now := p.mode()
-	return max(0, slices.IndexFunc(PlanModeChoices, func(c struct{ Label, Mode string }) bool { return c.Mode == now }))
+	if now == "bypassPermissions" {
+		choices = append(slices.Clip(choices), PlanModeChoice{"Yes, and bypass permissions", now})
+	}
+	return choices, max(0, slices.IndexFunc(choices, func(c PlanModeChoice) bool { return c.Mode == now }))
 }
 
 // ArtifactViewerKeys are the keys of the /artifacts list and viewer, for /help.
@@ -237,8 +244,9 @@ const (
 type artifactView struct {
 	st     Styles
 	src    ArtifactSource
-	review bool // plan_submit waits: closing needs a decision
-	mode   int  // the answer of PlanModeChoices that is offered first
+	review bool             // plan_submit waits: closing needs a decision
+	modes  []PlanModeChoice // the answers that approve
+	mode   int              // the one that is offered first
 	// canLeave says that the user can go without one, and a review stays open.
 	canLeave bool
 
@@ -267,7 +275,7 @@ type artifactView struct {
 }
 
 func newArtifactView(st Styles, src ArtifactSource, review bool) (*artifactView, error) {
-	v := &artifactView{st: st, src: src, review: review, anchor: -1}
+	v := &artifactView{modes: PlanModeChoices, st: st, src: src, review: review, anchor: -1}
 	info, err := src.Info()
 	if err != nil {
 		return nil, err
@@ -784,7 +792,7 @@ func (v *artifactView) handleThread(ev inputEvent) {
 }
 
 func (v *artifactView) handleApprove(ev inputEvent) bool {
-	n := len(PlanModeChoices)
+	n := len(v.modes)
 	pick := -1
 	switch ev.kind {
 	case keyEscape, keyCtrlC, keyCtrlD:
@@ -803,7 +811,7 @@ func (v *artifactView) handleApprove(ev inputEvent) bool {
 	if pick < 0 {
 		return false
 	}
-	v.decision = ArtifactDecision{Action: ArtifactApprove, Mode: PlanModeChoices[pick].Mode}
+	v.decision = ArtifactDecision{Action: ArtifactApprove, Mode: v.modes[pick].Mode}
 	return true
 }
 
@@ -947,7 +955,7 @@ func (k *planKeys) takes(text string) bool {
 	case panelNone:
 		return strings.ContainsRune("cr", r) || held && strings.ContainsRune("qjkJKgG][vsa ", r)
 	case panelApprove:
-		return held && r == 'a' || len(text) == 1 && r >= '1' && int(r-'0') <= len(PlanModeChoices)
+		return held && r == 'a' || len(text) == 1 && r >= '1' && int(r-'0') <= len(k.modes)
 	case panelThread:
 		return held && strings.ContainsRune("qredđ ", r)
 	}
@@ -1024,7 +1032,7 @@ func (v *artifactView) renderApprove(rule string, w int) []string {
 		}
 	}
 	rows = append(rows, " "+st.Bold("Approve this plan and continue with:"))
-	for i, c := range PlanModeChoices {
+	for i, c := range v.modes {
 		label := fmt.Sprintf("%d. %s", i+1, c.Label)
 		if i == v.pick {
 			rows = append(rows, "  "+st.Accent(dialogCursor(st)+label))
@@ -1216,7 +1224,7 @@ func (p *Prompter) showArtifact(ctx context.Context, src ArtifactSource, review 
 		if err != nil {
 			return ArtifactDecision{}, err
 		}
-		v.mode = p.planMode()
+		v.modes, v.mode = p.planModes()
 		return p.editor.runArtifactView(ctx, v)
 	}
 	return p.classicArtifact(ctx, src, review)

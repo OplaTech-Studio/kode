@@ -177,7 +177,7 @@ func (a authorizerSlashAdapter) CycleMode() string {
 }
 
 // permissionModes are the modes in shift+tab order.
-var permissionModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModePlan}
+var permissionModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModePlan, agent.ModeBypass}
 
 func (a authorizerSlashAdapter) Modes() []string {
 	out := make([]string, len(permissionModes))

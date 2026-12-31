@@ -951,7 +951,7 @@ func TestFlagsOfBackgroundSessions(t *testing.T) {
 		"agents|--json|--all|--cwd|/x":                  "agents json all cwd=/x",
 		"agents|--all":                                  "--all needs --json; the view shows every session",
 		"agents|fix it":                                 "usage: kode agents [--cwd <dir>] [--json] [--all]; kode --bg \"<prompt>\" starts a session",
-		"agents|--permission-mode|god":                  `--permission-mode "god": want default, acceptEdits, auto or plan`,
+		"agents|--permission-mode|god":                  `--permission-mode "god": want one of default, acceptEdits, auto, plan, bypassPermissions`,
 		"attach|ab12":                                   "attach ab12",
 		"stop|ab12":                                     "stop ab12",
 		"stop|the|server":                               "usage: kode stop <id or name>; a prompt that begins with this word needs quotes: kode \"stop ...\"",

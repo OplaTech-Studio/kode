@@ -149,9 +149,10 @@ type sessionPolicy struct {
 
 	mu   sync.RWMutex
 	mode Mode
-	// sandboxOff says that the user has turned the sandbox off for commands.
-	sandboxOff bool
-	sources    ruleSources
+	// sandboxOff says that the user has turned the sandbox off for commands, and bypass that
+	// they have been in ModeBypass, which shift+tab offers from then on.
+	sandboxOff, bypass bool
+	sources            ruleSources
 	// The compiled rules are replaced as a whole on every change, never
 	// written in place, so readers may keep a snapshot of the slices.
 	allowRules    [][]string
@@ -252,7 +253,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 
 	mode := Mode(opts.Config.DefaultMode)
 	switch mode {
-	case ModeDefault, ModeAcceptEdits, ModeAuto, ModePlan:
+	case ModeDefault, ModeAcceptEdits, ModeAuto, ModePlan, ModeBypass:
 	case "":
 		mode = ModeDefault
 	default:
@@ -289,7 +290,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
 		},
 	}
-	session.sandboxOff = opts.SandboxOff
+	session.sandboxOff, session.bypass = opts.SandboxOff, mode == ModeBypass
 	session.compileLocked()
 	// A root that cannot be read leaves absolute rules matching as written.
 	session.rootDir = absOrEmpty(opts.WorktreeRoot)
@@ -348,7 +349,7 @@ func (a *Authorizer) Mode() Mode {
 	return a.modeLocked()
 }
 
-// Unattended reports whether the session is in auto mode, in which nobody may be
+// Unattended reports whether the session is in a mode in which nobody may be
 // there to answer. That holds for a read-only sub-agent too, whose own Mode is
 // plan: its questions must not wait for a person either.
 func (a *Authorizer) Unattended() bool {
@@ -357,17 +358,22 @@ func (a *Authorizer) Unattended() bool {
 	}
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
-	return a.modeLocked() == ModeAuto
+	return a.modeLocked().GoesAlone()
 }
 
 func (a *Authorizer) modeLocked() Mode {
+	mode := a.session.mode
 	if a.bounds.Mode != nil {
-		return a.bounds.Mode.get()
+		mode = a.bounds.Mode.get()
 	}
-	return a.session.mode
+	if mode == ModeBypass && a.StaysInside() {
+		return ModeAuto // its bounds promise more than that mode keeps
+	}
+	return mode
 }
 
-// CycleMode transitions default -> acceptEdits -> auto -> plan -> default (bound to Shift+Tab).
+// CycleMode transitions default -> acceptEdits -> auto -> plan -> default (bound to Shift+Tab),
+// with ModeBypass at the end once the user has been in it.
 // Only the main agent cycles; running sub-agents see the new mode at their
 // next permission check.
 func (a *Authorizer) CycleMode() Mode {
@@ -383,6 +389,10 @@ func (a *Authorizer) CycleMode() Mode {
 		a.session.mode = ModeAuto
 	case ModeAuto:
 		a.session.mode = ModePlan
+	case ModePlan:
+		if a.session.mode = ModeDefault; a.session.bypass {
+			a.session.mode = ModeBypass
+		}
 	default:
 		a.session.mode = ModeDefault
 	}
@@ -552,7 +562,7 @@ func (a *Authorizer) CheckEdit(_ string) Decision {
 	switch a.Mode() {
 	case ModePlan:
 		return DecisionDeny
-	case ModeAcceptEdits, ModeAuto:
+	case ModeAcceptEdits, ModeAuto, ModeBypass:
 		return DecisionAllow
 	default:
 		return DecisionAsk
@@ -576,7 +586,7 @@ func (a *Authorizer) SandboxOff() bool {
 	}
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
-	return a.session.sandboxOff
+	return a.session.sandboxOff || a.modeLocked() == ModeBypass
 }
 
 // SetSandboxOff turns the sandbox off or on for all commands that start from now on.
@@ -672,7 +682,7 @@ func (a *Authorizer) PersistShellPrefixes(prefixes []string) error {
 // main agent changes the mode.
 func (a *Authorizer) SetMode(mode Mode) error {
 	switch mode {
-	case ModeDefault, ModeAcceptEdits, ModeAuto, ModePlan:
+	case ModeDefault, ModeAcceptEdits, ModeAuto, ModePlan, ModeBypass:
 	default:
 		return fmt.Errorf("invalid permission mode %q", mode)
 	}
@@ -681,7 +691,7 @@ func (a *Authorizer) SetMode(mode Mode) error {
 	}
 	a.session.mu.Lock()
 	defer a.session.mu.Unlock()
-	a.session.mode = mode
+	a.session.mode, a.session.bypass = mode, a.session.bypass || mode == ModeBypass
 	return nil
 }
 
@@ -791,7 +801,7 @@ func (a *Authorizer) EvaluateDomain(rawDomain string) (Decision, string) {
 	if slices.Contains(deny, domain) {
 		return DecisionDeny, fmt.Sprintf("domain %q is blocked by deny_domains", domain)
 	}
-	if slices.Contains(allow, domain) {
+	if slices.Contains(allow, domain) || a.Bypasses() {
 		return DecisionAllow, ""
 	}
 	return DecisionAsk, fmt.Sprintf("network access to %q requires approval", domain)
@@ -927,7 +937,7 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 	if mode == ModePlan {
 		return DecisionDeny, "MCP tools are disabled in plan mode"
 	}
-	if slices.ContainsFunc(allow, named) {
+	if slices.ContainsFunc(allow, named) || mode == ModeBypass {
 		return DecisionAllow, ""
 	}
 	return DecisionAsk, fmt.Sprintf("MCP tool %q requires approval", tool)

@@ -127,7 +127,7 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 		return false, ""
 	}
 	paths := newPathChecker(a)
-	if paths.systemReadOK(path, useRead, false) {
+	if a.Bypasses() || paths.systemReadOK(path, useRead, false) {
 		return true, ""
 	}
 	a.session.mu.RLock()

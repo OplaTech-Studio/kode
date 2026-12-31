@@ -20,6 +20,7 @@ func (r *repl) plainSettings() []slash.Setting {
 			{Value: "acceptEdits", Name: "accept edits", Does: "changes files without asking"},
 			{Value: "auto", Does: "goes on by itself, in a sandbox and with a second model that judges"},
 			{Value: "plan", Does: "reads and plans, and changes nothing"},
+			{Value: "bypassPermissions", Name: "bypass permissions", Does: "runs everything, also what deletes, and asks nobody; no sandbox"},
 		},
 		Value: func() string { return cfg.Permissions.DefaultMode },
 	}
@@ -36,7 +37,7 @@ func (r *repl) plainSettings() []slash.Setting {
 		cfg.UI.MemoryGraph = v
 		r.prompter.SetModernGraph(v == config.MemoryGraphModern)
 	}, "")
-	sandboxed := !r.app.Authorizer.SandboxOff()
+	sandboxed := !cfg.Permissions.SandboxOff()
 	return []slash.Setting{
 		mode,
 		r.switchSetting("permissions.sandbox", "Sandbox", "holds commands in the project and away from your keys; one that needs more asks you",

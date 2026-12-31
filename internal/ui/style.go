@@ -35,6 +35,7 @@ const (
 	ToneAccept      // edits are applied without asking
 	TonePlan        // read-only planning
 	ToneAuto        // edits and sandboxed commands run without asking
+	ToneBypass      // everything runs without asking
 )
 
 // TermSafe escapes control characters (ESC, CR, BEL, DEL, C1 controls) and bidi
@@ -264,6 +265,8 @@ func (s Styles) toneCode(t Tone) string {
 		return sgrCyan
 	case ToneAuto:
 		return sgrYellow
+	case ToneBypass:
+		return sgrRed
 	}
 	return ""
 }

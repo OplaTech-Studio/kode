@@ -65,7 +65,7 @@ func newAutoJudge(a *app) *autoJudge { return &autoJudge{app: a, auth: a.approva
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
-	if !auth.Unattended() || req.Person || needsPerson(req.Reason) {
+	if !auth.Unattended() || auth.Bypasses() || req.Person || needsPerson(req.Reason) {
 		return ui.ApprovalResult{}, false
 	}
 	if main && !j.mayRefuse() {
