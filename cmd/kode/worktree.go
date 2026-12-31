@@ -265,7 +265,7 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 	branch := "worktree-" + name
 	ref, err := a.runGit(ctx, "for-each-ref", "--format=%(refname)", gitRefPrefix+branch)
 	if err != nil {
-		return taskWorktree{}, err
+		return taskWorktree{}, a.whyNoWorktree(ctx, err)
 	}
 	_, err = os.Lstat(wtDir)
 	dirIsNew, branchIsNew := errors.Is(err, os.ErrNotExist), ref == ""
@@ -286,7 +286,7 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 		return taskWorktree{}, err
 	}
 	if _, err := a.runGit(ctx, add...); err != nil {
-		return fail(err)
+		return fail(a.whyNoWorktree(ctx, err))
 	}
 	wt, err := a.openTaskWorktree(ctx, wtDir)
 	if err != nil {
@@ -297,6 +297,15 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 		return fail(err)
 	}
 	return wt, nil
+}
+
+// whyNoWorktree is err, or what to do in a project that git has nothing of yet: what git says
+// itself, "invalid reference: HEAD", tells that to nobody.
+func (a *app) whyNoWorktree(ctx context.Context, err error) error {
+	if _, none := a.runGit(ctx, gitRevParse, "--verify", "--quiet", "HEAD"); none == nil || ctx.Err() != nil {
+		return err
+	}
+	return errors.New("git has no commit in this project yet, and a worktree begins at one. Make the first commit, with git init before it where there is no repository, or do this without a worktree")
 }
 
 // reopenTaskWorktree returns the worktree a task of this session was given in

@@ -574,3 +574,29 @@ func TestIntegrationWorktreeOfARunningTaskIsLeftAlone(t *testing.T) {
 		t.Errorf("the worktree is still there: %v", err)
 	}
 }
+
+// A new project has no commit yet, and git's own words for that help nobody.
+func TestIntegrationAWorktreeNeedsACommit(t *testing.T) {
+	t.Parallel()
+	for name, repo := range map[string]bool{"a repository without a commit": true, "no repository": false} {
+		base := t.TempDir()
+		homeDir, dir := filepath.Join(base, "home"), filepath.Join(base, "new")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+		inst, err := newApp(cliOptions{CWD: dir, HomeDir: homeDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inst.Close() })
+		if repo {
+			if _, err := inst.runGit(t.Context(), "init", "-q"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := inst.addTaskWorktree(t.Context(), "general"); err == nil || !strings.Contains(err.Error(), "Make the first commit") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
