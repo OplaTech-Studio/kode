@@ -20,7 +20,7 @@ func (r *fullscreenRig) paste(t *testing.T, text string) {
 	if raw := r.buf.String(); strings.LastIndex(raw, enablePasteANSI) > strings.LastIndex(raw, disablePasteANSI) {
 		text = pasteStartSeq + text + pasteEndSeq
 	}
-	r.typeKeys(t, text)
+	r.send(t, text)
 }
 
 func (r *fullscreenRig) draftText() string {
@@ -53,11 +53,11 @@ func TestPasteArrivingInTwoPartsIsStillAPaste(t *testing.T) {
 			t.Parallel()
 			r := newFullscreenRig(t, 80, 24)
 			r.waitScreen(t, "the box", shows("────"))
-			r.typeKeys(t, marked[:cut])
+			r.send(t, marked[:cut])
 			time.Sleep(2 * escTimeout)
-			r.typeKeys(t, marked[cut:]+"!")
+			r.send(t, marked[cut:]+"!")
 			r.waitScreen(t, "the key typed after it", shows("!ls"))
-			r.typeKeys(t, "\x1b[99~\x1b[99~") // read once everything before it was handled
+			r.send(t, "\x1b[99~\x1b[99~") // read once everything before it was handled
 			r.ed.mu.Lock()
 			defer r.ed.mu.Unlock()
 			if got, want := strings.Join(r.ed.draftLocked().clusters, ""), "log\n!ls\n!"; got != want || len(r.ed.queue) != 0 {
@@ -109,7 +109,7 @@ func TestDialogOpenedInsideAPasteIsNotAnsweredByIt(t *testing.T) {
 			r := newFullscreenRig(t, 80, 24)
 			r.ed.escWait = time.Minute // the first cut leaves the ESC alone, which is no Esc key
 			r.waitScreen(t, "the box", shows("────"))
-			r.typeKeys(t, marked[:cut])
+			r.send(t, marked[:cut])
 			done := make(chan ApprovalResult, 1)
 			go func() {
 				res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
@@ -118,19 +118,19 @@ func TestDialogOpenedInsideAPasteIsNotAnsweredByIt(t *testing.T) {
 			r.waitScreen(t, "the question", shows("Do you want to proceed?"))
 			time.Sleep(50 * time.Millisecond) // past the point where a menu drops earlier keys
 			// "y" right behind the paste was typed before the user saw anything.
-			r.typeKeys(t, marked[cut:]+"y\r")
+			r.send(t, marked[cut:]+"y\r")
 			select {
 			case res := <-done:
 				t.Fatalf("the paste answered the dialog: %+v", res)
 			case <-time.After(150 * time.Millisecond):
 			}
-			r.typeKeys(t, "\r") // ends the message
+			r.send(t, "\r") // ends the message
 			select {
 			case res := <-done:
 				t.Fatalf("the enter behind the paste answered the dialog: %+v", res)
 			case <-time.After(20 * time.Millisecond):
 			}
-			r.typeKeys(t, "2\r")
+			r.send(t, "2\r")
 			select {
 			case res := <-done:
 				if res.Approved {
@@ -257,7 +257,7 @@ func TestControlBytesInAPasteAreNoKeys(t *testing.T) {
 
 	r := newFullscreenRig(t, 80, 24)
 	r.waitScreen(t, "the box", shows("────"))
-	r.typeKeys(t, pasteStartSeq+"a\x03\x04\x15\x18\x1b\x1b[200~b"+pasteEndSeq+"c")
+	r.send(t, pasteStartSeq+"a\x03\x04\x15\x18\x1b\x1b[200~b"+pasteEndSeq+"c")
 	r.waitScreen(t, "the text around them", shows("bc"))
 }
 
@@ -314,7 +314,7 @@ func TestCtrlCFreesThePromptFromAStuckPaste(t *testing.T) {
 				line <- l
 			}()
 			for _, p := range append([]string{pasteStartSeq + "stuck"}, tt.parts...) {
-				r.typeKeys(t, p)
+				r.send(t, p)
 				time.Sleep(pasteStall + 100*time.Millisecond)
 			}
 			select {
@@ -334,16 +334,16 @@ func TestCtrlCLeavesAPasteWhoseEndNeverCame(t *testing.T) {
 
 	r := newFullscreenRig(t, 80, 24)
 	r.waitScreen(t, "the box", shows("────"))
-	r.typeKeys(t, pasteStartSeq+"half a paste")
+	r.send(t, pasteStartSeq+"half a paste")
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
 		done <- err
 	}()
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
-	r.typeKeys(t, "y")
+	r.send(t, "y")
 	time.Sleep(pasteStall + 100*time.Millisecond)
-	r.typeKeys(t, "\x03")
+	r.send(t, "\x03")
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrInputInterrupted) {

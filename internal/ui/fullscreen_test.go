@@ -48,7 +48,22 @@ func newFullscreenRig(t *testing.T, cols, rows int) *fullscreenRig {
 	return &fullscreenRig{ed: ed, p: NewPrompter(PrompterOptions{Editor: ed, Out: scr, Styles: NewStyles(true)}), scr: scr, buf: buf, tty: tty, in: pw, ctx: ctx}
 }
 
+// noKey is a sequence that means nothing.
+const noKey = "\x1b[99~"
+
+// typeKeys types s. A question on the screen takes no key that was there before it began to
+// read, and a busy machine can lie between the two: where the test does not time the keys
+// itself, one that means nothing goes first, and takes that fate.
 func (r *fullscreenRig) typeKeys(t *testing.T, s string) {
+	t.Helper()
+	if r.ed.dialogQuiet == 0 {
+		r.send(t, noKey)
+	}
+	r.send(t, s)
+}
+
+// send writes s as it is, for a test in which that is no whole key.
+func (r *fullscreenRig) send(t *testing.T, s string) {
 	t.Helper()
 	if _, err := io.WriteString(r.in, s); err != nil {
 		t.Fatalf("type %q: %v", s, err)
@@ -59,7 +74,7 @@ func (r *fullscreenRig) typeKeys(t *testing.T, s string) {
 // on request, so a chunk is taken after the one before it is used up.
 func (r *fullscreenRig) settle(t *testing.T) {
 	t.Helper()
-	r.typeKeys(t, "\x1b[99~") // a sequence that means nothing
+	r.send(t, noKey)
 }
 
 // refuse answers the open dialog with no and returns what done brings.
