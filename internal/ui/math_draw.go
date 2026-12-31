@@ -357,6 +357,9 @@ func beside(boxes ...mathBox) mathBox {
 	for _, b := range boxes {
 		up, down, w = max(up, b.base), max(down, len(b.rows)-1-b.base), w+b.w
 	}
+	if (up+1+down)*w > maxMathOut {
+		return mathTooLarge()
+	}
 	out := mathBox{base: up, w: w}
 	for i := -up; i <= down; i++ {
 		var row strings.Builder
@@ -368,11 +371,19 @@ func beside(boxes ...mathBox) mathBox {
 	return out
 }
 
+// mathTooLarge stands for a box that is not made, as it would be over the bound: a tall piece
+// beside a wide one is mostly blank.
+func mathTooLarge() mathBox { return mathLine(strings.Repeat(" ", maxMathOut+1)) }
+
 // stack puts boxes on each other, in the middle; base is the row in the line.
 func stack(base int, boxes ...mathBox) mathBox {
 	out := mathBox{base: base}
+	height := 0
 	for _, b := range boxes {
-		out.w = max(out.w, b.w)
+		out.w, height = max(out.w, b.w), height+len(b.rows)
+	}
+	if out.w*height > maxMathOut {
+		return mathTooLarge()
 	}
 	for _, b := range boxes {
 		for _, row := range b.rows {
@@ -594,10 +605,12 @@ func (b mathBox) between(open, shut string) mathBox {
 
 func (n *mathNode) gridBox() mathBox {
 	cells, widths := make([][]mathBox, len(n.rows)), []int{}
-	high := false
+	high, height := false, 0
 	for i, row := range n.rows {
+		up, down := 0, 0
 		for j, c := range row {
 			b := c.box().trimmed()
+			up, down = max(up, b.base), max(down, len(b.rows)-1-b.base)
 			cells[i] = append(cells[i], b)
 			if j == len(widths) {
 				widths = append(widths, 0)
@@ -605,13 +618,14 @@ func (n *mathNode) gridBox() mathBox {
 			widths[j] = max(widths[j], b.w)
 			high = high || !b.flat()
 		}
+		height += up + 1 + down
 	}
-	size := 0
+	width := 0
 	for _, w := range widths {
-		size += w * len(n.rows)
+		width += w
 	}
-	if size > maxMathOut {
-		return mathLine(strings.Repeat(" ", size)) // too much, and most of it blank
+	if width*height > maxMathOut {
+		return mathTooLarge()
 	}
 	lines := strings.HasPrefix(n.text, "align") || strings.HasPrefix(n.text, "gather") || n.text == "split" || n.text == "equation"
 	out := mathBox{}

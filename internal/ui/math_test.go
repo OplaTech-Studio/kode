@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -170,6 +171,25 @@ func TestAFormulaThatIsTooMuchStaysText(t *testing.T) {
 	}
 	if !parseMath(doubled).tooMuch() || parseMath(`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`).tooMuch() {
 		t.Error("the bound is in the wrong place")
+	}
+}
+
+// A tall piece beside a wide one would be mostly blank. That is seen before any of it is made.
+func TestATallPieceBesideAWideOneIsNotMade(t *testing.T) {
+	tall, wide := `\begin{matrix}`+strings.Repeat(`x\\`, 650)+`\end{matrix}`, strings.Repeat("a", 1900)
+	for name, formula := range map[string]string{
+		"in a grid":     `\begin{matrix}` + wide + "&" + tall + `\end{matrix}`,
+		"in a fraction": `\frac{` + wide + "}{" + tall + "}",
+		"in a row":      `\left(` + wide + tall + `\right)`,
+		"in three rows": `\begin{matrix}` + strings.Repeat(wide[:500]+`&\begin{matrix}`+strings.Repeat(`x\\`, 250)+`\end{matrix}\\`, 3) + `\end{matrix}`,
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		tooMuch := parseMath(formula).tooMuch()
+		runtime.ReadMemStats(&after)
+		if made := (after.TotalAlloc - before.TotalAlloc) >> 10; !tooMuch || made > 1600 {
+			t.Errorf("%s: %d KB were made, too much %v", name, made, tooMuch)
+		}
 	}
 }
 
