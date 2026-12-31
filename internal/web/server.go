@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 const (
@@ -48,6 +49,8 @@ type Options struct {
 	URLs    []string // others that people open, with HTTPS in front
 	Machine string   // the name of this computer, for the page
 	Log     func(string)
+	// Client asks the address that people open whether it leads here.
+	Client *httpclient.Client
 
 	Sessions Sessions
 }
@@ -58,6 +61,7 @@ type Server struct {
 	origins map[string]origin // by the Host that a request names
 	files   map[string]pageFile
 	mux     *http.ServeMux
+	self    string // tells this server from any other
 
 	sent sent
 
@@ -74,7 +78,7 @@ func New(opts Options) (*Server, error) {
 	if err := CheckListen(opts.Listen); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}}
+	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}, self: randomText()}
 	for _, o := range originsOf(opts.Listen) {
 		s.origins[o.host] = o
 	}
@@ -336,7 +340,16 @@ func (s *Server) known(next func(http.ResponseWriter, *http.Request, Device)) ht
 // the name of the computer, which the sign-in needs.
 func (s *Server) door(w http.ResponseWriter, r *http.Request) {
 	dev, ok := s.device(r)
-	answer(w, http.StatusOK, map[string]any{"machine": s.opts.Machine, "signedIn": ok, "device": dev.Name, "codeOpen": s.opts.Door.CodeOpen()})
+	answer(w, http.StatusOK, doorSays{Machine: s.opts.Machine, SignedIn: ok, Device: dev.Name, CodeOpen: s.opts.Door.CodeOpen(), Here: s.self})
+}
+
+// doorSays is what anybody hears who opens the page.
+type doorSays struct {
+	Machine  string `json:"machine"`
+	SignedIn bool   `json:"signedIn"`
+	Device   string `json:"device"`
+	CodeOpen bool   `json:"codeOpen"`
+	Here     string `json:"here"` // see Reach
 }
 
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {

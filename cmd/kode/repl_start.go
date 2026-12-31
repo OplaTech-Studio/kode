@@ -577,7 +577,7 @@ func (r *repl) settings() []slash.Setting {
 	if r.tui == nil || r.opts.Background != nil {
 		return nil
 	}
-	return slices.Concat(r.plainSettings(), []slash.Setting{r.tui.setting(), r.suggest.setting()},
+	return slices.Concat(r.plainSettings(), []slash.Setting{r.tui.setting(), r.suggest.setting(), r.webSetting()},
 		newToolSettings(r.prompter, r.app.Config, r.app.Workspace).settings())
 }
 

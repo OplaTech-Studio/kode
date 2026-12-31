@@ -17,9 +17,9 @@ type serving struct {
 
 func (d *Door) servingPath() string { return filepath.Join(d.dir, "serving.json") }
 
-// Serving notes that this process serves the page under address, until release. With
-// ErrServing address is that of the one that does.
-func (d *Door) Serving(address string) (at string, release func(), err error) {
+// Serving keeps the page to this process until release. With ErrServing another one has it,
+// and at is the address that people open there, "" while that is being chosen.
+func (d *Door) Serving() (at string, release func(), err error) {
 	unlock, err := config.TryLockFile(filepath.Join(d.dir, "serving"))
 	if errors.Is(err, config.ErrLocked) {
 		var other serving
@@ -31,11 +31,17 @@ func (d *Door) Serving(address string) (at string, release func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := writeState(d.servingPath(), serving{Address: address}); err != nil {
+	if err := d.ServesAt(""); err != nil {
 		unlock()
 		return "", nil, err
 	}
-	return address, unlock, nil
+	return "", unlock, nil
+}
+
+// ServesAt notes the address under which this process serves the page, for others that make
+// a code for it.
+func (d *Door) ServesAt(address string) error {
+	return writeState(d.servingPath(), serving{Address: address})
 }
 
 // Address is the first address of those that a server answers under which people open.

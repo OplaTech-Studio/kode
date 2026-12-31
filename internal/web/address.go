@@ -72,6 +72,12 @@ func parseOrigin(address string) (origin, error) {
 	return origin{u.Scheme, host}, nil
 }
 
+// CheckURL refuses a web.url that nobody could open, or that would send the sign-in in the clear.
+func CheckURL(address string) error {
+	_, err := parseOrigin(address)
+	return err
+}
+
 // originsOf are the addresses under which a browser reaches listen.
 func originsOf(listen string) []origin {
 	host, port, err := net.SplitHostPort(listen)

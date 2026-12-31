@@ -3,14 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
@@ -174,16 +171,5 @@ func TestTheWebShowsAConversationOfATerminal(t *testing.T) {
 	r.follow(w, id).wait("the rest", func(all []fleet.Entry, now sessionStatus) bool { return answered("add 3")(all, now) && len(all) == 6 })
 	if rows, err := w.List(t.Context()); err != nil || len(rows) != 1 || rows[0].ID != id {
 		t.Errorf("the list has it twice: %+v, %v", rows, err)
-	}
-}
-
-func TestTheWebSettingsAreTheUsersAlone(t *testing.T) {
-	t.Parallel()
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte("web:\n  listen: 10.0.0.2:7717\n  url: https://kode.example.com\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if cfg, err := config.UserWeb(home); err != nil || cfg.Listen != "10.0.0.2:7717" || cfg.URL != "https://kode.example.com" {
-		t.Errorf("web: %+v, %v", cfg, err)
 	}
 }

@@ -51,7 +51,7 @@ func get(t *testing.T, url string) (int, string) {
 func TestKodeWebAsAService(t *testing.T) {
 	t.Parallel()
 	home, listen := t.TempDir(), freePort(t)
-	opts, ok, err := parseWebCommand([]string{"web", "--listen", listen, "--url", "https://kode.example.com"})
+	opts, ok, err := parseWebCommand([]string{"web", "--listen", listen, "--url", "https://localhost:1"})
 	if !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -60,8 +60,8 @@ func TestKodeWebAsAService(t *testing.T) {
 	var out lockedTestBuf
 	done := make(chan error, 1)
 	go func() { done <- runWeb(ctx, opts, strings.NewReader(""), &out, io.Discard) }()
-	waitForOutput(t, &out, "run kode web in a terminal")
-	if got := out.String(); got != "kode is open at https://kode.example.com\nrun kode web in a terminal for a sign-in code\n" {
+	waitForOutput(t, &out, "✗ it does not answer over HTTPS: ")
+	if got := out.String(); !strings.HasPrefix(got, "kode is open at https://localhost:1\nrun kode web in a terminal for a sign-in code\nSend that address to http://"+listen+"\n") {
 		t.Errorf("it says %q", got)
 	}
 	if status, body := get(t, "http://"+listen+"/"); status != 200 || !strings.Contains(body, "<title>kode</title>") {
@@ -81,12 +81,12 @@ func TestKodeWebAsAService(t *testing.T) {
 	if status, _ := get(t, "http://"+listen+"/"); status != 0 {
 		t.Errorf("it still answers: %d", status)
 	}
-	for _, args := range [][]string{{"web", "app"}, {"web", "--port", "1"}} {
+	for _, args := range [][]string{{"web", "app"}, {"web", "--port", "1"}, {"web", "--tailscale", "--url", "https://kode.example.com"}} {
 		if _, ok, err := parseWebCommand(args); !ok || err == nil {
 			t.Errorf("%v: %v, %v", args, ok, err)
 		}
 	}
-	opts.Web.listen = "0.0.0.0:7717"
+	opts.Web.way.listen = "0.0.0.0:7717"
 	if err := runWeb(t.Context(), opts, strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "HTTPS in front") {
 		t.Errorf("open to everybody: %v", err)
 	}

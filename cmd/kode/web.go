@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -9,22 +8,70 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
 // webOptions are the flags of kode web.
 type webOptions struct {
-	given  bool
-	listen string
-	url    string
+	given bool
+	help  bool
+	way   webWay
 }
+
+const webHelp = `kode web: go on with your sessions from the phone, or in any browser.
+
+  kode web                       asks where you will open it from, and shows a code to sign in
+  kode web --tailscale           for your own devices, with HTTPS; runs tailscale serve while it is open
+  kode web --listen <address>    for a private network, such as 192.0.2.7:7717; without HTTPS
+  kode web --url <https://...>   for an address of your own; send it to ` + web.DefaultListen + ` from Caddy,
+                                 nginx or a Cloudflare Tunnel, and pass the Host header on
+
+What you choose is kept in ~/.kode/config.yaml, under web.
+
+To have it run always, let systemd or launchd start it with one of the flags. kode web in a
+terminal then shows a code for it.
+
+  Linux, ~/.config/systemd/user/kode-web.service:
+
+    [Unit]
+    Description=kode web
+    [Service]
+    ExecStart=%h/.local/bin/kode web --tailscale
+    Restart=on-failure
+    RestartSec=10
+    KillMode=process
+    [Install]
+    WantedBy=default.target
+
+    systemctl --user enable --now kode-web
+    loginctl enable-linger            it runs on after you have signed out
+
+  KillMode=process leaves the sessions running when the page is restarted.
+
+  macOS, ~/Library/LaunchAgents/kode-web.plist:
+
+    <?xml version="1.0" encoding="UTF-8"?>
+    <plist version="1.0"><dict>
+      <key>Label</key><string>kode-web</string>
+      <key>ProgramArguments</key><array>
+        <string>/Users/me/.local/bin/kode</string><string>web</string><string>--tailscale</string>
+      </array>
+      <key>RunAtLoad</key><true/>
+      <key>KeepAlive</key><true/>
+      <key>AbandonProcessGroup</key><true/>
+    </dict></plist>
+
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/kode-web.plist
+`
 
 // parseWebCommand reads kode web. ok is false for any other command line.
 func parseWebCommand(args []string) (opts cliOptions, ok bool, err error) {
@@ -34,77 +81,223 @@ func parseWebCommand(args []string) (opts cliOptions, ok bool, err error) {
 	opts.Web.given = true
 	fs := flag.NewFlagSet("kode web", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&opts.Web.listen, "listen", "", "address to listen on")
-	fs.StringVar(&opts.Web.url, "url", "", "address that people open")
-	if err := fs.Parse(args[1:]); err != nil {
+	fs.StringVar(&opts.Web.way.listen, "listen", "", "address to listen on")
+	fs.StringVar(&opts.Web.way.url, "url", "", "address that people open")
+	fs.BoolVar(&opts.Web.way.tailscale, "tailscale", false, "serve it to the devices in the tailnet")
+	switch err := fs.Parse(args[1:]); {
+	case errors.Is(err, flag.ErrHelp):
+		opts.Web.help = true
+		return opts, true, nil
+	case err != nil:
 		return opts, true, flagError(fs, err)
-	}
-	if fs.NArg() > 0 {
-		return opts, true, errors.New("usage: kode web [--listen <address>] [--url <address>]; a prompt that begins with this word needs quotes: kode \"web ...\"")
+	case fs.NArg() > 0:
+		return opts, true, errors.New("usage: kode web [--tailscale | --listen <address> | --url <address>]; a prompt that begins with this word needs quotes: kode \"web ...\"")
+	case opts.Web.way.tailscale && opts.Web.way.url != "":
+		return opts, true, errors.New("--tailscale has an address of its own, so it does not go with --url")
 	}
 	return opts, true, nil
 }
 
+// errAnotherWay ends the page for the user to choose where they open it from.
+var errAnotherWay = errors.New("another address")
+
 // runWeb is kode web: it serves the page until the user ends it, and shows how another device
 // gets in.
 func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.Writer) error {
+	if opts.Web.help {
+		_, err := io.WriteString(stdout, webHelp)
+		return err
+	}
 	home, err := opts.HomeDir, error(nil)
 	if home == "" {
 		if home, err = config.DefaultHomeDir(); err != nil {
 			return err
 		}
 	}
-	cfg, err := config.UserWeb(home)
+	cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(home, "config.yaml")))
 	if err != nil {
 		return err
-	}
-	listen, address := cmp.Or(opts.Web.listen, cfg.Listen, web.DefaultListen), cmp.Or(opts.Web.url, cfg.URL)
-	var urls []string
-	if address != "" {
-		urls = []string{address}
 	}
 	tty := ui.NewOSTerminal(stdin, stdout)
-	w := &webTerminal{door: web.NewDoor(home), out: stdout, tty: tty, styles: ui.NewStyles(!isTerminalWriter(stdout))}
-	sessions, err := newWebSessions(home, w.say)
-	if err != nil {
+	w := &webTerminal{door: web.NewDoor(home), out: stdout, in: stdin, tty: tty, styles: ui.NewStyles(!isTerminalWriter(stdout)), alone: !tty.IsTerminal() || !isTerminalWriter(stdout)}
+	w.ways = newWebWays(ui.NewPrompter(ui.PrompterOptions{In: stdin, Out: stdout, Terminal: tty, Styles: w.styles}), home, cfg)
+	if w.sessions, err = newWebSessions(home, w.say); err != nil {
 		return err
 	}
-	defer sessions.Close()
-	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Sessions: sessions})
-	if err != nil {
-		return err
-	}
-	at, release, err := w.door.Serving(web.Address(listen, urls...))
+	defer w.sessions.Close()
+	at, release, err := w.door.Serving()
 	if errors.Is(err, web.ErrServing) {
-		w.address, w.guest = at, true
-		return w.run(ctx, stdin)
+		return w.asGuest(ctx, at)
 	}
 	if err != nil {
 		return err
 	}
 	defer release()
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
-	if err != nil {
-		return fmt.Errorf("%w; another program may use this port, and --listen takes another one", err)
+	way := opts.Web.way
+	if way == (webWay{}) {
+		way = wayOf(cfg.Web)
 	}
+	if w.alone {
+		return w.open(ctx, way)
+	}
+	return w.openAnyWay(ctx, way)
+}
+
+// openAnyWay serves the page for way, or for the one that the user chooses when that is none
+// or does not work, until they leave.
+func (w *webTerminal) openAnyWay(ctx context.Context, way webWay) error {
+	for ask := way == (webWay{}); ; ask = true {
+		if ask {
+			next, ok, err := w.ways.ask(ctx, way, w.warn)
+			if errors.Is(err, ui.ErrInputInterrupted) {
+				return nil
+			}
+			if err != nil || !ok {
+				return err
+			}
+			way = next
+			if _, err := w.ways.save(way); err != nil {
+				w.warn("not saved: " + err.Error())
+			}
+		}
+		err := w.open(ctx, way)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if !errors.Is(err, errAnotherWay) {
+			w.warn(err.Error())
+		}
+	}
+}
+
+// open serves the page for way until the user leaves, or chooses another one.
+func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
+	listen := cmp.Or(way.listen, web.DefaultListen)
+	var urls []string
+	if way.url != "" {
+		urls = []string{way.url}
+	}
+	if way.tailscale {
+		if w.ways.tailscale == nil {
+			return errors.New("this computer has no Tailscale: get it from tailscale.com/download")
+		}
+		address, err := w.ways.tailscale.Address(ctx)
+		if err != nil {
+			return err
+		}
+		urls = []string{address}
+	}
+	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Client: httpclient.New(), Sessions: w.sessions})
+	if err != nil {
+		return err
+	}
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
+	if err != nil {
+		return fmt.Errorf("%w; another program may use this port, or this computer has another address now", err)
+	}
+	served := make(chan struct{})
 	go func() {
 		defer crash.Recover()
+		defer close(served)
 		end(server.Serve(ctx, l))
 	}()
-	w.address = at
-	return w.run(ctx, stdin)
+	defer func() { end(nil); <-served }()
+	if way.tailscale {
+		stop, err := w.ways.tailscale.Serve(ctx, urls[0], listen, w.sayAll, func(said string) {
+			w.warn("Tailscale does not pass the page on any more. " + said)
+		})
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
+	w.address = web.Address(listen, urls...)
+	if err := w.door.ServesAt(w.address); err != nil {
+		return err
+	}
+	return w.run(ctx, w.about(ctx, way, server, listen))
+}
+
+// about says what the user has to know about the way, under the address.
+func (w *webTerminal) about(ctx context.Context, way webWay, server *web.Server, listen string) []string {
+	switch way.name() {
+	case wayTailscale:
+		return []string{w.styles.Dim("For the devices that are signed in to Tailscale as you are. tailscale serve runs while this is open.")}
+	case wayNetwork:
+		return []string{w.styles.Dim(noHTTPS)}
+	case wayAddress:
+		lines := []string{w.styles.Dim("Send that address to http://" + listen)}
+		secure, err := server.Reach(ctx, way.url)
+		if err == nil {
+			return append(lines, w.reached(secure, err))
+		}
+		go func() {
+			defer crash.Recover()
+			w.untilReached(ctx, func() (bool, error) { return server.Reach(ctx, way.url) }, err)
+		}()
+		return append(lines, w.reached(secure, err))
+	}
+	return nil
+}
+
+// reached says which of the two that an address needs is there.
+func (w *webTerminal) reached(secure bool, err error) string {
+	yes, no := w.styles.Accent("✓")+" ", w.styles.Warn("✗")+" "
+	switch {
+	case !secure:
+		return no + "it does not answer over HTTPS: " + termSafe(err.Error())
+	case err != nil:
+		return yes + "it answers over HTTPS   " + no + "it does not reach this kode: " + termSafe(err.Error())
+	}
+	return yes + "it answers over HTTPS   " + yes + "it reaches this kode"
+}
+
+// reachEvery is how often an address that does not lead here is tried again.
+const reachEvery = 5 * time.Second
+
+// untilReached tries until the address leads here, and says when it does or fails otherwise.
+func (w *webTerminal) untilReached(ctx context.Context, try func() (bool, error), before error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reachEvery):
+		}
+		secure, err := try()
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil || err.Error() != before.Error() {
+			w.print("  " + w.reached(secure, err))
+		}
+		if before = err; err == nil {
+			return
+		}
+	}
+}
+
+// asGuest makes codes for the kode web that serves the page already.
+func (w *webTerminal) asGuest(ctx context.Context, at string) error {
+	if w.address, w.guest = at, true; at == "" {
+		return errors.New("kode web runs already in another terminal, which asks where you will open it from")
+	}
+	return w.run(ctx, []string{w.styles.Dim("Another kode web serves it. This one makes codes for it and shows the devices.")})
 }
 
 // webTerminal is what kode web shows in the terminal, and the keys that it takes there.
 type webTerminal struct {
-	door    *web.Door
-	out     io.Writer
-	tty     *ui.OSTerminal
-	styles  ui.Styles
-	address string
-	guest   bool // another kode web serves the page
+	door     *web.Door
+	sessions *webSessions
+	ways     *webWays
+	out      io.Writer
+	in       io.Reader
+	tty      *ui.OSTerminal
+	styles   ui.Styles
+	alone    bool // nobody sees it or types: it runs as a service
+	address  string
+	guest    bool // another kode web serves the page
 
 	mu sync.Mutex // guards out
 }
@@ -118,10 +311,22 @@ func (w *webTerminal) print(lines ...string) {
 // say is a line about what happens on the page.
 func (w *webTerminal) say(line string) { w.print("  " + w.styles.Dim(line)) }
 
-func (w *webTerminal) run(ctx context.Context, stdin io.Reader) error {
-	if !w.tty.IsTerminal() || !isTerminalWriter(w.out) {
+func (w *webTerminal) warn(line string) { w.print("  " + w.styles.Warn(termSafe(line))) }
+
+// sayAll shows what a program says, line by line.
+func (w *webTerminal) sayAll(text string) {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			w.print("  " + termSafe(line))
+		}
+	}
+}
+
+// run shows the address with the lines of about, and takes keys until the user leaves.
+func (w *webTerminal) run(ctx context.Context, about []string) error {
+	if w.alone {
 		// In the log of a service a code would be read by whoever reads that.
-		w.print("kode is open at "+termSafe(w.address), "run kode web in a terminal for a sign-in code")
+		w.print(append([]string{"kode is open at " + termSafe(w.address), "run kode web in a terminal for a sign-in code"}, about...)...)
 		if w.guest {
 			return web.ErrServing
 		}
@@ -134,20 +339,19 @@ func (w *webTerminal) run(ctx context.Context, stdin io.Reader) error {
 	}
 	defer restore()
 	w.print("", "  kode is open at "+w.styles.Accent(w.address))
-	if w.guest {
-		w.print("  " + w.styles.Dim("Another kode web serves it. This one makes codes for it and shows the devices."))
+	for _, line := range about {
+		w.print("  " + line)
 	}
 	keys := make(chan byte)
 	go func() {
 		defer crash.Recover()
-		in := bufio.NewReader(stdin)
-		for {
-			key, err := in.ReadByte()
-			if err != nil {
+		var key [1]byte
+		for key[0] != otherAddressKey { // what comes after it is for the list of the ways
+			if n, err := w.in.Read(key[:]); err != nil || n == 0 {
 				return // the terminal is gone, and a signal says so too
 			}
 			select {
-			case keys <- key:
+			case keys <- key[0]:
 			case <-ctx.Done():
 				return
 			}
@@ -155,6 +359,8 @@ func (w *webTerminal) run(ctx context.Context, stdin io.Reader) error {
 	}()
 	return w.keys(ctx, keys)
 }
+
+const otherAddressKey = 'a'
 
 func webEnded(ctx context.Context) error {
 	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -183,6 +389,8 @@ func (w *webTerminal) keys(ctx context.Context, keys <-chan byte) error {
 			switch {
 			case key == 'q' || key == 4:
 				return nil
+			case key == otherAddressKey && !w.guest:
+				return errAnotherWay
 			case key == 'n':
 				if ends, err = w.showCode(); err != nil {
 					return err
@@ -222,7 +430,11 @@ func (w *webTerminal) showCode() (<-chan time.Time, error) {
 		}
 		lines = append(lines, "  Devices   "+termSafe(strings.Join(names, "   ")), "")
 	}
-	w.print(append(lines, "  "+w.styles.Dim("n a new code, d devices, q close"), "")...)
+	other := "a another address, "
+	if w.guest {
+		other = ""
+	}
+	w.print(append(lines, "  "+w.styles.Dim("n a new code, d devices, "+other+"q close"), "")...)
 	return time.After(web.CodeLife), nil
 }
 
