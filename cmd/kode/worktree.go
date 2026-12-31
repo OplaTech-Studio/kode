@@ -713,8 +713,8 @@ func (a *app) removeUnused(ctx context.Context, wt taskWorktree) (kept string, e
 		return "", err
 	}
 	if open+ignored+commits > 0 {
-		return fmt.Sprintf("%d uncommitted %s, %d %s on no other branch, %d ignored by git", open, plural(open, "file", "files"),
-			commits, plural(commits, "commit", "commits"), ignored), nil
+		return fmt.Sprintf("%d uncommitted %s, %d %s on no other branch, %d ignored by git", open, textutil.Plural(open, "file", "files"),
+			commits, textutil.Plural(commits, "commit", "commits"), ignored), nil
 	}
 	if err := a.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
 		return "", err

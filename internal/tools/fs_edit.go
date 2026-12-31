@@ -403,7 +403,7 @@ func (s *sharedFSState) commitLockedWrite(
 			parts = append(parts, diagText)
 		}
 		if errCount > 0 {
-			notes = append(notes, fmt.Sprintf("%d lsp %s", errCount, pluralWord(errCount, "error", "errors")))
+			notes = append(notes, fmt.Sprintf("%d lsp %s", errCount, textutil.Plural(errCount, "error", "errors")))
 		}
 	}
 
@@ -440,6 +440,11 @@ func (s *sharedFSState) writeLocked(
 	}
 	defer unlock()
 
+	// The question about it may have been open for minutes: a directory on the way can be a
+	// link into git's own files by now.
+	if refused := s.checkWritable(relPath); refused != nil {
+		return lockedWriteResult{failed: refused}, nil
+	}
 	diskBytes, existingPerm, exists, readErr := s.readForWrite(relPath)
 	if readErr != nil {
 		return lockedWriteResult{failed: readErr}, nil
@@ -653,13 +658,6 @@ func runDiagnosticsNotice(
 		return fmt.Sprintf("diagnostics error: %v", err), 0
 	}
 	return strings.TrimSpace(diag), errCount
-}
-
-func pluralWord(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }
 
 func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool, *CallOutput) {

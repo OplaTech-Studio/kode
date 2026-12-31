@@ -29,6 +29,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -517,7 +518,7 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		OnConnected: func() {
 			line := "memory: connected to " + serverHost(rem.URL)
 			if st, err := a.MemoryGraph.Stats(ctx); err == nil {
-				line += fmt.Sprintf(" · %d %s about this project", st.ActiveFacts, plural(st.ActiveFacts, "fact", "facts"))
+				line += fmt.Sprintf(" · %d %s about this project", st.ActiveFacts, textutil.Plural(st.ActiveFacts, "fact", "facts"))
 				if failed := st.ServerFailure(); failed != "" {
 					line += " · " + failed
 				}

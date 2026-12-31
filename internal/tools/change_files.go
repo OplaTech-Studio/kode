@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -116,7 +117,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 		return CallOutput{Content: op + ": " + err.Error(), IsError: true}, nil
 	}
 
-	lines := []string{fmt.Sprintf("updated %d %s:", len(files), pluralWord(len(files), "file", "files"))}
+	lines := []string{fmt.Sprintf("updated %d %s:", len(files), textutil.Plural(len(files), "file", "files"))}
 	var shown string
 	var interrupted error
 	for _, f := range files {
@@ -146,7 +147,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 	if shown != "" {
 		lines = append(lines, "updated region of the file you named:", shown)
 	}
-	return CallOutput{Content: strings.Join(lines, "\n"), Summary: fmt.Sprintf("%d %s updated", len(files), pluralWord(len(files), "file", "files"))}, nil
+	return CallOutput{Content: strings.Join(lines, "\n"), Summary: fmt.Sprintf("%d %s updated", len(files), textutil.Plural(len(files), "file", "files"))}, nil
 }
 
 // putAll writes every file or, when one cannot be written, puts back those

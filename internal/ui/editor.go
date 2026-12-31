@@ -481,11 +481,7 @@ func (e *Editor) pumpInput(ctx context.Context) {
 			continue
 		}
 		ev = e.resolveImageEvent(ctx, st, ev)
-		e.mu.Lock()
-		if !st.endEditLocked(ev) {
-			_, _, _ = st.handleEventLocked(ev)
-		}
-		e.mu.Unlock()
+		_, _, _ = e.actOn(st, ev, st.endEditLocked)
 	}
 }
 
@@ -683,10 +679,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 			ev = e.resolveImageEvent(ctx, st, ev)
 		}
 
-		e.mu.Lock()
-		done, result, actErr := st.handleEventLocked(ev)
-		e.mu.Unlock()
-		if done {
+		if done, result, actErr := e.actOn(st, ev, nil); done {
 			return result, actErr
 		}
 	}

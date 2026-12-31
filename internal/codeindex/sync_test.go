@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
@@ -298,6 +300,7 @@ type rejectingEmbedder struct {
 	mu          sync.Mutex
 	poisonSends int
 	maxInput    int
+	status      int // of the refusal; 0 has none
 }
 
 func (r *rejectingEmbedder) Embed(_ context.Context, inputs []string) (string, [][]float32, bool, error) {
@@ -308,6 +311,9 @@ func (r *rejectingEmbedder) Embed(_ context.Context, inputs []string) (string, [
 		r.maxInput = max(r.maxInput, len(in))
 		if strings.Contains(in, "POISON") {
 			r.poisonSends++
+			if r.status != 0 {
+				return "emb", nil, true, &httpclient.StatusError{StatusCode: r.status}
+			}
 			return "emb", nil, true, errors.New("400 invalid input")
 		}
 		if len(in) > 9000 {
@@ -359,6 +365,43 @@ func TestBackgroundEmbeddingSkipsRejectedChunksAndCapsInput(t *testing.T) {
 	defer emb.mu.Unlock()
 	if emb.poisonSends != sends {
 		t.Errorf("rejected chunk sent again (%d -> %d), want it marked failed", sends, emb.poisonSends)
+	}
+}
+
+// A chunk that failed because the endpoint was busy is tried again at the next sync, and one
+// that it will not take is not.
+func TestOnlyARefusedChunkIsGivenUp(t *testing.T) {
+	t.Parallel()
+	for status, again := range map[int]bool{http.StatusServiceUnavailable: true, http.StatusTooManyRequests: true, http.StatusRequestEntityTooLarge: false} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			work := filepath.Join(t.TempDir(), "repo")
+			writeTree(t, work, map[string]string{
+				"a.go": "package p\n\nfunc A() {}\n", "b.go": "package p\n\nfunc Poison() string { return \"POISON\" }\n", "c.go": "package p\n\nfunc C() {}\n",
+			})
+			emb := &rejectingEmbedder{status: status}
+			idx, _ := newTestIndexer(t, newTestStore(t), work, codeindex.IndexerOptions{Embedder: emb})
+			sent := func() int {
+				emb.mu.Lock()
+				defer emb.mu.Unlock()
+				return emb.poisonSends
+			}
+			moreThan := func(n int) bool { // within the time that a pass needs
+				for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && sent() <= n; time.Sleep(5 * time.Millisecond) {
+				}
+				return sent() > n
+			}
+			if _, err := idx.Sync(t.Context()); err != nil || !moreThan(1) { // with the others, then alone
+				t.Fatalf("sent %d times, %v", sent(), err)
+			}
+			first := sent()
+			if _, err := idx.Sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if moreThan(first) != again {
+				t.Errorf("sent %d times, then %d", first, sent())
+			}
+		})
 	}
 }
 

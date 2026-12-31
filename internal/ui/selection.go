@@ -353,7 +353,7 @@ func (s *Screen) copy(text string) {
 	}
 	if ok {
 		n := uniseg.GraphemeClusterCount(text)
-		s.showToast("copied " + strconv.Itoa(n) + " " + plural(n, "character", "characters"))
+		s.showToast("copied " + strconv.Itoa(n) + " " + textutil.Plural(n, "character", "characters"))
 		return
 	}
 	s.showToast("copy failed")

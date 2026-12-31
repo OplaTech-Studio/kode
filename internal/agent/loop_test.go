@@ -965,7 +965,9 @@ func TestClearHistoryRefreshesPrebuiltPrefix(t *testing.T) {
 	if got := sess.Prefix().SystemMessage.Content; !strings.Contains(got, "memory-v1") {
 		t.Fatalf("prefix changed mid-session: %q", got)
 	}
-	sess.ClearHistory()
+	if err := sess.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
 	if got := sess.Prefix().SystemMessage.Content; !strings.Contains(got, "memory-v2") {
 		t.Errorf("prefix after /clear = %q, want the refreshed MEMORY.md", got)
 	}

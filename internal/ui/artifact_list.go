@@ -7,6 +7,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // ArtifactRow is one artifact in the /artifacts list.
@@ -198,7 +200,7 @@ func (l *artifactList) entryRows(e listEntry, picked bool, w int) []string {
 		if l.expanded {
 			verb = "collapse"
 		}
-		return []string{lead + st.Dim(fmt.Sprintf("Media · %d %s (enter to %s)", l.mediaCount(), plural(l.mediaCount(), "item", "items"), verb))}
+		return []string{lead + st.Dim(fmt.Sprintf("Media · %d %s (enter to %s)", l.mediaCount(), textutil.Plural(l.mediaCount(), "item", "items"), verb))}
 	}
 	r := l.opts.Rows[e.row]
 	if r.Kind == "media" {

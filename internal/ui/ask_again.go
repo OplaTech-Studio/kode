@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // WaitHelp is what the user can do while the provider does not answer.
@@ -81,7 +83,7 @@ func roughly(d time.Duration) string {
 		return fmt.Sprintf("about %d minutes", int((d+30*time.Second)/time.Minute))
 	}
 	hours := int((d + 30*time.Minute) / time.Hour)
-	return fmt.Sprintf("about %d %s", hours, plural(hours, "hour", "hours"))
+	return fmt.Sprintf("about %d %s", hours, textutil.Plural(hours, "hour", "hours"))
 }
 
 // wrapParts breaks a line of parts with " · " between them where a part ends, and one

@@ -19,6 +19,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -316,7 +317,7 @@ func waitingComments(n int) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d %s for kode with your next message", n, plural(n, "comment", "comments"))
+	return fmt.Sprintf("%d %s for kode with your next message", n, textutil.Plural(n, "comment", "comments"))
 }
 
 // apply records a decision made in /artifacts, outside plan_submit: the
@@ -391,20 +392,13 @@ func (u *artifactUI) detail(m artifact.Meta) string {
 			parts = append(parts, strings.ReplaceAll(string(m.Status), "_", " "))
 		}
 		if open, err := u.store.Open(m.ID); err == nil && len(open) > 0 {
-			parts = append(parts, fmt.Sprintf("%d new %s", len(open), plural(len(open), "comment", "comments")))
+			parts = append(parts, fmt.Sprintf("%d new %s", len(open), textutil.Plural(len(open), "comment", "comments")))
 		}
 	}
 	if m.From != "" {
 		parts = append(parts, "on "+m.From)
 	}
 	return strings.Join(append(parts, ago(m.UpdatedAt, u.now())), " · ")
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }
 
 // ago says how long ago t was, briefly.

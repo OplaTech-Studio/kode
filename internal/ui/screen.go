@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -1072,7 +1073,7 @@ func (s *Screen) mouse(m mouseEvent) {
 func pillLabel(newBlocks int) string {
 	what := "Jump to bottom"
 	if newBlocks > 0 {
-		what = strconv.Itoa(newBlocks) + " new " + plural(newBlocks, "message", "messages")
+		what = strconv.Itoa(newBlocks) + " new " + textutil.Plural(newBlocks, "message", "messages")
 	}
 	return what + hintSep + "ctrl+end ↓"
 }

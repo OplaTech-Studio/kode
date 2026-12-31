@@ -150,8 +150,5 @@ func RemoteKeyEnvUser(cfg Config, env string) string {
 			return "provider " + name
 		}
 	}
-	if cfg.Web.Search.APIKeyEnv != "" && cfg.Web.Search.APIKeyEnv == env {
-		return "web.search"
-	}
-	return ""
+	return otherKeyEnvUser(cfg, env)
 }

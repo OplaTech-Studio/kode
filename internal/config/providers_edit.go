@@ -83,7 +83,8 @@ func ProviderUsers(models ModelsConfig, name string) (roles, choices []string) {
 }
 
 // KeyEnvUser names who else reads the API key variable env: a provider
-// other than except, or the remote server; "" when nobody does.
+// other than except, the remote server, the web search or an MCP server; "" when
+// nobody does.
 func KeyEnvUser(cfg Config, env, except string) string {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
 		if name != except && cfg.Providers[name].APIKeyEnv == env {
@@ -93,8 +94,19 @@ func KeyEnvUser(cfg Config, env, except string) string {
 	if cfg.Remote.APIKeyEnv == env {
 		return "remote"
 	}
+	return otherKeyEnvUser(cfg, env)
+}
+
+// otherKeyEnvUser names what reads the variable env and is neither a provider nor the
+// remote server.
+func otherKeyEnvUser(cfg Config, env string) string {
 	if cfg.Web.Search.APIKeyEnv != "" && cfg.Web.Search.APIKeyEnv == env {
 		return "web.search"
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.MCP.Servers)) {
+		if srv := cfg.MCP.Servers[name]; env != "" && (srv.APIKeyEnv == env || slices.Contains(srv.EnvKeys, env)) {
+			return "MCP server " + name
+		}
 	}
 	return ""
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/mcp"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -300,7 +301,7 @@ func mcpNote(st mcp.ServerStatus) string {
 	case st.Trust != mcp.TrustTrusted:
 		state = "changed since you trusted it"
 	case st.State == mcp.ConnConnected:
-		state = fmt.Sprintf("connected · %d %s", len(st.Tools), pluralWord(len(st.Tools), "tool", "tools"))
+		state = fmt.Sprintf("connected · %d %s", len(st.Tools), textutil.Plural(len(st.Tools), "tool", "tools"))
 	case st.State == mcp.ConnError && st.Error != "":
 		state = "not connected: " + st.Error
 	case st.State == mcp.ConnError || st.State == mcp.ConnDisconnected:
@@ -331,7 +332,7 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 	actions = append(actions, actionItem{
 		kind:  actTools,
 		label: "Show tools and status",
-		note:  fmt.Sprintf("%d %s", len(st.Tools), pluralWord(len(st.Tools), "tool", "tools")),
+		note:  fmt.Sprintf("%d %s", len(st.Tools), textutil.Plural(len(st.Tools), "tool", "tools")),
 	})
 	if st.Trust != mcp.TrustTrusted {
 		label := "Trust server"

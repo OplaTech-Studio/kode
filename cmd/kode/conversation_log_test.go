@@ -117,7 +117,9 @@ func TestAResumedSessionKeepsTheFirstRequestAndTheTaskList(t *testing.T) {
 	r, u, _ := compactedTwice(t)
 	id := r.active.currentID()
 	r.active.reset()
-	r.session.ClearHistory()
+	if err := r.session.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
 	r.app.Todos.Clear()
 	if _, err := r.Resume(t.Context(), id); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -62,7 +63,7 @@ func (a *app) gitForTeam(ctx context.Context) (note string, err error) {
 			return "", errStaysPlain
 		}
 		ok, err := a.confirmHere(ctx, "A team needs git", question, []string{
-			fmt.Sprintf("%s of its %d %s", does, files, plural(files, "file", "files")),
+			fmt.Sprintf("%s of its %d %s", does, files, textutil.Plural(files, "file", "files")),
 		}, "Each member works in a copy of its own, and the result comes back here. Nothing leaves this machine.")
 		if err != nil {
 			return "", err

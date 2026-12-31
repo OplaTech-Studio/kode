@@ -38,3 +38,34 @@ func TestALinkToAPipeGetsNoRule(t *testing.T) {
 		t.Errorf("rules for the files %q and the directories %q", files, dirs)
 	}
 }
+
+// A grant holds for the place that a link leads to: one into a closed directory, or to a
+// directory around it, opens nothing, and one that leads back to the home ends.
+func TestALinkOpensNoClosedPlace(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, open := filepath.Join(home, ".ssh"), filepath.Join(home, "open")
+	for _, dir := range []string{keys, open} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(keys, "id"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"key": filepath.Join(keys, "id"), "keys": keys, "root": "/", "back": home, "fine": open} {
+		if err := os.Symlink(target, filepath.Join(home, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var dirs, files []string
+	if err := collectAllowedReadPaths(home, []string{keys}, &dirs, &files); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dirs, []string{open, open}) || len(files) != 0 {
+		t.Errorf("rules for the directories %q and the files %q", dirs, files)
+	}
+}

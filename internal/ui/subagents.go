@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -60,7 +62,7 @@ func (a *Activity) blockRowsLocked(cols, zoneRows int, now time.Time) []string {
 		out = append(out, a.blockLocked(run, k, cols, now)...)
 	}
 	if n := len(a.live) - len(shown); n > 0 {
-		out = append(out, a.r.styles.Dim(ellipsize(fmt.Sprintf("+%d more %s running", n, plural(n, "sub-agent", "sub-agents")), cols-1)))
+		out = append(out, a.r.styles.Dim(ellipsize(fmt.Sprintf("+%d more %s running", n, textutil.Plural(n, "sub-agent", "sub-agents")), cols-1)))
 	}
 	return out
 }

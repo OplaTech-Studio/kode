@@ -22,6 +22,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
@@ -135,7 +136,45 @@ func TestMain(m *testing.M) {
 		_, _ = os.Stderr.WriteString("the test binary is not kode without " + execMainEnv + "\n")
 		os.Exit(3)
 	}
+	if err := leaveKodesHome(); err != nil {
+		_, _ = os.Stderr.WriteString("cannot prepare a home for the tests: " + err.Error() + "\n")
+		os.Exit(3)
+	}
 	os.Exit(m.Run())
+}
+
+// leaveKodesHome gives the tests a home of their own when their temporary directory lies
+// below ~/.kode, as it does in kode's sandbox: all that they make would else be in the one
+// place that kode keeps commands and files out of.
+func leaveKodesHome() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	tmp, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return err
+	}
+	info, missing := os.Stat(filepath.Join(home, ".kode"))
+	below := false
+	if missing == nil {
+		_, below = pathguard.BelowByIdentity(info, filepath.Join(tmp, "x"))
+	}
+	if !below {
+		return nil
+	}
+	own := filepath.Join(tmp, "home-of-the-tests")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return err
+	}
+	for name, dir := range map[string]string{"GOPATH": filepath.Join(home, "go"), "HOME": own} {
+		if name == "HOME" || os.Getenv(name) == "" {
+			if err := os.Setenv(name, dir); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // archViolation records one static architecture or style gate breach.

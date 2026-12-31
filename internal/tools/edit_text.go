@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // textEdit is one replacement of edit_file.
@@ -127,7 +129,7 @@ func replaceText(content string, e textEdit) (edited, note string, err error) {
 		return "", "", fmt.Errorf("the file would grow over the %d MiB that kode reads", maxReadableFileBytes>>20)
 	}
 	if e.ReplaceAll {
-		note = strings.TrimPrefix(note+"; "+fmt.Sprintf("replaced %d %s", count, pluralWord(count, "occurrence", "occurrences")), "; ")
+		note = strings.TrimPrefix(note+"; "+fmt.Sprintf("replaced %d %s", count, textutil.Plural(count, "occurrence", "occurrences")), "; ")
 	}
 	return replaceMatches(content, view, e), note, nil
 }

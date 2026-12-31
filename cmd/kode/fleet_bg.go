@@ -13,6 +13,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -116,8 +117,8 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		return "", nil
 	}
 	if stays := r.app.staysHere(); len(stays) > 0 {
-		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop "+plural(len(stays), "it", "them")+" and move the session?", stays,
-			plural(len(stays), "It cannot", "They cannot")+" move along.")
+		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop "+textutil.Plural(len(stays), "it", "them")+" and move the session?", stays,
+			textutil.Plural(len(stays), "It cannot", "They cannot")+" move along.")
 		if err != nil || !ok {
 			return "not moved", err
 		}
@@ -284,5 +285,5 @@ func (a *app) waitingDetail() string {
 	if n == 0 {
 		return ""
 	}
-	return strings.TrimSpace(fmt.Sprintf("← %d %s", n, plural(int(n), "agent waits", "agents wait")))
+	return strings.TrimSpace(fmt.Sprintf("← %d %s", n, textutil.Plural(int(n), "agent waits", "agents wait")))
 }

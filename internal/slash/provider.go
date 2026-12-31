@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -74,7 +75,7 @@ func (r *Router) providerUsage(name string) string {
 	}
 	usage := strings.Join(roles, ", ")
 	if n := len(choices); n > 0 {
-		usage = joinUsage(usage, strconv.Itoa(n)+" "+pluralWord(n, "choice", "choices"))
+		usage = joinUsage(usage, strconv.Itoa(n)+" "+textutil.Plural(n, "choice", "choices"))
 	}
 	return usage
 }

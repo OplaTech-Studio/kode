@@ -272,9 +272,9 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	if len(tasks) > 0 && g.turns < g.most {
 		g.now = "the model looks at what its sub-agents did"
-		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), plural(len(tasks), "sub-agent", "sub-agents"))
+		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), textutil.Plural(len(tasks), "sub-agent", "sub-agents"))
 		g.turnOver(g.turns)
-		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), plural(len(tasks), "sub-agent is", "sub-agents are")))
+		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), textutil.Plural(len(tasks), "sub-agent is", "sub-agents are")))
 		return
 	}
 	why, next := g.look(ctx, outcome)
@@ -522,7 +522,7 @@ func (g *goalLoop) end(how string) string {
 	g.app.loopStatus.Store(nil)
 	g.app.goalWaits.Store(false)
 	g.pin(nil)
-	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, plural(turns, "turn", "turns"), totals, later)
+	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, textutil.Plural(turns, "turn", "turns"), totals, later)
 }
 
 // newGoalLoop is /goal for r.

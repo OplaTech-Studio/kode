@@ -303,7 +303,9 @@ func (c *replSessionController) ClearHistory(ctx context.Context) (left string) 
 		}
 	}
 	if c.session != nil {
-		c.session.ClearHistory()
+		if err := c.session.ClearHistory(); err != nil && c.warn != nil {
+			c.warn("the conversation is cleared, but " + err.Error())
+		}
 	}
 	if c.todos != nil {
 		c.todos.Clear()

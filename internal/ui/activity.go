@@ -12,6 +12,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // ToolCall identifies one tool call for Activity. Index is the call's position
@@ -967,7 +968,7 @@ func (a *Activity) progressLocked(now time.Time) (parts []string) {
 		parts = append(parts, fmt.Sprintf("step %d", a.step))
 	}
 	if a.toolsDone > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s done", a.toolsDone, plural(a.toolsDone, "tool", "tools")))
+		parts = append(parts, fmt.Sprintf("%d %s done", a.toolsDone, textutil.Plural(a.toolsDone, "tool", "tools")))
 	}
 	return parts
 }
@@ -1001,11 +1002,4 @@ func formatElapsed(d time.Duration) string {
 		return fmt.Sprintf("%ds", secs)
 	}
 	return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

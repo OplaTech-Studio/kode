@@ -1073,7 +1073,7 @@ func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) 
 		notes = askingBecause("this folder kept its memory under " + prev + "; a renamed repository should keep it, another project should not")
 	}
 	if n := req.PendingForPreviousKey; n > 0 && strings.TrimSpace(req.PreviousKey) != "" {
-		notes = append(notes, fmt.Sprintf("%d memory %s still %s for %s", n, plural(n, "write", "writes"), plural(n, "waits", "wait"), req.PreviousKey))
+		notes = append(notes, fmt.Sprintf("%d memory %s still %s for %s", n, textutil.Plural(n, "write", "writes"), textutil.Plural(n, "waits", "wait"), req.PreviousKey))
 	}
 	d := &approvalDialog{
 		title:    "Memory Zone · " + req.WorktreeRoot,
@@ -1083,7 +1083,7 @@ func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) 
 	}
 	if req.PreviousKey != "" && req.ServerFacts > 0 {
 		d.options = []dialogOption{
-			{label: fmt.Sprintf("Yes, it has a new name: take its %d %s along", req.ServerFacts, plural(req.ServerFacts, "fact", "facts")), choice: ChoicePersist},
+			{label: fmt.Sprintf("Yes, it has a new name: take its %d %s along", req.ServerFacts, textutil.Plural(req.ServerFacts, "fact", "facts")), choice: ChoicePersist},
 			{label: "Yes, it is another project: only what the server has for it", choice: ChoiceYes},
 			{label: "No", choice: ChoiceNo},
 		}
@@ -1128,7 +1128,7 @@ func (p *Prompter) ApproveDropRemotePending(ctx context.Context, req RemoteRepoP
 	n := req.PendingForPreviousKey
 	return p.trust(ctx, &approvalDialog{
 		title:    "Queued memory writes",
-		question: fmt.Sprintf("Drop the %d queued %s for %s?", n, plural(n, "write", "writes"), req.PreviousKey),
+		question: fmt.Sprintf("Drop the %d queued %s for %s?", n, textutil.Plural(n, "write", "writes"), req.PreviousKey),
 		options:  []dialogOption{{label: "Drop them", choice: ChoiceYes}, {label: "Keep them", choice: ChoiceNo}},
 	})
 }

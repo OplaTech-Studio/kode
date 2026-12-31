@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -140,8 +141,8 @@ func (wt workedWorktree) detail(now time.Time) string {
 	if wt.broken != nil {
 		return "cannot be read: " + ui.TermSafe(wt.broken.Error())
 	}
-	s := fmt.Sprintf("%d %s · %d uncommitted %s", wt.commits, plural(wt.commits, "commit", "commits"),
-		wt.open, plural(wt.open, "file", "files"))
+	s := fmt.Sprintf("%d %s · %d uncommitted %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits"),
+		wt.open, textutil.Plural(wt.open, "file", "files"))
 	if wt.aside > 0 {
 		s += fmt.Sprintf(" · %d on its branch only", wt.aside)
 	}
@@ -312,7 +313,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	}
 	if wt.commits > 0 && wt.open == 0 && wt.aside == 0 {
 		actions = append(actions, action{
-			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the checkout's branch"},
+			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the checkout's branch"},
 			func() (string, error) { return wt.hold(func() (string, error) { return u.cherryPick(ctx, wt) }) },
 		})
 	}
@@ -414,7 +415,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to the checkout, uncommitted.", wt.name))
 	left := ""
 	if wt.ignored > 0 {
-		left = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
+		left = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
 	}
 	return fmt.Sprintf("✓ applied %s · /worktrees remove %s when you are done with it%s", changes.summary(), ui.TermSafe(wt.name), left), nil
 }
@@ -432,7 +433,7 @@ func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string,
 	if wt.open > 0 {
 		return "", fmt.Errorf("%s has uncommitted changes, which commits would leave behind; apply takes everything", ui.TermSafe(wt.name))
 	}
-	question := fmt.Sprintf("Take the %d %s of %s onto the checkout's branch?", wt.commits, plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name))
+	question := fmt.Sprintf("Take the %d %s of %s onto the checkout's branch?", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name))
 	return u.confirmed(ctx, question, wt, func() (string, error) { return u.cherryPick(ctx, wt) })
 }
 
@@ -445,7 +446,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 		return "", err
 	}
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of the checkout.", wt.name))
-	return fmt.Sprintf("✓ took %d %s · /worktrees remove %s when you are done with it", wt.commits, plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name)), nil
+	return fmt.Sprintf("✓ took %d %s · /worktrees remove %s when you are done with it", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name)), nil
 }
 
 func (u *changesUI) removeWorktree(ctx context.Context, wt workedWorktree) (string, error) {

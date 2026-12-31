@@ -238,7 +238,7 @@ func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	)
 	return CallOutput{
 		Content: out.String(),
-		Summary: fmt.Sprintf("%d %s", len(items), pluralWord(len(items), "result", "results")),
+		Summary: fmt.Sprintf("%d %s", len(items), textutil.Plural(len(items), "result", "results")),
 	}, nil
 }
 

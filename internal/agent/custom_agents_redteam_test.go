@@ -651,7 +651,9 @@ func TestRedTeamFrozenPrefixDeterminismAndMidSessionInvariance(t *testing.T) {
 
 	// Only after /clear (ReloadCustomAgents + ClearHistory) does omega enter the new session prefix.
 	exec1.ReloadCustomAgents()
-	sess1.ClearHistory()
+	if err := sess1.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
 	if sess1.Prefix().ToolSpecsSHA256 == snap1.ToolSpecsSHA256 {
 		t.Fatalf("expected /clear to refresh frozen prefix with newly created omega agent")
 	}

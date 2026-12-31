@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -280,5 +281,28 @@ func TestTakeContextBlockDeliversEachCommentOnce(t *testing.T) {
 	_ = s.UpdateComment(m.ID, all[0].ID, &body, nil)
 	if again, _, _ := s.TakeContextBlock(context.Background()); !strings.Contains(again, "with numbers") {
 		t.Fatalf("edited comment not sent again: %q", again)
+	}
+}
+
+// Two kode processes in one project have a store each, and neither loses what the other adds.
+func TestTwoStoresOfOneProjectKeepAllComments(t *testing.T) {
+	t.Parallel()
+	first := newTestStore(t, "a")
+	m := mustWrite(t, first, KindDoc, "notes.md", "one\n")
+	second := NewStore(first.Dir())
+	const each = 20
+	var wg sync.WaitGroup
+	for _, s := range []*Store{first, second} {
+		wg.Go(func() {
+			for range each {
+				if _, err := s.Comment(m.ID, Comment{LineStart: 1, LineEnd: 1, Body: "x"}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if all, err := first.Comments(m.ID); err != nil || len(all) != 2*each {
+		t.Errorf("%d comments are left of %d, %v", len(all), 2*each, err)
 	}
 }

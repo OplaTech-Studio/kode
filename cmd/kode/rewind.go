@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -186,6 +187,10 @@ func (u *rewindUI) applyRewind(
 	if includeCode && u.app != nil && u.app.Tools != nil {
 		var err error
 		outcome, err = u.app.Tools.ExecuteRestore(ctx, plan, includeConv)
+		if done := len(outcome.Restored) + len(outcome.Deleted); err != nil && done > 0 {
+			return "", fmt.Errorf("stopped before the end: %d %s as before turn %d already (%s), the others are not: %w", done, textutil.Plural(done, "file is", "files are"),
+				selected.turn, oneLine(strings.Join(slices.Concat(outcome.Restored, outcome.Deleted), ", ")), err)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -407,7 +412,7 @@ func formatPlainRewindTurns(turns []rewindTurnEntry) string {
 		} else {
 			preview = string(runes)
 		}
-		fmt.Fprintf(&b, "\n  #%d  (%d %s)  %s", t.turn, t.changedFiles, plural(t.changedFiles, "file", "files"), preview)
+		fmt.Fprintf(&b, "\n  #%d  (%d %s)  %s", t.turn, t.changedFiles, textutil.Plural(t.changedFiles, "file", "files"), preview)
 	}
 	return b.String()
 }
@@ -428,10 +433,10 @@ func formatUnrestorableReport(turn int, files []tools.RestoreFilePlan) string {
 func formatRewindResult(turn int, outcome tools.RestoreOutcome, convRewound bool) string {
 	var parts []string
 	if n := len(outcome.Restored); n > 0 {
-		parts = append(parts, fmt.Sprintf("restored %d %s", n, plural(n, "file", "files")))
+		parts = append(parts, fmt.Sprintf("restored %d %s", n, textutil.Plural(n, "file", "files")))
 	}
 	if n := len(outcome.Deleted); n > 0 {
-		parts = append(parts, fmt.Sprintf("deleted %d %s", n, plural(n, "file", "files")))
+		parts = append(parts, fmt.Sprintf("deleted %d %s", n, textutil.Plural(n, "file", "files")))
 	}
 	if convRewound {
 		parts = append(parts, "rewound conversation")

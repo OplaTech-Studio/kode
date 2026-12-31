@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // RewindMode selects what /rewind restores.
@@ -82,7 +84,7 @@ func (p *Prompter) PickRewindMode(ctx context.Context, turn RewindTurnSummary, t
 
 	scopeParts := []string{}
 	if turnsRemoved > 0 {
-		scopeParts = append(scopeParts, fmt.Sprintf("%d %s", turnsRemoved, plural(turnsRemoved, "turn", "turns")))
+		scopeParts = append(scopeParts, fmt.Sprintf("%d %s", turnsRemoved, textutil.Plural(turnsRemoved, "turn", "turns")))
 	}
 	scopeParts = append(scopeParts, formatRewindFileCount(totalChangedFiles))
 
@@ -138,7 +140,7 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 	notes := []string{rewindShellNote}
 	if skipped > 0 {
 		notes = append(notes, fmt.Sprintf("%d %s cannot be restored and will be left untouched on disk.",
-			skipped, plural(skipped, "file", "files")))
+			skipped, textutil.Plural(skipped, "file", "files")))
 	}
 
 	yesLabel := "Yes, rewind"
@@ -147,14 +149,14 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 	case RewindBoth:
 		switch {
 		case restorable > 0 && skipped > 0:
-			yesLabel = fmt.Sprintf("Yes, rewind conversation and %d restorable %s", restorable, plural(restorable, "file", "files"))
+			yesLabel = fmt.Sprintf("Yes, rewind conversation and %d restorable %s", restorable, textutil.Plural(restorable, "file", "files"))
 		case restorable > 0:
-			yesLabel = fmt.Sprintf("Yes, rewind conversation and %d %s", restorable, plural(restorable, "file", "files"))
+			yesLabel = fmt.Sprintf("Yes, rewind conversation and %d %s", restorable, textutil.Plural(restorable, "file", "files"))
 		default:
 			yesLabel = "Yes, rewind conversation (no restorable files)"
 		}
 	case RewindCodeOnly:
-		yesLabel = fmt.Sprintf("Yes, restore %d %s", restorable, plural(restorable, "file", "files"))
+		yesLabel = fmt.Sprintf("Yes, restore %d %s", restorable, textutil.Plural(restorable, "file", "files"))
 		question = "Restore workspace files to before this turn?"
 	case RewindConversationOnly:
 		yesLabel = "Yes, rewind conversation"
@@ -186,7 +188,7 @@ func (p *Prompter) rewindConfirmRows(req RewindConfirmPrompt, width int) []strin
 	if req.Mode == RewindBoth || req.Mode == RewindConversationOnly {
 		if req.TurnsRemoved > 0 {
 			out = append(out, proseRows(width, fmt.Sprintf("conversation: remove %d %s",
-				req.TurnsRemoved, plural(req.TurnsRemoved, "turn", "turns")))...)
+				req.TurnsRemoved, textutil.Plural(req.TurnsRemoved, "turn", "turns")))...)
 		} else {
 			out = append(out, proseRows(width, "conversation: compacted earlier turns (history unchanged)")...)
 		}
@@ -259,7 +261,7 @@ func (p *Prompter) formatRewindFileRow(f RewindFileSummary, width int) []string 
 }
 
 func formatRewindFileCount(n int) string {
-	return fmt.Sprintf("%d %s", n, plural(n, "file", "files"))
+	return fmt.Sprintf("%d %s", n, textutil.Plural(n, "file", "files"))
 }
 
 func truncateRewindPreview(s string, maxRunes int) string {

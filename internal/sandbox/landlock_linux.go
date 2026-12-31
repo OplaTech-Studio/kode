@@ -254,15 +254,21 @@ func collectAllowedReadPaths(dir string, canonDenies []string, roDirs, roFiles *
 			// then refuses all of them, and it does not restrict pipes anyway.
 			continue
 		}
-		if slices.Contains(canonDenies, resolved) {
+		// A grant holds for the place that it leads to, so a link into a closed directory would
+		// open it, and one to a directory around it, such as the root, would never end.
+		if underAny(resolved, canonDenies) {
 			continue
 		}
+		isLink := ent.Type()&os.ModeSymlink != 0
 		containsDenied := false
 		for _, d := range canonDenies {
 			if strings.HasPrefix(d, resolved+string(filepath.Separator)) {
 				containsDenied = true
 				break
 			}
+		}
+		if containsDenied && isLink {
+			continue // what is open there is granted where it lies
 		}
 		if containsDenied {
 			if err := collectAllowedReadPaths(resolved, canonDenies, roDirs, roFiles); err != nil {

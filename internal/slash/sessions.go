@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -90,7 +91,7 @@ func (r *Router) deleteSession(ctx context.Context, sel string) (string, error) 
 	}
 	title := ui.TermSafe(ui.TypedText(chosen.Title))
 	yes, err := r.opts.Picker.Confirm(ctx, fmt.Sprintf("Delete %q (%d %s) for good?",
-		title, chosen.MessageCount, pluralWord(chosen.MessageCount, "message", "messages")))
+		title, chosen.MessageCount, textutil.Plural(chosen.MessageCount, "message", "messages")))
 	if errors.Is(err, ui.ErrInputInterrupted) || err == nil && !yes {
 		return pickCancelled, nil
 	}
@@ -193,7 +194,7 @@ func sessionItems(list []memory.SessionMatch) []ui.PickItem {
 			label = ui.ClipOneLine(label, pickTitleRunes)
 		}
 		items[i] = ui.PickItem{
-			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, pluralWord(s.MessageCount, "msg", "msgs")),
+			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, textutil.Plural(s.MessageCount, "msg", "msgs")),
 			Label:  label,
 			Note:   strings.TrimPrefix(s.Excerpt+fromMachine(s.SessionSummary), " · "),
 		}

@@ -60,7 +60,11 @@ func TestWhyAServerDidNotComeUp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env := newRedTeamEnv(t, "default")
-			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: tc.command, Timeout: config.Duration(50 * time.Millisecond)}}
+			timeout := 50 * time.Millisecond
+			if !strings.Contains(tc.want, "within "+timeout.String()) {
+				timeout = 10 * time.Second // on a busy machine it would be over first
+			}
+			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: tc.command, Timeout: config.Duration(timeout)}}
 			mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: tc.start})
 			if err := mgr.DiscoverStartup(t.Context()); err != nil {
 				t.Fatal(err)

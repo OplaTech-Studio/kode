@@ -49,25 +49,13 @@ func pickStartupMascot(m fileMascot, styles ui.Styles) ui.BannerInfo {
 	return ui.BannerInfo{Mascot: ui.DefaultMascot}
 }
 
-// Save writes art atomically with mode 0600 (os.CreateTemp's default).
+// Save writes art atomically with mode 0600.
 func (m fileMascot) Save(art string) error {
 	dir := filepath.Dir(m.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".mascot-*")
-	if err != nil {
-		return fmt.Errorf("save mascot: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.WriteString(art + "\n"); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("save mascot: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("save mascot: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), m.path); err != nil {
+	if err := config.AtomicWriteFile(m.path, []byte(art+"\n"), 0o600); err != nil {
 		return fmt.Errorf("save mascot: %w", err)
 	}
 	return nil

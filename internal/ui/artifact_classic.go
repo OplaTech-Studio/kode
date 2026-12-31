@@ -7,6 +7,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Dialog answers of the classic artifact dialog beyond yes and no. Each
@@ -95,7 +97,7 @@ func classicArtifactOptions(info ArtifactInfo, modes []PlanModeChoice, review bo
 		last = dialogOption{label: "No, keep planning (tell kode why)", choice: ChoiceNo, feedback: true}
 	}
 	opts = append(opts, dialogOption{label: "Add a comment (by line number)", choice: choiceComment})
-	comments := fmt.Sprintf("%d %s", open, plural(open, "comment", "comments"))
+	comments := fmt.Sprintf("%d %s", open, textutil.Plural(open, "comment", "comments"))
 	switch {
 	case info.waits(review):
 		opts = append(opts, dialogOption{label: "Request changes (" + comments + ")", choice: choiceChanges})

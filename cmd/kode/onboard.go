@@ -211,7 +211,7 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 			notes = append(notes, fmt.Sprintf("KODE_REMOTE_MODE (environment or %s/.env) overrides the saved remote.mode; this session uses %s", home, cfg.Remote.Mode))
 		}
 		if in.Remote.Mode == "sync" && !config.SameBaseURL(cfg.Remote.URL, in.Remote.URL) {
-			notes = append(notes, fmt.Sprintf("KODE_REMOTE_URL (environment or %s/.env) overrides the saved remote.url; this session uses %s", home, cfg.Remote.URL))
+			notes = append(notes, fmt.Sprintf("KODE_REMOTE_URL (environment or %s/.env) overrides the saved remote.url; this session uses %s", home, httpclient.RedactURL(cfg.Remote.URL)))
 		}
 		if in.Remote.Mode == "sync" && in.Remote.SetKey && !in.Remote.APIKey.IsEmpty() && cfg.Remote.APIKey.Value() != in.Remote.APIKey.Value() {
 			envName := in.Remote.APIKeyEnv

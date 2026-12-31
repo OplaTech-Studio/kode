@@ -228,25 +228,10 @@ func normalizeAndValidatePinned(content string) (string, int, error) {
 }
 
 func writePinnedAtomic(path, content string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create project state dir: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".memory-*")
-	if err != nil {
-		return fmt.Errorf("create temp MEMORY.md: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if _, err := tmp.WriteString(content + "\n"); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write MEMORY.md: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close MEMORY.md: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := config.AtomicWriteFile(path, []byte(content+"\n"), 0o600); err != nil {
 		return fmt.Errorf("save MEMORY.md: %w", err)
 	}
 	return nil

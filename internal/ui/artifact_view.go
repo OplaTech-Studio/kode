@@ -1002,7 +1002,7 @@ func (v *artifactView) actionBar(w int) string {
 	}
 	comment := key("c", "comment")
 	n := unseen(v.comments)
-	comments := fmt.Sprintf("%d %s", n, plural(n, "comment", "comments"))
+	comments := fmt.Sprintf("%d %s", n, textutil.Plural(n, "comment", "comments"))
 	switch {
 	case v.info.waits(v.review) && n > 0:
 		parts = append(parts, key("s", "request changes ("+comments+")"), comment)
@@ -1103,7 +1103,7 @@ func (v *artifactView) appendInputRows(rows []string, w int) []string {
 func (v *artifactView) renderThread(rule string, w int) []string {
 	st := v.st
 	th := v.thread(v.cursor)
-	rows := []string{rule, " " + st.Bold(fmt.Sprintf("Thread · %d %s", len(th), plural(len(th), "comment", "comments")))}
+	rows := []string{rule, " " + st.Bold(fmt.Sprintf("Thread · %d %s", len(th), textutil.Plural(len(th), "comment", "comments")))}
 	for i, c := range th {
 		rows = append(rows, pickedRow(i == v.pick, ellipsize(commentRow(c), w-4), st))
 	}

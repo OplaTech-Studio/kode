@@ -18,6 +18,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -227,7 +228,7 @@ func usageText(row fleet.Session, short bool) string {
 		return cmp.Or(cost, ui.FormatTokens(u.InputTokens+u.OutputTokens))
 	}
 	parts := []string{
-		fmt.Sprintf("%d %s", u.Steps, plural(u.Steps, "request", "requests")),
+		fmt.Sprintf("%d %s", u.Steps, textutil.Plural(u.Steps, "request", "requests")),
 		fmt.Sprintf("%s in (%s cached)", ui.FormatTokens(u.InputTokens), ui.FormatTokens(u.CachedInputTokens)),
 		ui.FormatTokens(u.OutputTokens) + " out",
 	}

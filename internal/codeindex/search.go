@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
@@ -488,8 +491,9 @@ func (idx *Indexer) kickEmbeddings(ctx context.Context) {
 }
 
 // embedPending embeds every pending chunk of this worktree in batches. When a
-// batch fails its chunks are retried one by one; a chunk that still fails while
-// others succeed is marked failed for the model. When nothing succeeds (or the
+// batch fails its chunks are retried one by one; a chunk that the endpoint refuses
+// while others succeed is marked failed for the model, and one that fails for a
+// passing reason is left for the next sync. When nothing succeeds (or the
 // first three retries fail) the endpoint is treated as down and the pass stops
 // without marking anything.
 // ponytail: a lone rejected chunk is retried on every sync; mark by HTTP status
@@ -521,6 +525,12 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 			if err := idx.store.MarkEmbeddingFailed(ctx, model, failed); err != nil {
 				return "save embeddings: " + err.Error()
 			}
+			if len(items)+len(failed) < len(pending) { // the rest would come again at once
+				if err := idx.store.SaveChunkEmbeddings(ctx, model, items); err != nil {
+					return "save embeddings: " + err.Error()
+				}
+				return embeddingWarning(embErr)
+			}
 		}
 		if err := idx.store.SaveChunkEmbeddings(ctx, model, items); err != nil {
 			return "save embeddings: " + err.Error()
@@ -532,11 +542,13 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 // retryPendingOneByOne embeds each pending chunk on its own after a batch
 // failed and reports the chunks that still failed with the vectors saved.
 func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingChunk) (items []ChunkEmbedding, failed []int64) {
-	for _, p := range pending {
+	for i, p := range pending {
 		one, oneErr := idx.embedChunks(ctx, []PendingChunk{p})
 		if oneErr != nil {
-			failed = append(failed, p.ChunkID)
-			if len(items) == 0 && len(failed) >= 3 {
+			if refusesInput(oneErr) {
+				failed = append(failed, p.ChunkID)
+			}
+			if len(items) == 0 && i >= 2 {
 				break // the endpoint looks down; do not try every chunk
 			}
 			continue
@@ -544,6 +556,16 @@ func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingC
 		items = append(items, one...)
 	}
 	return items, failed
+}
+
+// refusesInput reports whether err is the answer to a text that the endpoint will not take
+// the next time either. An answer without a status, such as one with too few vectors, is.
+func refusesInput(err error) bool {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return slices.Contains([]int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}, status.StatusCode)
+	}
+	_, unreachable := errors.AsType[net.Error](err)
+	return !unreachable && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // nextPending loads the next batch to embed. When a read rule added since the
@@ -872,7 +894,7 @@ func querySymbolCandidates(
 		// almost every symbol.
 		if utf8.RuneCountInString(tok) >= 3 {
 			matchExprs = append(matchExprs, `(name LIKE ? ESCAPE '\')`)
-			args = append(args, "%"+escapeLike(tok)+"%")
+			args = append(args, "%"+memory.EscapeLike(tok)+"%")
 		} else {
 			matchExprs = append(matchExprs, `(name = ? COLLATE NOCASE)`)
 			args = append(args, tok)
@@ -886,7 +908,7 @@ func querySymbolCandidates(
 	pathFilterSQL := ""
 	if pathPrefix != "" {
 		pathFilterSQL = ` AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\')`
-		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+		args = append(args, pathPrefix, memory.EscapeLike(pathPrefix)+"/%")
 	}
 	args = append(args, pick.sqlLimit())
 
@@ -960,7 +982,7 @@ func queryBM25Candidates(
 	pathSQL := ""
 	if pathPrefix != "" {
 		pathSQL = ` AND (c.rel_path = ? OR c.rel_path LIKE ? ESCAPE '\')`
-		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+		args = append(args, pathPrefix, memory.EscapeLike(pathPrefix)+"/%")
 	}
 	args = append(args, pick.sqlLimit())
 
@@ -1037,7 +1059,7 @@ func scanVectorChunks(
 	pathSQL := ""
 	if pathPrefix != "" {
 		pathSQL = ` AND (f.rel_path = ? OR f.rel_path LIKE ? ESCAPE '\')`
-		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+		args = append(args, pathPrefix, memory.EscapeLike(pathPrefix)+"/%")
 	}
 
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
@@ -1190,11 +1212,6 @@ func buildSafeFTS5Query(tokens []string) string {
 		terms = append(terms, `"`+clean+`"*`)
 	}
 	return strings.Join(terms, " OR ")
-}
-
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
 }
 
 func normalizePathPrefix(raw string) string {

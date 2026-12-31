@@ -213,3 +213,13 @@ func TestStructuredOutputNeverHasTheAWSCredentials(t *testing.T) {
 		t.Errorf("Clean = %q", got)
 	}
 }
+
+func TestPrintModeHidesTheKeysOfMCPServers(t *testing.T) {
+	t.Parallel()
+	scrubber := newEventScrubber(config.Config{MCP: config.MCPConfig{Servers: map[string]config.MCPServerConfig{
+		"x": {APIKey: config.NewSecret("odd-looking-key"), Env: map[string]config.Secret{"MODE": config.NewSecret("fast")}},
+	}}})
+	if got := scrubber.Clean("odd-looking-key runs fast"); strings.Contains(got, "odd-looking-key") || !strings.Contains(got, "runs fast") {
+		t.Errorf("printed as %q", got)
+	}
+}

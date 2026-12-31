@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -148,7 +150,7 @@ func (p *asidePanel) forget(said string) {
 		return
 	}
 	n := len(p.items) - 1
-	others := fmt.Sprintf("%d other %s", n, plural(n, "question", "questions"))
+	others := fmt.Sprintf("%d other %s", n, textutil.Plural(n, "question", "questions"))
 	if p.said = "press ctrl+x again to forget " + others; p.said == said {
 		p.items, p.said = []*asideItem{p.shown}, "forgot "+others
 	}

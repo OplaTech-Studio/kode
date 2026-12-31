@@ -192,7 +192,7 @@ func (h *teamHost) openTree(ctx context.Context) (*teamTree, error) {
 	}
 	h.tree = tree
 	if st, ok, err := h.app.gitStatus(ctx); begins && ok && err == nil && st.Changed > 0 {
-		h.Say(fmt.Sprintf("the team starts from the last commit; %d changed %s of your checkout %s not in it", st.Changed, plural(st.Changed, "file", "files"), plural(st.Changed, "is", "are")))
+		h.Say(fmt.Sprintf("the team starts from the last commit; %d changed %s of your checkout %s not in it", st.Changed, textutil.Plural(st.Changed, "file", "files"), textutil.Plural(st.Changed, "is", "are")))
 	}
 	return tree, nil
 }

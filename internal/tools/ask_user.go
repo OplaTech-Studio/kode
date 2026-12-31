@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -219,7 +220,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 	n := len(res.Answers)
 	return CallOutput{
 		Content: string(encoded),
-		Summary: fmt.Sprintf("%d %s", n, pluralWord(n, "answer", "answers")),
+		Summary: fmt.Sprintf("%d %s", n, textutil.Plural(n, "answer", "answers")),
 	}, nil
 }
 

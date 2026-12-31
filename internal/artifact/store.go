@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -116,10 +117,8 @@ type Comment struct {
 	Delivered bool `json:"delivered,omitempty"`
 }
 
-// Store reads and writes the artifacts of one project.
-// ponytail: one mutex per process; two kode processes writing the same
-// artifact at the same moment can lose one comment. Add a flock on the
-// artifact directory if that ever matters.
+// Store reads and writes the artifacts of one project. A change holds a lock that other kode
+// processes take too, see hold.
 type Store struct {
 	dir string
 	now func() time.Time
@@ -146,6 +145,21 @@ func (s *Store) SetSession(fn func() string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.session = fn
+}
+
+// hold takes the store for a change, from the first read to the last write of it: against
+// other goroutines, and against other kode processes in the same project.
+func (s *Store) hold() (release func(), err error) {
+	s.mu.Lock()
+	unlock, err := config.LockFile(filepath.Join(s.dir, "store"))
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		unlock()
+		s.mu.Unlock()
+	}, nil
 }
 
 // Dir is where the artifacts live.
@@ -299,8 +313,11 @@ func (s *Store) Write(kind Kind, name, content string) (Meta, error) {
 		return Meta{}, errors.New("artifact content is not valid UTF-8")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return Meta{}, fmt.Errorf("create artifact: %w", err)
+	}
+	defer release()
 	now := s.now()
 	m, found, err := s.findSessionLocked(name)
 	if err != nil {
@@ -329,8 +346,11 @@ func (s *Store) Revise(id, content string) (Meta, error) {
 	if len(content) > MaxContentBytes || !utf8.ValidString(content) {
 		return Meta{}, fmt.Errorf("artifact content must be valid UTF-8 of at most %d bytes", MaxContentBytes)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return Meta{}, err
+	}
+	defer release()
 	m, err := s.own(id)
 	if err != nil {
 		return Meta{}, err
@@ -383,8 +403,11 @@ func (s *Store) ImportMedia(name string, src io.Reader) (Meta, error) {
 	if len(data) > MaxMediaBytes {
 		return Meta{}, fmt.Errorf("media is larger than %d bytes", MaxMediaBytes)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return Meta{}, fmt.Errorf("create artifact: %w", err)
+	}
+	defer release()
 	now := s.now()
 	id, err := newID(now)
 	if err != nil {
@@ -412,8 +435,11 @@ func (s *Store) SetStatus(id string, status Status, reason string) (Meta, error)
 	default:
 		return Meta{}, fmt.Errorf("unknown artifact status %q", status)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return Meta{}, err
+	}
+	defer release()
 	m, err := s.own(id)
 	if err != nil {
 		return Meta{}, err
@@ -437,8 +463,11 @@ func (s *Store) Comment(id string, c Comment) (Comment, error) {
 	if c.Author != AuthorAgent {
 		c.Author = AuthorUser
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return Comment{}, err
+	}
+	defer release()
 	m, err := s.own(id)
 	if err != nil {
 		return Comment{}, err
@@ -510,8 +539,11 @@ func (s *Store) Comments(id string) ([]Comment, error) {
 // resolved state (when resolved is not nil). An edited comment is delivered
 // again.
 func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := s.own(id); err != nil {
 		return err
 	}
@@ -538,8 +570,11 @@ func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) erro
 
 // DeleteComment removes comment cid.
 func (s *Store) DeleteComment(id, cid string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := s.own(id); err != nil {
 		return err
 	}
@@ -568,8 +603,11 @@ func (s *Store) MarkDelivered(id string, cids []string) error {
 	if len(cids) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	all, err := s.Comments(id)
 	if err != nil {
 		return err
@@ -822,31 +860,14 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// writeAtomic replaces path with data through a 0600 temporary file in the
-// same directory, synced before the rename.
+// writeAtomic replaces path with data, and makes the directory it is in.
 func writeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err == nil {
+		err = config.AtomicWriteFile(path, data, 0o600)
 	}
-	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
-	}
-	tmp := f.Name()
-	_, werr := f.Write(data)
-	if werr == nil {
-		werr = f.Sync()
-	}
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Rename(tmp, path)
-	}
-	if werr != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write %s: %w", filepath.Base(path), werr)
 	}
 	return nil
 }

@@ -9,6 +9,17 @@ import (
 	"strings"
 )
 
+// actOn has st act on ev, unless first, if there is one, has dealt with it. The lock is given
+// back also when that panics: what puts the terminal back takes it, and would wait for ever.
+func (e *Editor) actOn(st *editSession, ev inputEvent, first func(inputEvent) bool) (done bool, line string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if first != nil && first(ev) {
+		return false, "", nil
+	}
+	return st.handleEventLocked(ev)
+}
+
 // handleEventLocked acts on one key or paste. done says that the read of the box
 // is over, with the line that was sent or the reason why there is none.
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {

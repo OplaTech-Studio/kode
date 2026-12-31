@@ -482,7 +482,7 @@ func followUser(last *llm.Message, between, text string) {
 
 // ClearHistory resets conversation history and refreshes the Frozen Prefix Snapshot
 // from disk (the only moment mid-process where MEMORY.md / AGENTS.md updates take effect).
-func (s *Session) ClearHistory() {
+func (s *Session) ClearHistory() error {
 	s.mu.Lock()
 	s.history = nil
 	s.recalled = false
@@ -493,12 +493,15 @@ func (s *Session) ClearHistory() {
 	s.budget.Reset()
 	s.rules.reset()
 	if hasOpts {
-		if refreshed, err := CapturePrefixSnapshot(opts); err == nil {
-			s.mu.Lock()
-			s.prefix = refreshed
-			s.mu.Unlock()
+		refreshed, err := CapturePrefixSnapshot(opts)
+		if err != nil {
+			return fmt.Errorf("the rules and the memory of before stay in force: %w", err)
 		}
+		s.mu.Lock()
+		s.prefix = refreshed
+		s.mu.Unlock()
 	}
+	return nil
 }
 
 // TruncateHistory rewinds conversation history back to its first keep messages,

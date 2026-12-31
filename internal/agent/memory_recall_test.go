@@ -278,7 +278,9 @@ func TestAutoRecallRunsOncePerConversation(t *testing.T) {
 	f.queries = f.queries[:1]
 
 	// /clear starts a new conversation, which recalls again.
-	f.sess.ClearHistory()
+	if err := f.sess.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
 	cleared := f.run(t, "payments ledger", agent.TurnHooks{})
 	if calls, _ := recallCalls(cleared.Messages); len(calls) != 1 || calls[0].ID != "auto_recall_1" || len(f.queries) != 2 {
 		t.Fatalf("after /clear want one fresh recall, got %+v (%d run)", calls, len(f.queries))

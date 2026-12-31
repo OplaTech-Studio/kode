@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // memoryDialog is the dialog a task sub-agent's command outside the
@@ -305,5 +306,39 @@ func TestNoKeyIsNamedThatIsALetterOfTheNote(t *testing.T) {
 		if got := rows[len(rows)-1]; got != want {
 			t.Errorf("typing %v: the last row is %q, want %q", typing, got, want)
 		}
+	}
+}
+
+// What puts the terminal back after a panic takes the lock of the input box, so a key whose
+// work panics must not keep it.
+func TestAPanicInAKeyGivesTheLockBack(t *testing.T) {
+	t.Parallel()
+	ed := NewEditor(EditorOptions{
+		In: strings.NewReader("hi\r"), Out: &syncBuf{}, Styles: NewStyles(true), Terminal: screenTTY{80, 24},
+		OnHistory: func(HistoryEntry) { panic("a fault in what a key does") },
+	})
+	died := make(chan any, 1)
+	go func() {
+		defer func() { died <- recover() }()
+		_, _ = ed.ReadLine(t.Context(), "> ")
+	}()
+	select {
+	case p := <-died:
+		if p == nil {
+			t.Error("the key did not panic, so this shows nothing")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the way out waits for the lock that the key has")
+	}
+}
+
+// A narrow terminal gets a narrow box, not one for 80 columns.
+func TestADialogInANarrowTerminal(t *testing.T) {
+	t.Parallel()
+	out := &syncBuf{}
+	ed := NewEditor(EditorOptions{In: strings.NewReader("1"), Out: out, Styles: NewStyles(true), Terminal: screenTTY{18, 24}})
+	newDialogSession(ed, memoryDialog(NewStyles(true))).draw()
+	if strings.Contains(out.String(), strings.Repeat("-", dialogMinCols)) {
+		t.Errorf("the box is wider than %d columns:\n%s", dialogMinCols, out.String())
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -117,21 +118,7 @@ func (h *promptHistory) rewriteLocked(entries []ui.HistoryEntry) error {
 	// into the same file. A prompt another session appends between the read
 	// above and this rename is lost; history is a convenience, so that is
 	// accepted rather than locking every append.
-	tmp, err := os.CreateTemp(filepath.Dir(h.path), historyFileName+".*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(buf.Bytes())
-	if cErr := tmp.Close(); err == nil {
-		err = cErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), h.path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
+	return config.AtomicWriteFile(h.path, buf.Bytes(), 0o600)
 }
 
 // readTail reads at most limit bytes from the end of a regular file, starting

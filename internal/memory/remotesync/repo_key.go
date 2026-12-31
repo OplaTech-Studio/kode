@@ -568,29 +568,14 @@ func SaveRemoteTrust(trustPath, remoteRepoKey, projectID, serverURL string) erro
 }
 
 func writeRemoteTrust(trustPath string, rec remoteTrustRecord) error {
-	dir := filepath.Dir(trustPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
 		return fmt.Errorf("create project state dir: %w", err)
 	}
 	encoded, err := yaml.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal remote.yaml: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".remote-*")
-	if err != nil {
-		return fmt.Errorf("create temp remote.yaml: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write remote.yaml: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close remote.yaml: %w", err)
-	}
-	if err := os.Rename(tmpName, trustPath); err != nil {
+	if err := config.AtomicWriteFile(trustPath, encoded, 0o600); err != nil {
 		return fmt.Errorf("save remote.yaml: %w", err)
 	}
 	return nil

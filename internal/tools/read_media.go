@@ -94,7 +94,7 @@ func (s *sharedFSState) pdfText(ctx context.Context, data []byte) (string, error
 	}
 	pages := strings.Split(strings.TrimSuffix(string(res.Stdout), "\f"), "\f")
 	if strings.TrimSpace(strings.Join(pages, "")) == "" {
-		return "", fmt.Errorf("the PDF holds no text, only images or drawings (%d %s)", len(pages), pluralWord(len(pages), "page", "pages"))
+		return "", fmt.Errorf("the PDF holds no text, only images or drawings (%d %s)", len(pages), textutil.Plural(len(pages), "page", "pages"))
 	}
 	var b strings.Builder
 	for i, page := range pages {
@@ -144,7 +144,7 @@ func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
 	}
 	var out CallOutput
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "file: %s (notebook, %d %s; edit_file changes its JSON, which start_line shows)\n", path, len(nb.Cells), pluralWord(len(nb.Cells), "cell", "cells"))
+	_, _ = fmt.Fprintf(&b, "file: %s (notebook, %d %s; edit_file changes its JSON, which start_line shows)\n", path, len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
 	section := func(head, text string) {
 		_, _ = fmt.Fprintf(&b, "[%s]\n%s\n", head, strings.TrimRight(text, "\n"))
 	}
@@ -177,6 +177,6 @@ func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
 		out.Content = textutil.TruncateUTF8(out.Content, maxReadOutputBytes) +
 			fmt.Sprintf("\n... [output reached the %d KiB read budget; read the JSON with start_line for the rest]", maxReadOutputBytes>>10)
 	}
-	out.Summary = fmt.Sprintf("%d %s", len(nb.Cells), pluralWord(len(nb.Cells), "cell", "cells"))
+	out.Summary = fmt.Sprintf("%d %s", len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
 	return out, true
 }

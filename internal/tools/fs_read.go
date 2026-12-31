@@ -259,8 +259,8 @@ func (t *readFileTool) resolveReadRoot(
 	case ui.ReadFileOnly:
 		return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
 	case ui.ReadDirectory:
-		if ac.Authorizer != nil {
-			_ = ac.Authorizer.AllowReadDir(extDir)
+		if granted := ac.Authorizer == nil || ac.Authorizer.AllowReadDir(extDir) == nil; !granted { // it is never open as a whole
+			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
 		}
 		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
 	}
@@ -360,7 +360,7 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 
 	// 4. External path: read the resolved file, never a symlink on the way.
 	resolvedAbs = loc.Abs
-	if cached := st.lookupExternalRoot(filepath.Dir(resolvedAbs)); cached != nil {
+	if cached := st.lookupExternalRoot(filepath.Dir(resolvedAbs)); cached != nil && !strings.HasPrefix(filepath.Base(resolvedAbs), ".") {
 		return resolvedReadTarget{
 			root:       cached,
 			relInRoot:  filepath.Base(resolvedAbs),

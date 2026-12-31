@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -218,7 +219,7 @@ func memoryHubItems(st memory.MenuStats, userLines int, syncNote string) []ui.Pi
 		{Label: "Facts", Note: factsNote(st.Graph)},
 		{Label: "Graph", Note: "3D overview · node explorer · timeline"},
 		{Label: "Sync", Note: syncNote},
-		{Label: "In every project", Note: fmt.Sprintf("%d %s about how you like it", userLines, pluralWord(userLines, "line", "lines"))},
+		{Label: "In every project", Note: fmt.Sprintf("%d %s about how you like it", userLines, textutil.Plural(userLines, "line", "lines"))},
 	}
 }
 
@@ -301,7 +302,7 @@ func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) 
 
 	if !r.canPick() {
 		var b strings.Builder
-		_, _ = fmt.Fprintf(&b, "%s%s", pluralWord(len(facts), "1 current fact", fmt.Sprintf("%d current facts", len(facts))), more)
+		_, _ = fmt.Fprintf(&b, "%s%s", textutil.Plural(len(facts), "1 current fact", fmt.Sprintf("%d current facts", len(facts))), more)
 		for i, f := range facts {
 			if i == maxFactListLines {
 				_, _ = fmt.Fprintf(&b, "\n  … %d more", len(facts)-i)

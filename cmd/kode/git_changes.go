@@ -16,6 +16,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -59,7 +60,7 @@ func (c gitChanges) summary() string {
 		added += f.added
 		deleted += f.deleted
 	}
-	s := fmt.Sprintf("%d %s · +%d -%d", len(c.files), plural(len(c.files), "file", "files"), added, deleted)
+	s := fmt.Sprintf("%d %s · +%d -%d", len(c.files), textutil.Plural(len(c.files), "file", "files"), added, deleted)
 	if c.unshown > 0 {
 		s += fmt.Sprintf(" · %d not shown", c.unshown)
 	}
@@ -73,10 +74,10 @@ func (c gitChanges) summary() string {
 func (c gitChanges) leftOut() string {
 	note := ""
 	if c.unread > 0 {
-		note = fmt.Sprintf(" · %d %s that cannot be read", c.unread, plural(c.unread, "file", "files"))
+		note = fmt.Sprintf(" · %d %s that cannot be read", c.unread, textutil.Plural(c.unread, "file", "files"))
 	}
 	if c.submodules > 0 {
-		note += fmt.Sprintf(" · kode does not look into %d %s", c.submodules, plural(c.submodules, "submodule", "submodules"))
+		note += fmt.Sprintf(" · kode does not look into %d %s", c.submodules, textutil.Plural(c.submodules, "submodule", "submodules"))
 	}
 	return note
 }

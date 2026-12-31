@@ -245,3 +245,19 @@ func TestSaveRemoteDoesNotReplaceTheKeyOfAProvider(t *testing.T) {
 		t.Errorf("the memory key is %q", got)
 	}
 }
+
+// A key that an MCP server reads, too, is not taken away with the provider or the server.
+func TestAnMCPServerCountsAsAUserOfAKey(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{MCP: config.MCPConfig{Servers: map[string]config.MCPServerConfig{
+		"wiki": {URL: "https://wiki.example/mcp", APIKeyEnv: "WIKI_KEY"}, "files": {Command: "files", EnvKeys: []string{"FILES_KEY"}},
+	}}}
+	for env, want := range map[string]string{"WIKI_KEY": "MCP server wiki", "FILES_KEY": "MCP server files", "OTHER": ""} {
+		if got := config.KeyEnvUser(cfg, env, "x"); got != want {
+			t.Errorf("KeyEnvUser(%q) = %q, want %q", env, got, want)
+		}
+		if got := config.RemoteKeyEnvUser(cfg, env); got != want {
+			t.Errorf("RemoteKeyEnvUser(%q) = %q, want %q", env, got, want)
+		}
+	}
+}

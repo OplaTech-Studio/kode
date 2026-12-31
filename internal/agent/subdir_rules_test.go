@@ -162,7 +162,9 @@ func TestSubdirRulesAreDeliveredAgainAfterHistoryIsRewritten(t *testing.T) {
 	}
 
 	// /clear and /resume replace the history the same way.
-	sess.ClearHistory()
+	if err := sess.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := loop.RunTurn(ctx, "read after clear", agent.TurnHooks{}); err != nil {
 		t.Fatalf("RunTurn after clear: %v", err)
 	}

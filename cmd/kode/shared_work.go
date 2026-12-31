@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -115,7 +116,7 @@ func (r *appSessionResumer) filesThere(ctx context.Context, from memory.SessionS
 	var parts []string
 	if left.Changed > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s there %s not committed, so %s not here",
-			left.Changed, plural(left.Changed, "file", "files"), plural(left.Changed, "was", "were"), plural(left.Changed, "it is", "they are")))
+			left.Changed, textutil.Plural(left.Changed, "file", "files"), textutil.Plural(left.Changed, "was", "were"), textutil.Plural(left.Changed, "it is", "they are")))
 	}
 	if st, ok, err := r.app.gitStatus(ctx); err == nil && ok && left.Branch != "" && st.Branch != left.Branch {
 		parts = append(parts, fmt.Sprintf("it was on branch %s, and this is %s", left.Branch, st.Branch))

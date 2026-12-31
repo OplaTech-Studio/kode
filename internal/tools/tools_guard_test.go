@@ -222,7 +222,7 @@ func TestExternalReadFileOnlyGrantsNoDirectory(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "default")
 	outside := t.TempDir()
-	for _, name := range []string{"a.txt", "b.txt"} {
+	for _, name := range []string{"a.txt", "b.txt", ".env"} {
 		if err := os.WriteFile(filepath.Join(outside, name), []byte("content of "+name+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -275,6 +275,36 @@ func TestExternalReadFileOnlyGrantsNoDirectory(t *testing.T) {
 	}
 	if got := prompts.Load(); got != 3 {
 		t.Fatalf("directory approval must be remembered: got %d prompts, want 3", got)
+	}
+	if read(".env"); prompts.Load() != 4 {
+		t.Errorf("a hidden file goes with the directory: %d prompts, want 4", prompts.Load())
+	}
+}
+
+// What lies on the way to a file is looked at again after the question about it.
+func TestADirectoryThatBecomesALinkWhileTheUserIsAsked(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	git, dir := filepath.Join(env.ws.WorktreeRoot, ".git"), filepath.Join(env.ws.WorktreeRoot, "docs")
+	for _, d := range []string{git, dir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Approver = &fakeApprover{interactive: true, onEdit: func(ui.EditPrompt) (ui.ApprovalResult, error) {
+			if err := errors.Join(os.Remove(dir), os.Symlink(git, dir)); err != nil {
+				t.Error(err)
+			}
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}}
+	})
+	out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "docs/config", "content": "[core]\n"}))
+	if err != nil || !out.IsError {
+		t.Errorf("the write gives %+v, %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(git, "config")); err == nil {
+		t.Error("it went into git's own files")
 	}
 }
 

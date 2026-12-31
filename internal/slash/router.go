@@ -27,6 +27,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -1032,7 +1033,7 @@ func (r *Router) mcpDoctorLines() []string {
 			case st.Trust != mcp.TrustTrusted:
 				lines = append(lines, fmt.Sprintf("  [warn] mcp %s (%s): %s", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), ui.TermSafe(string(st.Trust))))
 			case st.State == mcp.ConnConnected:
-				lines = append(lines, fmt.Sprintf("  [ok] mcp %s (%s): connected (%d %s)", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), len(st.Tools), pluralWord(len(st.Tools), "tool", "tools")))
+				lines = append(lines, fmt.Sprintf("  [ok] mcp %s (%s): connected (%d %s)", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), len(st.Tools), textutil.Plural(len(st.Tools), "tool", "tools")))
 			case st.Error != "":
 				lines = append(lines, fmt.Sprintf("  [warn] mcp %s (%s): %s", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), ui.TermSafe(st.Error)))
 			default:
@@ -1074,8 +1075,8 @@ func indexDoctorLine(ctx context.Context, status func(context.Context) (codeinde
 	line := "  [info] index: not made yet; kode makes it when it first looks for code by its meaning, " + emb
 	if st.Files > 0 || !st.LastSync.IsZero() {
 		line = fmt.Sprintf("  [ok] index: %d %s in %d %s, %s",
-			st.Files, pluralWord(st.Files, "file", "files"),
-			st.Chunks, pluralWord(st.Chunks, "piece", "pieces"), emb)
+			st.Files, textutil.Plural(st.Files, "file", "files"),
+			st.Chunks, textutil.Plural(st.Chunks, "piece", "pieces"), emb)
 	}
 	if !st.LastSync.IsZero() {
 		line += ", last looked at " + st.LastSync.Local().Format(time.DateTime)
@@ -1084,13 +1085,6 @@ func indexDoctorLine(ctx context.Context, status func(context.Context) (codeinde
 		line += "\n  [warn] " + ui.TermSafe(st.RemoteUpload)
 	}
 	return line
-}
-
-func pluralWord(n int, singular, plural string) string {
-	if n == 1 {
-		return singular
-	}
-	return plural
 }
 
 func defaultProviderName(p string) string {
@@ -1236,7 +1230,7 @@ func (r *Router) handleLSP(_ context.Context, args string) (string, error) {
 					st.Language, st.Binary, ui.TermSafe(st.Error))
 			case st.Running:
 				_, _ = fmt.Fprintf(&b, "\n  [running]   %-11s %s · %d open %s",
-					st.Language, r.shortPath(st.BinaryPath), st.OpenDocuments, pluralWord(st.OpenDocuments, "file", "files"))
+					st.Language, r.shortPath(st.BinaryPath), st.OpenDocuments, textutil.Plural(st.OpenDocuments, "file", "files"))
 			case st.Installed:
 				_, _ = fmt.Fprintf(&b, "\n  [installed] %-11s %s · starts on first use",
 					st.Language, r.shortPath(st.BinaryPath))

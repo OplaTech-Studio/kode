@@ -179,6 +179,10 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 	return &eventScrubber{literals: sortedScrubberLiterals(configScrubberSecrets(cfg))}
 }
 
+// minMCPSecret is the least length of a value of an MCP server that is hidden: the shorter
+// ones are settings, such as "true", which would leave holes in every text.
+const minMCPSecret = 8
+
 func configScrubberSecrets(cfg config.Config) map[string]bool {
 	seen := map[string]bool{}
 	add := func(val string) {
@@ -198,6 +202,15 @@ func configScrubberSecrets(cfg config.Config) map[string]bool {
 	collectURL(cfg.Remote.URL)
 	add(cfg.Web.Search.APIKey.Value())
 	collectURL(cfg.Web.Search.URL)
+	for _, servers := range []config.MCPConfig{cfg.MCP, cfg.ProjectMCP} {
+		for _, srv := range servers.Servers {
+			for _, secret := range srv.Secrets() {
+				if len(secret.Value()) >= minMCPSecret {
+					add(secret.Value())
+				}
+			}
+		}
+	}
 	// A model name can be a URL with credentials in it.
 	for _, m := range append([]config.ModelSpec{cfg.Models.Main, cfg.Models.Fast, cfg.Models.Compact, cfg.Models.Embedding}, cfg.Models.Choices...) {
 		collectURL(m.Model)

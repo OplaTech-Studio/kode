@@ -342,7 +342,7 @@ func (s *dialogSession) firstFrame() {
 // draw paints the box for the terminal as it is now.
 func (s *dialogSession) draw() {
 	cols, rows, _ := s.e.tty.Size()
-	if cols < 20 {
+	if cols <= 0 { // unknown; lines() has a least width of its own
 		cols = defaultTermWidth
 	}
 	s.st.message = s.e.messageRows(max(cols, dialogMinCols)-dialogSides, s, s.e.styles)

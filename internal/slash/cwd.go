@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -61,7 +62,7 @@ func changedFiles(n int) string {
 	if n == 0 {
 		return "clean"
 	}
-	return fmt.Sprintf("%d changed %s", n, pluralWord(n, "file", "files"))
+	return fmt.Sprintf("%d changed %s", n, textutil.Plural(n, "file", "files"))
 }
 
 // memoryLink is "local only", or the remote_repo_key and whether this

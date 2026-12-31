@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -72,6 +73,7 @@ type Manager struct {
 	stateMu    sync.Mutex
 	proc       *procgroup.Background
 	proxy      *egressProxy
+	closes     atomic.Int64 // calls of Close: one that comes while a browser starts ends it
 	cdp        *cdpClient
 	tabs       []*tab
 	tab        *tab // the one of tabs that calls act on, nil while the browser is closed
@@ -151,6 +153,7 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.forgetApprovals()
+	m.closes.Add(1)
 	return m.shutdownBrowser(false)
 }
 
@@ -344,6 +347,7 @@ func (m *Manager) start(ctx context.Context) (*cdpClient, *tab, error) {
 		return nil, nil, cause
 	}
 
+	closes := m.closes.Load()
 	startCtx, cancel := context.WithTimeout(ctx, m.opts.StartupTimeout)
 	defer cancel()
 
@@ -355,6 +359,11 @@ func (m *Manager) start(ctx context.Context) (*cdpClient, *tab, error) {
 	}
 
 	m.stateMu.Lock()
+	if m.closes.Load() != closes {
+		m.stateMu.Unlock()
+		_ = cdp.Close()
+		return abortLaunch(errors.New("the browser was closed while it started"))
+	}
 	m.proc = proc
 	m.proxy = proxy
 	m.cdp = cdp

@@ -871,7 +871,7 @@ func editResultText(raw, path, sum string) string {
 }
 
 func countOf(n int, one, many string) string {
-	return strconv.Itoa(n) + " " + plural(n, one, many)
+	return strconv.Itoa(n) + " " + textutil.Plural(n, one, many)
 }
 
 func isToolName(s string) bool {
