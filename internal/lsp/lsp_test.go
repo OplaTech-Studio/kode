@@ -2,6 +2,7 @@ package lsp_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -945,17 +947,39 @@ func TestQuerySyncsDiskChangesAndWaitsForTheQueriedFile(t *testing.T) {
 	}
 }
 
+// onceItWaits calls do as soon as the goroutine of the test waits for diagnostics, however
+// long it takes to get there.
+func onceItWaits(t *testing.T, do func()) {
+	t.Helper()
+	own := make([]byte, 64)
+	own = own[:runtime.Stack(own, false)]
+	name, _, _ := bytes.Cut(own, []byte("["))
+	waits := append(bytes.Clone(name), "[select"...) // goroutine 42 [select
+	go func() {
+		for all := make([]byte, 4<<20); t.Context().Err() == nil; time.Sleep(time.Millisecond) {
+			for stack := range bytes.SplitSeq(all[:runtime.Stack(all, true)], []byte("\n\n")) {
+				if bytes.HasPrefix(stack, waits) && bytes.Contains(stack, []byte("waitDiagnostics")) {
+					do()
+					return
+				}
+			}
+		}
+	}()
+}
+
 func TestQueryWaitsForDiagnosticsAPostEditWaitGaveUpOn(t *testing.T) {
 	t.Parallel()
 	ready := make(chan struct{})
-	env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{publishAfter: ready}, diagWait: time.Second})
-	ctx := context.Background()
+	env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{publishAfter: ready}, diagWait: time.Minute, callWait: time.Minute})
 	src := "package main\n\nvar x = undefinedIdent\n"
-	if out := env.postEdit(t, ctx, "main.go", src); !strings.Contains(out, "pending") {
+	edit, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	onceItWaits(t, giveUp)
+	if out := env.postEdit(t, edit, "main.go", src); !strings.Contains(out, "pending") {
 		t.Fatalf("post-edit output = %q, want a pending note from the slow server", out)
 	}
-	time.AfterFunc(50*time.Millisecond, func() { close(ready) }) // while the query waits
-	out, err := env.mgr.Query(ctx, lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "main.go"})
+	onceItWaits(t, func() { close(ready) })
+	out, err := env.mgr.Query(t.Context(), lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "main.go"})
 	if err != nil || !strings.Contains(out, "undefined: undefinedIdent") {
 		t.Fatalf("Query = (%q, %v), want the diagnostics that arrived after the post-edit wait", out, err)
 	}

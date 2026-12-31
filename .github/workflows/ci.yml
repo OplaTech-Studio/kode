@@ -50,8 +50,8 @@ jobs:
         run: make -f Makefile touched-coverage COVER_BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
       # The integration tests need zsh and gofmt and skip the gopls,
-      # rust-analyzer and pdftotext cases when those are absent; gopls and, on
-      # Linux, pdftotext are installed so their cases run.
+      # rust-analyzer, dlv and pdftotext cases when those are absent; gopls and,
+      # on Linux, pdftotext and dlv are installed so their cases run.
       - name: Install integration prerequisites (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh ripgrep poppler-utils
@@ -60,6 +60,10 @@ jobs:
         run: |
           go install golang.org/x/tools/gopls@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Delve (Linux)
+        if: runner.os == 'Linux'
+        run: go install github.com/go-delve/delve/cmd/dlv@latest
 
       - name: make test-integration
         run: make -f Makefile test-integration

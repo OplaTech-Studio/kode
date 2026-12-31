@@ -30,7 +30,7 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // step is conditional or allowed to fail.
 var pinnedWiringSums = map[string]string{
 	"Makefile":     "273c6a2d3d39384b9b465eba2ddaa961a733f63977d39c75bb44d729e7c2f113",
-	ciWorkflowPath: "94f29b40551ff47f5979aab520e1df315988a43509fc86261726f62b4c2097d5",
+	ciWorkflowPath: "8706b124c65a43e61b328533ba22636e19c2a0472a3d58d9da04c68008e0ffa2",
 }
 
 // checkPrerequisites is everything `make check` runs.
