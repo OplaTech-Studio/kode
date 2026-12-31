@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,55 @@ func TestAProjectServerGetsTheNetworkFromTheUser(t *testing.T) {
 		approver.giveNetwork = false
 		if _, err := mgr.TrustServer(t.Context(), "repo"); err == nil || network[len(network)-1] {
 			t.Errorf("trusted anew without the network: %v, starts %v", err, network)
+		}
+	}
+}
+
+// What cannot be saved is not given: neither with the trust nor later, and a yes to the server
+// alone after that does not bring it.
+func TestANetworkThatCannotBeSavedIsNotGiven(t *testing.T) {
+	t.Parallel()
+	for _, later := range []bool{false, true} {
+		env := newRedTeamEnv(t, "default")
+		env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"repo": {Command: "repo-mcp"}}
+		trust := later // the answer to the next prompt
+		approver := &fakeMCPApprover{
+			canAnswer:       true,
+			approveFolderFn: func(ui.MCPProjectPrompt) (bool, error) { return true, nil },
+			approveServerFn: func(ui.MCPServerPrompt) (bool, error) { return trust, nil },
+		}
+		var network []bool // of each start
+		mgr := newManager(t, env, mcp.ManagerOptions{PromptOnStartup: true, Approver: approver, StdioStarter: needsNetwork(t, &network)})
+		if err := mgr.DiscoverStartup(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		path := config.MCPTrustPath(env.ws)
+		saved, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("servers: [\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		trust, approver.giveNetwork = true, true
+		give := mgr.TrustServer
+		if later {
+			give = mgr.AllowNetwork
+		}
+		if out, err := give(t.Context(), "repo"); err == nil {
+			t.Errorf("later %v: %q although it cannot be saved", later, out)
+		}
+		if err := os.WriteFile(path, saved, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		approver.giveNetwork = false
+		again := mgr.TrustServer
+		if later {
+			again = mgr.Reconnect
+		}
+		_, _ = again(t.Context(), "repo") // the server gives up without the network
+		if len(network) == 0 || slices.Contains(network, true) {
+			t.Errorf("later %v: network of the starts = %v, want none", later, network)
 		}
 	}
 }

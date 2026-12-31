@@ -132,18 +132,18 @@ func (m *Manager) recordDeclinedProjectServers() {
 		}
 		s.mu.Unlock()
 		if !skip {
-			m.logPersistErr(m.persistServerTrust(s, false, ""))
+			m.logPersistErr(m.persistServerTrust(s, false))
 		}
 	}
 }
 
-// persistServerTrust records the user's decision about srv.
-func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, pin string) error {
+// persistServerTrust records the user's decision about srv, whose tools have not been seen yet.
+func (m *Manager) persistServerTrust(srv *managedServer, trusted bool) error {
 	srv.mu.Lock()
 	network := srv.network
 	srv.mu.Unlock()
 	return m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) {
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256, rec.Network = trusted, srv.defDigest, pin, network
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256, rec.Network = trusted, srv.defDigest, "", network
 	})
 }
 

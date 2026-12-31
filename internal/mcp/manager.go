@@ -520,7 +520,7 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 		srv.mu.Lock()
 		srv.declined = true
 		srv.mu.Unlock()
-		m.logPersistErr(m.persistServerTrust(srv, false, ""))
+		m.logPersistErr(m.persistServerTrust(srv, false))
 		return false, nil
 	}
 
@@ -530,7 +530,7 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	srv.pin = ""
 	srv.network = choice == ui.ChoiceNetwork
 	srv.mu.Unlock()
-	m.logPersistErr(m.persistServerTrust(srv, true, ""))
+	m.logPersistErr(m.persistServerTrust(srv, true))
 	return true, nil
 }
 
@@ -880,13 +880,16 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		newPin = candidate.pin(pin)
 	}
 	srv.mu.Lock()
-	srv.network = srv.network || choice == ui.ChoiceNetwork
+	network := srv.network || choice == ui.ChoiceNetwork
 	srv.mu.Unlock()
-	// Saved first: trust that cannot be saved is not granted.
-	if err := m.persistServerTrust(srv, true, newPin); err != nil {
+	// Saved first: neither trust nor the network is given when that cannot be saved.
+	if err := m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) {
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256, rec.Network = true, srv.defDigest, newPin, network
+	}); err != nil {
 		return "", err
 	}
 	srv.mu.Lock()
+	srv.network = network
 	srv.trust = TrustTrusted
 	srv.declined = false
 	srv.pin = newPin
@@ -913,12 +916,12 @@ func (m *Manager) AllowNetwork(ctx context.Context, name string) (string, error)
 	if !srv.offline() {
 		return fmt.Sprintf("MCP server %s has network access, or is not trusted yet", srv.name), nil
 	}
-	srv.mu.Lock()
-	srv.network = true
-	srv.mu.Unlock()
 	if err := m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) { rec.Network = true }); err != nil {
 		return "", err
 	}
+	srv.mu.Lock()
+	srv.network = true
+	srv.mu.Unlock()
 	return m.Reconnect(ctx, srv.name)
 }
 
@@ -947,7 +950,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 
 	// The "no" first: a sign-in about to end looks for it. The tokens go even
 	// when it cannot be saved.
-	saveErr := m.persistServerTrust(srv, false, "")
+	saveErr := m.persistServerTrust(srv, false)
 	if _, _, err := signin.Forget(m.tokensPath(srv)); err != nil || saveErr != nil {
 		return "", errors.Join(saveErr, err)
 	}
