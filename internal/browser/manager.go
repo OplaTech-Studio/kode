@@ -225,6 +225,7 @@ func (m *Manager) opOf(sessionID string) *activeBrowserOp {
 }
 
 func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
+	closes := m.closes.Load()
 	m.stateMu.Lock()
 	if m.running() {
 		defer m.stateMu.Unlock()
@@ -235,14 +236,15 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
 	// Clean up any stale exited handle before starting a fresh instance.
 	_ = m.shutdownBrowser(false)
 
-	cdp, t, err := m.start(ctx)
+	cdp, t, err := m.start(ctx, closes)
 	if errors.Is(err, errChromeExited) && ctx.Err() == nil {
-		cdp, t, err = m.start(ctx) // on a busy machine it ends by itself now and then
+		cdp, t, err = m.start(ctx, closes) // on a busy machine it ends by itself now and then
 	}
 	return cdp, t, err
 }
 
-func (m *Manager) start(ctx context.Context) (*cdpClient, *tab, error) {
+// start launches the browser, and gives it up when Close was called since closes was read.
+func (m *Manager) start(ctx context.Context, closes int64) (*cdpClient, *tab, error) {
 	locateFn := m.opts.LocateBinary
 	if locateFn == nil {
 		locateFn = func() (string, error) {
@@ -347,7 +349,6 @@ func (m *Manager) start(ctx context.Context) (*cdpClient, *tab, error) {
 		return nil, nil, cause
 	}
 
-	closes := m.closes.Load()
 	startCtx, cancel := context.WithTimeout(ctx, m.opts.StartupTimeout)
 	defer cancel()
 

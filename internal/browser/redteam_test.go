@@ -1023,6 +1023,58 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 	})
 }
 
+// Closing the browser while it starts, however early, ends it, and leaves nothing behind.
+func TestBrowserClosedWhileItStarts(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"looked for", "started", "set up"} {
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		srv := newFakeCDPServer(t)
+		var mgr *browser.Manager
+		closeWhile := func(now string) {
+			if now == when {
+				_ = mgr.Close()
+			}
+		}
+		srv.before = func(method string, _ map[string]any, _ func(fakeFetchStep)) {
+			if method == "Target.createBrowserContext" {
+				closeWhile("set up")
+			}
+		}
+		profile := ""
+		mgr = browser.NewManager(browser.ManagerOptions{
+			Config: config.DefaultConfig(), Workspace: h.ws, Artifacts: h.artifacts, Authorizer: h.auth, StartupTimeout: 20 * time.Second,
+			LocateBinary: func() (string, error) {
+				closeWhile("looked for")
+				return "/usr/bin/true", nil
+			},
+			LookupAddr: func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			},
+			Starter: func(ctx context.Context, spec procgroup.Spec, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+				if err := srv.attach(t, spec.ExtraFiles); err != nil {
+					return nil, err
+				}
+				closeWhile("started")
+				profile = spec.Dir
+				return startChromeStandIn(ctx, spec, opts)
+			},
+		})
+		t.Cleanup(func() { _ = mgr.Close() })
+		list, err := browser.NewProvider(mgr).Tools(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := list[slices.IndexFunc(list, func(tl tools.Tool) bool { return tl.Spec().Name == "browser_open" })]
+		out, err := open.Execute(t.Context(), mustRawJSON(t, map[string]any{"url": "https://approved.example/"}))
+		if err != nil || !out.IsError || mgr.Running() {
+			t.Errorf("closed while it is %s: running %v, %+v %v", when, mgr.Running(), out, err)
+		}
+		if _, err := os.Stat(profile); profile == "" || !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("closed while it is %s: the profile %q is left: %v", when, profile, err)
+		}
+	}
+}
+
 // Red-Team PoC 6 (Unit): Manager.Close() terminates and reaps Chrome and removes
 // its temporary profile directory even when the model never called browser_close.
 func TestRedTeamBrowserCleanupOnSessionExitWithoutBrowserClose(t *testing.T) {
