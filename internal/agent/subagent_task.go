@@ -38,7 +38,7 @@ type taskRun struct {
 }
 
 // keptTasks holds the finished tasks of the session, oldest first. A task
-// that is running is not in it, so it cannot be sent a message meanwhile.
+// that is running is not in it: tellRunning reaches that one.
 type keptTasks struct {
 	mu   sync.Mutex
 	runs []*taskRun
@@ -93,9 +93,9 @@ func (s *SubagentExecutor) taskFor(args taskArgs) (run *taskRun, def *CustomAgen
 		if !ok {
 			return nil, nil, s.noSuchTask(name)
 		}
-		if (custom != "" && custom != kept.agent) || (args.Worktree && !kept.isolated) {
+		if refused = kept.goesOnAs(args); refused != "" {
 			s.kept.put(kept)
-			return nil, nil, fmt.Sprintf("%s goes on as the agent and in the place it started; leave agent and worktree out, or start a new task", kept.name)
+			return nil, nil, refused
 		}
 		run = kept
 	}
@@ -112,10 +112,16 @@ func (s *SubagentExecutor) taskFor(args taskArgs) (run *taskRun, def *CustomAgen
 	return run, &found, ""
 }
 
-func (s *SubagentExecutor) noSuchTask(name string) string {
-	if s.background.isRunning(name) {
-		return name + " still runs in the background; its result comes to you by itself"
+// goesOnAs says why args are not for the task, which has begun, or "".
+func (r *taskRun) goesOnAs(args taskArgs) (refused string) {
+	custom := strings.TrimSpace(args.Agent)
+	if (custom != "" && custom != r.agent) || (args.Worktree && !r.isolated) {
+		return fmt.Sprintf("%s goes on as the agent and in the place it started; leave agent and worktree out, or start a new task", r.name)
 	}
+	return ""
+}
+
+func (s *SubagentExecutor) noSuchTask(name string) string {
 	msg := fmt.Sprintf("no finished task %q to resume", ui.TermSafe(name))
 	if names := s.kept.names(); len(names) > 0 {
 		return msg + "; there is " + strings.Join(names, ", ")
@@ -321,6 +327,9 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (To
 	var args taskArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return InvalidToolArguments("task", err), nil
+	}
+	if res, done, err := s.tellRunning(ctx, args); done || err != nil {
+		return res, err
 	}
 	job, refused := s.newTaskJob(args)
 	if refused != "" {

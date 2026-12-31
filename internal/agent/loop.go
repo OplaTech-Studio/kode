@@ -182,6 +182,7 @@ type SubagentEventKind uint8
 const (
 	SubagentStarted SubagentEventKind = iota
 	SubagentSaid
+	SubagentTold // by the main agent, while it runs
 	SubagentProgress
 	SubagentWriting // a long call of the tool that Text names, Written bytes so far
 	SubagentFinished
@@ -196,8 +197,8 @@ type SubagentEvent struct {
 	Parent ToolEvent
 	// Background marks one that goes on after the turn that started it.
 	Background bool
-	// Text is its instructions when it starts, a reply, or its answer once it
-	// finished normally.
+	// Text is its instructions when it starts, a reply, what it was told, or its
+	// answer once it finished normally.
 	Text string
 	// Tokens is the total over all of its model requests so far: input
 	// (cached input included, as the session's usage summary counts it) plus

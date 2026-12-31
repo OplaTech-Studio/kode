@@ -251,7 +251,7 @@ func (s *editSession) tellAgentLocked() {
 		}
 		s.notice = "not sent, as " + name + " has ended · esc takes the text to " + to
 	default:
-		e.activity.subagentTold(name, q.text)
+		e.activity.SubagentTold(name, q.text)
 		e.recordHistoryLocked(q.text, false, q.pastes)
 		s.clearLocked()
 		e.screen.jumpToBottom()

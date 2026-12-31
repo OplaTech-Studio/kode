@@ -336,7 +336,7 @@ func taskToolSpec(agents []CustomAgent, background, tiers bool) llm.ToolSpec {
     },
     "resume": {
       "type": "string",
-      "description": "Name of a finished task, such as task-3, to send this prompt to; it remembers its work."
+      "description": "A task to send this prompt to, e.g. task-3, running or finished; it remembers its work."
     },
     "worktree": {
       "type": "boolean",
@@ -365,7 +365,8 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 	return out
 }
 
-// Risk classifies explore_codebase as ToolRiskReadOnly and task as ToolRiskSubagent.
+// Risk classifies explore_codebase as ToolRiskReadOnly and task as ToolRiskSubagent,
+// but for a message to a task that runs.
 func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, string) {
 	switch name {
 	case "explore_codebase":
@@ -377,8 +378,13 @@ func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 		var a taskArgs
 		_ = json.Unmarshal(args, &a)
 		desc := truncateStringBytes(strings.TrimSpace(a.Description), 72)
-		if ag := cmp.Or(strings.TrimSpace(a.Resume), strings.TrimSpace(a.Agent)); ag != "" {
-			return ToolRiskSubagent, fmt.Sprintf("task(%s): %s", ui.TermSafe(truncateStringBytes(ag, 32)), desc)
+		resume := strings.TrimSpace(a.Resume)
+		if ag := cmp.Or(resume, strings.TrimSpace(a.Agent)); ag != "" {
+			risk := ToolRiskSubagent
+			if s.background.isRunning(resume) {
+				risk = ToolRiskEditFile // messages arrive in the order the model wrote them
+			}
+			return risk, fmt.Sprintf("task(%s): %s", ui.TermSafe(truncateStringBytes(ag, 32)), desc)
 		}
 		return ToolRiskSubagent, "task: " + desc
 	default:
@@ -667,7 +673,7 @@ func (r *childReport) finish(out childOutcome, err error, idle bool) {
 func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, start childStart, progress TurnHooks) (childOutcome, error) {
 	parent, _ := toolEventFrom(ctx)
 	r := newChildReport(parent, start, progress)
-	out, err := s.runTurns(ctx, loop, start.name, start.prompt, r.hooks(progress))
+	out, err := s.runTurns(ctx, loop, start, r.hooks(progress))
 	out.lastSaid = r.said
 	r.finish(out, err, false)
 	if err != nil && !start.background && ctx.Err() == nil && !errors.Is(err, llm.ErrSpendCap) {

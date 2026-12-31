@@ -95,7 +95,7 @@ Start the server with Docker Compose as [its README](https://github.com/OplaTech
 
 ### Sub-agents: the side work stays out of your conversation
 
-A long search fills a conversation with files that you pay for again in every later request. kode hands it to an explorer on your fast model and gets back a summary. A `task` goes further: it edits and tests, in your checkout or in a worktree of its own, and takes follow-up questions afterwards, because it still has its conversation. You can open any of them while it works, write to it, or stop it.
+A long search fills a conversation with files that you pay for again in every later request. kode hands it to an explorer on your fast model and gets back a summary. A `task` goes further: it edits and tests, in your checkout or in a worktree of its own, and takes follow-up questions afterwards, because it still has its conversation. When you change your mind while one works in the background, kode passes it on: the task reads it at its next step and goes on from where it is. You can open any of them while it works, write to it, or stop it.
 
 <p align="center">
   <picture>

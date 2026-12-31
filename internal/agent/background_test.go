@@ -121,10 +121,6 @@ func TestBackgroundTaskOutlivesItsTurnAndReportsLater(t *testing.T) {
 	if got := r.exec.TakeBackgroundResults(); len(got) != 0 {
 		t.Errorf("results before it ended: %q", got)
 	}
-	// It cannot be sent a message, and says when it can.
-	if res := r.start(t, map[string]any{"prompt": "p", "resume": "reviewer-1"}); !res.IsError || !strings.Contains(res.Content, "reviewer-1 still runs in the background") {
-		t.Errorf("resuming it = %+v", res)
-	}
 
 	step := textResp("all fine")
 	step.resp.Usage, step.resp.HasUsage = llm.TokenUsage{InputTokens: 700, OutputTokens: 20}, true

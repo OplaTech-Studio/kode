@@ -150,8 +150,9 @@ func TestResumeNamesAFinishedTaskOfTheSession(t *testing.T) {
 	refused(map[string]any{"prompt": "p", "resume": "task-2"}, "start a new one")
 }
 
-// A task that runs has its conversation in use.
-func TestRunningTaskCannotBeResumed(t *testing.T) {
+// A task that the main agent waits for has its conversation in use, and nobody to
+// tell it more: only one in the background is sent what comes while it runs.
+func TestTaskInTheForegroundCannotBeResumedWhileItRuns(t *testing.T) {
 	t.Parallel()
 	var r *taskRunner
 	var inner agent.ToolResult

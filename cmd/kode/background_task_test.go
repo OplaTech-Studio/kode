@@ -18,7 +18,8 @@ import (
 )
 
 // taskServer is a model that starts a task in the background when the user
-// says "start", and otherwise answers "answer N". The task waits for release.
+// says "start", sends task-1 a message when they say "tell it", and otherwise
+// answers "answer N". The task waits for release.
 type taskServer struct {
 	*httptest.Server
 	release chan string
@@ -50,6 +51,10 @@ func newTaskServer(t *testing.T) *taskServer {
 			case <-r.Context().Done():
 				return
 			}
+		case strings.HasSuffix(last, "tell it"):
+			frames = []string{sseToolCallFrame("m", "task", map[string]any{"description": "narrow it down", "prompt": "only the tests", "resume": "task-1"}), "data: [DONE]"}
+		case last == "only the tests":
+			frames = sseAnswerFrames("the tests are fine")
 		case strings.HasSuffix(last, "work on"), strings.HasPrefix(last, "no files"):
 			// Step after step until the result of the task is there.
 			time.Sleep(5 * time.Millisecond)
@@ -179,6 +184,32 @@ func TestBackgroundTaskReportsWhileTheSessionGoesOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The user sees what the main agent tells a task that runs: in the conversation,
+// and in the view of the task.
+func TestTheMainAgentTellsARunningTask(t *testing.T) {
+	t.Parallel()
+	srv := newTaskServer(t)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "agent:\n  background_tasks: true\nui:\n  tui: fullscreen\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, PermissionMode: "plan"})
+	send("start\r")
+	waitForAnswer(t, out, 1)
+	send("tell it\r")
+	waitForAnswer(t, out, 2)
+	waitForOutput(t, out, "told task-1: only the tests")
+	if got := srv.lastMain(); !strings.HasPrefix(got, "[Sent to task-1, which still runs") {
+		t.Errorf("the main agent was told %q", got)
+	}
+	send("\x1b[B\r")
+	waitForOutput(t, out, "> only the tests")
+	send("\x1b\x1b[99~") // out of the view: a key after it, so that nothing waits for the rest of a sequence
+	srv.release <- "the code is fine"
+	waitForAnswer(t, out, 3)
+	if got := srv.lastMain(); strings.Count(got, "<background_task>") != 1 || !strings.Contains(got, "the code is fine\n\nthe tests are fine") {
+		t.Errorf("the result is %q", got)
+	}
+	end()
 }
 
 func TestClearStopsBackgroundTasks(t *testing.T) {

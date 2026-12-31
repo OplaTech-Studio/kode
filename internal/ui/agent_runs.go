@@ -152,8 +152,8 @@ func (a *Activity) changeRunLocked(change func()) {
 // SubagentSaid adds a reply of the sub-agent to its conversation.
 func (a *Activity) SubagentSaid(name, text string) { a.addToRun(name, runSaid, text) }
 
-// subagentTold adds what the user said to the sub-agent.
-func (a *Activity) subagentTold(name, text string) { a.addToRun(name, runTold, text) }
+// SubagentTold adds what the user or the main agent said to the sub-agent.
+func (a *Activity) SubagentTold(name, text string) { a.addToRun(name, runTold, text) }
 
 func (a *Activity) addToRun(name string, kind runItemKind, text string) {
 	a.runsMu.Lock()

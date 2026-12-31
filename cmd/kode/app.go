@@ -772,6 +772,8 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 				activity.SubagentStart(call(ev.Parent), ev.Name, team.Shown(ev.Text), ev.Background)
 			case agent.SubagentSaid:
 				activity.SubagentSaid(ev.Name, team.Shown(ev.Text))
+			case agent.SubagentTold:
+				activity.SubagentTold(ev.Name, ev.Text)
 			case agent.SubagentProgress:
 				activity.SubagentTokens(ev.Name, ev.Tokens)
 			case agent.SubagentWriting:

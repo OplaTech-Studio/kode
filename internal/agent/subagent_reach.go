@@ -11,18 +11,29 @@ import (
 var errStoppedByUser = errors.New("stopped by the user")
 
 // runningAgents holds the sub-agents that run now, by name, for the user to
-// send them a message or stop them.
+// send them a message or stop them, and for the main agent to send one to those
+// it does not wait for.
 type runningAgents struct {
 	mu   sync.Mutex
 	runs map[string]*runningAgent
 }
 
 type runningAgent struct {
+	ctx  context.Context
 	stop context.CancelCauseFunc
-	said []string // by the user, not read yet
+	said []remark // not read yet
 }
 
-// start lists the sub-agent called name until end, or done, takes it off.
+// remark is what a sub-agent is told while it runs, by the user or by the agent
+// that started it.
+type remark struct {
+	text   string
+	byUser bool
+}
+
+// start lists the sub-agent called name until end, or last, takes it off. One in
+// the background is listed before its place is ready and once more when its turns
+// begin: what it was told in between waits for it.
 func (r *runningAgents) start(ctx context.Context, name string) context.Context {
 	ctx, stop := context.WithCancelCause(ctx)
 	r.mu.Lock()
@@ -30,27 +41,48 @@ func (r *runningAgents) start(ctx context.Context, name string) context.Context 
 	if r.runs == nil {
 		r.runs = make(map[string]*runningAgent)
 	}
-	r.runs[name] = &runningAgent{stop: stop}
+	run := r.runs[name]
+	if run == nil {
+		run = &runningAgent{}
+		r.runs[name] = run
+	}
+	run.ctx, run.stop = ctx, stop
 	return ctx
 }
 
-func (r *runningAgents) end(name string) {
+// end takes the sub-agent off the list and returns what it has not read.
+func (r *runningAgents) end(name string) (unread []remark) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if run := r.runs[name]; run != nil {
+		unread = run.said
 		run.stop(nil)
 		delete(r.runs, name)
 	}
+	return unread
 }
 
-// take returns what the user said to the sub-agent since the last call.
-func (r *runningAgents) take(name string) []string {
+// tell has the sub-agent read what after its current step. It reports false when
+// none runs under that name that will have another one.
+func (r *runningAgents) tell(name string, what remark) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run := r.runs[name]
+	if run == nil || run.ctx.Err() != nil {
+		return false
+	}
+	run.said = append(run.said, what)
+	return true
+}
+
+// take returns what the sub-agent was told since the last call.
+func (r *runningAgents) take(name string) []remark {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.takeLocked(name)
 }
 
-func (r *runningAgents) takeLocked(name string) (said []string) {
+func (r *runningAgents) takeLocked(name string) (said []remark) {
 	if run := r.runs[name]; run != nil {
 		said, run.said = run.said, nil
 	}
@@ -59,7 +91,7 @@ func (r *runningAgents) takeLocked(name string) (said []string) {
 
 // last is take for a sub-agent that has answered. When there is nothing it
 // takes no more messages, so none can be sent that it would never read.
-func (r *runningAgents) last(name string) []string {
+func (r *runningAgents) last(name string) []remark {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	said := r.takeLocked(name)
@@ -73,17 +105,7 @@ func (r *runningAgents) last(name string) []string {
 // TellSubagent sends text to the running sub-agent called name, which reads it
 // after its current step. It reports false when none runs under that name.
 func (s *SubagentExecutor) TellSubagent(name, text string) bool {
-	if s == nil || strings.TrimSpace(text) == "" {
-		return false
-	}
-	s.running.mu.Lock()
-	defer s.running.mu.Unlock()
-	run := s.running.runs[name]
-	if run == nil {
-		return false
-	}
-	run.said = append(run.said, text)
-	return true
+	return s != nil && strings.TrimSpace(text) != "" && s.running.tell(name, remark{text: text, byUser: true})
 }
 
 // StopSubagent stops the running sub-agent called name and nothing else: the
@@ -95,7 +117,7 @@ func (s *SubagentExecutor) StopSubagent(name string) bool {
 	}
 	s.background.update(func() {
 		if t := s.background.find(name); t != nil {
-			t.killed = true
+			t.killed = t.killed || t.Running
 		}
 	})
 	s.running.mu.Lock()
@@ -115,17 +137,27 @@ type childOutcome struct {
 	told     []string // what the user said to it
 }
 
-// runTurns runs the turn of a sub-agent and then one for each message the user
-// sent it too late for the turn before. The agent that started it gets the
+// runTurns runs the turn of a sub-agent and then one for each message that was
+// sent to it too late for the turn before. The agent that started it gets the
 // answers of all of them: the first is the one it asked for.
-func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, prompt string, hooks TurnHooks) (out childOutcome, err error) {
+func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, start childStart, hooks TurnHooks) (out childOutcome, err error) {
+	name, prompt := start.name, start.prompt
 	ctx := s.running.start(parent, name)
-	defer s.running.end(name)
-	hooks.TakeUserMessages = func() []string {
-		said := s.running.take(name)
-		out.told = append(out.told, said...)
-		return said
+	if !start.background { // runInBackground ends that one, and says what it has not read
+		defer s.running.end(name)
 	}
+	hear := func(said []remark) (texts []string) {
+		for _, what := range said {
+			texts = append(texts, what.text)
+			if what.byUser {
+				out.told = append(out.told, what.text)
+			}
+		}
+		return texts
+	}
+	// What the agent that started it says counts as much as what the user does: an
+	// answer to it does not end the work.
+	hooks.TakeUserMessages = func() []string { return hear(s.running.take(name)) }
 	answers := "" // of the turns before this one
 	for steps := 0; ; {
 		var turn TurnOutcome
@@ -134,9 +166,9 @@ func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, pr
 		out.stopped = err != nil && parent.Err() == nil && errors.Is(context.Cause(ctx), errStoppedByUser)
 		switch {
 		case answers != "" && (out.stopped || err != nil && parent.Err() == nil):
-			// It had answered; only what the user asked on top is missing.
+			// It had answered; only what it was asked on top is missing.
 			out.stopped = false
-			answers += "[it did not get to answer what the user told it last]"
+			answers += "[it did not get to answer what it was told last]"
 			out.FinalMessage.Content, out.Steps = answers, steps
 			return out, nil
 		case out.stopped:
@@ -153,8 +185,7 @@ func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, pr
 		if len(said) == 0 {
 			return out, nil
 		}
-		out.told = append(out.told, said...)
 		answers = strings.TrimSpace(out.FinalMessage.Content) + "\n\n"
-		prompt = strings.Join(said, "\n\n")
+		prompt = strings.Join(hear(said), "\n\n")
 	}
 }

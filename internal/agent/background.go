@@ -10,6 +10,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -42,8 +43,10 @@ type BackgroundTask struct {
 
 type backgroundTask struct {
 	BackgroundTask
+	run    *taskRun
 	cancel context.CancelFunc
-	killed bool
+	killed bool // by the user, while it ran
+	known  bool // the main agent has its result
 	ended  chan struct{}
 }
 
@@ -120,22 +123,25 @@ func unwatched(ctx context.Context) context.Context {
 // outlives the turn: turn gives it its values, but not its end.
 func (s *SubagentExecutor) runInBackground(turn context.Context, job *taskJob) ToolResult {
 	ctx, cancel := context.WithCancel(ui.WithoutUser(context.WithoutCancel(turn)))
-	ctx = unwatched(ctx)
+	ctx = s.running.start(unwatched(ctx), job.run.name)
 	t := &backgroundTask{
 		BackgroundTask: BackgroundTask{Name: job.run.name, Description: job.description, Running: true, StartedAt: s.opts.Now()},
+		run:            job.run,
 		cancel:         cancel,
 		ended:          make(chan struct{}),
 	}
 	if !s.background.add(t) {
+		s.running.end(t.Name)
 		cancel()
 		job.drop()
 		return taskRefused(fmt.Sprintf("%d tasks run in the background already; do this yourself, or wait for one to end", maxBackgroundTasks))
 	}
 	refuse := func(reason string) ToolResult {
 		s.background.remove(t)
+		s.running.end(t.Name)
 		cancel()
-		close(t.ended)
 		job.drop()
+		close(t.ended)
 		return taskRefused(reason)
 	}
 	attached := context.AfterFunc(turn, cancel) // until it runs, it is part of the turn
@@ -206,6 +212,13 @@ func (s *SubagentExecutor) endBackgroundLocked(ctx context.Context, t *backgroun
 	if len(text) > maxBackgroundResultBytes {
 		text = truncateStringBytes(text, maxBackgroundResultBytes) + "\n[cut; resume the task to ask for the rest]"
 	}
+	var unread []string
+	for _, what := range s.running.end(t.Name) {
+		unread = append(unread, what.text)
+	}
+	if len(unread) > 0 {
+		text += "\n[it ended before it read this: " + textutil.Cut(strings.Join(unread, " / "), maxToldBytes, " [cut]") + "]"
+	}
 	t.Running, t.Outcome, t.EndedAt, t.Result = false, outcome, s.opts.Now(), text
 	if !slices.Contains(s.background.tasks, t) { // forgotten meanwhile
 		return
@@ -251,8 +264,59 @@ func (s *SubagentExecutor) TakeBackgroundResults() []string {
 		return nil
 	}
 	var results []string
-	s.background.update(func() { results, s.background.results = s.background.results, nil })
+	s.background.update(func() {
+		results, s.background.results = s.background.results, nil
+		for _, t := range s.background.tasks {
+			t.known = !t.Running
+		}
+	})
 	return results
+}
+
+// tellRunning sends the prompt of args to the background task that it names, when
+// that still runs. done is false when the call has a task to start or to resume:
+// one that has given its last answer is waited for, as it can be resumed then. One
+// that the user stopped is not, before the main agent knows of it.
+func (s *SubagentExecutor) tellRunning(ctx context.Context, args taskArgs) (res ToolResult, done bool, err error) {
+	name, prompt := strings.TrimSpace(args.Resume), strings.TrimSpace(args.Prompt)
+	for prompt != "" {
+		var t *backgroundTask
+		running, stopped := false, false
+		s.background.update(func() {
+			if t = s.background.find(name); t != nil {
+				running, stopped = t.Running, t.killed && !t.known
+			}
+		})
+		if stopped {
+			return taskRefused("the user stopped " + name + " before it could read this. Do not start it again unless the user asks"), true, nil
+		}
+		if !running {
+			break
+		}
+		if refused := t.run.goesOnAs(args); refused != "" {
+			return taskRefused(refused), true, nil
+		}
+		if s.running.tell(name, remark{text: prompt}) {
+			return s.toldRunning(name, prompt), true, nil
+		}
+		select {
+		case <-t.ended:
+		case <-ctx.Done():
+			return ToolResult{}, false, ctx.Err()
+		}
+	}
+	return ToolResult{}, false, nil
+}
+
+func (s *SubagentExecutor) toldRunning(name, prompt string) ToolResult {
+	if s.opts.Hooks.OnSubagent != nil {
+		s.opts.Hooks.OnSubagent(SubagentEvent{Kind: SubagentTold, Name: name, Background: true, Text: prompt})
+	}
+	return ToolResult{
+		Content: fmt.Sprintf("[Sent to %s, which still runs: it reads this before its next step, once the answer or the tool calls under way have ended; "+
+			"a long command is not cut short. Its model and permissions stay as they are. Its result comes to you by itself, as before; do not wait for it.]", name),
+		Summary: "told " + name + ": " + ui.ClipOneLine(prompt, 100),
+	}
 }
 
 // StopBackgroundTask stops the background task called name and waits until it
@@ -261,7 +325,7 @@ func (s *SubagentExecutor) StopBackgroundTask(ctx context.Context, name string) 
 	var t *backgroundTask
 	s.background.update(func() {
 		if t = s.background.find(name); t != nil {
-			t.killed = true
+			t.killed = t.killed || t.Running
 		}
 	})
 	if t == nil {
