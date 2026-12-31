@@ -2,29 +2,22 @@ package main
 
 import (
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
-
-// maxWakes is how often in a row what ends in the background begins a turn that
-// nobody asked for: a server that dies again and again must not talk to the model
-// all night.
-const maxWakes = 5
-
-// maxTaskWakes is the same for the results of sub-agents, which the model was promised.
-const maxTaskWakes = 100
 
 // backgroundWake is the wakeSource of commands and sub-agents in the background
 // that end by themselves while the session waits.
 type backgroundWake struct {
 	news  func() []string
-	owed  func() bool // a sub-agent has a result for the model
+	pace  *pace
 	ready chan struct{}
-	inRow int
+	later *time.Timer // tells again of news that has to wait
 }
 
-func newBackgroundWake(news func() []string, owed func() bool) *backgroundWake {
-	return &backgroundWake{news: news, owed: owed, ready: make(chan struct{}, 1)}
+func newBackgroundWake(news func() []string, p *pace) *backgroundWake {
+	return &backgroundWake{news: news, pace: p, ready: make(chan struct{}, 1)}
 }
 
 // changed has Take asked: something in the background began or ended.
@@ -43,15 +36,20 @@ func (w *backgroundWake) Ready() <-chan struct{} { return w.ready }
 
 // Take implements wakeSource.
 func (w *backgroundWake) Take() (sentLine, bool) {
-	if w.inRow >= maxWakes && (!w.owed() || w.inRow >= maxTaskWakes) {
+	if w.later != nil {
+		w.later.Stop()
+	}
+	if wait := w.pace.soonest().Sub(w.pace.now()); wait > 0 {
+		w.later = time.AfterFunc(wait, w.changed)
 		return sentLine{}, false
 	}
 	news := w.news()
 	if len(news) == 0 {
 		return sentLine{}, false
 	}
-	w.inRow++
-	return sentLine{text: strings.Join(news, "\n\n"), fromTeam: true}, true
+	text := strings.Join(news, "\n\n")
+	w.pace.woke(text)
+	return sentLine{text: text, fromTeam: true}, true
 }
 
 // backgroundNews is what ended by itself in the background. What the user stopped
@@ -70,6 +68,7 @@ func (a *app) endedCommands() []string {
 	var news []string
 	for _, c := range a.Tools.TakeEndedCommands() {
 		a.notice(c.Line)
+		a.later.ended(c.ID)
 		news = append(news, ui.ContextBlock("background_task", c.Text))
 	}
 	return news

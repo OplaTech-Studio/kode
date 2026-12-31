@@ -209,7 +209,7 @@ func (a *app) footerDetail() string {
 	if running > 0 {
 		parts = append(parts, fmt.Sprintf("%d bg", running))
 	}
-	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load()} {
+	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load(), a.looksAgain.Load()} {
 		if status != nil {
 			parts = append(parts, *status)
 		}

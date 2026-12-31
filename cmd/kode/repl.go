@@ -140,7 +140,7 @@ func (r *repl) run(ctx context.Context) error {
 			r.turn(ctx, line.text+"\n\n"+ui.ContextBlock("from_kode", nobodyTyped), sentLine{})
 			continue
 		}
-		r.app.wake.inRow = 0
+		r.app.pace.userCame()
 		if !line.pending {
 			r.app.modeStarted.Store(false)
 		}
@@ -179,6 +179,9 @@ func (r *repl) run(ctx context.Context) error {
 func (r *repl) leaves(ctx context.Context) bool {
 	tasks, commands := r.app.besideTurn() // a team is kept and goes on when its session is opened again
 	stays := append(commands, tasks...)
+	if waits := r.app.later.describe(); waits != "" {
+		stays = append(stays, "kode "+waits)
+	}
 	if len(stays) == 0 || !r.tty.IsTerminal() {
 		return true
 	}
@@ -327,9 +330,13 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
 		r.goOn.turnFailed(err)
+		if endsTheRest(err) {
+			r.app.later.drop()
+		}
 		return
 	}
 	r.goOn.drop()
+	r.app.pace.turnOver(r.session.History())
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
 	r.startWishedMode(ctx)

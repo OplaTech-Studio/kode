@@ -164,14 +164,17 @@ type app struct {
 	turnsRunning atomic.Int32                                                  // the turns of the conversation, 0 or 1
 	taskEnded    atomic.Bool                                                   // a task in the background ended by itself, see backgroundWake
 	wake         *backgroundWake                                               // nil without a session that can be woken
-	loopStatus   atomic.Pointer[string]                                        // the running /loop; nil without one
-	goalState    atomic.Pointer[ui.GoalState]                                  // how the goal stands, or how the last one ended; nil without one
-	goalDropped  atomic.Bool                                                   // the user has a goal forgotten that was stopped
-	goalWaits    atomic.Bool                                                   // a turn that broke off goes on later, see goalLoop and goOn
-	teamworkOver func()                                                        // a /goal that waits for the run goes on
-	goesOn       atomic.Pointer[string]                                        // when a turn that broke off goes on; nil without one
-	dropGoOn     func() bool                                                   // forgets that turn
-	nextCommand  atomic.Pointer[string]                                        // what the user has to do next, offered once in the input box
+	later        *laterWake
+	pace         *pace
+	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one
+	goalState    atomic.Pointer[ui.GoalState] // how the goal stands, or how the last one ended; nil without one
+	goalDropped  atomic.Bool                  // the user has a goal forgotten that was stopped
+	looksAgain   atomic.Pointer[string]       // when the model wakes by itself, see laterWake
+	goalWaits    atomic.Bool                  // a turn that broke off goes on later, see goalLoop and goOn
+	teamworkOver func()                       // a /goal that waits for the run goes on
+	goesOn       atomic.Pointer[string]       // when a turn that broke off goes on; nil without one
+	dropGoOn     func() bool                  // forgets that turn
+	nextCommand  atomic.Pointer[string]       // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	// openBoard shows the board of a kind over the conversation, and reports

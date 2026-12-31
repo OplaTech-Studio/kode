@@ -70,7 +70,13 @@ type promptLoop struct {
 
 func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	if args == "" || args == "stop" {
+		waits := l.app.later.describe()
 		switch {
+		case l.prompt == "" && waits != "" && args == "":
+			return "kode " + waits + " · /loop stop or ctrl+c ends that", nil
+		case l.prompt == "" && waits != "":
+			l.app.later.drop()
+			return "kode waits for you again, and no longer " + waits, nil
 		case l.prompt == "":
 			return "no loop is running\n" + loopUsage, nil
 		case args == "":
@@ -163,6 +169,8 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 		switch {
 		case l.prompt != "" && (errors.Is(err, ui.ErrInputInterrupted) || cut && l.interrupted()):
 			l.say(l.end("stopped"))
+		case errors.Is(err, ui.ErrInputInterrupted) && l.app.later.describe() != "":
+			l.say("kode waits for you again, and no longer looks by itself: " + l.app.later.drop())
 		case !cut:
 			return l.send(sentLine{text: text, images: l.editor.TakeImages(), bash: l.editor.TakeBash()}), err
 		case l.woken:

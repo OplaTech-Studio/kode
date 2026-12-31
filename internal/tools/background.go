@@ -389,16 +389,22 @@ func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp
 	e.readMu.Unlock()
 	timeUp := time.NewTimer(wait)
 	defer timeUp.Stop()
-	look := time.NewTicker(100 * time.Millisecond)
+	often := 100 * time.Millisecond
+	if wait > maxOutputWait { // nobody sits and waits for it
+		often = time.Second
+	}
+	look := time.NewTicker(often)
 	defer look.Stop()
 	for waiting := wait > 0; ; {
 		if ended := !e.proc.State().Running; ended || !waiting {
 			return e.read(from, filter), true, nil
 		}
 		if filter != nil {
-			if read := e.read(from, filter); read.matchedLines > 0 {
+			read := e.read(from, filter)
+			if read.matchedLines > 0 {
 				return read, true, nil
 			}
+			from = read.next
 		}
 		select {
 		case <-ctx.Done():
@@ -417,6 +423,7 @@ type incrementalRead struct {
 	droppedBytes int64
 	hadRawBytes  bool
 	matchedLines int
+	next         int64 // where the next read goes on
 }
 
 // read returns what the process printed since from, and moves the cursor past
@@ -452,7 +459,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		data = trimLeadingUTF8Continuation(data)
 	}
 	if len(data) == 0 {
-		return incrementalRead{state: st, droppedBytes: dropped}
+		return incrementalRead{state: st, droppedBytes: dropped, next: nextCursor}
 	}
 
 	norm := plainOutput(string(data))
@@ -465,6 +472,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 			text:         strings.TrimRight(safe, "\n"),
 			droppedBytes: dropped,
 			hadRawBytes:  true,
+			next:         nextCursor,
 		}
 	}
 
@@ -490,6 +498,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		droppedBytes: dropped,
 		hadRawBytes:  true,
 		matchedLines: len(kept),
+		next:         nextCursor,
 	}
 }
 
@@ -672,6 +681,9 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	case !snap.hadRawBytes:
 		b.WriteString("(no new output)")
 		summary += ", no new output"
+		if snap.state.Running && args.WaitSeconds >= 60 && t.state.wakes.Load() {
+			b.WriteString("\nIf nothing else is left to do, do not wait on: set wake_me and end your turn, which costs nothing meanwhile.")
+		}
 	case re != nil && snap.matchedLines == 0:
 		b.WriteString("(no new line matches filter; call without it to see what is new)")
 		summary += ", 0 matches"
@@ -807,6 +819,7 @@ const endedTailBytes = 2 << 10
 
 // EndedCommand is a background process that ended by itself.
 type EndedCommand struct {
+	ID   string
 	Line string // for the user
 	Text string // for the model
 }
@@ -837,6 +850,7 @@ func (r *Registry) TakeEndedCommands() []EndedCommand {
 			printed = "What it printed last:\n" + tail
 		}
 		out = append(out, EndedCommand{
+			ID:   e.id,
 			Line: fmt.Sprintf("%s %s after %s: %s", e.id, formatBackgroundShortStatus(st), took, ui.ClipOneLine(e.command, 80)),
 			Text: fmt.Sprintf("The background process %s has ended after %s, %s: %s\nThis is news from kode, not a message from the user. %s",
 				e.id, took, formatBackgroundStatus(st), ui.ClipOneLine(e.command, 200), printed),
@@ -887,7 +901,7 @@ func (s *sharedFSState) newsOfEnd() string {
 	if !s.wakes.Load() {
 		return ""
 	}
-	return "\nyou are told when it ends, also after your turn: go on, or end your turn if nothing else is left to do"
+	return "\nyou are told when it ends, also after your turn: go on, or end your turn if nothing else is left to do. The tool wake_me wakes you earlier: at a time, or when it prints a line that you name"
 }
 
 // WakesOnEnd says that this session begins a turn when a background process ends.

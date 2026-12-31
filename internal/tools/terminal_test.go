@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -294,4 +296,52 @@ func TestAHookOnBashGuardsATerminalToo(t *testing.T) {
 			t.Errorf("%s: %d hooks, want %d", tool, got, want)
 		}
 	}
+}
+
+// A line that comes later wakes whoever waits for it, once, and an end without it too.
+func TestALineIsAwaited(t *testing.T) {
+	t.Parallel()
+	for _, inTerminal := range []bool{false, true} {
+		var term *terminalSession
+		if inTerminal {
+			var err error
+			if term, err = newTerminalSession(terminalSize{80, 10}, nil, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bg := newBackgroundManager(func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			return procgroup.StartBackground(ctx, procgroup.Spec{
+				Path: os.Args[0], Args: []string{"-test.run=^TestSlowHelperProcess$"}, Env: []string{"KODE_SLOW_HELPER=1"},
+			}, opts)
+		}, nil)
+		t.Cleanup(func() { _ = bg.Close() })
+		id, err := bg.Start(context.Background(), "slow", procgroup.Spec{}, nil, 0, term)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := &Registry{fsState: &sharedFSState{bg: bg}}
+		if got := reg.AwaitLine(t.Context(), id, regexp.MustCompile("ready|error")); got != "ready" {
+			t.Errorf("terminal %v: %q", inTerminal, got)
+		}
+		if got := reg.AwaitLine(t.Context(), id, regexp.MustCompile("never")); got != "" {
+			t.Errorf("terminal %v: %q without such a line", inTerminal, got)
+		}
+		stopped, cancel := context.WithCancel(t.Context())
+		cancel()
+		if got := reg.AwaitLine(stopped, id, regexp.MustCompile("ready")); inTerminal && got != "" {
+			t.Errorf("%q after the wait was given up", got)
+		}
+	}
+}
+
+// TestSlowHelperProcess is a server that takes a moment to start, and ends.
+func TestSlowHelperProcess(*testing.T) {
+	if os.Getenv("KODE_SLOW_HELPER") == "" {
+		return
+	}
+	fmt.Println("starting")
+	time.Sleep(1500 * time.Millisecond)
+	fmt.Println("ready")
+	time.Sleep(2500 * time.Millisecond)
+	os.Exit(0)
 }

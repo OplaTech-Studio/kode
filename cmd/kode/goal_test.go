@@ -350,13 +350,14 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 // server has no end, so the goal goes on by itself after a while.
 func waitsForTheBackground(t *testing.T, a *app) {
 	t.Helper()
-	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} }, func() bool { return false })
+	a.pace = &pace{now: time.Now}
+	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} }, a.pace)
 	g := &goalLoop{
 		pin: noPin,
 		app: a, active: &activeSession{}, goal: "g", most: 100, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ },
 		retries: []time.Duration{20 * time.Millisecond, time.Hour},
 	}
-	for i := range 2 * maxWakes {
+	for i := range 10 {
 		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
 		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || !a.goalWaits.Load() {
 			t.Fatalf("after turn %d: woken %v, %d turns, waits %v", i+1, woken, g.turns, a.goalWaits.Load())

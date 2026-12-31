@@ -374,7 +374,8 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if err := instance.attachTools(ctx, r.prompter, r.activity); err != nil {
 		return err
 	}
-	instance.wake = newBackgroundWake(instance.backgroundNews, instance.taskEnded.Load)
+	instance.pace = &pace{now: r.now}
+	instance.wake, instance.later = newBackgroundWake(instance.backgroundNews, instance.pace), newLaterWake(instance, instance.pace)
 	instance.footerChanged = r.editor.RefreshFooter
 	if instance.Tools != nil {
 		instance.Tools.SetOnBackgroundChange(func() {
@@ -423,7 +424,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm(), instance.wake, r.goal, r.goOn}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+		sources: append([]wakeSource{instance.swarm(), instance.wake, instance.later, r.goal, r.goOn}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver

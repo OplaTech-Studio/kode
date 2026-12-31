@@ -35,7 +35,7 @@ func awakeCommand(pid int) []string {
 // that goes on alone, such as a development server, is no reason to stay awake.
 func (a *app) agentsAtWork() bool {
 	tasks, _ := a.atWork()
-	return a.turnsRunning.Load() > 0 || len(tasks) > 0 || a.goalWaits.Load()
+	return a.turnsRunning.Load() > 0 || len(tasks) > 0 || a.goalWaits.Load() || a.looksAgain.Load() != nil
 }
 
 // stayAwake keeps the computer from falling asleep while working says that there

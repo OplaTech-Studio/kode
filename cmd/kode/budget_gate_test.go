@@ -312,7 +312,7 @@ func TestDeferredMCPServerBarelyGrowsTheFirstRequest(t *testing.T) {
 		}
 		return s.ToolSchemaBytes
 	}
-	without, direct, deferred := size("tools:\n  deferred: []\n"), size("tools:\n  deferred: []\n"+server), size("tools:\n  deferred: [mcp]\n"+server)
+	without, direct, deferred := size("tools:\n  deferred: [debug]\n"), size("tools:\n  deferred: [debug]\n"+server), size("tools:\n  deferred: [debug, mcp]\n"+server)
 	t.Logf("tool schemas: %d bytes without the server, %d with it, %d with it deferred", without, direct, deferred)
 	if direct-without < 8*maxDeferredServerBytes {
 		t.Fatalf("the test server adds only %d bytes; it no longer shows what deferring saves", direct-without)

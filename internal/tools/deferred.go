@@ -95,12 +95,13 @@ func (r *Registry) DeferredSpecs() []llm.ToolSpec {
 	return toolSpecs(deferred)
 }
 
-// deferredGroup names what a deferred tool belongs to: its MCP server or pack.
+// deferredGroup names what a deferred tool belongs to: its MCP server or pack, or for a
+// tool of the core that few sessions need what it is for.
 func deferredGroup(name string) string {
 	if server, _, err := config.ParseMCPToolName(name); err == nil {
 		return mcpToolPrefix + server
 	}
-	return PackOf(name)
+	return cmp.Or(seldom[name], PackOf(name))
 }
 
 type toolSearchTool struct{ reg *Registry }

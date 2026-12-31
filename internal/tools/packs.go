@@ -22,7 +22,7 @@ var packTools = map[string][]string{
 	config.PackCore: {
 		"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "explore_codebase", "glob", "grep",
 		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
-		"skill", "start_mode", "kode_info", "task", "todo_write", "write_file",
+		"skill", "start_mode", "kode_info", "task", "todo_write", "wake_me", "write_file",
 	},
 	config.PackWeb: {"web_fetch", "web_search"},
 	config.PackBrowser: {
@@ -35,6 +35,10 @@ var packTools = map[string][]string{
 	config.PackTerminal:  {"terminal_start", "terminal_type"},
 	config.PackArtifacts: {"artifact_read", "artifact_write", "plan_submit"},
 }
+
+// seldom are tools of the core pack that few sessions need. Where the model looks tools up at
+// all, it finds these too, by the group named here.
+var seldom = map[string]string{"wake_me": "wake"}
 
 // PackOf returns the pack of a tool, or "" for a name kode does not know.
 func PackOf(name string) string {
@@ -135,7 +139,7 @@ func (s *Selection) Offers(name string) bool {
 // Defers reports whether the tool is left out of requests for the model to
 // find with tool_search.
 func (s *Selection) Defers(name string) bool {
-	return s != nil && slices.Contains(s.deferred, PackOf(name))
+	return s != nil && (slices.Contains(s.deferred, PackOf(name)) || seldom[name] != "" && len(s.deferred) > 0)
 }
 
 // defersLargeMCP reports whether the tools of MCP servers are deferred when they

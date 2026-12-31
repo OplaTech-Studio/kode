@@ -354,7 +354,7 @@ func isValidToolIdentifier(s string) bool {
 
 func isForbiddenCustomSubagentTool(name string) bool {
 	switch name {
-	case "task", "explore_codebase", "ask_user", "plan_submit", "start_mode":
+	case "task", "explore_codebase", "ask_user", "plan_submit", "start_mode", "wake_me":
 		return true
 	default:
 		return false

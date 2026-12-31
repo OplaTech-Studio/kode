@@ -268,13 +268,19 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	g.app.goalWaits.Store(false)
 	tasks, commands := g.app.atWork()
 	if len(tasks)+len(commands) > 0 {
-		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
+		g.app.pace.userCame() // what ends in the background begins the next turn, and the goal counts them
 	}
 	if len(tasks) > 0 && g.turns < g.most {
 		g.now = "the model looks at what its sub-agents did"
 		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), textutil.Plural(len(tasks), "sub-agent", "sub-agents"))
 		g.turnOver(g.turns)
 		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), textutil.Plural(len(tasks), "sub-agent is", "sub-agents are")))
+		return
+	}
+	if waits := g.app.later.describe(); waits != "" && g.turns < g.most {
+		g.now, g.beside, g.came = "the model "+waits, true, "it waits for something"
+		g.turnOver(g.turns)
+		g.showStatus("it " + waits)
 		return
 	}
 	why, next := g.look(ctx, outcome)

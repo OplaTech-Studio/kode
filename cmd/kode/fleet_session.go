@@ -1009,7 +1009,7 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 func (a *app) staysHere() []string {
 	tasks, commands := a.atWork()
 	out := append(commands, tasks...)
-	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load()} {
+	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load(), a.looksAgain.Load()} {
 		if status != nil {
 			out = append(out, *status)
 		}
