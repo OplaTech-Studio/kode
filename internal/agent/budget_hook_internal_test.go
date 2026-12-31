@@ -25,7 +25,7 @@ func TestAHookThatStopsCompactionChangesNothingThatWasSent(t *testing.T) {
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read_file", Arguments: "{}"}}},
 		{Role: llm.RoleTool, ToolCallID: "c1", Content: "what it read"},
 	}
-	window := EstimateMessagesTokens(history) * 100 / 90
+	window := llm.EstimateMessagesTokens(history) * 100 / 90
 	out, _, err := NewBudgetTracker().MaybeMaintain(t.Context(), PrefixSnapshot{}, history, window, Compaction{Provider: struct{ CompactionModelProvider }{}, Hooks: vetoCompaction{}})
 	if err != nil {
 		t.Fatal(err)

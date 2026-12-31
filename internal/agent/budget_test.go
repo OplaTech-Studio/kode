@@ -427,7 +427,7 @@ func TestBudgetCompactionOnFirstTurnKeepsThePromptAndPrunesInstead(t *testing.T)
 		toolCallMsg("a1"), toolResultMsg("a1"),
 		toolCallMsg("a2"), toolResultMsg("a2"),
 	}
-	window := agent.EstimateMessagesTokens(history) * 100 / 85
+	window := llm.EstimateMessagesTokens(history) * 100 / 85
 	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatal(err)
@@ -564,8 +564,8 @@ func TestBudgetSummarizesATurnOfThoughts(t *testing.T) {
 		counted   int
 		summaries int
 	}{
-		"sent back":     {agent.EstimateMessagesTokens(history) + thoughts + 10_000, 1},
-		"not sent back": {agent.EstimateMessagesTokens(history), 0},
+		"sent back":     {llm.EstimateMessagesTokens(history) + thoughts + 10_000, 1},
+		"not sent back": {llm.EstimateMessagesTokens(history), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -600,7 +600,7 @@ func TestBudgetDoesNotSummarizeATurnForNothing(t *testing.T) {
 		call.ToolCalls[0].Arguments = `{"content":"` + strings.Repeat("x := 1; ", 500) + `"}`
 		history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote it"})
 		// The provider counts more tokens than the estimate from bytes.
-		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: agent.EstimateMessagesTokens(history) * 17 / 10}, true)
+		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: llm.EstimateMessagesTokens(history) * 17 / 10}, true)
 		if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider}); err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +627,7 @@ func TestBudgetKeepsWhatTheUserSaidDuringTheTurn(t *testing.T) {
 	history := slices.Concat([]llm.Message{{Role: llm.RoleUser, Content: "port the parser"}}, big("a"),
 		[]llm.Message{{Role: llm.RoleUser, Content: "do not touch the migrations"}}, big("b"),
 		[]llm.Message{{Role: llm.RoleUser, Content: "see this", Images: []llm.Image{testPNG}}}, big("c"), big("d"))
-	window := agent.EstimateMessagesTokens(history) * 100 / 90
+	window := llm.EstimateMessagesTokens(history) * 100 / 90
 	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider})
 	if err != nil || action.Kind != agent.BudgetActionCompacted || len(out) != 5 {
 		t.Fatalf("%+v, %v, %d messages", action, err, len(out))
@@ -1033,7 +1033,7 @@ func TestBudgetKeepsTheWholeRunningTurn(t *testing.T) {
 func TestEstimateCountsProviderState(t *testing.T) {
 	t.Parallel()
 	estimate := func(reasoning, state int) int {
-		return agent.EstimateMessagesTokens([]llm.Message{{
+		return llm.EstimateMessagesTokens([]llm.Message{{
 			Role: llm.RoleAssistant, ReasoningContent: strings.Repeat("r", reasoning),
 			State: &llm.ProviderState{Data: make([]byte, state)},
 		}})
@@ -1047,7 +1047,7 @@ func TestEstimateCountsProviderState(t *testing.T) {
 	// Without a state nobody gets the reasoning back.
 	thought := llm.Message{Role: llm.RoleAssistant, Content: "done", ReasoningContent: strings.Repeat("r", 4000)}
 	spoken := llm.Message{Role: llm.RoleAssistant, Content: "done"}
-	if got, want := agent.EstimateMessagesTokens([]llm.Message{thought}), agent.EstimateMessagesTokens([]llm.Message{spoken}); got != want {
+	if got, want := llm.EstimateMessagesTokens([]llm.Message{thought}), llm.EstimateMessagesTokens([]llm.Message{spoken}); got != want {
 		t.Errorf("reasoning that is not sent: %d tokens, want %d", got, want)
 	}
 }

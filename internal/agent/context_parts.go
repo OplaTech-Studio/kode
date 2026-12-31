@@ -35,12 +35,12 @@ func (s *Session) ContextUse() (parts []ContextPart, total int) {
 	}
 	rules, memory, skills := take("global_rules", "workspace_rules"), take("user_memory", "pinned_memory"), take("available_skills")
 	add("instructions", len(system)/4)
-	add("tools", EstimateToolsTokens(prefix.Tools))
+	add("tools", llm.EstimateToolsTokens(prefix.Tools))
 	add("rules (AGENTS.md)", rules)
 	add("memory (MEMORY.md)", memory)
 	add("skills", skills)
 	if isCheckpoint(history) {
-		add("summary of what was before", EstimateMessagesTokens(history[:1]))
+		add("summary of what was before", llm.EstimateMessagesTokens(history[:1]))
 		history = history[1:]
 	}
 	var said, results []llm.Message
@@ -51,8 +51,8 @@ func (s *Session) ContextUse() (parts []ContextPart, total int) {
 			said = append(said, m)
 		}
 	}
-	add("conversation", EstimateMessagesTokens(said))
-	add("results of tools", EstimateMessagesTokens(results))
+	add("conversation", llm.EstimateMessagesTokens(said))
+	add("results of tools", llm.EstimateMessagesTokens(results))
 	counted := s.budget.EstimateTokens(prefix, s.History())
 	for i := range parts {
 		parts[i].Tokens = parts[i].Tokens * counted / total

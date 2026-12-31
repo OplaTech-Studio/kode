@@ -2,6 +2,7 @@ package stream_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -258,6 +259,125 @@ func TestFailedAnswersAreSpent(t *testing.T) {
 			}
 		})
 	}
+}
+
+type decodingClient struct {
+	*stream.Endpoint
+	build  func(context.Context, llm.ChatRequest) (*http.Request, error)
+	decode func(io.Reader, *stream.Reply) error
+}
+
+func (c decodingClient) Embed(context.Context, string, []string) ([][]float32, error) {
+	return nil, nil
+}
+
+func (c decodingClient) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	return c.Chat(ctx, req, onEvent, c.build, c.decode)
+}
+
+// say writes the same text again and again until kode has had enough, or n bytes once.
+func say(reply *stream.Reply, n int) error {
+	if n > 0 {
+		return cmp.Or(reply.Emit(llm.StreamEvent{TextDelta: strings.Repeat("x", n)}), io.ErrUnexpectedEOF)
+	}
+	for {
+		if err := reply.Emit(llm.StreamEvent{TextDelta: "the same again. "}); err != nil {
+			return err
+		}
+	}
+}
+
+func callAgainAndAgain(reply *stream.Reply) error {
+	for {
+		if err := reply.AddToolCall(stream.ToolCallDelta{ID: "c", Name: "bash", Arguments: "echo again; "}); err != nil {
+			return err
+		}
+	}
+}
+
+// The last count comes at the end of an answer. One that kode cut off, that broke on the way
+// or that the user stopped has no end, and has cost its tokens all the same.
+func TestAnswersWithoutAnEndAreSpent(t *testing.T) {
+	t.Parallel()
+	const asked = 4000 // bytes, so about a thousand tokens
+	first := &llm.TokenUsage{InputTokens: 1000, CachedInputTokens: 900, OutputTokens: 1}
+	for name, tc := range map[string]struct {
+		sofar, usage *llm.TokenUsage // what the provider has said until then
+		decode       func(context.CancelFunc, *stream.Reply) error
+		in, out      int // in all tries
+		finish       string
+	}{
+		"in circles, with no count":                   {nil, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 0) }, 1000, 1100, llm.FinishRepeated},
+		"in circles, with the first count":            {first, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 0) }, 1000, 1100, llm.FinishRepeated},
+		"in circles, with a count of the input alone": {nil, &llm.TokenUsage{InputTokens: 1000}, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 0) }, 1000, 1100, llm.FinishRepeated},
+		"a call in circles":                           {nil, nil, func(_ context.CancelFunc, r *stream.Reply) error { return callAgainAndAgain(r) }, 1000, 4100, "length"},
+		"it broke":                                    {nil, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 400) }, 3000, 300, ""},
+		"it broke after the first count":              {first, nil, func(_ context.CancelFunc, r *stream.Reply) error { return say(r, 400) }, 3000, 300, ""},
+		"the user stopped it":                         {first, nil, func(stop context.CancelFunc, r *stream.Reply) error { _ = say(r, 400); stop(); return context.Canceled }, 1000, 100, ""},
+		"it broke before anything came":               {nil, nil, func(context.CancelFunc, *stream.Reply) error { return io.ErrUnexpectedEOF }, 0, 0, ""},
+		"the provider opened it to refuse it": {first, nil, func(_ context.CancelFunc, r *stream.Reply) error {
+			return r.Fail(http.StatusServiceUnavailable, []byte("overloaded"))
+		}, 0, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			client := decodingClient{decode: func(_ io.Reader, r *stream.Reply) error {
+				r.SoFar, r.Usage = tc.sofar, tc.usage
+				return tc.decode(stop, r)
+			}}
+			client.Endpoint, client.build = endpointFor(t, func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Content-Type", testType) })
+			got, resp, err := spentOn(ctx, t, client, strings.Repeat("x", asked))
+			if resp.FinishReason != tc.finish || (err == nil) != (tc.finish != "") || err == nil && !resp.Usage.Estimated {
+				t.Fatalf("%q, usage %+v, %v", resp.FinishReason, resp.Usage, err)
+			}
+			cached := 0
+			if tc.sofar != nil {
+				cached = tc.in * 9 / 10
+			}
+			// About as much as it was: an estimate may be some tokens beside it.
+			near := func(got, want int) bool { return got >= want*9/10 && got <= want*11/10 }
+			if !near(got.InputTokens, tc.in) || !near(got.OutputTokens, tc.out) || got.CachedInputTokens != cached {
+				t.Errorf("counted %d in, %d of them cached, and %d out", got.InputTokens, got.CachedInputTokens, got.OutputTokens)
+			}
+		})
+	}
+}
+
+// spentOn asks client through a Router with a cap, and returns what that has counted. The next
+// request is refused only once the cap is below that.
+func spentOn(ctx context.Context, t *testing.T, client llm.Client, prompt string) (llm.UsageSummary, llm.ChatResponse, error) {
+	t.Helper()
+	router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+		Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 100, OutputPer1M: 100}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metered, spec, err := router.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := llm.ChatRequest{Model: "m", Messages: []llm.Message{{Role: llm.RoleUser, Content: prompt}}}
+	ask := func(limit float64) (llm.ChatResponse, error) {
+		if err := router.SetSpendCap(limit); err != nil {
+			t.Fatal(err)
+		}
+		return metered.StreamChat(llm.WithRetryNotice(ctx, func(llm.Retry) {}), req, nil)
+	}
+	resp, err := ask(100)
+	if resp.HasUsage { // as the caller does
+		router.RecordUsage(spec, resp.Usage)
+	}
+	got := router.Summary()
+	if _, err := ask(100); errors.Is(err, llm.ErrSpendCap) {
+		t.Errorf("the next request: %v", err)
+	}
+	if _, err := ask(0.01); errors.Is(err, llm.ErrSpendCap) != (got.TotalCostUSD > 0.01) {
+		t.Errorf("a request over the cap: %v", err)
+	}
+	return got, resp, err
 }
 
 // The answer must be of the type the protocol asked for, which is not always

@@ -483,7 +483,7 @@ type sessionCompactorAdapter struct {
 }
 
 func (s sessionCompactorAdapter) Compact(ctx context.Context, focus string) (string, error) {
-	before := agent.EstimateMessagesTokens(s.session.History())
+	before := llm.EstimateMessagesTokens(s.session.History())
 	showCompacting(s.app.activity)
 	said, err := s.session.Compact(ctx, s.router, focus)
 	s.app.activity.Finish()
@@ -491,7 +491,7 @@ func (s sessionCompactorAdapter) Compact(ctx context.Context, focus string) (str
 		return "", err
 	}
 	if head, summary, ok := strings.Cut(said, ":\n"); ok {
-		after := agent.EstimateMessagesTokens(s.session.History())
+		after := llm.EstimateMessagesTokens(s.session.History())
 		said = s.app.activity.Fold(fmt.Sprintf("%s: about %s tokens became %s", head, ui.FormatTokens(before), ui.FormatTokens(after)), summary)
 	}
 	// Saving also records the new checkpoint as a memory episode.

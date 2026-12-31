@@ -115,9 +115,9 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 		}
 	}
 
-	if resp.HasUsage {
+	if resp.HasUsage && !resp.Usage.Estimated { // what the provider counted before says more than a guess
 		sent := resp.Usage // most providers do not get the thoughts back
-		sent.OutputTokens = min(sent.OutputTokens, EstimateMessagesTokens([]llm.Message{resp.Message}))
+		sent.OutputTokens = min(sent.OutputTokens, llm.EstimateMessagesTokens([]llm.Message{resp.Message}))
 		r.l.session.budget.RecordTurnUsage(len(r.history)+1, sent, true)
 	}
 

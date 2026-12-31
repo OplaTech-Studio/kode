@@ -171,7 +171,7 @@ func TestAnExportOfATurnThatWasCompactedWhileItRan(t *testing.T) {
 			llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: "wrote it"})
 	}
 	hist = append(hist, llm.Message{Role: llm.RoleUser, Content: "with tabs"})
-	compacted, action, err := agent.NewBudgetTracker().MaybeMaintain(t.Context(), agent.PrefixSnapshot{}, hist, agent.EstimateMessagesTokens(hist),
+	compacted, action, err := agent.NewBudgetTracker().MaybeMaintain(t.Context(), agent.PrefixSnapshot{}, hist, llm.EstimateMessagesTokens(hist),
 		agent.Compaction{Provider: summaryWriter{}, Keeper: r.app.keeper(r.app.Tools, nil)})
 	if err != nil || action.Kind != agent.BudgetActionCompacted {
 		t.Fatalf("%+v, %v", action, err)

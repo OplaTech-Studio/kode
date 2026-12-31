@@ -170,7 +170,8 @@ func (a *answer) add(kind string, data []byte) error {
 }
 
 // count takes the larger of each number: they only grow during an answer, and
-// some gateways send zeros at its start or at its end.
+// some gateways send zeros at its start or at its end. The input comes with the first
+// event, so that an answer which breaks off has cost at least that.
 func (a *answer) count(u *wireUsage) {
 	if u == nil {
 		return
@@ -182,6 +183,12 @@ func (a *answer) count(u *wireUsage) {
 	a.usage.CacheWriteTokens = max(a.usage.CacheWriteTokens, u.CacheWriteTokens)
 	a.usage.CacheReadTokens = max(a.usage.CacheReadTokens, u.CacheReadTokens)
 	a.usage.OutputTokens = max(a.usage.OutputTokens, u.OutputTokens)
+	a.reply.SoFar = &llm.TokenUsage{
+		InputTokens:       a.usage.InputTokens + a.usage.CacheReadTokens + a.usage.CacheWriteTokens,
+		CachedInputTokens: a.usage.CacheReadTokens,
+		CacheWriteTokens:  a.usage.CacheWriteTokens,
+		OutputTokens:      a.usage.OutputTokens,
+	}
 }
 
 func (a *answer) begin(index int, raw json.RawMessage) error {
@@ -260,14 +267,7 @@ func (a *answer) addThinking(b *streamBlock, text string) error {
 // finish hands over what only counts now that the answer is whole: why it
 // ended, its tool calls, and the state it needs to go back.
 func (a *answer) finish() error {
-	if u := a.usage; u != nil {
-		a.reply.Usage = &llm.TokenUsage{
-			InputTokens:       u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens,
-			CachedInputTokens: u.CacheReadTokens,
-			CacheWriteTokens:  u.CacheWriteTokens,
-			OutputTokens:      u.OutputTokens,
-		}
-	}
+	a.reply.Usage = a.reply.SoFar
 	state := answerState{sentPrefix: a.sent}
 	reason, usable := finishReasons[a.stop]
 	switch {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,30 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 				t.Errorf("the model was sent %q", got[:2])
 			}
 		})
+	}
+}
+
+// An answer that goes round in circles is cut off, with no word of the provider on what it
+// has cost. A goal with a budget goes on after it, and still ends when the budget is spent.
+func TestAGoalWithABudgetOutlivesAnAnswerInCircles(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	srv := newFakeSSEServer(t, func(turn, _ int) []string {
+		asked.Add(1)
+		if turn == 1 {
+			return slices.Repeat([]string{`data: {"choices":[{"delta":{"content":"I will do it now. "}}]}`}, 600)
+		}
+		return sseAnswerFrames("I looked at it.\n\nGOAL REACHED")
+	})
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "    pricing: {input_per_1m: 1, output_per_1m: 1}\nui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("/goal usd=5 the docs name every flag\r")
+	waitForOutput(t, out, "goal reached, as the model has shown")
+	send("/goal usd=0.000001 the docs name every command\r")
+	waitForOutput(t, out, "its limit of $0.000001 is used up · 1 turn")
+	end()
+	if n := asked.Load(); n < 4 {
+		t.Errorf("%d requests", n)
 	}
 }
 

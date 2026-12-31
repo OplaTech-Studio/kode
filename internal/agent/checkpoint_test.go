@@ -220,7 +220,7 @@ func TestAFewWordsAreKeptInASmallWindow(t *testing.T) {
 	_, provider := compactorProvider("## Goal\n- port the parser", "stop")
 	provider.spec.ContextWindow = 8_000
 	_, checkpoint := forceCompact(t, []llm.Message{user(pastedSpec()), said("ok")}, agent.Compaction{Provider: provider})
-	if got := agent.EstimateMessagesTokens([]llm.Message{user(checkpoint)}); got > 8_000/5 {
+	if got := llm.EstimateMessagesTokens([]llm.Message{user(checkpoint)}); got > 8_000/5 {
 		t.Errorf("the checkpoint takes %d tokens of a window of 8000", got)
 	}
 }

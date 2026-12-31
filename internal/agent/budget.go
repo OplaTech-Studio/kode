@@ -243,9 +243,9 @@ func (b *BudgetTracker) EstimateTokens(prefix PrefixSnapshot, history []llm.Mess
 	b.mu.Unlock()
 
 	if hasAnchor && len(history) >= anchorLen {
-		return anchorTok + EstimateMessagesTokens(history[anchorLen:])
+		return anchorTok + llm.EstimateMessagesTokens(history[anchorLen:])
 	}
-	return EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
+	return llm.EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + llm.EstimateToolsTokens(prefix.Tools)
 }
 
 // UsageRatio computes EstimateTokens(prefix, history) / contextWindow.
@@ -377,7 +377,7 @@ func (b *BudgetTracker) dropImages(w weight, prefix PrefixSnapshot, history []ll
 	if dropped == 0 || w.usageOf(prefix, out, contextWindow) >= BatchPruneThreshold {
 		return history, BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
 	}
-	b.forgetTokens(dropped * imageTokenEstimate)
+	b.forgetTokens(dropped * llm.ImageTokens)
 	return out, BudgetAction{
 		Kind:        BudgetActionPruned,
 		RatioBefore: ratio,
@@ -493,12 +493,12 @@ type weight struct{ thoughts bool }
 
 // weightOf tells it from used, which is mostly what the provider has counted.
 func weightOf(prefix PrefixSnapshot, history []llm.Message, used int) weight {
-	without := EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
+	without := llm.EstimateMessagesTokens(prefix.MessagesWithHistory(history)) + llm.EstimateToolsTokens(prefix.Tools)
 	return weight{used-without > thoughtTokens(history)/2}
 }
 
 func (w weight) tokens(messages []llm.Message) int {
-	n := EstimateMessagesTokens(messages)
+	n := llm.EstimateMessagesTokens(messages)
 	if w.thoughts {
 		n += thoughtTokens(messages)
 	}
@@ -518,7 +518,7 @@ func thoughtTokens(messages []llm.Message) (n int) {
 
 // usageOf estimates the part of the context window that history alone takes.
 func (w weight) usageOf(prefix PrefixSnapshot, history []llm.Message, contextWindow int) float64 {
-	tokens := w.tokens(prefix.MessagesWithHistory(history)) + EstimateToolsTokens(prefix.Tools)
+	tokens := w.tokens(prefix.MessagesWithHistory(history)) + llm.EstimateToolsTokens(prefix.Tools)
 	return float64(tokens) / float64(contextWindow)
 }
 
@@ -689,7 +689,7 @@ func wholeSummary(resp llm.ChatResponse) bool {
 // nothing has to be cut, or from a transcript when another model writes it, when
 // the conversation leaves no room for the answer, or when the answer is none.
 func (c Compaction) ask(ctx context.Context, client llm.Client, spec config.ModelSpec, part shortening) (llm.ChatResponse, error) {
-	older, stays := part.history[:part.older], EstimateMessagesTokens(part.history[part.older:])
+	older, stays := part.history[:part.older], llm.EstimateMessagesTokens(part.history[part.older:])
 	if llm.SameModel(c.Model, spec) && c.Model.ReasoningEffort == spec.ReasoningEffort && part.used-stays+summaryRoom(spec) <= c.Model.ContextWindow {
 		question := llm.Message{Role: llm.RoleUser, Content: strings.TrimSpace(compactionInstruction + "\n\n" + c.focusNote())}
 		if n := len(older); older[n-1].Role == llm.RoleUser { // some providers refuse two in a row
@@ -845,39 +845,4 @@ func renderTranscriptForCompaction(messages []llm.Message, maxBytes int) string 
 		out = fmt.Sprintf("[%d earlier messages omitted]\n\n", start) + out
 	}
 	return out
-}
-
-// imageTokenEstimate is what one attached image is counted as.
-// ponytail: a fixed upper guess for a ~1 MP image; size it from the image
-// dimensions if budgets for image-heavy sessions turn out wrong.
-const imageTokenEstimate = 1600
-
-// EstimateMessagesTokens estimates prompt tokens across messages (~4 bytes/token + framing).
-// Reasoning counts only in the form that its provider wants back. Most get none
-// of it, and a long conversation that was opened again was summarized for the
-// size of thoughts that nobody is sent. Where they are, the first answer tells.
-func EstimateMessagesTokens(messages []llm.Message) int {
-	total := 0
-	for _, m := range messages {
-		reasoning := 0
-		if m.State != nil {
-			reasoning = max(len(m.ReasoningContent), len(m.State.Data))
-		}
-		bytesCount := len(m.Content) + reasoning + len(m.ToolCallID)
-		for _, tc := range m.ToolCalls {
-			bytesCount += len(tc.ID) + len(tc.Name) + len(tc.Arguments) + 12
-		}
-		total += 6 + (bytesCount+3)/4 + len(m.Images)*imageTokenEstimate
-	}
-	return total
-}
-
-// EstimateToolsTokens estimates prompt tokens consumed by tool JSON schemas.
-func EstimateToolsTokens(specs []llm.ToolSpec) int {
-	total := 0
-	for _, s := range specs {
-		bytesCount := len(s.Name) + len(s.Description) + len(s.Parameters) + 24
-		total += (bytesCount + 3) / 4
-	}
-	return slices.Max([]int{0, total})
 }

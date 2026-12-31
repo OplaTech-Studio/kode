@@ -27,6 +27,9 @@ type Reply struct {
 	FinishReason string
 	// Usage stays nil when the provider reports none.
 	Usage *llm.TokenUsage
+	// SoFar is what the provider reports while the answer goes on, when it says itself
+	// that this is not the last count.
+	SoFar *llm.TokenUsage
 	// State is what the provider needs back with this answer: see
 	// llm.ProviderState, which gets it as Data.
 	State []byte
@@ -50,6 +53,8 @@ type Reply struct {
 	// provider began to answer it.
 	sent  atomic.Bool
 	taken bool
+	// ended is set once the stream came to its proper end, whatever the answer is worth.
+	ended bool
 }
 
 // neverReached reports that err is from a request that no provider worked on.
@@ -161,6 +166,27 @@ func StatusCode(raw []byte) int {
 		return passingErrors[parsed.Type]
 	}
 	return code
+}
+
+// spent is what an answer has cost that did not come to its end: kode cut it off, or it
+// ended with err. The output is an estimate, unless more was reported, and the input is
+// left at 0 when nobody has named it. known is false when nothing says that the provider
+// has worked on it: one that is overloaded opens an answer to refuse it, and bills nothing.
+func (r *Reply) spent(err error) (usage llm.TokenUsage, known bool) {
+	_, refused := errors.AsType[*httpclient.StatusError](err)
+	switch {
+	case r.Usage != nil && r.ended:
+		return *r.Usage, true
+	case r.Usage != nil:
+		usage = *r.Usage
+	case r.SoFar != nil && (r.received > 0 || !refused):
+		usage = *r.SoFar
+	case r.received == 0:
+		return usage, false
+	}
+	usage.Estimated = true
+	usage.OutputTokens = max(usage.OutputTokens, llm.EstimateTokens(r.received))
+	return usage, true
 }
 
 func (r *Reply) response(protocol, model string) (llm.ChatResponse, error) {

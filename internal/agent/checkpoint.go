@@ -22,7 +22,7 @@ const (
 	// context window it is a tenth of that.
 	maxKeptBytes    = 20_000
 	keptWindowShare = 10
-	bytesPerToken   = 4 // as EstimateMessagesTokens counts
+	bytesPerToken   = 4 // as llm.EstimateMessagesTokens counts
 	// minKeptBytes is the least of a message that is worth keeping of it.
 	minKeptBytes = 1000
 

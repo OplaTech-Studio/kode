@@ -148,11 +148,18 @@ func (e *Endpoint) Chat(
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
 		reply = &Reply{onEvent: onEvent, redact: e.redact, again: onEvent == nil || llm.RetryNoticeFromContext(ctx) != nil}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
-		if err == nil || errors.Is(err, errLoops) {
+		cut := errors.Is(err, errLoops)
+		if reply.ended = err == nil; reply.ended || cut {
 			resp, err = reply.response(e.Protocol, req.Model)
 		}
-		if err != nil && reply.Usage != nil {
-			if stop := llm.CountFailedAnswer(ctx, *reply.Usage); stop != nil && ctx.Err() == nil {
+		if err == nil && cut {
+			resp.Usage, resp.HasUsage = reply.spent(nil)
+		}
+		if err == nil {
+			return nil
+		}
+		if usage, known := reply.spent(err); known {
+			if stop := llm.CountFailedAnswer(ctx, usage); stop != nil && ctx.Err() == nil {
 				return fmt.Errorf("%w (the last answer failed: %s)", stop, apiError(ctx, err, req.Model).Error())
 			}
 		}

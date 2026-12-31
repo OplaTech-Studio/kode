@@ -78,8 +78,8 @@ type meteredClient struct {
 
 type failedUsageKey struct{}
 
-// CountFailedAnswer records what a provider reported for an answer that then
-// failed. An error is why there may be no other try.
+// CountFailedAnswer records what an answer has cost that then failed. An error is why
+// there may be no other try.
 func CountFailedAnswer(ctx context.Context, usage TokenUsage) error {
 	if count, ok := ctx.Value(failedUsageKey{}).(func(TokenUsage) error); ok {
 		return count(usage)
@@ -123,13 +123,22 @@ func (r *Router) countSpeed(tokens int, took time.Duration) {
 	r.summary.StreamTime += took
 }
 
+// withInputOf is u with an estimate of what req has sent, when u is an estimate and nobody
+// has named the input.
+func (u TokenUsage) withInputOf(req ChatRequest) TokenUsage {
+	if u.Estimated && u.InputTokens <= 0 {
+		u.InputTokens = EstimateMessagesTokens(req.Messages) + EstimateToolsTokens(req.Tools)
+	}
+	return u
+}
+
 func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error) {
 	r := c.router
 	if err := r.checkCap(); err != nil {
 		return ChatResponse{}, err
 	}
 	ctx = context.WithValue(ctx, failedUsageKey{}, func(usage TokenUsage) error {
-		r.countUsage(c.spec, usage)
+		r.countUsage(c.spec, usage.withInputOf(req))
 		return r.checkCap()
 	})
 	var began time.Time
@@ -142,7 +151,8 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		}
 		return onEvent(ev)
 	})
-	if err == nil && !began.IsZero() {
+	resp.Usage = resp.Usage.withInputOf(req)
+	if err == nil && !began.IsZero() && !resp.Usage.Estimated {
 		r.countSpeed(resp.Usage.OutputTokens, time.Since(began))
 	}
 	// An answer that is empty or was withheld has no output to count.

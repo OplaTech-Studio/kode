@@ -132,6 +132,10 @@ type TokenUsage struct {
 	OutputTokens     int
 	ReportedCostUSD  float64
 	HasReportedCost  bool
+	// Estimated says that kode has filled in what the provider did not report: the
+	// last count comes at the end of an answer, which one that was cut off or broke on
+	// the way never reaches.
+	Estimated bool
 }
 
 // ChatRequest contains all inputs for a single chat completion call.

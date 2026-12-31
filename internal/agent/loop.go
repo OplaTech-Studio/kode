@@ -984,8 +984,8 @@ const AgedImagesNote = "\n[images no longer attached]"
 
 func (l *Loop) forgetOldImages(history []llm.Message) {
 	_, spec, _ := l.resolveModel() // without a model the request fails by itself
-	most := min(maxShots, l.window(spec)/10/imageTokenEstimate)
-	l.session.budget.forgetTokens(ageOutImages(history, most) * imageTokenEstimate)
+	most := min(maxShots, l.window(spec)/10/llm.ImageTokens)
+	l.session.budget.forgetTokens(ageOutImages(history, most) * llm.ImageTokens)
 }
 
 // ageOutImages drops, in place, the images that are no longer kept and returns
