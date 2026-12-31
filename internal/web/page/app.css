@@ -36,10 +36,11 @@ code, pre { font-family: var(--mono); font-size: .875em }
 #app { height: var(--high, 100dvh); display: grid; grid-template: 1fr / 1fr; overflow: hidden }
 .pane { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg) }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch }
+.bar, .lost, #tip-chat { flex: none } #tip-chat:not(:empty) { padding-bottom: 8px }
 .bar { display: flex; align-items: center; gap: 4px; min-height: 52px; padding: calc(env(safe-area-inset-top) + 4px) 8px 4px; border-bottom: 1px solid var(--separator) }
 .icon { min-width: 44px; min-height: 44px; display: grid; place-items: center; border-radius: 22px; flex: none }
 @media (hover: hover) { .icon:hover, .row:hover { background: var(--surface) } .go:hover { background: var(--accent) } .go.stop:hover { background: var(--label) } }
-.main { min-height: 48px; padding: 0 20px; border-radius: 24px; background: var(--accent); color: var(--on-accent); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px }
+.main { min-height: 48px; padding: 0 20px; border-radius: 24px; background: var(--accent); color: var(--on-accent); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center }
 .quiet { min-height: 48px; padding: 0 20px; border-radius: 24px; background: var(--surface); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center }
 .link { min-height: 44px; color: var(--accent); font-weight: 600; font-size: var(--sub) }
 :is(.main, .quiet, .row, .icon):active { opacity: .7 }
@@ -71,6 +72,7 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 .name h1 { font-size: var(--body); font-weight: 600; line-height: 1.25 }
 .talk { padding: 16px 16px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 46rem; margin-inline: auto }
 .me { align-self: flex-end; max-width: 86%; background: var(--surface); padding: 10px 16px; border-radius: 20px; white-space: pre-wrap; overflow-wrap: anywhere }
+.me .long { max-height: 15lh; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent) } .me .foot { display: block } .me .file-change summary { min-width: 0 } .me .box { background: var(--raised); white-space: pre-wrap; max-height: 40dvh; overflow: auto }
 .me + .wait { align-self: flex-end; margin-top: -10px }
 .it { overflow-wrap: anywhere; display: grid; gap: 12px; min-width: 0 }
 .it > * { min-width: 0 }
@@ -85,6 +87,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .steps ol { list-style: none; padding: 4px 0 4px 14px; margin-left: 7px; border-left: 2px solid var(--separator); display: grid; gap: 10px; font-size: var(--sub) }
 .steps li { min-width: 0 } .steps li code { display: block; color: var(--label-2) }
 .said { display: flex; gap: 8px; align-items: center; font-size: var(--sub); color: var(--label-2); min-width: 0 }
+.said span { min-width: 0; overflow-wrap: anywhere } .said .foot { display: block } .said.no { align-items: flex-start }
 .said svg { width: 1.125rem; height: 1.125rem; color: var(--accent) } .said.no svg { color: var(--bad) }
 .busy { display: flex; align-items: center; gap: 10px; color: var(--label-2); font-size: var(--sub) }
 .busy .axolotl svg { height: 1.5rem }
@@ -94,6 +97,11 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 /* the message field, and the question in its place */
 .dock { position: relative; border-top: 1px solid var(--separator); padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); background: var(--bg) }
 .dock > * { max-width: 45rem; margin-inline: auto }
+/* Where the screen is low the text of a question gives way first, and its answers stay in sight. */
+.dock:has(.ask) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column }
+.dock > .ask { width: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column }
+.ask > * { flex: none } .ask > .what { flex: 0 1000 auto }
+@media (max-height: 480px) and (min-width: 600px) { .picks { grid-template-columns: 1fr 1fr } .picks > .two { display: contents } }
 .field { background: var(--surface); border-radius: 26px; padding: 4px }
 .field textarea { display: block; width: 100%; resize: none; padding: 10px 14px 4px; max-height: 9rem; outline: 0; field-sizing: content; min-height: 2.75rem }
 .field:focus-within { box-shadow: 0 0 0 2px var(--accent) }
@@ -103,7 +111,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .chip select { appearance: none; field-sizing: content; max-width: 9.5rem; min-height: 44px; outline-offset: -4px; cursor: pointer }
 .chip svg { width: .9rem; height: .9rem; margin-left: -2px; pointer-events: none }
 .go { margin-left: auto; background: var(--accent); color: var(--on-accent) }
-.go.stop { background: var(--label); color: var(--bg) }
+.go.stop { background: var(--label); color: var(--bg) } .go.idle, .main:disabled { opacity: .45 }
 .ask { display: grid; gap: 12px; padding: 8px 4px 0 }
 .ask h2 { font-size: var(--body); font-weight: 600; outline: 0 }
 /* All of what is asked about can be read: it scrolls, and no line of it goes on beside the screen. */
@@ -111,7 +119,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .what.plan { max-height: 52dvh; background: var(--surface); padding: 14px; gap: 12px } .what.plan .box { background: var(--raised) } .what.parts { max-height: 58dvh; gap: 16px; border-radius: 0 }
 .what > .box { overflow: visible; min-width: 0 } .what > pre.box { white-space: pre-wrap; overflow-wrap: anywhere }
 .ask fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0 } .ask legend { padding: 0 0 8px; font-weight: 600 }
-.ask .items { overflow: visible } .ask .items label { font-weight: 400; color: inherit; font-size: inherit; cursor: pointer } .items input[type=radio] { width: 24px; height: 24px; accent-color: var(--accent); flex: none }
+.ask .items { overflow: visible } .ask .items label { grid-template-columns: auto 1fr; font-weight: 400; color: inherit; font-size: inherit; cursor: pointer } .items input[type=radio] { width: 24px; height: 24px; accent-color: var(--accent); flex: none }
 .ask .from { overflow-wrap: anywhere } .ask .sub { overflow-wrap: anywhere } .picks { display: grid; gap: 8px } .also { width: 100% }
 .early button, [aria-busy=true] button { opacity: .5; pointer-events: none } .ask button:disabled { opacity: .45 }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px } .two > * { padding: 6px 12px; line-height: 1.25; text-align: center }
@@ -127,10 +135,10 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .alert { background: var(--bad-soft); padding: 10px 16px; font-size: var(--sub); display: grid; gap: 2px } .alert b { color: var(--bad) }
 .new { position: absolute; left: 50%; bottom: 100%; translate: -50% -12px; background: var(--raised); box-shadow: 0 2px 12px rgb(0 0 0 / .22); border-radius: 22px; min-height: 44px; padding: 0 16px; font-size: var(--sub); font-weight: 600 }
 
-dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 100%; max-width: 34rem; margin: auto auto 0; border-radius: 24px 24px 0 0; max-height: 88dvh; overflow: auto }
+dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 100%; max-width: 34rem; margin: auto auto calc(100dvh - var(--high, 100dvh)); border-radius: 24px 24px 0 0; max-height: calc(var(--high, 100dvh) * .92); overflow: auto }
 dialog::backdrop { background: rgb(0 0 0 / .45) }
 dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: translateY(40px); opacity: 0 } }
-.sheet { padding: 8px 16px calc(env(safe-area-inset-bottom) + 16px); display: grid; gap: 16px }
+.sheet form { display: grid; gap: 16px } .sheet { padding: 8px 16px calc(env(safe-area-inset-bottom) + 16px); display: grid; gap: 16px }
 .sheet header { display: flex; align-items: center; justify-content: space-between } .sheet h2 { font-size: 1.25rem }
 .sheet label { display: grid; gap: 6px; font-size: var(--sub); font-weight: 600 } .sheet label > * { font-weight: 400; font-size: var(--body) }
 .items { background: var(--surface); border-radius: 16px; overflow: hidden }
@@ -143,7 +151,7 @@ dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: tr
 .err:empty { display: none } .err { color: var(--bad); font-size: var(--sub); font-weight: 400 }
 
 @media (min-width: 860px) {
-  #app { grid-template: 1fr / 21rem 1fr } #list { grid-area: 1 / 1; border-right: 1px solid var(--separator) }
+  #app { grid-template: 1fr / min(21rem, 38%) 1fr } #list { grid-area: 1 / 1; border-right: 1px solid var(--separator) }
   #chat, #app[data-view=list] #chat { grid-area: 1 / 2; transform: none; visibility: visible } #back { visibility: hidden } 
   dialog { margin: auto; border-radius: 24px }
 }

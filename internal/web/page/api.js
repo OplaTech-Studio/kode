@@ -18,17 +18,27 @@ export const onSignedOut = f => { signedOut = f }
 export const kept = () => localStorage.getItem('kept') || ''
 export const keep = text => localStorage.setItem('kept', text)
 
-export async function ask(path, body, { quietly = false, time = 30000, last = false } = {}) {
+// slow is called when kode takes long to answer: the computer may be asleep.
+let slow = () => {}
+export const onSlow = f => { slow = f }
+
+const sentence = text => text[0].toUpperCase() + text.slice(1)
+
+// ask gives up after time. last is for a page that goes away, and large for what takes long to send.
+export async function ask(path, body, { quietly = false, time = 30000, last = false, large = false } = {}) {
   const headers = { 'Kode-Page': kept() }
   const options = body === undefined ? { headers } : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+  const late = large || quietly ? 0 : setTimeout(slow, 4000)
   let answer, said
   try {
     answer = await fetch('/api/' + path, { ...options, keepalive: last, signal: AbortSignal.timeout(time) })
     said = await answer.json()
   } catch {
     throw new Problem('lost', 'kode does not answer. Is the computer awake, and kode web still running?')
+  } finally {
+    clearTimeout(late)
   }
   if (answer.ok) return said
   if (answer.status === 401 && !quietly) signedOut()
-  throw new Problem(said.code, said.text || 'That did not work.', said.left)
+  throw new Problem(said.code, sentence(said.text || 'That did not work.'), said.left)
 }

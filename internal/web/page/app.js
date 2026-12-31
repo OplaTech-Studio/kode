@@ -1,5 +1,5 @@
-import { $, axolotl, draw, el, icon, wide } from './ui.js'
-import { ask, kept, onSignedOut } from './api.js'
+import { $, axolotl, draw, el, endTip, icon, placeTip, tip, wide } from './ui.js'
+import { ask, kept, onSignedOut, onSlow } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
@@ -12,7 +12,7 @@ for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['more', 
 $('#fresh').append('New session')
 
 const page = newKey() // tells this page from others of the same device
-let retry = 0, events = null, silent = 0, machine = 'this computer', rows = [], open = null, inside = false
+let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, inside = false
 
 // lost says on both panes that the computer does not answer.
 function lost(yes) {
@@ -22,16 +22,25 @@ function lost(yes) {
 }
 
 const heard = () => {
+  awaited = false
   clearTimeout(silent)
-  silent = setTimeout(() => { lost(true); listen() }, 45000) // a beat comes every 20 seconds
+  silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
   lost(false)
 }
 
-// listen hears what happens from now on, and first whatever has since the last time.
-function listen() {
-  events?.close()
+// expect says that the computer does not answer when nothing has come after patience, however
+// often the page tries again meanwhile.
+function expect(patience) {
+  if (awaited) return
+  awaited = true
   clearTimeout(silent)
-  silent = setTimeout(() => lost(true), 5000)
+  silent = setTimeout(() => lost(true), patience)
+}
+
+// listen hears what happens from now on, and first whatever has since the last time.
+function listen(patience = 5000) {
+  events?.close()
+  expect(patience)
   const about = new URLSearchParams({ page, kept: kept(), front: document.hidden ? '' : '1' })
   if (open) {
     about.set('session', open)
@@ -41,8 +50,7 @@ function listen() {
   mine.onopen = heard
   mine.onerror = async () => {
     if (mine !== events) return
-    clearTimeout(silent)
-    silent = setTimeout(() => lost(true), 5000)
+    expect(5000)
     // An event stream does not say why it ended: this device may be signed out.
     if (mine.readyState === EventSource.CLOSED) {
       await ask('devices').catch(() => {})
@@ -60,18 +68,19 @@ function listen() {
   on('list', l => {
     rows = l.sessions
     drawList(rows, open)
-    told(rows.find(r => r.id === open))
+    told(here())
     settled(rows)
     if (!open && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
   })
 }
 
-// note shows a line for a moment.
-function note(text) {
-  const tip = $('#tip')
-  tip.replaceChildren(el('div', { class: 'tip', role: 'status' }, el('b', { text }), el('p', { class: 'sub', text: 'If that was not you, sign it out under Devices.' }),
-    el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => openDevices(leave) }), el('button', { class: 'link', text: 'OK', onclick: () => tip.replaceChildren() }))))
-}
+// here is the row of the open session, null when the list does not have it, and undefined as long
+// as there is no list.
+const here = () => rows ? rows.find(r => r.id === open) || null : undefined
+
+// note says that something has happened, until the user has seen it.
+const note = text => tip([el('b', { text }), el('p', { class: 'sub', text: 'If that was not you, sign it out under Devices.' }),
+  el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'OK', onclick: endTip }))])
 
 function route() {
   if (!inside) return
@@ -81,12 +90,14 @@ function route() {
   $('#list').inert = !wide.matches && !!now
   $('#chat').inert = !now
   if (now !== open || !events) {
+    if ($('#sheet').open) $('#sheet').close() // it was about what the user has left
     open = now
     show(open)
-    drawList(rows, open)
-    told(rows.find(r => r.id === open))
+    if (rows) drawList(rows, open)
+    told(here())
     listen()
   }
+  placeTip()
 }
 
 function enter() {
@@ -96,19 +107,26 @@ function enter() {
   route()
 }
 
-function leave() {
+function leave(why) {
   inside = false
+  rows = null
   events?.close()
   events = null
+  awaited = false
   clearTimeout(silent)
   if ($('#sheet').open) $('#sheet').close()
-  start()
+  start(why)
 }
 
-async function start() {
+async function start(why) {
   // The code is in the address once, and in no history or log.
   const scanned = /^#[A-Za-z0-9-]{8,9}$/.test(location.hash) ? location.hash.slice(1).toUpperCase().replace(/-/g, '') : ''
   if (scanned) history.replaceState(null, '', location.pathname)
+  const slowly = setTimeout(() => {
+    if (!$('#app').hidden || $('#door').children.length) return
+    $('#door').hidden = false
+    $('#door').replaceChildren(el('div', { class: 'in' }, axolotl(), el('p', { class: 'sub', role: 'status', text: 'Connecting to your computer' })))
+  }, 700)
   try {
     const door = await ask('door', undefined, { quietly: true, time: 8000 })
     machine = door.machine
@@ -116,7 +134,7 @@ async function start() {
       $('#door').hidden = true
       return enter()
     }
-    openDoor({ machine, code: scanned, ended: scanned && !door.codeOpen, then: enter })
+    openDoor({ machine, code: scanned, ended: scanned && !door.codeOpen, why: typeof why === 'string' && why, then: enter })
   } catch (problem) {
     clearTimeout(retry)
     retry = setTimeout(start, 5000)
@@ -124,17 +142,20 @@ async function start() {
     $('#door').hidden = false
     $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: 'kode is not answering' }),
       el('p', { class: 'sub', text: problem.code === 'lost' ? 'The computer may be asleep, or kode web is not running there. This page goes on by itself once it answers.' : problem.message }),
-      el('button', { class: 'main', text: 'Try again', onclick: start })))
+      el('button', { class: 'main', text: 'Try again', onclick: () => start() })))
+  } finally {
+    clearTimeout(slowly)
   }
 }
 
-onSignedOut(leave)
+onSignedOut(() => leave('This device is signed out.'))
+onSlow(() => { if (inside) listen(1500) })
 $('#devices').onclick = () => openDevices(leave)
 $('#fresh').onclick = openNew
 $('#more').onclick = openMore
 $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
-setInterval(() => { if (inside && rows.length) drawList(rows, open) }, 30000) // "now" becomes "1m"
+setInterval(() => { if (inside && rows) drawList(rows, open) }, 30000) // "now" becomes "1m"
 wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
 document.addEventListener('visibilitychange', () => {
@@ -145,6 +166,7 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('online', () => { if (inside) listen() })
 // On a phone the keyboard covers the page: the height follows what is left.
 visualViewport?.addEventListener('resize', () => {
+  if (visualViewport.scale > 1.01) return // the user looks closer
   document.documentElement.style.setProperty('--high', visualViewport.height + 'px')
   scrollTo(0, 0)
 })

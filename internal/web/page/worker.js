@@ -1,7 +1,7 @@
 // kode writes the version and the names of the fixed files above this line. The worker keeps
 // those, so that the page opens and says what is wrong while the computer sleeps. Nothing that
 // a session holds is ever kept here.
-const patience = 3000 // milliseconds until the kept file is shown
+const patience = 1000 // milliseconds until the kept file is shown
 let silent = 0 // when the computer last gave no answer: the other files need not wait for it again
 
 self.addEventListener('install', e => e.waitUntil(caches.open(version).then(c => c.addAll(files)).then(() => self.skipWaiting())))

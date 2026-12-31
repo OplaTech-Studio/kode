@@ -1,7 +1,8 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, ago, el, sheet } from './ui.js'
+import { $, ago, el, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
+import { modes } from './chat.js'
 
 const parts = [
   ['Needs you', r => r.state === 'asks'],
@@ -24,6 +25,7 @@ function row(r, open) {
     known.set(r.id, e)
   }
   put(e.title, r.title)
+  e.a.title = r.title
   put(e.when, ago(r.when))
   put(e.now, r.now || (r.only ? 'Open in a terminal' : ''))
   put(e.place, r.place)
@@ -51,6 +53,7 @@ export function drawList(rows, open) {
     const focused = document.activeElement
     nav.replaceChildren(...out)
     if (nav.contains(focused)) focused.focus({ preventScroll: true })
+    if (wide.matches) known.get(open)?.a.scrollIntoView({ block: 'nearest' }) // it moves to the top when it is written to
   }
   for (const id of known.keys()) if (!rows.some(r => r.id === id)) known.delete(id)
   const asks = rows.filter(r => r.state === 'asks').length
@@ -61,17 +64,21 @@ export function drawList(rows, open) {
 
 // openNew asks what a new session should do and where.
 export async function openNew() {
-  const want = el('textarea', { class: 'line', rows: 4, id: 'want' })
+  const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: sends(() => start.click()) })
+  const mode = el('select', { class: 'line' }, modes.map(([value, text]) => el('option', { value, text })))
   const folder = el('select', { class: 'line' }), wrong = el('p', { class: 'err', role: 'alert' })
   const start = el('button', { class: 'main', text: 'Start' })
   const key = newKey()
   start.onclick = async () => {
     const text = want.value.trim()
-    if (!text) return want.focus()
+    if (!text) {
+      wrong.textContent = 'Say what kode should do.'
+      return want.focus()
+    }
     start.disabled = true
     wrong.textContent = ''
     try {
-      const { session } = await ask('start', { folder: folder.value, key, text })
+      const { session } = await ask('start', { folder: folder.value, key, text, mode: mode.value })
       localStorage.removeItem('draft:new')
       d.close()
       location.hash = 'chat/' + session
@@ -82,7 +89,7 @@ export async function openNew() {
   }
   want.value = localStorage.getItem('draft:new') || ''
   want.oninput = () => localStorage.setItem('draft:new', want.value)
-  const d = sheet('New session', el('label', {}, 'What should kode do?', want), el('label', {}, 'Folder', folder), wrong, start)
+  const d = sheet('New session', el('label', {}, 'What should kode do?', want), el('label', {}, 'Folder', folder), el('label', {}, 'Mode', mode), wrong, start)
   want.focus()
   try {
     const { folders } = await ask('folders')

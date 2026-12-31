@@ -4,6 +4,15 @@
 export const $ = (what, from = document) => from.querySelector(what)
 export const calm = matchMedia('(prefers-reduced-motion: reduce)')
 export const wide = matchMedia('(min-width: 860px)')
+export const mouse = matchMedia('(pointer: fine)') // and so most likely a keyboard
+
+// sends listens for the keys that send what is written: enter where there is a keyboard, and
+// with ctrl or cmd everywhere.
+export const sends = act => e => {
+  if (e.key !== 'Enter' || e.isComposing || !(e.ctrlKey || e.metaKey) && (e.shiftKey || !mouse.matches)) return
+  e.preventDefault()
+  act()
+}
 
 // el makes an element. A prop that begins with "on" is a listener, "class" and "text" are what
 // they say, false and null leave an attribute out, and the rest are attributes.
@@ -31,6 +40,7 @@ export const svg = (tag, props = {}, ...children) => {
 const paths = {
   back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14M5 12h14'], send: ['M12 19V6M6 11l6-6 6 6'], next: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
   yes: ['M5 12.5l4.5 4.5L19 7.5'], no: ['M6 6l12 12M18 6L6 18'], more: ['M5 12h.01M12 12h.01M19 12h.01'], stop: ['M7 7h10v10H7z'],
+  computer: ['M5 5h14v10H5z', 'M3 19h18'],
   device: ['M9.5 3h5A2.5 2.5 0 0 1 17 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3z', 'M11 18h2'],
 }
 export const icon = name => svg('svg', { class: 'i i-' + name, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...paths[name].map(d => svg('path', { d })))
@@ -67,6 +77,56 @@ export function sheet(title, ...content) {
   d.onclick = e => { if (e.target === d) d.close() }
   d.showModal()
   return d
+}
+
+export const settle = 700 // milliseconds in which a tap cannot have been meant for what has just come
+
+// sure asks once more before something that cannot be taken back from here.
+export function sure(title, text, yes, act) {
+  const wrong = el('p', { class: 'err', role: 'alert' })
+  const d = sheet(title, el('p', { class: 'sub', text }), wrong, el('div', { class: 'two' }, el('button', { class: 'quiet', text: 'Cancel', onclick: () => d.close() }),
+    el('button', { class: 'quiet danger', text: yes, onclick: async () => {
+      try {
+        await act()
+        d.close()
+      } catch (problem) {
+        wrong.textContent = problem.message
+      }
+    } })))
+  const now = $('.sheet', d)
+  now.classList.add('early')
+  setTimeout(() => now.classList.remove('early'), settle)
+}
+
+let shown = null, ofChat = false // the tip, and whether it is about the open conversation
+
+// tip shows a line where the user looks.
+export function tip(content, chat = false) {
+  endTip()
+  shown = el('div', { class: 'tip', role: 'status' }, ...content)
+  ofChat = chat
+  placeTip()
+  return shown
+}
+
+export function endTip() {
+  shown?.remove()
+  shown = null
+}
+
+// placeTip puts the tip into the pane that is seen now.
+export function placeTip() {
+  if (!shown) return
+  const inChat = $('#app').dataset.view === 'chat'
+  if (ofChat && !inChat) return endTip()
+  $(ofChat || inChat && !wide.matches ? '#tip-chat' : '#tip').append(shown)
+}
+
+// briefly is a tip about the open conversation that goes by itself.
+export function briefly(text) {
+  const mine = tip([el('b', { text })], true)
+  setTimeout(() => { if (mine === shown) endTip() }, 5000)
+  return mine
 }
 
 // ago is when something was, in as few words as a row has room for.

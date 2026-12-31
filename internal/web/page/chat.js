@@ -1,16 +1,18 @@
 // One conversation: what is in it, and the field below it.
-import { $, axolotl, calm, el, icon, sheet } from './ui.js'
+import { $, axolotl, briefly, calm, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, diff } from './blocks.js'
-import { answeredElsewhere, question } from './ask.js'
+import { answeredElsewhere, answering, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 
 const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
-const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
+export const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
 
 // known are the conversations that were open since the page began, so that one comes back at once.
 const known = new Map()
-const empty = id => ({ id, entries: [], status: {}, place: '', files: [], mine: [], key: newKey(), from: null, dirty: 0 })
+// mine are the messages from here that the conversation does not show yet, read those that it has
+// just begun to show, and failed is the last one that could not be sent.
+const empty = id => ({ id, entries: [], status: {}, place: '', files: [], mine: [], read: [], failed: null, from: null, dirty: 0 })
 export const talkOf = id => {
   if (!known.has(id)) known.set(id, empty(id))
   return known.get(id)
@@ -25,29 +27,49 @@ export function take(event, place) {
   if (event.cut !== undefined && event.cut < t.entries.length) {
     t.entries.length = event.cut
     t.dirty = Math.min(t.dirty, event.cut)
+    for (const m of t.mine) m.at = Math.min(m.at, event.cut)
   }
   for (const s of event.set || []) {
     const blocks = s.from ? (t.entries[s.i]?.blocks || []).slice(0, s.from).concat(s.blocks || []) : s.blocks || []
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
+    if (s.kind === 'me') arrived(t, s)
   }
   if (event.status) t.status = event.status
   if (event.asks) {
-    if (t === open && t.asks && t.asks.id !== event.asks.id && $('.ask')) answeredElsewhere()
+    if (t === open && t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id)) answeredElsewhere()
+    if (t.asks && answering.has(t.asks.id)) t.answered = true
     t.asks = event.asks.id ? event.asks : null
   }
   if (place) t.place = place
-  t.mine = t.mine.filter(m => !t.entries.some((e, i) => i >= m.at && e.kind === 'me' && e.text === m.text))
   if (t === open && !event.more) draw()
 }
 
-// groups puts the steps between two texts together.
+// arrived is called when the conversation shows a message of the user. It may have come from here,
+// also when kode had no answer for the page.
+function arrived(t, s) {
+  t.read = t.read.filter(r => Date.now() - r.at < 3000).concat({ text: s.text, at: Date.now() })
+  const i = t.mine.findIndex(m => s.i >= m.at && m.text === s.text)
+  if (i >= 0) t.mine.splice(i, 1)
+  const was = t.failed
+  if (!was || s.i < was.at || was.text !== s.text) return
+  t.failed = null
+  localStorage.removeItem('sending:' + t.id)
+  t.files = t.files.filter(f => !was.files.includes(f))
+  if (localStorage.getItem('draft:' + t.id) === was.say) localStorage.removeItem('draft:' + t.id)
+  if (t !== open || $('#text')?.value.trim() !== was.say) return
+  write('')
+  files()
+  wrong('')
+}
+
+// groups puts the steps between two texts together. One that was refused stands alone.
 function groups(entries) {
   const out = []
   entries.forEach((e, i) => {
-    const last = out.at(-1)
-    if (e.kind === 'step' && last?.kind === 'step') last.n++
-    else out.push({ kind: e.kind, at: i, n: 1 })
+    const last = out.at(-1), kind = e.kind === 'step' && e.state === 'refused' ? 'refused' : e.kind
+    if (kind === 'step' && last?.kind === 'step') last.n++
+    else out.push({ kind, at: i, n: 1 })
   })
   return out
 }
@@ -56,6 +78,7 @@ const counted = {
   Read: n => `read ${n} ${n === 1 ? 'file' : 'files'}`, Edited: n => `edited ${n}`, Wrote: n => `wrote ${n}`, Deleted: n => `deleted ${n}`, Moved: n => `moved ${n}`,
   Ran: n => `ran ${n} ${n === 1 ? 'command' : 'commands'}`, 'You ran': n => `you ran ${n} ${n === 1 ? 'command' : 'commands'}`,
   Searched: n => n === 1 ? 'searched' : `searched ${n} times`, Agent: n => `started ${n} ${n === 1 ? 'agent' : 'agents'}`, Planned: () => 'planned', Asked: () => 'asked you', Listed: () => 'listed files', Waited: () => 'waited', Used: n => `used ${n} ${n === 1 ? 'skill' : 'skills'}`, Fetched: n => `fetched ${n} ${n === 1 ? 'page' : 'pages'}`,
+  Typed: n => n === 1 ? 'typed into it' : `typed ${n} times`, Stopped: n => `stopped ${n} ${n === 1 ? 'command' : 'commands'}`,
 }
 function summary(steps) {
   const by = new Map()
@@ -102,15 +125,27 @@ function text(entry) {
   return e
 }
 
-const pictures = n => n ? el('span', { class: 'foot', text: n === 1 ? '1 picture' : `${n} pictures` }) : null
-const me = e => el('div', { class: 'me' }, e.text, e.images ? el('br') : null, pictures(e.images))
+// me is a message of the user. A text that came as a file stands behind its name, and of a long
+// message only the beginning is open.
+function me(e) {
+  const files = []
+  const text = (e.text || '').replace(/(?:^|\n\n)([^\n]{0,200}\.\w{1,10}|[^\s:]{1,200}):\n(`{3,})\n([\s\S]*?)\n\2(?=\n\n|$)/g, (all, name, fence, inside) => {
+    files.push(el('details', { class: 'file-change' }, el('summary', {}, icon('next'), el('span', { class: 'cut', text: name })), el('pre', { class: 'box', text: inside })))
+    return ''
+  })
+  const said = el('div', { text }), long = text.length > 1500 || text.split('\n').length > 18
+  const all = long && el('button', { class: 'link', text: 'Show all of it', onclick: () => { said.classList.toggle('long'); all.textContent = said.classList.contains('long') ? 'Show all of it' : 'Show less' } })
+  if (long) said.className = 'long'
+  return el('div', { class: 'me' }, text && said, all, files, e.images && el('span', { class: 'foot', text: e.images === 1 ? '1 picture' : `${e.images} pictures` }))
+}
 
 function make(kind, entries) {
   const e = entries[0]
   if (kind === 'step') return steps(entries)
+  if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: e.how || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
-  if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => sendText('Go on.') }))
+  if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   return el('p', { class: 'said' }, el('span', { text: e.text }))
 }
 
@@ -159,8 +194,9 @@ function put(e, g) {
 
 // more shows what came before, and leaves the view where it is.
 function more() {
-  const before = box().scrollHeight - box().scrollTop, button = $('#earlier'), until = open.from
-  if (!button) return
+  const button = $('#earlier')
+  if (!button || !open) return
+  const before = box().scrollHeight - box().scrollTop, until = open.from
   open.from = Math.max(0, until - shownAtOnce)
   button.after(...groups(open.entries).slice(open.from, until).map(g => put(make(g.kind, open.entries.slice(g.at, g.at + g.n)), g)))
   if (!open.from) button.remove()
@@ -174,17 +210,33 @@ function tail(t) {
     e = el('div', { id: 'tail', class: 'tail' })
     $('#talk').append(e)
   }
-  const waiting = [...new Set([...(row?.waiting || []), ...t.mine.map(m => m.text)])]
-  const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.length && !t.status.inTurn
+  t.mine = t.mine.filter(m => !stale(m))
+  // The list is a moment behind the conversation, which may show one of them already.
+  const seen = t.read.filter(r => Date.now() - r.at < 3000).map(r => r.text)
+  const listed = (row?.waiting || []).filter(text => {
+    const i = seen.indexOf(text)
+    return i < 0 || !seen.splice(i, 1)
+  })
+  const waiting = listed.map(text => ({ text, sent: true }))
+  for (const m of t.mine) {
+    const i = listed.indexOf(m.text)
+    if (i >= 0) listed.splice(i, 1)
+    else waiting.push({ text: m.text, sent: !!m.sent })
+  }
+  const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.some(m => m.sent) && !t.status.inTurn
   const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(text => [el('div', { class: 'me', text }), el('p', { class: 'foot wait', text: t.status.inTurn ? 'Read after this step' : 'Sent' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : t.status.inTurn ? 'Read after this step' : 'Sent' })]),
     ...t.status.waiting === 'limit' ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works ? [el('p', { class: 'busy' }, axolotl(), el('span', {}, t.status.state === 'queued' ? 'Waits for its turn' : 'Working', el('span', { class: 'num', id: 'clock' })))] : [])
   tick()
 }
 
+// stale is a message that was sent so long ago that the list or the conversation has it by now.
+const stale = m => m.sent && Date.now() - m.sent > 8000
+
 function tick() {
+  if (open?.mine.some(stale)) tail(open)
   const e = $('#clock')
   if (!e || !open) return
   const since = open.status.since
@@ -209,24 +261,42 @@ export function show(id) {
   draw(true)
 }
 
-// told is called with the row of the open conversation each time that the list has changed.
+let missing = 0
+
+// told is called with the row of the open conversation each time that the list has changed, with
+// null when it is not in the list, and undefined as long as there is none.
 export function told(r) {
   const before = row
   row = r || null
-  $('#title').textContent = r?.title || ''
+  $('#title').textContent = $('#title').title = r?.title || ''
   $('#where').textContent = r?.place || ''
   $('#more').hidden = !r
+  clearTimeout(missing)
   if (!open) return
+  if (row && open.mode === row.mode) open.mode = null
+  if (r === null && !open.entries.length) missing = setTimeout(() => { open.gone = true; dock() }, 3000) // a new one is there by then
+  if (row && open.gone) {
+    open.gone = false
+    dock()
+  }
   if (before?.only !== row?.only || before?.mode !== row?.mode) dock()
   tail(open)
   face()
 }
 
+// keep saves what is in the field, and what has left it and is not sent yet.
 const keep = () => {
   const field = $('#text')
   if (!field || !open) return
-  if (field.value) localStorage.setItem('draft:' + open.id, field.value)
+  const draft = field.value || open.mine.findLast(m => !m.sent)?.say
+  if (draft) localStorage.setItem('draft:' + open.id, draft)
   else localStorage.removeItem('draft:' + open.id)
+}
+
+// write puts text into the field.
+function write(text) {
+  $('#text').value = text
+  $('#text').dispatchEvent(new Event('input'))
 }
 
 const works = () => open?.status.inTurn
@@ -237,10 +307,11 @@ const hasMessage = () => $('#text')?.value.trim() || open?.files.length
 function face() {
   const go = $('#go')
   if (!go) return
-  const stop = works() && !hasMessage(), name = stop ? 'Stop' : 'Send'
+  const stop = !!works() && !hasMessage(), name = stop ? 'Stop' : 'Send'
   $('#text').placeholder = works() ? 'Add something while it works' : 'Message kode'
+  go.classList.toggle('idle', !stop && !hasMessage())
   if (go.getAttribute('aria-label') === name) return
-  go.className = 'icon go' + (stop ? ' stop' : '')
+  go.classList.toggle('stop', stop)
   go.replaceChildren(icon(stop ? 'stop' : 'send'))
   go.setAttribute('aria-label', name)
 }
@@ -253,18 +324,29 @@ function dock() {
   const asks = q === undefined && open.status.state === 'needs_input' && open.status.waiting !== 'limit'
   if (q) {
     if ($('.ask')?.id === 'ask-' + q.id) return
+    if (field && document.activeElement === field && Date.now() - typed < pause) { // it would swallow the next words
+      hint = briefly('kode has a question. It comes up once you stop typing.')
+      setTimeout(() => { if (open) dock() }, pause)
+      return
+    }
     const t = open, view = question(open.id, q, why => {
       if (t.asks === q) t.asks = null
+      t.answered = !why
       if (why) answeredElsewhere(why)
       if (t === open) { dock(); tail(t) }
     })
     view.id = 'ask-' + q.id
     keep()
+    typed = 0
+    t.answered = false
+    const end = atEnd()
+    hint?.remove()
     $('#dock').replaceChildren(jump(), view)
     view.arrived()
+    if (end) box().scrollTop = box().scrollHeight
     return
   }
-  const only = row?.only || asks && 'It waits for an answer in the terminal.'
+  const only = open.gone ? 'This session is not on the computer any more.' : row?.only || asks && 'It waits for an answer in the terminal.'
   if (only) {
     if ($('.only')?.textContent !== only) $('#dock').replaceChildren(el('p', { class: 'only sub', text: only }), jump())
     return
@@ -274,6 +356,8 @@ function dock() {
     if (document.activeElement !== $('#mode') && modes.some(([m]) => m === mode)) $('#mode').value = mode
     return face()
   }
+  // What was typed for a question that somebody else has answered is not lost.
+  const word = [...document.querySelectorAll('.ask textarea')].map(e => e.value.trim()).filter(Boolean).join('\n')
   const text = el('textarea', { id: 'text', rows: 1, 'aria-label': 'Message to kode', enterkeyhint: 'enter' })
   const pick = el('input', { type: 'file', id: 'file', multiple: true, hidden: true })
   const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name })),
@@ -282,31 +366,54 @@ function dock() {
     el('div', {}, el('button', { type: 'button', class: 'icon', id: 'attach', 'aria-label': 'Add a photo or a file', onclick: () => pick.click() }, icon('plus')), pick,
       el('label', { class: 'chip' }, choose, icon('down')), el('button', { class: 'icon go', id: 'go' }))))
   choose.value = mode
-  choose.onchange = () => { open.mode = choose.value }
-  text.value = localStorage.getItem('draft:' + open.id) || ''
+  choose.onchange = () => setMode(open, choose.value)
+  const draft = localStorage.getItem('draft:' + open.id) || '', sending = localStorage.getItem('sending:' + open.id)
+  if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
+  text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, open.answered ? '' : word].filter(Boolean).join('\n\n')
+  open.answered = false
   const grow = () => {
     face()
     if (CSS.supports('field-sizing', 'content')) return
     text.style.height = 'auto'
     text.style.height = text.scrollHeight + 'px'
   }
-  text.oninput = () => { keep(); grow() }
-  text.onkeydown = e => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) {
-      e.preventDefault()
-      $('form', $('#dock')).requestSubmit()
-    }
-  }
+  text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow() }
+  text.onkeydown = sends(() => submit())
   text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }
   pick.onchange = () => { add(pick.files); pick.value = '' }
   files()
   grow()
+  if (mouse.matches && !$('#sheet').open) text.focus({ preventScroll: true })
 }
 
+const pause = 1500 // milliseconds without a letter, after which the user does not type any more
+let typed = 0 // when the last letter came
+let hint = null // the tip that a question waits for the end of that
+
+// setMode changes how the session goes on, from now on and not from the next message.
+async function setMode(t, mode) {
+  t.mode = mode
+  if (t.id.startsWith('saved-')) return // nothing runs that could hear it
+  try {
+    await ask('mode', { session: t.id, text: mode })
+  } catch (problem) {
+    t.mode = null
+    if (t === open) { wrong(problem.message); dock() }
+  }
+}
+
+// The view stays at the end when what is below it gets larger.
+let stuck = true
+new ResizeObserver(() => { if (stuck) box().scrollTop = box().scrollHeight }).observe(box())
+
 const jump = () => {
-  const e = el('button', { class: 'new', id: 'new', text: 'New below', hidden: true, onclick: () => box().scrollTo({ top: box().scrollHeight, behavior: calm.matches ? 'auto' : 'smooth' }) })
+  const e = el('button', { class: 'new', id: 'new', text: 'New below', hidden: true, onclick: () => {
+    box().scrollTo({ top: box().scrollHeight, behavior: calm.matches ? 'auto' : 'smooth' })
+    if (mouse.matches) $('#text')?.focus({ preventScroll: true })
+  } })
   box().onscroll = () => {
-    if (atEnd()) e.hidden = true
+    stuck = atEnd()
+    if (stuck) e.hidden = true
     if (box().scrollTop < 300) more()
   }
   return e
@@ -330,53 +437,71 @@ function files() {
     el('button', { type: 'button', class: 'icon', 'aria-label': 'Take ' + f.name + ' away', onclick: () => { open.files.splice(i, 1); files(); face() } }, icon('no')))))
 }
 
-async function submit(e) {
-  e.preventDefault()
+let sentAt = 0 // when the last message left the field
+
+// submit sends what is in the field. Only a tap on the button stops kode, and not one that was
+// meant for the message that has just gone.
+function submit(e) {
+  e?.preventDefault()
   if (!hasMessage()) {
-    if (works()) await stop()
+    if (e?.submitter && works() && Date.now() - sentAt > settle) stop()
     return
   }
-  await sendText($('#text').value.trim())
+  const say = $('#text').value.trim(), all = open.files
+  open.files = []
+  sentAt = Date.now()
+  wrong('')
+  send(say, all)
+  write('')
+  files()
 }
 
 async function stop() {
+  const t = open
   try {
-    await ask('stop', { session: open.id })
-  } catch (problem) {
-    wrong(problem.message)
-  }
-}
-
-// sendText sends a message with what is attached. It stays in the field when it could not be
-// sent, and goes out under the same key again, so that it arrives once in any case.
-async function sendText(say) {
-  const t = open, field = $('#text'), go = $('#go')
-  if (t.sending) return
-  t.sending = true
-  if (go) go.disabled = true
-  wrong('')
-  const text = withFiles(say, t.files), images = t.files.filter(f => f.data).map(f => f.data)
-  if (t.said !== text) t.key = newKey()
-  t.said = text
-  try {
-    const { session } = await ask('send', { session: t.id, key: t.key, text, mode: t.mode || '', images }, { time: images.length ? 170000 : 40000 })
-    t.said = undefined
-    t.files = []
-    t.mine.push({ text, at: Math.max(0, t.entries.length) })
-    localStorage.removeItem('draft:' + t.id)
-    if (t === open) {
-      if (field && field.value.trim() === say) field.value = ''
-      field?.dispatchEvent(new Event('input'))
-      files()
-      tail(t)
-      box().scrollTop = box().scrollHeight
-      if (session && session !== t.id) location.hash = 'chat/' + session
-    }
+    await ask('stop', { session: t.id })
   } catch (problem) {
     if (t === open) wrong(problem.message)
   }
-  t.sending = false
-  if (go) go.disabled = false
+}
+
+// send sends a message with what is attached. It comes back into the field when it could not be
+// sent, and goes out under the same key then, so that it arrives once in any case.
+function send(say, all = []) {
+  const t = open, text = withFiles(say, all), again = t.failed?.text === text ? t.failed : null
+  const m = { text, say, files: all, key: again?.key || newKey(), at: again ? again.at : t.entries.length, sent: 0 }
+  t.failed = null
+  localStorage.setItem('sending:' + t.id, JSON.stringify({ text, say, key: m.key, at: m.at })) // for a page that is loaded anew meanwhile
+  t.mine.push(m)
+  t.line = (t.line || Promise.resolve()).then(() => post(t, m)) // in the order in which they were written
+  tail(t)
+  box().scrollTop = box().scrollHeight
+}
+
+async function post(t, m) {
+  const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
+  try {
+    const { session } = await ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', images }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
+    m.sent = Date.now()
+    localStorage.removeItem('sending:' + t.id)
+    if (/^[/!]/.test(m.text)) t.mine = t.mine.filter(one => one !== m) // a command is no message
+    if (localStorage.getItem(draft) === m.say) localStorage.removeItem(draft)
+    if (session && session !== t.id) {
+      talkOf(session).mine.push({ ...m, at: 0 })
+      if (t === open) location.hash = 'chat/' + session
+    }
+  } catch (problem) {
+    if (!t.mine.includes(m)) return // it is there, whatever became of the answer
+    t.mine = t.mine.filter(one => one !== m)
+    t.failed = m
+    t.files = m.files.concat(t.files)
+    if (t === open && $('#text')) {
+      write([m.say, $('#text').value].filter(Boolean).join('\n\n'))
+      files()
+      wrong(problem.message)
+    } else localStorage.setItem(draft, m.say)
+  }
+  if (t === open) tail(t)
 }
 
 // openMore is what else can be done with a session.
@@ -392,16 +517,22 @@ export function openMore() {
   }
   const bad = el('p', { class: 'err', role: 'alert' })
   const rename = () => {
-    const name = el('input', { class: 'line', value: title, maxlength: 80 })
-    const to = sheet('Rename', el('label', {}, 'Name', name), bad, el('button', { class: 'main', text: 'Rename', onclick: async () => {
+    const name = el('input', { class: 'line', value: title, maxlength: 80, enterkeyhint: 'done' })
+    const to = sheet('Rename', el('form', { onsubmit: async e => {
+      e.preventDefault()
       try {
         await ask('rename', { session: id, text: name.value })
         to.close()
       } catch (problem) {
         bad.textContent = problem.message
       }
-    } }))
+    } }, el('label', {}, 'Name', name), bad, el('button', { class: 'main', text: 'Rename' })))
     name.select()
+  }
+  const end = async () => {
+    await ask('end', { session: id })
+    d.close()
+    briefly('Ended. A message starts it again.')
   }
   const changes = async () => {
     try {
@@ -414,7 +545,12 @@ export function openMore() {
   const saved = id.startsWith('saved-')
   const d = sheet(title, el('div', { class: 'items' }, el('button', { text: 'Rename', onclick: rename }), el('button', { text: 'Show what changed', onclick: changes }),
     !saved && el('button', { text: 'Compact the conversation', onclick: does('send', { key: newKey(), text: '/compact' }) }),
-    !saved && el('button', { class: 'danger', text: 'End this session', onclick: does('end') })), bad)
+    works() && el('button', { text: 'Stop what it does', onclick: does('stop') }),
+    !saved && el('button', { class: 'danger', text: 'End this session', onclick: () => works() ? sure('End this session?', 'kode still works on it. It stops at once, and the conversation stays.', 'End it', end)
+      : end().catch(problem => { bad.textContent = problem.message }) })), bad)
 }
 
 addEventListener('pagehide', keep)
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.isComposing && open && !open.asks && works() && !hasMessage() && !$('#sheet').open) stop()
+})
