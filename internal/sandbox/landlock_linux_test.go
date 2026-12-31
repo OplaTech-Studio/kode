@@ -31,16 +31,14 @@ func TestALinkToAPipeGetsNoRule(t *testing.T) {
 		}
 	}
 	var dirs, files []string
-	if err := collectAllowedReadPaths(dir, nil, &dirs, &files); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(files, []string{file, file}) || len(dirs) != 0 {
+	collectAllowedReadPaths(dir, nil, &dirs, &files)
+	if !slices.Equal(files, []string{file}) || len(dirs) != 0 {
 		t.Errorf("rules for the files %q and the directories %q", files, dirs)
 	}
 }
 
-// A grant holds for the place that a link leads to: one into a closed directory, or to a
-// directory around it, opens nothing, and one that leads back to the home ends.
+// A grant holds for the place that a link leads to, so one into a closed directory, or to
+// the root around it, would open that.
 func TestALinkOpensNoClosedPlace(t *testing.T) {
 	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -62,10 +60,11 @@ func TestALinkOpensNoClosedPlace(t *testing.T) {
 		}
 	}
 	var dirs, files []string
-	if err := collectAllowedReadPaths(home, []string{keys}, &dirs, &files); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(dirs, []string{open, open}) || len(files) != 0 {
+	collectAllowedReadPaths(home, []string{keys}, &dirs, &files)
+	if !slices.Equal(dirs, []string{open}) || len(files) != 0 {
 		t.Errorf("rules for the directories %q and the files %q", dirs, files)
+	}
+	if !underAny(keys, []string{"/"}) || !underAny(keys, []string{home}) || underAny(home, []string{keys}) {
+		t.Error("what lies below the root, or below the home, is not told")
 	}
 }

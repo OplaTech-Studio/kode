@@ -478,7 +478,7 @@ func canonicalPaths(paths []string) ([]string, error) {
 // underAny reports whether p is one of roots or below one of them.
 func underAny(p string, roots []string) bool {
 	for _, r := range roots {
-		if p == r || strings.HasPrefix(p, r+string(filepath.Separator)) {
+		if p == r || strings.HasPrefix(p, strings.TrimSuffix(r, "/")+"/") { // the root ends in one already
 			return true
 		}
 	}

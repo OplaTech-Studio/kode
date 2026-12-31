@@ -1162,13 +1162,6 @@
     },
     {
       "rule": "path-prefix-by-string",
-      "key": "internal/sandbox:collectAllowedReadPaths",
-      "value": 1,
-      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-prefix-by-string",
       "key": "internal/sandbox:collectDeniedAncestors",
       "value": 1,
       "reason": "existing containment by string when this rule was added: move it to internal/pathguard",

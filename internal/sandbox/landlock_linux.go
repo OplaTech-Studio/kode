@@ -141,9 +141,7 @@ func applyLandlock(policy Policy) error {
 
 	var roDirs []string
 	var roFiles []string
-	if err := collectAllowedReadPaths("/", canonDenies, &roDirs, &roFiles); err != nil {
-		return err
-	}
+	collectAllowedReadPaths("/", canonDenies, &roDirs, &roFiles)
 	// Read-only paths inside a denied dir (kode's logs), and a task worktree
 	// under ~/.kode whose root directory would otherwise not be listable.
 	var rules []landlock.Rule
@@ -238,55 +236,26 @@ func readableBelow(dir string, canonDenies []string) (dirs, files []string) {
 	return dirs, files
 }
 
-// collectAllowedReadPaths expands directory trees that contain a denied descendant
-// while granting broad RODirs to sibling subtrees outside canonDenies.
-func collectAllowedReadPaths(dir string, canonDenies []string, roDirs, roFiles *[]string) error {
+// collectAllowedReadPaths grants the reading of what is in dir, as a whole where nothing in
+// canonDenies lies below it, and part by part around that. Links are left out: a grant holds
+// for the place that one leads to, which could be a closed one, and what is open there is
+// granted where it lies, as the walk begins at the root.
+func collectAllowedReadPaths(dir string, canonDenies []string, roDirs, roFiles *[]string) {
 	entries, _ := os.ReadDir(dir) // an unreadable directory grants nothing
 	for _, ent := range entries {
 		full := filepath.Join(dir, ent.Name())
-		resolved, evalErr := CanonicalPath(full)
-		if evalErr != nil {
+		if ent.Type()&os.ModeSymlink != 0 || underAny(full, canonDenies) {
 			continue
 		}
-		if ent.Type()&os.ModeSymlink != 0 && resolved == full {
-			// It leads to nothing that has a name: nowhere, or to a pipe, as
-			// /dev/stderr does under kode. Landlock takes no rule for a pipe and
-			// then refuses all of them, and it does not restrict pipes anyway.
-			continue
-		}
-		// A grant holds for the place that it leads to, so a link into a closed directory would
-		// open it, and one to a directory around it, such as the root, would never end.
-		if underAny(resolved, canonDenies) {
-			continue
-		}
-		isLink := ent.Type()&os.ModeSymlink != 0
-		containsDenied := false
-		for _, d := range canonDenies {
-			if strings.HasPrefix(d, resolved+string(filepath.Separator)) {
-				containsDenied = true
-				break
-			}
-		}
-		if containsDenied && isLink {
-			continue // what is open there is granted where it lies
-		}
-		if containsDenied {
-			if err := collectAllowedReadPaths(resolved, canonDenies, roDirs, roFiles); err != nil {
-				return err
-			}
-			continue
-		}
-		info, statErr := os.Stat(resolved)
-		if statErr != nil {
-			continue
-		}
-		if info.IsDir() {
-			*roDirs = append(*roDirs, resolved)
-		} else {
-			*roFiles = append(*roFiles, resolved)
+		switch {
+		case slices.ContainsFunc(canonDenies, func(d string) bool { return underAny(d, []string{full}) }):
+			collectAllowedReadPaths(full, canonDenies, roDirs, roFiles)
+		case ent.IsDir():
+			*roDirs = append(*roDirs, full)
+		default:
+			*roFiles = append(*roFiles, full)
 		}
 	}
-	return nil
 }
 
 const (
