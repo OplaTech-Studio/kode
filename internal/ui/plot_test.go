@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"math"
@@ -383,5 +384,69 @@ func TestAPlotOfHalfBlocksSaysItsRanges(t *testing.T) {
 	got := stripSGR(b.String())
 	if want := "z = 2*x + y · x 1990 to 2025 · y 0 to 1 · z 3980 to 4051"; !strings.Contains(got, want) {
 		t.Errorf("no %q in\n%s", want, got)
+	}
+}
+
+// The limit on the work is for the picture: parts that are each allowed do not add up to a
+// pause. The slope of a function of its own costs as much as the values that it takes.
+func TestAPictureHasOneBudget(t *testing.T) {
+	t.Parallel()
+	heavy := strings.TrimSuffix(strings.Repeat("sin(x*y) + ", 120), " + ")
+	part := "z = " + heavy + "\nx = -1..1\ny = -1..1"
+	lines := func(parts int) []string {
+		return strings.Split(strings.TrimSuffix(strings.Repeat(part+"\n\n", parts), "\n\n"), "\n")
+	}
+	one, err := parsePlot(lines(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := maxPlotSteps / one.spent
+	if fits < 2 || fits > 20 {
+		t.Fatalf("one part takes %d steps, so this shows nothing", one.spent)
+	}
+	if _, err := parsePlot(lines(fits)); err != nil {
+		t.Errorf("%d parts, which are within the limit: %v", fits, err)
+	}
+	if _, err := parsePlot(lines(fits + 1)); err == nil {
+		t.Errorf("%d parts are drawn, over the limit", fits+1)
+	}
+
+	work := func(formula string) int {
+		n, err := compile([]plotDef{{name: "y", text: formula}}, []plotRange{{name: "x", from: 0, to: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if plain, slope, second := work("sin(x)"), work("sin'(x)"), work("sin''(x)"); slope != plain+1 || second != plain+3 {
+		t.Errorf("sin takes %d steps, its slope %d and the slope of that %d", plain, slope, second)
+	}
+}
+
+func TestAChartHasOneBudget(t *testing.T) {
+	t.Parallel()
+	circle := "x^2 + y^2 = 4" + strings.Repeat(" + sin(1)", 20)
+	var curves []string
+	for i := range 8 {
+		curves = append(curves, fmt.Sprintf("f%d = %d", i, i)+strings.Repeat(" + sin(x)", 200))
+	}
+	spent := func(lines ...string) int {
+		c, err := parseChart(append(lines, "x = -5..5", "y = -5..5"))
+		if err != nil {
+			return 0
+		}
+		return c.spent
+	}
+	one, line := spent(circle), spent(curves...)
+	fits := maxPlotSteps / max(1, one)
+	if one == 0 || line == 0 || fits*one+line <= maxPlotSteps {
+		t.Fatalf("a circle takes %d steps and the lines %d, so this shows nothing", one, line)
+	}
+	circles := slices.Repeat([]string{circle}, fits)
+	if got := spent(circles...); got != fits*one {
+		t.Errorf("%d circles take %d steps, want %d", fits, got, fits*one)
+	}
+	if got := spent(append(circles, curves...)...); got != 0 {
+		t.Errorf("the lines are drawn beside them, with %d steps in all", got)
 	}
 }

@@ -48,6 +48,7 @@ var chartColors = [maxChartSeries]color.RGBA{
 var chartFills = [maxChartSeries]string{"█", "▓", "▒", "░", "▚", "▞"}
 
 type chart struct {
+	spent  int // the steps of formulas that it took, see spend
 	title  string
 	bars   bool
 	series []string
@@ -293,14 +294,23 @@ func helpers(defs []plotDef) map[string]bool {
 
 var formulaNames = textutil.Lazily(`[\pL_][\pL\d_]*'*`)
 
+// spend counts steps of formulas before they are taken. The limit is for the picture and not
+// for each of its curves.
+func (c *chart) spend(steps int) error {
+	if c.spent += steps; c.spent > maxPlotSteps {
+		return errChart
+	}
+	return nil
+}
+
 // sample turns formulas of x into lines.
 func (c *chart) sample(x plotRange, ys []plotDef) error {
 	if len(c.labels) > 0 || len(ys) == 0 {
 		return errChart
 	}
 	work, err := compile(ys, []plotRange{x})
-	if err == nil && work*(chartCurveRes+1) > maxPlotSteps {
-		err = errChart
+	if err == nil {
+		err = c.spend(work * (chartCurveRes + 1))
 	}
 	if err != nil {
 		return err

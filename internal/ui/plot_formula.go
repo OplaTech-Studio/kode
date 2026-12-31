@@ -362,6 +362,9 @@ func (p *formulaParser) applied(name string, f curveAt) (formula, error) {
 	if p.calls != nil {
 		p.calls[curve] += times
 	}
+	if p.curve(curve) == nil { // a slope asks a function of its own as often
+		p.steps += 1<<strings.Count(name, "'") - 1
+	}
 	power := formula(func(map[string]float64) float64 { return 1 })
 	var err error
 	if p.take('^') {

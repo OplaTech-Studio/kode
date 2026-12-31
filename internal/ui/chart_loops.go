@@ -54,17 +54,15 @@ func (c *chart) loopsOf(ranges []plotRange, defs []plotDef) ([]plotDef, error) {
 	}
 	var rest []plotDef
 	var equations []formula
-	work := 0
 	for _, d := range defs {
 		f, steps, err := equation(d, named("y"))
-		work += steps
 		switch {
 		case err != nil:
 			return nil, err
 		case f == nil:
 			rest = append(rest, d)
 			continue
-		case work*(loopRes+1)*(loopRes+1) > maxPlotSteps:
+		case c.spend(steps*(loopRes+1)*(loopRes+1)) != nil:
 			return nil, errChart
 		case len(ranges) == 0 || ranges[0].name != "x" || len(ranges) == 2 && ranges[1].name != "y":
 			return nil, errChart
@@ -79,8 +77,8 @@ func (c *chart) loopsOf(ranges []plotRange, defs []plotDef) ([]plotDef, error) {
 
 func (c *chart) followParameter(t plotRange, defs []plotDef) error {
 	work, err := compile(defs, []plotRange{t})
-	if err == nil && work*(paramRes+1) > maxPlotSteps {
-		err = errChart
+	if err == nil {
+		err = c.spend(work * (paramRes + 1))
 	}
 	if err != nil {
 		return err

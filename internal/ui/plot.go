@@ -31,6 +31,7 @@ const (
 
 // plot is what a block says, sampled, before it is turned and drawn.
 type plot struct {
+	spent int // the steps of formulas that it took, of all its parts
 	title string
 	// formulas are the lines that define x, y and z, as they were written.
 	formulas []string
@@ -104,6 +105,9 @@ func parseShapes(lines []string) (*plot, error) {
 		all.title = cmp.Or(all.title, p.title)
 		all.formulas = append(all.formulas, p.formulas...)
 		all.grids, all.curves, all.paths = append(all.grids, p.grids...), append(all.curves, p.curves...), append(all.paths, p.paths...)
+		if !all.spend(p.spent) {
+			return nil, errPlot
+		}
 		all.points, all.of, all.arrows = append(all.points, p.points...), append(all.of, p.of...), append(all.arrows, p.arrows...)
 	}
 	if parts < 2 {
@@ -440,6 +444,12 @@ func parsePoint(line string) (vec3, error) {
 	return vec3{v[0], v[1], v[2]}, nil
 }
 
+// spend counts steps of formulas before they are taken, and reports whether the picture may.
+func (p *plot) spend(steps int) bool {
+	p.spent += steps
+	return p.spent <= maxPlotSteps
+}
+
 // sample turns the formulas into points, each of which takes work steps.
 func (p *plot) sample(ranges []plotRange, defs []plotDef, work int) error {
 	zs := 0
@@ -451,7 +461,7 @@ func (p *plot) sample(ranges []plotRange, defs []plotDef, work int) error {
 	if zs == 0 && len(p.points)+len(p.paths)+len(p.arrows) > 0 && len(ranges) == 0 {
 		return nil
 	}
-	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 || work*p.places(len(ranges))*zs > maxPlotSteps {
+	if zs == 0 || len(ranges) < 1 || len(ranges) > 2 || !p.spend(work*p.places(len(ranges))*zs) {
 		return errPlot
 	}
 	env := map[string]float64{}

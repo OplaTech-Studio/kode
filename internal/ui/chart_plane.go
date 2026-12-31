@@ -166,8 +166,8 @@ func (c *chart) together() (low, high float64) {
 
 // mapOf makes c a map of z over x and y.
 func (c *chart) mapOf(x, y plotRange, defs []plotDef, work int) error {
-	if 2*work*(2*planeCols+1)*(2*planeRows+1) > maxPlotSteps { // its heights are found twice
-		return errChart
+	if err := c.spend(2 * work * (2*planeCols + 1) * (2*planeRows + 1)); err != nil { // its heights are found twice
+		return err
 	}
 	c.work = work
 	c.field = func(env map[string]float64, px, py float64) float64 {
