@@ -144,8 +144,9 @@ func (l *flowLayout) portsOf(n *flowNode) int {
 // others.
 func evenWrap(s string, width int) []string {
 	clusters := splitGraphemes(s)
+	cells := cellsOf(clusters)
 	lines := func(w int) int {
-		_, end := wrapRows(clusters, 0, 0, w)
+		_, end := layOut(cells, 0, 0, w)
 		return end.row
 	}
 	least := max(textWidth(strings.Fields(s)), flowMinWrap) // no word is to be broken

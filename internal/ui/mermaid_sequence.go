@@ -2,7 +2,6 @@ package ui
 
 import (
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 
 // sequence is a sequence diagram: who takes part, and what happens in order.
 type sequence struct {
+	fits       map[string][]labelFit // the labels, see labelWidth
 	ids, names []string
 	events     []sequenceEvent
 	numbered   bool
@@ -129,17 +129,13 @@ func (s *sequence) part(line string, m []string) {
 
 func (s *sequence) draw(st Styles, width int) ([]string, error) {
 	const widest = 44
-	// The wider the texts may be, the wider is the diagram.
-	fit := sort.Search(widest+1-flowMinWrap, func(i int) bool {
-		_, w := s.columns(flowMinWrap + i)
-		return w > width
-	})
-	if fit == 0 {
-		return nil, errMermaid
+	// Texts that may be wider do not always make a wider diagram, as they break at other words.
+	for wrap := widest; wrap >= flowMinWrap; wrap-- {
+		if at, w := s.columns(wrap); w <= width {
+			return s.paint(st, at, w, wrap), nil
+		}
 	}
-	wrap := flowMinWrap + fit - 1
-	at, w := s.columns(wrap)
-	return s.paint(st, at, w, wrap), nil
+	return nil, errMermaid
 }
 
 func textWidth(lines []string) (w int) {
@@ -159,13 +155,47 @@ func wrapLabel(s string, width int) (out []string) {
 	return out
 }
 
+// labelFit is a label that is tried at many widths. How wide it gets depends on how many
+// rows it takes, so that is worked out once for each number of rows.
+type labelFit struct {
+	text   string
+	cells  []textCell
+	least  int // below this width a word breaks
+	byRows map[int]int
+}
+
+// labelWidth is the width of label once it is wrapped at wrap.
+func (s *sequence) labelWidth(label string, wrap int) (width int) {
+	parts, ok := s.fits[label]
+	if !ok {
+		for part := range strings.SplitSeq(label, "\n") {
+			parts = append(parts, labelFit{part, cellsOf(splitGraphemes(part)), textWidth(strings.Fields(part)), map[int]int{}})
+		}
+		if s.fits == nil {
+			s.fits = map[string][]labelFit{}
+		}
+		s.fits[label] = parts
+	}
+	for _, p := range parts {
+		_, end := layOut(p.cells, 0, 0, wrap)
+		w, known := p.byRows[end.row]
+		if breaks := p.least > wrap; !known || breaks {
+			if w = textWidth(wrapLabel(p.text, wrap)); !breaks {
+				p.byRows[end.row] = w
+			}
+		}
+		width = max(width, w)
+	}
+	return width
+}
+
 // columns finds the line of life of each participant, with room for what is said
 // between them, and the width of all.
 func (s *sequence) columns(wrap int) (at []int, width int) {
 	n := len(s.ids)
 	half := make([]int, n)
 	for i, name := range s.names {
-		half[i] = (textWidth(wrapLabel(name, min(wrap, 24))) + 5) / 2
+		half[i] = (s.labelWidth(name, min(wrap, 24)) + 5) / 2
 	}
 	gaps := make([]int, n) // gaps[i] is between i and i+1; the last is what stands right of all
 	for i := range n - 1 {
@@ -173,7 +203,7 @@ func (s *sequence) columns(wrap int) (at []int, width int) {
 	}
 	gaps[n-1] = half[n-1] + 1
 	for _, e := range s.events {
-		w := textWidth(wrapLabel(e.text, wrap))
+		w := s.labelWidth(e.text, wrap)
 		a, b := min(e.from, e.to), max(e.from, e.to)
 		switch {
 		case e.kind == sequenceBlock:
@@ -195,10 +225,10 @@ func (s *sequence) columns(wrap int) (at []int, width int) {
 		}
 	}
 	at = make([]int, n)
-	at[0] = (textWidth(wrapLabel(s.names[0], min(wrap, 24))) + 4) / 2 // the first box begins at the edge
+	at[0] = (s.labelWidth(s.names[0], min(wrap, 24)) + 4) / 2 // the first box begins at the edge
 	for _, e := range s.events {
 		if e.kind == sequenceNote && e.from == 0 && e.to == 0 {
-			at[0] = max(at[0], textWidth(wrapLabel(e.text, wrap))/2+2)
+			at[0] = max(at[0], s.labelWidth(e.text, wrap)/2+2)
 		}
 	}
 	for i := 1; i < n; i++ {

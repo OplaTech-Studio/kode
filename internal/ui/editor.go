@@ -1437,53 +1437,6 @@ func clusterCols(cl string) int {
 
 func isBlankCluster(cl string) bool { return cl == " " || cl == "\t" }
 
-// wrapRows lays clusters out in rows of at most width columns, the first row
-// starting at column first and later ones at indent. A row breaks at "\n",
-// before a word that does not fit the rest of the row, and inside a word wider
-// than a whole row; a space that does not fit hangs in the column after the
-// last instead of starting the next row. It returns where each cluster is
-// drawn (a "\n" sits at the end of its row) and where the cursor goes after
-// the last cluster.
-func wrapRows(clusters []string, first, indent, width int) ([]cellPos, cellPos) {
-	pos := make([]cellPos, len(clusters))
-	row, col, rowStart := 0, first, first
-	next := func() { row, col, rowStart = row+1, indent, indent }
-	for i, cl := range clusters {
-		if cl == "\n" {
-			pos[i] = cellPos{row, col}
-			next()
-			continue
-		}
-		w := clusterCols(cl)
-		if isBlankCluster(cl) {
-			if col+w > width && (w > 1 || col != width) {
-				next()
-			}
-			pos[i] = cellPos{row, col}
-			col += w
-			continue
-		}
-		if col > rowStart && (i == 0 || isBlankCluster(clusters[i-1])) {
-			wordW := 0
-			for j := i; j < len(clusters) && clusters[j] != "\n" && !isBlankCluster(clusters[j]); j++ {
-				wordW += clusterCols(clusters[j])
-			}
-			if col+wordW > width && wordW <= width-indent {
-				next()
-			}
-		}
-		if col+w > width && col > rowStart {
-			next()
-		}
-		pos[i] = cellPos{row, col}
-		col += w
-	}
-	if col > width {
-		return pos, cellPos{row + 1, indent}
-	}
-	return pos, cellPos{row, col}
-}
-
 // wrapWords splits s into rows of at most width columns at spaces, cutting
 // only words wider than a row; trailing spaces of a row are dropped.
 func wrapWords(s string, width int) []string { return wrapClusters(splitGraphemes(s), width) }

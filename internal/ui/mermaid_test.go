@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -272,4 +273,54 @@ func TestNodesOfAGroupStandSideBySide(t *testing.T) {
 	if !strings.Contains(got, "a2") || strings.Contains(got, "subgraph") {
 		t.Errorf("not drawn:\n%s", got)
 	}
+}
+
+// A sequence diagram takes the widest texts that fit. A wider text may make a narrower
+// diagram, as it breaks at another word, so no width below stands for those above it.
+func TestSequencesTakeTheWidestTextsThatFit(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(1, 2))
+	words := []string{"a", "the", "login", "asks", "for", "authentication", "漢字", "of", "tokens", "https://example.invalid/a/way"}
+	narrower := 0
+	for nth := range 300 {
+		lines := []string{"participant A as the shop<br>of the town"}
+		for range 2 + r.IntN(8) {
+			var text []string
+			for range 1 + r.IntN(16) {
+				text = append(text, words[r.IntN(len(words))])
+			}
+			who := func() string { return string(rune('A' + r.IntN(6))) }
+			lines = append(lines, who()+"->>"+who()+": "+strings.Join(text, " "))
+		}
+		s, err := parseSequence(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for wrap := 44; wrap > flowMinWrap; wrap-- {
+			for _, e := range s.events[:min(len(s.events), max(0, 20-nth))] {
+				if got, want := s.labelWidth(e.text, wrap), textWidth(wrapLabel(e.text, wrap)); got != want {
+					t.Fatalf("%q at %d is %d wide, want %d", e.text, wrap, got, want)
+				}
+			}
+			at, width := s.columns(wrap)
+			if _, below := s.columns(wrap - 1); below <= width || slices.ContainsFunc(wrapsAbove(wrap), func(w int) bool { _, above := s.columns(w); return above <= width }) {
+				continue
+			}
+			narrower++
+			got, err := s.draw(NewStyles(true), width)
+			if want := s.paint(NewStyles(true), at, width, wrap); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%q in %d columns: %v\n%s\nwant\n%s", lines, width, err, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		}
+	}
+	if narrower == 0 {
+		t.Error("no diagram got narrower with wider texts, so this shows nothing")
+	}
+}
+
+func wrapsAbove(wrap int) (wraps []int) {
+	for w := wrap + 1; w <= 44; w++ {
+		wraps = append(wraps, w)
+	}
+	return wraps
 }
