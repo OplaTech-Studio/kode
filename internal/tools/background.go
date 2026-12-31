@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -259,6 +260,7 @@ func (m *backgroundManager) Start(
 	opts := procgroup.BackgroundOptions{
 		Timeout: timeout,
 		OnExit: func() {
+			defer crash.Recover()
 			entry.markEnded(time.Now())
 			m.mu.Lock()
 			m.pruneExitedLocked()
@@ -363,6 +365,7 @@ func (m *backgroundManager) Close() error {
 	for _, e := range entries {
 		if e.proc.State().Running {
 			wg.Go(func() {
+				defer crash.Recover()
 				e.proc.Kill()
 				e.markEnded(time.Now())
 			})

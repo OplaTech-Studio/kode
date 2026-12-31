@@ -100,7 +100,10 @@ func (s *editSession) toggleTodosLocked() {
 		return
 	}
 	if s.editor.screen.Active() {
-		go s.editor.screen.ToggleTodos()
+		go func() {
+			defer crash.Recover()
+			s.editor.screen.ToggleTodos()
+		}()
 		return
 	}
 	a := s.editor.activity

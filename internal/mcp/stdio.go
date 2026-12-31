@@ -66,7 +66,10 @@ func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(s
 			func(err error) rpcReply { return rpcReply{err: err} }),
 	}
 	go c.readLoop(patience)
-	go c.WriteLoop()
+	go func() {
+		defer crash.Recover()
+		c.WriteLoop()
+	}()
 	return c
 }
 

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -121,6 +122,7 @@ func readPipedInput(ctx context.Context, r io.Reader, wait time.Duration) (strin
 	// A read from a pipe cannot be interrupted: after a timeout or Ctrl+C the
 	// goroutine stays in it until the process ends.
 	go func() {
+		defer crash.Recover()
 		br := bufio.NewReader(io.LimitReader(r, maxPipedBytes+1))
 		_, _ = br.Peek(1)
 		close(started)

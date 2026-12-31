@@ -790,6 +790,7 @@ func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer crash.Recover()
 		select {
 		case <-done:
 			return

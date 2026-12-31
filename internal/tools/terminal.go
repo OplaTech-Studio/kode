@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -191,7 +192,11 @@ func (s *terminalSession) write(ctx context.Context, text string) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, typingTime, errProgramBusy)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := s.device.Write([]byte(text)); done <- err }()
+	go func() {
+		defer crash.Recover()
+		_, err := s.device.Write([]byte(text))
+		done <- err
+	}()
 	select {
 	case err := <-done:
 		return err
@@ -229,7 +234,10 @@ func (t *shellTool) startInTerminal(ctx context.Context, call *shellCall, spec p
 	if !ok {
 		return failed(fmt.Errorf("%s ended at once", id)), nil
 	}
-	go session.answer(e.proc.Done())
+	go func() {
+		defer crash.Recover()
+		session.answer(e.proc.Done())
+	}()
 	session.settle(ctx, e.proc.Done(), "", terminalSlow, terminalWait)
 	out := e.look(true)
 	out.Content = fmt.Sprintf("started %s in a terminal of %d columns and %d rows; terminal_type types into it and shows the screen, bash_kill ends it\n", id, call.size.cols, call.size.rows) + out.Content

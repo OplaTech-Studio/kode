@@ -346,13 +346,13 @@ func (p *egressProxy) forward(client net.Conn, req *http.Request) {
 // no goroutine waits on a silent peer.
 func splice(a, b net.Conn) {
 	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		defer crash.Recover()
-		_, _ = io.Copy(dst, src)
-		done <- struct{}{}
+	for _, way := range [][2]net.Conn{{a, b}, {b, a}} {
+		go func() {
+			defer crash.Recover()
+			_, _ = io.Copy(way[0], way[1])
+			done <- struct{}{}
+		}()
 	}
-	go cp(a, b)
-	go cp(b, a)
 	<-done
 	_ = a.Close()
 	_ = b.Close()

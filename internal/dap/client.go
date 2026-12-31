@@ -262,7 +262,10 @@ func NewClient(transport io.ReadWriteCloser, spec AdapterSpec, parent *Client) *
 		c.children = make(chan childSession, 1)
 	}
 	go c.readLoop()
-	go c.WriteLoop()
+	go func() {
+		defer crash.Recover()
+		c.WriteLoop()
+	}()
 	return c
 }
 

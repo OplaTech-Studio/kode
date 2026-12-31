@@ -145,7 +145,10 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
 		return err
 	}
-	go b.host.Serve()
+	go func() {
+		defer crash.Recover()
+		b.host.Serve()
+	}()
 
 	opts, err := b.prepare(ctx, home, row)
 	if err == nil {
@@ -843,7 +846,10 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.AskResult, func()) {
 	if w.Ask != nil {
 		r.Waiting, r.Summary = fleet.WaitQuestion, b.line(w.Ask.Questions[0].Question)
 		r.Question = b.question(*w.Ask)
-		looking.Go(func() { came = b.awaitAnswer(r.Question.ID, answers, closed) })
+		looking.Go(func() {
+			defer crash.Recover()
+			came = b.awaitAnswer(r.Question.ID, answers, closed)
+		})
 	}
 	b.publish(r)
 	if r.InTurn {

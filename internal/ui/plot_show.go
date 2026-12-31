@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 const (
@@ -161,7 +163,10 @@ func (s *Screen) turnPlot(x, y int, done bool) bool {
 	}
 	if !s.drawing {
 		s.drawing = true
-		go s.drawTurned(p)
+		go func() {
+			defer crash.Recover()
+			s.drawTurned(p)
+		}()
 	}
 	return true
 }

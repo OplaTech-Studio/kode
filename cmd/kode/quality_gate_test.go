@@ -909,7 +909,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true, "browser-test-schemes": true,
-		"hidden-package": true, "build-tag": true, "gate-wiring": true, "no-cgo": true,
+		"hidden-package": true, "build-tag": true, "gate-wiring": true, "no-cgo": true, goroutineGate: true,
 		"forbidigo": true, "depguard": true, rulePathPrefix: true,
 		ruleBlankedParam: true, ruleDeadDeclaration: true,
 		ruleTestSkip: true, ruleTestExternalBinary: true, ruleExitBeforeTests: true,

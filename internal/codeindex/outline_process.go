@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
@@ -64,6 +65,7 @@ func RunOutlineHelper(ctx context.Context, lang string, stdin io.Reader, stdout 
 		return fmt.Errorf("read the file: %w", err)
 	}
 	go func() {
+		defer crash.Recover()
 		for range time.Tick(5 * time.Millisecond) {
 			if spent, memory := usage(); spent > maxParseTime || memory > maxParseMemory {
 				os.Exit(1)

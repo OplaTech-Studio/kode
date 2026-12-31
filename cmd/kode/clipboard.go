@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
@@ -187,8 +188,12 @@ func writeClipboardText(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	go func() { _, _ = io.Copy(io.Discard, p.Stdout()) }()
-	go func() { _, _ = io.Copy(io.Discard, p.Stderr()) }()
+	for _, out := range []io.Reader{p.Stdout(), p.Stderr()} {
+		go func() {
+			defer crash.Recover()
+			_, _ = io.Copy(io.Discard, out)
+		}()
+	}
 	_, werr := io.WriteString(p.Stdin(), text)
 	_ = p.Stdin().Close()
 	code, err := p.Wait()

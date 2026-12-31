@@ -959,6 +959,7 @@ func (c *Crew) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer crash.Recover()
 		c.wg.Wait()
 	}()
 	select {

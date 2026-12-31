@@ -147,6 +147,14 @@
       "checks": [
         "browser-test-schemes"
       ]
+    },
+    {
+      "id": "L13",
+      "class": "A goroutine whose fault leaves the terminal of the user in raw mode",
+      "examples": [
+        "25 of 108 goroutines had no crash.Recover (measured on 5c7d2a57; 3 of them are in the lowest packages, which the check leaves out), among them the one that draws a turned plot, those that a team runs its tasks in, and the one that waits for ctrl+c"
+      ],
+      "checks": ["goroutine-recover"]
     }
   ],
   "unchecked": [

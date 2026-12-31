@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // maxTries is how often an agent may answer: once, and twice more when it is
@@ -116,7 +118,10 @@ func (s *session) takeUp(ctx context.Context, st *state) (err error) {
 	if err := s.begin(st); err != nil {
 		return err
 	}
-	go s.watchTime(ctx)
+	go func() {
+		defer crash.Recover()
+		s.watchTime(ctx)
+	}()
 	return s.drive(ctx)
 }
 
@@ -619,7 +624,10 @@ func (s *session) doTasks(ctx context.Context, st *state, m milestone) error {
 				}
 				running[t.ID] = true
 				now := st // st moves on while the task runs
-				go func() { results <- ended{t.ID, s.runTask(ctx, now, m, t)} }()
+				go func() {
+					defer crash.Recover()
+					results <- ended{t.ID, s.runTask(ctx, now, m, t)}
+				}()
 			}
 		}
 		if len(running) == 0 {

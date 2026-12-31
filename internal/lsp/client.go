@@ -154,7 +154,10 @@ func NewClient(transport io.ReadWriteCloser) *Client {
 		diagNotify: make(chan struct{}),
 	}
 	go c.readLoop()
-	go c.WriteLoop()
+	go func() {
+		defer crash.Recover()
+		c.WriteLoop()
+	}()
 	return c
 }
 

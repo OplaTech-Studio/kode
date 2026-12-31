@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // This file is for a session whose user may be somewhere else than at its
@@ -61,6 +63,7 @@ func (e *Editor) askElsewhereToo(ctx context.Context, req AskPrompt) (AskResult,
 	from := make(chan AskResult, 1)
 	var looking sync.WaitGroup
 	looking.Go(func() {
+		defer crash.Recover()
 		select {
 		case res := <-answers:
 			from <- res

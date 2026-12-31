@@ -681,6 +681,7 @@ func isLocalOutput(root, p string) bool {
 
 // repositoryScan is what the architecture gates found in one tree.
 type repositoryScan struct {
+	goroutines       goroutineScan
 	violations       []archViolation
 	wallClockScanned []string
 	prefixBuilderIn  string
@@ -702,6 +703,7 @@ func (s *repositoryScan) add(fset *token.FileSet, rel, file string, raw []byte) 
 	s.violations = append(s.violations, checkNoCgo(fset, parsed, rel)...)
 	s.violations = append(s.violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
 	s.violations = append(s.violations, checkLayerImports(fset, parsed, rel)...)
+	s.goroutines.add(fset, parsed, rel)
 	wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
 	s.violations = append(s.violations, wallClock...)
 	if scanned {
@@ -747,6 +749,7 @@ func scanRepository(root string) (repositoryScan, error) {
 		}
 		return scan.add(fset, rel, p, raw)
 	})
+	scan.violations = append(scan.violations, scan.goroutines.unrecovered()...)
 	return scan, err
 }
 
@@ -786,6 +789,7 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 		"internal/p/tag.go":       "//go:build ignore\n\npackage p\n",
 		"internal/p/cgo.go":       "package p\n\nimport \"C\"\n",
 		"internal/p/terminal.go":  "package p\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
+		"internal/p/started.go":   "package p\n\nfunc start() { go func() {}() }\n",
 		"internal/crash/layer.go": "package crash\n\nimport _ \"github.com/OplaTech-Studio/kode/internal/ui\"\n",
 		"internal/agent/clock.go": "package agent\n\nimport \"time\"\n\nvar now = time.Now\n",
 		// A package under the root's local directories ships like any other;
@@ -818,6 +822,7 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 		"flat-internal-layout pkg/layout.go",
 		"flat-internal-layout plans/warm/warm.go",
 		"foundation-purity internal/crash/layer.go",
+		"goroutine-recover internal/p/started.go",
 		"no-cgo internal/p/cgo.go",
 		"no-direct-terminal-io internal/p/terminal.go",
 		"no-emoji internal/p/escaped.go",

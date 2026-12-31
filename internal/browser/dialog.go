@@ -137,9 +137,15 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 	if silence {
 		// The page runs this once its dialog is closed, so it must not hold up
 		// the answer that closes it, and must not end with that either.
-		go call("Runtime.evaluate", map[string]any{"expression": silenceDialogs})
+		go func() {
+			defer crash.Recover()
+			call("Runtime.evaluate", map[string]any{"expression": silenceDialogs})
+		}()
 	}
-	go call("Page.handleJavaScriptDialog", map[string]any{"accept": accept})
+	go func() {
+		defer crash.Recover()
+		call("Page.handleJavaScriptDialog", map[string]any{"accept": accept})
+	}()
 }
 
 // note tells the model what else happened during its call: a dialog was

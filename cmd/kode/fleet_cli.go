@@ -18,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -474,6 +475,7 @@ func watchResizes() (resized <-chan struct{}, stop func()) {
 	signal.Notify(signals, syscall.SIGWINCH)
 	out, done := make(chan struct{}, 1), make(chan struct{})
 	go func() {
+		defer crash.Recover()
 		for {
 			select {
 			case <-done:
