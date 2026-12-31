@@ -63,8 +63,8 @@ func TestWhatIsTypedWhileAKeyIsCheckedGoesNowhere(t *testing.T) {
 	}
 	r.settle(t)
 	verdict <- KeyCheck{Rejected: true, Detail: "HTTP 401"}
-	rows = r.answer(t, "rejected this key", "sk-good\r")
-	if text := strings.Join(rows, "\n"); !strings.Contains(text, "enter to keep the rejected key") || strings.Contains(text, "•") {
+	rows = r.answer(t, "enter to keep the rejected key", "sk-good\r")
+	if text := strings.Join(rows, "\n"); !strings.Contains(text, "rejected this key") || strings.Contains(text, "•") {
 		t.Errorf("the next question begins with keys that were typed before it:\n%s", strings.Join(rows, "\n"))
 	}
 	verdict <- KeyCheck{}
