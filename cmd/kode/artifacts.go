@@ -379,6 +379,7 @@ func (u *artifactUI) deliverComments(ctx context.Context) int {
 		return 0
 	}
 	u.session.AddUserContext(block)
+	u.active.saveBestEffort(ctx, u.app, u.session) // they count as sent already, so they may not be lost
 	return n
 }
 

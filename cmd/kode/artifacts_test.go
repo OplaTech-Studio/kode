@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -122,6 +123,10 @@ func TestArtifactCommentsReachTheNextMessageOnce(t *testing.T) {
 	msg := lastUserMessage(u.session)
 	if !strings.Contains(msg, "<artifact_comments>") || !strings.Contains(msg, `line 2: "beta"`) || !strings.Contains(msg, "cite the source") {
 		t.Fatalf("context block = %q", msg)
+	}
+	saved, err := u.app.Sessions.Load(t.Context(), u.app.Workspace.CWD, u.active.currentID())
+	if err != nil || !strings.Contains(fmt.Sprint(saved.History), "cite the source") {
+		t.Errorf("they count as sent and are not in the saved session: %v", err)
 	}
 	if n := u.deliverComments(context.Background()); n != 0 {
 		t.Fatalf("comments delivered again: %d", n)
