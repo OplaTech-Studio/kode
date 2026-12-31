@@ -169,6 +169,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	if e.paths != nil {
 		e.paths.trace(prog, e.paths.worktree)
 	}
+	e.goSet = setsGo(prog, 0)
 	return e
 }
 
@@ -414,7 +415,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		return unsafeVerdict(fmt.Sprintf("%q runs arbitrary code", name))
 	}
 	network := isNetworkCommand(cmd, inner)
-	if risk := dangerousUse(cmd, inner); risk != "" {
+	if risk := e.riskyUse(cmd, inner); risk != "" {
 		e.unseen = e.unseen || cmd == "find"
 		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
@@ -465,6 +466,14 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		reason = fmt.Sprintf("%q may do more here than read files of the workspace", name)
 	}
 	return leafVerdict{reason: reason, persist: suggestCommandPrefix(inner)}
+}
+
+// riskyUse is dangerousUse with what depends on the workspace.
+func (e *evaluation) riskyUse(cmd string, argv []string) string {
+	if cmd == "go" && e.docLeadsOut(argv[1:]) {
+		return "go doc -src prints source, and go.mod or go.work leads to a directory outside the workspace"
+	}
+	return dangerousUse(cmd, argv)
 }
 
 // cdOK reports whether argv is cd with exactly one target inside the

@@ -1,12 +1,18 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // allTexts is a cmdSpec.texts for a command that takes every operand for text.
@@ -338,8 +344,147 @@ func (e *evaluation) goReadOnlyOK(args []string) (int, bool) {
 		return e.specOK(goListSpec, long)
 	case "doc":
 		names, _, ok := goDocOpts.parse(long)
+		if e.docLeadsOut(args) {
+			return 0, false
+		}
 		paths := slices.DeleteFunc(names, func(n string) bool { return !strings.HasPrefix(n, "/") && !strings.HasPrefix(n, ".") })
 		return len(paths), ok && e.paths.allReadable(paths)
 	}
 	return 0, false
 }
+
+// docLeadsOut reports whether args of go print the source of a package that may lie outside
+// the workspace: a replace of go.mod, a use of go.work and a link name any directory. What the
+// command changes of that before, kode cannot know.
+func (e *evaluation) docLeadsOut(args []string) bool {
+	at := slices.Index(args, "doc")
+	if at < 0 || !slices.ContainsFunc(args[at:], func(a string) bool {
+		return len(a) > 1 && a[0] == '-' && strings.HasPrefix(strings.TrimLeft(a, "-"), "src")
+	}) {
+		return false
+	}
+	if e.paths == nil || e.goSet || e.paths.lost {
+		return true
+	}
+	dirs := append([]string{e.paths.worktree}, e.paths.dirs...)
+	for i, a := range args {
+		if name, value, attached := strings.Cut(strings.TrimLeft(a, "-"), "="); a != "" && a[0] == '-' && name == "C" {
+			if !attached && i+1 < len(args) {
+				value = args[i+1]
+			}
+			for _, dir := range slices.Clone(dirs) {
+				dirs = append(dirs, filepath.Join(dir, value))
+			}
+		}
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return leadsOut(e.paths, dir) || slices.ContainsFunc(args[at:], func(a string) bool { return linkLeadsOut(e.paths, dir, a) })
+	})
+}
+
+// linkLeadsOut reports whether the end of name, the path of a package with or without a symbol
+// behind it, is a directory below dir that lies somewhere else.
+func linkLeadsOut(c *pathChecker, dir, name string) bool {
+	for rest := name; rest != ""; _, rest, _ = strings.Cut(rest, "/") {
+		plain, _, _ := strings.Cut(filepath.Base(rest), ".")
+		for _, p := range []string{rest, filepath.Join(filepath.Dir(rest), plain)} {
+			if p = filepath.Join(dir, p); pathExists(p) && !c.inside(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// goVars are the variables by which go finds modules.
+var goVars = []string{"GOWORK", "GOFLAGS", "GOPATH", "GOROOT", "GO111MODULE", "GOENV"}
+
+// setsGo reports whether something in prog may change by what go finds the modules, before it
+// prints the first source: one of goVars, or a command that may write one of the files.
+func setsGo(prog *syntax.File, depth int) bool {
+	sets, done := false, false
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		if done || sets {
+			return false
+		}
+		switch n := node.(type) {
+		case *syntax.Assign:
+			sets = n.Name != nil && slices.Contains(goVars, n.Name.Value)
+		case *syntax.Redirect:
+			to, ok := literalText(n.Word)
+			sets = writesTarget(n.Op) && (!ok || strings.HasSuffix(to, "go.mod") || strings.HasSuffix(to, "go.work"))
+		case *syntax.Stmt:
+			if script, _, found, readable := shellString(n); found && readable && depth < maxShellDepth {
+				sub, err := parseShell(script)
+				sets = err != nil || setsGo(sub, depth+1)
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				return true
+			}
+			view := readCall(n.Args).known
+			if done = len(view) > 1 && normCmd(view[0]) == "go" && slices.Contains(view, "doc") && slices.ContainsFunc(view, func(a string) bool { return strings.HasPrefix(strings.TrimLeft(a, "-"), "src") && a[0] == '-' }) && len(n.Assigns) == 0; !done {
+				sets = makesFiles(n) && !leavesModules(view)
+			}
+		}
+		return true
+	})
+	return sets
+}
+
+// leavesModules reports whether argv, which may make files, makes no go.mod or go.work.
+func leavesModules(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	switch normCmd(argv[0]) {
+	case "go":
+		return slices.Contains([]string{"build", "vet", "test", "list", "version", "env", "doc", "fmt"}, argv[1])
+	case "git":
+		return slices.Contains([]string{"diff", "status", "log", "show", "ls-files", "branch", "add", "commit"}, argv[1])
+	case "gofmt", "touch", "mkdir", "which", "type":
+		return true
+	case "sed", "awk", "find": // they may write what they are told to
+		return !slices.ContainsFunc(argv, func(a string) bool {
+			return strings.Contains(a, "go.mod") || strings.Contains(a, "go.work") || strings.HasPrefix(a, "-exec") || strings.HasPrefix(a, "-ok")
+		})
+	}
+	return false
+}
+
+var (
+	goComment = textutil.Lazily(`(?m)(?:^|\s)//.*$`)
+	// goPlace matches a directory in go.mod or go.work: the names of modules begin otherwise.
+	goPlace = textutil.Lazily(`(?m)(?:^|[\s(])(\.\.?(?:/[^\s)]*)?|/[^\s)]*)(?:$|[\s)])`)
+)
+
+// leadsOut reports whether a go.mod or go.work, in the directory from or above it, names a
+// directory outside of the workspace, or one in quotes, which nobody writes and kode does not
+// read. Go looks for go.work up to the root of the disk.
+func leadsOut(c *pathChecker, from string) bool {
+	for dir := c.landsAt(from); ; dir = filepath.Dir(dir) {
+		if goFileLeadsOut(c, dir, "go.mod") || goFileLeadsOut(c, dir, "go.work") {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+func goFileLeadsOut(c *pathChecker, dir, name string) bool {
+	raw, err := config.ReadRegularFileMax(filepath.Join(dir, name), maxGoFile)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	text := goComment.Get().ReplaceAllString(string(raw), "")
+	return strings.ContainsAny(text, "\"`") || slices.ContainsFunc(goPlace.Get().FindAllStringSubmatch(text, -1), func(m []string) bool {
+		to := m[1]
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(dir, to)
+		}
+		return !c.inside(to)
+	})
+}
+
+const maxGoFile = 1 << 20

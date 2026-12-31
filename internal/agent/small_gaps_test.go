@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +97,56 @@ func TestPsKeepsTheKeysOfOthers(t *testing.T) {
 		}
 		if got := agent.ViewsProcesses(command); got != want.views {
 			t.Errorf("%q only views processes: %v, want %v", command, got, want.views)
+		}
+	}
+}
+
+// The source of a package is read without a question while go.mod and go.work stay in the
+// workspace.
+func TestGoDocPrintsNoSourceFromOutside(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		files map[string]string
+		runs  bool
+	}{
+		"nothing":               {nil, true},
+		"modules of others":     {map[string]string{"repo/go.mod": "module x.test/a // from ../b\n\nrequire y.test/b v1.0.0\n\nreplace y.test/b => z.test/b v1.0.1\n"}, true},
+		"a directory inside":    {map[string]string{"repo/go.mod": "module a\n\nreplace y.test/b => ./b\n", "repo/b/go.mod": "module y.test/b\n"}, true},
+		"a directory outside":   {map[string]string{"repo/go.mod": "module a\n\nreplace y.test/b => ../b\n"}, false},
+		"in a block":            {map[string]string{"repo/go.mod": "module a\n\nreplace (\n\ty.test/b v1.0.0 => /srv/b\n)\n"}, false},
+		"a workspace of Go":     {map[string]string{"repo/go.work": "go 1.27\n\nuse (\n\t.\n\t\"../b\"\n)\n"}, false},
+		"above the worktree":    {map[string]string{"go.work": "go 1.27\n\nuse ./repo\nuse ./b\n"}, false},
+		"in quotes":             {map[string]string{"repo/go.mod": "module a\n\nreplace y.test/b => \"\\x2e\\x2e/b\"\n"}, false},
+		"with two slashes":      {map[string]string{"repo/go.mod": "module a\n\nreplace y.test/b => .//../b\n"}, false},
+		"above, but only of it": {map[string]string{"go.work": "go 1.27\n\nuse ./repo\n"}, true},
+	} {
+		for _, mode := range []string{"default", "auto"} {
+			auth, worktree, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: mode}, true)
+			files := map[string]string{"repo/sub/go.mod": "module sub\n\nreplace y.test/b => ../../b\n", "repo/pkg/a.go": "package pkg\n", "b/b.go": "package b\n"}
+			maps.Copy(files, tc.files)
+			for file, text := range files {
+				file = filepath.Join(filepath.Dir(worktree), file)
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(filepath.Join(filepath.Dir(worktree), "b"), filepath.Join(worktree, "out")); err != nil {
+				t.Fatal(err)
+			}
+			commands := map[string]bool{"go doc -src y.test/b.F": tc.runs, "go doc -u --src y.test/b F": tc.runs, "go doc y.test/b.F": true, "go doc -C sub -src y.test/b F": false, "go -C sub doc -src y.test/b F": false, "GOWORK=$PWD/my.work go doc -src y.test/b.F": false, "export GOWORK=$PWD/my.work; go doc -src y.test/b.F": false, "cp x go.mod; go doc -src y.test/b.F": false,
+				"sh -c 'cp x go.mod; go doc -src y.test/b F'": false, "cp -r alt/. . && go doc -src y.test/b F": false, "go doc fmt; cp x go.mod; go doc -src y.test/b F": false, "go run ./gen && go doc -src y.test/b F": false, "sed -i s/a/b/ go.mod; go doc -src y.test/b F": false,
+				"cat go.mod; go doc -src fmt Println": tc.runs, "find . -name '*.go' | head; go doc -src fmt Println": tc.runs, "sed -n 1,20p x; go doc -src fmt Println": tc.runs, "which go; go doc -src fmt Println": tc.runs, "git diff go.mod; go doc -src fmt Println": tc.runs, "go doc -src a/out F": false, "go doc -src a/out.F": false}
+			if mode == "auto" { // the other mode asks about them anyway
+				maps.Copy(commands, map[string]bool{"GOOS=linux go doc -src syscall Kill": tc.runs, "go doc -C pkg -src . G": tc.runs, "go -C pkg doc -src fmt Println": tc.runs})
+			}
+			for cmd, runs := range commands {
+				if plan := auth.EvaluateShell(cmd); (plan.Decision == agent.DecisionAllow) != runs {
+					t.Errorf("%s, %s mode: %q = %v (%s), want it to run unasked: %v", name, mode, cmd, plan.Decision, plan.Reason, runs)
+				}
+			}
 		}
 	}
 }
