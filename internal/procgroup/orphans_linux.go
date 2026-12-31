@@ -4,6 +4,7 @@ package procgroup
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,9 +22,13 @@ const maxReapRounds = 8
 
 var (
 	trackMu       sync.Mutex
-	live          = map[int]struct{}{}
+	live          = map[int]string{} // the commands that run, with what commandVar is for them
 	subreaperOnce sync.Once
 )
+
+// commandVar tells the processes of one command from those of another, once they have lost
+// their parent: each has it from the command that started it.
+const commandVar = "KODE_COMMAND"
 
 // startTracked starts cmd and records it as a live child. The first call makes
 // kode a child subreaper: a process that leaves its group (setsid, nohup plus
@@ -33,10 +38,15 @@ func startTracked(cmd *exec.Cmd) error {
 	subreaperOnce.Do(func() { _ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
 	trackMu.Lock()
 	defer trackMu.Unlock()
+	id := rand.Text() // or a command could name another one, and leave something behind
+	if cmd.Env == nil {
+		cmd.Env = cmd.Environ()
+	}
+	cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], commandVar+"="+id)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	live[cmd.Process.Pid] = struct{}{}
+	live[cmd.Process.Pid] = id
 	return nil
 }
 
@@ -49,8 +59,9 @@ func untrack(pid int) {
 // reapOrphans SIGKILLs and reaps every child of kode that kode did not start:
 // descendants of finished commands that outlived their process group. Every
 // procgroup child leads its own session, so an orphan still in the session of
-// a running child belongs to that command and is left for its own sweep, and
-// a direct child sharing kode's session (none in kode itself, but a test
+// a running child belongs to that command and is left for its own sweep. So is
+// one that made a session of its own, such as the daemon of a build tool, while
+// the command that it has commandVar from runs. A direct child sharing kode's session (none in kode itself, but a test
 // binary may start some) is left alone. It holds trackMu, so a child being
 // started cannot be mistaken for an orphan.
 func reapOrphans() {
@@ -66,7 +77,7 @@ func reapOrphans() {
 		for _, c := range childrenOf(self, selfSID) {
 			_, isLive := live[c.pid]
 			_, inLiveSession := live[c.sid]
-			if !isLive && !inLiveSession {
+			if !isLive && !inLiveSession && !ofLive(c.pid) {
 				orphans = append(orphans, c.pid)
 			}
 		}
@@ -80,6 +91,25 @@ func reapOrphans() {
 			waitKilled(pid)
 		}
 	}
+}
+
+// ofLive reports whether pid was started by a command that still runs. One that took the
+// variable out of its environment, or that kode may not look into, was not.
+func ofLive(pid int) bool {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return false
+	}
+	for entry := range bytes.SplitSeq(raw, []byte{0}) {
+		if id, ok := bytes.CutPrefix(entry, []byte(commandVar+"=")); ok {
+			for _, one := range live {
+				if one == string(id) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // reapSession has nothing to do: the jobs of a shell that has ended are orphans of kode.
