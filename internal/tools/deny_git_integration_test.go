@@ -90,6 +90,27 @@ func TestIntegrationGitDoesNotPrintADeniedFileUnasked(t *testing.T) {
 	}
 }
 
+// The members of a team have no history where files are forbidden, whatever name it was hidden
+// by. Nobody needs to be asked before git finds nothing.
+func TestIntegrationNobodyIsAskedAboutAHiddenHistory(t *testing.T) {
+	env := setupTestSuiteEnv(t, "default")
+	root := env.ws.WorktreeRoot
+	gitWithSecret(t, root, "only in the history")
+	link := filepath.Join(t.TempDir(), "repo")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	env.ws.HiddenPaths = []string{filepath.Join(root, "secrets"), filepath.Join(link, gitSays(t, root, "rev-parse", "--git-path", "objects"))}
+	asked := []string{}
+	reg := deniedGitRegistry(t, env, agent.ModeAuto, &asked)
+	for _, command := range []string{"git grep -h TOPSECRET HEAD~1", "git log -p", "cd sub && git log -p --all"} {
+		if got := bashSays(t, reg, command); len(asked) > 0 || strings.Contains(got, gitSecret) {
+			t.Errorf("%s asks %q, or prints it: %q", command, asked, got)
+		}
+		asked = asked[:0]
+	}
+}
+
 // gitSays runs git in dir and returns what it prints.
 func gitSays(t *testing.T, dir string, args ...string) string {
 	t.Helper()

@@ -190,8 +190,19 @@ func (g *gitRepo) isHidden(ctx context.Context) bool {
 	if len(g.s.ws.HiddenPaths) == 0 {
 		return false
 	}
-	objects, code, err := g.run(ctx, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	return err == nil && code == 0 && slices.Contains(g.s.ws.HiddenPaths, strings.TrimSpace(objects))
+	// Not its absolute path: git would look at the directory, which the sandbox of macOS forbids.
+	objects, code, err := g.run(ctx, "rev-parse", "--git-path", "objects")
+	if err != nil || code != 0 {
+		return false
+	}
+	if objects = strings.TrimSpace(objects); !filepath.IsAbs(objects) {
+		objects = filepath.Join(g.dir, objects)
+	}
+	there, err := os.Stat(objects)
+	return err == nil && slices.ContainsFunc(g.s.ws.HiddenPaths, func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && os.SameFile(info, there)
+	})
 }
 
 // showsSubmodules reports whether the settings of the user or the repository have git print
