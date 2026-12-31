@@ -42,6 +42,11 @@ func TestToolsBackgroundHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintln(os.Stdout, "ERROR connection reset")
 		os.Exit(3)
 
+	case "print_and_linger":
+		_, _ = fmt.Fprintln(os.Stdout, "ERROR connection reset")
+		time.Sleep(400 * time.Millisecond)
+		os.Exit(3)
+
 	case "sleep_with_grandchild":
 		signal.Ignore(syscall.SIGTERM)
 		child := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestToolsBackgroundHelperProcess$")
@@ -104,6 +109,8 @@ func helperBackgroundStarter(maxOutputBytes int, startedCount *atomic.Int32) too
 					extraEnv = append(extraEnv, "KODE_TOOLS_BG_PIDFILE="+p)
 				}
 			}
+		case strings.Contains(cmdText, "helper-linger"):
+			helperMode = "print_and_linger"
 		case strings.Contains(cmdText, "helper-sleep"):
 			helperMode = "sleep_child"
 		case strings.Contains(cmdText, "helper-flood"):
@@ -890,9 +897,9 @@ func TestBashOutputWaits(t *testing.T) {
 	})
 	t.Run("for a line that never comes", func(t *testing.T) {
 		t.Parallel()
-		reg, ctx := start(t, "go test ./...")
+		reg, ctx := start(t, "helper-linger") // it ends a while after the wait has seen what it printed
 		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "listening on"}); !strings.Contains(got, "exited (exit code 3)") || !strings.Contains(got, "call without it") {
-			t.Errorf("want the exit:\n%s", got)
+			t.Errorf("want the exit, and that there is something else:\n%s", got)
 		}
 		// What the filter left out says why.
 		if got, _ := read(t, reg, ctx, map[string]any{}); !strings.Contains(got, "ERROR connection reset") {

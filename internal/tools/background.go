@@ -395,18 +395,18 @@ func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp
 	}
 	look := time.NewTicker(often)
 	defer look.Stop()
+	var before incrementalRead // what the filter has left out in this wait
 	for waiting, short := wait > 0, false; ; {
-		if ended := !e.proc.State().Running; ended || !waiting {
+		ended := !e.proc.State().Running
+		if ended || !waiting || filter != nil {
 			read := e.read(from, filter)
-			read.cutShort = short && !ended
-			return read, true, nil
-		}
-		if filter != nil {
-			read := e.read(from, filter)
-			if read.matchedLines > 0 {
+			read.hadRawBytes = read.hadRawBytes || before.hadRawBytes
+			read.droppedBytes += before.droppedBytes
+			if ended || !waiting || read.matchedLines > 0 {
+				read.cutShort = short && !ended
 				return read, true, nil
 			}
-			from = read.next
+			from, before = read.next, read
 		}
 		select {
 		case <-ctx.Done():
