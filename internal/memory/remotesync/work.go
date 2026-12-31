@@ -392,8 +392,12 @@ func (s *Syncer) sendWork(ctx context.Context, projectID string, items []memory.
 		if err == nil {
 			err = s.client.putWork(ctx, projectID, it)
 		}
+		if statusCode(err) == http.StatusNotFound {
+			s.ensuredProjectKey = "" // the project is gone on the server: provision it again next run
+			return err
+		}
 		// One that the server will never take does not keep the others here.
-		if err != nil && !errors.Is(err, memory.ErrWorkTooLarge) && !isPermanentStatus(statusCode(err)) {
+		if err != nil && !errors.Is(err, memory.ErrWorkTooLarge) && (refusesCaller(err) || !isPermanentStatus(statusCode(err))) {
 			return err
 		}
 		if err := s.work.WorkSent(ctx, it); err != nil {

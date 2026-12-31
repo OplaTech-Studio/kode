@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
@@ -195,6 +196,43 @@ func TestNothingIsLostWhenTheNetworkEnds(t *testing.T) {
 	b.sync(t)
 	if got := b.planNames(t); !slices.Equal(got, []string{"first", "second", "third"}) || len(b.leftOut) != 0 {
 		t.Errorf("B has %q, and the user was told of %q", got, b.leftOut)
+	}
+}
+
+// A key that may not write, or a project that is gone, says nothing about what was sent. It
+// goes out once that is mended.
+func TestWhatTheServerRefusesIsNotTakenForSent(t *testing.T) {
+	t.Parallel()
+	for status, arrives := range map[int]bool{400: false, 401: true, 403: true, 404: true, 413: false, 422: false, 429: true, 500: true} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var refuses atomic.Bool
+			_, a, b := sharing(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if refuses.Load() && r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/work/") {
+					http.Error(w, `{"detail":"no"}`, status)
+					return true
+				}
+				return false
+			})
+			refuses.Store(true)
+			id := memory.NewUUIDv7()
+			first := a.talk(t, id, 0)
+			if err := a.syncer.Sync(t.Context()); (err != nil) != arrives {
+				t.Errorf("the sync said %v", err)
+			}
+			refuses.Store(false)
+			a.sync(t)
+			b.sync(t)
+			if got := len(b.elsewhere(t)) == 1; got != arrives {
+				t.Errorf("B has it: %v", got)
+			}
+			a.talk(t, id, first.Revision, llm.Message{Role: llm.RoleUser, Content: "and the logout"})
+			a.sync(t)
+			b.sync(t)
+			if got := b.elsewhere(t); len(got) != 1 {
+				t.Errorf("once it went on, B has %d", len(got))
+			}
+		})
 	}
 }
 
