@@ -427,7 +427,7 @@ func (r *Router) reloadProviders(name, baseURL string, key config.Secret, keyEnv
 	dotEnv := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
 	var notes []string
 	if baseURL != "" && !config.SameBaseURL(p.BaseURL, baseURL) {
-		notes = append(notes, "KODE_BASE_URL (environment or "+dotEnv+") overrides the saved base URL; this session uses "+ui.TermSafe(p.BaseURL))
+		notes = append(notes, "KODE_BASE_URL (environment or "+dotEnv+") overrides the saved base URL; this session uses "+ui.TermSafe(redactURL(p.BaseURL)))
 	}
 	if !key.IsEmpty() && p.APIKey.Value() != key.Value() {
 		notes = append(notes, keyEnv+" is set in the environment and overrides the key saved in "+dotEnv)

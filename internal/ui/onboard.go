@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -354,7 +355,7 @@ const escAside = " (" + escCancels + ")"
 func (p *Prompter) readWithDefault(ctx context.Context, label, def string) (val string, done bool, err error) {
 	prompt := "  " + p.styles.Bold(label) + ": "
 	if def != "" {
-		prompt = "  " + p.styles.Bold(label) + " " + p.styles.Dim("["+TermSafe(def)+"]") + ": "
+		prompt = "  " + p.styles.Bold(label) + " " + p.styles.Dim("["+shownAddress(def)+"]") + ": "
 	}
 	val, cancelled, err := p.editor.readOnboardingLine(ctx, func() string { return prompt }, false)
 	if err != nil || cancelled {
@@ -364,6 +365,15 @@ func (p *Prompter) readWithDefault(ctx context.Context, label, def string) (val 
 		val = def
 	}
 	return val, true, nil
+}
+
+// shownAddress is s for the screen: without the user and the password where it is an address
+// that has them.
+func shownAddress(s string) string {
+	if strings.Contains(s, "://") {
+		s = httpclient.RedactURL(s)
+	}
+	return TermSafe(s)
 }
 
 // validateOnboardingURL applies the rule config.Validate enforces for

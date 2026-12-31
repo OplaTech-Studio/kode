@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"path"
 	"path/filepath"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/slash"
@@ -142,11 +142,7 @@ func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 	}
 	remoteDesc := "on this machine only"
 	if a.Config.Remote.Mode == "sync" {
-		redacted := a.Config.Remote.URL
-		if u, pErr := url.Parse(redacted); pErr == nil {
-			redacted = u.Redacted()
-		}
-		remoteDesc = fmt.Sprintf("Memory Zone at %s (%s)", redacted, st.OutboxSummary())
+		remoteDesc = fmt.Sprintf("Memory Zone at %s (%s)", httpclient.RedactURL(a.Config.Remote.URL), st.OutboxSummary())
 		if rs := a.currentRemoteSync(); rs != nil {
 			if _, err := rs.CodeRepoKey(ctx, false); err != nil {
 				remoteDesc += "; this project is not on the server: " + whyNotConnected("the server", err)

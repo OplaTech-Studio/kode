@@ -194,7 +194,7 @@ func (a *app) runInteractiveOnboarding(
 func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptions, home string) []string {
 	var notes []string
 	if got := cfg.Providers["default"].BaseURL; !config.SameBaseURL(got, in.BaseURL) {
-		notes = append(notes, fmt.Sprintf("KODE_BASE_URL (environment or %s/.env) overrides the saved base URL; this session uses %s", home, got))
+		notes = append(notes, fmt.Sprintf("KODE_BASE_URL (environment or %s/.env) overrides the saved base URL; this session uses %s", home, httpclient.RedactURL(got)))
 	}
 	if got := cfg.Models.Main.Model; got != in.Model {
 		src := "KODE_MAIN_MODEL or the project .kode.yaml"

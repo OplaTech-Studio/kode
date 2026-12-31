@@ -208,7 +208,7 @@ func (s *setupRun) askProvider(ctx context.Context) (setupMove, error) {
 			s.prov = current
 			s.prov.SignIn = "" // the URL of the plan with a key
 		}
-		s.answered("Provider: " + address)
+		s.answered("Provider: " + shownAddress(address))
 		break
 	}
 	if !config.SameOrigin(before.BaseURL, s.prov.BaseURL) {
@@ -540,7 +540,7 @@ func (s *setupRun) askMemoryZone(ctx context.Context) (setupMove, error) {
 			s.answered("Memory Zone: none")
 			return setupOn, nil
 		case address == "":
-			s.answered("Memory Zone: " + existingURL)
+			s.answered("Memory Zone: " + shownAddress(existingURL))
 			return setupOn, nil
 		case address == zoneOff:
 			s.answered("Memory Zone: off")
@@ -548,7 +548,7 @@ func (s *setupRun) askMemoryZone(ctx context.Context) (setupMove, error) {
 			return setupOn, nil
 		}
 		s.zone = address
-		s.answered("Memory Zone: " + address)
+		s.answered("Memory Zone: " + shownAddress(address))
 		local := config.IsLoopbackURL(address)
 		canKeep := !existing.APIKey.IsEmpty() && config.SameOrigin(existing.URL, address)
 		env := cmp.Or(strings.TrimSpace(existing.APIKeyEnv), config.DefaultRemoteAPIKeyEnv)
@@ -592,7 +592,7 @@ func (s *setupRun) askZoneURL(ctx context.Context, existing string) (address str
 	hint := "(optional)"
 	s.page.enter = "enter to skip it"
 	if existing != "" {
-		hint, s.page.enter = "["+TermSafe(existing)+"]", "enter to keep it, off to go without one"
+		hint, s.page.enter = "["+shownAddress(existing)+"]", "enter to keep it, off to go without one"
 	}
 	defer func() { s.page.enter = "" }()
 	n := len(s.page.lines)
