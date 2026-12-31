@@ -10,24 +10,37 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// startsBypassed asks whoever starts a session in bypass permissions mode for the first time
-// whether they mean it. After a no it goes on in the default mode. A background session was
-// agreed to where it was started.
-func (r *repl) startsBypassed(ctx context.Context) error {
-	if !r.app.Authorizer.Bypasses() {
+// holdBypass keeps a session that is to start in bypass permissions mode in the default one
+// until whoever starts it has said that they mean it, and reports whether they are to be
+// asked. A background session was agreed to where it was started.
+func (r *repl) holdBypass() (asks bool) {
+	auth := r.app.Authorizer
+	if !auth.Bypasses() {
+		return false
+	}
+	asks = r.opts.Background == nil && !r.app.Config.Permissions.SkipBypassWarning
+	mode := agent.ModeBypass // set again, as what the user has agreed to
+	if asks {
+		mode = agent.ModeDefault
+	}
+	_ = auth.SetMode(mode) // the main agent's, and a mode that there is
+	return asks
+}
+
+// startBypassed asks whether the session is to go on in bypass permissions mode, unless it is
+// one from before that has a mode of its own. After a no it stays in the default mode.
+func (r *repl) startBypassed(ctx context.Context) error {
+	if r.opts.ResumeSession != "" && r.opts.PermissionMode == "" {
 		return nil
 	}
-	mode, agreed := agent.ModeDefault, r.opts.Background != nil
-	if !agreed {
-		var err error
-		if agreed, err = r.agreeToMode(ctx, modeName(string(agent.ModeBypass))); err != nil && !errors.Is(err, ui.ErrInputInterrupted) {
-			return err
-		}
+	yes, err := r.agreeToMode(ctx, modeName(string(agent.ModeBypass)))
+	switch {
+	case err != nil && !errors.Is(err, ui.ErrInputInterrupted):
+		return err
+	case !yes:
+		return nil
 	}
-	if agreed {
-		mode = agent.ModeBypass
-	}
-	return r.app.Authorizer.SetMode(mode)
+	return r.app.Authorizer.SetMode(agent.ModeBypass)
 }
 
 // agreeToMode reports whether the user wants mode, which only bypass permissions is asked

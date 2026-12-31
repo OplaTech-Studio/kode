@@ -17,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -35,6 +36,7 @@ func runInteractiveREPL(
 	pressed := new(atomic.Bool)
 	ctx = llm.WithQuotaWait(context.WithValue(ctx, interruptNote{}, pressed), instance.autoMode)
 	r := newREPL(ctx, instance, renderer, styles, stdin, stdout, opts, pressed)
+	asksBypass := r.holdBypass()
 
 	crash.SetHook(r.restoreTerminal)
 	defer crash.SetHook(nil)
@@ -54,8 +56,10 @@ func runInteractiveREPL(
 	if err := r.openSession(ctx); err != nil || r.mover.moved {
 		return err
 	}
-	if err := r.startsBypassed(ctx); err != nil {
-		return err
+	if asksBypass {
+		if err := r.startBypassed(ctx); err != nil {
+			return err
+		}
 	}
 	instance.startStayingAwake(ctx)
 
@@ -178,8 +182,8 @@ func (r *repl) leaves(ctx context.Context) bool {
 	if len(stays) == 0 || !r.tty.IsTerminal() {
 		return true
 	}
-	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop "+plural(len(stays), "it", "them")+" and leave?", stays,
-		plural(len(stays), "It ends", "They end")+" when kode does.")
+	ok, err := r.prompter.ConfirmList(ctx, "Leave kode", "Stop "+textutil.Plural(len(stays), "it", "them")+" and leave?", stays,
+		textutil.Plural(len(stays), "It ends", "They end")+" when kode does.")
 	if !ok && err == nil {
 		r.editor.SetNotice("kode stays open")
 	}
@@ -305,7 +309,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.blocks.reset()
 	r.goal.turnBegins()
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
-		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
+		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, textutil.Plural(n, "comment", "comments")))
 	}
 	if now, _, err := r.app.UserMemory.Load(); err == nil {
 		if news := agent.UserMemoryNews(r.session.Prefix(), r.session.History(), now); news != "" {
