@@ -58,14 +58,15 @@ type AgentViewOptions struct {
 	// Command runs a / command of the view. handled is false for one that is a
 	// session's own, which then starts one.
 	Command func(ctx context.Context, line string) (notice string, handled, quit bool, err error)
-	Open    func(ctx context.Context, id string) (notice string, err error)
-	Reply   func(ctx context.Context, id, text string) (notice string, err error)
-	Answer  func(ctx context.Context, id, questionID string, answers []AskAnswer) (notice string, err error)
-	Stop    func(ctx context.Context, id string) (notice string, err error)
-	Remove  func(ctx context.Context, id string) (notice string, err error)
-	Rename  func(ctx context.Context, id, name string) error
-	Pin     func(ctx context.Context, id string, pinned bool) error
-	Swap    func(ctx context.Context, a, b string) error
+	// Open shows the session id until the user leaves it. io.EOF says that they leave kode with it.
+	Open   func(ctx context.Context, id string) (notice string, err error)
+	Reply  func(ctx context.Context, id, text string) (notice string, err error)
+	Answer func(ctx context.Context, id, questionID string, answers []AskAnswer) (notice string, err error)
+	Stop   func(ctx context.Context, id string) (notice string, err error)
+	Remove func(ctx context.Context, id string) (notice string, err error)
+	Rename func(ctx context.Context, id, name string) error
+	Pin    func(ctx context.Context, id string, pinned bool) error
+	Swap   func(ctx context.Context, a, b string) error
 	// ByDir groups the sessions by directory instead of by state, and SetByDir
 	// keeps the user's choice.
 	ByDir    bool
@@ -176,6 +177,9 @@ func (e *Editor) runAgentView(ctx context.Context, opts AgentViewOptions) (esc b
 			return true, nil
 		case open != "":
 			notice, err := opts.Open(ctx, open)
+			if errors.Is(err, io.EOF) {
+				return false, nil
+			}
 			e.mu.Lock()
 			v.say(notice, err)
 			e.mu.Unlock()

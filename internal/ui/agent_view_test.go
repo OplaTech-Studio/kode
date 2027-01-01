@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -516,6 +517,16 @@ func TestTheViewRingsOncePerChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Who leaves kode in a session that was opened from the list is not led back to it.
+func TestTheListEndsWithTheSessionThatTheUserQuits(t *testing.T) {
+	t.Parallel()
+	b := openBoard(t, 90, 24, func(o *AgentViewOptions) {
+		o.Open = func(context.Context, string) (string, error) { return "", io.EOF }
+	}, boardRows()...)
+	b.typeKeys(t, "\r")
+	b.leave(t)
 }
 
 func TestEscClosesOneThingAtATime(t *testing.T) {

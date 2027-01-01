@@ -458,7 +458,13 @@ type attacher struct {
 	editor *ui.Editor
 	tty    *ui.OSTerminal
 	out    io.Writer
+	// quit says that the user left the last one with /quit or ctrl+d, which ends kode, and not with
+	// ←, which goes back to the list.
+	quit bool
 }
+
+// leftKode is what a session says to the terminal of such a user.
+const leftKode = "the session goes on in the background"
 
 func newAttacher(stdin io.Reader, stdout io.Writer) *attacher {
 	tty := ui.NewOSTerminal(stdin, stdout)
@@ -488,12 +494,15 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 		})
 		return err
 	})
+	t.quit = err == nil && said == leftKode
 	switch {
 	case errors.Is(err, fleet.ErrLost):
 		return "", fmt.Errorf("the process of %s has ended; kode logs %s says more", row.Name, id)
 	case err != nil:
 		return "", err
-	case said == "":
+	case t.quit && !launchOf(row).Remote:
+		said = fmt.Sprintf("%s goes on in the background · kode attach %s opens it again", row.Name, id)
+	case said == "" || t.quit:
 		said = "back from " + row.Name
 		if now, err := s.store.Find(ctx, row.ID); err == nil && (now.State == fleet.Working || now.State == fleet.Queued) {
 			said = row.Name + " goes on in the background"

@@ -335,6 +335,7 @@ type attached struct {
 	typed chan string
 	seen  *lockedTestBuf
 	left  chan error
+	why   string // what the session said when it let the terminal go, once left has a value
 }
 
 func (r *fleetRig) attach(id string) *attached {
@@ -346,7 +347,7 @@ func (r *fleetRig) attach(id string) *attached {
 	ctx, goes := context.WithCancel(r.t.Context())
 	a := &attached{t: r.t, goes: goes, typed: make(chan string), seen: &lockedTestBuf{}, left: make(chan error, 1)}
 	go func() {
-		_, err := fleet.Attach(ctx, row, fleet.Screen{
+		why, err := fleet.Attach(ctx, row, fleet.Screen{
 			Name: "a test", Out: a.seen, Size: func() (int, int) { return 100, 30 },
 			Read: func(ctx context.Context, p []byte) (int, error) {
 				select {
@@ -357,6 +358,7 @@ func (r *fleetRig) attach(id string) *attached {
 				}
 			},
 		})
+		a.why = why
 		a.left <- err
 	}()
 	return a
@@ -409,9 +411,12 @@ func TestAPermissionIsGivenInTheSession(t *testing.T) {
 	if r.row(id).AttachedBy != fmt.Sprintf("a test (process %d)", os.Getpid()) {
 		t.Errorf("it is shown by %q", r.row(id).AttachedBy)
 	}
-	for _, leave := range []string{"\x1b[D", "/exit\r", "\x04"} {
+	// ← goes back to where the session was opened, and the others out of kode.
+	for leave, why := range map[string]string{"\x1b[D": "", "/exit\r": leftKode, "\x04": leftKode} {
 		a.typed <- leave
-		a.leaves()
+		if a.leaves(); a.why != why {
+			t.Errorf("%q: the terminal hears %q, want %q", leave, a.why, why)
+		}
 		if row := r.wait(id, "left alone", func(row fleet.Session) bool { return row.AttachedBy == "" }); !row.Alive {
 			t.Fatalf("%q ended the session", leave)
 		}

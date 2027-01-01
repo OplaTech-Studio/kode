@@ -43,6 +43,7 @@ type fleetView struct {
 	term     *attacher
 	prompt   string // what is being sent
 	agreed   string // the prompt that may start in auto mode when it is sent again
+	said     string // for the shell, once the list is closed
 }
 
 // view shows the agent view until the user leaves it, with the sessions under a
@@ -88,7 +89,12 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 	if err := editor.SetFullscreen(ctx, true); err != nil {
 		return err
 	}
-	defer func() { _ = editor.SetFullscreen(ctx, false) }()
+	defer func() {
+		_ = editor.SetFullscreen(ctx, false)
+		if v.said != "" {
+			_, _ = io.WriteString(stdout, termSafe(v.said)+"\n")
+		}
+	}()
 	if config.TerminalTellsItsBackground() {
 		screen.AskBackground()
 	}
@@ -100,7 +106,9 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 			return err
 		}
 		// The view was opened from this session, so the way out leads there.
-		if _, err := v.term.attach(ctx, s, back.session); err != nil {
+		if _, err := v.open(ctx, back.session); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if row, err := s.store.Find(ctx, back.session); err != nil || !row.Alive {
@@ -126,8 +134,7 @@ func (v *fleetView) options(selected string) ui.AgentViewOptions {
 	cfg := v.app.Config.Agents
 	return ui.AgentViewOptions{
 		Rows: v.rows, Next: v.next, Dispatch: v.dispatch, Command: v.command,
-		Open:  func(ctx context.Context, id string) (string, error) { return v.term.attach(ctx, v.supervisor, id) },
-		Reply: v.reply, Answer: v.answer,
+		Open: v.open, Reply: v.reply, Answer: v.answer,
 		Stop:   v.with(v.stop),
 		Remove: v.with(v.remove),
 		Rename: v.rename, Pin: v.store.Pin, Swap: v.store.Swap,
@@ -137,6 +144,16 @@ func (v *fleetView) options(selected string) ui.AgentViewOptions {
 			return err
 		},
 	}
+}
+
+// open shows a session until the user leaves it, for the list or, with io.EOF, for the shell.
+func (v *fleetView) open(ctx context.Context, id string) (notice string, err error) {
+	notice, err = v.term.attach(ctx, v.supervisor, id)
+	if err == nil && v.term.quit {
+		v.said = notice
+		return "", io.EOF
+	}
+	return notice, err
 }
 
 // with runs do on the session as it is now.

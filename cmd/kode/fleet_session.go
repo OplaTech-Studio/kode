@@ -1223,12 +1223,12 @@ func (b *bgSession) leave() string {
 }
 
 // stays reports whether the session goes on although the user left it with
-// /exit or ctrl+d: it lets them go.
+// /exit or ctrl+d: it lets them go, and out of the list that they came from too.
 func (b *bgSession) stays(ctx context.Context) bool {
 	if b == nil || ctx.Err() != nil {
 		return false
 	}
-	b.leave()
+	b.host.Detach(leftKode)
 	return true
 }
 

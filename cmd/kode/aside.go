@@ -122,7 +122,7 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 	case r.opts.Background == nil && slash.IsRemoteControl(line): // the session moves for it first, between two steps
 		return nil
 	case name == "quit" || name == "exit": // of a session in the background, which goes on
-		return beside(func() { r.opts.Background.leave() })
+		return beside(func() { r.opts.Background.stays(ctx) })
 	case afar:
 		return beside(func() { answer(func() (slash.Result, error) { return router.DispatchAfar(ctx, line) }) })
 	case name == ui.AsideCommand:
