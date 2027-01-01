@@ -279,6 +279,38 @@ func TestTheQuestionSaysWhatIsChosen(t *testing.T) {
 	}
 }
 
+func TestTheQuestionLeavesNothingOutThatCounts(t *testing.T) {
+	t.Parallel()
+	cash, card, yearly := on(Choice, "Cash"), on(Choice, "Card"), on(Choice, "Yearly 500 EUR")
+	cash.Value, card.Value, yearly.Value = "off", "off", "on"
+	for name, tc := range map[string]struct {
+		things []*thing
+		steps  []step
+		want   string
+	}{
+		"a choice made before, in another question": {
+			[]*thing{cash, card, yearly, on(Button, "Subscribe")},
+			[]step{{Do: doPress, Name: "Card"}, {Do: doPress, Name: "Subscribe"}}, "Yearly 500 EUR = on",
+		},
+		"a letter behind a row of boxes": {
+			[]*thing{on(Text, "Mail from the bank"), on(CheckBox, "a"), on(CheckBox, "b"), on(CheckBox, "c"), on(Button, "Delete")},
+			[]step{{Do: doPress, Name: "Delete"}}, "Mail from the bank",
+		},
+		"a year is no code": {
+			[]*thing{on(Text, "Change the password before 2027"), on(Button, "Delete")}, []step{{Do: doPress, Name: "Delete"}}, "before 2027",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBench(t, tc.things...)
+			b.do(t, tc.steps...)
+			if got := b.user.steps[0].Steps; !strings.Contains(got[len(got)-1], tc.want) {
+				t.Errorf("the user read %q", got)
+			}
+		})
+	}
+}
+
 // An app may complete what was written, and then pay somebody else.
 func TestWhatWasWrittenHasToBeThereStill(t *testing.T) {
 	t.Parallel()

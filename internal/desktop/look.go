@@ -103,7 +103,7 @@ const (
 func discreet(before, text string) string {
 	parts := strings.Split(text, between)
 	for i, part := range parts {
-		if secretive(before) && !sentence(before) && !sentence(part) && part != "" || secretive(part) && digits.Get().MatchString(part) {
+		if secretive(before) && !sentence(before) && !sentence(part) && part != "" || secretive(part) && slices.ContainsFunc(digits.Get().FindAllString(part, -1), notYear) {
 			parts[i] = hidden
 		} else {
 			for _, sep := range []string{":", "=", " is ", " là ", " – ", " — ", " - "} {
@@ -123,6 +123,11 @@ func discreet(before, text string) string {
 
 // digits are enough of them in a row for a code.
 var digits = textutil.Lazily(`\d[\d -]{2,}\d`)
+
+// notYear keeps "change the password before 2027" readable.
+func notYear(number string) bool {
+	return len(number) != 4 || !strings.HasPrefix(number, "19") && !strings.HasPrefix(number, "20")
+}
 
 func sentence(s string) bool {
 	s = strings.TrimSpace(s)
@@ -172,7 +177,7 @@ func look(ctx context.Context, sys System, a App, w Window) (view, error) {
 
 const (
 	// maxSaid is the most text beside a thing that a question shows, and maxBeside how many
-	// texts on each side of one that stands in no group.
+	// texts, and how many boxes, on each side of one that stands in no group.
 	maxSaid   = 1500
 	maxBeside = 3
 )
@@ -200,9 +205,7 @@ func (v view) beside(e Element, sys System, written []Element) []Element {
 		for i, t := range v.things {
 			switch {
 			case i == at || !here(t) || !telling(t):
-			case slices.ContainsFunc(written, func(o Element) bool {
-				return sys.Same(o.Handle, t.Handle) || o.Role == Choice && t.Role == Choice && o.In == t.In
-			}):
+			case slices.ContainsFunc(written, func(o Element) bool { return sys.Same(o.Handle, t.Handle) }):
 			case i < at:
 				before = append(before, t)
 			default:
@@ -217,7 +220,27 @@ func (v view) beside(e Element, sys System, written []Element) []Element {
 	} else if e.In != "" {
 		return append(before, after...)
 	}
-	return append(before[max(0, len(before)-maxBeside):], after[:min(len(after), maxBeside)]...)
+	slices.Reverse(before)
+	before = nearest(before)
+	slices.Reverse(before)
+	return append(before, nearest(after)...)
+}
+
+// nearest keeps the first few texts and the first few boxes of things: a row of boxes does
+// not push out what the letter is called.
+func nearest(things []Element) []Element {
+	var out []Element
+	texts, boxes := 0, 0
+	for _, t := range things {
+		n := &texts
+		if t.Role == CheckBox || t.Role == Choice {
+			n = &boxes
+		}
+		if *n++; *n <= maxBeside {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // chosen says which rows are chosen in the window: a menu or a button may act on those, and
