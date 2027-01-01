@@ -39,8 +39,20 @@ function row(r, open) {
 const heads = new Map(parts.map(([name]) => [name, el('h2', { class: 'part', text: name })]))
 const none = el('p', { class: 'none', text: 'No sessions yet. Start one here, or with kode on the computer.' })
 
+// A row that moves away under a finger would lose the tap, or give it to another: while one is
+// down the list waits, and takes its new order after the tap. What is longer than that is none.
+let held = 0, late = null
+const release = after => {
+  clearTimeout(held)
+  held = setTimeout(() => { held = 0; late?.() }, after)
+}
+$('#rows').addEventListener('pointerdown', () => release(2000))
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { if (held) release(0) })
+
 // drawList shows rows in their groups. The group that needs the user comes first.
 export function drawList(rows, open) {
+  late = held ? () => drawList(rows, open) : null
+  if (held) return
   const nav = $('#rows'), left = new Set(rows), out = []
   for (const [name, is] of parts) {
     const mine = rows.filter(r => left.has(r) && is(r))
