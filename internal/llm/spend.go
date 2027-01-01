@@ -15,7 +15,8 @@ import (
 var ErrSpendCap = errors.New("stopped by the spend cap")
 
 // SetSpendCap stops chat requests once the usage recorded so far costs usd or
-// more. It fails when a model kode is set up to use has no price to count.
+// more. It fails when a model kode is set up to use has no price to count, and the cap
+// stays set then: who goes on all the same is still held to it by the models that have one.
 func (r *Router) SetSpendCap(usd float64) error {
 	r.mu.Lock()
 	r.spendCap = usd
