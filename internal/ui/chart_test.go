@@ -192,6 +192,7 @@ func TestAChartExplainsItself(t *testing.T) {
 		"bars of one series":          {"series: visits\n" + bars, "visits||"},
 		"the head of a table":         {"day, visits, sales\nMon: 1, 2\nTue: 2, 1", "|day|visits, sales"},
 		"series that are its rows":    {"series: cats, dogs\ncats: 3\ndogs: 5", "||"},
+		"a name for the labels too":   {"type: line\nseries: Epoch, train, val\n1: 3, 4\n2: 1, 2", "|Epoch|train, val"},
 		"a comma at the end":          {"series: a, b,\nMon: 1, 2", "||a, b"},
 		"two values without names":    {"Mon: 1, 2\nTue: 2, 1", "||value 1, value 2"},
 		"fewer names than values":     {"series: a\nMon: 1, 2\nTue: 2, 1", "||value 1, value 2"},

@@ -2,7 +2,8 @@
 import { el, svg } from './ui.js'
 
 const colors = ['#4a9eec', '#f09e42', '#46c486', '#e26cb8', '#967cf6', '#d0b454']
-const number = v => Math.abs(v) >= 1e5 || v !== 0 && Math.abs(v) < 1e-3 ? v.toExponential(1) : String(+v.toPrecision(4))
+const large = new Intl.NumberFormat('en', { notation: 'compact', maximumSignificantDigits: 4 }) // 122.5K, where an exponent would hide the difference
+const number = v => Math.abs(v) >= 1e5 ? large.format(v) : v !== 0 && Math.abs(v) < 1e-3 ? v.toExponential(1) : String(+v.toPrecision(4))
 const text = (words, props) => {
   const e = svg('text', props)
   e.textContent = words
@@ -21,7 +22,7 @@ const W = 340, left = 44, right = 8
 const short = name => name.length > 46 ? name.slice(0, 45) + '…' : name // what has room beside an axis
 
 // frame is a plot with its y axis and the names of both, high units from top to bottom. The
-// numbers at the axes are those that the terminal shows.
+// axes have their numbers at the places where the terminal has them.
 function frame(c, says, high = 168) {
   const top = c.y ? 24 : 12, bottom = top + high
   const y = v => top + (c.high - v) / (c.high - c.low || 1) * high

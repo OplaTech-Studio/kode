@@ -189,8 +189,7 @@ func numbers(rows []string) ([]float64, error) {
 
 // table takes a label and its values from each row, or the values of a formula.
 func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
-	headed := len(rows) > 1 && len(c.series) == 0 && !strings.Contains(rows[0], ":")
-	if headed { // the names of the columns
+	if len(rows) > 1 && len(c.series) == 0 && !strings.Contains(rows[0], ":") { // the names of the columns
 		c.series = columnNames(rows[0])
 		rows = rows[1:]
 	}
@@ -216,7 +215,7 @@ func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []st
 	if len(c.values) == 0 || len(c.values) > most {
 		return errChart
 	}
-	c.nameColumns(headed)
+	c.nameColumns()
 	if !c.heat {
 		c.scale(kind)
 	}
@@ -232,11 +231,11 @@ func columnNames(row string) []string {
 	return names
 }
 
-// nameColumns names the axes of a table by the names of its columns, which a headed one has in
-// its first row, and the columns by their places when they have no names: two colors without a
+// nameColumns names the axes of a table by the names of its columns, which its first row or a line
+// of their own may have, and the columns by their places when they have no names: two colors without a
 // word are no chart.
-func (c *chart) nameColumns(headed bool) {
-	if headed && len(c.series) == len(c.values)+1 { // the first is the one of the labels
+func (c *chart) nameColumns() {
+	if len(c.series) == len(c.values)+1 && !slices.Contains(c.labels, c.series[0]) { // the first is the one of the labels
 		labels := &c.xName
 		if c.heat {
 			labels = &c.yName
