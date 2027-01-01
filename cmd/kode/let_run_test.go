@@ -143,7 +143,7 @@ func TestLetItRunAfterAll(t *testing.T) {
 	if err != nil || len(r.ran) != 1 || r.ran[0] != "with network: sh send.sh" {
 		t.Fatalf("it ran %q, %v", r.ran, err)
 	}
-	if !strings.Contains(res.Output, "it ran once · exit 3\nno answer") || !strings.Contains(res.AgentPrompt, "sh send.sh") || !strings.Contains(res.AgentPrompt, "no answer") {
+	if !strings.Contains(res.Output, "it ran once · exit 3 · sh send.sh\nno answer") || !strings.Contains(res.AgentPrompt, "sh send.sh") || !strings.Contains(res.AgentPrompt, "no answer") {
 		t.Errorf("the user reads %q, the agent %q", res.Output, res.AgentPrompt)
 	}
 	run := ui.BashRun{Command: "ls"}

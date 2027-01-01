@@ -167,7 +167,7 @@ func (r *repl) letRun(ctx context.Context, asked ui.Request) (slash.Result, erro
 	r.app.diary.note(happened{Kind: diaryLet, What: asked.Action, Bad: out.IsError})
 	told := ui.ContextBlock("from_kode", "The user has read this command of yours, which was refused before, and kode has run it once for them:\n"+fence(asked.Action)+
 		"\nWhat came of it:\n"+fence(out.Content)+"\nDo not run it again for that. Go on with what waited for it, if anything does.")
-	said := "it ran once · " + out.Summary
+	said := "it ran once · " + out.Summary + " · " + ui.ClipOneLine(asked.Action, recapName)
 	if out.RewrittenArgs != nil {
 		said += "\na hook of yours made this of it: " + plainToolLabel("bash", string(out.RewrittenArgs))
 	}
