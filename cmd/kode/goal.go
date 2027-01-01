@@ -262,9 +262,11 @@ func (g *goalLoop) stopped() bool {
 	return true
 }
 
-// stop is the end that the user has asked for. What the model waits for would begin the next turn.
+// stop is the end that the user has asked for. What the model waits for would begin the next turn, and
+// one that was cut off would go on.
 func (g *goalLoop) stop() string {
 	g.app.later.drop()
+	g.app.background.stopResuming()
 	return g.end(goalStopped)
 }
 

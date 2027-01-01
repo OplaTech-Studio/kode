@@ -270,7 +270,8 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 // runGoesOn is called before the rest of a turn that was cut off, which a run of the loop may be:
 // /loop stop ends that as well, also when it comes before the turn is at work.
 func (r *repl) runGoesOn() {
-	r.loopCmd.isRun.Store(r.session.InTurn() && r.loopCmd.began(r.session.History()))
+	seen := r.loopCmd.seen.Load()
+	r.loopCmd.isRun.Store(seen != nil && r.session.InTurn() && seen.began(r.session.History()))
 }
 
 // stopsWaiting has nothing go on by itself that waits for its time.

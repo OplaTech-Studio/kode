@@ -56,6 +56,7 @@ type promptLoop struct {
 	signals  <-chan os.Signal // each Ctrl+C during a turn or a command
 	pressed  *atomic.Bool     // set when one was taken, see interruptNote
 	sources  []wakeSource
+	history  func() []llm.Message // of the conversation that is open
 	// woken: a source was ready, and since then not all of them came up empty.
 	woken bool
 	// waits: one is, and the prompt has not got to take its line yet. dueAt is when the next run
@@ -131,11 +132,11 @@ func (l *promptLoop) takeUp() bool {
 }
 
 // began reports whether the last turn of history is a run of the loop.
-func (l *promptLoop) began(history []llm.Message) bool {
-	for i := len(history) - 1; i >= 0 && l.prompt != ""; i-- {
+func (s loopSeen) began(history []llm.Message) bool {
+	for i := len(history) - 1; i >= 0; i-- {
 		if agent.OpensTurn(history, i) {
 			_, said := ui.SplitBashContext(ui.StripContextBlocks(history[i].Content))
-			return typedTurnPrompt(said) == l.prompt
+			return typedTurnPrompt(said) == s.prompt
 		}
 	}
 	return false
@@ -169,7 +170,10 @@ func (l *promptLoop) look(stop bool) string {
 	case !stop:
 		return fmt.Sprintf("run %d of %d is next, every %s: %s", at.done+1, at.runs, plainDuration(at.every), ui.TermSafe(at.prompt))
 	}
-	l.app.later.drop() // what its model waits for would begin a turn
+	l.app.later.drop() // what its model waits for would begin a turn, and a run that was cut off go on
+	if at.began(l.history()) {
+		l.app.background.stopResuming()
+	}
 	l.dropped.Store(true)
 	l.app.forgetKept(keptLoop, at.sessionID) // now, as the turn may take longer than this process lives
 	l.seen.Store(nil)

@@ -101,6 +101,34 @@ func TestANoStopsWhatGoesOnByItself(t *testing.T) {
 	}
 }
 
+// What was sent before the word to go on comes to the prompt before it, too. The command ended the goal or
+// the loop there, and left the turn that was cut off to go on.
+func TestAStopAtThePromptHoldsTheTurnThatIsToGoOn(t *testing.T) {
+	t.Parallel()
+	for name, line := range map[string]string{"/goal stop": "/goal x5 look at it", "/loop stop": "/loop 30m x5 look at it"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			release := r.model.holdAnswers()
+			id := r.start(line)
+			r.waitAsked("look at it")
+			r.gone(id)
+			release()
+			asked := len(r.model.requests(""))
+			if err := r.s.store.Send(t.Context(), id, fleet.Message{Text: name}); err != nil {
+				t.Fatal(err)
+			}
+			r.opens(id)
+			r.waitState(id, fleet.Idle)
+			r.send(id, "and now")
+			r.wait(id, "done", func(row fleet.Session) bool { return r.model.heard("and now") && row.State == fleet.Completed })
+			if n := len(r.model.requests("")) - asked; n != 1 {
+				t.Errorf("the turn went on, with %d requests and that for the message", n-1)
+			}
+		})
+	}
+}
+
 // A stop may come while the process of the session only starts, as right after /bg. Sent as a command it
 // waited for the end of the turn that it was to end; from the page it was lost, or ended the goal alone.
 func TestAStopHoldsWhileTheSessionStarts(t *testing.T) {

@@ -450,7 +450,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.teamworkOver = r.goal.wake
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
-		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
+		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed, history: r.session.History,
 		// What the user has sent from elsewhere goes before what kode does by itself, as what they type does.
 		sources: append(slices.Clone(r.opts.WakeSources), instance.swarm(), instance.wake, instance.later, r.held, r.goal, r.goOn, r.mover),
 	}
