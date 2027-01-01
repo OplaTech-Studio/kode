@@ -79,6 +79,43 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	}
 }
 
+// A question that a message from elsewhere opens after the turn stays until it is answered. That
+// message told of itself while the turn ran, and is no more than that one: nothing waits behind the
+// question, also where no terminal shows it and a list would stand back at once.
+func TestTheQuestionOfAMessageDuringATurnStays(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	before := r.waitState(r.start("an old conversation"), fleet.Completed).SessionID
+	release := r.model.holdAnswers()
+	id := r.start("the work")
+	r.waitAsked("the work")
+	s := r.follow(w, id)
+	r.send(id, "/resume delete "+before)
+	release()
+	q := s.asked("an old conversation")
+	time.Sleep(unseenPatience + time.Second)
+	if err := w.Answer(t.Context(), id, q.ID, ui.OutsideAnswer{Digest: q.Digest, Option: len(q.Options) - 1}); err != nil {
+		t.Fatalf("it has gone by itself: %v", err)
+	}
+	r.send(id, "go on")
+	s.wait("answer", answered("go on"))
+}
+
+// Of two messages during a turn the first opens a list that nobody can see. It stands back for the
+// second, although both have told of themselves only once.
+func TestAListStandsBackForTheSecondMessage(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("the work")
+	r.waitAsked("the work")
+	r.send(id, "/rewind")
+	r.send(id, "go on")
+	release()
+	r.waitAsked("go on")
+}
+
 // A session that is busy does not look at its answers. What the page was told is not taken does
 // not count once it looks again, and the user may say something else.
 func TestAnAnswerThatIsNotTakenNeverCounts(t *testing.T) {

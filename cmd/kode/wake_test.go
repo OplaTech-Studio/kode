@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -99,6 +100,35 @@ func TestWhatTheUserTypedGoesBeforeTheSources(t *testing.T) {
 	}
 	end()
 	wantAsked(t, srv, "waited", "typed meanwhile", "came late")
+}
+
+// countedWake counts how often the prompt asks a source.
+type countedWake struct {
+	wakeSource
+	takes atomic.Int32
+}
+
+func (c *countedWake) Take() (sentLine, bool) {
+	c.takes.Add(1)
+	return c.wakeSource.Take()
+}
+
+// A source that says "not yet" and tells again later is asked then, and not all the time until then.
+func TestASourceThatIsNotReadyYetIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	srv := newLoopServer(t, 0)
+	news := []string{"a server has died again"}
+	p := &pace{now: time.Now, same: samePatience}
+	p.last = time.Now().Add(2*time.Second - p.gap())
+	ended := newBackgroundWake(func() (got []string) { got, news = news, nil; return got }, p)
+	src := &countedWake{wakeSource: ended}
+	ended.changed()
+	_, out, end := openWokenSession(t, srv, "fullscreen", src)
+	waitForOutput(t, out, "answer 1")
+	end()
+	if got, n := srv.requests(), src.takes.Load(); len(got) != 1 || n < 2 || n > 5 {
+		t.Errorf("the prompt asked %d times, and the model was sent %q", n, got)
+	}
 }
 
 func TestASourceAndALoopShareThePrompt(t *testing.T) {

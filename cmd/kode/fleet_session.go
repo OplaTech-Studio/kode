@@ -415,11 +415,15 @@ func (b *bgSession) background(ctx context.Context, instruction string) (string,
 func (b *bgSession) Ready() <-chan struct{} { return b.ready }
 
 func (b *bgSession) look() {
+	b.wakePrompt()
+	go b.answerNow()
+}
+
+func (b *bgSession) wakePrompt() {
 	select {
 	case b.ready <- struct{}{}:
 	default:
 	}
-	go b.answerNow()
 }
 
 // answerNow answers the commands in the inbox that need not wait for what the session is at.
@@ -457,7 +461,15 @@ func (b *bgSession) isAttached() bool {
 func (b *bgSession) Take() (line sentLine, ok bool) {
 	// Before it leaves the inbox: the process must not end as an idle one then.
 	b.setTaking(true)
-	defer func() { b.setTaking(ok) }()
+	defer func() {
+		b.setTaking(ok)
+		if !ok {
+			return // and no word of more: the prompt would go round for what it does not get
+		}
+		if waiting, err := b.store.Pending(b.ctx, b.id); err == nil && len(waiting) > 0 {
+			b.wakePrompt()
+		}
+	}()
 	for {
 		m, ok, err := b.store.Take(b.ctx, b.id, "", b.savedRevision())
 		if err != nil {

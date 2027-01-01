@@ -32,7 +32,9 @@ const (
 // turn before is over, and after what the user typed.
 type wakeSource interface {
 	// Ready gets a value when Take may have a line that it did not have before.
-	// It is never closed, and one value may stand for several lines.
+	// It is never closed, and one value may stand for several lines. A list that
+	// stands open looks here, so a source that keeps lines back as Take returns
+	// one tells of them again.
 	Ready() <-chan struct{}
 	// Take returns the next line, or ok false when there is none. Only the
 	// goroutine of the REPL calls it.
@@ -271,6 +273,12 @@ func (l *promptLoop) workWaits() bool {
 func (l *promptLoop) takeWoken() (sentLine, bool) {
 	l.waits.Store(false)
 	for _, src := range l.sources {
+		// What it has told so far is about what Take finds now. Left there, it would make the list or
+		// the question that this line opens stand back, for nothing. What comes later is told anew.
+		select {
+		case <-src.Ready():
+		default:
+		}
 		if line, ok := src.Take(); ok {
 			return line, true
 		}
