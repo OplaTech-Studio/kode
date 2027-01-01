@@ -225,7 +225,7 @@ a.row { color: inherit; text-decoration: none }
 .hl-key { color: light-dark(#8b3fb0, #d9a4f0) } .hl-text { color: light-dark(#1f7a37, #8fd694) } .hl-number { color: light-dark(#a04a00, #f0b87a) }
 pre.box { white-space: pre; tab-size: 4 } pre.box small { color: var(--label-2) }
 .wide-one { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch }
-table { border-collapse: collapse; font-size: var(--sub) } th, td { padding: 8px 12px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--separator); min-width: 3rem } th { font-weight: 600 }
+table { border-collapse: collapse; font-size: var(--sub); overflow-wrap: normal } th, td { padding: 8px 12px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--separator); min-width: 3rem } th { font-weight: 600 }
 .to-middle { text-align: center } .to-right { text-align: end; font-variant-numeric: tabular-nums }
 .cells td { --part: 0%; text-align: center; background: color-mix(in oklab, var(--accent) var(--part), var(--surface)); border: 2px solid var(--bg); font-variant-numeric: tabular-nums } .cells th { border: 0 }
 figure { display: grid; gap: 8px } figure img { max-width: 100%; height: auto; border-radius: 14px; background: #14181b } figcaption { font-size: var(--sub) }

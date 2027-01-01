@@ -90,7 +90,12 @@ const makers = {
   math: b => el('div', { class: 'wide-one', tabindex: 0 }, maths(b.m, b.says, true)),
   table: b => {
     const [head = [], ...rows] = b.rows, side = i => b.sides?.[i] ? { class: 'to-' + b.sides[i] } : {}
-    return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, i) => el('th', side(i), spans(c))))),
+    const heads = head.map((c, i) => {
+      const e = el('th', side(i), spans(c)), most = Math.max(...b.rows.map(row => (row[i] || []).reduce((n, s) => n + s.t.length, 0)))
+      e.style.minWidth = `calc(${Math.min(most, 12)}ch + 24px)` // or a table that scrolls anyway has a word on each line
+      return e
+    })
+    return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, heads)),
       el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c))))))))
   },
   chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart, b.picture, b.says), legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale })),
