@@ -105,7 +105,13 @@ func (c *Client) header() http.Header {
 // StreamChat streams an assistant turn over SSE, which must end with [DONE] or at least come to
 // the reason why the model stopped.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	return c.endpoint.Chat(ctx, req, onEvent, c.chatRequest, decodeChat)
+	return c.endpoint.Chat(ctx, req, onEvent, c.chatRequest, func(body io.Reader, reply *stream.Reply) error {
+		var signed *signatures
+		if isGemini(req.Model) {
+			signed = &signatures{}
+		}
+		return decodeChat(body, reply, signed)
+	})
 }
 
 func (c *Client) chatRequest(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {
@@ -120,7 +126,9 @@ func (c *Client) chatRequest(ctx context.Context, req llm.ChatRequest) (*http.Re
 	return httpReq, nil
 }
 
-func decodeChat(body io.Reader, reply *stream.Reply) error {
+// decodeChat reads an answer, and into signed what its model needs back with it, nil for one
+// that needs nothing.
+func decodeChat(body io.Reader, reply *stream.Reply, signed *signatures) error {
 	scanner := httpclient.NewSSEScanner(body, stream.MaxFrameBytes)
 	for scanner.Next() {
 		rawFrame := strings.TrimSpace(scanner.Event().Data)
@@ -131,14 +139,19 @@ func decodeChat(body io.Reader, reply *stream.Reply) error {
 		if err := json.Unmarshal([]byte(rawFrame), &chunk); err != nil {
 			return fmt.Errorf("%w: decode sse json chunk: %w", llm.ErrGarbled, err)
 		}
-		if err := chunk.addTo(reply); err != nil {
+		if err := chunk.addTo(reply, signed); err != nil {
 			return err
 		}
 	}
-	return reply.EndedBy(scanner.Err())
+	if err := reply.EndedBy(scanner.Err()); err != nil || signed == nil {
+		return err
+	}
+	var err error
+	reply.State, err = signed.state()
+	return err
 }
 
-func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
+func (chunk wireStreamChunk) addTo(reply *stream.Reply, signed *signatures) error {
 	if raw := bytes.TrimSpace(chunk.Error); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 		return reply.Fail(stream.StatusCode(raw), raw)
 	}
@@ -154,6 +167,11 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
 	for _, choice := range chunk.Choices {
 		if choice.FinishReason != "" {
 			if err := finish(reply, choice.FinishReason); err != nil {
+				return err
+			}
+		}
+		if signed != nil {
+			if err := signed.add(reply, choice.Delta); err != nil {
 				return err
 			}
 		}
@@ -260,17 +278,19 @@ type wireToolCallFunction struct {
 }
 
 type wireToolCall struct {
-	ID       string               `json:"id"`
-	Type     string               `json:"type"`
-	Function wireToolCallFunction `json:"function"`
+	ID           string               `json:"id"`
+	Type         string               `json:"type"`
+	Function     wireToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage      `json:"extra_content,omitempty"`
 }
 
 type wireMessage struct {
-	Role             llm.Role       `json:"role"`
-	Content          any            `json:"content,omitempty"`
-	ReasoningContent *string        `json:"reasoning_content,omitempty"`
-	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	Role             llm.Role          `json:"role"`
+	Content          any               `json:"content,omitempty"`
+	ReasoningContent *string           `json:"reasoning_content,omitempty"`
+	ReasoningDetails []json.RawMessage `json:"reasoning_details,omitempty"`
+	ToolCalls        []wireToolCall    `json:"tool_calls,omitempty"`
+	ToolCallID       string            `json:"tool_call_id,omitempty"`
 }
 
 type wireToolFunction struct {
@@ -358,9 +378,11 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 
 	msgs := make([]wireMessage, len(req.Messages))
 	for i, m := range req.Messages {
+		signed := signaturesOf(m, req.Model)
 		wm := wireMessage{
 			Role:             m.Role,
 			ReasoningContent: c.reasoningOf(m, req.Model),
+			ReasoningDetails: signed.Details,
 			ToolCallID:       c.callID(m.ToolCallID),
 		}
 		if len(m.ToolCalls) > 0 {
@@ -373,6 +395,7 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 						Name:      llm.ToolName(tc.Name),
 						Arguments: replayArguments(tc.Arguments),
 					},
+					ExtraContent: signed.Calls[tc.ID],
 				}
 			}
 		}
@@ -466,22 +489,26 @@ func contentWithImages(m llm.Message, breakpoint bool) []any {
 }
 
 type wireToolCallDelta struct {
-	Index    int                  `json:"index"`
-	ID       string               `json:"id"`
-	Function wireToolCallFunction `json:"function"`
+	Index        int                  `json:"index"`
+	ID           string               `json:"id"`
+	Function     wireToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage      `json:"extra_content"`
+}
+
+type wireDelta struct {
+	Content          deltaText           `json:"content"`
+	Refusal          string              `json:"refusal"`
+	ReasoningContent string              `json:"reasoning_content"`
+	Reasoning        string              `json:"reasoning"`
+	ReasoningDetails []json.RawMessage   `json:"reasoning_details"`
+	ToolCalls        []wireToolCallDelta `json:"tool_calls"`
 }
 
 type wireStreamChunk struct {
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Delta        struct {
-			Content          deltaText           `json:"content"`
-			Refusal          string              `json:"refusal"`
-			ReasoningContent string              `json:"reasoning_content"`
-			Reasoning        string              `json:"reasoning"`
-			ToolCalls        []wireToolCallDelta `json:"tool_calls"`
-		} `json:"delta"`
+		FinishReason string    `json:"finish_reason"`
+		Delta        wireDelta `json:"delta"`
 	} `json:"choices"`
 	Usage *wireUsage `json:"usage"`
 }
