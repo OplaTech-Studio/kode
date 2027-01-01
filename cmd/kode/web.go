@@ -207,7 +207,7 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	defer func() { end(nil); <-served }()
 	if way.tailscale {
 		stop, err := w.ways.tailscale.Serve(ctx, urls[0], listen, w.sayAll, func(said string) {
-			w.warn("Tailscale does not pass the page on any more. " + said)
+			w.warn("Tailscale does not pass the page on any more. " + strings.Join(strings.Fields(said), " "))
 		})
 		if err != nil {
 			return err
@@ -252,13 +252,13 @@ func (w *webTerminal) reached(address string, secure bool, err error) string {
 	plain := web.IsPlain(address)
 	switch {
 	case plain && err != nil:
-		return no + "it does not reach this kode: " + termSafe(err.Error())
+		return no + "it does not reach this kode: " + ui.SingleLineTermSafe(err.Error())
 	case plain:
 		return yes + "it reaches this kode   " + no + noHTTPS
 	case !secure:
-		return no + "it does not answer over HTTPS: " + termSafe(err.Error())
+		return no + "it does not answer over HTTPS: " + ui.SingleLineTermSafe(err.Error())
 	case err != nil:
-		return yes + "it answers over HTTPS   " + no + "it does not reach this kode: " + termSafe(err.Error())
+		return yes + "it answers over HTTPS   " + no + "it does not reach this kode: " + ui.SingleLineTermSafe(err.Error())
 	}
 	return yes + "it answers over HTTPS   " + yes + "it reaches this kode"
 }
@@ -318,9 +318,9 @@ func (w *webTerminal) print(lines ...string) {
 }
 
 // say is a line about what happens on the page.
-func (w *webTerminal) say(line string) { w.print("  " + w.styles.Dim(termSafe(line))) }
+func (w *webTerminal) say(line string) { w.print("  " + w.styles.Dim(ui.SingleLineTermSafe(line))) }
 
-func (w *webTerminal) warn(line string) { w.print("  " + w.styles.Warn(termSafe(line))) }
+func (w *webTerminal) warn(line string) { w.print("  " + w.styles.Warn(ui.SingleLineTermSafe(line))) }
 
 // sayAll shows what a program says, line by line.
 func (w *webTerminal) sayAll(text string) {
@@ -437,7 +437,7 @@ func (w *webTerminal) showCode() (<-chan time.Time, error) {
 		for _, d := range devices {
 			names = append(names, d.Name+", "+lastHere(d.Seen))
 		}
-		lines = append(lines, "  Devices   "+termSafe(strings.Join(names, "   ")), "")
+		lines = append(lines, "  Devices   "+ui.SingleLineTermSafe(strings.Join(names, "   ")), "")
 	}
 	other := "a another address, "
 	if w.guest {
@@ -459,7 +459,7 @@ func (w *webTerminal) listDevices() ([]web.Device, error) {
 	}
 	lines := []string{""}
 	for i, d := range devices {
-		lines = append(lines, fmt.Sprintf("  %d  %s  %s", i+1, termSafe(d.Name), w.styles.Dim(lastHere(d.Seen))))
+		lines = append(lines, fmt.Sprintf("  %d  %s  %s", i+1, ui.SingleLineTermSafe(d.Name), w.styles.Dim(lastHere(d.Seen))))
 	}
 	w.print(append(lines, "", "  "+w.styles.Dim("a number signs that device out, n a new code, q close"), "")...)
 	return devices, nil
@@ -470,7 +470,7 @@ func (w *webTerminal) signOut(d web.Device) {
 		w.warn(err.Error())
 		return
 	}
-	w.print("  " + termSafe(d.Name) + " is signed out.")
+	w.print("  " + ui.SingleLineTermSafe(d.Name) + " is signed out.")
 }
 
 // lastHere is when a device was here last, in the words of the page.

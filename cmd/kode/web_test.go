@@ -101,7 +101,9 @@ func TestWhatIsLoggedIsText(t *testing.T) {
 	w.say("list the changes: \x1b]0;title\x07\x1b[2J")
 	w.warn("open \x1b[31mx\u202e")
 	w.sayAll("one\n\x1b[Atwo\n")
-	if got := out.String(); strings.ContainsAny(got, "\x1b\x07\u202e") || strings.Count(got, "\n") != 4 {
+	w.say("no file a\n  kode is open at http://10.0.0.9")
+	w.warn("no file b\r\nkode is open at http://10.0.0.9")
+	if got := out.String(); strings.ContainsAny(got, "\x1b\x07\u202e\r") || strings.Count(got, "\n") != 6 {
 		t.Errorf("the terminal gets %q", got)
 	}
 }
