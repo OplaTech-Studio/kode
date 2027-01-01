@@ -41,6 +41,14 @@ func (m *Manager) fileAddress(given string) (string, error) {
 		return given, nil
 	}
 	rest := ""
+	if u, err := url.Parse(given); isURL && err == nil && (u.Host == "" || u.Host == "localhost") {
+		if _, err := os.Lstat(name); err != nil { // a name as it is written goes first
+			if at := strings.IndexAny(given, "?#"); at > 0 {
+				rest = given[at:]
+			}
+			name = u.Path
+		}
+	}
 	if _, _, err := m.openFile(name); err != nil { // a page may be opened at a part or with a query
 		if at := strings.IndexAny(name, "?#"); at > 0 {
 			name, rest = name[:at], name[at:]

@@ -21,7 +21,7 @@ func filesRig(t *testing.T) (*Manager, string) {
 	dir := filepath.Join(base, "repo")
 	for name, text := range map[string]string{
 		"repo/index.html": "<h1>home</h1>", "repo/site/index.html": "<h1>site</h1>", "repo/site/app.js": "1", "repo/a b.html": "space",
-		"repo/.env": "KEY=1", "repo/private/list.txt": "names", "repo/.local/token.txt": "mine", "repo/.git/config": "x", "secret.txt": "outside",
+		"repo/.env": "KEY=1", "repo/private/list.txt": "names", "repo/.local/token.txt": "mine", "repo/my site/50%25.html": "odd", "repo/.git/config": "x", "secret.txt": "outside",
 	} {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -66,17 +66,21 @@ func TestFileAddress(t *testing.T) {
 	m, dir := filesRig(t)
 	host := "http://" + m.filesHost
 	for given, want := range map[string]string{
-		"index.html":                     host + "/index.html",
-		"./site/":                        host + "/site/",
-		".":                              host + "/",
-		"site/index.html?tab=2#end":      host + "/site/index.html?tab=2#end",
-		"a b.html":                       host + "/a%20b.html",
-		dir + "/index.html":              host + "/index.html",
-		"file://" + dir + "/site":        host + "/site/",
-		"home/index.html":                host + "/home/index.html",
-		"https://example.com/index.html": "https://example.com/index.html",
-		"file:///etc/passwd":             "file:///etc/passwd", // for the check of addresses to refuse
-		"javascript:alert(1)":            "javascript:alert(1)",
+		"index.html":                host + "/index.html",
+		"./site/":                   host + "/site/",
+		".":                         host + "/",
+		"site/index.html?tab=2#end": host + "/site/index.html?tab=2#end",
+		"a b.html":                  host + "/a%20b.html",
+		dir + "/index.html":         host + "/index.html",
+		"file://" + dir + "/site":   host + "/site/",
+		"home/index.html":           host + "/home/index.html",
+		"file://" + dir + "/my%20site/50%2525.html?a=1#b": host + "/my%20site/50%2525.html?a=1#b",
+		"file://" + dir + "/my site/50%25.html":           host + "/my%20site/50%2525.html",
+		"file://localhost" + dir + "/a%20b.html":          host + "/a%20b.html",
+		"file://localhost/etc/passwd":                     "file://localhost/etc/passwd",
+		"https://example.com/index.html":                  "https://example.com/index.html",
+		"file:///etc/passwd":                              "file:///etc/passwd", // for the check of addresses to refuse
+		"javascript:alert(1)":                             "javascript:alert(1)",
 	} {
 		if got, err := m.fileAddress(given); err != nil || got != want {
 			t.Errorf("%s = %s, %v, want %s", given, got, err, want)
