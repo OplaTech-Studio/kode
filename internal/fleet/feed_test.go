@@ -79,6 +79,25 @@ func TestAFeedCatchesEverybodyUp(t *testing.T) {
 	}
 }
 
+// A phone that slept while much was taken back and written anew still has the beginning.
+func TestWhoMissesMuchLosesNothing(t *testing.T) {
+	t.Parallel()
+	f := NewFeed()
+	first := Entry{Kind: EntryMe, Text: "the beginning"}
+	f.Sync([]Entry{first})
+	var screen copyOf
+	screen.take(t, f)
+	for range maxCuts + 1 {
+		f.Sync([]Entry{first, {Kind: EntryText, Text: "a draft"}})
+		f.Sync([]Entry{first})
+	}
+	now := []Entry{first, {Kind: EntryText, Text: "the answer"}}
+	f.Sync(now)
+	if screen.take(t, f); !slices.Equal(screen.entries, now) {
+		t.Errorf("the screen has %v, want %v", screen.entries, now)
+	}
+}
+
 func TestAFeedOfAnotherProcessStartsAnew(t *testing.T) {
 	t.Parallel()
 	f := NewFeed()

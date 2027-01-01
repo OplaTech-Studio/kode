@@ -204,7 +204,7 @@ func (f *Feed) Since(pos uint64) (changes []Change, now uint64) {
 		changes = append(changes, Change{Cut: &left})
 	}
 	for i, at := range f.changed {
-		if at > pos {
+		if at > pos || cut && i >= left { // the cut may take more than was taken back
 			e := f.entries[i]
 			changes = append(changes, Change{At: i, Entry: &e})
 		}
