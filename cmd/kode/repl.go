@@ -178,7 +178,7 @@ func (r *repl) run(ctx context.Context) error {
 			// A command's result or error sits right under its line; Error
 			// keeps its own blank lines.
 			r.loopCmd.commandFailed(ctx, err)
-			r.opts.Background.commandSaid(trimmed, ui.FormatError(err.Error()))
+			r.opts.Background.commandSaid(trimmed, slash.Result{Output: ui.FormatError(err.Error())})
 		default:
 			r.finishCommand(ctx, sentLine{text: trimmed, images: line.images}, res)
 		}
@@ -303,11 +303,12 @@ func (r *repl) finishCommand(ctx context.Context, line sentLine, res slash.Resul
 	switch {
 	case res.Lay != nil:
 		r.renderer.CommandPage(res.Lay)
-		r.opts.Background.commandSaid(line.text, res.Lay(pageColumns))
+		out = res.Lay(pageColumns)
 	case out != "":
 		r.renderer.CommandResult(out)
-		r.opts.Background.commandSaid(line.text, out)
 	}
+	res.Output = out
+	r.opts.Background.commandSaid(line.text, res)
 	name, args, isCommand := slash.ParseSlash(line.text)
 	prompt := res.AgentPrompt
 	if prompt != "" && r.app.Tools != nil && isCommand && strings.ContainsRune(args, '@') {

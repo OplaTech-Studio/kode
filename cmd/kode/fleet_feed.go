@@ -171,6 +171,7 @@ const tellEvery = 40 * time.Millisecond
 type talkNote struct {
 	At    int         `json:"at"`
 	Entry fleet.Entry `json:"entry"`
+	waits bool        // for the message that it stands below
 }
 
 const (
@@ -280,6 +281,9 @@ func (l *liveTalk) saved(history []llm.Message) {
 		l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.At > len(l.kept)+len(base) || len(base) == 0 })
 	}
 	l.base = slices.Concat(l.kept, base)
+	for i := range l.notes {
+		l.notes[i].waits = l.notes[i].waits && l.notes[i].At > len(l.base)
+	}
 	l.text.Reset()
 	l.calls = nil
 	l.keepNotes()
@@ -312,6 +316,16 @@ func (l *liveTalk) shows(command, text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))})
+}
+
+// under puts what a command says below the message that it is about to send to the model.
+func (l *liveTalk) under(text string) {
+	if l == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notes = append(l.notes, talkNote{At: len(l.base) + 1, Entry: fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text))}, waits: true})
 }
 
 // says puts a line of kode that matters to somebody who is away into the conversation of the other
@@ -351,7 +365,7 @@ func (l *liveTalk) tell() {
 		}
 		all = append(all, fleet.Entry{Kind: fleet.EntryFail, Text: l.fail})
 	}
-	l.feed.Sync(withNotes(all, l.notes))
+	l.feed.Sync(withNotes(all, slices.DeleteFunc(slices.Clone(l.notes), func(n talkNote) bool { return n.waits && l.fail == "" })))
 }
 
 // mainAgent is the name in the events of the agent that the user talks to.

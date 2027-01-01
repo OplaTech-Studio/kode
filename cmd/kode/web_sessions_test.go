@@ -387,6 +387,37 @@ func TestThePageShowsAGoalAndItsEnd(t *testing.T) {
 	})
 }
 
+// A command that sends a message stands in the conversation once, as that message, with what kode
+// says to it below.
+func TestACommandThatSendsAMessageStandsThereOnce(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	skill := filepath.Join(r.home, "skills", "weekly")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: weekly\ndescription: the report of the week\n---\nWrite it.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := r.webOf()
+	id := r.start("begin")
+	s := r.follow(w, id)
+	s.wait("the answer", answered("begin"))
+	for line, says := range map[string]string{"/weekly": "skill weekly loaded", "/goal x2 name every flag": "kode goes on until "} {
+		before := len(s.all)
+		if _, err := w.Send(t.Context(), id, web.Message{Text: line}); err != nil {
+			t.Fatal(err)
+		}
+		s.wait(line, func(all []fleet.Entry, now sessionStatus) bool {
+			return !now.InTurn && now.Goal == nil && len(all) > before+2 && all[len(all)-1].Kind != fleet.EntryMe
+		})
+		command, _, _ := strings.Cut(line, " ")
+		if me, note := s.all[before], s.all[before+1]; me.Kind != fleet.EntryMe || !strings.HasPrefix(me.Text, command) || note.Kind != fleet.EntryNote || !strings.HasPrefix(note.Text, says) || s.all[before+2].Kind != fleet.EntryText {
+			t.Errorf("%s is shown as %+v", line, s.all[before:])
+		}
+	}
+}
+
 // The page gives a session another model for itself alone, at once or for its next start, and
 // shows what the commands say that it can use.
 func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {

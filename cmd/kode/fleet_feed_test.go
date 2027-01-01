@@ -205,6 +205,36 @@ func TestWhatKodeSaidStaysInItsPlace(t *testing.T) {
 	shows(next, "one "+summarized.Text+" c two three four")
 }
 
+// What a command says to the message that it sends comes with that message and not before it, or
+// with the reason why there is none.
+func TestAWordBelowAMessageWaitsForIt(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	shown := func() (n int) {
+		changes, _ := l.feed.Since(0)
+		for _, c := range changes {
+			if c.Entry != nil {
+				n++
+			}
+		}
+		return n
+	}
+	l.under("skill weekly loaded")
+	l.failed("")
+	if n := shown(); n != 0 {
+		t.Errorf("%d entries before the message", n)
+	}
+	l.failed("the model is gone")
+	if n := shown(); n != 2 {
+		t.Errorf("%d entries without the message", n)
+	}
+	l.failed("")
+	l.saved([]llm.Message{{Role: llm.RoleUser, Content: "/weekly"}})
+	if n := shown(); n != 2 {
+		t.Errorf("%d entries with the message", n)
+	}
+}
+
 // screen is somebody who watches a session.
 type screen struct {
 	t      *testing.T

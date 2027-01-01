@@ -529,11 +529,18 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 const pageColumns = 72
 
 // commandSaid shows what a command has answered on the page, too.
-func (b *bgSession) commandSaid(line, text string) {
+func (b *bgSession) commandSaid(line string, res slash.Result) {
 	name, _, ok := slash.ParseSlash(line)
-	if closed, _ := slash.OnlyAtTerminal(line); b != nil && ok && closed == "" {
-		b.talk.shows("/"+name, text)
+	if closed, _ := slash.OnlyAtTerminal(line); b == nil || !ok || closed != "" {
+		return
 	}
+	// The message that a skill or a goal sends to the model reads as the command, which would
+	// stand there twice.
+	if word, _, _ := strings.Cut(ui.TypedText(res.AgentPrompt), " "); word == "/"+name {
+		b.talk.under(res.Output)
+		return
+	}
+	b.talk.shows("/"+name, res.Output)
 }
 
 // wantedModel is the name in "/model <name>", "" for any other text.
