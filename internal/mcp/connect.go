@@ -65,9 +65,9 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		srv.mu.Unlock()
 		return errors.New("server is disabled")
 	}
-	if srv.trust != TrustTrusted {
+	if trust := srv.trust; trust != TrustTrusted {
 		srv.mu.Unlock()
-		return fmt.Errorf("server %q is %s", srv.name, srv.trust)
+		return fmt.Errorf("server %q is %s", srv.name, trust)
 	}
 	oldClient := srv.client
 	srv.client = nil
