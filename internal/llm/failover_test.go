@@ -53,7 +53,7 @@ func TestFailOverOnlyForAnUnavailableProvider(t *testing.T) {
 	}{
 		{llm.ErrSilent, true}, {llm.ErrStreamIdleTimeout, true}, {apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
 		{apiStatus(402), true}, {llm.ErrGarbled, true}, {llm.ErrInvalidStreamContentType, true},
-		{apiStatus(400), false}, {apiStatus(401), false}, {apiStatus(404), false},
+		{apiStatus(401), true}, {apiStatus(403), true}, {apiStatus(404), true}, {fmt.Errorf("%w: set X", llm.ErrNoAPIKey), true}, {apiStatus(400), false},
 		{io.ErrUnexpectedEOF, false}, {llm.ErrSpendCap, false},
 	} {
 		r := failoverRouter(t)
@@ -108,16 +108,35 @@ func TestFailOverWalksTheListOnce(t *testing.T) {
 	}
 }
 
-// A fallback may be misconfigured without the user knowing: what would be an
-// error of the main model to fix makes the next fallback take over.
+// A key that was refused is not tried once more with another model of the same provider.
+func TestFailOverAfterARefusedKeyGoesToAnotherProvider(t *testing.T) {
+	t.Parallel()
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}, "other": &fakeClient{}}, config.ModelsConfig{
+		Main:    config.ModelSpec{Model: "a", Fallbacks: []string{"c", "b"}},
+		Choices: []config.ModelSpec{{Provider: "default", Model: "a"}, {Provider: "default", Model: "c"}, {Provider: "other", Model: "b"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.FailOver(mainModel(t, r), apiStatus(401), false) || mainModel(t, r).Model != "b" || r.Chosen().Model != "a" {
+		t.Errorf("want b, got %s in place of %s", mainModel(t, r).Model, r.Chosen().Model)
+	}
+	if _, _, err := r.SelectMain("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.SetFallbacks([]string{"c"})
+	r.OnFailOver(func(_ string, from, to config.ModelSpec, _ error) { t.Errorf("%s > %s", from.Model, to.Model) })
+	if r.FailOver(mainModel(t, r), apiStatus(401), false) || mainModel(t, r).Model != "a" {
+		t.Errorf("only c is left, which has the same key, and %s takes over", mainModel(t, r).Model)
+	}
+}
+
+// A fallback may be misconfigured without the user knowing: the next one takes over.
 func TestFailOverPassesABrokenFallback(t *testing.T) {
 	t.Parallel()
 
 	for _, err := range []error{apiStatus(401), apiStatus(403), apiStatus(404), fmt.Errorf("%w: set X", llm.ErrNoAPIKey)} {
 		r := failoverRouter(t)
-		if r.FailOver(mainModel(t, r), err, false) {
-			t.Errorf("%v replaced the main model", err)
-		}
 		if !r.FailOver(mainModel(t, r), apiStatus(503), false) || !r.FailOver(mainModel(t, r), err, false) || mainModel(t, r).Model != "c" {
 			t.Errorf("%v of b: want c, got %s", err, mainModel(t, r).Model)
 		}

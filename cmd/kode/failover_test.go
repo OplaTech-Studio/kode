@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -55,6 +57,42 @@ func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
 	}
 	if got := stderr.String(); !strings.Contains(got, "test-main is unavailable") || !strings.Contains(got, "backup takes over") || strings.Contains(got, "\x1b[2J") || strings.Contains(got, "0123456789abcdef") {
 		t.Errorf("notice %q", got)
+	}
+}
+
+// A refused key ends no work where a backup is set, and is not hidden by it either: what to
+// repair stands in the conversation, and under the input box for as long as it is so.
+func TestABackupAnswersWhereTheKeyIsRefused(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/main/") {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"Invalid API key"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, frame := range sseAnswerFrames("still here") {
+			_, _ = io.WriteString(w, frame+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	home, repo := newTUITestRepo(t, srv.URL+"/main", "    fallbacks: [spare, backup]\n  choices:\n    - {model: spare, context_window: 50000}\n    - {provider: other, model: backup, context_window: 50000}\n"+
+		"ui:\n  tui: fullscreen\n  prompt_suggestions: off\n")
+	raw, err := os.ReadFile(filepath.Join(home, "config.yaml"))
+	if err == nil {
+		other := strings.Replace(string(raw), "models:\n", "  other:\n    base_url: \""+srv.URL+"/other\"\n    api_key_env: \"KODE_API_KEY\"\nmodels:\n", 1)
+		err = os.WriteFile(filepath.Join(home, "config.yaml"), []byte(other), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	send, out, end := openSession(t, cliOptions{CWD: repo, HomeDir: home})
+	send("are you there?\r")
+	waitForOutput(t, out, "still here")
+	waitForOutput(t, out, "test-main: key refused, /provider") // in the footer
+	end()
+	if got := out.String(); !strings.Contains(got, "test-main is unavailable (API 401: Invalid API key); backup takes over") || strings.Contains(got, "spare takes over") {
+		t.Errorf("the user reads\n%s", got)
 	}
 }
 

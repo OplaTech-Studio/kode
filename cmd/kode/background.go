@@ -202,6 +202,9 @@ func (a *app) modelDetail() string {
 // footerDetail is the model and what goes on beside the conversation.
 func (a *app) footerDetail() string {
 	parts := []string{a.modelDetail()}
+	if why := a.standsIn.Load(); why != nil && !a.LLMRouter.Chosen().Same(a.LLMRouter.ModelsSnapshot().Main) {
+		parts = append(parts, *why) // until the one that the user chose answers again
+	}
 	if a.remoteOn.Load() {
 		parts = append(parts, "remote control")
 	}

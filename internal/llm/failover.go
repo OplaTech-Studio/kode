@@ -36,7 +36,9 @@ var ErrNoAPIKey = errors.New("API key is missing")
 
 // FailOver replaces the main model with the next of models.main.fallbacks when
 // err says that the provider of failed, after its own retries, is overloaded
-// or broken. With images, a fallback that cannot see them is passed over. The
+// or broken, or refuses it. Who set a backup wants the work to go on, and hears of the
+// refusal from OnFailOver, to repair it. With images, a fallback that cannot see them is
+// passed over, and after a refused key one that would be asked with the same. The
 // new model stays until ComeBack: every change loses the prompt cache. Only when
 // the last one fails too does the first come back, for the next request to try, or
 // at once when it has had time to recover.
@@ -51,7 +53,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 	r.mu.Lock()
 	if tier := r.tierOfLocked(failed); tier != "" {
 		key, main, notify := modelKey(failed), r.models.Main, r.onFailOver
-		over := (unavailable(err, true) || unreachable(err)) && (main.Vision || !images)
+		over := (unavailable(err) || unreachable(err)) && (main.Vision || !images)
 		known := time.Now().Before(r.down[key])
 		if over && !known {
 			if r.down == nil {
@@ -65,7 +67,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 		}
 		return over
 	}
-	if !unavailable(err, len(r.failed) > 0) {
+	if !unavailable(err) {
 		r.mu.Unlock()
 		return false
 	}
@@ -77,12 +79,17 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 		r.failed, r.first = map[string]bool{}, r.models.Main
 	}
 	r.failed[modelKey(failed)] = true
+	for _, name := range r.models.Main.Fallbacks {
+		if same, ok := r.models.Backup(name); ok && KeyRefused(err) && providerOrDefault(same.Provider) == providerOrDefault(failed.Provider) {
+			r.failed[modelKey(same)] = true
+		}
+	}
 	next, found := r.nextFallbackLocked(images)
 	if found {
 		next.Fallbacks = r.models.Main.Fallbacks
 		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry)
 	} else {
-		next, found = r.first, len(r.failed) > 1 && r.left == "" && !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
+		next, found = r.first, !SameModel(r.first, failed) && r.left == "" && !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
 		if found {
 			r.left = modelKey(failed)
 		}
@@ -160,25 +167,29 @@ func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
 	return found && SameModel(r.models.Main, spec)
 }
 
+// KeyRefused reports whether a provider does not take the key, or there is none.
+func KeyRefused(err error) bool {
+	api, ok := errors.AsType[*APIError](err)
+	return ok && api.StatusCode == http.StatusUnauthorized || errors.Is(err, ErrNoAPIKey)
+}
+
 // unavailable reports whether another model should answer in place of the one
-// that failed with err. A fallback the user never saw working may also have a
-// wrong name or key.
-func unavailable(err error, fallback bool) bool {
+// that failed with err.
+func unavailable(err error) bool {
 	_, broken := errors.AsType[*json.SyntaxError](err)
-	if broken || errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) || errors.Is(err, ErrInvalidStreamContentType) {
+	if broken || KeyRefused(err) || errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) || errors.Is(err, ErrInvalidStreamContentType) {
 		return true
 	}
 	api, ok := errors.AsType[*APIError](err)
 	if !ok {
-		return fallback && errors.Is(err, ErrNoAPIKey)
+		return false
 	}
 	switch api.StatusCode {
-	case http.StatusPaymentRequired: // the account has nothing left, which happens in the middle of the night
+	// The account has nothing left or is closed, or the model is gone: that happens in the middle of the night.
+	case http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
 		return true
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return fallback
 	}
-	return api.StatusCode == http.StatusTooManyRequests || api.StatusCode >= http.StatusInternalServerError
+	return api.StatusCode >= http.StatusInternalServerError
 }
 
 // unreachable reports whether a request got no answer at all.

@@ -23,6 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
@@ -48,6 +49,18 @@ func (o openedClosers) Close() error {
 }
 
 func (a *app) tellFailOver(tier string, from, to config.ModelSpec, why error) {
+	help := ""
+	if hint := modelErrorHint(why); hint != "" && llm.Refused(why) { // else it passes without the user
+		help = " · " + hint
+	}
+	if tier == "" {
+		chosen := a.LLMRouter.Chosen().Model
+		standsIn := "for " + chosen
+		if llm.KeyRefused(why) {
+			standsIn = chosen + ": key refused, /provider"
+		}
+		a.standsIn.Store(&standsIn)
+	}
 	if a.activity == nil {
 		return
 	}
@@ -56,11 +69,11 @@ func (a *app) tellFailOver(tier string, from, to config.ModelSpec, why error) {
 		failed, next = failed+" of "+cmp.Or(from.Provider, "default"), next+" of "+cmp.Or(to.Provider, "default")
 	}
 	if tier != "" {
-		a.activity.Info(fmt.Sprintf("%s, your %s model, is unavailable (%s); %s does its work for ten minutes", failed, tier, oneLine(scrubSecretsOnly(why.Error())), next))
+		a.activity.Info(fmt.Sprintf("%s, your %s model, is unavailable (%s); %s does its work for ten minutes%s", failed, tier, oneLine(scrubSecretsOnly(why.Error())), next, help))
 		return
 	}
-	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over, and the prompt cache starts anew. In ten minutes your next message goes to %s again",
-		failed, oneLine(scrubSecretsOnly(why.Error())), next, a.LLMRouter.Chosen().Model))
+	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over, and the prompt cache starts anew. In ten minutes your next message goes to %s again%s",
+		failed, oneLine(scrubSecretsOnly(why.Error())), next, a.LLMRouter.Chosen().Model, help))
 }
 
 // attachTools builds the tool registry, once per run, with the approver that
