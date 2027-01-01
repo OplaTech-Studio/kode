@@ -459,10 +459,7 @@ func (b *bgSession) isAttached() bool {
 }
 
 func (b *bgSession) Take() (line sentLine, ok bool) {
-	// Before it leaves the inbox: the process must not end as an idle one then.
-	b.setTaking(true)
 	defer func() {
-		b.setTaking(ok)
 		if !ok {
 			return // and no word of more: the prompt would go round for what it does not get
 		}
@@ -492,7 +489,17 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 	}
 }
 
+// setTaking is on from before a line that nobody typed is taken until the prompt is there again: the
+// process must not end as an idle one then. It waits for hasRested, which may have looked already: the
+// line would have begun a turn in a process that ends.
 func (b *bgSession) setTaking(on bool) {
+	if b == nil {
+		return
+	}
+	if on {
+		b.telling.Lock()
+		defer b.telling.Unlock()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.taking = on

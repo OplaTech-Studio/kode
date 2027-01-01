@@ -272,6 +272,7 @@ func (l *promptLoop) workWaits() bool {
 
 func (l *promptLoop) takeWoken() (sentLine, bool) {
 	l.waits.Store(false)
+	l.app.background.setTaking(true)
 	for _, src := range l.sources {
 		// What it has told so far is about what Take finds now. Left there, it would make the list or
 		// the question that this line opens stand back, for nothing. What comes later is told anew.
@@ -283,6 +284,7 @@ func (l *promptLoop) takeWoken() (sentLine, bool) {
 			return line, true
 		}
 	}
+	l.app.background.setTaking(false)
 	l.woken = false
 	return sentLine{}, false
 }

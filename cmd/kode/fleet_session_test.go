@@ -618,6 +618,33 @@ func TestTheRestOfASessionBeginsWithTheEndOfItsTurn(t *testing.T) {
 	}
 }
 
+// A process decides to end while there is nothing to do. What wakes the session in that moment waits
+// for the decision, and keeps the process up once it is taken: its turn was cut off otherwise.
+func TestASessionDoesNotRestAsItWakes(t *testing.T) {
+	t.Parallel()
+	b := &bgSession{ctx: t.Context(), errs: io.Discard, open: true, restedAt: time.Now().Add(-time.Hour)}
+	taken, over := make(chan struct{}), make(chan struct{})
+	l := &promptLoop{app: &app{background: b}, sources: []wakeSource{newBackgroundWake(func() []string {
+		close(taken)
+		return []string{"a command has ended"}
+	}, &pace{now: time.Now, same: samePatience})}}
+	b.telling.Lock() // as hasRested does while it looks
+	go func() {
+		defer close(over)
+		_, _ = l.takeWoken()
+	}()
+	select {
+	case <-taken:
+		t.Error("something is taken while the process decides to end")
+	case <-time.After(50 * time.Millisecond):
+	}
+	b.telling.Unlock()
+	<-over
+	if b.hasRested(t.Context(), time.Minute) {
+		t.Error("it ends with what it has just taken")
+	}
+}
+
 // The registry may be busy for longer than a write waits. A turn that was over then seemed
 // cut off, once its process had rested.
 func TestASessionDoesNotRestBeforeTheRegistryKnowsItsEnd(t *testing.T) {
