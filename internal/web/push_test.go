@@ -53,16 +53,21 @@ type pushService struct {
 	got    chan *http.Request
 	bodies chan []byte
 	status atomic.Int32
+	first  chan int // what it says before it says status, when somebody has sent that
 }
 
 func newPushService(t *testing.T) *pushService {
 	t.Helper()
-	p := &pushService{got: make(chan *http.Request, 9), bodies: make(chan []byte, 9)}
+	p := &pushService{got: make(chan *http.Request, 9), bodies: make(chan []byte, 9), first: make(chan int, 9)}
 	p.status.Store(http.StatusCreated)
 	p.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		p.got <- r
 		p.bodies <- body
+		if p.status.Load() == 0 {
+			w.WriteHeader(<-p.first)
+			return
+		}
 		w.WriteHeader(int(p.status.Load()))
 	}))
 	t.Cleanup(p.Close)
@@ -135,6 +140,104 @@ func TestAPhoneIsToldOnce(t *testing.T) {
 	}
 	if waits || len(service.got) != 0 {
 		t.Errorf("wanted after the end of the subscription: %v, %d messages more", waits, len(service.got))
+	}
+}
+
+// told waits for the next message and returns its urgency, "" when none comes.
+func told(p *pushService, patience time.Duration) string {
+	select {
+	case r := <-p.got:
+		return r.Header.Get("Urgency")
+	case <-time.After(patience):
+		return ""
+	}
+}
+
+func (r *rig) hasNews() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.news) > 0
+}
+
+// A push service may be slow, or not well for a while. What is news then still arrives, in order,
+// and what is not news any more does not.
+func TestAPhoneIsToldInOrder(t *testing.T) {
+	t.Parallel()
+	asks, gone := alert{Session: "a", Title: "First", urgent: true}, alert{Session: "a", Gone: true}
+	const soon, no = 10 * time.Second, 100 * time.Millisecond
+	for name, tc := range map[string]struct {
+		pause time.Duration
+		then  func(t *testing.T, r *rig, p *pushService, device string)
+	}{
+		"a slow message and its end": {time.Minute, func(t *testing.T, r *rig, p *pushService, _ string) {
+			r.notify(t.Context(), []alert{gone})
+			if got := told(p, no); got != "" {
+				t.Errorf("a %s message has overtaken the first", got)
+			}
+			p.first <- http.StatusCreated
+			if got := told(p, soon); got != "normal" {
+				t.Errorf("then comes %q", got)
+			}
+			p.first <- http.StatusCreated
+		}},
+		"not well for a while": {time.Millisecond, func(t *testing.T, _ *rig, p *pushService, _ string) {
+			p.first <- http.StatusServiceUnavailable
+			for _, says := range []int{http.StatusTooManyRequests, http.StatusCreated} {
+				if got := told(p, soon); got != "high" {
+					t.Errorf("before it says %d comes %q", says, got)
+				}
+				p.first <- says
+			}
+		}},
+		"answered in the pause": {time.Minute, func(t *testing.T, r *rig, p *pushService, _ string) {
+			p.first <- http.StatusServiceUnavailable
+			r.notify(t.Context(), []alert{gone})
+			if got := told(p, soon); got != "normal" {
+				t.Errorf("then comes %q", got)
+			}
+			p.first <- http.StatusCreated
+		}},
+		"the page opened in the pause": {20 * time.Millisecond, func(_ *testing.T, r *rig, p *pushService, device string) {
+			r.enter(&stream{device: device, page: "p", front: true, end: func() { /* nothing runs */ }})
+			p.first <- http.StatusServiceUnavailable
+		}},
+		"signed out in the pause": {20 * time.Millisecond, func(t *testing.T, r *rig, p *pushService, device string) {
+			if err := r.door.SignOut(device); err != nil {
+				t.Error(err)
+			}
+			p.first <- http.StatusServiceUnavailable
+		}},
+		"a message that is wrong": {time.Millisecond, func(_ *testing.T, _ *rig, p *pushService, _ string) {
+			p.first <- http.StatusBadRequest
+		}},
+		"no subscription any more": {time.Millisecond, func(_ *testing.T, _ *rig, p *pushService, _ string) {
+			p.first <- http.StatusGone
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, service := newRig(t), newPushService(t)
+			service.status.Store(0)
+			r.opts.Push, r.pushPause = service.client(), tc.pause
+			device, _, _ := strings.Cut(r.signIn(t, public, "iPhone").Value, ".")
+			to := newSubscription(t, "https://example.com/send/1")
+			if err := r.door.Subscribe(device, &to); err != nil {
+				t.Fatal(err)
+			}
+			r.notify(t.Context(), []alert{asks})
+			if got := told(service, soon); got != "high" {
+				t.Fatalf("first comes %q", got)
+			}
+			tc.then(t, r, service, device)
+			if got := told(service, no); got != "" {
+				t.Errorf("and then a %s message", got)
+			}
+			for deadline := time.Now().Add(soon); r.hasNews(); time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("it never ends")
+				}
+			}
+		})
 	}
 }
 

@@ -5,4 +5,3 @@
 #
 # kind  package                     function                review_by   reason
 debt    internal/config             WithEnvLookup           2027-03-31  existing debt when the quality gates were added
-debt    internal/httpclient         WithSleep               2027-03-31  existing debt when the quality gates were added

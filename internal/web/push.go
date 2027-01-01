@@ -211,7 +211,7 @@ func (s *Server) deliver(ctx context.Context, to Subscription, key pushKey, text
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone:
 		return errUnsubscribed
 	case res.StatusCode/100 != 2:
-		return fmt.Errorf("the push service of the browser answers HTTP %d", res.StatusCode)
+		return fmt.Errorf("the push service of the browser: %w", httpclient.NewStatusError(&http.Response{StatusCode: res.StatusCode, Header: res.Header}, ""))
 	}
 	return nil
 }

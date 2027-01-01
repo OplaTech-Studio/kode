@@ -79,6 +79,10 @@ type Server struct {
 	list    []byte // of the sessions, as the pages have it
 
 	alerts alerts // of the loop that looks at the list
+	// news is what each device is still to be told, and pushPause how long the first pause is
+	// before another try.
+	news      map[string]*news
+	pushPause time.Duration
 }
 
 // New returns a server for opts.
@@ -86,7 +90,7 @@ func New(opts Options) (*Server, error) {
 	if err := CheckListen(opts.Listen); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}, self: randomText()}
+	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}, self: randomText(), news: map[string]*news{}, pushPause: 4 * time.Second}
 	for _, o := range originsOf(opts.Listen) {
 		s.origins[o.host] = o
 	}

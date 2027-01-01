@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 const (
@@ -94,6 +95,13 @@ func (a *alerts) next(rows []Row, now time.Time) (out []alert) {
 	return out
 }
 
+// news is what one device is still to be told, the oldest first and one alert of a session at
+// most: what was answered meanwhile is not news any more.
+type news struct {
+	waits []alert
+	more  chan struct{} // something has come
+}
+
 // notify tells the devices that want it, but for those that have the page in front of them.
 func (s *Server) notify(ctx context.Context, all []alert) {
 	devices, err := s.opts.Door.Devices()
@@ -101,42 +109,109 @@ func (s *Server) notify(ctx context.Context, all []alert) {
 		s.opts.Log("read the devices: " + err.Error())
 		return
 	}
-	devices = slices.DeleteFunc(devices, func(d Device) bool { return d.Push == nil || s.inFront(d.ID) })
-	if len(devices) == 0 {
-		return
-	}
-	key, err := s.opts.Door.pushKey()
-	if err != nil {
-		s.opts.Log("read the key for notifications: " + err.Error())
-		return
-	}
 	for _, dev := range devices {
-		go func() {
-			defer crash.Recover()
-			for _, one := range all {
-				s.tellDevice(ctx, dev, key, one)
-			}
-		}()
+		if dev.Push != nil && !s.inFront(dev.ID) {
+			s.queue(ctx, dev.ID, all)
+		}
 	}
 }
 
-func (s *Server) tellDevice(ctx context.Context, dev Device, key pushKey, one alert) {
-	u, err := url.Parse(dev.Push.Endpoint)
+// queue has a device hear of all after what it is told already. A message that is slow must not
+// arrive after the one that takes it away.
+func (s *Server) queue(ctx context.Context, device string, all []alert) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, runs := s.news[device]
+	if !runs {
+		n = &news{more: make(chan struct{}, 1)}
+		s.news[device] = n
+	}
+	for _, one := range all {
+		n.waits = slices.DeleteFunc(n.waits, func(old alert) bool { return old.Session == one.Session })
+		n.waits = append(n.waits, one)
+	}
+	select {
+	case n.more <- struct{}{}:
+	default:
+	}
+	if runs {
+		return
+	}
+	go func() {
+		defer crash.Recover()
+		for {
+			s.mu.Lock()
+			if len(n.waits) == 0 {
+				delete(s.news, device)
+				s.mu.Unlock()
+				return
+			}
+			one := n.waits[0]
+			n.waits = n.waits[1:]
+			s.mu.Unlock()
+			s.tellDevice(ctx, device, one, n)
+		}
+	}()
+}
+
+// errOld says that there is something newer to tell of the same session.
+var errOld = errors.New("there is newer news")
+
+// tellDevice sends one alert, again for about a minute while the push service or the network
+// is not well: otherwise nobody hears that a session waits all night.
+func (s *Server) tellDevice(ctx context.Context, device string, one alert, n *news) {
+	name := ""
+	err := httpclient.Retry(ctx, func(ctx context.Context) error {
+		devices, err := s.opts.Door.Devices() // it may have signed out, or have the page in front of it
+		i := slices.IndexFunc(devices, func(d Device) bool { return d.ID == device && d.Push != nil })
+		if err != nil || i < 0 || s.inFront(device) {
+			return err
+		}
+		name = devices[i].Name
+		err = s.sendAlert(ctx, *devices[i].Push, one)
+		if errors.Is(err, errUnsubscribed) {
+			return s.opts.Door.Subscribe(device, nil)
+		}
+		return err
+	}, httpclient.WithMaxAttempts(6), httpclient.WithBaseDelay(s.pushPause), httpclient.WithMaxDelay(8*s.pushPause), httpclient.WithSleep(func(ctx context.Context, d time.Duration) error {
+		over := time.NewTimer(d)
+		defer over.Stop()
+		for {
+			s.mu.Lock()
+			old := slices.ContainsFunc(n.waits, func(newer alert) bool { return newer.Session == one.Session })
+			s.mu.Unlock()
+			if old {
+				return errOld
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-over.C:
+				return nil
+			case <-n.more:
+			}
+		}
+	}))
+	if err != nil && !errors.Is(err, errOld) && ctx.Err() == nil {
+		s.opts.Log("notify " + name + ": " + err.Error())
+	}
+}
+
+func (s *Server) sendAlert(ctx context.Context, to Subscription, one alert) error {
+	u, err := url.Parse(to.Endpoint)
 	if err != nil || one.Gone && strings.HasSuffix(u.Hostname(), ".push.apple.com") {
-		return // Safari ends the subscription of a page that gets messages and shows nothing
+		return err // Safari ends the subscription of a page that gets messages and shows nothing
 	}
 	text, err := json.Marshal(one)
 	if err != nil {
-		return
+		return err
+	}
+	key, err := s.opts.Door.pushKey()
+	if err != nil {
+		return err
 	}
 	topic := sha256.Sum256([]byte(one.Session))
-	err = s.deliver(ctx, *dev.Push, key, text, b64.EncodeToString(topic[:])[:32], one.urgent)
-	if errors.Is(err, errUnsubscribed) {
-		err = s.opts.Door.Subscribe(dev.ID, nil)
-	}
-	if err != nil && ctx.Err() == nil {
-		s.opts.Log("notify " + dev.Name + ": " + err.Error())
-	}
+	return s.deliver(ctx, to, key, text, b64.EncodeToString(topic[:])[:32], one.urgent)
 }
 
 // inFront reports whether a device shows the page now.
