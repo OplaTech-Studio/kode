@@ -469,18 +469,20 @@ func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *k
 	}
 	defer unlock()
 
-	now := *was
 	target, mayRead := s.knownTarget(ctx, key)
-	if mayRead && !gone && s.untilSaved(target, was.size) {
+	if !mayRead {
+		return was // with the stamp of before, so that it is looked at again: this may be over by then
+	}
+	if !gone && s.untilSaved(target, was.size) {
 		if info, err = os.Stat(key); err != nil {
 			return was
 		}
 		stamp = stampOf(info)
 	}
+	now := *was
 	now.seen, now.news, now.since = stamp, "", time.Time{}
 	asSaved := !gone && !was.since.IsZero() && !info.ModTime().After(was.since)
 	switch {
-	case !mayRead:
 	case gone:
 		if was.since.IsZero() { // else it may have gone before, by a command of the agent
 			now.news = fileDeleted
@@ -492,7 +494,7 @@ func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *k
 	default:
 		data, failed := readRegularFileViaRoot(target, key)
 		if failed != nil {
-			break
+			return was
 		}
 		if asSaved {
 			now = *knownAs(key, data)

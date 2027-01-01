@@ -564,6 +564,34 @@ func TestFileNewsNeverLooksWhereTheAgentMayNot(t *testing.T) {
 	r.expect("a link to the key", "see a.txt", "")
 }
 
+// A file that cannot be looked at for a moment is not one that is as it was.
+func TestALookThatFailsSwallowsNoNews(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	here, away := r.path("sub"), filepath.Join(r.env.ws.HomeDir, "sub")
+	failing := func(when string) {
+		t.Helper()
+		if err := errors.Join(os.Rename(here, away), os.Symlink(away, here)); err != nil {
+			t.Fatal(err)
+		}
+		r.expect(when, "", "")
+		if err := errors.Join(os.Remove(here), os.Rename(away, here)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(here, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.save("sub/a.txt", "one\n")
+	r.read("sub/a.txt")
+	r.save("sub/a.txt", "one\ntwo\n")
+	failing("where the agent may not look")
+	r.expect("where it may again", "", "sub/a.txt: new lines from line 2 on")
+	r.save("sub/a.txt", "ONE\ntwo\n")
+	failing("once more")
+	r.expect("and again", "", "sub/a.txt: new lines from line 1 on")
+}
+
 func TestFileNewsOfManyFilesNamesTheNewestAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t, nil)
