@@ -1060,13 +1060,20 @@ func describeFleetFlags(opts cliOptions, err error) string {
 func TestNamesComeFromThePrompt(t *testing.T) {
 	t.Parallel()
 	for prompt, want := range map[string]string{
-		"Please fix the login test\nIt fails since Monday": "fix the login test",
-		"can you add a dark mode toggle to the settings?":  "add a dark mode toggle to the",
-		"the":                   "the",
-		"sửa lỗi đăng nhập":     "sửa lỗi đăng nhập",
-		strings.Repeat("x", 90): strings.Repeat("x", maxNameRunes),
-		"/review the code.":     "/review the code",
-		"  ":                    "session",
+		"Please fix the login test\nIt fails since Monday":                                                    "fix the login test",
+		"can you add a dark mode toggle to the settings?":                                                     "add a dark mode toggle to the settings",
+		"please go through the guide and find the pages that still show the old name of the command":          "go through the guide and find the pages that still show the",
+		`/goal check="test -f done.txt && grep -q \"a b\" done.txt" x9 usd=2 giỏ hàng không nhận số lượng âm`: "giỏ hàng không nhận số lượng âm",
+		"/goal the shop is open\nand sells bread":                                                             "shop is open",
+		"/goal": "/goal",
+		"/swarm members=3 usd=1.5 compare the three libraries": "compare the three libraries",
+		"/teamwork build a shop":                               "build a shop",
+		"/loop 10m x6 is the build green?":                     "is the build green",
+		"the":                                                  "the",
+		"sửa lỗi đăng nhập":                                    "sửa lỗi đăng nhập",
+		strings.Repeat("x", 90):                                strings.Repeat("x", maxNameRunes),
+		"/review the code.":                                    "/review the code",
+		"  ":                                                   "session",
 	} {
 		if got := nameFromPrompt(prompt); got != want {
 			t.Errorf("%q is called %q, want %q", prompt, got, want)

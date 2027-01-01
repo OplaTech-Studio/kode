@@ -23,13 +23,17 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
 	startTimeout = 30 * time.Second // until a session can be reached
 	stopTimeout  = 10 * time.Second // for a session to save and end
-	maxNameRunes = 32
+	maxNameRunes = 60
+	// lockScreenRunes is how much of a name a notification has, where anybody may read it.
+	lockScreenRunes = 32
 	// maxSessionLog is when the log of a session process starts anew.
 	maxSessionLog = 1 << 20
 )
@@ -553,26 +557,50 @@ var fillerWords = map[string]bool{
 	"want": true, "need": true, "to": true, "let's": true, "lets": true, "us": true, "me": true, "should": true, "kindly": true,
 }
 
+// taskIn is what line wants done: a command that is given a task is not named after itself and its
+// options.
+func taskIn(line string) string {
+	task := ""
+	switch name, args, _ := slash.ParseSlash(line); name {
+	case "goal":
+		if g, err := parseGoal(args); err == nil {
+			task = g.goal
+		}
+	case "swarm":
+		_, task, _ = parseTeamLimits(args, team.Limits{})
+	case "teamwork":
+		task = args
+	case "loop":
+		_, _, task = slash.SplitLoop(args)
+	}
+	return cmp.Or(strings.TrimSpace(task), line)
+}
+
 // nameFromPrompt names a session after its first message: the words with which
 // it says something.
 func nameFromPrompt(prompt string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	line, _, _ := strings.Cut(taskIn(strings.TrimSpace(prompt)), "\n")
 	words := strings.Fields(line)
 	for len(words) > 1 && fillerWords[strings.ToLower(strings.Trim(words[0], ",.:;!?"))] {
 		words = words[1:]
 	}
-	name := ""
+	return cmp.Or(firstWords(words, maxNameRunes), "session")
+}
+
+// firstWords is as many of words as have room in most characters, and a part of the first one if that
+// is too long alone.
+func firstWords(words []string, most int) (text string) {
 	for _, w := range words {
-		next := strings.TrimSpace(name + " " + w)
-		if utf8.RuneCountInString(next) > maxNameRunes {
+		next := strings.TrimSpace(text + " " + w)
+		if utf8.RuneCountInString(next) > most {
 			break
 		}
-		name = next
+		text = next
 	}
-	if name == "" && len(words) > 0 {
-		name = string([]rune(words[0])[:maxNameRunes])
+	if text == "" && len(words) > 0 {
+		text = string([]rune(words[0])[:most])
 	}
-	return cmp.Or(strings.TrimRight(name, ",.:;!?"), "session")
+	return strings.TrimRight(text, ",.:;!?")
 }
 
 func toFleetLimits(l config.AgentLimits) fleet.Limits {
