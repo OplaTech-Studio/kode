@@ -720,7 +720,7 @@ func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (choice Choice
 		d.options = yesNoOptions()
 	}
 	if openedByUser(ctx) {
-		list, over := p.standsBack(ctx, false)
+		list, over := p.standsBack(ctx, false, true)
 		ctx = list
 		defer over(&err)
 	}
@@ -1193,7 +1193,7 @@ func (p *Prompter) ApproveDropRemotePending(ctx context.Context, req RemoteRepoP
 // Confirm asks question with Yes / No. Esc, Ctrl+D or no one to answer
 // mean no; Ctrl+C returns ErrInputInterrupted. The caller escapes question.
 func (p *Prompter) Confirm(ctx context.Context, question string) (yes bool, err error) {
-	ctx, over := p.standsBack(ctx, false)
+	ctx, over := p.standsBack(ctx, false, true)
 	defer over(&err)
 	return p.trust(ctx, &approvalDialog{question: question, yesNo: true})
 }

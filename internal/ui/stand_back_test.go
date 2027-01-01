@@ -183,6 +183,44 @@ func TestAQuestionThatTheUserOpenedStandsBack(t *testing.T) {
 	}
 }
 
+// Where no terminal shows the session a list stands back at once, as nobody sees it. A question is on
+// the page too, and has the time of one that is read.
+func TestAQuestionOnAnotherScreenHasItsTime(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		open func(ctx context.Context, p *Prompter) error
+		want error
+	}{
+		"yes or no": {func(ctx context.Context, p *Prompter) error {
+			_, err := p.Confirm(ctx, "Something?")
+			return err
+		}, context.Canceled},
+		"an approval": {func(ctx context.Context, p *Prompter) error {
+			_, err := p.ConfirmStart(OpenedByUser(ctx), "Start", "Something?")
+			return err
+		}, context.Canceled},
+		"a list": {func(ctx context.Context, p *Prompter) error {
+			_, _, err := p.Pick(ctx, "Something?", []PickItem{{Label: "one"}, {Label: "two"}})
+			return err
+		}, ErrStoodBack},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, p := patientRig(t, 300*time.Millisecond, true)
+			r.ed.onWait = func(Wait) (<-chan OutsideAnswer, func()) { return nil, func() { /* nobody answers */ } }
+			ctx, stop := context.WithCancel(context.Background())
+			closed := make(chan error, 1)
+			go func() { closed <- c.open(ctx, p) }()
+			r.waitText(t, "Something?")
+			time.Sleep(1500 * time.Millisecond)
+			stop()
+			if err := <-closed; !errors.Is(err, c.want) {
+				t.Errorf("it ends with %v, want %v", err, c.want)
+			}
+		})
+	}
+}
+
 // What is typed as a terminal attaches chooses nothing in a list that stands open there.
 func TestAnOpenListTakesNoKeyOfWhoAttaches(t *testing.T) {
 	t.Parallel()

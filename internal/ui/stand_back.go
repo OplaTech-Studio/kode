@@ -53,7 +53,7 @@ func (p *Prompter) lockQueue() {
 func (p *Prompter) openList(ctx context.Context, reads bool) (list context.Context, closeList func(err *error)) {
 	p.lockQueue()
 	hold := p.activity.hold()
-	list, over := p.standsBack(ctx, reads)
+	list, over := p.standsBack(ctx, reads, false)
 	return list, func(err *error) {
 		over(err)
 		hold()
@@ -62,8 +62,9 @@ func (p *Prompter) openList(ctx context.Context, reads bool) (list context.Conte
 }
 
 // standsBack returns a context that ends when something waits for the keyboard and no key has come
-// for a while. over has to run once it is not needed any more.
-func (p *Prompter) standsBack(ctx context.Context, reads bool) (list context.Context, over func(err *error)) {
+// for a while. asks is for a question. over has to run once it is not needed any more.
+func (p *Prompter) standsBack(ctx context.Context, reads, asks bool) (list context.Context, over func(err *error)) {
+	offered := asks && p.editor.onWait != nil
 	list, stop := context.WithCancelCause(ctx)
 	opened, watched := time.Now(), make(chan struct{})
 	go func() {
@@ -80,6 +81,9 @@ func (p *Prompter) standsBack(ctx context.Context, reads bool) (list context.Con
 			patience, waits := ListPatience, false
 			if p.workWaits != nil {
 				patience, waits = p.workWaits()
+			}
+			if offered { // another screen shows it, whether a terminal does or not
+				patience = max(patience, ListPatience)
 			}
 			if reads && patience >= ListPatience { // or nobody can see it
 				patience = viewPatience
