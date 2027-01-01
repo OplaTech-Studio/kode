@@ -129,9 +129,19 @@ function scanned() {
   return link[1].toUpperCase().replace(/-/g, '')
 }
 
+let place = 0 // of the view on the screen among those of the history, which are numbered
+
 function route() {
   const code = scanned()
   if (!inside) return code && start('', code) // a link that was opened where the sign-in stands already
+  // Somebody who goes back with a sheet open wants to be rid of the sheet.
+  const came = history.state?.place
+  if (came && came !== place && $('#sheet').open) {
+    $('#sheet').close()
+    return history.go(came < place ? 1 : -1)
+  }
+  place = came || place + 1
+  if (!came) history.replaceState({ place }, '')
   const [view, id] = location.hash.slice(1).split('/')
   const now = view === 'chat' && id ? decodeURIComponent(id) : null, nowTeam = view === 'team' && id ? decodeURIComponent(id) : null
   $('#app').dataset.view = nowTeam ? 'team' : now ? 'chat' : 'list'

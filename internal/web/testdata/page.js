@@ -131,6 +131,22 @@ async function offline() {
   type('')
 }
 
+// backwards is the way back of the browser or the phone with a sheet open.
+async function backwards() {
+  await open('a')
+  $('#back').click()
+  await wait('the list', () => $('#app').dataset.view === 'list')
+  await click('New session')
+  await wait('the sheet', () => $('#sheet').open)
+  history.back()
+  await wait('its end', () => !$('#sheet').open)
+  await sleep(400)
+  check('back closes the sheet and leaves the list where it is', $('#app').dataset.view === 'list' && location.hash === '', location.hash)
+  history.back()
+  await wait('the conversation from before', () => $('#app').dataset.view === 'chat')
+  check('and once more goes back', location.hash === '#chat/a', location.hash)
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -166,6 +182,7 @@ try {
   await arriving()
   await answers()
   await offline()
+  await backwards()
   await told()
   await copied()
 } catch (problem) {
