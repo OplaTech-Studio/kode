@@ -268,6 +268,28 @@ func (a *app) goalStands(since time.Time) (does, givenUp string) {
 	return "", "goal " + goal.Now + "; /goal " + goalResume + " goes on with it"
 }
 
+func (a *app) goalAtWork() bool {
+	goal := a.goalState.Load()
+	return goal != nil && goal.Ended.IsZero()
+}
+
+// comesBack says when the session goes on by itself, with a turn that broke off, a run of /loop or
+// what the model waits for, and is "" for never.
+func (a *app) comesBack() string {
+	if at := a.goesOn.Load(); at != nil {
+		return *at
+	}
+	if a.goalAtWork() {
+		return "" // it has a line of its own
+	}
+	for _, status := range []*string{a.loopStatus.Load(), a.looksAgain.Load()} {
+		if status != nil {
+			return *status
+		}
+	}
+	return ""
+}
+
 // stopTeams has the agents beside the conversation wait for the user, who can
 // resume them.
 func (a *app) stopTeams(ctx context.Context) error {

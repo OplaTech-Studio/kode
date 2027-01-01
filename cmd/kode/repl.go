@@ -360,8 +360,8 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	}
 	prompt, began := r.app.study().before(r.goOn.before(prompt)), r.now()
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
-	r.opts.Background.turnOver(ctx)
 	if ctx.Err() != nil {
+		r.opts.Background.turnOver(ctx)
 		return // kode ends. Whoever opens the conversation again goes on
 	}
 	if err != nil {
@@ -381,8 +381,10 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		if endsTheRest(err) {
 			r.app.later.drop()
 		}
+		r.opts.Background.turnOver(ctx) // now it is known whether it goes on by itself
 		return
 	}
+	r.opts.Background.turnOver(ctx)
 	r.goOn.drop()
 	r.app.pace.turnOver(r.session.History())
 	r.renderer.BlankLine()

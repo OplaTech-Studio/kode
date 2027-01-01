@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -527,6 +528,41 @@ func (r *fleetRig) refuses(task string, answer func(w http.ResponseWriter)) {
 	}))
 	r.t.Cleanup(srv.Close)
 	writePricedProviderConfig(r.t, r.home, srv.URL)
+}
+
+// A goal whose provider fails goes on by itself: until then it has not failed, and the list says
+// when. Once the user ends it, it has.
+func TestAGoalThatWaitsForItsProviderIsAtWork(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.refuses("name every flag", func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<p>this is no model</p>")
+	})
+	id := r.start("/goal name every flag")
+	row := r.wait(id, "waiting for the provider", func(row fleet.Session) bool { return row.State != fleet.Queued && !row.InTurn })
+	if row.State != fleet.Working || row.Waiting != fleet.WaitProvider || !regexp.MustCompile(`^goes on at \d\d:\d\d: .`).MatchString(row.Summary) {
+		t.Errorf("it is %s, waits for %q: %q", row.State, row.Waiting, row.Summary)
+	}
+	r.send(id, "/goal stop")
+	if row = r.waitState(id, fleet.Failed); row.Waiting != "" || strings.Contains(row.Summary, "goes on") {
+		t.Errorf("after its end it waits for %q: %q", row.Waiting, row.Summary)
+	}
+}
+
+// What comes back at a time is at work until then, and says what it has found so far.
+func TestALoopBetweenTwoRunsIsAtWork(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("/loop 1h x3 look at it")
+	row := r.wait(id, "between two runs", func(row fleet.Session) bool { return strings.Contains(row.Summary, "next") })
+	if row.State != fleet.Working || row.InTurn || !regexp.MustCompile(`^loop 1/3, next \d\d:\d\d · Did: look at it$`).MatchString(row.Summary) {
+		t.Errorf("it is %s, in a turn %v: %q", row.State, row.InTurn, row.Summary)
+	}
+	r.send(id, "/loop stop")
+	if row = r.waitState(id, fleet.Completed); row.Summary != "Did: look at it" {
+		t.Errorf("after its end: %q", row.Summary)
+	}
 }
 
 // While kode asks a provider again that refuses, the list says so, and no longer than that.

@@ -158,7 +158,7 @@ func TestAGoalWaitsForItsTeamThere(t *testing.T) {
 	s.send("/swarm look at this\r")
 	model.wait(t, "lead", 2)
 	waitForPlain(t, s.out, "team 2/2")
-	s.send("/goal x5 both have looked\r")
+	s.send("/goal x3 both have looked\r")
 	waitForPlain(t, s.out, "1 sub-agent is at work on it")
 	s.send("/bg\r")
 	s.ends()

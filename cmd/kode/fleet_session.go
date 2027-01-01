@@ -944,6 +944,9 @@ func (b *bgSession) tellEnd() {
 		r.State, r.Summary = fleet.Idle, "interrupted by you"
 	case err != nil:
 		r.State, r.Summary = fleet.Failed, b.line(err.Error())
+		if b.repl.app.goesOn.Load() != nil {
+			b.talk.failed("") // it goes on by itself, which is said where it broke off
+		}
 	case out.Incomplete && limits.Steps > 0 && out.Steps >= limits.Steps:
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, limitReached(fmt.Errorf("the turn made %d steps", out.Steps))
 	case out.Incomplete:
@@ -955,28 +958,31 @@ func (b *bgSession) tellEnd() {
 // beside is r, unless a goal, sub-agents or commands go on beside the conversation, or wait for
 // the user, or it goes on by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
-	at := b.repl.app.goesOn.Load()
-	if at == nil { // of a goal or a loop, between two turns
-		at = b.repl.app.loopStatus.Load()
+	b.mu.Lock()
+	since := b.endedAt
+	b.mu.Unlock()
+	back, working := b.repl.app.comesBack(), "" // what the goal is at, between two turns or while it is checked
+	if at := b.repl.app.loopStatus.Load(); at != nil && b.repl.app.goalAtWork() {
+		working = *at
 	}
 	switch {
-	case at != nil && r.State == fleet.Failed:
-		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
+	case back != "" && r.State == fleet.Failed:
+		r.State, r.Waiting, r.Summary = fleet.Working, fleet.WaitProvider, b.line(back+": "+r.Summary)
+		return r
+	case r.State == fleet.Failed && working != "":
+		r.State, r.Summary = fleet.Working, b.line(working+": "+r.Summary)
 		return r
 	case r.State != fleet.Completed && r.State != fleet.Idle:
 		return r
 	}
-	b.mu.Lock()
-	since := b.endedAt
-	b.mu.Unlock()
-	goal, givenUp := "", ""
+	goal, givenUp := working, ""
 	if r.State == fleet.Completed {
 		goal, givenUp = b.repl.app.goalStands(since)
 	}
 	if why := cmp.Or(b.repl.app.stuckOn(), givenUp); why != "" {
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(why)
-	} else if at != nil {
-		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
+	} else if b.repl.app.goesOn.Load() != nil {
+		r.State, r.Summary = fleet.Working, b.line(back+": "+r.Summary)
 	} else if waits := b.repl.app.later.describe(); waits != "" {
 		r.State, r.Summary = fleet.Working, b.line(waits)
 	} else if team := b.repl.app.teamDoes(); team != "" {
@@ -985,6 +991,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 		r.State, r.Summary = fleet.Working, b.line("at work: "+strings.Join(append(tasks, commands...), ", "))
 	} else if goal != "" {
 		r.State, r.Summary = fleet.Working, b.line(goal)
+	} else if back != "" {
+		r.State, r.Summary = fleet.Working, b.line(back+" · "+r.Summary)
 	}
 	return r
 }

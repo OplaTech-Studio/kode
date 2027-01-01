@@ -83,7 +83,7 @@ func (b *bgSession) atRest(ctx context.Context, rests bool) {
 	b.sharePlace(ctx)
 	b.mu.Lock()
 	// The goal looks at a turn when that has been published, and a command may have dropped it.
-	stale := rests && !b.now.InTurn && b.ended.State == fleet.Completed && b.now.State != fleet.Completed
+	stale := rests && !b.now.InTurn && b.ended.State != "" && b.now.State != b.ended.State
 	b.mu.Unlock()
 	if stale {
 		b.teamsChanged("")

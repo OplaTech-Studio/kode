@@ -157,14 +157,14 @@ func TestATaskThatIsBlockedNeedsTheUser(t *testing.T) {
 	r.waitState(id, fleet.Completed)
 }
 
-// A goal goes on between its turns, and one that was given up waits for the user until they say
+// A goal goes on between its turns, and one that has had them all waits for the user until they say
 // what becomes of it.
 func TestAGoalThatIsGivenUpNeedsTheUser(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
-	id := r.start("/goal name every flag")
+	id := r.start("/goal x2 name every flag")
 	row := r.waitState(id, fleet.NeedsInput)
-	if want := "goal given up: the model only answered and did nothing in 3 turns in a row; /goal resume goes on with it"; row.Waiting != fleet.WaitLimit || row.Summary != want {
+	if want := "goal not reached; /goal resume goes on with it"; row.Waiting != fleet.WaitLimit || row.Summary != want {
 		t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
 	}
 	events, err := r.s.store.Events(t.Context(), id)
@@ -178,7 +178,7 @@ func TestAGoalThatIsGivenUpNeedsTheUser(t *testing.T) {
 	}
 	r.send(id, "/goal stop")
 	r.waitState(id, fleet.Completed)
-	r.send(id, "/goal name them once more")
+	r.send(id, "/goal x2 name them once more")
 	r.waitState(id, fleet.NeedsInput)
 	r.send(id, "leave it")
 	r.waitAsked("leave it")
