@@ -13,6 +13,25 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
+// The ways that work come first: one over Tailscale does once that is there.
+func TestTheWaysThatWorkComeFirst(t *testing.T) {
+	t.Parallel()
+	program := filepath.Join(t.TempDir(), "tailscale")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho '{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"a.ts.net.\"}}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := &webWays{}
+	for _, want := range [][]string{{wayHere, wayNetwork, wayAddress, wayTailscale}, {wayTailscale, wayHere, wayNetwork, wayAddress}} {
+		choices, items := w.choices(t.Context(), webWay{})
+		for i, c := range choices {
+			if c.Value != want[i] || items[i].Label != c.Name || items[i].Start != (i == 0 && c.Value == wayTailscale) {
+				t.Errorf("choice %d is %+v, want %s", i, items[i], want[i])
+			}
+		}
+		w.tailscale = web.FindTailscale(func(string) (string, error) { return program, nil }, os.Environ())
+	}
+}
+
 // Each way is settled with what this computer has, and kept for the next time.
 func TestTheWaysToOpenKode(t *testing.T) {
 	t.Parallel()

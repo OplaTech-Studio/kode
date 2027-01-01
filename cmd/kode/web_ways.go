@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -111,7 +112,7 @@ const noHTTPS = "No HTTPS here: no notifications, and others on that network can
 var wayChoices = []slash.SettingChoice{
 	{Value: wayTailscale, Name: "Another device, over Tailscale", Does: "with HTTPS, for your own devices alone"},
 	{Value: wayHere, Name: "This computer only", Does: "http://localhost:7717"},
-	{Value: wayNetwork, Name: "My home network, or WireGuard", Does: "no HTTPS: others there can read along, and no notifications"},
+	{Value: wayNetwork, Name: "My home network, or WireGuard", Does: "no HTTPS: others can read along"},
 	{Value: wayAddress, Name: "The internet, at my own address", Does: "needs HTTPS in front"},
 }
 
@@ -127,23 +128,34 @@ func (w *webWays) found(ctx context.Context) (says string, ready bool) {
 	return "https://" + termSafe(name) + " (found)", true
 }
 
+// choices are the ways with what this computer has for them, those that work now before one that
+// needs to be installed.
+func (w *webWays) choices(ctx context.Context, now webWay) ([]slash.SettingChoice, []ui.PickItem) {
+	name, ready := w.found(ctx)
+	choices := slices.Clone(wayChoices)
+	if !ready {
+		choices = append(choices[1:], choices[0])
+	}
+	items := make([]ui.PickItem, len(choices))
+	for i, c := range choices {
+		items[i] = ui.PickItem{Label: c.Name, Note: c.Does, Current: now != webWay{} && c.Value == now.name()}
+		if c.Value == wayTailscale {
+			items[i].Note, items[i].Start = name, ready && now == webWay{}
+		}
+	}
+	return choices, items
+}
+
 // ask shows the ways until the user has chosen one that works or leaves. now is the one that
 // is used so far.
 func (w *webWays) ask(ctx context.Context, now webWay, say func(string)) (way webWay, ok bool, err error) {
 	for {
-		items := make([]ui.PickItem, len(wayChoices))
-		for i, c := range wayChoices {
-			items[i] = ui.PickItem{Label: c.Name, Note: c.Does, Current: now != webWay{} && c.Value == now.name()}
-			if c.Value == wayTailscale {
-				name, ready := w.found(ctx)
-				items[i].Note, items[i].Start = name, ready && now == webWay{}
-			}
-		}
+		choices, items := w.choices(ctx, now)
 		i, ok, err := w.prompter.Pick(ctx, "Where will you open kode from?", items)
 		if err != nil || !ok {
 			return now, false, err
 		}
-		way, ok, err := w.settle(ctx, wayChoices[i].Value, now)
+		way, ok, err := w.settle(ctx, choices[i].Value, now)
 		if err == nil && ok {
 			return way, true, nil
 		}
