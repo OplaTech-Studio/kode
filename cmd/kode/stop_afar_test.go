@@ -183,3 +183,26 @@ func TestLoopStopEndsARunThatWasTakenUp(t *testing.T) {
 		t.Error("the loop goes on with the next process")
 	}
 }
+
+// Between two runs the model of a loop may wait for something as well, which began a turn although the
+// loop had been stopped.
+func TestAStopOfALoopEndsWhatItsModelWaitsFor(t *testing.T) {
+	t.Parallel()
+	for action, stop := range map[string]func(r *fleetRig, id string){
+		"the command": func(r *fleetRig, id string) { r.send(id, "/loop stop") },
+		"the button": func(r *fleetRig, id string) {
+			if err := r.webOf().Stop(r.t.Context(), id); err != nil {
+				r.t.Error(err)
+			}
+		},
+	} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("/loop 30m x5 WAKE me")
+			r.wait(id, "waiting", func(row fleet.Session) bool { return !row.InTurn && strings.Contains(row.Summary, "looks again at") })
+			stop(r, id)
+			r.waitState(id, fleet.Completed)
+		})
+	}
+}

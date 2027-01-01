@@ -169,6 +169,7 @@ func (l *promptLoop) look(stop bool) string {
 	case !stop:
 		return fmt.Sprintf("run %d of %d is next, every %s: %s", at.done+1, at.runs, plainDuration(at.every), ui.TermSafe(at.prompt))
 	}
+	l.app.later.drop() // what its model waits for would begin a turn
 	l.dropped.Store(true)
 	l.app.forgetKept(keptLoop, at.sessionID) // now, as the turn may take longer than this process lives
 	l.seen.Store(nil)
@@ -278,9 +279,10 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 		stop()
 		cut := ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 		switch {
-		case l.prompt != "" && (errors.Is(err, ui.ErrInputInterrupted) || cut && l.interrupted()):
+		case l.prompt != "" && errors.Is(err, ui.ErrInputInterrupted):
 			l.say(l.end("stopped"))
 		case cut && l.interrupted():
+			l.stop()
 			return sentLine{}, errStopsWaiting
 		case !cut:
 			return l.send(sentLine{text: text, images: l.editor.TakeImages(), bash: l.editor.TakeBash()}), err
