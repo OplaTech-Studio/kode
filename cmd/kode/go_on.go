@@ -79,10 +79,10 @@ func (g *goOn) take() string {
 
 // begin has a turn about text begin in the conversation id after wait, and keeps that until it does.
 func (g *goOn) begin(id, text string, wait time.Duration) {
-	g.next, g.from, g.held, g.due = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. "+text), id, false, time.Now().Add(wait)
+	g.next, g.from, g.held = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. "+text), id, false
 	g.app.keep(keptTurn, id, g.next)
+	g.due, _ = wakeAfter(wait, g.wake)
 	g.app.waitsUntil(g.due)
-	time.AfterFunc(wait, g.wake)
 }
 
 func (g *goOn) wake() {

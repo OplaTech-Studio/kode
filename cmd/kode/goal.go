@@ -263,9 +263,8 @@ func (g *goalLoop) turnFailed(err error) {
 
 // wait has the next turn begin after d.
 func (g *goalLoop) wait(d time.Duration) {
-	g.due = time.Now().Add(d)
+	g.due, _ = wakeAfter(d, g.wake)
 	g.app.waitsUntil(g.due)
-	time.AfterFunc(d, g.wake)
 }
 
 func (g *goalLoop) wake() {

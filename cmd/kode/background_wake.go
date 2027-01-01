@@ -2,7 +2,6 @@ package main
 
 import (
 	"strings"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -13,7 +12,7 @@ type backgroundWake struct {
 	news  func() []string
 	pace  *pace
 	ready chan struct{}
-	later *time.Timer // tells again of news that has to wait
+	later func() // ends the wait of news that has to wait, which is told again after it
 }
 
 func newBackgroundWake(news func() []string, p *pace) *backgroundWake {
@@ -37,10 +36,10 @@ func (w *backgroundWake) Ready() <-chan struct{} { return w.ready }
 // Take implements wakeSource.
 func (w *backgroundWake) Take() (sentLine, bool) {
 	if w.later != nil {
-		w.later.Stop()
+		w.later()
 	}
 	if wait := w.pace.soonest().Sub(w.pace.now()); wait > 0 {
-		w.later = time.AfterFunc(wait, w.changed)
+		_, w.later = wakeAfter(wait, w.changed)
 		return sentLine{}, false
 	}
 	news := w.news()

@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -69,8 +71,26 @@ func (p *pace) gap() (gap time.Duration) {
 // slower is the wait before a turn after over turns too many that saw nothing new.
 func slower(over int) time.Duration { return min(2*time.Minute<<min(over, 10), longestWake) }
 
-// soonest is when the next turn may begin.
-func (p *pace) soonest() time.Time { return p.last.Add(p.gap()) }
+// soonest is when the next turn may begin, by the clock on the wall.
+func (p *pace) soonest() time.Time { return p.last.Round(0).Add(p.gap()) }
+
+// wakeAfter calls wake when wait is over, and says when that is. Both go by the clock on the wall. That of
+// a timer, by which two times of time.Now are compared as well, stands still while the computer sleeps: a
+// laptop that was closed in a pause of an hour would wait for the rest of it in the morning.
+func wakeAfter(wait time.Duration, wake func()) (due time.Time, stop func()) {
+	due = time.Now().Round(0).Add(wait)
+	over, end := llm.Later(wait)
+	ended := make(chan struct{})
+	go func() {
+		defer crash.Recover()
+		select {
+		case <-over:
+			wake()
+		case <-ended:
+		}
+	}()
+	return due, sync.OnceFunc(func() { end(); close(ended) })
+}
 
 // whatTurnSaw is what woke the last turn of history, what it called and what came back. The
 // numbers are left out: a time or a percentage that has moved on is nothing new by itself.
