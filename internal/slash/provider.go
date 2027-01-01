@@ -170,9 +170,7 @@ type providerAction struct {
 // pickProviderAction asks what to do with a provider.
 func (r *Router) pickProviderAction(ctx context.Context, name string) (string, error) {
 	p := r.config().Providers[name]
-	actions := []providerAction{{ui.PickItem{Label: "Add a model from " + name}, func(ctx context.Context, name string) (string, error) {
-		return r.addModel(ctx, name, "", "")
-	}}}
+	actions := []providerAction{{ui.PickItem{Label: "Choose a model of " + name}, r.pickModel}}
 	switch {
 	case p.SignIn != "":
 		actions = append(actions,
@@ -274,11 +272,11 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 	if r.opts.Reload == nil {
 		return strings.Join(lines, "\n"), nil
 	}
-	yes, err := r.confirm(ctx, "add a model from "+safe+" now?")
+	yes, err := r.confirm(ctx, "choose a model of "+safe+" now?")
 	if err != nil || !yes {
 		return strings.Join(lines, "\n"), err
 	}
-	out, err := r.addModel(ctx, name, "", "")
+	out, err := r.pickModel(ctx, name)
 	return strings.Join(append(lines, out), "\n"), err
 }
 

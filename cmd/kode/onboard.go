@@ -240,7 +240,8 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 
 // providerModels asks a provider that is not in use yet for its models.
 func (o cliOptions) providerModels(ctx context.Context, p config.ProviderConfig, chatGPT *signin.ChatGPT) ([]llm.ModelInfo, error) {
-	return o.keyCheckClient(p, chatGPT).ListModels(ctx)
+	models, err := o.keyCheckClient(p, chatGPT).ListModels(ctx)
+	return llm.Fit(models), err
 }
 
 func (o cliOptions) keyCheckClient(p config.ProviderConfig, chatGPT *signin.ChatGPT) providerClient {

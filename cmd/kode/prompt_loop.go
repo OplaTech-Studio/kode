@@ -394,6 +394,16 @@ func (p loopPrompter) PickKey(ctx context.Context, title string, items []ui.Pick
 	return idx, key, ok, p.note(err)
 }
 
+func (p loopPrompter) PickTabs(ctx context.Context, t ui.Tabs) (ui.TabChoice, bool, error) {
+	choice, ok, err := p.Prompter.PickTabs(ctx, t)
+	return choice, ok, p.note(err)
+}
+
+func (p loopPrompter) PickMany(ctx context.Context, items []ui.CheckItem, texts ui.CheckTexts) (bool, error) {
+	ok, err := p.Prompter.PickMany(ctx, items, texts)
+	return ok, p.note(err)
+}
+
 func (p loopPrompter) Confirm(ctx context.Context, question string) (bool, error) {
 	yes, err := p.Prompter.Confirm(ctx, question)
 	return yes, p.note(err)

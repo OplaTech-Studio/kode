@@ -143,6 +143,7 @@ type PickItem struct {
 type PickKey struct {
 	Key   rune
 	Label string // footer hint after the key: "remove" shows "d to remove"
+	Does  string // a sentence about it, for a list that says it before it is done
 }
 
 // Pick shows title and items as an arrow-key list and returns the index the

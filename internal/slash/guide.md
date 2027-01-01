@@ -26,7 +26,7 @@ PICTURES AND CHARTS
 - A picture of the workspace shows with ![text](path.png). /artifacts has plans and documents to read and comment on.
 
 MODELS
-- /provider adds a provider and its key, /model picks a model (s and f there set a strong and a fast one, b a backup), /effort says how much it thinks. /cost has the tokens, the price and the speed of this session, /context what fills the context.
+- /provider adds a provider and its key, /model shows the models of all providers and searches them as the user types: enter uses one in this session, and the letters m, s, f and b, each with enter, make it the main, the strong, the fast or the backup one, /effort says how much it thinks. /cost has the tokens, the price and the speed of this session, /context what fills the context.
 - Keys are in ~/.kode/.env and are typed into kode's own dialogs. Never ask for a key in the conversation.
 
 PERMISSIONS

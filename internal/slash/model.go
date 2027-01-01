@@ -1,6 +1,7 @@
 package slash
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,14 +16,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// addModelLabel is the last row of the /model picker.
-const addModelLabel = "+ Add model…"
-
-// modelKeys are the keys a configured model row answers to in the picker.
-var modelKeys = []ui.PickKey{{Key: 'm', Label: "set main"}, {Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'b', Label: "backup"}, {Key: 'd', Label: "remove"}}
-
 const (
 	defaultContextWindow = "128k"
+	atHomeContextWindow  = 32768
 	minContextWindow     = 1_000
 	maxContextWindow     = 100_000_000
 )
@@ -41,7 +37,16 @@ func (r *Router) handleModel(ctx context.Context, args string) (string, error) {
 	if !r.canAsk() {
 		return r.modelStatus(r.opts.Models.ModelsSnapshot()), nil
 	}
-	return r.pickModel(ctx)
+	return r.pickModel(ctx, "")
+}
+
+// pickModel shows the models of all providers, those of provider first when it has a name.
+func (r *Router) pickModel(ctx context.Context, provider string) (string, error) {
+	picker, ok := r.opts.Picker.(modelPicker)
+	if !ok {
+		return r.modelStatus(r.opts.Models.ModelsSnapshot()), nil
+	}
+	return r.newModelMenu(ctx).run(picker, provider, "")
 }
 
 // handleEffort changes the reasoning level of the model in use.
@@ -67,9 +72,8 @@ func (r *Router) canAsk() bool {
 	return r.opts.Picker != nil && r.opts.Picker.CanAnswer()
 }
 
-// configuredModels lists what /model offers: the main model in use, the
-// configured models.main when the session switched away from it, then every
-// models.choices entry, each once.
+// configuredModels are the models that are set up: those in use, the configured models.main when the
+// session switched away from it, then every models.choices entry, the last one added first, each once.
 func (r *Router) configuredModels(snap config.ModelsConfig) []config.ModelSpec {
 	out := []config.ModelSpec{snap.Main}
 	add := func(s config.ModelSpec) {
@@ -77,91 +81,30 @@ func (r *Router) configuredModels(snap config.ModelsConfig) []config.ModelSpec {
 			out = append(out, s)
 		}
 	}
+	add(snap.Strong)
+	add(snap.Fast)
+	for _, name := range snap.Main.Fallbacks {
+		backup, _ := snap.Backup(name)
+		add(backup)
+	}
 	add(r.config().Models.Main)
-	for _, c := range snap.Choices {
+	for _, c := range slices.Backward(snap.Choices) {
 		add(c)
 	}
 	return out
 }
 
+// findModel is the model called name, or provider/name.
 func findModel(models []config.ModelSpec, name string) (config.ModelSpec, bool) {
-	i := slices.IndexFunc(models, func(m config.ModelSpec) bool { return strings.EqualFold(m.Model, strings.TrimSpace(name)) })
+	name = strings.TrimSpace(name)
+	i := slices.IndexFunc(models, func(m config.ModelSpec) bool { return strings.EqualFold(m.Model, name) })
+	if i < 0 {
+		i = slices.IndexFunc(models, func(m config.ModelSpec) bool { return strings.EqualFold(modelID(m), name) })
+	}
 	if i < 0 {
 		return config.ModelSpec{}, false
 	}
 	return models[i], true
-}
-
-// pickModel lists the configured models and a final "+ Add model…" row. On a
-// model row m, s and f make it the main, the strong and the fast model from now
-// on, b a backup of the main one, and d removes it from models.choices. The list
-// stays open after a key, as one seldom sets a single tier.
-func (r *Router) pickModel(ctx context.Context) (string, error) {
-	var done []string
-	for title, start := "Select a model", ""; ; {
-		m, key, out, err := r.pickModelOnce(ctx, title, start)
-		if err != nil {
-			return "", err
-		}
-		if out != pickCancelled {
-			done = append(done, out)
-			title = "Select a model · " + strings.TrimSpace(strings.SplitN(out, " (saved to ", 2)[0])
-		}
-		if key == 0 {
-			if len(done) == 0 {
-				return pickCancelled, nil
-			}
-			return strings.Join(done, "\n"), nil
-		}
-		start = m
-	}
-}
-
-// pickModelOnce shows the list with the cursor on the model start and does what
-// the user chose. key is 0 when that closes the list.
-func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model string, key rune, out string, err error) {
-	snap, atWork := r.chosenModels(), r.opts.Models.ModelsSnapshot().Main
-	models := r.configuredModels(snap)
-	items := make([]ui.PickItem, 0, len(models)+1)
-	for _, m := range models {
-		note := modelNote(m)
-		if len(r.config().Providers) > 1 {
-			note = joinNote(defaultProviderName(m.Provider), note)
-		}
-		note = joinNote(tiersOf(snap, r.config().Models.Main, m), note)
-		items = append(items, ui.PickItem{
-			Label:   m.Model,
-			Note:    note,
-			Current: m.Same(atWork),
-			Start:   m.Model == start,
-			Keys:    modelKeys,
-		})
-	}
-	items = append(items, ui.PickItem{Label: addModelLabel})
-	idx, key, ok, err := r.pickKey(ctx, title, items)
-	if err != nil || !ok {
-		return "", 0, pickCancelled, err
-	}
-	if idx == len(models) {
-		out, err = r.addModel(ctx, "", "", "")
-		return "", 0, out, err
-	}
-	m := models[idx]
-	switch key {
-	case 'd':
-		out, err = r.removeModel(ctx, snap, m)
-	case 'm':
-		out, err = r.keepAsMain(ctx, m)
-	case 's':
-		out, err = r.setTier(ctx, llm.TierStrong, snap.Strong, m)
-	case 'f':
-		out, err = r.setTier(ctx, llm.TierFast, snap.Fast, m)
-	case 'b':
-		out, err = r.toggleBackup(snap, m)
-	default:
-		out, err = r.useModel(ctx, m, "", true)
-	}
-	return m.Model, key, out, err
 }
 
 // keepAsMain makes m the main model, now and in later sessions.
@@ -178,30 +121,6 @@ func (r *Router) keepAsMain(ctx context.Context, m config.ModelSpec) (string, er
 		return "", err
 	}
 	return "main model set to " + ui.TermSafe(modelLabel(m)) + note, nil
-}
-
-// typedModel handles /model <name> [level]. A configured model is switched to
-// for this session; any other name is offered for adding, since an unknown
-// model has no context window or price of its own.
-func (r *Router) typedModel(ctx context.Context, name, effort string) (string, error) {
-	snap := r.opts.Models.ModelsSnapshot()
-	if m, ok := findModel(r.configuredModels(snap), name); ok {
-		return r.useModel(ctx, m, effort, false)
-	}
-	if !r.canAsk() {
-		return r.selectUnlisted(snap.Main, name, effort)
-	}
-	if err := config.CheckModelName(name); err != nil {
-		return "", err
-	}
-	yes, err := r.confirm(ctx, "add "+ui.TermSafe(name)+" to your models?")
-	if err != nil {
-		return "", err
-	}
-	if !yes {
-		return "model unchanged: " + ui.TermSafe(name) + " is not in your models (/model lists them)", nil
-	}
-	return r.addModel(ctx, "", name, effort)
 }
 
 // selectUnlisted keeps the switch to an unknown model working where nobody
@@ -303,7 +222,11 @@ func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m co
 	if !snap.Offers(m) {
 		return safe + " is models.main in your config; make another model the default before removing it", nil
 	}
-	yes, err := r.confirm(ctx, "remove "+safe+" from your models?")
+	from := ""
+	if len(r.config().Providers) > 1 {
+		from = " of " + ui.TermSafe(defaultProviderName(m.Provider))
+	}
+	yes, err := r.confirm(ctx, "remove "+safe+from+" from your models?")
 	if err != nil || !yes {
 		return pickCancelled, err
 	}
@@ -358,212 +281,31 @@ func (r *Router) setTier(ctx context.Context, tier string, old, m config.ModelSp
 
 // pickLevel asks how much m shall think.
 func (r *Router) pickLevel(ctx context.Context, m config.ModelSpec) (string, bool, error) {
-	levels := make([]ui.PickItem, len(m.Efforts))
-	for i, e := range m.Efforts {
-		levels[i] = ui.PickItem{Label: e, Current: e == m.ReasoningEffort}
+	efforts := m.Efforts
+	if m.ReasoningEffort == "" { // enter alone does not make it think the least
+		efforts = append([]string{""}, efforts...)
+	}
+	levels := make([]ui.PickItem, len(efforts))
+	for i, e := range efforts {
+		levels[i] = ui.PickItem{Label: cmp.Or(e, "as its provider has it"), Current: e == m.ReasoningEffort}
 	}
 	i, ok, err := r.pick(ctx, "Reasoning level for "+m.Model, levels)
 	if err != nil || !ok {
 		return "", false, err
 	}
-	return m.Efforts[i], true, nil
+	return efforts[i], true, nil
 }
 
-// addModel adds a model of provider to models.choices, then switches to it
-// like a picked model. Without a provider it is the main model's, or the user
-// picks one when there are several. Without a name it lists what GET /models
-// offers, or asks for a name when the provider lists nothing. The context
-// window, prices and image support come from that list when it has them; a
-// missing context window is asked for, the rest stays off.
-func (r *Router) addModel(ctx context.Context, provider, name, effort string) (string, error) {
-	snap := r.opts.Models.ModelsSnapshot()
-	if provider == "" {
-		var ok bool
-		var err error
-		if provider, ok, err = r.pickModelProvider(ctx, defaultProviderName(snap.Main.Provider)); err != nil || !ok {
-			return pickCancelled, err
-		}
+// askContextWindow asks for a context window until it reads one. most is what a server at home could
+// give the model, which does not say what it gives; 0 when nobody knows that either.
+func (r *Router) askContextWindow(ctx context.Context, safeName string, most int) (int, bool, error) {
+	label, suggested := "context window of "+safeName+" in tokens", defaultContextWindow
+	if most > 0 {
+		label = "how many tokens does your server give " + safeName + "? It could have up to " + ui.FormatTokens(most)
+		suggested = strconv.Itoa(min(most, atHomeContextWindow))
 	}
-	infos, listErr := r.providerModels(ctx, provider)
-	if cancelledByUser(listErr) {
-		return pickCancelled, nil
-	}
-	a := modelAdd{
-		r: r, ctx: ctx, snap: snap, provider: provider, name: name, effort: effort,
-		infos: infos, listErr: listErr, known: r.configuredModels(snap),
-	}
-	if out, err := a.chooseModel(); out != "" || err != nil {
-		return out, err
-	}
-	if m, ok := a.has(a.name); ok {
-		out, err := r.useModel(ctx, m, effort, true)
-		return ui.TermSafe(a.name) + " is already in your models\n" + out, err
-	}
-	return a.addChoice()
-}
-
-// modelAdd is one model being added: the name the user gave or chose, what
-// GET /models said of the provider and of the model it names.
-type modelAdd struct {
-	r        *Router
-	ctx      context.Context
-	snap     config.ModelsConfig
-	provider string
-	name     string
-	effort   string
-	infos    []llm.ModelInfo
-	listErr  error
-	known    []config.ModelSpec
-	info     llm.ModelInfo
-}
-
-// has is the model called name of this provider that the user has already. One of
-// another provider is another model, and often the best backup.
-func (a *modelAdd) has(name string) (config.ModelSpec, bool) {
-	i := slices.IndexFunc(a.known, config.ModelSpec{Provider: a.provider, Model: name}.Same)
-	if i < 0 {
-		return config.ModelSpec{}, false
-	}
-	return a.known[i], true
-}
-
-// providerModels is what the provider lists, or why it lists nothing that can
-// be offered: a list that holds no model at all is an error.
-func (r *Router) providerModels(ctx context.Context, provider string) ([]llm.ModelInfo, error) {
-	infos, err := r.opts.Models.ListModels(ctx, provider)
-	if err == nil && len(infos) == 0 {
-		return infos, errors.New("GET /models listed no models")
-	}
-	return infos, err
-}
-
-// chooseModel settles the name of the model to add and its entry in the
-// provider's list. out is what addModel returns instead when there is no model
-// to add, and the name given to the provider is kept as it is for a provider
-// that lists no models.
-func (a *modelAdd) chooseModel() (out string, err error) {
-	switch {
-	case a.name == "" && a.listErr == nil:
-		return a.chooseListed()
-	case a.name == "":
-		return a.chooseTyped()
-	case a.listErr == nil:
-		a.info, a.name = matchProviderModel(a.infos, a.name)
-	}
-	return "", nil
-}
-
-// chooseListed offers what the provider lists and takes the row the user
-// picked.
-func (a *modelAdd) chooseListed() (string, error) {
-	items := make([]ui.PickItem, len(a.infos))
-	for i, in := range a.infos {
-		note := infoNote(in)
-		if _, added := a.has(in.ID); added {
-			note = joinNote(note, "added")
-		}
-		items[i] = ui.PickItem{Label: in.ID, Note: note}
-	}
-	idx, ok, err := a.r.pick(a.ctx, fmt.Sprintf("Add a model from provider %s", a.provider), items)
-	if err != nil || !ok {
-		return pickCancelled, err
-	}
-	a.info = a.infos[idx]
-	a.name = a.info.ID
-	return "", nil
-}
-
-// chooseTyped asks for a name when the provider lists nothing, and checks it.
-func (a *modelAdd) chooseTyped() (string, error) {
-	typed, ok, err := a.r.askLine(a.ctx, "model name ("+ui.TermSafe(a.listErr.Error())+")", "")
-	if err != nil || !ok || typed == "" {
-		return pickCancelled, err
-	}
-	if err := config.CheckModelName(typed); err != nil {
-		return "", err
-	}
-	a.name = typed
-	return "", nil
-}
-
-// matchProviderModel is the entry of infos that names name, in the spelling of
-// the provider. A name the provider does not list is left as it is, without
-// an entry.
-func matchProviderModel(infos []llm.ModelInfo, name string) (llm.ModelInfo, string) {
-	i := slices.IndexFunc(infos, func(in llm.ModelInfo) bool { return strings.EqualFold(in.ID, name) })
-	if i < 0 {
-		return llm.ModelInfo{}, name
-	}
-	return infos[i], infos[i].ID
-}
-
-// addChoice saves the model as a choice, then switches to it and says what
-// neither the provider nor the user told of it.
-func (a *modelAdd) addChoice() (string, error) {
-	safe := ui.TermSafe(a.name)
-	spec := config.ModelSpec{
-		Provider:      a.provider,
-		Model:         a.name,
-		ContextWindow: a.info.ContextWindow,
-		Pricing:       a.info.Pricing,
-		Efforts:       a.info.Efforts,
-		Vision:        a.info.Vision,
-	}
-	if spec.ContextWindow == 0 {
-		cw, ok, err := a.r.askContextWindow(a.ctx, safe)
-		if err != nil || !ok {
-			return pickCancelled, err
-		}
-		spec.ContextWindow = cw
-	}
-	_, note, err := a.r.saveConfig(func(path string) (bool, error) { return config.SaveModelChoice(path, spec) })
-	if err != nil {
-		return "", err
-	}
-	a.r.setChoices(append(slices.Clone(a.snap.Choices), spec))
-
-	lines := []string{"added " + safe + " (" + modelNote(spec) + ")" + note}
-	if !a.info.HasPricing {
-		lines = append(lines, "no price known, so /cost does not count it; add pricing to its models.choices entry to fix that")
-	}
-	if !a.info.VisionKnown {
-		lines = append(lines, "images stay off for it; set vision: true on its entry if it reads images")
-	}
-	out, err := a.r.useModel(a.ctx, spec, a.effort, true)
-	if out == pickCancelled {
-		out = "model unchanged"
-	}
-	// Making it the default saves to the same file; say where only once.
-	out = strings.TrimSuffix(out, note)
-	return strings.Join(append(lines, out), "\n"), err
-}
-
-// pickModelProvider asks which provider a new model comes from when there
-// is more than one, offering current first.
-func (r *Router) pickModelProvider(ctx context.Context, current string) (string, bool, error) {
-	names := r.providerNames()
-	if len(names) < 2 {
-		return current, true, nil
-	}
-	if i := slices.Index(names, current); i > 0 {
-		names = slices.Insert(slices.Delete(names, i, i+1), 0, current)
-	}
-	items := make([]ui.PickItem, len(names))
-	for i, n := range names {
-		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(ui.URLHost(r.config().Providers[n].BaseURL)), Current: n == current}
-	}
-	idx, ok, err := r.pick(ctx, "Add a model from which provider?", items)
-	if err != nil || !ok {
-		return "", false, err
-	}
-	return names[idx], true, nil
-}
-
-// askContextWindow asks for a context window until it reads one.
-func (r *Router) askContextWindow(ctx context.Context, safeName string) (int, bool, error) {
-	label := "context window of " + safeName + " in tokens"
 	for {
-		v, ok, err := r.askLine(ctx, label, defaultContextWindow)
+		v, ok, err := r.askLine(ctx, label, suggested)
 		if err != nil || !ok {
 			return 0, false, err
 		}
@@ -596,13 +338,21 @@ func parseTokenCount(s string) (int, bool) {
 	return int(n), true
 }
 
+// configPath is the config of the user, "" in a session without a home.
+func (r *Router) configPath() string {
+	if r.opts.Workspace.HomeDir == "" {
+		return ""
+	}
+	return filepath.Join(r.opts.Workspace.HomeDir, "config.yaml")
+}
+
 // saveConfig runs an edit of ~/.kode/config.yaml. note says where the change
 // went, or that it holds for this session only because the file is missing.
 func (r *Router) saveConfig(edit func(path string) (bool, error)) (saved bool, note string, err error) {
-	if r.opts.Workspace.HomeDir == "" {
+	path := r.configPath()
+	if path == "" {
 		return false, " (this session only)", nil
 	}
-	path := filepath.Join(r.opts.Workspace.HomeDir, "config.yaml")
 	if saved, err = edit(path); err != nil {
 		return false, "", err
 	}
@@ -636,13 +386,18 @@ func (r *Router) askLine(ctx context.Context, label, def string) (string, bool, 
 	return strings.TrimSpace(v), ok && err == nil, err
 }
 
+// roleOf is what m is in use for, "" for nothing.
+func (r *Router) roleOf(snap config.ModelsConfig, m config.ModelSpec) string {
+	return tiersOf(snap, r.config().Models.Main, m)
+}
+
 // tiersOf names the tiers that m works for, such as "main · fast". kode starts with byDefault
 // the next time, which is not the main model of a session that was given another one.
 func tiersOf(snap config.ModelsConfig, byDefault, m config.ModelSpec) string {
 	out, main := "", "main"
 	if byDefault.Model != "" && !snap.Main.Same(byDefault) {
-		if main = "main in this session"; m.Same(byDefault) {
-			out = "default"
+		if main = "in this session"; m.Same(byDefault) {
+			out = "main"
 		}
 	}
 	for _, t := range []struct {
@@ -675,18 +430,6 @@ func modelNote(m config.ModelSpec) string {
 	return note
 }
 
-// infoNote describes a model GET /models listed, with what it told.
-func infoNote(in llm.ModelInfo) string {
-	note := ""
-	if in.ContextWindow > 0 {
-		note = ui.FormatTokens(in.ContextWindow) + " context"
-	}
-	if in.HasPricing {
-		note = joinNote(note, formatPrice(in.Pricing))
-	}
-	return note
-}
-
 func joinNote(a, b string) string {
 	if a == "" || b == "" {
 		return a + b
@@ -694,17 +437,31 @@ func joinNote(a, b string) string {
 	return a + " · " + b
 }
 
+// rate is an amount of dollars, with two digits for the cents or none.
+func rate(v float64) string {
+	text := strconv.FormatFloat(v, 'f', -1, 64)
+	if whole, cents, ok := strings.Cut(text, "."); ok && len(cents) == 1 {
+		text = whole + "." + cents + "0"
+	}
+	return "$" + text
+}
+
+// about is rate without the digits that nobody compares models by: $0.44 for 0.435.
+func about(v float64) string {
+	digits := 100.0
+	if v < 0.1 {
+		digits = 1000
+	}
+	if round := math.Round(v*digits) / digits; round > 0 {
+		return rate(round)
+	}
+	return rate(v)
+}
+
 // formatPrice is "$2/$8 per 1M" (input/output), or "" without prices.
 func formatPrice(p config.ModelPricing) string {
 	if p.InputPer1M <= 0 && p.OutputPer1M <= 0 {
 		return ""
-	}
-	rate := func(v float64) string {
-		text := strconv.FormatFloat(v, 'f', -1, 64)
-		if whole, cents, ok := strings.Cut(text, "."); ok && len(cents) == 1 {
-			text = whole + "." + cents + "0"
-		}
-		return "$" + text
 	}
 	text := rate(p.InputPer1M) + "/" + rate(p.OutputPer1M) + " per 1M"
 	if p.Peak != nil {
@@ -744,7 +501,7 @@ func (r *Router) modelStatus(snap config.ModelsConfig) string {
 		ui.TermSafe(embedLabel),
 	)
 	if len(snap.Choices) == 0 {
-		out += "\n/model in an interactive session adds models (+ Add model…)"
+		out += "\n/model in an interactive session shows the models of your providers"
 	}
 	return out
 }

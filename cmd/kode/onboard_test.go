@@ -522,6 +522,10 @@ func TestSlashProviderAddsAProviderTheSessionUsesAtOnce(t *testing.T) {
 
 	var modelA atomic.Value
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // /model asks for its list
+			http.NotFound(w, r)
+			return
+		}
 		var body struct {
 			Model string `json:"model"`
 		}
@@ -576,13 +580,11 @@ func TestSlashProviderAddsAProviderTheSessionUsesAtOnce(t *testing.T) {
 			{"provider name", "\r"},
 			{"API key for 127.0.0.1", "sk-bad\r"},
 			{"rejected this key", "sk-b\r"},
-			{"add a model from local now?", "n"},
+			{"choose a model of local now?", "n"},
 			{"added provider local", "hello one\r"},
 			{"from-A", "/model\r"},
-			{"+ Add model…", "\x1b[B\r"},
-			{"Add a model from which provider?", "\x1b[B\r"},
-			{"Add a model from provider local", "\r"},
-			{"Use model-b", "\r"},
+			{"Select a model", "model-b"},
+			{"1 found", "\r"},
 			{"model set to model-b", "hello two\r"},
 			{"from-B", "/quit\r"},
 		}
@@ -697,7 +699,7 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	if !strings.Contains(outBuf.String(), "Memory Zone: zone.example") {
 		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
 	}
-	if got := keys.calls(); len(got) != 3 || got[2] != "https://zone.example/projects" {
+	if got := keys.calls(); len(got) == 0 || got[len(got)-1] != "https://zone.example/projects" {
 		t.Errorf("remote key check calls = %q, want https://zone.example/projects last", got)
 	}
 	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))

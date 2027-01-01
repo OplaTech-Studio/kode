@@ -427,20 +427,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/slash:TestSlashModelAddFromTheProviderList",
-      "value": 46,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:TestSlashModelPickThenLevelThenScope",
-      "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/slash:TestSlashProviderAdd",
       "value": 81,
       "reason": "existing debt when the quality gates were added",
@@ -770,15 +756,8 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/slash:TestSlashModelAddFromTheProviderList",
-      "value": 40,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/slash:TestSlashProviderAdd",
-      "value": 58,
+      "value": 57,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -39,6 +39,10 @@ func newLoopServer(t *testing.T, takes time.Duration) *loopServer {
 	t.Helper()
 	s := &loopServer{hanging: make(chan struct{}, 1)}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // /model asks for its list
+			http.NotFound(w, r)
+			return
+		}
 		var body struct {
 			Messages []llm.Message `json:"messages"`
 		}
@@ -231,7 +235,7 @@ func TestLoopStopsWhateverTheRunIs(t *testing.T) {
 		}},
 		"ctrl+c in a picker": {prompt: "/model", reason: "cancelled", stop: func(r loopRig) {
 			waitForOutput(t, r.out, "Select a model")
-			pressUntil(t, r.send, r.out, "~", "no matches")
+			pressUntil(t, r.send, r.out, "~", "search: ~")
 			r.send("\x03")
 		}},
 		"ctrl+c as the answer ends": {prompt: "check", reason: "answer 2", stop: func(r loopRig) {

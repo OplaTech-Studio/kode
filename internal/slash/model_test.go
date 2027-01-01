@@ -2,15 +2,20 @@ package slash_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -28,6 +33,10 @@ type pickAnswer struct {
 // scriptDialogs answers each dialog with the next scripted answer and records
 // what was asked. A dialog without an answer left cancels.
 type scriptDialogs struct {
+	// models answer /model in order, and tabs records what it showed then.
+	models    []modelAnswer
+	tabs      [][]ui.PickTab
+	said      []string // what it told of the last choice
 	picks     []pickAnswer
 	confirms  []bool
 	lines     []string
@@ -40,7 +49,73 @@ type scriptDialogs struct {
 	secretLabels []string
 }
 
+// modelAnswer chooses the model row of /model, or the name typed in tab.
+type modelAnswer struct {
+	row   string
+	key   rune
+	typed string
+}
+
 func (d *scriptDialogs) CanAnswer() bool { return true }
+
+// PickTabs goes to the tab where its answer is, and waits for the list there.
+func (d *scriptDialogs) PickTabs(ctx context.Context, t ui.Tabs) (ui.TabChoice, bool, error) {
+	t.Need(t.Tab)
+	lists := t.Lists()
+	if len(d.models) > 0 {
+		provider, _, _ := strings.Cut(d.models[0].row, "/")
+		if i := slices.IndexFunc(lists, func(l ui.PickTab) bool { return l.Name == provider }); i >= 0 {
+			t.Need(i)
+			lists = t.Lists()
+		}
+	}
+	for slices.ContainsFunc(lists, func(l ui.PickTab) bool { return strings.Contains(l.Note, "asking ") }) {
+		select {
+		case <-t.Changed:
+		case <-ctx.Done():
+			return ui.TabChoice{}, false, ctx.Err()
+		}
+		lists = t.Lists()
+	}
+	d.titles, d.tabs, d.said = append(d.titles, t.Title), append(d.tabs, lists), append(d.said, t.Said)
+	if len(d.models) == 0 {
+		return ui.TabChoice{}, false, nil
+	}
+	a := d.models[0]
+	d.models = d.models[1:]
+	if a.typed != "" {
+		if !lists[t.Tab].AnyName {
+			return ui.TabChoice{}, false, fmt.Errorf("%s takes no name", lists[t.Tab].Name)
+		}
+		return ui.TabChoice{Tab: t.Tab, Typed: a.typed}, true, nil
+	}
+	if _, ok := rowIn(lists, a.row); !ok {
+		return ui.TabChoice{}, false, fmt.Errorf("no row %s in %+v", a.row, lists)
+	}
+	return ui.TabChoice{Tab: t.Tab, Row: a.row, Key: a.key}, true, nil
+}
+
+// rowIn is the row of the model id, such as default/gpt-5.
+func rowIn(lists []ui.PickTab, id string) (ui.PickRow, bool) {
+	for _, l := range lists {
+		for _, row := range l.Rows {
+			if row.ID == id {
+				return row, true
+			}
+		}
+	}
+	return ui.PickRow{}, false
+}
+
+// shown is the row of the model id as /model showed it the last time.
+func (d *scriptDialogs) shown(t *testing.T, id string) ui.PickRow {
+	t.Helper()
+	row, ok := rowIn(d.tabs[len(d.tabs)-1], id)
+	if !ok {
+		t.Fatalf("no row %s in %+v", id, d.tabs[len(d.tabs)-1])
+	}
+	return row
+}
 
 func (d *scriptDialogs) Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error) {
 	idx, _, ok, err := d.PickKey(ctx, title, items)
@@ -183,53 +258,62 @@ func (e *modelEnv) main(t *testing.T) config.ModelSpec {
 	return m
 }
 
-func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
+const four, five, mini = "default/gpt-4.1", "default/gpt-5", "default/gpt-4.1-mini"
+
+// What is in use comes first, and then what was used last. Who has one provider that lists nothing
+// sees one list.
+func TestSlashModelShowsWhatIsInUseFirst(t *testing.T) {
 	t.Parallel()
-
 	env := newModelEnv(t, "", &scriptDialogs{})
-	if out := env.run(t, "/model"); out != "cancelled" {
-		t.Fatalf("/model = %q", out)
+	ids := func() (out []string) {
+		if out := env.run(t, "/model"); out != "cancelled" {
+			t.Fatalf("/model = %q", out)
+		}
+		for _, row := range env.dlg.tabs[len(env.dlg.tabs)-1][0].Rows {
+			out = append(out, row.ID)
+		}
+		return out
 	}
-	rows := env.dlg.items[0]
-	if env.dlg.titles[0] != "Select a model" || len(rows) != 3 {
-		t.Fatalf("rows = %+v", rows)
+	if got, want := ids(), []string{four, mini, five}; !slices.Equal(got, want) || env.dlg.titles[0] != "Select a model" || len(env.dlg.tabs[0]) != 1 {
+		t.Fatalf("it shows %v in %d tabs, want %v in one", got, len(env.dlg.tabs[0]), want)
 	}
-	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 5 {
-		t.Errorf("main row = %+v", r)
+	main := env.dlg.shown(t, four)
+	if !main.Current || main.Role != "main" || !slices.Equal(main.Cells, []string{"", "1M", "price ?", ""}) {
+		t.Errorf("the main one = %+v", main)
 	}
-	if r := rows[1]; r.Label != "gpt-5" || r.Current || r.Note != "400k context · $1.25/$10 per 1M · medium" {
-		t.Errorf("choice row = %+v", r)
+	keys := ""
+	for _, k := range main.Keys {
+		keys += string(k.Key)
 	}
-	if r := rows[2]; r.Label != "+ Add model…" || r.Keys != nil || r.Current {
-		t.Errorf("last row = %+v", r)
+	if other := env.dlg.shown(t, five); keys != "msfbd" || other.Current || !slices.Equal(other.Cells, []string{"", "400k", "$1.25/$10", ""}) || !slices.Contains(other.Facts, "reasoning low medium high") {
+		t.Errorf("keys %q, another one = %+v", keys, other)
 	}
-	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 'm', Label: "set main"}) || k[1] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[2] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[3] != (ui.PickKey{Key: 'b', Label: "backup"}) || k[4] != (ui.PickKey{Key: 'd', Label: "remove"}) {
-		t.Errorf("row keys = %+v", k)
-	}
-
-	t.Run("right after kode init the main model is listed on its own", func(t *testing.T) {
-		t.Parallel()
-		models, err := llm.NewRouter(map[string]llm.Client{"default": &nopClient{}}, config.ModelsConfig{
-			Main: config.ModelSpec{Provider: "default", Model: "glm-4.6", ContextWindow: 200000},
-		})
-		if err != nil {
+	for _, name := range []string{"old-one", "older-one"} {
+		if _, err := config.SaveModelChoice(env.path, config.ModelSpec{Model: name, ContextWindow: 1000}); err != nil {
 			t.Fatal(err)
 		}
-		dlg := &scriptDialogs{}
-		_, _ = slash.NewRouter(slash.Options{Models: models, Picker: dlg}).Dispatch(context.Background(), "/model")
-		if rows := dlg.items[0]; len(rows) != 2 || rows[0].Label != "glm-4.6" || !rows[0].Current || rows[1].Label != "+ Add model…" {
-			t.Fatalf("rows = %+v", rows)
-		}
-	})
+	}
+	env.models.SetChoices(env.saved(t).Choices)
+	if got, want := ids(), []string{four, mini, "default/older-one", "default/old-one", five}; !slices.Equal(got, want) {
+		t.Errorf("the last one added comes first: %v, want %v", got, want)
+	}
+	env.run(t, "/model old-one")
+	env.run(t, "/model gpt-4.1")
+	if got, want := ids(), []string{four, mini, "default/old-one", "default/older-one", five}; !slices.Equal(got, want) {
+		t.Errorf("the last one used comes first: %v, want %v", got, want)
+	}
 }
 
 func TestSlashEffortChangesOnlyTheLevel(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 0}, {idx: 2}, {idx: 0}}})
+	env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five}}, picks: []pickAnswer{{idx: 2}, {idx: 0}}})
 	if _, err := env.router.Dispatch(t.Context(), "/effort high"); err == nil || !strings.Contains(err.Error(), "gpt-4.1 has no reasoning levels") {
 		t.Errorf("for a model without levels: %v", err)
 	}
-	env.run(t, "/model") // gpt-5 at low
+	env.run(t, "/model") // gpt-5 as the config has it, at medium
+	if m := env.main(t); m.Model != "gpt-5" || m.ReasoningEffort != "medium" {
+		t.Errorf("main = %+v", m)
+	}
 	if out := env.run(t, "/effort HIGH"); out != "model set to gpt-5 (high)" {
 		t.Errorf("/effort HIGH = %q", out)
 	}
@@ -244,103 +328,83 @@ func TestSlashEffortChangesOnlyTheLevel(t *testing.T) {
 	}
 }
 
-func TestTheListTellsTheModelOfThisSessionFromTheDefault(t *testing.T) {
+// Enter has a model answer in this session, without another question, and m makes it the one of
+// every session.
+func TestSlashModelForThisSessionAndForAll(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 2}, {idx: 0}}})
-	env.run(t, "/model") // gpt-5 for this session
+	env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five}}})
+	before, _ := os.ReadFile(env.path)
+	if out := env.run(t, "/model"); out != "model set to gpt-5 (medium) for this session" {
+		t.Fatalf("/model = %q", out)
+	}
+	if m := env.main(t); m.Model != "gpt-5" || m.ContextWindow != 400000 || m.Pricing.OutputPer1M != 10 || len(env.dlg.items)+len(env.dlg.questions) != 0 {
+		t.Errorf("main = %+v, and it asked %v", m, env.dlg.titles)
+	}
+	if after, _ := os.ReadFile(env.path); string(after) != string(before) {
+		t.Errorf("the choice for a session changed the file:\n%s", after)
+	}
 	env.run(t, "/model")
-	if rows := env.dlg.items[3]; !strings.HasPrefix(rows[0].Note, "main in this session · ") || !strings.HasPrefix(rows[1].Note, "default · ") {
-		t.Errorf("rows = %+v", rows[:2])
+	if now, was := env.dlg.shown(t, five), env.dlg.shown(t, four); now.Role != "in this session" || !now.Current || was.Role != "main" {
+		t.Errorf("rows = %+v %+v", now, was)
+	}
+
+	if _, err := config.RemoveModelChoice(env.path, config.ModelSpec{Model: "gpt-4.1"}); err != nil {
+		t.Fatal(err)
+	}
+	env.models.SetChoices(env.saved(t).Choices)
+	env.dlg.models, env.dlg.picks = []modelAnswer{{row: five, key: 'm'}}, []pickAnswer{{idx: 0}}
+	if out := env.run(t, "/model"); !strings.HasPrefix(out, "main model set to gpt-5 (low) (saved to ") {
+		t.Fatalf("/model m = %q", out)
+	}
+	if level := env.dlg.items[0]; env.dlg.titles[3] != "Reasoning level for gpt-5" || !level[1].Current {
+		t.Errorf("the level is asked with %q %+v", env.dlg.titles[3], level)
+	}
+	saved := env.saved(t)
+	if m := saved.Main; m.Model != "gpt-5" || m.ContextWindow != 400000 || m.ReasoningEffort != "low" || len(m.Efforts) != 3 || m.Pricing.InputPer1M != 1.25 {
+		t.Errorf("saved main = %+v", m)
+	}
+	for name, m := range map[string]config.ModelsConfig{"file": saved, "session": env.models.ModelsSnapshot()} {
+		if _, ok := m.FindChoice("gpt-4.1"); !ok {
+			t.Errorf("%s: the main model of before cannot be chosen any more", name)
+		}
 	}
 }
 
-func TestSlashModelPickThenLevelThenScope(t *testing.T) {
+// A model whose level nobody has chosen yet does not think the least because of an enter.
+func TestTheLevelOfANewMainModelIsThatOfItsProvider(t *testing.T) {
 	t.Parallel()
+	api := fakeModelsAPI(t, http.StatusOK, `{"data": [{"id": "thinker", "context_length": 200000, "supported_parameters": ["tools", "reasoning_effort"]}]}`)
+	env := newModelEnv(t, api, &scriptDialogs{models: []modelAnswer{{row: "default/thinker", key: 'm'}}, picks: []pickAnswer{{idx: 0}}})
+	env.run(t, "/model")
+	if rows := env.dlg.items[0]; rows[0].Label != "as its provider has it" || !rows[0].Current || len(rows) != 5 {
+		t.Errorf("levels = %+v", rows)
+	}
+	if m := env.saved(t).Main; m.Model != "thinker" || m.ReasoningEffort != "" || len(m.Efforts) != 4 {
+		t.Errorf("saved main = %+v", m)
+	}
+}
 
-	t.Run("this session only", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 2}, {idx: 0}}})
-		if out := env.run(t, "/model"); out != "model set to gpt-5 (high)" {
-			t.Fatalf("/model = %q", out)
+func TestLeavingTheListChangesNothing(t *testing.T) {
+	t.Parallel()
+	for name, answers := range map[string][]modelAnswer{"esc at the model": nil, "esc at the level": {{row: five, key: 'm'}}} {
+		env := newModelEnv(t, "", &scriptDialogs{models: answers})
+		before, _ := os.ReadFile(env.path)
+		if out := env.run(t, "/model"); out != "cancelled" {
+			t.Errorf("%s: /model = %q", name, out)
 		}
-		if env.dlg.titles[1] != "Reasoning level for gpt-5" || !env.dlg.items[1][1].Current {
-			t.Errorf("level step = %q %+v", env.dlg.titles[1], env.dlg.items[1])
+		if after, _ := os.ReadFile(env.path); string(after) != string(before) || env.main(t).Model != "gpt-4.1" {
+			t.Errorf("%s: something has changed", name)
 		}
-		if scope := env.dlg.items[2]; env.dlg.titles[2] != "Use gpt-5 (high)" || scope[0].Label != "Use for this session" || scope[1].Label != "Make default" {
-			t.Errorf("scope step = %q %+v", env.dlg.titles[2], scope)
-		}
-		if m := env.main(t); m.Model != "gpt-5" || m.ContextWindow != 400000 || m.ReasoningEffort != "high" || m.Pricing.OutputPer1M != 10 {
-			t.Errorf("main = %+v", m)
-		}
-		if saved := env.saved(t); saved.Main.Model != "gpt-4.1" {
-			t.Errorf("session-only pick changed the file: %+v", saved.Main)
-		}
-	})
-	t.Run("make default", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 1}}})
-		out := env.run(t, "/model")
-		if !strings.HasPrefix(out, "model set to gpt-5 (low) as the default (saved to ") {
-			t.Fatalf("/model = %q", out)
-		}
-		saved := env.saved(t)
-		if m := saved.Main; m.Model != "gpt-5" || m.ContextWindow != 400000 || m.ReasoningEffort != "low" || len(m.Efforts) != 3 || m.Pricing.InputPer1M != 1.25 {
-			t.Errorf("saved main = %+v", m)
-		}
-		if _, ok := saved.FindChoice("gpt-4.1"); !ok {
-			t.Errorf("previous main dropped from choices: %+v", saved.Choices)
-		}
-		if m := env.main(t); m.Model != "gpt-5" || m.ReasoningEffort != "low" {
-			t.Errorf("session main = %+v", m)
-		}
-	})
-	t.Run("make default keeps an unlisted previous main selectable", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 1}}})
-		if _, err := config.RemoveModelChoice(env.path, config.ModelSpec{Model: "gpt-4.1"}); err != nil {
-			t.Fatal(err)
-		}
-		env.models.SetChoices(env.saved(t).Choices)
-		env.run(t, "/model")
-		if _, ok := env.saved(t).FindChoice("gpt-4.1"); !ok {
-			t.Error("previous main not added to choices in the file")
-		}
-		if _, ok := env.models.ModelsSnapshot().FindChoice("gpt-4.1"); !ok {
-			t.Error("previous main not added to choices in the session")
-		}
-	})
-	for _, tc := range []struct {
-		name  string
-		picks []pickAnswer
-	}{
-		{"esc at the model", nil},
-		{"esc at the level", []pickAnswer{{idx: 1}}},
-		{"esc at the scope", []pickAnswer{{idx: 1}, {idx: 0}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env := newModelEnv(t, "", &scriptDialogs{picks: tc.picks})
-			before, _ := os.ReadFile(env.path)
-			if out := env.run(t, "/model"); out != "cancelled" {
-				t.Fatalf("/model = %q", out)
-			}
-			if m := env.main(t); m.Model != "gpt-4.1" {
-				t.Errorf("cancel switched to %q", m.Model)
-			}
-			if after, _ := os.ReadFile(env.path); string(after) != string(before) {
-				t.Error("cancel changed the file")
-			}
-		})
 	}
 }
 
 // A model that a tier works with stays on the list, and so does what its provider is for.
 func TestTheStrongModelIsNotRemovedUnnoticed(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 0}, {idx: 1, key: 'd'}}})
+	env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 's'}, {row: five, key: 'd'}}, picks: []pickAnswer{{idx: 0}}})
 	env.run(t, "/model") // the list stays open, with what came of a key in its title
-	if want := "gpt-5 is the strong model; make another one strong before removing it"; !strings.HasSuffix(env.dlg.titles[3], want) || len(env.dlg.questions) != 0 {
-		t.Errorf("after d the title is %q, want %q", env.dlg.titles[3], want)
+	if want := "gpt-5 is the strong model; make another one strong before removing it"; env.dlg.said[2] != want || len(env.dlg.questions) != 0 {
+		t.Errorf("after d it says %q, want %q", env.dlg.said[2], want)
 	}
 	if roles, _ := config.ProviderUsers(env.saved(t), "default"); !slices.Contains(roles, "strong") {
 		t.Errorf("its provider is used by %q only", roles)
@@ -352,7 +416,7 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 
 	t.Run("d removes after a yes", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 'd'}}, confirms: []bool{true}})
+		env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 'd'}}, confirms: []bool{true}})
 		if out := env.run(t, "/model"); !strings.HasPrefix(out, "removed gpt-5 from your models (saved to ") {
 			t.Fatalf("/model d = %q", out)
 		}
@@ -368,7 +432,7 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 	})
 	t.Run("d then no keeps it", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 'd'}}, confirms: []bool{false}})
+		env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 'd'}}, confirms: []bool{false}})
 		if out := env.run(t, "/model"); out != "cancelled" {
 			t.Fatalf("/model d n = %q", out)
 		}
@@ -378,7 +442,7 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 	})
 	t.Run("d refuses the model in use", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 0, key: 'd'}}})
+		env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: four, key: 'd'}}})
 		if out := env.run(t, "/model"); out != "gpt-4.1 is the model in use; switch to another model before removing it" {
 			t.Fatalf("/model d on main = %q", out)
 		}
@@ -391,7 +455,7 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 	})
 	t.Run("f sets the fast model and tags its row", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 'f'}}})
+		env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 'f'}}})
 		if out := env.run(t, "/model"); !strings.HasPrefix(out, "fast model set to gpt-5 (medium) (saved to ") {
 			t.Fatalf("/model f = %q", out)
 		}
@@ -402,15 +466,15 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 			t.Errorf("session fast = %+v", f)
 		}
 		env.run(t, "/model")
-		if note := env.dlg.items[1][1].Note; !strings.HasPrefix(note, "fast · ") {
-			t.Errorf("fast row note = %q", note)
+		if row := env.dlg.shown(t, five); row.Role != "fast" {
+			t.Errorf("fast row = %+v", row)
 		}
 	})
 }
 
 func TestSlashModelSetsTheStrongModel(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 2}}})
+	env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 's'}}, picks: []pickAnswer{{idx: 2}}})
 	if out := env.run(t, "/model"); !strings.HasPrefix(out, "strong model set to gpt-5 (high) (saved to ") || !strings.Contains(out, "plan mode") {
 		t.Fatalf("/model s = %q", out)
 	}
@@ -421,27 +485,27 @@ func TestSlashModelSetsTheStrongModel(t *testing.T) {
 		t.Errorf("session = %+v", s)
 	}
 	env.run(t, "/model")
-	if note := env.dlg.items[2][1].Note; !strings.HasPrefix(note, "strong · ") {
-		t.Errorf("strong row note = %q", note)
+	if row := env.dlg.shown(t, five); row.Role != "strong" {
+		t.Errorf("strong row = %+v", row)
 	}
 }
 
 func TestSlashModelSetsABackup(t *testing.T) {
 	t.Parallel()
-	b, onMain, remove := pickAnswer{idx: 1, key: 'b'}, pickAnswer{idx: 0, key: 'b'}, pickAnswer{idx: 1, key: 'd'}
+	b, onMain, remove := modelAnswer{row: five, key: 'b'}, modelAnswer{row: four, key: 'b'}, modelAnswer{row: five, key: 'd'}
 	for name, tc := range map[string]struct {
-		picks  []pickAnswer
+		keys   []modelAnswer
 		backup []string
 		says   string
 	}{
-		"on":                    {[]pickAnswer{b}, []string{"gpt-5"}, "backup model set to gpt-5 (saved to "},
-		"on and off again":      {[]pickAnswer{b, b}, nil, "gpt-5 is no backup any more"},
-		"the model in use":      {[]pickAnswer{onMain}, nil, "gpt-4.1 is the model in use"},
-		"removed from the list": {[]pickAnswer{b, remove}, nil, "removed gpt-5 from your models"},
+		"on":                    {[]modelAnswer{b}, []string{"gpt-5"}, "backup model set to gpt-5 (saved to "},
+		"on and off again":      {[]modelAnswer{b, b}, nil, "gpt-5 is no backup any more"},
+		"the model in use":      {[]modelAnswer{onMain}, nil, "gpt-4.1 is the model in use"},
+		"removed from the list": {[]modelAnswer{b, remove}, nil, "removed gpt-5 from your models"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			env := newModelEnv(t, "", &scriptDialogs{picks: tc.picks, confirms: []bool{true}})
+			env := newModelEnv(t, "", &scriptDialogs{models: tc.keys, confirms: []bool{true}})
 			if out := env.run(t, "/model"); !strings.Contains(out, tc.says) {
 				t.Errorf("%q does not say %q", out, tc.says)
 			}
@@ -457,9 +521,8 @@ func TestSlashModelSetsABackup(t *testing.T) {
 			} else if !strings.Contains(doctor, want) {
 				t.Errorf("/doctor does not say %q:\n%s", want, doctor)
 			}
-			last := env.dlg.items[len(env.dlg.items)-1]
-			if note := last[1].Note; strings.HasPrefix(note, "backup · ") != (tc.backup != nil) {
-				t.Errorf("row note = %q", note)
+			if row, _ := rowIn(env.dlg.tabs[len(env.dlg.tabs)-1], five); (row.Role == "backup") != (tc.backup != nil) {
+				t.Errorf("row = %+v", row)
 			}
 		})
 	}
@@ -473,13 +536,12 @@ func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 	clients := map[string]llm.Client{"default": &nopClient{}, "other": openai.NewClient(openai.Options{BaseURL: api, APIKey: config.NewSecret("sk-test")})}
 	text := userConfig + "providers:\n  default: {base_url: http://127.0.0.1:1/v1}\n  other: {base_url: " + api + "}\n"
 	env := openModelEnv(t, text, clients, &scriptDialogs{})
-	do := func(picks ...pickAnswer) string {
-		env.dlg.picks = picks
+	do := func(answers ...modelAnswer) string {
+		env.dlg.models = answers
 		return env.run(t, "/model")
 	}
-	add := func(row, listed int) { do(pickAnswer{idx: row}, pickAnswer{idx: 1}, pickAnswer{idx: listed}) } // + Add, from other
-	add(2, 0)
-	if out := do(pickAnswer{idx: 2, key: 'b'}); !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
+	const fourThere, fiveThere = "other/gpt-4.1", "other/gpt-5"
+	if out := do(modelAnswer{row: fourThere, key: 'b'}); !strings.Contains(out, "backup model set to gpt-4.1") || !strings.Contains(out, "goes to other then") {
 		t.Fatalf("/model b = %q", out)
 	}
 	is := func(m config.ModelSpec, provider string) bool {
@@ -504,20 +566,21 @@ func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 		t.Errorf("%+v did not take over", env.models.ModelsSnapshot().Main)
 	}
 
-	do(pickAnswer{idx: 2, key: 'm'})
+	do(modelAnswer{row: fourThere, key: 'm'})
 	check("in its place", "other", "gpt-4.1") // now the one of default is the backup
-	do(pickAnswer{idx: 1, key: 'm'})
+	do(modelAnswer{row: four, key: 'm'})
 	check("back again", "default", "gpt-4.1")
 
-	add(3, 1) // gpt-5, which the user has from default already
+	do(modelAnswer{row: fiveThere}) // which the user has from default already
+	env.run(t, "/model gpt-4.1")
 	if m := env.saved(t); len(m.Choices) != 4 || m.Choices[1].ContextWindow != 400000 || m.Choices[3].Provider != "other" || m.Choices[3].ContextWindow != 900000 {
 		t.Errorf("saved %+v", m.Choices)
 	}
-	if out := do(pickAnswer{idx: 3, key: 'b'}); !strings.Contains(out, "gpt-5 of default comes first") {
+	if out := do(modelAnswer{row: fiveThere, key: 'b'}); !strings.Contains(out, "gpt-5 of default comes first") {
 		t.Errorf("a backup by an ambiguous name: %q", out)
 	}
 	env.dlg.confirms = []bool{true}
-	do(pickAnswer{idx: 2, key: 'd'}) // gpt-4.1 of other
+	do(modelAnswer{row: fourThere, key: 'd'})
 	check("removed", "default")
 }
 
@@ -526,7 +589,7 @@ func TestTheSameModelOfAnotherProviderIsABackup(t *testing.T) {
 func TestSlashModelKeepsTheMainModelWhileItsBackupWorks(t *testing.T) {
 	t.Parallel()
 	env := newModelEnv(t, "", &scriptDialogs{
-		picks:    []pickAnswer{{idx: 1, key: 'b'}, {idx: 0, key: 'b'}, {idx: 0, key: 'd'}},
+		models:   []modelAnswer{{row: five, key: 'b'}, {row: four, key: 'b'}, {row: four, key: 'd'}},
 		confirms: []bool{true},
 	})
 	env.models.SetFallbacks([]string{"gpt-5"})
@@ -543,9 +606,8 @@ func TestSlashModelKeepsTheMainModelWhileItsBackupWorks(t *testing.T) {
 	if m := env.saved(t); m.Main.Model != "gpt-4.1" || !slices.Equal(m.Main.Fallbacks, []string{"gpt-5"}) {
 		t.Errorf("saved %+v", m)
 	}
-	rows := env.dlg.items[len(env.dlg.items)-1]
-	if !strings.HasPrefix(rows[0].Note, "main · ") || rows[0].Current || !strings.HasPrefix(rows[1].Note, "backup · ") || !rows[1].Current {
-		t.Errorf("rows = %+v", rows)
+	if main, backup := env.dlg.shown(t, four), env.dlg.shown(t, five); main.Role != "main" || main.Current || backup.Role != "backup" || !backup.Current {
+		t.Errorf("rows = %+v %+v", main, backup)
 	}
 	if doctor := env.run(t, "/doctor"); !strings.Contains(doctor, "gpt-5 takes over while the provider of gpt-4.1") {
 		t.Errorf("/doctor says\n%s", doctor)
@@ -554,7 +616,10 @@ func TestSlashModelKeepsTheMainModelWhileItsBackupWorks(t *testing.T) {
 
 func TestSlashModelSetsAllTiersWithoutLeavingTheList(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 2}, {idx: 1, key: 'm'}, {idx: 0}, {idx: 1, key: 'f'}}})
+	env := newModelEnv(t, "", &scriptDialogs{
+		models: []modelAnswer{{row: five, key: 's'}, {row: five, key: 'm'}, {row: four, key: 'f'}},
+		picks:  []pickAnswer{{idx: 2}, {idx: 0}},
+	})
 	out := env.run(t, "/model")
 	for _, want := range []string{"strong model set to gpt-5 (high)", "main model set to gpt-5 (low)", "fast model set to gpt-4.1"} {
 		if !strings.Contains(out, want) {
@@ -567,16 +632,12 @@ func TestSlashModelSetsAllTiersWithoutLeavingTheList(t *testing.T) {
 			t.Errorf("%s: %+v", name, m)
 		}
 	}
-	// The list comes back with the cursor where it was, and says what was done.
-	last := len(env.dlg.items) - 1
-	if title := env.dlg.titles[last]; title != "Select a model · fast model set to gpt-4.1" {
-		t.Errorf("title = %q", title)
+	// The list comes back and says what was done.
+	if said := env.dlg.said[len(env.dlg.said)-1]; !strings.HasPrefix(said, "fast model set to gpt-4.1 (saved to ") {
+		t.Errorf("it says %q", said)
 	}
-	if r := env.dlg.items[last][1]; r.Label != "gpt-4.1" || !r.Start || !strings.HasPrefix(r.Note, "fast · ") {
-		t.Errorf("row = %+v", r)
-	}
-	if r := env.dlg.items[last][0]; !strings.HasPrefix(r.Note, "main · strong · ") || !r.Current {
-		t.Errorf("row = %+v", r)
+	if fast, main := env.dlg.shown(t, four), env.dlg.shown(t, five); fast.Role != "fast" || main.Role != "main · strong" || !main.Current {
+		t.Errorf("rows = %+v %+v", fast, main)
 	}
 }
 
@@ -601,99 +662,136 @@ const providerModels = `{"data": [
 	{"id": "qwen3-coder"}
 ]}`
 
-func TestSlashModelAddFromTheProviderList(t *testing.T) {
+// What a provider lists is used like what the user has set up. Its details go into the config, and
+// only what nobody knows is asked.
+func TestSlashModelUsesWhatAProviderLists(t *testing.T) {
 	t.Parallel()
-
-	t.Run("with context and prices", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{picks: []pickAnswer{{idx: 2}, {idx: 1}, {idx: 0}}})
-		out := env.run(t, "/model")
-		if !strings.HasPrefix(out, "added kimi-k2 (262.1k context · $0.60/$2.50 per 1M) (saved to ") || !strings.HasSuffix(out, "\nmodel set to kimi-k2") {
-			t.Fatalf("/model add = %q", out)
-		}
-		if strings.Contains(out, "/cost") || strings.Contains(out, "vision") || len(env.dlg.labels) != 0 {
-			t.Errorf("asked or warned about what the provider told: %q %q", out, env.dlg.labels)
-		}
-		list := env.dlg.items[1]
-		if env.dlg.titles[1] != "Add a model from provider default" || len(list) != 3 || list[0].Label != "gpt-5" || list[0].Note != "added" || list[1].Note != "262.1k context · $0.60/$2.50 per 1M" {
-			t.Errorf("provider list = %q %+v", env.dlg.titles[1], list)
-		}
-		got, ok := env.saved(t).FindChoice("kimi-k2")
-		if !ok || got.ContextWindow != 262144 || got.Pricing.InputPer1M != 0.6 || got.Pricing.OutputPer1M != 2.5 || !got.Vision || got.Provider != "default" {
-			t.Errorf("saved choice = %+v", got)
-		}
-		if m := env.main(t); m.Model != "kimi-k2" || m.ContextWindow != 262144 || !m.Vision {
-			t.Errorf("session main = %+v", m)
-		}
-	})
-	t.Run("without metadata asks the context window once", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{
-			picks: []pickAnswer{{idx: 2}, {idx: 2}, {idx: 1}},
-			lines: []string{"lots", "256k"},
-		})
-		out := env.run(t, "/model")
-		for _, want := range []string{"added qwen3-coder (256k context)", "/cost does not count it", "images stay off", "model set to qwen3-coder as the default"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("output lacks %q:\n%s", want, out)
+	const kimi, qwen = "default/kimi-k2", "default/qwen3-coder"
+	for name, tc := range map[string]struct {
+		answer modelAnswer
+		lines  []string
+		want   config.ModelSpec
+		says   []string
+		asks   []string
+	}{
+		"all is known": {
+			modelAnswer{row: kimi}, nil,
+			config.ModelSpec{Provider: "default", Model: "kimi-k2", ContextWindow: 262144, Vision: true, Pricing: config.ModelPricing{InputPer1M: 0.6, OutputPer1M: 2.5}},
+			[]string{"model set to kimi-k2 for this session\nit is kept under Recent (saved to "}, nil,
+		},
+		"only its name": {
+			modelAnswer{row: qwen}, []string{"lots", "256k"},
+			config.ModelSpec{Provider: "default", Model: "qwen3-coder", ContextWindow: 256000},
+			[]string{"/cost does not count it", "images stay off"},
+			[]string{"context window of qwen3-coder in tokens", "context window of qwen3-coder (a number such as 128000 or 128k)"},
+		},
+		"and nobody knows how much": {
+			modelAnswer{row: qwen}, []string{""},
+			config.ModelSpec{Provider: "default", Model: "qwen3-coder", ContextWindow: 128000}, nil,
+			[]string{"context window of qwen3-coder in tokens"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{models: []modelAnswer{tc.answer}, lines: tc.lines})
+			out := env.run(t, "/model")
+			for _, want := range tc.says {
+				if !strings.Contains(out, want) {
+					t.Errorf("it does not say %q:\n%s", want, out)
+				}
 			}
-		}
-		if len(env.dlg.labels) != 2 || env.dlg.labels[0] != "context window of qwen3-coder in tokens" || !strings.Contains(env.dlg.labels[1], "a number such as") {
-			t.Errorf("labels = %q", env.dlg.labels)
-		}
-		saved := env.saved(t)
-		if got, ok := saved.FindChoice("qwen3-coder"); !ok || got.ContextWindow != 256000 || got.Pricing != (config.ModelPricing{}) || got.Vision {
-			t.Errorf("saved choice = %+v", got)
-		}
-		if saved.Main.Model != "qwen3-coder" {
-			t.Errorf("saved main = %+v", saved.Main)
-		}
-	})
-	t.Run("an empty answer takes the 128k default", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{picks: []pickAnswer{{idx: 2}, {idx: 2}, {idx: 0}}, lines: []string{""}})
-		env.run(t, "/model")
-		if got, _ := env.saved(t).FindChoice("qwen3-coder"); got.ContextWindow != 128000 {
-			t.Errorf("context window = %d", got.ContextWindow)
-		}
-	})
-	t.Run("a provider without a list falls back to typing the name", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusNotFound, "nope"), &scriptDialogs{
-			picks: []pickAnswer{{idx: 2}, {idx: 0}},
-			lines: []string{"my-local-model", "32k"},
+			got, _ := env.saved(t).FindChoice(tc.want.Model)
+			if !reflect.DeepEqual(got, tc.want) || !reflect.DeepEqual(env.main(t), tc.want) || env.saved(t).Main.Model != "gpt-4.1" {
+				t.Errorf("saved %+v, in use %+v, want %+v", got, env.main(t), tc.want)
+			}
+			if !slices.Equal(env.dlg.labels, tc.asks) || len(env.dlg.questions) != 0 {
+				t.Errorf("it asks %q and %q, want %q", env.dlg.labels, env.dlg.questions, tc.asks)
+			}
 		})
-		out := env.run(t, "/model")
-		if !strings.HasPrefix(out, "added my-local-model (32k context)") || !strings.HasSuffix(out, "model set to my-local-model") {
-			t.Fatalf("/model manual add = %q", out)
+	}
+}
+
+// A provider without a list takes the name that is typed.
+func TestSlashModelOfAProviderThatListsNothing(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, fakeModelsAPI(t, http.StatusNotFound, "nope"), &scriptDialogs{models: []modelAnswer{{typed: "my-local-model"}}, lines: []string{"32k"}})
+	if out := env.run(t, "/model"); !strings.HasPrefix(out, "model set to my-local-model for this session") {
+		t.Fatalf("/model = %q", out)
+	}
+	if note := env.dlg.tabs[0][0].Note; note != "type a name to use it all the same · default does not answer: GET /models answered HTTP 404" {
+		t.Errorf("the list says %q", note)
+	}
+	if got, ok := env.saved(t).FindChoice("my-local-model"); !ok || got.ContextWindow != 32000 {
+		t.Errorf("saved %+v", got)
+	}
+	env.dlg.models = []modelAnswer{{typed: "two words"}}
+	if _, err := env.router.Dispatch(t.Context(), "/model"); err == nil {
+		t.Error("a name with a space was accepted")
+	}
+}
+
+// A model that was set up before its provider told of it learns the rest when it is chosen again.
+func TestAChosenModelLearnsWhatTheConfigDoesNotSay(t *testing.T) {
+	t.Parallel()
+	api := fakeModelsAPI(t, http.StatusOK, `{"data": [{"id": "gpt-4.1", "context_length": 5000, "pricing": {"input": 2, "output": 8}, "input_modalities": ["text", "image"]},
+		{"id": "gpt-5", "pricing": {"input": 7, "output": 7}, "input_modalities": ["image"]}]}`)
+	env := newModelEnv(t, api, &scriptDialogs{models: []modelAnswer{{row: four}}})
+	env.run(t, "/model")
+	for where, m := range map[string]config.ModelsConfig{"file": env.saved(t), "session": env.models.ModelsSnapshot()} {
+		if m.Main.ContextWindow != 1000000 || m.Main.Pricing.InputPer1M != 2 || !m.Main.Vision || !m.Choices[0].Vision || m.Choices[1].Vision || m.Choices[1].Pricing.InputPer1M != 1.25 {
+			t.Errorf("%s: %+v", where, m)
 		}
-		if env.dlg.labels[0] != "model name (GET /models answered HTTP 404)" {
-			t.Errorf("name label = %q", env.dlg.labels[0])
+	}
+}
+
+// The list of a provider is asked for once a day, and shown until the new one is there or when it
+// does not come.
+func TestTheListsOfTheProvidersAreKept(t *testing.T) {
+	t.Parallel()
+	var asked, down atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1); down.Load() > 0 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
-		if got, ok := env.saved(t).FindChoice("my-local-model"); !ok || got.ContextWindow != 32000 {
-			t.Errorf("saved choice = %+v", got)
+		_, _ = io.WriteString(w, providerModels)
+	}))
+	t.Cleanup(srv.Close)
+	env := newModelEnv(t, srv.URL+"/v1", &scriptDialogs{})
+	look := func(requests int32, note string) {
+		t.Helper()
+		env.run(t, "/model")
+		if got := env.dlg.tabs[len(env.dlg.tabs)-1][0]; asked.Load() != requests || !strings.Contains(got.Note, note) {
+			t.Errorf("%d requests, want %d, and the note %q, want %q", asked.Load(), requests, got.Note, note)
 		}
-	})
-	t.Run("a bad typed name is refused", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 2}}, lines: []string{"two words"}})
-		if _, err := env.router.Dispatch(context.Background(), "/model"); err == nil {
-			t.Fatal("a name with a space was accepted")
-		}
-	})
-	t.Run("esc after adding keeps the model added but unchanged", func(t *testing.T) {
-		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{picks: []pickAnswer{{idx: 2}, {idx: 1}}})
-		if out := env.run(t, "/model"); !strings.HasSuffix(out, "\nmodel unchanged") {
-			t.Fatalf("/model = %q", out)
-		}
-		if _, ok := env.saved(t).FindChoice("kimi-k2"); !ok {
-			t.Error("kimi-k2 not saved")
-		}
-		if m := env.main(t); m.Model != "gpt-4.1" {
-			t.Errorf("main = %q", m.Model)
-		}
-	})
+		env.dlg.shown(t, "default/kimi-k2")
+	}
+	look(1, "3 models")
+	look(1, "3 models")
+	kept, err := filepath.Glob(filepath.Join(env.home, "model-lists", "*.json"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("kept in %v, %v", kept, err)
+	}
+	raw, err := os.ReadFile(kept[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list map[string]any
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	list["At"] = time.Now().Add(-50 * time.Hour)
+	old, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept[0], old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	down.Store(1)
+	look(2, "2 days old · default does not answer: GET /models answered HTTP 502 · 3 models")
+	down.Store(0)
+	look(3, "3 models")
 }
 
 func TestSlashModelTypedName(t *testing.T) {
@@ -702,7 +800,7 @@ func TestSlashModelTypedName(t *testing.T) {
 	t.Run("a listed name switches for this session without asking", func(t *testing.T) {
 		t.Parallel()
 		env := newModelEnv(t, "", &scriptDialogs{})
-		if out := env.run(t, "/model GPT-5 low"); out != "model set to gpt-5 (low)" {
+		if out := env.run(t, "/model GPT-5 low"); out != "model set to gpt-5 (low) for this session" {
 			t.Fatalf("/model GPT-5 low = %q", out)
 		}
 		if len(env.dlg.titles)+len(env.dlg.questions) != 0 {
@@ -712,28 +810,33 @@ func TestSlashModelTypedName(t *testing.T) {
 			t.Error("an unknown level was accepted")
 		}
 	})
-	t.Run("an unlisted name asks to add it", func(t *testing.T) {
+	t.Run("a name that the provider lists is used at once", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{confirms: []bool{true}, picks: []pickAnswer{{idx: 0}}})
-		out := env.run(t, "/model Kimi-K2")
-		if env.dlg.questions[0] != "add Kimi-K2 to your models?" {
-			t.Errorf("question = %q", env.dlg.questions)
-		}
-		if !strings.HasPrefix(out, "added kimi-k2 (262.1k context") || !strings.HasSuffix(out, "model set to kimi-k2") {
-			t.Fatalf("/model Kimi-K2 = %q", out)
-		}
-		if got, ok := env.saved(t).FindChoice("kimi-k2"); !ok || got.ContextWindow != 262144 {
-			t.Errorf("saved = %+v", got)
+		for _, name := range []string{"Kimi-K2", "default/kimi-k2", "default kimi-k2"} {
+			env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, providerModels), &scriptDialogs{})
+			if out := env.run(t, "/model "+name); !strings.HasPrefix(out, "model set to kimi-k2 for this session") || len(env.dlg.questions)+len(env.dlg.titles) != 0 {
+				t.Errorf("/model %s = %q", name, out)
+			}
+			if got, ok := env.saved(t).FindChoice("kimi-k2"); !ok || got.ContextWindow != 262144 {
+				t.Errorf("saved = %+v", got)
+			}
+			if out := env.run(t, "/model default/gpt-5"); out != "model set to gpt-5 (medium) for this session" {
+				t.Errorf("/model default/gpt-5 = %q", out)
+			}
 		}
 	})
-	t.Run("no leaves the model alone", func(t *testing.T) {
+	t.Run("one that kode cannot work with is refused", func(t *testing.T) {
 		t.Parallel()
-		env := newModelEnv(t, "", &scriptDialogs{confirms: []bool{false}})
-		if out := env.run(t, "/model local-coder"); !strings.HasPrefix(out, "model unchanged: local-coder is not in your models") {
-			t.Fatalf("/model local-coder = %q", out)
+		env := newModelEnv(t, fakeModelsAPI(t, http.StatusOK, `{"data": [{"id": "talker", "supports_tools": false}]}`), &scriptDialogs{})
+		if _, err := env.router.Dispatch(t.Context(), "/model talker"); err == nil || !strings.Contains(err.Error(), "kode cannot work with talker: no tools") {
+			t.Errorf("/model talker: %v", err)
 		}
-		if m := env.main(t); m.Model != "gpt-4.1" {
-			t.Errorf("main = %q", m.Model)
+	})
+	t.Run("a name that nobody lists is searched", func(t *testing.T) {
+		t.Parallel()
+		env := newModelEnv(t, "", &scriptDialogs{})
+		if out := env.run(t, "/model local-coder"); out != "cancelled" || env.main(t).Model != "gpt-4.1" || len(env.dlg.tabs) != 1 {
+			t.Errorf("/model local-coder = %q after %d lists", out, len(env.dlg.tabs))
 		}
 	})
 	t.Run("with nobody to ask it switches and warns", func(t *testing.T) {
@@ -766,7 +869,7 @@ func TestSlashModelWithoutATerminalPrintsTheStatus(t *testing.T) {
 // for the state of kode at the same time.
 func TestADefaultChosenDuringATurnHolds(t *testing.T) {
 	t.Parallel()
-	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 1}}})
+	env := newModelEnv(t, "", &scriptDialogs{models: []modelAnswer{{row: five, key: 'm'}}, picks: []pickAnswer{{idx: 0}}})
 	var asks sync.WaitGroup
 	asks.Go(func() {
 		for range 20 {
@@ -777,11 +880,11 @@ func TestADefaultChosenDuringATurnHolds(t *testing.T) {
 	})
 	res, err := env.router.DispatchBeside(t.Context(), "/model")
 	asks.Wait()
-	if err != nil || !strings.HasPrefix(res.Output, "model set to gpt-5 (low) as the default") {
+	if err != nil || !strings.HasPrefix(res.Output, "main model set to gpt-5 (low)") {
 		t.Fatalf("/model = %q, %v", res.Output, err)
 	}
 	env.run(t, "/model")
-	if rows := env.dlg.items[len(env.dlg.items)-1]; !strings.HasPrefix(rows[0].Note, "main · ") {
-		t.Errorf("the session has forgotten it: %+v", rows[:2])
+	if row := env.dlg.shown(t, five); row.Role != "main" {
+		t.Errorf("the session has forgotten it: %+v", row)
 	}
 }

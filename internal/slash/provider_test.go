@@ -36,12 +36,15 @@ models:
   main:
     model: gpt-4.1 # daily
     context_window: 1000000
+    pricing: {input_per_1m: 2.0, output_per_1m: 8.0} # so that /model asks no provider
   choices:
     - model: gpt-4.1
       context_window: 1000000
+      pricing: {input_per_1m: 2.0, output_per_1m: 8.0}
     - provider: openrouter
       model: kimi-k2
       context_window: 262144
+      pricing: {input_per_1m: 0.6, output_per_1m: 2.5}
 `
 
 const providersDotEnv = "KODE_OPENROUTER_API_KEY=sk-or-secret\nKODE_SPARE_API_KEY=sk-spare-secret\n"
@@ -294,14 +297,14 @@ func TestSlashProviderAdd(t *testing.T) {
 		t.Parallel()
 		api := newProviderAPI(t)
 		env := newProviderEnv(t, &scriptDialogs{
-			picks:    []pickAnswer{{idx: 4}, {idx: presets}, {idx: 0}, {idx: 0}},
+			picks:    []pickAnswer{{idx: 4}, {idx: presets}},
+			models:   []modelAnswer{{row: "local/local-coder"}},
 			lines:    []string{"http://example.com/v1", api.url, ""},
 			secrets:  []string{"sk-local"},
 			confirms: []bool{true},
 		})
 		out := env.run(t, "/provider")
-		if !strings.HasPrefix(out, "added provider local (127.0.0.1:") || !strings.Contains(out, "as KODE_LOCAL_API_KEY)") ||
-			!strings.Contains(out, "added local-coder (32.8k context)") || !strings.HasSuffix(out, "model set to local-coder") {
+		if !strings.HasPrefix(out, "added provider local (127.0.0.1:") || !strings.Contains(out, "as KODE_LOCAL_API_KEY)") || !strings.Contains(out, "model set to local-coder of local for") {
 			t.Fatalf("/provider add =\n%s", out)
 		}
 		noSecrets(t, out)
@@ -311,7 +314,7 @@ func TestSlashProviderAdd(t *testing.T) {
 		if l := env.dlg.secretLabels; len(l) != 1 || !strings.HasPrefix(l[0], "API key for 127.0.0.1:") || !strings.HasSuffix(l[0], " (enter for none)") {
 			t.Errorf("secret labels = %q", l)
 		}
-		if q := env.dlg.questions; len(q) != 1 || q[0] != "add a model from local now?" {
+		if q := env.dlg.questions; len(q) != 1 || q[0] != "choose a model of local now?" {
 			t.Errorf("questions = %q", q)
 		}
 		if got := env.file(t, ".env"); got != providersDotEnv+"KODE_LOCAL_API_KEY=sk-local\n" {
@@ -660,54 +663,61 @@ func TestSlashProviderEnterOffersTheActions(t *testing.T) {
 	if out := env.run(t, "/provider"); !strings.HasPrefix(out, "replaced the key of spare") {
 		t.Fatalf("/provider = %q", out)
 	}
-	if env.dlg.titles[1] != "Provider spare" || env.dlg.items[1][0].Label != "Add a model from spare" {
+	if env.dlg.titles[1] != "Provider spare" || env.dlg.items[1][0].Label != "Choose a model of spare" {
 		t.Errorf("actions = %q %+v", env.dlg.titles[1], env.dlg.items[1])
 	}
 }
 
+// Who has several providers sees the models of each in a tab of its own, that of the main model
+// first, and one that does not answer holds nothing up.
 func TestSlashModelWithSeveralProviders(t *testing.T) {
 	t.Parallel()
-
-	env := newProviderEnv(t, &scriptDialogs{picks: []pickAnswer{{idx: 2}}})
-	if out := env.run(t, "/model"); out != "cancelled" {
+	api := newProviderAPI(t)
+	env := newProviderEnv(t, &scriptDialogs{
+		picks:   []pickAnswer{{idx: 4}, {idx: len(ui.ProviderPresets())}},
+		lines:   []string{api.url, "lab"},
+		secrets: []string{"sk-lab"},
+	})
+	env.run(t, "/provider")
+	env.dlg.models = []modelAnswer{{row: "lab/local-coder"}}
+	env.dlg.lines = []string{"32k"}
+	if out := env.run(t, "/model"); !strings.HasPrefix(out, "model set to local-coder of lab for this session") {
 		t.Fatalf("/model = %q", out)
 	}
-	rows := env.dlg.items[0]
-	if rows[0].Note != "main · default · 1M context" || rows[1].Label != "kimi-k2" || rows[1].Note != "openrouter · 262.1k context" {
-		t.Errorf("model rows = %+v", rows)
-	}
-	if env.dlg.titles[1] != "Add a model from which provider?" {
-		t.Fatalf("titles = %q", env.dlg.titles)
-	}
 	var names []string
-	for _, it := range env.dlg.items[1] {
-		names = append(names, it.Label)
+	for _, tab := range env.dlg.tabs[0] {
+		names = append(names, tab.Name)
 	}
-	if strings.Join(names, ",") != "default,ollama,openrouter,spare" || !env.dlg.items[1][0].Current {
-		t.Errorf("providers offered = %q", names)
+	if got := strings.Join(names, ","); got != "Recent,default,lab,ollama,openrouter,spare" {
+		t.Errorf("tabs = %q", got)
 	}
+	if row := env.dlg.tabs[0][0].Rows[1]; row.ID != "openrouter/kimi-k2" || row.From != "openrouter" {
+		t.Errorf("rows = %+v", env.dlg.tabs[0][0].Rows)
+	}
+	if c, ok := env.saved(t).Models.FindChoice("local-coder"); !ok || c.Provider != "lab" {
+		t.Errorf("saved = %+v", c)
+	}
+}
 
-	t.Run("the model is saved with the provider picked", func(t *testing.T) {
-		t.Parallel()
-		api := newProviderAPI(t)
-		env := newProviderEnv(t, &scriptDialogs{
-			picks:   []pickAnswer{{idx: 4}, {idx: len(ui.ProviderPresets())}},
-			lines:   []string{api.url, "lab"},
-			secrets: []string{"sk-lab"},
-		})
-		env.run(t, "/provider")
-		env.dlg.picks = []pickAnswer{{idx: 2}, {idx: 1}, {idx: 0}, {idx: 0}}
-		out := env.run(t, "/model")
-		if !strings.HasPrefix(out, "added local-coder") {
-			t.Fatalf("/model add = %q", out)
+// The provider that every config begins with is none of the user's until they set it up or use it.
+func TestTheProviderThatNobodySetUpIsNotShown(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ providers, want string }{
+		"as it came": {"", "Recent,mine,yours"},
+		"set up":     {"  default: {base_url: http://127.0.0.1:1/v1}\n", "Recent,default,mine,yours"},
+	} {
+		text := "# mine\nproviders:\n  mine: {base_url: http://127.0.0.1:1/v1}\n  yours: {base_url: http://127.0.0.1:1/v1}\n" + tc.providers +
+			"models:\n  main: {provider: mine, model: m, context_window: 1000} # daily\n"
+		env := openModelEnv(t, text, map[string]llm.Client{"default": &nopClient{}, "mine": &nopClient{}, "yours": &nopClient{}}, &scriptDialogs{})
+		env.run(t, "/model")
+		var names []string
+		for _, tab := range env.dlg.tabs[0] {
+			names = append(names, tab.Name)
 		}
-		if names := env.dlg.items[len(env.dlg.items)-3]; names[1].Label != "lab" {
-			t.Errorf("providers offered = %+v", names)
+		if got := strings.Join(names, ","); got != tc.want {
+			t.Errorf("%s: the tabs are %s, want %s", name, got, tc.want)
 		}
-		if c, ok := env.saved(t).Models.FindChoice("local-coder"); !ok || c.Provider != "lab" {
-			t.Errorf("saved = %+v", c)
-		}
-	})
+	}
 }
 
 // Vertex AI signs in with a file, so there is no key to replace, and a new URL
