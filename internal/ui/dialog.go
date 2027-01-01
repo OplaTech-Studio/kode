@@ -318,6 +318,7 @@ func (e *Editor) showDialog(ctx context.Context, d *approvalDialog) (Choice, str
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	s := newDialogSession(e, d)
+	defer e.typed.Store(false)
 	s.firstFrame()
 	answer := s.loop(ctx)
 	return answer.choice, answer.note, answer.err
@@ -362,6 +363,7 @@ func (s *dialogSession) firstFrame() {
 
 // draw paints the box for the terminal as it is now.
 func (s *dialogSession) draw() {
+	s.e.typed.Store(s.st.typing && !s.st.note.empty())
 	cols, rows, _ := s.e.tty.Size()
 	if cols <= 0 { // unknown; lines() has a least width of its own
 		cols = defaultTermWidth

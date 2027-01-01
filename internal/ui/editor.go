@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -220,6 +221,8 @@ type EditorOptions struct {
 // grapheme-cluster navigation (rivo/uniseg), bracketed paste, command history,
 // live terminal resize reflow, and an inline "/" autocomplete menu below the cursor.
 type Editor struct {
+	typed atomic.Bool // what is open has text that somebody is typing, see givesWay
+
 	in          io.Reader
 	bufIn       *bufio.Reader
 	out         io.Writer

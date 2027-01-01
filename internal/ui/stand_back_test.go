@@ -272,3 +272,45 @@ func TestAPanelTakesNoKeyOfAMessage(t *testing.T) {
 		t.Errorf("later it takes %q, want o", key)
 	}
 }
+
+// What somebody is typing stands nowhere else yet. Half a minute without a key, to look an address up, took
+// it away with the line, and the rest of it landed in the message box. A terminal that is closed holds up
+// nobody: a session in the background has to read what comes from the phone.
+func TestWhatIsBeingTypedIsNeverTakenAway(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		open  func(r *fullscreenRig)
+		shown string
+		begin string // the keys before the text
+		reads bool
+	}{
+		"a line":                {func(r *fullscreenRig) { _, _, _ = r.p.AskLine(r.ctx, "Your address", "") }, "Your address", "", false},
+		"a comment on a plan":   {func(r *fullscreenRig) { _, _ = r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), false) }, "q close", "c", true},
+		"the reason for its no": {func(r *fullscreenRig) { _, _ = r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), false) }, "q close", "r", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 80, 24)
+			closed := make(chan struct{})
+			go func() { defer close(closed); tc.open(r) }()
+			r.waitText(t, tc.shown)
+			gives := func(patience time.Duration) bool { return r.ed.givesWay(patience, time.Hour, tc.reads) }
+			if !gives(ListPatience) {
+				t.Error("nobody types, and it holds up the work")
+			}
+			r.typeKeys(t, tc.begin+"https://kode")
+			r.waitText(t, "https://kode")
+			if gives(ListPatience) || !gives(time.Second) {
+				t.Errorf("it is taken away: %v; and where no terminal shows it: %v", gives(ListPatience), gives(time.Second))
+			}
+			r.typeKeys(t, "\x1b")
+			r.typeKeys(t, "q") // leaves the plan, too
+			if tc.reads {
+				<-closed
+			}
+			if !gives(ListPatience) {
+				t.Error("once it is closed the next list never gives way")
+			}
+		})
+	}
+}

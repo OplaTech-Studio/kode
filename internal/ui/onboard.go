@@ -229,6 +229,7 @@ func (l *onboardingLine) read() (string, bool, error) {
 // below, if it is a question of the setup.
 func (l *onboardingLine) redraw() {
 	e := l.editor
+	e.typed.Store(!l.text.empty())
 	cols := e.cols()
 	lines, caret := onboardingLineFrame(l.prompt(), l.text.clusters, l.text.cursor, l.mask, cols)
 	below := 0
@@ -250,6 +251,7 @@ func (l *onboardingLine) redraw() {
 // finish leaves the last frame in the conversation and moves below it. The page of the
 // setup takes the question away: what it says of the answer comes next.
 func (l *onboardingLine) finish() {
+	l.editor.typed.Store(false)
 	if l.editor.setup != nil {
 		l.editor.setup.draw()
 		return

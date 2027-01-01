@@ -1304,6 +1304,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		if started {
 			<-readerDone
 		}
+		e.typed.Store(false)
 		e.screen.setOnResize(e.resized)
 		e.screen.clearOverlay()
 	}()
@@ -1314,6 +1315,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		}
 	})
 	paint := func() {
+		e.typed.Store(!v.input.empty())
 		v.resize(e.screen.size())
 		e.screen.showOverlay(v.render())
 	}

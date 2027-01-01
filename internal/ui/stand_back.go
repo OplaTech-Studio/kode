@@ -61,6 +61,21 @@ func (p *Prompter) openList(ctx context.Context, reads bool) (list context.Conte
 	}
 }
 
+// givesWay reports whether what is open is taken away after so long without a key. What somebody is typing
+// never is, as it stands nowhere else; only where no terminal shows it any more, which the patience tells,
+// it holds up nobody.
+func (e *Editor) givesWay(patience, quiet time.Duration, reads bool) bool {
+	if patience >= ListPatience {
+		if e.typed.Load() {
+			return false
+		}
+		if reads {
+			patience = viewPatience
+		}
+	}
+	return quiet >= patience
+}
+
 // standsBack returns a context that ends when something waits for the keyboard and no key has come
 // for a while. asks is for a question. over has to run once it is not needed any more.
 func (p *Prompter) standsBack(ctx context.Context, reads, asks bool) (list context.Context, over func(err *error)) {
@@ -85,10 +100,8 @@ func (p *Prompter) standsBack(ctx context.Context, reads, asks bool) (list conte
 			if offered { // another screen shows it, whether a terminal does or not
 				patience = max(patience, ListPatience)
 			}
-			if reads && patience >= ListPatience { // or nobody can see it
-				patience = viewPatience
-			}
-			if (waits || p.queued.Load() > 0 || p.activity.waits()) && min(time.Since(opened), p.editor.sinceKey()) >= patience {
+			waits = waits || p.queued.Load() > 0 || p.activity.waits()
+			if waits && p.editor.givesWay(patience, min(time.Since(opened), p.editor.sinceKey()), reads) {
 				stop(ErrStoodBack)
 			}
 		}
