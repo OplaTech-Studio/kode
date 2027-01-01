@@ -72,6 +72,7 @@ func TestLargeFilesAreParsedWithinLimits(t *testing.T) {
 		{"flat.c", strings.Repeat("int f(void) {}\n", 10_000), 10_000},
 		{"plain.go", "package p\n" + strings.Repeat("func f() {}\n", 2_000), 2_000},
 		{"list.ts", "const " + strings.Repeat("a = () => {}, ", 5_000) + "last = 1\n", 5_001},
+		{"output.ts", strings.Repeat("let aaa=1\n", 104_000), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()

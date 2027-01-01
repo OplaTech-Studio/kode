@@ -43,8 +43,12 @@ func extractWithinLimits(ctx context.Context, selfExecutable, lang string, src [
 			return nil, ctx.Err()
 		}
 		if err == nil {
-			err = json.Unmarshal(res.Stdout, &symbols)
-			return symbols, err
+			// The answer of a file with very many names is cut at the limit for the output of
+			// a process. As an error it would end the turn and the index of all other files.
+			if json.Unmarshal(res.Stdout, &symbols) != nil {
+				return nil, nil
+			}
+			return symbols, nil
 		}
 		// It did not start: an update of kode can have moved the file.
 	}
