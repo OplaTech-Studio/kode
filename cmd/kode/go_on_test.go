@@ -70,6 +70,31 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 	}
 }
 
+// A task that the user has typed goes on when it had begun, and until they say otherwise. Who
+// gets no answer at all sits there and sends the message again.
+func TestWorkThatBrokeOffGoesOn(t *testing.T) {
+	t.Parallel()
+	srv := newFakeSSEServer(t, func(request, _ int) []string {
+		if request == 2 {
+			return []string{sseToolCallFrame("c1", "read_file", map[string]any{"path": "a.txt"}), "data: [DONE]"}
+		}
+		return []string{`data: {"error":{"message":"The model is overloaded"}}`}
+	})
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("hello\r")
+	waitForOutput(t, out, "The model is overloaded")
+	send("read a.txt\r")
+	waitForOutput(t, out, "it goes on in 1m, and with your next message at once")
+	waitForOutput(t, out, "goes on at ") // in the footer
+	send("\x03")
+	waitForOutput(t, out, goOnDropped)
+	end()
+	if n := strings.Count(out.String(), "it goes on in"); n != 1 {
+		t.Errorf("it goes on after %d turns, want one", n)
+	}
+}
+
 // After a rewind nothing takes up the work again that the user has just taken back.
 func TestARewindEndsWhatWasToGoOn(t *testing.T) {
 	t.Parallel()

@@ -16,9 +16,12 @@ func (a *app) waitsUntil(due time.Time) {
 	a.background.teamsChanged("")
 }
 
-// goOn is the wakeSource of a turn that broke off although nobody had typed it: the mail
-// of a team or a result from the background had begun it, and begins no other. Without
-// this a team stood still from the first error of its lead's provider until the user came.
+const goOnDropped = "what broke off does not go on by itself"
+
+// goOn is the wakeSource of a turn that broke off in the middle of its work, or although
+// nobody had typed it: the mail of a team or a result from the background had begun it, and
+// begins no other. Without this a team stood still from the first error of its lead's
+// provider until the user came, and so did a task of hours that they had left to kode.
 // A /goal does the same for itself.
 type goOn struct {
 	app     *app
@@ -27,7 +30,7 @@ type goOn struct {
 	retries []time.Duration
 	say     func(string)
 
-	mine   bool   // the turn under way is one that nobody typed, or goes on with one
+	mine   bool   // the turn under way is one that goes on by itself when it breaks off
 	next   string // what the model is told
 	from   string // the conversation of next
 	due    time.Time
@@ -83,7 +86,7 @@ func (g *goOn) drop() bool {
 	return waits
 }
 
-// turnFailed has a turn that nobody typed go on later, unless the user or a limit has ended it.
+// turnFailed has a turn that is mine go on later, unless the user or a limit has ended it.
 func (g *goOn) turnFailed(err error) {
 	mine := g.mine
 	g.mine = false

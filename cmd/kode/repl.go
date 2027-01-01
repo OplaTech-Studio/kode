@@ -236,6 +236,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 			return line, false, io.EOF
 		}
 		r.goal.turnFailed(context.Canceled) // one that waits for its next turn
+		if r.goOn.drop() {
+			r.goOn.say(goOnDropped)
+		}
 		r.editor.SetNotice(exitHint)
 		return line, false, nil
 	}
@@ -338,7 +341,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	if line.text != "" { // nobody wrote the other ones
 		r.tellOfFiles(ctx, line.text)
 	}
-	prompt = r.goOn.before(prompt)
+	prompt, began := r.goOn.before(prompt), r.now()
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
@@ -347,6 +350,10 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		}
 		r.app.modeWish.Store(nil)
 		r.app.commandWish.Store(nil)
+		// Work that was under way goes on without the user, who may have left it to kode for
+		// the night. Who soon gets no answer at all sits there, and a goal or a loop goes on itself.
+		left := outcome.Steps > 1 || r.now().Sub(began) >= longWait
+		r.goOn.mine = r.goOn.mine || left && r.goal.goal == "" && !r.loopCmd.isRun.Load() && r.tty.IsTerminal()
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
 		r.goOn.turnFailed(err)
@@ -556,6 +563,10 @@ func (t *turnBlocks) reset() {
 	t.last = blockNone
 	t.mu.Unlock()
 }
+
+// longWait is after how long without an answer a user is taken to have left. All tries of a
+// request take a minute or two, but for a network that is away.
+const longWait = 5 * time.Minute
 
 // longTurn is how long a turn takes that a user does not sit and wait for.
 const longTurn = 30 * time.Second
