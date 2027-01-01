@@ -62,6 +62,7 @@ type SyncStats struct {
 	// TruncatedAt is the file cap when the scan stopped there (files past it
 	// are not indexed); 0 when every file fit.
 	TruncatedAt int
+	unseen      []unseenPath
 }
 
 // IndexStatus describes the index of one worktree, for /doctor.
@@ -111,6 +112,7 @@ type SearchResponse struct {
 	TruncatedAt int
 	// LeftOut counts the indexed files SearchRequest.Exclude refused.
 	LeftOut int
+	unseen  string // a note about what the index does not hold
 }
 
 // IndexerOptions configures a worktree-scoped Indexer.
@@ -287,7 +289,7 @@ func (idx *Indexer) beginSync(ctx context.Context) (*syncRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitignore.New(idx.wsRoot, config.GitExcludeRules(idx.ws)), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	walked, err := walkCandidates(ctx, idx.wsRoot, guards, gitignore.New(idx.wsRoot, config.GitExcludeRules(idx.ws)), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +306,9 @@ func (idx *Indexer) beginSync(ctx context.Context) (*syncRun, error) {
 		// file is read again on the next sync.
 		racyAfter: time.Now().Add(-racyMtimeWindow).UnixNano(),
 	}
-	run.plan(files)
+	run.plan(walked.files)
 	run.model = idx.embeddingModel(ctx)
-	run.stats = SyncStats{TotalFiles: len(files), TruncatedAt: truncatedAt}
+	run.stats = SyncStats{TotalFiles: len(walked.files), TruncatedAt: walked.truncatedAt, unseen: walked.unseen}
 	return run, nil
 }
 
@@ -645,6 +647,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 	}
 	limit = min(limit, maxSearchLimit)
 	pathPrefix := normalizePathPrefix(req.PathPrefix)
+	unseen := idx.unseenNote(syncStats.unseen, dirPrefix(pathPrefix), req.Exclude)
 
 	var remoteWarn string
 	if remote := idx.remote.Load(); remote != nil {
@@ -659,6 +662,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 				IndexedFiles: syncStats.TotalFiles,
 				Warning:      notice,
 				TruncatedAt:  syncStats.TruncatedAt,
+				unseen:       unseen,
 			}, nil
 		}
 		if ctx.Err() != nil {
@@ -730,6 +734,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		Warning:      warning,
 		TruncatedAt:  syncStats.TruncatedAt,
 		LeftOut:      leftOut,
+		unseen:       unseen,
 	}, nil
 }
 

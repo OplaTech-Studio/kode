@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -32,6 +33,7 @@ const (
 	defaultMaxIndexedFileBytes = 1 << 20 // 1 MiB per source file
 	defaultMaxIndexedFiles     = 25_000
 	binaryCheckBytes           = 8192
+	maxUnseenNamed             = 5
 )
 
 // ScannedFile holds the stat and content SHA-256 of one regular workspace file.
@@ -128,9 +130,8 @@ func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) 
 		unprintablePath(name) || (!d.IsDir() && isSecretFile(name)) || denied(slashPath)
 }
 
-// walkCandidates walks root and returns the files to index, sorted by path.
-// When more than maxFiles files qualify, the walk stops and truncatedAt is
-// maxFiles.
+// walkCandidates walks root for the files to index, sorted by path. When more than
+// maxFiles files qualify, the walk stops and truncatedAt is maxFiles.
 func walkCandidates(
 	ctx context.Context,
 	root *os.Root,
@@ -139,7 +140,7 @@ func walkCandidates(
 	denied func(slashRel string) bool,
 	maxFiles int,
 	maxFileBytes int64,
-) (files []candidateFile, truncatedAt int, err error) {
+) (*candidateWalk, error) {
 	w := &candidateWalk{
 		ctx:          ctx,
 		guards:       guards,
@@ -148,11 +149,11 @@ func walkCandidates(
 		maxFiles:     maxFiles,
 		maxFileBytes: maxFileBytes,
 	}
-	if err = fs.WalkDir(root.FS(), ".", w.visit); err != nil {
-		return nil, 0, err
+	if err := fs.WalkDir(root.FS(), ".", w.visit); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(w.files, func(a, b candidateFile) int { return cmp.Compare(a.rel, b.rel) })
-	return w.files, w.truncatedAt, nil
+	return w, nil
 }
 
 type candidateWalk struct {
@@ -164,6 +165,32 @@ type candidateWalk struct {
 	maxFileBytes int64
 	files        []candidateFile
 	truncatedAt  int
+	unseen       []unseenPath
+}
+
+// unseenPath is a source file, a note or a directory that somebody would look for and that the
+// walk leaves out. What is no source is often large, and is not missed.
+type unseenPath struct {
+	rel, why string
+}
+
+// unseenNote names what the walk left out below prefix, so that an empty result is not
+// read as "it does not exist". It leaves out what denied refuses, and is "" for nothing.
+func (idx *Indexer) unseenNote(unseen []unseenPath, prefix string, denied func(slashRel string) bool) string {
+	var names []string
+	for _, u := range unseen {
+		if strings.HasPrefix(u.rel+"/", prefix) && (denied == nil || !denied(u.rel)) {
+			names = append(names, quotePath(idx.name(u.rel))+" ("+u.why+")")
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	more := ""
+	if n := len(names) - maxUnseenNamed; n > 0 {
+		names, more = names[:maxUnseenNamed], fmt.Sprintf(" and %d more", n)
+	}
+	return "\n[note: not looked through: " + strings.Join(names, ", ") + more + "; grep searches large files, too]"
 }
 
 func (w *candidateWalk) visit(slashPath string, d fs.DirEntry, walkErr error) error {
@@ -172,6 +199,7 @@ func (w *candidateWalk) visit(slashPath string, d fs.DirEntry, walkErr error) er
 	}
 	if walkErr != nil {
 		if d != nil && d.IsDir() {
+			w.unseen = append(w.unseen, unseenPath{slashPath, "unreadable"})
 			return fs.SkipDir
 		}
 		return nil
@@ -206,7 +234,13 @@ func (w *candidateWalk) visit(slashPath string, d fs.DirEntry, walkErr error) er
 	}
 
 	info, ok := regularFileInfo(d)
-	if !ok || info.Size() > w.maxFileBytes {
+	if !ok {
+		return nil
+	}
+	if info.Size() > w.maxFileBytes {
+		if ext := strings.ToLower(path.Ext(slashPath)); DetectLanguage(slashPath) != "text" || ext == ".md" || ext == ".ipynb" {
+			w.unseen = append(w.unseen, unseenPath{slashPath, "over 1 MiB"})
+		}
 		return nil
 	}
 	if len(w.files) >= w.maxFiles {
@@ -229,12 +263,12 @@ func SourceStamps(ctx context.Context, ws config.WorkspacePaths, root *os.Root, 
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := walkCandidates(ctx, root, guards, gitignore.New(root, config.GitExcludeRules(ws)), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
+	walked, err := walkCandidates(ctx, root, guards, gitignore.New(root, config.GitExcludeRules(ws)), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
 	stamps := make(map[string]FileStamp)
-	for _, f := range files {
+	for _, f := range walked.files {
 		if match(f.rel) {
 			stamps[f.rel] = f.stat
 		}

@@ -203,13 +203,13 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if guardOut != nil {
 		return *guardOut, nil
 	}
-	matched, err := t.filesUnderDir(ctx, guards, slashDir)
+	matched, note, err := t.filesUnderDir(ctx, guards, slashDir)
 	if err != nil {
 		return tools.CallOutput{}, err
 	}
 	if len(matched) == 0 {
 		return tools.CallOutput{
-			Content: "no indexable source files in " + t.idx.name(slashDir),
+			Content: "no indexable source files in " + t.idx.name(slashDir) + note,
 			Summary: "0 files",
 		}, nil
 	}
@@ -220,6 +220,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 		dir:     slashDir,
 		matched: matched,
 		shown:   matched[:min(len(matched), maxDirOutlineFiles)],
+		note:    note,
 	}
 	if err := d.write(ctx); err != nil {
 		return tools.CallOutput{}, err
@@ -227,21 +228,22 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	return d.output(), nil
 }
 
-// filesUnderDir lists the indexable files of slashDir from the workspace walk.
-func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard.Guard, slashDir string) ([]string, error) {
-	files, cut, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), t.idx.maxFiles, defaultMaxIndexedFileBytes)
+// filesUnderDir lists the indexable files of slashDir from the workspace walk. note says
+// what may be missing among them, "" when nothing is.
+func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard.Guard, slashDir string) (found []string, note string, err error) {
+	walked, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), t.idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	candidates := make([]string, len(files))
-	for i, f := range files {
+	candidates := make([]string, len(walked.files))
+	for i, f := range walked.files {
 		candidates[i] = f.rel
 	}
-	found := underDir(candidates, dirPrefix(slashDir))
-	if len(found) == 0 && cut > 0 {
-		return nil, fmt.Errorf("the repository has more than the %d files that kode looks through, and %s comes after them; use glob, grep and read_outline of a file there", cut, t.idx.name(slashDir))
+	note = t.idx.unseenNote(walked.unseen, dirPrefix(slashDir), nil)
+	if walked.truncatedAt > 0 {
+		note += fmt.Sprintf("\n[note: the repository has more than the %d files that kode looks through, so files can be missing here; glob finds them]", walked.truncatedAt)
 	}
-	return found, nil
+	return underDir(candidates, dirPrefix(slashDir)), note, nil
 }
 
 // dirPrefix is the path prefix the files of slashDir share; "" for the
@@ -273,6 +275,7 @@ type dirOutline struct {
 	dir       string
 	matched   []string
 	shown     []string
+	note      string // what the walk left out
 	totalSyms int
 	b         strings.Builder
 }
@@ -299,6 +302,7 @@ func (d *dirOutline) write(ctx context.Context) error {
 	if len(d.matched) > len(d.shown) {
 		_, _ = fmt.Fprintf(&d.b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(d.matched)-len(d.shown))
 	}
+	d.b.WriteString(d.note)
 	return nil
 }
 
@@ -663,6 +667,7 @@ func formatSearchResponse(query string, resp SearchResponse, truncatedAt int) st
 	if truncatedAt > 0 {
 		_, _ = fmt.Fprintf(&b, "\n[note: the repository exceeds the %d-file index cap; later files are not indexed, use grep for them]", truncatedAt)
 	}
+	b.WriteString(resp.unseen)
 	if resp.Warning != "" {
 		// A warning can carry a server's error body: keep it to one line.
 		_, _ = fmt.Fprintf(&b, "\n[note: %s]", oneLineField(resp.Warning, 1024))

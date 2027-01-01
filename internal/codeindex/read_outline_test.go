@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,16 +15,21 @@ import (
 
 func readOutlineTool(t *testing.T, idx *codeindex.Indexer) tools.Tool {
 	t.Helper()
+	return indexTool(t, idx, "read_outline")
+}
+
+func indexTool(t *testing.T, idx *codeindex.Indexer, name string) tools.Tool {
+	t.Helper()
 	list, err := codeindex.NewProvider(idx, nil).Tools(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tl := range list {
-		if tl.Spec().Name == "read_outline" {
+		if tl.Spec().Name == name {
 			return tl
 		}
 	}
-	t.Fatal("read_outline tool not registered")
+	t.Fatalf("no tool %s", name)
 	return nil
 }
 
@@ -134,8 +140,46 @@ func TestReadOutlineSaysWhatItDidNotLookThrough(t *testing.T) {
 	writeRepoFile(t, ws.WorktreeRoot, "z/last.go", "package z\n")
 	codeindex.SetMaxFiles(idx, 1)
 	tl := readOutlineTool(t, idx)
-	out, err := tl.Execute(t.Context(), []byte(`{"path":"z"}`))
-	if said := out.Content + fmt.Sprint(err); !strings.Contains(said, "more than the 1 files that kode looks through") {
-		t.Errorf("%+v, %v", out, err)
+	// An error of the tool itself, not one in its answer, would end the turn.
+	for _, path := range []string{"z", "a", "."} {
+		if out := runOutline(t, tl, path); !strings.Contains(out.Content, "more than the 1 files that kode looks through") {
+			t.Errorf("%s: %+v", path, out)
+		}
+	}
+}
+
+// A search that finds nothing in a source file it never opened says which one that is.
+func TestWhatIsNotLookedThroughIsNamed(t *testing.T) {
+	t.Parallel()
+	ws, idx := setupTestIndexer(t, nil, nil, nil)
+	writeRepoFile(t, ws.WorktreeRoot, "gen/big.go", "package gen\n\nfunc DeepInside() {}\n"+strings.Repeat("// filler\n", 110_000))
+	writeRepoFile(t, ws.WorktreeRoot, "gen/data.csv", strings.Repeat("1,2,3\n", 200_000))
+	writeRepoFile(t, ws.WorktreeRoot, "app/main.go", "package app\n")
+	writeRepoFile(t, ws.WorktreeRoot, "shut/in.go", "package shut\n")
+	shut := filepath.Join(ws.WorktreeRoot, "shut")
+	if err := os.Chmod(shut, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shut, 0o755) })
+	const big, closed = "gen/big.go (over 1 MiB)", "shut (unreadable)"
+	_, readErr := os.ReadDir(shut) // root reads it
+	for path, want := range map[string][]string{".": {big, closed}, "gen": {big}, "app": nil, "shut": {closed}} {
+		if readErr == nil {
+			want = slices.DeleteFunc(slices.Clone(want), func(s string) bool { return s == closed })
+		}
+		found, err := indexTool(t, idx, "semantic_search").Execute(t.Context(), mustRawJSON(t, map[string]any{"query": "DeepInside", "path": path}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for tool, said := range map[string]string{"semantic_search": found.Content, "read_outline": runOutline(t, readOutlineTool(t, idx), path).Content} {
+			if strings.Contains(said, "not looked through") != (len(want) > 0) || strings.Contains(said, "data.csv (") {
+				t.Errorf("%s of %s: %s", tool, path, said)
+			}
+			for _, w := range want {
+				if !strings.Contains(said, w) {
+					t.Errorf("%s of %s does not name %s: %s", tool, path, w, said)
+				}
+			}
+		}
 	}
 }
