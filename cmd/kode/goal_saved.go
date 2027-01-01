@@ -2,13 +2,9 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -55,19 +51,11 @@ func (s savedGoal) state() (*ui.GoalState, error) {
 	}, nil
 }
 
-func (a *app) goalFile(sessionID string) string {
-	if sessionID == "" || a.Workspace.ProjectStateDir == "" {
-		return ""
-	}
-	return filepath.Join(a.Workspace.ProjectStateDir, "goal-"+filepath.Base(sessionID)+".json")
-}
-
 func (a *app) loadGoal(sessionID string) (s savedGoal, err error) {
-	raw, err := config.ReadRegularFile(a.goalFile(sessionID))
-	if err != nil {
+	if !a.kept(keptGoal, sessionID, &s) {
 		return s, errors.New("this conversation has no goal to go on with")
 	}
-	return s, json.Unmarshal(raw, &s)
+	return s, nil
 }
 
 func (a *app) hasGoal(sessionID string) bool {
@@ -77,10 +65,6 @@ func (a *app) hasGoal(sessionID string) bool {
 
 // save keeps the goal for /goal resume, with how it ended if it did.
 func (g *goalLoop) save(how string) {
-	path := g.app.goalFile(g.sessionID)
-	if path == "" {
-		return
-	}
 	cost := g.app.LLMRouter.Summary().TotalCostUSD
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
@@ -90,13 +74,7 @@ func (g *goalLoop) save(how string) {
 	if g.network == goalOnline {
 		now.Network = g.network
 	}
-	raw, err := json.Marshal(now)
-	if err == nil {
-		err = config.AtomicWriteFile(path, raw, 0o600)
-	}
-	if err != nil {
-		g.app.warnOnce("the goal is not kept for later: " + err.Error())
-	}
+	g.app.keep(keptGoal, g.sessionID, now)
 }
 
 // arrive goes on with the goal of a session that has moved here from another process. begins says that
@@ -125,10 +103,4 @@ func (g *goalLoop) arrive(begins, teams bool) error {
 	}
 	g.showStatus("the model works on it")
 	return nil
-}
-
-func (g *goalLoop) forget() {
-	if path := g.app.goalFile(g.sessionID); path != "" {
-		_ = os.Remove(path)
-	}
 }

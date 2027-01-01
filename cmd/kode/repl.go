@@ -51,6 +51,9 @@ func runInteractiveREPL(
 	r.greet()
 	instance.checkStorage(ctx)
 	defer func() {
+		if opts.Background.userStopped() {
+			instance.later.drop()
+		}
 		instance.leaveConversation(ctx)
 		instance.teamwork().leave()
 	}()
@@ -91,11 +94,14 @@ func (r *repl) betweenLines(ctx context.Context) {
 	}
 	r.held.run(ctx)
 	r.opts.Background.atPrompt(ctx)
-	if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
-		if r.app.markOpen(id) {
+	if id, saved := r.active.savedID(); saved {
+		if r.opts.Background == nil && r.app.markOpen(id) {
 			r.openElsewhere = id
 			r.renderer.Warn("this conversation was open in another terminal: what you say here goes into a copy of it, which /resume lists as \"" + forkPrefix + "…\"")
 			r.renderer.BlankLine()
+		}
+		if r.openElsewhere != id { // else the other one wakes
+			r.app.later.takeUp(ctx, id)
 		}
 	}
 }
@@ -183,13 +189,11 @@ func (r *repl) run(ctx context.Context) error {
 
 // leaves reports whether the user really wants to go: what still runs in this process
 // ends with it, and a server that was started here is missed much later. Ctrl+C and
-// ctrl+d in that question mean what they mean in front of it.
+// ctrl+d in that question mean what they mean in front of it. A team and wake_me are kept,
+// and go on when the session is opened again.
 func (r *repl) leaves(ctx context.Context) bool {
-	tasks, commands := r.app.besideTurn() // a team is kept and goes on when its session is opened again
+	tasks, commands := r.app.besideTurn()
 	stays := append(commands, tasks...)
-	if waits := r.app.later.describe(); waits != "" {
-		stays = append(stays, "kode "+waits)
-	}
 	if len(stays) == 0 || !r.tty.IsTerminal() {
 		return true
 	}

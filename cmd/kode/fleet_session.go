@@ -260,9 +260,10 @@ func (b *bgSession) over(ctx context.Context, err error) {
 
 // goesOn reports whether the process of the session ends and the session does not:
 // whatever turn it is in goes on in the next one. Only the user stops a turn.
-func (b *bgSession) goesOn() bool {
-	why := context.Cause(b.life)
-	return why != nil && !errors.Is(why, errStopped)
+func (b *bgSession) goesOn() bool { return b.life.Err() != nil && !b.userStopped() }
+
+func (b *bgSession) userStopped() bool {
+	return b != nil && errors.Is(context.Cause(b.life), errStopped)
 }
 
 // drawnBy is called once r can draw: a terminal may attach from then on.
@@ -845,7 +846,9 @@ func (b *bgSession) follow(ctx context.Context) {
 		case beside && over:
 			b.stopBeside(ctx, append(tasks, commands...))
 		case beside, atWork:
-			b.teamsChanged("")
+			if !b.repl.turning.Load() { // a turn that only begins says so in a moment
+				b.teamsChanged("")
+			}
 			if slot && len(tasks) == 0 {
 				b.giveSlot()
 			}
@@ -897,6 +900,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	}
 	if why := b.repl.app.teamwork().blockedBy(); why != "" {
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line("teamwork: "+why)
+	} else if waits := b.repl.app.later.describe(); waits != "" {
+		r.State, r.Summary = fleet.Working, b.line(waits)
 	} else if team := b.repl.app.teamDoes(); team != "" {
 		r.State, r.Summary = fleet.Working, b.line(team)
 	} else if tasks, commands := b.repl.app.atWork(); len(tasks)+len(commands) > 0 {
@@ -908,7 +913,7 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 // teamsChanged publishes how the work beside the conversation stands. summary is
 // how it ended, "" while it goes on.
 func (b *bgSession) teamsChanged(summary string) {
-	if b == nil {
+	if b == nil || b.life.Err() != nil { // what waits while the process ends goes on in the next one
 		return
 	}
 	b.telling.Lock()
@@ -1249,15 +1254,18 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 }
 
 // staysHere lists what runs in this process and could not go on in another one. When the session is
-// moving its goal and its teams go along, see arrival.
+// moving its goal and its teams go along, see arrival, and what the model waits for does, see keep.
 func (a *app) staysHere(moving bool) []string {
 	tasks, commands := a.besideTurn()
 	out := append(commands, tasks...)
-	loop := a.loopStatus.Load()
+	loop, wake := a.loopStatus.Load(), a.looksAgain.Load()
+	if moving {
+		wake = nil
+	}
 	if goal := a.goalState.Load(); moving && goal != nil && goal.Ended.IsZero() {
 		loop = nil
 	}
-	for _, status := range []*string{loop, a.goesOn.Load(), a.looksAgain.Load()} {
+	for _, status := range []*string{loop, a.goesOn.Load(), wake} {
 		if status != nil {
 			out = append(out, *status)
 		}

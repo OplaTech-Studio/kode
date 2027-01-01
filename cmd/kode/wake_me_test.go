@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 )
 
 // wakeRig is a session whose clock a test sets on.
@@ -13,6 +16,9 @@ func wakeRig(t *testing.T) (a *app, call func(args string) (said string, refused
 	t.Helper()
 	var jump atomic.Int64
 	a = newMemoryTestApp(t, "")
+	if err := os.MkdirAll(a.Workspace.ProjectStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	a.sessionID = func() string { return "one" }
 	a.pace = &pace{now: func() time.Time { return time.Now().Add(time.Duration(jump.Load())) }}
 	a.later = newLaterWake(a, a.pace)
@@ -129,4 +135,107 @@ func TestALineOfACommandWakesTheSession(t *testing.T) {
 	send("\x03")
 	waitForPlain(t, out, "no longer looks by itself: the deployment")
 	end()
+}
+
+// What waits goes on in the process that opens the conversation next, once, and nowhere else.
+func TestAWakeOutlivesItsProcess(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		wake savedWake
+		away time.Duration // until the next process
+		says string        // "" while it still waits
+	}{
+		"its time has passed": {savedWake{Why: "the build"}, time.Hour, "The time that you set with wake_me has come. Since then the process of kode was started again"},
+		"its time is to come": {savedWake{Why: "the build"}, 0, ""},
+		"a line that nobody prints any more": {savedWake{Why: "the server", ID: "bg_1", Pattern: "ready|error"}, 0,
+			"bg_1, which you watch with wake_me (ready|error), has ended with the one before. You wait for: the server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, _, pass := wakeRig(t)
+			next := func(session string) {
+				a.sessionID = func() string { return session }
+				a.later.leave() // as the process ends, or is killed
+				a.later = newLaterWake(a, a.pace)
+				a.later.takeUp(t.Context(), session)
+			}
+			a.later.begin(t.Context(), &setWake{why: c.wake.Why, session: "one", id: c.wake.ID, pattern: c.wake.Pattern, due: a.pace.now().Add(10 * time.Minute)}, nil)
+			pass(c.away)
+			if next("another"); a.later.describe() != "" {
+				t.Error("another conversation waits for it")
+			}
+			next("one")
+			a.later.takeUp(t.Context(), "one") // before each line
+			if !strings.Contains(a.later.describe(), c.wake.Why) || !a.agentsAtWork() {
+				t.Fatalf("it waits for %q", a.later.describe())
+			}
+			if c.says == "" {
+				if _, ok := takeWithin(t, a.later, 100*time.Millisecond); ok {
+					t.Error("it does not wait for its time")
+				}
+				pass(time.Hour)
+				c.says = "You wait for: the build"
+			}
+			if line, ok := takeWithin(t, a.later, 10*time.Second); !ok || !strings.Contains(line.text, c.says) {
+				t.Errorf("%+v, %v", line, ok)
+			}
+			if next("one"); a.later.describe() != "" {
+				t.Error("it wakes twice")
+			}
+		})
+	}
+}
+
+// Who opens the session again finds kode waiting, unless another terminal has it open: then
+// that one wakes. What the user ends is over.
+func TestASessionThatIsOpenedAgainWaitsOn(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", func(_, last string) (calls, text string) {
+		if strings.HasSuffix(last, "wait long") {
+			return toolCallJSON(0, wakeToolName, map[string]any{"after_seconds": 600, "reason": "the deployment"}), ""
+		}
+		return "", "I wait"
+	})
+	send, out, end := r.open("")
+	send("wait long\r")
+	waitForPlain(t, out, "I wait")
+	_, other, endOther := r.open("latest")
+	waitForPlain(t, other, "open in another terminal")
+	endOther()
+	if strings.Contains(plainOutput(other.String()), "looks again at") {
+		t.Error("two terminals wait for the same")
+	}
+	end()
+	waitForPlain(t, out, "kode was to look at something again")
+
+	send, out, end = r.open("latest")
+	waitForPlain(t, out, "looks again at ")
+	send("/loop stop\r")
+	waitForPlain(t, out, "no longer looks again at ")
+	end()
+	_, out, end = r.open("latest")
+	waitForPlain(t, out, "resumed session")
+	end()
+	if strings.Contains(plainOutput(out.String()), "looks again at") {
+		t.Error("it waits although the user has ended that")
+	}
+}
+
+// /bg takes along what kode waits for, without a question, and it waits there.
+func TestBgTakesAWaitAlong(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open()
+	s.send("WAKE me\r")
+	waitForPlain(t, s.out, "looks again at ")
+	waitForOutput(t, s.out, "Did: WAKE me")
+	s.send("/bg\r")
+	s.ends()
+	if strings.Contains(s.out.String(), "and move the session?") {
+		t.Error("it asks whether to stop the wait")
+	}
+	r.wait(s.onlyRow().ID, "waiting", func(row fleet.Session) bool {
+		return strings.HasPrefix(row.Summary, "looks again at ") && strings.HasSuffix(row.Summary, ": the build") && row.State == fleet.Working
+	})
 }

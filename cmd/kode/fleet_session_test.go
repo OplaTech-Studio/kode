@@ -30,8 +30,8 @@ import (
 
 // taskModel does what the first message of a turn says: "steps=3" reads a file
 // so many times, ASK asks the user, WRITE writes out.txt, DELEGATE starts a
-// sub-agent in the background; then it answers "Did: " and the message, or what
-// the tool returned.
+// sub-agent in the background, WAKE has kode wake it in an hour; then it answers
+// "Did: " and the message, or what the tool returned.
 type taskModel struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -117,6 +117,8 @@ func toolFor(ask modelAsk) (name, args string) {
 		return "ask_user", `{"questions":[{"header":"Retry","question":"Retry on 429?","options":[{"label":"Yes, retry"},{"label":"No"}]}]}`
 	case strings.Contains(ask.task, "DELEGATE"):
 		return "task", `{"description":"dig deep","prompt":"digging steps=1000","background":true}`
+	case strings.Contains(ask.task, "WAKE"):
+		return wakeToolName, `{"after_seconds":3600,"reason":"the build"}`
 	case strings.Contains(ask.task, "WRITE"):
 		return "write_file", `{"path":"out.txt","content":"written\n"}`
 	}

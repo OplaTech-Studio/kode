@@ -33,8 +33,10 @@ type pace struct {
 	inRow int
 }
 
-// userCame begins anew: somebody is there.
-func (p *pace) userCame() { *p = pace{now: p.now} }
+// userCame begins anew: somebody is there. It leaves the clock alone, which who waits looks at.
+func (p *pace) userCame() {
+	p.woken, p.last, p.saw, p.same, p.inRow = "", time.Time{}, [sha256.Size]byte{}, 0, 0
+}
 
 // woke notes that text begins a turn.
 func (p *pace) woke(text string) { p.woken, p.last, p.inRow = text, p.now(), p.inRow+1 }

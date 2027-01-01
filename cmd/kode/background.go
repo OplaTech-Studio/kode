@@ -126,8 +126,9 @@ func (a *app) deliverAgentMail(session *agent.Session) {
 }
 
 // leaveConversation stops the background tasks of a conversation that ends, also
-// when ctx is what ended it, and lets go of its team.
+// when ctx is what ended it, and lets go of its team and of what it waits for.
 func (a *app) leaveConversation(ctx context.Context) {
+	a.later.leave()
 	a.swarm().leave()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskStopTimeout)
 	defer cancel()

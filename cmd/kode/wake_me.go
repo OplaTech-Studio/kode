@@ -41,6 +41,15 @@ type setWake struct {
 	cancel       context.CancelFunc
 	over         bool
 	found        string // the line
+	before       bool   // an earlier process has set it
+}
+
+// savedWake is a wake on disk until it is over.
+type savedWake struct {
+	Why     string    `json:"why"`
+	Due     time.Time `json:"due"`
+	ID      string    `json:"id,omitempty"`
+	Pattern string    `json:"pattern,omitempty"`
 }
 
 func newLaterWake(a *app, p *pace) *laterWake {
@@ -56,19 +65,38 @@ func (l *laterWake) Take() (sentLine, bool) {
 	w := l.set
 	due := w != nil && w.over
 	l.mu.Unlock()
-	if !due || l.drop() == "" || w.session != l.app.sessionID() {
+	if !due {
 		return sentLine{}, false
 	}
-	const news = "\nThis is news from kode, not a message from the user. Look at it now. If it is not over, set wake_me again."
-	said, text := "looks again: "+w.why, "The time that you set with wake_me has come. You wait for: "+w.why+news
-	if w.found != "" {
-		said = w.id + " printed what was waited for: " + w.why
-		text = fmt.Sprintf("%s has printed what you watch for with wake_me (%s). You wait for: %s%s\n<untrusted_process_output id=%q>\n%s\n</untrusted_process_output>",
-			w.id, w.pattern, w.why, news, w.id, w.found)
+	if w.session != l.app.sessionID() {
+		l.leave() // it is for who opens that one again
+		return sentLine{}, false
 	}
+	if l.end() == nil {
+		return sentLine{}, false // the user was faster
+	}
+	said, text := w.says()
 	l.app.notice(said)
 	l.pace.woke(text)
 	return sentLine{text: ui.ContextBlock("background_task", text), fromTeam: true}, true
+}
+
+// says is what the user and the model are told when it is over.
+func (w *setWake) says() (said, text string) {
+	const news = "\nThis is news from kode, not a message from the user. Look at it now. If it is not over, set wake_me again."
+	switch {
+	case w.found != "":
+		return w.id + " printed what was waited for: " + w.why,
+			fmt.Sprintf("%s has printed what you watch for with wake_me (%s). You wait for: %s%s\n<untrusted_process_output id=%q>\n%s\n</untrusted_process_output>",
+				w.id, w.pattern, w.why, news, w.id, w.found)
+	case w.before && w.id != "":
+		return w.id + " has ended with the kode that ran it: " + w.why,
+			"The process of kode was started again, and " + w.id + ", which you watch with wake_me (" + w.pattern + "), has ended with the one before. You wait for: " + w.why +
+				news + " Start the command again if you still need it, or look another way."
+	case w.before:
+		return "looks again: " + w.why, "The time that you set with wake_me has come. Since then the process of kode was started again, and what ran in the background has ended with the one before. You wait for: " + w.why + news
+	}
+	return "looks again: " + w.why, "The time that you set with wake_me has come. You wait for: " + w.why + news
 }
 
 // begin waits for w beside the session, instead of what was set before.
@@ -78,8 +106,10 @@ func (l *laterWake) begin(ctx context.Context, w *setWake, line *regexp.Regexp) 
 	l.mu.Lock()
 	l.set = w
 	l.mu.Unlock()
-	status := "looks again at " + w.due.Format("15:04")
+	l.app.keep(keptWake, w.session, savedWake{Why: w.why, Due: w.due, ID: w.id, Pattern: w.pattern})
+	status := "looks again at " + w.due.Local().Format("15:04")
 	l.app.looksAgain.Store(&status)
+	l.app.background.teamsChanged("")
 	found := make(chan string, 1)
 	if line != nil {
 		go func() {
@@ -94,6 +124,32 @@ func (l *laterWake) begin(ctx context.Context, w *setWake, line *regexp.Regexp) 
 	return before
 }
 
+// takeUp goes on with the wake that a process before has left of the conversation that is open
+// now. Whoever calls it has made sure that no other process has that one.
+func (l *laterWake) takeUp(ctx context.Context, sessionID string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	now := l.set
+	l.mu.Unlock()
+	if now != nil {
+		if now.session == sessionID {
+			return
+		}
+		l.leave() // that conversation is left
+	}
+	var s savedWake
+	if !l.app.kept(keptWake, sessionID, &s) || s.Why == "" {
+		return
+	}
+	w := &setWake{why: s.Why, session: sessionID, id: s.ID, pattern: s.Pattern, due: s.Due, before: true}
+	if w.id != "" { // nobody prints that line any more
+		w.due = l.pace.now()
+	}
+	l.begin(ctx, w, nil)
+}
+
 // wait ends when w is due, or its line has come. The timer of a deadline stands still while
 // the computer sleeps, so the clock is looked at.
 func (l *laterWake) wait(ctx context.Context, w *setWake, found <-chan string) {
@@ -101,13 +157,13 @@ func (l *laterWake) wait(ctx context.Context, w *setWake, found <-chan string) {
 	defer tick.Stop()
 	line := ""
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case line = <-found:
-		case <-tick.C:
-		}
 		if now := l.pace.now().Round(0); now.Before(w.due) && (line == "" || now.Before(w.soonest)) {
+			select {
+			case <-ctx.Done():
+				return
+			case line = <-found:
+			case <-tick.C:
+			}
 			continue
 		}
 		l.mu.Lock()
@@ -121,21 +177,47 @@ func (l *laterWake) wait(ctx context.Context, w *setWake, found <-chan string) {
 	}
 }
 
-// drop ends the wait and says what was waited for, or "" when nothing was.
+// drop ends the wait for good and says what was waited for, or "" when nothing was.
 func (l *laterWake) drop() string {
 	if l == nil {
 		return ""
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w := l.set
+	w := l.end()
 	if w == nil {
 		return ""
 	}
-	w.cancel()
-	l.set = nil
-	l.app.looksAgain.Store(nil)
+	l.app.background.teamsChanged("")
 	return w.why
+}
+
+// end forgets the wake on the disk first, or takeUp would find it. It returns nil without one.
+func (l *laterWake) end() *setWake {
+	l.mu.Lock()
+	w := l.set
+	l.mu.Unlock()
+	if w != nil {
+		l.app.forgetKept(keptWake, w.session)
+	}
+	return l.stop()
+}
+
+// leave ends the wait in this process alone. It goes on when its conversation is opened again.
+func (l *laterWake) leave() {
+	if l != nil && l.stop() != nil {
+		l.app.background.teamsChanged("")
+	}
+}
+
+func (l *laterWake) stop() *setWake {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.set
+	if w != nil {
+		w.cancel()
+		l.set = nil
+		l.app.looksAgain.Store(nil)
+	}
+	return w
 }
 
 // ended forgets a line of a command that has ended, which the model hears of anyway.
@@ -161,7 +243,7 @@ func (l *laterWake) describe() string {
 	if l.set == nil {
 		return ""
 	}
-	return "looks again at " + l.set.due.Format("15:04") + ": " + oneLine(l.set.why)
+	return "looks again at " + l.set.due.Local().Format("15:04") + ": " + oneLine(l.set.why)
 }
 
 // wakeTool is wake_me.

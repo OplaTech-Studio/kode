@@ -564,7 +564,7 @@ func (g *goalLoop) end(how string) string {
 	turns, later, dropped := g.turns, "", g.app.goalDropped.Swap(false)
 	if g.app.hasGoal(g.sessionID) {
 		if dropped || strings.HasPrefix(how, "reached") {
-			g.forget()
+			g.app.forgetKept(keptGoal, g.sessionID)
 		} else {
 			g.save(how)
 			if later = " · /goal resume goes on with it"; g.spentAll() != "" {
