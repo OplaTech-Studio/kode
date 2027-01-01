@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +26,13 @@ type KnownModel struct {
 
 // PeakPricing has the rates of the hours in which a provider charges more.
 type PeakPricing struct {
-	Hours [][2]int // of UTC, each from the first up to the second, Monday to Friday
-	ModelPricing
+	Hours        [][2]int `yaml:"utc_hours"` // each from the first up to the second, Monday to Friday
+	ModelPricing `yaml:",inline"`
+}
+
+func (p *PeakPricing) sane() bool {
+	return len(p.Hours) > 0 && p.InputPer1M > 0 && p.OutputPer1M > 0 && p.Peak == nil && p.LongPrompt == nil &&
+		!slices.ContainsFunc(p.Hours, func(h [2]int) bool { return h[0] < 0 || h[0] >= h[1] || h[1] > 24 })
 }
 
 func (p *PeakPricing) covers(at time.Time) bool {
@@ -65,6 +71,13 @@ func DeepSeekModel(name string) (m KnownModel, ok bool) {
 		return KnownModel{}, false
 	}
 	return m, true
+}
+
+// isDeepSeeks reports whether p is what kode knows of model, and so need not be written down: kode
+// keeps it up to date.
+func (p ModelPricing) isDeepSeeks(model string) bool {
+	known, ok := DeepSeekModel(model)
+	return ok && reflect.DeepEqual(known.Pricing, p)
 }
 
 // fillKnownModel adds what kode knows of the model of spec to what the config

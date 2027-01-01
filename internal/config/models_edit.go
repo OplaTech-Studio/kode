@@ -55,6 +55,50 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 	})
 }
 
+// CompleteModel adds to what the config.yaml at path says of the model of spec what spec knows and
+// the file does not: its prices, its reasoning levels, and that it reads images. What the user has
+// written there stays, also where it says no. It returns the model as the file has it then, or spec
+// where the file does not have it.
+func CompleteModel(path string, spec ModelSpec) (ModelSpec, error) {
+	done, complete := spec, errors.New("there is nothing to add")
+	_, err := editConfigFile(path, "completing "+spec.Model, func(models *yaml.Node, old Config) error {
+		var nodes []*yaml.Node
+		for key, its := range map[string]ModelSpec{"main": old.Models.Main, "strong": old.Models.Strong} {
+			if its.Same(spec) && hasKey(models, key) {
+				nodes = append(nodes, mappingValue(models, key, yaml.MappingNode))
+			}
+		}
+		if hasKey(models, "choices") {
+			seq := mappingValue(models, "choices", yaml.SequenceNode)
+			if i := choiceIndex(seq, spec); i >= 0 {
+				nodes = append(nodes, seq.Content[i])
+			}
+		}
+		added, known := false, newModelNode(spec)
+		for _, n := range nodes {
+			for _, key := range []string{"pricing", "efforts", "vision"} {
+				if hasKey(known, key) && !hasKey(n, key) {
+					value := *mappingValue(known, key, yaml.ScalarNode)
+					*mappingValue(n, key, value.Kind) = value
+					added = true
+				}
+			}
+			done = ModelSpec{}
+			if err := n.Decode(&done); err != nil {
+				return err
+			}
+		}
+		if !added {
+			return complete
+		}
+		return nil
+	})
+	if errors.Is(err, complete) {
+		err = nil
+	}
+	return done, err
+}
+
 // RemoveModelChoice drops spec from models.choices, and from the fallbacks of
 // models.main, in the config.yaml at path; a model that is not listed is an error. A
 // namesake does not become a fallback in its place: nobody has chosen its provider.
@@ -258,7 +302,7 @@ func setModelFields(n *yaml.Node, spec ModelSpec) {
 	setScalar(n, "provider", "!!str", provider)
 	setScalar(n, "model", "!!str", spec.Model)
 	setScalar(n, "context_window", "!!int", strconv.Itoa(spec.ContextWindow))
-	if p := spec.Pricing; p != (ModelPricing{}) && p.Peak == nil { // or else kode knows it, and keeps it up to date
+	if p := spec.Pricing; p != (ModelPricing{}) && !p.isDeepSeeks(spec.Model) {
 		*mappingValue(n, "pricing", yaml.MappingNode) = *pricingNode(p)
 	} else {
 		removeKey(n, "pricing")
@@ -303,6 +347,17 @@ func pricingNode(p ModelPricing) *yaml.Node {
 		rates := pricingNode(long.ModelPricing)
 		setScalar(rates, "above_tokens", "!!int", strconv.Itoa(long.AboveTokens))
 		*mappingValue(n, "long_prompt", yaml.MappingNode) = *rates
+	}
+	if p.Peak != nil {
+		rates := pricingNode(p.Peak.ModelPricing)
+		hours := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+		for _, h := range p.Peak.Hours {
+			hours.Content = append(hours.Content, &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(h[0])}, {Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(h[1])},
+			}})
+		}
+		*mappingValue(rates, "utc_hours", yaml.SequenceNode) = *hours
+		*mappingValue(n, "peak", yaml.MappingNode) = *rates
 	}
 	return n
 }

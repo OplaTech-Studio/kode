@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -193,6 +194,23 @@ type ModelInfo struct {
 	VisionKnown bool
 	// Efforts are the reasoning levels the provider says the model accepts.
 	Efforts []string
+	// MaxContext is what a server at home could give the model, where it does not say how much it
+	// gives: then ContextWindow is 0.
+	MaxContext int
+	// MaxOutput is the longest answer in tokens, 0 when unknown.
+	MaxOutput int
+	// Ends is the day on which the provider takes it away, such as 2027-01-28.
+	Ends string
+	// Tags are what only this provider says of it, each a few words to show as they are.
+	Tags []string
+	// Unfit is in a few words why kode cannot work with it, such as "no tools", and "" for one that it
+	// can. Who offers models leaves it out.
+	Unfit string
+}
+
+// Fit returns the models that kode can work with.
+func Fit(models []ModelInfo) []ModelInfo {
+	return slices.DeleteFunc(slices.Clone(models), func(m ModelInfo) bool { return m.Unfit != "" })
 }
 
 // ModelLister is a Client that can list the models its provider serves.

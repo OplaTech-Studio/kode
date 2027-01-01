@@ -143,7 +143,7 @@ func bearer(key config.Secret) http.Header {
 // own, in the order to show it in.
 func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	if c.subscriptionToken == nil {
-		return c.Client.ListModels(ctx)
+		return c.ListModelsFor(ctx, "responses")
 	}
 	e, err := c.withToken(ctx, "")
 	if err != nil {

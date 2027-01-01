@@ -3,9 +3,11 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
@@ -328,5 +330,89 @@ func TestSavingOneModelLeavesItsAliasAlone(t *testing.T) {
 				t.Errorf("%v, saved as\n%s", err, raw)
 			}
 		})
+	}
+}
+
+// A price with several steps and one by the hour come back as they were written. What kode knows of
+// DeepSeek's own models is not written down, as kode keeps that up to date.
+func TestAPriceWithStepsAndHoursIsKept(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("models:\n  main: {model: m, context_window: 1000}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rates := func(times float64) config.ModelPricing {
+		return config.ModelPricing{InputPer1M: times, CachedPer1M: times / 10, OutputPer1M: 2 * times}
+	}
+	steps, hours := rates(1), rates(1)
+	steps.LongPrompt = &config.LongPromptPricing{AboveTokens: 32000, ModelPricing: rates(2)}
+	steps.LongPrompt.LongPrompt = &config.LongPromptPricing{AboveTokens: 128000, ModelPricing: rates(4)}
+	hours.Peak = &config.PeakPricing{Hours: [][2]int{{1, 4}, {6, 10}}, ModelPricing: rates(2)}
+	known, _ := config.DeepSeekModel("deepseek-flash")
+	for name, p := range map[string]config.ModelPricing{"steps": steps, "hours": hours, "deepseek-flash": known.Pricing} {
+		if saved, err := config.SaveModelChoice(path, config.ModelSpec{Model: name, ContextWindow: 1000, Pricing: p}); err != nil || !saved {
+			t.Fatal(saved, err)
+		}
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]config.ModelPricing{}
+	for _, c := range cfg.Models.Choices {
+		got[c.Model] = c.Pricing
+	}
+	if !reflect.DeepEqual(got, map[string]config.ModelPricing{"steps": steps, "hours": hours, "deepseek-flash": {}}) {
+		raw, _ := os.ReadFile(path)
+		t.Errorf("it reads %+v from\n%s", got, raw)
+	}
+	for tokens, in := range map[int]float64{1000: 1, 32001: 2, 128001: 4} {
+		if p := got["steps"].For(tokens, time.Time{}); p.InputPer1M != in {
+			t.Errorf("%d tokens cost %v, want %v", tokens, p.InputPer1M, in)
+		}
+	}
+	// Monday, January 4th: the third hour is one of work.
+	if p := got["hours"].For(1, time.Date(2027, 1, 4, 3, 0, 0, 0, time.UTC)); p.InputPer1M != 2 {
+		t.Errorf("in the hours of work it costs %v", p.InputPer1M)
+	}
+}
+
+// A model that was added before its provider told of it learns what the config does not say. What
+// the user has written stays.
+func TestAModelIsCompletedWhereTheUserSaysNothing(t *testing.T) {
+	t.Parallel()
+	const before = `models:
+  main: {model: main-one, context_window: 1000, pricing: {input_per_1m: 9.0, output_per_1m: 9.0}} # mine
+  choices:
+    - model: bare # old
+      context_window: 2000
+      reasoning_effort: high
+    - model: blind
+      context_window: 2000
+      vision: false
+      efforts: [low]
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	known := func(name string) config.ModelSpec {
+		return config.ModelSpec{Model: name, ContextWindow: 64000, Vision: true, Efforts: []string{"low", "high"}, Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 2}}
+	}
+	for name, want := range map[string]config.ModelSpec{
+		"bare":     {Model: "bare", ContextWindow: 2000, ReasoningEffort: "high", Vision: true, Efforts: []string{"low", "high"}, Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 2}},
+		"blind":    {Model: "blind", ContextWindow: 2000, Efforts: []string{"low"}, Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 2}},
+		"main-one": {Model: "main-one", ContextWindow: 1000, Vision: true, Efforts: []string{"low", "high"}, Pricing: config.ModelPricing{InputPer1M: 9, OutputPer1M: 9}},
+		"unknown":  known("unknown"),
+	} {
+		for range 2 { // the second time there is nothing to add
+			if got, err := config.CompleteModel(path, known(name)); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s is %+v, %v, want %+v", name, got, err, want)
+			}
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "# mine") || !strings.Contains(string(raw), "# old") || !strings.Contains(string(raw), "vision: false") || strings.Contains(string(raw), "unknown") {
+		t.Errorf("the config is %v\n%s", err, raw)
 	}
 }

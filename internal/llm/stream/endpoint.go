@@ -70,6 +70,8 @@ const (
 	minRedactedKey = 8
 
 	getTimeout = 5 * time.Second
+	// listTimeout is for a list of models, which can have 2 MB. Nobody waits for it but who looks at it.
+	listTimeout = 20 * time.Second
 	// OpenRouter's full list, descriptions included, is a few MiB.
 	maxGetBytes = 16 << 20
 )
@@ -411,7 +413,7 @@ func (e GetStatusError) Error() string {
 
 // ListModels returns the body of the provider's model list.
 func (e *Endpoint) ListModels(ctx context.Context, address string, header http.Header) ([]byte, error) {
-	return e.Get(ctx, "/models", address, header)
+	return e.ask(ctx, listTimeout, http.MethodGet, "/models", address, header, "")
 }
 
 // Get returns what the provider tells at address, which errors call path. The
@@ -419,26 +421,36 @@ func (e *Endpoint) ListModels(ctx context.Context, address string, header http.H
 // (https, or http to this machine). Redirects are never followed and the body
 // is bounded.
 func (e *Endpoint) Get(ctx context.Context, path, address string, header http.Header) ([]byte, error) {
+	return e.ask(ctx, getTimeout, http.MethodGet, path, address, header, "")
+}
+
+// Post is Get for an address that takes its question as JSON.
+func (e *Endpoint) Post(ctx context.Context, path, address string, header http.Header, question string) ([]byte, error) {
+	return e.ask(ctx, getTimeout, http.MethodPost, path, address, header, question)
+}
+
+func (e *Endpoint) ask(ctx context.Context, wait time.Duration, method, path, address string, header http.Header, body string) ([]byte, error) {
 	if err := config.CheckBaseURL(address); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, getTimeout)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	what := method + " " + path
+	req, err := http.NewRequestWithContext(ctx, method, address, strings.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build GET %s: %w", path, err)
+		return nil, fmt.Errorf("build %s: %w", what, err)
 	}
 	maps.Copy(req.Header, header)
 	req.Header.Set("Accept", "application/json")
 	resp, err := e.HTTPClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("GET %s timed out", path)
+			return nil, fmt.Errorf("%s timed out", what)
 		}
 		if at, ok := errors.AsType[*url.Error](err); ok {
 			err = at.Err // without the method and the address again
 		}
-		return nil, fmt.Errorf("GET %s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if !isSuccess(resp) {
@@ -447,10 +459,10 @@ func (e *Endpoint) Get(ctx context.Context, path, address string, header http.He
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxGetBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read GET %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", what, err)
 	}
 	if len(data) > maxGetBytes {
-		return nil, fmt.Errorf("GET %s answered more than %d MiB", path, maxGetBytes>>20)
+		return nil, fmt.Errorf("%s answered more than %d MiB", what, maxGetBytes>>20)
 	}
 	return data, nil
 }

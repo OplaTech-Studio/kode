@@ -1,0 +1,4 @@
+{"data": [
+  {"id": "deepseek-ai/DeepSeek-V3.1", "object": "model", "created": 0, "owned_by": "deepinfra", "root": "deepseek-ai/DeepSeek-V3.1", "parent": null, "metadata": {"description": "DeepSeek-V3.1 is post-trained on the top of DeepSeek-V3.1-Ba", "context_length": 163840, "max_tokens": 163840, "pricing": {"input_tokens": 0.25, "output_tokens": 0.95, "cache_read_tokens": 0.13}, "discount": null, "tags": ["chat", "prompt_cache", "reasoning_effort", "reasoning"], "default_width": null, "default_height": null, "default_iterations": null}},
+  {"id": "Qwen/Qwen3-TTS", "object": "model", "created": 0, "owned_by": "deepinfra", "root": "Qwen/Qwen3-TTS", "parent": null, "metadata": {"description": "Qwen3-TTS is an advanced text-to-speech model by Alibaba's Q", "context_length": null, "max_tokens": null, "pricing": {"input_characters": 20.0}, "discount": null, "tags": ["tts"], "default_width": null, "default_height": null, "default_iterations": null}}
+]}
