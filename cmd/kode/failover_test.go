@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
@@ -93,6 +95,20 @@ func TestABackupAnswersWhereTheKeyIsRefused(t *testing.T) {
 	end()
 	if got := out.String(); !strings.Contains(got, "test-main is unavailable (API 401: Invalid API key); backup takes over") || strings.Contains(got, "spare takes over") {
 		t.Errorf("the user reads\n%s", got)
+	}
+}
+
+// The main model need not be one of the choices, also when it has a backup.
+func TestAnotherModelCanBeNamedBesideABackup(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", "    fallbacks: [backup]\n  choices:\n    - {model: backup, context_window: 50000}\n")
+	a, err := newApp(cliOptions{CWD: repo, HomeDir: home, ModelOverride: "backup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if models := a.LLMRouter.ModelsSnapshot(); models.Main.Model != "backup" || !models.Offers(config.ModelSpec{Model: "test-main"}) {
+		t.Errorf("the models are %+v", models)
 	}
 }
 

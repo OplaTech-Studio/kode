@@ -35,6 +35,7 @@ func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
 		was := cfg.Models.Main
 		cfg.Models.Override("main", &cfg.Models.Main, opts.ModelOverride)
 		if !was.Same(cfg.Models.Main) && !cfg.Models.Offers(was) { // so that /model has a way back
+			was.Fallbacks = nil // they stay with the main model, and no other may have any
 			cfg.Models.Choices = append(slices.Clone(cfg.Models.Choices), was)
 		}
 		if err := cfg.Validate(); err != nil {
