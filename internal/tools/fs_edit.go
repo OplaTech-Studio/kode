@@ -449,6 +449,10 @@ func (s *sharedFSState) commitLockedWrite(
 		}
 	}
 
+	if news := s.labEdited(relPath, trackerKey, res.oldContent, res.contentB); news != "" {
+		parts = append(parts, news)
+	}
+
 	// The status line already shows the path (from Risk), so the summary
 	// carries only what happened beyond the write.
 	summary := strings.Join(notes, "; ")

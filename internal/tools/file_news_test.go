@@ -3,8 +3,10 @@ package tools_test
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +26,10 @@ type newsRig struct {
 	reg    *tools.Registry
 	moment time.Time
 	// run stands for what a command does.
-	run func(command string)
+	run    func(command string)
+	prints string // by every command
+	// onPath are the programs that are installed.
+	onPath []string
 }
 
 func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
@@ -38,7 +43,13 @@ func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
 			if r.run != nil {
 				r.run(strings.Join(append([]string{spec.Path}, spec.Args...), " "))
 			}
-			return procgroup.Result{}, nil
+			return procgroup.Result{Stdout: []byte(r.prints)}, nil
+		}
+		opts.LookPath = func(program string) (string, error) {
+			if !slices.Contains(r.onPath, program) {
+				return "", fs.ErrNotExist
+			}
+			return "/usr/bin/" + program, nil
 		}
 	})
 	return r
@@ -56,11 +67,13 @@ func (r *newsRig) save(name, content string) {
 	}
 }
 
-func (r *newsRig) call(ctx context.Context, tool string, args map[string]any) {
+func (r *newsRig) call(ctx context.Context, tool string, args map[string]any) string {
 	r.t.Helper()
-	if out, err := r.reg.Execute(ctx, tool, mustJSON(r.t, args)); err != nil || out.IsError {
+	out, err := r.reg.Execute(ctx, tool, mustJSON(r.t, args))
+	if err != nil || out.IsError {
 		r.t.Fatalf("%s %v: %v %s", tool, args, err, out.Content)
 	}
+	return out.Content
 }
 
 func (r *newsRig) read(name string) {

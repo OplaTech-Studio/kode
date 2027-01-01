@@ -228,6 +228,65 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 	}
 }
 
+// Of a lab that nobody has run the model hears that before its answer goes out, with what
+// else there is to say, and decides itself.
+func TestALabThatHasNotRunIsNamedBeforeItIsHandedOver(t *testing.T) {
+	t.Parallel()
+	const unrun = "lab.ipynb shows no run."
+	write := toolResp(llm.ToolCall{ID: "w", Name: "write_file", Arguments: "{}"})
+	opened := toolResp(llm.ToolCall{ID: "b", Name: "bash", Arguments: `{"command":"euporie-notebook testdata/lab.ipynb"}`})
+	ready := textResp("The lab is `testdata/lab.ipynb`.")
+	for name, tc := range map[string]struct {
+		steps  []scriptedStep
+		unrun  string
+		told   []string // in this order, none for an answer that goes out as it is
+		absent string
+	}{
+		"opened, but not run":     {[]scriptedStep{write, opened, ready}, unrun, []string{"hands over a notebook of yours] " + unrun, "is yours to decide"}, "Repair"},
+		"neither opened nor run":  {[]scriptedStep{write, ready}, unrun, []string{"you have not opened as the user will]", unrun + " Repair what goes wrong."}, "yours to decide"},
+		"opened and run":          {[]scriptedStep{write, opened, ready}, "", nil, ""},
+		"an answer to a question": {[]scriptedStep{ready}, unrun, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ok := func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "ok"}, nil
+			}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"write_file": simpleTool("write_file", agent.ToolRiskReadOnly, ok), "bash": simpleTool("bash", agent.ToolRiskReadOnly, ok)}}
+			client := &scriptedLoopClient{steps: append(slices.Clone(tc.steps), textResp("It has not been run."))}
+			_, loop := newTestLoop(t, client, exec, agent.LoopOptions{UnrunNotebook: func(_ context.Context, answer string) string {
+				if !strings.Contains(answer, "lab.ipynb") {
+					return ""
+				}
+				return tc.unrun
+			}})
+			out, err := loop.RunTurn(t.Context(), "make a lab", agent.TurnHooks{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.told == nil {
+				if len(client.reqs) != len(tc.steps) {
+					t.Errorf("%d requests, want %d", len(client.reqs), len(tc.steps))
+				}
+				return
+			}
+			sent := client.reqs[len(tc.steps)].Messages
+			last := sent[len(sent)-1].Content
+			at := 0
+			for _, want := range tc.told {
+				i := strings.Index(last[at:], want)
+				if i < 0 {
+					t.Fatalf("the model was told %q, without %q at its place", last, want)
+				}
+				at += i
+			}
+			if strings.Contains(last, tc.absent) || out.FinalMessage.Content != "The lab is `testdata/lab.ipynb`.\n\nIt has not been run." {
+				t.Errorf("told %q, the answer is %q", last, out.FinalMessage.Content)
+			}
+		})
+	}
+}
+
 // objects blocks the first stop and keeps the answers it was asked about.
 type objects struct {
 	agent.LifecycleHooks

@@ -506,10 +506,28 @@ var placeInFile = regexp.MustCompile(`(?:#L|:)\d[\dL:-]*$`)
 
 // namedFiles are the files of the workspace that text names, by their names there.
 func (s *sharedFSState) namedFiles(text string) (names []string) {
-	words := strings.Fields(text)
+	spelledNames(text, func(word string) bool { return strings.ContainsAny(word, "./") }, func(spelled string) bool {
+		name, ok := s.fileName(spelled)
+		if !ok {
+			return false
+		}
+		info, err := s.lstat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		names = append(names, name)
+		return true
+	})
+	return names
+}
+
+// spelledNames calls is with what may be the name of a file in text, for each word that
+// looks like the end of one, until is takes it.
+func spelledNames(text string, endsName func(word string) bool, is func(spelled string) bool) {
+	words := strings.Fields(strings.ReplaceAll(text, "](", " ")) // the two parts of a link
 	tried := 0
 	for i, word := range words {
-		if !strings.ContainsAny(word, "./") {
+		if !endsName(word) {
 			continue
 		}
 		if tried++; tried > maxNamedWords {
@@ -518,15 +536,9 @@ func (s *sharedFSState) namedFiles(text string) (names []string) {
 		for from := i; from >= max(0, i-maxNameBlanks); from-- { // a name may have blanks
 			spelled := strings.TrimLeft(strings.Join(words[from:i+1], " "), "([{<@\"'`*")
 			spelled = strings.TrimRight(spelled, ")]}>\"'`*,;:!?.")
-			name, ok := s.fileName(placeInFile.ReplaceAllString(spelled, ""))
-			if !ok {
-				continue
-			}
-			if info, err := s.lstat(name); err == nil && info.Mode().IsRegular() {
-				names = append(names, name)
+			if is(placeInFile.ReplaceAllString(spelled, "")) {
 				break
 			}
 		}
 	}
-	return names
 }

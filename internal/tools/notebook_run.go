@@ -1,0 +1,313 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// A notebook that kode hands over as a lab is worth nothing when its first cell fails. Only
+// the file tells whether that was seen: a program that runs the cells numbers them and
+// leaves what they print there. So nothing is guessed from commands.
+
+// lab is a notebook that the agent or a command of its own has written.
+type lab struct {
+	// wrote is the state in which a tool of kode left it: no run made the numbers in it.
+	wrote string
+	told  string // what the model has heard of its run
+	// handedOver is the code of which the model heard it once more with its last answer.
+	handedOver string
+}
+
+// notebookRun is what a notebook shows of its run.
+type notebookRun struct {
+	code   string // the sources of its code cells
+	state  string // all that a run changes, with them
+	cells  int    // that a run has to go through
+	failed string // the cell that ended with an error, and with which
+	whole  bool   // each was run once, from the first to the last, in a new kernel
+	kernel string // as the notebook names it, "" for none
+}
+
+// Tags of cells: papermill adds the one cell, and nbclient leaves the others out or goes on
+// behind their error.
+const (
+	tagInjected = "injected-parameters"
+	tagSkipped  = "skip-execution"
+	tagMayFail  = "raises-exception"
+)
+
+func readRun(path string, data []byte) (run notebookRun, ok bool) {
+	if !isNotebook(path) {
+		return run, false
+	}
+	nb, err := decodeNotebook(data)
+	var more struct {
+		Cells []struct {
+			Count    *int `json:"execution_count"`
+			Metadata struct {
+				Tags      []string       `json:"tags"`
+				Execution map[string]any `json:"execution"` // the times, as nbconvert keeps them
+			} `json:"metadata"`
+		} `json:"cells"`
+		Metadata struct {
+			Kernel struct {
+				Name string `json:"name"`
+			} `json:"kernelspec"`
+		} `json:"metadata"`
+	}
+	if err != nil || json.Unmarshal(data, &more) != nil || len(more.Cells) != len(nb.Cells) {
+		return run, false
+	}
+	run.kernel, run.whole = more.Metadata.Kernel.Name, true
+	var code, state strings.Builder
+	for i, c := range nb.Cells {
+		m := more.Cells[i]
+		if c.Type != "code" || strings.TrimSpace(string(c.Source)) == "" || slices.Contains(m.Metadata.Tags, tagSkipped) {
+			continue
+		}
+		run.cells++
+		run.whole = run.whole && m.Count != nil && *m.Count == run.cells
+		for _, o := range c.Outputs {
+			if o.ErrorName != "" && run.failed == "" && !slices.Contains(m.Metadata.Tags, tagMayFail) {
+				run.failed = fmt.Sprintf("cell %d", i+1)
+				if c.ID != "" {
+					run.failed += " (id " + string(c.ID) + ")"
+				}
+				run.failed += " ended with " + ui.ClipOneLine(o.ErrorName, 60)
+			}
+		}
+		if !slices.Contains(m.Metadata.Tags, tagInjected) {
+			code.WriteString(hashOf(string(c.Source)))
+		}
+		shown, _ := json.Marshal([]any{m.Count, m.Metadata.Execution, c.Outputs}) // it came from JSON
+		state.WriteString(hashOf(string(c.Source)) + hashOf(string(shown)))
+	}
+	run.code, run.state = hashOf(code.String()), hashOf(state.String())
+	return run, true
+}
+
+const notRun = "not run"
+
+// judge says what is missing in the run of the notebook key, or "". What was run once from
+// the first to the last counts for the same code in every file, as nbconvert and papermill
+// may leave the run in another one.
+func (t *ReadTracker) judge(key string, run notebookRun) (missing string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	l := t.labs[key]
+	switch {
+	case run.cells == 0:
+	case l != nil && l.wrote == run.state, !run.whole && run.failed == "":
+		if !t.ran[run.code] {
+			missing = notRun
+		}
+	case run.failed != "":
+		missing = run.failed
+	default:
+		t.ran[run.code] = true
+	}
+	if l != nil && missing == "" {
+		l.told = ""
+	}
+	return missing
+}
+
+// labEdited notes that a tool of kode has changed the notebook name from was to now, and
+// returns what the model has to hear of it.
+func (s *sharedFSState) labEdited(name, key, was, now string) string {
+	after, ok := readRun(name, []byte(now))
+	if !ok {
+		return ""
+	}
+	t := s.defaultTracker // a sub-agent writes for the session
+	if before, ok := readRun(name, []byte(was)); ok {
+		t.judge(key, before)
+	}
+	t.keepLab(key, after.state)
+	return s.labNews(name, key, after)
+}
+
+// keepLab notes that the notebook key is a lab. wrote is "" when a command has written it.
+func (t *ReadTracker) keepLab(key, wrote string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.labs[key] == nil {
+		t.labs[key] = &lab{}
+	}
+	if wrote != "" {
+		t.labs[key].wrote = wrote
+	}
+}
+
+// labNews tells of a lab that is not run, or that failed, once until that changes.
+func (s *sharedFSState) labNews(name, key string, run notebookRun) string {
+	missing := s.defaultTracker.judge(key, run)
+	t := s.defaultTracker
+	t.mu.Lock()
+	l := t.labs[key]
+	old := missing == "" || l == nil || l.told == missing
+	if !old {
+		l.told = missing
+	}
+	t.mu.Unlock()
+	if old {
+		return ""
+	}
+	return "[kode: " + s.aboutRun(name, run, missing) + "]"
+}
+
+// labsAfter is labNews for the notebooks that a command has written since started: those
+// that text names, which is the command and what it printed, and those that are labs already.
+func (s *sharedFSState) labsAfter(ctx context.Context, text string, started time.Time) (news string) {
+	t := s.defaultTracker
+	t.mu.RLock()
+	labs := slices.Sorted(maps.Keys(t.labs))
+	t.mu.RUnlock()
+	started = started.Add(-coarseClock)
+	seen := map[string]bool{}
+	look := func(path string, named bool) (found bool) {
+		target, data, run, found := s.runSince(ctx, path, started)
+		switch key := target.trackerKey; {
+		case run == nil || seen[key]:
+		case target.name == "": // it lies elsewhere, such as in $TMPDIR, and only its run counts
+			t.judge("", *run)
+		default:
+			seen[key] = true
+			if named && (run.whole || run.failed != "") {
+				t.madeByKode(key, data) // a run may end long after the command began
+			}
+			t.keepLab(key, "")
+			if said := s.labNews(target.name, key, *run); said != "" {
+				news += "\n\n" + said
+			}
+		}
+		return found
+	}
+	spelledNames(text, func(word string) bool { return strings.Contains(word, ".ipynb") }, func(name string) bool { return look(name, true) })
+	for _, key := range labs {
+		look(key, false)
+	}
+	return news
+}
+
+// runSince reads the notebook path, if the agent may read it. run is nil for one that was
+// last written before since, and found false where there is none.
+func (s *sharedFSState) runSince(ctx context.Context, path string, since time.Time) (target resolvedReadTarget, data []byte, run *notebookRun, found bool) {
+	if name, ok := s.fileName(path); ok { // most of a long list needs no closer look
+		if info, err := s.lstat(name); err == nil && info.ModTime().Before(since) {
+			return target, nil, nil, true
+		}
+	}
+	target, ok := s.knownTarget(ctx, path)
+	if !ok || !isNotebook(target.relInRoot) {
+		return target, nil, nil, false
+	}
+	info, err := target.root.Stat(target.relInRoot)
+	if err != nil || !info.Mode().IsRegular() {
+		return target, nil, nil, false
+	}
+	if info.ModTime().Before(since) {
+		return target, nil, nil, true
+	}
+	data, failed := readRegularFileViaRoot(target, path)
+	if failed != nil {
+		return target, nil, nil, true
+	}
+	if r, ok := readRun(path, data); ok {
+		run = &r
+	}
+	return target, data, run, true
+}
+
+// coarseClock is how much earlier than now the system may date a file that is written now.
+const coarseClock = 10 * time.Millisecond
+
+// UnrunNotebook says of a lab that answer hands over what is missing in its run, once for
+// the same code, or returns "".
+func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
+	if r == nil || r.fsState == nil {
+		return ""
+	}
+	s, t := r.fsState, r.fsState.defaultTracker
+	for _, name := range s.namedFiles(answer) {
+		key := s.trackerKeyForRel(name)
+		t.mu.RLock()
+		l := t.labs[key]
+		t.mu.RUnlock()
+		if l == nil {
+			continue
+		}
+		_, _, run, _ := s.runSince(ctx, key, time.Time{})
+		if run == nil {
+			continue
+		}
+		missing := t.judge(key, *run)
+		t.mu.Lock()
+		old := missing == "" || l.handedOver == run.code
+		if !old {
+			l.handedOver, l.told = run.code, missing
+		}
+		t.mu.Unlock()
+		if !old {
+			return s.aboutRun(name, *run, missing)
+		}
+	}
+	return ""
+}
+
+func (s *sharedFSState) aboutRun(name string, run notebookRun, missing string) string {
+	shown := ui.SingleLineTermSafe(filepath.ToSlash(name))
+	if missing != notRun {
+		return shown + ": " + missing + " in its last run."
+	}
+	return shown + " shows no run of its code cells, as they are now, from the first to the last in a new kernel. " + s.wayToRun(name, run.kernel)
+}
+
+// wayToRun names a command that runs the notebook name here, or what is missing for one.
+func (s *sharedFSState) wayToRun(name, kernel string) string {
+	programs := []string{"jupyter", "jupyter-nbconvert"}
+	command := func(jupyter string) string {
+		file, _ := syntax.Quote(filepath.ToSlash(name), syntax.LangBash) // no name of a file has a NUL
+		return "`" + jupyter + " nbconvert --to notebook --execute --inplace " + file + "`"
+	}
+	const keeps = " and keeps what they print; one that trains or downloads for long does it then, too."
+	env := s.pythonEnvOf(name)
+	if env != "" && !slices.ContainsFunc(programs, func(p string) bool { _, err := s.lstat(filepath.Join(env, "bin", p)); return err != nil }) {
+		return command(filepath.ToSlash(filepath.Join(env, "bin", "jupyter"))) + " runs them" + keeps
+	}
+	missing := slices.ContainsFunc(programs, func(p string) bool { _, err := s.lookPath(p); return err != nil })
+	switch {
+	case missing && env != "":
+		return "There is no jupyter nbconvert that could run them, neither in " + filepath.ToSlash(env) + " nor on the PATH."
+	case missing:
+		return "There is no jupyter nbconvert on the PATH that could run them."
+	case env != "" && (kernel == "" || strings.HasPrefix(kernel, "python")):
+		return command("jupyter") + " runs them" + keeps + " It is the jupyter on the PATH, which may take another Python: " + filepath.ToSlash(env) + " has no nbconvert."
+	}
+	return command("jupyter") + " runs them" + keeps
+}
+
+// pythonEnvOf is the virtual environment that lies beside the file name or above it in the
+// project, or "".
+func (s *sharedFSState) pythonEnvOf(name string) string {
+	for dir := filepath.Dir(name); ; dir = filepath.Dir(dir) {
+		for _, env := range []string{".venv", "venv"} {
+			if _, err := s.lstat(filepath.Join(dir, env, "pyvenv.cfg")); err == nil {
+				return filepath.Join(dir, env)
+			}
+		}
+		if s.isWholeDir(dir) || dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}

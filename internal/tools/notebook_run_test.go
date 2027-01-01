@@ -1,0 +1,213 @@
+package tools_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// labOf is a notebook with code cells as "count|source|output", where an output that begins
+// with ! is an error and a source that begins with # a text cell. more stands in the
+// metadata of every cell.
+func labOf(more string, cells ...string) string {
+	var out []string
+	for i, c := range cells {
+		part := strings.SplitN(c, "|", 3)
+		if text, ok := strings.CutPrefix(part[1], "#"); ok {
+			out = append(out, fmt.Sprintf(`{"cell_type":"markdown","id":"c%d","metadata":{},"source":[%q]}`, i+1, text))
+			continue
+		}
+		outputs := ""
+		if name, failed := strings.CutPrefix(part[2], "!"); failed {
+			outputs = fmt.Sprintf(`{"output_type":"error","ename":%q,"evalue":"x","traceback":[]}`, name)
+		} else if part[2] != "" {
+			outputs = fmt.Sprintf(`{"output_type":"stream","name":"stdout","text":[%q]}`, part[2])
+		}
+		out = append(out, fmt.Sprintf(`{"cell_type":"code","id":"c%d","execution_count":%s,"metadata":{%s},"source":[%q],"outputs":[%s]}`, i+1, part[0], more, part[1], outputs))
+	}
+	return `{"cells":[` + strings.Join(out, ",") + `],"metadata":{"kernelspec":{"name":"python3","display_name":"Python 3"}},"nbformat":4,"nbformat_minor":5}`
+}
+
+const shown = "lab.ipynb shows no run of its code cells, as they are now, from the first to the last in a new kernel. "
+
+func (r *newsRig) bash(command string) string {
+	r.t.Helper()
+	return r.call(r.t.Context(), "bash", map[string]any{"command": command})
+}
+
+func (r *newsRig) writeLab(cells ...string) string {
+	r.t.Helper()
+	return r.call(r.t.Context(), "write_file", map[string]any{"path": "lab.ipynb", "content": labOf("", cells...)})
+}
+
+// A model that writes a lab in ten calls hears once that nobody has run it, and again when
+// it changes one that ran.
+func TestTheModelHearsOnceThatALabHasNotRun(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.onPath = []string{"jupyter", "jupyter-nbconvert"}
+	edit := func(cell, source string) string {
+		t.Helper()
+		return r.call(t.Context(), "notebook_edit", map[string]any{"path": "lab.ipynb", "action": "replace", "cell": cell, "source": source})
+	}
+	expect := func(when, got string, told bool) {
+		t.Helper()
+		if strings.Contains(got, "[kode: "+shown) != told {
+			t.Errorf("%s: %q, want it told: %v", when, got, told)
+		}
+	}
+	first := r.writeLab("null|#intro|", "null|x = 1|", "null|print(x)|")
+	expect("written", first, true)
+	if want := "`jupyter nbconvert --to notebook --execute --inplace lab.ipynb` runs them and keeps what they print; one that trains or downloads for long does it then, too.]"; !strings.HasSuffix(first, want) {
+		t.Errorf("the way to run it is not in %q", first)
+	}
+	expect("another cell", edit("c2", "x = 2"), false)
+	expect("and another", edit("c3", "print(x + 1)"), false)
+
+	r.run = func(string) {
+		writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", labOf(`"execution":{"iopub.execute_input":"2027"}`, "null|#intro|", "1|x = 2|", "2|print(x + 1)|3"))
+	}
+	expect("run", r.bash("jupyter nbconvert --execute --inplace lab.ipynb"), false)
+	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+		t.Errorf("handed over after its run: %q", got)
+	}
+	r.run = nil
+	r.read("lab.ipynb")
+	expect("only a text changed", edit("c1", "Intro"), false)
+	expect("a cell changed after the run", edit("c2", "x = 3"), true)
+	expect("and another one", edit("c3", "print(x)"), false)
+
+	const answer = "The lab is ready: [lab.ipynb](lab.ipynb). Run it from top to bottom."
+	if got := r.reg.UnrunNotebook(t.Context(), answer); !strings.HasPrefix(got, shown) {
+		t.Errorf("handed over without a run: %q", got)
+	}
+	if got := r.reg.UnrunNotebook(t.Context(), answer); got != "" {
+		t.Errorf("handed over again as it was: %q", got)
+	}
+}
+
+// What the programs leave in the file, after kode has written it, is all that counts.
+func TestARunIsReadFromTheFile(t *testing.T) {
+	t.Parallel()
+	const failed = "lab.ipynb: cell 2 (id c2) ended with NameError in its last run."
+	lab := []string{"null|x = 1|", "null|print(x)|"}
+	for name, tc := range map[string]struct {
+		lab       []string // as kode writes it
+		file, now string   // what a command leaves, and where
+		told      string   // behind the command
+		handed    string   // with the last answer
+	}{
+		"run from the first to the last":     {lab, "lab.ipynb", labOf("", "1|x = 1|", "2|print(x)|1"), "", ""},
+		"into another file":                  {lab, "out.ipynb", labOf("", "1|x = 1|", "2|print(x)|1"), "", ""},
+		"into the temporary directory":       {lab, "$TMPDIR/out.ipynb", labOf("", "1|x = 1|", "2|print(x)|1"), "", ""},
+		"with parameters put in":             {lab, "out.ipynb", strings.Replace(labOf("", "1|x = 9|", "2|x = 1|", "3|print(x)|1"), `"metadata":{}`, `"metadata":{"tags":["injected-parameters"]}`, 1), "", ""},
+		"an empty cell is never run":         {append([]string{"null|  |"}, lab...), "lab.ipynb", labOf("", "null|  |", "1|x = 1|", "2|print(x)|1"), "", ""},
+		"cells that a run leaves out":        {[]string{"null|train()|"}, "lab.ipynb", labOf(`"tags":["skip-execution"]`, "null|train()|"), "", ""},
+		"an error":                           {lab, "lab.ipynb", labOf("", "1|x = 1|", "2|print(x)|!NameError"), "[kode: " + failed + "]", failed},
+		"an error that is meant":             {lab, "lab.ipynb", labOf(`"tags":["raises-exception"]`, "1|x = 1|", "2|print(x)|!NameError"), "", ""},
+		"only the first ones":                {lab, "lab.ipynb", labOf("", "1|x = 1|", "null|print(x)|"), "", shown},
+		"in a kernel that had run others":    {lab, "lab.ipynb", labOf("", "4|x = 1|", "5|print(x)|1"), "", shown},
+		"in another order":                   {lab, "lab.ipynb", labOf("", "2|x = 1|", "1|print(x)|1"), "", shown},
+		"another code than the one that ran": {lab, "out.ipynb", labOf("", "1|x = 1|", "2|print(2)|2"), "", shown},
+		"numbers that no run has made":       {[]string{"1|x = 1|", "2|print(x)|1"}, "lab.ipynb", strings.ReplaceAll(labOf("", "1|x = 1|", "2|print(x)|1"), "},", "},\n "), "", shown},
+		"nothing but text":                   {[]string{"null|#a|"}, "lab.ipynb", labOf("", "null|#b|"), "", ""},
+		"no notebook any more":               {lab, "lab.ipynb", "{", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			r.writeLab(tc.lab...)
+			r.run = func(string) {
+				path := r.path(tc.file)
+				if name, ok := strings.CutPrefix(tc.file, "$TMPDIR/"); ok {
+					path = filepath.Join(r.env.ws.SandboxTmpDir, name)
+				}
+				if err := os.WriteFile(path, []byte(tc.now), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			r.prints = "[NbConvertApp] Writing 812 bytes to " + tc.file + "\n"
+			out := r.bash("./run.sh")
+			if _, told, _ := strings.Cut(out, "[kode: "); told != strings.TrimPrefix(tc.told, "[kode: ") {
+				t.Errorf("behind the command: %q, want %q", out, tc.told)
+			}
+			if got := r.reg.UnrunNotebook(t.Context(), "Open `lab.ipynb` now."); (got == "") != (tc.handed == "") || !strings.HasPrefix(got, tc.handed) {
+				t.Errorf("with the last answer: %q, want %q", got, tc.handed)
+			}
+		})
+	}
+}
+
+// A run ends long after its command began, and the user may save another file meanwhile.
+func TestALongRunIsNoNewsOfSomebodyElse(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.writeLab("null|x = 1|")
+	r.save("notes.txt", "one\n")
+	r.read("notes.txt")
+	r.run = func(string) {
+		for name, now := range map[string]string{"lab.ipynb": labOf("", "1|x = 1|1"), "notes.txt": "two\n"} {
+			writeWorktreeFile(t, r.env.ws.WorktreeRoot, name, now)
+			if later := time.Now().Add(time.Minute); os.Chtimes(r.path(name), later, later) != nil {
+				t.Error("no time set")
+			}
+		}
+	}
+	r.bash("jupyter nbconvert --to notebook --execute --inplace lab.ipynb")
+	r.expect("after the run", "", "notes.txt: changed line 1")
+}
+
+func TestOnlyALabOfKodeIsSpokenOf(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.save("lab.ipynb", labOf("", "3|x = 1|", "null|y|"))
+	r.read("lab.ipynb")
+	if out, got := r.bash("grep x lab.ipynb"), r.reg.UnrunNotebook(t.Context(), "lab.ipynb is yours"); strings.Contains(out, "[kode:") || got != "" {
+		t.Errorf("of a notebook of the user the model hears %q and %q", out, got)
+	}
+	r.run = func(string) {
+		writeWorktreeFile(t, r.env.ws.WorktreeRoot, "labs/Bài 1.ipynb", labOf("", "null|x = 1|"))
+	}
+	r.prints = "wrote labs/Bài 1.ipynb\n"
+	if out := r.bash("python make_lab.py"); !strings.Contains(out, "[kode: labs/Bài 1.ipynb shows no run") {
+		t.Errorf("of one that a script has made: %q", out)
+	}
+}
+
+// Only a command that can work here is named, or what is missing for one.
+func TestTheWayToRunALab(t *testing.T) {
+	t.Parallel()
+	all := []string{"jupyter", "jupyter-nbconvert"}
+	const keeps = " and keeps what they print; one that trains or downloads for long does it then, too."
+	for name, tc := range map[string]struct {
+		path   string
+		files  []string
+		onPath []string
+		kernel string
+		want   string
+	}{
+		"in the environment of the project": {"lab.ipynb", []string{".venv/pyvenv.cfg", ".venv/bin/jupyter", ".venv/bin/jupyter-nbconvert"}, all, "python3", "`.venv/bin/jupyter nbconvert --to notebook --execute --inplace lab.ipynb` runs them" + keeps},
+		"in the one beside the lab":         {"ml/a b/lab.ipynb", []string{".venv/pyvenv.cfg", "ml/venv/pyvenv.cfg", "ml/venv/bin/jupyter", "ml/venv/bin/jupyter-nbconvert"}, nil, "python3", "`ml/venv/bin/jupyter nbconvert --to notebook --execute --inplace 'ml/a b/lab.ipynb'` runs them" + keeps},
+		"installed elsewhere":               {"lab.ipynb", []string{".venv/pyvenv.cfg"}, all, "python3", "`jupyter nbconvert --to notebook --execute --inplace lab.ipynb` runs them" + keeps + " It is the jupyter on the PATH, which may take another Python: .venv has no nbconvert."},
+		"another language":                  {"lab.ipynb", []string{".venv/pyvenv.cfg"}, all, "ir", "`jupyter nbconvert --to notebook --execute --inplace lab.ipynb` runs them" + keeps},
+		"no environment":                    {"lab.ipynb", nil, all, "", "`jupyter nbconvert --to notebook --execute --inplace lab.ipynb` runs them" + keeps},
+		"jupyter that cannot run it":        {"lab.ipynb", []string{".venv/pyvenv.cfg", ".venv/bin/jupyter"}, []string{"jupyter"}, "python3", "There is no jupyter nbconvert that could run them, neither in .venv nor on the PATH."},
+		"nothing":                           {"lab.ipynb", nil, nil, "python3", "There is no jupyter nbconvert on the PATH that could run them."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			r.onPath = tc.onPath
+			for _, file := range tc.files {
+				writeWorktreeFile(t, r.env.ws.WorktreeRoot, file, "")
+			}
+			out := r.call(t.Context(), "write_file", map[string]any{"path": tc.path, "content": strings.Replace(labOf("", "null|x = 1|"), `"name":"python3"`, `"name":"`+tc.kernel+`"`, 1)})
+			if _, got, _ := strings.Cut(out, "in a new kernel. "); got != tc.want+"]" {
+				t.Errorf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}

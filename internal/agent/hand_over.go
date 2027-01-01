@@ -177,27 +177,37 @@ func (r *turnRun) noteWork(calls []llm.ToolCall) {
 
 // tries has the model run a command first that its answer hands to the user, once in a turn.
 // A model that has tested its work another way takes it for done, and the user is the first
-// to run it: with another interpreter, from another folder.
+// to run it: with another interpreter, from another folder. Of a notebook that it made it
+// hears what is missing in the run, and whether one is worth its time the model decides.
 func (r *turnRun) tries(step int, reply llm.Message) bool {
 	if r.l.isSubagent || r.sentToTry || r.did < minWork || step >= r.l.stepLimit() || r.spend.stopNote() != "" {
 		return false
 	}
 	root := r.l.session.prefixOpts.WorktreeRoot
-	var why string
+	var why, unrun string
+	then := " Repair what goes wrong. Then add to your answer, without repeating it, what came of it and the right command, the whole line. " +
+		"If it cannot be run here, say that you have not tried it."
+	if r.l.unrun != nil {
+		unrun = r.l.unrun(r.ctx, reply.Content)
+	}
 	if command := untried(reply.Content, root, r.ran); command != "" {
 		why = "tells the user to run `" + command + "`, which you have not run that way] Run it now as the user will, with the same program and from the same folder; " +
 			"of one with a screen of its own, or a server, start it for a moment or find out which interpreter, packages and files it takes."
 	} else if notebook := unopened(reply.Content, root, r.ran); notebook != "" {
 		why = "hands over " + notebook + ", which you have not opened as the user will] The program that shows a notebook picks the interpreter, and that one may lack the packages. " +
 			"Take the program that the user named, or the one that is installed, start it with the notebook for a moment and see which interpreter its kernel runs."
+	} else if unrun != "" {
+		why = "hands over a notebook of yours]"
+		then = " Whether it should be run now is yours to decide. Add to your answer, without repeating it, what came of a run, or in one sentence that it has not been run."
 	} else {
 		return false
 	}
+	if unrun != "" {
+		why += " " + unrun
+	}
 	r.handedOver = r.begun + strings.TrimSpace(reply.Content) + "\n\n"
 	r.begun, r.sentToTry = "", true
-	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + why +
-		" Repair what goes wrong. Then add to your answer, without repeating it, what came of it and the right command, the whole line. " +
-		"If it cannot be run here, say that you have not tried it." + usersLanguage})
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + why + then + usersLanguage})
 	r.whole = r.history
 	return true
 }

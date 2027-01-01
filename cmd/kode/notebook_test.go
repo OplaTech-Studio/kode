@@ -78,3 +78,29 @@ func TestTheModelFindsNotebookEditOnceItHasReadANotebook(t *testing.T) {
 		t.Errorf("the notebook is now %s (%v)", got, err)
 	}
 }
+
+// A model that writes a lab and hands it over hears in both places that nobody has run it.
+func TestTheModelHearsThatItsLabHasNotRun(t *testing.T) {
+	t.Parallel()
+	const shown = "lab.ipynb shows no run of its code cells, as they are now, from the first to the last in a new kernel. "
+	r := newSwarmRig(t, "classic", func(_, last string) (calls, text string) {
+		switch {
+		case strings.HasSuffix(last, "make a lab"):
+			return toolCallJSON(0, "write_file", map[string]any{"path": "lab.ipynb", "content": `{"cells":[{"cell_type":"code","id":"a","execution_count":null,"metadata":{},"source":["x = 1"],"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}`}), ""
+		case strings.HasPrefix(last, "[kode: the last reply "):
+			return "", "It has not been run yet."
+		}
+		return "", "Your lab is lab.ipynb."
+	})
+	send, out, end := openSession(t, cliOptions{CWD: r.dir, HomeDir: r.home, PermissionMode: "acceptEdits"})
+	send("make a lab\r")
+	asked := r.model.wait(t, "lead", 3)
+	if got := asked[1].last; !strings.Contains(got, "[kode: "+shown) {
+		t.Errorf("the tool answers %q", got)
+	}
+	if got := asked[2].last; !strings.HasPrefix(got, "[kode: the last reply hands over lab.ipynb") || !strings.Contains(got, shown) {
+		t.Errorf("before the answer goes out the model hears %q", got)
+	}
+	waitForPlain(t, out, "It has not been run yet.")
+	end()
+}

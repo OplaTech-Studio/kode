@@ -332,13 +332,14 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	spec.KeepEnds = true
 	before := t.state.shownFiles(cmdStr)
 	rewritten := t.state.rewritten(ac, cmdStr)
+	started := time.Now()
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
 	out = heldBySandbox(out, t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden))
 	rules, shown := t.state.countAsRead(ctx, ac, out.Content, before)
-	out.Rules, out.Text = rules, shown > len(out.Content)/2
+	out.Rules, out.Text = rules+t.state.labsAfter(ctx, cmdStr+"\n"+textutil.TailUTF8(out.Content, 16<<10), started), shown > len(out.Content)/2
 	out.Content = shorter(cmdStr, out.Content)
 	if agent.LeavesRunning(cmdStr) {
 		out.Content += endedWithItNote

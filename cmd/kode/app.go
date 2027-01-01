@@ -708,6 +708,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Executor:           withLead,
 		LifecycleHooks:     lifecycle,
 		Planning:           a.planning,
+		UnrunNotebook:      a.Tools.UnrunNotebook,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			return tools.WithAgentContext(parentCtx, tools.AgentContext{
 				Name:        "main",

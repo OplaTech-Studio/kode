@@ -613,6 +613,9 @@ type LoopOptions struct {
 	// Planning reports whether the user wants a plan now, which the strong model
 	// makes.
 	Planning func() bool
+	// UnrunNotebook says of a notebook that the agent made and answer hands over what is
+	// missing in its run, or "".
+	UnrunNotebook func(ctx context.Context, answer string) string
 }
 
 // Loop drives the multi-step ReAct reasoning and tool-execution cycle.
@@ -632,6 +635,7 @@ type Loop struct {
 	budgetNotes  bool
 	lifecycle    LifecycleHooks
 	planning     func() bool
+	unrun        func(ctx context.Context, answer string) string
 	// answerSchema is sent as the response format; see RequireSchema.
 	answerSchema json.RawMessage
 }
@@ -684,6 +688,7 @@ func NewLoop(opts LoopOptions) *Loop {
 		budgetNotes:  opts.BudgetNotices,
 		lifecycle:    opts.LifecycleHooks,
 		planning:     opts.Planning,
+		unrun:        opts.UnrunNotebook,
 	}
 	if l.isSubagent {
 		l.maxContext = subagentWindow

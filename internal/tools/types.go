@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -131,6 +132,8 @@ type ReadTracker struct {
 	told   map[string]toldNews // what the language server said last of a file
 	// known is what each file was like, for news of what others change; see FileNews.
 	known map[string]*knownFile
+	labs  map[string]*lab // see labEdited
+	ran   map[string]bool // by the code of a notebook
 	// renumbered is of notebooks whose cells have no ids.
 	renumbered map[string]renumbering
 }
@@ -141,6 +144,8 @@ func NewReadTracker() *ReadTracker {
 		hashes: make(map[string][32]byte),
 		told:   make(map[string]toldNews),
 		known:  make(map[string]*knownFile),
+		labs:   make(map[string]*lab),
+		ran:    make(map[string]bool),
 
 		renumbered: make(map[string]renumbering),
 	}
@@ -237,6 +242,8 @@ func (t *ReadTracker) Reset() {
 	clear(t.hashes)
 	clear(t.told)
 	clear(t.known)
+	clear(t.labs)
+	clear(t.ran)
 	clear(t.renumbered)
 	t.mu.Unlock()
 }
@@ -331,6 +338,7 @@ type CoreOptions struct {
 	SandboxStatus      sandbox.Status
 	SelfExecutable     string
 	RipgrepPath        string
+	LookPath           func(program string) (string, error) // nil looks on the PATH
 	Runner             CommandRunner
 	BackgroundStarter  BackgroundStarter
 	OnBackgroundChange func()
@@ -384,6 +392,7 @@ type sharedFSState struct {
 	sandboxStatus  sandbox.Status
 	selfExe        string
 	rgPath         string
+	lookPath       func(program string) (string, error)
 	runner         CommandRunner
 	usersRunner    CommandRunner // for the commands of the user, whose changes are news
 	webClient      *httpclient.WebClient
@@ -451,6 +460,11 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		})
 	}
 
+	lookPath := opts.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+
 	st := &sharedFSState{
 		cfg:                 opts.Config,
 		ws:                  opts.Workspace,
@@ -466,6 +480,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		sandboxStatus:       opts.SandboxStatus,
 		selfExe:             opts.SelfExecutable,
 		rgPath:              opts.RipgrepPath,
+		lookPath:            lookPath,
 		usersRunner:         runner,
 		webClient:           webClient,
 		searchClient:        searchClient,
