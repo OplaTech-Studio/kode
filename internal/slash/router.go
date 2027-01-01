@@ -590,12 +590,24 @@ func IsLocal(line string) bool {
 
 // DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
-	beside := &Router{opts: r.opts, live: r.live}
 	if w, _ := wayOf(line); !w.asks {
-		beside.opts.Picker = nil
+		return r.DispatchAfar(ctx, line)
 	}
-	beside.registerBuiltins()
-	return beside.Dispatch(ctx, line)
+	return r.beside(r.opts.Picker).Dispatch(ctx, line)
+}
+
+// DispatchAfar runs a command for somebody who is not at the terminal: it says as text what it
+// would ask there.
+func (r *Router) DispatchAfar(ctx context.Context, line string) (Result, error) {
+	return r.beside(nil).Dispatch(ctx, line)
+}
+
+// beside is r with picker to ask the user.
+func (r *Router) beside(picker SessionPicker) *Router {
+	other := &Router{opts: r.opts, live: r.live}
+	other.opts.Picker = picker
+	other.registerBuiltins()
+	return other
 }
 
 // canonicalName is the name of the command that name is a second name of, or name.

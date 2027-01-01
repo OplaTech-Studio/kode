@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
 func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
@@ -63,4 +64,26 @@ func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	if failed := (fleet.Report{State: fleet.Failed}); b.beside(failed) != failed {
 		t.Error("a failed turn is hidden")
 	}
+}
+
+// A goal is stopped from elsewhere at once, with the turn that runs for it, and /goal resume goes on
+// with it. What else is sent goes before its next turn.
+func TestAGoalIsStoppedFromElsewhere(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	release := r.model.holdAnswers()
+	id := r.start("/goal name every flag")
+	r.waitAsked("name every flag")
+	s := r.follow(w, id)
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/goal stop"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the turn to end while the model says nothing", func(_ []fleet.Entry, now sessionStatus) bool { return !now.InTurn && now.State != fleet.Working })
+	release()
+	before := len(r.model.requests("name every flag"))
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/goal resume"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the goal to go on", func(_ []fleet.Entry, _ sessionStatus) bool { return len(r.model.requests("name every flag")) > before })
 }

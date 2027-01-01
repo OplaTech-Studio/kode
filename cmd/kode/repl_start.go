@@ -30,7 +30,8 @@ type repl struct {
 	stdout   io.Writer
 	out      io.Writer // screen, or stdout without one
 	tty      ui.Terminal
-	screen   *ui.Screen // nil when stdin or stdout is no terminal
+	screen   *ui.Screen  // nil when stdin or stdout is no terminal
+	reading  atomic.Bool // it waits for a line, and nothing else runs
 	styles   ui.Styles
 	renderer *ui.Renderer
 	editor   *ui.Editor
@@ -425,7 +426,8 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm(), instance.wake, instance.later, r.goal, r.goOn}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+		// What the user has sent from elsewhere goes before what kode does by itself, as what they type does.
+		sources: append(slices.Clone(r.opts.WakeSources), instance.swarm(), instance.wake, instance.later, r.goal, r.goOn, r.mover),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver

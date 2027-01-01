@@ -47,70 +47,76 @@ func (r *repl) openAside(ctx context.Context, question string) {
 	})
 }
 
-// stopsWork ends the goal or the loop whose turn is running when line is the command for
-// that, and reports whether it is. The turn ends with it, as with esc: the model may never
-// answer, and what waits for the end of the turn would then wait for ever.
+// stopsWork reports whether line is the command that ends the goal or the loop whose turn is
+// running. The turn ends with it, as with esc: the model may never answer, and what waits for
+// the end of the turn would then wait for ever.
 func (r *repl) stopsWork(line string) bool {
 	name, args, _ := slash.ParseSlash(line)
-	switch st := r.app.goalState.Load(); {
-	case args != "stop" || r.opts.Interrupt == nil:
-		return false
-	case name == ui.GoalCommand && st != nil && st.Ended.IsZero():
-	case name == "loop" && r.loopCmd.isRun.Load():
-	default:
+	if args != "stop" || r.opts.Interrupt == nil {
 		return false
 	}
-	r.opts.Interrupt()
-	return true
+	st := r.app.goalState.Load()
+	return name == ui.GoalCommand && st != nil && st.Ended.IsZero() || name == "loop" && r.loopCmd.isRun.Load()
 }
 
-// stopsTeam ends the team at once when line is /swarm stop, with the turn of its lead, which
-// may take long and starts new work meanwhile, and reports whether it does.
-func (r *repl) stopsTeam(ctx context.Context, line string) bool {
+// stopsTeam reports whether line is the command that ends the team at once, with the turn of its
+// lead, which may take long and starts new work meanwhile.
+func (r *repl) stopsTeam(line string) bool {
 	name, args, _ := slash.ParseSlash(line)
 	if name != "swarm" || args != "stop" || r.opts.Interrupt == nil {
 		return false
 	}
-	if crew := r.app.swarm().Crew(); crew == nil || crew.Ended() {
-		return false
-	}
-	r.opts.Interrupt()
-	go func() {
-		defer crash.Recover()
-		res, err := r.app.swarm().command(ctx, args)
-		if err != nil {
-			res.Output = oneLine(scrubSecretsOnly(err.Error()))
-		}
-		r.activity.Answer(line, res.Output)
-	}()
-	return true
+	crew := r.app.swarm().Crew()
+	return crew != nil && !crew.Ended()
 }
 
 // answerBeside runs line, typed while a turn is running, at once if that is
 // possible, and reports whether it is.
 func (r *repl) answerBeside(ctx context.Context, line string) bool {
-	if r.stopsWork(line) || r.stopsTeam(ctx, line) {
-		return true
-	}
-	router := r.router.Load()
-	if router == nil || !slash.NeedNotWait(line) { // a hook of the start may still be at work
+	run := r.besideTurn(ctx, line, false)
+	if run == nil {
 		return false
 	}
-	go func() {
-		defer crash.Recover()
-		switch name, args, _ := slash.ParseSlash(line); name {
-		case ui.AsideCommand:
-			r.openAside(ctx, args)
-			return
-		case ui.GoalCommand:
-			r.editor.OpenNote("/"+name, r.app.goalPage)
-			return
+	run()
+	return true
+}
+
+// besideTurn returns what answers line beside a turn, nil when it has to wait for its end. From
+// afar there is nobody at the terminal, so nothing opens there.
+func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func()) {
+	name, args, _ := slash.ParseSlash(line)
+	router := r.router.Load()
+	beside := func(do func()) func() {
+		return func() {
+			go func() {
+				defer crash.Recover()
+				do()
+			}()
 		}
-		res, err := router.DispatchBeside(ctx, line)
+	}
+	answer := func(run func() (slash.Result, error)) {
+		res, err := run()
 		if err != nil {
 			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
 		r.activity.Answer(line, res.Output)
-	}()
-	return true
+	}
+	switch {
+	case r.stopsWork(line):
+		return r.opts.Interrupt
+	case r.stopsTeam(line):
+		return beside(func() {
+			r.opts.Interrupt()
+			answer(func() (slash.Result, error) { return r.app.swarm().command(ctx, args) })
+		})
+	case router == nil || !slash.NeedNotWait(line): // a hook of the start may still be at work
+		return nil
+	case afar:
+		return beside(func() { answer(func() (slash.Result, error) { return router.DispatchAfar(ctx, line) }) })
+	case name == ui.AsideCommand:
+		return beside(func() { r.openAside(ctx, args) })
+	case name == ui.GoalCommand:
+		return beside(func() { r.editor.OpenNote("/"+name, r.app.goalPage) })
+	}
+	return beside(func() { answer(func() (slash.Result, error) { return router.DispatchBeside(ctx, line) }) })
 }

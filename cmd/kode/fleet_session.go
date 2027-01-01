@@ -415,8 +415,32 @@ func (b *bgSession) look() {
 	case b.ready <- struct{}{}:
 	default:
 	}
+	go b.answerNow()
 	if b.leaving.CompareAndSwap(false, true) {
 		go b.leaveMenus()
+	}
+}
+
+// answerNow answers the commands in the inbox that need not wait for what the session is at.
+// Between two turns the prompt takes them.
+func (b *bgSession) answerNow() {
+	defer crash.Recover()
+	b.mu.Lock()
+	r := b.repl
+	b.mu.Unlock()
+	for r != nil && !r.reading.Load() {
+		var run func()
+		_, ok, err := b.store.TakeCommand(b.ctx, b.id, func(line string) bool {
+			run = r.besideTurn(b.ctx, line, true)
+			return run != nil
+		})
+		if err != nil {
+			b.log("take a command", err)
+		}
+		if err != nil || !ok {
+			return
+		}
+		run()
 	}
 }
 

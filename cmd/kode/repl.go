@@ -214,7 +214,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		r.editor.Submit(prompt, line.text)
 		return line, true, nil
 	}
+	r.reading.Store(true)
 	line, err = r.loopCmd.readLine(ctx, prompt)
+	r.reading.Store(false)
 	switch {
 	case err == nil:
 		return line, true, nil

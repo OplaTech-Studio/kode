@@ -243,3 +243,28 @@ func TestOnlyPlainTextGoesIntoARunningTurn(t *testing.T) {
 		t.Errorf("the turn reads %q, want %q", got, want)
 	}
 }
+
+// A command that a session answers beside its turn is taken from behind what waits, once.
+func TestACommandIsTakenFromBehindWhatWaits(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	ctx := t.Context()
+	addSession(t, s, "a1", "one", "begin")
+	for _, text := range []string{"/compact", "/tmp/x fails", "/goal stop", "/goal stop now"} {
+		if err := s.Send(ctx, "a1", Message{Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(text string) bool { return text != "/compact" }
+	for _, want := range []string{"/goal stop", "/goal stop now", ""} {
+		if text, ok, err := s.TakeCommand(ctx, "a1", is); err != nil || ok != (want != "") || ok && text != want {
+			t.Errorf("taken: %q, %v, %v; want %q", text, ok, err, want)
+		}
+	}
+	if err := s.Recover(ctx, "a1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.Pending(ctx, "a1"); err != nil || !slices.Equal(left, []string{"begin", "/compact", "/tmp/x fails"}) {
+		t.Errorf("left: %q, %v", left, err)
+	}
+}

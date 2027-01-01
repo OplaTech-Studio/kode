@@ -107,6 +107,36 @@ func (s *Store) TakeText(ctx context.Context, id string, revision int64) (text s
 	return text, ok, nil
 }
 
+// TakeCommand takes the oldest message of text alone that is lets through, whatever waits before
+// it, for a session that answers it beside its turn. No transcript will have it, so it counts as
+// arrived at once.
+func (s *Store) TakeCommand(ctx context.Context, id string, is func(text string) bool) (text string, ok bool, err error) {
+	err = s.change(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, text FROM inbox WHERE session = ? AND taken = 0 AND resume = 0 AND question_id = '' AND images = '' ORDER BY id;`, id)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		var message int64
+		for rows.Next() && !ok {
+			if err := rows.Scan(&message, &text); err != nil {
+				return err
+			}
+			ok = textutil.IsCommand(text) && is(text)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil || !ok {
+			return err
+		}
+		now := toMillis(s.now())
+		_, err = tx.ExecContext(ctx, `UPDATE inbox SET taken = ?, done = ?, text = '' WHERE id = ?;`, now, now, message)
+		return err
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("take a command for background session %s: %w", id, err)
+	}
+	return text, ok, nil
+}
+
 // Pending returns the messages that no process has taken yet, oldest first, without their
 // pictures.
 func (s *Store) Pending(ctx context.Context, id string) (texts []string, err error) {
