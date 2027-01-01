@@ -687,6 +687,7 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 			b.settle()
 		}
 		b.repl.goal.inTurn()
+		b.keepTeams()
 		b.takeSlot(ctx)
 		if b.isYielding() {
 			b.end(errYields)

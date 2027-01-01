@@ -107,6 +107,10 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 	if was.ended {
 		b.goOnFrom(r, last, cut)
 	}
+	if was.Ends != "" { // the next turn, or the rest of the one that was cut off, begins with it
+		r.session.AddUserContext(ui.ContextBlock("background_task", "Another process of kode has this conversation now. What the one before ran in the background has ended with it, and nothing comes of it any more:\n"+
+			was.Ends+"\nStart again what you still need."))
+	}
 }
 
 // goOnFrom goes on after last, the last word of a process that was ended. cut says that this was in
@@ -142,7 +146,7 @@ func (b *bgSession) goOnFrom(r *repl, last fleet.Report, cut bool) {
 	b.mu.Unlock()
 }
 
-// keepTeams writes down which teams are at work beside the conversation, for the next process.
+// keepTeams writes down what is at work beside the conversation, for the next process.
 func (b *bgSession) keepTeams() {
 	now := b.repl.app.teamsThatMove()
 	b.mu.Lock()

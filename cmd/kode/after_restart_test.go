@@ -130,6 +130,47 @@ func TestATurnThatWasCutOffGoesOnWhenTheSessionIsOpened(t *testing.T) {
 	}
 }
 
+// The model has started something in the background and is at something else when the process ends,
+// or when its session moves. It must not wait for what nobody runs any more.
+func TestTheModelHearsWhatEndedWithTheProcess(t *testing.T) {
+	t.Parallel()
+	const ended = "nothing comes of it any more:\ntask-1 dig deep\n"
+	plan := func(o *cliOptions) { o.PermissionMode = "plan" } // where a sub-agent needs no worktree
+	t.Run("in the middle of a turn", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		id := r.start("DELEGATE it", func(d *dispatch) { plan(&d.opts) })
+		r.wait(id, "at work beside", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "at work: task-1") })
+		release := r.model.holdAnswers()
+		r.send(id, "walk steps=2")
+		r.waitAsked("walk")
+		r.gone(id)
+		release()
+		r.opens(id)
+		r.waitState(id, fleet.Completed)
+		asks := r.model.requests("walk")
+		if last := asks[len(asks)-1]; last.results != 2 || len(last.users) != 2 || !strings.Contains(last.users[1], ended) {
+			t.Errorf("%d results and the messages %q", last.results, last.users)
+		}
+	})
+	t.Run("when the session moves", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		r.trusts()
+		s := r.open(plan)
+		s.send("DELEGATE it\r")
+		waitForOutput(t, s.out, "Did: DELEGATE it")
+		s.send("/bg and now look\r")
+		waitForOutput(t, s.out, "Stop it and move the session?")
+		s.answer("1", "goes on in the background as")
+		s.ends()
+		r.waitAsked("and now look")
+		if ask := r.model.requests("and now look")[0]; !strings.Contains(ask.task, ended) {
+			t.Errorf("the model got %q", ask.users)
+		}
+	})
+}
+
 // A loop has hours between its runs, and nobody is there to begin it again. What was due while the
 // process was gone comes once, and the next one after the whole interval.
 func TestALoopGoesOnWithItsSession(t *testing.T) {

@@ -35,12 +35,15 @@ type arrival struct {
 	ended bool // it did not move: the process before was ended, see leftBehind
 }
 
-// movingTeams are the agents that worked beside the conversation and go on with it in its new process.
+// movingTeams is what worked beside the conversation: the teams that go on with it in its new process,
+// and what ends with the old one.
 type movingTeams struct {
 	Swarm    bool   `json:"swarm,omitempty"`
 	Teamwork string `json:"teamwork,omitempty"` // the id of the run
 	// Mode is that of the run, which the user has chosen for it: the session may be in another one.
 	Mode agent.Mode `json:"teamwork_mode,omitempty"`
+	// Ends names the commands and the sub-agents that only the old process ran, in lines.
+	Ends string `json:"ends,omitempty"`
 }
 
 func (a *app) teamsThatMove() (t movingTeams) {
@@ -49,6 +52,8 @@ func (a *app) teamsThatMove() (t movingTeams) {
 	if run := a.teamwork().at(); run != nil {
 		t.Teamwork, t.Mode = run.id, run.mode.Mode()
 	}
+	tasks, commands := a.besideTurn()
+	t.Ends = strings.Join(append(commands, tasks...), "\n")
 	return t
 }
 
