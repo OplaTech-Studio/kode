@@ -677,6 +677,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 	}
 	s := r.fsState
 	s.recallKnown()
+	s.defaultTracker.newTurn()
 	type fileNews struct {
 		name, text string
 		modified   int64

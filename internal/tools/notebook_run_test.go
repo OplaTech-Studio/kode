@@ -206,7 +206,7 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 			begin(r)
 			r.read("lab.ipynb")
 			for _, source := range []string{"x = 2", "x = 3"} {
-				if out := edit(r, source); strings.Contains(out, "[kode:") {
+				if out := edit(r, source); strings.Contains(out, "run") {
 					t.Errorf("an edit answers %q", out)
 				}
 				if got := r.missing("I changed lab.ipynb"); got != "" {
@@ -216,7 +216,7 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 			r.run = func(string) {
 				writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", labOf("", "1|x = 3|!NameError", "2|y = 2|"))
 			}
-			if out := r.bash("jupyter nbconvert --allow-errors --execute --inplace lab.ipynb"); strings.Contains(out, "[kode:") {
+			if out := r.bash("jupyter nbconvert --allow-errors --execute --inplace lab.ipynb"); strings.Contains(out, "last run") {
 				t.Errorf("a run answers %q", out)
 			}
 		})
@@ -226,6 +226,43 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 	r.save("lab.ipynb", labOf("", "5|x = 1|", "null|y = 2|"))
 	if got := r.missing("see lab.ipynb"); got != "" {
 		t.Errorf("one that they are running: %q", got)
+	}
+}
+
+// An editor does not see that kode has changed the notebook that it shows. What the user is
+// not told of is lost with their next save.
+func TestTheUserHasToLoadTheirNotebookAgain(t *testing.T) {
+	t.Parallel()
+	const again = "load it again"
+	r := newNewsRig(t, nil)
+	r.save("gd.ipynb", labOf("", "7|x = 1|", "3|y = 2|"))
+	r.read("gd.ipynb")
+	edit := func(name, source string) string {
+		return r.call(t.Context(), "notebook_edit", map[string]any{"path": name, "action": "replace", "cell": "c1", "source": source})
+	}
+	if out := edit("gd.ipynb", "x = 2"); strings.Count(out, again) != 1 || !strings.Contains(out, "gd.ipynb") {
+		t.Errorf("the first change answers %q", out)
+	}
+	if out := edit("gd.ipynb", "x = 3"); strings.Contains(out, again) {
+		t.Errorf("the second one of the same turn answers %q", out)
+	}
+	r.news("thanks")
+	if out := edit("gd.ipynb", "x = 4"); !strings.Contains(out, again) {
+		t.Errorf("one after the next message answers %q", out)
+	}
+	r.news("run it")
+	r.run = func(string) {
+		writeWorktreeFile(t, r.env.ws.WorktreeRoot, "gd.ipynb", labOf("", "1|x = 4|", "2|y = 2|"))
+	}
+	if out := r.bash("jupyter nbconvert --execute --inplace gd.ipynb"); !strings.Contains(out, again) {
+		t.Errorf("a run in place answers %q", out)
+	}
+	r.run = nil
+	if out := r.writeLab("null|x = 1|"); strings.Contains(out, again) {
+		t.Errorf("a notebook that kode has just made answers %q", out)
+	}
+	if out := edit("lab.ipynb", "x = 2"); strings.Contains(out, again) {
+		t.Errorf("and a change of it %q", out)
 	}
 }
 

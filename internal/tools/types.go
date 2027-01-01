@@ -140,6 +140,9 @@ type ReadTracker struct {
 	changedKnown bool
 	labs         map[string]*lab // see labEdited
 	ran          map[string]bool // by the code of a notebook
+	// shown are the notebooks of the user of which the model has heard in this turn that an
+	// editor still shows them as they were.
+	shown map[string]bool
 	// renumbered is of notebooks whose cells have no ids.
 	renumbered map[string]renumbering
 }
@@ -152,6 +155,7 @@ func NewReadTracker() *ReadTracker {
 		known:  make(map[string]*knownFile),
 		places: make(map[string]string),
 		past:   make(map[[32]byte]*knownFile),
+		shown:  make(map[string]bool),
 		labs:   make(map[string]*lab),
 		ran:    make(map[string]bool),
 

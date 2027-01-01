@@ -140,10 +140,31 @@ func (s *sharedFSState) labEdited(ctx context.Context, name, key, was, now strin
 		t.dropTaken(key, before)
 	}
 	if was != "" && t.labOf(key) == nil {
-		return ""
+		return s.stillShown(name, key)
 	}
 	t.keepLab(key, after, true)
 	return s.labNews(ctx, name, key, after)
+}
+
+// stillShown tells the model, once for each message of the user, that kode has changed a
+// notebook which is theirs. No notebook program looks whether the file has changed.
+func (s *sharedFSState) stillShown(name, key string) string {
+	t := s.defaultTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.shown[key] {
+		return ""
+	}
+	t.shown[key] = true
+	return "[kode: an editor in which the user has " + ui.SingleLineTermSafe(filepath.ToSlash(name)) + " open still shows it as it was, and its next save would undo this change. " +
+		"They have to load it again there first, and hear of that only from you.]"
+}
+
+// newTurn is called with each message of the user.
+func (t *ReadTracker) newTurn() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	clear(t.shown)
 }
 
 // labKey is the key under which the notebook key is a lab, if it is one.
@@ -231,11 +252,15 @@ func (s *sharedFSState) watchLabs(ctx context.Context, command string) func(outp
 			if k != nil && (ours || ranHere) {
 				t.replaceKnown(knownKey, k, now) // a run may end long after the command began
 			}
-			if !ours {
-				return found
+			said := ""
+			switch {
+			case ours:
+				t.keepLab(key, *run, false)
+				said = s.labNews(ctx, target.name, key, *run)
+			case ranHere && inCommand:
+				said = s.stillShown(target.name, key)
 			}
-			t.keepLab(key, *run, false)
-			if said := s.labNews(ctx, target.name, key, *run); said != "" {
+			if said != "" {
 				news += "\n\n" + said
 			}
 			return found
