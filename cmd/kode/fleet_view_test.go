@@ -974,3 +974,19 @@ func TestAgentsSaysWhatIsWrongWithTheConfig(t *testing.T) {
 		t.Errorf("it said %q on stdout and %q on stderr, want what is wrong with the config", out.String(), errOut.String())
 	}
 }
+
+// The view of the sessions shows no menu of a session, so a command that opens one is refused.
+func TestTheReplyOfTheViewTakesNoMenus(t *testing.T) {
+	t.Parallel()
+	r := newViewRig(t, "")
+	r.add(fleet.Session{ID: "s1", Name: "one"})
+	v, _ := r.view("")
+	for _, text := range []string{"/model", "/permission", "/config"} {
+		if _, err := v.reply(t.Context(), "s1", text); err == nil || !strings.Contains(err.Error(), "works only in a terminal") {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	if waiting, err := r.s.store.Pending(t.Context(), "s1"); err != nil || len(waiting) != 0 {
+		t.Errorf("the session gets %q, %v", waiting, err)
+	}
+}

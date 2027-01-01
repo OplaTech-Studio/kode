@@ -293,6 +293,9 @@ func (v *fleetView) reply(ctx context.Context, id, text string) (string, error) 
 	if strings.TrimSpace(text) == "/stop" {
 		return v.stop(ctx, row)
 	}
+	if err := refuseTerminalCommand(text); err != nil {
+		return "", err
+	}
 	if err := v.send(ctx, row, fleet.Message{Text: text}); err != nil {
 		return "", err
 	}

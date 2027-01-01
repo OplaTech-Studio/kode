@@ -450,26 +450,11 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	return row.ID, nil
 }
 
-// webCommands are the commands of kode that do their work without a terminal to show it.
-var webCommands = []string{"compact", "goal", "loop", "init", "challenge"}
-
-// terminalCommand returns the name of the command that text is, when it is one whose answer
-// or menu shows only in a terminal: nobody would see it, and the session would wait.
-func terminalCommand(text string) string {
-	name, args, ok := slash.ParseSlash(text) // as the session reads it
-	switch {
-	case ok && name == "loop": // it sends its prompt as if it had been typed
-		_, _, prompt := splitLoop(args)
-		return terminalCommand(prompt)
-	case !ok || slices.Contains(webCommands, name) || !slash.IsBuiltin(name):
-		return ""
-	}
-	return name
-}
-
+// refuseTerminalCommand refuses a command whose answer or menu shows only in a terminal: nobody
+// would see it, and the session would wait.
 func refuseTerminalCommand(text string) error {
-	if name := terminalCommand(text); name != "" {
-		return web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
+	if name, others := slash.OnlyAtTerminal(text); name != "" {
+		return web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(others, ", /") + " and your skills."}
 	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -221,7 +222,7 @@ func TestCommandsThatOnlyATerminalShows(t *testing.T) {
 		"/compact the poems": "", "/Compact": "", "/goal\nall tests pass": "", "/my-skill": "", "/etc/hosts": "", "say /model": "", "": "",
 		"/loop 1s x1 /permissions cycle": "permissions", "/loop 1s /mcp enable x": "mcp", "/LOOP 5m  x2   /Model other": "model", "/loop 1s x1 x2 /model": "", "/loop 5m /compact": "", "/loop 5m is it green": "", "/loop stop": "", "/loop 1s /loop 1s /model": "model",
 	} {
-		if got := terminalCommand(text); got != name {
+		if got, _ := slash.OnlyAtTerminal(text); got != name {
 			t.Errorf("%q is the command %q, want %q", text, got, name)
 		}
 	}
