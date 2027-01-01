@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -944,6 +946,53 @@ func TestARestartCountsNoTokenTwice(t *testing.T) {
 		if saved, err := a.Sessions.Find(t.Context(), r.repo, row.SessionID); err != nil || saved.Usage.InputTokens != row.Usage.InputTokens {
 			t.Errorf("after restart %d the store has %d input tokens, the registry %d, %v", turn+1, saved.Usage.InputTokens, row.Usage.InputTokens, err)
 		}
+	}
+}
+
+// Whoever looks at what a terminal waits for sees one question or the next, and never none in
+// between: the session would leave "Needs you" for a moment, and the phone be told twice.
+func TestWhatATerminalAsksIsSeenWhole(t *testing.T) {
+	t.Parallel()
+	a := &app{Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}, Logger: zap.NewNop()}
+	mark := a.openMark("one")
+	if err := os.Mkdir(filepath.Dir(mark), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.marked, a.unmark = "one", func() { /* a kode that is killed while it asks gives nothing back */ }
+	a.sayOpen(openSays{Waits: fleet.WaitQuestion, Summary: "of the one before"})
+	a.marked, a.unmark = "", nil
+	if a.markOpen("one") {
+		t.Fatal("somebody else has it")
+	}
+	defer a.markOpen("")
+	if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.Completed {
+		t.Errorf("before it asks: open %v, %s: %q", open, row.State, row.Summary)
+	}
+	asks := []string{"short", strings.Repeat("a longer one ", 60)}
+	a.sayOpen(openSays{Waits: fleet.WaitQuestion, Summary: asks[0]})
+	over := make(chan struct{})
+	var writing sync.WaitGroup
+	writing.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-over:
+				return
+			default:
+				a.sayOpen(openSays{Waits: fleet.WaitQuestion, Summary: asks[i%2]})
+			}
+		}
+	})
+	for range 20000 {
+		if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.NeedsInput || !slices.Contains(asks, row.Summary) {
+			t.Errorf("open %v, %s: %q", open, row.State, row.Summary)
+			break
+		}
+	}
+	close(over)
+	writing.Wait()
+	a.sayOpen(openSays{})
+	if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.Completed {
+		t.Errorf("after the answer: open %v, %s", open, row.State)
 	}
 }
 

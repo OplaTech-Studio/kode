@@ -239,15 +239,25 @@ func (a *app) markOpen(transcriptID string) (elsewhere bool) {
 		return false
 	}
 	unmark, err := config.TryLockFile(a.openMark(transcriptID))
-	if errors.Is(err, config.ErrLocked) {
-		return true
+	if err != nil {
+		return errors.Is(err, config.ErrLocked)
 	}
-	a.unmark = unmark
+	says := saysFile(a.openMark(transcriptID))
+	_ = os.Remove(says) // of one that was killed while it asked
+	a.unmark = func() {
+		_ = os.Remove(says)
+		unmark()
+	}
 	return false
 }
 
-// waitsHere notes in the mark what the agent waits for, so that kode web shows that this terminal
-// needs its user. It takes no answer from there.
+// saysFile is the file next to an openMark that is there while the agent waits for the user. It is
+// one of its own, as the mark has a lock on it and cannot be replaced: who read it while it was
+// written over found nothing, or half of a question.
+func saysFile(mark string) string { return mark + ".asks" }
+
+// waitsHere notes next to the mark what the agent waits for, so that kode web shows that this
+// terminal needs its user. It takes no answer from there.
 func (a *app) waitsHere(w ui.Wait) (answers <-chan ui.OutsideAnswer, done func()) {
 	clean := a.scrubber()
 	says := openSays{Waits: string(fleet.WaitPermission), Summary: asksForPermission + clean.Clean(oneLine(w.Title))}
@@ -259,7 +269,7 @@ func (a *app) waitsHere(w ui.Wait) (answers <-chan ui.OutsideAnswer, done func()
 	return nil, func() { a.sayOpen(openSays{}) }
 }
 
-// openSays is what the file of an open conversation holds: nothing, or what the agent waits for.
+// openSays is what the agent of an open conversation waits for, the zero value for nothing.
 type openSays struct {
 	Waits   string    `json:"waits,omitempty"`
 	Summary string    `json:"summary,omitempty"`
@@ -270,9 +280,14 @@ func (a *app) sayOpen(says openSays) {
 	if a.unmark == nil { // another one has the mark, or there is none
 		return
 	}
+	path := saysFile(a.openMark(a.marked))
+	if says == (openSays{}) {
+		_ = os.Remove(path)
+		return
+	}
 	raw, err := json.Marshal(says)
 	if err == nil {
-		err = os.WriteFile(a.openMark(a.marked), raw, 0o600) // in place, as the lock is on this file
+		err = config.AtomicWriteFile(path, raw, 0o600)
 	}
 	if err != nil {
 		a.Logger.Warn("note what the agent waits for", zap.Error(err))
@@ -285,7 +300,7 @@ func inTerminal(row fleet.Session, mark string) (fleet.Session, bool) {
 	if !config.IsLocked(mark) {
 		return row, false
 	}
-	raw, err := config.ReadRegularFileMax(mark, maxOpenSays)
+	raw, err := config.ReadRegularFileMax(saysFile(mark), maxOpenSays)
 	var says openSays
 	if err == nil && json.Unmarshal(raw, &says) == nil && says.Waits != "" {
 		row.State, row.Waiting, row.Summary, row.Since = fleet.NeedsInput, says.Waits, says.Summary, says.Since
