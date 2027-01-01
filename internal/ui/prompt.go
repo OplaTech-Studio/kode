@@ -1009,35 +1009,7 @@ func (p *Prompter) ApproveMCPSignIn(ctx context.Context, req MCPSignInPrompt) (b
 // ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server, and
 // one in the sandbox with ChoiceYes or with ChoiceNetwork.
 func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (Choice, error) {
-	var rows []string
-	if strings.TrimSpace(req.Source) != "" {
-		rows = append(rows, "source:    "+req.Source)
-	}
-	if strings.TrimSpace(req.Transport) != "" {
-		rows = append(rows, "transport: "+req.Transport)
-	}
-	if strings.TrimSpace(req.Command) != "" {
-		rows = append(rows, "command:   "+req.Command)
-	}
-	if strings.TrimSpace(req.URL) != "" {
-		rows = append(rows, "url:       "+httpclient.RedactURL(req.URL))
-	}
-	if len(req.EnvKeys) > 0 {
-		rows = append(rows, "env_keys:  "+strings.Join(req.EnvKeys, ", "))
-	}
-	if len(req.Env) > 0 {
-		rows = append(rows, "env:       "+strings.Join(req.Env, ", "))
-	}
-	if len(req.Headers) > 0 {
-		rows = append(rows, "headers:   "+strings.Join(req.Headers, ", "))
-	}
-	if strings.TrimSpace(req.APIKeyEnv) != "" {
-		rows = append(rows, "api_key:   "+req.APIKeyEnv+" (Bearer header to exact origin only)")
-	}
-	for _, tl := range req.Tools {
-		rows = append(rows, "offers:    "+tl)
-	}
-
+	rows := req.rows()
 	var notes []string
 	if req.ToolsModified {
 		notes = append(notes, "WARNING: the tools of this server, what they say of themselves or its prompts have changed since you trusted it. That can be an attack.")

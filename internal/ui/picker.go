@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -132,6 +131,8 @@ type PickItem struct {
 	Start bool
 	// Keys are the extra keys this row answers to besides Enter (see PickKey).
 	Keys []PickKey
+	// heading is the name of the rows below it, see CheckItem.
+	heading bool
 }
 
 // PickKey is a single-letter action a picker row offers, such as d to remove
@@ -164,52 +165,15 @@ func (p *Prompter) PickKey(ctx context.Context, title string, items []PickItem) 
 	return p.editor.runPicker(ctx, title, items)
 }
 
-func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) (int, rune, bool, error) {
-	e.lockInput()
-	defer e.unlockInput()
-
-	restore, err := e.enterDialogLocked(ctx)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	defer restore()
-	f, done := e.questionFrame()
-	defer done()
+func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) (idx int, key rune, ok bool, err error) {
 	list := newPickList(items)
-	list.leave = e.leaveHint()
-	e.keysAtOnce()
-	_ = e.discardTypeaheadLocked() // the user opens a list, and every key that comes once it is there is for it
-	for shown := false; ; shown = true {
-		cols, rows, _ := e.tty.Size()
-		cols = drawnCols(cols)
-		f.draw(e.withPage(pickerLines(e.styles, title, list, cols, rows-e.pageRows(cols, rows)), cols, rows), cols)
-		if !shown {
-			e.screen.paintNow()
+	err = e.runList(ctx, list, func() string { return title }, func(ev inputEvent) bool {
+		if key, ok = list.press(ev); ok {
+			idx = list.view[list.cursor]
 		}
-
-		if err := ctx.Err(); err != nil {
-			return 0, 0, false, err
-		}
-		ev, readErr := e.readInputEvent()
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				return 0, 0, false, nil
-			}
-			return 0, 0, false, readErr
-		}
-		if ev.kind == keyCtrlC {
-			return 0, 0, false, ErrInputInterrupted
-		}
-		if !e.isQuiet() { // a terminal has just attached, or the key was for a list that stood here
-			continue
-		}
-		if ev.kind == keyEscape || ev.kind == keyCtrlD {
-			return 0, 0, false, nil
-		}
-		if key, chosen := list.press(ev); chosen {
-			return list.view[list.cursor], key, true, nil
-		}
-	}
+		return ok
+	})
+	return idx, key, ok, err
 }
 
 // pickList is the rows of a picker, and what the user typed to filter them.
@@ -221,7 +185,8 @@ type pickList struct {
 	query    []rune
 	// filtering is set while letters filter, also before the first one.
 	filtering bool
-	leave     string // what the hint says of esc
+	leave     string   // what the hint says of esc
+	keys      []string // what the hint says in place of its own words, for a checkList
 }
 
 func newPickList(items []PickItem) *pickList {
@@ -408,9 +373,12 @@ func layoutPicks(styles Styles, list *pickList, cols int) pickLayout {
 				out.note = more
 			}
 		}
-		if vi == list.cursor {
+		switch {
+		case vi == list.cursor:
 			out.rows = append(out.rows, "  "+styles.Accent("❯ "+detail+gap+name+rest))
-		} else {
+		case it.heading:
+			out.rows = append(out.rows, "  "+styles.Bold(detail)+"  "+gap+styles.Dim(name+rest))
+		default:
 			out.rows = append(out.rows, "    "+styles.Dim(detail)+gap+name+styles.Dim(rest))
 		}
 	}
@@ -435,6 +403,9 @@ func (l *pickList) hint(width, most int, position bool) []string {
 	var parts []string
 	if position {
 		parts = append(parts, fmt.Sprintf("%d/%d", l.cursor+1, len(l.view)))
+	}
+	if l.keys != nil {
+		return hintRows(width, most, nav, append(parts, l.keys...)...)
 	}
 	parts = append(parts, nav)
 	if !l.filtering && len(l.view) > 0 {
