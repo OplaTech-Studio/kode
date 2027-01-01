@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // asideRig is a box during a turn whose side questions are answered by answer.
@@ -167,6 +168,33 @@ func TestAnAnswerWaitsForThePanel(t *testing.T) {
 	r.waitScreen(t, "the box again", emptyBox) // or the key would close the next panel
 	r.ed.OpenAside("s2", "", nil)
 	r.waitScreen(t, "nothing of the other conversation", shows("asks something beside the work"))
+}
+
+// The panel of one command may open over the next one, which the user is just typing. The enter that ends
+// that line was taken to close the panel, and the command stood in the box for good.
+func TestAnEnterRightBehindThePanelSendsTheLine(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 70, 24)
+	line := r.readLine()
+	r.waitPrompt(t)
+	over := func(since time.Duration) {
+		t.Helper()
+		r.ed.showAnswer("/cost", "it was cheap")
+		r.ed.mu.Lock()
+		r.ed.aside.since = r.ed.aside.since.Add(-since)
+		r.ed.mu.Unlock()
+		r.typeKeys(t, "\r")
+	}
+	r.typeKeys(t, "half a though")
+	r.waitScreen(t, "the line", shows("> half a though"))
+	over(asideUnread) // who has had the time to read it means the panel
+	r.waitScreen(t, "the box", func(rows []string) bool { return shows("> half a though")(rows) && !shows("it was cheap")(rows) })
+	r.typeKeys(t, "t")
+	r.waitScreen(t, "the whole line", shows("> half a thought"))
+	over(0)
+	if got := <-line; got != "half a thought" {
+		t.Errorf("it sent %q", got)
+	}
 }
 
 // A question of the work covers the panel, which is there again after the answer.

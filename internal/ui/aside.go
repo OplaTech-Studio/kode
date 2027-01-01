@@ -34,10 +34,11 @@ type asidePanel struct {
 	shown *asideItem
 	note  *asideNote // shown in place of them
 	open  bool
-	said  string // in place of the keys, until the next one
-	top   int    // the first row of the answer that is shown
-	page  int    // how many rows of it are
-	rows  int    // and how many it has
+	since time.Time // when it opened
+	said  string    // in place of the keys, until the next one
+	top   int       // the first row of the answer that is shown
+	page  int       // how many rows of it are
+	rows  int       // and how many it has
 }
 
 type asideItem struct {
@@ -61,7 +62,7 @@ type asideNote struct {
 func (e *Editor) OpenNote(title string, text func() string) {
 	n := &asideNote{title: title, text: text}
 	e.mu.Lock()
-	e.aside.note, e.aside.open, e.aside.top = n, true, 0
+	e.aside.note, e.aside.open, e.aside.since, e.aside.top = n, true, e.now(), 0
 	e.redrawActiveLocked()
 	e.mu.Unlock()
 	tick := time.NewTicker(time.Second)
@@ -80,7 +81,7 @@ func (e *Editor) OpenNote(title string, text func() string) {
 func (e *Editor) showAnswer(line, answer string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.aside.note, e.aside.open, e.aside.top = &asideNote{title: oneLine(TermSafe(line)), text: func() string { return answer }, answer: true}, true, 0
+	e.aside.note, e.aside.open, e.aside.since, e.aside.top = &asideNote{title: oneLine(TermSafe(line)), text: func() string { return answer }, answer: true}, true, e.now(), 0
 	e.redrawActiveLocked()
 }
 
@@ -103,7 +104,7 @@ func (e *Editor) OpenAside(conversation, question string, ask AskAside) {
 	if p.of != conversation {
 		*p = asidePanel{of: conversation}
 	}
-	p.note = nil
+	p.note, p.since = nil, e.now()
 	if question == "" {
 		if p.open = p.shown != nil; !p.open && e.active != nil {
 			e.active.notice = "/" + AsideCommand + " <question> asks something beside the work"
@@ -179,6 +180,10 @@ func (p *asidePanel) forget(said string) {
 	}
 }
 
+// asideUnread is how soon after the panel opened a key cannot be about it: it came over what the
+// user was typing.
+const asideUnread = 500 * time.Millisecond
+
 // asideKeyLocked handles the keys of the open panel and reports whether ev was one. Text
 // closes it and goes into the box: the user writes on, and a letter is always text.
 func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
@@ -203,7 +208,12 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 	case keyPaste, keyImage:
 		p.open = false
 		return false
-	case keyEscape, keyEnter, keyCtrlD:
+	case keyEnter:
+		p.open = false
+		if len(s.clusters) > 0 && s.editor.now().Sub(p.since) < asideUnread {
+			return false // it sends the line that it ends
+		}
+	case keyEscape, keyCtrlD:
 		p.open = false
 	case keyCtrlC:
 		p.open = false
