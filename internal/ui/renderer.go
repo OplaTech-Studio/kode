@@ -672,6 +672,10 @@ const maxReasonRunes = 240
 // FailureReason is why a call failed, for the user, out of what the model is told: the
 // sentences of its first line that are not too many to read.
 func FailureReason(content string) string {
+	// The words of a stranger stand in a tag, below a line about it.
+	if lines := strings.SplitN(content, "\n", 4); len(lines) > 3 && strings.HasPrefix(content, "<untrusted_") && strings.HasPrefix(lines[1], "[untrusted ") {
+		content = lines[2]
+	}
 	reason := []rune(strings.TrimSpace(FirstLine(content)))
 	if len(reason) <= maxReasonRunes {
 		return string(reason)
