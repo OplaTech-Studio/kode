@@ -11,7 +11,10 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
-const psRisk = "ps with these options may show the environment of other programs, which often holds keys"
+const (
+	psRisk = "ps with these options may show the environment of other programs, which often holds keys"
+	setsPs = "sets a variable by which " + psRisk
+)
 
 // The options of ps that take a value: behind a dash, without one, and the long ones that take
 // the next word for it.
@@ -147,7 +150,230 @@ func takesValue(option string) bool {
 	return len(option) > 1 && option[0] == '-' && strings.IndexAny(option, psValued()) == len(option)-1
 }
 
-// harmlessForPs are the variables, set for one call, that do not change how ps reads its
+// psVariables matches those by which ps reads its options in another way, on Linux and on macOS:
+// with PS_PERSONALITY=bsd, or COMMAND_MODE=legacy there, "-e" beside others shows the environment.
+var (
+	psVariables = textutil.Lazily(`(?:^|\W)(?:PS_FORMAT|PS_PERSONALITY|CMD_ENV|UNIX95|_XPG|I_WANT_A_BROKEN_PS|COMMAND_MODE)(?:$|\W)`)
+	readsOnly   = textutil.Lazily(`\$(?:\w+|\{\w+\})`) // the value of a variable, in the text of a script
+)
+
+func namesPsVariable(text string) bool {
+	return psVariables.Get().MatchString(readsOnly.Get().ReplaceAllString(text, " "))
+}
+
+var (
+	// onlyReads are the commands that do nothing with the name of a variable but print, search or
+	// remove it, or run a script that is read by itself. givesValues may give it a value, and
+	// exports are those of them whose words all begin with the name of one.
+	onlyReads   = words("unset echo printf print grep egrep fgrep rg git gh sed awk cat ls test [ head tail wc jq diff man which type sh bash zsh dash")
+	givesValues = words("env read mapfile readarray vared getopts let set eval alias trap zstyle")
+	exports     = words("export typeset declare local readonly integer")
+	// printsInto matches the option by which printf and print write into a variable.
+	printsInto = textutil.Lazily(`^-[A-Za-z]*v`)
+)
+
+// psSettings finds the statements of a command that may give one of psVariables a value: named
+// says that one does, and unknown that one may, as it has the name for another purpose, or as
+// only the shell knows which variable it sets. What a script or a program that the command runs
+// sets is not seen.
+type psSettings struct{ named, unknown bool }
+
+func (s *psSettings) find(node syntax.Node) {
+	syntax.Walk(node, func(node syntax.Node) bool { return !s.named && s.visit(node) })
+}
+
+// visit looks at node, and reports whether to go on with what is in it.
+func (s *psSettings) visit(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.Redirect:
+		if n.Hdoc != nil { // that of a shell is read as a script of its own
+			s.inside(n.Hdoc)
+			return false
+		}
+	case *syntax.Assign:
+		s.sets(n.Name)
+	case *syntax.ParamExp:
+		if n.Exp != nil && (n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull) {
+			s.sets(n.Param)
+		}
+	case *syntax.BinaryArithm:
+		if w, ok := n.X.(*syntax.Word); ok && arithmeticSets[n.Op] {
+			s.named = s.named || namesPsVariable(flat(w))
+		}
+	case *syntax.ForClause:
+		if iter, ok := n.Loop.(*syntax.WordIter); ok {
+			s.sets(iter.Name)
+		}
+	case *syntax.Word:
+		s.unknown = s.unknown || namesPsVariable(flat(n))
+	case *syntax.DeclClause:
+		return s.declares(n.Args)
+	case *syntax.CallExpr:
+		return s.call(n)
+	}
+	return true
+}
+
+func (s *psSettings) sets(name *syntax.Lit) {
+	s.named = s.named || name != nil && namesPsVariable(name.Value)
+}
+
+// inside finds what a word runs or sets, whatever its own text is.
+func (s *psSettings) inside(w *syntax.Word) {
+	syntax.Walk(w, func(node syntax.Node) bool {
+		switch node.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+			s.find(node)
+			return false
+		case *syntax.ParamExp:
+			return s.visit(node)
+		}
+		return true
+	})
+}
+
+var arithmeticSets = map[syntax.BinAritOperator]bool{
+	syntax.Assgn: true, syntax.AddAssgn: true, syntax.SubAssgn: true, syntax.MulAssgn: true, syntax.QuoAssgn: true, syntax.RemAssgn: true, syntax.AndAssgn: true, syntax.OrAssgn: true, syntax.XorAssgn: true,
+}
+
+// declares looks at the arguments of export, declare and the like, and reports whether they do
+// more than show a variable or take it back.
+func (s *psSettings) declares(args []*syntax.Assign) bool {
+	words := make([]*syntax.Word, 0, len(args))
+	for _, a := range args {
+		if a.Name == nil && a.Value != nil {
+			words = append(words, a.Value)
+		} else if !a.Naked {
+			words = append(words, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: "x="}}})
+		}
+	}
+	if onlyShows(words) {
+		return false
+	}
+	for _, w := range words {
+		s.exported(w)
+	}
+	return true
+}
+
+func (s *psSettings) exported(w *syntax.Word) {
+	s.named = s.named || namesPsVariable(flat(w))
+	s.unknown = s.unknown || dynamicName(w)
+}
+
+func onlyShows(words []*syntax.Word) bool {
+	return slices.ContainsFunc(words, func(w *syntax.Word) bool { return showsOnly.Get().MatchString(w.Lit()) }) &&
+		!slices.ContainsFunc(words, func(w *syntax.Word) bool { return strings.Contains(flat(w), "=") })
+}
+
+func (s *psSettings) call(n *syntax.CallExpr) bool {
+	args := n.Args
+	for len(args) > 1 && slices.Contains([]string{"builtin", "noglob", "command"}, args[0].Lit()) {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return true
+	}
+	first, _ := literalText(args[0])
+	cmd, at := normCmd(first), func(name string) bool {
+		return slices.ContainsFunc(args, func(w *syntax.Word) bool { return normCmd(w.Lit()) == name })
+	}
+	forPs := at("ps")
+	for _, a := range n.Assigns {
+		if a.Name != nil && namesPsVariable(a.Name.Value) {
+			s.named, s.unknown = s.named || forPs || givesValues[cmd], true
+		}
+		if a.Value != nil {
+			s.inside(a.Value)
+		}
+	}
+	// As in "timeout 5 env $x ps": what stands before ps may be for it alone.
+	exporting := exports[cmd] && !onlyShows(args[1:]) || forPs && at("env")
+	into := (cmd == "printf" || cmd == "print") && slices.ContainsFunc(args, func(w *syntax.Word) bool { return printsInto.Get().MatchString(flat(w)) })
+	for _, w := range args {
+		s.inside(w)
+		switch {
+		case exporting:
+			s.exported(w)
+		case givesValues[cmd], into:
+			s.named = s.named || namesPsVariable(printsInto.Get().ReplaceAllString(flat(w), " "))
+		case !onlyReads[cmd] && !exports[cmd]:
+			s.unknown = s.unknown || namesPsVariable(flat(w))
+		}
+	}
+	return false
+}
+
+// showsOnly matches the options with which export and declare show a variable or take it back.
+var showsOnly = textutil.Lazily(`^(?:-[A-Za-z]*[pnf][A-Za-z]*|\+[A-Za-z]*x[A-Za-z]*)$`)
+
+// besidePs notes what is wrong with the call of ps that argv is, in a command with such a
+// statement: the review goes on, as something worse may stand behind it.
+func (e *evaluation) besidePs(call *syntax.CallExpr, argv []string) {
+	if !slices.ContainsFunc(ruleViews(argv), func(view []string) bool { return normCmd(view[0]) == "ps" }) {
+		return
+	}
+	inFront := slices.ContainsFunc(call.Assigns, func(a *syntax.Assign) bool { return a.Name == nil || !harmlessForPs(a.Name.Value) })
+	e.psSets = e.psSets || e.ps.named || inFront && normCmd(argv[0]) == "ps"
+	e.psAsks = e.psAsks || e.ps.unknown && showsMoreBSD(argv)
+}
+
+// psReason is reason, why the review stops, with what besidePs has noted.
+func (e *evaluation) psReason(reason string) string {
+	switch {
+	case e.psSets && (reason == "" || reason == setsPs):
+		return e.unclear(setsPs)
+	case e.psSets:
+		return e.unclear(setsPs + ", and " + reason)
+	case e.psAsks && reason == "":
+		return "may set a variable by which " + psRisk
+	}
+	return reason
+}
+
+// unknownText stands in flat for what only the shell knows.
+const unknownText = "\x00"
+
+// flat is the text of w, whatever its quotes.
+func flat(w *syntax.Word) string {
+	var b strings.Builder
+	var add func(parts []syntax.WordPart)
+	add = func(parts []syntax.WordPart) {
+		for _, p := range parts {
+			switch p := p.(type) {
+			case *syntax.Lit:
+				b.WriteString(strings.ReplaceAll(p.Value, `\`, ""))
+			case *syntax.SglQuoted:
+				if p.Dollar && strings.Contains(p.Value, `\`) { // such as $'\x50'
+					b.WriteString(unknownText)
+				}
+				b.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				add(p.Parts)
+			default:
+				b.WriteString(unknownText)
+			}
+		}
+	}
+	add(w.Parts)
+	return b.String()
+}
+
+// dynamicName reports whether only the shell knows which variable w, such as "$x=1", gives a value.
+func dynamicName(w *syntax.Word) bool {
+	name, _, _ := strings.Cut(flat(w), "=")
+	return strings.ContainsAny(name, unknownText+"{")
+}
+
+// showsMoreBSD reports whether the ps of args shows the environment once it reads them as that of
+// BSD does: for an "e" behind a dash.
+func showsMoreBSD(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		return strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "e")
+	})
+}
+
+// harmlessForPs are the variables, set in front of one call, that do not change how ps reads its
 // options.
 func harmlessForPs(name string) bool {
 	return name == "LANG" || name == "COLUMNS" || name == "TZ" || strings.HasPrefix(name, "LC_")

@@ -71,7 +71,7 @@ func TestPsKeepsTheKeysOfOthers(t *testing.T) {
 		"ps axo pid,user,%cpu,%mem,command": {true, true}, "ps -C node": {true, true}, "ps -ef -p 12": {true, true}, "ps -eo pid,comm --no-headers": {true, true}, "ps -eZ": {true, true}, "LC_ALL=C ps aux": {true, true}, "COLUMNS=200 ps aux": {true, true}, "ps p 12": {true, true},
 		"ps aux; echo $?": {true, true}, "ps aux | grep \"$name\"": {true, true}, "ps aux | awk '{print $2}' | xargs kill": {true, true}, "/bin/ps aux": {true, true}, "ls -l src; ps aux > list; grep x list": {true, true},
 		"./ps aux": {true, false}, "ps aux | ./grep x": {true, false}, "ps aux; tmp/head -1": {true, false}, "path=(bin $path); ps aux | grep x": {true, false}, "functions[ps]='/bin/ps eww'; ps": {true, false},
-		"for PATH in bin; do ps aux; done": {true, false}, "for COMMAND_MODE in legacy; do ps -e; done": {true, false}, "for i in 'path[$(/bin/ps eww)]'; do ps aux; done": {true, false},
+		"for PATH in bin; do ps aux; done": {true, false}, "for COMMAND_MODE in legacy; do ps -e; done": {}, "for i in 'path[$(/bin/ps eww)]'; do ps aux; done": {true, false},
 		"[[ 'path[$(x)]' -eq 0 ]]; ps aux": {true, false}, "printf %d 'path[$(x)]'; ps aux": {true, false}, "x='path[$(x)]'; ps -p \"$((x))\"": {}, "((x)); ps aux": {true, false}, "let x; ps aux": {true, false}, `ps -p "${pid@P}"`: {},
 		"ps $$": {true, true}, "ps -o ppid= $$": {true, true}, "ps -o rss= $PID": {true, true}, "ps -p$PID": {true, true}, "ps -p$pid -o etime": {true, true},
 		"kill $pid; sleep 1; ps -p $pid": {true, true}, "if ps -p $pid > /dev/null; then echo up; fi": {true, true}, "while ps -p $pid > /dev/null; do sleep 1; done": {true, true}, "PID=$(pgrep -f vite); ps -p $PID": {true, true},
@@ -88,7 +88,7 @@ func TestPsKeepsTheKeysOfOthers(t *testing.T) {
 		"ps eww -p 12": {}, "ps e": {}, "ps auxe": {}, "ps axEww": {}, "ps -E": {}, "ps -A -o command -E": {}, "ps aux e": {}, "ps -o pid,env": {}, "ps -ef e": {}, "ps --deselect e": {},
 		"COMMAND_MODE=legacy ps -e": {}, "env COMMAND_MODE=legacy ps -e": {}, "ls; ps eww": {}, "sh -c 'ps eww'": {}, "ps eww | grep KEY": {},
 		"ps -p 1; python3 x.py": {true, false}, "echo ps; python3 x.py": {true, false}, "python3 x.py; ps aux": {true, false}, "ps aux; make": {true, false}, "x=eww; ps $x": {},
-		"pgrep x | xargs ps -p": {true, false}, "ps aux | awk '{system(\"ps eww\")}'": {true, false}, "export COMMAND_MODE=legacy; ps -e": {true, false}, "COMMAND_MODE=legacy; ps -e": {true, false},
+		"pgrep x | xargs ps -p": {true, false}, "ps aux | awk '{system(\"ps eww\")}'": {true, false}, "export COMMAND_MODE=legacy; ps -e": {}, "COMMAND_MODE=legacy; ps -e": {},
 		"p() { ps aux; }; p": {true, false}, "eval 'ps aux'": {true, false}, "ls": {true, false}, "cat x": {true, false},
 	} {
 		auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)

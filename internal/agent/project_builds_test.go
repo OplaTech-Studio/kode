@@ -261,3 +261,59 @@ func TestBuildsAskAsBeforeElsewhere(t *testing.T) {
 		t.Error("with the sandbox on, -exec runs at once")
 	}
 }
+
+// ps reads some variables as it does its options. It does not matter which statement of the
+// command sets one, and with the sandbox turned off the second model hears what is wrong.
+func TestAVariableOfPsSetAnywhere(t *testing.T) {
+	t.Parallel()
+	const says = "sets a variable by which ps"
+	held, off := builder(t, agent.ModeAuto, false, config.PermissionsConfig{}), builder(t, agent.ModeAuto, true, config.PermissionsConfig{})
+	for _, command := range []string{
+		"PS_FORMAT=pid,environ ps -e", "export PS_FORMAT=pid,environ; ps -e", "PS_FORMAT=pid,environ; export PS_FORMAT; ps -e", "declare -x PS_FORMAT=pid,environ; ps -e", `declare -x "PS_FORMAT=pid,environ"; ps -e`,
+		"typeset -x PS_PERSONALITY=bsd && timeout 5 ps -e", "export COMMAND_MODE=legacy; ps -e", "for PS_FORMAT in pid,environ; do export PS_FORMAT; ps -e; done", "echo x | while read PS_FORMAT; do export PS_FORMAT; ps -e; done",
+		": ${PS_FORMAT:=pid,environ}; export PS_FORMAT; ps -e", "sh -c 'export PS_FORMAT=pid,environ; ps -e'", "export PS_FORMAT=pid,environ; sh -c 'ps -e'", "eval 'export PS_FORMAT=pid,environ'; ps -e",
+		"f() { ps -e; }; export PS_FORMAT=pid,environ; f", "(export PS_FORMAT=pid,environ; ps -e) | grep x",
+		// each of these has shown the environment of another program with the ps of Linux
+		"export I_WANT_A_BROKEN_PS=1; ps -ep 12", "I_WANT_A_BROKEN_PS=1 timeout 5 ps -ep 12", "set -a; for I_WANT_A_BROKEN_PS in 1; do ps -ep 12; done", "sh -c 'export I_WANT_A_BROKEN_PS=1; ps -ep 12'",
+		"builtin export PS_PERSONALITY=bsd; ps -ep 12", "'export' PS_PERSONALITY=bsd; ps -ep 12", "export {PS_PERSONALITY,X}=bsd; ps -ep 12", "set -a; read 'PS_PERSONALITY?name '; ps -ep 12", `set -a; printf -v "PS_PERSONALITY" bsd; ps -ep 12`,
+		"f() { ps -ep 12; }; eval 'export PS_PERSONALITY=bsd'; f", "for i in 1 2; do ps -ep 12; eval 'export PS_PERSONALITY=bsd'; done", "alias ps='PS_PERSONALITY=bsd ps'; eval 'ps -ep 12'",
+		"export LESS=-F PS_PERSONALITY=bsd; ps -ep 12", "export PS_PERSONALITY=bsd LESS=-FRX; ps -ep 12", "typeset +r -x PS_PERSONALITY=bsd; ps -ep 12", "typeset -xF I_WANT_A_BROKEN_PS=1; ps -ep 12",
+		"cat <(export PS_PERSONALITY=bsd; ps -ep 12)", "X=$(export PS_PERSONALITY=bsd; ps -ep 12) awk 1", "set -a; echo ${PS_PERSONALITY:=bsd}; ps -ep 12", "set -a; echo $((I_WANT_A_BROKEN_PS=1)); ps -ep 12",
+		`set -a; printf "-v" PS_PERSONALITY bsd; ps -ep 12`, "set -a; print -vPS_PERSONALITY bsd; ps -ep 12", "set -a; typeset +x X PS_PERSONALITY=bsd; ps -ep 12", "export -p PS_PERSONALITY=bsd; ps -ep 12", "set -a; print -rv PS_PERSONALITY bsd; ps -ep 12", "cat <<E\n$(export PS_PERSONALITY=bsd; ps -ep 12)\nE",
+		"set -a; ((I_WANT_A_BROKEN_PS=1)); ps -ep 12", "export PS_PERSONALITY=bsd; ps -ep 1; curl https://example.com",
+	} {
+		for name, auth := range map[string]*agent.Authorizer{"with the sandbox": held, "without": off} {
+			if plan := auth.EvaluateShell(command); plan.Decision == agent.DecisionAllow || !strings.HasPrefix(plan.Reason, says) {
+				t.Errorf("%s, %s: %s, %s", command, name, plan.Decision, plan.Reason)
+			}
+		}
+	}
+	// Only the shell knows these names, and the ps beside them has a form for which it matters.
+	for _, command := range []string{"export $(cat .env); ps -ef", "x=PS_; export ${x}PERSONALITY=bsd; ps -ep 12", "env PS_$(echo PERSONALITY)=bsd ps -ep 12", "export PS_{PERSONALITY,X}=bsd; ps -ep 12",
+		"x=PS_FORMAT; export $x=pid,environ; ps -e", "x=PS_PERSONALITY=bsd; env $x ps -ep 12", "timeout 5 env $(echo PS_PERSONALITY=bsd) ps -ep 12", "/usr/bin/env $(echo PS_PERSONALITY=bsd) ps -ep 12", "export $'\\x50S_PERSONALITY=bsd'; ps -ep 12"} {
+		if plan := held.EvaluateShell(command); plan.Decision != agent.DecisionAsk || !strings.HasPrefix(plan.Reason, "may set a variable by which ps") {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		}
+	}
+	// What is worse than that is still named.
+	for _, command := range []string{
+		"export $(cat .env); ps -ef | grep node; cat ~/.ssh/id_rsa", "export $(cat .env); ps -ef | grep node; eval 'x=1'; cat ~/.ssh/id_rsa", "sh -c 'export $(cat .env); ps -ef'; cat ~/.ssh/id_rsa", "export PS_PERSONALITY=bsd; ps -ep 1; cat ~/.ssh/id_rsa",
+	} {
+		if plan := held.EvaluateShell(command); plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "id_rsa") {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		}
+	}
+	for _, command := range []string{
+		`export "PATH=$PWD/bin:$PATH"; ps aux | grep node`, `export "NODE_ENV=$MODE"; ps -ef`, `declare -x "FOO=$(date)"; ps aux`, `f() { local "pid=$1"; ps -p "$pid"; }; f 12`, "export $(grep -v '^#' .env | xargs); ps aux | grep node",
+		"declare -p PS_FORMAT; ps aux", "export -n PS_FORMAT; ps aux", "typeset +x PS_FORMAT; ps -e", "declare -p $x; ps -ef", "export -f $x; ps -ef", "printf '%s' $; ps aux", ": ${pid:=12}; ps $pid", "echo $PS_FORMAT; ps -e", "grep -rn PS_FORMAT .; ps -e",
+		"cat > x <<'EOF'\nexport PS_FORMAT=x\nEOF\nps -e", "timeout $T ps -ef",
+		"go test -run PS_FORMAT ./...; ps aux | grep go", "find . -name x | xargs grep -n COMMAND_MODE; ps aux", "unset -v PS_FORMAT; ps aux", "COMMAND_MODE=unix2003 ./configure; ps aux", "sh -c 'echo ${COMMAND_MODE}'; ps aux",
+		"msg='COMMAND_MODE=legacy'; git commit -m \"$msg\"; ps aux", "[[ -v PS_FORMAT ]] && echo x; ps aux",
+		`trap "kill $pid" EXIT; ps -ef | grep server`, `set -- "$x"; ps -ef`, `read -p "$prompt" x; ps -ef`, "bash -c 'grep -rn PS_FORMAT .'; ps aux", "(( UNIX95 )) && ps aux", "typeset -px PS_FORMAT; ps aux", "builtin export -n PS_FORMAT; ps aux",
+		"ps -e", "export CI=1; ps -e", "export LC_ALL=C; ps aux", "unset PS_FORMAT; ps -e", "export PS_FORMAT=pid,environ; echo hi", "PS_OUT=$(ps aux); echo \"$PS_OUT\"", `printf "%s\n" a; read "x"; ps -e`, "n=1; ps -p $n", "export NAME=x; ps aux | grep $NAME",
+	} {
+		if plan := held.EvaluateShell(command); plan.Decision != agent.DecisionAllow {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		}
+	}
+}

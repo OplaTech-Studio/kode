@@ -23,6 +23,10 @@ type evaluation struct {
 	held, unheld, elsewhere, strayGit bool
 	// texts are the variables that the command sets to something else than numbers.
 	texts map[string]bool
+	// ps has what the command may set that changes what ps shows, psSets says that ps stands beside
+	// that, and psAsks that it stands beside what may set it, in a form for which it matters.
+	ps             psSettings
+	psSets, psAsks bool
 	// goSet says that the command may change by what go finds its modules.
 	goSet bool
 	mode  Mode
@@ -176,6 +180,7 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	e.texts = textVars(prog)
+	e.ps.find(prog)
 	if e.paths != nil {
 		e.paths.trace(prog, e.paths.worktree)
 	}
@@ -278,9 +283,9 @@ func (v *shellVerdict) settle(e *evaluation, prog *syntax.File, nearDeny string)
 		v.anyUnsafe = true
 		v.network = v.network || network
 	}
-	if !v.allAllowed && e.mode != ModeAuto {
-		if why, _ := e.review(prog, 0); strings.HasSuffix(why, outsideWorkspaceSuffix) {
-			v.reasons = append([]string{why}, v.reasons...) // the place says more to a person than the form of the command
+	if !v.allAllowed && (e.mode != ModeAuto || e.unheld || e.ps.named) {
+		if why, _ := e.review(prog, 0); strings.HasSuffix(why, outsideWorkspaceSuffix) && e.mode != ModeAuto || e.psSets {
+			v.reasons = append([]string{why}, v.reasons...) // the place or the danger says more than the form of the command
 		}
 	}
 	// Checked after the review, which finds the network need that an approval
@@ -500,6 +505,9 @@ func (e *evaluation) cdOK(argv []string) bool {
 func (e *evaluation) review(prog *syntax.File, depth int) (reason string, network bool) {
 	skip := map[*syntax.Word]bool{} // words that are not operands
 	uses := map[*syntax.Word]wordUse{}
+	if depth > 0 {
+		e.ps.find(prog)
+	}
 	e.created = e.created || reorders(prog)
 	outer := e.separators
 	defer func() { e.separators = outer }()
@@ -538,6 +546,9 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	})
 	if reason == "" && e.paths.rereads() {
 		reason = changedPatterns
+	}
+	if depth == 0 {
+		reason = e.psReason(reason)
 	}
 	return reason, network
 }
@@ -701,8 +712,8 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
-	if len(argv) > 0 && normCmd(argv[0]) == "ps" && slices.ContainsFunc(call.Assigns, func(a *syntax.Assign) bool { return a.Name == nil || !harmlessForPs(a.Name.Value) }) {
-		return e.unclear("sets a variable by which " + psRisk), false
+	if len(argv) > 0 {
+		e.besidePs(call, argv)
 	}
 	e.unseen = e.unseen || words.nameHidden() || codeRunner && e.runsHiddenCode(words)
 	// Without rules a variable may still name the program: build tools are often
@@ -773,7 +784,7 @@ func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 			name, _, sets := strings.Cut(a, "=")
 			return sets && !strings.HasPrefix(name, "-") && !harmlessForPs(name)
 		}):
-			return e.unclear("sets a variable by which " + psRisk), v.network
+			return e.unclear(setsPs), v.network
 		case detaches(cmd, view):
 			return e.unclear("hands the command to a server outside the sandbox"), v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):
