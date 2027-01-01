@@ -33,7 +33,10 @@ async function door() {
   await test('answer')
   await click('Try again')
   const field = await wait('the sign-in', () => $('#code'))
-  type(await test('code'), field)
+  type('ABCD', field)
+  await sleep(5500) // the page would have tried again by itself by now
+  check('the sign-in stays while a code is typed', $('#code') === field && field.value === 'ABCD', $('#door').innerText)
+  type(await test('code'), $('#code'))
   await click('Sign in')
   await wait('the sessions', () => $('#rows .row'))
 }

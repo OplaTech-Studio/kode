@@ -160,7 +160,11 @@ function leave(why) {
   start(why)
 }
 
+let starts = 0 // calls of start, of which the last one alone may draw: what is typed by then would be gone
+
 async function start(why, code = scanned()) {
+  clearTimeout(retry)
+  const mine = ++starts
   const slowly = setTimeout(() => {
     if (!$('#app').hidden || $('#door').children.length) return
     $('#door').hidden = false
@@ -168,6 +172,7 @@ async function start(why, code = scanned()) {
   }, 700)
   try {
     const door = await ask('door', undefined, { quietly: true, time: 8000 })
+    if (mine !== starts) return
     machine = door.machine
     if (door.signedIn) {
       $('#door').hidden = true
@@ -175,7 +180,7 @@ async function start(why, code = scanned()) {
     }
     openDoor({ machine, code, ended: code && !door.codeOpen, why: typeof why === 'string' && why, then: () => { enter(); welcome() } })
   } catch (problem) {
-    clearTimeout(retry)
+    if (mine !== starts) return
     retry = setTimeout(() => start('', code), 5000)
     if ($('#door .away')) return // it stands there already
     $('#door').hidden = false
