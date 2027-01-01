@@ -18,6 +18,7 @@ type AskAgain struct {
 	In            time.Duration
 	Left          time.Duration // about how long it goes on if no try works
 	Help          string        // what the user can do now
+	GoesOn        bool          // the work does so later by itself when no try works
 }
 
 // askAgain is an AskAgain on the status line, which counts down to its times.
@@ -60,9 +61,13 @@ func (w *askAgain) line(now time.Time) string {
 	return w.Why + " · " + try + " now"
 }
 
-// rows are when kode gives up and what helps, on as many rows of cols columns as it takes.
+// rows are when kode gives up, or pauses, and what helps, on as many rows of cols columns as it takes.
 func (w *askAgain) rows(now time.Time, cols int, dim func(string) string) []string {
-	return waitRows("gives up in "+roughly(w.end.Sub(now))+" · "+w.Help, cols, dim)
+	then := "gives up in " + roughly(w.end.Sub(now))
+	if w.GoesOn {
+		then = "pauses in " + roughly(w.end.Sub(now)) + " and goes on later by itself"
+	}
+	return waitRows(then+" · "+w.Help, cols, dim)
 }
 
 // waitRows are the rows under a status line about a wait.

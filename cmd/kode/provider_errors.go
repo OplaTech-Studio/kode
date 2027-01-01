@@ -90,6 +90,9 @@ func retryReason(err error) string {
 	switch status.StatusCode {
 	case http.StatusTooManyRequests:
 		why = "the provider had too many requests"
+		if strings.Contains(strings.ToLower(status.Body), "quota") {
+			why = "the quota is used up"
+		}
 	case http.StatusServiceUnavailable, statusOverloaded:
 		why = "the provider is overloaded"
 	}
@@ -109,11 +112,10 @@ func connectionReason(err error) string {
 
 // retryNotice shows that the model is asked again, and ends what the failed try
 // had printed.
-func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary) llm.RetryNoticeFunc {
+// goesOn says whether the work goes on by itself when this turn gives up.
+func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary, goesOn func() bool) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
-		if next.Most == 0 { // it is out of reach, or the quota is used up
-			book.waits(next.Delay, next.Err)
-		}
+		book.waits(next.Delay, next.Err)
 		if streams.drop() {
 			again := "the answer broke off; asking for it again"
 			if next.Most > 0 {
@@ -129,7 +131,7 @@ func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary) llm.R
 		activity.Thinking(0) // the status line went when the answer began
 		activity.AskAgain(ui.AskAgain{
 			Why: retryReason(next.Err), Attempt: next.Attempt, Most: next.Most, In: next.Delay, Left: next.Left,
-			Help: ui.WaitHelp,
+			Help: ui.WaitHelp, GoesOn: goesOn(),
 		})
 	}
 }

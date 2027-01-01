@@ -648,7 +648,7 @@ func executeInteractiveChatTurn(
 		}
 	}()
 	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary))
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary, func() bool { return r.goal.goal != "" || r.goOn.mine }))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	prompt = r.app.deliverAgentMail(r.session, prompt)

@@ -50,6 +50,10 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 				}
 			}
 		}
+		a.AskAgain(AskAgain{Why: "the quota is used up", Left: 124 * time.Second, GoesOn: true})
+		if got := shown(); !strings.Contains(got, "pauses in about 2 minutes and goes on later by itself") {
+			t.Errorf("at %d columns a goal seems to end: %q", cols, got)
+		}
 		a.Thinking(2)
 		if got := shown(); !strings.Contains(got, "Thinking…") || strings.Contains(got, "gives up") {
 			t.Errorf("at %d columns the next step shows %q", cols, got)

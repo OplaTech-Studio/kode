@@ -182,6 +182,9 @@ const (
 	// recapMost is how many of a kind the page names. The rest is counted.
 	recapMost = 6
 	recapName = 60
+	// noteworthyWait is how long the provider has to have been waited for, all in all: a request that
+	// is made again after a moment is no news.
+	noteworthyWait = 10 * time.Second
 )
 
 // lay is the page at a width.
@@ -359,7 +362,7 @@ func (s story) used() []string {
 	for _, h := range s.of(diaryWait) {
 		waited, why = waited+h.Took, h.Why
 	}
-	if waited > 0 {
+	if waited >= noteworthyWait.Milliseconds() {
 		out = append(out, "waited "+plainDuration((time.Duration(waited)*time.Millisecond).Round(time.Second))+" for the provider: "+why)
 	}
 	return out

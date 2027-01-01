@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -47,7 +48,7 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true)), editor: ui.NewEditor(ui.EditorOptions{})}
 		r.activity = ui.NewActivity(r.renderer, false, nil)
 		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-		retryNotice(r.activity, streams, nil)(llm.Retry{Attempt: 2, Most: 10, Err: limited})
+		retryNotice(r.activity, streams, nil, func() bool { return false })(llm.Retry{Attempt: 2, Most: 10, Err: limited})
 		if answered {
 			if err := streams.writeDelta(llm.StreamEvent{TextDelta: "hello"}); err != nil {
 				t.Fatal(err)
@@ -103,5 +104,23 @@ func TestAnErrorSaysWhatToDo(t *testing.T) {
 		if got := ui.FormatError(tc.err.Error()); tc.says != "" && got != tc.says {
 			t.Errorf("%v is shown as %q, want %q", tc.err, got, tc.says)
 		}
+	}
+}
+
+// The requests that are made again within a turn are a part of what was waited for, and a quota that is
+// used up is not called too many requests: /recap has nothing else to tell why the night stood still.
+func TestTheRecapKnowsWhyAndHowLongItWaited(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "s" }, now: time.Now, clean: scrubSecretsOnly}
+	activity := ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
+	notice := retryNotice(activity, &turnStreams{activity: activity}, d, func() bool { return true })
+	usedUp := &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: `{"error":{"message":"You have used up the quota of your plan"}}`}
+	notice(llm.Retry{Attempt: 2, Most: 10, Delay: 20 * time.Second, Err: usedUp})
+	notice(llm.Retry{Attempt: 3, Most: 10, Delay: 50 * time.Second, Err: usedUp})
+	d.turnOver(time.Minute, llm.UsageSummary{}, usedUp)
+	d.waits(time.Minute, usedUp)
+	got := story{happened: d.read("s")}.used()
+	if want := "waited 2m10s for the provider: the quota is used up (HTTP 429)"; len(got) != 2 || got[1] != want {
+		t.Errorf("it tells %q, want %q", got, want)
 	}
 }
