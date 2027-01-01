@@ -904,9 +904,12 @@ func webImages(raw [][]byte) ([]llm.Image, error) {
 	return out, nil
 }
 
-// Stop implements web.Sessions.
+// Stop implements web.Sessions. A process that only starts can be asked once it is up.
 func (w *webSessions) Stop(ctx context.Context, id string) error {
 	row, err := w.store.Find(ctx, id)
+	if err == nil {
+		row, err = w.settled(ctx, row)
+	}
 	if err != nil {
 		return err
 	}

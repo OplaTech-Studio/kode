@@ -726,6 +726,7 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	b.away.turns++
 	b.worked, b.cutTurn = 0, cancel
 	b.mu.Unlock()
+	go b.answerNow() // what was sent while the process started, such as /goal stop, need not wait for the end of the turn
 
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
@@ -1080,6 +1081,29 @@ func (b *bgSession) stopWork(ctx context.Context, work []string) {
 		if _, err := (appBackgroundAdapter{app: b.repl.app}).KillBackground(ctx, id); err != nil {
 			b.log("stop "+id, err)
 		}
+	}
+}
+
+// stopResuming takes back the word to go on with a turn that was cut off or has moved here, when it
+// has not begun yet.
+func (b *bgSession) stopResuming() {
+	if b == nil {
+		return
+	}
+	for stopped := false; ; stopped = true { // a process that was ended before it began has left its own
+		back, err := b.store.TakeBack(b.ctx, b.id, fleet.Message{Resume: true})
+		if err != nil {
+			b.log("stop the turn that was to go on", err)
+		}
+		if back {
+			continue
+		}
+		if stopped {
+			b.telling.Lock()
+			defer b.telling.Unlock()
+			b.rest(fleet.Report{State: fleet.Idle, Summary: "interrupted by you", Usage: b.usage()})
+		}
+		return
 	}
 }
 

@@ -271,6 +271,7 @@ func (r *repl) stopsWaiting() {
 	if r.goOn.drop() {
 		r.goal.says(goOnDropped)
 	}
+	r.opts.Background.stopResuming()
 	if why := r.app.later.drop(); why != "" {
 		r.goal.says("kode waits for you again, and no longer looks by itself: " + why)
 	}

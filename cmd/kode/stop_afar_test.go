@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -95,6 +96,52 @@ func TestANoStopsWhatGoesOnByItself(t *testing.T) {
 			s.ends()
 			if n := len(r.model.requests("")); n != 1 {
 				t.Errorf("the model was asked %d times", n)
+			}
+		})
+	}
+}
+
+// A stop may come while the process of the session only starts, as right after /bg. Sent as a command it
+// waited for the end of the turn that it was to end; from the page it was lost, or ended the goal alone.
+func TestAStopHoldsWhileTheSessionStarts(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]func(r *fleetRig, id string) error{
+		"the command": func(r *fleetRig, id string) error {
+			if err := r.s.store.Send(r.t.Context(), id, fleet.Message{Text: "/goal stop"}); err != nil {
+				return err
+			}
+			return r.launch(r.t.Context(), r.row(id)) // and nobody tells it later to look
+		},
+		"the button": func(r *fleetRig, id string) error {
+			if err := r.s.store.Send(r.t.Context(), id, fleet.Message{Resume: true}); err != nil { // as a process that was killed has left it
+				return err
+			}
+			if err := r.launch(r.t.Context(), r.row(id)); err != nil {
+				return err
+			}
+			return r.webOf().Stop(r.t.Context(), id)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			r.trusts()
+			s := r.open(func(o *cliOptions) { o.LaunchSession = func(context.Context, fleet.Session) error { return nil } })
+			release := r.model.holdAnswers()
+			s.send("/goal x5 walk steps=3\r")
+			r.waitAsked("walk")
+			s.send("/bg\r")
+			waitForOutput(t, s.out, "queued: /bg")
+			r.model.holdAnswers() // the turn would last for ever there
+			release()
+			s.ends()
+			row := s.onlyRow()
+			if err := stop(r, row.ID); err != nil {
+				t.Fatal(err)
+			}
+			r.wait(row.ID, "at rest", func(row fleet.Session) bool { return row.Alive && row.State == fleet.Idle })
+			if how := r.goalOf(row).How; how != goalStopped {
+				t.Errorf("the goal is %q", how)
 			}
 		})
 	}
