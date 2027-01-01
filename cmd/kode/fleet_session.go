@@ -682,6 +682,13 @@ func (b *bgSession) noteChanges() {
 	})
 }
 
+// named gives the session its new name in the registry too, where the lists of sessions have it from.
+func (b *bgSession) named(name string) {
+	if b != nil {
+		b.write("note the name", func(ctx context.Context, id string) error { return b.store.Rename(ctx, id, name) })
+	}
+}
+
 // write changes the registry, also while the session ends.
 func (b *bgSession) write(what string, do func(ctx context.Context, id string) error) (ok bool) {
 	ctx, cancel := context.WithTimeout(b.ctx, registryTimeout)

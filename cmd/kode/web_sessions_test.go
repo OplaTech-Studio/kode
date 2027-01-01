@@ -266,6 +266,21 @@ func TestAMenuGivesWayToAMessage(t *testing.T) {
 	s.wait("the answer", answered("and go on"))
 }
 
+// A session has one name, in its conversation as in the list that the page shows.
+func TestANewNameIsInTheListToo(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("https://example.com/a/very/long/address")
+	r.waitState(id, fleet.Completed)
+	r.send(id, "/rename AI Learning")
+	for deadline := time.Now().Add(15 * time.Second); r.webRow(w, id).Name != "AI Learning"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the list calls it %q", r.webRow(w, id).Name)
+		}
+	}
+}
+
 // A folder that no background session has worked in is offered as well. The page asks about it
 // what a terminal would, and only a yes to exactly that question counts.
 func TestThePageAsksAboutAFolder(t *testing.T) {
