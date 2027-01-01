@@ -86,7 +86,11 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	}
 	k.say("/permissions") // opens its list beside the work, and esc gives the keys back
 	k.sees("to switch")
+	// Esc and a letter that the program reads at once are alt and that letter, so the box has to be
+	// there again first.
+	boxes := strings.Count(k.out.String(), "(shift+tab to cycle)")
 	k.presses("\x1b")
+	k.seesAgain("(shift+tab to cycle)", boxes+1)
 	k.say("mind the names @names.txt ")
 	k.sees("queued: mind the names @names.txt")
 	goOn()

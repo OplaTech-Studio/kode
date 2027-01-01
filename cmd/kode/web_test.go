@@ -193,7 +193,7 @@ func TestTailscaleBeginsAgain(t *testing.T) {
 	script := `#!/bin/sh
 echo x >> "$0.n"
 case $(wc -l < "$0.n" | tr -d ' ') in
-1) echo 'Available within your tailnet:'; sleep 0.1; echo 'logged out'; exit 1;;
+1) echo 'Available within your tailnet:'; sleep 1; echo 'logged out'; exit 1;;
 2) echo 'not connected' >&2; exit 1;;
 esac
 echo 'Available within your tailnet:'; echo up > "$0.up"; trap 'rm "$0.up"; exit' TERM; while :; do sleep 0.05; done

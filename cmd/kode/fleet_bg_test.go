@@ -43,8 +43,19 @@ func (r *fleetRig) open(change ...func(o *cliOptions)) *leavingSession {
 	for _, c := range change {
 		c(&opts)
 	}
-	go func() { s.done <- runApp(r.t.Context(), opts, inR, s.out, &bytes.Buffer{}) }()
-	r.t.Cleanup(func() { _ = inW.Close() })
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		s.done <- runApp(r.t.Context(), opts, inR, s.out, &bytes.Buffer{})
+	}()
+	r.t.Cleanup(func() { // what it still writes must not meet the end of the directory
+		_ = inW.Close()
+		select {
+		case <-over:
+		case <-time.After(30 * time.Second):
+			r.t.Error("the session goes on after its test")
+		}
+	})
 	return s
 }
 
