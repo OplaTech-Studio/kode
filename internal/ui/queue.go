@@ -9,6 +9,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -98,6 +99,34 @@ func (e *Editor) TakeSendNow() []SentNow {
 	e.queue = kept
 	if st := e.active; len(out) > 0 && st != nil && st.background && !st.done {
 		st.redrawLocked(true)
+	}
+	return out
+}
+
+// Unsent is a message that the user has sent and that no turn has taken. One for the shell begins
+// with BashPrefix.
+type Unsent struct {
+	Text   string
+	Images []llm.Image
+}
+
+// Unsent returns the messages that wait for the end of the turn, oldest first, for a session that
+// goes on in another process. They stay here.
+func (e *Editor) Unsent() (out []Unsent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, q := range e.queue {
+		if q.eof {
+			continue
+		}
+		u := Unsent{Text: expandPastes(q.text, q.pastes)}
+		if q.bash {
+			u.Text = BashPrefix + u.Text
+		}
+		for _, img := range q.images {
+			u.Images = append(u.Images, img.image)
+		}
+		out = append(out, u)
 	}
 	return out
 }

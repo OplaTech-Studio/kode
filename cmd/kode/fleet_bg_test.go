@@ -150,6 +150,32 @@ func TestBgMovesARunningTurn(t *testing.T) {
 	}
 }
 
+// What the user has sent behind /bg goes along, in its order.
+func TestBgTakesAlongWhatWaits(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open()
+	s.send("work steps=30\r")
+	waitForOutput(t, s.out, "Read")
+	s.send("/bg\rfirst this\rand then that\r")
+	s.ends()
+	rows, err := r.s.store.List(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("sessions: %+v, %v", rows, err)
+	}
+	f := r.follow(r.webOf(), rows[0].ID)
+	f.wait("both messages", func(all []fleet.Entry, now sessionStatus) bool {
+		said := ""
+		for _, e := range all {
+			if e.Kind == fleet.EntryMe {
+				said += strings.Join(strings.Fields(e.Text), " ") + " " // the turn may read both at once
+			}
+		}
+		return !now.InTurn && said == "work steps=30 first this and then that "
+	})
+}
+
 func TestBgTakesTheConversationAlong(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")

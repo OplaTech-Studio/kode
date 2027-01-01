@@ -128,7 +128,20 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		return "", notMoved(err)
 	}
 	m.moved, m.id, r.opts.after.session = true, id, id
+	if err := sendUnsent(ctx, r.app.Workspace.HomeDir, id, r.editor.Unsent()); err != nil {
+		return "", fmt.Errorf("%s goes on in the background, without the messages that waited: %w", id, err)
+	}
 	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
+}
+
+// sendUnsent gives the session what the user has sent during the turn and the turn has not taken.
+func sendUnsent(ctx context.Context, home, id string, waiting []ui.Unsent) (err error) {
+	s := newSupervisor(home)
+	defer s.Close()
+	for _, u := range waiting {
+		err = errors.Join(err, s.store.Send(ctx, id, fleet.Message{Text: u.Text, Images: u.Images}))
+	}
+	return err
 }
 
 // notMoved is err in the words for the person who has typed /bg.
