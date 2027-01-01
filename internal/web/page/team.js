@@ -63,7 +63,11 @@ export function showTeam(id) {
   for (const what of ['#goal', '#kind', '#facts']) $(what).replaceChildren()
   $('#team').classList.add('unknown')
   $('#goal').textContent = 'Agent team'
-  shown.slow = setTimeout(() => $('#facts').replaceChildren(el('p', { class: 'sub', role: 'status', text: 'No team is known in this conversation. The button above opens it.' })), 4000)
+  const nobody = () => {
+    if ($('#team .lost').textContent) shown.slow = setTimeout(nobody, 2000) // the computer does not answer, so nothing is known
+    else $('#facts').replaceChildren(el('p', { class: 'sub', role: 'status', text: 'No team is known in this conversation. The button above opens it.' }))
+  }
+  shown.slow = setTimeout(nobody, 6000) // by then it is known whether the computer answers
 }
 
 // takeBoard brings the board up to date. news has the parts that are others now, null for one that
