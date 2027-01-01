@@ -238,11 +238,14 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	return out, err
 }
 
+// HeldBySandbox is the HeldBy of what the sandbox refused.
+const HeldBySandbox = "the sandbox"
+
 // heldBySandbox is explained, which says more than what the command printed where the sandbox is why it
 // failed.
 func heldBySandbox(printed, explained CallOutput) CallOutput {
 	if explained.IsError && explained.Content != printed.Content {
-		explained.HeldBy = "the sandbox"
+		explained.HeldBy = HeldBySandbox
 	}
 	return explained
 }

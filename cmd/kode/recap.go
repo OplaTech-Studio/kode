@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -257,6 +258,10 @@ func (s story) files() []string {
 	return []string{fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))}
 }
 
+// outsideAgain is the way for what the sandbox refused. The command as it was would end there again, and
+// whether it may leave the sandbox is asked right before it does.
+const outsideAgain = "what the sandbox refused: tell kode to run it outside of it, and it asks you first"
+
 func (s story) notAllowed() (out []string) {
 	offered, all := false, eachOnce(s.of(diaryRefused))
 	for i, r := range all {
@@ -280,7 +285,10 @@ func (s story) notAllowed() (out []string) {
 		out = append(out, fmt.Sprintf("   and %d more", more))
 	}
 	if offered {
-		out = append(out, "/recap allow <number> lets one of these run, once")
+		out = append(out, "/recap allow <number> lets one with a number run, once")
+	}
+	if slices.ContainsFunc(all, func(r refusal) bool { return r.By == tools.HeldBySandbox }) {
+		out = append(out, outsideAgain)
 	}
 	return out
 }

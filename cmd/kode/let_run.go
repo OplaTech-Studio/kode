@@ -111,7 +111,7 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 	refused := r.app.story(ctx, true, r.now()).canRun
 	switch {
 	case err != nil || n < 1 || n > len(refused):
-		return slash.Result{}, errors.New("there is no such command · " + recapUsage)
+		return slash.Result{}, errors.New("no refused command has this number, see /recap all · " + outsideAgain)
 	case slash.IsBeside(ctx) || r.app.Tools == nil:
 		return slash.Result{}, errors.New("this works once the turn is over")
 	}
