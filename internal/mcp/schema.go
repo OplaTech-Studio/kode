@@ -27,6 +27,8 @@ const (
 	maxBase64ImageLen  = ((llm.MaxImageBytes + 2) / 3) * 4
 )
 
+var imageExtensions = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
 type toolDigestEntry struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
@@ -292,24 +294,15 @@ func formatMCPResultOutput(
 				continue
 			}
 			img, line, err := decodeAndSaveMCPImage(serverName, rawToolName, idx+1, item.MimeType, item.Data, artifacts)
-			if err != nil {
-				sentence := fmt.Sprintf("MCP tool %s returned invalid image:", fullToolName)
-				return failedMCPCall(sentence, serverName, rawToolName, ui.ClipOneLine(err.Error(), 200), "invalid image")
+			if err != nil { // the rest of the result counts all the same
+				parts = append(parts, "[image left out: "+ui.ClipOneLine(scrub(err.Error()), 200)+"]")
+				continue
 			}
 			images = append(images, img)
 			imageCount++
 			parts = append(parts, line)
 		case "resource":
-			if item.Resource != nil && item.Resource.Text != "" {
-				uri := ui.ClipOneLine(item.Resource.URI, 160)
-				header := "[resource]"
-				if uri != "" {
-					header = "[resource " + uri + "]"
-				}
-				parts = append(parts, header+"\n"+sanitizeUntrustedMCPBody(item.Resource.Text, scrub))
-			} else {
-				parts = append(parts, "[unsupported binary resource omitted]")
-			}
+			parts = append(parts, resourceText(item.Resource, scrub))
 		case "resource_link":
 			parts = append(parts, "[resource "+ui.ClipOneLine(item.URI, 512)+"] "+ui.ClipOneLine(item.Name, 80))
 		default:
@@ -324,7 +317,14 @@ func formatMCPResultOutput(
 		parts = append(parts, fmt.Sprintf("[%d more content blocks left out: a result shows at most %d]", n, maxMCPContentItems))
 	}
 	body := strings.TrimSpace(strings.Join(parts, "\n"))
-	if body == "" {
+	if body == "" && string(res.Structured) != "null" { // to be repeated in words, which some servers do not do
+		body = sanitizeUntrustedMCPBody(string(res.Structured), scrub)
+	}
+	switch {
+	case body != "":
+	case res.IsError:
+		body = "(it failed and did not say why)"
+	default:
 		body = "(empty result)"
 	}
 	if truncator != nil {
@@ -350,6 +350,22 @@ func formatMCPResultOutput(
 	}
 }
 
+func resourceText(res *wireResourceContent, scrub func(string) string) string {
+	if res == nil {
+		return "[resource left out: it has no content]"
+	}
+	header := "[" + strings.TrimSpace("resource "+ui.ClipOneLine(res.URI, 160)) + "]"
+	switch {
+	case res.Blob != "":
+		return header + " (binary, left out: " + cmp.Or(ui.ClipOneLine(res.MimeType, 80), "of no named type") + ")"
+	case res.Text == "":
+		return header + " (empty)"
+	}
+	return header + "\n" + sanitizeUntrustedMCPBody(res.Text, scrub)
+}
+
+// decodeAndSaveMCPImage goes by what the picture is: servers name its type wrong, such as
+// image/jpg, or not at all.
 func decodeAndSaveMCPImage(
 	serverName string,
 	rawToolName string,
@@ -358,21 +374,6 @@ func decodeAndSaveMCPImage(
 	rawBase64 string,
 	artifacts *artifact.Store,
 ) (llm.Image, string, error) {
-	mimeType := strings.ToLower(strings.TrimSpace(rawMime))
-	var ext string
-	switch mimeType {
-	case "image/png":
-		ext = ".png"
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/gif":
-		ext = ".gif"
-	case "image/webp":
-		ext = ".webp"
-	default:
-		return llm.Image{}, "", fmt.Errorf("unsupported image mimeType %q (want image/png, image/jpeg, image/gif, or image/webp)", rawMime)
-	}
-
 	compactB64 := stripASCIIWhitespace(rawBase64, maxBase64ImageLen+16)
 	if compactB64 == "" {
 		return llm.Image{}, "", errors.New("empty base64 image data")
@@ -392,9 +393,10 @@ func decodeAndSaveMCPImage(
 		return llm.Image{}, "", fmt.Errorf("decoded image size %d outside (0, %d]", len(decoded), llm.MaxImageBytes)
 	}
 
-	detected := llm.ImageMediaType(decoded)
-	if detected == "" || detected != mimeType {
-		return llm.Image{}, "", fmt.Errorf("image magic bytes (%q) do not match declared mimeType %q", detected, mimeType)
+	mimeType := llm.ImageMediaType(decoded)
+	ext, known := imageExtensions[mimeType]
+	if !known {
+		return llm.Image{}, "", fmt.Errorf("a picture of type %q cannot be shown, only png, jpeg, gif and webp", rawMime)
 	}
 
 	line := fmt.Sprintf("[Image #%d: %s, %d bytes]", index, mimeType, len(decoded))

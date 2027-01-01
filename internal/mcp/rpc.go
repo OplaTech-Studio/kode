@@ -151,8 +151,9 @@ type wireResourceContent struct {
 }
 
 type wireCallToolResult struct {
-	Content []wireContentItem `json:"content"`
-	IsError bool              `json:"isError,omitempty"`
+	Content    []wireContentItem `json:"content"`
+	Structured json.RawMessage   `json:"structuredContent,omitempty"`
+	IsError    bool              `json:"isError,omitempty"`
 }
 
 func parseRPCID(raw json.RawMessage) (int64, bool) {
