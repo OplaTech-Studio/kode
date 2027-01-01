@@ -221,7 +221,7 @@ func (m *mover) agree(ctx context.Context, s *supervisor) (opts cliOptions, err 
 		return opts, s.trust(ctx, r.app)
 	}
 	yes, err := s.confirm(ctx, "Auto mode in the background, in "+ui.ShortenPath(r.app.Workspace.ProjectRoot, r.app.Workspace.UserHomeDir, 0),
-		"Do you trust the files in this folder, and let the session work in it without asking you?", append([]string{autoUnseen, "What the files say can steer it."}, s.no...)...)
+		"Do you trust the files in this folder, and let the session work in it without asking you?", append([]string{autoUnseen, steeredByFiles}, s.no...)...)
 	if err != nil {
 		return opts, err
 	}

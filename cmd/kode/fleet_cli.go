@@ -501,7 +501,7 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 	case err != nil:
 		return "", err
 	case t.quit && !launchOf(row).Remote:
-		said = fmt.Sprintf("%s goes on in the background · kode attach %s opens it again", row.Name, id)
+		said = leftBehindAs(row, s.stateOf(ctx, row)) + " · kode attach " + id + " opens it again"
 	case said == "" || t.quit:
 		said = "back from " + row.Name
 		if now, err := s.store.Find(ctx, row.ID); err == nil && (now.State == fleet.Working || now.State == fleet.Queued) {
@@ -512,6 +512,26 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 		}
 	}
 	return said, nil
+}
+
+func (s *supervisor) stateOf(ctx context.Context, row fleet.Session) fleet.State {
+	if now, err := s.store.Find(ctx, row.ID); err == nil {
+		return now.State
+	}
+	return row.State
+}
+
+// leftBehindAs says what a session is at that the user has just left.
+func leftBehindAs(row fleet.Session, state fleet.State) string {
+	switch state {
+	case fleet.Working, fleet.Queued:
+		return row.Name + " goes on in the background"
+	case fleet.NeedsInput:
+		return row.Name + " waits for you in the background"
+	case fleet.Completed:
+		return row.Name + " is done, and stays on the list of kode agents"
+	}
+	return row.Name + " is not done, and stays on the list of kode agents"
 }
 
 // watchResizes tells when the terminal has another size, and nothing more once stop has returned.

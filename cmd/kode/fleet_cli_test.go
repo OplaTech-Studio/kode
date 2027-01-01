@@ -331,6 +331,19 @@ func TestTheCommandsOnASessionFromTheShell(t *testing.T) {
 	}
 }
 
+// Who leaves a session with /quit is told what it is at, and not that one goes on which is done.
+func TestWhatIsSaidOfASessionThatIsLeft(t *testing.T) {
+	t.Parallel()
+	for state, want := range map[fleet.State]string{
+		fleet.Working: "bob goes on in the background", fleet.Queued: "bob goes on in the background", fleet.NeedsInput: "bob waits for you in the background",
+		fleet.Completed: "bob is done, and stays on the list of kode agents", fleet.Idle: "bob is not done, and stays on the list of kode agents",
+	} {
+		if got := leftBehindAs(fleet.Session{Name: "bob"}, state); got != want {
+			t.Errorf("%s: %q, want %q", state, got, want)
+		}
+	}
+}
+
 // kode attach without a name opens the one session that can be meant, and the list when there are
 // several.
 func TestAttachWithoutANameFindsTheSession(t *testing.T) {

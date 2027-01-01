@@ -827,7 +827,7 @@ func (s *askSession) footerHint(width int) []string {
 	)
 	hint := func(drop string, parts ...string) []string {
 		if s.editor.canLeave() && s.leftIsFree() {
-			parts = append(parts, "← to leave it open")
+			parts = append(parts, "← to leave it for later")
 		}
 		return hintRows(width, 2, drop, parts...)
 	}

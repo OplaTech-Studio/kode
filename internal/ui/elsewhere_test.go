@@ -196,15 +196,15 @@ var openDialogs = map[string]struct {
 	"command": {func(r *fullscreenRig) error {
 		_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
 		return err
-	}, "\r", "← leaves it open"},
+	}, "\r", "← leaves this question for later"},
 	"question": {func(r *fullscreenRig) error {
 		_, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
 		return err
-	}, "\r", "← to leave it open"},
+	}, "\r", "← to leave it for later"},
 	"plan review": {func(r *fullscreenRig) error {
 		_, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true)
 		return err
-	}, "a\r", "← leaves it open"},
+	}, "a\r", "← leaves it for later"},
 }
 
 // A terminal that attaches shows a dialog that was open for long. The keys that
@@ -254,7 +254,7 @@ func TestADialogIsLeftOpen(t *testing.T) {
 			r, w := newFullscreenRig(t, 100, 24), &waits{}
 			r.ed.onWait = w.onWait
 			left := make(chan struct{}, 4)
-			r.ed.onLeave = func() string { left <- struct{}{}; return "" }
+			r.ed.onLeave, r.ed.leavesOpen = func() string { left <- struct{}{}; return "" }, true
 			done := make(chan error, 1)
 			go func() { done <- d.open(r) }()
 			r.waitScreen(t, "how to leave it", shows(d.says))
@@ -279,13 +279,33 @@ func TestADialogIsLeftOpen(t *testing.T) {
 	}
 }
 
+// In a session that ends with its terminal nobody can go and leave a dialog open, although others are
+// told of it as well. ← in the empty input box there begins to move the session, which a dialog must
+// not do unseen.
+func TestADialogOfAnOrdinarySessionIsNotLeftOpen(t *testing.T) {
+	t.Parallel()
+	r, w := newFullscreenRig(t, 100, 24), &waits{}
+	r.ed.onWait = w.onWait
+	r.ed.onLeave = func() string { w.note("left"); return "" }
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}) }()
+	rows := r.waitScreen(t, "the dialog", shows("Do you want to proceed?"))
+	if shows("←")(rows) {
+		t.Errorf("it offers a way that there is not:\n%s", strings.Join(rows, "\n"))
+	}
+	r.typeKeys(t, "\x1b[D")
+	r.settle(t)
+	refuse(t, r, done)
+	w.want(t, "waits Bash(make), done")
+}
+
 // In what the user types ← moves the cursor, and with several questions it goes
 // back to the one before.
 func TestLeavingADialogKeepsWhatElseTheKeyDoes(t *testing.T) {
 	t.Parallel()
 	r, w := newFullscreenRig(t, 100, 24), &waits{}
 	r.ed.onWait = w.onWait
-	r.ed.onLeave = func() string { w.note("left"); return "" }
+	r.ed.onLeave, r.ed.leavesOpen = func() string { w.note("left"); return "" }, true
 	done := make(chan AskResult, 1)
 	go func() {
 		res, _ := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{

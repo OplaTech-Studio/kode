@@ -535,6 +535,9 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 	}, nil
 }
 
+// steeredByFiles is why it matters who wrote the files of a folder.
+const steeredByFiles = "A file in the folder can hold instructions, and kode may follow them as if they were yours."
+
 // trust makes sure that the user lets background sessions work in the workspace
 // of a.
 func (s *supervisor) trust(ctx context.Context, a *app) error {
@@ -547,7 +550,7 @@ func (s *supervisor) trust(ctx context.Context, a *app) error {
 	}
 	ok, err := s.confirm(ctx, "Background sessions in "+ui.ShortenPath(a.Workspace.ProjectRoot, a.Workspace.UserHomeDir, 0),
 		"Do you trust the files in this folder?",
-		append([]string{"Sessions work in it while nobody watches: what its files say can steer them. They ask before edits and commands as your permission mode says."}, s.no...)...)
+		append([]string{"Sessions work in it while nobody watches. " + steeredByFiles + " They ask before edits and commands as your permission mode says."}, s.no...)...)
 	if err != nil {
 		return err
 	}

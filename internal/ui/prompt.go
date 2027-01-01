@@ -267,6 +267,9 @@ type PrompterOptions struct {
 	// it somewhere else too, until done runs. A value of answers answers
 	// questions in place of the dialog; an approval has to be given in it.
 	OnWait func(w Wait) (answers <-chan OutsideAnswer, done func())
+	// LeavesOpen is for a session in the background: the user can go while it asks, with
+	// EditorOptions.OnLeave, and it asks on.
+	LeavesOpen bool
 }
 
 // Prompter serializes permission dialogs across concurrent agents onto a single
@@ -313,7 +316,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		ed.activity = opts.Activity
 		opts.Activity.setInput(ed)
 	}
-	ed.onWait = opts.OnWait
+	ed.onWait, ed.leavesOpen = opts.OnWait, opts.LeavesOpen
 	return &Prompter{
 		editor:         ed,
 		out:            out,

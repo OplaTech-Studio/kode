@@ -79,7 +79,7 @@ func (e *Editor) reportKeys() (stop func()) {
 
 // canLeave reports whether the user can go while a dialog is open, as the session
 // is in the background.
-func (e *Editor) canLeave() bool { return e.onWait != nil && e.onLeave != nil }
+func (e *Editor) canLeave() bool { return e.leavesOpen && e.onLeave != nil }
 
 // leaves lets the user go when ev is the key for that. The dialog stays open.
 // left says that ← does nothing else at the moment.

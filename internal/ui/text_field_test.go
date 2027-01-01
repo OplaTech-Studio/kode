@@ -80,10 +80,10 @@ func TestTheLeftKeyStaysInACommentOnAPlan(t *testing.T) {
 	r, w := newFullscreenRig(t, 100, 24), &waits{}
 	r.ed.onWait = w.onWait
 	left := make(chan struct{}, 4)
-	r.ed.onLeave = func() string { left <- struct{}{}; return "" }
+	r.ed.onLeave, r.ed.leavesOpen = func() string { left <- struct{}{}; return "" }, true
 	src := newFakeArtifact("plan", samplePlan)
 	done := startView(t, r.p, r.ctx, src, true)
-	r.waitScreen(t, "the viewer", shows("← leaves it open"))
+	r.waitScreen(t, "the viewer", shows("← leaves it for later"))
 	r.settle(t) // a key from before it reads any would be of a message
 	r.typeKeys(t, "cac"+leftKey+"b\r")
 	r.waitScreen(t, "the comment", shows("comment saved"))

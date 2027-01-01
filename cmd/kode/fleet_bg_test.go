@@ -373,7 +373,7 @@ func TestBgInAutoModeAsksOnce(t *testing.T) {
 			s := r.open()
 			s.send("/bg do it for me\r")
 			waitForPlain(t, s.out, "Do you trust the files in this folder, and let the session work in it without asking you?")
-			for _, part := range []string{"approves its own edits", "What the files say can steer it.", "No leaves the session here"} {
+			for _, part := range []string{"approves its own edits", "A file in the folder can hold instructions", "No leaves the session here"} {
 				waitForPlain(t, s.out, part)
 			}
 			s.answer(answer, want)

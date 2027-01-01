@@ -222,7 +222,7 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 			rows = append(rows, optionRows(d.optionLabel(i), i+1, i == st.cursor, inner, styles)...)
 		}
 		if st.canLeave {
-			rows = append(rows, styledRows("← leaves it open and goes back", inner, styles.Dim)...)
+			rows = append(rows, styledRows("← leaves this question for later", inner, styles.Dim)...)
 		}
 	}
 	if len(st.message) > 0 {

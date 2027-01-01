@@ -986,7 +986,7 @@ func (k *planKeys) message() string {
 func (v *artifactView) hint() string {
 	keys := "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
 	if v.review && v.canLeave && v.input.empty() {
-		keys = "← leaves it open · " + keys
+		keys = "← leaves it for later · " + keys
 	}
 	return cmp.Or(v.notice, keys)
 }

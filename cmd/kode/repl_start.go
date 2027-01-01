@@ -263,6 +263,7 @@ func (r *repl) openPrompts() {
 	}
 	r.prompter = ui.NewPrompter(ui.PrompterOptions{
 		OnWait:       onWait,
+		LeavesOpen:   r.opts.Background != nil,
 		Editor:       r.editor,
 		Out:          r.out,
 		Styles:       r.styles,

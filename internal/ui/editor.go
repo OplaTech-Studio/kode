@@ -279,6 +279,8 @@ type Editor struct {
 	// onWait and onLeave are those of PrompterOptions and EditorOptions.
 	onWait  func(Wait) (answers <-chan OutsideAnswer, done func())
 	onLeave func() (notice string)
+	// leavesOpen is PrompterOptions.LeavesOpen.
+	leavesOpen bool
 
 	agents agentPanel
 	find   findPanel
