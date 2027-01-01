@@ -101,6 +101,14 @@ func TestIsTooLong(t *testing.T) {
 		{400, `{"message":"Input is too long for requested model."}`, true},
 		{400, `{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it"}}`, true},
 		{413, `{"error":{"message":"Prompt is too long"}}`, true},
+		{400, `{"type":"error","error":{"type":"invalid_request_error","message":"input length and ` + "`max_tokens`" + ` exceed context limit: 188240 + 21333 > 200000, decrease input length or ` + "`max_tokens`" + ` and try again"}}`, true},
+		{400, `{"error":{"code":"1261","message":"Prompt too long"}}`, true},                                                                                          // Z.ai
+		{400, `{"error":{"code":"1261","message":"Prompt exceeds max length"}}`, true},                                                                                // in China
+		{400, `{"error":{"message":"Invalid request: Your request exceeded model token limit: 262144 (requested: 270000)","type":"invalid_request_error"}}`, true},    // Kimi
+		{400, `{"code":"Client specified an invalid argument","error":"This model's maximum prompt length is 131072 but the request contains 537812 tokens."}`, true}, // xAI
+		{400, `{"message":"Input Tokens Exceeded: Number of input tokens exceeds maximum length. Please update the input to try again."}`, true},                      // Nova
+		{400, `{"error":{"message":"Please reduce the length of the messages or completion."}}`, true},                                                                // Groq
+		{400, `{"error":{"message":"<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]"}}`, true},                                 // Qwen
 		{400, `{"error":{"message":"messages.1: tool_use ids must be unique"}}`, false},
 		{413, `<html>Request Entity Too Large</html>`, false},
 		{429, `{"error":{"message":"prompt is too long for your quota"}}`, false},

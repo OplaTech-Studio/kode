@@ -72,7 +72,13 @@ func NextTry(pauses []time.Duration, failed int, err error) time.Duration {
 
 // tooLong matches how the providers say that a request exceeds the context
 // window of the model. Each has its own words, and few have a code for it.
-var tooLong = regexp.MustCompile(`(?i)(?:prompt|input) is too long|context_length_exceeded|context (?:length|window|size)|input token count`)
+var tooLong = regexp.MustCompile(`(?i)(?:prompt|input)(?: is)? too long|context_length_exceeded|context (?:length|window|size|limit)|input token count` +
+	`|prompt exceeds max length` + // Z.ai
+	`|exceeded model token limit` + // Kimi
+	`|maximum prompt length` + // xAI
+	`|number of input tokens exceeds` + // Nova on Amazon Bedrock
+	`|reduce the length of the messages` + // Groq
+	`|range of input length should be`) // Qwen
 
 // IsTooLong reports whether a provider refused a request for its length.
 func IsTooLong(err error) bool {
