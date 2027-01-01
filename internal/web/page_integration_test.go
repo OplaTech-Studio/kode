@@ -112,6 +112,8 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		r.version = "another"
 		r.mu.Unlock()
+	case "board":
+		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
 	case "status":
 		feed.SetStatus(map[string]any{"state": "working", "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "provider":

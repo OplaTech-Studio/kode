@@ -327,6 +327,7 @@ function tail(t) {
 // unheard is called when the computer does not answer any more, and when it does again.
 let away = false
 export function unheard(yes) {
+  if (away && !yes && open?.failed && $('#wrong')?.textContent) wrong('Not sent yet. Tap Send to send it now.')
   away = yes
   if (open) tail(open)
 }

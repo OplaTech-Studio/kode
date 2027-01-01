@@ -169,6 +169,7 @@ async function offline() {
   await test('answer')
   online(true)
   await wait('the end of that', () => !banner() && !$('#machine').hidden)
+  check('with the network the line says what to do now', $('#wrong').textContent === 'Not sent yet. Tap Send to send it now.', $('#wrong').textContent)
   type('')
 }
 
@@ -274,6 +275,15 @@ async function provider() {
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
   await test('status?text=done')
   await wait('the end of it', () => !says())
+}
+
+// board opens on a column that has something in it.
+async function board() {
+  await test('board')
+  location.hash = 'team/a'
+  const at = () => $('#tabs [aria-selected=true]')?.textContent
+  await wait('the board', () => $('#board .card') && at())
+  check('the board of a team that has finished opens on what is done', at() === 'Done 2', at())
 }
 
 // told is what the line over the steps says of those that are done, failed or still run.
@@ -390,6 +400,7 @@ try {
   await answers()
   await offline()
   await backwards()
+  await board()
   await commands()
   await elsewhere()
   await aloud()

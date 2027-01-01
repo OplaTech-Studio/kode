@@ -14,14 +14,14 @@ for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backtea
 $('#fresh').append('New session')
 
 const page = newKey() // tells this page from others of the same device
-let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false, heardAt = 0
+let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false
 
 let closed = false // the page was turned off over there, and has said so
 
 // lost says on every pane that nothing is heard of the computer, and why.
 function lost(yes) {
   $('#machine').hidden = yes
-  stopClock(yes ? heardAt : 0)
+  stopClock(yes)
   unheard(yes)
   const [what, more] = !navigator.onLine ? ['This device has no network', `What kode does on ${machine} goes on. This page comes back by itself, and what you type here is kept.`] : closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
     : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
@@ -42,7 +42,6 @@ async function look() {
 }
 
 const heard = () => {
-  heardAt = Date.now()
   awaited = closed = false
   clearTimeout(silent)
   silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
