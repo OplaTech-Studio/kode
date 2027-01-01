@@ -23,17 +23,21 @@ func TestTheTerminalRingsForAUserWhoIsAway(t *testing.T) {
 			t.Parallel()
 			r := newFullscreenRig(t, 80, 24)
 			r.scr.SetBell(!tc.off)
+			r.scr.SetNotices(true, false)
 			r.ed.now = func() time.Time { return time.Now().Add(tc.since) }
 			r.typeKeys(t, "x")
 			r.settle(t)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				_, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+				_, _ = r.p.ApproveShell(r.ctx, ShellPrompt{AgentName: "main", Command: "make"}) // as the tools name the one that the user talks to
 			}()
 			r.waitScreen(t, "the question", shows("Do you want to proceed?"))
 			if got := strings.Contains(r.buf.String(), "\a"); got != tc.rings {
 				t.Errorf("rings = %v, want %v", got, tc.rings)
+			}
+			if tc.rings && !strings.Contains(r.buf.String(), "\x1b]9;kode waits for your answer") {
+				t.Error("the notification does not say that kode waits")
 			}
 			r.typeKeys(t, "\x03")
 			<-done

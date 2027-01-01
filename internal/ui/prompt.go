@@ -357,7 +357,7 @@ func (p *Prompter) begin(agentName string) (release func()) {
 	p.lockQueue()
 	hold := p.activity.hold(cmp.Or(agentName, "main"))
 	who := "kode"
-	if agentName != "" {
+	if agentName != "" && agentName != "main" { // the one that the user talks to
 		who = "The agent " + agentName
 	}
 	p.editor.Ring(who + " waits for your answer")
