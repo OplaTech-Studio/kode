@@ -1,7 +1,7 @@
 // Makes elements of the blocks that kode has made of an answer. What a model wrote arrives as
 // text and numbers, and goes into the page as text and numbers.
 import { el, svg } from './ui.js'
-import { chart, legend } from './chart.js'
+import { chart, isPicture, legend } from './chart.js'
 
 const mathSpace = 'http://www.w3.org/1998/Math/MathML'
 const mathTags = new Set(['mrow', 'mi', 'mn', 'mo', 'mtext', 'mfrac', 'msqrt', 'mroot', 'msub', 'msup', 'msubsup', 'munder', 'mover', 'munderover', 'mtable', 'mtr', 'mtd'])
@@ -93,8 +93,8 @@ const makers = {
     return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, i) => el('th', side(i), spans(c))))),
       el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c))))))))
   },
-  chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart), legend(b.legend)),
-  picture: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), /^data:image\/png;base64,/.test(b.picture) && el('img', { src: b.picture, alt: b.says || 'A picture' }), legend(b.legend), b.says && el('p', { class: 'foot', text: b.says })),
+  chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart, b.picture, b.says), legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale })),
+  picture: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), isPicture(b.picture) && el('img', { src: b.picture, alt: b.says || 'A picture' }), legend(b.legend), b.says && el('p', { class: 'foot', text: b.says })),
   drawing: b => drawing(b.drawing, b.says),
   wait: () => el('p', { class: 'foot', text: 'Drawing…' }),
 }

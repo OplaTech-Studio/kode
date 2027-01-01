@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // systemMessage is the system message of request i.
@@ -16,6 +20,25 @@ func (r printRun) systemMessage(t *testing.T, i int) string {
 		t.Fatalf("no system message: %v", err)
 	}
 	return messages[0].Content
+}
+
+// A model copies the examples of the prompt: each has to be one that is drawn, with its axes named.
+func TestTheExamplesOfThePromptAreDrawn(t *testing.T) {
+	t.Parallel()
+	var drawn []string
+	for _, b := range ui.NewPages().Blocks(agent.DefaultSystemPrompt, false) {
+		switch {
+		case b.Chart != nil:
+			drawn = append(drawn, b.Chart.Form+" "+b.Chart.X+" "+b.Chart.Y)
+		case b.Picture != "":
+			drawn = append(drawn, "picture")
+		case b.Lines != nil:
+			t.Errorf("an example that is not drawn: %v", b.Lines)
+		}
+	}
+	if want := []string{"bars Day Units", "plane x ", "plane Hours Mark", "picture"}; !slices.Equal(drawn, want) {
+		t.Errorf("drawn are %q, want %q", drawn, want)
+	}
 }
 
 func TestSystemPromptFlags(t *testing.T) {

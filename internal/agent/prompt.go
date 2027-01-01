@@ -33,14 +33,14 @@ const (
 	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
 
 	// plotRule stands only where answers are drawn, which -p does not do.
-	plotRule = "- The terminal draws graphs, diagrams and LaTeX ($x_i$, $$...$$) in your answer. Asked for a graph, write such a block at once, without a script or a file for the drawing:\n" +
-		"```chart\ntype: bar\ntitle: Sales\nseries: a, b\nMon: 12, 3\n```\n" +
-		"(or type: line; heatmap, the series its columns, a row of values for each label; histogram, rows of values only)\n" +
+	plotRule = "- The terminal draws graphs, diagrams and LaTeX ($x_i$, $$...$$) in your answer. Asked for a graph, write such a block at once, without a script or a file:\n" +
+		"```chart\ntype: bar\ntitle: Sales\nxlabel: Day\nylabel: Units\nseries: a, b\nMon: 12, 3\n```\n" +
+		"(or type: line; heatmap, the series its columns, a row for each label; histogram, only values)\n" +
 		"```chart\nx = -6..6\nsigmoid = 1/(1+exp(-x))\nReLU = max(0, x)\n```\n(functions, each by its name)\n" +
-		"```chart\ntype: scatter\nA: 1, 3.2\nB: 2, 4.9\nx = 0..5\ny = 2x + 1\nv: 0, 0 -> 2, 1\n```\n" +
+		"```chart\ntype: scatter\nxlabel: Hours\nylabel: Mark\nA: 1, 3.2\nB: 2, 4.9\nx = 0..5\ny = 2x + 1\nv: 0, 0 -> 2, 1\n```\n" +
 		"(points in groups or alone, with a function or vectors)\n```plot3d\nx = -3..3\ny = -3..3\nz = x^2 + 3y^2\n" +
 		"path\n2.5, 2\n2, 0.8\n```\n" +
-		"(a surface, which the user can turn, and a path of points on it; the same lines in a ```chart block are a contour map)\n" +
+		"(a surface that the user can turn, and a path on it; in a ```chart block a contour map)\n" +
 		"In plot3d one range (t) with x, y, z of it is a curve, two (u, v) a shape, and points and vectors have x, y, z. ```mermaid draws flowchart, sequenceDiagram and stateDiagram-v2. What these cannot show, draw with a script and show the image."
 
 	// DefaultSystemPrompt is kode's baseline system prompt (zero emojis). It says what

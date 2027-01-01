@@ -17,38 +17,36 @@ export function legend(names) {
   }))
 }
 
-// nice are round numbers from low to high.
-function nice(low, high) {
-  const span = high - low || 1, step = 10 ** Math.floor(Math.log10(span / 3)), by = [1, 2, 5, 10].map(k => k * step).find(k => span / k <= 4.5) || span
-  const out = []
-  for (let v = Math.ceil(low / by - 1e-9) * by; v <= high + by * 1e-9 && out.length < 12; v += by) out.push(+v.toPrecision(12))
-  return out
-}
+const W = 340, left = 44, right = 8
+const short = name => name.length > 46 ? name.slice(0, 45) + '…' : name // what has room beside an axis
 
-const W = 340, H = 210, left = 44, right = 8, top = 12, bottom = 30
-
-function frame(c, low, high, says) {
-  const y = v => top + (high - v) / (high - low || 1) * (H - top - bottom)
-  const e = svg('svg', { class: 'plot', viewBox: `0 0 ${W} ${H + (c.x ? 16 : 0)}`, role: 'img', 'aria-label': says })
-  for (const v of nice(low, high)) {
+// frame is a plot with its y axis and the names of both, high units from top to bottom. The
+// numbers at the axes are those that the terminal shows.
+function frame(c, says, high = 168) {
+  const top = c.y ? 24 : 12, bottom = top + high
+  const y = v => top + (c.high - v) / (c.high - c.low || 1) * high
+  const e = svg('svg', { class: 'plot', viewBox: `0 0 ${W} ${bottom + (c.x ? 46 : 30)}`, role: 'img', 'aria-label': says })
+  for (const v of c.up || []) {
     e.append(svg('path', { class: 'grid', d: `M${left} ${y(v)}H${W - right}` }), text(number(v), { x: left - 6, y: y(v) + 4, 'text-anchor': 'end' }))
   }
-  if (c.y) e.append(text(c.y, { x: left, y: 9 }))
-  if (c.x) e.append(text(c.x, { x: (left + W - right) / 2, y: H + 12, 'text-anchor': 'middle' }))
-  return { e, y }
+  if (c.y) e.append(text(short(c.y), { x: left, y: 10 }))
+  if (c.x) e.append(text(short(c.x), { x: (left + W - right) / 2, y: bottom + 40, 'text-anchor': 'middle' }))
+  return { e, y, top, below: bottom + 18 }
 }
 
-const says = c => `A chart of ${(c.series || []).join(', ') || c.y || 'values'}: ` + c.values.map(row => row.map((v, i) => `${c.labels?.[i] ?? i + 1} ${v === null ? 'nothing' : number(v)}`).slice(0, 40).join(', ')).join('; ')
+const says = c => `A chart of ${(c.series || []).join(', ') || c.y || 'values'}${c.x ? ' by ' + c.x : ''}: ` + c.values.map(row => row.map((v, i) => `${c.labels?.[i] ?? i + 1} ${v === null ? 'nothing' : number(v)}`).slice(0, 40).join(', ')).join('; ')
 
 function rows(c) { // bars from left to right, for many of them or long names
   const high = Math.max(0, ...c.values.flat().map(v => v ?? 0)), low = Math.min(0, ...c.values.flat().map(v => v ?? 0)), each = 14 * c.values.length + 24
   const x = v => (v - low) / (high - low || 1) * (W - 60)
-  const e = svg('svg', { class: 'plot', viewBox: `0 0 ${W} ${each * c.labels.length}`, role: 'img', 'aria-label': says(c) })
+  const names = [c.x, c.y].filter(Boolean).join(' · '), top = names ? 22 : 0
+  const e = svg('svg', { class: 'plot', viewBox: `0 0 ${W} ${top + each * c.labels.length}`, role: 'img', 'aria-label': says(c) })
+  if (names) e.append(text(short(names), { x: 0, y: 10 }))
   c.labels.forEach((label, i) => {
-    e.append(text(label, { x: 0, y: i * each + 13 }))
+    e.append(text(label, { x: 0, y: top + i * each + 13 }))
     c.values.forEach((row, k) => {
       if (row[i] === null || row[i] === undefined) return
-      const at = i * each + 18 + k * 14
+      const at = top + i * each + 18 + k * 14
       e.append(svg('rect', { x: Math.min(x(0), x(row[i])), y: at, width: Math.max(1, Math.abs(x(row[i]) - x(0))), height: 11, rx: 3, fill: colors[k % colors.length] }), text(number(row[i]), { x: Math.max(x(0), x(row[i])) + 6, y: at + 10 }))
     })
   })
@@ -58,12 +56,11 @@ function rows(c) { // bars from left to right, for many of them or long names
 function bars(c) {
   const labels = c.labels || []
   if (labels.length > 8 || labels.some(l => l.length * 7 > (W - left) / labels.length)) return rows(c)
-  const all = c.values.flat().map(v => v ?? 0), low = Math.min(0, ...all), high = Math.max(0, ...all)
-  const { e, y } = frame(c, low, high, says(c))
+  const { e, y, below } = frame(c, says(c))
   const each = (W - left - right) / labels.length, wide = Math.min(34, each * .74 / c.values.length)
   labels.forEach((label, i) => {
     const middle = left + each * (i + .5)
-    e.append(text(label, { x: middle, y: H - bottom + 18, 'text-anchor': 'middle' }))
+    e.append(text(label, { x: middle, y: below, 'text-anchor': 'middle' }))
     c.values.forEach((row, k) => {
       if (row[i] === null || row[i] === undefined) return
       const x = middle + (k - c.values.length / 2) * wide
@@ -75,12 +72,11 @@ function bars(c) {
 }
 
 function lines(c) {
-  const { e, y } = frame(c, c.low, c.high, says(c))
+  const { e, y, below } = frame(c, says(c))
   const n = Math.max(...c.values.map(row => row.length)), x = i => left + (n < 2 ? .5 : i / (n - 1)) * (W - left - right)
-  const names = c.ends?.length ? c.ends.map((v, i) => [number(v), i / (c.ends.length - 1 || 1) * (n - 1)]) : (c.labels || []).map((l, i) => [l, i])
-  const every = Math.ceil(names.length / 6)
-  names.forEach(([name, i], k) => {
-    if (k % every === 0) e.append(text(name, { x: x(i), y: H - bottom + 18, 'text-anchor': k === 0 && names.length > 1 ? 'start' : k === names.length - 1 && names.length > 1 ? 'end' : 'middle' }))
+  const names = c.labels || [], every = Math.ceil(names.length / 6)
+  names.forEach((name, i) => {
+    if (i % every === 0) e.append(text(name, { x: x(i), y: below, 'text-anchor': i === 0 && names.length > 1 ? 'start' : i === names.length - 1 && names.length > 1 ? 'end' : 'middle' }))
   })
   c.values.forEach((row, k) => {
     let d = ''
@@ -93,7 +89,7 @@ function lines(c) {
 
 function cells(c) {
   const all = c.values.flat().filter(v => v !== null), low = Math.min(...all), high = Math.max(...all)
-  return el('div', { class: 'wide-one', tabindex: 0 }, el('table', { class: 'cells' }, el('thead', {}, el('tr', {}, el('td'), (c.series || []).map(s => el('th', { text: s })))),
+  return el('div', { class: 'wide-one', tabindex: 0 }, el('table', { class: 'cells' }, el('thead', {}, el('tr', {}, el('td', { text: (c.y || '') + (c.x ? ' \\ ' + c.x : '') }), (c.series || []).map(s => el('th', { text: s })))),
     el('tbody', {}, (c.labels || []).map((label, i) => el('tr', {}, el('th', { text: label }), c.values.map(row => {
       const v = row[i], cell = el('td', { text: v === null || v === undefined ? '' : number(v) })
       if (v !== null && v !== undefined) cell.style.setProperty('--part', Math.round((v - low) / (high - low || 1) * 100) + '%')
@@ -101,4 +97,20 @@ function cells(c) {
     }))))))
 }
 
-export const chart = c => ({ bars, cells }[c.form] || lines)(c)
+// plane is a picture of points, functions or a map, with its axes around it. It has the form of
+// the one in the terminal, so that a circle is round.
+function plane(c, picture, says) {
+  const wide = W - left - right, high = wide * 9 / 16
+  const { e, top, below } = frame(c, says, high)
+  e.append(svg('rect', { x: left, y: top, width: wide, height: high, fill: '#14181b' }))
+  if (isPicture(picture)) e.append(svg('image', { href: picture, x: left, y: top, width: wide, height: high, preserveAspectRatio: 'none' }))
+  for (const v of c.across || []) {
+    const name = number(v)
+    e.append(text(name, { x: Math.min(left + (v - c.ends[0]) / (c.ends[1] - c.ends[0]) * wide, W - name.length * 3.5), y: below, 'text-anchor': 'middle' }))
+  }
+  return e
+}
+
+export const isPicture = url => /^data:image\/png;base64,/.test(url)
+
+export const chart = (c, picture, says) => ({ bars, cells, plane }[c.form] || lines)(c, picture, says)

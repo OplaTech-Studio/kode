@@ -85,7 +85,7 @@ func parseChart(lines []string) (*chart, error) {
 			continue
 		}
 		// A label may have the sign too: lr = 0.1: 3, 4
-		if name, value, ok := cutDef(line); ok {
+		if name, value, ok := cutDef(line); ok && !isWords(line) {
 			d := newDef(name, value)
 			name, value = d.name, d.text
 			if from, to, ok := strings.Cut(value, ".."); ok {
@@ -118,9 +118,7 @@ func parseChart(lines []string) (*chart, error) {
 				c.yName = value
 			}
 		case "series":
-			for name := range strings.SplitSeq(value, ",") {
-				c.series = append(c.series, strings.TrimSpace(name))
-			}
+			c.series = append(c.series, columnNames(value)...)
 		case "path":
 			c.joined = true
 			if value != "" {
@@ -191,10 +189,9 @@ func numbers(rows []string) ([]float64, error) {
 
 // table takes a label and its values from each row, or the values of a formula.
 func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []string) error {
-	if len(rows) > 1 && len(c.series) == 0 && !strings.Contains(rows[0], ":") { // the names of the columns
-		for name := range strings.SplitSeq(rows[0], ",") {
-			c.series = append(c.series, strings.TrimSpace(name))
-		}
+	headed := len(rows) > 1 && len(c.series) == 0 && !strings.Contains(rows[0], ":")
+	if headed { // the names of the columns
+		c.series = columnNames(rows[0])
 		rows = rows[1:]
 	}
 	for _, row := range rows {
@@ -219,10 +216,43 @@ func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []st
 	if len(c.values) == 0 || len(c.values) > most {
 		return errChart
 	}
+	c.nameColumns(headed)
 	if !c.heat {
 		c.scale(kind)
 	}
 	return nil
+}
+
+// columnNames are the names in a row, where a comma at its end begins no other one.
+func columnNames(row string) []string {
+	names := strings.Split(strings.TrimRight(row, ", "), ",")
+	for i := range names {
+		names[i] = strings.TrimSpace(names[i])
+	}
+	return names
+}
+
+// nameColumns names the axes of a table by the names of its columns, which a headed one has in
+// its first row, and the columns by their places when they have no names: two colors without a
+// word are no chart.
+func (c *chart) nameColumns(headed bool) {
+	if headed && len(c.series) == len(c.values)+1 { // the first is the one of the labels
+		labels := &c.xName
+		if c.heat {
+			labels = &c.yName
+		}
+		*labels, c.series = cmp.Or(*labels, c.series[0]), c.series[1:]
+	}
+	switch {
+	case c.heat:
+	case len(c.values) == 1 && len(c.series) == 1:
+		c.yName = cmp.Or(c.yName, c.series[0])
+	case len(c.values) > 1 && len(c.series) != len(c.values):
+		c.series = make([]string, len(c.values))
+		for i := range c.series {
+			c.series[i] = "value " + strconv.Itoa(i+1)
+		}
+	}
 }
 
 func (c *chart) addRow(label, value string) error {
@@ -332,10 +362,12 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 	given := c.series
 	c.series = nil
 	helps := helpers(ys)
+	var drawn []string
 	for i, y := range ys {
 		if helps[y.name] {
 			continue
 		}
+		drawn = append(drawn, y.name)
 		name := y.name + " = " + y.text
 		if uniseg.StringWidth(name) > maxBarLabel && len(ys) > 1 && uniseg.StringWidth(y.name) > 1 {
 			name = y.name
@@ -344,6 +376,9 @@ func (c *chart) sample(x plotRange, ys []plotDef) error {
 	}
 	if len(given) == len(c.values) {
 		c.series = given
+	}
+	if len(slices.Compact(drawn)) == 1 { // the axis is that of a function, or of several y
+		c.yName = cmp.Or(c.yName, drawn[0])
 	}
 	c.labels = make([]string, chartCurveRes+1)
 	c.xs = []float64{x.from, x.to}
@@ -373,11 +408,36 @@ func (c *chart) scale(kind string) {
 		lo = 0
 	}
 	c.lo, c.hi = widen(lo, hi)
-	if steps := ticks(c.lo, c.hi); len(steps) > 1 {
+	if steps := c.yTicks(); len(steps) > 1 {
 		step := steps[1] - steps[0]
 		c.hi = math.Ceil(c.hi/step-1e-9) * step
 		c.lo = math.Floor(c.lo/step+1e-9) * step
 	}
+}
+
+func (c *chart) xTicks() []float64 {
+	return c.ticks(c.xs[0], c.xs[1], func(p planePoint) float64 { return p.x })
+}
+
+func (c *chart) yTicks() []float64 {
+	return c.ticks(c.lo, c.hi, func(p planePoint) float64 { return p.y })
+}
+
+// ticks are those from lo to hi, at whole numbers alone where all data are: there is no half of
+// an epoch. A curve has a place between them.
+func (c *chart) ticks(lo, hi float64, of func(planePoint) float64) []float64 {
+	steps := ticks(lo, hi)
+	isPart := func(v float64) bool { return math.Abs(v-math.Round(v)) > 1e-9 }
+	curved := c.xs != nil && len(c.values) > 0 || c.field != nil || len(c.loops) > 0
+	if curved || slices.ContainsFunc(c.ends(), func(p planePoint) bool { return isPart(of(p)) }) {
+		return steps
+	}
+	for _, s := range c.values {
+		if slices.ContainsFunc(s, isPart) {
+			return steps
+		}
+	}
+	return slices.DeleteFunc(steps, isPart)
 }
 
 // drawChart shows c in rows of text, with a picture for its lines where the
@@ -389,27 +449,28 @@ func (m *markdownStream) drawChart(c *chart) error {
 			return err
 		}
 	}
-	var rows []string
-	if c.yName != "" {
-		rows = append(rows, m.styles.Dim(ellipsize(TermSafe(c.yName), width)))
-	}
-	rows = append(rows, m.chartRows(c, width)...)
-	return m.emitRows(append(rows, c.legend(m.styles, width)...))
+	return m.emitRows(append(m.chartRows(c, width), c.legend(m.styles, width)...))
 }
 
-func (m *markdownStream) chartRows(c *chart, width int) []string {
+// chartRows are the rows of c with the names of its axes, which have rows of their own and take
+// no width from it.
+func (m *markdownStream) chartRows(c *chart, width int) (rows []string) {
 	switch {
 	case c.heat:
-		return c.heatRows(m.styles, width)
+		rows = c.heatRows(m.styles, width)
 	case c.xs != nil:
-		return m.planeRows(c, width)
+		rows = m.planeRows(c, width)
 	case !c.bars:
-		return m.lineRows(c, width)
+		rows = m.lineRows(c, width)
+	default:
+		if rows = c.columnRows(m.styles, width); rows == nil {
+			return c.barRows(m.styles, width)
+		}
 	}
-	if rows := c.columnRows(m.styles, width); rows != nil {
-		return rows
+	if c.yName != "" {
+		rows = slices.Insert(rows, 0, m.styles.Dim(ellipsize(TermSafe(c.yName), width)))
 	}
-	return c.barRows(m.styles, width)
+	return rows
 }
 
 // legendName is what a color of a chart stands for. fill is the series whose sign goes with it
@@ -423,9 +484,10 @@ func (c *chart) legendNames() (names []legendName) {
 	add := func(i, fill int, mark, name string) {
 		names = append(names, legendName{i % maxChartSeries, fill, mark, name})
 	}
-	if groups := c.groups(); len(groups) > 1 || len(groups) == 1 && groups[0] != "" {
+	beside := len(c.values)+len(c.loops) > 0 && !c.joined // a line has another color than they
+	if groups := c.groups(); len(groups) > 1 || len(groups) == 1 && (groups[0] != "" || beside) {
 		for i, name := range groups {
-			add(i, 0, "●", name)
+			add(i, 0, "●", cmp.Or(name, "points"))
 		}
 	}
 	if !c.heat && len(c.series) == len(c.values) && (len(c.series) > 1 || c.xs != nil && c.field == nil) {
@@ -487,7 +549,7 @@ func (c *chart) barRows(st Styles, width int) []string {
 	labelW, numW := 0, 0
 	top := 0.0 // the longest bar takes all the room
 	for _, l := range c.labels {
-		labelW = max(labelW, min(maxBarLabel, uniseg.StringWidth(l)))
+		labelW = max(labelW, min(maxBarLabel, width*3/5, uniseg.StringWidth(l)))
 	}
 	for _, s := range c.values {
 		for _, v := range s {
@@ -497,8 +559,16 @@ func (c *chart) barRows(st Styles, width int) []string {
 			}
 		}
 	}
+	if c.xName != "" { // it stands over the labels, but not in place of the bars
+		labelW = max(labelW, min(uniseg.StringWidth(TermSafe(c.xName)), maxBarLabel, width/4))
+	}
 	room := float64(max(4, width-labelW-numW-3))
 	var rows []string
+	if c.xName != "" || c.yName != "" {
+		name := ellipsize(TermSafe(c.xName), labelW)
+		name = strings.Repeat(" ", labelW-uniseg.StringWidth(name)) + name + " " + ellipsize(TermSafe(c.yName), max(1, width-labelW-1))
+		rows = append(rows, st.Dim(strings.TrimRight(name, " ")))
+	}
 	for i, label := range c.labels {
 		for k, s := range c.values {
 			head := ""
@@ -572,12 +642,13 @@ func (c *chart) columnRows(st Styles, width int) []string {
 		left := (slot - uniseg.StringWidth(l)) / 2
 		foot.WriteString(strings.Repeat(" ", left) + l + strings.Repeat(" ", max(0, slot-left-uniseg.StringWidth(l))))
 	}
-	return append(rows, st.Dim(strings.TrimRight(foot.String(), " ")))
+	rows = append(rows, st.Dim(strings.TrimRight(foot.String(), " ")))
+	return append(rows, axisName(st, c.xName, axisW, slot*len(c.labels), width)...)
 }
 
 // axis is the left edge of each of h rows, with the round values on it.
 func (c *chart) axis(h int) (rows []string, width int) {
-	steps := ticks(c.lo, c.hi)
+	steps := c.yTicks()
 	texts := make(map[int]string, len(steps))
 	for _, v := range steps {
 		row := min(h-1, int(math.Floor((c.hi-v)/(c.hi-c.lo)*float64(h))))
@@ -615,16 +686,17 @@ func (m *markdownStream) lineRows(c *chart, width int) []string {
 		rows = append(rows, m.styles.Dim(axis[i])+row)
 	}
 	rows = append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
-	return append(rows, axisName(m.styles, c.xName, axisW, cols)...)
+	return append(rows, axisName(m.styles, c.xName, axisW, cols, width)...)
 }
 
-// axisName is the row with the name of the x axis, under its middle.
-func axisName(st Styles, name string, before, cols int) []string {
+// axisName is the row with the name of the x axis, under the middle of its cols columns. It may
+// be longer than they are, up to width.
+func axisName(st Styles, name string, before, cols, width int) []string {
 	if name == "" {
 		return nil
 	}
-	name = ellipsize(TermSafe(name), cols)
-	return []string{strings.Repeat(" ", before+(cols-uniseg.StringWidth(name))/2) + st.Dim(name)}
+	name = ellipsize(TermSafe(name), max(cols, width-before))
+	return []string{strings.Repeat(" ", before+max(0, cols-uniseg.StringWidth(name))/2) + st.Dim(name)}
 }
 
 // bottom is the row of labels under cols columns.
@@ -635,7 +707,7 @@ func (c *chart) bottom(cols int) string {
 	}
 	var marks []mark
 	if c.xs != nil {
-		steps := ticks(c.xs[0], c.xs[1])
+		steps := c.xTicks()
 		for _, v := range steps {
 			marks = append(marks, mark{int((v - c.xs[0]) / (c.xs[1] - c.xs[0]) * float64(cols-1)), tickText(v, steps)})
 		}
@@ -675,7 +747,7 @@ func (c *chart) linePicture(cols, rows int) *image.RGBA {
 	const smooth = 2
 	w, h := cols*chartCellW*smooth, rows*chartCellH*smooth
 	p := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w, h)), pen: 2 * smooth}
-	for _, v := range ticks(c.lo, c.hi) {
+	for _, v := range c.yTicks() {
 		y := min(float64(h-1), (c.hi-v)/(c.hi-c.lo)*float64(h))
 		p.line(spot{y: y}, spot{x: float64(w), y: y}, 1, color.RGBA{70, 74, 84, 255})
 	}

@@ -47,6 +47,16 @@ func TestDrawingsForThePage(t *testing.T) {
 	if got := blocksOf(t, chart, false); !strings.Contains(got, `"form":"bars","labels":["a","b"],"values":[[1,2]]`) || !strings.Contains(got, `"t":"T","y":"b"`) {
 		t.Errorf("a chart: %s", got)
 	}
+	// The page has the names and the numbers of the axes that the terminal has.
+	if got := blocksOf(t, "```chart\nx = -1..1\nf = x\n```", false); !strings.Contains(got, `"form":"plane","low":`) || !strings.Contains(got, `"across":[-1,-0.5,0,0.5,1],"up":[-1,-0.5,0,0.5,1],"x":"x","y":"f"}`) || !strings.Contains(got, `"legend":[{"color":0,"name":"f = x"}]`) || !strings.Contains(got, `"picture":"data:image/png;base64,`) {
+		t.Errorf("a function: %s", got)
+	}
+	if got := blocksOf(t, "```chart\na: 0\nb: 2\n```", false); !strings.Contains(got, `"up":[0,1,2]`) {
+		t.Errorf("whole numbers: %s", got)
+	}
+	if got := blocksOf(t, "```chart\nx = 0..1\ny = 0..1\nz = 4x\n```", false); !strings.Contains(got, `"scale":"from 0 (violet) to 4 (yellow)"`) {
+		t.Errorf("the colors of a map: %s", got)
+	}
 	if got := blocksOf(t, "```chart\ntype: bar\na: 1", true); got != `[{"k":"wait"}]` {
 		t.Errorf("a chart that is being written: %s", got)
 	}

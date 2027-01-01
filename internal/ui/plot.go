@@ -33,6 +33,7 @@ const (
 type plot struct {
 	spent int // the steps of formulas that it took, of all its parts
 	title string
+	axes  []string // the names of the axes, as "x: weight"
 	// formulas are the lines that define x, y and z, as they were written.
 	formulas []string
 	grids    [][][]vec3 // surfaces: rows of points
@@ -103,6 +104,7 @@ func parseShapes(lines []string) (*plot, error) {
 		}
 		parts++
 		all.title = cmp.Or(all.title, p.title)
+		all.axes = append(all.axes, p.axes...)
 		all.formulas = append(all.formulas, p.formulas...)
 		all.grids, all.curves, all.paths = append(all.grids, p.grids...), append(all.curves, p.curves...), append(all.paths, p.paths...)
 		if !all.spend(p.spent) {
@@ -122,11 +124,7 @@ func parseShape(lines []string) (*plot, error) {
 	var defs []plotDef
 	for _, line := range splitDefs(lines) {
 		line = strings.TrimSpace(line)
-		if title, ok := strings.CutPrefix(line, "title:"); ok {
-			p.title = strings.TrimSpace(title)
-			continue
-		}
-		if line == "" || line[0] == '#' {
+		if p.takeWords(line) || line == "" || line[0] == '#' {
 			continue
 		}
 		name, value, ok := cutDef(line)
@@ -172,6 +170,20 @@ func parseShape(lines []string) (*plot, error) {
 	return p, nil
 }
 
+// takeWords keeps the title or the name of an axis, and reports false for any other line.
+func (p *plot) takeWords(line string) bool {
+	if !isWords(line) {
+		return false
+	}
+	key, words, _ := strings.Cut(line, ":")
+	if words = strings.TrimSpace(words); strings.EqualFold(strings.TrimSpace(key), "title") {
+		p.title = words
+	} else if words != "" {
+		p.axes = append(p.axes, strings.ToLower(key[:1])+": "+words)
+	}
+	return true
+}
+
 // keepForm makes the axes equally long for a shape that is given by its parameters, such as
 // a sphere, and for vectors, which keep their angles.
 func (p *plot) keepForm(ranges []plotRange) {
@@ -210,7 +222,18 @@ func triple(s string) []string {
 
 // moreDefs is where a line goes on with another definition: u = 0..1, v = 0..2, or
 // type: line, title: Tokens.
-var moreDefs = textutil.Lazily(`[,;]\s*(?:[\pL_][\pL\d_]*'*\s*(?:\([^()]*\)\s*)?=|(?:type|title|series)\s*:)`)
+var moreDefs = textutil.Lazily(`[,;]\s*(?:[\pL_][\pL\d_]*'*\s*(?:\([^()]*\)\s*)?=|(?:type|title|series|[xyz]label)\s*:)`)
+
+// isWords reports whether a line is a title or the name of an axis, which may say x = 3 and
+// is no formula.
+func isWords(line string) bool {
+	key, _, ok := strings.Cut(line, ":")
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "title", "xlabel", "ylabel", "zlabel":
+		return ok
+	}
+	return false
+}
 
 // splitDefs gives each definition a line of its own, with one sign for a prime.
 func splitDefs(lines []string) []string {
@@ -220,8 +243,8 @@ func splitDefs(lines []string) []string {
 		line = primes.Replace(line)
 		from := 0
 		for _, at := range moreDefs.Get().FindAllStringIndex(line, -1) {
-			if strings.HasPrefix(strings.TrimSpace(line[from:at[0]]), "title:") && line[at[1]-1] == '=' {
-				continue // a title may say x = 3
+			if isWords(line[from:at[0]]) && line[at[1]-1] == '=' {
+				continue
 			}
 			out = append(out, line[from:at[0]])
 			from = at[0] + 1

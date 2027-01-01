@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,7 +113,7 @@ func TestChartsOfDataAndFunctions(t *testing.T) {
 		"keys in one line, a value for each series": {"type: scatter, title: Điểm: giờ học, series: dữ liệu, dự đoán\n1: 2, 2.8\n2: 4, 3.4", []string{"Điểm: giờ học\n", "● dữ liệu   ● dự đoán"}},
 		"many points in a row":                      {"type: scatter\nA: 1, 1, 2, 3\nB: (3, 2), (4, 0)", []string{"● A   ● B", "3 ┤", "0 ┤"}},
 		"the ends of both axes":                     {"type: scatter\nx = 0..7\ny = 40..80\ny = 4.9x + 46.4\n1, 52\n6, 75", []string{"●", "80 ┤", "40 ┤", "y = 4.9x + 46.4"}},
-		"points alone":                              {"type: scatter\n1, 1\n2, 3\n(3, 2)", []string{"●", "3.0 ┤"}},
+		"points alone":                              {"type: scatter\n1, 1\n2, 3\n(3, 2)", []string{"●", "3 ┤", "\n                                    x\n"}},
 		"histogram":                                 {"type: histogram\nseries: marks\n5, 6, 6, 7, 7, 7, 8, 8, 9", []string{"3 ┤", "5", "9"}},
 		"map":                                       {"x = -3..3\ny = -2..2\nz = x^2 + y^2\npath\n2, 1\n1, 0.5\n0, 0", []string{"z = x^2 + y^2", "▀", "-2 ┤", "13"}},
 	} {
@@ -147,7 +148,7 @@ func TestHistogramCountsEachValueOnce(t *testing.T) {
 
 func TestVectorsAndNamesOfAxes(t *testing.T) {
 	got := showChart(t, "type: scatter\nx: weight\ny: height\nv1 (n = 3): 0, 0 -> 1, 1\nv2: -> 1, -1\nu: 1,0 → 2, 1", true, 90)
-	for _, want := range []string{"→ v1 (n = 3)   → v2   → u", "⏺ height\n", "      weight\n", "1.0 ┤", "-1.0 ┤"} {
+	for _, want := range []string{"→ v1 (n = 3)   → v2   → u", "⏺ height\n", "      weight\n", " 1 ┤", "-1 ┤"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q is missing in\n%s", want, got)
 		}
@@ -174,6 +175,114 @@ func TestVectorsAndNamesOfAxes(t *testing.T) {
 	for _, src := range []string{"type: scatter\n0, 0 -> 1", "type: scatter\n1, 2, 3 -> 1, 2, 3", "type: scatter\na -> b"} {
 		if got := showChart(t, src, true, 60); !strings.Contains(got, "type: scatter") {
 			t.Errorf("%q is not shown as it was written:\n%s", src, got)
+		}
+	}
+}
+
+// What a chart does not say of its axes and colors kode adds, where it is certain.
+func TestAChartExplainsItself(t *testing.T) {
+	const bars = "1: 12\n2: 18\n"
+	for name, tt := range map[string]struct {
+		src  string
+		want string // the name of y, that of x, and the legend
+	}{
+		"both are given":              {"type: line\nxlabel: Epoch\nylabel: Loss\nseries: train, val\n1: 3, 4\n2: 1, 2", "Loss|Epoch|train, val"},
+		"both in one line":            {"type: line, title: lr, m = 5, xlabel: Epoch, ylabel: Loss, n = 2\n" + bars, "Loss, n = 2|Epoch|"},
+		"bars without names":          {bars, "||"},
+		"bars of one series":          {"series: visits\n" + bars, "visits||"},
+		"the head of a table":         {"day, visits, sales\nMon: 1, 2\nTue: 2, 1", "|day|visits, sales"},
+		"series that are its rows":    {"series: cats, dogs\ncats: 3\ndogs: 5", "||"},
+		"a comma at the end":          {"series: a, b,\nMon: 1, 2", "||a, b"},
+		"two values without names":    {"Mon: 1, 2\nTue: 2, 1", "||value 1, value 2"},
+		"fewer names than values":     {"series: a\nMon: 1, 2\nTue: 2, 1", "||value 1, value 2"},
+		"one function":                {"x = 0..3\nloss = x^2", "loss|x|loss = x^2"},
+		"another variable":            {"p = 0..1\nH = -p*ln(p)", "H|p|H = -p*ln(p)"},
+		"two functions":               {"x = 0..3\na = x\nb = 2x", "|x|a = x, b = 2x"},
+		"two that are called y":       {"x = 0..3\ny = x\ny = 2x", "y|x|y = x, y = 2x"},
+		"a name for what has none":    {"x = 0..3\nylabel: Mark\na = x\nb = 2x", "Mark|x|a = x, b = 2x"},
+		"points":                      {"type: scatter\n1, 2\n2, 3", "y|x|"},
+		"points and a function":       {"type: scatter\n1, 2\n2, 3\nx = 0..3\nfit = x + 1", "y|x|points, fit = x + 1"},
+		"points beside those of a":    {"type: scatter\n1, 2\na: 2, 3", "y|x|points, a"},
+		"a curve of a parameter":      {"t = 0..6\nx = cos(t)\ny = sin(t)", "y|x|x = cos(t), y = sin(t)"},
+		"a map over other names":      {"w = -3..3\nb = -2..2\nz = w^2 + b^2", "b|w|"},
+		"a histogram":                 {"type: histogram\nseries: marks\n5, 6, 7", "count|marks|"},
+		"a matrix whose corner talks": {"type: heatmap\nactual, cat, dog\ncat: 9, 1\ndog: 2, 8", "actual||"},
+	} {
+		c, err := parseChart(strings.Split(tt.src, "\n"))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var legend []string
+		for _, l := range c.legendNames() {
+			legend = append(legend, l.name)
+		}
+		if got := c.yName + "|" + c.xName + "|" + strings.Join(legend, ", "); got != tt.want {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// The names of the axes take rows of their own: the plot is as wide as without them, and no row
+// leaves the terminal.
+func TestNamesOfAxesDoNotPushThePlotOut(t *testing.T) {
+	const long = "a name that is far longer than a narrow terminal has columns to show it in one row"
+	for name, src := range map[string]string{
+		"bars":          "Mon: 1\nTue: 2",
+		"lying bars":    "the first of the long labels: 1\nthe second of the long labels: 2",
+		"lines":         "type: line\n1: 1\n2: 2",
+		"a function":    "x = 0..1\ny = x",
+		"a map":         "x = 0..1\ny = 0..1\nz = x*y",
+		"a matrix":      "type: heatmap\nseries: a, b\na: 1, 2\nb: 3, 4",
+		"a tiny matrix": "type: heatmap\na: 1\nb: 3",
+	} {
+		for _, width := range []int{24, 40, 80} {
+			rows := func(src string) (widest, count int) {
+				all := strings.Split(strings.TrimRight(showChart(t, src, true, width), "\n"), "\n")
+				for _, row := range all {
+					widest = max(widest, visibleWidth(strings.TrimRight(row, " ")))
+				}
+				return widest, len(all)
+			}
+			_, before := rows(src)
+			widest, after := rows("xlabel: " + long + "\nylabel: " + long + "\n" + src)
+			if widest >= width || after > before+2 {
+				t.Errorf("%s in %d columns: %d wide, %d rows in place of %d", name, width, widest, after, before)
+			}
+		}
+	}
+	got := showChart(t, "xlabel: Language\nylabel: Share of all who were asked\nsomething with a long name: 12\nGo: 30", true, 60)
+	if !strings.Contains(got, "                  Language Share of all who were asked\n") || !strings.Contains(got, "  something with a long name ███") {
+		t.Errorf("the names over bars that lie:\n%s", got)
+	}
+	got = showChart(t, "type: heatmap\nxlabel: Predicted\nylabel: Actual\nseries: cat, dog\ncat: 9, 1\ndog: 2, 8", true, 60)
+	if !strings.Contains(got, "Actual\n") || !strings.Contains(got, "\n      Predicted\n") {
+		t.Errorf("the names of a matrix:\n%s", got)
+	}
+}
+
+// There is no half of an epoch, of a visitor or of a count.
+func TestWholeNumbersHaveWholeTicks(t *testing.T) {
+	whole := []string{"a: 0\nb: 2\nc: 1", "type: line\n1: 1\n2: 2\n3: 1", "type: scatter\n1, 1\n2, 3\n3, 2", "type: scatter\n0, 0 -> 1, 2",
+		"type: histogram\n1, 1, 2, 2, 3", "type: histogram\n" + strings.Repeat("0, 1, 1, ", 300) + "0", "a: 1\nb: -"}
+	parts := []string{"a: 0.5\nb: 2", "type: line\n1: 1\n2: 1.5", "type: scatter\n1, 1\n1.5, 2.5", "x = 0..1\ny = x", "type: scatter\n0, 0\n1, 1\nx = 0..1\ny = x", "x = -1..1\nx^2 + y^2 = 1"}
+	for i, src := range append(whole, parts...) {
+		c, err := parseChart(strings.Split(src, "\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		steps := c.yTicks()
+		if c.xs != nil {
+			steps = append(steps, c.xTicks()...)
+		}
+		for _, label := range c.labels {
+			if v, err := strconv.ParseFloat(label, 64); err == nil {
+				steps = append(steps, v)
+			}
+		}
+		part := slices.ContainsFunc(steps, func(v float64) bool { return math.Abs(v-math.Round(v)) > 1e-9 })
+		if len(steps) < 2 || part != (i >= len(whole)) {
+			t.Errorf("%.60s: ticks at %v", src, steps)
 		}
 	}
 }

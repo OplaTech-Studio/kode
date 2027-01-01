@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"image"
 	"image/color"
 	"math"
@@ -106,6 +107,13 @@ func (c *chart) plane(ranges []plotRange, defs []plotDef) error {
 	}
 	x := ranges[0]
 	c.xs = []float64{x.from, x.to}
+	c.xName = cmp.Or(c.xName, x.name)
+	switch {
+	case yGiven:
+		c.yName = cmp.Or(c.yName, ranges[1].name)
+	case marks+len(c.loops) > 0:
+		c.yName = cmp.Or(c.yName, "y")
+	}
 	switch {
 	case isMap:
 		return c.mapOf(x, ranges[1], defs, work)
@@ -206,7 +214,7 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 	cols := min(planeCols, max(8, width-axisW), len(cellMarks))
 	var area []string
 	if m.links.imagesOn() && m.links.inCells.Load() {
-		if data := encodeFast(c.planePicture(cols, planeRows)); *m.imgBudget >= len(data) {
+		if data := encodeFast(c.planePicture(cols, planeRows, 2)); *m.imgBudget >= len(data) {
 			*m.imgBudget -= len(data)
 			area = kittyCells(data, cols, planeRows)
 		}
@@ -214,7 +222,7 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 	switch {
 	case area != nil:
 	case c.field != nil:
-		area = halfBlocks(c.planePicture(cols, planeRows), cols)
+		area = halfBlocks(c.planePicture(cols, planeRows, 2), cols)
 	default:
 		area = c.brailleRows(m.styles, cols, planeRows)
 	}
@@ -223,7 +231,7 @@ func (m *markdownStream) planeRows(c *chart, width int) []string {
 		rows = append(rows, m.styles.Dim(axis[i])+row)
 	}
 	rows = append(rows, m.styles.Dim(strings.Repeat(" ", axisW)+c.bottom(cols)))
-	rows = append(rows, axisName(m.styles, c.xName, axisW, cols)...)
+	rows = append(rows, axisName(m.styles, c.xName, axisW, cols, width)...)
 	if c.field != nil {
 		lo, hi := c.heights(cols, planeRows)
 		rows = append(rows, strings.Repeat(" ", axisW)+heatScale(m.styles, lo, hi))
@@ -246,10 +254,11 @@ func (c *chart) heights(cols, rows int) (lo, hi float64) {
 	return widen(lo, hi)
 }
 
-func (c *chart) planePicture(cols, rows int) *image.RGBA {
+// planePicture draws the plane without its axes, with lines of about pen pixels.
+func (c *chart) planePicture(cols, rows int, pen float64) *image.RGBA {
 	const smooth = 2
 	w, h := cols*chartCellW*smooth, rows*chartCellH*smooth
-	p := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w, h)), pen: 2 * smooth}
+	p := &plotCanvas{img: image.NewRGBA(image.Rect(0, 0, w, h)), pen: pen * smooth}
 	if c.field != nil {
 		c.paintField(p.img, cols, rows)
 	} else {
@@ -260,11 +269,11 @@ func (c *chart) planePicture(cols, rows int) *image.RGBA {
 			}
 			p.line(a, b, thick, col)
 		}
-		for _, v := range ticks(c.xs[0], c.xs[1]) {
+		for _, v := range c.xTicks() {
 			x := (v - c.xs[0]) / (c.xs[1] - c.xs[0]) * float64(w)
 			grid(spot{x: x}, spot{x: x, y: float64(h)}, v)
 		}
-		for _, v := range ticks(c.lo, c.hi) {
+		for _, v := range c.yTicks() {
 			y := (c.hi - v) / (c.hi - c.lo) * float64(h)
 			grid(spot{y: y}, spot{x: float64(w), y: y}, v)
 		}
@@ -372,11 +381,19 @@ func (c *chart) histogram(values []float64) error {
 	if len(values) < 2 {
 		return errChart
 	}
+	if len(c.series) == 1 {
+		c.xName = cmp.Or(c.xName, c.series[0])
+	}
+	c.yName = cmp.Or(c.yName, "count")
 	lo, hi := widen(slices.Min(values), slices.Max(values))
 	want := min(maxHistBins, int(math.Ceil(2*math.Cbrt(float64(len(values))))))
 	step := math.Pow(10, math.Floor(math.Log10((hi-lo)/float64(want))))
+	part := slices.ContainsFunc(values, func(v float64) bool { return v != math.Trunc(v) })
+	if !part { // whole numbers are counted in whole steps
+		step = max(1, step)
+	}
 	for _, f := range []float64{1, 2, 2.5, 5, 10} {
-		if (hi-lo)/(step*f) <= float64(want) {
+		if (hi-lo)/(step*f) <= float64(want) && (part || step*f != 2.5) {
 			step *= f
 			break
 		}
@@ -456,6 +473,7 @@ func (c *chart) heatRows(st Styles, width int) []string {
 		}
 		rows = append(rows, row)
 	}
+	rows = append(rows, axisName(st, c.xName, labelW+1, cellW*len(c.values), width)...)
 	return append(rows, strings.Repeat(" ", labelW+1)+heatScale(st, lo, hi))
 }
 

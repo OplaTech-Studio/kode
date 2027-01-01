@@ -67,15 +67,19 @@ type PageItem struct {
 	Spans []PageSpan `json:"s"`
 }
 
-// PageChart is a chart of bars, lines or cells. A value that is missing is nil.
+// PageChart is a chart of bars, lines or cells, or what stands around the picture of a plane. A
+// value that is missing is nil.
 type PageChart struct {
-	Form   string       `json:"form"` // bars, lines or cells
+	Form   string       `json:"form"` // bars, lines, cells or plane
 	Series []string     `json:"series,omitempty"`
 	Labels []string     `json:"labels,omitempty"`
-	Values [][]*float64 `json:"values"`
+	Values [][]*float64 `json:"values,omitempty"`
 	Low    float64      `json:"low"`
 	High   float64      `json:"high"`
-	Ends   []float64    `json:"ends,omitempty"` // of an x axis of numbers
+	Ends   []float64    `json:"ends,omitempty"`   // of an x axis of numbers
+	Across []float64    `json:"across,omitempty"` // the numbers that stand at the x axis
+	Up     []float64    `json:"up,omitempty"`     // and at the y axis
+	Scale  string       `json:"scale,omitempty"`  // which color of a map is which height
 	X      string       `json:"x,omitempty"`
 	Y      string       `json:"y,omitempty"`
 }
@@ -363,19 +367,28 @@ func chartBlock(c *chart) PageBlock {
 	if c.title != "" {
 		b.Spans = []PageSpan{{Text: TermSafe(c.title), Style: "b"}}
 	}
-	if c.xs != nil && !c.heat { // points, arrows and maps, for which a list of numbers says little
-		b.Kind, b.Picture = pagePicture, pictureURL(encodeFast(c.planePicture(maxChartCols/2, chartHeight+4)))
-		b.Says = TermSafe(fmt.Sprintf("%s from %s to %s, %s from %s to %s", nameOr(c.xName, "x"), chartNumber(c.xs[0]), chartNumber(c.xs[len(c.xs)-1]), nameOr(c.yName, "y"), chartNumber(c.lo), chartNumber(c.hi)))
-		return b
-	}
 	form := "lines"
 	switch {
+	case c.xs != nil: // points, arrows and maps, for which a list of numbers says little
+		form, b.Picture = "plane", pictureURL(encodeFast(c.planePicture(planeCols, planeRows, 4))) // which the page shows at half its size
+		b.Says = TermSafe(fmt.Sprintf("%s from %s to %s, %s from %s to %s", c.xName, chartNumber(c.xs[0]), chartNumber(c.xs[1]), nameOr(c.yName, "y"), chartNumber(c.lo), chartNumber(c.hi)))
 	case c.heat:
 		form = "cells"
 	case c.bars:
 		form = "bars"
 	}
 	b.Chart = &PageChart{Form: form, Low: c.lo, High: c.hi, Ends: c.xs, X: TermSafe(c.xName), Y: TermSafe(c.yName)}
+	if !c.heat {
+		b.Chart.Up = c.yTicks()
+	}
+	if c.xs != nil {
+		b.Chart.Across = c.xTicks()
+		if c.field != nil {
+			lo, hi := c.heights(planeCols, planeRows)
+			b.Chart.Scale = "from " + chartNumber(lo) + " (violet) to " + chartNumber(hi) + " (yellow)"
+		}
+		return b
+	}
 	for _, l := range c.labels {
 		b.Chart.Labels = append(b.Chart.Labels, TermSafe(l))
 	}

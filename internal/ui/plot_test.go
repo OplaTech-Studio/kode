@@ -63,6 +63,7 @@ func TestParsePlot(t *testing.T) {
 		"surface":      {"x = -1..1\ny = 0..pi\nz(x, y) = x*y", 1, 0, 0, "z = x*y"},
 		"two surfaces": {"x = -1..1\ny = -1..1\nz = x\nz = -x", 2, 0, 0, "z = x, z = -x"},
 		"shape":        {"u = 0..2pi\nv = 0..pi\nx = sin(v)cos(u)\ny = sin(v)sin(u)\nz = cos(v)", 1, 0, 0, "x = sin(v)cos(u), y = sin(v)sin(u), z = cos(v)"},
+		"its axes":     {"title: Loss at b = 3, zlabel: loss\nx = -1..1\ny = -1..1\nz = x*y\nxLabel: weight\nylabel:", 1, 0, 0, "Loss at b = 3 · z: loss, x: weight"},
 		"curve":        {"title: A spring\nt = 0..6pi\nx = cos(t)\ny = sin(t)\nz = t", 0, 1, 0, "A spring"},
 		"points":       {"# measured\n1 2 3\n(4, 5, 6)\n7;8;9", 0, 0, 3, ""},
 		"on one line":  {"u = 0..3.14, v = 0..6.28\nx = sin(u)*cos(v), y = max(u, v); z = cos(u)", 1, 0, 0, "x = sin(u)*cos(v), y = max(u, v), z = cos(u)"},

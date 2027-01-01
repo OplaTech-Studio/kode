@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"image"
 	"image/png"
@@ -206,12 +207,14 @@ func (p *plot) ranges() string {
 	return b.String()
 }
 
-// caption is the title of a plot, or its formulas.
+// caption is the title of a plot, or its formulas, and what its axes are: the picture has room
+// for their letters only.
 func (p *plot) caption() string {
-	if p.title != "" {
-		return p.title
+	said := cmp.Or(p.title, strings.Join(p.formulas, ", "))
+	if len(p.axes) > 0 {
+		said += " · " + strings.Join(p.axes, ", ")
 	}
-	return strings.Join(p.formulas, ", ")
+	return said
 }
 
 // halfBlocks draws img with two pixels in each cell, for a terminal that shows
