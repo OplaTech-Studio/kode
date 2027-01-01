@@ -308,7 +308,7 @@ func saysOutside(out CallOutput, unasked bool) CallOutput {
 }
 
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
-	if policy != nil && needsSignIn.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
+	if policy != nil && needsSignIn.MatchString(command) && (out.IsError || signInFailure.MatchString(nearEnds(out.Content))) {
 		out.Content += "\n" + signInNote
 		out.Printed += "\n" + hiddenSignInShown
 	}

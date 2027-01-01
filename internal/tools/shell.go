@@ -578,30 +578,40 @@ const noViewerNote = "[ps, top, lsof and pgrep see the processes of the machine 
 // systems none may in the root of the project, see sandbox.Status.Gap.
 var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
 
+// nearEnds is what is looked through of an output: of a command that wrote without end a look
+// at all of it takes longer than the command did.
+func nearEnds(output string) string {
+	if len(output) <= 2*offlineCheckTail {
+		return output
+	}
+	return textutil.TruncateUTF8(output, offlineCheckTail) + "\n" + textutil.TailUTF8(output, offlineCheckTail)
+}
+
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
 func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string, closedRoot bool) CallOutput {
+	said := nearEnds(out.Content)
 	switch {
 	case policy == nil:
-	case nestedSandbox.MatchString(out.Content):
+	case nestedSandbox.MatchString(said):
 		out.Content += "\n" + nestedSandboxNote
-	case !policy.SeeProcesses && noViewer.MatchString(out.Content):
+	case !policy.SeeProcesses && noViewer.MatchString(said):
 		out.Content += "\n" + noViewerNote
-	case noTerminal.MatchString(out.Content):
+	case noTerminal.MatchString(said):
 		out.Content += "\n" + noTerminalNote
-	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
+	case sandbox.GiveModuleHome(said, policy.ProjectTmpDir, env):
 		out.Content += "\n" + moduleHomeNote
-	case gitRefused.MatchString(out.Content):
-		out.Content += "\n" + t.state.explainGit(ctx, command, out.Content)
-	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(out.Content):
+	case gitRefused.MatchString(said):
+		out.Content += "\n" + t.state.explainGit(ctx, command, said)
+	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(said):
 		out.Content += "\n" + officeNote(runtime.GOOS)
-	case t.state.refusedKeys(out.Content) && !needsSignIn.MatchString(command):
+	case t.state.refusedKeys(said) && !needsSignIn.MatchString(command):
 		out.Content += "\n" + keysNote
 		out.Printed += "\n" + hiddenSignInShown
-	case t.state.refusedOutside(out.Content, policy):
+	case t.state.refusedOutside(said, policy):
 		out.Content += "\n" + closedOutsideNote
 		out.Printed += "\n" + closedOutsideShown
-	case closedRoot && (out.IsError && notAllowed.MatchString(out.Content) || refusedInRoot(out.Content, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
+	case closedRoot && (out.IsError && notAllowed.MatchString(said) || refusedInRoot(said, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
 		out.Content += "\n" + closedRootNote
 	}
 	return out

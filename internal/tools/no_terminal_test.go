@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,27 @@ func TestNoTerminalIsKnownByWhatProgramsPrint(t *testing.T) {
 	} {
 		if got := noTerminal.MatchString(text); got != want {
 			t.Errorf("%q: %v", text, got)
+		}
+	}
+}
+
+// Ten megabytes are what is kept of a command that wrote without end. What held it up is said
+// near its ends, and only these are looked through.
+func TestOnlyTheEndsOfEndlessOutputAreLookedThrough(t *testing.T) {
+	t.Parallel()
+	lot := strings.Repeat("12345678\n", 1<<20)
+	const why = "OSError: out of pty devices\n"
+	for name, tt := range map[string]struct {
+		output string
+		want   bool
+	}{
+		"at its beginning": {why + lot, true},
+		"at its end":       {lot + why, true},
+		"in the middle":    {lot + why + lot, false},
+		"of a short one":   {lot[:9000] + why + lot[:9000], true},
+	} {
+		if got := noTerminal.MatchString(nearEnds(tt.output)); got != tt.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }
