@@ -51,7 +51,11 @@ type rowCounter struct {
 }
 
 func (c *rowCounter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
+	write := c.w.Write
+	if s, ok := c.w.(*Screen); ok {
+		write = s.print
+	}
+	n, err := write(p)
 	c.mu.Lock()
 	c.dirty = c.dirty || n > 0
 	c.rows += bytes.Count(p[:n], []byte("\n"))

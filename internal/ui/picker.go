@@ -32,8 +32,8 @@ func (f *inlineFrame) top(b *bytes.Buffer) {
 }
 
 func (f *inlineFrame) draw(lines []string, cols int) {
-	var b bytes.Buffer
-	f.top(&b)
+	var top, b bytes.Buffer
+	f.top(&top)
 	b.WriteString(hideCursor)
 	rows := 0
 	for i, ln := range lines {
@@ -44,7 +44,7 @@ func (f *inlineFrame) draw(lines []string, cols int) {
 		b.WriteString(ln)
 		rows += max(1, (visibleWidth(ln)+cols-1)/cols)
 	}
-	writeLive(f.out, b.Bytes(), rows)
+	writeFrame(f.out, top.Bytes(), b.Bytes(), rows)
 	f.rows = rows
 }
 

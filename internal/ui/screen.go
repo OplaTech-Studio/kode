@@ -101,8 +101,14 @@ type Screen struct {
 	rows       int
 	left       int      // the blank columns before each row
 	prev       []string // the rows the last frame drew
-	pill       pillRect
-	timer      *time.Timer
+	// dialog says that a dialog stands in the live region. frame is what it has drawn there, in
+	// frameRows rows, nil when the cursor was moved within it, and behind what is to be printed above it.
+	dialog    bool
+	frame     []byte
+	frameRows int
+	behind    []byte
+	pill      pillRect
+	timer     *time.Timer
 	// restoreIO puts back the terminal mode fullscreen found; it is atomic
 	// so restore can run it without the lock.
 	restoreIO   atomic.Pointer[func()]
@@ -252,6 +258,7 @@ func (s *Screen) ClearConversation() bool {
 func (s *Screen) writeLive(p []byte, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.frame, s.frameRows = nil, rows
 	if !s.on {
 		s.passLocked(p)
 		return

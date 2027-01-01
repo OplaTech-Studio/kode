@@ -59,6 +59,7 @@ type Activity struct {
 	pet     *Pet
 
 	mu         outputLock
+	held       bool // a dialog stands where the status zone is drawn
 	running    map[callKey]runningCall
 	steps      map[stepKey]*stepLines
 	phase      activityPhase
@@ -723,9 +724,10 @@ func (a *Activity) TaskList() string {
 	return strings.TrimSpace(FormatTodoList(items, NewStyles(true), 1<<10)) // the longest item has 200 characters
 }
 
-// hold takes the output lock and clears the status zone; the returned func
-// redraws it and releases the lock. Time spent holding (an approval prompt) is
-// not counted as tool time. A nil Activity holds nothing.
+// hold makes room for a dialog: it clears the status zone, and the returned func redraws it. What is
+// printed meanwhile goes above the dialog, so the work goes on behind a list that stands open. Where
+// no Screen can do that it waits. Time spent holding (an approval prompt) is not counted as tool time.
+// A nil Activity holds nothing.
 func (a *Activity) hold() func() {
 	if a == nil {
 		return func() { /* a nil Activity holds nothing */ }
@@ -733,7 +735,18 @@ func (a *Activity) hold() func() {
 	a.mu.Lock()
 	a.clearLocked()
 	heldAt := a.now()
+	s, beside := a.r.statusOut().(*Screen)
+	if beside {
+		a.held = true
+		s.setDialog(true)
+		a.mu.Unlock()
+	}
 	return func() {
+		if beside {
+			a.mu.Lock()
+			a.held = false
+			s.setDialog(false)
+		}
 		defer a.mu.Unlock()
 		waited := a.now().Sub(heldAt)
 		for k, rc := range a.running {
@@ -827,6 +840,9 @@ func (a *Activity) drawLocked() {
 // drawSeqLocked returns the frame of the status zone and its rows (0 and nil
 // when nothing is to be drawn), and marks it shown.
 func (a *Activity) drawSeqLocked() ([]byte, int) {
+	if a.held {
+		return nil, 0
+	}
 	if a.shownRows == 0 && a.phase == phaseStreaming {
 		return a.unfinishedSeqLocked()
 	}
