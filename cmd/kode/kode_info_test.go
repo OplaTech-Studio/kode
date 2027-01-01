@@ -171,7 +171,7 @@ func TestNoCommandRunsAfterAStoppedTurn(t *testing.T) {
 	send, out, end := r.open("")
 	send("do both\r")
 	waitForPlain(t, out, "touch x")
-	send("\x1b[B\x1b[B\r")
+	send("\x1b[B\r") // no rule is offered for rm, so the no is the second
 	waitForPlain(t, out, "enter to send")
 	send("\r")
 	waitForPlain(t, out, "Stopped, as you said no")

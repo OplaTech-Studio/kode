@@ -727,14 +727,19 @@ func (a *Authorizer) Reevaluate(cmd string) ShellPlan {
 // PersistPreview returns the command prefixes PersistShellPrefixes would
 // save for plan, normalised and in order, for the "don't ask again for ..."
 // option of an approval prompt. It is empty when the plan offers no such
-// option.
+// option, and when one of them would let something be deleted for good: that
+// is approved each time.
 func (a *Authorizer) PersistPreview(plan ShellPlan) []string {
 	if !plan.CanPersistPrefix || a.readOnly {
 		return nil
 	}
 	var out []string
 	for _, raw := range plan.PersistPrefixes {
-		if p, ok := normalizePrefix(raw); ok && !slices.Contains(out, p) {
+		p, ok := normalizePrefix(raw)
+		if ok && coversDeletion(p) {
+			return nil
+		}
+		if ok && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}

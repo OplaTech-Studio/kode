@@ -863,6 +863,38 @@ func persistable(tokens []string) bool {
 	return !wrapper && !interpreters[name]
 }
 
+// erasers are the programs, beside deleters, whose every use may destroy what nobody gets back.
+var erasers = map[string]bool{
+	"truncate": true, "dd": true, "wipefs": true, "fdisk": true, "parted": true, "diskutil": true, "dropdb": true, "crontab": true,
+}
+
+// deletions are the uses of a program that delete for good, or throw away work that is saved nowhere.
+var deletions = map[string][]string{
+	"git":       {"clean", "reset", "restore", "checkout", "rm", "stash", "branch", "worktree", "reflog", "prune", "gc"},
+	"docker":    {"rm", "rmi", "system prune", "volume rm", "volume prune", "container rm", "container prune", "image rm", "image prune", "network rm"},
+	"podman":    {"rm", "rmi", "system prune", "volume rm"},
+	"kubectl":   {"delete"},
+	"helm":      {"uninstall", "delete"},
+	"terraform": {"destroy"},
+	"gh":        {"repo delete", "release delete", "run delete", "issue delete", "gist delete", "secret delete"},
+	"npm":       {"unpublish"},
+	"aws":       {"s3 rm", "s3 rb"},
+	"gcloud":    {"delete"},
+	"az":        {"delete"},
+	"redis-cli": {"flushall", "flushdb"},
+	"apt":       {"remove", "purge"},
+	"apt-get":   {"remove", "purge"},
+}
+
+// coversDeletion reports whether a rule that allows prefix would let something be deleted without a
+// question from then on. Each such command is asked about, so the yes to one is for that one.
+func coversDeletion(prefix string) bool {
+	name, sub, _ := strings.Cut(prefix, " ")
+	name = normCmd(name)
+	return deleters[name] || erasers[name] || strings.HasPrefix(name, "mkfs") ||
+		slices.ContainsFunc(deletions[name], func(use string) bool { return sub == "" || use == sub || strings.HasPrefix(use, sub+" ") })
+}
+
 var readDenyCommands = map[string]bool{
 	"read_file": true,
 	"read":      true,

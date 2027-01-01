@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -287,5 +288,27 @@ func TestAuthorizerCheckReadDenyRules(t *testing.T) {
 	}
 	if got, _ := auth.CheckRead("added_later.txt"); got != agent.DecisionDeny {
 		t.Fatalf("CheckRead(added_later.txt) after EditRule = %v, want Deny", got)
+	}
+}
+
+// Beside the yes to one command stands a yes to all of its kind, and on the phone it is one tap away. It is
+// not offered where the kind deletes for good: "rm" with anything ran without a question from then on. What
+// is asked about stays the same, and who wants such a rule can write it in /permissions.
+func TestNoRuleIsOfferedThatWouldDelete(t *testing.T) {
+	t.Parallel()
+	auth, _, _ := newTestAuthorizer(t, config.PermissionsConfig{DefaultMode: "default"})
+	for command, offered := range map[string]string{
+		"rm -r old && ls": "", "sudo rm a": "", "/bin/rm a": "", "rmdir old/deep": "", "shred a.txt": "", "truncate -s 0 a.txt": "",
+		"find . -name x -delete": "", "dd if=/dev/zero of=a": "", "mkfs.ext4 /dev/sda1": "", "crontab -r": "",
+		"git clean -fd": "", "git reset --hard": "", "git checkout -- .": "", "git checkout main": "", "git stash drop": "", "git branch -D x": "", "git push --force": "",
+		"kubectl delete pod x": "", "docker rm x": "", "docker system prune": "", "terraform destroy": "", "gh repo delete x": "", "helm list": "", "aws s3 rm s3://x": "",
+		"npm run build && rm -r dist": "",
+		"npm run build && ls":         "npm run", "make clean": "make clean", "go test ./...": "go test", "pytest -q": "pytest", "git commit -m x": "git commit", "git switch main": "git switch",
+		"docker build .": "docker build", "kubectl apply -f a.yaml": "kubectl apply", "gh pr create": "gh pr", "terraform plan": "terraform plan", "ruff check .": "ruff",
+	} {
+		plan := auth.EvaluateShell(command)
+		if got := strings.Join(auth.PersistPreview(plan), ", "); plan.Decision != agent.DecisionAsk || got != offered {
+			t.Errorf("%q is %v, and %q is offered, want %q", command, plan.Decision, got, offered)
+		}
 	}
 }
