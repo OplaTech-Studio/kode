@@ -261,9 +261,20 @@ async function commands() {
   check('only there', menu().hidden, menu().innerText)
   goal.click()
   check('a command can be chosen for a new session', $('#want').value === '/goal ' && $('#sheet .commands').hidden && $('#sheet .next').textContent === 'Add <what has to be true>, then tap Start.', $('#sheet').innerText)
-  type('', $('#want'))
-  history.back()
+  type('/goal it is whole', $('#want'))
+  await test('lose')
+  await click('Start')
+  const lost = await wait('word of it', () => $('#sheet .err').textContent)
+  check('a session whose answer got lost may have begun', lost === 'kode did not answer, so this may have begun already. Tap Start again: it begins once.', lost)
+  $('#sheet').close()
+  await test('answer')
+  await click('New session')
+  await wait('the folders once more', () => $('#sheet select').value)
+  check('what was written stays', $('#want').value === '/goal it is whole', $('#want').value)
+  await click('Start')
   await wait('the end of the sheet', () => !$('#sheet').open)
+  const begun = (await test('sent')).filter(s => s.includes('it is whole'))
+  check('and it begins once', begun.length === 1, begun)
 }
 
 // elsewhere is what another device does with the same session.

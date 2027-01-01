@@ -97,7 +97,6 @@ export async function openNew() {
   const places = {}, commands = () => folder.value && suggest(places[folder.value] ||= { folder: folder.value }, want)
   const folder = el('select', { class: 'line', onchange: () => { say(); commands() } }), wrong = el('p', { class: 'err', role: 'alert' })
   const start = el('button', { class: 'main', text: 'Start' })
-  const key = newKey()
   start.onclick = async () => {
     const text = want.value.trim()
     if (!text) {
@@ -106,6 +105,10 @@ export async function openNew() {
     }
     start.disabled = true
     wrong.textContent = ''
+    // One whose answer was lost may have begun: the same text in the same folder has the same key, also
+    // when this sheet was closed meanwhile, or the page loaded anew.
+    const last = JSON.parse(localStorage.getItem('starting') || '{}'), key = last.text === text && last.folder === folder.value ? last.key : newKey()
+    localStorage.setItem('starting', JSON.stringify({ key, text, folder: folder.value }))
     const go = agreed => ask('start', { folder: folder.value, key, text, mode: mode.value, agreed })
     try {
       const { session } = await go('').catch(async problem => {
@@ -115,10 +118,11 @@ export async function openNew() {
         throw problem
       })
       localStorage.removeItem('draft:new')
+      localStorage.removeItem('starting')
       if (d.open) d.close()
       location.hash = 'chat/' + session
     } catch (problem) {
-      wrong.textContent = problem.message
+      wrong.textContent = problem.code === 'lost' && navigator.onLine ? 'kode did not answer, so this may have begun already. Tap Start again: it begins once.' : problem.message
     }
     start.disabled = false
   }
