@@ -212,6 +212,10 @@ async function commands() {
     check(`${name} that was chosen closes the list`, menu().hidden && $('#text').value === name + rest, menu().innerText)
     check('and it says beside the field what comes next', next().textContent === says && next().getBoundingClientRect().bottom <= $('.field').getBoundingClientRect().top, next().textContent)
   }
+  $('#dock').style.width = '240px'
+  const row = [...$('.field > div:last-child').children].filter(e => e.offsetWidth).map(e => e.offsetTop + e.offsetHeight)
+  check('what is beside the button stays on one line', Math.max(...row) - Math.min(...row) < 4, row)
+  $('#dock').style.width = ''
   type('something else')
   check('for as long as it is there', next().textContent === '')
   type('')
