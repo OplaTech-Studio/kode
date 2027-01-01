@@ -83,11 +83,20 @@ async function arriving() {
 
 async function answers() {
   await open('a')
+  button('Got it')?.click()
   type('half a thought')
   await test('asks')
   await wait('the question', () => $('.ask') && !$('.early'))
   await click('No')
   $('.ask textarea').value = 'not today'
+  const high = document.documentElement.style.getPropertyValue('--high')
+  Object.defineProperty(visualViewport, 'height', { get: () => 220, configurable: true }) // a keyboard opens
+  visualViewport.dispatchEvent(new Event('resize'))
+  await sleep(200)
+  const place = $('.ask textarea').getBoundingClientRect()
+  check('the field for a word stays in sight when the keyboard opens', place.top >= 0 && place.bottom <= 220, `${place.top} to ${place.bottom}`)
+  delete visualViewport.height
+  document.documentElement.style.setProperty('--high', high)
   await click('Send no')
   const said = await wait('the answer', async () => (await test('sent')).find(s => s.startsWith('a answers')))
   check('a no has its words', said.startsWith('a answers 1 ') && said.endsWith(' not today'), said)

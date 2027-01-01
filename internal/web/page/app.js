@@ -249,6 +249,10 @@ visualViewport?.addEventListener('resize', () => {
   if (visualViewport.scale > 1.01) return // the user looks closer
   document.documentElement.style.setProperty('--high', visualViewport.height + 'px')
   scrollTo(0, 0)
+  // The answer that is being typed may lie below what is left of the question, which gets its new height
+  // first.
+  const typing = document.activeElement?.closest('.ask textarea')
+  if (typing) setTimeout(() => [typing.closest('.note'), typing].forEach(e => e?.scrollIntoView({ block: 'nearest' })), 50)
 })
 startWorker(session => { location.hash = 'chat/' + session })
 start()
