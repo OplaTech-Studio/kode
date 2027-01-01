@@ -80,8 +80,9 @@ function groups(entries) {
   return out
 }
 
+const ofFiles = did => n => `${did} ${n} ${n === 1 ? 'file' : 'files'}`
 const counted = {
-  Read: n => `read ${n} ${n === 1 ? 'file' : 'files'}`, Edited: n => `edited ${n}`, Wrote: n => `wrote ${n}`, Deleted: n => `deleted ${n}`, Moved: n => `moved ${n}`,
+  Read: ofFiles('read'), Edited: ofFiles('edited'), Wrote: ofFiles('wrote'), Deleted: ofFiles('deleted'), Moved: ofFiles('moved'),
   Ran: n => `ran ${n} ${n === 1 ? 'command' : 'commands'}`, 'You ran': n => `you ran ${n} ${n === 1 ? 'command' : 'commands'}`,
   Searched: n => n === 1 ? 'searched' : `searched ${n} times`, Agent: n => `started ${n} ${n === 1 ? 'agent' : 'agents'}`, Planned: () => 'planned', Asked: () => 'asked you', Listed: () => 'listed files', Waited: () => 'waited', Used: n => `used ${n} ${n === 1 ? 'skill' : 'skills'}`, Fetched: n => `fetched ${n} ${n === 1 ? 'page' : 'pages'}`,
   Typed: n => n === 1 ? 'typed into it' : `typed ${n} times`, Stopped: n => `stopped ${n} ${n === 1 ? 'command' : 'commands'}`,
