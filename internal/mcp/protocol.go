@@ -23,22 +23,33 @@ type rpcConn interface {
 
 // capabilities is what a server says it has.
 type capabilities struct {
-	Tools     *struct{} `json:"tools"`
-	Prompts   *struct{} `json:"prompts"`
-	Resources *struct{} `json:"resources"`
+	Tools     announced `json:"tools"`
+	Prompts   announced `json:"prompts"`
+	Resources announced `json:"resources"`
+}
+
+// announced says that a capability is there. It is an object, which PHP writes as [] when
+// it is empty, and some servers as true.
+type announced bool
+
+func (a *announced) UnmarshalJSON(raw []byte) error {
+	*a = string(raw) != "null" && string(raw) != "false"
+	return nil
 }
 
 func initialize(ctx context.Context, c rpcConn) (capabilities, error) {
 	var res struct {
-		Capabilities capabilities `json:"capabilities"`
+		Capabilities json.RawMessage `json:"capabilities"`
 	}
+	var caps capabilities
 	if err := c.call(ctx, "initialize", initializeParams(), &res); err != nil {
 		return capabilities{}, fmt.Errorf("mcp initialize: %w", err)
 	}
 	if err := c.notify(ctx, "notifications/initialized", nil); err != nil {
 		return capabilities{}, fmt.Errorf("mcp initialized notification: %w", err)
 	}
-	return res.Capabilities, nil
+	_ = json.Unmarshal(res.Capabilities, &caps) // what is no object names none
+	return caps, nil
 }
 
 // isOfferChange reports a notification that the offer the user has trusted may

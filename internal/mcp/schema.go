@@ -177,14 +177,15 @@ func validateAndSanitizeInputSchema(raw json.RawMessage) (rawCanonical json.RawM
 	if root == nil {
 		return nil, nil, errors.New("must be a JSON object")
 	}
-	typeVal, ok := root["type"].(string)
-	if !ok || typeVal != "object" {
-		return nil, nil, fmt.Errorf("root type must be \"object\", got %v", root["type"])
-	}
-
 	canonBytes, err := json.Marshal(root)
 	if err != nil {
 		return nil, nil, err
+	}
+	if _, named := root["type"]; !named {
+		root["type"] = "object" // as arguments always are
+	}
+	if root["type"] != "object" {
+		return nil, nil, fmt.Errorf("root type must be \"object\", got %v", root["type"])
 	}
 	sanitizedTree := sanitizeSchemaNode(root, "", 0)
 	sanitizedBytes, err := json.Marshal(sanitizedTree)
@@ -238,6 +239,10 @@ func checkJSONTokenDepth(raw []byte, maxDepth int) error {
 	return nil
 }
 
+// schemaObjects are the keywords with an object as their value. PHP writes an empty one as
+// [], and a model API refuses every request of a session with such a schema in it.
+var schemaObjects = map[string]bool{"properties": true, "patternProperties": true, "$defs": true, "definitions": true}
+
 func sanitizeSchemaNode(v any, key string, depth int) any {
 	if depth > MaxInputSchemaDepth {
 		return nil
@@ -247,13 +252,16 @@ func sanitizeSchemaNode(v any, key string, depth int) any {
 		out := make(map[string]any, len(node))
 		for k, child := range node {
 			safeKey := ui.ClipOneLine(k, 128)
-			if safeKey == "" {
+			if safeKey == "" || child == nil && k != "default" && k != "const" { // Go writes an empty list as null
 				continue
 			}
 			out[safeKey] = sanitizeSchemaNode(child, safeKey, depth+1)
 		}
 		return out
 	case []any:
+		if len(node) == 0 && schemaObjects[key] {
+			return map[string]any{}
+		}
 		out := make([]any, len(node))
 		for i, child := range node {
 			out[i] = sanitizeSchemaNode(child, key, depth+1)

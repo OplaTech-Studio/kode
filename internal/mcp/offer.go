@@ -41,14 +41,14 @@ type refusedOffer struct{ error }
 func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities) (offer, error) {
 	raw, err := listTools(ctx, c)
 	var rpcErr *rpcError
-	if err != nil && (caps.Tools != nil || !errors.As(err, &rpcErr) || rpcErr.Code != codeMethodNotFound) {
+	if err != nil && (bool(caps.Tools) || !errors.As(err, &rpcErr) || rpcErr.Code != codeMethodNotFound) {
 		return offer{}, err
 	}
 	got := offer{caps: caps}
 	if err := got.readTools(server, raw); err != nil {
 		return offer{}, refusedOffer{err}
 	}
-	if caps.Resources != nil {
+	if caps.Resources {
 		got.tools = withResourceTool(server, got.tools)
 	}
 	var prompts []wirePrompt
@@ -57,7 +57,7 @@ func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities)
 		return got, ctx.Err()
 	}
 	got.prompts = promptInfos(server, prompts)
-	encoded, err := json.Marshal(map[string]any{"prompts": prompts, "resources": caps.Resources != nil})
+	encoded, err := json.Marshal(map[string]any{"prompts": prompts, "resources": bool(caps.Resources)})
 	if err != nil {
 		return offer{}, err
 	}
@@ -68,7 +68,7 @@ func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities)
 
 // listPrompts returns the prompts of a server by name.
 func listPrompts(ctx context.Context, c rpcConn, caps capabilities) ([]wirePrompt, error) {
-	if caps.Prompts == nil {
+	if !caps.Prompts {
 		return nil, nil
 	}
 	patience := promptsPatience
@@ -108,7 +108,7 @@ func readPin(pin string) pinned {
 // are known without the prompts, and give the model a tool.
 func (o offer) matches(pin string) bool {
 	was := readPin(pin)
-	if o.promptsErr != nil && o.caps.Resources != nil && was.prompts != "" && was.resources != withResources {
+	if o.promptsErr != nil && bool(o.caps.Resources) && was.prompts != "" && was.resources != withResources {
 		return false
 	}
 	return was.tools == o.toolsDigest && (was.prompts == "" || o.promptsErr != nil || was.prompts == o.promptsDigest)
@@ -120,7 +120,7 @@ func (o offer) pin(old string) string {
 	now := readPin(old)
 	now.tools, now.prompts = o.toolsDigest, cmp.Or(o.promptsDigest, now.prompts)
 	switch {
-	case o.caps.Resources != nil:
+	case bool(o.caps.Resources):
 		now.resources = withResources
 	case o.promptsErr == nil || now.prompts == "":
 		now.resources = withoutResources
