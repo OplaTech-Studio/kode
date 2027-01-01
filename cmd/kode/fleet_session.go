@@ -89,6 +89,7 @@ type bgSession struct {
 	away     awayWork
 	restedAt time.Time // when it began to wait at the prompt
 	taking   bool      // a message is out of the inbox, and its turn has not ended
+	rested   bool      // the process has decided to end, and takes nothing any more
 
 	talk      *liveTalk // what others see that watch, nil before the session is open
 	team      teamShown
@@ -512,10 +513,10 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 
 // setTaking is on from before a line that nobody typed is taken until the prompt is there again: the
 // process must not end as an idle one then. It waits for hasRested, which may have looked already: the
-// line would have begun a turn in a process that ends.
-func (b *bgSession) setTaking(on bool) {
+// line would have begun a turn in a process that ends. Once that has decided to, nothing may be taken.
+func (b *bgSession) setTaking(on bool) (may bool) {
 	if b == nil {
-		return
+		return true
 	}
 	if on {
 		b.telling.Lock()
@@ -523,7 +524,8 @@ func (b *bgSession) setTaking(on bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.taking = on
+	b.taking = on && !b.rested
+	return !b.rested
 }
 
 // lateAnswer words the answer to a question that was asked in a turn which is
@@ -1275,6 +1277,9 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	if err != nil {
 		b.log("end while idle", err)
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rested = ok
 	return ok
 }
 

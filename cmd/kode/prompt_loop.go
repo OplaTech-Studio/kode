@@ -329,7 +329,10 @@ func (l *promptLoop) workWaits() bool {
 
 func (l *promptLoop) takeWoken() (sentLine, bool) {
 	l.waits.Store(false)
-	l.app.background.setTaking(true)
+	if !l.app.background.setTaking(true) { // the next process takes what is there: this one ends before its turn does
+		l.woken = false
+		return sentLine{}, false
+	}
 	for _, src := range l.sources {
 		// What it has told so far is about what Take finds now. Left there, it would make the list or
 		// the question that this line opens stand back, for nothing. What comes later is told anew.

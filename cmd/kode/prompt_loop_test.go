@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -479,5 +480,30 @@ func TestParseLoop(t *testing.T) {
 		if got != want {
 			t.Errorf("/loop %q = %q, want %q", args, got, want)
 		}
+	}
+}
+
+// Between the decision that a session rests and the end of its process a message can still come. Taken
+// there, its turn was cut off as it began; the next process reads it.
+func TestASessionThatRestsTakesNothingMore(t *testing.T) {
+	t.Parallel()
+	store := fleet.Open(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Launch: json.RawMessage(`{}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b := &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
+	l := &promptLoop{app: &app{background: b}, sources: []wakeSource{b}}
+	if !b.hasRested(t.Context(), 0) {
+		t.Fatal("it does not rest")
+	}
+	if err := store.Send(t.Context(), "aa11", fleet.Message{Text: "one more thing"}); err != nil {
+		t.Fatal(err)
+	}
+	if line, ok := l.takeWoken(); ok {
+		t.Errorf("it begins a turn with %q as it ends", line.text)
+	}
+	if waiting, err := store.Pending(t.Context(), "aa11"); err != nil || len(waiting) != 1 {
+		t.Errorf("for the next process there wait %q, %v", waiting, err)
 	}
 }
