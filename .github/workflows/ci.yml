@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# The macOS job takes longer than the time between two pushes to main. A run there ends, and of
+# those that come meanwhile the newest waits for it; in a pull request the newest takes over.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
