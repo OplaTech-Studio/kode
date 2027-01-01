@@ -33,9 +33,10 @@ const (
 	EntryFail  = "fail"  // why a turn broke off
 	EntryShown = "shown" // what the command What has said, which the model does not get
 
-	StepRuns    = "runs"
-	StepFailed  = "failed"
-	StepRefused = "refused" // it was not done, and Text is what was said to that
+	StepRuns     = "runs"
+	StepFailed   = "failed"
+	StepRefused  = "refused"  // it was not done, and Text is what was said to that
+	StepDeclined = "declined" // the same, and the user has said no themselves
 
 	NoteYes = "yes" // a note of what the user has said yes to, or of what went well
 	NoteNo  = "no"  // and of what did not

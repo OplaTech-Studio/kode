@@ -101,7 +101,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		if main || ctx.Err() != nil {
 			return ui.ApprovalResult{Feedback: why}, false
 		}
-		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "nobody can decide about this now. Go on without it, or try it again later"}, true
+		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: nobodyDecides + ". Go on without it, or try it again later"}, true
 	}
 	if main {
 		j.count(allow, reason)
@@ -118,8 +118,14 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		}
 		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, true
 	}
-	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "auto mode refuses this: " + reason + ".\n" + anotherWay}, true
+	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: autoRefuses + reason + ".\n" + anotherWay}, true
 }
+
+// How a refusal begins that no person has given.
+const (
+	autoRefuses   = "auto mode refuses this: "
+	nobodyDecides = "nobody can decide about this now"
+)
 
 // anotherWay goes to the model with a refusal. It stands on a line of its own, as the user is shown
 // the first one.

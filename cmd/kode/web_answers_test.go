@@ -254,7 +254,7 @@ func TestThePageSaysNoAndWhatToDo(t *testing.T) {
 	s.wait("the word of the user", func(all []fleet.Entry, now sessionStatus) bool {
 		return !now.InTurn && len(all) > 2 && strings.HasPrefix(all[len(all)-1].Text, "Did: ")
 	})
-	if r.written() != "" || s.all[1].State != fleet.StepRefused || s.all[1].Text != "use docs/" {
+	if r.written() != "" || s.all[1].State != fleet.StepDeclined || s.all[1].Text != "use docs/" {
 		t.Errorf("the file has %q; the page shows %+v", r.written(), s.all)
 	}
 }

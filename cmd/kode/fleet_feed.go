@@ -121,9 +121,14 @@ func doneEntry(label string, clean *eventScrubber, content string, isError, brok
 	word, _, _ = strings.Cut(word, anotherWay[:len("Reach the goal another way")]) // which some tools put on one line with it
 	if e.Text = clean.Clean(oneLine(ui.FailureReason(word))); strings.TrimSpace(word) == ui.NobodyAnswered {
 		e.Text = "Nobody answered in time."
+	} else if !slices.ContainsFunc(refusesItself, func(begin string) bool { return strings.HasPrefix(word, begin) }) {
+		e.State = fleet.StepDeclined
 	}
 	return e
 }
+
+// refusesItself has how a refusal begins that no person has given.
+var refusesItself = []string{autoRefuses, nobodyDecides, "denied automatically", "only a person can "}
 
 // failedRows is how many of the last lines that a command printed say why it failed.
 const failedRows = 3

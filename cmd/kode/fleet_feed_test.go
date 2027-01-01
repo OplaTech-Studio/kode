@@ -59,12 +59,13 @@ func TestARefusedStepSaysSo(t *testing.T) {
 		"command was not approved; feedback: auto mode refuses this: it sends the notes away.\n" + anotherWay: {State: fleet.StepRefused, Text: "auto mode refuses this: it sends the notes away."},
 		"command was not approved; feedback: auto mode refuses this: it deletes a table. " + anotherWay:       {State: fleet.StepRefused, Text: "auto mode refuses this: it deletes a table."},
 		"command was not approved; feedback: " + ui.NobodyAnswered:                                            {State: fleet.StepRefused, Text: "Nobody answered in time."},
-		"command was not approved":                       {State: fleet.StepRefused},
-		"command was not approved; feedback: use docs/":  {State: fleet.StepRefused, Text: "use docs/"},
-		"network access to example.com was not approved": {State: fleet.StepRefused},
+		"command was not approved; feedback: " + nobodyDecides + ". Go on without it":                         {State: fleet.StepRefused, Text: nobodyDecides + ". Go on without it"},
+		"command was not approved":                       {State: fleet.StepDeclined},
+		"command was not approved; feedback: use docs/":  {State: fleet.StepDeclined, Text: "use docs/"},
+		"network access to example.com was not approved": {State: fleet.StepDeclined},
 		"the pull request was not approved\n" + exit1:    {State: fleet.StepFailed, Text: "the pull request was not approved"},
 		exit1: {State: fleet.StepFailed, Text: exit1},
-		"nothing was typed, as it was not approved; feedback: not that one": {State: fleet.StepRefused, Text: "not that one"},
+		"nothing was typed, as it was not approved; feedback: not that one": {State: fleet.StepDeclined, Text: "not that one"},
 	} {
 		want.Kind, want.What, want.How = fleet.EntryStep, "Ran", "rm -rf build"
 		if got := doneEntry(plainToolLabel("bash", `{"command":"rm -rf build"}`), nil, content, true, false); got != want {
@@ -110,7 +111,7 @@ func TestAFailureInTheWordsOfARefusal(t *testing.T) {
 	const says = "the release was not approved"
 	var calls []llm.ToolCall
 	var results []llm.Message
-	for id, refused := range map[string]bool{"failed": false, "refused": true} {
+	for id, refused := range map[string]bool{"failed": false, "declined": true} {
 		calls = append(calls, llm.ToolCall{ID: id, Name: "bash", Arguments: `{"command":"` + id + `"}`})
 		results = append(results, llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: says, IsError: true})
 		hooks.OnToolDone(agent.ToolEvent{AgentName: "main", CallID: id, ToolName: "bash", Arguments: calls[len(calls)-1].Arguments}, agent.ToolResult{Content: says, IsError: true, UserRejected: refused})

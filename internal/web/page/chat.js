@@ -74,7 +74,7 @@ function arrived(t, s) {
 function groups(entries) {
   const out = []
   entries.forEach((e, i) => {
-    const last = out.at(-1), kind = e.kind === 'step' && e.state === 'refused' ? 'refused' : e.kind
+    const last = out.at(-1), kind = e.kind === 'step' && /^(refused|declined)$/.test(e.state) ? 'refused' : e.kind
     if (kind === 'step' && last?.kind === 'step') last.n++
     else out.push({ kind, at: i, n: 1 })
   })
@@ -185,10 +185,13 @@ function letRun(say) {
   send(say)
 }
 
+// deeds say what a no was about, in the words of a yes.
+const deeds = { Edited: 'the edit of ', Wrote: 'the new text of ', Deleted: 'deleting ', Moved: 'moving ', Read: 'reading ', Fetched: 'opening ', Typed: 'typing into ' }
+
 function make(kind, entries) {
   const e = entries[0]
   if (kind === 'step') return steps(entries)
-  if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: bare(e) || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
+  if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, e.state === 'declined' ? 'You said no to ' + (deeds[e.what] || '') : 'Not allowed: ', el('code', { text: bare(e) || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : e.what === '/recap' && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
