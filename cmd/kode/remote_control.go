@@ -191,6 +191,7 @@ func (b *bgSession) arrive(r *repl) {
 		b.goOnWith(r, *arrives)
 	}
 	b.mu.Lock()
+	b.here = true
 	r.app.kept(keptTeams, r.active.currentID(), &b.teams) // or a team that is paused at once would stand there as one at work
 	b.mu.Unlock()
 	if arrives == nil || arrives.ended { // nobody has just come along

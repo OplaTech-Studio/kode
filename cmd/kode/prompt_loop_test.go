@@ -515,7 +515,7 @@ func restingSession(t *testing.T) *bgSession {
 	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Launch: json.RawMessage(`{}`)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	return &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
+	return &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, here: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
 }
 
 // A command that is answered beside a turn is out of the inbox before its answer is there. A process

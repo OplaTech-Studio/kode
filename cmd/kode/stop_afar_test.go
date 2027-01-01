@@ -146,3 +146,21 @@ func TestAStopHoldsWhileTheSessionStarts(t *testing.T) {
 		})
 	}
 }
+
+// The inbox is looked at while the process of the session starts. "/loop stop" in it ended that process
+// before it had opened the session, and a little later stopped nothing: the loop was taken up after it.
+func TestACommandThatComesBeforeTheSessionIsOpenWaits(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	r.gone(id)
+	if err := r.s.store.Send(t.Context(), id, fleet.Message{Text: "/loop stop"}); err != nil {
+		t.Fatal(err)
+	}
+	starts := &repl{app: &app{}, opts: cliOptions{Interrupt: func() { t.Error("something was stopped") }}}
+	(&bgSession{id: id, store: r.s.store, ctx: t.Context(), errs: io.Discard, repl: starts}).answerNow()
+	if waits, err := r.s.store.Pending(t.Context(), id); err != nil || len(waits) != 1 {
+		t.Errorf("what waits for the session to open is %q, %v", waits, err)
+	}
+}

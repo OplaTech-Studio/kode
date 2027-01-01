@@ -67,6 +67,7 @@ type bgSession struct {
 	mu   sync.Mutex
 	repl *repl
 	open bool         // the session has its conversation
+	here bool         // and has taken up what goes on in it, so a command finds that
 	wt   taskWorktree // where it works, zero in place
 	// applied is the file that is there once the user has taken its changes over, see takenOf.
 	applied string
@@ -462,9 +463,9 @@ func (b *bgSession) answerNow() {
 	}
 	defer b.answers(-1)
 	b.mu.Lock()
-	r := b.repl
+	r, here := b.repl, b.here
 	b.mu.Unlock()
-	for r != nil && !r.reading.Load() {
+	for here && !r.reading.Load() {
 		var run func()
 		_, ok, err := b.store.TakeCommand(b.ctx, b.id, func(line string) bool {
 			run = r.besideTurn(b.ctx, line, true)
