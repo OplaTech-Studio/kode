@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -458,7 +459,7 @@ func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return fmt.Errorf("line %d: hooks must be a YAML mapping", value.Line)
+		return misfit("line %d: hooks should be a group of events, each with a list of hooks", value.Line)
 	}
 
 	var out HooksConfig
@@ -472,12 +473,12 @@ func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
 
 		if key == "post_edit" {
 			if seenPostEdit {
-				return fmt.Errorf("line %d: duplicate hooks.post_edit key", keyNode.Line)
+				return misfit("line %d: hooks.post_edit is there twice", keyNode.Line)
 			}
 			seenPostEdit = true
 			items, err := decodeStrictYAMLSlice[PostEditHook](valNode)
 			if err != nil {
-				return fmt.Errorf("hooks.post_edit: %w", err)
+				return err
 			}
 			out.PostEdit = items
 			continue
@@ -485,16 +486,16 @@ func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
 
 		ev, ok := canonicalHookEventKey(key)
 		if !ok {
-			return fmt.Errorf("line %d: field %s not found in type config.HooksConfig", keyNode.Line, key)
+			return unknownKey(keyNode, reflect.TypeFor[HooksConfig]())
 		}
 		if prev, dup := seenEvents[ev]; dup {
-			return fmt.Errorf("line %d: hooks.%s duplicates hooks.%s", keyNode.Line, key, prev)
+			return misfit("line %d: hooks.%s duplicates hooks.%s", keyNode.Line, key, prev)
 		}
 		seenEvents[ev] = key
 
 		items, err := decodeStrictYAMLSlice[LifecycleHook](valNode)
 		if err != nil {
-			return fmt.Errorf("hooks.%s: %w", key, err)
+			return err
 		}
 		*out.slotForEvent(ev) = items
 	}
@@ -503,19 +504,29 @@ func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-func decodeStrictYAMLSlice[T any](node *yaml.Node) ([]T, error) {
-	if node == nil || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
-		return nil, nil
+// misfit is an error such as the decoder itself has for a value that is YAML, and not what
+// belongs there.
+func misfit(format string, args ...any) error {
+	return &yaml.TypeError{Errors: []string{fmt.Sprintf(format, args...)}}
+}
+
+func unknownKey(key *yaml.Node, t reflect.Type) error {
+	return misfit("line %d: field %s not found in type %s", key.Line, key.Value, t)
+}
+
+// decodeStrictYAMLSlice decodes a list, and refuses an item with a key that T does not know.
+func decodeStrictYAMLSlice[T any](node *yaml.Node) (items []T, err error) {
+	t := reflect.TypeFor[T]()
+	known := keysOfType(t.String())
+	for _, item := range node.Content {
+		for i := 0; i+1 < len(item.Content); i += 2 {
+			if key := item.Content[i]; item.Kind == yaml.MappingNode && key.Value != "<<" && !slices.Contains(known, key.Value) {
+				return nil, unknownKey(key, t)
+			}
+		}
 	}
-	raw, err := yaml.Marshal(node)
-	if err != nil {
-		return nil, err
-	}
-	var items []T
-	if err := decodeYAML(raw, &items); err != nil {
-		return nil, err
-	}
-	return items, nil
+	err = node.Decode(&items)
+	return items, err
 }
 
 // PostEditHook runs after an approved file edit/write inside the per-path lock.
@@ -719,9 +730,19 @@ func finishLoad(cfg Config, getEnv func(string) (string, bool)) (Config, error) 
 	applyDurationDefaults(&cfg)
 
 	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("config.yaml cannot be used:\n%w", err)
+		return Config{}, whereWrong(err)
 	}
 	return cfg, nil
+}
+
+// whereWrong names the file that err is about: the project's own when that alone is wrong.
+func whereWrong(err error) error {
+	const project = "project."
+	lines := strings.Split(err.Error(), "\n")
+	if slices.ContainsFunc(lines, func(l string) bool { return !strings.HasPrefix(l, project) }) {
+		return fmt.Errorf("config.yaml cannot be used:\n%w", err)
+	}
+	return fmt.Errorf("the .kode.yaml of this project cannot be used:\n%s", strings.ReplaceAll("\n"+err.Error(), "\n"+project, "\n")[1:])
 }
 
 // loadConfigBytes loads raw as the user's config.yaml the way Load does,

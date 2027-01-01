@@ -26,6 +26,11 @@ func TestABrokenConfigurationIsExplained(t *testing.T) {
 		"a long wrong value":           {provider + "models:\n  main:\n    context_window: as much as there is\n", `line 4: models.main.context_window is "as much as there is", and should be a whole number`},
 		"a list for a group":           {"providers: [a, b]\n", `line 1: providers is a list, and should be a group of settings, each as "name: value"`},
 		"no settings at all":           {"just text\n", `line 1: the file is "just text", and should be a group`},
+		"an event that hooks lack":     {"hooks:\n  PreTool: []\n", `line 2: there is no setting "PreTool" in hooks; did you mean PreToolUse?`},
+		"a hook of Claude Code":        {"ui: {}\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks: [{type: command, command: x}]\n", `line 5: there is no setting "hooks" in hooks.PreToolUse.1; there are name, matcher, command, timeout`},
+		"a hook that is a command":     {"hooks:\n  Stop:\n    - command: make test\n", `line 3: hooks.Stop.1.command is "make test", and should be a list, as in [one, two]`},
+		"hooks that are no list":       {"hooks:\n  post_edit: gofmt\n", `line 2: hooks.post_edit is "gofmt", and should be a list, as in [one, two]`},
+		"an event in two spellings":    {"hooks:\n  Stop: []\n  stop: []\n", `line 3: hooks.stop duplicates hooks.Stop`},
 		"a tab":                        {"providers:\n\ta: {}\n", "line 2: a tab stands before the text"},
 		"an indent that fits nowhere":  {"providers:\n  a:\n    base_url: http://x/v1\n   api_key_env: K\n", "line 4: this is not YAML any more"},
 		"a bracket that is never shut": {provider + "models: {main: {provider: a}\nui: {}\n", "line 2: this is not YAML any more"},
@@ -84,6 +89,28 @@ func TestABrokenMCPFileNamesTheLine(t *testing.T) {
 	} {
 		if _, _, err := config.ParseAndResolveProjectMCPJSON([]byte(text), config.Config{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %s", text, err, want)
+		}
+	}
+}
+
+// Who has cloned a project with a broken .kode.yaml does not look for the mistake in their
+// own configuration.
+func TestABrokenProjectFileIsNamed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	own, project := filepath.Join(dir, "config.yaml"), filepath.Join(dir, ".kode.yaml")
+	for name, tc := range map[string]struct{ own, want string }{
+		"the project alone": {"ui: {}\n", "the .kode.yaml of this project cannot be used:\nhooks.post_edit[0].name is required\nhooks.Stop[0].command"},
+		"both":              {"hooks: {Stop: [{command: []}]}\n", "config.yaml cannot be used:\nhooks.Stop[0].command"},
+	} {
+		for path, text := range map[string]string{own: tc.own, project: "hooks: {post_edit: [{glob: a, command: [b]}], Stop: [{command: []}]}\n"} {
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := config.Load(config.WithGlobalConfigPath(own), config.WithProjectConfigPath(project))
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("%s: %v\nwant %s", name, err, tc.want)
 		}
 	}
 }
