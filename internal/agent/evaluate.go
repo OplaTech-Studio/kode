@@ -795,6 +795,9 @@ func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 				return e.unclear("changes to a directory outside the workspace, or to one that kode cannot tell"), v.network
 			}
 		}
+		if why := e.followsOut(cmd, view); why != "" {
+			return why, v.network
+		}
 	}
 	if v.review || v.network {
 		return v.reason, v.network

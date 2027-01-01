@@ -15,7 +15,7 @@ func TestAutoModeGoesIntoADirectoryThatMktempHasMade(t *testing.T) {
 	t.Parallel()
 	auto := func(cfg config.PermissionsConfig) fixture {
 		cfg.DefaultMode = "auto"
-		f := newFixture(t, cfg, true)
+		f := withoutLinks(t, newFixture(t, cfg, true)) // cp -r would take along what they lead to
 		if err := os.MkdirAll(filepath.Join(f.kodeHome, "t", "1a2b3c4d5e", "s"), 0o700); err != nil {
 			t.Fatal(err)
 		}

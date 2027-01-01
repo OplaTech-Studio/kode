@@ -765,26 +765,9 @@ func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
 // and a wildcard matches no name that starts with a dot. all is false when the
 // tree holds more than maxListed names.
 func (c *pathChecker) descend(pattern string) (matches []string, all bool) {
-	if c == nil {
+	root, segments, hidden, ok := c.deepPattern(pattern)
+	if !ok {
 		return nil, false
-	}
-	literal, rest := c.literalDir(pattern)
-	root := cmp.Or(literal, "/")
-	segments := textutil.PathSegments(classBracket.ReplaceAllString(rest, "?"))
-	for len(segments) > 0 && !strings.ContainsAny(segments[0], `*?[\`) {
-		root, segments = filepath.Join(root, segments[0]), segments[1:]
-	}
-	if len(segments) == 0 || slices.Contains(segments, "..") {
-		return nil, false
-	}
-	if last := len(segments) - 1; segments[last] == "**" {
-		segments[last] = "*" // "**/" alone recurses
-	}
-	hidden := func(name string) bool {
-		return !c.dots && strings.HasPrefix(name, ".") && !slices.ContainsFunc(segments, func(s string) bool {
-			ok, err := path.Match(s, name)
-			return strings.HasPrefix(s, ".") && err == nil && ok
-		})
 	}
 	seen := 0
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -810,6 +793,32 @@ func (c *pathChecker) descend(pattern string) (matches []string, all bool) {
 	return matches, err == nil && seen <= maxListed
 }
 
+// deepPattern parts pattern into the directory that it starts in and what it says of the names
+// below that. hidden reports whether it passes over a name. ok is false when there is no telling.
+func (c *pathChecker) deepPattern(pattern string) (root string, segments []string, hidden func(name string) bool, ok bool) {
+	if c == nil {
+		return "", nil, nil, false
+	}
+	literal, rest := c.literalDir(pattern)
+	root = cmp.Or(literal, "/")
+	segments = textutil.PathSegments(classBracket.ReplaceAllString(rest, "?"))
+	for len(segments) > 0 && !strings.ContainsAny(segments[0], `*?[\`) {
+		root, segments = filepath.Join(root, segments[0]), segments[1:]
+	}
+	if len(segments) == 0 || slices.Contains(segments, "..") {
+		return "", nil, nil, false
+	}
+	if last := len(segments) - 1; segments[last] == "**" {
+		segments[last] = "*" // "**/" alone recurses
+	}
+	return root, segments, func(name string) bool {
+		return !c.dots && strings.HasPrefix(name, ".") && !slices.ContainsFunc(segments, func(s string) bool {
+			ok, err := path.Match(s, name)
+			return strings.HasPrefix(s, ".") && err == nil && ok
+		})
+	}, true
+}
+
 // literalDir splits pattern, made absolute, into the directory the command is
 // in, which is a name and not a pattern, and the rest. dir is empty when the
 // pattern starts in none of them.
@@ -833,12 +842,20 @@ func (c *pathChecker) linksOut(pattern string, use wordUse, partial bool) (link 
 	if c == nil {
 		return "", false
 	}
+	if link, out = c.linksNear(pattern, use, partial); out || !strings.Contains(pattern, "**") {
+		return link, out
+	}
+	return c.deepLinkOut(pattern, use, partial)
+}
+
+// linksNear is linksOut where "**/" stands for one directory or for none, as Go has it.
+func (c *pathChecker) linksNear(pattern string, use wordUse, partial bool) (link string, out bool) {
 	// "**/" stands for no directory as well as for any number of them.
 	if before, after, found := strings.Cut(pattern, "**/"); found && !strings.HasSuffix(before, "*") {
 		if c.outside(before + after) {
 			return "", true
 		}
-		if link, out = c.linksOut(before+after, use, partial); out {
+		if link, out = c.linksNear(before+after, use, partial); out {
 			return link, true
 		}
 	}
@@ -853,8 +870,6 @@ func (c *pathChecker) linksOut(pattern string, use wordUse, partial bool) (link 
 		if prefix == "**" || strings.HasSuffix(prefix, "/**") {
 			continue // "**/" alone follows none
 		}
-		// ponytail: "**/" is expanded one directory deep, as Go does, so a
-		// linked file further down goes unseen, as under "grep -R".
 		matches, err := c.expand(prefix)
 		matches = slices.DeleteFunc(matches, func(m string) bool { return linkedRecursion(prefix, m) })
 		if err != nil || len(matches) > maxListed {

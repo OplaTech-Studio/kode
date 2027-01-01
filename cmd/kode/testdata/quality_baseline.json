@@ -1223,7 +1223,7 @@
     },
     {
       "rule": "path-containment-by-string",
-      "key": "internal/agent:pathChecker.descend",
+      "key": "internal/agent:pathChecker.deepPattern",
       "value": 1,
       "reason": "not a containment decision: a glob with \"..\" in it is not expanded and counts as leading out of the workspace",
       "review_by": "2027-03-31"
