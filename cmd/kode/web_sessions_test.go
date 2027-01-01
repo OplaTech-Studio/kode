@@ -414,3 +414,57 @@ func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
 		t.Errorf("the config has changed: %v", err)
 	}
 }
+
+// The computer was started again, and nobody is there to open the sessions. kode web, where it
+// runs, has those go on that had something left.
+func TestKodeWebHasSessionsGoOn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	a := r.keeper()
+	waiting := fleet.Report{State: fleet.Working, Summary: "looks again at 15:04: the build"}
+	var ids []string
+	for _, last := range []fleet.Report{waiting, {State: fleet.Stopped, Summary: "stopped by you"}, {State: fleet.Completed, Summary: "done"}} {
+		id := r.start("begin")
+		row := r.waitState(id, fleet.Completed)
+		r.gone(id)
+		a.keep(keptWake, row.SessionID, savedWake{Why: "the build", Due: time.Now().Add(time.Hour)})
+		if err := r.s.store.Publish(t.Context(), id, last); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if row := r.webRow(w, ids[0]); !strings.Contains(row.Now, "it goes on when you open it: looks again at 15:04: the build") {
+		t.Errorf("the list says %q", row.Now)
+	}
+	runs := func() (out []bool) {
+		t.Helper()
+		for _, id := range ids {
+			out = append(out, r.row(id).Alive)
+		}
+		return out
+	}
+	now, tries := time.Now(), map[string]startTry{}
+	for _, step := range []struct {
+		when   string
+		now    time.Time
+		starts bool
+	}{
+		{"it was forgotten long ago", now.Add(goOnFor + time.Hour), false},
+		{"at once", now, true},
+		{"right after that", now.Add(time.Minute), false}, // its process has ended again
+		{"later", now.Add(slower(0)), true},
+		{"and then later still", now.Add(slower(0) + slower(0)), false},
+	} {
+		w.startCutOff(t.Context(), step.now, tries)
+		if got := runs(); !slices.Equal(got, []bool{step.starts, false, false}) {
+			t.Errorf("%s: %v have a process", step.when, got)
+		}
+		if step.starts {
+			r.wait(ids[0], "waiting again", func(row fleet.Session) bool { return row.State == fleet.Working })
+			r.gone(ids[0])
+		}
+	}
+	r.follow(w, ids[0]) // who opens it there does not have to wait for that
+	r.wait(ids[0], "waiting again", func(row fleet.Session) bool { return row.Alive && row.State == fleet.Working })
+}

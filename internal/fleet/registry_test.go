@@ -182,9 +182,10 @@ func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
 		want State
 		says string
 	}{
-		"in a turn":             {Report{State: Working, InTurn: true, Summary: "Editing a.go"}, Stopped, "its process ended in the middle of a turn"},
-		"waiting for an answer": {Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: question}, Stopped, "its process ended while it waited for you"},
-		"in the queue":          {Report{State: Queued, InTurn: true}, Stopped, "its process ended before it could begin"},
+		"in a turn":             {Report{State: Working, InTurn: true, Summary: "Editing a.go"}, Stopped, "its process ended in the middle of a turn; it goes on when you open it"},
+		"waiting for an answer": {Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: question}, Stopped, "its process ended while it waited for you; it goes on when you open it"},
+		"in the queue":          {Report{State: Queued, InTurn: true}, Stopped, "its process ended before it could begin; it goes on when you open it"},
+		"waiting for its time":  {Report{State: Working, Summary: "looks again at 15:04: the build"}, Stopped, "its process ended; it goes on when you open it: looks again at 15:04: the build"},
 		"not able to start":     {Report{State: Failed, InTurn: true, Summary: "the disk is full"}, Failed, "the disk is full"},
 		"done":                  {Report{State: Completed, Summary: "All fine"}, Completed, "All fine"},
 		"at a limit":            {Report{State: NeedsInput, Waiting: WaitLimit, Summary: "limit reached"}, NeedsInput, "limit reached"},
@@ -202,7 +203,7 @@ func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
 			}
 			release()
 			got := find(t, s, "a1")
-			if got.State != tc.want || got.Summary != tc.says || got.Alive || got.Question != nil {
+			if got.State != tc.want || got.Summary != tc.says || got.Alive || got.Question != nil || got.CutOff != (tc.last.InTurn || tc.last.State == Working) {
 				t.Errorf("without its process it is %s: %q, alive %v, question %v", got.State, got.Summary, got.Alive, got.Question)
 			}
 			if err := s.Launched(t.Context(), "a1"); err != nil {

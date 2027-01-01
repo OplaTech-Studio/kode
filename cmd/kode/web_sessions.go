@@ -313,6 +313,9 @@ func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 // Follow implements web.Sessions: a session that runs tells what happens, and of any other the
 // saved conversation is read whenever it is another one.
 func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
+	if row, err := w.store.Find(ctx, id); err == nil && row.CutOff { // as when it is opened in a terminal
+		w.startsAgain(ctx, row)
+	}
 	seen := ""
 	for ctx.Err() == nil {
 		if !strings.HasPrefix(id, savedMark) {
@@ -339,6 +342,65 @@ func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
 		case <-time.After(webEvery):
 		}
 	}
+}
+
+const (
+	goOnEvery = 30 * time.Second
+	// goOnFor is for how long nobody has to open a session whose process has ended for it to go on:
+	// over a weekend on which the computer was off, and not from long ago, when it is forgotten.
+	goOnFor = 72 * time.Hour
+)
+
+// startTry is when a session was started again last, and how often in a row.
+type startTry struct {
+	at time.Time
+	n  int
+}
+
+// keepGoing has sessions go on whose process was killed, or ended with the computer. No other
+// program is there all the time to do that. It returns with ctx.
+func (w *webSessions) keepGoing(ctx context.Context) {
+	tick := time.NewTicker(goOnEvery)
+	defer tick.Stop()
+	for tries := map[string]startTry{}; ; {
+		w.startCutOff(ctx, time.Now().Round(0), tries) // the computer may sleep between two
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// startCutOff starts a process for each session that had something to go on with, never for one
+// that the user has stopped. Where that process ends again and again, each next one comes later.
+func (w *webSessions) startCutOff(ctx context.Context, now time.Time, tries map[string]startTry) {
+	if w.store.Empty() {
+		return
+	}
+	rows, err := w.store.List(ctx)
+	if err != nil {
+		return // the page says so, too
+	}
+	for _, row := range rows {
+		t := tries[row.ID]
+		if now.Sub(t.at) > 2*longestWake {
+			t = startTry{}
+		}
+		if ctx.Err() != nil || !row.CutOff || now.Sub(row.Updated) > goOnFor || t.n > 0 && now.Sub(t.at) < slower(t.n-1) {
+			continue
+		}
+		tries[row.ID] = startTry{at: now, n: t.n + 1}
+		w.startsAgain(ctx, row)
+	}
+}
+
+func (w *webSessions) startsAgain(ctx context.Context, row fleet.Session) {
+	if _, err := w.run(ctx, row.ID); err != nil {
+		w.log(fmt.Sprintf("start %s: %v", row.Name, err))
+		return
+	}
+	w.log(row.Name + " goes on; its process had ended")
 }
 
 // showSaved brings feed up to the saved conversation, unless that is what it was as seen says.

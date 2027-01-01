@@ -169,7 +169,7 @@ func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
 	id := r.start("walk steps=8")
 	other := r.start("another one steps=8")
 	r.killAt(id, "walk", 3)
-	if row := r.row(id); row.State != fleet.Stopped || row.Summary != "its process ended in the middle of a turn" {
+	if row := r.row(id); row.State != fleet.Stopped || !row.CutOff || !strings.HasPrefix(row.Summary, "its process ended in the middle of a turn") {
 		t.Errorf("a killed session is %s: %q", row.State, row.Summary)
 	}
 	r.waitState(other, fleet.Completed) // it does not notice

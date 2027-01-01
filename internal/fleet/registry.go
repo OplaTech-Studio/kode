@@ -145,6 +145,9 @@ type Session struct {
 	// Alive is whether a process has the lease. It is asked for with every read
 	// and not stored. The process may not be up yet, see Starting.
 	Alive bool
+	// CutOff is whether the process has ended although there was something to go on with, and
+	// the user had not stopped it. The next process goes on. It is not stored either.
+	CutOff bool
 
 	socket, key string
 }
@@ -159,20 +162,24 @@ func (s Session) Starting(now time.Time) bool {
 }
 
 // honest is s as it is: one that was in a turn when its process ended does not
-// work or wait any more, whatever that process wrote last.
+// work or wait any more, whatever that process wrote last. It says what it stands still at, and
+// what helps, as nothing else starts a process by itself.
 func (s Session) honest(now time.Time) Session {
 	if s.Alive || !s.InTurn && s.State != Queued && s.State != Working || s.Starting(now) {
 		return s
 	}
+	s.CutOff = true
 	if s.State == Failed { // and the summary says why
 		return s
 	}
-	doing := map[State]string{Queued: "before it could begin", NeedsInput: "while it waited for you"}[s.State]
+	const opened = "; it goes on when you open it"
 	if s.State == Working && !s.InTurn {
-		doing = "and what still worked beside the conversation with it"
+		s.Summary = "its process ended" + opened + ": " + s.Summary
+	} else {
+		doing := map[State]string{Queued: " before it could begin", NeedsInput: " while it waited for you"}[s.State]
+		s.Summary = "its process ended" + cmp.Or(doing, " in the middle of a turn") + opened
 	}
 	s.State, s.Waiting, s.Question = Stopped, "", nil
-	s.Summary = "its process ended " + cmp.Or(doing, "in the middle of a turn")
 	return s
 }
 

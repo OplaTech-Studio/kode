@@ -41,8 +41,9 @@ const webHelp = `kode web: go on with your sessions from the phone, or in any br
 
 What you choose is kept in ~/.kode/config.yaml, under web.
 
-To have it run always, let systemd or launchd start it with one of the flags. kode web in a
-terminal then shows a code for it. PATH is that of this terminal: sessions find their programs by it.
+To have it run always, let systemd or launchd start it with one of the flags. Sessions in the
+background then go on by themselves after the computer was started again. kode web in a
+terminal shows a code for it. PATH is that of this terminal: sessions find their programs by it.
 
   Linux, ~/.config/systemd/user/kode-web.service:
 
@@ -215,13 +216,16 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	if err != nil {
 		return fmt.Errorf("%w; this computer may have another address now", err)
 	}
-	served := make(chan struct{})
-	go func() {
+	var serving sync.WaitGroup
+	serving.Go(func() {
 		defer crash.Recover()
-		defer close(served)
 		end(server.Serve(ctx, l))
-	}()
-	defer func() { end(nil); <-served }()
+	})
+	serving.Go(func() {
+		defer crash.Recover()
+		w.sessions.keepGoing(ctx)
+	})
+	defer func() { end(nil); serving.Wait() }()
 	if way.tailscale {
 		stop, err := w.passOn(ctx, urls[0], listen, reachEvery)
 		if err != nil {
