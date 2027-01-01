@@ -27,18 +27,18 @@ func TestSelectionOffersThePacksThatAreOn(t *testing.T) {
 			packs:   nil,
 			offered: []string{"read_file", "bash", "task", "mcp__github__create_issue"},
 			not:     []string{"web_fetch", "browser_open", "debug_start", "artifact_read"},
-			summary: "core; off: web, browser, terminal, debug, artifacts (tools.packs in ~/.kode/config.yaml)",
+			summary: "core; off: web, browser, terminal, debug, artifacts, desktop (tools.packs in ~/.kode/config.yaml)",
 		},
 		{
 			packs:   []string{"debug", "web"},
 			offered: []string{"web_search", "debug_eval", "grep"},
 			not:     []string{"browser_close", "plan_submit"},
-			summary: "core, web, debug; off: browser, terminal, artifacts (tools.packs in ~/.kode/config.yaml)",
+			summary: "core, web, debug; off: browser, terminal, artifacts, desktop (tools.packs in ~/.kode/config.yaml)",
 		},
 		{
 			packs:   []string{"core", "web", "browser", "terminal", "debug", "artifacts"},
 			offered: []string{"browser_type", "debug_stop", "artifact_write", "web_fetch"},
-			summary: "core, web, browser, terminal, debug, artifacts",
+			summary: "core, web, browser, terminal, debug, artifacts; off: desktop (tools.packs in ~/.kode/config.yaml)",
 		},
 	} {
 		s := tools.NewSelection(config.ToolsConfig{Packs: tc.packs}, nil, nil)
@@ -82,7 +82,7 @@ func TestSummaryNamesDeferredPacks(t *testing.T) {
 	t.Parallel()
 
 	s := tools.NewSelection(config.ToolsConfig{Packs: []string{"web"}, Deferred: []string{"mcp", "browser"}}, nil, nil)
-	want := "core, web, browser; off: terminal, debug, artifacts (tools.packs in ~/.kode/config.yaml); looked up when the model needs them: mcp, browser"
+	want := "core, web, browser; off: terminal, debug, artifacts, desktop (tools.packs in ~/.kode/config.yaml); looked up when the model needs them: mcp, browser"
 	if got := s.Summary(); got != want {
 		t.Errorf("summary %q, want %q", got, want)
 	}
@@ -98,7 +98,7 @@ func TestSummaryNamesTheFileThatTurnedAPackOff(t *testing.T) {
 	t.Parallel()
 
 	s := tools.NewSelection(config.ToolsConfig{Packs: []string{"artifacts"}, ProjectOff: []string{"web"}}, nil, nil)
-	want := "core, artifacts; off: browser, terminal, debug (tools.packs in ~/.kode/config.yaml); turned off by this project's .kode.yaml: web"
+	want := "core, artifacts; off: browser, terminal, debug, desktop (tools.packs in ~/.kode/config.yaml); turned off by this project's .kode.yaml: web"
 	if got := s.Summary(); got != want {
 		t.Errorf("summary %q, want %q", got, want)
 	}
@@ -194,7 +194,7 @@ func TestToolFlagsNarrowTheSelection(t *testing.T) {
 			name: "disallowed alone keeps the packs", disallowed: "web_fetch",
 			offered: []string{"web_search", "bash", "mcp__git__log"},
 			not:     []string{"web_fetch", "browser_open"},
-			summary: "core, web; off: browser, terminal, debug, artifacts (tools.packs in ~/.kode/config.yaml); without web_fetch (command line)",
+			summary: "core, web; off: browser, terminal, debug, artifacts, desktop (tools.packs in ~/.kode/config.yaml); without web_fetch (command line)",
 		},
 		{
 			name: "one MCP tool", allowed: "mcp__git__log",
@@ -205,7 +205,7 @@ func TestToolFlagsNarrowTheSelection(t *testing.T) {
 		{
 			name: "everything taken away", disallowed: "*",
 			not:     []string{"read_file", "task", "mcp__git__log"},
-			summary: "core, web; off: browser, terminal, debug, artifacts (tools.packs in ~/.kode/config.yaml); without * (command line)",
+			summary: "core, web; off: browser, terminal, debug, artifacts, desktop (tools.packs in ~/.kode/config.yaml); without * (command line)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

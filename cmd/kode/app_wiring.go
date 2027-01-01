@@ -21,6 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/dap"
+	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
@@ -191,7 +192,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err := a.attachArtifactTools(ctx, reg, approver); err != nil {
 		return fail(err)
 	}
-	if err := a.attachBrowserTools(ctx, reg, approver); err != nil {
+	if err := errors.Join(a.attachBrowserTools(ctx, reg, approver), a.attachDesktopTools(ctx, reg, approver)); err != nil {
 		return fail(err)
 	}
 	mcpMgr, err := a.attachMCP(ctx, reg, approver, activity)
@@ -667,6 +668,18 @@ func (a *app) attachBrowserTools(ctx context.Context, reg *tools.Registry, appro
 		a.Browser = a.newBrowser(a.Workspace, a.Authorizer, reg, approver)
 	}
 	return reg.RegisterProvider(ctx, browser.NewProvider(a.Browser))
+}
+
+// attachDesktopTools registers the tools that work in the apps of the user, which are off
+// until the user turns them on. Nothing of the system is opened before one is called.
+func (a *app) attachDesktopTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
+	person, ok := approver.(desktop.Approver)
+	if !ok || !slices.Contains(a.Config.Tools.Packs, config.PackDesktop) {
+		return nil // there is nobody to ask for an app
+	}
+	return reg.RegisterProvider(ctx, desktop.NewManager(desktop.Options{
+		System: desktop.Here(), Authorizer: a.Authorizer, Approver: person, NotifyApproval: reg.NotifyApprovalNeeded,
+	}))
 }
 
 // newBrowser makes a browser for an agent that works in ws with the tools of reg.

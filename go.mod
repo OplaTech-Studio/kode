@@ -5,6 +5,7 @@ go 1.27.1
 toolchain go1.27.5
 
 require (
+	github.com/ebitengine/purego v0.11.3
 	github.com/fzipp/gocyclo v0.6.0
 	github.com/google/jsonschema-go v0.4.4
 	github.com/landlock-lsm/go-landlock v0.11.2

@@ -14,7 +14,7 @@ import (
 const mcpToolPrefix = "mcp__"
 
 // optionalPacks are the packs tools.packs turns on, in the order shown.
-var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackTerminal, config.PackDebug, config.PackArtifacts}
+var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackTerminal, config.PackDebug, config.PackArtifacts, config.PackDesktop}
 
 // packTools names every built-in tool and the pack it is offered with; a
 // test holds it equal to what a session with every pack registers.
@@ -34,11 +34,16 @@ var packTools = map[string][]string{
 	},
 	config.PackTerminal:  {"terminal_start", "terminal_type"},
 	config.PackArtifacts: {"artifact_read", "artifact_write", "plan_submit"},
+	config.PackDesktop:   {"desktop_do", "desktop_look", "desktop_open"},
 }
+
+// desktopGroup says what it is for: with the word alone a small model took an app that the
+// user named for a web page, and looked for the browser.
+const desktopGroup = "desktop, for any app on the user's computer"
 
 // seldom are tools of the core pack that few sessions need. Where the model looks tools up at
 // all, it finds these too, by the group named here.
-var seldom = map[string]string{notebookEditName: "notebook", "wake_me": "wake"}
+var seldom = map[string]string{notebookEditName: "notebook", "wake_me": "wake", "desktop_do": desktopGroup, "desktop_look": desktopGroup, "desktop_open": desktopGroup}
 
 // PackOf returns the pack of a tool, or "" for a name kode does not know.
 func PackOf(name string) string {

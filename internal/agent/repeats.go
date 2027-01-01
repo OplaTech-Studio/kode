@@ -38,7 +38,7 @@ func mayWait(c llm.ToolCall) bool {
 
 // actsOnScreen reports whether a call changes what its result does not show.
 func actsOnScreen(c llm.ToolCall) bool {
-	return strings.HasPrefix(c.Name, "browser_") || strings.HasPrefix(c.Name, "debug_")
+	return strings.HasPrefix(c.Name, "browser_") || strings.HasPrefix(c.Name, "debug_") || strings.HasPrefix(c.Name, "desktop_")
 }
 
 // add takes a finished step and returns a note for the model, or "", and

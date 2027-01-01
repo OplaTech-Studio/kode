@@ -14,12 +14,15 @@ const (
 	PackTerminal  = "terminal"
 	PackDebug     = "debug"
 	PackArtifacts = "artifacts"
+	// PackDesktop works in the apps of the user. It is off until they turn it on, and the
+	// model is not told of it before.
+	PackDesktop = "desktop"
 	// PackMCP is every tool of the configured MCP servers.
 	PackMCP = "mcp"
 )
 
 var (
-	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackTerminal, PackDebug, PackArtifacts}
+	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackTerminal, PackDebug, PackArtifacts, PackDesktop}
 	deferrablePacks = []string{PackMCP, PackBrowser, PackTerminal, PackDebug}
 )
 

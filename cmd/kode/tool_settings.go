@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -58,7 +59,11 @@ func (s *toolSettings) settings() []slash.Setting {
 		{config.PackTerminal, "Terminal tools", "run a program that draws in a terminal, such as an editor, and type into it"},
 		{config.PackDebug, "Debugger tools", "stop a Go program at a line and look at its values"},
 		{config.PackArtifacts, "Artifacts", "plans and documents that you read and comment on in kode"},
+		{config.PackDesktop, "Work in your apps", "press and fill what is in the windows of your apps, each app after your yes"},
 	} {
+		if p.pack == config.PackDesktop && desktop.Here() == nil {
+			continue // not on this operating system yet
+		}
 		rows = append(rows, slash.Setting{
 			Key: "tools." + p.pack, Label: p.label,
 			Choices: []slash.SettingChoice{{Value: on, Does: p.does}, {Value: off, Does: "costs no tokens"}},

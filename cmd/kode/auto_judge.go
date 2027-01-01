@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -73,7 +74,7 @@ func newAutoJudge(a *app) *autoJudge {
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
-	if !auth.Unattended() || auth.Bypasses() || req.Person || needsPerson(req.Reason) {
+	if !auth.Unattended() || auth.Bypasses() || req.Person || needsPerson(req.Reason) || req.Kind == ui.ShellCommandKind && desktop.ByCommand(req.Action) {
 		return ui.ApprovalResult{}, false
 	}
 	if main && !j.mayRefuse() {

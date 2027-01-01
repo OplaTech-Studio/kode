@@ -774,6 +774,9 @@ var toolDisplayNames = map[string]string{
 	"browser_screenshot": "BrowserScreenshot",
 	"browser_console":    "BrowserConsole",
 	"browser_close":      "BrowserClose",
+	"desktop_open":       "OpenApp",
+	"desktop_look":       "LookAtApp",
+	"desktop_do":         "WorkInApp",
 }
 
 func toolDisplayName(raw string) string {

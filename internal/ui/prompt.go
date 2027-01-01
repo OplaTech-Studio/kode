@@ -842,6 +842,53 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 	})
 }
 
+// AppPrompt asks whether kode may work in an app of the user for this session.
+type AppPrompt struct {
+	App string
+	ID  string // names the app for good: another one can have the same name
+}
+
+// ApproveApp asks it. Only a person lets kode into an app.
+func (p *Prompter) ApproveApp(ctx context.Context, req AppPrompt) (ApprovalResult, error) {
+	rows := []string{"app: " + req.App}
+	if req.ID != "" && req.ID != req.App {
+		rows = append(rows, "     "+req.ID)
+	}
+	return p.trustAtWork(ctx, &approvalDialog{
+		title:    "Work in " + req.App,
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    []string{"kode reads what its windows show, which goes to your model provider, and can press and fill what is in them. The sandbox does not cover that. It lasts until this session ends."},
+		question: "Let kode work in this app?",
+	})
+}
+
+// AppStepsPrompt is a list of steps in an app, as the user reads it before it is done.
+type AppStepsPrompt struct {
+	App    string
+	Window string
+	Steps  []string
+}
+
+// ApproveAppSteps shows all of the steps and asks for one answer to them. No second model
+// answers in place of the user.
+func (p *Prompter) ApproveAppSteps(ctx context.Context, req AppStepsPrompt) (ApprovalResult, error) {
+	if !CanAsk(ctx, p) {
+		return ApprovalResult{Choice: ChoiceNo}, nil
+	}
+	defer p.begin("")()
+	rows := make([]string, len(req.Steps))
+	for i, s := range req.Steps {
+		rows[i] = fmt.Sprintf("%d. %s", i+1, s)
+	}
+	return p.decide(ctx, &approvalDialog{
+		title:    "In " + req.App + " · " + req.Window,
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		question: "Do these steps in " + req.App + "?",
+		whole:    true,
+		options:  []dialogOption{{label: "Yes", choice: ChoiceYes}, refuseOption},
+	})
+}
+
 // ApproveDebugEval shows a debugger expression (from debug_eval or a
 // breakpoint) and asks for explicit approval before evaluation.
 func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (ApprovalResult, error) {

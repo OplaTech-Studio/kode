@@ -1356,6 +1356,20 @@
     },
     {
       "rule": "test-skip",
+      "key": "internal/desktop:openWindow",
+      "value": 2,
+      "reason": "this operating system has no adapter yet, or the user has not let this program work in other apps, which only a person can",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/desktop:startWindow",
+      "value": 1,
+      "reason": "swiftc, which builds the window of the contract tests, is not installed, or the system has no adapter yet",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
       "key": "internal/lsp:needServer",
       "value": 1,
       "reason": "the language server is not on PATH; CI installs gopls",
