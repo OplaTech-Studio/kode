@@ -1030,7 +1030,7 @@ func limitReached(err error) string {
 func (b *bgSession) tellPlace(ctx context.Context) {
 	if where := b.changesAt(ctx); where != "" {
 		b.repl.activity.Info("its changes are " + where)
-		b.talk.changed("its changes are " + where)
+		b.talk.changed(b.placeOnPage(ctx))
 	}
 }
 

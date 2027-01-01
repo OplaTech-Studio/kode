@@ -407,10 +407,9 @@ func (l *liveTalk) stuck(why string) {
 
 // changed says where the changes of the session are, in the place of what it has said of them before.
 func (l *liveTalk) changed(where string) {
-	if l == nil {
+	if l == nil || where == "" {
 		return
 	}
-	where, _, _ = strings.Cut(where, " · /diff ") // what it can do with them only a terminal has
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.Entry.What == changesAre })

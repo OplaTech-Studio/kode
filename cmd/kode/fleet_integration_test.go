@@ -79,7 +79,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 			return false
 		}
 		last := all[len(all)-1]
-		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "its changes are on branch "+a.Branch+" in ") && strings.HasSuffix(last.Text, ": 1 uncommitted file, 0 commits on no other branch")
+		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "1 changed file in a copy of "+r.repo+", and not in the folder itself yet.")
 	})
 	if _, err := r.webOf().Send(t.Context(), one, web.Message{Text: "/recap all"}); err != nil {
 		t.Fatal(err)
