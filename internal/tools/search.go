@@ -474,6 +474,25 @@ type walkedFiles struct {
 	unsearched []string // "path (why)"
 	denied     int      // files and directories the read rules refuse
 	ignored    []string // files and directories git ignores
+	private    []string // those of homeSecrets that are there
+
+	homeSecrets map[string]bool
+}
+
+// HomeSecretsBelow is where the user's home has credentials, histories and private data of
+// other programs, seen from a workspace that holds the home, and nothing for another one. A
+// terminal opens in the home, so people start kode there and ask for "the file with the
+// password of the wifi": no search goes into these places that was not sent there.
+func HomeSecretsBelow(ws config.WorkspacePaths) map[string]bool {
+	home, ok := pathguard.LexicalRel(ws.WorktreeRoot, ws.UserHomeDir)
+	if !ok {
+		return nil
+	}
+	below := make(map[string]bool, len(config.HomeSecrets))
+	for _, rel := range config.HomeSecrets {
+		below[path.Join(filepath.ToSlash(home), rel)] = true
+	}
+	return below
 }
 
 // note tells the model what a search left out, so that an empty result is not
@@ -486,6 +505,9 @@ func (w walkedFiles) note() string {
 	}
 	if w.denied > 0 {
 		note += fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
+	}
+	if len(w.private) > 0 {
+		note += "\n(not searched, as credentials and private data of the user are there: " + firstNames(w.private) + "; only if they ask for one, give it as path)"
 	}
 	return note
 }
@@ -543,7 +565,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 	}
 
 	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer.Walking()
-	var out walkedFiles
+	out := walkedFiles{homeSecrets: HomeSecretsBelow(s.ws)}
 	err := fs.WalkDir(root.FS(), filepath.ToSlash(walkRoot), func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -568,7 +590,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 			}
 			return nil
 		}
-		if inRoot != filepath.ToSlash(walkRoot) && out.skipIgnored(rules, inRoot, p, d.IsDir()) {
+		if inRoot != filepath.ToSlash(walkRoot) && out.skipUnasked(rules, inRoot, p, d.IsDir()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -591,10 +613,14 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 	return out, nil
 }
 
-// skipIgnored reports whether git ignores the path inRoot, and notes it under
-// its name in the workspace. It enters a directory that is not ignored.
-func (w *walkedFiles) skipIgnored(rules *gitignore.Stack, inRoot, name string, isDir bool) bool {
+// skipUnasked reports whether a search goes past the path inRoot unless it is sent there,
+// as git ignores it or the user's home has secrets in it, and notes it under its name in the
+// workspace. It enters a directory that is not ignored.
+func (w *walkedFiles) skipUnasked(rules *gitignore.Stack, inRoot, name string, isDir bool) bool {
 	switch {
+	case w.homeSecrets[name]:
+		w.private = append(w.private, name)
+		return true
 	case rules == nil:
 		return false
 	case !rules.Ignored(inRoot, isDir):

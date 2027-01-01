@@ -474,10 +474,11 @@ func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
 	}
 }
 
-// denied is denyFunc for what this index calls slashRel.
+// denied is denyFunc for what this index calls slashRel, and for what it never holds of the
+// home of the user.
 func (idx *Indexer) denied(auth *agent.Authorizer) func(slashRel string) bool {
-	deny := denyFunc(auth)
-	return func(slashRel string) bool { return deny(idx.name(slashRel)) }
+	deny, private := denyFunc(auth), tools.HomeSecretsBelow(idx.ws)
+	return func(slashRel string) bool { return private[slashRel] || deny(idx.name(slashRel)) }
 }
 
 // name is what the tools call the file slashRel.

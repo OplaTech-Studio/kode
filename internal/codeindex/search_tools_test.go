@@ -399,6 +399,32 @@ func TestCodeIndexToolsReadOutlineAndSemanticSearchConfinement(t *testing.T) {
 	}
 }
 
+// Of a home that is the workspace, the index keeps and sends no credentials.
+func TestTheIndexOfAHomeHoldsNoSecrets(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	for _, name := range []string{".ssh/config", ".zsh_history", ".config/gh/hosts.yml", "notes/wifi.md"} {
+		writeRepoFile(t, home, name, "zebra\n")
+	}
+	ws, err := config.ResolveWorkspace(home, filepath.Join(home, ".kode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.UserHomeDir = ws.WorktreeRoot
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	db := sqlite.NewLazy(ws.StateDBPath, codeindex.Migrations())
+	t.Cleanup(func() { _ = db.Close() })
+	idx := codeindex.NewIndexer(codeindex.IndexerOptions{Workspace: ws, WorkspaceRoot: root, Store: codeindex.NewStore(db)})
+	resp, err := idx.Search(t.Context(), codeindex.SearchRequest{Query: "zebra"})
+	if err != nil || len(resp.Hits) != 1 || resp.Hits[0].RelPath != "notes/wifi.md" || resp.IndexedFiles != 1 {
+		t.Errorf("%+v, %v", resp, err)
+	}
+}
+
 // A text copied out of a PDF on macOS has each accent as a letter of its own.
 func TestSearchFindsAccentsHoweverTheyAreWritten(t *testing.T) {
 	t.Parallel()
