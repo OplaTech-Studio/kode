@@ -20,7 +20,8 @@ const (
 )
 
 // tierRetry is how long another model does the work of one that could not answer.
-// A quota or an outage passes, and a run may last all night.
+// A quota or an outage passes, and a run may last all night. It goes by the clock on the wall, as the
+// other one stands still while the computer sleeps.
 const tierRetry = 10 * time.Minute
 
 // OnFailOver sets who is told that FailOver replaced a model, and why. tier is
@@ -59,7 +60,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 			if r.down == nil {
 				r.down = map[string]time.Time{}
 			}
-			r.down[key] = time.Now().Add(tierRetry)
+			r.down[key] = time.Now().Add(tierRetry).Round(0)
 		}
 		r.mu.Unlock()
 		if over && !known && notify != nil {
@@ -87,7 +88,7 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 	next, found := r.nextFallbackLocked(images)
 	if found {
 		next.Fallbacks = r.models.Main.Fallbacks
-		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry)
+		r.models.Main, r.comeBack = next, time.Now().Add(tierRetry).Round(0)
 	} else {
 		next, found = r.first, !SameModel(r.first, failed) && r.left == "" && !time.Now().Before(r.comeBack) && (r.first.Vision || !images)
 		if found {
