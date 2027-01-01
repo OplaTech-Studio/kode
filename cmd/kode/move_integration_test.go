@@ -59,7 +59,8 @@ func waitForReport(t *testing.T, seen *lockedTestBuf) {
 	}
 }
 
-// A run that ends while the question of the move stands open ends here, with its report.
+// A run that ends while the question of the move stands open ends here, with its report, or where the
+// session goes on when the move came before that it had ended was written down.
 func TestTheReportOfARunIsNotLostBehindTheQuestion(t *testing.T) {
 	model, r, k := shopThatMoves(t)
 	k.say("/bg")
@@ -78,7 +79,12 @@ func TestTheReportOfARunIsNotLostBehindTheQuestion(t *testing.T) {
 	if err := <-k.done; err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plainOutput(k.out.String()), "the report is /artifacts") {
-		t.Errorf("nobody hears of the report:\n%s", plainOutput(k.out.String()))
+	if strings.Contains(plainOutput(k.out.String()), "the report is /artifacts") {
+		return
 	}
+	rows, err := r.s.store.List(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("nobody hears of the report: %+v, %v\n%s", rows, err, plainOutput(k.out.String()))
+	}
+	waitForPlain(t, r.attach(rows[0].ID).seen, "the report is /artifacts")
 }
