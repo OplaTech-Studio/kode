@@ -103,13 +103,11 @@ func TestTheWebStartsAndFollowsASession(t *testing.T) {
 	s.wait("third answer", func(all []fleet.Entry, now sessionStatus) bool {
 		return answered("and a third")(all, now) && len(all) == 6 && now.Mode == "acceptEdits"
 	})
-	for text, name := range map[string]string{"/model": "model", " /rewind 2": "rewind", "/compact the poems": "", "/my-skill": "", "/etc/hosts": "", "say /model": ""} {
-		if got := terminalCommand(text); got != name {
-			t.Errorf("%q is the command %q, want %q", text, got, name)
-		}
-	}
-	if _, err := w.Send(t.Context(), id, web.Message{Text: "/model"}); !errors.As(err, new(web.RefusedError)) {
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/Model"}); !errors.As(err, new(web.RefusedError)) {
 		t.Errorf("a menu that nobody sees: %v", err)
+	}
+	if _, err := w.Start(t.Context(), r.repo, web.Message{Text: "/model"}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a session that begins with one: %v", err)
 	}
 	if err := w.Rename(t.Context(), id, "poems"); err != nil || r.webRow(w, id).Title != "poems" {
 		t.Errorf("renamed: %v, %+v", err, r.webRow(w, id))
@@ -210,6 +208,18 @@ func TestANotificationHasTheShortName(t *testing.T) {
 		}
 		if name == "as it began" && row.Title != prompt {
 			t.Errorf("the list shows %q", row.Title)
+		}
+	}
+}
+
+func TestCommandsThatOnlyATerminalShows(t *testing.T) {
+	t.Parallel()
+	for text, name := range map[string]string{
+		"/model": "model", " /rewind 2": "rewind", "/MODEL": "model", "/Model x": "model", "/model\tx": "model", "/model\nx": "model", "\n/model": "model",
+		"/compact the poems": "", "/Compact": "", "/goal\nall tests pass": "", "/my-skill": "", "/etc/hosts": "", "say /model": "", "": "",
+	} {
+		if got := terminalCommand(text); got != name {
+			t.Errorf("%q is the command %q, want %q", text, got, name)
 		}
 	}
 }

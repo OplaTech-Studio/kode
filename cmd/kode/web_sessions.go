@@ -387,8 +387,8 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	if openElsewhere(row) {
 		return "", web.RefusedError{Why: openInTerminal}
 	}
-	if name := terminalCommand(m.Text); name != "" {
-		return "", web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
+	if err := refuseTerminalCommand(m.Text); err != nil {
+		return "", err
 	}
 	if err := w.setMode(ctx, &row, m.Mode); err != nil {
 		return "", err
@@ -413,12 +413,18 @@ var webCommands = []string{"compact", "goal", "loop", "init", "challenge"}
 // terminalCommand returns the name of the command that text is, when it is one whose answer
 // or menu shows only in a terminal: nobody would see it, and the session would wait.
 func terminalCommand(text string) string {
-	line, ok := strings.CutPrefix(strings.TrimSpace(text), "/")
-	name, _, _ := strings.Cut(line, " ")
+	name, _, ok := slash.ParseSlash(text) // as the session reads it
 	if !ok || slices.Contains(webCommands, name) || !slash.IsBuiltin(name) {
 		return ""
 	}
 	return name
+}
+
+func refuseTerminalCommand(text string) error {
+	if name := terminalCommand(text); name != "" {
+		return web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(webCommands, ", /") + " and your skills."}
+	}
+	return nil
 }
 
 // Answer implements web.Sessions. It returns once the session has taken the answer. One that it
@@ -627,6 +633,9 @@ func (w *webSessions) Start(ctx context.Context, folder string, m web.Message) (
 	}
 	if !slices.ContainsFunc(folders, func(f web.Folder) bool { return f.Path == folder }) {
 		return "", web.RefusedError{Why: "A session begins in a folder where kode was before."}
+	}
+	if err := refuseTerminalCommand(m.Text); err != nil {
+		return "", err
 	}
 	mode := cmp.Or(m.Mode, string(agent.ModeDefault))
 	if !slices.Contains(webModes, agent.Mode(mode)) {
