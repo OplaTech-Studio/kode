@@ -108,7 +108,7 @@ function draw(place) {
   parts.more.hidden = !board.more
   parts.more.textContent = `and ${board.more} more`
   for (const id of cards.keys()) if (!keys.has(id)) cards.delete(id)
-  if (!shown.began) to(count('blocked') ? 'blocked' : 'working', 'instant')
+  if (!shown.began) to(['blocked', 'working', 'waiting', 'done'].find(group => count(group)) || 'working', 'instant')
   shown.began = true
 }
 
