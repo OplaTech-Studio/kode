@@ -84,7 +84,8 @@ func (e *Engine) takeRun(ctx, work context.Context, id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	if st, err = loadState(ctx, s.db, id); err != nil {
+	// It has ended, whatever becomes of this process: the next one finds nothing to tell of it.
+	if st, err = loadState(context.WithoutCancel(ctx), s.db, id); err != nil {
 		return Status{}, err
 	}
 	s.document(st)

@@ -215,6 +215,9 @@ func (w *world) process() *process {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.lines = append(w.lines, line)
+			if w.dies != nil && w.dies() {
+				w.kill()
+			}
 		},
 		Decided: func(_ context.Context, decisions []string) {
 			w.mu.Lock()

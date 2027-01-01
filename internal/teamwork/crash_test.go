@@ -79,6 +79,8 @@ func TestARunKilledAnywhereEndsTheSame(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+	ends := whole.lines[len(whole.lines)-1]
+	killed(t, want, func(w *world, _ func() int64) { w.dies = func() bool { return slices.Contains(w.lines, ends) } })
 	// Every change but the last has to be the last one before some death. Tasks
 	// run side by side, so the same call can come after another change in each
 	// run, and a change may have been left out.
@@ -127,10 +129,14 @@ func killed(t *testing.T, want string, arm func(w *world, revision func() int64)
 	defer kill()
 	w.kill = kill
 	arm(w, func() int64 { return first.state(id).Revision })
-	if _, err := first.Engine.Run(ctx, id); ctx.Err() == nil || err != nil && !errors.Is(err, context.Canceled) {
+	said, err := first.Engine.Run(ctx, id)
+	if ctx.Err() == nil || err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("the process was not killed: %v", err)
 	}
 	left := first.state(id)
+	if left.State == RunCompleted && (err != nil || said.State != RunCompleted) { // the next process finds nothing to tell
+		t.Errorf("the run had ended, and nobody hears of it: %q, %v", said.State, err)
+	}
 	done := map[string]bool{}
 	for _, a := range left.agents {
 		if a.Outcome == "done" {
