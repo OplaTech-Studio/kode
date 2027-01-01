@@ -174,7 +174,7 @@ var recallStopwords = func() map[string]bool {
 // The name of the project is not in it: every fact has that.
 func recallQuery(prompt string) string {
 	prompt = withoutFiles(prompt)
-	if prompt == "" || strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "<skill ") {
+	if prompt == "" || textutil.IsCommand(prompt) || strings.HasPrefix(prompt, "<skill ") {
 		return ""
 	}
 	return strings.Join(recallWords(prompt, maxRecallQueryWords), " ")

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -108,7 +109,7 @@ func suggestedText(resp llm.ChatResponse) (string, error) {
 	case strings.EqualFold(strings.Trim(text, ".*"), noSuggestion):
 		return "", nil
 	case resp.FinishReason == "length", resp.FinishReason == "content_filter", len(resp.Message.ToolCalls) > 0,
-		text == "", strings.HasPrefix(text, "!"), strings.HasPrefix(text, "/"), saysTheQuestion(text),
+		text == "", strings.HasPrefix(text, "!"), textutil.IsCommand(text), saysTheQuestion(text),
 		utf8.RuneCountInString(text) > maxSuggestRunes,
 		strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
 		return "", errNoSuggestion

@@ -217,6 +217,15 @@ func TestAutoRecallInjectsNothingWhenItShouldNot(t *testing.T) {
 	}
 }
 
+// "/etc/hosts is wrong" is a message, as it is for the rest of kode, and memory may know what it is about.
+func TestAutoRecallForAMessageThatBeginsWithAPath(t *testing.T) {
+	t.Parallel()
+	req := newRecallFixture(t, 2, false).run(t, "/etc/hosts has the wrong name of the payments server", agent.TurnHooks{})
+	if calls, _ := recallCalls(req.Messages); len(calls) != 1 || !strings.Contains(calls[0].Arguments, "payments") {
+		t.Errorf("memory is asked %+v", calls)
+	}
+}
+
 // Whoever begins with a greeting asks the real question second. Memory answers it like
 // a first one, and gets it as it was written.
 func TestTheFirstRecallIsTheFirstThatFindsSomething(t *testing.T) {
