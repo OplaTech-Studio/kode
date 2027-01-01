@@ -15,7 +15,9 @@ const (
 	// MaxMCPFrameBytes caps a single JSON-RPC frame or HTTP response at 4 MiB.
 	MaxMCPFrameBytes = 4 << 20
 	// MaxToolsPerServer bounds the number of tools one MCP server may advertise.
-	MaxToolsPerServer = 64
+	// GitHub, Atlassian or Google Workspace come with close to a hundred and more; once
+	// they are many, the model looks tools up instead of having them in each request.
+	MaxToolsPerServer = 512
 	// MaxInputSchemaBytes caps a single tool's JSON Schema at 16 KiB.
 	MaxInputSchemaBytes = 16 << 10
 	// MaxInputSchemaDepth caps JSON nesting depth inside a tool's inputSchema.

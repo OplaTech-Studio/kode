@@ -29,6 +29,9 @@ const (
 	// servers may take in every request, about 10,000 tokens. Beyond it the model
 	// looks for them, unless the configuration says what is deferred.
 	maxDirectMCP = 40 << 10
+	// maxDirectTools keeps many small tools out of the requests too: OpenAI refuses one with
+	// more than 128, and kode has some of its own.
+	maxDirectTools = 90
 )
 
 // split returns the registered tools in name order: those offered directly,
@@ -60,7 +63,7 @@ func (r *Registry) mcpSizeLocked() (size int) {
 	for name, t := range r.tools {
 		if PackOf(name) == config.PackMCP {
 			spec := t.Spec()
-			size += len(spec.Description) + len(spec.Parameters)
+			size += max(len(spec.Description)+len(spec.Parameters), maxDirectMCP/maxDirectTools)
 		}
 	}
 	return size

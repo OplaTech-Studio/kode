@@ -126,6 +126,21 @@ func TestLargeServersAreDeferred(t *testing.T) {
 	}
 }
 
+// OpenAI refuses a request with more than 128 tools, however small they are.
+func TestManySmallToolsAreDeferred(t *testing.T) {
+	t.Parallel()
+	for count, direct := range map[int]bool{80: true, 120: false} {
+		var list []tools.Tool
+		for i := range count {
+			list = append(list, namedTool{name: fmt.Sprintf("mcp__a__t%d", i), desc: "x"})
+		}
+		reg := deferringRegistry(t, list)
+		if offered := specNames(reg.Specs()); slices.Contains(offered, "mcp__a__t1") != direct || len(offered) > 128 {
+			t.Errorf("of %d tools %d are in each request", count, len(offered))
+		}
+	}
+}
+
 func search(t *testing.T, reg *tools.Registry, query string) string {
 	t.Helper()
 	args, err := json.Marshal(map[string]string{"query": query})

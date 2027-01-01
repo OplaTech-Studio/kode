@@ -538,7 +538,7 @@ func TestRedTeamHugeAndDeeplyNestedSchemasFailClosed(t *testing.T) {
 			}},
 		},
 		{
-			name:  "more than 64 tools on one server",
+			name:  "more tools on one server than kode takes",
 			tools: manyTools,
 		},
 		{
