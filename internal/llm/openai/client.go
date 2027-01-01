@@ -159,7 +159,7 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply, signed *signatures) erro
 		usage := normalizeWireUsage(*chunk.Usage)
 		if had := reply.Usage; had != nil { // some gateways send it in parts
 			usage.InputTokens, usage.CachedInputTokens = max(usage.InputTokens, had.InputTokens), max(usage.CachedInputTokens, had.CachedInputTokens)
-			usage.OutputTokens = max(usage.OutputTokens, had.OutputTokens)
+			usage.CacheWriteTokens, usage.OutputTokens = max(usage.CacheWriteTokens, had.CacheWriteTokens), max(usage.OutputTokens, had.OutputTokens)
 			usage.ReportedCostUSD, usage.HasReportedCost = max(usage.ReportedCostUSD, had.ReportedCostUSD), usage.HasReportedCost || had.HasReportedCost
 		}
 		reply.Usage = &usage
@@ -511,36 +511,6 @@ type wireStreamChunk struct {
 		Delta        wireDelta `json:"delta"`
 	} `json:"choices"`
 	Usage *wireUsage `json:"usage"`
-}
-
-type wireUsage struct {
-	PromptTokens        int      `json:"prompt_tokens"`
-	CompletionTokens    int      `json:"completion_tokens"`
-	PromptCacheHit      int      `json:"prompt_cache_hit_tokens"`
-	CacheReadInput      int      `json:"cache_read_input_tokens"`
-	Cost                *float64 `json:"cost"`
-	PromptTokensDetails struct {
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-}
-
-func normalizeWireUsage(u wireUsage) llm.TokenUsage {
-	cached := u.PromptTokensDetails.CachedTokens
-	if cached == 0 {
-		cached = max(u.PromptCacheHit, u.CacheReadInput)
-	}
-	cached = min(max(0, cached), max(0, u.PromptTokens))
-
-	out := llm.TokenUsage{
-		InputTokens:       max(0, u.PromptTokens),
-		CachedInputTokens: cached,
-		OutputTokens:      max(0, u.CompletionTokens),
-	}
-	if u.Cost != nil && *u.Cost >= 0 {
-		out.ReportedCostUSD = *u.Cost
-		out.HasReportedCost = true
-	}
-	return out
 }
 
 // replayArguments sends invalid arguments back as {}: the call was answered

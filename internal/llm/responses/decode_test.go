@@ -203,6 +203,15 @@ func TestParallelCallsComeInOutputOrder(t *testing.T) {
 	}
 }
 
+// xAI counts the reasoning beside the output: https://docs.x.ai/docs/guides/reasoning.
+func TestReasoningBesideTheOutputIsCounted(t *testing.T) {
+	t.Parallel()
+	resp, err := ask(t, sse(`{"type":"response.completed","response":{"usage":{"input_tokens":32,"input_tokens_details":{"cached_tokens":8},"output_tokens":9,"output_tokens_details":{"reasoning_tokens":110},"total_tokens":151}}}`), nil)
+	if want := (llm.TokenUsage{InputTokens: 32, CachedInputTokens: 8, OutputTokens: 119}); err != nil || resp.Usage != want {
+		t.Errorf("usage = %+v, %v", resp.Usage, err)
+	}
+}
+
 // A call that was cut keeps what came of its arguments: the agent answers it
 // with an error.
 func TestCutCall(t *testing.T) {

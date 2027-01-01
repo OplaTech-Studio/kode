@@ -38,11 +38,15 @@ type event struct {
 
 type wireUsage struct {
 	InputTokens        int `json:"input_tokens"`
-	OutputTokens       int `json:"output_tokens"` // with the reasoning tokens
+	OutputTokens       int `json:"output_tokens"`
+	TotalTokens        int `json:"total_tokens"`
 	InputTokensDetails struct {
 		CachedTokens     int `json:"cached_tokens"`
 		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"input_tokens_details"`
+	OutputTokensDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 type functionCall struct {
@@ -240,7 +244,7 @@ func (d *decoder) finish(ev event, reason string) error {
 			InputTokens:       u.InputTokens,
 			CachedInputTokens: u.InputTokensDetails.CachedTokens,
 			CacheWriteTokens:  u.InputTokensDetails.CacheWriteTokens,
-			OutputTokens:      u.OutputTokens,
+			OutputTokens:      llm.WholeOutput(u.InputTokens, u.OutputTokens, u.OutputTokensDetails.ReasoningTokens, u.TotalTokens),
 		}
 	}
 	for i, index := range slices.Sorted(maps.Keys(d.calls)) {

@@ -140,6 +140,15 @@ type TokenUsage struct {
 	Estimated bool
 }
 
+// WholeOutput is output with the reasoning, which xAI counts beside it: its total is then the
+// sum of all three (https://docs.x.ai/docs/guides/reasoning). The others count it in output.
+func WholeOutput(input, output, reasoning, total int) int {
+	if reasoning > 0 && total == input+output+reasoning {
+		return output + reasoning
+	}
+	return output
+}
+
 // ChatRequest contains all inputs for a single chat completion call.
 type ChatRequest struct {
 	Model       string
