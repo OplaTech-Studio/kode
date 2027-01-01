@@ -549,7 +549,7 @@ func (c *chart) barRows(st Styles, width int) []string {
 	labelW, numW := 0, 0
 	top := 0.0 // the longest bar takes all the room
 	for _, l := range c.labels {
-		labelW = max(labelW, min(maxBarLabel, width*3/5, uniseg.StringWidth(l)))
+		labelW = max(labelW, min(maxBarLabel, width*3/5, uniseg.StringWidth(TermSafe(l))))
 	}
 	for _, s := range c.values {
 		for _, v := range s {
@@ -605,7 +605,7 @@ func (c *chart) columnRows(st Styles, width int) []string {
 	barW := min(maxBarCols, (slot-1)/len(c.values))
 	labelW := 0
 	for _, l := range c.labels {
-		labelW = max(labelW, uniseg.StringWidth(l))
+		labelW = max(labelW, uniseg.StringWidth(TermSafe(l)))
 	}
 	if barW < 1 || labelW >= max(barW*len(c.values)+1, slot) {
 		return nil

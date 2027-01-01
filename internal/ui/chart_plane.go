@@ -440,7 +440,7 @@ func (c *chart) heatRows(st Styles, width int) []string {
 	lo, hi = widen(lo, hi)
 	labelW, headW := 0, 0
 	for _, l := range c.labels {
-		labelW = max(labelW, min(maxBarLabel, uniseg.StringWidth(l)))
+		labelW = max(labelW, min(maxBarLabel, uniseg.StringWidth(TermSafe(l))))
 	}
 	for _, s := range c.series {
 		headW = max(headW, uniseg.StringWidth(s))

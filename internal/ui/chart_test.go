@@ -223,6 +223,23 @@ func TestAChartExplainsItself(t *testing.T) {
 	}
 }
 
+// A label can be a sign that shows nothing by itself: it is drawn as its escape, and has the
+// room for that.
+func TestALabelThatShowsNothingHasRoom(t *testing.T) {
+	const label = "\u3000\ufe0f" // the selector is no escape yet behind the space, which goes
+	for name, src := range map[string]string{
+		"bars":       strings.Repeat("a: 1\n", 17) + label + ": 2",
+		"lying bars": strings.Repeat(label+": 2\n", 24),
+		"a matrix":   "type: heatmap\nseries: a, b\n" + label + ": 1, 2",
+	} {
+		for _, width := range []int{24, 80} {
+			if got := showChart(t, TermSafe(src), true, width); !strings.Contains(got, `\ufe0f`) {
+				t.Errorf("%s in %d columns:\n%s", name, width, got)
+			}
+		}
+	}
+}
+
 // The names of the axes take rows of their own: the plot is as wide as without them, and no row
 // leaves the terminal.
 func TestNamesOfAxesDoNotPushThePlotOut(t *testing.T) {
