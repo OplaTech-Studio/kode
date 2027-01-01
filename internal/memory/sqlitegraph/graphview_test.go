@@ -215,6 +215,7 @@ func TestSnapshotSearchReturnsMatchesAndNeighbours(t *testing.T) {
 	cg.fact(t, "AuthGateway", "uses_cache", "SessionRedis", "stores short-lived tokens", "")
 	cg.fact(t, "SessionRedis", "hosted_in", "eu-west-cluster", "", "")
 	cg.fact(t, "Billing", "uses_db", "Postgres", "", "")
+	cg.fact(t, "Đường ống", "dẫn tới", "Kho dữ liệu", "", "")
 
 	tests := []struct {
 		search string
@@ -225,6 +226,9 @@ func TestSnapshotSearchReturnsMatchesAndNeighbours(t *testing.T) {
 		// A fact-text match seeds both endpoints.
 		{"tokens", []string{"SessionRedis", "AuthGateway", "eu-west-cluster"}},
 		{"postgres", []string{"Postgres", "Billing"}},
+		// As people type it: without accents, or in capitals.
+		{"duong ong", []string{"Đường ống", "Kho dữ liệu"}},
+		{"DỮ LIỆU", []string{"Kho dữ liệu", "Đường ống"}},
 		{"nothing-matches", []string{}},
 		{"!", []string{}},
 	}

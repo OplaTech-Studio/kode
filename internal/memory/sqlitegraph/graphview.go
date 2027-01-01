@@ -369,21 +369,14 @@ func (sc *factScan) searchSeeds(ctx context.Context, tx *sql.Tx, search string) 
 		return seeds, nil
 	}
 	tokens = tokens[:min(len(tokens), 8)]
-	likes := make([]string, len(tokens))
-	args := make([]any, 0, len(tokens)+1)
-	for i, tok := range tokens {
-		likes[i] = `name LIKE ? ESCAPE '\'`
-		args = append(args, "%"+memory.EscapeLike(tok)+"%")
-	}
-	args = append(args, "{relation detail} : ("+buildMemoryFTS5Query(tokens)+")")
 	contains, containsArgs := factContains(memory.UnspacedTokens(tokens))
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
-		SELECT 0, id FROM mem_entities WHERE %s
+		SELECT 0, id, name FROM mem_entities
 		UNION ALL
-		SELECT 1, rowid FROM mem_relations_fts WHERE mem_relations_fts MATCH ?
+		SELECT 1, rowid, '' FROM mem_relations_fts WHERE mem_relations_fts MATCH ?
 		UNION ALL
-		SELECT 1, rowid_pk FROM mem_relations WHERE %s;`,
-		strings.Join(likes, " OR "), contains), append(args, containsArgs...)...)
+		SELECT 1, rowid_pk, '' FROM mem_relations WHERE %s;`,
+		contains), append([]any{"{relation detail} : (" + buildMemoryFTS5Query(tokens) + ")"}, containsArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("query graph search seeds: %w", err)
 	}
@@ -391,11 +384,13 @@ func (sc *factScan) searchSeeds(ctx context.Context, tx *sql.Tx, search string) 
 	for rows.Next() {
 		var isFact bool
 		var id int64
-		if err := rows.Scan(&isFact, &id); err != nil {
+		var name string
+		if err := rows.Scan(&isFact, &id, &name); err != nil {
 			return nil, fmt.Errorf("scan graph search seed: %w", err)
 		}
 		if !isFact {
-			if sc.nodes[id] != nil {
+			// LIKE knows only the capitals of ASCII, and no accents.
+			if sc.nodes[id] != nil && slices.ContainsFunc(tokens, func(tok string) bool { return memory.HasWords(name, tok) }) {
 				seeds[id] = true
 			}
 			continue
