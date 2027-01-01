@@ -46,6 +46,19 @@ func checkIgnored(t *testing.T, s *gitignore.Stack, cases []ignoreQuery) {
 	}
 }
 
+// The first rule of a file with a byte order mark counts, or kode would search, index and
+// send what the user ignores.
+func TestAByteOrderMarkIsNoPartOfTheFirstRule(t *testing.T) {
+	t.Parallel()
+	s := stackIn(t, map[string]string{".gitignore": "\ufeffnode_modules/\r\n*.tmp\r\n"}, []string{"\ufeffnotes.txt\n"})
+	checkIgnored(t, s, []ignoreQuery{
+		{"node_modules", true, true},
+		{"a.tmp", false, true},
+		{"notes.txt", false, true},
+		{"notes.md", false, false},
+	})
+}
+
 func TestRulesCombineInOrderAndDepth(t *testing.T) {
 	t.Parallel()
 	s := stackIn(t, map[string]string{".gitignore": strings.Join([]string{

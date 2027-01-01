@@ -284,6 +284,7 @@ func gitPath(slashRel string) string {
 
 func parse(text string) []rule {
 	var rules []rule
+	text = strings.TrimPrefix(text, "\ufeff") // of editors on Windows; git skips it, too
 	for rawLine := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line := trimTrailingSpaces(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
