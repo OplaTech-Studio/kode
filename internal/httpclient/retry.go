@@ -167,18 +167,24 @@ const clockLook = time.Second
 
 // SleepUntil waits for due by the clock on the wall. A timer alone stands still while the computer
 // sleeps: an hour that began before the night would be over an hour after the morning.
-func SleepUntil(ctx context.Context, due time.Time) error { return sleepUntil(ctx, due, time.Now) }
+func SleepUntil(ctx context.Context, due time.Time) error {
+	waitUntil(ctx.Done(), due, time.Now)
+	return ctx.Err()
+}
 
-func sleepUntil(ctx context.Context, due time.Time, now func() time.Time) error {
+// waitUntil reports whether due came before stop was closed.
+func waitUntil(stop <-chan struct{}, due time.Time, now func() time.Time) bool {
 	due = due.Round(0) // without the reading of the clock that stands still
-	for left := due.Sub(now()); left > 0; left = due.Sub(now()) {
+	began, all := time.Now(), due.Sub(now())
+	// One that is set back meanwhile makes nobody wait for longer.
+	for left := all; left > 0; left = min(due.Sub(now()), all-time.Since(began)) {
 		timer := time.NewTimer(min(left, clockLook))
 		select {
-		case <-ctx.Done():
+		case <-stop:
 			timer.Stop()
-			return ctx.Err()
+			return false
 		case <-timer.C:
 		}
 	}
-	return ctx.Err()
+	return true
 }

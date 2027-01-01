@@ -19,8 +19,8 @@ func TestAWaitIsOverWhenTheComputerWakes(t *testing.T) {
 		wall := func() time.Time { return time.Now().Round(0).Add(time.Duration(slept.Load())) }
 		ended := make(chan time.Duration, 1)
 		go func() {
-			if err := sleepUntil(t.Context(), began.Add(time.Hour), wall); err != nil {
-				t.Error(err)
+			if !waitUntil(t.Context().Done(), began.Add(time.Hour), wall) {
+				t.Error("nobody has ended the wait, and it says so")
 			}
 			ended <- time.Since(began)
 		}()
@@ -29,6 +29,18 @@ func TestAWaitIsOverWhenTheComputerWakes(t *testing.T) {
 		slept.Store(int64(8 * time.Hour))
 		if took := <-ended; took > 5*time.Minute+2*clockLook {
 			t.Errorf("it goes on %s after the computer woke", took-5*time.Minute)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		back := func() time.Time { // as when a clock that was wrong is put right
+			if time.Since(began) > time.Minute {
+				return time.Now().Round(0).Add(-8 * time.Hour)
+			}
+			return time.Now().Round(0)
+		}
+		if !waitUntil(t.Context().Done(), began.Add(time.Hour), back) || time.Since(began) != time.Hour {
+			t.Errorf("with a clock that was set back it waits %s", time.Since(began))
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
