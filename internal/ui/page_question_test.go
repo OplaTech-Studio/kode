@@ -37,7 +37,7 @@ var everyApproval = map[string]struct {
 	}, `"asks":"Type this into npm init?"`, "Yes|No, and tell kode what to do differently", OutsideAnswer{}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceYes}},
 	"edit": {func(r *fullscreenRig) (any, error) {
 		return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "edit_file", Path: "web/index.html", OldContent: "a\nb\n", NewContent: "a\nc\x1b[2J\n"})
-	}, `"from":"Edit file · web/index.html","asks":"Make this edit to index.html?","body":[{"k":"diff","says":"web/index.html","diff":[{"n":1,"t":"a"},{"k":"d","n":2,"t":"b"},{"k":"a","n":2,"t":"c\\x1b[2J"}]}]`,
+	}, `"title":"Edit file · web/index.html","asks":"Make this edit to index.html?","body":[{"k":"diff","says":"web/index.html","diff":[{"n":1,"t":"a"},{"k":"d","n":2,"t":"b"},{"k":"a","n":2,"t":"c\\x1b[2J"}]}]`,
 		"Yes|Yes, allow all edits this session|No, and tell kode what to do differently", OutsideAnswer{Option: 1}, ApprovalResult{Approved: true, ByPerson: true, Choice: ChoiceAutoEdit}},
 	"move": {func(r *fullscreenRig) (any, error) {
 		return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "move_file", Path: "a.go", NewPath: "b/a.go"})

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	id := r.start("WRITE a file")
 	s := r.follow(w, id)
 	q := s.asked("out.txt")
-	if q.Asks != "Create out.txt?" || q.Body[0].Diff[0].Text != "written" || len(q.Options) != 3 || r.webRow(w, id).Now != "Create file · out.txt?" {
+	if q.Asks != "Create out.txt?" || q.Body[0].Diff[0].Text != "written" || len(q.Options) != 3 || q.From != "" || r.webRow(w, id).Now != "Create out.txt?" {
 		t.Errorf("it asks %+v; the list says %q", q, r.webRow(w, id).Now)
 	}
 	yes := ui.OutsideAnswer{Digest: q.Digest}
@@ -66,6 +67,9 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	s.wait("end", answered("WRITE a file"))
 	if r.written() != "written\n" || s.asks.ID != "" {
 		t.Errorf("the file has %q, and it asks %+v", r.written(), s.asks)
+	}
+	if said := slices.Index(s.all, fleet.Entry{Kind: fleet.EntryNote, Text: "You said yes to the new file out.txt", State: fleet.NoteYes}); said != 1 || s.all[2].What != "Wrote" {
+		t.Errorf("what was said stands at %d in %+v", said, s.all)
 	}
 	if err := w.Answer(t.Context(), id, q.ID, yes); !errors.Is(err, fleet.ErrAnswered) {
 		t.Errorf("once more: %v", err)
@@ -314,5 +318,22 @@ func TestThePageShowsWhatChanged(t *testing.T) {
 	}
 	if _, err := w.Changes(t.Context(), "zz"); !errors.Is(err, fleet.ErrNotFound) {
 		t.Errorf("of nothing: %v", err)
+	}
+}
+
+func TestTheWordsForAnAnswer(t *testing.T) {
+	t.Parallel()
+	for title, want := range map[string]string{
+		"Edit file · web/index.html": "the edit of web/index.html", "Bash(git push origin main)": "git push origin main", "Review the plan": "the plan", "Fetch example.com": "Fetch example.com", "explorer · Edit file · a.go": "explorer · the edit of a.go",
+	} {
+		if got := answeredWith(title, ui.OutsideAnswer{}); got != "You said yes to "+want {
+			t.Errorf("%s: %q", title, got)
+		}
+	}
+	if got := answeredWith("Edit file · a", ui.OutsideAnswer{Option: 1}); got != "You said yes to the edit of a, and to the next ones" {
+		t.Error(got)
+	}
+	if got := answeredWith("Retry", ui.OutsideAnswer{Answers: []ui.AskAnswer{{Selected: []string{"No"}, Custom: "only at night"}, {Selected: []string{"5"}}}}); !strings.HasPrefix(got, "You answered: ") || !strings.Contains(got, "only at night") || !strings.HasSuffix(got, "; 5") {
+		t.Error(got)
 	}
 }

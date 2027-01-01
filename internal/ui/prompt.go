@@ -517,6 +517,8 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		}),
 		blocks:   req.pageBody,
 		question: question,
+		asks:     shortQuestion(question), // the title says the same
+		from:     strings.TrimSuffix(dialogTitle(req.AgentName, ""), " · "),
 		options:  append(options, refuseOption),
 	})
 	if res.Choice == ChoiceAutoEdit && p.onEditGrant != nil {

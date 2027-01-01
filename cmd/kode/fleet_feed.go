@@ -140,12 +140,19 @@ type liveTalk struct {
 	text    strings.Builder // that the model has written in this step
 	calls   []liveCall
 	broke   map[string]bool // the calls that failed and that nobody refused
+	notes   []talkNote      // what the page has answered, which no message of the model holds
 	fail    string
 	due     bool // tell runs soon
 }
 
 // tellEvery is how often what the model writes is passed on.
 const tellEvery = 40 * time.Millisecond
+
+// talkNote stands before the entry at, as no part of the saved conversation.
+type talkNote struct {
+	at    int
+	entry fleet.Entry
+}
 
 type liveCall struct {
 	id    string
@@ -164,6 +171,7 @@ func (l *liveTalk) saved(history []llm.Message) {
 		summary = history[0].Content
 	}
 	if summary != l.summary {
+		l.notes = nil
 		if l.kept = nil; summary != "" {
 			all := afterSummary(l.base, base)
 			l.kept = all[:len(all)-len(base)]
@@ -171,8 +179,27 @@ func (l *liveTalk) saved(history []llm.Message) {
 		l.summary = summary
 	}
 	l.base = slices.Concat(l.kept, base)
+	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.at > len(l.base) }) // of a part that was taken back
 	l.text.Reset()
 	l.calls = nil
+	l.tell()
+}
+
+// answered notes what the user has said on the page to the step that runs.
+func (l *liveTalk) answered(text string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := len(l.base) + len(l.calls)
+	if strings.TrimSpace(l.text.String()) != "" {
+		at++
+	}
+	for i := len(l.calls) - 1; i >= 0 && l.calls[i].entry.State == fleet.StepRuns; i-- {
+		at--
+	}
+	l.notes = append(l.notes, talkNote{at: at, entry: fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes}})
 	l.tell()
 }
 
@@ -201,6 +228,9 @@ func (l *liveTalk) tell() {
 			all = all[: n-1 : n-1] // the reason says it too
 		}
 		all = append(all, fleet.Entry{Kind: fleet.EntryFail, Text: l.fail})
+	}
+	for i, n := range l.notes { // the earlier ones have moved those behind them
+		all = slices.Insert(slices.Clip(all), min(n.at+i, len(all)), n.entry)
 	}
 	l.feed.Sync(all)
 }

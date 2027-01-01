@@ -946,7 +946,7 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.OutsideAnswer, func()) {
 	answers := make(chan ui.OutsideAnswer, 1)
 	closed := make(chan struct{})
 	var looking sync.WaitGroup
-	var came bool // an answer from outside
+	var came *ui.OutsideAnswer
 	looking.Go(func() {
 		defer crash.Recover()
 		came = b.awaitAnswer(page, answers, closed)
@@ -966,7 +966,10 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.OutsideAnswer, func()) {
 		b.showQuestion(struct{}{})
 		b.publish(next)
 		// From here on nobody can answer it.
-		used := came && len(answers) == 0
+		used := came != nil && len(answers) == 0
+		if used && (w.Ask != nil || page.Says(came.Option)) {
+			b.talk.answered(b.clean.Clean(oneLine(answeredWith(w.Title, *came))))
+		}
 		switch {
 		case used && w.Ask == nil:
 			b.write("note that the answer is used", func(ctx context.Context, session string) error { return b.store.SettleAnswer(ctx, session, id) })
@@ -1009,14 +1012,14 @@ func registryQuestion(id string, parts []ui.AskQuestion) *fleet.Question {
 }
 
 // awaitAnswer looks for an answer to q in the inbox until the question is closed, and
-// reports whether there was one.
-func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnswer, closed <-chan struct{}) (came bool) {
+// returns it.
+func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnswer, closed <-chan struct{}) (came *ui.OutsideAnswer) {
 	tick := time.NewTicker(answerPoll)
 	defer tick.Stop()
 	for {
 		select {
 		case <-closed:
-			return false
+			return nil
 		case <-tick.C:
 		}
 		text, ok, err := b.store.Answer(b.ctx, b.id, q.ID)
@@ -1034,7 +1037,7 @@ func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnsw
 			}
 			if fits && ok {
 				answers <- a
-				return true
+				return &a
 			}
 			if !fits {
 				// It is for something else than what is asked, or too old, so it answers nothing.

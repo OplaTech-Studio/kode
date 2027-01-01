@@ -150,7 +150,7 @@ function make(kind, entries) {
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
-  return el('p', { class: 'said' }, el('span', { text: e.text }))
+  return el('p', { class: 'said' }, e.state === 'yes' && icon('yes'), el('span', { text: e.text }))
 }
 
 const box = () => $('#scroll')

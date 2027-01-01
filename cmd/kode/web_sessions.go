@@ -115,7 +115,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 		title = oneLine(row.Prompt)
 	}
 	out := web.Row{ID: row.ID, Name: cmp.Or(row.Name, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
-	if row.Branch != "" {
+	if row.Branch != "" && !strings.HasPrefix(row.Branch, "worktree-") { // that is kode's own name for it
 		out.Place += " · " + row.Branch
 	}
 	switch row.State {
@@ -182,7 +182,34 @@ func wants(row fleet.Session) string {
 	if command, ok := strings.CutPrefix(what, "Bash("); ok {
 		return "Run " + strings.TrimSuffix(command, ")") + "?"
 	}
-	return what + "?"
+	return asOrder.Replace(what) + "?"
+}
+
+// asOrder and asDeed make a sentence of the title of a dialog.
+var (
+	asOrder = strings.NewReplacer("Edit file · ", "Edit ", "Edit files · ", "Edit ", "Create file · ", "Create ", "Write file · ", "Overwrite ", "Delete file · ", "Delete ", "Move file · ", "Move ")
+	asDeed  = strings.NewReplacer("Edit file · ", "the edit of ", "Edit files · ", "the edit of ", "Create file · ", "the new file ", "Write file · ", "the new text of ", "Delete file · ", "deleting ", "Move file · ", "moving ",
+		"Review the plan", "the plan")
+)
+
+// answeredWith says in the conversation what the user has answered on the page to what title
+// names. A no stands there as the step that was refused.
+func answeredWith(title string, a ui.OutsideAnswer) string {
+	if len(a.Answers) > 0 {
+		said := make([]string, 0, len(a.Answers))
+		for _, one := range a.Answers {
+			said = append(said, one.Text())
+		}
+		return "You answered: " + strings.Join(said, "; ")
+	}
+	what := asDeed.Replace(title)
+	if command, ok := strings.CutPrefix(title, "Bash("); ok {
+		what = strings.TrimSuffix(command, ")")
+	}
+	if a.Option > 0 {
+		what += ", and to the next ones"
+	}
+	return "You said yes to " + what
 }
 
 // saved returns the newest conversations of every project, by the path of its database. One

@@ -249,7 +249,7 @@ func planDecision(a OutsideAnswer, src ArtifactSource, modes []PlanModeChoice) A
 	if a.Digest != q.Digest {
 		return ArtifactDecision{Action: ArtifactReject, Reason: "The plan changed while I was reading it. Submit it again."}
 	}
-	if q.offers(a.Option) {
+	if q.Says(a.Option) {
 		return ArtifactDecision{Action: ArtifactApprove, Mode: modes[a.Option].Mode}
 	}
 	return ArtifactDecision{Action: ArtifactReject, Reason: strings.TrimSpace(a.Note)}
@@ -258,14 +258,14 @@ func planDecision(a OutsideAnswer, src ArtifactSource, modes []PlanModeChoice) A
 // outsideAnswer is what an answer from outside chooses in d, which was shown there as q. One
 // that was not to be had there is the refusal.
 func (d *approvalDialog) outsideAnswer(q PageQuestion, a OutsideAnswer) dialogAnswer {
-	if q.offers(a.Option) {
+	if q.Says(a.Option) {
 		return dialogAnswer{choice: d.options[a.Option].choice}
 	}
 	return dialogAnswer{choice: d.options[d.noOption()].choice, note: strings.TrimSpace(a.Note)}
 }
 
-// offers reports whether n is an answer of q that says yes.
-func (q PageQuestion) offers(n int) bool {
+// Says reports whether n is an answer of q that says yes.
+func (q PageQuestion) Says(n int) bool {
 	return slices.ContainsFunc(q.Options, func(o PageOption) bool { return o.Yes && o.Number == n })
 }
 
