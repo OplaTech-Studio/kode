@@ -869,6 +869,8 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 type AppPrompt struct {
 	App string
 	ID  string // names the app for good: another one can have the same name
+	// Place is where the app lies. It can take the name and the ID of another one, and not its place.
+	Place string
 }
 
 // ApproveApp asks it. Only a person lets kode into an app. ChoicePersist is a yes to all that
@@ -877,6 +879,9 @@ func (p *Prompter) ApproveApp(ctx context.Context, req AppPrompt) (ApprovalResul
 	rows := []string{"app: " + req.App}
 	if req.ID != "" && req.ID != req.App {
 		rows = append(rows, "     "+req.ID)
+	}
+	if req.Place != "" {
+		rows = append(rows, "in:  "+req.Place)
 	}
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Choice: ChoiceNo}, nil

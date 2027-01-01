@@ -463,6 +463,16 @@ func TestDebugEvalDialogShowsExpressionAndAsksForBreakpoints(t *testing.T) {
 	}
 }
 
+// An app can take the name and the ID of another one: the question shows where it lies.
+func TestTheQuestionAboutAnAppSaysWhereItLies(t *testing.T) {
+	t.Parallel()
+	p, out := answered("3", 130)
+	res, err := p.ApproveApp(t.Context(), ui.AppPrompt{App: "Notes", ID: "com.apple.Notes", Place: "/tmp/Notes.app"})
+	if err != nil || res.Approved || !strings.Contains(out.String(), "in:  /tmp/Notes.app") {
+		t.Errorf("%+v, %v\n%s", res, err, out.String())
+	}
+}
+
 // The project MCP dialog names the folder and the files that configure servers.
 func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 	t.Parallel()

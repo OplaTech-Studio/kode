@@ -410,8 +410,8 @@ func TestAnAppIsNotItsIDAlone(t *testing.T) {
 	}
 	b.sys.apps[0].Place = "/tmp/Lists"
 	b.do(t, step{Do: doPress, Name: "Work"})
-	if len(b.user.apps) != 2 {
-		t.Error("another program went in with the yes to the first")
+	if len(b.user.apps) != 2 || b.user.apps[1].Place != "/tmp/Lists" {
+		t.Errorf("another program went in with the yes to the first, or nobody was told where it lies: %+v", b.user.apps)
 	}
 }
 

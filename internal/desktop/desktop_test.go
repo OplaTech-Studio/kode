@@ -151,7 +151,7 @@ func TestAppsThatStayClosed(t *testing.T) {
 			wants(t, b.call(t, openName, openArgs{App: "Lists"}), true, "never works in Lists")
 		}
 		if len(b.sys.did)+len(b.user.apps) != 0 {
-			t.Errorf("%d: did %q, asked about %q", k, b.sys.did, b.user.apps)
+			t.Errorf("%d: did %q, asked about %+v", k, b.sys.did, b.user.apps)
 		}
 	}
 }
@@ -164,8 +164,8 @@ func TestEachAppNeedsAYesOfItsOwnOnce(t *testing.T) {
 	for _, app := range []string{"Lists", "lists", "Other", "Lists"} {
 		wants(t, b.call(t, lookName, lookArgs{App: app}), false)
 	}
-	if want := []string{"Lists", "Other"}; !slices.Equal(b.user.apps, want) {
-		t.Errorf("asked about %q, want %q", b.user.apps, want)
+	if len(b.user.apps) != 2 || b.user.apps[0].App != "Lists" || b.user.apps[1].App != "Other" {
+		t.Errorf("asked about %+v", b.user.apps)
 	}
 	no := newBench(t, on(Button, "Save"))
 	no.user.no = true

@@ -132,7 +132,7 @@ type person struct {
 	no       bool
 	freely   bool // lets kode work in the app without asking again
 	away     bool
-	apps     []string
+	apps     []ui.AppPrompt
 	steps    []ui.AppStepsPrompt
 	meantime func() // between the question and the yes
 }
@@ -140,7 +140,7 @@ type person struct {
 func (p *person) CanAnswer() bool { return !p.away }
 
 func (p *person) ApproveApp(_ context.Context, req ui.AppPrompt) (ui.ApprovalResult, error) {
-	p.apps = append(p.apps, req.App)
+	p.apps = append(p.apps, req)
 	choice := ui.ChoiceYes
 	if p.freely {
 		choice = ui.ChoicePersist

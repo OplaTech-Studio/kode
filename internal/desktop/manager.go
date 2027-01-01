@@ -118,7 +118,7 @@ func (m *Manager) open(ctx context.Context, name string, ac tools.AgentContext) 
 	if m.opts.NotifyApproval != nil {
 		m.opts.NotifyApproval(ctx, "the agent wants to work in "+a.Name)
 	}
-	res, err := m.opts.Approver.ApproveApp(ctx, ui.AppPrompt{App: a.Name, ID: a.ID})
+	res, err := m.opts.Approver.ApproveApp(ctx, ui.AppPrompt{App: a.Name, ID: a.ID, Place: a.Place})
 	if err != nil {
 		return App{}, nil, err
 	}
