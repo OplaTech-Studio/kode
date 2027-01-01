@@ -9,6 +9,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -49,7 +50,10 @@ type asideItem struct {
 // asideNote is a text that the panel shows as it is at the moment.
 type asideNote struct {
 	title string
-	text  func() string // Markdown
+	text  func() string // Markdown, or as it is when it is an answer
+	// answer is for what a command says while a reply is printed, which the conversation gets
+	// once that is whole.
+	answer bool
 }
 
 // OpenNote shows text under title in the panel, again each second, and returns once the
@@ -69,6 +73,25 @@ func (e *Editor) OpenNote(title string, text func() string) {
 			e.redrawActiveLocked()
 		}
 		e.mu.Unlock()
+	}
+}
+
+// showAnswer shows in the panel what a command says while the conversation has no room for it.
+func (e *Editor) showAnswer(line, answer string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.aside.note, e.aside.open, e.aside.top = &asideNote{title: oneLine(TermSafe(line)), text: func() string { return answer }, answer: true}, true, 0
+	e.redrawActiveLocked()
+}
+
+// dropAnswer closes that panel, as the conversation has the answer now.
+func (e *Editor) dropAnswer() {
+	defer crash.Recover()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p := &e.aside; p.open && p.note != nil && p.note.answer {
+		p.open = false
+		e.redrawActiveLocked()
 	}
 }
 
@@ -186,7 +209,7 @@ func (s *editSession) asideKeyLocked(ev inputEvent) (handled bool) {
 		p.open = false
 		if p.note != nil {
 			s.redrawLocked(true)
-			return false // it ends the goal that the page is about
+			return false // it ends the turn, or the goal that the page is about
 		}
 	case keyCtrlY:
 		if text := p.text(); text != "" && s.editor.screen != nil {
@@ -276,6 +299,9 @@ func (p *asidePanel) headRows(st Styles, width, most int) []string {
 func (p *asidePanel) answerRows(st Styles, width int) []string {
 	it := p.shown
 	var rows []string
+	if p.note != nil && p.note.answer {
+		return strings.Split(WrapPlainWords(TermSafe(strings.TrimRight(p.note.text(), "\n")), max(8, width-2)), "\n")
+	}
 	if text := p.text(); text != "" {
 		noImages := 0 // the terminal draws them over the text around the box
 		rows = markdownRows(st, text, width-2, &noImages)

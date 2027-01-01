@@ -372,6 +372,31 @@ func TestBesideWaitsForTheReply(t *testing.T) {
 	}
 }
 
+// What a command says while a reply is printed stands over the box at once, as the reply may take
+// minutes, and in the conversation behind the reply, which closes the panel.
+func TestAnAnswerDuringAReplyIsSeenAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 60, 20)
+	act := NewActivity(NewRenderer(r.scr, NewStyles(true)), false, func() int { return 60 })
+	act.setInput(r.ed)
+	act.Thinking(1)
+	act.Streaming()
+	if _, err := io.WriteString(r.scr, "the reply\n"); err != nil {
+		t.Fatal(err)
+	}
+	act.AnswerNow("/rename *new*", "session named *new*\x1b[2J")
+	r.waitScreen(t, "the panel", shows("/rename *new*\n\n  session named *new*\\x1b[2J\n"))
+	r.typeKeys(t, "x")
+	r.waitScreen(t, "the box", shows("> x"))
+	act.AnswerNow("/cost", "two cents")
+	r.waitScreen(t, "the next one", shows("  two cents"))
+	act.Finish()
+	r.waitScreen(t, "both in the conversation, and the box", func(rows []string) bool {
+		all := strings.Join(rows, "\n")
+		return strings.Contains(all, "> x") && strings.Contains(all, "> /cost") && strings.Count(all, "two cents") == 1
+	})
+}
+
 // Shift+Enter is told from Enter during a turn, too: a terminal that reports it only on
 // demand, such as tmux, is asked all the time. ctrl+j needs no report.
 func TestANewLineDuringATurn(t *testing.T) {

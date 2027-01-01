@@ -12,18 +12,30 @@ func (a *Activity) Beside(text string) { a.printWhole(a.r.notice(text, a.r.style
 // conversation has them and with room around, so that it can be read between the
 // rows of the work.
 func (a *Activity) Answer(line, answer string) {
+	a.printWhole(a.besideRows(line, answer))
+}
+
+// AnswerNow is Answer for the user at the terminal: while a reply is printed, which may take
+// minutes, the panel over the input box has the answer until the conversation does.
+func (a *Activity) AnswerNow(line, answer string) {
+	if a.printWhole(a.besideRows(line, answer)) && a.input != nil {
+		a.input.showAnswer(line, answer)
+	}
+}
+
+func (a *Activity) besideRows(line, answer string) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	a.r.transcriptPrompt(&b, ">", line)
 	b.WriteString(a.r.commandResult(answer))
 	b.WriteString("\n")
-	a.printWhole(b.String())
+	return b.String()
 }
 
-// printWhole prints rows at once, or after the reply that is being printed.
-func (a *Activity) printWhole(rows string) {
+// printWhole prints rows at once, or after the reply that is being printed, for which they wait.
+func (a *Activity) printWhole(rows string) (wait bool) {
 	a.mu.Lock()
-	wait := a.phase == phaseStreaming
+	wait = a.phase == phaseStreaming
 	if wait {
 		a.beside = append(a.beside, rows)
 	}
@@ -31,6 +43,7 @@ func (a *Activity) printWhole(rows string) {
 	if !wait {
 		a.print(rows)
 	}
+	return wait
 }
 
 // printBesideLocked prints what waited for the end of a reply.
@@ -39,6 +52,9 @@ func (a *Activity) printBesideLocked() {
 		a.clearLocked()
 		markBlock(a.r.statusOut(), false)
 		_, _ = io.WriteString(a.r.out, rows)
+	}
+	if len(a.beside) > 0 && a.input != nil {
+		go a.input.dropAnswer() // it has a lock of its own
 	}
 	a.beside = nil
 }

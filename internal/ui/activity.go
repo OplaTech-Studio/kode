@@ -109,6 +109,7 @@ type Activity struct {
 	// aboveInput prints a line above the input box, if kode waits there for
 	// the user; set by setInput.
 	aboveInput func(text string) bool
+	input      *Editor  // the box below, nil without one
 	beside     []string // to be printed after the reply, see Beside
 }
 
@@ -175,7 +176,7 @@ func (a *Activity) SetHeight(height func() int) {
 func (a *Activity) setInput(e *Editor) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.aboveInput = e.printAbove
+	a.aboveInput, a.input = e.printAbove, e
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
 	a.agentsChanged = e.RefreshFooter

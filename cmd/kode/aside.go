@@ -99,8 +99,11 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 		if err != nil {
 			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
-		if res.Output != "" && res.Output != "cancelled" { // or the user has just closed what it showed
+		switch {
+		case afar:
 			r.activity.Answer(line, res.Output)
+		case res.Output != "" && res.Output != "cancelled": // or the user has just closed what it showed
+			r.activity.AnswerNow(line, res.Output)
 		}
 	}
 	switch {
