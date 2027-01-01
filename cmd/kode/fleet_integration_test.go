@@ -81,6 +81,9 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 		last := all[len(all)-1]
 		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "1 changed file in a copy of "+r.repo+", and not in the folder itself yet.")
 	})
+	if folders, err := r.webOf().Folders(t.Context()); err != nil || len(folders) != 1 || !folders[0].Copy {
+		t.Errorf("the page is told of %+v, %v", folders, err)
+	}
 	if _, err := r.webOf().Send(t.Context(), one, web.Message{Text: "/recap all"}); err != nil {
 		t.Fatal(err)
 	}

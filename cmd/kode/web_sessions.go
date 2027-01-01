@@ -317,13 +317,18 @@ func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 	for _, sum := range saved {
 		add(sum.CWD)
 	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(w.home, "config.yaml")), config.WithDotEnvPath(filepath.Join(w.home, ".env")))
+	if err != nil {
+		return nil, err
+	}
 	out := []web.Folder{}
 	for _, dir := range dirs {
 		ws, err := config.ResolveWorkspace(dir, w.home)
 		if err != nil || filepath.Dir(filepath.Dir(ws.CWD)) == filepath.Join(w.home, "worktrees") {
 			continue // it is gone, or the place of one session
 		}
-		out = append(out, web.Folder{Path: dir, Name: folderName(dir)})
+		copied := (&app{Workspace: ws}).checkGitRepository() == nil && !cfg.Agents.WorksInPlace(ws.WorktreeRoot, ws.UserHomeDir)
+		out = append(out, web.Folder{Path: dir, Name: folderName(dir), Copy: copied})
 	}
 	return out, nil
 }

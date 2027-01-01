@@ -82,6 +82,7 @@ const (
 type Folder struct {
 	Path string `json:"path"`
 	Name string `json:"name"`
+	Copy bool   `json:"copy,omitempty"` // a session there works in a copy of it
 }
 
 // Offers is what the page lists for a session to choose from.
