@@ -19,6 +19,11 @@ const maxDeniedPlaces = 1000
 // workspace, and those that a rule names by an absolute path. With an error it
 // returns those that it can name.
 func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err error) {
+	return a.deniedPlaces(ctx.Err)
+}
+
+// deniedPlaces is DeniedPlaces until stopped returns an error.
+func (a *Authorizer) deniedPlaces(stopped func() error) (places []string, err error) {
 	inside := false
 	var unnamed error
 	for _, rule := range a.readRules() {
@@ -43,7 +48,7 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 		return places, unnamed
 	}
 	for _, root := range append([]string{a.worktreeRoot}, a.addedDirs...) {
-		below, err := a.deniedBelow(ctx, root)
+		below, err := a.deniedBelow(stopped, root)
 		if err != nil {
 			return nil, err
 		}
@@ -54,13 +59,13 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 	return places, unnamed
 }
 
-func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []string, err error) {
+func (a *Authorizer) deniedBelow(stopped func() error, root string) (places []string, err error) {
 	a = a.Walking()
 	mayBe := a.deniedNames()
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
+		case stopped() != nil:
+			return stopped()
 		case p == root:
 			return err
 		case d.IsDir() && d.Name() == "objects" && strings.Contains(filepath.ToSlash(p), "/.git/"):

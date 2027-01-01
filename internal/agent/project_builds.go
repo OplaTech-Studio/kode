@@ -1,12 +1,17 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // The commands that build, test, check or format a project. With the sandbox turned off, auto
@@ -32,9 +37,14 @@ const (
 	optMaybe  = '?' // an attached one, checked as a path
 	optPath   = ':' // one that is checked as a path, attached or in the next word
 	optDir    = '/' // the directory that the program goes to first
-	optText   = '~' // a pattern or a name, which opens nothing
+	optText   = '~' // a pattern that picks from what the program runs or says anyway, a number or a word of its own
 	optChoice = '!' // one of buildChoices
-	optName   = '@' // the name of a package, which may begin with "@"
+	// These name a part of the project by something else than its path, see followsName.
+	optPackage = '@' // the directory or the name of a package, which may begin with "@"
+	optModule  = '%' // a module, a crate or a project
+	optTarget  = '&' // a program, a test or an example of a crate
+	optSource  = '$' // as optMaybe; a module too, which may stand in the next word
+	optImports = '^' // directories and import paths of Go
 )
 
 // buildChoices are values that name something the programs have themselves. Any other may be
@@ -48,7 +58,7 @@ func buildOptions(lists ...string) buildOpts {
 	o := buildOpts{}
 	for name := range strings.FieldsSeq(strings.Join(lists, " ")) {
 		kind := byte(optAlone)
-		if last := name[len(name)-1]; strings.IndexByte("?:/~!@", last) >= 0 {
+		if last := name[len(name)-1]; strings.IndexByte("?:/~!@%&$^", last) >= 0 {
 			kind, name = last, name[:len(name)-1]
 		}
 		if len(name) == 1 {
@@ -75,10 +85,10 @@ type buildTool struct {
 }
 
 const (
-	goBuilds = "C/ a? n? v? x? p~ race? msan? asan? cover? covermode~ coverpkg: buildmode~ buildvcs? json? linkshared? mod! modcacherw? pgo: tags~ trimpath? "
+	goBuilds = "C/ a? n? v? x? p~ race? msan? asan? cover? covermode~ coverpkg^ buildmode~ buildvcs? json? linkshared? mod! modcacherw? pgo: tags~ trimpath? "
 	goTests  = "o: c? bench~ benchmem? benchtime~ blockprofile: blockprofilerate~ count~ coverprofile: cpu~ cpuprofile: failfast? fullpath? fuzz~ fuzztime~ fuzzminimizetime~ " +
 		"list~ memprofile: memprofilerate~ mutexprofile: mutexprofilefraction~ parallel~ run~ short? shuffle~ skip~ timeout~ trace: vet~ "
-	cargoBuilds = "F~ p~ j~ q v r release all workspace all-targets all-features features~ no-default-features package~ exclude~ lib bin~ bins test~ tests example~ examples bench~ benches " +
+	cargoBuilds = "F~ p% j~ q v r release all workspace all-targets all-features features~ no-default-features package% exclude~ lib bin& bins test& tests example& examples bench& benches " +
 		"jobs~ locked offline frozen quiet verbose color! message-format! profile~ target: target-dir: manifest-path: keep-going timings ignore-rust-version "
 	// What the scripts of a package, and the runners behind them, are usually given.
 	scriptOpts = "t~ g~ u q i b run ci silent verbose quiet coverage? no-coverage bail? fix check noEmit pretty? color? no-color colors? watch? watchAll? runInBand maxWorkers~ passWithNoTests " +
@@ -92,7 +102,7 @@ var knownBuilds = sync.OnceValue(func() map[string]buildTool {
 	}
 	pytest := one("q v s x l k~ m~ n~ r~ c: quiet verbose tb! maxfail~ exitfirst lf last-failed ff failed-first nf new-first sw stepwise showlocals capture~ durations~ durations-min~ co collect-only " +
 		"no-header no-summary color! disable-warnings strict-markers strict-config strict import-mode! rootdir: confcutdir: ignore: ignore-glob~ deselect: junitxml: junit-xml: " +
-		"cov? cov-report: cov-config: cov-branch cov-append cov-fail-under~ no-cov numprocesses~ dist! timeout~ doctest-modules runslow log-level~ log-cli-level~ asyncio-mode! reruns~ reruns-delay~")
+		"cov$ cov-report: cov-config: cov-branch cov-append cov-fail-under~ no-cov numprocesses~ dist! timeout~ doctest-modules runslow log-level~ log-cli-level~ asyncio-mode! reruns~ reruns-delay~")
 	pytest.also = reportsPlainly
 	return map[string]buildTool{
 		"go": {globals: buildOptions("C/"), verbs: map[string]buildOpts{
@@ -104,8 +114,8 @@ var knownBuilds = sync.OnceValue(func() map[string]buildTool {
 			"show-stats? issues-exit-code~ modules-download-mode! go~ uniq-by-line? presets~ out-format!")}},
 		"tsc":    one("p: b noEmit project: build pretty? skipLibCheck? strict? incremental? listFiles noErrorTruncation force verbose diagnostics extendedDiagnostics"),
 		"eslint": one("c: q f! o: fix fix-dry-run quiet config: ext~ max-warnings~ cache cache-location: format! output-file: no-error-on-unmatched-pattern report-unused-disable-directives no-color color ignore-pattern~ ignore-path: no-ignore"),
-		"vitest": {verbs: map[string]buildOpts{"run": buildOptions(scriptOpts, "config: root/ dir: project~ outputFile: globals environment! typecheck? changed? retry~ pool! hideSkippedTests")}},
-		"jest": one(scriptOpts, "w~ o config: rootDir/ selectProjects~ runTestsByPath findRelatedTests onlyChanged onlyFailures changedSince~ collectCoverage collectCoverageFrom~ coverageDirectory: "+
+		"vitest": {verbs: map[string]buildOpts{"run": buildOptions(scriptOpts, "config: root/ dir: project% outputFile: globals environment! typecheck? changed? retry~ pool! hideSkippedTests")}},
+		"jest": one(scriptOpts, "w~ o config: rootDir/ selectProjects% runTestsByPath findRelatedTests onlyChanged onlyFailures changedSince~ collectCoverage collectCoverageFrom~ coverageDirectory: "+
 			"coverageReporters! no-cache clearCache expand json outputFile: listTests logHeapUsage"),
 		"pytest": pytest,
 		"ruff": {verbs: map[string]buildOpts{
@@ -113,13 +123,13 @@ var knownBuilds = sync.OnceValue(func() map[string]buildTool {
 				"extend-exclude~ line-length~ target-version~ statistics preview no-preview no-cache cache-dir: exit-zero exit-non-zero-on-fix force-exclude show-files per-file-ignores~"),
 			"format": buildOptions("q v s n quiet verbose silent check diff config: isolated exclude~ line-length~ target-version~ preview no-preview no-cache cache-dir: force-exclude"),
 		}},
-		"mypy": one("v p~ m~ strict config-file: python-version~ platform~ ignore-missing-imports show-error-codes hide-error-codes show-error-context show-column-numbers no-error-summary pretty no-pretty " +
+		"mypy": one("v p% m% strict config-file: python-version~ platform~ ignore-missing-imports show-error-codes hide-error-codes show-error-context show-column-numbers no-error-summary pretty no-pretty " +
 			"follow-imports~ explicit-package-bases namespace-packages no-incremental cache-dir: check-untyped-defs disallow-untyped-defs disallow-incomplete-defs warn-unused-ignores " +
-			"warn-redundant-casts warn-return-any warn-unreachable no-implicit-optional strict-optional exclude~ enable-error-code~ disable-error-code~ package~ module~ verbose no-color-output"),
+			"warn-redundant-casts warn-return-any warn-unreachable no-implicit-optional strict-optional exclude~ enable-error-code~ disable-error-code~ package% module% verbose no-color-output"),
 		"cargo": {globals: buildOptions("q v quiet verbose locked offline frozen color!"), verbs: map[string]buildOpts{
 			"build": buildOptions(cargoBuilds), "check": buildOptions(cargoBuilds), "test": buildOptions(cargoBuilds, "no-run no-fail-fast doc"),
 			"clippy": buildOptions(cargoBuilds, "fix allow-dirty allow-staged allow-no-vcs no-deps"),
-			"fmt":    buildOptions("p~ q v all check package~ manifest-path: quiet verbose message-format!"),
+			"fmt":    buildOptions("p% q v all check package% manifest-path: quiet verbose message-format!"),
 		}, split: "--", after: map[string]buildOpts{"test": {}, "clippy": buildOptions("D~ W~ A~ F~ deny~ warn~ allow~ forbid~"), "fmt": buildOptions("l q v check files-with-diff quiet verbose")}, also: namesLint},
 		"make": {verbs: map[string]buildOpts{"": buildOptions("C/ f: j? k i s n B r R t w directory/ file: makefile: jobs? keep-going silent quiet dry-run always-make no-print-directory print-directory output-sync?")},
 			only: words("test check build lint fmt"), also: countsJobs},
@@ -136,7 +146,7 @@ var (
 			"npm":  buildOptions("s w@ silent if-present workspace@ workspaces prefix/"),
 			"pnpm": buildOptions("r s F@ C/ w recursive silent filter@ dir/ workspace-root if-present parallel stream no-bail"),
 			"yarn": buildOptions("s silent cwd/"),
-			"bun":  buildOptions("silent filter?"),
+			"bun":  buildOptions("silent filter$"),
 		}
 	})
 	scriptArgs = sync.OnceValue(func() buildOpts { return buildOptions(scriptOpts) })
@@ -147,10 +157,17 @@ type buildWords struct {
 	paths    []string // what may name a file, to be checked
 	operands []string // those of paths that belong to no option
 	dirs     []string // where the program goes first, also in paths
+	names    []string // what names a part of the project by something else than its path
+	targets  []string // the same for a program, a test or an example of a crate, as its path without the end
+	imports  []string // the same for packages of Go
+	patterns []string // what picks from all that is there
+	near     []string // where else such names are looked for
 }
 
 func (w *buildWords) add(more buildWords) {
 	w.paths, w.dirs, w.operands = append(w.paths, more.paths...), append(w.dirs, more.dirs...), append(w.operands, more.operands...)
+	w.names, w.targets = append(w.names, more.names...), append(w.targets, more.targets...)
+	w.imports, w.patterns, w.near = append(w.imports, more.imports...), append(w.patterns, more.patterns...), append(w.near, more.near...)
 }
 
 // manyShort matches short options in one word, and numberOf one with its number, as in "-j4".
@@ -191,6 +208,9 @@ func (o buildOpts) read(args []string, verb bool, also func([]string) int) (w bu
 // option reads the one at the start of args, adds its value to w, and says how many words it is.
 func (o buildOpts) option(args []string, w *buildWords) (words int, ok bool) {
 	if o.complete(args[0]) {
+		if o[args[0]] == optSource && len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+			w.names = append(w.names, args[1]) // or an operand, which has to hold as well
+		}
 		return 1, true
 	}
 	name, value, attached := strings.Cut(args[0], "=")
@@ -200,11 +220,33 @@ func (o buildOpts) option(args []string, w *buildWords) (words int, ok bool) {
 		value, words = args[1], 2
 	}
 	// Another program may take a word with a dash for an option, and one with "@" for a file of them.
-	if !known || kind == optAlone || !attached && words == 1 || strings.HasPrefix(value, "-") || kind != optName && strings.HasPrefix(value, "@") {
+	if !known || kind == optAlone || !attached && words == 1 || strings.HasPrefix(value, "-") || kind != optPackage && strings.HasPrefix(value, "@") {
 		return words, false
 	}
+	if name == "--manifest-path" {
+		w.near = append(w.near, filepath.Dir(value))
+	}
 	switch kind {
-	case optPath, optMaybe, optName:
+	case optPackage, optModule, optSource:
+		w.names = append(w.names, value)
+		if name == "--selectProjects" { // which takes all that follow
+			after := args[words:]
+			if end := slices.IndexFunc(after, func(a string) bool { return strings.HasPrefix(a, "-") }); end >= 0 {
+				after = after[:end]
+			}
+			w.names = append(w.names, after...)
+		}
+	case optTarget:
+		w.targets = append(w.targets, targetDirs[name]+value)
+	case optImports:
+		w.imports = append(w.imports, strings.Split(value, ",")...)
+	case optText:
+		if picksFiles[name] {
+			w.patterns = append(w.patterns, partsOf(patternSigns.Replace(value))...)
+		}
+	}
+	switch kind {
+	case optPath, optMaybe, optPackage, optSource, optImports:
 		w.paths = append(w.paths, value)
 		return words, !strings.ContainsAny(value, "{}=\"'") // some take a piece of a config there
 	case optDir:
@@ -215,10 +257,20 @@ func (o buildOpts) option(args []string, w *buildWords) (words int, ok bool) {
 	return words, true
 }
 
+var (
+	// targetDirs are where a crate has its programs, tests and examples.
+	targetDirs = map[string]string{"--bin": "src/bin/", "--test": "tests/", "--example": "examples/", "--bench": "benches/"}
+	// picksFiles are the options whose pattern is held against the names of files.
+	picksFiles = words("--testPathPattern --testPathPatterns --collectCoverageFrom -k")
+)
+
 // complete reports whether the option a needs no value, or has a number for it.
 func (o buildOpts) complete(a string) bool {
-	alone := func(name string) bool { kind, known := o[name]; return known && (kind == optAlone || kind == optMaybe) }
-	return alone(a) || numberOf.MatchString(a) && (o[a[:2]] == optText || o[a[:2]] == optMaybe && a[1] == 'j') ||
+	alone := func(name string) bool {
+		kind, known := o[name]
+		return known && (kind == optAlone || kind == optMaybe || kind == optSource)
+	}
+	return alone(a) || numberOf.MatchString(a) && (o[a[:2]] == optText || o[a[:2]] == optModule || o[a[:2]] == optMaybe && a[1] == 'j') ||
 		manyShort.MatchString(a) && !strings.ContainsFunc(a[1:], func(r rune) bool { return !alone("-" + string(r)) })
 }
 
@@ -242,7 +294,7 @@ func (e *evaluation) buildsProject(argv []string) (paths, ok bool) {
 		}
 		w, ok = knownBuilds()[cmd].takes(args)
 	}
-	if !ok || len(w.dirs) > 1 || slices.ContainsFunc(w.paths, func(p string) bool { return e.leadsOut(p, w.dirs) }) {
+	if !ok || len(w.dirs) > 1 || slices.ContainsFunc(w.paths, func(p string) bool { return e.leadsOut(p, w.dirs) }) || e.closes && !e.followsNames(cmd, w) {
 		return false, false
 	}
 	// The shell makes names of a pattern where it is, and not where the program goes. Of those
@@ -255,7 +307,7 @@ func (e *evaluation) buildsProject(argv []string) (paths, ok bool) {
 	if e.wroteTmp && (slices.ContainsFunc(w.paths, e.paths.inTmpDir) || slices.ContainsFunc(e.paths.dirs, e.paths.inTmpDir)) {
 		return false, false
 	}
-	return slices.ContainsFunc(w.paths, func(p string) bool { return p != "." && p != "./..." && !knownBuilds()[cmd].only[p] }), true
+	return e.closes && len(w.names)+len(w.targets)+len(w.imports) > 0 || slices.ContainsFunc(w.paths, func(p string) bool { return p != "." && p != "./..." && !knownBuilds()[cmd].only[p] }), true
 }
 
 func count(words []string, word string) (n int) {
@@ -425,18 +477,216 @@ func (e *evaluation) leadsOut(word string, dirs []string) bool {
 	if word == "" {
 		return true // each program makes something else of it
 	}
-	parts := append(strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune("=:,;\"'`{}[]()| \t", r) }), word)
-	return slices.ContainsFunc(parts, func(p string) bool {
+	return slices.ContainsFunc(append(partsOf(word), word), func(p string) bool {
 		if p == "/dev/null" {
 			return false
 		}
-		closed := func(p string) bool {
-			return !e.paths.writable(p) || e.guardsReads() && !e.paths.everywhere(p, func(q string) bool { return e.readDenial(q) == "" })
-		}
+		closed := func(p string) bool { return !e.paths.writable(p) || e.closedToRead(p) }
 		return p[0] == '~' || strings.Contains(p, `\`) || closed(p) ||
 			p[0] != '/' && slices.ContainsFunc(dirs, func(dir string) bool { return closed(dir + "/" + p) })
 	})
 }
+
+func partsOf(word string) []string {
+	return strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune("=:,;\"'`{}[]()| \t", r) })
+}
+
+// closedToRead reports whether the user forbids to read p, or what a link there leads to.
+func (e *evaluation) closedToRead(p string) bool {
+	return e.guardsReads() && !e.paths.everywhere(p, func(q string) bool { return e.readDenial(q) == "" && e.readDenial(e.paths.landsAt(q)) == "" })
+}
+
+// followsNames reports whether what w names by something else than its path may be read, for a
+// user who keeps a part of the project closed. What kode does not find is left to the second model
+// when the closed part holds code, which the name may stand for. That says nothing of a build that
+// names nothing: it reads the whole project, as the user has decided, and a pattern only picks
+// from that.
+func (e *evaluation) followsNames(cmd string, w buildWords) bool {
+	from := slices.Concat([]string{"."}, w.dirs, w.near)
+	all := 0
+	for _, list := range []*[]string{&w.names, &w.targets, &w.imports, &w.patterns} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+		all += len(*list)
+		if all > maxNames || slices.ContainsFunc(*list, func(p string) bool { return len(p) > maxNames }) {
+			return false // each is looked up
+		}
+	}
+	for _, name := range w.names {
+		if name == "*" { // all of them
+			continue
+		}
+		forms := []string{name}
+		if dottedName.Get().MatchString(name) {
+			slashed := strings.ReplaceAll(name, ".", "/")
+			forms = append(forms, slashed, slashed+".py", slashed+".pyi", slashed+"/__init__.py")
+		}
+		if e.closesEnding(name) || !e.opens(in(from, forms...)) {
+			return false
+		}
+	}
+	for _, t := range w.targets {
+		if e.closesTarget(t) || !e.opens(in(from, t+".rs", t+"/main.rs")) {
+			return false
+		}
+	}
+	if slices.ContainsFunc(w.imports, func(name string) bool { return !e.followsImport(name, from) }) {
+		return false
+	}
+	if (cmd == "go" || cmd == "golangci-lint") && slices.ContainsFunc(w.operands, func(o string) bool { return strings.Contains(strings.TrimSuffix(o, "/..."), "...") }) {
+		return false // "./sec..." is any package that begins so
+	}
+	return !slices.ContainsFunc(w.patterns, func(part string) bool {
+		part = strings.TrimPrefix(strings.TrimPrefix(part, "./"), "**/")
+		slashed := strings.ReplaceAll(part, ".", "/")
+		return part != "" && (slices.ContainsFunc(in(from, part, slashed, slashed+".py"), e.closedToRead) || codeFile.Get().MatchString(part) && e.closesEnding(part))
+	})
+}
+
+// maxNames bounds how many names of a command are looked up, and how long one is.
+const maxNames = 200
+
+// patternSigns are the signs of a pattern around a name that is meant as it is.
+var patternSigns = strings.NewReplacer(".*", " ", "<rootDir>/", "", "^", "", "$", "", `\`, "")
+
+// in is each of names as seen from each of dirs.
+func in(dirs []string, names ...string) (paths []string) {
+	for _, dir := range dirs {
+		for _, name := range names {
+			paths = append(paths, dir+"/"+name)
+		}
+	}
+	return paths
+}
+
+// opens reports whether none of paths, which are what one name may stand for, is closed, and one
+// of them is there. Without that the name is fine when nothing that is closed can have one.
+func (e *evaluation) opens(paths []string) bool {
+	if slices.ContainsFunc(paths, func(p string) bool { return !e.paths.writable(p) || e.closedToRead(p) }) {
+		return false
+	}
+	return slices.ContainsFunc(paths, func(p string) bool { return e.paths.there(p, false) }) || !e.closesCode()
+}
+
+var allPackages = words("all std ...") // which name none
+
+// followsImport does the same for packages of Go: a directory, or an import path below the module
+// that the program is in.
+func (e *evaluation) followsImport(name string, from []string) bool {
+	if allPackages[name] {
+		return true
+	}
+	name = strings.TrimSuffix(name, "/...")
+	if strings.Contains(name, "...") {
+		return !e.closesCode()
+	}
+	if first, _, _ := strings.Cut(name, "/"); first == "." {
+		return e.opens(in(from, name))
+	}
+	var paths []string
+	for _, dir := range from {
+		for _, at := range e.paths.from(dir) {
+			p, known := importedFrom(e.paths.landsAt(at), name)
+			if !known {
+				return false
+			}
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	return e.opens(paths)
+}
+
+// importedFrom is the directory of the package name of the module that dir is in, "" when the
+// module has none of that name. known is false where a go.mod or a go.work may lead somewhere else.
+func importedFrom(dir, name string) (place string, known bool) {
+	for module := false; ; dir = filepath.Dir(dir) {
+		if raw, err := config.ReadRegularFileMax(filepath.Join(dir, "go.mod"), maxGoFile); err == nil && !module {
+			module = true
+			text := goComment.Get().ReplaceAllString(string(raw), "")
+			m := goModule.Get().FindStringSubmatch(text)
+			if m == nil || strings.ContainsAny(text, "\"`") {
+				return "", false
+			}
+			for _, other := range goReplaced.Get().FindAllStringSubmatch(text, -1) {
+				if _, taken := belowImport(name, other[1]); taken {
+					return "", false
+				}
+			}
+			if below, ok := belowImport(name, m[1]); ok {
+				place = filepath.Join(dir, below)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "go.work")); err == nil {
+			return "", false
+		}
+		if dir == filepath.Dir(dir) {
+			return place, true
+		}
+	}
+}
+
+// belowImport is what stands in the import path name after that of module.
+func belowImport(name, module string) (rest string, ok bool) {
+	all, first := strings.Split(name, "/"), strings.Split(module, "/")
+	if len(all) < len(first) || !slices.Equal(all[:len(first)], first) {
+		return "", false
+	}
+	return strings.Join(all[len(first):], "/"), true
+}
+
+// closedHere lists what the user keeps closed in the workspace and that a module, a crate or a
+// package may be called after, as it is on the disk: a directory, or a file of code. No name
+// means a .env file. all is false when that is not known.
+func (e *evaluation) closedHere() (places []string, all bool) {
+	if e.code == nil {
+		found, err := e.deniedPlaces()
+		kept := slices.DeleteFunc(found, func(p string) bool {
+			info, err := os.Stat(p)
+			return err != nil || !info.IsDir() && !codeFile.Get().MatchString(p) || !e.paths.writable(p) || madeByTools.Get().MatchString(p)
+		})
+		e.code = &closedCode{places: kept, all: (found != nil || err == nil) && len(found) <= maxDeniedPlaces}
+	}
+	return e.code.places, e.code.all
+}
+
+type closedCode struct {
+	places []string
+	all    bool
+}
+
+func (e *evaluation) closesCode() bool {
+	places, all := e.closedHere()
+	return !all || len(places) > 0
+}
+
+// closesEnding reports whether a closed place has one of ends for its last parts.
+func (e *evaluation) closesEnding(ends ...string) bool {
+	places, all := e.closedHere()
+	return !all || slices.ContainsFunc(places, func(p string) bool {
+		return slices.ContainsFunc(ends, func(end string) bool { return strings.HasSuffix(p, "/"+end) })
+	})
+}
+
+// closesTarget reports whether the target t of any crate of the workspace is closed, by itself or
+// with its directory.
+func (e *evaluation) closesTarget(t string) bool {
+	places, _ := e.closedHere()
+	dir, name := filepath.Split(t)
+	return e.closesEnding(t+".rs", t+"/main.rs") || slices.ContainsFunc(places, func(p string) bool {
+		return strings.HasSuffix(p+"/", "/"+dir) && (pathExists(p+"/"+name+".rs") || pathExists(p+"/"+name+"/main.rs"))
+	})
+}
+
+var (
+	codeFile = textutil.Lazily(`(?i)\.(?:go|rs|py[ix]?|[cm]?[jt]sx?|vue|svelte)$|(?:^|/)(?:package\.json|cargo\.toml)$`)
+	// madeByTools matches where no module, crate or package of the project itself is.
+	madeByTools = textutil.Lazily(`/(?:node_modules|\.venv|dist|target)(?:/|$)`)
+	dottedName  = textutil.Lazily(`^\w+(?:\.\w+)*$`) // a module of Python
+	goModule    = textutil.Lazily(`(?m)^module\s+(\S+)\s*$`)
+	goReplaced  = textutil.Lazily(`(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s+=>`)
+)
 
 // buildSettings are the variables that may be set for a build, with the values where not any
 // plain one will do: none of them names a program, a file or an address.

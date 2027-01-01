@@ -45,6 +45,11 @@ type evaluation struct {
 	separators string
 	userNamed  func(path string) bool
 	closed     func() []string // the places that the read rules name
+	// closes says that there are such rules, and deniedPlaces lists what they name on the disk.
+	// code is what closedHere has found there.
+	closes       bool
+	deniedPlaces func() ([]string, error)
+	code         *closedCode
 	// refuse is set with a review reason that the model can avoid by itself:
 	// a place that the user has not named, or with rewrite a command that kode
 	// cannot check as it is written.
@@ -161,6 +166,8 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 		return cmp.Or(reader.forbidden(p), reader.readDenial(p, e.denyPaths, e.deny))
 	}
 	e.closed = a.closedPlaces
+	e.closes = len(a.readRules()) > 0 || e.readDenial("x") != "" // some rules are for other things than files
+	e.deniedPlaces = func() ([]string, error) { return a.deniedPlaces(func() error { return nil }) }
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.held, e.unheld, e.strayGit = a.hasSandbox && !off, off, off && !a.hasRepo()
 	e.paths = newPathChecker(a)

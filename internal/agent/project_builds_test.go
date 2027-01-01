@@ -1,8 +1,10 @@
 package agent_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,11 +15,18 @@ import (
 // builder is an authorizer for a project with a few files, with the sandbox turned off or on.
 func builder(t *testing.T, mode agent.Mode, off bool, perms config.PermissionsConfig) *agent.Authorizer {
 	t.Helper()
+	auth, _ := builderIn(t, mode, off, perms)
+	return auth
+}
+
+func builderIn(t *testing.T, mode agent.Mode, off bool, perms config.PermissionsConfig) (auth *agent.Authorizer, root string) {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside")
+	root = filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside")
 	for _, dir := range []string{filepath.Join(root, ".git"), filepath.Join(root, "web", "src"), outside, filepath.Join(base, "tmp")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -34,14 +43,14 @@ func builder(t *testing.T, mode agent.Mode, off bool, perms config.PermissionsCo
 		}
 	}
 	perms.DefaultMode = string(mode)
-	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+	auth, err = agent.NewAuthorizer(agent.AuthorizerOptions{
 		Shell: "zsh", Config: perms, WorktreeRoot: root, HomeKodeDir: filepath.Join(base, "home"), SandboxTmpDir: filepath.Join(base, "tmp"),
 		SandboxAvailable: true, SandboxOff: off,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return auth
+	return auth, root
 }
 
 var builds = []string{
@@ -128,6 +137,90 @@ func TestBuildsRunAtOnceWithoutTheSandbox(t *testing.T) {
 	for _, command := range notBuilds {
 		if plan := auth.EvaluateShell(command); plan.Decision == agent.DecisionAllow {
 			t.Errorf("%s: runs at once", command)
+		}
+	}
+}
+
+// A module, a crate or a package is a name for a place that the user may have closed. Where kode
+// cannot find the place for certain, the second model decides. A build that names nothing runs as
+// without the rules.
+func TestNamesOfAClosedPlace(t *testing.T) {
+	t.Parallel()
+	auth, root := builderIn(t, agent.ModeAuto, true, config.PermissionsConfig{DenyPaths: []string{"secrets/**", "web/keys.py", "web/typed.pyi", "tests/api.rs", "crate/tests/inner.rs", "web/keys.test.ts", "crates/vault/**", "more/tests/**", "deep/secrets/**"}})
+	for file, text := range map[string]string{
+		"go.mod": "module example.com/app // the app\n\ngo 1.27\n", "secrets/x.py": "", "web/keys.py": "", "web/a.py": "", "deep/secrets/x.go": "", "deep/go.mod": "module example.com/deep\n",
+		"swapped/go.mod": "module example.com/swapped\nreplace example.com/swapped/x => ../secrets\n", "swapped/x/x.go": "", "internal/store/store.go": "",
+		"quoted/go.mod": "module example.com/quoted\nreplace example.com/quoted/x => \"../secrets\"\n", "quoted/x/x.go": "", "other/go.mod": "module example.com/other\nreplace example.com/lib => ../lib\n", "other/x/x.go": "",
+		"works/go.mod": "module example.com/works\n", "works/x/x.go": "", "sub/go.mod": "module example.com/app/sub\nreplace example.com/app/sub/x => ../secrets\n", "sub/x/x.go": "", "crate/tests/inner.rs": "", "tests/inner.rs": "", "src/main.rs": "", "web/keys.test.ts": "", "crates/vault/src/main.rs": "", "vault/x.rs": "", "crate/tests/shut.rs": "", "more/tests/shut.rs": "", "tests/shut.rs": "",
+		"works/go.work": "use (\n\t.\n\t../secrets\n)\n", "tests/api.rs": "", "tests/plain.rs": "", "api/a.py": "", "web/typed.pyi": "", "web/typed.py": "",
+	} {
+		file = filepath.Join(root, file)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"open": "secrets", "web/in": "../secrets", "okeys.py": "web/keys.py"} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range slices.Concat(builds, []string{
+		"cargo test --test plain", "go test -tags integration,secrets ./...", "cargo test --features web,secrets", "go test -coverpkg=all ./...", "go test -coverpkg=... ./...", "go -C other test -coverpkg=example.com/other/x ./...", "bun --filter='*' test", "ruff check . --exclude 'secrets.x'", "cargo test -p4", "mypy -m4",
+		"mypy .", "mypy -p web", "mypy -m web.a", "mypy --module=web.a", "python -m mypy -m web.a", "pytest --cov", "pytest --cov -q", "pytest --cov web", "pytest --cov=web -q", "pytest --cov=.", "pytest --cov=web.a",
+		"go test -coverpkg=./... ./...", "go test -coverpkg=example.com/app/... ./...", "go test -coverpkg=example.com/app ./...", "go test -coverpkg=example.com/app/internal/store,./web ./...",
+		"cd internal && go test -coverpkg=example.com/app/internal/store ./...", "go -C internal test -coverpkg=example.com/app/internal/store ./...", "go test -run Test.Secrets ./...", "cargo test -p web",
+		"npm test -w web", "pnpm -F web test", "bun --filter=web test", "vitest run --project web", "jest --selectProjects web", "jest --testPathPattern web.src", "pytest -k 'a.b or c'", "go test -timeout 1.5m ./...",
+	}) {
+		asks := map[string]bool{
+			"npm run test -w @shop/web": true, // only its manifest says where that is
+			// these read or move a file by themselves
+			`go test ./... > "$TMPDIR/out.txt" 2>&1; tail -50 "$TMPDIR/out.txt"`: true, "mv web/a web/b && go build ./...": true,
+		}[command]
+		if plan := auth.EvaluateShell(command); (plan.Decision == agent.DecisionAllow) == asks {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		}
+	}
+	for _, command := range []string{
+		"mypy -m secrets.x", "mypy -msecrets.x", "mypy --module=secrets.x", "mypy --module secrets.x", "python -m mypy -m secrets.x", "mypy -m web.a -m secrets.x", "mypy -p secrets", "mypy -m web.keys", "mypy -p nowhere", "mypy -m src.secrets.x",
+		"pytest --cov=secrets.x", "pytest --cov secrets.x", "pytest --cov=secrets", "pytest --cov=web.keys", "pytest --cov=nowhere", "cd web && mypy -m keys", "pytest -k secrets", "pytest -k secrets.x",
+		"npm test -w @shop/secrets", "npm test --workspace=@shop/secrets", "npm run test -w shop", "pnpm -F secrets... test", "pnpm --filter ...secrets test", "pnpm --filter '{secrets}' test", "pnpm -F '!web' test", "pnpm -F 'web...' test", "bun --filter=@shop/secrets test",
+		"go test -coverpkg=example.com/app/secrets ./...", "go test -coverpkg example.com/app/secrets/... ./...", "go test -coverpkg=./web,example.com/app/secrets ./...", "go test -coverpkg=./secrets ./...", "go test -coverpkg=example.com/app/sec... ./...",
+		"go test -coverpkg=example.com/other ./...", "go test -coverpkg=example.com/application ./...", "go test -coverpkg=example.com/app/nowhere ./...",
+		"go -C deep test -coverpkg=example.com/deep/secrets ./...", "cd deep && go test -coverpkg=example.com/deep/secrets ./...", "go -C swapped test -coverpkg=example.com/swapped/x ./...", "go test ./sec...", "go vet ./.../secrets",
+		"cargo test -p secrets", "cargo test -p shop-secrets", "cargo test --package=shop-secrets", "cargo fmt -p shop-secrets", "vitest run --project secrets", "vitest run --project shop", "jest --selectProjects shop", "jest --testPathPattern secrets.x",
+		// what an attacker has found
+		"go -C sub test -coverpkg=example.com/app/sub/x .", "cd sub && go test -coverpkg=example.com/app/sub/x .", "cargo test -p web --test inner", "cargo test --workspace --test inner", "cargo build --workspace --bin vault", "cargo build -p vault --bin vault", "cargo test -p vault", "cargo test -p crate --test shut", "jest --testPathPattern 'secrets.*test'", "jest --selectProjects=web shop",
+		"npm test -w web -- --testPathPattern=keys.test.ts", "jest --collectCoverageFrom='**/keys.test.ts'", "jest --testPathPattern '.*secrets.*'", "jest --collectCoverageFrom='<rootDir>/secrets/**'", "jest --collectCoverageFrom='./**/secrets/**'",
+		"mypy -m open.x", "mypy -m web.in.x", "mypy -m okeys", "mypy -m away.x", "pytest --cov=open.x", "go test -coverpkg=example.com/app/open ./...", "go -C quoted test -coverpkg=example.com/quoted/x ./...", "go -C works test -coverpkg=example.com/works/x ./...",
+		"golangci-lint run ./sec...", "golangci-lint run sec...", "golangci-lint run ./.../secrets", "jest --testPathPattern 'secrets|web'", "jest --testPathPattern '^secrets/'", `jest --testPathPattern 'web/keys\.py$'`, `jest --testPathPattern 'secrets\/x'`,
+		"npm test -- --testPathPattern '^secrets/'", "pytest -k 'secrets or b'", "jest --collectCoverageFrom='{secrets,web}/**'", "jest --collectCoverageFrom='**/secrets/**'", "jest --rootDir web --testPathPattern keys.py",
+		"jest --selectProjects web shop", "cargo test --test api", "cargo test --manifest-path deep/Cargo.toml -p secrets", "mypy -m web.typed", "mypy -p web.typed",
+	} {
+		if plan := auth.EvaluateShell(command); plan.Decision == agent.DecisionAllow {
+			t.Errorf("%s: runs at once", command)
+		}
+	}
+}
+
+// No crate, module or package is called like a file of keys, so with rules for such files alone
+// every build runs at once, and so it does with rules that close no file at all.
+func TestRulesThatNoNameCanMean(t *testing.T) {
+	t.Parallel()
+	for _, perms := range []config.PermissionsConfig{
+		{DenyPaths: []string{".env", "**/*.pem"}}, {DenyCommands: []string{"Read(.env)"}}, {DenyPaths: []string{"~/.ssh/**", "~/.aws/credentials", "/etc/**", "~/**/*.pem", ".git/**", "node_modules/**", ".venv/**", "dist/**", ".env"}}, {DenyCommands: []string{"WebFetch(domain:example.com)", "less", "tail -f"}},
+	} {
+		auth, root := builderIn(t, agent.ModeAuto, true, perms)
+		for _, file := range []string{".env", "web/server.pem"} {
+			if err := os.WriteFile(filepath.Join(root, file), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, command := range []string{
+			"cargo test -p core", "cargo test --test integration", "npm test -w @shop/ui", "pnpm --filter ui... test", "pytest --cov=app", "mypy -m app.main", "vitest run --project unit", "go test -coverpkg=example.com/lib ./...",
+		} {
+			if plan := auth.EvaluateShell(command); plan.Decision != agent.DecisionAllow {
+				t.Errorf("%v: %s: %s, %s", perms, command, plan.Decision, plan.Reason)
+			}
 		}
 	}
 }
