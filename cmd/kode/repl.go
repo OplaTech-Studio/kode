@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -367,9 +368,31 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 
 // tellOfFiles puts into the next message which files somebody else has changed.
 func (r *repl) tellOfFiles(ctx context.Context, said string) {
-	if news := r.app.Tools.FileNews(ctx, said); news != "" {
+	if news := r.app.fileNews(ctx, said); news != "" {
 		r.session.AddUserContext(news)
 	}
+}
+
+// fileNews is what the model hears of changed files with the message said, which the user
+// sees in one line.
+func (a *app) fileNews(ctx context.Context, said string) string {
+	news, files := a.Tools.FileNews(ctx, said)
+	if len(files) > 0 && a.activity != nil {
+		a.activity.Info(toldOfFiles(files))
+	}
+	return news
+}
+
+func toldOfFiles(files []string) string {
+	have := " has changed"
+	if n := len(files); n > 1 {
+		if n > 3 {
+			files = []string{files[0], files[1], strconv.Itoa(n-2) + " more files"}
+		}
+		last := len(files) - 1
+		files, have = []string{strings.Join(files[:last], ", ") + " and " + files[last]}, " have changed"
+	}
+	return "told the model that " + files[0] + have
 }
 
 // quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.
@@ -647,7 +670,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 			r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
 		}
 	}
-	return strings.TrimSpace(r.app.Tools.FileNews(turnCtx, m.Text) + "\n\n" + exp.Prompt)
+	return strings.TrimSpace(r.app.fileNews(turnCtx, m.Text) + "\n\n" + exp.Prompt)
 }
 
 // turnStreams holds the streaming answer of one turn, so that hooks and the

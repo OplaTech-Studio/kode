@@ -63,6 +63,7 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	hears(send, "go on", 1, "")
 	save("y = 2", "y = 20")
 	hears(send, "what now", 1, "lab.ipynb: changed cell 2 (id bb)")
+	waitForPlain(t, out, "told the model that lab.ipynb has changed")
 	hears(send, "and now", 1, "")
 
 	send("think about it\r")
@@ -86,6 +87,20 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	end()
 	if strings.Contains(plainOutput(out.String()), "files_changed") {
 		t.Error("the user sees the block")
+	}
+}
+
+func TestTheUserReadsWhichFilesTheModelWasToldOf(t *testing.T) {
+	t.Parallel()
+	for want, files := range map[string][]string{
+		"told the model that a has changed":                      {"a"},
+		"told the model that a and b have changed":               {"a", "b"},
+		"told the model that a, b and c have changed":            {"a", "b", "c"},
+		"told the model that a, b and 2 more files have changed": {"a", "b", "c", "d"},
+	} {
+		if got := toldOfFiles(files); got != want {
+			t.Errorf("%q: %q, want %q", files, got, want)
+		}
 	}
 }
 

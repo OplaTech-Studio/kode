@@ -71,7 +71,10 @@ func (r *newsRig) read(name string) {
 // news are the lines about files that the model gets with the message said.
 func (r *newsRig) news(said string) string {
 	r.t.Helper()
-	block := r.reg.FileNews(r.t.Context(), said)
+	block, files := r.reg.FileNews(r.t.Context(), said)
+	if (block == "") != (len(files) == 0) {
+		r.t.Errorf("the user reads of %q, and the model gets %q", files, block)
+	}
 	if block == "" {
 		return ""
 	}

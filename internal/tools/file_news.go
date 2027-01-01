@@ -407,11 +407,11 @@ func (s *sharedFSState) ownChanges(run CommandRunner) CommandRunner {
 
 // FileNews is the block that tells the main agent, with the message said of the user, which
 // files somebody else has changed since the agent read them or the user named them, or "".
-// It says where and not what: the agent reads that when it needs it. The files that said
-// names are known from now on.
-func (r *Registry) FileNews(ctx context.Context, said string) string {
+// It says where and not what: the agent reads that when it needs it. files are their names,
+// for the user. The files that said names are known from now on.
+func (r *Registry) FileNews(ctx context.Context, said string) (block string, files []string) {
 	if r == nil || r.fsState == nil {
-		return ""
+		return "", nil
 	}
 	s := r.fsState
 	type fileNews struct {
@@ -437,19 +437,22 @@ func (r *Registry) FileNews(ctx context.Context, said string) string {
 		s.know(ctx, name)
 	}
 	if len(news) == 0 {
-		return ""
+		return "", nil
 	}
 	slices.SortFunc(news, func(a, b fileNews) int { // what was saved last is what the message is about
 		return cmp.Or(cmp.Compare(b.modified, a.modified), cmp.Compare(a.name, b.name))
 	})
 	lines := []string{fileNewsHead}
-	for _, n := range news[:min(len(news), maxFilesTold)] {
-		lines = append(lines, n.name+": "+n.text)
+	for i, n := range news {
+		files = append(files, n.name)
+		if i < maxFilesTold {
+			lines = append(lines, n.name+": "+n.text)
+		}
 	}
 	if more := len(news) - maxFilesTold; more > 0 {
 		lines = append(lines, "and "+countLabel(more, "more file", "more files"))
 	}
-	return ui.ContextBlock("files_changed", strings.Join(lines, "\n"))
+	return ui.ContextBlock("files_changed", strings.Join(lines, "\n")), files
 }
 
 // know keeps what the workspace file name is like, if the agent may read it.
