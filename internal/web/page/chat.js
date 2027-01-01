@@ -43,6 +43,8 @@ export function take(event, place) {
     if (t.asks && answering.has(t.asks.id)) t.answered = true
     t.asks = event.asks.id ? event.asks : null
     t.over = !t.asks
+    const runs = t.entries.findIndex(e => e.state === 'runs') // it waits for the answer, or goes on with it
+    if (runs >= 0) t.dirty = Math.min(t.dirty, runs)
   }
   if (place) t.place = place
   if (t === open && !event.more) draw()
@@ -93,6 +95,9 @@ const counted = {
 const tried = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'command', 'You ran': 'command', Searched: 'search', Agent: 'agent', Fetched: 'page', Used: 'skill' }
 // doing names a step that still runs, in the words of the terminal.
 const doing = { Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Deleted: 'Deleting', Moved: 'Moving', Ran: 'Running', 'You ran': 'Running', Searched: 'Searching', Listed: 'Listing', Agent: 'Agent at work:', Fetched: 'Fetching', Waited: 'Waiting for', Stopped: 'Stopping', Typed: 'Typing', Planned: 'Planning', Asked: 'Asking you', Used: 'Using' }
+// wanted names one that waits for the yes of the user.
+const wanted = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'run', Fetched: 'open', Typed: 'type into' }
+const atWork = s => open.asks?.options && wanted[s.what] ? `Wants to ${wanted[s.what]}` : doing[s.what] || s.what
 const bare = s => (s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, '') // without what an edit counts
 
 function summary(steps) {
@@ -111,14 +116,14 @@ function summary(steps) {
   const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
   for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} did not work`)
   if (runs.length > 1) words.push(`${runs.length} steps at work`)
-  else for (const s of runs) words.push(`${(doing[s.what] || s.what).replace(/^./, c => c.toLowerCase())} ${bare(s)}`.trim())
+  else for (const s of runs) words.push(`${atWork(s).replace(/^./, c => c.toLowerCase())} ${bare(s)}`.trim())
   const line = words.join(', ')
   return line[0].toUpperCase() + line.slice(1)
 }
 
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
-  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.state === 'runs' ? doing[s.what] || s.what : s.what, s.state === 'runs' && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
+  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.state === 'runs' ? atWork(s) : s.what, s.state === 'runs' && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
     el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
 }
 
