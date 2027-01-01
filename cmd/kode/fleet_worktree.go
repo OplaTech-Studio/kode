@@ -78,6 +78,13 @@ func (b *bgSession) atRest(ctx context.Context, rests bool) {
 	b.place.rests = rests
 	b.place.mu.Unlock()
 	b.sharePlace(ctx)
+	b.mu.Lock()
+	// The goal looks at a turn when that has been published, and a command may have dropped it.
+	stale := rests && !b.now.InTurn && b.ended.State == fleet.Completed && b.now.State != fleet.Completed
+	b.mu.Unlock()
+	if stale {
+		b.teamsChanged("")
+	}
 }
 
 // sharePlace lets others read in the worktree while nothing of the session is at work, and has it

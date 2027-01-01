@@ -130,6 +130,60 @@ func TestTheAgentsBesideAConversationAreShown(t *testing.T) {
 	}
 }
 
+// A task that its lead could not help with waits for the user, whoever else still works.
+func TestATaskThatIsBlockedNeedsTheUser(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	model, members := r.heldTeam()
+	const asks = "on iPhone or on Android first?"
+	model.play = func(_, last string) (calls, text string) {
+		switch {
+		case strings.Contains(last, "Task 1 of the team's board is yours"):
+			return toolCallJSON(0, "task_update", map[string]any{"id": 1, "state": "blocked", "note": asks}), ""
+		case strings.Contains(last, "both at once"):
+			return toolCallJSON(0, "task_update", map[string]any{"id": 1, "state": "cancelled", "note": "both"}), ""
+		}
+		return "", ""
+	}
+	id := r.start("/swarm look at this")
+	r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") })
+	close(members)
+	row := r.waitState(id, fleet.NeedsInput)
+	if row.Waiting != fleet.WaitLimit || !strings.Contains(row.Summary, "blocked: Look one: "+asks) {
+		t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
+	}
+	r.send(id, "both at once")
+	r.waitState(id, fleet.Completed)
+}
+
+// A goal goes on between its turns, and one that was given up waits for the user until they say
+// what becomes of it.
+func TestAGoalThatIsGivenUpNeedsTheUser(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("/goal name every flag")
+	row := r.waitState(id, fleet.NeedsInput)
+	if want := "goal given up: the model only answered and did nothing in 3 turns in a row; /goal resume goes on with it"; row.Waiting != fleet.WaitLimit || row.Summary != want {
+		t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
+	}
+	events, err := r.s.store.Events(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if strings.Contains(e.Detail, string(fleet.Completed)) {
+			t.Errorf("it was done in between: %s %s", e.Kind, e.Detail)
+		}
+	}
+	r.send(id, "/goal stop")
+	r.waitState(id, fleet.Completed)
+	r.send(id, "/goal name them once more")
+	r.waitState(id, fleet.NeedsInput)
+	r.send(id, "leave it")
+	r.waitAsked("leave it")
+	r.waitState(id, fleet.Completed)
+}
+
 func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)

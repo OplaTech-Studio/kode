@@ -79,6 +79,7 @@ type bgSession struct {
 	outcome agent.TurnOutcome
 	err     error
 	ended   fleet.Report
+	endedAt time.Time
 	worked  time.Duration
 	cutTurn context.CancelCauseFunc // ends the one that runs
 
@@ -852,9 +853,9 @@ func (b *bgSession) follow(ctx context.Context) {
 			if !b.repl.turning.Load() { // a turn that only begins says so in a moment
 				b.teamsChanged("")
 			}
-			if slot && len(tasks) == 0 {
-				b.giveSlot()
-			}
+		}
+		if slot && !inTurn && len(tasks) == 0 && !b.repl.turning.Load() { // whoever said first that the last one is done
+			b.giveSlot()
 		}
 	}
 }
@@ -892,28 +893,39 @@ func (b *bgSession) tellEnd() {
 	b.rest(r)
 }
 
-// beside is r, unless sub-agents or commands go on beside the conversation, or it goes on
-// by itself later: a session whose turn is over is not done then.
+// beside is r, unless a goal, sub-agents or commands go on beside the conversation, or wait for
+// the user, or it goes on by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	at := b.repl.app.goesOn.Load()
 	if at == nil { // of a goal or a loop, between two turns
 		at = b.repl.app.loopStatus.Load()
 	}
-	if at != nil && slices.Contains([]fleet.State{fleet.Completed, fleet.Idle, fleet.Failed}, r.State) {
+	switch {
+	case at != nil && r.State == fleet.Failed:
 		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
 		return r
-	}
-	if r.State != fleet.Completed && r.State != fleet.Idle {
+	case r.State != fleet.Completed && r.State != fleet.Idle:
 		return r
 	}
-	if why := b.repl.app.teamwork().blockedBy(); why != "" {
-		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line("teamwork: "+why)
+	b.mu.Lock()
+	since := b.endedAt
+	b.mu.Unlock()
+	goal, givenUp := "", ""
+	if r.State == fleet.Completed {
+		goal, givenUp = b.repl.app.goalStands(since)
+	}
+	if why := cmp.Or(b.repl.app.stuckOn(), givenUp); why != "" {
+		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(why)
+	} else if at != nil {
+		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
 	} else if waits := b.repl.app.later.describe(); waits != "" {
 		r.State, r.Summary = fleet.Working, b.line(waits)
 	} else if team := b.repl.app.teamDoes(); team != "" {
 		r.State, r.Summary = fleet.Working, b.line(team)
 	} else if tasks, commands := b.repl.app.atWork(); len(tasks)+len(commands) > 0 {
 		r.State, r.Summary = fleet.Working, b.line("at work: "+strings.Join(append(tasks, commands...), ", "))
+	} else if goal != "" {
+		r.State, r.Summary = fleet.Working, b.line(goal)
 	}
 	return r
 }
@@ -973,7 +985,7 @@ func (b *bgSession) stopBeside(ctx context.Context, work []string) {
 // rest publishes how the session stands until its next turn.
 func (b *bgSession) rest(r fleet.Report) {
 	b.mu.Lock()
-	b.ended = r
+	b.ended, b.endedAt = r, time.Now()
 	b.mu.Unlock()
 	b.publish(b.beside(r))
 }

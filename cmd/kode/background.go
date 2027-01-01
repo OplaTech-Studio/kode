@@ -237,6 +237,30 @@ func (a *app) teamsAtWork(idle bool) (out []string) {
 	return out
 }
 
+// stuckOn is what the work beside the conversation waits for the user with, or "".
+func (a *app) stuckOn() string {
+	if why := a.teamwork().blockedBy(); why != "" {
+		return "teamwork: " + why
+	}
+	return a.swarm().stuckOn()
+}
+
+// goalStands is what the goal is at while it goes on, also between two of its turns, and why it was
+// given up, when that was after since, which is when the last turn ended. Both are "" for a goal
+// that is reached and for one that the user has ended.
+func (a *app) goalStands(since time.Time) (does, givenUp string) {
+	goal := a.goalState.Load()
+	switch {
+	case goal == nil:
+		return "", ""
+	case goal.Ended.IsZero():
+		return fmt.Sprintf("goal %d/%d · %s", goal.Turn, goal.Most, goal.Now), ""
+	case !goal.Ended.After(since), goal.Now == goalStopped, strings.HasPrefix(goal.Now, "reached"), !a.hasGoal(a.sessionID()): // or dropped by now
+		return "", ""
+	}
+	return "", "goal " + goal.Now + "; /goal " + goalResume + " goes on with it"
+}
+
 // stopTeams has the agents beside the conversation wait for the user, who can
 // resume them.
 func (a *app) stopTeams(ctx context.Context) error {

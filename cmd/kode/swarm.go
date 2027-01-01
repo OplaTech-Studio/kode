@@ -37,8 +37,11 @@ type swarm struct {
 	mu   sync.Mutex
 	crew *team.Crew // nil without a team
 	done string     // how many of its tasks are, such as "2/3"
-	host *teamHost
-	end  func() error
+	// stuck is a task that is blocked although the lead has answered since, so only the user can
+	// help, and what it needs; nil for none.
+	stuck *team.Task
+	host  *teamHost
+	end   func() error
 	// seen is the last message that the conversation of the lead has, and read
 	// the last one that was saved with it.
 	seen, read int64
@@ -124,7 +127,7 @@ func (s *swarm) letGo() error {
 	}
 	s.mu.Lock()
 	end := s.end
-	s.crew, s.host, s.end, s.done, s.seen, s.read = nil, nil, nil, "", 0, 0
+	s.crew, s.host, s.end, s.done, s.stuck, s.seen, s.read = nil, nil, nil, "", nil, 0, 0
 	s.mu.Unlock()
 	if end == nil {
 		return nil
@@ -178,6 +181,9 @@ func (s *swarm) showBoard(ctx context.Context, crew *team.Crew) {
 		over := slices.DeleteFunc(slices.Clone(tasks), func(t team.Task) bool { return !t.State.Over() })
 		s.mu.Lock()
 		s.done = fmt.Sprintf("%d/%d", len(over), len(tasks))
+		if s.stuck != nil && !slices.ContainsFunc(tasks, func(t team.Task) bool { return t.ID == s.stuck.ID && t.State == team.TaskBlocked }) {
+			s.stuck = nil
+		}
 		s.mu.Unlock()
 		s.app.activity.SetBoard(boardItems(tasks), crew.Working() > 0)
 		if s.app.footerChanged != nil {
@@ -249,11 +255,41 @@ func (s *swarm) takeMail() []string {
 	return letters
 }
 
+// stuckOn is what the team waits for the user with, or "".
+func (s *swarm) stuckOn() string {
+	crew := s.Crew()
+	if crew == nil || crew.Ended() {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.stuck != nil:
+		return strings.TrimSuffix("blocked: "+s.stuck.Title+": "+s.stuck.Note, ": ")
+	case crew.Limited():
+		return "the team is paused at its limit; /swarm resume usd=<amount> goes on"
+	}
+	return ""
+}
+
 // turnEnded records which mail the lead has read, once that is in its saved
-// conversation.
+// conversation, and which task it could not help with.
 func (s *swarm) turnEnded(ctx context.Context, saved bool) {
 	crew := s.Crew()
-	if crew == nil || !saved {
+	if crew == nil {
+		return
+	}
+	tasks, err := crew.Tasks(context.WithoutCancel(ctx))
+	if err != nil {
+		s.app.warnOnce("the board of the team: " + err.Error())
+	}
+	s.mu.Lock()
+	s.stuck = nil
+	if at := slices.IndexFunc(tasks, func(t team.Task) bool { return t.State == team.TaskBlocked }); at >= 0 {
+		s.stuck = &tasks[at]
+	}
+	s.mu.Unlock()
+	if !saved {
 		return
 	}
 	s.mu.Lock()
