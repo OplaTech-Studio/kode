@@ -361,6 +361,12 @@ func (e *Endpoint) streamOnce(
 		return e.statusError(resp, body)
 	}
 	if err := verifyContentType(resp, httpReq.Header.Get("Accept")); err != nil {
+		// Some providers refuse with a 200, and only the body says why.
+		if kind := resp.Header.Get("Content-Type"); strings.HasPrefix(kind, "application/json") || strings.HasPrefix(kind, "text/html") {
+			body, _ := io.ReadAll(io.LimitReader(watchdog, maxErrorBodyBytes))
+			said, _, _ := llm.ParseAPIErrorBody(e.redact(string(body)))
+			err = fmt.Errorf("%w: %s", err, cmp.Or(said, "nothing in it"))
+		}
 		return err
 	}
 	reply.taken = true

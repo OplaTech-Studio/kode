@@ -79,6 +79,26 @@ func (b *stalledBody) Read(p []byte) (int, error) {
 
 func (b *stalledBody) Close() error { return nil }
 
+// Some providers refuse with status 200 and a JSON object, or a proxy answers with a page of its
+// own. Only the body says what is wrong.
+func TestARefusalWithStatus200SaysWhy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, body, want string }{
+		{"application/json; charset=utf-8", `{"error":{"code":"1113","message":"Insufficient balance. Please recharge ` + testKey + `."}}`, "Insufficient balance. Please recharge"},
+		{"application/json", `{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}`, "insufficient balance"},
+		{"text/html", `<html><head><title>Sign in to the hotel network</title></head></html>`, "Sign in to the hotel network"},
+	} {
+		e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", tc.kind)
+			_, _ = io.WriteString(w, tc.body)
+		})
+		_, err := e.Chat(t.Context(), llm.ChatRequest{Model: "m"}, nil, build, readText)
+		if !errors.Is(err, llm.ErrInvalidStreamContentType) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), testKey) {
+			t.Errorf("%s: %v", tc.kind, err)
+		}
+	}
+}
+
 // OpenAI and Groq say in words when to come back, and Google only there. To ask sooner is refused
 // again, and each time counts against the limit.
 func TestTheBodySaysWhenToComeBack(t *testing.T) {
