@@ -31,6 +31,7 @@ const (
 	webEvery     = 600 * time.Millisecond
 
 	openInTerminal = "It is open in a terminal on the computer. Type /bg there, and it can be answered here."
+	asksInTerminal = "It asks this in a terminal on the computer. Answer it there. After /bg its questions come here."
 )
 
 // webSessions is what kode web shows and does: the background sessions of the registry, and the
@@ -74,6 +75,11 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 		}
 		for _, row := range rows {
 			listed[row.SessionID] = true
+			if openElsewhere(row) {
+				if marks, err := filepath.Glob(filepath.Join(w.home, "projects", "*", "open", row.SessionID)); err == nil && len(marks) == 1 {
+					row, _ = inTerminal(row, marks[0])
+				}
+			}
 			one := w.row(row)
 			if row.InTurn || row.State == fleet.Queued {
 				if one.Waiting, err = w.store.Pending(ctx, row.ID); err != nil {
@@ -88,11 +94,13 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 			if listed[sum.ID] {
 				continue
 			}
-			row := web.Row{ID: savedMark + sum.ID, Title: w.clean.Clean(oneLine(sum.Title)), Place: folderName(sum.CWD), State: web.RowDone, When: sum.UpdatedAt.UnixMilli()}
-			if config.IsLocked(filepath.Join(filepath.Dir(db), "open", sum.ID)) {
-				row.Only = openInTerminal
+			title := w.clean.Clean(oneLine(sum.Title))
+			row, open := inTerminal(fleet.Session{ID: savedMark + sum.ID, Name: title, Origin: sum.CWD, State: fleet.Completed, Updated: sum.UpdatedAt}, filepath.Join(filepath.Dir(db), "open", sum.ID))
+			one := w.row(row)
+			if one.Name = nameFromPrompt(title); open {
+				onlyInTerminal(&one)
 			}
-			out = append(out, row)
+			out = append(out, one)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b web.Row) int { return cmp.Compare(b.When, a.When) })
@@ -127,9 +135,19 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	}
 	out.Wants = inGeneral(row, out.State)
 	if openElsewhere(row) {
-		out.Only = openInTerminal
+		onlyInTerminal(&out)
 	}
 	return out
+}
+
+// onlyInTerminal marks the row of a session that the page can only read. Whether it works there
+// is not known, so nobody is told that it is done.
+func onlyInTerminal(row *web.Row) {
+	if row.State == web.RowAsks {
+		row.Only, row.Wants = asksInTerminal, row.Wants+" Answer it on the computer."
+		return
+	}
+	row.Only, row.Wants = openInTerminal, ""
 }
 
 // inGeneral says what a session wants or has done without a word of what it is about: a

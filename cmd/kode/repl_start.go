@@ -250,7 +250,7 @@ func (r *repl) openPrompts() {
 	r.activity.AttachPet(r.app.Pet)
 	r.activity.SetHeight(r.termHeight)
 	grants := r.app.approvalGrants()
-	var onWait func(ui.Wait) (<-chan ui.OutsideAnswer, func())
+	onWait := r.app.waitsHere
 	if r.opts.Background != nil {
 		onWait = r.opts.Background.onWait
 	}

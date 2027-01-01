@@ -76,7 +76,7 @@ func (a *alerts) next(rows []Row, now time.Time) (out []alert) {
 			}
 		}
 		ended := row.State == RowDone || row.State == RowWrong
-		if ended && (is.began.IsZero() || is.since.Sub(is.began) < longWork) {
+		if ended && (row.Wants == "" || is.began.IsZero() || is.since.Sub(is.began) < longWork) {
 			is.over = true
 		}
 		if !is.over && row.State != RowWorks && now.Sub(is.since) >= alertAfter {

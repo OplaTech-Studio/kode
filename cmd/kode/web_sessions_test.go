@@ -294,3 +294,43 @@ func TestThePageSaysWhyNothingBegins(t *testing.T) {
 		t.Errorf("without a commit: %v", err)
 	}
 }
+
+// A session in an ordinary terminal that waits for a yes needs the user like any other, although
+// the answer can only be given there.
+func TestThePageShowsWhatATerminalAsks(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	term := r.open()
+	term.send("remember 7\r")
+	waitForOutput(t, term.out, "Did: remember 7")
+	w := r.webOf()
+	row := func(what string, ok func(web.Row) bool) web.Row {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			rows, err := w.List(t.Context())
+			if err == nil && len(rows) == 1 && ok(rows[0]) {
+				return rows[0]
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %+v, %v", what, rows, err)
+			}
+		}
+	}
+	rests := row("before it asks", func(r web.Row) bool { return r.Only != "" })
+	if rests.State != web.RowDone || rests.Wants != "" {
+		t.Errorf("before it asks: %+v", rests)
+	}
+	term.send("WRITE a file\r")
+	asks := row("while it asks", func(r web.Row) bool { return r.State == web.RowAsks })
+	if !strings.Contains(asks.Now, "out.txt") || asks.Only != asksInTerminal || asks.Asked == "" || asks.Wants != "It wants to change a file. Answer it on the computer." {
+		t.Errorf("while it asks: %+v", asks)
+	}
+	time.Sleep(dialogQuiet + 200*time.Millisecond)
+	term.send("1")
+	if after := row("after the answer", func(r web.Row) bool { return r.State != web.RowAsks }); after.Only != openInTerminal || after.Wants != "" {
+		t.Errorf("after the answer: %+v", after)
+	}
+	term.send("\x04")
+	term.ends()
+}

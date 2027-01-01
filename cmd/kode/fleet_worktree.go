@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func sessionWorktreeName(sessionID string) string { return "session-" + sessionID }
@@ -131,6 +135,55 @@ func (a *app) markOpen(transcriptID string) (elsewhere bool) {
 	a.unmark = unmark
 	return false
 }
+
+// waitsHere notes in the mark what the agent waits for, so that kode web shows that this terminal
+// needs its user. It takes no answer from there.
+func (a *app) waitsHere(w ui.Wait) (answers <-chan ui.OutsideAnswer, done func()) {
+	clean := a.scrubber()
+	says := openSays{Waits: string(fleet.WaitPermission), Summary: asksForPermission + clean.Clean(oneLine(w.Title))}
+	if w.Ask != nil {
+		says = openSays{Waits: string(fleet.WaitQuestion), Summary: clean.Clean(oneLine(w.Ask.Questions[0].Question))}
+	}
+	says.Since = time.Now()
+	a.sayOpen(says)
+	return nil, func() { a.sayOpen(openSays{}) }
+}
+
+// openSays is what the file of an open conversation holds: nothing, or what the agent waits for.
+type openSays struct {
+	Waits   string    `json:"waits,omitempty"`
+	Summary string    `json:"summary,omitempty"`
+	Since   time.Time `json:"since,omitzero"`
+}
+
+func (a *app) sayOpen(says openSays) {
+	if a.unmark == nil { // another one has the mark, or there is none
+		return
+	}
+	raw, err := json.Marshal(says)
+	if err == nil {
+		err = os.WriteFile(a.openMark(a.marked), raw, 0o600) // in place, as the lock is on this file
+	}
+	if err != nil {
+		a.Logger.Warn("note what the agent waits for", zap.Error(err))
+	}
+}
+
+// inTerminal reports whether a conversation is open in a terminal, by its openMark, and has row
+// say what it waits for there.
+func inTerminal(row fleet.Session, mark string) (fleet.Session, bool) {
+	if !config.IsLocked(mark) {
+		return row, false
+	}
+	raw, err := config.ReadRegularFileMax(mark, maxOpenSays)
+	var says openSays
+	if err == nil && json.Unmarshal(raw, &says) == nil && says.Waits != "" {
+		row.State, row.Waiting, row.Summary, row.Since = fleet.NeedsInput, says.Waits, says.Summary, says.Since
+	}
+	return row, true
+}
+
+const maxOpenSays = 16 << 10
 
 // releaseTranscript gives back what holdTranscript took.
 func (a *app) releaseTranscript() {
