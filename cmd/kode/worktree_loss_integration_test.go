@@ -178,7 +178,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 			work:    func(_ *changesRig, dir string) { put(t, dir, "out/report.txt", "r\n", 0o644) },
 			changed: []string{"/elsewhere/x.txt", "README.md", "out/report.txt"},
 			why:     "it has files that git ignores: out/report.txt",
-			listed:  "0 commits · 0 uncommitted files · 1 ignored by git",
+			listed:  "1 ignored by git",
 		},
 		"ignored files of a shell command": {
 			work:    func(_ *changesRig, dir string) { put(t, dir, "out/cache.bin", "c\n", 0o644) },
@@ -192,7 +192,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 		"a new file that the user's settings hide": {
 			work:    func(_ *changesRig, dir string) { put(t, dir, "new.go", "package p\n", 0o644) },
 			why:     "uncommitted changes",
-			listed:  "0 commits · 1 uncommitted file",
+			listed:  "1 file not committed",
 			applied: "new.go",
 		},
 		"a commit that is not checked out": {
@@ -202,7 +202,7 @@ func TestIntegrationWorktreeWithWorkInItIsKept(t *testing.T) {
 				r.git(dir, "checkout", "-q", "--detach", "HEAD~1")
 			},
 			why:    "new commits",
-			listed: "0 commits · 0 uncommitted files · 1 on its branch only",
+			listed: "1 on its branch only",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

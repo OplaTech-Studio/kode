@@ -94,6 +94,11 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	})
 	terminal := r.attach(one)
 	waitForOutput(t, terminal.seen, a.Branch)
+	// Where it says how the changes come into the folder of the user, and /worktrees in it does too.
+	takes := "in " + r.repo + ": kode, then /worktrees"
+	waitForPlain(t, terminal.seen, "to take them over, "+takes)
+	terminal.typed <- "/worktrees apply " + filepath.Base(a.Worktree) + "\r"
+	waitForPlain(t, terminal.seen, "this session works in it; to take its changes over, "+takes)
 	terminal.typed <- pressLeft
 	terminal.leaves()
 
@@ -103,7 +108,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	}
 	r.gitIn(b.Worktree, "add", "-A")
 	r.gitIn(b.Worktree, "commit", "-qm", "two")
-	for id, why := range map[string]string{one: "1 uncommitted file", two: "1 commit on no other branch"} {
+	for id, why := range map[string]string{one: "1 file not committed", two: "1 commit of its own"} {
 		row := r.row(id)
 		if _, err := r.s.stop(t.Context(), row); err != nil {
 			t.Fatal(err)

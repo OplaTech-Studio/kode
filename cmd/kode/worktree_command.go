@@ -123,9 +123,11 @@ type workedWorktree struct {
 	busy   string
 	locked bool
 	// session is the background session that the worktree is of, if one is, and kept says that its
-	// process has it and waits for a message: then it can be read, and nothing else.
-	session fleet.Session
-	kept    bool
+	// process has it and waits for a message: then it can be read, and nothing else. own is for the
+	// one that this process is.
+	session   fleet.Session
+	kept, own bool
+	taken     string // how the changes of own get into the folder of the user
 }
 
 func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
@@ -149,6 +151,8 @@ func (wt workedWorktree) asks() bool {
 // whenFree says what has to happen before a worktree that is locked can be applied.
 func (wt workedWorktree) whenFree() string {
 	switch {
+	case wt.own:
+		return "to take its changes over, " + wt.taken
 	case wt.session.ID == "":
 		return ""
 	case wt.asks():
@@ -163,6 +167,8 @@ func (wt workedWorktree) detail(now time.Time) string {
 	}
 	name := ui.TermSafe(wt.session.Name)
 	switch {
+	case wt.own:
+		return "this session works in it"
 	case wt.locked && name == "":
 		return "a task of another kode session is still working in it"
 	case wt.locked && wt.asks():
@@ -174,15 +180,26 @@ func (wt workedWorktree) detail(now time.Time) string {
 	case name != "":
 		name += " · "
 	}
-	s := name + fmt.Sprintf("%d %s · %d uncommitted %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits"),
-		wt.open, textutil.Plural(wt.open, "file", "files"))
-	if wt.aside > 0 {
-		s += fmt.Sprintf(" · %d on its branch only", wt.aside)
+	return name + held(wt.open, wt.commits, wt.aside, wt.ignored) + " · " + ago(wt.changed, now)
+}
+
+// held is what a worktree holds in words, without what it does not.
+func held(open, commits, aside, ignored int) string {
+	var parts []string
+	for _, p := range []struct {
+		n   int
+		say string
+	}{
+		{open, textutil.Plural(open, "file", "files") + " not committed"},
+		{commits, textutil.Plural(commits, "commit", "commits") + " of its own"},
+		{aside, "on its branch only"},
+		{ignored, "ignored by git"},
+	} {
+		if p.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.say))
+		}
 	}
-	if wt.ignored > 0 {
-		s += fmt.Sprintf(" · %d ignored by git", wt.ignored)
-	}
-	return s + " · " + ago(wt.changed, now)
+	return cmp.Or(strings.Join(parts, " · "), "no changes")
 }
 
 // worktreesWithWork lists the task worktrees of this repository.
@@ -210,7 +227,8 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		out[i], err = a.workIn(ctx, wt)
 		out[i].broken = err
 		if at := slices.IndexFunc(sessions, func(row fleet.Session) bool { return sessionWorktreeName(row.ID) == wt.name }); at >= 0 {
-			out[i].session = sessions[at]
+			out[i].session, out[i].own = sessions[at], sessions[at].ID == a.ownFleetID()
+			out[i].taken = a.takeOverFrom(sessions[at].Origin)
 		}
 		for _, t := range a.Subagents.BackgroundTasks() {
 			if t.Running && filepath.Base(t.Worktree) == wt.name {
@@ -224,6 +242,11 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		out[i].kept = !out[i].locked && out[i].session.ID != "" && isLocked(config.TryLockDir, wt.dir)
 	}
 	return out, nil
+}
+
+// takeOverFrom says how the changes of a session get into the folder that it was started for.
+func (a *app) takeOverFrom(origin string) string {
+	return "in " + ui.ShortenPath(origin, a.Workspace.UserHomeDir, 0) + ": kode, then /worktrees"
 }
 
 func isLocked(lock func(dir string) (func(), error), dir string) bool {

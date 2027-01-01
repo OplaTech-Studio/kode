@@ -417,7 +417,7 @@ func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
 	put(t, dir, "work.txt", "work\n", 0o644)
 	r.term.yes = false
 	r.run("remove " + name)
-	if len(r.term.asked) != 1 || !strings.Contains(r.term.asked[0], "0 commits · 1 uncommitted file · just now") {
+	if len(r.term.asked) != 1 || !strings.Contains(r.term.asked[0], "1 file not committed · just now") {
 		t.Errorf("asked %q", r.term.asked)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "work.txt")); err != nil {
@@ -446,7 +446,7 @@ func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
 	r.git(r.repo, "worktree", "add", filepath.Join(filepath.Dir(r.repo), "the-users-own"))
 
 	list := r.run("")
-	if !strings.Contains(list, first+"  0 commits · 1 uncommitted file") || !strings.Contains(list, second) || strings.Contains(list, "the-users-own") {
+	if !strings.Contains(list, first+"  1 file not committed") || !strings.Contains(list, second) || strings.Contains(list, "the-users-own") {
 		t.Errorf("list:\n%s", list)
 	}
 	if out := r.run(first); !strings.Contains(out, "first.txt · new file · +1 -0") || strings.ContainsRune(out, '\x1b') {

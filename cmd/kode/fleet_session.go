@@ -68,8 +68,10 @@ type bgSession struct {
 	repl *repl
 	open bool         // the session has its conversation
 	wt   taskWorktree // where it works, zero in place
-	now  fleet.Report // what was published last
-	owes bool         // the registry does not have now: writing it failed
+	// origin is the folder that it was started for.
+	origin string
+	now    fleet.Report // what was published last
+	owes   bool         // the registry does not have now: writing it failed
 	// asking is set while a dialog is open, and under is what goes on behind it.
 	asking bool
 	under  fleet.Report
@@ -138,7 +140,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	b := &bgSession{
-		id: row.ID, store: store, term: fleet.NewTerminal(), limits: row.Limits,
+		id: row.ID, origin: row.Origin, store: store, term: fleet.NewTerminal(), limits: row.Limits,
 		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1),
 	}
 	defer b.place.free()
@@ -1112,8 +1114,8 @@ func (b *bgSession) changesAt(ctx context.Context) string {
 	if open+commits == 0 {
 		return ""
 	}
-	return fmt.Sprintf("on branch %s in %s: %d uncommitted %s, %d %s on no other branch · /diff shows them, and /worktrees in the repository applies them",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, textutil.Plural(open, "file", "files"), commits, textutil.Plural(commits, "commit", "commits"))
+	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · to take them over, %s",
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), b.repl.app.takeOverFrom(b.origin))
 }
 
 const asksForPermission = "asks for permission: "
