@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // queuedLine is a message sent from the input box during a turn, kept as
@@ -36,7 +38,7 @@ func (q queuedLine) ends() bool { return q.eof }
 // command, a bash-mode line or an image needs the prompt to run it.
 func (q queuedLine) sendable() bool {
 	text := strings.TrimSpace(q.text)
-	return !q.eof && !q.bash && len(q.images) == 0 && text != "" && !strings.HasPrefix(text, "/")
+	return !q.eof && !q.bash && len(q.images) == 0 && text != "" && !textutil.IsCommand(text)
 }
 
 // goesLocked reports whether q goes to the model at the next step of the running
@@ -240,7 +242,7 @@ func (e *Editor) SetAtOnce(run func(line string) bool) {
 // whether it did.
 func (s *editSession) atOnceLocked() bool {
 	line := strings.TrimSpace(strings.Join(s.clusters, ""))
-	if s.bash || s.editor.atOnce == nil || !strings.HasPrefix(line, "/") || !s.editor.atOnce(expandPastes(line, s.pastes)) {
+	if s.bash || s.editor.atOnce == nil || !textutil.IsCommand(line) || !s.editor.atOnce(expandPastes(line, s.pastes)) {
 		return false
 	}
 	s.editor.recordHistoryLocked(line, false, s.pastes)

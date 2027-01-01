@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -216,4 +217,29 @@ func TestTerminalNudgeAndPasteEndTypeKeys(t *testing.T) {
 		t.Errorf("typed keys = %q, %v; want the nudge then the paste end", buf[:n], err)
 	}
 	term.Close()
+}
+
+// Plain text goes into a running turn, also when it begins with a path. A command does not, and
+// holds up what was sent after it.
+func TestOnlyPlainTextGoesIntoARunningTurn(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	ctx := t.Context()
+	addSession(t, s, "a1", "one", "begin")
+	for _, text := range []string{"/tmp/x fails", "/compact", "and then"} {
+		if err := s.Send(ctx, "a1", Message{Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := []string{}
+	for range 4 {
+		if text, ok, err := s.TakeText(ctx, "a1", 0); err != nil {
+			t.Fatal(err)
+		} else if ok {
+			got = append(got, text)
+		}
+	}
+	if want := []string{"begin", "/tmp/x fails"}; !slices.Equal(got, want) {
+		t.Errorf("the turn reads %q, want %q", got, want)
+	}
 }

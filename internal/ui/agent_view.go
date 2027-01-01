@@ -13,6 +13,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // The agent view: `kode agents` shows the background sessions over the whole
@@ -309,7 +310,7 @@ func (v *agentView) submit(ctx context.Context, e *Editor, line string, images [
 		v.act(e, func(ctx context.Context) (string, error) { return "", v.opts.Rename(ctx, renaming, text) })
 	case peek:
 		v.reply(e, row, text)
-	case strings.HasPrefix(text, "/"):
+	case textutil.IsCommand(text):
 		e.screen.pinPage(false) // it may ask something in a dialog
 		notice, handled, quit, err := v.opts.Command(ctx, text)
 		if handled || err != nil {
@@ -344,7 +345,7 @@ func (v *agentView) start(ctx context.Context, e *Editor, line string, images []
 // reply sends text to a session: as the answer to what it asked, once every
 // question has one, or as a message.
 func (v *agentView) reply(e *Editor, row SessionRow, text string) {
-	if row.QuestionID == "" || strings.HasPrefix(text, "/") {
+	if row.QuestionID == "" || textutil.IsCommand(text) {
 		v.act(e, func(ctx context.Context) (string, error) { return v.opts.Reply(ctx, row.ID, text) })
 		return
 	}

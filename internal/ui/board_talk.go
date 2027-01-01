@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // minTalkRows is the height of the page from which it has room for what is said.
@@ -10,7 +12,7 @@ const minTalkRows = 16
 
 // askLocked keeps the message in the box, which goes to kode, for the rows over the box.
 func (b *teamBoard) askLocked(s *editSession) {
-	if text := strings.TrimSpace(strings.Join(s.clusters, "")); text != "" && !s.bash && !strings.HasPrefix(text, "/") && !s.continuesLocked() {
+	if text := strings.TrimSpace(strings.Join(s.clusters, "")); text != "" && !s.bash && !textutil.IsCommand(text) && !s.continuesLocked() {
 		b.asked = oneLine(text)
 		_, b.answers = s.editor.activity.lastAnswer()
 	}

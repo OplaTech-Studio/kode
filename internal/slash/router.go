@@ -556,26 +556,8 @@ func (r *Router) Commands() []CommandSpec {
 	return out
 }
 
-// ParseSlash splits a "/name args" line. ok is false for lines that are not
-// slash commands, including "/usr/bin/foo fails, why?", which is a question
-// about a path. name is lower-cased and empty for a bare "/".
-func ParseSlash(line string) (name, args string, ok bool) {
-	trimmed := strings.TrimSpace(line)
-	withoutSlash, found := strings.CutPrefix(trimmed, "/")
-	if !found {
-		return "", "", false
-	}
-	name = withoutSlash
-	if sp := strings.IndexAny(withoutSlash, " \t\n"); sp >= 0 {
-		name = withoutSlash[:sp]
-		args = strings.TrimSpace(withoutSlash[sp+1:])
-	}
-	name = strings.ToLower(strings.TrimSpace(name))
-	if strings.Contains(name, "/") {
-		return "", "", false
-	}
-	return name, args, true
-}
+// ParseSlash splits a "/name args" line, as textutil.SplitCommand.
+func ParseSlash(line string) (name, args string, ok bool) { return textutil.SplitCommand(line) }
 
 // atOnce names the commands that ask no model and change nothing that a running
 // turn works with, each with the arguments for which that is so.

@@ -400,3 +400,17 @@ func TestANewLineDuringATurn(t *testing.T) {
 		t.Errorf("after fullscreen the terminal is told %.12q last", last())
 	}
 }
+
+// A message that begins with a path is no command: it goes into the turn, as the prompt takes it for
+// a message between two turns.
+func TestAPathIsNoCommand(t *testing.T) {
+	t.Parallel()
+	for text, goes := range map[string]bool{
+		"/tmp/x fails": true, "  /usr/bin/foo\nsays no": true, "//": true, "fix /tmp": true,
+		"/compact": false, " /model x/y": false, "/": false, "/cost": false, "": false,
+	} {
+		if got := (queuedLine{text: text}).sendable(); got != goes {
+			t.Errorf("%q goes into the turn: %v", text, got)
+		}
+	}
+}

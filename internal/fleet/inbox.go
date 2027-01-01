@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // A message goes from the inbox into the transcript exactly once. The two are in
@@ -84,21 +87,24 @@ func (s *Store) Take(ctx context.Context, id, questionID string, revision int64)
 // read between two steps. The order of the messages stays: one that is something else, such as
 // one with a picture, or a command of kode, holds up those behind it.
 func (s *Store) TakeText(ctx context.Context, id string, revision int64) (text string, ok bool, err error) {
-	db, err := s.open(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	err = db.QueryRowContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id =
-		(SELECT MIN(id) FROM inbox WHERE session = ? AND taken = 0) AND resume = 0 AND question_id = '' AND images = ''
-		AND substr(ltrim(text), 1, 1) NOT IN ('/', '!')
-		RETURNING text;`, toMillis(s.now()), revision, id).Scan(&text)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
+	err = s.change(ctx, func(tx *sql.Tx) error {
+		var message int64
+		err := tx.QueryRowContext(ctx, `SELECT id, text FROM inbox WHERE id = (SELECT MIN(id) FROM inbox WHERE session = ? AND taken = 0)
+			AND resume = 0 AND question_id = '' AND images = '';`, id).Scan(&message, &text)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (textutil.IsCommand(text) || strings.HasPrefix(strings.TrimSpace(text), "!")) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ok = true
+		_, err = tx.ExecContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id = ?;`, toMillis(s.now()), revision, message)
+		return err
+	})
 	if err != nil {
 		return "", false, fmt.Errorf("take message for background session %s: %w", id, err)
 	}
-	return text, true, nil
+	return text, ok, nil
 }
 
 // Pending returns the messages that no process has taken yet, oldest first, without their

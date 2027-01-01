@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -207,7 +209,7 @@ func (s *askSession) takes(text string) bool { return onlyDigits(text) }
 // A command is neither.
 func (s *askSession) says(message string) (ev inputEvent, answer string) {
 	message = strings.TrimSpace(message)
-	if s.isSubmitTab() || message == "" || strings.HasPrefix(message, "/") || strings.HasPrefix(message, BashPrefix) {
+	if s.isSubmitTab() || message == "" || textutil.IsCommand(message) || strings.HasPrefix(message, BashPrefix) {
 		return ev, ""
 	}
 	tab := s.tabs[s.activeTab]
