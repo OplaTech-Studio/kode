@@ -1,5 +1,5 @@
 // The models and the commands that a session offers, and the list of commands over the field.
-import { $, el } from './ui.js'
+import { $, briefly, el } from './ui.js'
 import { ask } from './api.js'
 
 // offersOf fetches them once for a conversation t, and calls then with them each time it is asked.
@@ -13,6 +13,7 @@ export async function offersOf(t, then) {
 }
 
 let at = 0, shown = [] // the command under the cursor, and those in the list
+let chosen = '' // from the list, which does not open again for it
 
 const field = () => $('#text')
 const menu = () => $('#menu')
@@ -23,7 +24,8 @@ export const commandMenu = () => el('div', { id: 'menu', role: 'listbox', 'aria-
 // suggest shows what fits to the beginning of a command in the field, and nothing for other text.
 export function suggest(t) {
   const typed = /^\/(\S*)$/.exec(field()?.value || '')
-  if (!typed) return close()
+  if (!typed || typed[0] === chosen) return close()
+  chosen = ''
   offersOf(t, ({ commands }) => {
     const now = /^\/(\S*)$/.exec(field()?.value || '')
     if (!now || !menu()) return close()
@@ -53,13 +55,14 @@ function draw() {
   e.children[at].scrollIntoView({ block: 'nearest' })
 }
 
-// choose puts a command into the field. Nothing is sent by that.
+// choose puts a command into the field. Nothing is sent by that, and it says so.
 function choose(c) {
   const text = field()
-  text.value = '/' + c.name + (c.takes ? ' ' : '')
+  chosen = '/' + c.name
+  text.value = chosen + (c.takes ? ' ' : '')
   text.dispatchEvent(new Event('input'))
-  close()
   text.focus()
+  briefly(c.takes ? `Add ${c.takes}, then tap Send.` : 'Send runs it.')
 }
 
 // menuKey does what a key does in the open list, and reports whether it was for the list.

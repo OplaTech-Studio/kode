@@ -147,6 +147,20 @@ async function backwards() {
   check('and once more goes back', location.hash === '#chat/a', location.hash)
 }
 
+// commands chooses from the list that / opens.
+async function commands() {
+  await open('a')
+  for (const [name, rest, says] of [['/weekly', '', 'Send runs it.'], ['/goal', ' ', 'Add <what has to be true>, then tap Send.']]) {
+    type(name.slice(0, 3))
+    const one = await wait('the list of commands', () => !$('#menu').hidden && [...$('#menu').children].find(e => e.innerText.startsWith(name)))
+    one.click()
+    await sleep(300)
+    check(`${name} that was chosen closes the list`, $('#menu').hidden && $('#text').value === name + rest, $('#menu').innerText)
+    check('and it says what comes next', $('.tip')?.innerText === says, $('.tip')?.innerText)
+  }
+  type('')
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -183,6 +197,7 @@ try {
   await answers()
   await offline()
   await backwards()
+  await commands()
   await told()
   await copied()
 } catch (problem) {
