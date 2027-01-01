@@ -36,8 +36,9 @@ var ways = map[string]way{
 	// The tools that the session has stay as they are until /clear, whatever its servers do.
 	"mcp": {atOnce: anyArgs, asks: anyArgs}, "lsp": {atOnce: anyArgs}, "debug": {atOnce: anyArgs},
 	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true},
-	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true}, "limits": {atOnce: onlyVerbs("list", "status"), apart: true},
-	"config": {apart: true}, "provider": {apart: true}, "setup": {apart: true}, "tui": {apart: true}, "artifacts": {apart: true}, "diff": {apart: true},
+	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true}, "limits": {atOnce: anyArgs},
+	"config":   {atOnce: anyArgs, asks: anyArgs, apart: true}, // but see Setting.Waits
+	"provider": {apart: true}, "setup": {apart: true}, "tui": {apart: true}, "artifacts": {apart: true}, "diff": {apart: true},
 	// A team is paused by taking it down and setting it up again, which a tool of its lead would get
 	// in the way of, so that waits.
 	"swarm": {atOnce: func(args string) bool {
@@ -49,7 +50,8 @@ var ways = map[string]way{
 	"bg": {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
 	// These change the conversation or begin work in it.
 	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
-	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true}, "loop": {afar: true},
+	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true},
+	"loop":  {atOnce: func(args string) bool { return args == "" || args == "stop" }, afar: true},
 	"clear": {}, "resume": {}, "fork": {}, "rewind": {}, "worktrees": {},
 }
 
@@ -92,6 +94,8 @@ func (r *Router) NeedNotWait(line string, background bool) bool {
 		return background && args == ""
 	case w.atOnce == nil:
 		return !r.knows(name)
+	case canonicalName(name) == "config" && r.waitsToSet(args):
+		return false
 	}
 	return w.atOnce(args)
 }

@@ -446,7 +446,8 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.learn = &learner{app: instance, loop: r.loop}
-	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil, mode: instance.Config.UI.PromptSuggestions}
+	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil}
+	r.suggest.mode.Store(&instance.Config.UI.PromptSuggestions)
 	r.editor.SetAtOnce(func(line string) bool { return r.answerBeside(ctx, line) })
 	r.editor.SetApart(slash.IsApart)
 	if r.tui != nil {

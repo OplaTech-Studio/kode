@@ -59,6 +59,10 @@ type promptLoop struct {
 	// of the loop begins, in Unix nanoseconds, 0 for none. A list that is open asks for both.
 	waits atomic.Bool
 	dueAt atomic.Int64
+	// seen is the loop as others see it, nil for none, and dropped that the user has stopped it
+	// beside a turn, which the prompt acts on when it is next in turn.
+	seen    atomic.Pointer[loopSeen]
+	dropped atomic.Bool
 
 	prompt     string // "" when there is no loop
 	images     []llm.Image
@@ -73,22 +77,48 @@ type promptLoop struct {
 	lineImages []llm.Image
 }
 
+// loopSeen is a loop at one time.
+type loopSeen struct {
+	prompt     string
+	every      time.Duration
+	runs, done int
+}
+
+func (s loopSeen) ended(how string) string {
+	return fmt.Sprintf("loop %s after %d of %d runs", how, s.done, s.runs)
+}
+
+// show lets others see the loop as it is now.
+func (l *promptLoop) show() {
+	l.seen.Store(&loopSeen{prompt: l.prompt, every: l.every, runs: l.runs, done: l.done})
+}
+
+// look is /loop and /loop stop, which a running turn need not wait for.
+func (l *promptLoop) look(stop bool) string {
+	waits := l.app.later.describe()
+	at := l.seen.Load()
+	switch {
+	case at == nil && waits != "" && !stop:
+		return "kode " + waits + " · /loop stop or ctrl+c ends that"
+	case at == nil && waits != "":
+		l.app.later.drop()
+		return "kode waits for you again, and no longer " + waits
+	case at == nil:
+		return "no loop is running\n" + loopUsage
+	case !stop:
+		return fmt.Sprintf("run %d of %d is next, every %s: %s", at.done+1, at.runs, plainDuration(at.every), ui.TermSafe(at.prompt))
+	}
+	l.dropped.Store(true)
+	l.seen.Store(nil)
+	l.app.loopStatus.Store(nil)
+	return at.ended("stopped")
+}
+
 func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	if args == "" || args == "stop" {
-		waits := l.app.later.describe()
-		switch {
-		case l.prompt == "" && waits != "" && args == "":
-			return "kode " + waits + " · /loop stop or ctrl+c ends that", nil
-		case l.prompt == "" && waits != "":
-			l.app.later.drop()
-			return "kode waits for you again, and no longer " + waits, nil
-		case l.prompt == "":
-			return "no loop is running\n" + loopUsage, nil
-		case args == "":
-			return fmt.Sprintf("run %d of %d is next, every %s: %s", l.done+1, l.runs, plainDuration(l.every), ui.TermSafe(l.prompt)), nil
-		}
-		return l.end("stopped"), nil
+		return l.look(args == "stop"), nil
 	}
+	l.drop()
 	every, runs, prompt, err := parseLoop(args)
 	if err != nil {
 		return "", err
@@ -101,6 +131,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	}
 	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
 	l.next, l.sessionID = l.now(), l.active.currentID()
+	l.show()
 	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, plainDuration(every)), nil
 }
 
@@ -146,6 +177,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 // box then stays in it.
 func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, error) {
 	l.isRun.Store(false)
+	l.drop()
 	for {
 		l.dueAt.Store(0)
 		wait, stop := ctx, func() { /* the plain wait has no timer to stop */ }
@@ -186,6 +218,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 			}
 		default:
 			l.done, l.next = l.done+1, time.Time{}
+			l.show()
 			l.isRun.Store(true)
 			l.showStatus("")
 			l.editor.Submit(prompt, l.prompt)
@@ -299,6 +332,7 @@ func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 }
 
 func (l *promptLoop) stop() {
+	l.drop()
 	if l.prompt != "" {
 		l.say(l.end("stopped"))
 	}
@@ -373,10 +407,18 @@ func (p loopPrompter) ViewArtifact(ctx context.Context, src ui.ArtifactSource, r
 	return dec, p.note(err)
 }
 
+// drop ends a loop that the user has stopped beside a turn.
+func (l *promptLoop) drop() {
+	if l.dropped.Swap(false) && l.prompt != "" {
+		l.end("stopped")
+	}
+}
+
 func (l *promptLoop) end(how string) string {
 	l.prompt, l.images = "", nil
 	l.app.loopStatus.Store(nil)
-	return fmt.Sprintf("loop %s after %d of %d runs", how, l.done, l.runs)
+	l.seen.Store(nil)
+	return loopSeen{runs: l.runs, done: l.done}.ended(how)
 }
 
 func (l *promptLoop) say(text string) {

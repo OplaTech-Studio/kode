@@ -48,7 +48,8 @@ func TestSuggestionsAreAskedForOnlyWhenTheyHelp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := &suggester{app: &app{Authorizer: auth}, loopCmd: &promptLoop{}, screen: true, mode: tc.mode}
+			s := &suggester{app: &app{Authorizer: auth}, loopCmd: &promptLoop{}, screen: true}
+			s.mode.Store(&tc.mode)
 			if tc.change != nil {
 				tc.change(s)
 			}

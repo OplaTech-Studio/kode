@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/slash"
@@ -200,15 +201,18 @@ func (w *webWays) save(way webWay) (saved bool, err error) {
 
 // webSetting is the row of /config for kode web.
 func (r *repl) webSetting() slash.Setting {
-	now := wayOf(r.app.Config.Web)
+	cfg := r.app.Config
+	var now atomic.Pointer[webWay]
+	first := wayOf(cfg.Web)
+	now.Store(&first)
 	s := slash.Setting{
 		Key: "web", Label: "Open kode on the phone, with kode web",
 		Choices: wayChoices,
-		Value:   func() string { return now.name() },
+		Value:   func() string { return now.Load().name() },
 	}
 	s.Set = func(ctx context.Context, name string) (string, error) {
-		ways := newWebWays(r.prompter, r.app.Workspace.HomeDir, r.app.Config)
-		way, ok, err := ways.settle(ctx, name, now)
+		ways := newWebWays(r.prompter, r.app.Workspace.HomeDir, cfg)
+		way, ok, err := ways.settle(ctx, name, *now.Load())
 		if err != nil || !ok {
 			return "kode web: nothing changed", err
 		}
@@ -216,7 +220,7 @@ func (r *repl) webSetting() slash.Setting {
 		if err != nil {
 			return "", err
 		}
-		now = way
+		now.Store(&way)
 		return "kode web: " + s.Shown(name) + savedNote("web", cmp.Or(way.url, way.listen, name), ui.ShortenPath(ways.path, r.app.Workspace.UserHomeDir, 0), saved, nil) +
 			" · kode web in a terminal opens it", nil
 	}

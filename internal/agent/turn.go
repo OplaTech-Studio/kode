@@ -156,7 +156,7 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 		if stopErr != nil {
 			return false, stopErr
 		}
-		if stopDec.Blocked && r.stopBlocks < maxStopHookBlocksPerTurn && step < r.l.maxSteps {
+		if stopDec.Blocked && r.stopBlocks < maxStopHookBlocksPerTurn && step < r.l.stepLimit() {
 			r.stopBlocks++
 			r.stopHookActive = true
 			r.begun, r.handedOver = "", ""
@@ -200,7 +200,7 @@ func (r *turnRun) sendOn(step int, reply llm.Message, notice string) bool {
 	case notice == "" && blank:
 		say = "was empty] Go on with the task: take the next step with a tool, or, when everything that was asked for is done, say so."
 	}
-	if say == "" || r.sentOn == maxSentOn || step >= r.l.maxSteps || r.spend.stopNote() != "" {
+	if say == "" || r.sentOn == maxSentOn || step >= r.l.stepLimit() || r.spend.stopNote() != "" {
 		return false
 	}
 	r.sentOn++
@@ -228,7 +228,7 @@ const answerSteps = 8
 func (r *turnRun) sendBack(step int, reply llm.Message) bool {
 	since := r.spokeAt
 	r.spokeAt = 0
-	if since == 0 || strings.TrimSpace(reply.Content) == "" || step >= r.l.maxSteps || r.spend.stopNote() != "" {
+	if since == 0 || strings.TrimSpace(reply.Content) == "" || step >= r.l.stepLimit() || r.spend.stopNote() != "" {
 		return false
 	}
 	todos, found := LastTodos(r.history)

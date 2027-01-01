@@ -19,6 +19,8 @@ type Setting struct {
 	Value   func() string
 	// Set switches to one of Choices, saves it, and returns the line to show.
 	Set func(ctx context.Context, value string) (string, error)
+	// Waits is for one that a turn must not see change: it is set once that is over.
+	Waits bool
 }
 
 // SettingChoice is a value of a Setting and what it does.
@@ -59,6 +61,17 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 	if len(settings) == 0 {
 		return "", errors.New("/config needs a terminal; edit ~/.kode/config.yaml instead")
 	}
+	title := "Settings"
+	if r.besideTurn {
+		waits := ""
+		settings = slices.DeleteFunc(slices.Clone(settings), func(s Setting) bool {
+			if s.Waits {
+				waits += ", " + s.Label
+			}
+			return s.Waits
+		})
+		title += " · without " + strings.TrimPrefix(waits, ", ") + " while kode works"
+	}
 	if key, value, ok := strings.Cut(args, "="); ok {
 		key, value = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
 		for _, s := range settings {
@@ -85,7 +98,13 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 	case !r.canPick():
 		return settingsText(settings), nil
 	}
-	return r.pickSetting(ctx, settings)
+	return r.pickSetting(ctx, title, settings)
+}
+
+// waitsToSet reports whether args are for a setting that a turn must not see change.
+func (r *Router) waitsToSet(args string) bool {
+	key, _, _ := strings.Cut(args, "=")
+	return slices.ContainsFunc(r.opts.Settings, func(s Setting) bool { return s.Waits && s.called(strings.ToLower(strings.TrimSpace(key))) })
 }
 
 func settingsText(settings []Setting) string {
@@ -97,12 +116,12 @@ func settingsText(settings []Setting) string {
 	return b.String()
 }
 
-func (r *Router) pickSetting(ctx context.Context, settings []Setting) (string, error) {
+func (r *Router) pickSetting(ctx context.Context, title string, settings []Setting) (string, error) {
 	items := make([]ui.PickItem, len(settings))
 	for i, s := range settings {
 		items[i] = ui.PickItem{Label: s.Label, Note: s.Shown(s.Value())}
 	}
-	i, ok, err := r.pick(ctx, "Settings", items)
+	i, ok, err := r.pick(ctx, title, items)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}

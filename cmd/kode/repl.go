@@ -413,6 +413,7 @@ func (t *tuiSwitch) setting() slash.Setting {
 		},
 		Value: t.Renderer,
 		Set:   t.SetRenderer,
+		Waits: true,
 	}
 }
 

@@ -179,7 +179,7 @@ func (r *turnRun) noteWork(calls []llm.ToolCall) {
 // A model that has tested its work another way takes it for done, and the user is the first
 // to run it: with another interpreter, from another folder.
 func (r *turnRun) tries(step int, reply llm.Message) bool {
-	if r.l.isSubagent || r.sentToTry || r.did < minWork || step >= r.l.maxSteps || r.spend.stopNote() != "" {
+	if r.l.isSubagent || r.sentToTry || r.did < minWork || step >= r.l.stepLimit() || r.spend.stopNote() != "" {
 		return false
 	}
 	root := r.l.session.prefixOpts.WorktreeRoot

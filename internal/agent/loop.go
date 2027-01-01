@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -620,7 +621,7 @@ type Loop struct {
 	isSubagent   bool
 	useFastModel bool
 	modelChoice  string
-	maxSteps     int
+	maxSteps     atomic.Int64 // /limits changes it while a turn runs
 	session      *Session
 	router       LoopModelRouter
 	executor     ToolExecutor
@@ -641,7 +642,9 @@ func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
 
 // SetMaxSteps changes the cap on the steps of a turn from the next one on; 0 is
 // the default.
-func (l *Loop) SetMaxSteps(n int) { l.maxSteps = cmp.Or(max(0, n), defaultMaxLoopSteps) }
+func (l *Loop) SetMaxSteps(n int) { l.maxSteps.Store(int64(cmp.Or(max(0, n), defaultMaxLoopSteps))) }
+
+func (l *Loop) stepLimit() int { return int(l.maxSteps.Load()) }
 
 func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
 	req := chatRequest(l.router, prefix, history, spec)
@@ -703,7 +706,7 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 // answer are withheld too, and those next to a loop are not trusted.
 func (l *Loop) runsCalls(resp llm.ChatResponse, step int, spend *turnSpend) bool {
 	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" && resp.FinishReason != llm.FinishRepeated &&
-		l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
+		l.executor != nil && step < l.stepLimit() && spend.stopNote() == ""
 }
 
 // cutShortNote says why resp ends the turn although the model had not finished,
@@ -715,7 +718,7 @@ func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	case resp.FinishReason == llm.FinishRepeated:
 		return repeatedNote
 	case len(resp.Message.ToolCalls) > 0:
-		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.maxSteps))
+		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.stepLimit()))
 	case resp.FinishReason == "length":
 		return cutOffNote
 	}
@@ -1350,10 +1353,10 @@ func InvalidToolArguments(toolName string, err error) ToolResult {
 // warning on the penultimate step, a budget note at a milestone, or nothing.
 func (l *Loop) stepNote(step, turnInput int, contextRatio float64) string {
 	switch {
-	case step == l.maxSteps-1:
+	case step == l.stepLimit()-1:
 		return penultimateStepNote
-	case l.budgetNotes && isBudgetMilestone(step, l.maxSteps):
-		return budgetNote(step, l.maxSteps, turnInput, l.maxTurnInput, contextRatio)
+	case l.budgetNotes && isBudgetMilestone(step, l.stepLimit()):
+		return budgetNote(step, l.stepLimit(), turnInput, l.maxTurnInput, contextRatio)
 	}
 	return ""
 }

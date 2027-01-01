@@ -26,11 +26,11 @@ type suggester struct {
 	loop    *agent.Loop
 	editor  *ui.Editor
 	loopCmd *promptLoop
-	screen  bool   // someone sees the input box
-	mode    string // auto, on or off
+	screen  bool                   // someone sees the input box
+	mode    atomic.Pointer[string] // auto, on or off; /config sets it while a turn runs
 	misses  atomic.Int32
-	model   string // the misses are of
-	told    bool   // that no more requests are made
+	model   string      // the misses are of
+	told    atomic.Bool // that no more requests are made
 }
 
 func (s *suggester) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
@@ -38,11 +38,11 @@ func (s *suggester) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
 		s.model = main.Provider + " " + main.Model
 		s.tryAgain()
 	}
-	if s.mode != config.SuggestionsOff && s.misses.Load() >= maxSuggestMisses && !s.told {
-		s.told = true
+	mode := *s.mode.Load()
+	if mode != config.SuggestionsOff && s.misses.Load() >= maxSuggestMisses && !s.told.Swap(true) {
 		s.editor.SetNotice("suggested messages are paused, as the model gives none · /config sets them again")
 	}
-	if next := s.app.nextCommand.Load(); next != nil && s.mode != config.SuggestionsOff && s.screen {
+	if next := s.app.nextCommand.Load(); next != nil && mode != config.SuggestionsOff && s.screen {
 		s.app.nextCommand.Store(nil)
 		s.editor.Suggest(ctx, func(context.Context) string { return *next })
 		return
@@ -66,20 +66,21 @@ func (s *suggester) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
 
 func (s *suggester) tryAgain() {
 	s.misses.Store(0)
-	s.told = false
+	s.told.Store(false)
 }
 
 // wanted leaves out the turns after which the user has something else to do than
 // go on, and in auto mode those whose request the provider had not cached: the
 // one for the suggestion sends all of it again.
 func (s *suggester) wanted(outcome agent.TurnOutcome) bool {
+	mode := *s.mode.Load()
 	switch {
-	case s.mode == config.SuggestionsOff, !s.screen, s.misses.Load() >= maxSuggestMisses:
+	case mode == config.SuggestionsOff, !s.screen, s.misses.Load() >= maxSuggestMisses:
 		return false
 	case outcome.Incomplete, outcome.HandedOver, outcome.StoppedByUser, s.app.Authorizer.Mode() == agent.ModePlan, s.loopCmd.prompt != "":
 		return false
 	}
-	return s.mode == config.SuggestionsOn || outcome.HasUsage && 2*outcome.LastUsage.CachedInputTokens > outcome.LastUsage.InputTokens
+	return mode == config.SuggestionsOn || outcome.HasUsage && 2*outcome.LastUsage.CachedInputTokens > outcome.LastUsage.InputTokens
 }
 
 // setting is the row of /config for it.
@@ -91,7 +92,7 @@ func (s *suggester) setting() slash.Setting {
 			{Value: config.SuggestionsOn, Does: "after every turn"},
 			{Value: config.SuggestionsOff, Does: "never"},
 		},
-		Value: func() string { return s.mode },
+		Value: func() string { return *s.mode.Load() },
 		Set:   s.set,
 	}
 }
@@ -99,7 +100,7 @@ func (s *suggester) setting() slash.Setting {
 func (s *suggester) set(_ context.Context, mode string) (string, error) {
 	path := filepath.Join(s.app.Workspace.HomeDir, "config.yaml")
 	saved, err := config.SavePromptSuggestions(path, mode)
-	s.mode = mode
+	s.mode.Store(&mode)
 	s.tryAgain()
 	if mode == config.SuggestionsOff {
 		s.editor.DropSuggestion()

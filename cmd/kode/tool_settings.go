@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/desktop"
@@ -18,8 +20,23 @@ type toolSettings struct {
 	prompter *ui.Prompter
 	homeDir  string // of kode
 	shown    string // how its config.yaml is written for the user
-	packs    []string
-	search   string // the service that web_search asks, "" for none
+
+	mu     sync.Mutex // the rows are shown and changed while a turn runs as well
+	packs  []string
+	search string // the service that web_search asks, "" for none
+}
+
+func (s *toolSettings) has(pack string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Contains(s.packs, pack)
+}
+
+// asks is the service that web_search asks, or off.
+func (s *toolSettings) asks() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cmp.Or(s.search, off)
 }
 
 const (
@@ -45,13 +62,8 @@ func (s *toolSettings) settings() []slash.Setting {
 			{Value: "tavily", Does: "asks for a key from tavily.com"},
 			{Value: searxng, Does: "asks for the address of a SearXNG server, no key"},
 		},
-		Value: func() string {
-			if s.search == "" {
-				return off
-			}
-			return s.search
-		},
-		Set: s.setSearch,
+		Value: s.asks,
+		Set:   s.setSearch,
 	}}
 	for _, p := range []struct{ pack, label, does string }{
 		{config.PackWeb, "Web tools", "read web pages and PDFs, and search with web search"},
@@ -68,7 +80,7 @@ func (s *toolSettings) settings() []slash.Setting {
 			Key: "tools." + p.pack, Label: p.label,
 			Choices: []slash.SettingChoice{{Value: on, Does: p.does}, {Value: off, Does: "costs no tokens"}},
 			Value: func() string {
-				if slices.Contains(s.packs, p.pack) {
+				if s.has(p.pack) {
 					return on
 				}
 				return off
@@ -84,6 +96,8 @@ func (s *toolSettings) setPack(pack, label, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.packs = slices.DeleteFunc(s.packs, func(p string) bool { return p == pack })
 	if value == on {
 		s.packs = append(s.packs, pack)
@@ -113,10 +127,9 @@ func (s *toolSettings) setSearch(ctx context.Context, service string) (string, e
 	if err != nil {
 		return "", err
 	}
+	s.mu.Lock()
 	s.search = service
-	value := service
-	if value == "" {
-		value = off
-	}
+	s.mu.Unlock()
+	value := cmp.Or(service, off)
 	return "web search: " + value + savedNote(searchKeys, value, s.shown, saved, nil) + nextStart, nil
 }
