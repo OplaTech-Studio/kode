@@ -38,11 +38,13 @@ const (
 	Stopped    State = "stopped"     // stopped by the user, or its process died in a turn
 )
 
-// What a session that needs input waits for.
+// What a session that needs input waits for, and the last one a session at work.
 const (
 	WaitQuestion   = "question"
 	WaitPermission = "permission"
 	WaitLimit      = "limit"
+	// WaitProvider is what a session at work waits for while the provider of its model refuses it.
+	WaitProvider = "provider"
 )
 
 var (
@@ -112,7 +114,7 @@ type Session struct {
 	Worktree, Branch string
 
 	State   State
-	Waiting string // one of the Wait constants while it needs input
+	Waiting string // one of the Wait constants, "" for nothing
 	// InTurn is set from the start of a turn to its end. Without a live process
 	// the turn was cut short.
 	InTurn   bool

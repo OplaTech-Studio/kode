@@ -730,6 +730,15 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	hooks.TakeUserMessages = func() []string { return append(b.sentMeanwhile(ctx), typed()...) }
 	b.talk.failed("")
 	b.talk.watch(&hooks, b.repl.session.History)
+	delta, notice := hooks.OnStreamDelta, llm.RetryNoticeFromContext(ctx)
+	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
+		b.notRefused()
+		return delta(ev)
+	}
+	ctx = llm.WithRetryNotice(ctx, func(next llm.Retry) {
+		b.asksAgain(next)
+		notice(next)
+	})
 	out, err := loop.RunTurnWithImages(ctx, prompt, images, hooks)
 	if err != nil && errors.Is(context.Cause(ctx), errTimeLimit) {
 		err = errTimeLimit
@@ -804,7 +813,28 @@ func (b *bgSession) giveSlot() {
 }
 
 // working publishes what the turn does; without doing it still does the same.
-func (b *bgSession) working(state fleet.State, doing string) {
+func (b *bgSession) working(state fleet.State, doing string) { b.works(state, "", doing) }
+
+// asksAgain publishes that the provider has refused a request, which is made once more.
+func (b *bgSession) asksAgain(next llm.Retry) {
+	again := "asks again" // in front, as a list cuts the end of a line
+	if next.Delay >= time.Minute {
+		again += " at " + time.Now().Add(next.Delay).Format("15:04")
+	}
+	b.works(fleet.Working, fleet.WaitProvider, again+": "+retryReason(next.Err))
+}
+
+// notRefused publishes that the provider has taken the request.
+func (b *bgSession) notRefused() {
+	b.mu.Lock()
+	refused := b.now.Waiting == fleet.WaitProvider || b.asking && b.under.Waiting == fleet.WaitProvider
+	b.mu.Unlock()
+	if refused {
+		b.working(fleet.Working, "")
+	}
+}
+
+func (b *bgSession) works(state fleet.State, waiting, doing string) {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
@@ -814,11 +844,11 @@ func (b *bgSession) working(state fleet.State, doing string) {
 	}
 	if doing = b.line(doing); doing == "" {
 		doing = last.Summary
-		if last.State != fleet.Working {
+		if last.State != fleet.Working || last.Waiting != "" {
 			doing = "Thinking"
 		}
 	}
-	r := fleet.Report{State: state, InTurn: true, Summary: doing, Usage: b.usage()}
+	r := fleet.Report{State: state, Waiting: waiting, InTurn: true, Summary: doing, Usage: b.usage()}
 	if b.asking {
 		// Another sub-agent works on. The session still waits for the user.
 		b.under = r

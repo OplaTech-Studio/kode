@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -503,5 +507,41 @@ func TestAMessageForAnotherVersionIsKeptAndSaysSo(t *testing.T) {
 	release()
 	if err := r.s.store.Down(t.Context(), row.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// refuses puts a provider in front of the model of the rig that does not answer the first request
+// for task with a model.
+func (r *fleetRig) refuses(task string, answer func(w http.ResponseWriter)) {
+	r.t.Helper()
+	var asked atomic.Bool
+	model := r.model.Config.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		raw, _ := io.ReadAll(q.Body)
+		if bytes.Contains(raw, []byte(task)) && !asked.Swap(true) {
+			answer(w)
+			return
+		}
+		q.Body = io.NopCloser(bytes.NewReader(raw))
+		model.ServeHTTP(w, q)
+	}))
+	r.t.Cleanup(srv.Close)
+	writePricedProviderConfig(r.t, r.home, srv.URL)
+}
+
+// While kode asks a provider again that refuses, the list says so, and no longer than that.
+func TestTheListSaysThatTheProviderRefuses(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.refuses("walk", func(w http.ResponseWriter) {
+		http.Error(w, `{"error":{"message":"slow down"}}`, http.StatusTooManyRequests)
+	})
+	id := r.start("walk")
+	row := r.wait(id, "asking again", func(row fleet.Session) bool { return row.Waiting != "" || row.State == fleet.Completed })
+	if row.State != fleet.Working || row.Waiting != fleet.WaitProvider || !row.InTurn || row.Summary != "asks again: the provider had too many requests (HTTP 429)" {
+		t.Errorf("it is %s, waits for %q: %q", row.State, row.Waiting, row.Summary)
+	}
+	if row = r.waitState(id, fleet.Completed); row.Waiting != "" || row.Summary != "Did: walk" {
+		t.Errorf("after the answer it waits for %q: %q", row.Waiting, row.Summary)
 	}
 }
