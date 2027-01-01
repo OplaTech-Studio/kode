@@ -464,8 +464,8 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
-	if r.app.hasGoal(found.ID) && !r.moved.Goal {
-		res.Notice = strings.TrimPrefix(res.Notice+" · its goal was not reached: /goal "+goalResume+" goes on with it", " · ")
+	if left := r.app.leftOpen(found.ID, res.Session.History); left != "" && !r.moved.Goal {
+		res.Notice = strings.TrimPrefix(res.Notice+" · "+left, " · ")
 	}
 	defer r.app.swarm().restored(r.moved.Swarm)
 	r.moved = arrival{}

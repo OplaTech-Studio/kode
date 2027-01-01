@@ -174,9 +174,7 @@ func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
 	}
 	r.waitState(other, fleet.Completed) // it does not notice
 	before := len(r.model.requests("walk"))
-	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
-		t.Fatal(err)
-	}
+	r.opens(id)
 	r.waitState(id, fleet.Completed)
 	asks := r.model.requests("walk")
 	var results []int
@@ -190,6 +188,34 @@ func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
 	if !slices.IsSorted(results) || results[len(results)-1] != 8 || len(results) > 10 || len(results) <= before {
 		t.Errorf("requests after %v results, %d of them before the kill", results, before)
 	}
+}
+
+// A process that is killed while the session waits has no last word. What it waited for is on
+// the disk, and the next one waits on, or sees that the time has passed.
+func TestIntegrationWhatWaitsOutlivesAKilledProcess(t *testing.T) {
+	r := newProcessRig(t, "")
+	waits := func(id, what string) fleet.Session {
+		t.Helper()
+		return r.wait(id, what, func(row fleet.Session) bool {
+			return row.State == fleet.Working && !row.InTurn && strings.HasPrefix(row.Summary, what)
+		})
+	}
+	id := r.start("WAKE me")
+	row := waits(id, "looks again at ")
+	r.killAt(id, "WAKE", 2)
+	r.opens(id)
+	waits(id, "looks again at ")
+	r.killAt(id, "WAKE", 2)
+	r.keeper().keep(keptWake, row.SessionID, savedWake{Why: "the build", Due: time.Now().Add(-time.Minute)})
+	r.opens(id)
+	r.wait(id, "awake", func(fleet.Session) bool { return r.model.heard("You wait for: the build") })
+
+	id = r.start("/goal name every flag")
+	waits(id, "goes on at ") // the model only talks, so its turns come slowly by now
+	r.killAt(id, "name every flag", 1)
+	before := len(r.model.requests(""))
+	r.opens(id)
+	r.wait(id, "at its goal", func(fleet.Session) bool { return len(r.model.requests("")) > before })
 }
 
 // A logout or a shutdown ends every process with a signal. Nobody asked for the end

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -383,6 +384,49 @@ func TestATeamworkRunMovesWithItsSession(t *testing.T) {
 	waitForPlain(t, r.attach(rows[0].ID).seen, "the report is /artifacts")
 	if n := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker")); n != planned {
 		t.Errorf("a milestone that had passed was done again: %d requests, then %d", planned, n)
+	}
+}
+
+// In the background nobody is there to type /teamwork resume. After a restart the run goes on by
+// itself, in the mode that the user has given it and not in that of the session.
+func TestATeamworkRunGoesOnWithItsSessionInTheBackground(t *testing.T) {
+	model, home, repo, _ := newShop(t)
+	model.block = make(chan struct{})
+	k := startKode(t, home, repo)
+	k.submitShop()
+	k.approve()
+	model.waits(t, "m2-t1-worker", 2)
+	k.cancel() // the computer goes down
+	if err := <-k.done; err != nil {
+		t.Error(err)
+	}
+	close(model.block)
+
+	r := &fleetRig{t: t, home: home, repo: repo}
+	r.supervise()
+	a := r.keeper()
+	lead, err := a.Sessions.Find(t.Context(), a.Workspace.CWD, "latest")
+	if err == nil {
+		err = r.s.store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: lead.ID, Name: "shop", Origin: a.Workspace.CWD, CWD: a.Workspace.CWD,
+			State: fleet.Working, Summary: "teamwork 1/2", Mode: "default", Launch: json.RawMessage(`{"mode":"default"}`)}, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, _ := filepath.Glob(filepath.Join(home, "projects", "*", "teamwork", "tw-*"))
+	if len(runs) != 1 {
+		t.Fatalf("runs: %q", runs)
+	}
+	a.keep(keptTeams, lead.ID, movingTeams{Teamwork: filepath.Base(runs[0]), Mode: agent.ModeAuto}) // as a session in the background does
+	waitForPlain(t, r.attach("aa11").seen, "the report is /artifacts")
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var left movingTeams
+		if a.kept(keptTeams, lead.ID, &left); left == (movingTeams{}) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the run is over and would go on: %+v", left)
+		}
 	}
 }
 

@@ -1,0 +1,352 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// gone ends the process of a session at once, whatever it is at, and nobody has stopped it.
+func (r *fleetRig) gone(id string) {
+	r.t.Helper()
+	r.wait(id, "without a process", func(row fleet.Session) bool {
+		_ = fleet.AskToYield(r.t.Context(), row)
+		return !row.Alive
+	})
+}
+
+// opens has a process take the session again, as kode attach does.
+func (r *fleetRig) opens(id string) {
+	r.t.Helper()
+	if _, err := r.s.run(r.t.Context(), id); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// keeper writes what the sessions of the rig have left on the disk.
+func (r *fleetRig) keeper() *app {
+	r.t.Helper()
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = a.Close() })
+	return a
+}
+
+// heard reports whether the model was sent text.
+func (m *taskModel) heard(text string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(m.asks, func(a modelAsk) bool { return strings.Contains(strings.Join(a.users, "\n"), text) })
+}
+
+// A process was killed, or the computer was started again. Nobody watches a session in the
+// background, so the next process goes on by itself with what was left.
+func TestASessionGoesOnWithWhatItsProcessHasLeft(t *testing.T) {
+	t.Parallel()
+	const broke = "A turn before this broke off: HTTP 500"
+	left := func(a *app, id string) { // all of it
+		a.keep(keptTurn, id, ui.ContextBlock("goal_status", broke))
+		a.keep(keptWake, id, savedWake{Why: "the build", Due: time.Now().Add(-time.Hour)})
+		a.keep(keptGoal, id, savedGoal{Args: "x3 name every flag", Turns: 1})
+	}
+	for name, tc := range map[string]struct {
+		was  fleet.Report
+		left func(a *app, id string)
+		says string      // what the model is told, "" for nothing
+		then fleet.State // what it is then
+	}{
+		"a turn that was to be tried again": {fleet.Report{State: fleet.Working, Summary: "goes on at 03:04: HTTP 500"},
+			func(a *app, id string) { a.keep(keptTurn, id, ui.ContextBlock("goal_status", broke)) }, broke, ""},
+		"a time that has passed": {fleet.Report{State: fleet.Working, Summary: "looks again at 03:04: the build"},
+			func(a *app, id string) {
+				a.keep(keptWake, id, savedWake{Why: "the build", Due: time.Now().Add(-time.Hour)})
+			}, "You wait for: the build", ""},
+		"a goal between two turns": {fleet.Report{State: fleet.Working, Summary: "goal 2/3: Did: begin"},
+			func(a *app, id string) { a.keep(keptGoal, id, savedGoal{Args: "x3 name every flag", Turns: 1}) }, "Another process of kode has this session now", ""},
+		"a command beside the conversation": {fleet.Report{State: fleet.Working, Summary: "at work: bg_1 make all"},
+			func(*app, string) {}, "This is what the session was at: at work: bg_1 make all. See what came of it", ""},
+		"a goal whose money is gone": {fleet.Report{State: fleet.Working, Summary: "goal 2: 1 sub-agent is at work on it"},
+			func(a *app, id string) { a.keep(keptGoal, id, savedGoal{Args: "usd=1 name every flag", Spent: 1.5}) }, "", fleet.NeedsInput},
+		"what the user has stopped": {fleet.Report{State: fleet.Stopped, Summary: "stopped by you"}, left, "", fleet.Stopped},
+		"nothing":                   {fleet.Report{State: fleet.Working, InTurn: true, Summary: "Thinking"}, func(*app, string) {}, "", fleet.Completed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("begin")
+			row := r.waitState(id, fleet.Completed)
+			r.gone(id)
+			tc.was.Usage = row.Usage
+			if err := r.s.store.Publish(t.Context(), id, tc.was); err != nil {
+				t.Fatal(err)
+			}
+			a := r.keeper()
+			tc.left(a, row.SessionID)
+			r.opens(id)
+			if tc.says != "" {
+				r.wait(id, "going on", func(fleet.Session) bool { return r.model.heard(tc.says) })
+				return
+			}
+			r.waitState(id, tc.then)
+			r.send(id, "and now")
+			r.wait(id, "done", func(row fleet.Session) bool { return r.model.heard("and now") && row.State == fleet.Completed })
+			if n := len(r.model.requests("")); n != 2 || r.model.heard("name every flag") || r.model.heard("the build") || r.model.heard(broke) {
+				t.Errorf("it went on, with %d requests", n)
+			}
+			if goal, err := a.loadGoal(row.SessionID); tc.was.State == fleet.Stopped && (err != nil || goal.How != goalStopped || a.kept(keptWake, row.SessionID, new(savedWake)) || a.kept(keptTurn, row.SessionID, new(string))) {
+				t.Errorf("the next time it would go on: the goal is %q, %v", goal.How, err)
+			}
+		})
+	}
+}
+
+// Whoever opens a session whose turn was cut off needs to say nothing: the turn goes on.
+func TestATurnThatWasCutOffGoesOnWhenTheSessionIsOpened(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("walk steps=2")
+	r.waitAsked("walk")
+	r.gone(id)
+	release()
+	r.opens(id)
+	r.waitState(id, fleet.Completed)
+	asks := r.model.requests("walk")
+	if last := asks[len(asks)-1]; last.results != 2 || len(last.users) != 1 {
+		t.Errorf("%d results and the messages %q", last.results, last.users)
+	}
+}
+
+// The members of a team wait for the user after a restart, as who opens the session in a terminal
+// may want something else first. In the background they work on, unless the user has paused them.
+func TestATeamGoesOnWithItsSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	hold := make(chan struct{})
+	model := &teamModel{asked: map[string][]modelRequest{}, play: func(who, _ string) (calls, text string) {
+		if who != "lead" {
+			<-hold
+		}
+		return "", ""
+	}}
+	srv := httptest.NewServer(model)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(hold) })
+	writePricedProviderConfig(t, r.home, srv.URL)
+	id := r.start("/swarm look at this")
+	atWork := func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") }
+	r.wait(id, "at work for its team", atWork)
+	r.gone(id)
+	before := len(model.requests("one"))
+	r.opens(id)
+	r.wait(id, "at work for its team again", func(row fleet.Session) bool { return len(model.requests("one")) > before && atWork(row) })
+
+	r.send(id, "/swarm pause")
+	a := r.keeper()
+	r.wait(id, "paused", func(row fleet.Session) bool {
+		var teams movingTeams
+		return a.kept(keptTeams, row.SessionID, &teams) && !teams.Swarm && !row.InTurn && row.State != fleet.Working
+	})
+	r.gone(id)
+	if err := r.s.store.Publish(t.Context(), id, fleet.Report{State: fleet.Working, InTurn: true, Summary: "Thinking"}); err != nil { // killed in a turn of the lead
+		t.Fatal(err)
+	}
+	before = len(model.requests("one"))
+	r.opens(id)
+	r.wait(id, "at rest", func(row fleet.Session) bool { return !row.InTurn && row.State != fleet.Working })
+	if after := len(model.requests("one")); after != before {
+		t.Errorf("%d requests of a member that the user has paused", after-before)
+	}
+}
+
+// The signal of a shutdown ends a goal as little as a power cut. Stopping the session does.
+func TestAGoalOutlivesTheEndOfKode(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	a := r.keeper()
+	goal := func(row fleet.Session) string {
+		t.Helper()
+		g, err := a.loadGoal(row.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.How
+	}
+	launch := r.s.launch
+	ctx, shutdown := context.WithCancel(t.Context())
+	r.s.launch = func(_ context.Context, row fleet.Session) error {
+		if err := r.s.store.Launched(t.Context(), row.ID); err != nil {
+			return err
+		}
+		r.running.Go(func() { _ = runBackgroundSession(ctx, r.home, row.ID, nil, io.Discard) })
+		return nil
+	}
+	release := r.model.holdAnswers()
+	id := r.start("/goal name every flag")
+	r.waitAsked("name every flag")
+	row := r.row(id)
+	shutdown()
+	r.wait(id, "without a process", func(row fleet.Session) bool { return !row.Alive })
+	if how := goal(row); how != "" {
+		t.Errorf("the goal is %s", how)
+	}
+	release()
+	r.s.launch = launch
+	before := len(r.model.requests("name every flag"))
+	r.opens(id)
+	r.wait(id, "at its goal", func(fleet.Session) bool { return len(r.model.requests("name every flag")) > before })
+	if _, err := r.s.stop(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	if how := goal(row); how != goalStopped {
+		t.Errorf("after kode stop the goal is %q", how)
+	}
+}
+
+// The user has stopped a session, opened it in a terminal and worked on there. What holds when it
+// moves back is how it stands now, and not that it was stopped.
+func TestAStoppedSessionThatMovesAgainWaitsOn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	s := r.open(func(o *cliOptions) { o.ResumeSession = row.SessionID })
+	s.send("WAKE me\r")
+	waitForOutput(t, s.out, "Did: WAKE me")
+	s.send("/bg\r")
+	s.ends()
+	r.wait(id, "waiting", func(row fleet.Session) bool {
+		return row.Alive && row.State == fleet.Working && strings.HasPrefix(row.Summary, "looks again at ")
+	})
+}
+
+// A process that is killed in a turn has no last word. What the goal has used until then counts, and
+// one that waits for a time does so again.
+func TestAGoalIsTakenUpWhereItWas(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	goal := func() *goalLoop {
+		return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ }}
+	}
+	g := goal()
+	g.args, g.goal, g.turns, g.spent, g.asked, g.same = "x9 usd=4 all is well", "all is well", 7, -1.5, true, 2
+	g.began, g.turnBegan, g.turnCost = time.Now().Add(-time.Hour), time.Now().Add(-time.Minute), -0.5
+	if g.inTurn(); g.cut {
+		t.Error("the turn of this process counts as cut")
+	}
+	g = goal()
+	if err := g.arrive(true, false); err != nil {
+		t.Fatal(err)
+	}
+	g.turnBegins()
+	if g.turns != 7 || g.spent != -1.5 || !g.asked || g.same != 2 || g.turnCost != -0.5 || time.Since(g.turnBegan) < time.Minute || time.Since(g.began) < time.Hour || g.next != "" || *a.loopStatus.Load() != "goal 8/9" {
+		t.Errorf("it goes on as %+v, %s", g, *a.loopStatus.Load())
+	}
+	a.sessionID, a.pace = func() string { return "one" }, &pace{now: time.Now}
+	a.later = newLaterWake(a, a.pace)
+	a.keep(keptWake, "one", savedWake{Why: "the build", Due: time.Now().Add(time.Hour)})
+	a.later.takeUp(t.Context(), "one")
+	g = goal()
+	if err := g.arrive(false, true); err != nil {
+		t.Fatal(err)
+	}
+	if line, ok := g.Take(); ok {
+		t.Errorf("it does not wait: %+v", line)
+	}
+	a.later.drop()
+	if _, ok := g.Take(); !ok {
+		t.Error("nothing is waited for, and it stands still")
+	}
+}
+
+// Who opens a conversation in their terminal is told what was not over.
+func TestWhoOpensAConversationHearsWhatWasNotOver(t *testing.T) {
+	t.Parallel()
+	a := newMemoryTestApp(t, "")
+	if err := os.MkdirAll(a.Workspace.ProjectStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := func(text string) []llm.Message { return []llm.Message{{Role: llm.RoleUser, Content: text}} }
+	answered := append(user("look"), llm.Message{Role: llm.RoleAssistant, Content: "I see\n\n" + agent.InterruptedNote})
+	const cut = "its last turn was cut off"
+	for name, tc := range map[string]struct {
+		id      string
+		history []llm.Message
+		want    string
+	}{
+		"nothing":                       {"a", nil, ""},
+		"an answer":                     {"a", answered, ""},
+		"a message without an answer":   {"a", user("look"), cut},
+		"a step without an answer":      {"a", append(user("look"), llm.Message{Role: llm.RoleTool, Content: "a.txt"}), cut},
+		"news that began a turn":        {"a", user(ui.ContextBlock("background_task", "bg_1 ended") + "\n\n" + ui.ContextBlock("from_kode", nobodyTyped)), cut},
+		"a command of theirs":           {"a", user("<bash-input>ls</bash-input>\n<bash-stdout>a.txt</bash-stdout>\n<bash-stderr></bash-stderr>"), ""},
+		"a note for the next message":   {"a", user(ui.ContextBlock("memory_note", "pinned")), ""},
+		"a turn that was to go on":      {"broke", answered, cut},
+		"a goal":                        {"goal", user("look"), "its goal was not reached: /goal resume"},
+		"a turn in another terminal":    {"elsewhere", user("look"), ""},
+		"the same, once that has ended": {"b", user("look"), cut},
+	} {
+		switch tc.id {
+		case "broke":
+			a.keep(keptTurn, tc.id, "it broke off")
+		case "goal":
+			a.keep(keptGoal, tc.id, savedGoal{Args: "all is well"})
+		case "elsewhere":
+			other := &app{Workspace: a.Workspace}
+			other.markOpen(tc.id)
+			defer other.markOpen("")
+		}
+		if got := a.leftOpen(tc.id, tc.history); !strings.HasPrefix(got, tc.want) || tc.want == "" && got != "" {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The terminal is closed in the middle of a turn. The conversation is there again, and the next
+// message goes on from the last step.
+func TestATerminalThatIsClosedLeavesItsTurnToBeTakenUp(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	ctx, hangUp := context.WithCancel(t.Context())
+	in, typed := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- runApp(ctx, cliOptions{HomeDir: r.home, CWD: r.repo, Terminal: smallTTY{100, 30}, OutputTerminal: true}, in, &lockedTestBuf{}, io.Discard)
+	}()
+	if _, err := io.WriteString(typed, "look at it\r"); err != nil {
+		t.Fatal(err)
+	}
+	r.waitAsked("look at it")
+	hangUp()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	release()
+	s := r.open(func(o *cliOptions) { o.ResumeSession = "latest" })
+	waitForPlain(t, s.out, "its last turn was cut off: your next message takes it up again")
+	s.send("go on\r")
+	r.waitAsked("go on")
+	if asks := r.model.requests("go on"); strings.Contains(strings.Join(asks[0].users, ""), agent.InterruptedNote) || !strings.Contains(strings.Join(asks[0].users, "\n"), "look at it") {
+		t.Errorf("the model was sent %q", asks[0].users)
+	}
+	waitForOutput(t, s.out, "Did: ")
+	s.send("\x04")
+	s.ends()
+}

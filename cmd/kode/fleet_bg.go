@@ -213,6 +213,8 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	}
 	if r.goal.goal != "" {
 		r.goal.save("")
+	} else {
+		r.app.stopGoal(r.active.currentID()) // one from before that the user has left alone
 	}
 	row, err := s.newRow(ctx, r.app, r.opts)
 	if err != nil {
@@ -229,11 +231,17 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	r.active.mu.Lock()
 	row.SessionID, row.Name = r.active.id, r.active.name
 	r.active.mu.Unlock()
+	clean := r.app.scrubber()
+	row.State = fleet.Idle
+	if hist := r.session.History(); len(hist) > 0 && !r.session.InTurn() {
+		row.State, row.Summary = fleet.Completed, firstLineSummary(clean.CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
+	}
 	if old, ok, err := s.store.OfTranscript(ctx, row.SessionID); err != nil {
 		return "", err
-	} else if ok { // it was in the background before
+	} else if ok { // it was in the background before, and how it stood there is long over
 		if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
-			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode)); err != nil {
+			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode),
+			s.store.Publish(ctx, old.ID, fleet.Report{State: row.State, Summary: row.Summary, Usage: old.Usage})); err != nil {
 			return "", err
 		}
 		err := m.goOn(ctx, s, old, instruction)
@@ -243,7 +251,6 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 		}
 		return old.ID, err
 	}
-	clean := r.app.scrubber()
 	title := instruction
 	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
 		title = turns[0].typed
@@ -263,10 +270,6 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	used := r.app.LLMRouter.Summary()
 	row.Usage = fleet.Usage{Steps: used.Turns, InputTokens: used.InputTokens, CachedInputTokens: used.CachedInputTokens,
 		OutputTokens: used.OutputTokens, CostUSD: used.TotalCostUSD, HasCost: used.HasCostUSD}
-	row.State = fleet.Idle
-	if hist := r.session.History(); len(hist) > 0 && !r.session.InTurn() {
-		row.State, row.Summary = fleet.Completed, firstLineSummary(clean.CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
-	}
 	first := m.message(instruction)
 	if first != nil {
 		row.State, row.Summary = fleet.Queued, "starts"

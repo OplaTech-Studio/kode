@@ -51,11 +51,11 @@ func runInteractiveREPL(
 	r.greet()
 	instance.checkStorage(ctx)
 	defer func() {
-		if opts.Background.userStopped() {
-			instance.later.drop()
-		}
 		instance.leaveConversation(ctx)
 		instance.teamwork().leave()
+		if opts.Background.userStopped() && r.active != nil {
+			instance.stopKept(r.active.currentID())
+		}
 	}()
 	if err := r.openSession(ctx); err != nil || r.mover.moved {
 		return err
@@ -102,6 +102,7 @@ func (r *repl) betweenLines(ctx context.Context) {
 		}
 		if r.openElsewhere != id { // else the other one wakes
 			r.app.later.takeUp(ctx, id)
+			r.goOn.takeUp(id, r.opts.Background != nil)
 		}
 	}
 }
@@ -135,6 +136,7 @@ func (r *repl) run(ctx context.Context) error {
 			return err
 		}
 		if line.resume {
+			r.goOn.mine = r.goal.goal == ""
 			r.turn(ctx, "", sentLine{})
 			continue
 		}
@@ -350,6 +352,9 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	prompt, began := r.app.study.before(r.goOn.before(prompt)), r.now()
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
+	if ctx.Err() != nil {
+		return // kode ends. Whoever opens the conversation again goes on
+	}
 	if err != nil {
 		if unsent(err) {
 			r.editor.SetDraft(line.text, line.images)
@@ -666,6 +671,7 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 		}
 	}
 	hooks.BeforeStep = r.active.whileWorking(ctx, r.app, r.session)
+	hooks.GoesOn = func() bool { return ctx.Err() != nil }
 	return hooks
 }
 

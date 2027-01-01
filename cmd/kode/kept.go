@@ -13,8 +13,10 @@ import (
 // What a conversation goes on with by itself is kept beside its project, a small file for each
 // kind, so that a process that is killed and a computer that restarts do not end it for good.
 const (
-	keptGoal = "goal"
-	keptWake = "wake"
+	keptGoal  = "goal"
+	keptWake  = "wake"
+	keptTurn  = "turn"  // that broke off and goes on later, see goOn
+	keptTeams = "teams" // that are at work beside a session in the background, see movingTeams
 )
 
 // keptFile is "" for a conversation that has no place on the disk.

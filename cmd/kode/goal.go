@@ -207,7 +207,7 @@ func (g *goalLoop) Take() (sentLine, bool) {
 	if g.goal == "" || g.movedOn() {
 		return sentLine{}, false
 	}
-	if tasks, _ := g.app.atWork(); g.next == "" && g.beside && len(tasks) == 0 {
+	if tasks, _ := g.app.atWork(); g.next == "" && g.beside && len(tasks) == 0 && g.app.later.describe() == "" {
 		g.next = "This is from kode, not a message from the user. What you left at work is over. Look at what came of it, and go on with the goal."
 	}
 	if g.next == "" || time.Now().Before(g.due) {
@@ -254,9 +254,9 @@ func (g *goalLoop) turnFailed(err error) {
 	if llm.Refused(err) { // it waits for the user, who may come back to this line alone
 		help = strings.TrimSuffix(" · "+modelErrorHint(err), " · ")
 	}
-	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
+	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.wait(wait)
 	g.say("the goal " + goesOnIn(wait))
 }
@@ -301,6 +301,9 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	why, next := g.look(ctx, outcome)
+	if ctx.Err() != nil {
+		return // kode ends, and the goal does not
+	}
 	if why == "" {
 		why = g.enough()
 	}
@@ -584,9 +587,8 @@ func (g *goalLoop) end(how string) string {
 	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
-	if g.app.goesOn.Swap(nil) != nil {
-		g.app.background.teamsChanged("")
-	}
+	g.app.goesOn.Store(nil)
+	g.app.background.teamsChanged("")
 	g.pin(nil)
 	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, textutil.Plural(turns, "turn", "turns"), totals, later)
 }

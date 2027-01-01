@@ -287,7 +287,7 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 	if err != nil {
 		return "", err
 	}
-	return said, s.store.TurnStopped(ctx, row.ID)
+	return said, s.store.WorkStopped(ctx, row.ID)
 }
 
 // end ends the process of a session: it is asked to first, and gets a signal when
@@ -420,21 +420,10 @@ func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept strin
 	return "", nil
 }
 
-// respawn starts the process of a session anew, which goes on with the turn it
-// was in.
+// respawn starts the process of a session anew, which goes on with what it was at.
 func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
-	inTurn := row.InTurn
 	if row.Alive || row.Starting(time.Now()) {
 		if err := s.yield(ctx, row); err != nil {
-			return err
-		}
-		var err error
-		if row, err = s.store.Find(ctx, row.ID); err != nil {
-			return err
-		}
-	}
-	if inTurn || row.InTurn { // nothing happens when that is over by now
-		if err := s.store.Send(ctx, row.ID, fleet.Message{Resume: true}); err != nil {
 			return err
 		}
 	}

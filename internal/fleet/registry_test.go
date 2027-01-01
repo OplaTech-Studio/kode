@@ -185,6 +185,7 @@ func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
 		"in a turn":             {Report{State: Working, InTurn: true, Summary: "Editing a.go"}, Stopped, "its process ended in the middle of a turn"},
 		"waiting for an answer": {Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: question}, Stopped, "its process ended while it waited for you"},
 		"in the queue":          {Report{State: Queued, InTurn: true}, Stopped, "its process ended before it could begin"},
+		"not able to start":     {Report{State: Failed, InTurn: true, Summary: "the disk is full"}, Failed, "the disk is full"},
 		"done":                  {Report{State: Completed, Summary: "All fine"}, Completed, "All fine"},
 		"at a limit":            {Report{State: NeedsInput, Waiting: WaitLimit, Summary: "limit reached"}, NeedsInput, "limit reached"},
 	} {
@@ -627,7 +628,7 @@ func TestAKilledTurnIsNotedAsStopped(t *testing.T) {
 		if !alive {
 			release()
 		}
-		if err := stores[1].TurnStopped(t.Context(), "a1"); err != nil {
+		if err := stores[1].WorkStopped(t.Context(), "a1"); err != nil {
 			t.Fatal(err)
 		}
 		if row := find(t, stores[1], "a1"); row.InTurn != alive || (row.Summary == "stopped by you") == alive {

@@ -480,6 +480,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.router.Store(r.newRouter())
 	r.offersCommands()
 	r.opts.Background.opened(r)
+	r.opts.Background.arrive(r)
 	if r.tty.IsTerminal() {
 		go instance.countWaiting(ctx)
 		go instance.sweepOften(ctx)

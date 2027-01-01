@@ -23,8 +23,8 @@ type savedGoal struct {
 	How  string        `json:"how,omitempty"`
 	Took time.Duration `json:"took,omitempty"`
 	Past []ui.GoalTurn `json:"past,omitempty"`
-	// The rest is for a session that moves in the middle of it: what the next turn begins with, when
-	// it was to begin, and how far the model and the check are.
+	// The rest is for the next process of a session that was in the middle of it: what the next turn
+	// begins with, when it was to begin, and how far the model and the check are.
 	Next    string `json:"next,omitempty"`
 	Asked   bool   `json:"asked,omitempty"`
 	Same    int    `json:"same,omitempty"`
@@ -63,7 +63,8 @@ func (a *app) hasGoal(sessionID string) bool {
 	return err == nil
 }
 
-// save keeps the goal for /goal resume, with how it ended if it did.
+// save keeps the goal for /goal resume and for the next process of the session, with how it ended if
+// it did.
 func (g *goalLoop) save(how string) {
 	cost := g.app.LLMRouter.Summary().TotalCostUSD
 	now := savedGoal{
@@ -77,9 +78,20 @@ func (g *goalLoop) save(how string) {
 	g.app.keep(keptGoal, g.sessionID, now)
 }
 
-// arrive goes on with the goal of a session that has moved here from another process. begins says that
-// its first message begins a turn or goes on with one, and teams that agents work on the goal beside it.
-func (g *goalLoop) arrive(begins, teams bool) error {
+// inTurn keeps the goal in the middle of a turn, with what that has used so far: whoever takes it up
+// from there goes on with the turn.
+func (g *goalLoop) inTurn() {
+	if g.goal != "" {
+		g.cut = true
+		g.save("")
+		g.cut = false
+	}
+}
+
+// arrive goes on with the goal of a session that another process had before this one, which has let it
+// move or was ended. begins says that a message begins a turn or goes on with one, and waits that agents
+// work on the goal beside it, or that the model has set a time.
+func (g *goalLoop) arrive(begins, waits bool) error {
 	before, err := g.app.loadGoal(g.active.currentID())
 	if err != nil {
 		return err
@@ -94,8 +106,8 @@ func (g *goalLoop) arrive(begins, teams bool) error {
 	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network
 	g.progress.gotOn(before.Last) // the next failure is measured by it
 	if !begins {
-		if g.next, g.beside = before.Next, teams; g.next == "" && !teams {
-			g.next = "This is from kode, not a message from the user. The session has moved, and what ran beside the conversation has ended. Go on with the goal."
+		if g.next, g.beside = before.Next, waits; g.next == "" && !waits {
+			g.next = "This is from kode, not a message from the user. Another process of kode has this session now, and what ran beside the conversation has ended. Go on with the goal."
 		}
 		if g.next != "" { // else the end of the work beside it begins the next turn
 			g.wake()

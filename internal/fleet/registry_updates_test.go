@@ -82,22 +82,20 @@ func TestStoreUpdatesLaunchAndRejectsMissingSessions(t *testing.T) {
 	}
 }
 
-// Stopping a turn from outside notes it on a session without a live process,
-// and leaves alone one whose own process is up.
-func TestTurnStoppedMarksOnlyAPausedSessionWithoutAProcess(t *testing.T) {
+// Stopping a session from outside notes it on one without a live process, in a turn or
+// waiting, and leaves alone one whose own process is up.
+func TestWorkStoppedMarksOnlyAPausedSessionWithoutAProcess(t *testing.T) {
 	t.Parallel()
 	s := openStores(t, 1)[0]
 	ctx := t.Context()
 	addSession(t, s, "a1", "one", "do it")
-	if err := s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "working"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.TurnStopped(ctx, "a1"); err != nil {
-		t.Fatal(err)
-	}
-	got := find(t, s, "a1")
-	if got.InTurn || got.State != Stopped || got.Summary != "stopped by you" {
-		t.Errorf("after TurnStopped = %+v", got)
+	for _, last := range []Report{{State: Working, InTurn: true, Summary: "working"}, {State: Working, Summary: "looks again at 15:04: the build"}} {
+		if err := errors.Join(s.Publish(ctx, "a1", last), s.WorkStopped(ctx, "a1")); err != nil {
+			t.Fatal(err)
+		}
+		if got := find(t, s, "a1"); got.InTurn || got.State != Stopped || got.Summary != "stopped by you" {
+			t.Errorf("after WorkStopped = %+v", got)
+		}
 	}
 
 	release := hold(t, s, "a1")
@@ -105,11 +103,11 @@ func TestTurnStoppedMarksOnlyAPausedSessionWithoutAProcess(t *testing.T) {
 	if err := s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "working"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.TurnStopped(ctx, "a1"); err != nil {
+	if err := s.WorkStopped(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
 	if got := find(t, s, "a1"); !got.InTurn {
-		t.Errorf("TurnStopped touched a session with a live process: %+v", got)
+		t.Errorf("WorkStopped touched a session with a live process: %+v", got)
 	}
 }
 

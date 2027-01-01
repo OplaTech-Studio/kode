@@ -31,6 +31,7 @@ type arrival struct {
 	// Begins says that a message waits there with which a turn begins or goes on.
 	Begins bool `json:"begins,omitempty"`
 	movingTeams
+	ended bool // it did not move: the process before was ended, see leftBehind
 }
 
 // movingTeams are the agents that worked beside the conversation and go on with it in its new process.
@@ -142,23 +143,20 @@ type remoteControl struct {
 // arrive takes over what the session has brought along, and opens the panel of remote control
 // for a user who has just turned it on.
 func (b *bgSession) arrive(r *repl) {
-	b.remote = &remoteControl{b: b, app: r.app, door: web.NewDoor(r.app.Workspace.HomeDir)}
-	if r.opts.Remote {
-		b.remote.start()
+	if b == nil {
+		return
 	}
 	arrives := r.opts.Arrives
-	if arrives == nil {
+	if arrives != nil {
+		b.goOnWith(r, *arrives)
+	}
+	b.mu.Lock()
+	r.app.kept(keptTeams, r.active.currentID(), &b.teams) // or a team that is paused at once would stand there as one at work
+	b.mu.Unlock()
+	if arrives == nil || arrives.ended { // nobody has just come along
 		return
 	}
 	b.changeLaunch(func(l *launchSettings) { l.Arrives = nil })
-	if err := r.app.takeTeams(b.ctx, arrives.movingTeams); err != nil {
-		r.renderer.Warn("its team does not go on by itself: " + err.Error())
-	}
-	if arrives.Goal {
-		if err := r.goal.arrive(arrives.Begins, arrives.Swarm || arrives.Teamwork != ""); err != nil {
-			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
-		}
-	}
 	if arrives.Draft.Text != "" {
 		r.editor.SetDraft(arrives.Draft.Text, arrives.Draft.Images)
 	}

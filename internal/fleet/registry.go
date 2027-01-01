@@ -164,6 +164,9 @@ func (s Session) honest(now time.Time) Session {
 	if s.Alive || !s.InTurn && s.State != Queued && s.State != Working || s.Starting(now) {
 		return s
 	}
+	if s.State == Failed { // and the summary says why
+		return s
+	}
 	doing := map[State]string{Queued: "before it could begin", NeedsInput: "while it waited for you"}[s.State]
 	if s.State == Working && !s.InTurn {
 		doing = "and what still worked beside the conversation with it"
@@ -502,9 +505,9 @@ func (s *Store) Launched(ctx context.Context, id string) error {
 	return s.set(ctx, id, `started = ?`, toMillis(s.now()))
 }
 
-// TurnStopped notes that the user stopped the turn of a session whose process could
-// not say so itself. It does nothing once another process is up.
-func (s *Store) TurnStopped(ctx context.Context, id string) error {
+// WorkStopped notes that the user stopped a session whose process could not say so itself, in
+// a turn or while it waited to go on. It does nothing once another process is up.
+func (s *Store) WorkStopped(ctx context.Context, id string) error {
 	if s.held(id) {
 		return nil
 	}
@@ -513,7 +516,7 @@ func (s *Store) TurnStopped(ctx context.Context, id string) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE sessions SET in_turn = 0, state = ?, waiting = '', question = '', question_id = '',
-		summary = 'stopped by you' WHERE id = ? AND in_turn = 1;`, Stopped, id)
+		summary = 'stopped by you' WHERE id = ? AND (in_turn = 1 OR state IN (?, ?));`, Stopped, id, Working, Queued)
 	return err
 }
 

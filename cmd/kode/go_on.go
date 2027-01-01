@@ -32,6 +32,7 @@ type goOn struct {
 
 	mine   bool   // the turn under way is one that goes on by itself when it breaks off
 	next   string // what the model is told
+	held   bool   // with the next message of the user, as another process has left it
 	from   string // the conversation of next
 	due    time.Time
 	failed int // turns in a row that broke off
@@ -42,7 +43,7 @@ func (g *goOn) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goOn) Take() (sentLine, bool) {
-	if g.next == "" || time.Now().Before(g.due) {
+	if g.next == "" || g.held || time.Now().Before(g.due) {
 		return sentLine{}, false
 	}
 	text := g.take()
@@ -67,12 +68,42 @@ func (g *goOn) before(prompt string) string {
 // is open by now.
 func (g *goOn) take() string {
 	text, here := g.next, g.from == g.session()
-	g.next = ""
+	g.next, g.held = "", false
 	g.app.goesOn.Store(nil)
 	if !here {
-		return ""
+		return "" // it stays for who opens that one again
 	}
+	g.app.forgetKept(keptTurn, g.from)
 	return text
+}
+
+// begin has a turn about text begin in the conversation id after wait, and keeps that until it does.
+func (g *goOn) begin(id, text string, wait time.Duration) {
+	g.next, g.from, g.held, g.due = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. "+text), id, false, time.Now().Add(wait)
+	g.app.keep(keptTurn, id, g.next)
+	g.app.waitsUntil(g.due)
+	time.AfterFunc(wait, g.wake)
+}
+
+func (g *goOn) wake() {
+	select {
+	case g.ready <- struct{}{}:
+	default:
+	}
+}
+
+// takeUp goes on with a turn of the conversation id that was to go on when its process ended:
+// at once when it is alone, and else with the next message of the user.
+func (g *goOn) takeUp(id string, alone bool) {
+	var text string
+	if g.next != "" && g.from == id || !g.app.kept(keptTurn, id, &text) || text == "" {
+		return
+	}
+	g.next, g.from, g.held, g.due = text, id, !alone, time.Now()
+	if alone {
+		g.app.waitsUntil(g.due)
+		g.wake()
+	}
 }
 
 // drop forgets a turn that was to go on, and reports whether there was one.
@@ -99,16 +130,8 @@ func (g *goOn) turnFailed(err error) {
 	}
 	wait := llm.NextTry(g.retries, g.failed, err)
 	g.failed++
-	g.next = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
-		". See how much of it is done, and go on with what it was about, after what else is asked here.")
-	g.from, g.due = g.session(), time.Now().Add(wait)
-	g.app.waitsUntil(g.due)
-	time.AfterFunc(wait, func() {
-		select {
-		case g.ready <- struct{}{}:
-		default:
-		}
-	})
+	g.begin(g.session(), "A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
+		". See how much of it is done, and go on with what it was about, after what else is asked here.", wait)
 	g.say("it " + goesOnIn(wait))
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
 const (
@@ -90,7 +91,8 @@ type bgSession struct {
 
 	talk      *liveTalk // what others see that watch, nil before the session is open
 	team      teamShown
-	firstLeft time.Time // see leaveKey; one call at a time
+	teams     movingTeams // as keepTeams has written them down
+	firstLeft time.Time   // see leaveKey; one call at a time
 	turnBegan time.Time
 }
 
@@ -216,6 +218,9 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 	if err := b.store.Recover(ctx, b.id, revision); err != nil {
 		return opts, err
 	}
+	if opts.Arrives == nil {
+		opts.Arrives = a.leftBehind(row)
+	}
 	opts.Background, opts.WakeSources, opts.InterruptCh = b, []wakeSource{b}, b.term.Interrupts()
 	opts.Interrupt = b.term.Interrupt
 	opts.Terminal, opts.OutputTerminal = bgTerminal{b.term, ui.NewMargin(b.term.Size)}, true
@@ -250,6 +255,8 @@ func (b *bgSession) over(ctx context.Context, err error) {
 		// The user did not ask for that: the next process can go on with it.
 		r.State, r.Summary, inTurn = fleet.Stopped, "its process was ended in the middle of a turn", true
 	case err != nil && why == nil:
+		// What it was at is not over with that, and the next process may get further.
+		inTurn = r.InTurn || r.State == fleet.Working
 		r.State, r.Summary = fleet.Failed, b.line(err.Error())
 	default:
 		return
@@ -285,7 +292,6 @@ func (b *bgSession) opened(r *repl) {
 	defer b.telling.Unlock()
 	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel}
 	b.talk.saved(r.session.History())
-	defer b.arrive(r)
 	b.mu.Lock()
 	b.open = true
 	limits, last := b.limits, b.now
@@ -298,21 +304,12 @@ func (b *bgSession) opened(r *repl) {
 	if err := b.apply(limits); err != nil {
 		r.renderer.Warn(err.Error())
 	}
-	waiting, err := b.store.Waiting(b.ctx, b.id)
-	hist := r.session.History()
-	switch {
-	case !last.InTurn && last.State != fleet.Working:
-		b.mu.Lock()
-		b.ended = last
-		b.mu.Unlock()
-	case len(hist) > 0 && !r.session.InTurn():
-		// The turn was saved to its end. Its process died before it said so, or
-		// with work beside the conversation.
-		b.rest(b.completed(hist[len(hist)-1].Content, last.Usage))
-	case err == nil && waiting == 0:
-		last.State, last.Waiting, last.InTurn = fleet.Stopped, "", false
-		last.Summary = "its turn was cut short; a message goes on from there"
-		b.rest(last)
+	b.mu.Lock()
+	b.ended = last // see goOnWith for one that was at work
+	b.mu.Unlock()
+	b.remote = &remoteControl{b: b, app: r.app, door: web.NewDoor(r.app.Workspace.HomeDir)}
+	if r.opts.Remote {
+		b.remote.start()
 	}
 }
 
@@ -689,6 +686,7 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 		if b.repl.active.saveBestEffort(ctx, b.repl.app, b.repl.session) {
 			b.settle()
 		}
+		b.repl.goal.inTurn()
 		b.takeSlot(ctx)
 		if b.isYielding() {
 			b.end(errYields)
@@ -837,6 +835,10 @@ func (b *bgSession) follow(ctx context.Context) {
 		inTurn, cut, slot := b.now.InTurn, b.cutTurn, b.slot
 		b.mu.Unlock()
 		b.showTeam(ctx)
+		if ctx.Err() != nil {
+			return // and lets go of the teams
+		}
+		b.keepTeams()
 		tasks, commands := b.repl.app.atWork()
 		beside := len(tasks)+len(commands) > 0
 		switch {
@@ -861,6 +863,7 @@ func (b *bgSession) turnOver(ctx context.Context) {
 	if b == nil || ctx.Err() != nil { // over() says why
 		return
 	}
+	b.keepTeams()
 	b.tellEnd()
 	b.tellPlace(ctx)
 }
@@ -891,7 +894,11 @@ func (b *bgSession) tellEnd() {
 // beside is r, unless sub-agents or commands go on beside the conversation, or it goes on
 // by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
-	if at := b.repl.app.goesOn.Load(); at != nil && slices.Contains([]fleet.State{fleet.Completed, fleet.Idle, fleet.Failed}, r.State) {
+	at := b.repl.app.goesOn.Load()
+	if at == nil && b.repl.app.goalAtWork() { // between two turns, or while it is checked
+		at = b.repl.app.loopStatus.Load()
+	}
+	if at != nil && slices.Contains([]fleet.State{fleet.Completed, fleet.Idle, fleet.Failed}, r.State) {
 		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
 		return r
 	}
@@ -928,6 +935,7 @@ func (b *bgSession) teamsChanged(summary string) {
 	if !waits { // or else the end of the turn publishes it
 		return
 	}
+	b.keepTeams() // a team that the user has just paused must not go on with the next process
 	r.Usage = b.usage()
 	if r = b.beside(r); r != now {
 		b.publish(r)
@@ -1254,18 +1262,18 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 }
 
 // staysHere lists what runs in this process and could not go on in another one. When the session is
-// moving its goal and its teams go along, see arrival, and what the model waits for does, see keep.
+// moving its goal and its teams go along, see arrival, and what kode waits for does, see keep.
 func (a *app) staysHere(moving bool) []string {
 	tasks, commands := a.besideTurn()
 	out := append(commands, tasks...)
-	loop, wake := a.loopStatus.Load(), a.looksAgain.Load()
-	if moving {
-		wake = nil
+	var waits []*string
+	if !moving {
+		waits = []*string{a.goesOn.Load(), a.looksAgain.Load()}
 	}
-	if goal := a.goalState.Load(); moving && goal != nil && goal.Ended.IsZero() {
-		loop = nil
+	if !moving || !a.goalAtWork() {
+		waits = append(waits, a.loopStatus.Load())
 	}
-	for _, status := range []*string{loop, a.goesOn.Load(), wake} {
+	for _, status := range waits {
 		if status != nil {
 			out = append(out, *status)
 		}
