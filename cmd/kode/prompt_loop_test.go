@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
@@ -487,12 +488,8 @@ func TestParseLoop(t *testing.T) {
 // there, its turn was cut off as it began; the next process reads it.
 func TestASessionThatRestsTakesNothingMore(t *testing.T) {
 	t.Parallel()
-	store := fleet.Open(t.TempDir())
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Launch: json.RawMessage(`{}`)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	b := &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
+	b := restingSession(t)
+	store := b.store
 	l := &promptLoop{app: &app{background: b}, sources: []wakeSource{b}}
 	if !b.hasRested(t.Context(), 0) {
 		t.Fatal("it does not rest")
@@ -505,5 +502,44 @@ func TestASessionThatRestsTakesNothingMore(t *testing.T) {
 	}
 	if waiting, err := store.Pending(t.Context(), "aa11"); err != nil || len(waiting) != 1 {
 		t.Errorf("for the next process there wait %q, %v", waiting, err)
+	}
+}
+
+// restingSession is a session in the background that waits at its prompt, with an inbox.
+func restingSession(t *testing.T) *bgSession {
+	t.Helper()
+	store := fleet.Open(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Launch: json.RawMessage(`{}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
+}
+
+// A message whose turn could not be saved comes back after a crash, whatever was dealt with after it.
+func TestOnlyWhatIsDealtWithIsSettled(t *testing.T) {
+	t.Parallel()
+	b := restingSession(t)
+	session, err := agent.NewSession(agent.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.repl.session = session
+	for _, m := range []fleet.Message{{Text: "not saved yet"}, {Resume: true}} {
+		if err := b.store.Send(t.Context(), b.id, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if line, ok := b.Take(); !ok || line.text != "not saved yet" {
+		t.Fatalf("it takes %+v, %v", line, ok)
+	}
+	if line, ok := b.Take(); ok {
+		t.Fatalf("there is no turn to go on with, and it takes %+v", line)
+	}
+	if err := b.store.Recover(t.Context(), b.id, b.savedRevision()); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, err := b.store.Pending(t.Context(), b.id); err != nil || len(waiting) != 1 || waiting[0] != "not saved yet" {
+		t.Errorf("after a crash there wait %q, %v", waiting, err)
 	}
 }

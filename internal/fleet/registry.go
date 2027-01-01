@@ -191,6 +191,8 @@ type Message struct {
 	Images []llm.Image
 	// QuestionID names the question that Text answers.
 	QuestionID string
+
+	row int64 // of the inbox, when it was taken from there
 }
 
 // Store is the registry. Nothing is opened before it is used.

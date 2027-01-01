@@ -68,9 +68,9 @@ func (s *Store) Take(ctx context.Context, id, questionID string, revision int64)
 	var images string
 	err = db.QueryRowContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id =
 		(SELECT id FROM inbox WHERE session = ? AND taken = 0 AND (? = '' OR question_id = ?) ORDER BY id LIMIT 1)
-		RETURNING resume, text, images, question_id;`,
+		RETURNING id, resume, text, images, question_id;`,
 		toMillis(s.now()), revision, id, questionID, questionID,
-	).Scan(&m.Resume, &m.Text, &images, &m.QuestionID)
+	).Scan(&m.row, &m.Resume, &m.Text, &images, &m.QuestionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, false, nil
 	}
@@ -202,6 +202,12 @@ func (s *Store) DropAnswer(ctx context.Context, id, questionID string) error {
 // have.
 func (s *Store) SettleAnswer(ctx context.Context, id, questionID string) error {
 	return s.settle(ctx, id, `taken > 0 AND question_id = ?`, questionID)
+}
+
+// SettleTaken marks m, which Take has given, as dealt with. It is for one that no transcript will
+// have; what was taken before it may still wait to be saved.
+func (s *Store) SettleTaken(ctx context.Context, id string, m Message) error {
+	return s.settle(ctx, id, `taken > 0 AND id = ?`, m.row)
 }
 
 // TakeBack removes a message that was sent last, unless a process has taken it: then it counts,

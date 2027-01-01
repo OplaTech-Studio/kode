@@ -507,7 +507,8 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 		case b.repl.session.InTurn():
 			return sentLine{resume: true}, true
 		}
-		b.settle() // there is no turn to go on with, or the approval is not asked for any more
+		// There is no turn to go on with, or the approval is not asked for any more.
+		b.write("settle a message", func(ctx context.Context, id string) error { return b.store.SettleTaken(ctx, id, m) })
 	}
 }
 
