@@ -102,10 +102,12 @@ type Screen struct {
 	left       int      // the blank columns before each row
 	prev       []string // the rows the last frame drew
 	// dialog says that a dialog stands in the live region. frame is what it has drawn there, in
-	// frameRows rows, nil when the cursor was moved within it, and behind what is to be printed above it.
+	// frameRows rows of a window of frameCols, nil when the cursor was moved within it, and behind what is
+	// to be printed above it.
 	dialog    bool
 	frame     []byte
 	frameRows int
+	frameCols int
 	behind    []byte
 	pill      pillRect
 	timer     *time.Timer

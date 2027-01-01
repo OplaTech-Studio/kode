@@ -724,11 +724,14 @@ func (a *Activity) TaskList() string {
 	return strings.TrimSpace(FormatTodoList(items, NewStyles(true), 1<<10)) // the longest item has 200 characters
 }
 
+// byNobody is what a dialog has for its asker that the user has opened: all work goes on behind it.
+const byNobody = ""
+
 // hold makes room for a dialog: it clears the status zone, and the returned func redraws it. What is
 // printed meanwhile goes above the dialog, so the work goes on behind a list that stands open. Where
-// no Screen can do that it waits. Time spent holding (an approval prompt) is not counted as tool time.
-// A nil Activity holds nothing.
-func (a *Activity) hold() func() {
+// no Screen can do that it waits. asker is the agent that waits for the answer, whose tools do not work
+// for so long, or byNobody. A nil Activity holds nothing.
+func (a *Activity) hold(asker string) func() {
 	if a == nil {
 		return func() { /* a nil Activity holds nothing */ }
 	}
@@ -750,8 +753,10 @@ func (a *Activity) hold() func() {
 		defer a.mu.Unlock()
 		waited := a.now().Sub(heldAt)
 		for k, rc := range a.running {
-			rc.started = rc.started.Add(waited)
-			a.running[k] = rc
+			if (!beside || k.agent == asker) && !rc.started.After(heldAt) {
+				rc.started = rc.started.Add(waited)
+				a.running[k] = rc
+			}
 		}
 		a.drawLocked()
 	}

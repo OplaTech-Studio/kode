@@ -75,7 +75,7 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 
 	p.lockQueue()
 	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
+	defer p.activity.hold("main")()
 
 	ask := p.editor.runAskSession
 	if p.editor.onWait != nil {

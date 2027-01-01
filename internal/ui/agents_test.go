@@ -158,7 +158,7 @@ func TestMessageToAnEndedSubagentStaysInTheBox(t *testing.T) {
 func TestABackgroundSubagentDoesNotWaitForADialog(t *testing.T) {
 	t.Parallel()
 	a := NewActivity(NewRenderer(io.Discard, NewStyles(true)), false, nil)
-	release := a.hold()
+	release := a.hold("main")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

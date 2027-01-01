@@ -1212,7 +1212,7 @@ func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review 
 	}
 	p.lockQueue()
 	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
+	defer p.activity.hold("main")()
 	modes, _ := p.planModes()
 	w := Wait{Title: "Review the plan"}
 	if p.editor.onWait != nil {

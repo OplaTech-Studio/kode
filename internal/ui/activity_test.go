@@ -164,7 +164,7 @@ func TestActivityHoldClearsSpinnerUntilReleased(t *testing.T) {
 		t.Fatalf("running line %q is wider than 19 columns and would wrap", got)
 	}
 
-	release := a.hold()
+	release := a.hold("main")
 	if got := screenText(out.String()); got != "" {
 		t.Fatalf("spinner still on screen while a prompt holds the output: %q", got)
 	}
@@ -177,7 +177,7 @@ func TestActivityHoldClearsSpinnerUntilReleased(t *testing.T) {
 		t.Fatalf("Finish left the spinner line: %q", got)
 	}
 	var nilActivity *Activity
-	nilActivity.hold()()
+	nilActivity.hold(byNobody)()
 }
 
 func TestToolStatusStaysOnOneLine(t *testing.T) {
@@ -279,7 +279,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	advance(4 * time.Second)
 	bash := ToolCall{Agent: "main", Label: "bash: go test ./...", Step: 1, Index: 0, Count: 1}
 	a.Start(bash)
-	release := a.hold() // an approval prompt is open for 10s
+	release := a.hold("main") // an approval prompt is open for 10s
 	advance(10 * time.Second)
 	release()
 	advance(2 * time.Second)
@@ -351,7 +351,7 @@ func TestActivityDetailReplacesRunningLabelUntilDone(t *testing.T) {
 	now = now.Add(4 * time.Second)
 	nowMu.Unlock()
 	a.Detail("semantic_search: indexing 312/1600 files")
-	a.hold()() // redraw now instead of waiting for the next spinner frame
+	a.hold("main")() // redraw now instead of waiting for the next spinner frame
 	if got := screenText(out.String()); !strings.Contains(got, "semantic_search: indexing 312/1600 files (4s)") {
 		t.Fatalf("status zone = %q, want the indexing detail with the timer", got)
 	}

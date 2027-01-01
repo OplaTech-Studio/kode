@@ -60,7 +60,7 @@ func (a *askingAgents) any() bool {
 }
 
 func (p *Prompter) showPanel(ctx context.Context, keys string, lines func(cols, rows int) []string) (key rune, err error) {
-	ctx, closeList := p.openList(ctx, true)
+	ctx, closeList := p.openList(ctx, false)
 	defer closeList(&err)
 	e := p.editor
 	e.lockInput()

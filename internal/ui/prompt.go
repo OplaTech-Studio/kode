@@ -355,7 +355,7 @@ func CanAsk(ctx context.Context, who interface{ CanAnswer() bool }) bool {
 func (p *Prompter) begin(agentName string) (release func()) {
 	p.asking.add(agentName, 1)
 	p.lockQueue()
-	hold := p.activity.hold()
+	hold := p.activity.hold(cmp.Or(agentName, "main"))
 	who := "kode"
 	if agentName != "" {
 		who = "The agent " + agentName
@@ -1226,7 +1226,7 @@ func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secr
 	// then would land in the message box.
 	p.lockQueue()
 	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
+	defer p.activity.hold(byNobody)()
 	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label+escAside)+": ")
 	if err != nil || cancelled {
 		return config.Secret{}, false, err

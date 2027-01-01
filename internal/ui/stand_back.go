@@ -52,7 +52,7 @@ func (p *Prompter) lockQueue() {
 // to read than to choose.
 func (p *Prompter) openList(ctx context.Context, reads bool) (list context.Context, closeList func(err *error)) {
 	p.lockQueue()
-	hold := p.activity.hold()
+	hold := p.activity.hold(byNobody)
 	list, over := p.standsBack(ctx, reads, false)
 	return list, func(err *error) {
 		over(err)

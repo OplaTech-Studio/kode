@@ -27,7 +27,9 @@ func (s *Screen) print(p []byte) (int, error) {
 		return len(p), nil
 	}
 	s.behind = append(s.behind, p...)
-	if s.frame != nil {
+	// One that the terminal has wrapped anew, or that is higher than the window, cannot be taken away
+	// line by line. What is printed waits for the next one that the dialog draws.
+	if cols, height := s.size(); s.frame != nil && cols == s.frameCols && s.frameRows < height {
 		frame, rows := s.frame, s.frameRows
 		var top bytes.Buffer
 		(&inlineFrame{rows: rows}).top(&top)
@@ -64,6 +66,7 @@ func (s *Screen) dialogLocked(top, body []byte, rows int) {
 		s.scheduleLocked()
 	}
 	s.frame, s.frameRows = slices.Clone(body), rows
+	s.frameCols, _ = s.size()
 }
 
 // putLocked writes p where the cursor is.
