@@ -153,7 +153,9 @@ Start work, close the terminal, come back later. `kode agents` lists the session
 
 <p align="center"><sub><code>space</code> shows what a session asks, and takes your answer without opening it.</sub></p>
 
-In a git repository each of them starts in a worktree of its own, so they never overwrite each other's files or yours. Each is a process of its own too: one that crashes takes no other with it, and opening it starts it again from its transcript.
+In a git repository, a session that you start there, with `kode --bg`, in the list or on your phone, gets a worktree of its own, so it never overwrites your files. When its turn is over, `/worktrees` in the repository shows what it changed and applies it to your checkout; the session stays, and what it changes later is applied the same way. A session that you send there with `/bg` stays in the folder it is in, and two of those share its files, as two terminals would.
+
+For two conversations side by side, type `/bg` and run `kode` again, or start the second one with `kode --bg "fix the login test"`; `kode agents` lists them all. Each is a process of its own: one that crashes takes no other with it, and opening it starts it again from its transcript.
 
 ### kode web: the same sessions on your phone
 
