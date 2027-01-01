@@ -63,7 +63,7 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	hears(send, "go on", 1, "")
 	save("y = 2", "y = 20")
 	hears(send, "what now", 1, "lab.ipynb: changed cell 2 (id bb)")
-	waitForPlain(t, out, "told the model that lab.ipynb has changed")
+	waitForPlain(t, out, "told the model: lab.ipynb, changed cell 2")
 	save("y = 20", "y = 21")
 	hears(send, "and again", 1, "lab.ipynb: changed cell 2 (id bb)")
 	hears(send, "and now", 1, "")
@@ -95,10 +95,10 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 func TestTheUserReadsWhichFilesTheModelWasToldOf(t *testing.T) {
 	t.Parallel()
 	for want, files := range map[string][]string{
-		"told the model that a has changed":                      {"a"},
-		"told the model that a and b have changed":               {"a", "b"},
-		"told the model that a, b and c have changed":            {"a", "b", "c"},
-		"told the model that a, b and 2 more files have changed": {"a", "b", "c", "d"},
+		"told the model: lab.ipynb, changed cell 2":          {"lab.ipynb, changed cell 2"},
+		"told the model: a, deleted; b, changed line 1":      {"a, deleted", "b, changed line 1"},
+		"told the model: a, deleted; b; c; and 2 more files": {"a, deleted", "b", "c", "d", "e"},
+		"told the model: a, deleted; b; c; and 1 more file":  {"a, deleted", "b", "c", "d"},
 	} {
 		if got := toldOfFiles(files); got != want {
 			t.Errorf("%q: %q, want %q", files, got, want)

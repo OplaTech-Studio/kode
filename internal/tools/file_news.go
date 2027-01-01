@@ -669,8 +669,8 @@ func (s *sharedFSState) changedByCommand(ctx context.Context, key string, k *kno
 
 // FileNews is the block that tells the main agent, with the message said of the user, which
 // files somebody else has changed since the agent read them or the user named them, or "".
-// It says where and not what: the agent reads that when it needs it. files are their names,
-// for the user. The files that said names are known from now on.
+// It says where and not what: the agent reads that when it needs it. files are the same for
+// the user. The files that said names are known from now on.
 func (r *Registry) FileNews(ctx context.Context, said string) (block string, files []string) {
 	if r == nil || r.fsState == nil {
 		return "", nil
@@ -713,7 +713,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 	})
 	lines := []string{fileNewsHead}
 	for i, n := range news {
-		files = append(files, n.name)
+		files = append(files, n.name+", "+cellID.Get().ReplaceAllString(strings.TrimSuffix(n.text, lastNews), ""))
 		if i < maxFilesTold {
 			lines = append(lines, n.name+": "+n.text)
 		}
@@ -723,6 +723,9 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 	}
 	return ui.ContextBlock("files_changed", strings.Join(lines, "\n")), files
 }
+
+// cellID is the id of a cell in the news, which no notebook program shows to a person.
+var cellID = textutil.Lazily(` \(id [\w-]+\)`)
 
 // know keeps what the workspace file name is like, if the agent may read it.
 func (s *sharedFSState) know(ctx context.Context, name string) {

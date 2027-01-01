@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -444,16 +443,15 @@ func (a *app) fileNews(ctx context.Context, said string) string {
 	return news
 }
 
+// maxFilesShown is how many changed files that line names.
+const maxFilesShown = 3
+
 func toldOfFiles(files []string) string {
-	have := " has changed"
-	if n := len(files); n > 1 {
-		if n > 3 {
-			files = []string{files[0], files[1], strconv.Itoa(n-2) + " more files"}
-		}
-		last := len(files) - 1
-		files, have = []string{strings.Join(files[:last], ", ") + " and " + files[last]}, " have changed"
+	more := ""
+	if n := len(files) - maxFilesShown; n > 0 {
+		files, more = files[:maxFilesShown], fmt.Sprintf("; and %d more %s", n, textutil.Plural(n, "file", "files"))
 	}
-	return "told the model that " + files[0] + have
+	return "told the model: " + strings.Join(files, "; ") + more
 }
 
 // quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.

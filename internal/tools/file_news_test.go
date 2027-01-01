@@ -115,6 +115,9 @@ func (r *newsRig) news(said string) string {
 	if (block == "") != (len(files) == 0) {
 		r.t.Errorf("the user reads of %q, and the model gets %q", files, block)
 	}
+	if shown := strings.Join(files, "; "); strings.Contains(shown, "(id ") || strings.Contains(shown, "you look") {
+		r.t.Errorf("the user reads what is meant for the model: %q", shown)
+	}
 	if block == "" {
 		return ""
 	}
