@@ -93,6 +93,8 @@ type seat struct {
 	wake chan struct{}
 	stop context.CancelCauseFunc // ends it
 	gone chan struct{}           // closed once its place is free
+	// failed is how many of its turns in a row broke off. Only its goroutine uses it.
+	failed int
 	// The rest is under the lock of the crew.
 	said     []string // by kode, not read yet
 	seen     int64    // the last message that its conversation has
@@ -749,9 +751,14 @@ const cutMark = "\n[cut]"
 // left open is given to it once more, and is blocked after that.
 func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOutcome, runErr error) error {
 	answer := strings.TrimSpace(out.FinalMessage.Content)
-	if runErr != nil {
+	switch {
+	case errors.Is(runErr, llm.ErrSpendCap):
 		answer = "its turn failed: " + runErr.Error()
+	case runErr != nil:
+		c.brokeOff(ctx, s, runErr)
+		return nil
 	}
+	s.failed = 0
 	tasks, err := c.store.Tasks(ctx, c.run.ID)
 	if err != nil {
 		return err
@@ -770,6 +777,49 @@ func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOu
 	c.toLead(ctx, s.name, MsgIdle, head+":\n"+textutil.Cut(answer, maxAnswerBytes, cutMark))
 	c.wakeAll() // what it finished may have opened other tasks
 	return nil
+}
+
+// failuresTold is after how many of them in a row, which is about an hour, the lead hears of
+// a member whose provider is away.
+const failuresTold = 5
+
+// brokeOff has a member whose turn ended with err wait and go on with what it was at, until
+// that works: a provider that is away is away for the lead too, so that nobody would take it
+// up again in the night. A message to it ends the wait.
+func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
+	wait := llm.NextTry(llm.LaterTries, s.failed, err)
+	s.failed++
+	why := ui.ClipOneLine(err.Error(), 300)
+	until := "it tries again by itself at " + c.store.now().Add(wait).Format("15:04")
+	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, until+": "+why))
+	c.host.Changed()
+	help := " · /swarm stop ends the team"
+	if llm.Refused(err) {
+		help = " · /provider changes a key" + help
+	}
+	c.host.Say(s.name + ": " + why + " · " + until + help)
+	if llm.Refused(err) && s.failed == 1 || s.failed == failuresTold {
+		c.toLead(ctx, s.name, MsgTask, fmt.Sprintf("The turns of %s fail: %s. It keeps its task, and tries again once an hour or more often until that works. "+
+			"When its model is refused for good, end it and give its work to a member with another model; otherwise there is nothing to do for you.", s.name, why))
+		c.wakeLead()
+	}
+	c.mu.Lock()
+	s.said = append(s.said, "This is from kode: your turn before this broke off: "+why+". See how much of it is done, and go on with what is still yours.")
+	c.mu.Unlock()
+	over := time.NewTimer(wait)
+	defer over.Stop()
+	for written := false; !written; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-over.C:
+			return
+		case <-s.wake: // also for what others have done
+			mail, err := c.store.Unread(ctx, c.run.ID, s.name)
+			c.keep(err)
+			written = slices.ContainsFunc(mail, func(m Message) bool { return m.ID > c.seen(s) })
+		}
+	}
 }
 
 // remind tells the member of a task it left open, and reports false when it was

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -542,22 +541,34 @@ func TestTheLeadIsToldBeforeTheLimit(t *testing.T) {
 	}
 }
 
+// Nor does it give up: once its provider answers, it goes on with the task that it had.
 func TestAFailedMemberDoesNotTakeTheOthersDown(t *testing.T) {
 	t.Parallel()
+	var back atomic.Bool
 	r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
-		if name == "bad" {
-			return llm.Message{}, errors.New("the provider is down")
+		if name == "bad" && !back.Load() {
+			return llm.Message{}, fmt.Errorf("the provider of bad: %w", llm.ErrNoAPIKey)
 		}
 		return dutiful(name, conversation)
 	})
-	addTask(t, r.store, team.NewTask{Title: "one", Owner: ""})
+	addTask(t, r.store, team.NewTask{Title: "one"})
 	r.spawn("bad")
-	if mail := r.waitLead(); !strings.Contains(mail, "the provider is down") {
+	if mail := r.waitLead(); !strings.Contains(mail, "the provider of bad: API key is missing. It keeps its task") {
 		t.Errorf("the lead gets\n%s", mail)
 	}
-	must(t, r.store.UpdateTask(t.Context(), runID, 1, team.Lead, team.TaskChange{Free: true}))
+	r.waitFor("word when it goes on", func() bool {
+		members, err := r.store.Members(t.Context(), runID)
+		must(t, err)
+		return strings.HasPrefix(members[0].Detail, "it tries again by itself at ") && r.crew.Working() == 1 && strings.Contains(r.notices(), "bad: the provider of bad")
+	})
+	addTask(t, r.store, team.NewTask{Title: "two"})
 	r.spawn("good")
-	r.waitFor("end of the task", func() bool { return strings.HasPrefix(states(t, r.store), "1:completed/") })
+	r.waitFor("end of the other task", func() bool { return states(t, r.store) == "1:in_progress/bad 2:completed/good" })
+	back.Store(true)
+	if !r.crew.Tell("bad", "the key is there now") { // which ends its wait
+		t.Fatal("bad is gone")
+	}
+	r.waitFor("end of its task", func() bool { return states(t, r.store) == "1:completed/bad 2:completed/good" })
 }
 
 func TestATeamWaitsForTheUserAfterARestart(t *testing.T) {

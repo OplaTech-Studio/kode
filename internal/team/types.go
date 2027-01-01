@@ -117,7 +117,7 @@ type MemberSpec struct {
 type Member struct {
 	Name string
 	Spec MemberSpec
-	// Detail is what it is stuck on or why it ended.
+	// Detail is what it is stuck on or waits for, or why it ended.
 	State     MemberState
 	Detail    string
 	Usage     Usage
