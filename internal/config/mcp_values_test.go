@@ -206,3 +206,15 @@ func TestToggleAServerWhoseAddressIsAVariable(t *testing.T) {
 		t.Errorf("the file is now\n%s\n%v", raw, err)
 	}
 }
+
+// Who misspelled a setting, or has a server of the older protocol, reads what is wrong.
+func TestAServerThatIsLeftOutSaysWhatToChange(t *testing.T) {
+	t.Parallel()
+	_, notices, err := config.ParseAndResolveProjectMCPJSON([]byte(`{"mcpServers": {
+  "old": {"type": "sse", "url": "https://a.example.com/sse"},
+  "typo": {"comand": "npx", "arg": ["x"]}
+}}`), loadMCPTestConfig(t, "", ""))
+	if err != nil || len(notices) != 2 || !strings.Contains(notices[0], "kode needs the address for type http") || !strings.HasSuffix(notices[1], " · kode does not know its arg, comand") {
+		t.Errorf("notices %q, %v", notices, err)
+	}
+}

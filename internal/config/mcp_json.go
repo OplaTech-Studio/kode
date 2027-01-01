@@ -110,12 +110,18 @@ func ParseAndResolveProjectMCPJSON(raw []byte, cfg Config) (servers map[string]M
 			srv = one.Servers[name]
 			err = errors.Join(validateMCPConfig("mcp", one, true, forbidden)...)
 		}
+		unknown := unknownMembers(doc.MCPServers[name], reflect.TypeFor[mcpJSONWireServer]())
 		if err != nil {
-			notices = append(notices, fmt.Sprintf(".mcp.json: server %q is left out: %s", name, strings.ReplaceAll(err.Error(), "\n", "; ")))
+			why := strings.ReplaceAll(err.Error(), "\n", "; ")
+			if len(unknown) > 0 { // one of them may be misspelled
+				slices.Sort(unknown)
+				why += " · kode does not know its " + strings.Join(unknown, ", ")
+			}
+			notices = append(notices, fmt.Sprintf(".mcp.json: server %q is left out: %s", name, why))
 			continue
 		}
 		servers[name] = srv
-		ignored = append(ignored, unknownMembers(doc.MCPServers[name], reflect.TypeFor[mcpJSONWireServer]())...)
+		ignored = append(ignored, unknown...)
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
@@ -139,6 +145,8 @@ func parseMCPJSONServer(raw json.RawMessage) (MCPServerConfig, error) {
 		if strings.TrimSpace(ws.URL) == "" {
 			return MCPServerConfig{}, fmt.Errorf("type %s needs url", ws.Type)
 		}
+	case "sse":
+		return MCPServerConfig{}, errors.New(`unsupported type "sse", the older protocol; kode needs the address for type http, which most such servers have too, often ending in /mcp`)
 	default:
 		return MCPServerConfig{}, fmt.Errorf("unsupported type %q (stdio or http)", ws.Type)
 	}
