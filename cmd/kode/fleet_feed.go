@@ -258,6 +258,7 @@ func (l *liveTalk) remember(dir string, write func(name string, content []byte))
 	before := slices.DeleteFunc(keptNotes(dir), func(n talkNote) bool { return n.At < 0 || n.At > len(l.base) })
 	l.notes = append(before, l.notes...)
 	l.tell()
+	l.feed.Begin()
 	return len(l.base)+len(l.notes) == 0
 }
 

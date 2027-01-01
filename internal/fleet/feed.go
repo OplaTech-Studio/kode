@@ -70,6 +70,7 @@ type Feed struct {
 	status  feedPart
 	asks    feedPart
 	board   feedPart
+	begun   bool // see Begin
 	wake    chan struct{}
 }
 
@@ -90,6 +91,25 @@ const maxCuts = 32
 
 // NewFeed returns an empty feed.
 func NewFeed() *Feed { return &Feed{wake: make(chan struct{})} }
+
+// Begin says that the feed holds the conversation. Who watches a session that has just started has it
+// from before, and is told nothing until then, or it would seem to be gone for a moment.
+func (f *Feed) Begin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.begun {
+		f.begun = true
+		f.moved()
+	}
+}
+
+// ready reports whether somebody who begins to watch is told what the feed holds: a question may
+// come before the conversation.
+func (f *Feed) ready() (pos uint64, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pos, f.begun || len(f.asks.raw) > len("{}")
+}
 
 func (f *Feed) moved() uint64 {
 	f.pos++
@@ -264,6 +284,15 @@ func (h *Host) watch(conn net.Conn) {
 		defer end()
 		_, _, _ = readFrame(conn) // it says nothing more, so this returns when it is gone
 	}()
+	for {
+		pos, ok := h.Feed.ready()
+		if ok {
+			break
+		}
+		if h.Feed.Wait(ctx, pos) != nil {
+			return
+		}
+	}
 	for pos := uint64(0); ; {
 		changes, now := h.Feed.Since(pos)
 		for _, c := range changes {

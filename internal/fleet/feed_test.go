@@ -112,6 +112,42 @@ func TestAFeedOfAnotherProcessStartsAnew(t *testing.T) {
 	}
 }
 
+// Who has the conversation from before keeps it while the process of the session still reads it. A
+// question of that process is told at once.
+func TestASessionThatBeginsTakesNothingAway(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	before := []Entry{{Kind: EntryMe, Text: "hello"}, {Kind: EntryText, Text: "h"}}
+	r.host.Feed.SetAsks(struct{}{})
+	has := func() (feed *Feed, ready chan struct{}) {
+		feed, ready = NewFeed(), make(chan struct{})
+		feed.Sync(before)
+		go func() { _ = Watch(t.Context(), r.session(), feed, func() { close(ready) }) }()
+		return feed, ready
+	}
+	first, ready := has()
+	select {
+	case <-ready:
+		t.Error("it is told that the conversation is empty")
+	case <-time.After(200 * time.Millisecond):
+	}
+	r.host.Feed.Sync(append(before, Entry{Kind: EntryMe, Text: "more"}))
+	r.host.Feed.Begin()
+	<-ready
+	if changes, _ := first.Since(2); len(changes) != 2 || changes[0].Entry == nil || changes[1].Asks == nil || changes[0].At != 2 || changes[0].Entry.Text != "more" {
+		t.Errorf("then it hears %+v", changes)
+	}
+
+	r = newRig(t)
+	r.host.Feed.SetAsks(map[string]string{"id": "1"})
+	_, ready = has()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Error("the question is not told")
+	}
+}
+
 // A session is watched over its socket, by several at once, and says when it ends.
 func TestASessionIsWatched(t *testing.T) {
 	t.Parallel()
@@ -119,6 +155,7 @@ func TestASessionIsWatched(t *testing.T) {
 	r.host.Feed.Sync([]Entry{{Kind: EntryMe, Text: "hello"}, {Kind: EntryText, Text: "h"}})
 	r.host.Feed.SetStatus(map[string]string{"state": "working"})
 	r.host.Feed.SetBoard(map[string]string{"title": "team"})
+	r.host.Feed.Begin()
 	type screen struct {
 		feed  *Feed
 		ready chan struct{}
