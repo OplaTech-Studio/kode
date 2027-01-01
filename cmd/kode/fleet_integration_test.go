@@ -531,6 +531,41 @@ func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
 	s.ends()
 }
 
+// What another session has made comes into the folder of the user too, and not into the worktree of
+// the session in which it is asked for.
+func TestIntegrationASessionBringsTheChangesOfAnotherHome(t *testing.T) {
+	r := newProcessRig(t, "")
+	id, other := r.start("WRITE the file", acceptEdits), r.start("WRITE as another one", acceptEdits)
+	here, there := r.waitState(id, fleet.Completed), r.waitState(other, fleet.Completed)
+	put(t, there.Worktree, "two.txt", "two\n", 0o644)
+	if err := os.Remove(filepath.Join(there.Worktree, "out.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r.openTo(there, true)
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "/worktrees brings them into "+r.repo)
+	a.typed <- "/worktrees apply " + filepath.Base(there.Worktree) + "\r"
+	waitForPlain(t, a.seen, "Apply "+filepath.Base(there.Worktree)+" (1 file · +1 -0) to")
+	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
+	a.typed <- "1"
+	waitForPlain(t, a.seen, "✓ applied 1 file")
+	a.typed <- pressLeft
+	a.leaves()
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "two.txt")); string(raw) != "two\n" {
+		t.Errorf("the folder has %q, %v", raw, err)
+	}
+	if status := r.gitIn(here.Worktree, "status", "--porcelain"); status != "?? out.txt" {
+		t.Errorf("the worktree of the session that it was asked in has changed: %q", status)
+	}
+
+	// Who starts kode in such a worktree has no folder that it could mean.
+	c := openChangesRig(t, r.home, here.Worktree, r.gitIn)
+	c.refused("apply "+filepath.Base(there.Worktree), "type /worktrees in your own folder")
+	if status := r.gitIn(here.Worktree, "status", "--porcelain"); status != "?? out.txt" {
+		t.Errorf("the worktree that kode was started in has changed: %q", status)
+	}
+}
+
 // Who has the session open brings its changes into their folder right there, with a yes of their own.
 // The session goes on in its worktree.
 func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {

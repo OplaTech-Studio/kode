@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -127,7 +128,8 @@ type workedWorktree struct {
 	// one that this process is.
 	session   fleet.Session
 	kept, own bool
-	// home is where its changes go, in words: the checkout, or for own the folder of the user.
+	// home is where its changes go, in words: the checkout, or the folder of the user for a kode that
+	// works in a worktree itself.
 	home string
 	had  takenOver
 }
@@ -231,6 +233,10 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	if !a.fleet.Empty() {
 		sessions, _ = a.fleet.List(ctx) // they only give the names
 	}
+	home := "the checkout"
+	if folder, err := a.userFolder(); err == nil && folder != a.Workspace.CWD {
+		home = ui.ShortenPath(termSafe(folder), a.Workspace.UserHomeDir, 0)
+	}
 	out := make([]workedWorktree, len(kept))
 	for i, wt := range kept {
 		if out[i], err = a.workIn(ctx, wt); err == nil {
@@ -248,8 +254,9 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		if team := a.teamIn(wt.name); team != "" {
 			out[i].busy = team
 		}
-		if out[i].home = "the checkout"; out[i].own {
-			out[i].home, out[i].kept = ui.ShortenPath(termSafe(out[i].session.Origin), a.Workspace.UserHomeDir, 0), true
+		out[i].home = home
+		if out[i].own {
+			out[i].kept = true
 			if tasks, commands := a.besideTurn(); len(tasks)+len(commands) > 0 {
 				out[i].busy, _, _ = strings.Cut(append(tasks, commands...)[0], " ")
 			}
@@ -261,13 +268,27 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	return out, nil
 }
 
-// into returns the kode that has the folder which the changes of wt go to: this one, or for the
-// worktree of this very session one in the folder that the session was started for.
-func (u *changesUI) into(wt workedWorktree) (a *app, done func(), err error) {
-	if !wt.own {
-		return u.app, func() { /* it goes on */ }, nil
+// userFolder is the folder of the user, which the changes of every worktree go to: the one that this
+// kode works in, or for a session that works in a worktree of its own the one it was started for.
+func (a *app) userFolder() (string, error) {
+	if a.background != nil {
+		return cmp.Or(a.background.origin, a.Workspace.CWD), nil
 	}
-	a, err = newApp(cliOptions{HomeDir: u.app.Workspace.HomeDir, CWD: wt.session.Origin})
+	if kept, err := os.Stat(a.Workspace.WorktreesDir); err == nil {
+		if _, inside := pathguard.BelowByIdentity(kept, a.Workspace.WorktreeRoot); inside {
+			return "", errors.New("kode was started in a worktree that it made itself, and nothing is applied to one: type /worktrees in your own folder")
+		}
+	}
+	return a.Workspace.CWD, nil
+}
+
+// into returns the kode that has the folder of the user: this one, or one that is opened there.
+func (u *changesUI) into() (a *app, done func(), err error) {
+	folder, err := u.app.userFolder()
+	if err != nil || folder == u.app.Workspace.CWD {
+		return u.app, func() { /* it goes on */ }, err
+	}
+	a, err = newApp(cliOptions{HomeDir: u.app.Workspace.HomeDir, CWD: folder})
 	return a, func() { _ = a.Close() }, err
 }
 
@@ -525,7 +546,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	} else if !bytes.Equal(now.patch, changes.patch) {
 		return "", errWorkedOn
 	}
-	home, done, err := u.into(wt)
+	home, done, err := u.into()
 	if err != nil {
 		return "", err
 	}
@@ -542,7 +563,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	if again {
 		left = ", in place of what was applied from it before" + left
 	}
-	return fmt.Sprintf("✓ applied %s%s%s", changes.summary(), left, wt.whatNext()), nil
+	return fmt.Sprintf("✓ applied %s to %s%s%s", changes.summary(), wt.home, left, wt.whatNext()), nil
 }
 
 // errWorkedOn keeps what nobody has looked at out of the checkout.
@@ -595,7 +616,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	if err != nil {
 		return "", err
 	}
-	home, done, err := u.into(wt)
+	home, done, err := u.into()
 	if err != nil {
 		return "", err
 	}
@@ -609,7 +630,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	}
 	home.keepApplied(wt.name, changes.patch)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of %s.", wt.name, wt.home))
-	return fmt.Sprintf("✓ took %d %s%s", n, textutil.Plural(n, "commit", "commits"), wt.whatNext()), nil
+	return fmt.Sprintf("✓ took %d %s onto the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext()), nil
 }
 
 func (u *changesUI) removeWorktree(ctx context.Context, wt workedWorktree) (string, error) {
