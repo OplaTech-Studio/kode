@@ -99,4 +99,30 @@ const makers = {
   wait: () => el('p', { class: 'foot', text: 'Drawing…' }),
 }
 
+// code is the text of a block of code.
+export const code = b => (b.lines || []).map(line => line.map(s => s.t).join('')).join('\n')
+
+const marks = [['c', '`'], ['x', '~~'], ['i', '*'], ['b', '**']]
+const written = list => (list || []).map(s => {
+  let t = s.t
+  if (s.m) return t
+  const [, before, inside, after] = /^(\s*)([^]*?)(\s*)$/.exec(t)
+  if (!inside) return t
+  t = inside
+  for (const [letter, mark] of marks) if ((s.y || '').includes(letter)) t = mark + t + mark
+  return before + (s.a && s.a !== s.t ? `[${t}](${s.a})` : t) + after
+}).join('')
+
+const writers = {
+  h: b => '#'.repeat(b.n || 1) + ' ' + written(b.s),
+  quote: b => written(b.s).replace(/^/gm, '> '),
+  list: b => (b.items || []).map(i => '  '.repeat(i.n || 0) + (i.mark || '-') + ' ' + written(i.s)).join('\n'),
+  rule: () => '---',
+  code: b => '```\n' + code(b) + '\n```',
+  table: b => b.rows.map(row => '| ' + row.map(written).join(' | ') + ' |').toSpliced(1, 0, '|' + ' --- |'.repeat(b.rows[0].length)).join('\n'),
+}
+
+// markdown is an answer as text again, for other programs.
+export const markdown = blocks => blocks.map(b => (writers[b.k] || (b => b.says || written(b.s)))(b)).filter(Boolean).join('\n\n')
+
 export const block = b => (makers[b.k] || makers.p)(b)

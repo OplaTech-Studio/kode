@@ -40,7 +40,7 @@ export const svg = (tag, props = {}, ...children) => {
 const paths = {
   back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14M5 12h14'], send: ['M12 19V6M6 11l6-6 6 6'], next: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
   yes: ['M5 12.5l4.5 4.5L19 7.5'], no: ['M6 6l12 12M18 6L6 18'], more: ['M5 12h.01M12 12h.01M19 12h.01'], stop: ['M7 7h10v10H7z'],
-  computer: ['M5 5h14v10H5z', 'M3 19h18'],
+  computer: ['M5 5h14v10H5z', 'M3 19h18'], copy: ['M9 9h11v11H9z', 'M15 5H4v11'],
   device: ['M9.5 3h5A2.5 2.5 0 0 1 17 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3z', 'M11 18h2'],
 }
 export const icon = name => svg('svg', { class: 'i i-' + name, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...paths[name].map(d => svg('path', { d })))
@@ -142,6 +142,30 @@ export function briefly(text) {
   const mine = tip([el('b', { text })], true)
   setTimeout(() => { if (mine === shown) endTip() }, 5000)
   return mine
+}
+
+// copies is a button that puts what text returns on the clipboard. Over plain HTTP, as in a
+// network at home, browsers have only the old way for that.
+export const copies = (name, text) => {
+  const b = el('button', { class: 'icon copy', 'aria-label': name, title: name, onclick: async () => {
+    const ok = isSecureContext && navigator.clipboard ? await navigator.clipboard.writeText(text()).then(() => true, () => false) : copyOld(text())
+    if (!ok) return briefly('The browser did not let kode copy this. Hold the text to select it.')
+    b.replaceChildren(icon('yes'))
+    b.setAttribute('aria-label', 'Copied')
+    setTimeout(() => { b.replaceChildren(icon('copy')); b.setAttribute('aria-label', name) }, 1500)
+  } }, icon('copy'))
+  return b
+}
+
+function copyOld(text) {
+  const from = document.activeElement, field = el('textarea', { class: 'unseen', readonly: true, value: text })
+  document.body.append(field)
+  field.select()
+  field.setSelectionRange(0, text.length)
+  const ok = document.execCommand('copy')
+  field.remove()
+  from?.focus()
+  return ok
 }
 
 // ago is when something was, in as few words as a row has room for.

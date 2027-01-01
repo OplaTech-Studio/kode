@@ -1,7 +1,7 @@
 // One conversation: what is in it, and the field below it.
-import { $, agree, axolotl, briefly, calm, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
+import { $, agree, axolotl, briefly, calm, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
-import { block, diff } from './blocks.js'
+import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 
@@ -114,15 +114,15 @@ function steps(list) {
 }
 
 function text(entry) {
-  const e = el('div', { class: 'it' })
+  const inside = el('div', { class: 'it' }), e = el('div', { class: 'said-all' }, inside, copies('Copy the answer', () => markdown(e.made)))
   e.update = now => {
     now.blocks.forEach((b, i) => {
       if (e.made?.[i] === b) return
-      const made = block(b)
-      if (e.children[i]) e.children[i].replaceWith(made)
-      else e.append(made)
+      const made = b.k === 'code' ? el('div', { class: 'snippet' }, block(b), copies('Copy the code', () => code(b))) : block(b)
+      if (inside.children[i]) inside.children[i].replaceWith(made)
+      else inside.append(made)
     })
-    while (e.children.length > now.blocks.length) e.lastElementChild.remove()
+    while (inside.children.length > now.blocks.length) inside.lastElementChild.remove()
     e.made = now.blocks
   }
   e.update(entry)
@@ -181,6 +181,9 @@ function draw(first) {
     else talk.insertBefore(made, $('#tail'))
   })
   kids.slice(all.length).forEach(k => k.remove())
+  // What kode writes between two steps is no answer.
+  const shown = [...talk.children].filter(c => c.at !== undefined)
+  shown.forEach((c, i) => c.classList.toggle('answer', c.kind === 'text' && shown[i + 1]?.kind !== 'step' && (!!shown[i + 1] || !t.status.inTurn)))
   t.dirty = t.entries.length
   dock()
   $('#earlier')?.remove()

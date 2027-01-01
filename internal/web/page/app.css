@@ -76,6 +76,9 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 .me + .wait { align-self: flex-end; margin-top: -10px }
 .it { overflow-wrap: anywhere; display: grid; gap: 12px; min-width: 0 }
 .it > * { min-width: 0 }
+.snippet { position: relative } .snippet .copy { position: absolute; top: 0; right: 0; background: var(--surface) } .snippet pre { padding-right: 52px }
+.copy { color: var(--label-2) } .copy svg { width: 1.125rem; height: 1.125rem } .said-all { min-width: 0 } .said-all > .copy { display: none; margin-left: -12px } .answer > .copy { display: grid }
+.unseen { position: fixed; top: 0; opacity: 0; font-size: 16px }
 .it ul, .it ol { padding-inline-start: 1.3em; display: grid; gap: 6px }
 .it p code, .it li code { background: var(--surface); padding: .1em .35em; border-radius: 6px }
 .box { background: var(--surface); border-radius: 14px; padding: 12px 14px; overflow-x: auto; line-height: 1.5 }
