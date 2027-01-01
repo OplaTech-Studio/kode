@@ -154,11 +154,23 @@ func (s *Server) queue(ctx context.Context, device string, all []alert) {
 	}()
 }
 
+// maxPushPause is the longest that a push service may ask for: a question that waits all night is
+// still news an hour later.
+const maxPushPause = time.Hour
+
+// pushPauseFor is how long to wait after err, and whether to at all.
+func pushPauseFor(delay time.Duration, err error) (time.Duration, bool) {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		delay = max(delay, status.RetryAfter)
+	}
+	return delay, delay <= maxPushPause
+}
+
 // errOld says that there is something newer to tell of the same session.
 var errOld = errors.New("there is newer news")
 
 // tellDevice sends one alert, again for about a minute while the push service or the network
-// is not well: otherwise nobody hears that a session waits all night.
+// is not well, or when the service wants it: otherwise nobody hears that a session waits all night.
 func (s *Server) tellDevice(ctx context.Context, device string, one alert, n *news) {
 	name := ""
 	err := httpclient.Retry(ctx, func(ctx context.Context) error {
@@ -173,7 +185,7 @@ func (s *Server) tellDevice(ctx context.Context, device string, one alert, n *ne
 			return s.opts.Door.Subscribe(device, nil)
 		}
 		return err
-	}, httpclient.WithMaxAttempts(6), httpclient.WithBaseDelay(s.pushPause), httpclient.WithMaxDelay(8*s.pushPause), httpclient.WithSleep(func(ctx context.Context, d time.Duration) error {
+	}, httpclient.WithMaxAttempts(6), httpclient.WithBaseDelay(s.pushPause), httpclient.WithMaxDelay(8*s.pushPause), httpclient.WithPause(pushPauseFor), httpclient.WithSleep(func(ctx context.Context, d time.Duration) error {
 		over := time.NewTimer(d)
 		defer over.Stop()
 		for {

@@ -53,7 +53,8 @@ type pushService struct {
 	got    chan *http.Request
 	bodies chan []byte
 	status atomic.Int32
-	first  chan int // what it says before it says status, when somebody has sent that
+	first  chan int    // what it says before it says status, when somebody has sent that
+	long   atomic.Bool // whether it asks for a pause of five minutes
 }
 
 func newPushService(t *testing.T) *pushService {
@@ -65,7 +66,11 @@ func newPushService(t *testing.T) *pushService {
 		p.got <- r
 		p.bodies <- body
 		if p.status.Load() == 0 {
-			w.WriteHeader(<-p.first)
+			says := <-p.first
+			if p.long.Load() {
+				w.Header().Set("Retry-After", "300")
+			}
+			w.WriteHeader(says)
 			return
 		}
 		w.WriteHeader(int(p.status.Load()))
@@ -160,6 +165,42 @@ func (r *rig) hasNews() bool {
 	return len(r.news) > 0
 }
 
+// withPhone is a rig with a phone that wants to be told, by a service that says what the test sends
+// to its first.
+func withPhone(t *testing.T, pause time.Duration) (r *rig, service *pushService, device string) {
+	t.Helper()
+	r, service = newRig(t), newPushService(t)
+	service.status.Store(0)
+	r.opts.Push, r.pushPause = service.client(), pause
+	device, _, _ = strings.Cut(r.signIn(t, public, "iPhone").Value, ".")
+	to := newSubscription(t, "https://example.com/send/1")
+	if err := r.door.Subscribe(device, &to); err != nil {
+		t.Fatal(err)
+	}
+	return r, service, device
+}
+
+// A service that is asked too often names a pause of minutes. The message waits for it, unless there
+// is something newer to say.
+func TestAPhoneIsToldAfterALongPause(t *testing.T) {
+	t.Parallel()
+	r, service, _ := withPhone(t, time.Millisecond)
+	service.long.Store(true)
+	service.first <- http.StatusTooManyRequests
+	r.notify(t.Context(), []alert{{Session: "a", Title: "First", urgent: true}})
+	if got := told(service, 10*time.Second); got != "high" {
+		t.Fatalf("first comes %q", got)
+	}
+	if got := told(service, 500*time.Millisecond); got != "" || !r.hasNews() {
+		t.Errorf("in the pause comes %q, and it still waits: %v", got, r.hasNews())
+	}
+	service.first <- http.StatusCreated
+	r.notify(t.Context(), []alert{{Session: "a", Gone: true}})
+	if got := told(service, 10*time.Second); got != "normal" {
+		t.Errorf("then comes %q", got)
+	}
+}
+
 // A push service may be slow, or not well for a while. What is news then still arrives, in order,
 // and what is not news any more does not.
 func TestAPhoneIsToldInOrder(t *testing.T) {
@@ -217,14 +258,7 @@ func TestAPhoneIsToldInOrder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, service := newRig(t), newPushService(t)
-			service.status.Store(0)
-			r.opts.Push, r.pushPause = service.client(), tc.pause
-			device, _, _ := strings.Cut(r.signIn(t, public, "iPhone").Value, ".")
-			to := newSubscription(t, "https://example.com/send/1")
-			if err := r.door.Subscribe(device, &to); err != nil {
-				t.Fatal(err)
-			}
+			r, service, device := withPhone(t, tc.pause)
 			r.notify(t.Context(), []alert{asks})
 			if got := told(service, soon); got != "high" {
 				t.Fatalf("first comes %q", got)
