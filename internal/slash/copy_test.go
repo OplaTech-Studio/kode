@@ -21,9 +21,9 @@ func TestCopy(t *testing.T) {
 		says       string
 		fails      string
 	}{
-		{name: "the last answer, without a question", line: "/copy", sure: true, copied: "**the last**", says: "copied the last answer, 12 characters"},
+		{name: "the last answer, without a question", line: "/copy", sure: true, copied: "**the last**", says: "copied the last answer, 12 characters (**the last**); /copy 2 takes the one before"},
 		{name: "all of one with code", line: "/copy 2", picks: []int{0}, sure: true, copied: withCode, says: "copied answer 2 from the end, 62 characters; known secrets are left out"},
-		{name: "a block, without a line end that a shell would run", line: "/copy 2", picks: []int{1}, sure: true, copied: "make check", says: "copied code block 1 of answer 2 from the end, 10 characters"},
+		{name: "a block, without a line end that a shell would run", line: "/copy 2", picks: []int{1}, sure: true, copied: "make check", says: "copied code block 1 of answer 2 from the end, 10 characters (make check)"},
 		{name: "a block between other fences keeps its tabs", line: "/copy 2", picks: []int{2}, sure: true, copied: "\tx := 1", says: "code block 2"},
 		{name: "nothing chosen", line: "/copy 2", picks: []int{-1}, sure: true, says: "nothing copied"},
 		{name: "only the terminal was asked", line: "/copy", copied: "**the last**", says: "/export writes the conversation to a file"},

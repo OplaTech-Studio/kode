@@ -20,6 +20,9 @@ type Answer struct {
 	Redacted bool
 }
 
+// shortCopy is the length up to which /copy shows what it took.
+const shortCopy = 40
+
 // handleCopy is /copy: the last answer, or the one that many before the end, goes to the
 // clipboard. One with blocks of code asks which of them, or all.
 func (r *Router) handleCopy(ctx context.Context, args string) (string, error) {
@@ -66,6 +69,12 @@ func (r *Router) handleCopy(ctx context.Context, args string) (string, error) {
 	}
 	n := uniseg.GraphemeClusterCount(text)
 	said := "copied " + which + ", " + ui.FormatInt(n) + " " + textutil.Plural(n, "character", "characters")
+	if n <= shortCopy { // as "Done." after the answer that was meant
+		said += " (" + ui.ClipOneLine(text, shortCopy) + ")"
+		if back == 1 && len(answers) > 1 {
+			said += "; /copy 2 takes the one before"
+		}
+	}
 	if answer.Redacted {
 		said += "; known secrets are left out"
 	}
