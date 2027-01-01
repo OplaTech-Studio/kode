@@ -29,6 +29,7 @@ func TestTheRecapOfANight(t *testing.T) {
 		{Kind: diaryFile, What: "shop.go", Added: 100},
 		{Kind: diaryRefused, What: "curl https://example.com", Why: "still sends code away", By: "the second model", Asked: &ui.Request{Action: "curl https://example.com"}, Sum: "s1"},
 		{Kind: diaryLet, What: "curl https://example.com"},
+		{Kind: diaryRefused, What: "npm publish", Why: "nobody asked for that", By: "the second model", Asked: &ui.Request{Action: "npm publish"}, Sum: "s2"},
 		{Kind: diaryRefused, What: "git commit -m cart", Why: "index.lock: Permission denied", By: tools.HeldBySandbox},
 		{Kind: diaryCommit, What: "feat: a cart", Why: "abc1234"},
 		{Kind: diaryAgent, What: "scout"},
@@ -43,7 +44,7 @@ func TestTheRecapOfANight(t *testing.T) {
 	}
 	a := &app{diary: d, sessionID: d.session}
 	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
-	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h16m ago
+	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h17m ago
 
 failed
   agent tester: Error: the key has no right
@@ -56,8 +57,9 @@ done
   1 commit: abc1234 feat: a cart
 
 refused
-  1. curl https://example.com · 2 times · you let it run · by the second model: still sends code away
+  curl https://example.com · 2 times · you let it run · by the second model: still sends code away
   rm -rf data · by a rule: deny_commands has rm
+  2. npm publish · by the second model: nobody asked for that
   git commit -m cart · by the sandbox: index.lock: Permission denied
   /recap allow <number> lets one with a number run, once
   what the sandbox refused: tell kode to run it outside of it, and it asks you first

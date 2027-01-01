@@ -302,7 +302,8 @@ func (s story) notAllowed() (out []string) {
 	offered, all := false, eachOnce(s.of(diaryRefused))
 	for i, r := range all {
 		mark := "   "
-		if n := 1 + slices.IndexFunc(s.canRun, func(c refusal) bool { return c.same(r.happened) }); n > 0 {
+		ran := slices.ContainsFunc(s.of(diaryLet), func(h happened) bool { return h.What == r.What && h.At >= r.At })
+		if n := 1 + slices.IndexFunc(s.canRun, func(c refusal) bool { return c.same(r.happened) }); n > 0 && !ran {
 			offered, mark = true, fmt.Sprintf("%d. ", n)
 		}
 		if i >= 2*recapMost {
@@ -312,7 +313,7 @@ func (s story) notAllowed() (out []string) {
 		if r.times > 1 {
 			row += fmt.Sprintf(" · %d times", r.times)
 		}
-		if slices.ContainsFunc(s.of(diaryLet), func(h happened) bool { return h.What == r.What && h.At >= r.At }) {
+		if ran {
 			row += " · you let it run"
 		}
 		out = append(out, row+" · by "+r.By+": "+r.Why)
