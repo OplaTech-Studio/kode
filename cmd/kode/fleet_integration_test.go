@@ -97,11 +97,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	})
 	terminal := r.attach(one)
 	waitForOutput(t, terminal.seen, a.Branch)
-	// Where it says how the changes come into the folder of the user, and /worktrees in it does too.
-	takes := "in " + r.repo + ": kode, then /worktrees"
-	waitForPlain(t, terminal.seen, "to take them over, "+takes)
-	terminal.typed <- "/worktrees apply " + filepath.Base(a.Worktree) + "\r"
-	waitForPlain(t, terminal.seen, "this session works in it; to take its changes over, "+takes)
+	waitForPlain(t, terminal.seen, "/worktrees brings them into "+r.repo)
 	terminal.typed <- pressLeft
 	terminal.leaves()
 
@@ -532,4 +528,41 @@ func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
 	s.answer("1", "kode rm "+id)
 	s.send("\x04")
 	s.ends()
+}
+
+// Who has the session open brings its changes into their folder right there, with a yes of their own.
+// The session goes on in its worktree.
+func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("WRITE the file", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	out := filepath.Join(r.repo, "out.txt")
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "/worktrees brings them into "+r.repo)
+	apply := "/worktrees apply " + filepath.Base(row.Worktree) + "\r"
+	question := "Apply " + filepath.Base(row.Worktree) + " (1 file · +1 -0) to"
+
+	a.typed <- apply
+	waitForPlain(t, a.seen, question)
+	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
+	a.typed <- "2"
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("it came without a yes: %v", err)
+	}
+	a.typed <- apply
+	time.Sleep(dialogQuiet + 500*time.Millisecond)
+	a.typed <- "1"
+	waitForPlain(t, a.seen, "✓ applied 1 file")
+	if raw, err := os.ReadFile(out); string(raw) != "written\n" {
+		t.Errorf("the folder has %q, %v", raw, err)
+	}
+	waitForPlain(t, a.seen, "its changes are taken over at ")
+	a.typed <- "/worktrees remove " + filepath.Base(row.Worktree) + "\r"
+	waitForPlain(t, a.seen, "still has it: kode stop "+id)
+	a.typed <- pressLeft
+	a.leaves()
+	if status := r.gitIn(row.Worktree, "status", "--porcelain"); status != "?? out.txt" {
+		t.Errorf("the worktree has changed: %q", status)
+	}
 }

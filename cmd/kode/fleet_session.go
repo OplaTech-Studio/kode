@@ -1140,16 +1140,16 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if open+commits == 0 {
 		return "", false
 	}
-	takes := b.repl.app.takeOverFrom(b.origin)
+	home := ui.ShortenPath(termSafe(b.origin), b.repl.app.Workspace.UserHomeDir, 0)
 	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() {
 		where = "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
 		if len(t.new) > 0 {
-			where += " · to take that over, " + takes
+			where += " · /worktrees in a terminal brings that into " + home
 		}
 		return where, true
 	}
-	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · to take them over, %s",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), takes), false
+	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · /worktrees brings them into %s",
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), home), false
 }
 
 const asksForPermission = "asks for permission: "

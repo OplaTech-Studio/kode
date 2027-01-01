@@ -127,8 +127,9 @@ type workedWorktree struct {
 	// one that this process is.
 	session   fleet.Session
 	kept, own bool
-	taken     string // how the changes of own get into the folder of the user
-	had       takenOver
+	// home is where its changes go, in words: the checkout, or for own the folder of the user.
+	home string
+	had  takenOver
 }
 
 func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
@@ -136,6 +137,9 @@ func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
 // hold runs do while no task can work in wt, and while nobody can even read there when lock is
 // config.TryLockDir.
 func (wt workedWorktree) hold(lock func(dir string) (func(), error), do func() (string, error)) (string, error) {
+	if wt.own { // this process has the lock, and does one thing after the other
+		return do()
+	}
 	release, err := lock(wt.dir)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", ui.TermSafe(wt.name), err)
@@ -152,8 +156,6 @@ func (wt workedWorktree) asks() bool {
 // whenFree says what has to happen before a worktree that is locked can be applied.
 func (wt workedWorktree) whenFree() string {
 	switch {
-	case wt.own:
-		return "to take its changes over, " + wt.taken
 	case wt.session.ID == "":
 		return ""
 	case wt.asks():
@@ -169,7 +171,7 @@ func (wt workedWorktree) detail(now time.Time) string {
 	name := ui.TermSafe(wt.session.Name)
 	switch {
 	case wt.own:
-		return "this session works in it"
+		name = "this session · "
 	case wt.locked && name == "":
 		return "a task of another kode session is still working in it"
 	case wt.locked && wt.asks():
@@ -235,7 +237,6 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		out[i].broken = err
 		if at := slices.IndexFunc(sessions, func(row fleet.Session) bool { return sessionWorktreeName(row.ID) == wt.name }); at >= 0 {
 			out[i].session, out[i].own = sessions[at], sessions[at].ID == a.ownFleetID()
-			out[i].taken = a.takeOverFrom(sessions[at].Origin)
 		}
 		for _, t := range a.Subagents.BackgroundTasks() {
 			if t.Running && filepath.Base(t.Worktree) == wt.name {
@@ -245,15 +246,27 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		if team := a.teamIn(wt.name); team != "" {
 			out[i].busy = team
 		}
+		if out[i].home = "the checkout"; out[i].own {
+			out[i].home, out[i].kept = ui.ShortenPath(termSafe(out[i].session.Origin), a.Workspace.UserHomeDir, 0), true
+			if tasks, commands := a.besideTurn(); len(tasks)+len(commands) > 0 {
+				out[i].busy, _, _ = strings.Cut(append(tasks, commands...)[0], " ")
+			}
+			continue
+		}
 		out[i].locked = isLocked(config.TryReadDir, wt.dir)
 		out[i].kept = !out[i].locked && out[i].session.ID != "" && isLocked(config.TryLockDir, wt.dir)
 	}
 	return out, nil
 }
 
-// takeOverFrom says how the changes of a session get into the folder that it was started for.
-func (a *app) takeOverFrom(origin string) string {
-	return "in " + ui.ShortenPath(origin, a.Workspace.UserHomeDir, 0) + ": kode, then /worktrees"
+// into returns the kode that has the folder which the changes of wt go to: this one, or for the
+// worktree of this very session one in the folder that the session was started for.
+func (u *changesUI) into(wt workedWorktree) (a *app, done func(), err error) {
+	if !wt.own {
+		return u.app, func() { /* it goes on */ }, nil
+	}
+	a, err = newApp(cliOptions{HomeDir: u.app.Workspace.HomeDir, CWD: wt.session.Origin})
+	return a, func() { _ = a.Close() }, err
 }
 
 func isLocked(lock func(dir string) (func(), error), dir string) bool {
@@ -391,7 +404,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	var actions []action
 	if len(changes.files) > 0 {
 		actions = append(actions, action{
-			ui.PickItem{Label: "Apply it to the checkout", Note: "as uncommitted changes"},
+			ui.PickItem{Label: "Apply it to " + wt.home, Note: "as uncommitted changes"},
 			func() (string, error) {
 				return wt.hold(config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 			},
@@ -399,7 +412,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	}
 	if wt.commits > 0 && wt.open == 0 && wt.aside == 0 {
 		actions = append(actions, action{
-			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the checkout's branch"},
+			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the branch of " + wt.home},
 			func() (string, error) {
 				return wt.hold(config.TryReadDir, func() (string, error) { return u.cherryPick(ctx, wt) })
 			},
@@ -496,7 +509,7 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	if err := changes.checkPatch(); err != nil {
 		return "", err
 	}
-	question := fmt.Sprintf("Apply %s (%s) to the checkout, uncommitted?", ui.TermSafe(wt.name), changes.summary())
+	question := fmt.Sprintf("Apply %s (%s) to %s, uncommitted?", ui.TermSafe(wt.name), changes.summary(), wt.home)
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
 
@@ -510,11 +523,16 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	} else if !bytes.Equal(now.patch, changes.patch) {
 		return "", errWorkedOn
 	}
-	again, err := u.app.applyAll(ctx, wt.name, changes.patch)
+	home, done, err := u.into(wt)
 	if err != nil {
 		return "", err
 	}
-	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to the checkout, uncommitted.", wt.name))
+	defer done()
+	again, err := home.applyAll(ctx, wt.name, changes.patch)
+	if err != nil {
+		return "", err
+	}
+	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted.", wt.name, wt.home))
 	left := ""
 	if wt.ignored > 0 {
 		left = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
@@ -530,7 +548,10 @@ var errWorkedOn = errors.New("it has changed since you looked at it, and nothing
 
 // whatNext says what the user can do with wt once they have its changes.
 func (wt workedWorktree) whatNext() string {
-	if wt.kept {
+	switch {
+	case wt.own:
+		return "\nthis session can go on, and /worktrees applies what it changes later as well"
+	case wt.kept:
 		return "\nits session can go on, and /worktrees applies what it changes later as well · done with it? " + wt.endsSession()
 	}
 	return " · /worktrees remove " + ui.TermSafe(wt.name) + " when you are done with it"
@@ -554,7 +575,7 @@ func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string,
 	if wt.open > 0 {
 		return "", fmt.Errorf("%s has uncommitted changes, which commits would leave behind; apply takes everything", ui.TermSafe(wt.name))
 	}
-	question := fmt.Sprintf("Take the %d %s of %s onto the checkout's branch?", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name))
+	question := fmt.Sprintf("Take the %d %s of %s onto the branch of %s?", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name), wt.home)
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.cherryPick(ctx, wt) })
 }
 
@@ -572,15 +593,20 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	if err != nil {
 		return "", err
 	}
-	commits, n, err := u.app.notTaken(ctx, wt.start, head)
+	home, done, err := u.into(wt)
 	if err != nil {
 		return "", err
 	}
-	if err := u.app.pickCommits(ctx, commits); err != nil {
+	defer done()
+	commits, n, err := home.notTaken(ctx, wt.start, head)
+	if err != nil {
 		return "", err
 	}
-	u.app.keepApplied(wt.name, changes.patch)
-	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of the checkout.", wt.name))
+	if err := home.pickCommits(ctx, commits); err != nil {
+		return "", err
+	}
+	home.keepApplied(wt.name, changes.patch)
+	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of %s.", wt.name, wt.home))
 	return fmt.Sprintf("✓ took %d %s%s", n, textutil.Plural(n, "commit", "commits"), wt.whatNext()), nil
 }
 

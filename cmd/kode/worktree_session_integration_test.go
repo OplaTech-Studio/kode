@@ -95,7 +95,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	r.waitState(id, fleet.Completed)
 	r.openTo(row, true)
 	listed(`2 files not committed · taken over at \d\d:\d\d, new since then: a.txt, out.txt`)
-	recap(`taken over at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · to take that over, in .*: kode, then /worktrees`)
+	recap(`taken over at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · /worktrees in a terminal brings that into /`)
 
 	// What is there from the first time makes room, whether it was committed or not.
 	r.git("add", "-A")
