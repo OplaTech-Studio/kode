@@ -44,6 +44,8 @@ type webSessions struct {
 	log   func(string)
 	// answerTime is how long the page waits to hear that an answer counts.
 	answerTime time.Duration
+	// within is the session whose process serves the page, "" for kode web. It cannot start itself anew.
+	within string
 
 	mu       sync.Mutex
 	projects map[string]savedTalks // by the path of their database
@@ -354,6 +356,11 @@ func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 // Follow implements web.Sessions: a session that runs tells what happens, and of any other the
 // saved conversation is read whenever it is another one.
 func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
+	if id != w.within {
+		if err := w.renew(ctx, id); err != nil && !errors.Is(err, fleet.ErrNotFound) {
+			w.log("start " + id + " in this version of kode: " + err.Error())
+		}
+	}
 	if row, err := w.store.Find(ctx, id); err == nil && row.CutOff { // as when it is opened in a terminal
 		w.startsAgain(ctx, row)
 	}

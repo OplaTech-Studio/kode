@@ -590,6 +590,72 @@ func TestRespawnCarriesTheTurnOver(t *testing.T) {
 	}
 }
 
+// After an update the process of a session is still the kode from before. Who opens one that waits gets
+// the new one; one at work goes on as it is.
+func TestASessionAtRestGetsTheKodeThatOpensIt(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	began := func() (n int) {
+		t.Helper()
+		events, err := r.s.store.Events(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			if e.Kind == "started" {
+				n++
+			}
+		}
+		return n
+	}
+	old := func() {
+		t.Helper()
+		l := launchOf(r.row(id))
+		l.Program = ""
+		raw, err := json.Marshal(l)
+		if err == nil {
+			err = r.s.store.SetLaunch(t.Context(), id, raw, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	renew := func(what string, want int) {
+		t.Helper()
+		if err := r.s.renew(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		if n := began(); n != want {
+			t.Errorf("%s: %d processes began, want %d", what, n, want)
+		}
+	}
+	renew("the same kode", 1)
+	old()
+	renew("another one", 2)
+	renew("once more", 2)
+	w := r.webOf()
+	for _, step := range []struct {
+		within string
+		want   int
+	}{{id, 2}, {"", 3}} { // the process that serves the page would take it along
+		old()
+		w.within = step.within
+		r.follow(w, id).wait("the answer", answered("begin"))
+		if n := began(); n != step.want {
+			t.Errorf("on the page that %q serves: %d processes began, want %d", step.within, n, step.want)
+		}
+	}
+	release := r.model.holdAnswers()
+	r.send(id, "go on")
+	r.waitAsked("go on")
+	old()
+	renew("at work", 3)
+	release()
+	r.wait(id, "done", func(row fleet.Session) bool { return r.model.heard("go on") && row.State == fleet.Completed })
+}
+
 func TestAWaitingSessionIsRespawnedWithItsTurn(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "agents:\n  max_running: 1\n")

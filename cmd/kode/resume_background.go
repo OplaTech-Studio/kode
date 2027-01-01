@@ -22,7 +22,7 @@ type opener struct{ repl *repl }
 // that the process has ended and this kode may take it.
 func (o *opener) open(ctx context.Context, row fleet.Session) (here bool, err error) {
 	r := o.repl
-	if waits := []fleet.State{fleet.Idle, fleet.Completed, fleet.Failed, fleet.Stopped}; slices.Contains(waits, row.State) && row.AttachedBy == "" {
+	if waitsUnseen(row) {
 		ends := "its process ends, with what it has left running"
 		if launchOf(row).Remote {
 			ends += " and with remote control"

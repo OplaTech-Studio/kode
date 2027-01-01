@@ -309,6 +309,7 @@ func (c *remoteControl) open(ctx context.Context) error {
 		return err
 	}
 	defer w.sessions.Close()
+	w.sessions.within = c.b.id
 	return w.open(ctx, wayOf(cfg.Web))
 }
 

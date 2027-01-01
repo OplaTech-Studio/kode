@@ -73,6 +73,8 @@ type launchSettings struct {
 	// Mode is the permission mode the session was started with. Its next process
 	// never begins in a more permissive one.
 	Mode agent.Mode `json:"mode"`
+	// Program is what programHere said as the process started that runs now.
+	Program string `json:"program,omitempty"`
 }
 
 // sessionOptions are the options that a process of session row runs with.
@@ -262,7 +264,11 @@ func (s *supervisor) settled(ctx context.Context, row fleet.Session) (fleet.Sess
 // send gives a session a message and starts it when it has no process. Once the
 // message is kept, it arrives exactly once: the error then says so.
 func (s *supervisor) send(ctx context.Context, row fleet.Session, m fleet.Message) error {
-	if err := s.store.Send(ctx, row.ID, m); err != nil {
+	err := s.renew(ctx, row.ID)
+	if err == nil {
+		err = s.store.Send(ctx, row.ID, m)
+	}
+	if err != nil {
 		return fmt.Errorf("not sent: %w", err)
 	}
 	if _, err := s.run(ctx, row.ID); err != nil {
@@ -436,6 +442,36 @@ func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
 	}
 	_, err := s.run(ctx, row.ID)
 	return err
+}
+
+// programHere tells the file of this kode from that of another version, "" when it cannot.
+func programHere() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// waitsUnseen reports whether the session waits for its user, and no terminal shows it.
+func waitsUnseen(row fleet.Session) bool {
+	rests := []fleet.State{fleet.Idle, fleet.Completed, fleet.Failed, fleet.Stopped}
+	return slices.Contains(rests, row.State) && !row.InTurn && row.AttachedBy == ""
+}
+
+// renew is called before somebody opens a session or writes to it. After an update its process is still
+// the kode from before, which does not know what the new one can do, such as /remote-control. One that
+// waits is started anew; one at work goes on as it is.
+func (s *supervisor) renew(ctx context.Context, id string) error {
+	row, err := s.store.Find(ctx, id)
+	if here := programHere(); err != nil || here == "" || !isUp(row) || !waitsUnseen(row) || launchOf(row).Program == here {
+		return err
+	}
+	return s.respawn(ctx, row)
 }
 
 // dispatch is what a new background session begins with.

@@ -477,6 +477,9 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 	if !t.tty.IsTerminal() || !isTerminalWriter(t.out) {
 		return "", errors.New("kode attach needs a terminal")
 	}
+	if err := s.renew(ctx, id); err != nil {
+		return "", err
+	}
 	row, err := s.run(ctx, id)
 	if err != nil {
 		return "", err
