@@ -280,17 +280,18 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
 	r.trusts()
-	s := r.open()
+	s := r.open(func(o *cliOptions) { o.PermissionMode = "plan" }) // where a sub-agent needs no worktree
+	s.send("DELEGATE it\r")
+	waitForOutput(t, s.out, "Did: DELEGATE it")
 	release := r.model.holdAnswers()
-	s.send("/loop 1h x3 walk steps=4\r")
-	waitForOutput(t, s.out, "loop 1/3")
+	s.send("walk steps=4\r")
 	r.waitAsked("walk")
 	s.send("/bg\r")
 	waitForOutput(t, s.out, "queued: /bg")
 	release()
 	waitForOutput(t, s.out, "Stop it and move the session?")
-	if !strings.Contains(s.out.String(), "loop 1/3") {
-		t.Error("the loop is not named")
+	if !strings.Contains(s.out.String(), "task-1 dig deep") {
+		t.Error("the sub-agent is not named")
 	}
 	s.answer("2", "not moved")
 	waitForOutput(t, s.out, "Did: walk steps=4")
@@ -298,6 +299,8 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 		t.Errorf("%d requests for the turn, sessions: %v", n, !r.s.store.Empty())
 	}
 	s.send("\x04")
+	waitForOutput(t, s.out, "Stop it and leave?")
+	s.answer("1", "Resume this session with")
 	s.ends()
 }
 

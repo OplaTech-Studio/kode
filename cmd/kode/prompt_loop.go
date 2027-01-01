@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	loopUsage = "usage: /loop <interval> [x<runs>] <prompt>, for example /loop 10m x6 is the build green? · /loop stop"
+	loopUsage = "usage: /loop <interval> [x<runs>] <prompt>, for example /loop 10m x6 is the build green? · /loop stop · /loop " + goalResume
 	// Every run costs money and nobody may be watching, so a loop always ends.
 	defaultLoopRuns = 10
 	maxLoopRuns     = 1000
@@ -83,6 +83,7 @@ type promptLoop struct {
 // loopSeen is a loop at one time.
 type loopSeen struct {
 	prompt     string
+	sessionID  string
 	every      time.Duration
 	runs, done int
 }
@@ -91,9 +92,55 @@ func (s loopSeen) ended(how string) string {
 	return fmt.Sprintf("loop %s after %d of %d runs", how, s.done, s.runs)
 }
 
+// savedLoop is a loop on disk until it is over.
+type savedLoop struct {
+	Prompt string        `json:"prompt"`
+	Images []llm.Image   `json:"images,omitempty"`
+	Every  time.Duration `json:"every"`
+	Runs   int           `json:"runs"`
+	Done   int           `json:"done"`
+	Next   time.Time     `json:"next,omitzero"` // zero while a run is at work
+	// Left says that its conversation went on without it, so only /loop resume takes it up.
+	Left bool `json:"left,omitempty"`
+}
+
+func (l *promptLoop) save() {
+	l.app.keep(keptLoop, l.sessionID, savedLoop{Prompt: l.prompt, Images: l.images, Every: l.every, Runs: l.runs, Done: l.done, Next: l.next})
+}
+
+// loadLoop returns the loop of a conversation that has runs left.
+func (a *app) loadLoop(sessionID string) (s savedLoop, ok bool) {
+	ok = a.kept(keptLoop, sessionID, &s)
+	return s, ok && s.Prompt != "" && s.Every >= minLoopEvery && s.Done < s.Runs
+}
+
+// takeUp goes on with the loop that an earlier process had in the conversation that is open, and
+// reports whether there was one. What was due since then comes once.
+func (l *promptLoop) takeUp() bool {
+	id := l.active.currentID()
+	s, ok := l.app.loadLoop(id)
+	if !ok {
+		return false
+	}
+	l.prompt, l.images, l.every, l.runs, l.done, l.next, l.sessionID = s.Prompt, s.Images, s.Every, s.Runs, s.Done, s.Next, id
+	l.save()
+	l.show()
+	l.showStatus("")
+	l.app.background.teamsChanged("") // the list of the sessions has it as done
+	return true
+}
+
+// leaveLoop leaves a loop that its conversation goes on without to /loop resume.
+func (a *app) leaveLoop(sessionID string) {
+	if s, ok := a.loadLoop(sessionID); ok && !s.Left {
+		s.Left = true
+		a.keep(keptLoop, sessionID, s)
+	}
+}
+
 // show lets others see the loop as it is now.
 func (l *promptLoop) show() {
-	l.seen.Store(&loopSeen{prompt: l.prompt, every: l.every, runs: l.runs, done: l.done})
+	l.seen.Store(&loopSeen{prompt: l.prompt, sessionID: l.sessionID, every: l.every, runs: l.runs, done: l.done})
 }
 
 // look is /loop and /loop stop, which a running turn need not wait for.
@@ -112,6 +159,7 @@ func (l *promptLoop) look(stop bool) string {
 		return fmt.Sprintf("run %d of %d is next, every %s: %s", at.done+1, at.runs, plainDuration(at.every), ui.TermSafe(at.prompt))
 	}
 	l.dropped.Store(true)
+	l.app.forgetKept(keptLoop, at.sessionID) // now, as the turn may take longer than this process lives
 	l.seen.Store(nil)
 	l.app.loopStatus.Store(nil)
 	return at.ended("stopped")
@@ -122,18 +170,23 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 		return l.look(args == "stop"), nil
 	}
 	l.drop()
+	resumes := args == goalResume
 	every, runs, prompt, err := parseLoop(args)
-	if err != nil {
+	switch {
+	case err != nil && !resumes:
 		return "", err
-	}
-	if l.prompt == "" && l.app.loopStatus.Load() != nil {
+	case l.prompt == "" && l.app.loopStatus.Load() != nil:
 		return "", errors.New("a goal is running; /goal stop ends it")
-	}
-	if !l.terminal {
+	case !l.terminal:
 		return "", errors.New("/loop needs a terminal, where ctrl+c can stop it")
+	case resumes && l.prompt == "" && !l.takeUp():
+		return "", errors.New("this conversation has no loop to go on with")
+	case resumes:
+		return l.look(false), nil
 	}
 	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
 	l.next, l.sessionID = l.now(), l.active.currentID()
+	l.save()
 	l.show()
 	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, plainDuration(every)), nil
 }
@@ -187,6 +240,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 		switch {
 		case l.prompt == "":
 		case l.sessionID != l.active.currentID():
+			l.app.leaveLoop(l.sessionID)
 			l.say(l.end("stopped, as its conversation is closed"))
 			continue
 		case l.done == l.runs:
@@ -195,6 +249,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 		default:
 			if l.next.IsZero() {
 				l.next = l.now().Add(l.every)
+				l.save()
 			}
 			l.dueAt.Store(l.next.UnixNano())
 			l.showStatus(", next " + l.next.Format("15:04"))
@@ -221,6 +276,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 			}
 		default:
 			l.done, l.next = l.done+1, time.Time{}
+			l.save()
 			l.show()
 			l.isRun.Store(true)
 			l.showStatus("")
@@ -337,7 +393,7 @@ func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 	} else {
 		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
 	}
-	if l.isRun.Load() && (endsTheRest(err) || modelErrorHint(err) == "") { // the provider may be back for the next run
+	if ctx.Err() == nil && l.isRun.Load() && (endsTheRest(err) || modelErrorHint(err) == "") { // the provider may be back for the next run
 		l.stop()
 	}
 }
@@ -442,6 +498,9 @@ func (l *promptLoop) drop() {
 }
 
 func (l *promptLoop) end(how string) string {
+	if l.sessionID == l.active.currentID() { // else it stays for who opens its conversation again
+		l.app.forgetKept(keptLoop, l.sessionID)
+	}
 	l.prompt, l.images = "", nil
 	l.app.loopStatus.Store(nil)
 	l.seen.Store(nil)

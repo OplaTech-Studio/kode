@@ -464,7 +464,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
-	if left := r.app.leftOpen(found.ID, res.Session.History); left != "" && !r.moved.Goal {
+	if left := r.app.leftOpen(found.ID, res.Session.History); left != "" && !r.moved.Goal && !r.moved.Loop {
 		res.Notice = strings.TrimPrefix(res.Notice+" · "+left, " · ")
 	}
 	defer r.app.swarm().restored(r.moved.Swarm)

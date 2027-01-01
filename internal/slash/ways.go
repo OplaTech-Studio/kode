@@ -120,6 +120,8 @@ var ways = map[string]way{
 			return shows
 		case "stop":
 			return free
+		case "resume":
+			return Ruling{WithYes, "kode goes on with the loop by itself, run after run."}
 		}
 		return beginsWork(args)
 	}},

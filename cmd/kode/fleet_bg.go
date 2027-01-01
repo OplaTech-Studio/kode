@@ -208,13 +208,16 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	teams := r.app.teamsThatMove()
 	defer func() { r.opts.Arrives = nil }()
 	_, draft := r.editor.Unsent()
-	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Begins: m.message(instruction) != nil, movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || teams != (movingTeams{}) {
+	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Loop: r.loopCmd.prompt != "", Begins: m.message(instruction) != nil, movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || now.Loop || teams != (movingTeams{}) {
 		r.opts.Arrives = &now
 	}
 	if r.goal.goal != "" {
 		r.goal.save("")
 	} else {
 		r.app.stopGoal(r.active.currentID()) // one from before that the user has left alone
+	}
+	if r.loopCmd.prompt == "" {
+		r.app.leaveLoop(r.active.currentID())
 	}
 	row, err := s.newRow(ctx, r.app, r.opts)
 	if err != nil {

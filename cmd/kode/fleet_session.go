@@ -895,7 +895,7 @@ func (b *bgSession) tellEnd() {
 // by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	at := b.repl.app.goesOn.Load()
-	if at == nil && b.repl.app.goalAtWork() { // between two turns, or while it is checked
+	if at == nil { // of a goal or a loop, between two turns
 		at = b.repl.app.loopStatus.Load()
 	}
 	if at != nil && slices.Contains([]fleet.State{fleet.Completed, fleet.Idle, fleet.Failed}, r.State) {
@@ -1262,19 +1262,12 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 }
 
 // staysHere lists what runs in this process and could not go on in another one. When the session is
-// moving its goal and its teams go along, see arrival, and what kode waits for does, see keep.
+// moving its goal or its loop and its teams go along, see arrival, and what kode waits for does, see keep.
 func (a *app) staysHere(moving bool) []string {
 	tasks, commands := a.besideTurn()
 	out := append(commands, tasks...)
-	var waits []*string
-	if !moving {
-		waits = []*string{a.goesOn.Load(), a.looksAgain.Load()}
-	}
-	if !moving || !a.goalAtWork() {
-		waits = append(waits, a.loopStatus.Load())
-	}
-	for _, status := range waits {
-		if status != nil {
+	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load(), a.looksAgain.Load()} {
+		if status != nil && !moving {
 			out = append(out, *status)
 		}
 	}

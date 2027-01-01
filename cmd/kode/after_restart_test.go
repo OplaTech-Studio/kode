@@ -130,6 +130,99 @@ func TestATurnThatWasCutOffGoesOnWhenTheSessionIsOpened(t *testing.T) {
 	}
 }
 
+// A loop has hours between its runs, and nobody is there to begin it again. What was due while the
+// process was gone comes once, and the next one after the whole interval.
+func TestALoopGoesOnWithItsSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	a := r.keeper()
+	asked := func() int { return len(r.model.requests("check it")) }
+	waits := func(id, at string) fleet.Session {
+		t.Helper()
+		return r.wait(id, at, func(row fleet.Session) bool {
+			return row.State == fleet.Working && !row.InTurn && strings.HasPrefix(row.Summary, at)
+		})
+	}
+	id := r.start("/loop 1h x3 check it")
+	row := waits(id, "loop 1/3, next ")
+	r.gone(id)
+	var kept map[string]any
+	if !a.kept("loop", row.SessionID, &kept) {
+		t.Fatal("nothing of it is kept")
+	}
+	kept["next"] = time.Now().Add(-5 * time.Hour)
+	a.keep("loop", row.SessionID, kept)
+	r.opens(id)
+	waits(id, "loop 2/3, next ")
+	r.gone(id)
+	r.opens(id)
+	waits(id, "loop 2/3, next ")
+	if n := asked(); n != 2 {
+		t.Errorf("%d runs, want the first and one for all that were missed", n)
+	}
+	if _, err := r.s.stop(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	r.opens(id)
+	r.send(id, "and now")
+	r.wait(id, "done", func(row fleet.Session) bool { return r.model.heard("and now") && row.State == fleet.Completed })
+	if a.kept("loop", row.SessionID, &kept) || asked() != 2 {
+		t.Errorf("it goes on although the user has stopped the session: %d runs", asked())
+	}
+}
+
+// Who opens the conversation in a terminal is told of its loop and begins it again themselves. When
+// the session moves, the loop goes along without a question.
+func TestALoopIsTakenUpInATerminalAndMoves(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	const left = "its loop was not over: /loop resume goes on with it"
+	leaves := func(s *leavingSession) {
+		s.send("\x04")
+		s.ends()
+	}
+	latest := func(o *cliOptions) { o.ResumeSession = "latest" }
+	s := r.open()
+	s.send("/loop 1h x3 check it\r")
+	waitForPlain(t, s.out, "loop 1/3, next ")
+	leaves(s)
+	s = r.open(latest)
+	waitForPlain(t, s.out, left)
+	s.send("/loop\r")
+	waitForPlain(t, s.out, "no loop is running")
+	s.send("/loop resume\r")
+	waitForPlain(t, s.out, "run 2 of 3 is next, every 1h: check it")
+	s.send("/bg\r")
+	s.ends()
+	if strings.Contains(s.out.String(), "and move the session?") {
+		t.Error("it asks whether to stop the loop")
+	}
+	id := s.onlyRow().ID
+	r.wait(id, "waiting", func(row fleet.Session) bool {
+		return row.State == fleet.Working && strings.HasPrefix(row.Summary, "loop 1/3, next ")
+	})
+	if n := len(r.model.requests("check it")); n != 1 {
+		t.Errorf("%d runs before the next one is due", n)
+	}
+	r.gone(id)
+	s = r.open(latest)
+	waitForPlain(t, s.out, left)
+	s.send("/loop resume\r")
+	waitForPlain(t, s.out, "run 2 of 3 is next")
+	s.send("/loop stop\r")
+	waitForPlain(t, s.out, "loop stopped after 1 of 3 runs")
+	leaves(s)
+	s = r.open(latest)
+	waitForPlain(t, s.out, "resumed session")
+	s.send("/loop resume\r")
+	waitForPlain(t, s.out, "no loop to go on with")
+	leaves(s)
+	if strings.Contains(plainOutput(s.out.String()), left) {
+		t.Error("the user has stopped it, and is told that it goes on")
+	}
+}
+
 // The members of a team wait for the user after a restart, as who opens the session in a terminal
 // may want something else first. In the background they work on, unless the user has paused them.
 func TestATeamGoesOnWithItsSession(t *testing.T) {

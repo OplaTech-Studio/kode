@@ -496,7 +496,7 @@ func (r *Router) registerBuiltins() {
 	}, onSession(r.opts.Conversation.Diff))
 	r.register(CommandSpec{
 		Name:        "loop",
-		ArgHint:     "<interval> [x<runs>] <prompt>|stop",
+		ArgHint:     "<interval> [x<runs>] <prompt>|stop|resume",
 		Description: "send a prompt again and again while this session is open",
 	}, onSession(r.opts.Conversation.Loop))
 	r.register(CommandSpec{

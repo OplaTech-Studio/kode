@@ -28,6 +28,7 @@ import (
 type arrival struct {
 	Draft ui.Unsent `json:"draft"`          // what stood in the input box
 	Goal  bool      `json:"goal,omitempty"` // it was at work on one, which goes on
+	Loop  bool      `json:"loop,omitempty"` // and the same for /loop
 	// Begins says that a message waits there with which a turn begins or goes on.
 	Begins bool `json:"begins,omitempty"`
 	movingTeams

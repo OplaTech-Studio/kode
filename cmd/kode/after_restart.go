@@ -29,11 +29,14 @@ func cutOff(history []llm.Message) bool {
 
 // leftOpen says to who opens a conversation what was not over in it, and how that goes on.
 func (a *app) leftOpen(sessionID string, history []llm.Message) string {
+	_, hasLoop := a.loadLoop(sessionID)
 	switch {
 	case a.hasGoal(sessionID):
 		return "its goal was not reached: /goal " + goalResume + " goes on with it"
+	case a.marked != sessionID && config.IsLocked(a.openMark(sessionID)): // it is at work in another terminal
+	case hasLoop:
+		return "its loop was not over: /loop " + goalResume + " goes on with it"
 	case a.background != nil: // it goes on by itself
-	case a.marked != sessionID && config.IsLocked(a.openMark(sessionID)): // the turn runs in another terminal
 	case cutOff(history), a.kept(keptTurn, sessionID, new(string)):
 		return "its last turn was cut off: your next message takes it up again, such as: go on"
 	}
@@ -47,14 +50,9 @@ func (a *app) goalCutOff(sessionID string) bool {
 	return err == nil && goal.How == ""
 }
 
-func (a *app) goalAtWork() bool {
-	st := a.goalState.Load()
-	return st != nil && st.Ended.IsZero()
-}
-
 // stopKept has nothing of a conversation go on by itself, as the user has stopped it.
 func (a *app) stopKept(sessionID string) {
-	for _, kind := range []string{keptWake, keptTurn, keptTeams} {
+	for _, kind := range []string{keptWake, keptLoop, keptTurn, keptTeams} {
 		a.forgetKept(kind, sessionID)
 	}
 	a.stopGoal(sessionID)
@@ -79,7 +77,8 @@ func (a *app) leftBehind(row fleet.Session) *arrival {
 	case !row.InTurn && row.State != fleet.Working:
 		return nil
 	}
-	was := &arrival{Goal: a.goalCutOff(row.SessionID), ended: true}
+	loop, ok := a.loadLoop(row.SessionID)
+	was := &arrival{Goal: a.goalCutOff(row.SessionID), Loop: ok && !loop.Left, ended: true}
 	a.kept(keptTeams, row.SessionID, &was.movingTeams)
 	return was
 }
@@ -101,6 +100,9 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 		if err := r.goal.arrive(was.Begins || cut, waits); err != nil {
 			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
 		}
+	}
+	if was.Loop && !was.Goal {
+		r.loopCmd.takeUp()
 	}
 	if was.ended {
 		b.goOnFrom(r, last, cut)

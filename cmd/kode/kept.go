@@ -15,9 +15,13 @@ import (
 const (
 	keptGoal  = "goal"
 	keptWake  = "wake"
+	keptLoop  = "loop"
 	keptTurn  = "turn"  // that broke off and goes on later, see goOn
 	keptTeams = "teams" // that are at work beside a session in the background, see movingTeams
 )
+
+// maxKeptFile has room for the pictures that a loop sends with each run.
+const maxKeptFile = 64 << 20
 
 // keptFile is "" for a conversation that has no place on the disk.
 func (a *app) keptFile(kind, sessionID string) string {
@@ -44,7 +48,7 @@ func (a *app) keep(kind, sessionID string, v any) {
 
 // kept reads into v what keep has written, and reports whether there was something.
 func (a *app) kept(kind, sessionID string, v any) bool {
-	raw, err := config.ReadRegularFile(a.keptFile(kind, sessionID))
+	raw, err := config.ReadRegularFileMax(a.keptFile(kind, sessionID), maxKeptFile)
 	return err == nil && json.Unmarshal(raw, v) == nil
 }
 
