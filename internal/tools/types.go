@@ -463,11 +463,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	}
 	searchClient := opts.WebClient
 	if searchClient == nil {
-		searchClient = httpclient.NewWebClient(httpclient.WebOptions{
-			NoRedirects:   true,
-			AllowPrivate:  opts.Config.Web.AllowPrivate,
-			AllowLoopback: config.IsLoopbackURL(opts.Config.Web.Search.URL),
-		})
+		searchClient = httpclient.NewWebClient(searchOptions(opts.Config.Web))
 	}
 
 	lookPath := opts.LookPath

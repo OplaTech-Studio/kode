@@ -242,6 +242,16 @@ func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	}, nil
 }
 
+// searchOptions are those of the client that asks the search server. One of the user's own may stand
+// in their network: its address is in their config alone, and the client goes to no other one.
+func searchOptions(web config.WebConfig) httpclient.WebOptions {
+	return httpclient.WebOptions{
+		NoRedirects:   true,
+		AllowPrivate:  web.AllowPrivate || strings.EqualFold(strings.TrimSpace(web.Search.Provider), "searxng"),
+		AllowLoopback: config.IsLoopbackURL(web.Search.URL),
+	}
+}
+
 func buildSearchHTTPRequest(cfg config.WebSearchConfig, query string, limit int) (method, reqURL string, headers map[string]string, body []byte, err error) {
 	prov := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	rawBase := strings.TrimSpace(cfg.URL)
