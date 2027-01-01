@@ -284,20 +284,21 @@ func TestTheKeysOfTheAgentView(t *testing.T) {
 		keys []string
 		want string
 	}{
-		"enter opens":                {[]string{"\r"}, "open q1"},
-		"right opens":                {[]string{"\x1b[H", right}, "open q1"},
-		"down goes over the heading": {[]string{down, down, "\r"}, "open w1"},
-		"end":                        {[]string{"\x1b[F", "\r"}, "open d2"},
-		"page down":                  {[]string{"\x1b[6~", "\r"}, "open d2"},
-		"page up and down":           {[]string{"\x1b[6~", "\x1b[5~", down, "\r"}, "open q1"},
-		"left does nothing":          {[]string{left, "\r"}, "open q1"},
-		"pin":                        {[]string{ctrlT}, "pin q1 true"},
-		"rename":                     {[]string{ctrlR, "\x15", "a new name\r"}, "rename q1: a new name"},
-		"reorder":                    {[]string{"\x1b[F", shiftUp}, "swap d2 f1"},
-		"reorder down":               {[]string{"\x1b[F", up, shiftDown}, "swap f1 d2"},
-		"by directory":               {[]string{"\x13"}, "by directory true"},
-		"stop":                       {[]string{ctrlX}, "stop q1"},
-		"remove":                     {[]string{"\x1b[F", ctrlX, ctrlX}, "remove d2"},
+		"enter opens":              {[]string{"\r"}, "open q1"},
+		"right opens":              {[]string{"\x1b[H", right}, "open q1"},
+		"end":                      {[]string{"\x1b[F", "\r"}, "open d2"},
+		"down goes past a heading": {[]string{"\x1b[H", down, "\r"}, "open w1"},
+		"up goes past a heading":   {[]string{"\x1b[H", down, up, "\r"}, "open q1"},
+		"page down":                {[]string{"\x1b[6~", "\r"}, "open d2"},
+		"page up and down":         {[]string{"\x1b[6~", "\x1b[5~", "\r"}, "open q1"},
+		"left does nothing":        {[]string{left, "\r"}, "open q1"},
+		"pin":                      {[]string{ctrlT}, "pin q1 true"},
+		"rename":                   {[]string{ctrlR, "\x15", "a new name\r"}, "rename q1: a new name"},
+		"reorder":                  {[]string{"\x1b[F", shiftUp}, "swap d2 f1"},
+		"reorder down":             {[]string{"\x1b[F", up, shiftDown}, "swap f1 d2"},
+		"by directory":             {[]string{"\x13"}, "by directory true"},
+		"stop":                     {[]string{ctrlX}, "stop q1"},
+		"remove":                   {[]string{"\x1b[F", ctrlX, ctrlX}, "remove d2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -443,13 +444,7 @@ func TestEnterOnAFilterOpensAndNeverStarts(t *testing.T) {
 func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 90, 24, nil, boardRows()...)
-	b.typeKeys(t, "\x1b[F")
-	b.settle(t)
-	b.typeKeys(t, "\x1b[A")
-	b.settle(t)
-	b.typeKeys(t, "\x1b[A") // the heading over the two that are done
-	b.waitScreen(t, "what enter does there", shows("enter to fold the group"))
-	b.typeKeys(t, "\r")
+	b.typeKeys(t, "\x1b[F\x0f")
 	got := b.waitScreen(t, "the fold", shows("Completed · 2 folded"))
 	if !shows("enter to unfold the group")(got) {
 		t.Errorf("over a folded group the line under the box says\n%s", strings.Join(got, "\n"))
@@ -461,6 +456,10 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	b.waitScreen(t, "the match", shows("cli flag docs"))
 	b.typeKeys(t, "\x1b")
 	b.waitScreen(t, "the fold again", shows("Completed · 2 folded"))
+	b.typeKeys(t, "\x1b[F\r") // a folded group is a line that enter opens, with its first session in hand
+	b.waitScreen(t, "the group", shows("cli flag docs"))
+	b.typeKeys(t, "\r")
+	b.waitDid(t, "open d1")
 }
 
 func TestALowTerminalKeepsWhatMatters(t *testing.T) {

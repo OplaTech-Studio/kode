@@ -117,15 +117,15 @@ func cmpTrueFirst(a, b bool) int {
 
 func (v *agentView) isFolded(g viewGroup) bool { return v.folded[g.title] && !v.filter.active() }
 
-// stops are what the highlight can be on: the headings and the sessions of the
-// groups that are not folded, or with the panel open the sessions alone.
+// stops are what the highlight can be on: the sessions, and the heading of a folded group, which
+// opens it. With the panel open it is the sessions alone.
 func (v *agentView) stops() []string {
 	var out []string
 	for _, g := range v.groups() {
-		if !v.peek {
-			out = append(out, groupPrefix+g.title)
-		}
 		if v.isFolded(g) {
+			if !v.peek {
+				out = append(out, groupPrefix+g.title)
+			}
 			continue
 		}
 		for _, r := range g.rows {
@@ -141,6 +141,19 @@ func (v *agentView) selected() (SessionRow, bool) {
 		return SessionRow{}, false
 	}
 	return v.rows[i], true
+}
+
+// fold folds the group that the highlight is in, or opens the one whose heading it is on.
+func (v *agentView) fold() {
+	for _, g := range v.groups() {
+		if heading := groupPrefix + g.title; v.sel == heading {
+			v.folded[g.title], v.sel = false, g.rows[0].ID
+			return
+		} else if slices.ContainsFunc(g.rows, func(r SessionRow) bool { return r.ID == v.sel }) {
+			v.folded[g.title], v.sel, v.peek = true, heading, false
+			return
+		}
+	}
 }
 
 // keepSelection moves the highlight to the first session when what it was on is
@@ -172,7 +185,7 @@ func (v *agentView) moveKey(ev inputEvent, empty bool) bool {
 	case ev.kind == keyPageDown:
 		at += 10
 	case ev.kind == keyHome && empty, ev.kind == keyCtrlHome:
-		at = min(1, last) // the first session, under its heading
+		at = 0
 	case ev.kind == keyEnd && empty, ev.kind == keyCtrlEnd:
 		at = last
 	default:

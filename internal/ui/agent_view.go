@@ -85,7 +85,8 @@ var AgentViewKeys = []HelpKey{
 	{Keys: "ctrl+t", Does: "pin it, so that it stays on top and keeps its process"},
 	{Keys: "ctrl+r", Does: "rename it"},
 	{Keys: "shift+↑/↓", Does: "move it in its group"},
-	{Keys: "ctrl+s", Does: "group by state or by directory; enter on a heading folds the group"},
+	{Keys: "ctrl+s", Does: "group by state or by directory"},
+	{Keys: "ctrl+o", Does: "fold the group of the session, or open it again"},
 	{Keys: "ctrl+f", Does: "find by name: n:text · s:state · o:text in the answer, also together"},
 	{Keys: "/", Does: "/model, /effort and /mode for new sessions · /resume an old one · /exit"},
 	{Keys: "esc", Does: "clear the box, close the panel, or leave; the sessions go on"},
@@ -437,7 +438,7 @@ func (v *agentView) keyLocked(s *editSession, ev inputEvent) bool {
 		v.escape(s, empty)
 	case ev.kind == keyEnter && (empty || v.filter.active()), ev.kind == keyRight && empty:
 		v.enter()
-	case ev.kind == keyLeft && empty, ev.kind == keyShiftTab, ev.kind == keyCtrlO:
+	case ev.kind == keyLeft && empty, ev.kind == keyShiftTab:
 	case ev.kind == keyText && empty && strings.HasPrefix(ev.text, " "):
 		if row, ok := v.selected(); ok || v.peek {
 			v.peek, v.about = !v.peek, row.Name
@@ -472,6 +473,10 @@ func (v *agentView) sessionKey(s *editSession, ev inputEvent) bool {
 	case keyCtrlX:
 		if ok {
 			v.stopOrRemove(s.editor, row)
+		}
+	case keyCtrlO:
+		if !v.filter.active() { // which shows every group
+			v.fold()
 		}
 	default:
 		return false
@@ -509,10 +514,10 @@ func (v *agentView) escape(s *editSession, empty bool) {
 	}
 }
 
-// enter opens the highlighted session, or folds the highlighted group.
+// enter opens the highlighted session, or the group whose heading is highlighted.
 func (v *agentView) enter() {
-	if group, ok := strings.CutPrefix(v.sel, groupPrefix); ok {
-		v.folded[group] = !v.folded[group]
+	if strings.HasPrefix(v.sel, groupPrefix) {
+		v.fold()
 		return
 	}
 	if row, ok := v.selected(); ok {
@@ -574,10 +579,7 @@ func (v *agentView) hintLocked(s *editSession) string {
 	case !empty:
 		return "enter to start a new session · esc to clear"
 	case strings.HasPrefix(v.sel, groupPrefix):
-		if v.folded[strings.TrimPrefix(v.sel, groupPrefix)] {
-			return "enter to unfold the group · ↑/↓ to move · ? for shortcuts"
-		}
-		return "enter to fold the group · ↑/↓ to move · ? for shortcuts"
+		return "enter to unfold the group · ↑/↓ to move · ? for shortcuts"
 	case !ok:
 		return "enter to start a session · ? for shortcuts"
 	case row.Running:
