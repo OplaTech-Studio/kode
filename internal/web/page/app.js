@@ -27,12 +27,26 @@ function lost(yes) {
   document.querySelectorAll('.lost').forEach(e => e.textContent !== (yes ? what + more : '') && e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))
 }
 
+// offline is that the browser has no network and a request has found that true: a page of the computer
+// itself goes on without one. It stays so whatever an old connection still says.
+let offline = false, looking = false
+async function look() {
+  if (looking) return
+  looking = true
+  const none = !navigator.onLine && await ask('door', undefined, { quietly: true, time: 2000 }).then(() => false, () => !navigator.onLine)
+  looking = false
+  if (!inside || !none && !offline) return
+  offline = none
+  lost(none)
+}
+
 const heard = () => {
   heardAt = Date.now()
   awaited = closed = false
   clearTimeout(silent)
   silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
-  lost(false)
+  lost(offline)
+  if (offline) look()
 }
 
 // expect says that the computer does not answer when nothing has come after patience, however
@@ -48,6 +62,7 @@ function expect(patience) {
 function listen(patience = 5000) {
   events?.close()
   expect(patience)
+  if (!navigator.onLine) look() // a phone that wakes up is not told that it has lost it
   const about = new URLSearchParams({ page, front: document.hidden ? '' : '1' })
   // This request has no header of its own. Behind a proxy its address may be written down: over HTTPS,
   // which a proxy has, kode does not ask for what the page keeps.
@@ -212,13 +227,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
   listen() // a phone may not come to it any more, so the line above says it too
 })
-// A page of the computer itself goes on without a network, so what the browser says is tried out.
-addEventListener('offline', async () => {
-  if (inside) await ask('door', undefined, { quietly: true, time: 2000 }).catch(() => { if (inside && !navigator.onLine) lost(true) })
-})
+addEventListener('offline', () => { if (inside) look() })
 addEventListener('online', () => {
   if (!inside) return
-  awaited = false
+  awaited = offline = false
   lost(false)
   listen()
 })

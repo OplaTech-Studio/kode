@@ -103,6 +103,33 @@ async function answers() {
   await test('answered')
 }
 
+// offline is a phone without a network whose old connection still says something, as one does that
+// breaks off late.
+async function offline() {
+  const banner = () => $('#chat .lost').innerText, online = yes => {
+    Object.defineProperty(navigator, 'onLine', { get: () => yes, configurable: true })
+    dispatchEvent(new Event(yes ? 'online' : 'offline'))
+  }
+  await test('lose')
+  online(false)
+  await wait('word of the network', () => banner().includes('no network'))
+  type('without a network')
+  await click('Send')
+  await wait('what became of it', () => $('#wrong').textContent)
+  await test('holds', [me('news')])
+  await wait('something that the old connection says', () => has('news'))
+  check('the word of the network stays', banner().includes('no network'), banner())
+  $('#back').click()
+  await sleep(300)
+  check('in the list as well', $('#list .lost').innerText.includes('no network') && $('#machine').hidden, $('#list').innerText)
+  await open('a')
+  check('the message stays in the field', $('#text').value === 'without a network', $('#text').value)
+  await test('answer')
+  online(true)
+  await wait('the end of that', () => !banner() && !$('#machine').hidden)
+  type('')
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -137,6 +164,7 @@ try {
   await drafts()
   await arriving()
   await answers()
+  await offline()
   await told()
   await copied()
 } catch (problem) {
