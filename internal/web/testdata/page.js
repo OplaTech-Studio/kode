@@ -27,6 +27,11 @@ const open = async id => {
 }
 const has = text => [...document.querySelectorAll('#talk > .me')].some(e => e.innerText.trim() === text)
 const me = text => ({ kind: 'me', text })
+const banner = () => $('#chat .lost').innerText
+const online = yes => {
+  Object.defineProperty(navigator, 'onLine', { get: () => yes, configurable: true })
+  dispatchEvent(new Event(yes ? 'online' : 'offline'))
+}
 
 async function door() {
   await wait('word that kode does not answer', () => $('#door .away'))
@@ -182,10 +187,6 @@ async function answers() {
 // offline is a phone without a network whose old connection still says something, as one does that
 // breaks off late.
 async function offline() {
-  const banner = () => $('#chat .lost').innerText, online = yes => {
-    Object.defineProperty(navigator, 'onLine', { get: () => yes, configurable: true })
-    dispatchEvent(new Event(yes ? 'online' : 'offline'))
-  }
   await test('lose')
   online(false)
   await wait('word of the network', () => banner().includes('no network'))
@@ -355,6 +356,16 @@ async function provider() {
   type('first this')
   check('and written to', go() === 'Send', go())
   type('')
+  await test('lose')
+  online(false)
+  await wait('word of the network', banner)
+  await click('Stop')
+  await wait('why it did not stop', () => $('#wrong').textContent === 'This device has no network.')
+  await test('answer')
+  online(true)
+  await wait('the end of that', () => !banner())
+  await sleep(100)
+  check('a line about the connection ends with it', $('#wrong').textContent === '', $('#wrong').textContent)
   await test('status?text=done')
   await wait('the end of it', () => !says())
   check('what is over cannot', go() === 'Send', go())

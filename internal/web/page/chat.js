@@ -338,6 +338,7 @@ function tail(t) {
 // unheard is called when the computer does not answer any more, and when it does again.
 let away = false
 export function unheard(yes) {
+  if (away && !yes && broke && broke === $('#wrong')?.textContent) wrong('')
   away = yes
   if (!open) return
   tail(open)
@@ -548,7 +549,7 @@ async function setMode(t, mode) {
     await ask('mode', { session: t.id, text: mode })
   } catch (problem) {
     t.mode = null
-    if (t === open) { wrong(problem.message); dock() }
+    if (t === open) { cannot(problem); dock() }
   }
 }
 
@@ -576,7 +577,7 @@ async function setModel(t, model) {
     await ask('model', { session: t.id, text: model })
     if (t === open && t.entries.length > 20) briefly(works() ? 'It answers from the next step, and reads all of this anew.' : 'It reads all of this anew with your next message.')
   } catch (problem) {
-    if (t === open) wrong(problem.message)
+    if (t === open) cannot(problem)
   }
   t.model = null
   if (t === open) { $('#model')?.blur(); drawModels() }
@@ -599,6 +600,11 @@ const jump = () => {
   return e
 }
 
+let broke = '' // the line over the field when it is about the connection, and ends with that
+const cannot = problem => {
+  broke = problem.code === 'lost' ? problem.message : ''
+  wrong(problem.message)
+}
 const wrong = text => { const e = $('#wrong'); if (e && e.textContent !== text) e.textContent = text }
 
 async function add(list) {
@@ -646,7 +652,7 @@ async function stop() {
   try {
     await ask('stop', { session: t.id })
   } catch (problem) {
-    if (t === open) wrong(problem.message)
+    if (t === open) cannot(problem)
   }
 }
 

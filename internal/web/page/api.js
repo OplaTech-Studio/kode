@@ -24,8 +24,8 @@ let slow = () => {}
 export const onSlow = f => { slow = f }
 
 // noAnswer is why nothing came back. Who opened this page may have begun it in a session of kode or
-// with kode web, so the words are true for both.
-const noAnswer = () => navigator.onLine ? 'kode does not answer. Is the computer awake, and connected?' : 'This device has no network.'
+// with kode web, so the words are true for both. What takes too long may only be much work.
+const noAnswer = late => !navigator.onLine ? 'This device has no network.' : late ? 'No answer came in time. kode may be busy, or the computer asleep.' : 'kode does not answer. Is the computer awake, and connected?'
 
 const sentence = text => text[0].toUpperCase() + text.slice(1)
 
@@ -38,8 +38,8 @@ export async function ask(path, body, { quietly = false, time = 30000, last = fa
   try {
     answer = await fetch('/api/' + path, { ...options, keepalive: last, signal: AbortSignal.timeout(time) })
     said = await answer.json()
-  } catch {
-    throw new Problem('lost', noAnswer())
+  } catch (problem) {
+    throw new Problem('lost', noAnswer(problem.name === 'TimeoutError'))
   } finally {
     clearTimeout(late)
   }
