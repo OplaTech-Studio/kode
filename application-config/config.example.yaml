@@ -256,14 +256,15 @@ agents:
 tools:
   # Groups of tools offered to the model besides core. Every offered tool's
   # schema goes with every request, so browser (about 2.3 KB) and debug (about
-  # 2.9 KB) are off by default. A project's .kode.yaml can only leave packs out.
+  # 2.9 KB) are not among them. A project's .kode.yaml can only leave packs out.
   # desktop works in the apps on your screen, each after your yes (macOS so far).
   packs: ["web", "artifacts"] # web | browser | terminal | debug | artifacts | desktop
   # Packs whose schemas stay out of the requests: the model finds a tool with
   # tool_search and calls it with use_tool. Each new tool costs the model a search
-  # first. Deferred packs need not be in packs. Without this line only mcp is, and
-  # only when the tools of all servers take more than 40 KB; [] is for never.
-  # deferred: [] # mcp | browser | debug
+  # first. Deferred packs need not be in packs. Without this line browser,
+  # terminal, debug and desktop are, and mcp when the tools of all servers take more than
+  # 40 KB; [] is for never.
+  # deferred: [] # mcp | browser | terminal | debug | desktop
 
 ui:
   # Renderer of an interactive session on a terminal: fullscreen (alternate

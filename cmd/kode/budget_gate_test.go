@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
@@ -260,6 +261,10 @@ func notInstalled() string {
 	return ""
 }
 
+// appsHintBytes is what tool_search says of the tools for the apps of the user. They are not
+// there on every system, and the budget is one for all.
+const appsHintBytes = 49
+
 func TestPromptSurfaceBudget(t *testing.T) {
 	// Not parallel: captureFirstRequest sets HOME.
 	budgets, err := readResourceBudgets(resourceBudgetsPath)
@@ -276,6 +281,9 @@ func TestPromptSurfaceBudget(t *testing.T) {
 		got, err := measurePromptSurface(body, machine, typedPrompt)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if mode == "interactive" && desktop.Here() != nil {
+			got.ToolSchemaBytes -= appsHintBytes
 		}
 		t.Logf("%s mode: system %d bytes, %d tools, tool schemas %d bytes", mode, got.SystemBytes, got.Tools, got.ToolSchemaBytes)
 		b, ok := byMode[mode]
@@ -345,7 +353,7 @@ func TestToolPackBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := captureFirstRequest(t, false,
-		"tools:\n  packs: [web, browser, terminal, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:1\n")
+		"tools:\n  packs: [web, browser, terminal, debug, artifacts]\n  deferred: []\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:1\n")
 	got, err := measurePacks(body)
 	if err != nil {
 		t.Fatal(err)

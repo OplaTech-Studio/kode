@@ -305,7 +305,7 @@ func TestFrozenPrefixIsDeterministicWithAllToolFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
-	appendConfig(t, homeDir, fmt.Sprintf("tools:\n  packs: [web, browser, terminal, debug, artifacts]\nmcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", self, mcpEchoServerSubcommand))
+	appendConfig(t, homeDir, fmt.Sprintf("tools:\n  packs: [web, browser, terminal, debug, artifacts]\n  deferred: []\nmcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", self, mcpEchoServerSubcommand))
 
 	capture := func() ([]byte, []string) {
 		t.Helper()

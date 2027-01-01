@@ -14,8 +14,8 @@ const (
 	PackTerminal  = "terminal"
 	PackDebug     = "debug"
 	PackArtifacts = "artifacts"
-	// PackDesktop works in the apps of the user. It is off until they turn it on, and the
-	// model is not told of it before.
+	// PackDesktop works in the apps of the user. Each app needs a yes of theirs, so the model
+	// hears of it from the start: it used to tell them that kode cannot do such a thing.
 	PackDesktop = "desktop"
 	// PackMCP is every tool of the configured MCP servers.
 	PackMCP = "mcp"
@@ -23,7 +23,7 @@ const (
 
 var (
 	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackTerminal, PackDebug, PackArtifacts, PackDesktop}
-	deferrablePacks = []string{PackMCP, PackBrowser, PackTerminal, PackDebug}
+	deferrablePacks = []string{PackMCP, PackBrowser, PackTerminal, PackDebug, PackDesktop}
 )
 
 // ToolsConfig chooses which tools the model is offered. Every offered tool's
@@ -50,7 +50,7 @@ func (t *ToolsConfig) deferTheRest() {
 		return
 	}
 	t.DeferredByDefault = true
-	t.Deferred = slices.DeleteFunc([]string{PackBrowser, PackTerminal, PackDebug}, func(p string) bool { return slices.Contains(t.Packs, p) })
+	t.Deferred = slices.DeleteFunc([]string{PackBrowser, PackTerminal, PackDebug, PackDesktop}, func(p string) bool { return slices.Contains(t.Packs, p) })
 }
 
 func (t ToolsConfig) validate() []error {

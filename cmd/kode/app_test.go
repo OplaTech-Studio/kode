@@ -1332,7 +1332,7 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	}
 	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
 
-	appendConfig(t, homeDir, "tools:\n  packs: [web, browser, terminal, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n")
+	appendConfig(t, homeDir, "tools:\n  packs: [web, browser, terminal, debug, artifacts]\n  deferred: []\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n")
 
 	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {

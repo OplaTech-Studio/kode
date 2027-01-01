@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/desktop"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
@@ -26,6 +27,9 @@ import (
 // applySessionOverrides applies the command-line flags that change the
 // loaded config for this session only: --model, --permission-mode, --allow.
 func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
+	if desktop.Here() == nil { // nothing to find on this operating system
+		cfg.Tools.Deferred = slices.DeleteFunc(cfg.Tools.Deferred, func(p string) bool { return p == config.PackDesktop })
+	}
 	if strings.TrimSpace(opts.ModelOverride) != "" {
 		cfg.Models.Override("main", &cfg.Models.Main, opts.ModelOverride)
 		if err := cfg.Validate(); err != nil {

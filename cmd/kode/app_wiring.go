@@ -670,12 +670,12 @@ func (a *app) attachBrowserTools(ctx context.Context, reg *tools.Registry, appro
 	return reg.RegisterProvider(ctx, browser.NewProvider(a.Browser))
 }
 
-// attachDesktopTools registers the tools that work in the apps of the user, which are off
-// until the user turns them on. Nothing of the system is opened before one is called.
+// attachDesktopTools registers the tools that work in the apps of the user. Nothing of the
+// system is opened before one is called, and each app needs a yes of the user.
 func (a *app) attachDesktopTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
 	person, ok := approver.(desktop.Approver)
-	if !ok || !slices.Contains(a.Config.Tools.Packs, config.PackDesktop) {
-		return nil // there is nobody to ask for an app
+	if !ok || !slices.Contains(slices.Concat(a.Config.Tools.Packs, a.Config.Tools.Deferred), config.PackDesktop) {
+		return nil // there is nobody to ask for an app, or the user has turned it off
 	}
 	return reg.RegisterProvider(ctx, desktop.NewManager(desktop.Options{
 		System: desktop.Here(), Authorizer: a.Authorizer, Approver: person, NotifyApproval: reg.NotifyApprovalNeeded,
