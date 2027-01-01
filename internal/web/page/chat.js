@@ -8,7 +8,7 @@ import { beside } from './team.js'
 import { commandMenu, menuKey, offersOf, suggest } from './commands.js'
 
 const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
-export const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
+export const modes = [['default', 'Ask first (default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
 
 // known are the conversations that were open since the page began, so that one comes back at once.
 const known = new Map()
