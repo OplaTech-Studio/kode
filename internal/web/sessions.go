@@ -82,6 +82,7 @@ type Message struct {
 	Text   string
 	Mode   string // that the session is to have from then on, "" for the one it has
 	Images [][]byte
+	Agreed string // the title of a ConfirmError to which the user has said yes
 }
 
 // Changes are what has changed in files.
@@ -89,6 +90,16 @@ type Changes struct {
 	Summary string         `json:"summary"`
 	Files   []ui.PageBlock `json:"files"`
 }
+
+// ConfirmError is a question that the user has to say yes to first, such as whether they trust a
+// folder. The page shows all of it, as a terminal does.
+type ConfirmError struct {
+	Title string   `json:"title"`
+	Asks  string   `json:"asks"`
+	Notes []string `json:"notes"`
+}
+
+func (e ConfirmError) Error() string { return e.Title + ": " + e.Asks }
 
 // RefusedError is why something was not done, in words for the user.
 type RefusedError struct{ Why string }
@@ -204,6 +215,7 @@ type messageBody struct {
 	Text    string   `json:"text"`
 	Mode    string   `json:"mode"`
 	Images  [][]byte `json:"images"`
+	Agreed  string   `json:"agreed"`
 }
 
 // message reads one, for a session that is there or for a new one.
@@ -224,7 +236,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, _ Device) {
 		return
 	}
 	id, err := s.sent.once(r.Context(), in.Session+" "+in.Key, func() (string, error) {
-		return s.opts.Sessions.Send(context.WithoutCancel(r.Context()), in.Session, Message{Text: in.Text, Mode: in.Mode, Images: in.Images})
+		return s.opts.Sessions.Send(context.WithoutCancel(r.Context()), in.Session, Message{Text: in.Text, Mode: in.Mode, Images: in.Images, Agreed: in.Agreed})
 	})
 	s.done(w, "send the message", err, map[string]string{"session": id})
 }
@@ -235,7 +247,7 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request, _ Device) {
 		return
 	}
 	id, err := s.sent.once(r.Context(), " "+in.Key, func() (string, error) {
-		return s.opts.Sessions.Start(context.WithoutCancel(r.Context()), in.Folder, Message{Text: in.Text, Mode: in.Mode, Images: in.Images})
+		return s.opts.Sessions.Start(context.WithoutCancel(r.Context()), in.Folder, Message{Text: in.Text, Mode: in.Mode, Images: in.Images, Agreed: in.Agreed})
 	})
 	s.done(w, "start the session", err, map[string]string{"session": id})
 }
@@ -300,9 +312,12 @@ func (s *Server) folders(w http.ResponseWriter, r *http.Request, _ Device) {
 // done answers with v, or with why it was not done.
 func (s *Server) done(w http.ResponseWriter, what string, err error, v any) {
 	refused, isRefused := errors.AsType[RefusedError](err)
+	asks, isQuestion := errors.AsType[ConfirmError](err)
 	switch {
 	case err == nil:
 		answer(w, http.StatusOK, v)
+	case isQuestion:
+		answer(w, http.StatusConflict, problem{Code: "confirm", Text: asks.Asks, ConfirmError: &asks})
 	case isRefused:
 		refuse(w, http.StatusConflict, "refused", refused.Why)
 	case errors.Is(err, fleet.ErrAnswered):

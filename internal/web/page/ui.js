@@ -98,6 +98,21 @@ export function sure(title, text, yes, act) {
   setTimeout(() => now.classList.remove('early'), settle)
 }
 
+// agree asks what kode asks before it does something, and says whether the answer is yes.
+export const agree = ({ title, asks, notes }) => new Promise(done => {
+  const d = sheet(title, el('p', {}, el('b', { text: asks })), ...(notes || []).map(text => el('p', { class: 'sub', text })),
+    el('div', { class: 'two' }, el('button', { class: 'quiet', text: 'No', onclick: () => d.close() }), el('button', { class: 'quiet', text: 'Yes', onclick: () => { done(true); d.close() } })))
+  const now = $('.sheet', d)
+  now.classList.add('early')
+  setTimeout(() => now.classList.remove('early'), settle)
+  const over = () => { // that of the sheet before this one comes late
+    if (d.open) return
+    d.removeEventListener('close', over)
+    done(false)
+  }
+  d.addEventListener('close', over)
+})
+
 let shown = null, ofChat = false // the tip, and whether it is about the open conversation
 
 // tip shows a line where the user looks.

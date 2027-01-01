@@ -1,5 +1,5 @@
 // One conversation: what is in it, and the field below it.
-import { $, axolotl, briefly, calm, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
+import { $, agree, axolotl, briefly, calm, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, diff } from './blocks.js'
 import { answeredElsewhere, answering, question } from './ask.js'
@@ -484,7 +484,11 @@ function send(say, all = []) {
 async function post(t, m) {
   const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
   try {
-    const { session } = await ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', images }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
+    const go = agreed => ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', images, agreed }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
+    const { session } = await go('').catch(async problem => {
+      if (problem.code === 'confirm' && await agree(problem.more)) return go(problem.more.title)
+      throw problem
+    })
     m.sent = Date.now()
     localStorage.removeItem('sending:' + t.id)
     if (/^[/!]/.test(m.text)) t.mine = t.mine.filter(one => one !== m) // a command is no message

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -242,4 +244,53 @@ func TestAMenuGivesWayToAMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wait("the answer", answered("and go on"))
+}
+
+// A folder that no background session has worked in is offered as well. The page asks about it
+// what a terminal would, and only a yes to exactly that question counts.
+func TestThePageAsksAboutAFolder(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	r.waitState(r.start("make it known"), fleet.Completed)
+	trust, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "workspace-trust.yaml"))
+	if err != nil || len(trust) != 1 {
+		t.Fatal(trust, err)
+	}
+	if err := os.Remove(trust[0]); err != nil {
+		t.Fatal(err)
+	}
+	if folders, err := w.Folders(t.Context()); err != nil || len(folders) != 1 {
+		t.Errorf("folders: %+v, %v", folders, err)
+	}
+	var asks web.ConfirmError
+	for _, agreed := range []string{"", "Background sessions in /"} {
+		if _, err := w.Start(t.Context(), r.repo, web.Message{Text: "begin", Agreed: agreed}); !errors.As(err, &asks) || asks.Asks != "Do you trust the files in this folder?" || !strings.Contains(asks.Title, filepath.Base(r.repo)) || len(asks.Notes) != 1 {
+			t.Fatalf("with %q: %v, %+v", agreed, err, asks)
+		}
+	}
+	if _, err := os.Stat(trust[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("it is trusted without a yes: %v", err)
+	}
+	id, err := w.Start(t.Context(), r.repo, web.Message{Text: "begin", Agreed: asks.Title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.follow(w, id).wait("the answer", answered("begin"))
+	if _, err := w.Start(t.Context(), r.repo, web.Message{Text: "again"}); err != nil {
+		t.Errorf("once more: %v", err)
+	}
+}
+
+// What the user can mend is said on the page, and not only in the log.
+func TestThePageSaysWhyNothingBegins(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	r.waitState(r.start("make it known"), fleet.Completed)
+	w.launch = func(context.Context, fleet.Session) error { return errors.New("this repository has no commit") }
+	_, err := w.Start(t.Context(), r.repo, web.Message{Text: "begin"})
+	if refused, ok := errors.AsType[web.RefusedError](err); !ok || !strings.Contains(refused.Why, "has no commit") {
+		t.Errorf("without a commit: %v", err)
+	}
 }

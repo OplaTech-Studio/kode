@@ -2,10 +2,11 @@
 // words for the user.
 
 export class Problem extends Error {
-  constructor(code, text, left) {
+  constructor(code, text, more) {
     super(text)
     this.code = code
-    this.left = left
+    this.left = more?.left
+    this.more = more
   }
 }
 
@@ -40,5 +41,5 @@ export async function ask(path, body, { quietly = false, time = 30000, last = fa
   }
   if (answer.ok) return said
   if (answer.status === 401 && !quietly) signedOut()
-  throw new Problem(said.code, sentence(said.text || 'That did not work.'), said.left)
+  throw new Problem(said.code, sentence(said.text || 'That did not work.'), said)
 }

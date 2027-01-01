@@ -222,8 +222,8 @@ func (w *webSessions) findSaved(ctx context.Context, id string) (sum memory.Sess
 	return sum, "", fleet.ErrNotFound
 }
 
-// Folders implements web.Sessions: the folders of the sessions that the user trusts, as nobody
-// can be asked about another one here.
+// Folders implements web.Sessions: where a session or a conversation was. The page asks whether
+// the user trusts one that they have not been asked about.
 func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 	var dirs []string
 	add := func(dir string) {
@@ -255,9 +255,7 @@ func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 		if err != nil || filepath.Dir(filepath.Dir(ws.CWD)) == filepath.Join(w.home, "worktrees") {
 			continue // it is gone, or the place of one session
 		}
-		if trusted, err := config.IsWorkspaceTrusted(ws); err == nil && trusted {
-			out = append(out, web.Folder{Path: dir, Name: folderName(dir)})
-		}
+		out = append(out, web.Folder{Path: dir, Name: folderName(dir)})
 	}
 	return out, nil
 }
@@ -380,7 +378,7 @@ func editCounts(tool string, args []byte) string {
 // Send implements web.Sessions. A conversation that no session has gets one, whose id is
 // returned.
 func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (string, error) {
-	row, err := w.session(ctx, id)
+	row, err := w.session(ctx, id, m.Agreed)
 	if err != nil {
 		return "", err
 	}
@@ -488,7 +486,10 @@ func (w *webSessions) Changes(ctx context.Context, id string) (web.Changes, erro
 	}
 	defer func() { _ = a.Close() }()
 	if err := w.trust(ctx, a); err != nil {
-		return web.Changes{}, notTrusted(err)
+		if errors.Is(err, notTrustedError{}) {
+			err = web.RefusedError{Why: "kode does not know yet whether you trust this folder. It asks once you send a message."}
+		}
+		return web.Changes{}, err
 	}
 	changes, err := a.uncommittedChanges(ctx)
 	if err != nil || len(changes.files) == 0 { // no repository, or all of it is in a commit
@@ -515,8 +516,22 @@ func (w *webSessions) placeOf(ctx context.Context, id string) (dir, transcript s
 	return cmp.Or(row.CWD, row.Origin), row.SessionID, err
 }
 
+// asking is the supervisor for one message. What a terminal would ask about it, such as whether
+// the user trusts the folder, it asks on the page: agreed is the title of what the user has
+// said yes to there.
+func (w *webSessions) asking(agreed string) *supervisor {
+	s := *w.supervisor
+	s.confirm = func(_ context.Context, title, question string, notes ...string) (bool, error) {
+		if agreed == title {
+			return true, nil
+		}
+		return false, web.ConfirmError{Title: title, Asks: question, Notes: notes}
+	}
+	return &s
+}
+
 // session returns the background session id, and makes one for a saved conversation.
-func (w *webSessions) session(ctx context.Context, id string) (fleet.Session, error) {
+func (w *webSessions) session(ctx context.Context, id, agreed string) (fleet.Session, error) {
 	if !strings.HasPrefix(id, savedMark) {
 		return w.store.Find(ctx, id)
 	}
@@ -536,22 +551,16 @@ func (w *webSessions) session(ctx context.Context, id string) (fleet.Session, er
 		return fleet.Session{}, err
 	}
 	defer func() { _ = a.Close() }()
-	if err := w.trust(ctx, a); err != nil {
-		return fleet.Session{}, notTrusted(err)
+	s := w.asking(agreed)
+	if err := s.trust(ctx, a); err != nil {
+		return fleet.Session{}, err
 	}
-	v := &fleetView{supervisor: w.supervisor, app: a, opts: opts}
+	v := &fleetView{supervisor: s, app: a, opts: opts}
 	if _, err := v.bring(ctx, sum); err != nil {
 		return fleet.Session{}, err
 	}
 	row, _, err := w.store.OfTranscript(ctx, sum.ID)
 	return row, err
-}
-
-func notTrusted(err error) error {
-	if errors.Is(err, notTrustedError{}) {
-		return web.RefusedError{Why: "kode has not been told to trust this folder. Open kode in it once on the computer."}
-	}
-	return err
 }
 
 // webModes are those that the page can choose. Bypass is not one of them.
@@ -650,8 +659,12 @@ func (w *webSessions) Start(ctx context.Context, folder string, m web.Message) (
 	if err != nil {
 		return "", err
 	}
-	row, err := w.start(ctx, dispatch{opts: opts, limits: limits, prompt: m.Text, images: images})
-	return row.ID, notTrusted(err)
+	row, err := w.asking(m.Agreed).start(ctx, dispatch{opts: opts, limits: limits, prompt: m.Text, images: images})
+	if _, asks := errors.AsType[web.ConfirmError](err); err != nil && !asks && ctx.Err() == nil {
+		// Most of these the user can mend, such as a repository without a commit.
+		err = web.RefusedError{Why: w.clean.Clean(ui.SingleLineTermSafe(err.Error()))}
+	}
+	return row.ID, err
 }
 
 // Rename implements web.Sessions.

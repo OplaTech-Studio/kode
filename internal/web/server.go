@@ -308,6 +308,7 @@ type problem struct {
 	Code string `json:"code"`
 	Text string `json:"text"`
 	Left int    `json:"left,omitempty"` // tries for a sign-in code
+	*ConfirmError
 }
 
 func refuse(w http.ResponseWriter, status int, code, text string) {

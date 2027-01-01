@@ -72,6 +72,9 @@ func (f *fakeSessions) Send(_ context.Context, id string, m Message) (string, er
 	if m.Text == "refuse" {
 		return "", RefusedError{Why: "Not now."}
 	}
+	if m.Text == "ask" && m.Agreed != "The title" {
+		return "", ConfirmError{Title: "The title", Asks: "Sure?", Notes: []string{"Because."}}
+	}
 	f.sent = append(f.sent, id+": "+m.Text)
 	return id, nil
 }
@@ -315,10 +318,17 @@ func TestAMessageArrivesOnce(t *testing.T) {
 	if code := send(two, "refuse"); code != 409 {
 		t.Errorf("a refusal: %d", code)
 	}
+	w := r.call("POST", local, "/api/send", `{"session":"a","key":"0123456789abcdeY","text":"ask"}`, with(phone))
+	if w.Code != 409 || strings.TrimSpace(w.Body.String()) != `{"code":"confirm","text":"Sure?","title":"The title","asks":"Sure?","notes":["Because."]}` {
+		t.Errorf("a question: %d %s", w.Code, w.Body)
+	}
+	if w := r.call("POST", local, "/api/send", `{"session":"a","key":"0123456789abcdeY","text":"ask","agreed":"The title"}`, with(phone)); w.Code != 200 {
+		t.Errorf("after a yes: %d %s", w.Code, w.Body)
+	}
 	if code := send(two, "push it"); code != 200 { // the first try has not gone out
 		t.Errorf("after a refusal: %d", code)
 	}
-	if want := []string{"a: push it", "a: push it"}; !slices.Equal(r.sessions.sent, want) {
+	if want := []string{"a: push it", "a: ask", "a: push it"}; !slices.Equal(r.sessions.sent, want) {
 		t.Errorf("sent: %q", r.sessions.sent)
 	}
 }

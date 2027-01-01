@@ -1,5 +1,5 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, ago, el, sends, sheet, wide } from './ui.js'
+import { $, agree, ago, el, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
@@ -89,10 +89,16 @@ export async function openNew() {
     }
     start.disabled = true
     wrong.textContent = ''
+    const go = agreed => ask('start', { folder: folder.value, key, text, mode: mode.value, agreed })
     try {
-      const { session } = await ask('start', { folder: folder.value, key, text, mode: mode.value })
+      const { session } = await go('').catch(async problem => {
+        if (problem.code !== 'confirm') throw problem
+        if (await agree(problem.more)) return go(problem.more.title)
+        openNew() // what was typed is kept
+        throw problem
+      })
       localStorage.removeItem('draft:new')
-      d.close()
+      if (d.open) d.close()
       location.hash = 'chat/' + session
     } catch (problem) {
       wrong.textContent = problem.message
@@ -107,7 +113,7 @@ export async function openNew() {
     const { folders } = await ask('folders')
     folder.replaceChildren(...folders.map(f => el('option', { value: f.path, text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name })))
     if (!folders.length) {
-      wrong.textContent = 'Open kode once in a folder on the computer. Then sessions can begin there from here.'
+      wrong.textContent = 'Start kode in a folder on the computer first, and say something to it. Then sessions can begin there from here.'
       start.disabled = true
     }
   } catch (problem) {
