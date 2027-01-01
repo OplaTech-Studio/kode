@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -152,12 +153,12 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 
 	if env == nil { // a plain JSON reply
 		msgs, err := decodeMessages(resp.Body)
-		if err != nil {
-			return fmt.Errorf("decode %s HTTP JSON-RPC response: %w", method, c.scrubErr(err))
-		}
 		i := slices.IndexFunc(msgs, func(m rpcEnvelope) bool { return isReplyTo(m, id) })
-		if i < 0 {
-			return fmt.Errorf("mismatched JSON-RPC response id on %s", method)
+		if i < 0 { // an error about the request as a whole has no id
+			i = slices.IndexFunc(msgs, func(m rpcEnvelope) bool { return m.Error != nil })
+		}
+		if err != nil || i < 0 {
+			return addressError{fmt.Errorf("what came from %s is no MCP message: %s", httpclient.RedactURL(c.writtenURL), c.cleanPreview(string(resp.Body)))}
 		}
 		env = &msgs[i]
 	}
@@ -193,7 +194,7 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, c.scrubErr(err)
 	}
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
+		return httpclient.WebResponse{}, addressError{c.movedTo(resp)}
 	}
 	if sid != "" && forgotSession(resp) {
 		// It did not act on the request either: CallTool connects anew and asks again.
@@ -201,13 +202,30 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, errSessionGone
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		preview := c.cleanPreview(string(resp.Body))
-		if preview != "" {
-			return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s: %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL), preview)
+		err := fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
+		if preview := c.cleanPreview(string(resp.Body)); preview != "" {
+			err = fmt.Errorf("%w: %s", err, preview)
 		}
-		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			err = addressError{err}
+		}
+		return httpclient.WebResponse{}, err
 	}
 	return resp, nil
+}
+
+// addressError is one that a wrong url of the server explains.
+type addressError struct{ error }
+
+// movedTo names where a redirect leads, which kode does not follow: the user has to have
+// written the address that gets their key.
+func (c *httpClient) movedTo(resp httpclient.WebResponse) error {
+	if base, err := url.Parse(c.endpointURL); err == nil {
+		if target, err := base.Parse(resp.Header.Get("Location")); err == nil && target.String() != base.String() {
+			return fmt.Errorf("the server is at another address: %s", c.scrubText(httpclient.RedactURL(target.String())))
+		}
+	}
+	return fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
 }
 
 // forgotSession reports whether a server answers that it does not know the session of a
@@ -353,8 +371,17 @@ func (c *httpClient) offerChanged() {
 	}
 }
 
+var pageTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+// cleanPreview is the start of what a server said, and of a web page its title.
 func (c *httpClient) cleanPreview(raw string) string {
 	clean := c.scrubText(raw)
+	if start := strings.ToLower(strings.TrimSpace(clean)); strings.HasPrefix(start, "<!doctype html") || strings.HasPrefix(start, "<html") {
+		title := pageTitle.FindStringSubmatch(clean)
+		if clean = "a web page"; title != nil {
+			clean += " (" + strings.TrimSpace(title[1]) + ")"
+		}
+	}
 	clean = ui.ClipOneLine(clean, maxHTTPErrorPreview)
 	return clean
 }

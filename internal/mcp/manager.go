@@ -39,6 +39,7 @@ const (
 	projectMCPJSONName    = ".mcp.json"
 	maxMCPJSONFileBytes   = 1 << 20
 	innerTruncateHeadroom = 2048
+	maxNoticeRunes        = 400 // what to do about it stands at the end
 )
 
 // TrustApprover asks the user whether to trust (or re-trust) a specific MCP server.
@@ -705,7 +706,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 		Enabled:     enabled,
 		Trust:       trust,
 		State:       state,
-		Error:       m.scrubAndSafe(lastErr, 220),
+		Error:       m.scrubAndSafe(lastErr, maxNoticeRunes),
 		TakesSignIn: m.takesSignIn(srv),
 		Offline:     srv.offline(),
 		Tools:       toolsCopy,
@@ -1073,7 +1074,7 @@ func (m *Manager) addNotice(msg string) {
 }
 
 func (m *Manager) emitNoticeOnce(msg string) {
-	safe := m.scrubAndSafe(msg, 240)
+	safe := m.scrubAndSafe(msg, maxNoticeRunes)
 	if safe == "" {
 		return
 	}

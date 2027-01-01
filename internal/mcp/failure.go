@@ -103,6 +103,11 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 		if isLocal && local.noise.Load() != nil {
 			why += "; it printed other text than MCP messages: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
 		}
+	case errors.As(err, new(addressError)):
+		check = " · check its url in " + srv.source.file()
+		if strings.HasSuffix(strings.TrimRight(srv.cfg.URL, "/"), "/sse") {
+			check = " · /sse is often the older protocol; kode needs the address for Streamable HTTP, often /mcp" + check
+		}
 	default:
 		check = ""
 	}

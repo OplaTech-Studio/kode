@@ -150,7 +150,7 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	if client != nil {
 		_ = client.Close() // which tells how its program ended
 	}
-	safeMsg := m.scrubAndSafe(whyDown(srv, client, err), 400)
+	safeMsg := m.scrubAndSafe(whyDown(srv, client, err), maxNoticeRunes)
 	if errors.Is(err, context.Canceled) {
 		safeMsg = "stopped while connecting, to try again: /mcp reconnect " + srv.name
 	}
