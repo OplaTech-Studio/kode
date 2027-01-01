@@ -169,7 +169,18 @@ async function offline() {
   await test('answer')
   online(true)
   await wait('the end of that', () => !banner() && !$('#machine').hidden)
-  check('with the network the line says what to do now', $('#wrong').textContent === 'Not sent yet. Tap Send to send it now.', $('#wrong').textContent)
+  const now = 'Not sent. It stays here: tap Send.'
+  check('with the network the line says what to do now', $('#wrong').textContent === now, $('#wrong').textContent)
+  const { talkOf } = await import('/chat.js')
+  talkOf('a').failed = null // as in a page that was loaded anew
+  await open('b')
+  await open('a')
+  check('and the same in a page that was loaded anew', $('#wrong').textContent === now, $('#wrong').textContent)
+  await test('lose')
+  await click('Send')
+  await wait('that it broke off', () => $('#text').value)
+  check('what may have arrived is not called unsent', $('#wrong').textContent === 'This may not have arrived. It stays here: tap Send, and it counts once.', $('#wrong').textContent)
+  await test('answer')
   type('')
 }
 

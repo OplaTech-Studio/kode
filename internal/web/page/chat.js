@@ -314,10 +314,10 @@ function tail(t) {
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
-  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing])
+  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing, away])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? away ? 'Waits until the computer answers' : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? away ? 'Not there yet, as the computer does not answer' : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
       doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
@@ -327,9 +327,10 @@ function tail(t) {
 // unheard is called when the computer does not answer any more, and when it does again.
 let away = false
 export function unheard(yes) {
-  if (away && !yes && open?.failed && $('#wrong')?.textContent) wrong('Not sent yet. Tap Send to send it now.')
   away = yes
-  if (open) tail(open)
+  if (!open) return
+  tail(open)
+  if (open.failed?.says && open.failed.says === $('#wrong')?.textContent) tellUnsent(open.failed)
 }
 
 // stale is a message that was sent so long ago that the list or the conversation has it by now.
@@ -490,7 +491,7 @@ function dock() {
   const draft = localStorage.getItem('draft:' + open.id) || '', sending = localStorage.getItem('sending:' + open.id)
   if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
   text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, word].filter(Boolean).join('\n\n')
-  if (open.failed && text.value.startsWith(open.failed.say)) wrong(open.failed.why || unsent())
+  if (open.failed && text.value.startsWith(open.failed.say)) tellUnsent(open.failed)
   const grow = () => {
     face()
     if (CSS.supports('field-sizing', 'content')) return
@@ -572,7 +573,7 @@ const jump = () => {
   return e
 }
 
-const wrong = text => { const e = $('#wrong'); if (e) e.textContent = text }
+const wrong = text => { const e = $('#wrong'); if (e && e.textContent !== text) e.textContent = text }
 
 async function add(list) {
   const t = open
@@ -627,19 +628,23 @@ async function stop() {
 // sent, and goes out under the same key then, so that it arrives once in any case.
 function send(say, all = []) {
   const t = open, text = withFiles(say, all), again = t.failed?.text === text ? t.failed : null
-  const m = { text, say, files: all, key: again?.key || newKey(), at: again ? again.at : t.entries.length, sent: 0 }
+  const m = { text, say, files: all, key: again?.key || newKey(), at: again ? again.at : t.entries.length, sent: 0, off: !navigator.onLine && again?.off !== false }
   t.failed = null
-  localStorage.setItem('sending:' + t.id, JSON.stringify({ text, say, key: m.key, at: m.at })) // for a page that is loaded anew meanwhile
+  localStorage.setItem('sending:' + t.id, JSON.stringify({ text, say, key: m.key, at: m.at, off: m.off })) // for a page that is loaded anew meanwhile
   t.mine.push(m)
   t.line = (t.line || Promise.resolve()).then(() => post(t, m)) // in the order in which they were written
   tail(t)
   box().scrollTop = box().scrollHeight
 }
 
-// unsent is what becomes of a message that got no answer. It does not go out by itself later: by then
-// it may not be what the user wants to say any more.
-const unsent = () => navigator.onLine ? 'kode does not answer, so this may not have arrived. It stays here: tap Send again, and it still counts once.'
-  : 'Not sent, as there is no network. It stays here: tap Send when there is one.'
+// tellUnsent says what is known of a message that got no answer, and what to do. It does not go out by
+// itself later: by then it may not be what the user wants to say any more. But it may have arrived,
+// unless it began without a network.
+function tellUnsent(m) {
+  const [why, when] = !navigator.onLine ? [', as there is no network', ' when there is one'] : away ? [', as the computer does not answer', ' when it does'] : ['', '']
+  m.says = m.why || `${m.off ? 'Not sent' : 'This may not have arrived'}${why}. It stays here: tap Send${when}${m.off ? '' : ', and it counts once'}.`
+  wrong(m.says)
+}
 
 async function post(t, m) {
   const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
@@ -661,12 +666,12 @@ async function post(t, m) {
     if (!t.mine.includes(m)) return // it is there, whatever became of the answer
     t.mine = t.mine.filter(one => one !== m)
     t.failed = m
-    m.why = problem.code === 'lost' ? unsent() : problem.message
+    m.why = problem.code === 'lost' ? '' : problem.message
     t.files = m.files.concat(t.files)
     if (t === open && $('#text')) {
       write([m.say, $('#text').value].filter(Boolean).join('\n\n'))
       files()
-      wrong(m.why)
+      tellUnsent(m)
     } else localStorage.setItem(draft, m.say)
   }
   if (t === open) tail(t)
