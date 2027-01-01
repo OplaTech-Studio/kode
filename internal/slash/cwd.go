@@ -28,7 +28,7 @@ func (r *Router) handleCwd(ctx context.Context, args string) (string, error) {
 		if r.opts.CopyText == nil {
 			return "", errors.New("copying needs a terminal")
 		}
-		if err := r.opts.CopyText(ws.CWD); err != nil {
+		if _, err := r.opts.CopyText(ws.CWD); err != nil {
 			return "", fmt.Errorf("copy %s: %w", r.shortPath(ws.CWD), err)
 		}
 		return "copied " + ui.TermSafe(ws.CWD), nil

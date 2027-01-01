@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -411,5 +412,31 @@ func TestANameThatAnotherSessionHasIsToldSo(t *testing.T) {
 	const twins = "another one here has that name too"
 	if first, second := talkTo(t, repo, home, "one\n/rename twin\n"), talkTo(t, repo, home, "two\n/rename twin\n"); strings.Contains(first, twins) || !strings.Contains(second, twins) {
 		t.Errorf("the first name says\n%q\nthe second\n%q", first, second)
+	}
+}
+
+func TestAnswersForCopy(t *testing.T) {
+	t.Parallel()
+	const key = "held-by-kode-itself"
+	r, _ := savedConversation(t, append(threeTurns(),
+		llm.Message{Role: llm.RoleUser, Content: "fourth"},
+		llm.Message{Role: llm.RoleAssistant, Content: "I look first.", ToolCalls: []llm.ToolCall{{ID: "c4", Name: "bash", Arguments: `{}`}}},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c4", Content: "ok"},
+		llm.Message{Role: llm.RoleAssistant, Content: "\nthe key is " + key + "\n"}))
+	r.app.Config.Providers = map[string]config.ProviderConfig{"p": {APIKey: config.NewSecret(key)}}
+	var got []string
+	for _, a := range r.answers() {
+		got = append(got, a.Text)
+		if a.Redacted != (len(got) == 1) {
+			t.Errorf("%q says redacted: %v", a.Text, a.Redacted)
+		}
+	}
+	if want := []string{"the key is " + redactedToken, "three", "two", "one"}; !slices.Equal(got, want) {
+		t.Errorf("answers %q, want %q", got, want)
+	}
+	stopped, _ := savedConversation(t, []llm.Message{{Role: llm.RoleUser, Content: "go"},
+		{Role: llm.RoleAssistant, Content: "I look first.", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: `{}`}}}, {Role: llm.RoleTool, ToolCallID: "c1", Content: "ok"}})
+	if got := stopped.answers(); len(got) != 1 || got[0].Text != "I look first." {
+		t.Errorf("of a turn that never ended: %+v", got)
 	}
 }

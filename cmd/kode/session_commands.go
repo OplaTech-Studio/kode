@@ -18,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -227,6 +228,31 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 		done += "\nwhat was said before the first summary in it is missing: " + ui.TermSafe(lost.Error())
 	}
 	return done, nil
+}
+
+// answers are what the model said at the end of each turn, the last one first, without the
+// secrets that /export leaves out either. Only a model that never came to an end is quoted
+// from the middle of its work.
+func (r *appSessionResumer) answers() []slash.Answer {
+	hist, _ := r.app.wholeConversation(r.session.History())
+	scrub := r.app.scrubber()
+	var ends, others []slash.Answer
+	for _, m := range slices.Backward(hist) {
+		if m.Role != llm.RoleAssistant || strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		text := strings.TrimSpace(scrub.CleanModelText(m.Content))
+		answer := slash.Answer{Text: text, Redacted: text != strings.TrimSpace(m.Content)}
+		if len(m.ToolCalls) == 0 {
+			ends = append(ends, answer)
+		} else {
+			others = append(others, answer)
+		}
+	}
+	if len(ends) == 0 {
+		return others
+	}
+	return ends
 }
 
 // redactMessages replaces in msgs the secrets kode holds and those it

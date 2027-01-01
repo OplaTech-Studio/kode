@@ -668,7 +668,7 @@ const maxReasonRunes = 240
 // FailureReason is why a call failed, for the user, out of what the model is told: the
 // sentences of its first line that are not too many to read.
 func FailureReason(content string) string {
-	reason := []rune(strings.TrimSpace(firstLine(content)))
+	reason := []rune(strings.TrimSpace(FirstLine(content)))
 	if len(reason) <= maxReasonRunes {
 		return string(reason)
 	}
@@ -939,7 +939,8 @@ func (r *Renderer) transcriptPrompt(b *strings.Builder, marker, text string) {
 	}
 }
 
-func firstLine(s string) string {
+// FirstLine is the first line of s that has something in it.
+func FirstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return s[:i]

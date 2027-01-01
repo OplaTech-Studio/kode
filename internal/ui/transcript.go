@@ -157,7 +157,7 @@ func (t *transcript) toolCall(tc llm.ToolCall) {
 		reason = flatten(FailureReason(res.Content))
 		outcome = toolFailed
 	}
-	if what, note, _ := strings.Cut(firstLine(res.Content), "; feedback: "); failed && strings.HasSuffix(what, " was not approved") {
+	if what, note, _ := strings.Cut(FirstLine(res.Content), "; feedback: "); failed && strings.HasSuffix(what, " was not approved") {
 		reason, outcome = Declined(note), toolDeclined
 	}
 	if failed && tc.Name == "ask_user" && strings.HasPrefix(res.Content, "user ") { // closed it, with esc or Ctrl+C

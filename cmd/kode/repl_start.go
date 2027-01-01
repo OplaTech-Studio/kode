@@ -567,7 +567,7 @@ func (r *repl) newRouter() *slash.Router {
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
 			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command,
-			Background: background, Stop: stop, Limits: limits,
+			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers,
 		},
 	})
 }

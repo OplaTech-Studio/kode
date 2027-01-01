@@ -233,9 +233,9 @@ type Options struct {
 	// GitStatus reads the worktree's branch and changed files for /cwd; ok
 	// is false outside a git repository. Nil leaves the git line out.
 	GitStatus func(ctx context.Context) (st GitStatus, ok bool, err error)
-	// CopyText puts text on the clipboard for /cwd copy; nil without a
-	// terminal.
-	CopyText func(text string) error
+	// CopyText puts text on the clipboard for /copy and /cwd copy; nil without a
+	// terminal. sure is false when only the terminal was asked, which may not do it.
+	CopyText func(text string) (sure bool, err error)
 	// Artifacts runs /artifacts with its argument (an artifact name or "");
 	// nil when artifacts are not set up.
 	Artifacts func(ctx context.Context, name string) (string, error)
@@ -256,6 +256,8 @@ type ConversationCommands struct {
 	// Background moves the session to the background, with an optional
 	// instruction. Stop and Limits are for a session that is there.
 	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)
+	// Answers are those of the conversation for /copy, the last one first.
+	Answers func() []Answer
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -436,6 +438,11 @@ func (r *Router) registerBuiltins() {
 		Description: "write this conversation to a file, secrets left out",
 	}, onSession(r.opts.Conversation.Export))
 	r.register(CommandSpec{
+		Name:        "copy",
+		ArgHint:     "[2 for the answer before the last]",
+		Description: "copy the last answer, or a block of its code",
+	}, r.handleCopy)
+	r.register(CommandSpec{
 		Name:        ui.TasksCommand,
 		Description: "show all todos and what runs in the background",
 	}, r.handleTasks)
@@ -573,7 +580,7 @@ func ParseSlash(line string) (name, args string, ok bool) {
 // atOnce names the commands that ask no model and change nothing that a running
 // turn works with, each with the arguments for which that is so.
 var atOnce = map[string]func(args string) bool{
-	"help": anyArgs, "cost": anyArgs, "context": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
+	"help": anyArgs, "copy": anyArgs, "cost": anyArgs, "context": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
 	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
 	ui.GoalCommand: func(args string) bool { return args == "" },
 	"model":        anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
@@ -601,7 +608,7 @@ func NeedNotWait(line string) bool {
 
 // asksBeside are those that open their list to choose from during a turn as well,
 // as a permission does. The others show it as text.
-var asksBeside = []string{"model", "effort"}
+var asksBeside = []string{"model", "effort", "copy"}
 
 // DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {

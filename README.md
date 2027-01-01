@@ -211,6 +211,7 @@ By default every edit shows its diff and waits. Press `esc` twice to rewind the 
 
 - **Your language servers.** After every edit kode reads the diagnostics of `gopls`, `rust-analyzer`, Pyright or the TypeScript server, follows definitions and callers, and renames a symbol in every file as one change with one approval.
 - **Programs that need a terminal.** Editors, notebooks, REPLs and installers that ask questions: kode starts them in a terminal of their own, reads the screen and types. Your rules for commands hold for what it types, too.
+- **What was said is found again.** `ctrl+f` searches the conversation as you type, folded output included, and `loi` finds `lỗi` too. `/copy` puts the last answer, or one block of its code, on the clipboard, also over ssh and in tmux.
 - **An alarm clock.** While a build or a deployment runs, kode ends its turn and costs nothing. It goes on at the time it has set, or the moment a line of the log says `ready` or `error`. The line under the box says when, and Ctrl+C takes it back.
 - **Notebooks by the cell.** kode reads a Jupyter notebook with its outputs and pictures, and replaces, adds or removes single cells. You approve the code of the cell, not its JSON, and the rest of the file stays as it was, byte for byte.
 - **A real debugger.** Breakpoints, stepping and variables in Go, Python, JavaScript, TypeScript and native programs. It can attach to a Go or native process of yours that is already running.

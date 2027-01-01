@@ -72,16 +72,16 @@ func TestCwdCopyPutsTheAbsolutePathOnTheClipboard(t *testing.T) {
 	t.Parallel()
 	var copied []string
 	ws := config.WorkspacePaths{UserHomeDir: "/home/u", CWD: "/home/u/proj"}
-	sr := slash.NewRouter(slash.Options{Workspace: ws, CopyText: func(s string) error {
+	sr := slash.NewRouter(slash.Options{Workspace: ws, CopyText: func(s string) (bool, error) {
 		copied = append(copied, s)
-		return nil
+		return true, nil
 	}})
 	res, err := sr.Dispatch(context.Background(), "/cwd copy")
 	if err != nil || res.Output != "copied /home/u/proj" || len(copied) != 1 || copied[0] != "/home/u/proj" {
 		t.Fatalf("/cwd copy = (%q, %v), copied %q", res.Output, err, copied)
 	}
 
-	failing := slash.NewRouter(slash.Options{Workspace: ws, CopyText: func(string) error { return errors.New("no clipboard") }})
+	failing := slash.NewRouter(slash.Options{Workspace: ws, CopyText: func(string) (bool, error) { return false, errors.New("no clipboard") }})
 	if _, err := failing.Dispatch(context.Background(), "/cwd copy"); err == nil {
 		t.Fatal("a failed copy must be reported")
 	}

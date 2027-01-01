@@ -361,20 +361,20 @@ func (s *Screen) copy(text string) {
 
 // CopyText puts text on the clipboard like a copied selection: the OSC 52
 // sequence for the terminal, then the system clipboard when kode can write
-// it. It fails only when neither worked.
-func (s *Screen) CopyText(text string) error {
+// it. It fails only when neither worked; sure is false when it is up to the terminal.
+func (s *Screen) CopyText(text string) (sure bool, err error) {
 	s.mu.Lock()
-	_, err := s.out.Write(osc52(text))
+	_, err = s.out.Write(osc52(text))
 	native := s.copyText
 	s.mu.Unlock()
 	if native != nil {
 		if nerr := native(text); nerr == nil {
-			return nil
+			return true, nil
 		} else if err != nil {
-			return errors.Join(err, nerr)
+			return false, errors.Join(err, nerr)
 		}
 	}
-	return err
+	return false, err
 }
 
 // osc52 is the sequence that asks the terminal to put text on the clipboard.

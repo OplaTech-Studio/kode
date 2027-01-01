@@ -291,15 +291,10 @@ func (r *pageReader) table() {
 
 // fence takes a block of code, or what is drawn from one.
 func (r *pageReader) fence(ch byte, n int, lang string) {
-	strip := leadingSpaces(r.lines[r.at])
-	r.at++
-	var code []string
-	closed := false
-	for ; r.at < len(r.lines) && !closed; r.at++ {
-		if closed = isClosingFence(r.lines[r.at], ch, n); !closed {
-			line := r.lines[r.at]
-			code = append(code, strings.ReplaceAll(line[min(strip, leadingSpaces(line)):], "\t", codeTabSpaces))
-		}
+	code, next, closed := fencedLines(r.lines, r.at, ch, n)
+	r.at = next
+	for i := range code {
+		code[i] = strings.ReplaceAll(code[i], "\t", codeTabSpaces)
 	}
 	if lang == plotLang || lang == chartLang || lang == mermaidLang {
 		if !closed && r.more {

@@ -250,9 +250,9 @@ func (a authorizerSlashAdapter) EditDomain(src config.RuleSource, from, to confi
 	return a.auth.EditDomain(src, from, to, domain)
 }
 
-// screenCopier is /cwd copy's clipboard writer: the screen's OSC 52 plus
+// screenCopier is the clipboard writer of /copy and /cwd copy: the screen's OSC 52 plus
 // the system clipboard, nil without a terminal.
-func screenCopier(screen *ui.Screen) func(string) error {
+func screenCopier(screen *ui.Screen) func(string) (bool, error) {
 	if screen == nil {
 		return nil
 	}

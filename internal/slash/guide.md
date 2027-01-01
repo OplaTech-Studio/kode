@@ -18,6 +18,7 @@ MORE THAN ONE AGENT
 SESSIONS
 - /resume goes on with an earlier one, /clear begins anew, /rewind (esc esc) goes back to before a turn, files too. kode -c continues the last one.
 - ctrl+c or esc stops a turn. A message sent during a turn is read at its next step.
+- ctrl+f finds a text in the conversation, also in folded output, in fullscreen; in the classic view the terminal has its own search. /copy puts the last answer, or a block of its code, on the clipboard as the model wrote it, known secrets left out.
 
 PICTURES AND CHARTS
 - kode itself draws the chart, plot3d and mermaid blocks and the LaTeX of an answer; the model only writes their text. A chart takes functions of x, equations such as x^2 + y^2 = 9, curves of a parameter (t = 0..2pi with x and y), points, vectors, and lines that use each other: f(2) + f'(2)*(x-2). Real pictures need a terminal with the kitty graphics protocol: Ghostty, kitty, WezTerm, Konsole. Elsewhere, and inside tmux, charts are drawn with characters. iTerm2 shows real pictures only with KODE_IMAGES=iterm2, as it asks its user each time. A plot3d turns when it is dragged with the mouse, where real pictures are drawn.
