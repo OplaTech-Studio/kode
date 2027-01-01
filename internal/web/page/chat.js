@@ -238,8 +238,19 @@ function draw(first) {
   if (earlier) talk.prepend(el('button', { class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
   tail(t)
   face()
+  readAloud(t, first)
   if (!stay) box().scrollTop = box().scrollHeight
   $('#new')?.toggleAttribute('hidden', !stay || atEnd())
+}
+
+// readAloud gives a screen reader what is new, each thing once and when it is whole: the conversation
+// itself changes with every word and every second.
+function readAloud(t, first) {
+  const all = t.entries.length, whole = Math.max(0, all - (t.status.inTurn ? 1 : 0)), from = t.aloud
+  t.aloud = from <= all ? Math.max(from, whole) : whole // a turn begins before its message is there
+  if (first || !from || from >= whole) return // what was there as it opened is not new
+  const news = [...$('#talk').children].filter(c => c.at >= from && c.at < whole && /^(text|note|shown|fail)$/.test(c.kind)).map(c => c.innerText.trim())
+  if (news.length) $('#aloud').textContent = news.join('\n').slice(0, 4000)
 }
 
 // markAnswers tells the answers, which can be copied, from what kode writes between two steps.

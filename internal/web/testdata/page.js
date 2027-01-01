@@ -184,6 +184,34 @@ async function elsewhere() {
   check('and shows what is so once it is left', $('#mode').value === 'plan', $('#mode').value)
 }
 
+// aloud is what a screen reader is given: each thing once, when it is whole.
+async function aloud() {
+  await open('a')
+  await test('status?text=works')
+  await test('holds', [me('go')])
+  await wait('the message', () => has('go') && $('#clock'))
+  const said = []
+  const ear = new MutationObserver(all => { for (const m of all) if (!m.target.parentElement?.closest('[aria-live=off]')) said.push($('#aloud').textContent) })
+  ear.observe($('#aloud'), { childList: true, characterData: true, subtree: true })
+  for (const text of ['One', 'One **two**', 'One **two** three']) {
+    await test('holds', [me('go'), { kind: 'text', text }])
+    await wait(text, () => $('#talk').innerText.includes(text.replaceAll('*', '')))
+  }
+  await sleep(1100)
+  check('an answer that is being written is not read out', said.length === 0, JSON.stringify(said))
+  check('and neither is the clock', $('#clock').closest('[aria-live=off]') && $('#talk').getAttribute('aria-live') === 'off')
+  await test('status?text=done')
+  await wait('the end of the turn', () => !$('#clock'))
+  check('the answer is read once it is whole', said.length === 1 && said[0] === 'One two three', JSON.stringify(said))
+  await test('status?text=works')
+  await wait('the next turn', () => $('#clock'))
+  await test('holds', [me('go'), { kind: 'text', text: 'One **two** three' }, me('more')])
+  await wait('its message', () => has('more'))
+  check('and not once more with the next turn', said.length === 1, JSON.stringify(said))
+  await test('status?text=done')
+  ear.disconnect()
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -243,6 +271,7 @@ try {
   await backwards()
   await commands()
   await elsewhere()
+  await aloud()
   await told()
   await long()
   await copied()

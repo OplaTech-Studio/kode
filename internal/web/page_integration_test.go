@@ -98,6 +98,8 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.mu.Lock()
 		r.sessions.rows[0].Mode = text
 		r.sessions.mu.Unlock()
+	case "status":
+		feed.SetStatus(map[string]any{"state": "working", "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "answered":
 		feed.SetAsks(struct{}{})
 	case "sent":
