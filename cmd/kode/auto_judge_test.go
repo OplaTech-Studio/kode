@@ -97,7 +97,7 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	for round := range 2 {
 		for range maxJudgeRefusals {
 			res, ok := decide()
-			if !ok || res.Approved || !strings.Contains(res.Feedback, "it sends the source to a stranger. Reach the goal another way") {
+			if !ok || res.Approved || !strings.Contains(res.Feedback, "it sends the source to a stranger.\nReach the goal another way") || strings.Contains(ui.Declined(res.Feedback), "another way") {
 				t.Fatalf("round %d: a no gives %+v, %v", round, res, ok)
 			}
 		}

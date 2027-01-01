@@ -118,9 +118,12 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		}
 		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, true
 	}
-	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "auto mode refuses this: " + reason +
-		". Reach the goal another way, not the same thing in disguise. If the task needs it, say so in your final answer"}, true
+	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "auto mode refuses this: " + reason + ".\n" + anotherWay}, true
 }
+
+// anotherWay goes to the model with a refusal. It stands on a line of its own, as the user is shown
+// the first one.
+const anotherWay = "Reach the goal another way, not the same thing in disguise. If the task needs it, say so in your final answer"
 
 // needsPerson reports whether the user has kept a decision for themselves with
 // a rule or a hook, or the sandbox that a judge counts on is not there. The
