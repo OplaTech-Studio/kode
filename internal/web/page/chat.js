@@ -1,5 +1,5 @@
 // One conversation: what is in it, and the field below it.
-import { $, agree, axolotl, briefly, calm, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
+import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, question } from './ask.js'
@@ -272,14 +272,21 @@ function tail(t) {
   const goal = t.status.goal, rests = goal && !works && !t.status.inTurn
   // That a goal was given up stands in the conversation, with more.
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ')
-  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests])
+  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests, away])
   if (e.key === key) return
   e.key = key
   e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal ? [el('p', { class: 'busy' }, (works || rests) && axolotl(), el('span', {},
-      works ? t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && goal.now[0].toUpperCase() + goal.now.slice(1), works && el('span', { class: 'num', id: 'clock' }),
+      works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now[0].toUpperCase() + goal.now.slice(1), works && el('span', { class: 'num', id: 'clock' }),
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()
+}
+
+// unheard is called when the computer does not answer any more, and when it does again.
+let away = false
+export function unheard(yes) {
+  away = yes
+  if (open) tail(open)
 }
 
 // stale is a message that was sent so long ago that the list or the conversation has it by now.
@@ -290,7 +297,7 @@ function tick() {
   const e = $('#clock')
   if (!e || !open) return
   const since = open.status.since
-  const s = Math.max(0, Math.floor((Date.now() - since) / 1000))
+  const s = Math.max(0, Math.floor((clock() - since) / 1000))
   e.textContent = since ? `, ${s >= 60 ? Math.floor(s / 60) + 'm ' : ''}${String(s % 60).padStart(s >= 60 ? 2 : 1, '0')}s` : ''
 }
 setInterval(tick, 1000)

@@ -1,6 +1,6 @@
 // The board of an agent team: what the board of the terminal shows, in its words. It is to look at.
 // What the team should do else is said to its lead, in the conversation.
-import { $, calm, el, icon, pet, sheet, wide } from './ui.js'
+import { $, calm, clock, el, icon, pet, sheet, wide } from './ui.js'
 
 const columns = [['waiting', 'Waiting'], ['working', 'Working'], ['blocked', 'Blocked'], ['done', 'Done']]
 const poses = { working: 'typing', blocked: 'stuck' }
@@ -202,7 +202,7 @@ let latest = [], list = null
 
 const took = ms => ms < 6e4 ? Math.round(ms / 1000) + 's' : ms < 36e5 ? Math.floor(ms / 6e4) + 'm' : `${Math.floor(ms / 36e5)}h ${Math.floor(ms / 6e4) % 60}m`
 
-const since = a => took(a.works ? Date.now() - a.began : a.took || 0)
+const since = a => took(a.works ? clock() - a.began : a.took || 0)
 
 function openAgents() {
   list = el('div', { class: 'items' })

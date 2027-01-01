@@ -8,6 +8,12 @@ export const calm = matchMedia('(prefers-reduced-motion: reduce)')
 export const wide = matchMedia('(min-width: 860px)')
 export const mouse = matchMedia('(pointer: fine)') // and so most likely a keyboard
 
+let stopped = 0 // since when nothing is heard of the computer, 0 while it is
+// clock is the time up to which something is known of the work, so that no time of it goes on
+// counting while the computer does not answer.
+export const clock = () => stopped || Date.now()
+export const stopClock = at => { stopped = at }
+
 // sends listens for the keys that send what is written: enter where there is a keyboard, and
 // with ctrl or cmd everywhere.
 export const sends = act => e => {

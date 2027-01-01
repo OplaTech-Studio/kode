@@ -23,7 +23,7 @@ export function openDoor({ machine, code, ended, why, then }) {
     $('#code, .main, .quiet', door)?.focus({ preventScroll: true }) // and not the name, for which a phone opens its keyboard
   }
   const over = many => show(el('div', { class: 'in' }, axolotl('error'), el('h1', { text: many ? 'That was the last try' : 'This code has ended' }),
-    el('p', { class: 'sub' }, many ? 'A code allows five tries. Run ' : 'A code works once, for five minutes. Run ', el('code', { text: 'kode web' }), ' on your computer and scan the new one.'),
+    el('p', { class: 'sub' }, many ? 'A code allows five tries. ' : 'A code works once, for five minutes. ', 'Let ', el('code', { text: '/remote-control' }), ' in a session of kode, or ', el('code', { text: 'kode web' }), ', show a new one on your computer.'),
     el('button', { class: 'quiet', text: 'Type a code instead', onclick: () => form('') })))
 
   function form(scanned) {
@@ -39,7 +39,7 @@ export function openDoor({ machine, code, ended, why, then }) {
       e.preventDefault()
       const given = scanned || typed.value.replace(/^.*#/, '').split('/')[0].toUpperCase().replace(letters, '') // or the link that has it
       if (given.length !== 8) {
-        say('Type the 8 letters and numbers that kode web shows.')
+        say('Type the 8 letters and numbers that kode shows on the computer.')
         return typed.focus()
       }
       if (given === missed) return typed.select()

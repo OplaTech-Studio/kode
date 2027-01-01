@@ -23,6 +23,10 @@ export const keep = text => localStorage.setItem('kept', text)
 let slow = () => {}
 export const onSlow = f => { slow = f }
 
+// noAnswer is why nothing came back. Who opened this page may have begun it in a session of kode or
+// with kode web, so the words are true for both.
+const noAnswer = () => navigator.onLine ? 'kode does not answer. Is the computer awake, and connected?' : 'This device has no network.'
+
 const sentence = text => text[0].toUpperCase() + text.slice(1)
 
 // ask gives up after time. last is for a page that goes away, and large for what takes long to send.
@@ -35,7 +39,7 @@ export async function ask(path, body, { quietly = false, time = 30000, last = fa
     answer = await fetch('/api/' + path, { ...options, keepalive: last, signal: AbortSignal.timeout(time) })
     said = await answer.json()
   } catch {
-    throw new Problem('lost', 'kode does not answer. Is the computer awake, and kode web still running?')
+    throw new Problem('lost', noAnswer())
   } finally {
     clearTimeout(late)
   }

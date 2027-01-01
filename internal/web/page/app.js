@@ -1,9 +1,9 @@
-import { $, axolotl, draw, el, endTip, icon, placeTip, tip, wide } from './ui.js'
+import { $, axolotl, draw, el, endTip, icon, placeTip, stopClock, tip, wide } from './ui.js'
 import { ask, kept, onSignedOut, onSlow } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
-import { openMore, show, take, talkOf, told } from './chat.js'
+import { openMore, show, take, talkOf, told, unheard } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
 import { showTeam, takeBoard } from './team.js'
@@ -13,19 +13,22 @@ for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backtea
 $('#fresh').append('New session')
 
 const page = newKey() // tells this page from others of the same device
-let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false
+let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false, heardAt = 0
 
 let closed = false // the page was turned off over there, and has said so
 
-// lost says on every pane that the computer does not answer.
+// lost says on every pane that nothing is heard of the computer, and why.
 function lost(yes) {
   $('#machine').hidden = yes
-  const [what, more] = closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
+  stopClock(yes ? heardAt : 0)
+  unheard(yes)
+  const [what, more] = !navigator.onLine ? ['This device has no network', `What kode does on ${machine} goes on. This page comes back by itself, and what you type here is kept.`] : closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
     : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
-  document.querySelectorAll('.lost').forEach(e => e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))
+  document.querySelectorAll('.lost').forEach(e => e.textContent !== (yes ? what + more : '') && e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))
 }
 
 const heard = () => {
+  heardAt = Date.now()
   awaited = closed = false
   clearTimeout(silent)
   silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
@@ -176,8 +179,8 @@ async function start(why, code = scanned()) {
     retry = setTimeout(() => start('', code), 5000)
     if ($('#door .away')) return // it stands there already
     $('#door').hidden = false
-    $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: 'kode is not answering' }),
-      el('p', { class: 'sub', text: problem.code === 'lost' ? 'The computer may be asleep, or kode web is not running there. This page goes on by itself once it answers.' : problem.message }),
+    $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: navigator.onLine ? 'kode is not answering' : 'No network' }),
+      el('p', { class: 'sub', text: problem.code === 'lost' && navigator.onLine ? 'The computer may be asleep, or the page is turned off there: /remote-control in a session of kode turns it on, or kode web. It goes on by itself here.' : problem.message }),
       el('button', { class: 'main', text: 'Try again', onclick: () => start('', code) })))
   } finally {
     clearTimeout(slowly)
@@ -201,7 +204,16 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
   listen() // a phone may not come to it any more, so the line above says it too
 })
-addEventListener('online', () => { if (inside) listen() })
+// A page of the computer itself goes on without a network, so what the browser says is tried out.
+addEventListener('offline', async () => {
+  if (inside) await ask('door', undefined, { quietly: true, time: 2000 }).catch(() => { if (inside && !navigator.onLine) lost(true) })
+})
+addEventListener('online', () => {
+  if (!inside) return
+  awaited = false
+  lost(false)
+  listen()
+})
 // On a phone the keyboard covers the page: the height follows what is left.
 visualViewport?.addEventListener('resize', () => {
   if (visualViewport.scale > 1.01) return // the user looks closer
