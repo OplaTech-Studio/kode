@@ -48,7 +48,10 @@ function expect(patience) {
 function listen(patience = 5000) {
   events?.close()
   expect(patience)
-  const about = new URLSearchParams({ page, kept: kept(), front: document.hidden ? '' : '1' })
+  const about = new URLSearchParams({ page, front: document.hidden ? '' : '1' })
+  // This request has no header of its own. Behind a proxy its address may be written down: over HTTPS,
+  // which a proxy has, kode does not ask for what the page keeps.
+  if (location.protocol === 'http:') about.set('kept', kept())
   if (team) {
     about.set('session', team)
     about.set('board', '1')
