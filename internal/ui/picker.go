@@ -114,7 +114,26 @@ func (e *Editor) enterDialogLocked(ctx context.Context) (func(), error) {
 	}
 	e.hideDock()
 	e.screen.jumpToBottom()
-	return restore, nil
+	closed := e.menuOpens()
+	return func() { closed(); restore() }, nil
+}
+
+// menuOpens counts a menu, a viewer or a question that stands open until closed.
+func (e *Editor) menuOpens() (closed func()) {
+	count := func(n int) {
+		e.termMu.Lock()
+		defer e.termMu.Unlock()
+		e.menus += n
+	}
+	count(1)
+	return func() { count(-1) }
+}
+
+// MenuOpen reports whether a menu, a viewer or a question stands open, so that esc leaves it.
+func (p *Prompter) MenuOpen() bool {
+	p.editor.termMu.Lock()
+	defer p.editor.termMu.Unlock()
+	return p.editor.menus > 0
 }
 
 // PickItem is one row of an arrow-key picker: a dim detail column, then the

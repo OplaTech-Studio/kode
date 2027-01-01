@@ -114,14 +114,12 @@ func (r *repl) startWishedMode(ctx context.Context) {
 	}
 	if !r.app.autoMode() {
 		name, goal, _ := strings.Cut(*wish, " ")
-		choice, ok, err := r.prompter.Pick(ctx, fmt.Sprintf("Start %s for this?", name), []ui.PickItem{
-			{Label: "Yes", Note: oneLine(goal)},
-			{Label: "No, go on without it"},
-		})
-		if err != nil || !ok {
+		// As a permission, which the page shows, too.
+		yes, err := r.prompter.ConfirmStart(ctx, "Start "+name, fmt.Sprintf("Start %s for this?", name), oneLine(goal))
+		if err != nil {
 			return
 		}
-		if choice != 0 {
+		if !yes {
 			r.pending = "Not with " + name + ", please. Go on without it."
 			return
 		}

@@ -1200,6 +1200,7 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
+	defer p.editor.menuOpens()()
 	return p.readWithDefault(ctx, label+escAside, def)
 }
 
@@ -1213,6 +1214,7 @@ func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secr
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
+	defer p.editor.menuOpens()()
 	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label+escAside)+": ")
 	if err != nil || cancelled {
 		return config.Secret{}, false, err

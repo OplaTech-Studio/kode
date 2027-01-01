@@ -223,3 +223,23 @@ func TestCommandsThatOnlyATerminalShows(t *testing.T) {
 		}
 	}
 }
+
+// A menu that the terminal has left open does not keep the page from going on.
+func TestAMenuGivesWayToAMessage(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "Did: begin")
+	a.typed <- "/model\r"
+	waitForPlain(t, a.seen, "Select a model")
+	a.goes()
+	a.leaves()
+	s := r.follow(w, id)
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "and go on"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the answer", answered("and go on"))
+}

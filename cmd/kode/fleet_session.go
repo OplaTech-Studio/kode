@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -55,6 +56,8 @@ type bgSession struct {
 	errs  io.Writer       // the log of the process
 	end   context.CancelCauseFunc
 	ready chan struct{} // see wakeSource
+
+	leaving atomic.Bool // leaveMenus runs
 
 	// telling is held from looking at what goes on until the registry has it, so
 	// that of several that report the last one is right. It is taken before mu.
@@ -411,6 +414,39 @@ func (b *bgSession) look() {
 	select {
 	case b.ready <- struct{}{}:
 	default:
+	}
+	if b.leaving.CompareAndSwap(false, true) {
+		go b.leaveMenus()
+	}
+}
+
+// menuPatience is how long a message waits for a menu that stands open.
+const menuPatience = time.Second
+
+// leaveMenus leaves the menus of a session, such as that of /model, when a message waits: the
+// page that it came from shows none, and the session would read nothing more. Who sits at the
+// terminal has longer. A question that the page shows, too, stays.
+func (b *bgSession) leaveMenus() {
+	defer crash.Recover()
+	defer b.leaving.Store(false)
+	for began := time.Now(); ; {
+		select {
+		case <-b.life.Done():
+			return
+		case <-time.After(menuPatience):
+		}
+		b.mu.Lock()
+		r, asking, attached := b.repl, b.asking, b.attached
+		b.mu.Unlock()
+		if r == nil || asking || !r.prompter.MenuOpen() {
+			return
+		}
+		if n, err := b.store.Waiting(b.ctx, b.id); err != nil || n == 0 {
+			return
+		}
+		if !attached || time.Since(began) > 30*menuPatience {
+			b.term.Escape()
+		}
 	}
 }
 
