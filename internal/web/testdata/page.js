@@ -198,8 +198,10 @@ async function commands() {
     one.click()
     await sleep(300)
     check(`${name} that was chosen closes the list`, $('#menu').hidden && $('#text').value === name + rest, $('#menu').innerText)
-    check('and it says what comes next', $('.tip')?.innerText === says, $('.tip')?.innerText)
+    check('and it says beside the field what comes next', $('#next').textContent === says && $('#next').getBoundingClientRect().bottom <= $('.field').getBoundingClientRect().top, $('#next').textContent)
   }
+  type('something else')
+  check('for as long as it is there', $('#next').textContent === '')
   type('')
 }
 

@@ -240,7 +240,7 @@ figure { display: grid; gap: 8px } figure img { max-width: 100%; height: auto; b
 .tail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px } .tail .me { justify-self: end } .tail .wait { justify-self: end; margin-top: -10px } .tail:empty { display: none }
 #earlier { align-self: center }
 .only { padding: 8px 8px 4px; text-align: center; text-wrap: balance }
-.dock > .err { padding: 0 8px 8px }
+.dock > .err, #next:not(:empty) { padding: 0 8px 8px }
 #files { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 8px 0 } #files:empty { display: none }
 .file { display: flex; align-items: center; gap: 8px; max-width: 14rem; background: var(--raised); border-radius: 14px; padding-left: 8px; font-size: var(--foot) } .file img { width: 32px; height: 32px; object-fit: cover; border-radius: 8px }
 .chip select { background: transparent } .chip option { color: initial }

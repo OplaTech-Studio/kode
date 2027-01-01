@@ -618,11 +618,11 @@ func (w *webSessions) Offers(ctx context.Context, id string) (web.Offers, error)
 		out.Models = append(out.Models, web.Offer{Name: ui.SingleLineTermSafe(m.Name), Does: m.Note})
 	}
 	commands := router.Commands()
-	place := func(c slash.CommandSpec) int { // those of kode, then the skills
+	place := func(c slash.CommandSpec) int { // the skills, which the user has for a reason, then those of kode
 		if slash.IsBuiltin(c.Name) {
-			return 0
+			return 1
 		}
-		return 1
+		return 0
 	}
 	slices.SortStableFunc(commands, func(a, b slash.CommandSpec) int { return place(a) - place(b) })
 	for _, c := range commands {

@@ -478,7 +478,7 @@ function dock() {
   const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name })),
     !modes.some(([m]) => m === mode) && el('option', { value: mode, text: 'Bypass', disabled: true }))
   const model = el('select', { id: 'model', 'aria-label': 'Model', onchange: () => setModel(open, model.value) })
-  $('#dock').replaceChildren(jump(), el('p', { class: 'err', role: 'alert', id: 'wrong' }), commandMenu(), el('form', { class: 'field', onsubmit: submit }, el('div', { id: 'files' }), text,
+  $('#dock').replaceChildren(jump(), el('p', { class: 'err', role: 'alert', id: 'wrong' }), ...commandMenu(), el('form', { class: 'field', onsubmit: submit }, el('div', { id: 'files' }), text,
     el('div', {}, el('button', { type: 'button', class: 'icon', id: 'attach', 'aria-label': 'Add a photo or a file', onclick: () => pick.click() }, icon('plus')), pick,
       el('label', { class: 'chip' }, choose, icon('down')), el('label', { class: 'chip', id: 'models' }, model, icon('down')), el('button', { class: 'icon go', id: 'go' }))))
   choose.value = mode
