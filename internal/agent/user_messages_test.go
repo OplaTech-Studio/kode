@@ -244,3 +244,64 @@ func replyOrWork(replies []string, n int, openWork bool) llm.ChatResponse {
 	}
 	return llm.ChatResponse{Message: msg}
 }
+
+// saying is a model that works once and then says what it is given, in pieces of four bytes.
+type saying struct {
+	llm.Client // only asked to stream
+
+	says []string
+}
+
+func (c *saying) StreamChat(_ context.Context, _ llm.ChatRequest, show func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	now := c.says[0]
+	c.says = c.says[1:]
+	if now == "" {
+		return replyOrWork([]string{""}, 1, false), nil
+	}
+	for piece := range slices.Chunk([]byte(now), 4) {
+		if err := show(llm.StreamEvent{TextDelta: string(piece)}); err != nil {
+			return llm.ChatResponse{}, err
+		}
+	}
+	return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: now}}, nil
+}
+
+// Once what the user said has been answered, kode asks the model whether there is work left. That it
+// has nothing to add is for kode alone: on a phone a second answer stood there that said nothing.
+func TestNobodySeesThatThereIsNothingToAdd(t *testing.T) {
+	t.Parallel()
+	const answer = "Hello. Your guess?"
+	for reply, want := range map[string]string{
+		"NOTHING MORE": answer, "Nothing more.\n": answer, "**NOTHING MORE**": answer,
+		"Nothing": answer + "\n\nNothing", "Nothing more to do but the docs.": answer + "\n\nNothing more to do but the docs.", "It is done.": answer + "\n\nIt is done.",
+	} {
+		t.Run(reply, func(t *testing.T) {
+			t.Parallel()
+			client, seen, spoken := &saying{says: []string{"", answer, reply}}, "", false
+			sess, loop := newTestLoop(t, client, &fakeToolExecutor{tools: map[string]fakeTool{"probe": simpleTool("probe", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "fine"}, nil
+			})}}, agent.LoopOptions{DisableAutoRecall: true})
+			out, err := loop.RunTurn(t.Context(), "play with me", agent.TurnHooks{
+				TakeUserMessages: func() []string {
+					if spoken {
+						return nil
+					}
+					spoken = true
+					return []string{"Hello"}
+				},
+				OnStepStart:   func(int) { seen += "|" },
+				OnStreamDelta: func(ev llm.StreamEvent) error { seen += ev.TextDelta; return nil },
+			})
+			if err != nil || strings.TrimSpace(out.FinalMessage.Content) != strings.TrimSpace(want) {
+				t.Errorf("the turn ends with %q, %v; want %q", out.FinalMessage.Content, err, want)
+			}
+			if shown := strings.TrimPrefix(want, answer); strings.TrimSpace(seen) != "||"+answer+"|"+strings.TrimSpace(shown) {
+				t.Errorf("the user sees %q", seen)
+			}
+			last := sess.History()[len(sess.History())-1]
+			if kept := strings.Contains(fmt.Sprint(sess.History()), ui.SentOnHeader); kept != (want != answer) || want == answer && last.Content != answer {
+				t.Errorf("the conversation keeps that kode asked: %v; it ends with %q", kept, last.Content)
+			}
+		})
+	}
+}

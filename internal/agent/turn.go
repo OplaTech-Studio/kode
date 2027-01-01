@@ -31,7 +31,9 @@ type turnRun struct {
 	sentOn         int    // how often in a row the model was sent on after a reply that led nowhere
 	begun          string // the text of replies that the next one goes on with
 
-	spokeAt int // the step after which the user said something, 0 once the model was sent back
+	spokeAt  int    // the step after which the user said something, 0 once the model was sent back
+	sentBack bool   // the reply under way may be nothingMore, see sendBack
+	held     string // what of that reply nobody has seen yet, as it may become that
 
 	did        int             // tool calls, see minWork
 	ran        map[string]bool // what bash has started, see shellCalls
@@ -48,21 +50,34 @@ func (r *turnRun) listen() {
 	}
 	r.hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
 		r.said += ev.TextDelta
+		if r.sentBack {
+			ev.TextDelta = r.hold(ev.TextDelta)
+		}
 		return show(ev)
 	}
 	if notice := llm.RetryNoticeFromContext(r.ctx); notice != nil {
 		r.ctx = llm.WithRetryNotice(r.ctx, func(next llm.Retry) {
-			r.said = ""
+			r.said, r.held = "", ""
 			notice(next)
 		})
 	}
 	start := r.hooks.OnStepStart
 	r.hooks.OnStepStart = func(step int) {
-		r.said = ""
+		r.said, r.held = "", ""
 		if start != nil {
 			start(step)
 		}
 	}
+}
+
+// hold keeps back what may become nothingMore, and returns what can be shown.
+func (r *turnRun) hold(text string) (shown string) {
+	r.held += text
+	if said := bare(r.said); len(said) <= len(nothingMore) && strings.EqualFold(said, nothingMore[:len(said)]) {
+		return ""
+	}
+	shown, r.held = r.held, ""
+	return shown
 }
 
 // recallMemory adds what memory recalls about the prompt to the history.
@@ -149,6 +164,9 @@ func (r *turnRun) step(step int) (finished bool, err error) {
 func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err error) {
 	notice := r.l.cutShortNote(resp, r.spend)
 	finalMsg := withoutCalls(resp.Message, notice)
+	if finalMsg, err = r.added(finalMsg); err != nil {
+		return false, err
+	}
 	if r.sendOn(step, finalMsg, notice) || notice == "" && (r.sendBack(step, finalMsg) || r.tries(step, finalMsg)) {
 		return false, nil
 	}
@@ -237,18 +255,49 @@ func (r *turnRun) sendBack(step int, reply llm.Message) bool {
 	if !open && step-since > answerSteps {
 		return false
 	}
-	const say = "answered what the user said while you worked] When the user told you to stop, to wait or to do something else, or you need an answer of theirs first, " +
-		"end here with one short sentence. When all of the work is done, say that in one. Otherwise it goes on: take its next step now, and do not repeat the answer."
+	const say = "answered what the user said while you worked] When work is left that the user wants now, take its next step, and do not repeat the answer. " +
+		"When all of it is done and you have not said so yet, say that in one short sentence." + usersLanguage +
+		" When you have nothing to add to your answer, as when the user speaks next, or told you to stop or to wait, reply with " + nothingMore + " alone, in English: nobody sees that."
 	r.begun += reply.Content + "\n\n" // when nothing is left to do, this is the answer of the turn
-	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say + usersLanguage})
+	r.history = append(r.history, reply, llm.Message{Role: llm.RoleUser, Content: ui.SentOnHeader + say})
+	r.sentBack = true
 	r.whole = r.history
 	return true
+}
+
+// nothingMore is what the model replies after sendBack when its answer was all.
+const nothingMore = "NOTHING MORE"
+
+// bare is a reply without what a model likes to put around a word.
+func bare(text string) string { return strings.Trim(text, " \t\r\n.!*`\"'") }
+
+// added is reply, or the one before it when this one says that there is nothing to add: the user has
+// that already, and neither sees nor keeps that kode asked.
+func (r *turnRun) added(reply llm.Message) (llm.Message, error) {
+	back, held := r.sentBack, r.held
+	r.sentBack, r.held = false, ""
+	switch {
+	case !back:
+		return reply, nil
+	case !strings.EqualFold(bare(reply.Content), nothingMore):
+		if held != "" && r.hooks.OnStreamDelta != nil { // it only began like that
+			return reply, r.hooks.OnStreamDelta(llm.StreamEvent{TextDelta: held})
+		}
+		return reply, nil
+	}
+	if n := len(r.history); n > 1 && strings.HasPrefix(r.history[n-1].Content, ui.SentOnHeader) {
+		reply, r.history = r.history[n-2], r.history[:n-2]
+		r.whole, r.begun = r.history, strings.TrimSuffix(r.begun, reply.Content+"\n\n")
+		return reply, nil
+	}
+	reply.Content, reply.State, r.begun = strings.TrimSpace(r.begun), nil, "" // it was summarized in between
+	return reply, nil
 }
 
 // runTools runs the tool calls of one step, adds the step to the history and
 // reports whether the turn ends there.
 func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpec) (finished bool, err error) {
-	r.sentOn, r.begun = 0, ""
+	r.sentOn, r.begun, r.sentBack, r.held = 0, "", false, ""
 	assistantMsg := cloneMessage(resp.Message)
 	calls := directCalls(r.prefix.Tools, assistantMsg.ToolCalls)
 	r.noteWork(calls)
