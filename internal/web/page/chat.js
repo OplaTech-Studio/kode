@@ -174,7 +174,7 @@ function make(kind, entries) {
   if (kind === 'me') return me(e)
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.what === '/recap' && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
-  return el('p', { class: 'said' }, e.state === 'yes' && icon('yes'), el('span', { text: e.text }))
+  return el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: e.text }))
 }
 
 const box = () => $('#scroll')
@@ -256,11 +256,17 @@ function tail(t) {
     else waiting.push({ text: m.text, sent: !!m.sent })
   }
   const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.some(m => m.sent) && !t.status.inTurn
-  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting])
+  // A goal goes on between two turns as well, when kode looks whether it is reached or waits.
+  const goal = t.status.goal, rests = goal && !works && !t.status.inTurn
+  // That a goal was given up stands in the conversation, with more.
+  const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ')
+  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests])
   if (e.key === key) return
   e.key = key
   e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
-    ...t.status.waiting === 'limit' ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works ? [el('p', { class: 'busy' }, axolotl(), el('span', {}, t.status.state === 'queued' ? 'Waits for its turn' : 'Working', el('span', { class: 'num', id: 'clock' })))] : [])
+    ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal ? [el('p', { class: 'busy' }, (works || rests) && axolotl(), el('span', {},
+      works ? t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && goal.now[0].toUpperCase() + goal.now.slice(1), works && el('span', { class: 'num', id: 'clock' }),
+      goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()
 }
 

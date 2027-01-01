@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -126,8 +130,16 @@ type sessionStatus struct {
 	InTurn  bool        `json:"inTurn"`
 	Since   int64       `json:"since,omitempty"` // when the turn began, in milliseconds
 	Team    string      `json:"team,omitempty"`  // how its team stands, in a line
+	Goal    *goalLine   `json:"goal,omitempty"`  // that it is at, also between two turns
 	// Agents are those who work beside a conversation without a team, and the latest who did.
 	Agents []ui.PageAgent `json:"agents,omitempty"`
+}
+
+// goalLine is a goal at work as the rows above the input box of a terminal have it.
+type goalLine struct {
+	Goal string `json:"goal"`
+	Turn string `json:"turn"` // such as "turn 2 of 20"
+	Now  string `json:"now"`  // what happens, as the check of kode runs between two turns
 }
 
 // liveTalk keeps the feed of a session: the conversation as it is saved, and behind it what the
@@ -144,18 +156,93 @@ type liveTalk struct {
 	text    strings.Builder // that the model has written in this step
 	calls   []liveCall
 	broke   map[string]bool // the calls that failed and that nobody refused
-	notes   []talkNote      // what the page has answered, which no message of the model holds
+	notes   []talkNote      // what no message of the model holds, by their places
 	fail    string
 	due     bool // tell runs soon
+
+	write   func(name string, content []byte) // into the directory of the session, nil without one
+	written string                            // of notesFile, what it holds
 }
 
 // tellEvery is how often what the model writes is passed on.
 const tellEvery = 40 * time.Millisecond
 
-// talkNote stands before the entry at, as no part of the saved conversation.
+// talkNote stands before the entry At, as no part of the saved conversation.
 type talkNote struct {
-	at    int
-	entry fleet.Entry
+	At    int         `json:"at"`
+	Entry fleet.Entry `json:"entry"`
+}
+
+const (
+	// notesFile has the notes in the directory of a session, for its next process and for who looks
+	// while it has none: how a goal ended in the night is read in the morning.
+	notesFile     = "notes.json"
+	maxKeptNotes  = 200
+	maxNotesBytes = 512 << 10
+)
+
+// keptNotes reads the notes of the session with this directory.
+func keptNotes(dir string) (notes []talkNote) {
+	raw, err := config.ReadRegularFileMax(filepath.Join(dir, notesFile), maxTeamFile)
+	if err != nil || json.Unmarshal(raw, &notes) != nil {
+		return nil
+	}
+	return notes
+}
+
+// withNotes puts the notes, which are in the order of their places, among the entries.
+func withNotes(all []fleet.Entry, notes []talkNote) []fleet.Entry {
+	out, done := make([]fleet.Entry, 0, len(all)+len(notes)), 0
+	for _, n := range notes {
+		at := max(done, min(n.At, len(all)))
+		out = append(append(out, all[done:at]...), n.Entry)
+		done = at
+	}
+	return append(out, all[done:]...)
+}
+
+// remember takes up the notes of the process before, and has write keep them from now on.
+func (l *liveTalk) remember(dir string, write func(name string, content []byte)) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.write != nil {
+		return
+	}
+	l.write = write
+	before := slices.DeleteFunc(keptNotes(dir), func(n talkNote) bool { return n.At < 0 || n.At > len(l.base) })
+	l.notes = append(before, l.notes...)
+	l.tell()
+}
+
+// note adds an entry that is no part of what the model gets. l.mu is held.
+func (l *liveTalk) note(at int, e fleet.Entry) {
+	l.notes = append(l.notes, talkNote{At: at, Entry: e})
+	l.keepNotes()
+	l.tell()
+}
+
+// keepNotes writes the last notes down, by their places in the conversation as it is saved: what
+// was before a summary is in this process alone. l.mu is held.
+func (l *liveTalk) keepNotes() {
+	if l.write == nil {
+		return
+	}
+	kept, room := []talkNote{}, maxNotesBytes
+	for _, n := range slices.Backward(l.notes) {
+		n.At -= len(l.kept)
+		if room -= len(n.Entry.Text); n.At < 0 || room < 0 || len(kept) == maxKeptNotes {
+			break
+		}
+		kept = append(kept, n)
+	}
+	slices.Reverse(kept)
+	if raw, err := json.Marshal(kept); err == nil && string(raw) != l.written {
+		l.written = string(raw)
+		l.write(notesFile, raw)
+	}
 }
 
 type liveCall struct {
@@ -175,19 +262,27 @@ func (l *liveTalk) saved(history []llm.Message) {
 		summary = history[0].Content
 	}
 	if summary != l.summary {
-		l.notes = nil
 		if l.kept = nil; summary != "" {
 			all := afterSummary(l.base, base)
 			l.kept = all[:len(all)-len(base)]
 		}
+		if summary == "" || len(l.kept) == maxKept { // another conversation, or a part of it is gone
+			l.notes = nil
+		}
+		for i := range l.notes { // the word of the summary stands before what was left as it was
+			if l.notes[i].At > len(l.kept) {
+				l.notes[i].At++
+			}
+		}
 		l.summary = summary
 	}
 	if before := len(l.base); len(l.kept)+len(base) < before { // a part was taken back
-		l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.at > len(l.kept)+len(base) || len(base) == 0 })
+		l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.At > len(l.kept)+len(base) || len(base) == 0 })
 	}
 	l.base = slices.Concat(l.kept, base)
 	l.text.Reset()
 	l.calls = nil
+	l.keepNotes()
 	l.tell()
 }
 
@@ -205,8 +300,7 @@ func (l *liveTalk) answered(text string) {
 	for i := len(l.calls) - 1; i >= 0 && l.calls[i].entry.State == fleet.StepRuns; i-- {
 		at--
 	}
-	l.notes = append(l.notes, talkNote{at: at, entry: fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes}})
-	l.tell()
+	l.note(at, fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes})
 }
 
 // shows puts what a command says into the conversation of the other screens. It is no part of
@@ -217,8 +311,18 @@ func (l *liveTalk) shows(command, text string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.notes = append(l.notes, talkNote{at: len(l.base), entry: fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))}})
-	l.tell()
+	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))})
+}
+
+// says puts a line of kode that matters to somebody who is away into the conversation of the other
+// screens. state is NoteYes or NoteNo for how something ended.
+func (l *liveTalk) says(text, state string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
 }
 
 // failed says why the turn broke off, "" that it has not.
@@ -247,10 +351,7 @@ func (l *liveTalk) tell() {
 		}
 		all = append(all, fleet.Entry{Kind: fleet.EntryFail, Text: l.fail})
 	}
-	for i, n := range l.notes { // the earlier ones have moved those behind them
-		all = slices.Insert(slices.Clip(all), min(n.at+i, len(all)), n.entry)
-	}
-	l.feed.Sync(all)
+	l.feed.Sync(withNotes(all, l.notes))
 }
 
 // mainAgent is the name in the events of the agent that the user talks to.
@@ -337,6 +438,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	if b.host == nil || b.repl == nil {
 		return
 	}
+	b.talk.remember(b.store.Dir(b.id), b.keepFile)
 	b.mu.Lock()
 	switch {
 	case !r.InTurn:
@@ -350,7 +452,34 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	}
 	st.Team, st.Agents = b.team.line, b.team.agents
 	b.mu.Unlock()
+	if goal := b.repl.app.goalState.Load(); goal != nil && goal.Ended.IsZero() {
+		st.Goal = &goalLine{Goal: b.line(oneLine(goal.Goal)), Turn: fmt.Sprintf("turn %d of %d", goal.Turn, goal.Most), Now: b.line(oneLine(goal.Now))}
+	}
 	b.host.Feed.SetStatus(st)
+}
+
+// goalMoved shows how the goal stands now. It may be called while telling is held, as by a session
+// that has just moved here, so it waits for that elsewhere.
+func (b *bgSession) goalMoved() {
+	if b == nil {
+		return
+	}
+	go func() {
+		defer crash.Recover()
+		b.telling.Lock()
+		defer b.telling.Unlock()
+		b.mu.Lock()
+		now := b.now
+		b.mu.Unlock()
+		b.showStatus(now)
+	}()
+}
+
+// says is liveTalk.says for a session that may have no other screens.
+func (b *bgSession) says(text, state string) {
+	if b != nil {
+		b.talk.says(text, state)
+	}
 }
 
 // showTurnEnd shows the conversation as the turn has left it.

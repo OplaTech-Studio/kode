@@ -352,6 +352,41 @@ func (r *fleetRig) addModel(name string) (path, now string) {
 	return path, now
 }
 
+// The page shows how far a goal is, also between its turns, and how it ended stands in the
+// conversation: for who loads the page anew, without a process, and in the next one.
+func TestThePageShowsAGoalAndItsEnd(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w, release := r.webOf(), r.model.holdAnswers()
+	id := r.start("/goal x2 name every flag")
+	r.waitAsked("name every flag")
+	s := r.follow(w, id)
+	s.wait("the goal at work", func(_ []fleet.Entry, now sessionStatus) bool {
+		return now.Goal != nil && *now.Goal == goalLine{Goal: "name every flag", Turn: "turn 1 of 2", Now: "the model works on it"}
+	})
+	release()
+	const second, end = "goal · turn 2 of 2: the model goes through it once more before it counts", "goal not reached · 2 turns · "
+	ended := func(more int) func(all []fleet.Entry, now sessionStatus) bool {
+		return func(all []fleet.Entry, now sessionStatus) bool {
+			turn := slices.Index(all, fleet.Entry{Kind: fleet.EntryNote, Text: second})
+			at := len(all) - 1 - more
+			return now.Goal == nil && turn > 0 && all[turn-1].Kind == fleet.EntryText && at > turn &&
+				all[at].Kind == fleet.EntryNote && all[at].State == fleet.NoteNo && strings.HasPrefix(all[at].Text, end) && strings.HasSuffix(all[at].Text, " · /goal resume goes on with it")
+		}
+	}
+	s.wait("its second turn and its end", ended(0))
+	if err := w.End(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.follow(w, id).wait("the same once its process is gone", ended(0))
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "and then"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the next message below it", func(all []fleet.Entry, now sessionStatus) bool {
+		return answered("and then")(all, now) && ended(2)(all, now)
+	})
+}
+
 // The page gives a session another model for itself alone, at once or for its next start, and
 // shows what the commands say that it can use.
 func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {

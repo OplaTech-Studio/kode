@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -47,7 +48,8 @@ type goalLoop struct {
 	active    *activeSession
 	interrupt func(ctx context.Context) (context.Context, func()) // ends when the user presses Ctrl+C
 	say       func(line string)
-	pin       func(*ui.GoalState) // shows it above the input box, or no more
+	tell      func(line, state string) // to who watches the session elsewhere, nil for nobody
+	pin       func(*ui.GoalState)      // shows it above the input box, or no more
 	ready     chan struct{}
 	terminal  bool // whether the session stays open after a turn
 
@@ -219,12 +221,34 @@ func (g *goalLoop) Take() (sentLine, bool) {
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
 }
 
+// says says a line that whoever watches the session elsewhere has to hear as well.
+func (g *goalLoop) says(line string) { g.saysOf(line, "") }
+
+// over ends the goal and says how.
+func (g *goalLoop) over(how string) {
+	state := fleet.NoteNo
+	switch {
+	case strings.HasPrefix(how, "reached"):
+		state = fleet.NoteYes
+	case how == goalStopped: // by the user, or with an error that stands there as well
+		state = ""
+	}
+	g.saysOf(g.end(how), state)
+}
+
+func (g *goalLoop) saysOf(line, state string) {
+	g.say(line)
+	if g.tell != nil {
+		g.tell(line, state)
+	}
+}
+
 // movedOn ends the goal when another conversation is open than the one it is for.
 func (g *goalLoop) movedOn() bool {
 	if g.sessionID == g.active.currentID() {
 		return false
 	}
-	g.say(g.end("stopped, as its conversation is closed"))
+	g.over("stopped, as its conversation is closed")
 	return true
 }
 
@@ -238,12 +262,12 @@ func (g *goalLoop) turnFailed(err error) {
 		g.turns++ // it worked until the money was gone
 		g.came = "its money was used up"
 		g.turnOver(g.turns)
-		g.say(g.end(g.spentAll()))
+		g.over(g.spentAll())
 		return
 	case unsent(err) && (g.next != "" || g.beside):
 		return // a message of the user's, in front of the next turn of the goal
 	case endsTheRest(err) || unsent(err):
-		g.say(g.end(goalStopped))
+		g.over(goalStopped)
 		return
 	}
 	wait := llm.NextTry(g.retries, g.failed, err)
@@ -258,7 +282,7 @@ func (g *goalLoop) turnFailed(err error) {
 		". See how much of it is done, and go on with the goal."
 	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.wait(wait)
-	g.say("the goal " + goesOnIn(wait))
+	g.says("the goal " + goesOnIn(wait))
 }
 
 // wait has the next turn begin after d.
@@ -311,7 +335,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	g.turnOver(g.turns)
 	if why != "" {
-		g.say(g.end(why))
+		g.over(why)
 		return
 	}
 	g.next = next
@@ -323,7 +347,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		slow, why = slowly, fmt.Sprintf("it has had %d turns without a word of yours", g.alone)
 	}
 	if g.check == "" {
-		g.say("goal · " + ui.TurnOf(g.turns+1, g.most) + ": " + g.now)
+		g.says("goal · " + ui.TurnOf(g.turns+1, g.most) + ": " + g.now)
 	}
 	g.showStatus(g.now)
 	if len(commands) > 0 {
@@ -331,13 +355,13 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		wait := g.retries[min(max(g.same, g.idle), len(g.retries))-1]
 		g.wait(wait)
 		g.showStatus("it goes on at " + g.due.Format("15:04") + ", or once a command in the background ends")
-		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", plainDuration(wait), ui.TermSafe(commands[0])))
+		g.says(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", plainDuration(wait), ui.TermSafe(commands[0])))
 		return
 	}
 	if slow > 0 {
 		g.wait(slow)
 		g.showStatus(why + " · it goes on at " + g.due.Format("15:04"))
-		g.say(fmt.Sprintf("%s, so the goal goes on slowly: in %s, and with your next message at once · /goal stop ends it", why, plainDuration(slow)))
+		g.says(fmt.Sprintf("%s, so the goal goes on slowly: in %s, and with your next message at once · /goal stop ends it", why, plainDuration(slow)))
 		return
 	}
 	g.wake()
@@ -398,7 +422,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	if g.check == "" {
 		return g.lookAtAnswer(outcome.FinalMessage.Content)
 	}
-	g.say("checking the goal: " + ui.TermSafe(g.check))
+	g.say("checking the goal: " + ui.TermSafe(g.check)) // elsewhere the line of the goal says it
 	g.show(g.turns, "kode checks it: "+g.check)
 	ctx, stop := g.interrupt(ctx)
 	defer stop()
@@ -415,7 +439,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	}
 	g.came = fmt.Sprintf("the check ended with exit code %d", code)
 	g.now = "the model goes on, as " + g.came
-	g.say(fmt.Sprintf("not yet: exit code %d · %s", code, ui.TurnOf(g.turns, g.most)))
+	g.says(fmt.Sprintf("not yet: exit code %d · %s", code, ui.TurnOf(g.turns, g.most)))
 	printed, all := goalSilent, goalSilent
 	if output = strings.TrimSpace(output); output != "" {
 		printed, all = "What it printed last:\n\n"+textutil.TailUTF8(output, goalOutputBytes), textutil.TailUTF8(output, goalLookedAt)
@@ -602,7 +626,9 @@ func newGoalLoop(r *repl) *goalLoop {
 		pin: func(st *ui.GoalState) {
 			r.activity.SetGoal(st)
 			r.editor.RefreshFooter()
+			r.opts.Background.goalMoved()
 		},
+		tell: r.opts.Background.says,
 		say: func(line string) {
 			r.renderer.Info(line)
 			r.renderer.BlankLine()

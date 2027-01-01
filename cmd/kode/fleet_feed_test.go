@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -163,6 +165,44 @@ func TestASummaryTakesNothingFromTheScreen(t *testing.T) {
 			t.Errorf("step %d shows %q, want %q", i, text, tc.want)
 		}
 	}
+}
+
+// What kode said stays where it was said when the conversation before it is summarized.
+func TestWhatKodeSaidStaysInItsPlace(t *testing.T) {
+	t.Parallel()
+	me := func(text string) llm.Message { return llm.Message{Role: llm.RoleUser, Content: text} }
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	l.saved([]llm.Message{me("a"), me("b")})
+	l.says("one", "")
+	l.saved([]llm.Message{me("a"), me("b"), me("c")})
+	l.says("two", fleet.NoteNo)
+	l.saved([]llm.Message{me(ui.CheckpointHeader + " all"), {Role: llm.RoleAssistant, Content: "read"}, me("c")})
+	l.says("three", "")
+	dir := t.TempDir()
+	l.remember(dir, func(name string, content []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	l.says("four", "")
+	shows := func(l *liveTalk, want string) {
+		t.Helper()
+		var got []string
+		changes, _ := l.feed.Since(0)
+		for _, c := range changes {
+			if c.Entry != nil {
+				got = append(got, c.Entry.Text)
+			}
+		}
+		if text := strings.Join(got, " "); text != want {
+			t.Errorf("it shows %q, want %q", text, want)
+		}
+	}
+	shows(l, "a b one "+summarized.Text+" c two three four")
+	next := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	next.saved([]llm.Message{me(ui.CheckpointHeader + " all"), {Role: llm.RoleAssistant, Content: "read"}, me("c")})
+	next.remember(dir, func(string, []byte) { /* nothing is new */ })
+	shows(next, "one "+summarized.Text+" c two three four")
 }
 
 // screen is somebody who watches a session.
