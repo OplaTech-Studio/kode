@@ -491,7 +491,7 @@ func (h *hookExecutor) PostToolUse(ctx context.Context, agentName, toolName, cal
 
 func (h *hookExecutor) Stop(ctx context.Context, stopHookActive bool, response string) (agent.HookDecision, error) {
 	active := stopHookActive
-	return h.runEvent(ctx, config.HookStop, "", true, func() hookStdinPayload {
+	dec, err := h.runEvent(ctx, config.HookStop, "", true, func() hookStdinPayload {
 		return hookStdinPayload{
 			HookEventName:  string(config.HookStop),
 			SessionID:      h.currentSessionID(),
@@ -500,6 +500,10 @@ func (h *hookExecutor) Stop(ctx context.Context, stopHookActive bool, response s
 			Response:       h.capAndScrubField(response),
 		}
 	})
+	if dec.Blocked { // or the model goes on after its answer, and nobody knows why
+		h.emitWarning(dec.Summary)
+	}
+	return dec, err
 }
 
 func (h *hookExecutor) SubagentStop(ctx context.Context, agentName string, stopHookActive bool, response string) (agent.HookDecision, error) {

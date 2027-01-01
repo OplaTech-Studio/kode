@@ -150,3 +150,24 @@ func TestAFileThatItsHookTakesAwayIsSaidToBeGone(t *testing.T) {
 		}
 	}
 }
+
+// Without a word about it the model goes on after its answer, and nobody knows why.
+func TestTheUserSeesThatAStopHookObjects(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.Stop = []config.LifecycleHook{{Name: "tests", Command: []string{"tests"}}}
+	var warnings []string
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.OnHookWarning = func(msg string) { warnings = append(warnings, msg) }
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{ExitCode: 2, Stderr: []byte("two tests are red")}, nil
+		}
+	})
+	dec, err := reg.LifecycleHooks().Stop(t.Context(), false, "done")
+	if err != nil || !dec.Blocked {
+		t.Fatalf("stop = %+v, %v", dec, err)
+	}
+	if len(warnings) != 1 || warnings[0] != "hook tests (Stop) blocked: two tests are red" {
+		t.Errorf("the user reads %q", warnings)
+	}
+}

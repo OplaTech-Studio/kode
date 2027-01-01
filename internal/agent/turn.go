@@ -185,7 +185,7 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 			return false, nil
 		}
 		if stopDec.Blocked {
-			notice = "[ended although a Stop hook objects: " + stopDec.Reason + "]"
+			notice = "[ended although a Stop hook objects: " + cmp.Or(stopDec.Summary, stopDec.Reason) + "]"
 		}
 	}
 	if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
