@@ -456,8 +456,12 @@ var webCommands = []string{"compact", "goal", "loop", "init", "challenge"}
 // terminalCommand returns the name of the command that text is, when it is one whose answer
 // or menu shows only in a terminal: nobody would see it, and the session would wait.
 func terminalCommand(text string) string {
-	name, _, ok := slash.ParseSlash(text) // as the session reads it
-	if !ok || slices.Contains(webCommands, name) || !slash.IsBuiltin(name) {
+	name, args, ok := slash.ParseSlash(text) // as the session reads it
+	switch {
+	case ok && name == "loop": // it sends its prompt as if it had been typed
+		_, _, prompt := splitLoop(args)
+		return terminalCommand(prompt)
+	case !ok || slices.Contains(webCommands, name) || !slash.IsBuiltin(name):
 		return ""
 	}
 	return name

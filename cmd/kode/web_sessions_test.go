@@ -219,6 +219,7 @@ func TestCommandsThatOnlyATerminalShows(t *testing.T) {
 	for text, name := range map[string]string{
 		"/model": "model", " /rewind 2": "rewind", "/MODEL": "model", "/Model x": "model", "/model\tx": "model", "/model\nx": "model", "\n/model": "model",
 		"/compact the poems": "", "/Compact": "", "/goal\nall tests pass": "", "/my-skill": "", "/etc/hosts": "", "say /model": "", "": "",
+		"/loop 1s x1 /permissions cycle": "permissions", "/loop 1s /mcp enable x": "mcp", "/LOOP 5m  x2   /Model other": "model", "/loop 1s x1 x2 /model": "", "/loop 5m /compact": "", "/loop 5m is it green": "", "/loop stop": "", "/loop 1s /loop 1s /model": "model",
 	} {
 		if got := terminalCommand(text); got != name {
 			t.Errorf("%q is the command %q, want %q", text, got, name)

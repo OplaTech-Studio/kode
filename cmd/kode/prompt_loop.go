@@ -110,21 +110,30 @@ func plainDuration(d time.Duration) string {
 	return text
 }
 
+// splitLoop takes the arguments of /loop apart. runs is "" when there is no such word.
+func splitLoop(args string) (interval, runs, prompt string) {
+	interval, prompt, _ = strings.Cut(strings.TrimSpace(args), " ")
+	prompt = strings.TrimSpace(prompt)
+	if word, rest, _ := strings.Cut(prompt, " "); strings.HasPrefix(word, "x") {
+		if _, err := strconv.Atoi(word[1:]); err == nil {
+			return interval, word[1:], strings.TrimSpace(rest)
+		}
+	}
+	return interval, "", prompt
+}
+
 func parseLoop(args string) (every time.Duration, runs int, prompt string, err error) {
-	first, prompt, _ := strings.Cut(args, " ")
+	first, times, prompt := splitLoop(args)
 	if every, err = time.ParseDuration(first); err != nil {
 		return 0, 0, "", errors.New(loopUsage)
 	}
 	if every < minLoopEvery || every > maxLoopEvery {
 		return 0, 0, "", fmt.Errorf("the interval has to be between %s and %s", plainDuration(minLoopEvery), plainDuration(maxLoopEvery))
 	}
-	prompt, runs = strings.TrimSpace(prompt), defaultLoopRuns
-	if word, rest, _ := strings.Cut(prompt, " "); strings.HasPrefix(word, "x") {
-		if n, notRuns := strconv.Atoi(word[1:]); notRuns == nil {
-			if n < 1 || n > maxLoopRuns {
-				return 0, 0, "", fmt.Errorf("a loop has between 1 and %d runs", maxLoopRuns)
-			}
-			prompt, runs = strings.TrimSpace(rest), n
+	runs = defaultLoopRuns
+	if times != "" {
+		if runs, err = strconv.Atoi(times); err != nil || runs < 1 || runs > maxLoopRuns {
+			return 0, 0, "", fmt.Errorf("a loop has between 1 and %d runs", maxLoopRuns)
 		}
 	}
 	if prompt == "" {
