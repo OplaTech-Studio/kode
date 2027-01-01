@@ -152,7 +152,7 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 
 	from := "here"
 	if before != nil {
-		u.cutConversation(*before, nil)
+		u.cutConversation(*before)
 		u.active.rewindToBeforeTurn(before.turn)
 		from = fmt.Sprintf("before turn %d", before.turn)
 	}

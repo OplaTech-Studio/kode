@@ -613,27 +613,3 @@ func TestRewindWithAnUnusablePlanKeepsTheCheckpoints(t *testing.T) {
 		})
 	}
 }
-
-// Forgetting a read is how a rewind makes the agent look again: the bytes it
-// was shown are no longer the ones it may edit.
-func TestForgetReadMakesTheAgentReadAgain(t *testing.T) {
-	t.Parallel()
-
-	var nilRegistry *tools.Registry
-	nilRegistry.ForgetRead("a.txt")
-
-	env, reg, _ := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
-	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", "v0\n")
-	execToolOK(t, reg, "read_file", map[string]any{"path": "a.txt"})
-	reg.ForgetRead("a.txt")
-
-	out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{
-		"path": "a.txt", "old_text": "v0", "new_text": "v1",
-	}))
-	if err != nil || !out.IsError {
-		t.Fatalf("edit_file after ForgetRead = %+v, %v, want a refusal", out, err)
-	}
-	if !strings.Contains(out.Content, "has to be read first") {
-		t.Errorf("refusal = %q, want it to ask for a read", out.Content)
-	}
-}

@@ -54,7 +54,7 @@ const (
 	lastNews    = "; it changes all the time, so you hear no more of it until you look at it"
 )
 
-const fileNewsHead = "[kode: these files have changed since you last saw or heard of them, by somebody else or by a command that did not name them. " +
+const fileNewsHead = "[kode: these files have changed since you last saw or heard of them, by somebody else, by the user with /rewind or by a command that did not name them. " +
 	"Their content is not shown here; lines and cells have the numbers that they have now.]"
 
 // knownFile is what is kept of a file that the agent has read or the user has named, to say

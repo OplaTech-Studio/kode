@@ -98,14 +98,6 @@ func (r *Registry) EndTurn() {
 	}
 }
 
-// ForgetRead clears any cached read hash for relPath on the default ReadTracker.
-func (r *Registry) ForgetRead(relPath string) {
-	if r == nil || r.fsState == nil || r.fsState.defaultTracker == nil {
-		return
-	}
-	r.fsState.defaultTracker.Forget(r.fsState.trackerKeyForRel(filepath.FromSlash(relPath)))
-}
-
 type loadedChainEntry struct {
 	turn     int
 	entry    checkpointEntry
@@ -481,9 +473,6 @@ func (s *sharedFSState) restoreFiles(ctx context.Context, plan RestorePlan, out 
 			out.Skipped = append(out.Skipped, skipped)
 			skippedGroups[fp.movedGroup] = fp.RelPath
 			continue
-		}
-		if s.defaultTracker != nil {
-			s.defaultTracker.Forget(fp.trackerKey)
 		}
 		applied = append(applied, fp.RelPath)
 		if fp.Action == RestoreActionDelete {

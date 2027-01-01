@@ -917,8 +917,9 @@ func TestRewindBothRestoresRestorableFilesAndReportsSkippedOnes(t *testing.T) {
 	if got := scr.Todos(); !slices.Equal(got, planned) {
 		t.Errorf("checklist on the screen = %+v, want %+v", got, planned)
 	}
-	if r.app.ReadTracker.Seen(badKey) {
-		t.Error("the read hash of the skipped file was kept, so editing it would not ask for a read first")
+	edit, err := r.app.Tools.Execute(t.Context(), "edit_file", json.RawMessage(`{"path":"bad.txt","old_text":"changed","new_text":"edited"}`))
+	if err != nil || !edit.IsError {
+		t.Errorf("edit_file of the skipped file = %+v, %v, though the model does not know what is in it now", edit, err)
 	}
 }
 
@@ -1046,6 +1047,43 @@ func TestFilesCanStillGoBackAfterOnlyTheConversationDid(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.repo, "b.txt")); !os.IsNotExist(err) {
 		t.Errorf("b.txt is still there: %v", err)
+	}
+}
+
+// The model remembers what it did to a file. When that is taken back and the conversation stays,
+// it hears so with the next message, and so it does of a file that could not go back.
+func TestTheModelHearsWhichFilesARewindChanged(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	r.runTurn(t, "first", turnWrite{"a.txt", "one\n"}, turnWrite{"c.txt", "one\n"})
+	r.runTurn(t, "second", turnWrite{"a.txt", "two\n"}, turnWrite{"b.txt", "new\n"}, turnWrite{"c.txt", "two\n"})
+	rewind := func(mode ui.RewindMode) {
+		t.Helper()
+		u := r.ui()
+		selected := u.turns()[0]
+		plan, err := u.rewindPlan(r.active.currentID(), selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := u.applyRewind(t.Context(), selected, mode, plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewind(ui.RewindCodeOnly)
+	news, files := r.app.Tools.FileNews(t.Context(), "go on")
+	slices.Sort(files)
+	if !slices.Equal(files, []string{"a.txt, changed line 1", "b.txt, deleted", "c.txt, changed line 1"}) || !strings.Contains(news, "/rewind") {
+		t.Errorf("after the code went back alone the model hears %q", news)
+	}
+
+	r.read(t, "c.txt")
+	r.runTurn(t, "third", turnWrite{"c.txt", "three\n"})
+	if err := os.WriteFile(filepath.Join(r.repo, "c.txt"), []byte("of the user\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewind(ui.RewindBoth)
+	if news, files := r.app.Tools.FileNews(t.Context(), "go on"); !slices.Contains(files, "c.txt, changed line 1") {
+		t.Errorf("of the file that could not go back the model hears %q", news)
 	}
 }
 

@@ -201,7 +201,7 @@ func (u *rewindUI) applyRewind(
 
 	convRewound := false
 	if includeConv {
-		convRewound = u.rewindConversation(ctx, selected, !includeCode, outcome.Skipped)
+		convRewound = u.rewindConversation(ctx, selected, !includeCode)
 	}
 
 	return formatRewindResult(selected.turn, outcome, convRewound), nil
@@ -219,12 +219,7 @@ func turnsCutWith(turns []rewindTurnEntry, selected rewindTurnEntry) (n int) {
 	return n
 }
 
-func (u *rewindUI) rewindConversation(
-	ctx context.Context,
-	selected rewindTurnEntry,
-	keepFiles bool,
-	skippedFiles []tools.RestoreFilePlan,
-) bool {
+func (u *rewindUI) rewindConversation(ctx context.Context, selected rewindTurnEntry, keepFiles bool) bool {
 	if u.session == nil || u.active == nil {
 		return false
 	}
@@ -234,7 +229,7 @@ func (u *rewindUI) rewindConversation(
 	if !selected.hasConversation {
 		return false
 	}
-	u.cutConversation(selected, skippedFiles)
+	u.cutConversation(selected)
 	if u.app != nil {
 		u.app.study().wentBack()
 	}
@@ -267,7 +262,7 @@ func (a *app) clearTodos() {
 
 // cutConversation takes the history, the todo list and the record of files
 // read back to what they were before the selected turn.
-func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tools.RestoreFilePlan) {
+func (u *rewindUI) cutConversation(selected rewindTurnEntry) {
 	prevHist := u.session.History()
 	keep := min(max(0, selected.historyKeep), len(prevHist))
 	u.session.TruncateHistory(keep)
@@ -293,11 +288,6 @@ func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tool
 	if u.app != nil && u.app.ReadTracker != nil {
 		if hasSnap {
 			u.app.ReadTracker.Restore(snap.reads)
-			if u.app.Tools != nil {
-				for _, sk := range skippedFiles {
-					u.app.Tools.ForgetRead(sk.RelPath)
-				}
-			}
 		} else {
 			u.app.ReadTracker.Reset()
 		}
