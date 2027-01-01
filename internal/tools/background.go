@@ -759,7 +759,7 @@ func newBashKillTool(st *sharedFSState) Tool {
 func (*bashKillTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "bash_kill",
-		Description: "Terminate a session background process and its entire process group, reaping any detached descendants, and report its final status.",
+		Description: "End a background process with all that it started, and report its final status.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

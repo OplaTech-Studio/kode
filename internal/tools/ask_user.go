@@ -58,7 +58,7 @@ type askOptionArg struct {
 func (*askUserTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "ask_user",
-		Description: "Ask the user 1 to 4 concise clarifying multiple-choice questions in an interactive tabbed dialog (an automatic 'Type something else' custom-text option is always added).",
+		Description: "Ask the user 1 to 4 short multiple-choice questions. Each gets one more option, to type something else.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

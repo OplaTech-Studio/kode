@@ -36,14 +36,14 @@ func (a *app) offerStartMode(reg *tools.Registry, approver tools.Approver) error
 func (startModeTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name: "start_mode",
-		Description: `Work in one of kode's own modes. It begins once your turn has ended: call this first, before you look or work, and end the turn.
-swarm: a team of agents side by side who write to each other, on a board that the user sees (/swarm board). For work with parts for several agents, and always when the user asks for a swarm or a team; task is for a part that you need yourself.
-teamwork: a long project in milestones with independent reviews, at four to six times the time.
-goal: turn after turn until check passes, or all of the goal holds.
-loop: the same message again and again.
+		Description: `Work in one of kode's own modes, which the user may ask for without its name. Make this your first call, with what the user said: the mode itself looks at the files and asks what is open. It begins once your turn has ended, so end the turn.
+swarm: a team of agents side by side who write to each other, on a board that the user sees (/swarm board). Always when the user wants a swarm, a team or several agents to do the work; task is for a part that you need yourself.
+teamwork: a long project in milestones, each reviewed by somebody else, at four to six times the time.
+goal: turn after turn until check passes, or all of the goal holds. Whenever the user says until when to go on, also when that looks quick: "keep going until the tests pass", "fix it until the linter is clean".
+loop: the same message again and again: "every hour, look at ...".
 challenge: somebody else tries to break what was changed.`,
 		Parameters: json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string","enum":["swarm","teamwork","goal","loop","challenge"]},` +
-			`"goal":{"type":"string","description":"All that the user wants, with paths and what is done already"},` +
+			`"goal":{"type":"string","description":"All that the user wants, in their words, with what was said before that belongs to it"},` +
 			`"check":{"type":"string","description":"goal: a shell command"},"every":{"type":"string","description":"loop: such as 10m"}},"required":["mode","goal"]}`),
 	}
 }

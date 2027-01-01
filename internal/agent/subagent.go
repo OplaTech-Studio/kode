@@ -263,7 +263,7 @@ func (s *SubagentExecutor) lookupCustomAgent(name string) (CustomAgent, bool) {
 func exploreToolSpec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "explore_codebase",
-		Description: "Run a read-only multi-step codebase search/reading investigation in an isolated fast-model context and return only a compact synthesis.",
+		Description: "Have a fast model search and read the code in a context of its own, and get a short synthesis back.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

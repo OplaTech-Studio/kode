@@ -59,7 +59,7 @@ func newWebFetchTool(st *sharedFSState) Tool {
 func (*webFetchTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "web_fetch",
-		Description: "Fetch a web page or API document over HTTPS (or HTTP on an explicitly allowed loopback host) and return readable Markdown tagged as untrusted external content.",
+		Description: "Fetch a web page or API document over HTTPS, or HTTP from an allowed loopback host, as Markdown.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

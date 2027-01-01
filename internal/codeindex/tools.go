@@ -65,7 +65,7 @@ type readOutlineTool struct {
 func (t *readOutlineTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "read_outline",
-		Description: "Extract a compact AST declaration outline (types, structs, interfaces, classes, functions, methods, and 1-based line ranges) for a workspace file or directory, saving >85% tokens before targeted read_file calls.",
+		Description: "Outline of a workspace file or directory: its types, functions and methods with their line ranges, far shorter than the files.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -370,7 +370,7 @@ type semanticSearchTool struct {
 func (t *semanticSearchTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "semantic_search",
-		Description: "Search workspace AST symbols and code chunks using Hybrid Reciprocal Rank Fusion (AST Symbol + SQLite FTS5 BM25 + optional Vector embeddings).",
+		Description: "Search the code of the workspace by meaning or by name.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

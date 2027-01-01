@@ -69,6 +69,25 @@ func TestWhatStartModeMakesOfACall(t *testing.T) {
 	}
 }
 
+// The user does not know the names of the modes, and a model takes one only when its
+// description says what it is for. What was measured with two models: as long as the goal
+// was to have "paths and what is done already" they looked at the files first, were held
+// up by a question about that, and did the work themselves.
+func TestStartModeSaysWhatEachModeIsFor(t *testing.T) {
+	t.Parallel()
+	spec := startModeTool{}.Spec()
+	for _, mode := range startModes {
+		if !strings.Contains(spec.Description, "\n"+mode+": ") || !strings.Contains(string(spec.Parameters), `"`+mode+`"`) {
+			t.Errorf("says nothing of %s:\n%s", mode, spec.Description)
+		}
+	}
+	for _, want := range []string{"without its name", "your first call", "several agents", "until the tests pass", "every hour"} {
+		if !strings.Contains(spec.Description, want) {
+			t.Errorf("the description does not say %q any more; measure again what people get who ask in their own words", want)
+		}
+	}
+}
+
 // The line of the call says what was to begin.
 func TestStartModeNamesWhatItStarts(t *testing.T) {
 	t.Parallel()
