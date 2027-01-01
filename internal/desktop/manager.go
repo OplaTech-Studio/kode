@@ -106,7 +106,7 @@ func (m *Manager) open(ctx context.Context, name string, ac tools.AgentContext) 
 	}
 	a.Name = clip(a.Name, maxName) // an app calls itself what it likes
 	if why := closed(a.Kind); why != "" {
-		return App{}, refuse("closed app", fmt.Errorf("kode never works in %s: %s", a.Name, why)), nil
+		return App{}, refuse("not allowed in "+a.Name, fmt.Errorf("kode never works in %s: %s", a.Name, why)), nil
 	}
 	if m.allowed[a.ID] || ac.Authorizer.Bypasses() {
 		return a, nil, nil
@@ -213,7 +213,7 @@ func (m *Manager) allow(ctx context.Context, w *worker, steps []step, ac tools.A
 		return told("app changed", err), nil
 	}
 	if why := closed(a.Kind); why != "" || a.PID != w.app.PID {
-		return refuse("closed app", fmt.Errorf("%s is not the app any more that it was: %s", w.app.Name, cmp.Or(why, "it was started again"))), nil
+		return refuse("not allowed in "+w.app.Name, fmt.Errorf("%s is not the app any more that it was: %s", w.app.Name, cmp.Or(why, "it was started again"))), nil
 	}
 	return nil, nil
 }
