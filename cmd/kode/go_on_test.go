@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -41,9 +42,6 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 			t.Fatalf("after the wait: %+v, %v", line, ok)
 		}
 	}
-	if broken(overloaded); g.next != "" {
-		t.Error("it never gives up")
-	}
 
 	// What comes first takes it along, and goes on with it when that breaks off as well.
 	g.drop()
@@ -61,7 +59,7 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 	if text := g.before("hello"); text != "hello" || waits() {
 		t.Errorf("it goes on in another conversation: %q", text)
 	}
-	for _, end := range []error{context.Canceled, errTimeLimit} {
+	for _, end := range []error{context.Canceled, errTimeLimit, llm.ErrSpendCap} {
 		if broken(end); g.next != "" || waits() {
 			t.Errorf("it goes on after %v", end)
 		}
@@ -87,15 +85,35 @@ func TestARewindEndsWhatWasToGoOn(t *testing.T) {
 	r.goOn.mine = true
 	r.goOn.turnFailed(overloaded)
 	r.goal.turnFailed(overloaded)
-	if r.goOn.next == "" || r.goal.goal == "" || !a.goalWaits.Load() {
+	if r.goOn.next == "" || r.goal.goal == "" || a.goesOn.Load() == nil {
 		t.Fatal("nothing waits, so this shows nothing")
 	}
 	said = nil
 	r.showRewound("the first message", nil)
-	if text := r.goOn.before("another"); text != "another" || r.goal.goal != "" || a.goalWaits.Load() {
+	if text := r.goOn.before("another"); text != "another" || r.goal.goal != "" || a.goesOn.Load() != nil {
 		t.Errorf("the next message goes out as %q, and the goal is %q", text, r.goal.goal)
 	}
 	if len(said) != 1 || !strings.Contains(said[0], goalStopped) {
 		t.Errorf("the user hears %q", said)
+	}
+}
+
+// A turn that nobody typed goes on however often it breaks off, and whatever the provider says.
+func TestATurnThatNobodyTypedNeverGivesUp(t *testing.T) {
+	t.Parallel()
+	a := &app{}
+	g := &goOn{app: a, session: func() string { return "one" }, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string) { /* it says when it goes on */ }}
+	for range 20 {
+		g.mine = true
+		if g.turnFailed(errors.New("HTTP 500: overloaded")); g.next == "" || a.goesOn.Load() == nil {
+			t.Fatal("it gives up")
+		}
+	}
+	g.retries = llm.LaterTries
+	g.drop()
+	g.mine = true
+	g.turnFailed(llm.NewAPIError(&httpclient.StatusError{StatusCode: 401}, "m"))
+	if wait := time.Until(g.due); g.next == "" || wait < 14*time.Minute || wait > 15*time.Minute {
+		t.Errorf("a key that was refused is tried again in %s", wait)
 	}
 }

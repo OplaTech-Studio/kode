@@ -18,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -384,8 +385,8 @@ func waitsForTheBackground(t *testing.T, a *app) {
 	}
 	for i := range 10 {
 		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
-		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || !a.goalWaits.Load() {
-			t.Fatalf("after turn %d: woken %v, %d turns, waits %v", i+1, woken, g.turns, a.goalWaits.Load())
+		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || a.goesOn.Load() == nil {
+			t.Fatalf("after turn %d: woken %v, %d turns, waits %v", i+1, woken, g.turns, a.goesOn.Load() != nil)
 		}
 		select {
 		case <-g.Ready():
@@ -516,11 +517,25 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	if g.failed != 0 || g.goal == "" {
 		t.Errorf("after a turn that worked: %+v", g)
 	}
-	for range len(g.retries) + 1 {
+	for range 20 {
 		g.turnFailed(errors.New("HTTP 500: overloaded"))
 	}
-	if g.goal != "" || a.agentsAtWork() || !strings.HasPrefix(said[len(said)-1], "goal stopped") {
-		t.Errorf("it never gives up: %q", said)
+	if g.goal == "" || !a.agentsAtWork() {
+		t.Errorf("it gives up: %q", said)
+	}
+	for err, help := range map[error]string{
+		llm.NewAPIError(&httpclient.StatusError{StatusCode: 401}, "m"): "/provider", llm.NewAPIError(&httpclient.StatusError{StatusCode: 404}, "m"): "/model",
+		fmt.Errorf("turn: %w; run kode init", llm.ErrNoAPIKey): "kode init",
+	} {
+		g = goal()
+		g.turnFailed(err)
+		if now := a.goalState.Load().Now; g.goal == "" || !strings.Contains(now, help) || !strings.Contains(now, "it goes on at ") || time.Until(g.due) < 14*time.Minute {
+			t.Errorf("after %v the goal says %q, and goes on at %s", err, now, g.due)
+		}
+		g.next, g.due = "go on", time.Time{}
+		if g.turnFailed(agent.NotSentError{}); g.goal == "" || g.next != "go on" {
+			t.Error("a message with a picture that the model cannot take ended the goal")
+		}
 	}
 	g = goal()
 	g.most, g.retries = 1, []time.Duration{0}
@@ -533,7 +548,7 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	if g.turnFailed(errors.New("HTTP 500: overloaded")); g.goal != "" || !strings.Contains(said[len(said)-1], "goal not reached: its limit of $3.00 is used up · ") {
 		t.Errorf("a goal without money goes on: %q", said[len(said)-1])
 	}
-	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap), fmt.Errorf("turn: %w", llm.ErrNoAPIKey)} {
+	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap), agent.NotSentError{}} {
 		g = goal()
 		if g.turnFailed(end); g.goal != "" {
 			t.Errorf("the goal goes on after %v", end)

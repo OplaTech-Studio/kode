@@ -885,9 +885,13 @@ func (b *bgSession) tellEnd() {
 	b.rest(r)
 }
 
-// beside is r, unless sub-agents or commands go on beside the conversation: a
-// session whose turn is over is not done then.
+// beside is r, unless sub-agents or commands go on beside the conversation, or it goes on
+// by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
+	if at := b.repl.app.goesOn.Load(); at != nil && slices.Contains([]fleet.State{fleet.Completed, fleet.Idle, fleet.Failed}, r.State) {
+		r.State, r.Summary = fleet.Working, b.line(*at+": "+r.Summary)
+		return r
+	}
 	if r.State != fleet.Completed && r.State != fleet.Idle {
 		return r
 	}

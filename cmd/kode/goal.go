@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -73,11 +74,6 @@ type goalLoop struct {
 	now              string  // what the next one is for
 	past             []ui.GoalTurn
 }
-
-// goalRetries are how long a goal waits after each of the turns in a row that broke
-// off with an error, so that a provider that fails for some hours of the night does
-// not end it. A request that fails costs nothing.
-var goalRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour, time.Hour, time.Hour}
 
 const goalOnline = "yes"
 
@@ -214,7 +210,7 @@ func (g *goalLoop) Take() (sentLine, bool) {
 	}
 	text := g.next
 	g.next = ""
-	g.app.goalWaits.Store(false)
+	g.app.goesOn.Store(nil)
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
 }
 
@@ -227,8 +223,8 @@ func (g *goalLoop) movedOn() bool {
 	return true
 }
 
-// turnFailed ends the goal after a turn that the user interrupted or that would fail
-// again. After any other error it goes on later.
+// turnFailed ends the goal after a turn that the user or a limit has ended. After any
+// other error it goes on later, however often.
 func (g *goalLoop) turnFailed(err error) {
 	switch {
 	case g.goal == "", g.movedOn():
@@ -239,25 +235,31 @@ func (g *goalLoop) turnFailed(err error) {
 		g.turnOver(g.turns)
 		g.say(g.end(g.spentAll()))
 		return
-	case endsTheRest(err) || g.failed >= len(g.retries):
+	case unsent(err) && (g.next != "" || g.beside):
+		return // a message of the user's, in front of the next turn of the goal
+	case endsTheRest(err) || unsent(err):
 		g.say(g.end(goalStopped))
 		return
 	}
-	wait := g.retries[g.failed]
+	wait := llm.NextTry(g.retries, g.failed, err)
 	g.failed++
 	g.came, g.now = "broke off: "+oneLine(scrubSecretsOnly(err.Error())), "the model goes on after an error"
 	g.turnOver(g.turns + 1)
-	g.showStatus(g.came + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
+	help := ""
+	if llm.Refused(err) { // it waits for the user, who may come back to this line alone
+		help = strings.TrimSuffix(" · "+modelErrorHint(err), " · ")
+	}
+	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
 	g.wait(wait)
-	g.say(fmt.Sprintf("the goal goes on in %s, and with your next message at once · /goal stop ends it", plainDuration(wait)))
+	g.say("the goal " + goesOnIn(wait))
 }
 
 // wait has the next turn begin after d.
 func (g *goalLoop) wait(d time.Duration) {
-	g.app.goalWaits.Store(true)
 	g.due = time.Now().Add(d)
+	g.app.waitsUntil(g.due)
 	time.AfterFunc(d, g.wake)
 }
 
@@ -275,7 +277,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	g.turns++
 	g.next, g.failed, g.due, g.beside = "", 0, time.Time{}, false // what broke off before is over
-	g.app.goalWaits.Store(false)
+	g.app.goesOn.Store(nil)
 	tasks, commands := g.app.atWork()
 	if len(tasks)+len(commands) > 0 {
 		g.app.pace.userCame() // what ends in the background begins the next turn, and the goal counts them
@@ -540,7 +542,9 @@ func (g *goalLoop) end(how string) string {
 	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
-	g.app.goalWaits.Store(false)
+	if g.app.goesOn.Swap(nil) != nil {
+		g.app.background.teamsChanged("")
+	}
 	g.pin(nil)
 	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, textutil.Plural(turns, "turn", "turns"), totals, later)
 }
@@ -548,7 +552,7 @@ func (g *goalLoop) end(how string) string {
 // newGoalLoop is /goal for r.
 func newGoalLoop(r *repl) *goalLoop {
 	return &goalLoop{
-		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: goalRetries, terminal: r.tty.IsTerminal(),
+		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: llm.LaterTries, terminal: r.tty.IsTerminal(),
 		interrupt: func(ctx context.Context) (context.Context, func()) {
 			return withInterruptCancel(ctx, r.opts.InterruptCh)
 		},

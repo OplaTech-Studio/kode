@@ -180,9 +180,8 @@ type app struct {
 	unanswered   atomic.Bool                  // the user has said something into the turn, and the model nothing since
 	looksAgain   atomic.Pointer[string]       // when the model wakes by itself, see laterWake
 	remoteOn     atomic.Bool                  // remote control shows this session to another device
-	goalWaits    atomic.Bool                  // a turn that broke off goes on later, see goalLoop and goOn
 	teamworkOver func()                       // a /goal that waits for the run goes on
-	goesOn       atomic.Pointer[string]       // when a turn that broke off goes on; nil without one
+	goesOn       atomic.Pointer[string]       // when kode goes on by itself, see goalLoop and goOn; nil while it does not wait to
 	dropGoOn     func() bool                  // forgets that turn
 	nextCommand  atomic.Pointer[string]       // what the user has to do next, offered once in the input box
 	// footerChanged redraws the line under the input box; nil without one.

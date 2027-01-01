@@ -159,7 +159,6 @@ func TestLoopStops(t *testing.T) {
 			<-r.srv.hanging
 			r.interrupt <- os.Interrupt
 		}},
-		"a run that fails": {prompt: "fail", want: "loop stopped after 1 of 5 runs"},
 		"/loop stop": {prompt: "check", want: "loop stopped after 1 of 5 runs", stop: func(r loopRig) {
 			waitForOutput(t, r.out, "loop 1/5, next ")
 			r.send("/diff nonsense\r") // the user's own mistake is no failed run
@@ -195,6 +194,25 @@ func TestLoopStops(t *testing.T) {
 	}
 }
 
+// A provider that refuses one run may take the next.
+func TestLoopGoesOnAfterAProviderThatFailed(t *testing.T) {
+	t.Parallel()
+	for name, prompt := range map[string]string{"a message": "fail", "a compaction": "/compact"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newLoopServer(t, 0)
+			srv.summary = "fail"
+			send, out, end := openLoopSession(t, srv, "classic", make(chan os.Signal, 1))
+			send("hello\r")
+			waitForOutput(t, out, "answer 1")
+			send("/loop 1s x2 " + prompt + "\r")
+			waitForOutput(t, out, "no such model")
+			waitForOutput(t, out, "loop finished after 2 of 2 runs")
+			end()
+		})
+	}
+}
+
 // pressUntil presses key until kode shows want: a dialog drops the keys that
 // came before it was drawn.
 func pressUntil(t *testing.T, send func(string), out *lockedTestBuf, key, want string) {
@@ -222,9 +240,8 @@ func TestLoopStopsWhateverTheRunIs(t *testing.T) {
 		stop            func(r loopRig)
 		reason          string
 	}{
-		"a command that fails":    {prompt: "/diff nonsense", reason: "usage: /diff [session]"},
-		"an unknown command":      {prompt: "/nosuch", reason: "unknown command /nosuch (/help lists them)"},
-		"a compaction that fails": {prompt: "/compact", summary: "fail", reason: "no such model"},
+		"a command that fails": {prompt: "/diff nonsense", reason: "usage: /diff [session]"},
+		"an unknown command":   {prompt: "/nosuch", reason: "unknown command /nosuch (/help lists them)"},
 		"ctrl+c during a compaction": {prompt: "/compact", summary: "hang", reason: "interrupted", stop: func(r loopRig) {
 			<-r.srv.hanging
 			interrupt(r)

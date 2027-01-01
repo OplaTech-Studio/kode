@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
@@ -336,7 +337,7 @@ func (l *promptLoop) commandFailed(ctx context.Context, err error) {
 	} else {
 		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
 	}
-	if l.isRun.Load() {
+	if l.isRun.Load() && (endsTheRest(err) || modelErrorHint(err) == "") { // the provider may be back for the next run
 		l.stop()
 	}
 }
@@ -348,19 +349,25 @@ func (l *promptLoop) stop() {
 	}
 }
 
-// turnFailed stops the loop after a turn that the user interrupted or that would
-// fail again. After any other error, such as a provider that is overloaded, the next
-// run comes when it is due.
+// turnFailed stops the loop after a turn that the user or a limit has ended, and when its
+// pictures cannot be sent. After any other error the next run comes when it is due.
 func (l *promptLoop) turnFailed(err error) {
-	if endsTheRest(err) {
+	if endsTheRest(err) || unsent(err) {
 		l.stop()
 	}
 }
 
 // endsTheRest reports whether err, with which a turn ended, ends what kode does by
-// itself after it, too: the user stopped it, or trying again does not mend it.
+// itself after it, too: the user stopped it, or a limit that they have set is reached.
+// Nothing that a provider does is among these. Even a key that it refuses may be taken again.
 func endsTheRest(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, errTimeLimit) || lasts(err)
+	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, errTimeLimit) || errors.Is(err, llm.ErrSpendCap)
+}
+
+// unsent reports whether a turn was refused before anything of it was sent, and would be again.
+func unsent(err error) bool {
+	_, refused := errors.AsType[agent.NotSentError](err)
+	return refused
 }
 
 // lineDone stops the loop when the user pressed Ctrl+C during the line before

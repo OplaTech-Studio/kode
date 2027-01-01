@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -42,6 +43,32 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Unwrap() error { return e.Status }
+
+// Refused reports whether a provider does not want to answer at all, as for a wrong key, an
+// account without credit or a model that it does not have, or cannot be asked without a key.
+// That may change, by the user or by itself, but not within a minute.
+func Refused(err error) bool {
+	_, answered := errors.AsType[*APIError](err)
+	return answered && !httpclient.IsRetryableError(err) || errors.Is(err, ErrNoAPIKey)
+}
+
+// LaterTries are the pauses of work that goes on by itself, for NextTry.
+var LaterTries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour}
+
+// refusedPause is the shortest pause after a refusal.
+const refusedPause = 15 * time.Minute
+
+// NextTry is how long work that nobody watches waits before it asks a provider again that
+// has failed with err, and failed times in a row before. The last of pauses comes again and
+// again: such work ends by the user or a limit of theirs, and never because a provider was
+// away for a night. A request that fails costs nothing.
+func NextTry(pauses []time.Duration, failed int, err error) time.Duration {
+	wait := pauses[min(failed, len(pauses)-1)]
+	if Refused(err) {
+		wait = max(wait, refusedPause)
+	}
+	return wait
+}
 
 // tooLong matches how the providers say that a request exceeds the context
 // window of the model. Each has its own words, and few have a code for it.

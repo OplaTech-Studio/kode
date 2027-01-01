@@ -439,7 +439,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.held = r.held.keep
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
 	r.goal = newGoalLoop(r)
-	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: goalRetries, say: r.goal.say}
+	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: llm.LaterTries, say: r.goal.say}
 	instance.dropGoOn = r.goOn.drop
 	instance.teamworkOver = r.goal.wake
 	r.loopCmd = &promptLoop{

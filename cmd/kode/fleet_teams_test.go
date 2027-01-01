@@ -150,6 +150,10 @@ func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	if failed := (fleet.Report{State: fleet.Failed}); b.beside(failed) != failed {
 		t.Error("a failed turn is hidden")
 	}
+	tw.app.waitsUntil(time.Date(2026, 12, 31, 3, 4, 0, 0, time.UTC))
+	if got := b.beside(fleet.Report{State: fleet.Failed, Summary: "API 401: bad key"}); got.State != fleet.Working || got.Summary != "goes on at 03:04: API 401: bad key" {
+		t.Errorf("a session that goes on by itself after an error is %+v", got)
+	}
 }
 
 // A goal is stopped from elsewhere at once, with the turn that runs for it, and /goal resume goes on

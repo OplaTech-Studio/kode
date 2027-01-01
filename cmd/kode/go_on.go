@@ -4,8 +4,17 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
+
+// waitsUntil notes when kode goes on by itself: the computer stays awake until then, and who
+// looks at the session sees it.
+func (a *app) waitsUntil(due time.Time) {
+	status := "goes on at " + due.Format("15:04")
+	a.goesOn.Store(&status)
+	a.background.teamsChanged("")
+}
 
 // goOn is the wakeSource of a turn that broke off although nobody had typed it: the mail
 // of a team or a result from the background had begun it, and begins no other. Without
@@ -56,7 +65,6 @@ func (g *goOn) before(prompt string) string {
 func (g *goOn) take() string {
 	text, here := g.next, g.from == g.session()
 	g.next = ""
-	g.app.goalWaits.Store(false)
 	g.app.goesOn.Store(nil)
 	if !here {
 		return ""
@@ -69,12 +77,13 @@ func (g *goOn) drop() bool {
 	waits := g.next != ""
 	if waits {
 		g.take()
+		g.app.background.teamsChanged("")
 	}
 	g.mine, g.failed = false, 0
 	return waits
 }
 
-// turnFailed has a turn that nobody typed go on later, unless that mends nothing.
+// turnFailed has a turn that nobody typed go on later, unless the user or a limit has ended it.
 func (g *goOn) turnFailed(err error) {
 	mine := g.mine
 	g.mine = false
@@ -82,22 +91,25 @@ func (g *goOn) turnFailed(err error) {
 		g.drop()
 		return
 	}
-	if !mine || g.failed >= len(g.retries) {
+	if !mine {
 		return
 	}
-	wait := g.retries[g.failed]
+	wait := llm.NextTry(g.retries, g.failed, err)
 	g.failed++
 	g.next = ui.ContextBlock("goal_status", "This is from kode, not a message from the user. A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
 		". See how much of it is done, and go on with what it was about, after what else is asked here.")
 	g.from, g.due = g.session(), time.Now().Add(wait)
-	status := "goes on at " + g.due.Format("15:04")
-	g.app.goesOn.Store(&status)
-	g.app.goalWaits.Store(true) // the computer stays awake
+	g.app.waitsUntil(g.due)
 	time.AfterFunc(wait, func() {
 		select {
 		case g.ready <- struct{}{}:
 		default:
 		}
 	})
-	g.say(fmt.Sprintf("it goes on in %s, and with your next message at once · /goal stop ends it", plainDuration(wait)))
+	g.say("it " + goesOnIn(wait))
+}
+
+// goesOnIn says when what broke off is tried again. Why it did stands above, with what mends it.
+func goesOnIn(wait time.Duration) string {
+	return fmt.Sprintf("goes on in %s, and with your next message at once; it tries until that works, at least once an hour · /goal stop ends it", plainDuration(wait))
 }

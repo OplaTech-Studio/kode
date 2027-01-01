@@ -342,7 +342,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if err != nil {
-		if _, unsent := errors.AsType[agent.NotSentError](err); unsent {
+		if unsent(err) {
 			r.editor.SetDraft(line.text, line.images)
 		}
 		r.app.modeWish.Store(nil)
