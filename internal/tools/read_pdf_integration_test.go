@@ -56,6 +56,9 @@ func TestIntegrationReadFileRunsPDFToTextInTheSandbox(t *testing.T) {
 				t.Errorf("read_file said %q, want %q", out.Content, want)
 			}
 		}
+		if out := readFile(t, reg, map[string]any{"path": "two.pdf", "start_line": 4}); !strings.Contains(out.Content, ")\n[page 2]\n4\t") || strings.Contains(out.Content, "page one") {
+			t.Errorf("the second page alone: %q", out.Content)
+		}
 		if exp := reg.ExpandMentions(t.Context(), "sum up @two.pdf"); !strings.Contains(exp.Prompt, "And page two") || len(exp.Notices) != 1 || exp.Notices[0].Refused {
 			t.Errorf("@two.pdf: %+v", exp)
 		}

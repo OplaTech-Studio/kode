@@ -172,6 +172,9 @@ func TestReadFileShowsPDFText(t *testing.T) {
 		want string
 	}{
 		{"two pages", procgroup.Result{Stdout: []byte("  First\n\n\n\fSecond\n\f")}, nil, false, "file: a.pdf (lines 1-4 of 4)\n1\t[page 1]\n2\t  First\n3\t[page 2]\n4\tSecond"},
+		{"a line that looks like the mark of a page", procgroup.Result{Stdout: []byte("one\r[page 9]\n[page 8]\ftwo\f")}, nil, false, "1\t[page 1]\n2\tone\n3\t [page 9]\n4\t [page 8]\n5\t[page 2]\n6\ttwo"},
+		{"other numbers on the pages", procgroup.Result{Stdout: []byte("Cover\fPreface\n     i\f1\nOne\f2            NORMS\nTwo 7\fThe norm of a vector            3\nThree\f")}, nil, false,
+			"(lines 1-15 of 15)\n1\t[The pages are counted as in the file. Printed on them are other numbers: 1 on page 3, and so on.]\n2\t[page 1]\n3\tCover\n4\t[page 2]"},
 		{"scanned pages", procgroup.Result{Stdout: []byte("\f \n\f\f")}, nil, true, "holds no text, only images or drawings (3 pages)"},
 		{"a password", procgroup.Result{ExitCode: 1, Stderr: []byte("Command Line Error:\nIncorrect\x1b[31m password\n")}, nil, true, "locked with a password; open it yourself to see, or take another copy (pdftotext: Command Line Error: Incorrect"},
 		{"not installed", procgroup.Result{ExitCode: 127}, nil, true, "comes with poppler"},
@@ -216,4 +219,39 @@ func TestReadFileShowsPDFText(t *testing.T) {
 			t.Errorf("%+v", out)
 		}
 	})
+}
+
+// Who reads on from the middle of a page has to know which page it is, or an answer names a
+// wrong one.
+func TestPartsOfAPDFSayTheirPage(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	long := strings.Repeat("a line of the second page\n", 2000)
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{Stdout: []byte("one\ntwo\f" + long + "\fthe end\f")}, nil
+		}
+	})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.pdf", "%PDF-1.7\n\x00\x01")
+	for _, tc := range []struct {
+		name       string
+		start, end int
+		want       string
+	}{
+		{"from the beginning", 1, 2, "file: a.pdf (lines 1-2 of 2006)\n1\t[page 1]\n2\tone\n"},
+		{"within the first page", 3, 3, "file: a.pdf (lines 3-3 of 2006)\n[page 1]\n3\ttwo\n"},
+		{"from a mark", 4, 5, "file: a.pdf (lines 4-5 of 2006)\n4\t[page 2]\n5\ta line"},
+		{"within a long page", 1500, 1501, "file: a.pdf (lines 1500-1501 of 2006)\n[page 2]\n1500\ta line"},
+		{"behind the end", 9000, 0, "file: a.pdf (total 2006 lines; start_line 9000 is past EOF)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if out := readFile(t, reg, map[string]any{"path": "a.pdf", "start_line": tc.start, "end_line": tc.end}); !strings.HasPrefix(out.Content, tc.want) {
+				t.Errorf("read_file said %.200q, want %q", out.Content, tc.want)
+			}
+		})
+	}
+	if exp := reg.ExpandMentions(t.Context(), "what do @a.pdf#L1500-1501 say"); !strings.Contains(exp.Prompt, "\n[page 2]\n1500\ta line") {
+		t.Errorf("a mention of some lines: %q", exp.Prompt)
+	}
 }

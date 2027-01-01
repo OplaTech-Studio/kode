@@ -113,6 +113,9 @@ func (t *Truncator) truncate(toolName, content string, small int) string {
 	head := lines[:headCount]
 	middle := lines[headCount : len(lines)-tailCount]
 	tail := lines[len(lines)-tailCount:]
+	if page := pageBefore(lines, len(lines)-tailCount); page != "" && toolName == "web_fetch" { // of a PDF
+		tail = slices.Concat([]string{page}, tail)
+	}
 
 	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
 	for idx := 0; idx < len(middle); idx++ {

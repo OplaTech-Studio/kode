@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,9 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 		return refuse(fmt.Sprintf("binary file (%d bytes)", len(data)))
 	}
 	formatted, summary := formatNumberedSlice(path, content, args.StartLine, args.EndLine)
+	if bytes.HasPrefix(data, pdfMagic) || strings.HasPrefix(filepath.Base(path), "web_fetch-") { // or a log of web_fetch
+		formatted = underItsPage(formatted, content, args.StartLine)
+	}
 	return CallOutput{Content: formatted, Summary: summary}
 }
 
@@ -92,15 +96,81 @@ func (s *sharedFSState) pdfText(ctx context.Context, data []byte) (string, error
 	case res.ExitCode != 0:
 		return "", fmt.Errorf("this PDF cannot be read: it may be damaged, cut off or locked with a password; open it yourself to see, or take another copy (pdftotext: %s)", ui.ClipOneLine(string(res.Stderr), 200))
 	}
-	pages := strings.Split(strings.TrimSuffix(string(res.Stdout), "\f"), "\f")
+	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(res.Stdout))
+	pages := strings.Split(strings.TrimSuffix(text, "\f"), "\f")
 	if strings.TrimSpace(strings.Join(pages, "")) == "" {
 		return "", fmt.Errorf("the PDF holds no text, only images or drawings (%d %s)", len(pages), textutil.Plural(len(pages), "page", "pages"))
 	}
 	var b strings.Builder
+	if at, printed := printedNumber(pages); printed > 0 {
+		_, _ = fmt.Fprintf(&b, "[The pages are counted as in the file. Printed on them are other numbers: %d on page %d, and so on.]\n", printed, at)
+	}
 	for i, page := range pages {
-		_, _ = fmt.Fprintf(&b, "[page %d]\n%s\n", i+1, strings.TrimRight(page, " \n"))
+		page = strings.ReplaceAll("\n"+strings.TrimRight(page, " \n"), "\n[page ", "\n [page ") // only kode marks a page
+		_, _ = fmt.Fprintf(&b, "[page %d]%s\n", i+1, page)
 	}
 	return b.String(), nil
+}
+
+// pageMark is the line above each page in the text of a PDF.
+var pageMark = textutil.Lazily(`^\[page \d+\]$`)
+
+// pageBefore is the mark of the page that lines[at] is on, or "" when that line is a mark or has
+// none before it.
+func pageBefore(lines []string, at int) string {
+	for i := min(at, len(lines)-1); i >= 0; i-- {
+		if pageMark.Get().MatchString(lines[i]) {
+			if i == at {
+				return ""
+			}
+			return lines[i]
+		}
+	}
+	return ""
+}
+
+// underItsPage puts the mark of its page above numbered lines of text that begin at line first,
+// within a page: who reads on from there has to know which one it is.
+func underItsPage(numbered, text string, first int) string {
+	page := pageBefore(strings.Split(text, "\n"), first-1)
+	head, lines, ok := strings.Cut(numbered, "\n")
+	if page == "" || !ok {
+		return numbered
+	}
+	return head + "\n" + page + "\n" + lines
+}
+
+// edgeNumber is a number that stands at an end of a line, far from the rest of it, as that of a
+// page does in the first or the last one. A heading such as "3  Results" is nearer to its number.
+var edgeNumber = textutil.Lazily(`^(\d{1,4})(?:\s{8,}|$)|\s{8,}(\d{1,4})$`)
+
+// printedNumber returns a page and the number that is printed on it, when the printed numbers
+// differ from those of the file, and 0 when they do not or cannot be known: at least three pages
+// and half of all have to be apart by the same, and no three others by something else.
+func printedNumber(pages []string) (at, printed int) {
+	apart := map[int][]int{} // the pages for each difference
+	for i, page := range pages {
+		lines := strings.Split(strings.TrimSpace(page), "\n")
+		found := map[int]bool{}
+		for _, line := range []string{lines[0], lines[len(lines)-1]} {
+			for _, m := range edgeNumber.Get().FindAllStringSubmatch(strings.TrimSpace(line), -1) {
+				if n, err := strconv.Atoi(m[1] + m[2]); err == nil && n > 0 && !found[n] {
+					found[n] = true
+					apart[n-i-1] = append(apart[n-i-1], i+1)
+				}
+			}
+		}
+	}
+	for by, on := range apart {
+		switch {
+		case len(on) < 3:
+		case at > 0 || by == 0 || 2*len(on) < len(pages):
+			return 0, 0
+		default:
+			at, printed = on[0], on[0]+by
+		}
+	}
+	return at, printed
 }
 
 // notebookText is text that a notebook stores as one string or as lines.

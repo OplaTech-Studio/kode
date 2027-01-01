@@ -670,6 +670,18 @@ func TestWebFetchReadsAPDF(t *testing.T) {
 	if !strings.Contains(out.Content, "[page 1]\nThe norm\n[page 2]") || strings.Count(out.Content, "</untrusted_web_content>") != 1 {
 		t.Errorf("web_fetch said %q", out.Content)
 	}
+
+	// Of a long one the end is shown, and the rest is in a log: both say which page they are of.
+	answer = procgroup.Result{Stdout: []byte("one\f" + strings.Repeat("a line of the second page\n", 2000) + "\f")}
+	out = execToolOK(t, reg, "web_fetch", args)
+	if !strings.Contains(out.Content, "lines omitted] ...\n\n[page 2]\na line of") {
+		t.Errorf("the end of a long PDF: %q", out.Content)
+	}
+	_, after, _ := strings.Cut(out.Content, "full log saved to ")
+	log, _, _ := strings.Cut(after, " ")
+	if out := readFile(t, reg, map[string]any{"path": log, "start_line": 900, "end_line": 901}); !strings.Contains(out.Content, ")\n[page 2]\n900\ta line") {
+		t.Errorf("its log: %q", out.Content)
+	}
 	answer = procgroup.Result{ExitCode: 127}
 	if out, err := reg.Execute(t.Context(), "web_fetch", mustJSON(t, args)); err != nil || !out.IsError || !strings.Contains(out.Content, "web_fetch: reading a PDF needs pdftotext") {
 		t.Errorf("without pdftotext: %+v, %v", out, err)
