@@ -24,7 +24,7 @@ func TruncateUTF8(s string, maxBytes int) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return apart(s[:cut], s)
 }
 
 // Cut returns s when it has at most maxBytes, and otherwise its beginning with
@@ -51,7 +51,16 @@ func TailUTF8(s string, maxBytes int) string {
 	for start < len(s) && !utf8.RuneStart(s[start]) {
 		start++
 	}
-	return s[start:]
+	return apart(s[start:], s)
+}
+
+// apart gives part memory of its own when it is a small one of whole: as a slice it would keep
+// all of a long output for as long as somebody keeps the end of it.
+func apart(part, whole string) string {
+	if len(whole)-len(part) > 64<<10 {
+		return strings.Clone(part)
+	}
+	return part
 }
 
 // CutRune returns how many bytes at the end of b are the beginning of a

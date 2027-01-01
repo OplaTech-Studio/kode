@@ -1,6 +1,8 @@
 package textutil_test
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -70,6 +72,21 @@ func TestTailUTF8(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Who keeps the end of a long output does not keep all of it.
+func TestAPartDoesNotKeepTheWhole(t *testing.T) {
+	var kept []string
+	for range 20 {
+		output := strings.Repeat("x", 8<<20)
+		kept = append(kept, textutil.TailUTF8(output, 1000), textutil.TruncateUTF8(output, 1000))
+	}
+	runtime.GC()
+	var now runtime.MemStats
+	if runtime.ReadMemStats(&now); now.HeapAlloc > 40<<20 {
+		t.Errorf("%d parts of 1000 bytes keep %d MB", len(kept), now.HeapAlloc>>20)
+	}
+	runtime.KeepAlive(kept)
 }
 
 func TestEscapeTag(t *testing.T) {
