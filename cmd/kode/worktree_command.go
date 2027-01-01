@@ -265,7 +265,23 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 		out[i].locked = isLocked(config.TryReadDir, wt.dir)
 		out[i].kept = !out[i].locked && out[i].session.ID != "" && isLocked(config.TryLockDir, wt.dir)
 	}
+	slices.SortStableFunc(out, byNews)
 	return out, nil
+}
+
+// byNews has the worktree of this session first, then those with something that the user has not
+// taken over yet, and of each kind the one that changed last.
+func byNews(a, b workedWorktree) int {
+	rank := func(wt workedWorktree) int {
+		switch {
+		case wt.own:
+			return 0
+		case wt.open+wt.commits+wt.aside > 0 && (wt.had.at.IsZero() || len(wt.had.new) > 0):
+			return 1
+		}
+		return 2
+	}
+	return cmp.Or(rank(a)-rank(b), b.changed.Compare(a.changed))
 }
 
 // userFolder is the folder of the user, which the changes of every worktree go to: the one that this

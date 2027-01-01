@@ -444,6 +444,42 @@ func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
 }
 
 // Without a terminal the command prints and changes nothing.
+// Enter takes the first row, so that is the one that the user most likely means.
+func TestIntegrationWorktreesBeginWithWhatIsNew(t *testing.T) {
+	r := newChangesRig(t)
+	old, oldDir := r.task()
+	nothing, _ := r.task()
+	late, lateDir := r.task()
+	put(t, oldDir, "old.txt", "old\n", 0o644)
+	put(t, lateDir, "late.txt", "late\n", 0o644)
+	if err := os.Chtimes(oldDir, time.Time{}, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	order := func(when string, want ...string) {
+		t.Helper()
+		kept, err := r.app.worktreesWithWork(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, wt := range kept {
+			got = append(got, wt.name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", when, got, want)
+		}
+	}
+	order("before", late, old, nothing)
+	r.run("apply " + late)
+	order("with the last one taken over", old, late, nothing)
+
+	kept := []workedWorktree{{open: 1}, {own: true}}
+	slices.SortStableFunc(kept, byNews)
+	if !kept[0].own {
+		t.Error("the worktree of this session is not the first")
+	}
+}
+
 func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
 	r := newChangesRig(t)
 	r.term.absent = true
