@@ -168,10 +168,10 @@ func (s *Screen) put(text string) {
 		s.pen.col, s.pen.wrap = 0, false
 		s.lineFeed()
 	}
-	line := s.now.lines[s.pen.row]
 	if s.insert {
-		copy(line[s.pen.col+width:], line[s.pen.col:])
+		s.shift(width)
 	}
+	line := s.now.lines[s.pen.row]
 	s.split(line, s.pen.col)
 	s.split(line, s.pen.col+width)
 	line[s.pen.col] = cell{text: text, marked: s.pen.marked}
@@ -276,6 +276,7 @@ func (s *Screen) shift(n int) {
 	rest := s.now.lines[s.pen.row][s.pen.col:]
 	n = min(max(n, -len(rest)), len(rest))
 	if n > 0 {
+		s.split(s.now.lines[s.pen.row], s.cols-n) // half of it would leave at the edge
 		copy(rest[n:], rest)
 		s.clear(s.pen.row, s.pen.col, s.pen.col+n)
 		return
