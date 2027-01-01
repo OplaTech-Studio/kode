@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	// DefaultMCPTimeout bounds one MCP initialize, tools/list, or tools/call exchange.
+	// DefaultMCPTimeout bounds one exchange with an MCP server that is no call of a tool,
+	// such as initialize or tools/list, unless the user has set a time.
 	DefaultMCPTimeout = Duration(30 * time.Second)
 
 	maxMCPSlugBytes = 64
@@ -388,9 +389,6 @@ func resolveMCPConfigSecrets(m *MCPConfig, getEnv func(string) (string, bool), o
 		srv.Command = strings.TrimSpace(srv.Command)
 		srv.URL = strings.TrimSpace(srv.URL)
 		srv.APIKeyEnv = strings.TrimSpace(srv.APIKeyEnv)
-		if srv.Timeout == 0 {
-			srv.Timeout = DefaultMCPTimeout
-		}
 		if srv.APIKeyEnv != "" {
 			if val, ok := getEnv(srv.APIKeyEnv); ok {
 				srv.APIKey = NewSecret(val)

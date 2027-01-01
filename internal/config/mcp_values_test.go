@@ -138,7 +138,7 @@ func TestProjectMCPJSONOfAnotherClient(t *testing.T) {
 	if err != nil || len(servers) != 2 {
 		t.Fatalf("servers %v, %v", servers, err)
 	}
-	if gh, off := servers["gh"], servers["off"]; gh.Timeout.Std().Seconds() != 60 || off.Timeout != config.DefaultMCPTimeout || off.IsEnabled() || !gh.IsEnabled() {
+	if gh, off := servers["gh"], servers["off"]; gh.Timeout.Std().Seconds() != 60 || off.Timeout != 0 || off.EffectiveTimeout() != config.DefaultMCPTimeout.Std() || off.IsEnabled() || !gh.IsEnabled() {
 		t.Errorf("gh %+v, off %+v", gh, off)
 	}
 	if len(notices) != 3 || !strings.Contains(notices[0], `"bad name"`) || !strings.Contains(notices[1], `"old"`) ||
