@@ -162,10 +162,7 @@ func NewWebClient(opts WebOptions) *WebClient {
 	dialTimeout := min(timeout, 5*time.Second)
 	rawDial := opts.DialContext
 	if rawDial == nil {
-		rawDial = (&net.Dialer{
-			Timeout:   dialTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext
+		rawDial = dialer(dialTimeout).DialContext
 	}
 	lookup := opts.LookupAddr
 	if lookup == nil {
@@ -197,6 +194,7 @@ func NewWebClient(opts WebOptions) *WebClient {
 		Proxy:               nil,
 		DialContext:         c.guardedDialContext,
 		ForceAttemptHTTP2:   true,
+		HTTP2:               askWhenQuiet(),
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     60 * time.Second,

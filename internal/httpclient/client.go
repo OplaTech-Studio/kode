@@ -145,18 +145,34 @@ type Client struct {
 	httpClient *http.Client
 }
 
+// A connection dies without a word when the computer sleeps, changes its network, or a router forgets it. One
+// that has brought nothing for quiet is asked whether it is there, and given up when lost goes by without an
+// answer. HTTP/2 puts every request on the one connection that there is, so each new try, and those of all
+// agents, went into the dead one too, until the system gave it up after many minutes.
+const (
+	quiet = 30 * time.Second
+	lost  = 15 * time.Second
+)
+
+// dialer opens the connections of all clients.
+func dialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: quiet, Interval: lost / 3, Count: 3}}
+}
+
+func askWhenQuiet() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: quiet, PingTimeout: lost}
+}
+
 // DefaultTransport returns a pooled http.Transport tuned for both JSON calls and SSE streaming.
 func DefaultTransport(responseHeaderTimeout time.Duration) *http.Transport {
 	if responseHeaderTimeout <= 0 {
 		responseHeaderTimeout = 30 * time.Second
 	}
 	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer(5 * time.Second).DialContext,
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 askWhenQuiet(),
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
