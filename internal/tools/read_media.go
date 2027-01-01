@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -225,6 +227,45 @@ func decodeNotebook(data []byte) (nb notebook, err error) {
 		}
 	}
 	return nb, nil
+}
+
+// cellsOfBoth is what a person reads of a notebook that is written in place of another one:
+// the cells, as its JSON tells nobody anything. What they do not show is shown as it stands
+// in the file.
+func cellsOfBoth(was, is string) (before, after string) {
+	before, known := cellsAsText(was)
+	after, ok := cellsAsText(is)
+	if !ok || !known && was != "" || before == after {
+		return was, is
+	}
+	return before, after
+}
+
+func cellsAsText(text string) (_ string, ok bool) {
+	nb, err := decodeNotebook([]byte(text))
+	if err != nil || nb.Cells == nil {
+		return "", false
+	}
+	var parts []string
+	part := func(head, text string) {
+		parts = append(parts, "["+head+"]\n"+strings.TrimRight(text, "\n")+"\n")
+	}
+	for i, c := range nb.Cells {
+		part(fmt.Sprintf("cell %d, %s", i+1, c.Type), string(c.Source))
+		for _, o := range c.Outputs {
+			shown := string(o.Text + o.Data["text/plain"])
+			if o.ErrorName != "" {
+				shown += o.ErrorName + ": " + o.Error
+			}
+			for _, kind := range slices.Sorted(maps.Keys(o.Data)) {
+				if kind != "text/plain" {
+					shown += fmt.Sprintf("\n(%s, %d bytes)", kind, len(o.Data[kind]))
+				}
+			}
+			part(fmt.Sprintf("output of cell %d", i+1), strings.TrimLeft(shown, "\n"))
+		}
+	}
+	return strings.Join(parts, "\n"), true
 }
 
 var colorCodes = regexp.MustCompile("\x1b\\[[0-9;]*m")

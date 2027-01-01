@@ -265,9 +265,18 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	if exists && !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
 		return t.state.refuseUnseen(ctx, ac, target, preBytes), nil
 	}
+	if exists && string(preBytes) == *args.Content {
+		return CallOutput{Content: relPath + " is as it was: it held exactly this already, and nothing was written", Summary: "no change"}, nil
+	}
+	asRead := func(was, is string) (string, string) { return was, is }
+	if isNotebook(relPath) {
+		asRead = cellsOfBoth
+	}
 
 	if target.ask {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "write_file", Path: relPath, OldContent: string(preBytes), NewContent: *args.Content})
+		req := ui.EditPrompt{Operation: "write_file", Path: relPath}
+		req.OldContent, req.NewContent = asRead(string(preBytes), *args.Content)
+		denyOut, err := t.state.promptEditApproval(ctx, ac, req)
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -287,7 +296,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 			perm = 0o644
 		}
 		return *args.Content, perm, nil
-	}, nil)
+	}, asRead)
 }
 
 func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, trackerKey string, denied *CallOutput) {

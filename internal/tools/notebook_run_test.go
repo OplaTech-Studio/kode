@@ -270,6 +270,42 @@ func TestTheUserHasToLoadTheirNotebookAgain(t *testing.T) {
 	}
 }
 
+// A person reads the cells of a notebook that is to be written, and not its JSON.
+func TestTheQuestionOfANewNotebookShowsItsCells(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	if err := r.env.authorizer.SetMode("default"); err != nil {
+		t.Fatal(err)
+	}
+	question := func(cells ...string) (was, is string) {
+		t.Helper()
+		before := len(r.asked)
+		r.writeLab(cells...)
+		if len(r.asked) != before+1 {
+			t.Fatalf("%d questions, want one", len(r.asked)-before)
+		}
+		return r.asked[before].OldContent, r.asked[before].NewContent
+	}
+	const first = "[cell 1, markdown]\nintro\n\n[cell 2, code]\nx = 1\n"
+	if was, is := question("null|#intro|", "null|x = 1|"); was != "" || is != first {
+		t.Errorf("a new one is shown as %q in place of %q", is, was)
+	}
+	if was, is := question("null|#intro|", "null|x = 2|"); was != first || is != strings.Replace(first, "x = 1", "x = 2", 1) {
+		t.Errorf("a changed one is shown as %q in place of %q", is, was)
+	}
+	// What the cells do not show is shown as it stands in the file.
+	if was, is := question("null|#intro|", "1|x = 2|"); !strings.Contains(was, `"execution_count":null`) || !strings.Contains(is, `"execution_count":1`) {
+		t.Errorf("another number of a run is shown as %q in place of %q", is, was)
+	}
+	if _, is := question("null|#intro|", "1|x = 3|<script>"); !strings.Contains(is, "[output of cell 2]\n<script>\n") {
+		t.Errorf("an output is shown as %q", is)
+	}
+	before := len(r.asked)
+	if out := r.writeLab("null|#intro|", "1|x = 3|<script>"); len(r.asked) != before || !strings.Contains(out, "as it was") {
+		t.Errorf("%d questions for a write that changes nothing, which answers %q", len(r.asked)-before, out)
+	}
+}
+
 // What euporie and nbconvert leave is read, changed and judged like any other.
 func TestALabSavedByEuporie(t *testing.T) {
 	t.Parallel()
