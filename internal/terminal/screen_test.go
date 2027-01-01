@@ -30,6 +30,8 @@ func TestWhatAProgramWritesStandsOnTheScreen(t *testing.T) {
 		"on the other screen":          {"shell\x1b[?1049h\x1b[Heditor", "editor|||"},
 		"wide characters":              {"漢字\x1b[2Gx", " x字|||"},
 		"a wide one at the edge":       {"123456789漢", "123456789|漢||"},
+		"a wide one comes in":          {"abcdefgh漢\x1b[1G\x1b[P\x1b[9Gz", "bcdefgh z|||"},
+		"half of a wide one goes":      {"a漢b\x1b[3G\x1b[P\r\n漢b\x1b[1G\x1b[P\r\n漢字x\x1b[2G\x1b[2P", "a漢b|b|漢x|"},
 		"half of a wide one leaves":    {"12345678漢\x1b[1G\x1b[4hx\x1b[4l\r\n12345678漢\x1b[1G\x1b[@x", "x12345678|x12345678||"},
 		"marks join":                   {"e\u0302\u0301a", "e\u0302\u0301a|||"},
 		"a character in two parts":     {"\xe1\xba", "|||"},

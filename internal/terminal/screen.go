@@ -273,16 +273,19 @@ func (s *Screen) clear(row, from, to int) {
 
 // shift moves what is right of the pen by n columns, to the left when n is negative.
 func (s *Screen) shift(n int) {
-	rest := s.now.lines[s.pen.row][s.pen.col:]
+	line := s.now.lines[s.pen.row]
+	rest := line[s.pen.col:]
 	n = min(max(n, -len(rest)), len(rest))
 	if n > 0 {
-		s.split(s.now.lines[s.pen.row], s.cols-n) // half of it would leave at the edge
+		s.split(line, s.cols-n) // half of it would leave at the edge
 		copy(rest[n:], rest)
 		s.clear(s.pen.row, s.pen.col, s.pen.col+n)
 		return
 	}
 	copy(rest, rest[-n:])
-	s.clear(s.pen.row, s.cols+n, s.cols)
+	for i := s.cols + n; i < s.cols; i++ { // not with clear, which would take what has just moved there for half a character
+		line[i] = blank
+	}
 }
 
 // lineGraphics are the characters for lines and boxes that programs draw with letters.
