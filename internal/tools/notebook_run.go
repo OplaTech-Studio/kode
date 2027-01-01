@@ -205,7 +205,7 @@ func (s *sharedFSState) watchLabs(ctx context.Context, command string) func(outp
 	t := s.defaultTracker
 	there := map[string]bool{}
 	if strings.Contains(command, ending) {
-		for _, name := range s.namedFiles(command) {
+		for _, name := range s.namedFiles(command, s.ws.WorktreeRoot) {
 			there[s.trackerKeyForRel(name)] = true
 		}
 	}
@@ -287,7 +287,7 @@ func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
 		return ""
 	}
 	s, t := r.fsState, r.fsState.defaultTracker
-	for _, name := range s.namedFiles(answer) {
+	for _, name := range s.namedFiles(answer, s.ws.WorktreeRoot, s.ws.CWD) {
 		key := t.labKey(s.trackerKeyForRel(name))
 		if t.labOf(key) == nil {
 			continue

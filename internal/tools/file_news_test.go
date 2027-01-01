@@ -448,6 +448,21 @@ func TestFileNewsGoOnAfterKodeWasLeft(t *testing.T) {
 	}
 }
 
+// What the user names lies where they have started kode, or else in the project.
+func TestWhatTheUserNamesIsMeantFromWhereTheyAre(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, func(env *testSuiteEnv) { env.ws.CWD = filepath.Join(env.ws.WorktreeRoot, "hoc", "bai") })
+	files := []string{"hoc/gd.ipynb", "hoc/bai/gd.ipynb", "hoc/bai/tuan1.ipynb", "gd.ipynb", "ghi-chu.md"}
+	for _, name := range files {
+		r.save(name, "one\n")
+	}
+	r.expect("when they are named", "nói về gd.ipynb, tuan1.ipynb và ghi-chu.md", "")
+	for _, name := range files {
+		r.save(name, "two\n")
+	}
+	r.expect("changed", "", "ghi-chu.md: changed line 1\nhoc/bai/tuan1.ipynb: changed line 1\nhoc/bai/gd.ipynb: changed line 1")
+}
+
 // An editor saves by itself while kode works. Only a command that names a file, or writes
 // files without naming them, can have changed it.
 func TestWhatTheUserSavesWhileACommandRunsIsTold(t *testing.T) {

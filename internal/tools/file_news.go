@@ -700,7 +700,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		}
 		news = append(news, fileNews{ui.SingleLineTermSafe(filepath.ToSlash(name)), text, k.seen.modified})
 	}
-	for _, name := range s.namedFiles(said) {
+	for _, name := range s.namedFiles(said, s.ws.CWD, s.ws.WorktreeRoot) {
 		s.know(ctx, name)
 	}
 	defer s.saveKnown()
@@ -769,7 +769,7 @@ func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 	for _, m := range history {
 		var names []string
 		if m.Role == llm.RoleUser {
-			names = s.namedFiles(ui.TypedText(m.Content))
+			names = s.namedFiles(ui.TypedText(m.Content), s.ws.CWD, s.ws.WorktreeRoot)
 		}
 		for _, call := range m.ToolCalls {
 			var args struct {
@@ -791,19 +791,25 @@ func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 // placeInFile is what names a line behind the name of a file: lab.go:12, lab.go#L3-8.
 var placeInFile = regexp.MustCompile(`(?:#L|:)\d[\dL:-]*$`)
 
-// namedFiles are the files of the workspace that text names, by their names there.
-func (s *sharedFSState) namedFiles(text string) (names []string) {
+// namedFiles are the files of the workspace that text names, by their names there. One is
+// looked for in each of dirs, and the first that is there is meant.
+func (s *sharedFSState) namedFiles(text string, dirs ...string) (names []string) {
 	spelledNames(text, func(word string) bool { return strings.ContainsAny(word, "./") }, func(spelled string) bool {
-		name, ok := s.fileName(spelled)
-		if !ok {
-			return false
+		for _, dir := range dirs {
+			place := spelled
+			if !filepath.IsAbs(place) && !strings.HasPrefix(place, "~") {
+				place = filepath.Join(dir, place)
+			}
+			name, ok := s.fileName(place)
+			if !ok {
+				continue
+			}
+			if info, err := s.lstat(name); err == nil && info.Mode().IsRegular() {
+				names = append(names, name)
+				return true
+			}
 		}
-		info, err := s.lstat(name)
-		if err != nil || !info.Mode().IsRegular() {
-			return false
-		}
-		names = append(names, name)
-		return true
+		return false
 	})
 	return names
 }
