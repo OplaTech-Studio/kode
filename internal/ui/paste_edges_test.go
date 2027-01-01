@@ -149,6 +149,18 @@ func TestAnAnswerOfTheTerminalIsNoText(t *testing.T) {
 	if len(names) != 1 || names[0] != "kitty(0.26.5)" {
 		t.Errorf("names = %q", names)
 	}
+	// However long an answer is, little of it is kept, and it ends where the terminal says.
+	for _, filler := range []string{"x", "\x1b", "\x1bx\\"} {
+		names = nil
+		in := "a\x1bP>|kitty" + strings.Repeat(filler, 4*maxTerminalAnswer) + "x\x1b\\b\r"
+		ed := NewEditor(EditorOptions{In: strings.NewReader(in), Out: io.Discard, Terminal: screenTTY{80, 24}, OnTerminal: func(name string) { names = append(names, name) }})
+		if line, err := ed.ReadLine(t.Context(), "> "); err != nil || line != "ab" {
+			t.Errorf("behind a long answer of %q the box has %q (%v)", filler, line, err)
+		}
+		if len(names) != 1 || !strings.HasPrefix(names[0], "kitty") || len(names[0]) > maxTerminalAnswer {
+			t.Errorf("%d names from a long answer of %q, the first of %d bytes", len(names), filler, len(strings.Join(names, "")))
+		}
+	}
 	// What was typed in one go after esc, or with Alt, loses no more than that key.
 	for in, want := range map[string]string{
 		"\x1bPlease fix the bug\r": "lease fix the bug", "\x1b]a\r": "a", "\x1b_name\r": "name", "\x1b^x\r": "x", "\x1bXy\r": "y", "\x1bP\r": "",

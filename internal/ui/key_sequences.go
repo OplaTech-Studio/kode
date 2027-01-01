@@ -172,9 +172,8 @@ func (e *Editor) readTerminalAnswer() (inputEvent, error) {
 		if b == '\a' || b == '\\' && len(said) > 0 && said[len(said)-1] == 0x1b {
 			break
 		}
-		if len(said) < maxTerminalAnswer || b == 0x1b {
-			said = append(said, b)
-		}
+		// The last byte is always kept, as it may begin the end.
+		said = append(said[:min(len(said), maxTerminalAnswer-1)], b)
 	}
 	e.screen.backgroundSaid(string(said))
 	if name, ok := strings.CutPrefix(string(said), ">|"); ok && e.onTerminal != nil {
