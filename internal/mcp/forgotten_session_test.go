@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -56,5 +57,35 @@ func TestACallOutlivesTheRestartOfItsServer(t *testing.T) {
 				t.Errorf("%d sessions were opened, want %d", opened, tc.sessions)
 			}
 		})
+	}
+}
+
+func TestAPromptOutlivesTheRestartOfItsServer(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Int32
+	var restarted atomic.Bool
+	mgr := startHTTPLookup(t, func(w http.ResponseWriter, r *http.Request, msg httpMessage) bool {
+		answers := map[string]string{
+			"initialize":   `{"protocolVersion":"2025-03-26","capabilities":{"prompts":{}}}`,
+			"prompts/list": `{"prompts":[{"name":"review"}]}`,
+			"prompts/get":  `{"messages":[{"role":"user","content":{"type":"text","text":"look at it"}}]}`,
+		}
+		switch result, mine := answers[msg.Method]; {
+		case msg.Method == "initialize":
+			w.Header().Set("Mcp-Session-Id", fmt.Sprintf("session-%d", opened.Add(1)))
+			_, _ = io.WriteString(w, rpcResult(msg.ID, result))
+			return true
+		case restarted.Load() && r.Header.Get("Mcp-Session-Id") == "session-1":
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		case mine:
+			_, _ = io.WriteString(w, rpcResult(msg.ID, result))
+			return true
+		}
+		return false
+	})
+	restarted.Store(true)
+	if text, err := mgr.Prompt(t.Context(), "mcp__srv__review", ""); err != nil || !strings.Contains(text, "look at it") {
+		t.Errorf("prompt = %q, %v", text, err)
 	}
 }

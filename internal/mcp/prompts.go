@@ -144,7 +144,15 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 	callCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
 	defer cancel()
 	var res wirePromptResult
-	if err := conn.call(callCtx, "prompts/get", map[string]any{"name": prompt.RawName, "arguments": values}, &res); err != nil {
+	params := map[string]any{"name": prompt.RawName, "arguments": values}
+	err = conn.call(callCtx, "prompts/get", params, &res)
+	if errors.Is(err, errSessionGone) {
+		if conn, err = m.ensureConnected(ctx, srv); err != nil {
+			return "", fmt.Errorf("MCP server %q: %s", srv.name, m.scrubAndSafe(err.Error(), 220))
+		}
+		err = conn.call(callCtx, "prompts/get", params, &res)
+	}
+	if err != nil {
 		m.dropHungServer(ctx, srv, conn, srv.cfg.EffectiveTimeout(), err)
 		return "", fmt.Errorf("/%s: %s", prompt.Command, m.whyFailed(srv, conn, err))
 	}
