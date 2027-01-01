@@ -24,6 +24,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+// errMisfit is why the checkout, which is as it was, did not take a patch in one piece.
+type errMisfit struct{ error }
+
+func (e errMisfit) Unwrap() error { return e.error }
+
 // errAppliedBefore is returned for changes that the checkout has already from the last time.
 var errAppliedBefore = errors.New("the checkout has all of its changes already, from when they were applied before")
 
@@ -80,18 +85,17 @@ func (a *app) applyPatch(ctx context.Context, patch []byte) error {
 // replacePatch takes the patch old, nil for none, out of the files of the checkout and puts patch
 // into them, all of it or none.
 func (a *app) replacePatch(ctx context.Context, old, patch []byte) error {
-	git := func(patch []byte, args ...string) ([]byte, error) {
-		res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, append(append([]string{"apply", "--whitespace=nowarn"}, args...), "-"), patch)
-		return res.Stdout, err
+	git := func(patch []byte, args ...string) error {
+		_, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, append(append([]string{"apply", "--whitespace=nowarn"}, args...), "-"), patch)
+		return err
 	}
 	write := func() error {
 		if len(old) > 0 {
-			if _, err := git(old, "--reverse"); err != nil {
+			if err := git(old, "--reverse"); err != nil {
 				return err
 			}
 		}
-		_, err := git(patch)
-		return err
+		return git(patch)
 	}
 	if len(old) == 0 { // else it cannot fit before old is out
 		if err := a.patchFits(ctx, patch); err != nil {
@@ -99,22 +103,9 @@ func (a *app) replacePatch(ctx context.Context, old, patch []byte) error {
 		}
 	}
 	// git writes one file after the other, and stops where it cannot.
-	var paths []string
-	for _, p := range [][]byte{old, patch} {
-		for _, args := range [][]string{{"--numstat", "-z"}, {"--numstat", "-z", "--reverse"}} { // the new names, and the old ones
-			if len(p) == 0 {
-				continue
-			}
-			listed, err := git(p, args...)
-			if err != nil {
-				return err
-			}
-			for file := range bytes.SplitSeq(listed, []byte{0}) {
-				if parts := bytes.SplitN(file, []byte{'\t'}, 3); len(parts) == 3 {
-					paths = append(paths, string(parts[2]))
-				}
-			}
-		}
+	paths, err := a.pathsOf(ctx, old, patch)
+	if err != nil {
+		return err
 	}
 	saved, err := saveFiles(a.WorkspaceRoot, paths)
 	if err != nil {
@@ -124,10 +115,177 @@ func (a *app) replacePatch(ctx context.Context, old, patch []byte) error {
 		if backErr := saved.putBack(); backErr != nil {
 			return errors.Join(err, fmt.Errorf("going back failed; the files as they were are in %s: %w", saved.dir, backErr))
 		}
-		return fmt.Errorf("the changes could not all be written, so the files are as they were: %w", err)
+		return errMisfit{fmt.Errorf("the changes could not all be written, so the files are as they were: %w", err)}
 	}
 	saved.drop()
 	return nil
+}
+
+// pathsOf are the files that patches are about, with the old names of those that they rename.
+func (a *app) pathsOf(ctx context.Context, patches ...[]byte) (paths []string, err error) {
+	for _, p := range patches {
+		for _, args := range [][]string{{"--numstat", "-z"}, {"--numstat", "-z", "--reverse"}} { // the new names, and the old ones
+			if len(p) == 0 {
+				continue
+			}
+			listed, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, slices.Concat([]string{"apply"}, args, []string{"-"}), p)
+			if err != nil {
+				return nil, err
+			}
+			for file := range bytes.SplitSeq(listed.Stdout, []byte{0}) {
+				if parts := bytes.SplitN(file, []byte{'\t'}, 3); len(parts) == 3 {
+					paths = append(paths, string(parts[2]))
+				}
+			}
+		}
+	}
+	return paths, nil
+}
+
+// fitting is what of the changes of a worktree the checkout can take, which has others in the
+// same files: what goes in, what it has of them then, as keepApplied wants it, and the files
+// that somebody has to bring together.
+type fitting struct {
+	gitChanges
+	note []byte
+	open []string
+}
+
+// fit finds out file by file how patch, which is all that the worktree called name has changed,
+// can go into the checkout. git merges what both have changed in different places. It works in an
+// index of its own, and nothing in the checkout changes.
+func (a *app) fit(ctx context.Context, name string, patch []byte) (f fitting, err error) {
+	scratch, err := os.MkdirTemp("", "kode-fit-")
+	if err != nil {
+		return f, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	index := filepath.Join(scratch, "index")
+	git := func(stdin []byte, args ...string) ([]byte, error) {
+		res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, args, stdin, "GIT_INDEX_FILE="+index)
+		if err == nil && res.Truncated {
+			err = errors.New("there is too much of it")
+		}
+		return res.Stdout, err
+	}
+	before, err := config.ReadRegularFileMax(a.appliedPath(name), procgroup.MaxOutputBytes)
+	if err != nil {
+		before = nil
+	}
+	paths, err := a.pathsOf(ctx, before, patch)
+	if err != nil {
+		return f, err
+	}
+	if _, err := git(nil, gitReadTree, "HEAD"); err != nil {
+		return f, err
+	}
+	if _, err := git([]byte(strings.Join(paths, "\x00")+"\x00"), "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
+		return f, err
+	}
+	was, err := git(nil, "write-tree")
+	if err != nil {
+		return f, err
+	}
+	had := patchOfEach(before)
+	for _, section := range splitPatch(string(patch)) {
+		saved, err := os.ReadFile(index)
+		if err != nil {
+			return f, err
+		}
+		file, _, _ := readFilePatch(section)
+		taken := had[file.path]
+		if taken != "" { // it makes room for what the file is now, as in applyAll
+			_, _ = git([]byte(taken), "apply", "--cached", "--reverse", "-")
+		}
+		if _, err = git([]byte(section), "apply", "--cached", "--3way", "--whitespace=nowarn", "-"); err != nil {
+			err = settle(git)
+		}
+		if err == nil {
+			f.note = append(f.note, section...)
+			continue
+		}
+		f.open, f.note = append(f.open, file.path), append(f.note, taken...)
+		if err := os.WriteFile(index, saved, 0o600); err != nil {
+			return f, err
+		}
+	}
+	into, err := git(nil, "diff", "--cached", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", strings.TrimSpace(string(was)))
+	if err != nil {
+		return f, err
+	}
+	d := diffLayout{limit: maxShownDiffBytes}
+	d.layOut(splitPatch(string(into)))
+	f.gitChanges = d.changes()
+	f.patch = into
+	return f, nil
+}
+
+// settle puts into the index the version of a file that git could not merge, but which has all
+// that was done to the other one: somebody has brought the two together by hand.
+func settle(git func(stdin []byte, args ...string) ([]byte, error)) error {
+	listed, err := git(nil, "ls-files", "--unmerged", "-z")
+	if err != nil {
+		return err
+	}
+	type version struct {
+		mode, object string
+		lines        []string
+	}
+	stages, name := map[string]version{}, ""
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(listed), "\x00"), "\x00") {
+		meta, path, _ := strings.Cut(line, "\t")
+		f := strings.Fields(meta)
+		if len(f) != 3 {
+			return errors.New("git does not say what it could not merge")
+		}
+		text, err := git(nil, "cat-file", "blob", f[1])
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(text, 0) >= 0 {
+			return errors.New("it is no text")
+		}
+		stages[f[2]], name = version{f[0], f[1], strings.SplitAfter(string(text), "\n")}, path
+	}
+	base, ours, theirs := stages["1"], stages["2"], stages["3"]
+	object := ours.object
+	switch {
+	case ours.object == "" || theirs.object == "":
+		return errors.New("one of them has removed it")
+	case hasAllOf(base.lines, ours.lines, theirs.lines):
+		object = theirs.object
+	case !hasAllOf(base.lines, theirs.lines, ours.lines):
+		return errors.New("both have changed the same lines")
+	}
+	_, err = git([]byte(ours.mode+" "+object+" 0\t"+name+"\x00"), "update-index", "-z", "--index-info")
+	return err
+}
+
+// hasAllOf reports whether the lines now keep all that was made of base in was: no line that came
+// is missing, and none that went is back.
+func hasAllOf(base, was, now []string) bool {
+	came, went := map[int]bool{}, map[string]bool{}
+	for _, p := range ui.Places(base, was) {
+		for i := range p.IsCount {
+			came[p.Is+i] = true
+		}
+		for i := range p.WasCount {
+			went[base[p.Was-1+i]] = true
+		}
+	}
+	for _, p := range ui.Places(was, now) {
+		for i := range p.WasCount {
+			if came[p.Was+i] {
+				return false
+			}
+		}
+		for i := range p.IsCount {
+			if went[now[p.Is-1+i]] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // savedFiles are copies of files, in a directory next to them, from which they
@@ -364,7 +522,7 @@ func (a *app) untrackedAt(name string, tracked map[string]bool) string {
 // patchFits says why the checkout cannot take patch.
 func (a *app) patchFits(ctx context.Context, patch []byte) error {
 	if _, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"apply", "--whitespace=nowarn", "--check", "-"}, patch); err != nil {
-		return fmt.Errorf("the changes do not fit the files of the checkout, which are as they were: %w", err)
+		return errMisfit{fmt.Errorf("the changes do not fit the files of the checkout, which are as they were: %w", err)}
 	}
 	return nil
 }

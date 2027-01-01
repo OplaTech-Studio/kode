@@ -146,14 +146,14 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 	put(t, dir, "mine.txt", "the task has one now\n", 0o644)
 	put(t, r.repo, "mine.txt", "and so has the user\n", 0o644)
 	before := filesOf(t, r.repo)
-	r.refused("apply "+name, "so the files are as they were")
+	r.refused("apply "+name, "mine.txt does not fit what is in the checkout by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
 	// The user has gone on with the first part.
 	put(t, r.repo, "mine.txt", "the task has one now\n", 0o644)
 	put(t, r.repo, "README.md", "from the task, and better\n", 0o644)
 	before = filesOf(t, r.repo)
-	r.refused("apply "+name, "do not fit the files of the checkout")
+	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
 	// The user has thrown it away: it comes as if for the first time.

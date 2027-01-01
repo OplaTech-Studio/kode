@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -568,18 +570,90 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	}
 	defer done()
 	again, err := home.applyAll(ctx, wt.name, changes.patch)
+	if why, misfit := errors.AsType[errMisfit](err); misfit {
+		return u.applyWhatFits(ctx, home, wt, changes, why)
+	}
 	if err != nil {
 		return "", err
 	}
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted.", wt.name, wt.home))
-	left := ""
-	if wt.ignored > 0 {
-		left = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
-	}
+	left := wt.leavesIgnored()
 	if again {
 		left = ", in place of what was applied from it before" + left
 	}
 	return fmt.Sprintf("✓ applied %s to %s%s%s", changes.summary(), wt.home, left, wt.whatNext()), nil
+}
+
+func (wt workedWorktree) leavesIgnored() string {
+	if wt.ignored == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
+}
+
+// applyWhatFits is for changes that the folder of the user, which is that of home, did not take in
+// one piece, and why says so. What git can bring together goes in; of the others the user hears
+// how they get them, and whether the rest is to come without them is theirs to say.
+func (u *changesUI) applyWhatFits(ctx context.Context, home *app, wt workedWorktree, changes gitChanges, why error) (string, error) {
+	f, err := home.fit(ctx, wt.name, changes.patch)
+	if err != nil {
+		u.app.Logger.Warn("look for what fits", zap.Error(err))
+		return "", why
+	}
+	if len(f.open) == 0 && len(f.files) == 0 {
+		home.keepApplied(wt.name, f.note)
+		return "", errAppliedBefore
+	}
+	said := ", merged with what was there" + wt.leavesIgnored() + wt.whatNext()
+	if len(f.open) > 0 {
+		misfits := firstNames(f.open) + " " + textutil.Plural(len(f.open), "does", "do") + " not fit what is in " + wt.home + " by now"
+		way := u.bringTogether(ctx, home, wt, changes, f.open)
+		if len(f.files) == 0 {
+			return "", fmt.Errorf("%s, and nothing was changed there\n%s", misfits, way)
+		}
+		names := make([]string, len(f.files))
+		for i, file := range f.files {
+			names[i] = file.path
+		}
+		yes, err := u.prompter.Confirm(ctx, fmt.Sprintf("%s. Apply the rest (%s)?", misfits, firstNames(names)))
+		if err != nil || !yes {
+			return "nothing was applied\n" + way, ignoreInterrupt(err)
+		}
+		said = wt.leavesIgnored() + "\nnot applied: " + firstNames(f.open) + "\n" + way
+	}
+	if err := home.replacePatch(ctx, nil, f.patch); err != nil {
+		return "", err
+	}
+	home.keepApplied(wt.name, f.note)
+	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied changes of task worktree %s to %s, uncommitted, merged with what was there. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
+	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
+}
+
+// mostMisfit is how much of the changes that do not fit the model gets to read.
+const mostMisfit = 32 << 10
+
+// bringTogether says how the files that the user and somebody in wt have changed in the same places
+// come together, so that they fit. The session in wt can read the folder of home, which is that of
+// the user. Nobody is left in the worktree of a task, and kode may not read it: it gets the changes.
+func (u *changesUI) bringTogether(ctx context.Context, home *app, wt workedWorktree, changes gitChanges, files []string) string {
+	it := textutil.Plural(len(files), "it", "them")
+	folder := ui.ShortenPath(termSafe(home.Workspace.WorktreeRoot), home.Workspace.UserHomeDir, 0)
+	who := "its session (kode attach " + wt.session.ID + ")"
+	switch {
+	case wt.own:
+		who = "this session"
+	case wt.session.ID == "" && home != u.app:
+		return fmt.Sprintf("to get %s, type /worktrees in %s: kode can work %s in by hand there", it, folder, it)
+	case wt.session.ID == "":
+		var left strings.Builder
+		each := patchOfEach(changes.patch)
+		for _, file := range files {
+			left.WriteString(each[file])
+		}
+		u.tell(ctx, "worktree_update", fmt.Sprintf("These changes of task worktree %s do not fit the files here, which have others in the same places. Should the user want them, work them in by hand and keep what is here.\n%s", wt.name, textutil.Cut(left.String(), mostMisfit, "\n(cut here)")))
+		return fmt.Sprintf("to get %s, tell kode: \"work the rest of %s into our files\"", it, ui.TermSafe(wt.name))
+	}
+	return fmt.Sprintf("to get %s, tell %s: \"bring your %s up to date with %s, and keep your changes\", then /worktrees again", it, who, firstNames(files), folder)
 }
 
 // errWorkedOn keeps what nobody has looked at out of the checkout.

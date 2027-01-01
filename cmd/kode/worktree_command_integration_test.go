@@ -27,6 +27,7 @@ type scriptedChanges struct {
 	absent    bool // no terminal
 	picks     []string
 	yes       bool
+	answers   []bool // to the first questions, before yes
 	commentOn string
 	send      bool // the comment, instead of closing the viewer
 	asked     []string
@@ -52,6 +53,11 @@ func (s *scriptedChanges) Pick(_ context.Context, title string, items []ui.PickI
 
 func (s *scriptedChanges) Confirm(_ context.Context, question string) (bool, error) {
 	s.asked = append(s.asked, question)
+	if len(s.answers) > 0 {
+		yes := s.answers[0]
+		s.answers = s.answers[1:]
+		return yes, nil
+	}
 	return s.yes, nil
 }
 
@@ -297,22 +303,63 @@ func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
 	}
 }
 
-func TestIntegrationWorktreesApplyChangesNothingWhenItDoesNotFit(t *testing.T) {
+// What the user has changed in the same places stays as it is. They hear which files that is about
+// and how they come together, and can have the others.
+func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 	r := newChangesRig(t)
+	put(t, r.repo, "close.txt", "1\n2\n3\n4\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "more")
 	name, dir := r.task()
+	has := func(file, want string) {
+		t.Helper()
+		if raw, err := os.ReadFile(filepath.Join(r.repo, file)); string(raw) != want {
+			t.Errorf("%s has %q, %v, want %q", file, raw, err, want)
+		}
+	}
 	put(t, dir, "README.md", "from the task\n", 0o644)
-	put(t, dir, "a-new-file.txt", "new\n", 0o644)
 	put(t, r.repo, "README.md", "the user's own edit\n", 0o644)
 	before := filesOf(t, r.repo)
-
-	r.refused("apply "+name, "do not fit the files of the checkout")
+	way := `to get it, tell kode: "work the rest of ` + name + ` into our files"`
+	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there\n"+way)
 	sameFiles(t, filesOf(t, r.repo), before)
+	if told := r.session.History()[0].Content; !strings.Contains(told, "+from the task") {
+		t.Errorf("kode is to work it in, and knows only %q", told)
+	}
 
-	put(t, r.repo, "README.md", "base\n", 0o644)
-	put(t, r.repo, "a-new-file.txt", "the user has one too\n", 0o644)
+	put(t, dir, "a-new-file.txt", "new\n", 0o644)
+	put(t, dir, "close.txt", "1\n2 of the task\n3\n4\n", 0o644)
+	put(t, r.repo, "close.txt", "1\n2\n3\n4 of the user\n", 0o644)
 	before = filesOf(t, r.repo)
-	r.refused("apply "+name, "do not fit the files of the checkout")
+	r.term.answers = []bool{true, false}
+	if out := r.run("apply " + name); !strings.HasPrefix(out, "nothing was applied\n"+way) {
+		t.Errorf("without the rest: %q", out)
+	}
+	if got, want := r.term.asked[len(r.term.asked)-1], "README.md does not fit what is in the checkout by now. Apply the rest (a-new-file.txt, close.txt)?"; got != want {
+		t.Errorf("asked %q, want %q", got, want)
+	}
 	sameFiles(t, filesOf(t, r.repo), before)
+
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -1 to the checkout\nnot applied: README.md\n"+way) || strings.Contains(out, "remove") {
+		t.Errorf("the rest: %q", out)
+	}
+	has("README.md", "the user's own edit\n")
+	has("a-new-file.txt", "new\n")
+	has("close.txt", "1\n2 of the task\n3\n4 of the user\n")
+	r.term.absent = true
+	if out := r.run(""); !strings.Contains(out, "new since then: README.md") {
+		t.Errorf("the list has %q", out)
+	}
+	r.term.absent = false
+
+	// Once somebody has brought the two together, it fits.
+	put(t, dir, "README.md", "the user's own edit\nfrom the task\n", 0o644)
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 1 file · +1 -0 to the checkout, merged with what was there") {
+		t.Errorf("brought together: %q", out)
+	}
+	has("README.md", "the user's own edit\nfrom the task\n")
+	has("close.txt", "1\n2 of the task\n3\n4 of the user\n")
+	r.refused("apply "+name, "has all of its changes already")
 }
 
 func TestIntegrationWorktreesTakeCommits(t *testing.T) {
@@ -353,6 +400,21 @@ func TestIntegrationWorktreesTakeCommits(t *testing.T) {
 	}
 	if got := filesOf(t, r.repo); got["one.txt"] == "" || got["two.txt"] == "" || got["untracked.txt"] == "" {
 		t.Errorf("files = %v", got)
+	}
+}
+
+// What kode has worked into the folder by hand is there, in whatever words.
+func TestIntegrationWorktreesSeeWhatCameByHand(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	put(t, r.repo, "README.md", "the user's own edit\nfrom the task\n", 0o644)
+	before := filesOf(t, r.repo)
+	r.refused("apply "+name, "has all of its changes already")
+	sameFiles(t, filesOf(t, r.repo), before)
+	r.term.absent = true
+	if out := r.run(""); !strings.Contains(out, "nothing new since") {
+		t.Errorf("the list has %q", out)
 	}
 }
 
