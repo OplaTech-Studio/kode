@@ -87,10 +87,10 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 				}
 			}
 			one := w.row(row)
-			if row.InTurn || row.State == fleet.Queued {
-				if one.Waiting, err = w.store.Pending(ctx, row.ID); err != nil {
-					return nil, err
-				}
+			// Also where no turn runs: the session may be at something else, and the page keeps on
+			// showing only what it is told waits.
+			if one.Waiting, err = w.store.Pending(ctx, row.ID); err != nil {
+				return nil, err
 			}
 			out = append(out, one)
 		}

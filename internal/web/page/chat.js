@@ -36,7 +36,7 @@ export function take(event, place) {
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
     if (s.kind === 'shown' && s.what.startsWith('/recap allow ')) t.dirty = 0 // what offered it says now that it has run
-    if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what })
+    if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what }, s.kind === 'me' && event.cut === undefined)
   }
   if (event.status) t.status = event.status
   if (event.asks) {
@@ -59,10 +59,13 @@ export function take(event, place) {
 }
 
 // arrived is called when the conversation shows a message of the user. It may have come from here,
-// also when kode had no answer for the page.
-function arrived(t, s) {
+// also when kode had no answer for the page. fresh says that it is a new one, and not one of before
+// that is told again.
+function arrived(t, s, fresh) {
   t.read = t.read.filter(r => Date.now() - r.at < 3000).concat({ text: s.text, at: Date.now() })
-  const i = t.mine.findIndex(m => s.i >= m.at && m.text === s.text)
+  let i = t.mine.findIndex(m => s.i >= m.at && m.text === s.text)
+  // The conversation may have it in other words, such as /name for a skill, and no secret in it.
+  if (i < 0 && fresh) i = t.mine.findIndex(m => m.sent && s.i >= m.at && !(t === open && row?.waiting || []).includes(m.text))
   if (i >= 0) t.mine.splice(i, 1)
   if (t.failed && s.i >= t.failed.at && t.failed.text === s.text) notLost(t)
 }
@@ -409,8 +412,10 @@ export function unheard(yes) {
   if (open.failed?.says && open.failed.says === $('#wrong')?.textContent) tellUnsent(open.failed)
 }
 
-// stale is a message that was sent so long ago that the list or the conversation has it by now.
-const stale = m => m.sent && Date.now() - m.sent > 8000
+// stale is a message that was sent so long ago that the conversation would have it by now, if it
+// ever gets it. Until then it stays: between the list, where it waits, and the conversation there can
+// be a while, in which hooks run or the memory is asked.
+const stale = m => m.sent && Date.now() - m.sent > 120000
 
 function tick() {
   if (open?.mine.some(stale)) tail(open)

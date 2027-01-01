@@ -322,8 +322,12 @@ func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 // from elsewhere from going on, and how long it may without a key.
 func (r *repl) workWaits() (patience time.Duration, waits bool) {
 	patience = ui.ListPatience
-	if b := r.opts.Background; b != nil && !b.isAttached() {
+	switch b := r.opts.Background; {
+	case b == nil:
+	case !b.isAttached():
 		patience = unseenPatience
+	case len(b.Ready()) > 0: // the user writes from another screen, and is not at this one
+		patience = awayPatience
 	}
 	return patience, r.loopCmd != nil && !r.turning.Load() && r.loopCmd.workWaits()
 }

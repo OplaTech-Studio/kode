@@ -14,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -264,6 +265,35 @@ func TestAMenuGivesWayToAMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wait("the answer", answered("and go on"))
+}
+
+// Who opens the code for the phone leaves it open, and goes on at the phone. What they write there
+// is read at once all the same, and until then the page knows that it waits.
+func TestTheCodeForThePhoneHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	r, _ := remoteRig(t)
+	w := r.webOf()
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "Did: begin")
+	a.typed <- "/rc\r"
+	waitForPlain(t, a.seen, "Remote control is on")
+	s := r.follow(w, id)
+	began := time.Now()
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "and go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.webRow(w, id); !slices.Equal(row.Waiting, []string{"and go on"}) {
+		t.Errorf("the list says that %q waits", row.Waiting)
+	}
+	s.wait("the answer", answered("and go on"))
+	if took := time.Since(began); took > ui.ListPatience/2 {
+		t.Errorf("the message waited for %s", took)
+	}
+	if row := r.webRow(w, id); len(row.Waiting) != 0 {
+		t.Errorf("after the answer %q waits", row.Waiting)
+	}
 }
 
 // A session has one name, in its conversation as in the list that the page shows.

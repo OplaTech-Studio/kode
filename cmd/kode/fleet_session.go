@@ -516,6 +516,9 @@ func (b *bgSession) answers(n int) (may bool) {
 // unseenPatience is the patience of a list that stands open where no terminal shows the session.
 const unseenPatience = time.Second
 
+// awayPatience is that of one which a terminal shows while a message from another screen waits.
+const awayPatience = 2 * time.Second
+
 func (b *bgSession) isAttached() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
