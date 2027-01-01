@@ -505,7 +505,7 @@ function dock() {
   const word = unanswered()
   const text = el('textarea', { id: 'text', rows: 1, 'aria-label': 'Message to kode', enterkeyhint: 'enter' })
   const pick = el('input', { type: 'file', id: 'file', multiple: true, hidden: true })
-  const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name })),
+  const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name.replace(' (default)', '') })), // as little room as it can have
     !modes.some(([m]) => m === mode) && el('option', { value: mode, text: 'Bypass', disabled: true }))
   const model = el('select', { id: 'model', 'aria-label': 'Model', onchange: () => setModel(open, model.value) })
   $('#dock').replaceChildren(jump(), el('p', { class: 'err', role: 'alert', id: 'wrong' }), ...commandMenu(), el('form', { class: 'field', onsubmit: submit }, el('div', { id: 'files' }), text,

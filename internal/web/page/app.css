@@ -140,7 +140,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .field:focus-within { box-shadow: 0 0 0 2px var(--accent) }
 .field textarea::placeholder { color: var(--label-2) }
 .field div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px }
-.chip { min-height: 44px; padding: 0 6px; font-size: var(--sub); color: var(--label-2); display: flex; align-items: center; gap: 6px; min-width: 0 }
+.chip { min-height: 44px; padding: 0 10px; font-size: var(--sub); color: var(--label-2); display: flex; align-items: center; gap: 6px; min-width: 0 }
 .field > div:last-child { flex-wrap: nowrap } .chip select { min-width: 0; text-overflow: ellipsis; font-size: max(1rem, 16px); appearance: none; field-sizing: content; max-width: 9.5rem; min-height: 44px; outline-offset: -4px; cursor: pointer }
 .chip svg { width: .9rem; height: .9rem; margin-left: -2px; pointer-events: none }
 #models { flex: 0 1 auto } #models select { max-width: 8.5rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap } #models[hidden] { display: none }
