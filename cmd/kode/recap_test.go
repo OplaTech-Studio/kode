@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -73,5 +74,18 @@ used
 	d.session = func() string { return "another" }
 	if s := (&app{diary: d, sessionID: d.session}).story(t.Context(), true, clock); !s.empty() {
 		t.Errorf("another session tells\n%s", s.lay(100))
+	}
+}
+
+// What a hook refused stands there with its reason, and not with what the model is told first.
+func TestTheDiaryNamesWhatKeptACall(t *testing.T) {
+	t.Parallel()
+	d := &diary{session: func() string { return "" }, now: time.Now, clean: scrubSecretsOnly}
+	args := json.RawMessage(`{"path":"a.txt"}`)
+	d.called("main", "write_file", args, tools.CallOutput{IsError: true, HeldBy: tools.HeldByHook, Summary: "hook guard (PreToolUse) blocked: no files today", Content: "PreToolUse hook blocked action:\n..."})
+	d.called("main", "write_file", args, tools.CallOutput{IsError: true, Summary: "denied", Content: "deny_paths has a.txt"})
+	d.called("main", "write_file", args, tools.CallOutput{Summary: "+1"})
+	if len(d.early) != 2 || d.early[0].By != "a hook" || !strings.HasSuffix(d.early[0].Why, "no files today") || d.early[1].By != "a rule" || d.early[1].Why != "deny_paths has a.txt" {
+		t.Errorf("noted %+v", d.early)
 	}
 }

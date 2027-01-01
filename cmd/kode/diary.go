@@ -195,13 +195,10 @@ func describedAs(call agent.ToolEvent) string {
 
 // keptFrom is what kept a call from being made, "" when it was.
 func keptFrom(out tools.CallOutput) string {
-	switch {
-	case out.IsError && out.Summary == "denied":
+	if out.IsError && out.Summary == "denied" {
 		return "a rule"
-	case out.IsError && out.Summary == "blocked by hook":
-		return "a hook"
 	}
-	return ""
+	return out.HeldBy
 }
 
 // called notes what is worth telling of a call of a tool, by any agent.
@@ -213,8 +210,11 @@ func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.C
 	if by == "main" {
 		by = ""
 	}
-	if who := cmp.Or(out.HeldBy, keptFrom(out)); who != "" {
+	if who := keptFrom(out); who != "" {
 		why := out.Content
+		if who == tools.HeldByHook { // the model is told more about it first
+			why = out.Summary
+		}
 		if first, rest, _ := strings.Cut(why, "\n"); strings.HasPrefix(first, "exit code ") && strings.TrimSpace(rest) != "" {
 			why = strings.TrimSpace(rest)
 		}

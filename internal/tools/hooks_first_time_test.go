@@ -172,6 +172,22 @@ func TestTheUserSeesThatAStopHookObjects(t *testing.T) {
 	}
 }
 
+// Who is kept from something by their own hook reads which one it was and why.
+func TestABlockedCallNamesItsHook(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"guard"}}}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{ExitCode: 2, Stderr: []byte("no files today")}, nil
+		}
+	})
+	out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "a.txt", "content": "x\n"}))
+	if err != nil || !out.IsError || out.HeldBy != tools.HeldByHook || out.Summary != "hook guard (PreToolUse) blocked: no files today" {
+		t.Errorf("result = %+v, %v", out, err)
+	}
+}
+
 // The screen says Bash and Edit, and so do the hooks of Claude Code.
 func TestAMatcherTakesTheNamesOnTheScreen(t *testing.T) {
 	t.Parallel()

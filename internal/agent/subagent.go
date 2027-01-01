@@ -433,7 +433,7 @@ func (s *SubagentExecutor) executeSubagentTool(
 	if dec.Blocked {
 		return ToolResult{
 			Content: dec.Reason,
-			Summary: "blocked by hook",
+			Summary: dec.Summary,
 			IsError: true,
 		}, nil
 	}

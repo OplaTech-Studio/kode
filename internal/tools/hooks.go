@@ -43,6 +43,9 @@ const (
 
 	// hookBlockedReason is the reason of a hook that blocked and named none.
 	hookBlockedReason = "blocked by hook"
+
+	// HeldByHook is the HeldBy of a call that a hook blocked, whose summary says why.
+	HeldByHook = "a hook"
 )
 
 type inHookExecKey struct{}

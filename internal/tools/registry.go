@@ -579,8 +579,9 @@ func (r *Registry) executeWithHooks(ctx context.Context, t Tool, name string, ar
 	if preDec.Blocked {
 		return CallOutput{
 			Content: preDec.Reason,
-			Summary: "blocked by hook",
+			Summary: preDec.Summary,
 			IsError: true,
+			HeldBy:  HeldByHook,
 		}, nil
 	}
 	args, refused := reauthorizeUpdatedInput(ctx, t, args, preDec.UpdatedInput)
