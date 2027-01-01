@@ -630,6 +630,9 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	}
 	st.Team, st.Agents = b.team.line, b.team.agents
 	b.mu.Unlock()
+	if r.Waiting == fleet.WaitBlocked { // the page shows who works beside it
+		r.Waiting, st.Waiting = fleet.WaitLimit, fleet.WaitLimit
+	}
 	if r.Waiting == fleet.WaitLimit && r.Summary == b.line(b.repl.app.stuckOn()) {
 		b.talk.stuck(r.Summary)
 	}

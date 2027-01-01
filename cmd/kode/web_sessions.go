@@ -179,6 +179,8 @@ func inGeneral(row fleet.Session, state string) string {
 		return "It stopped before it was done."
 	case row.Waiting == fleet.WaitLimit && strings.HasPrefix(row.Summary, limitWords):
 		return "It has reached a limit."
+	case row.Waiting == fleet.WaitBlocked:
+		return "A part of its work waits for you."
 	case row.Waiting == fleet.WaitLimit: // a goal given up, a team with a problem left
 		return "It cannot go on without you."
 	case !permission:

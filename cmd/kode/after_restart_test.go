@@ -519,6 +519,24 @@ func TestWhatATerminalHasOpenedSinceDoesNotGoOnByItself(t *testing.T) {
 	}
 }
 
+// A team at rest is there again with the next process of its session, for the answer of the user. One that
+// they have had in a terminal since waits as they left it there.
+func TestATeamWaitsAsItWasLeftInATerminal(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	row := r.waitState(r.start("begin"), fleet.Completed)
+	r.gone(row.ID)
+	a := r.keeper()
+	a.keep(keptTeams, row.SessionID, movingTeams{Swarm: true})
+	s := r.open(func(o *cliOptions) { o.ResumeSession = row.SessionID })
+	waitForOutput(t, s.out, "resumed session")
+	s.send("\x04")
+	s.ends()
+	if a.kept(keptTeams, row.SessionID, new(movingTeams)) {
+		t.Error("the next process has the team go on, whatever they have done with it")
+	}
+}
+
 // A terminal is closed with a goal at work, and the conversation goes on in the background with a message
 // about something else. The goal began again there with the next process, and so did a loop.
 func TestAGoalThatATerminalHasLeftDoesNotBeginAgain(t *testing.T) {

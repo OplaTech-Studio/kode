@@ -915,7 +915,7 @@ func (b *bgSession) follow(ctx context.Context) {
 			b.mu.Unlock()
 			continue
 		}
-		atWork := b.now.State == fleet.Working
+		atWork := b.now.State == fleet.Working || b.now.Waiting == fleet.WaitBlocked
 		if atWork {
 			b.worked += every
 		}
@@ -1022,21 +1022,15 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	if r.State == fleet.Idle {
 		goal, givenUp = working, "" // the user has just stopped the turn, or given it more
 	}
-	if why := cmp.Or(b.repl.app.stuckOn(), givenUp); why != "" {
-		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(why)
-	} else if b.repl.app.goesOn.Load() != nil {
-		r.State, r.Summary = fleet.Working, b.line(back+": "+r.Summary)
-	} else if waits := b.repl.app.later.describe(); waits != "" {
-		r.State, r.Summary = fleet.Working, b.line(waits)
-	} else if team := b.repl.app.teamDoes(); team != "" {
-		r.State, r.Summary = fleet.Working, b.line(team)
-	} else if tasks, commands := b.repl.app.atWork(); len(tasks)+len(commands) > 0 {
-		r.State, r.Summary = fleet.Working, b.line("at work: "+strings.Join(append(tasks, commands...), ", "))
-	} else if goal != "" {
-		r.State, r.Summary = fleet.Working, b.line(goal)
-	} else if back != "" {
-		r.State, r.Summary = fleet.Working, b.line(back+" · "+r.Summary)
-	} else if stopped != "" {
+	stuck, doing := b.repl.app.stuckOn(), b.repl.app.goesOnBeside(goal, back, r.Summary)
+	switch {
+	case stuck != "" && doing != "": // else nobody would go on with that in the next process
+		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitBlocked, b.line(stuck)
+	case stuck != "", givenUp != "":
+		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(cmp.Or(stuck, givenUp))
+	case doing != "":
+		r.State, r.Summary = fleet.Working, b.line(doing)
+	case stopped != "":
 		r.State, r.Summary = fleet.Idle, stopped
 	}
 	return r
@@ -1467,7 +1461,7 @@ func (a *app) staysHere(moving bool) []string {
 		out = append(out, "the debugger")
 	}
 	if !moving {
-		out = append(out, a.teamsAtWork(true)...) // a team without anything to do goes too
+		out = append(out, a.teamsAtWork(false)...) // one without anything to do is there again in the next process
 	}
 	return slices.Clip(out)
 }

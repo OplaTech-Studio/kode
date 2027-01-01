@@ -43,6 +43,8 @@ const (
 	WaitQuestion   = "question"
 	WaitPermission = "permission"
 	WaitLimit      = "limit"
+	// WaitBlocked is what a part of its work waits for, while the rest goes on.
+	WaitBlocked = "blocked"
 	// WaitProvider is what a session at work waits for while the provider of its model refuses it.
 	WaitProvider = "provider"
 )
@@ -163,10 +165,15 @@ func (s Session) Starting(now time.Time) bool {
 	return (!s.Alive || s.PID == 0) && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
 }
 
-// AtWork reports whether there was something to go on with when the process wrote that last: a turn,
-// work beside the conversation, or a question of either.
+// AtWork reports whether there is something to go on with for who comes after the process that wrote r:
+// a turn, work beside the conversation, or a question of either.
+func (r Report) AtWork() bool {
+	return r.InTurn || r.State == Working || r.State == NeedsInput && r.Waiting != WaitLimit
+}
+
+// AtWork is that of the last report.
 func (s Session) AtWork() bool {
-	return s.InTurn || s.State == Working || s.State == NeedsInput && (s.Waiting == WaitPermission || s.Waiting == WaitQuestion)
+	return Report{State: s.State, Waiting: s.Waiting, InTurn: s.InTurn}.AtWork()
 }
 
 // honest is s as it is: one that was in a turn when its process ended does not
@@ -533,8 +540,8 @@ func (s *Store) WorkStopped(ctx context.Context, id string) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE sessions SET in_turn = 0, state = ?, waiting = '', question = '', question_id = '',
-		summary = 'stopped by you' WHERE id = ? AND (in_turn = 1 OR state IN (?, ?) OR state = ? AND waiting IN (?, ?));`,
-		Stopped, id, Working, Queued, NeedsInput, WaitPermission, WaitQuestion) // see AtWork
+		summary = 'stopped by you' WHERE id = ? AND (in_turn = 1 OR state IN (?, ?) OR state = ? AND waiting <> ?);`,
+		Stopped, id, Working, Queued, NeedsInput, WaitLimit) // see AtWork
 	return err
 }
 

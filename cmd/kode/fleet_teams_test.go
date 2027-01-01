@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +152,7 @@ func TestATaskThatIsBlockedNeedsTheUser(t *testing.T) {
 	id := r.start("/swarm look at this")
 	r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") })
 	close(members)
-	row := r.waitState(id, fleet.NeedsInput)
+	row := r.wait(id, "waiting for the user alone", func(row fleet.Session) bool { return row.State == fleet.NeedsInput && row.Waiting != fleet.WaitBlocked })
 	if row.Waiting != fleet.WaitLimit || !strings.Contains(row.Summary, "blocked: Look one: "+asks) {
 		t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
 	}
@@ -278,4 +281,94 @@ func TestAListHoldsUpNoGoal(t *testing.T) {
 	r.waitAsked("goal_status")
 	r.send(id, "/goal stop")
 	r.wait(id, "the end of the goal", func(row fleet.Session) bool { return !row.InTurn && row.State != fleet.Working })
+}
+
+// blockedTeam has the member with the first task give it back with a question, and the other one work until
+// ends is called. What the user says with "both at once" the lead passes on. works is how often a member
+// was asked to do the second task, and hears how often the first was given the answer.
+func (r *fleetRig) blockedTeam() (works, hears func() int, model *teamModel, ends func()) {
+	r.t.Helper()
+	hold := make(chan struct{})
+	ends = sync.OnceFunc(func() { close(hold) })
+	var blocked atomic.Value
+	model = &teamModel{asked: map[string][]modelRequest{}, play: func(who, last string) (calls, text string) {
+		switch {
+		case who != "lead" && strings.Contains(last, "Task 2 of the team's board is yours"):
+			<-hold
+		case who != "lead" && strings.Contains(last, "Task 1 of the team's board is yours"):
+			blocked.Store(who)
+			return toolCallJSON(0, "task_update", map[string]any{"id": 1, "state": "blocked", "note": "iPhone or Android first?"}), ""
+		case who == "lead" && strings.Contains(last, "both at once"):
+			return toolCallJSON(0, "team_message", map[string]any{"to": blocked.Load(), "message": "take both"}), ""
+		}
+		return "", ""
+	}}
+	srv := httptest.NewServer(model)
+	r.t.Cleanup(srv.Close)
+	r.t.Cleanup(ends)
+	writePricedProviderConfig(r.t, r.home, srv.URL)
+	heard := func(what string) func() int {
+		return func() (n int) {
+			for _, q := range append(model.requests("one"), model.requests("two")...) {
+				if strings.Contains(q.last, what) {
+					n++
+				}
+			}
+			return n
+		}
+	}
+	return heard("Task 2 of the team's board is yours"), heard("take both"), model, ends
+}
+
+// The computer goes down in the night. What can go on goes on without the user, and the question waits
+// for them: once only that is left, nothing starts a process for it, and the answer reaches the team.
+func TestATeamWithABlockedTaskGoesOnAfterItsProcessWasKilled(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	works, hears, _, ends := r.blockedTeam()
+	appendConfig(t, r.home, "agents:\n  idle_exit: 1s\n")
+	w := r.webOf()
+	asks := func(row fleet.Session) bool {
+		return !row.InTurn && row.State == fleet.NeedsInput && strings.Contains(row.Summary, "blocked: Look one: iPhone or Android first?")
+	}
+	web := func() { w.startCutOff(t.Context(), time.Now().Add(time.Minute), map[string]startTry{}) }
+	id := r.start("/swarm look at this")
+	r.wait(id, "blocked", func(row fleet.Session) bool { return asks(row) && works() == 1 })
+	r.gone(id)
+	if !r.row(id).CutOff {
+		t.Fatal("nobody goes on with what the other member was at")
+	}
+	web()
+	r.wait(id, "at work, and asking still", func(row fleet.Session) bool { return asks(row) && works() == 2 })
+
+	ends()
+	row := r.wait(id, "without a process", func(row fleet.Session) bool { return !row.Alive })
+	if !asks(row) || row.CutOff {
+		t.Errorf("it is cut off %v, %s: %s", row.CutOff, row.State, row.Summary)
+	}
+	if web(); r.row(id).Alive {
+		t.Error("a process was started for a question that only the user answers")
+	}
+	r.send(id, "both at once")
+	r.wait(id, "told the answer", func(fleet.Session) bool { return hears() == 1 })
+}
+
+// The same with a goal beside the team, which has its next turn once that is done.
+func TestAGoalBesideABlockedTeamGoesOnAfterItsProcessWasKilled(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	works, _, model, ends := r.blockedTeam()
+	id := r.start("/swarm look at this")
+	blocked := func(row fleet.Session) bool { return !row.InTurn && strings.Contains(row.Summary, "blocked: Look one") }
+	r.wait(id, "blocked", func(row fleet.Session) bool { return blocked(row) && works() == 1 })
+	r.send(id, "/goal x9 name every flag")
+	r.wait(id, "waiting with its goal", func(row fleet.Session) bool { return blocked(row) && r.goalOf(row).Turns == 1 })
+	r.gone(id)
+	before := len(model.requests("lead"))
+	r.webOf().startCutOff(t.Context(), time.Now().Add(time.Minute), map[string]startTry{})
+	r.wait(id, "at work, and asking still", func(row fleet.Session) bool { return blocked(row) && row.State == fleet.NeedsInput && works() == 2 })
+	ends()
+	r.wait(id, "at its goal again", func(row fleet.Session) bool {
+		return slices.ContainsFunc(model.requests("lead")[before:], func(q modelRequest) bool { return strings.Contains(q.last, "Go through the goal once more") })
+	})
 }

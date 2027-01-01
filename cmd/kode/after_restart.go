@@ -81,7 +81,12 @@ func (a *app) leftBehind(row fleet.Session, moves *arrival) *arrival {
 	case moves != nil:
 		return moves
 	case !row.AtWork():
-		return nil
+		was := &arrival{ended: true}
+		if a.kept(keptTeams, row.SessionID, &was.movingTeams); !was.Swarm {
+			return nil
+		}
+		was.Teamwork = "" // a team at rest costs nothing, and has to hear the answer of the user
+		return was
 	}
 	loop, ok := a.loadLoop(row.SessionID)
 	was := &arrival{Goal: a.goalCutOff(row.SessionID), Loop: ok && !loop.Left, ended: true}
@@ -113,7 +118,7 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 		r.loopCmd.takeUp()
 	}
 	switch {
-	case was.ended:
+	case was.ended && last.AtWork():
 		b.goOnFrom(r, last, cut)
 	case last.State == fleet.Working: // as what moves without a turn is listed until it is here
 		b.telling.Lock()

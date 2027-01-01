@@ -90,7 +90,8 @@ func TestWorkStoppedMarksOnlyAPausedSessionWithoutAProcess(t *testing.T) {
 	ctx := t.Context()
 	addSession(t, s, "a1", "one", "do it")
 	for _, last := range []Report{{State: Working, InTurn: true, Summary: "working"}, {State: Working, Summary: "looks again at 15:04: the build"},
-		{State: NeedsInput, Waiting: WaitPermission, Summary: "an agent beside it asks"}} {
+		{State: NeedsInput, Waiting: WaitPermission, Summary: "an agent beside it asks"},
+		{State: NeedsInput, Waiting: WaitBlocked, Summary: "blocked: one task of its team"}} {
 		if err := errors.Join(s.Publish(ctx, "a1", last), s.WorkStopped(ctx, "a1")); err != nil {
 			t.Fatal(err)
 		}

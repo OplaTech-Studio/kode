@@ -199,7 +199,8 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	}
 	a.releaseTranscript()
 	a.heldTranscript, a.heldID = release, row.ID
-	if row.CutOff { // the user is here, and says what goes on: no later process has to guess it
+	a.forgetKept(keptTeams, transcriptID) // what its team does from now on the user says here
+	if row.CutOff {                       // the user is here, and says what goes on: no later process has to guess it
 		return store.Publish(ctx, row.ID, fleet.Report{State: fleet.Stopped, Summary: "its process ended, and it was opened in a terminal since; a message goes on from there", Usage: row.Usage})
 	}
 	return nil

@@ -175,6 +175,7 @@ func (s *swarm) restored(goesOn bool) {
 		s.mu.Lock()
 		s.seen = team.LastLetter(s.session.History())
 		s.mu.Unlock()
+		s.turnEnded(s.ctx, false) // what it waited for the user with, it still does
 		if crew.Paused() && !goesOn {
 			s.app.notice("the team of this session waits: /swarm resume lets it go on, /swarm status shows it")
 		}

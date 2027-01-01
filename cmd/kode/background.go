@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -292,6 +293,25 @@ func (a *app) comesBack() string {
 		}
 	}
 	return ""
+}
+
+// goesOnBeside says what goes on without the user beside the conversation, or will, and is "" for
+// nothing. goal is what that is at, back when something comes back by itself, and last what the
+// session said last.
+func (a *app) goesOnBeside(goal, back, last string) string {
+	if a.goesOn.Load() != nil {
+		return back + ": " + last
+	}
+	if waits := cmp.Or(a.later.describe(), a.teamDoes()); waits != "" {
+		return waits
+	}
+	if tasks, commands := a.atWork(); len(tasks)+len(commands) > 0 {
+		return "at work: " + strings.Join(append(tasks, commands...), ", ")
+	}
+	if goal == "" && back != "" {
+		return back + " · " + last
+	}
+	return goal
 }
 
 // stopTeams has the agents beside the conversation wait for the user, who can
