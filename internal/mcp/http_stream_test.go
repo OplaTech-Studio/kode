@@ -19,6 +19,7 @@ import (
 type httpMessage struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 	Error  *struct {
 		Code int `json:"code"`
 	} `json:"error"`
@@ -265,4 +266,41 @@ func TestHTTPStreamEndedSoonAfterTheReplyIsNotCheckedAgain(t *testing.T) {
 		}
 	}
 	t.Fatalf("tools listed %d times, want only at connect", counts)
+}
+
+// Over HTTP a broken connection does not stop a call: the server works on until it is told.
+func TestAStoppedCallIsCancelledAtAnHTTPServer(t *testing.T) {
+	t.Parallel()
+	began, cancelled := make(chan string, 1), make(chan string, 1)
+	mgr := startHTTPLookup(t, func(w http.ResponseWriter, r *http.Request, msg httpMessage) bool {
+		switch msg.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "one")
+			return false
+		case "tools/call":
+			began <- string(msg.ID)
+			<-r.Context().Done()
+			return true
+		case "notifications/cancelled":
+			cancelled <- r.Header.Get("Mcp-Session-Id") + " " + string(msg.Params)
+		}
+		return false
+	})
+	ctx, stop := context.WithCancel(t.Context())
+	var id string
+	go func() {
+		id = <-began
+		stop()
+	}()
+	if _, err := mgr.CallTool(ctx, "srv", "lookup", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("the call was not stopped")
+	}
+	select {
+	case got := <-cancelled:
+		if !strings.HasPrefix(got, "one ") || !strings.Contains(got, `"requestId":`+id) {
+			t.Errorf("cancelled %s, want call %s of session one", got, id)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server was not told")
+	}
 }

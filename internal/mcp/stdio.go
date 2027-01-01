@@ -106,11 +106,7 @@ func (c *stdioClient) call(ctx context.Context, method string, params any, out a
 		}
 		return nil
 	case <-ctx.Done():
-		c.TrySend(rpcOutgoing{
-			JSONRPC: "2.0",
-			Method:  "notifications/cancelled",
-			Params:  map[string]any{"requestId": id, "reason": "request cancelled or timed out"},
-		})
+		c.TrySend(cancelNotice(id))
 		return ctx.Err()
 	}
 }

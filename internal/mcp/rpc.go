@@ -115,6 +115,15 @@ type rpcOutgoing struct {
 	Params  any    `json:"params,omitempty"`
 }
 
+// cancelNotice tells a server that nobody waits for call id any more.
+func cancelNotice(id int64) rpcOutgoing {
+	return rpcOutgoing{
+		JSONRPC: "2.0",
+		Method:  "notifications/cancelled",
+		Params:  map[string]any{"requestId": id, "reason": "request cancelled or timed out"},
+	}
+}
+
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`

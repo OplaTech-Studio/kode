@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -144,6 +145,9 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 			return err
 		})
 	if err != nil {
+		if ctx.Err() != nil && method != "initialize" { // which may not be cancelled
+			c.cancel(ctx, id)
+		}
 		return err
 	}
 	c.captureSessionID(resp.Header)
@@ -226,6 +230,27 @@ func (c *httpClient) movedTo(resp httpclient.WebResponse) error {
 		}
 	}
 	return fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
+}
+
+// cancelPatience is how long a server may take to hear that a call is cancelled.
+const cancelPatience = 5 * time.Second
+
+// cancel has the server stop call id, without waiting for it. A connection that breaks says
+// nothing to a server: it may have been the network.
+func (c *httpClient) cancel(ctx context.Context, id int64) {
+	body, err := json.Marshal(cancelNotice(id))
+	if err != nil {
+		return
+	}
+	c.mu.RLock()
+	sid := c.sessionID // before the client is closed, as one that timed out is
+	c.mu.RUnlock()
+	go func() {
+		defer crash.Recover()
+		ctx, done := context.WithTimeout(context.WithoutCancel(ctx), cancelPatience)
+		defer done()
+		_, _ = c.sendSignedIn(ctx, body, sid, func(http.Header, io.Reader) error { return nil })
+	}()
 }
 
 // forgotSession reports whether a server answers that it does not know the session of a
