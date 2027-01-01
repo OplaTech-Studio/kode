@@ -903,3 +903,58 @@ func TestAWorkerThatCannotGoOnBlocksTheRun(t *testing.T) {
 	w.on["M2.T1.worker"] = w.usual
 	p.mustRun(id, RunCompleted)
 }
+
+// A disk that is full for a while ends no run: nobody may be there to resume it.
+func TestARunGoesOnWhenTheDiskHasRoomAgain(t *testing.T) {
+	t.Parallel()
+	for name, full := range map[string]func(t *testing.T, w *world, p *process) (again func()){
+		"the run cannot be written down": func(t *testing.T, w *world, p *process) func() {
+			closed := func(yes string) {
+				db, err := p.db.DB(t.Context())
+				if err == nil {
+					_, err = db.ExecContext(t.Context(), "PRAGMA query_only = "+yes)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			first := true
+			w.on["M1.T2.worker"] = func(_ context.Context, job Job) (Result, error) {
+				if first {
+					first = false
+					closed("ON")
+				}
+				w.write(job, "good")
+				return says(workerAnswer{Status: workerDone, Summary: "done"}), nil
+			}
+			return func() { closed("OFF") }
+		},
+		"no place can be opened for a task": func(_ *testing.T, w *world, _ *process) func() {
+			w.full = errors.New("git add exited 128: fatal: unable to write loose object file: No space left on device")
+			return func() {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				w.full = nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			p := w.process()
+			id := p.approved(testSpec)
+			again, tries, notify := full(t, w, p), 0, p.opts.Notify
+			p.opts.Notify = func(line string) {
+				if notify(line); strings.HasPrefix(line, "The run cannot go on for now (") {
+					if tries++; tries == 2 {
+						again()
+					}
+				}
+			}
+			p.mustRun(id, RunCompleted)
+			if tries != 2 {
+				t.Errorf("it says %d times that it cannot go on: %q", tries, w.lines)
+			}
+		})
+	}
+}

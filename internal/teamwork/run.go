@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 // maxTries is how often an agent may answer: once, and twice more when it is
@@ -33,6 +34,32 @@ func (e *Engine) Run(ctx context.Context, id string) (Status, error) {
 		return Status{}, fmt.Errorf("%w %s", ErrRunning, id)
 	}
 	defer e.forget(id)
+	for failed := 1; ; failed++ {
+		st, err := e.takeRun(ctx, work, id)
+		if work.Err() != nil || !mayPass(err) {
+			return st, err
+		}
+		pause := llm.NextTry(retryPauses, failed, err)
+		if e.opts.Notify != nil {
+			e.opts.Notify(e.opts.Scrub(fmt.Sprintf("The run cannot go on for now (%s); it is tried again in %s · /teamwork pause ends that", shorten(err.Error(), 300), pause)))
+		}
+		select {
+		case <-e.opts.Clock.After(pause):
+		case <-work.Done(): // what the user wants of the run is written down if that works now
+		}
+	}
+}
+
+// mayPass reports whether err is one of the disk or the database that ends by itself: nobody may be
+// there who would resume the run then. git and other programs only print what the system said.
+func mayPass(err error) bool {
+	return err != nil && (sqlite.MayPass(err) || strings.Contains(strings.ToLower(err.Error()), "no space left on device"))
+}
+
+// takeRun takes the run up and drives it until it ends, work does or it fails.
+func (e *Engine) takeRun(ctx, work context.Context, id string) (Status, error) {
+	work, stop := context.WithCancelCause(work)
+	defer stop(nil)
 	s, st, release, err := e.open(ctx, id)
 	if err != nil {
 		return Status{}, err
@@ -45,7 +72,8 @@ func (e *Engine) Run(ctx context.Context, id string) (Status, error) {
 		return Status{}, ErrNotApproved
 	}
 	s.stop = stop
-	e.drives(s)
+	e.drives(id, s)
+	defer e.drives(id, nil)
 	err = s.takeUp(work, st)
 	if stopped, ok := errors.AsType[*stopError](err); ok && ctx.Err() == nil {
 		if st, err = loadState(ctx, s.db, id); err == nil {
@@ -83,14 +111,15 @@ func (e *Engine) forget(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.active, id)
-	delete(e.driven, id)
 }
 
-// drives notes the session of a run that is driven.
-func (e *Engine) drives(s *session) {
+// drives notes the session of a run that is driven, or with nil that none is.
+func (e *Engine) drives(id string, s *session) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.driven[s.id] = s
+	if e.driven[id] = s; s == nil {
+		delete(e.driven, id)
+	}
 }
 
 // session is that of a run which this engine drives, or nil.
@@ -582,10 +611,13 @@ func (s *session) unrunnable(st *state, a *planAnswer) Problems {
 }
 
 // broken blocks the run on a workspace that does not work, unless it only
-// failed because the run is being stopped.
+// failed because the run is being stopped, or for what may pass.
 func (s *session) broken(ctx context.Context, doing string, err error) error {
 	if ctx.Err() != nil {
 		return s.halted(ctx)
+	}
+	if mayPass(err) {
+		return fmt.Errorf("could not %s: %w", doing, err)
 	}
 	return &stopError{state: RunBlocked, reason: fmt.Sprintf("could not %s: %v", doing, err)}
 }

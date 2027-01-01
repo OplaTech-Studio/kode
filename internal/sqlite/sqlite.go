@@ -171,12 +171,21 @@ func IsDamaged(err error) bool {
 	if errors.Is(err, errNoDatabase) {
 		return true
 	}
-	failure, ok := errors.AsType[*driver.Error](err)
-	if !ok {
-		return false
+	return slices.Contains([]int{sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT}, code(err))
+}
+
+// MayPass reports whether err says that the database cannot be written for now: a disk that is
+// full or gone, or another process that holds the database.
+func MayPass(err error) bool {
+	return slices.Contains([]int{sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}, code(err))
+}
+
+// code is which failure of SQLite err is, without what tells the kinds of one apart, or -1.
+func code(err error) int {
+	if failure, ok := errors.AsType[*driver.Error](err); ok {
+		return failure.Code() & 0xff
 	}
-	code := failure.Code() & 0xff // the rest tells the kinds of one failure apart
-	return code == sqlite3.SQLITE_NOTADB || code == sqlite3.SQLITE_CORRUPT
+	return -1
 }
 
 // moveAside renames the database at path and the files that SQLite keeps beside it, which

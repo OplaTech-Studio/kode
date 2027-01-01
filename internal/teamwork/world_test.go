@@ -127,6 +127,7 @@ type world struct {
 	refused map[string]string // why one is refused when it is to run
 
 	mu       sync.Mutex
+	full     error                        // why no place can be opened
 	files    map[string]string            // the combined state
 	snaps    map[string]map[string]string // by name
 	places   map[string]map[string]string
@@ -461,6 +462,9 @@ func (d disk) Open(ctx context.Context, name string) (Place, error) {
 	}
 	d.w.mu.Lock()
 	defer d.w.mu.Unlock()
+	if d.w.full != nil {
+		return Place{}, d.w.full
+	}
 	if was, open := d.w.places[name]; open {
 		before, kept := d.w.places[name+" before"], ""
 		for _, file := range slices.Sorted(maps.Keys(was)) {

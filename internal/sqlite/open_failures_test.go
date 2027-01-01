@@ -166,7 +166,7 @@ func TestLazyDBKeepsADamagedFile(t *testing.T) {
 	}
 
 	silent := sqlite.NewLazy(dbPath, notes)
-	if _, err := silent.DB(t.Context()); !sqlite.IsDamaged(err) {
+	if _, err := silent.DB(t.Context()); !sqlite.IsDamaged(err) || sqlite.MayPass(err) {
 		t.Errorf("without anybody to tell the error is %v", err)
 	}
 	if err := silent.Close(); err != nil {
