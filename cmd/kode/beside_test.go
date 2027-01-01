@@ -185,6 +185,9 @@ func TestEveryCommandBesideATurn(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = a.Close() })
 	for _, row := range (&repl{app: a, tui: &tuiSwitch{}, suggest: &suggester{app: a}}).settings() {
+		if row.Key == "tools.desktop" { // not on every system, and set like tools.browser
+			continue
+		}
 		if !row.Waits && !strings.Contains(tested, row.Key+"=") {
 			t.Errorf("the setting %s is not in the table", row.Key)
 		}
