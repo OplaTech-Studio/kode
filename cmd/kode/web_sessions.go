@@ -324,8 +324,11 @@ func (w *webSessions) Folders(ctx context.Context) ([]web.Folder, error) {
 	out := []web.Folder{}
 	for _, dir := range dirs {
 		ws, err := config.ResolveWorkspace(dir, w.home)
-		if err != nil || filepath.Dir(filepath.Dir(ws.CWD)) == filepath.Join(w.home, "worktrees") {
-			continue // it is gone, or the place of one session
+		if err != nil {
+			continue // it is gone
+		}
+		if own, err := filepath.Match(filepath.Join(w.home, "projects", "*", "worktrees", "*"), ws.WorktreeRoot); own || err != nil {
+			continue // the copy in which one session works
 		}
 		copied := (&app{Workspace: ws}).checkGitRepository() == nil && !cfg.Agents.WorksInPlace(ws.WorktreeRoot, ws.UserHomeDir)
 		out = append(out, web.Folder{Path: dir, Name: folderName(dir), Copy: copied})
