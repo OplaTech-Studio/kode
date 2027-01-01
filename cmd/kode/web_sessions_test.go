@@ -399,6 +399,7 @@ func TestThePageShowsAGoalAndItsEnd(t *testing.T) {
 	if err := w.End(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	r.wait(id, "the end of its process", func(row fleet.Session) bool { return !row.Alive })
 	r.follow(w, id).wait("the same once its process is gone", ended(1))
 	if _, err := w.Send(t.Context(), id, web.Message{Text: "and then"}); err != nil {
 		t.Fatal(err)
@@ -491,6 +492,7 @@ func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
 	if err := w.End(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	r.wait(id, "the end of its process", func(row fleet.Session) bool { return !row.Alive })
 	if _, err := w.Send(t.Context(), id, web.Message{Text: "/clear"}); err != nil {
 		t.Fatal(err)
 	}

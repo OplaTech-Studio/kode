@@ -66,7 +66,8 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 	if err := w.End(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done") // from what the process has left
+	r.wait(id, "the end of the process", func(row fleet.Session) bool { return !row.Alive }) // it ends after the answer
+	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done")                                    // from what the process has left
 }
 
 // A team that is at work goes along with its session, and its members go on where they were.
