@@ -123,7 +123,7 @@ func (r *Router) currentModels() config.ModelsConfig {
 	if r.opts.Models != nil {
 		return r.opts.Models.ModelsSnapshot()
 	}
-	return r.opts.Config.Models
+	return r.config().Models
 }
 
 func formatAgentToolsSummary(a agent.CustomAgent) string {

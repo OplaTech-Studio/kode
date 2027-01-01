@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -758,5 +759,29 @@ func TestSlashModelWithoutATerminalPrintsTheStatus(t *testing.T) {
 				t.Fatalf("/model = (%q, %v)", res.Output, err)
 			}
 		})
+	}
+}
+
+// A default that is chosen while a turn runs holds in the session as well, and the model may ask
+// for the state of kode at the same time.
+func TestADefaultChosenDuringATurnHolds(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 1}}})
+	var asks sync.WaitGroup
+	asks.Go(func() {
+		for range 20 {
+			if _, err := env.router.DispatchBeside(t.Context(), "/doctor"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	res, err := env.router.DispatchBeside(t.Context(), "/model")
+	asks.Wait()
+	if err != nil || !strings.HasPrefix(res.Output, "model set to gpt-5 (low) as the default") {
+		t.Fatalf("/model = %q, %v", res.Output, err)
+	}
+	env.run(t, "/model")
+	if rows := env.dlg.items[len(env.dlg.items)-1]; !strings.HasPrefix(rows[0].Note, "main · ") {
+		t.Errorf("the session has forgotten it: %+v", rows[:2])
 	}
 }

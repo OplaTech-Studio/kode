@@ -77,7 +77,7 @@ func (r *Router) configuredModels(snap config.ModelsConfig) []config.ModelSpec {
 			out = append(out, s)
 		}
 	}
-	add(r.opts.Config.Models.Main)
+	add(r.config().Models.Main)
 	for _, c := range snap.Choices {
 		add(c)
 	}
@@ -125,10 +125,10 @@ func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model 
 	items := make([]ui.PickItem, 0, len(models)+1)
 	for _, m := range models {
 		note := modelNote(m)
-		if len(r.opts.Config.Providers) > 1 {
+		if len(r.config().Providers) > 1 {
 			note = joinNote(defaultProviderName(m.Provider), note)
 		}
-		note = joinNote(tiersOf(snap, r.opts.Config.Models.Main, m), note)
+		note = joinNote(tiersOf(snap, r.config().Models.Main, m), note)
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
 			Note:    note,
@@ -279,11 +279,11 @@ func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
 	}
 	if saved {
 		// The file keeps the replaced main in choices; so does the session.
-		snap, prev := r.opts.Models.ModelsSnapshot(), r.opts.Config.Models.Main
+		snap, prev := r.opts.Models.ModelsSnapshot(), r.config().Models.Main
 		if prev.Model != "" && !prev.Same(m) && !snap.Offers(prev) {
 			r.setChoices(append(slices.Clone(snap.Choices), prev))
 		}
-		r.opts.Config.Models.Main = m
+		r.changeConfig(func(c *config.Config) { c.Models.Main = m })
 	}
 	return note, nil
 }
@@ -346,11 +346,13 @@ func (r *Router) setTier(ctx context.Context, tier string, old, m config.ModelSp
 		return "", err
 	}
 	r.opts.Models.SetTier(tier, m)
-	if tier == llm.TierStrong {
-		r.opts.Config.Models.Strong = m
-	} else {
-		r.opts.Config.Models.Fast = m
-	}
+	r.changeConfig(func(c *config.Config) {
+		if tier == llm.TierStrong {
+			c.Models.Strong = m
+		} else {
+			c.Models.Fast = m
+		}
+	})
 	return tier + " model set to " + ui.TermSafe(modelLabel(m)) + note + "\nit does " + tierWork[tier], nil
 }
 
@@ -548,7 +550,7 @@ func (r *Router) pickModelProvider(ctx context.Context, current string) (string,
 	}
 	items := make([]ui.PickItem, len(names))
 	for i, n := range names {
-		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(ui.URLHost(r.opts.Config.Providers[n].BaseURL)), Current: n == current}
+		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(ui.URLHost(r.config().Providers[n].BaseURL)), Current: n == current}
 	}
 	idx, ok, err := r.pick(ctx, "Add a model from which provider?", items)
 	if err != nil || !ok {
@@ -613,7 +615,7 @@ func (r *Router) saveConfig(edit func(path string) (bool, error)) (saved bool, n
 // setChoices updates models.choices for the session and /doctor's snapshot.
 func (r *Router) setChoices(choices []config.ModelSpec) {
 	r.opts.Models.SetChoices(choices)
-	r.opts.Config.Models.Choices = choices
+	r.changeConfig(func(c *config.Config) { c.Models.Choices = choices })
 }
 
 // confirm asks a yes/no question; Ctrl+C means no.

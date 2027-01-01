@@ -75,7 +75,7 @@ func (r *Router) backupDoctorLines() []string {
 		if !ok {
 			return []string{"  [warn] backup model: " + ui.TermSafe(name) + " is the main model itself and cannot take over · b in /model sets another one"}
 		}
-		if len(r.opts.Config.Providers) > 1 {
+		if len(r.config().Providers) > 1 {
 			names[i] = m.Model + " of " + defaultProviderName(m.Provider)
 		}
 	}

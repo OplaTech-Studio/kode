@@ -47,7 +47,7 @@ func (r *Router) signInStatus() string {
 
 // signOutOfUnused ends the sign-in when no provider in the config uses it now.
 func (r *Router) signOutOfUnused(ctx context.Context) []string {
-	for _, p := range r.opts.Config.Providers {
+	for _, p := range r.config().Providers {
 		if p.SignIn != "" {
 			return nil
 		}

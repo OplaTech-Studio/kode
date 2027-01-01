@@ -179,7 +179,7 @@ func (r *Router) sandboxOff() bool {
 }
 
 func (r *Router) whySandboxOff() string {
-	if r.opts.Config.Permissions.SandboxOff() {
+	if r.config().Permissions.SandboxOff() {
 		return "off, as permissions.sandbox in your config says"
 	}
 	return "off in this session"

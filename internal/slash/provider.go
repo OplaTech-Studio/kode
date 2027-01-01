@@ -45,7 +45,7 @@ func (r *Router) handleProvider(ctx context.Context, args string) (string, error
 
 // providerNames lists the configured providers by name.
 func (r *Router) providerNames() []string {
-	return slices.Sorted(maps.Keys(r.opts.Config.Providers))
+	return slices.Sorted(maps.Keys(r.config().Providers))
 }
 
 // currentProvider is the provider of the main model in use.
@@ -57,7 +57,7 @@ func (r *Router) currentProvider() string {
 // or in the saved config) and where its key comes from. The key itself is
 // never shown.
 func (r *Router) providerNote(name string) string {
-	p := r.opts.Config.Providers[name]
+	p := r.config().Providers[name]
 	return ui.TermSafe(ui.URLHost(p.BaseURL)) + " · " + cmp.Or(r.providerUsage(name), "unused") + " · " + r.keyStatus(p)
 }
 
@@ -65,7 +65,7 @@ func (r *Router) providerNote(name string) string {
 // "" when nothing does.
 func (r *Router) providerUsage(name string) string {
 	roles, choices := config.ProviderUsers(r.opts.Models.ModelsSnapshot(), name)
-	savedRoles, savedChoices := config.ProviderUsers(r.opts.Config.Models, name)
+	savedRoles, savedChoices := config.ProviderUsers(r.config().Models, name)
 	all := append(roles, savedRoles...)
 	roles = slices.DeleteFunc([]string{"main", "strong", "fast", "compact", "embedding"}, func(r string) bool { return !slices.Contains(all, r) })
 	for _, c := range savedChoices {
@@ -135,7 +135,7 @@ func (r *Router) pickProvider(ctx context.Context) (string, error) {
 	items := make([]ui.PickItem, 0, len(names)+1)
 	for _, n := range names {
 		keys := providerKeys
-		if !r.opts.Config.Providers[n].TakesKey() {
+		if !r.config().Providers[n].TakesKey() {
 			keys = providerKeys[2:]
 		}
 		items = append(items, ui.PickItem{Label: n, Note: r.providerNote(n), Current: n == cur, Keys: keys})
@@ -169,7 +169,7 @@ type providerAction struct {
 
 // pickProviderAction asks what to do with a provider.
 func (r *Router) pickProviderAction(ctx context.Context, name string) (string, error) {
-	p := r.opts.Config.Providers[name]
+	p := r.config().Providers[name]
 	actions := []providerAction{{ui.PickItem{Label: "Add a model from " + name}, func(ctx context.Context, name string) (string, error) {
 		return r.addModel(ctx, name, "", "")
 	}}}
@@ -222,7 +222,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 	for _, p := range presets {
 		note := p.Description
 		for _, n := range r.providerNames() {
-			if samePreset(r.opts.Config.Providers[n], p) {
+			if samePreset(r.config().Providers[n], p) {
 				note = joinNote(note, "configured as "+n)
 				break
 			}
@@ -290,7 +290,7 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 		return "", err
 	}
 	safe := ui.TermSafe(name)
-	prov := r.opts.Config.Providers[name]
+	prov := r.config().Providers[name]
 	old := prov.BaseURL
 	baseURL, ok, err := r.askBaseURL(ctx, baseURLOther+safe, old)
 	if err != nil || !ok {
@@ -326,7 +326,7 @@ func (r *Router) replaceProviderKey(ctx context.Context, name string) (string, e
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	key, notes, ok, err := r.askProviderKey(ctx, r.opts.Config.Providers[name])
+	key, notes, ok, err := r.askProviderKey(ctx, r.config().Providers[name])
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -353,7 +353,7 @@ func (r *Router) deleteProvider(ctx context.Context, name string) (string, error
 	if name == config.DefaultProvider {
 		return "default is the provider /setup configures; it cannot be removed", nil
 	}
-	for _, models := range []config.ModelsConfig{r.opts.Models.ModelsSnapshot(), r.opts.Config.Models} {
+	for _, models := range []config.ModelsConfig{r.opts.Models.ModelsSnapshot(), r.config().Models} {
 		if err := config.ProviderInUse(models, name); err != nil {
 			return ui.TermSafe(err.Error()), nil
 		}
@@ -362,11 +362,11 @@ func (r *Router) deleteProvider(ctx context.Context, name string) (string, error
 	if err != nil || !yes {
 		return pickCancelled, err
 	}
-	env := r.opts.Config.Providers[name].APIKeyEnv
+	env := r.config().Providers[name].APIKeyEnv
 	shared := ""
 	dropKey := false
-	if env != "" && slices.Contains(r.opts.Config.DotEnvKeys, env) {
-		if shared = config.KeyEnvUser(r.opts.Config, env, name); shared == "" {
+	if env != "" && slices.Contains(r.config().DotEnvKeys, env) {
+		if shared = config.KeyEnvUser(r.config(), env, name); shared == "" {
 			home := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
 			idx, ok, err := r.pick(ctx, "Its key "+ui.TermSafe(env)+" in "+home, []ui.PickItem{{Label: "Remove the key too"}, {Label: "Keep the key"}})
 			if err != nil || !ok {
@@ -422,7 +422,7 @@ func (r *Router) reloadProviders(name, baseURL string, key config.Secret, keyEnv
 	if err != nil {
 		return nil, fmt.Errorf("saved, but reloading the config failed: %w", err)
 	}
-	r.opts.Config = cfg
+	r.SetConfig(cfg)
 	p := cfg.Providers[name]
 	dotEnv := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
 	var notes []string
@@ -484,7 +484,7 @@ func (r *Router) checkNewProviderName(name string) error {
 			return fmt.Errorf("%s already exists", n)
 		}
 	}
-	if user := config.KeyEnvUser(r.opts.Config, config.ProviderKeyEnv(name), ""); user != "" {
+	if user := config.KeyEnvUser(r.config(), config.ProviderKeyEnv(name), ""); user != "" {
 		return fmt.Errorf("%s already reads %s", user, config.ProviderKeyEnv(name))
 	}
 	return nil

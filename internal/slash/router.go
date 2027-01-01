@@ -308,7 +308,8 @@ type commandEntry struct {
 
 // Router parses and dispatches "/..." commands.
 type Router struct {
-	opts     Options
+	opts     Options // its Config is that of the start, see config
+	live     *liveConfig
 	commands map[string]commandEntry
 }
 
@@ -317,7 +318,7 @@ func NewRouter(opts Options) *Router {
 	if opts.LookPath == nil {
 		opts.LookPath = exec.LookPath
 	}
-	r := &Router{opts: opts}
+	r := &Router{opts: opts, live: &liveConfig{now: opts.Config}}
 	r.registerBuiltins()
 	return r
 }
@@ -342,9 +343,29 @@ func IsBuiltin(name string) bool {
 	return builtinNames()[name]
 }
 
-// SetConfig updates the config snapshot shown by /doctor after a live /setup reload.
+// liveConfig is the config as the session has it, which a command beside a turn reads and changes
+// like one between two turns.
+type liveConfig struct {
+	mu  sync.Mutex
+	now config.Config
+}
+
+// config is the config as it is now. Its maps and lists are never changed in place.
+func (r *Router) config() config.Config {
+	r.live.mu.Lock()
+	defer r.live.mu.Unlock()
+	return r.live.now
+}
+
+func (r *Router) changeConfig(change func(c *config.Config)) {
+	r.live.mu.Lock()
+	defer r.live.mu.Unlock()
+	change(&r.live.now)
+}
+
+// SetConfig has the commands go on with cfg, as after a live /setup reload.
 func (r *Router) SetConfig(cfg config.Config) {
-	r.opts.Config = cfg
+	r.changeConfig(func(c *config.Config) { *c = cfg })
 }
 
 // registerBuiltins is the single list of built-in commands. Handlers are bound
@@ -569,11 +590,12 @@ func IsLocal(line string) bool {
 
 // DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
-	opts := r.opts
+	beside := &Router{opts: r.opts, live: r.live}
 	if w, _ := wayOf(line); !w.asks {
-		opts.Picker = nil
+		beside.opts.Picker = nil
 	}
-	return NewRouter(opts).Dispatch(ctx, line)
+	beside.registerBuiltins()
+	return beside.Dispatch(ctx, line)
 }
 
 // canonicalName is the name of the command that name is a second name of, or name.
@@ -902,8 +924,8 @@ func (r *Router) terminalDoctorLines(ctx context.Context) []string {
 // providerDoctorLines reports each model provider and the search provider.
 func (r *Router) providerDoctorLines() []string {
 	var lines []string
-	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
-		p := r.opts.Config.Providers[name]
+	for _, name := range slices.Sorted(maps.Keys(r.config().Providers)) {
+		p := r.config().Providers[name]
 		switch {
 		case p.SignIn != "":
 			mark := "[ok]"
@@ -924,7 +946,7 @@ func (r *Router) providerDoctorLines() []string {
 		}
 	}
 	lines = append(lines, r.backupDoctorLines()...)
-	if ws := r.opts.Config.Web.Search; ws.Enabled() {
+	if ws := r.config().Web.Search; ws.Enabled() {
 		switch {
 		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
 			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, API key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
@@ -933,7 +955,7 @@ func (r *Router) providerDoctorLines() []string {
 		default:
 			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
 		}
-	} else if slices.Contains(r.opts.Config.Tools.Packs, config.PackWeb) {
+	} else if slices.Contains(r.config().Tools.Packs, config.PackWeb) {
 		lines = append(lines, "  [info] web search: off, so the agent opens pages but cannot look for them · /config")
 	}
 	return lines

@@ -155,7 +155,7 @@ func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note st
 	} else {
 		added += memory.PinnedCacheNote
 	}
-	if store != r.opts.PinnedMemory || r.opts.ShareNote == nil || r.opts.Config.Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
+	if store != r.opts.PinnedMemory || r.opts.ShareNote == nil || r.config().Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
 		return added, nil
 	}
 	if err := r.opts.ShareNote(ctx, strings.TrimPrefix(note, "- ")); err != nil {
@@ -171,7 +171,7 @@ func factsNote(st memory.GraphStats) string {
 
 // syncNote is "Memory Zone · in sync 5m ago · 2 pending", or "local only".
 func (r *Router) syncNote(ctx context.Context, st memory.GraphStats, now time.Time) string {
-	if r.opts.Config.Remote.Mode != "sync" {
+	if r.config().Remote.Mode != "sync" {
 		return "local only"
 	}
 	pulled := "nothing from it yet"
@@ -434,7 +434,7 @@ const memorySyncTimeout = 20 * time.Second
 // memorySync is /memory sync: a sync now, and what is where after it.
 func (r *Router) memorySync(ctx context.Context) (string, error) {
 	outcome := ""
-	if r.opts.SyncMemory != nil && r.opts.Config.Remote.Mode == "sync" {
+	if r.opts.SyncMemory != nil && r.config().Remote.Mode == "sync" {
 		syncCtx, cancel := context.WithTimeout(ctx, memorySyncTimeout)
 		defer cancel()
 		if err := r.opts.SyncMemory(syncCtx); err != nil {
@@ -454,7 +454,7 @@ func (r *Router) memorySync(ctx context.Context) (string, error) {
 }
 
 func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome string) (string, error) {
-	if r.opts.Config.Remote.Mode != "sync" {
+	if r.config().Remote.Mode != "sync" {
 		return "memory sync: off, facts stay on this machine\n" +
 			"/memory connect shares them with your other machines through a Memory Zone, a server of your own", nil
 	}
@@ -471,7 +471,7 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 		key = "unknown (no git remote)"
 	}
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "memory sync: Memory Zone at %s\n", ui.TermSafe(redactURL(r.opts.Config.Remote.URL)))
+	_, _ = fmt.Fprintf(&b, "memory sync: Memory Zone at %s\n", ui.TermSafe(redactURL(r.config().Remote.URL)))
 	if outcome != "" {
 		_, _ = fmt.Fprintf(&b, "  %s\n", outcome)
 	}
@@ -510,7 +510,7 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 
 // syncMenu is the interactive /memory -> Sync submenu.
 func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, error) {
-	rem := r.opts.Config.Remote
+	rem := r.config().Remote
 	if rem.Mode != "sync" {
 		items := []ui.PickItem{
 			{Label: "Connect to Memory Zone", Note: "save remote URL and API key"},
@@ -651,7 +651,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	cur := r.opts.Config.Remote
+	cur := r.config().Remote
 	if strings.TrimSpace(rawURL) == "" && r.canAsk() && r.opts.ProjectWaits != nil && r.opts.ProjectWaits(ctx) {
 		if why := r.opts.ConnectProject(ctx); why != "" {
 			return why, nil
@@ -705,7 +705,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		reloadNotes = slices.DeleteFunc(reloadNotes, func(n string) bool { return n == syncActive })
 	}
 	lines = append(lines, reloadNotes...)
-	if !r.canAsk() && r.opts.Config.Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(zone.url) {
+	if !r.canAsk() && r.config().Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(zone.url) {
 		lines = append(lines, fmt.Sprintf("set %s in %s (or run /memory connect interactively) to authenticate",
 			envName, r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))))
 	}
@@ -725,7 +725,7 @@ func (r *Router) replaceRemoteKey(ctx context.Context) (string, error) {
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	cur := r.opts.Config.Remote
+	cur := r.config().Remote
 	if cur.Mode != "sync" || strings.TrimSpace(cur.URL) == "" {
 		return "memory sync is local only; run /memory connect first", nil
 	}
@@ -759,7 +759,7 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	cur := r.opts.Config.Remote
+	cur := r.config().Remote
 	if cur.Mode != "sync" {
 		return "memory sync is already local only", nil
 	}
@@ -771,8 +771,8 @@ func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
 		if err != nil || !yes {
 			return pickCancelled, err
 		}
-		if slices.Contains(r.opts.Config.DotEnvKeys, envName) {
-			if shared = config.RemoteKeyEnvUser(r.opts.Config, envName); shared == "" {
+		if slices.Contains(r.config().DotEnvKeys, envName) {
+			if shared = config.RemoteKeyEnvUser(r.config(), envName); shared == "" {
 				home := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
 				idx, ok, err := r.pick(ctx, "Its key "+ui.TermSafe(envName)+" in "+home, []ui.PickItem{{Label: "Remove the key too"}, {Label: "Keep the key"}})
 				if err != nil || !ok {
@@ -808,7 +808,7 @@ func (r *Router) reloadRemote(in config.RemoteInput, prevMode, keyEnv string) ([
 	if err != nil {
 		return nil, fmt.Errorf("saved, but reloading the config failed: %w", err)
 	}
-	r.opts.Config = cfg
+	r.SetConfig(cfg)
 	dotEnv := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
 	var notes []string
 	if cfg.Remote.Mode != in.Mode {

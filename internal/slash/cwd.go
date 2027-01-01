@@ -68,7 +68,7 @@ func changedFiles(n int) string {
 // memoryLink is "local only", or the remote_repo_key and whether this
 // checkout trusts it. It reads local files only.
 func (r *Router) memoryLink(ctx context.Context) string {
-	if r.opts.Config.Remote.Mode != "sync" {
+	if r.config().Remote.Mode != "sync" {
 		return "local only"
 	}
 	key := ""
