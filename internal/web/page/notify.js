@@ -32,6 +32,12 @@ function why() {
   return ''
 }
 
+// invite says how this browser comes to have them, and nothing where it cannot.
+export function invite() {
+  if (!why()) return Notification.permission === 'granted' ? null : { says: 'Switch its notifications on under Devices.', devices: true }
+  return isSecureContext && apple && !home ? { says: 'Tap Share in Safari, then Add to Home Screen, and open kode from there.' } : null
+}
+
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 const text = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 

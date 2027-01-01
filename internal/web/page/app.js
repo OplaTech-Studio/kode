@@ -5,7 +5,7 @@ import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
 import { openMore, show, take, talkOf, told } from './chat.js'
 import { newKey } from './send.js'
-import { settled, startWorker } from './notify.js'
+import { invite, settled, startWorker } from './notify.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
 for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
@@ -82,8 +82,17 @@ const here = () => rows ? rows.find(r => r.id === open) || null : undefined
 const note = text => tip([el('b', { text }), el('p', { class: 'sub', text: 'If that was not you, sign it out under Devices.' }),
   el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'OK', onclick: endTip }))])
 
+// scanned takes the code of a link out of the address. It is there once, and in no history or log.
+function scanned() {
+  if (!/^#[A-Za-z0-9-]{8,9}$/.test(location.hash)) return ''
+  const code = location.hash.slice(1).toUpperCase().replace(/-/g, '')
+  history.replaceState(null, '', location.pathname)
+  return code
+}
+
 function route() {
-  if (!inside) return
+  const code = scanned()
+  if (!inside) return code && start('', code) // a link that was opened where the sign-in stands already
   const [view, id] = location.hash.slice(1).split('/')
   const now = view === 'chat' && id ? decodeURIComponent(id) : null
   $('#app').dataset.view = now ? 'chat' : 'list'
@@ -107,6 +116,13 @@ function enter() {
   route()
 }
 
+// welcome says to somebody who has just signed in how they hear from kode.
+function welcome() {
+  const how = invite()
+  if (how) tip([el('b', { text: 'Hear from kode when it needs you' }), el('p', { class: 'sub', text: how.says }),
+    el('div', {}, how.devices && el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'Got it', onclick: endTip }))])
+}
+
 function leave(why) {
   inside = false
   rows = null
@@ -118,10 +134,7 @@ function leave(why) {
   start(why)
 }
 
-async function start(why) {
-  // The code is in the address once, and in no history or log.
-  const scanned = /^#[A-Za-z0-9-]{8,9}$/.test(location.hash) ? location.hash.slice(1).toUpperCase().replace(/-/g, '') : ''
-  if (scanned) history.replaceState(null, '', location.pathname)
+async function start(why, code = scanned()) {
   const slowly = setTimeout(() => {
     if (!$('#app').hidden || $('#door').children.length) return
     $('#door').hidden = false
@@ -134,15 +147,15 @@ async function start(why) {
       $('#door').hidden = true
       return enter()
     }
-    openDoor({ machine, code: scanned, ended: scanned && !door.codeOpen, why: typeof why === 'string' && why, then: enter })
+    openDoor({ machine, code, ended: code && !door.codeOpen, why: typeof why === 'string' && why, then: () => { enter(); welcome() } })
   } catch (problem) {
     clearTimeout(retry)
-    retry = setTimeout(start, 5000)
+    retry = setTimeout(() => start('', code), 5000)
     if ($('#door .away')) return // it stands there already
     $('#door').hidden = false
     $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: 'kode is not answering' }),
       el('p', { class: 'sub', text: problem.code === 'lost' ? 'The computer may be asleep, or kode web is not running there. This page goes on by itself once it answers.' : problem.message }),
-      el('button', { class: 'main', text: 'Try again', onclick: () => start() })))
+      el('button', { class: 'main', text: 'Try again', onclick: () => start('', code) })))
   } finally {
     clearTimeout(slowly)
   }
