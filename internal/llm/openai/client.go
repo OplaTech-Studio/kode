@@ -366,27 +366,18 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		breakpointIdx = cacheBreakpoints(req.Messages, maxEphemeralCacheHints-usedHints)
 	}
 
-	sendReasoning := c.sendsReasoning(req.Model)
-	deepSeek := c.isDeepSeek() || strings.Contains(strings.ToLower(req.Model), "deepseek")
 	msgs := make([]wireMessage, len(req.Messages))
 	for i, m := range req.Messages {
 		wm := wireMessage{
-			Role:       m.Role,
-			ToolCallID: m.ToolCallID,
-		}
-		// All or nothing per model: replaying reasoning only for the current
-		// tool loop would change an assistant message's bytes once the next user
-		// message arrives, and miss the prompt cache from there on.
-		// DeepSeek wants the field of every answer, also of one that another model
-		// gave and that has no reasoning.
-		if sendReasoning && (m.ReasoningContent != "" || deepSeek && m.Role == llm.RoleAssistant) {
-			wm.ReasoningContent = &m.ReasoningContent
+			Role:             m.Role,
+			ReasoningContent: c.reasoningOf(m, req.Model),
+			ToolCallID:       c.callID(m.ToolCallID),
 		}
 		if len(m.ToolCalls) > 0 {
 			wm.ToolCalls = make([]wireToolCall, len(m.ToolCalls))
 			for j, tc := range m.ToolCalls {
 				wm.ToolCalls[j] = wireToolCall{
-					ID:   tc.ID,
+					ID:   c.callID(tc.ID),
 					Type: "function",
 					Function: wireToolCallFunction{
 						Name:      llm.ToolName(tc.Name),
