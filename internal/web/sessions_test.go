@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -26,6 +27,7 @@ type fakeSessions struct {
 	asks    string // the id of the question that is open
 	busy    bool   // it takes no answer
 	follows int
+	looks   int // at the list
 }
 
 func newFakeSessions() *fakeSessions {
@@ -35,6 +37,7 @@ func newFakeSessions() *fakeSessions {
 func (f *fakeSessions) List(context.Context) ([]Row, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.looks++
 	return slices.Clone(f.rows), nil
 }
 
@@ -393,6 +396,46 @@ func TestAnAnswerOnItsWay(t *testing.T) {
 	if got := strings.Join(r.sessions.sent, "|"); got != "a answers 2  |taken back" {
 		t.Errorf("at the end the session has got %q", got)
 	}
+}
+
+// The sessions are looked at often while somebody sees them, seldom for a page that is hidden,
+// and not at all for nobody.
+func TestHowOftenTheListIsRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go r.watchList(ctx)
+		looks := func() int {
+			r.sessions.mu.Lock()
+			before := r.sessions.looks
+			r.sessions.mu.Unlock()
+			time.Sleep(10 * listRarely * listEvery)
+			r.sessions.mu.Lock()
+			defer r.sessions.mu.Unlock()
+			return r.sessions.looks - before
+		}
+		time.Sleep(listEvery / 2)
+		if got := looks(); got != 0 {
+			t.Errorf("for nobody: %d", got)
+		}
+		hidden := &stream{out: make(chan event, 9), end: stop}
+		seen := &stream{out: make(chan event, 9), end: stop, front: true}
+		r.enter(hidden)
+		if got := looks(); got != 10 {
+			t.Errorf("for a page that is hidden: %d", got)
+		}
+		r.enter(seen)
+		if got := looks(); got != 10*listRarely {
+			t.Errorf("for one that is seen: %d", got)
+		}
+		r.leave(seen)
+		r.leave(hidden)
+		if got := looks(); got != 0 {
+			t.Errorf("when all are gone: %d", got)
+		}
+	})
 }
 
 func TestALongConversation(t *testing.T) {

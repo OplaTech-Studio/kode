@@ -131,6 +131,7 @@ func TestAPhoneIsToldOnce(t *testing.T) {
 	if w := r.call("POST", public, "/api/front", `{"page":"p","front":false}`, with(phone)); w.Code != 200 || r.inFront(st.device) {
 		t.Errorf("the page went to the back: %d", w.Code)
 	}
+	r.leave(st)
 	service.status.Store(http.StatusGone) // the browser has thrown its subscription away
 	r.notify(t.Context(), []alert{{Session: "b", Title: "Second"}})
 	<-service.got

@@ -226,13 +226,16 @@ func (s *Server) inFront(device string) bool {
 	return false
 }
 
-// wanted reports who hears of what the list says: a page that is open, or a phone.
-func (s *Server) wanted() (open, phone bool) {
+// wanted reports whether somebody sees the list now, on a page that is in front of them, and
+// whether a phone or a page that is hidden still hears of it.
+func (s *Server) wanted() (seen, heard bool) {
 	s.mu.Lock()
-	open = len(s.streams) > 0
+	for st := range s.streams {
+		seen, heard = seen || st.front, true
+	}
 	s.mu.Unlock()
 	devices, err := s.opts.Door.Devices()
-	return open, err == nil && slices.ContainsFunc(devices, func(d Device) bool { return d.Push != nil })
+	return seen, heard || err == nil && slices.ContainsFunc(devices, func(d Device) bool { return d.Push != nil })
 }
 
 // front takes from a page whether it is the one that the user sees.
