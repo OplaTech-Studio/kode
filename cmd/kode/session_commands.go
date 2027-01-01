@@ -31,8 +31,8 @@ func (r *appSessionResumer) Search(ctx context.Context, words string) ([]memory.
 	if err != nil {
 		return nil, err
 	}
-	// Of those on other machines only the title is here.
-	for _, s := range r.withShared(ctx, nil) {
+	// Those on other machines, of which only the title is here, and those in a worktree.
+	for _, s := range r.withShared(ctx, r.withAway(ctx, nil)) {
 		if memory.HasWords(s.Title, words) {
 			found = append(found, memory.SessionMatch{SessionSummary: s})
 		}
@@ -49,7 +49,7 @@ func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.S
 	}
 	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
 	if errors.Is(err, memory.ErrSessionNotFound) {
-		for _, s := range r.withShared(ctx, nil) {
+		for _, s := range r.withShared(ctx, r.withAway(ctx, nil)) {
 			if sel := strings.TrimSpace(selector); sel != "" && (strings.HasPrefix(s.ID, sel) || strings.EqualFold(s.Title, sel)) {
 				return s, nil
 			}
@@ -63,6 +63,9 @@ func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.S
 func (r *appSessionResumer) Remove(ctx context.Context, id string) error {
 	if r.active != nil && id == r.active.currentID() {
 		return errors.New("this is the session you are in; /clear starts another one first")
+	}
+	if row, away := r.away(ctx, id); away {
+		return fmt.Errorf("this session is on the list of kode agents; kode rm %s takes it off", row.ID)
 	}
 	for _, s := range r.withShared(ctx, nil) {
 		if s.ID == id {

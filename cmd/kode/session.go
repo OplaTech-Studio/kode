@@ -391,7 +391,7 @@ func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, 
 	}
 	list, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, math.MaxInt)
 	open := r.active.currentID()
-	return r.withShared(ctx, slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open })), err
+	return r.withShared(ctx, r.withAway(ctx, slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open }))), err
 }
 
 func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string, error) {

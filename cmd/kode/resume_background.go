@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -39,8 +41,14 @@ func (o *opener) open(ctx context.Context, row fleet.Session) (here bool, err er
 			return err == nil, err
 		}
 	}
-	r.mover.moved, r.mover.id, r.opts.after.attach = true, row.ID, row.ID
+	o.there(row)
 	return false, nil
+}
+
+// there has row opened where it runs, once this REPL is over.
+func (o *opener) there(row fleet.Session) {
+	r := o.repl
+	r.mover.moved, r.mover.id, r.opts.after.attach = true, row.ID, row.ID
 }
 
 var errNotOpened = errors.New("not opened")
@@ -48,6 +56,9 @@ var errNotOpened = errors.New("not opened")
 // hold takes the transcript for this kode. opens says that the session is opened where it
 // runs instead.
 func (r *appSessionResumer) hold(ctx context.Context, transcriptID string) (opens bool, err error) {
+	if row, away := r.away(ctx, transcriptID); away {
+		return true, r.openAway(row)
+	}
 	err = r.app.holdTranscript(ctx, transcriptID)
 	held, isHeld := errors.AsType[errHeld](err)
 	if !isHeld || r.opener == nil || openElsewhere(held.row) {
@@ -58,6 +69,52 @@ func (r *appSessionResumer) hold(ctx context.Context, transcriptID string) (open
 		return err == nil, err
 	}
 	return false, r.app.holdTranscript(ctx, transcriptID)
+}
+
+// away returns the session that was started for this folder in the background and works in a
+// worktree of its own, where it has to be opened: its files are there.
+func (r *appSessionResumer) away(ctx context.Context, transcriptID string) (row fleet.Session, ok bool) {
+	if r.app.fleet == nil || r.app.fleet.Empty() {
+		return row, false
+	}
+	row, ok, err := r.app.fleet.OfTranscript(ctx, transcriptID)
+	return row, err == nil && ok && r.isAway(row)
+}
+
+func (r *appSessionResumer) isAway(row fleet.Session) bool {
+	here := r.app.Workspace.CWD
+	return row.Origin == here && row.CWD != "" && row.CWD != here
+}
+
+// withAway adds the sessions of away to mine, the newest first.
+func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionSummary) []memory.SessionSummary {
+	if r.app.fleet == nil || r.app.fleet.Empty() {
+		return mine
+	}
+	rows, err := r.app.fleet.List(ctx)
+	if err != nil {
+		r.app.warnOnce("the sessions in the background: " + err.Error())
+		return mine
+	}
+	for _, row := range rows {
+		if !r.isAway(row) {
+			continue
+		}
+		if sum, err := r.app.Sessions.Find(ctx, row.CWD, row.SessionID); err == nil { // it may have said nothing yet
+			mine = append(mine, sum)
+		}
+	}
+	slices.SortStableFunc(mine, func(x, y memory.SessionSummary) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
+	return mine
+}
+
+// openAway opens row where it runs.
+func (r *appSessionResumer) openAway(row fleet.Session) error {
+	if r.opener == nil {
+		return fmt.Errorf("this session works in a worktree of its own; kode attach %s opens it", row.ID)
+	}
+	r.opener.there(row)
+	return nil
 }
 
 // attachAfterwards opens the session that the user has resumed where it runs.

@@ -486,3 +486,42 @@ func TestIntegrationTheConversationIsResumedAsItIsSaid(t *testing.T) {
 		}
 	}
 }
+
+// A session that works in a worktree is found from the folder that it was started for, and opened
+// where it runs, as its files are there.
+func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
+	r := newProcessRig(t, "")
+	r.trusts()
+	id := r.start("WRITE the file", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	if row.Worktree == "" {
+		t.Fatal("it has no worktree, so this shows nothing")
+	}
+	for name, open := range map[string]func(s *leavingSession){
+		"from the list": func(s *leavingSession) {
+			s.send("/resume\r")
+			waitForPlain(t, s.out, "Resume a session")
+			waitForPlain(t, s.out, "WRITE the file")
+			s.send("\r")
+		},
+		"by its words": func(s *leavingSession) {
+			s.send("/resume search the file\r")
+			waitForPlain(t, s.out, "Sessions with the file")
+			s.send("\r")
+		},
+		"by its id": func(s *leavingSession) { s.send("/resume " + row.SessionID + "\r") },
+	} {
+		s := r.open()
+		open(s)
+		s.ends()
+		if s.after != (afterwards{attach: id}) {
+			t.Errorf("%s: afterwards %+v", name, s.after)
+		}
+	}
+	s := r.open()
+	s.send("/resume delete " + row.SessionID + "\r")
+	waitForPlain(t, s.out, "1. Yes")
+	s.answer("1", "kode rm "+id)
+	s.send("\x04")
+	s.ends()
+}
