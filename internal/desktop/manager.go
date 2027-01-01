@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,7 +37,7 @@ type Manager struct {
 	opts Options
 
 	mu      sync.Mutex
-	allowed map[string]bool // by App.ID
+	allowed map[string]bool // by App.ID: whether all may be done there without asking again
 	seen    map[string]view
 }
 
@@ -108,7 +109,7 @@ func (m *Manager) open(ctx context.Context, name string, ac tools.AgentContext) 
 	if why := closed(a.Kind); why != "" {
 		return App{}, refuse("not allowed in "+a.Name, fmt.Errorf("kode never works in %s: %s", a.Name, why)), nil
 	}
-	if m.allowed[a.ID] || ac.Authorizer.Bypasses() {
+	if _, ok := m.allowed[a.ID]; ok || ac.Authorizer.Bypasses() {
 		return a, nil, nil
 	}
 	if m.opts.NotifyApproval != nil {
@@ -123,7 +124,7 @@ func (m *Manager) open(ctx context.Context, name string, ac tools.AgentContext) 
 		out.UserRejected, out.Feedback = true, res.Feedback
 		return App{}, out, nil
 	}
-	m.allowed[a.ID] = true
+	m.allowed[a.ID] = res.Choice == ui.ChoicePersist
 	return a, nil, nil
 }
 
@@ -185,10 +186,10 @@ func (m *Manager) do(ctx context.Context, args doArgs) (tools.CallOutput, error)
 	return m.after(ctx, w, args.Steps, done, failed), nil
 }
 
-// allow has a person read the steps and say yes to them, in auto mode as well: what a press
-// does in an app cannot be seen from its name, and seldom be taken back.
+// allow has a person read the steps and say yes to them, in auto mode as well. In an app in
+// which they let kode work without asking again, that is only for what looks grave.
 func (m *Manager) allow(ctx context.Context, w *worker, steps []step, ac tools.AgentContext) (*tools.CallOutput, error) {
-	if ac.Authorizer.Bypasses() {
+	if ac.Authorizer.Bypasses() || m.allowed[w.app.ID] && !slices.ContainsFunc(steps, step.grave) {
 		return nil, nil
 	}
 	req := ui.AppStepsPrompt{App: w.app.Name, Window: clip(w.seen.window.Title, maxName)}
@@ -222,7 +223,10 @@ func (m *Manager) allow(ctx context.Context, w *worker, steps []step, ac tools.A
 func (m *Manager) after(ctx context.Context, w *worker, steps []step, done int, failed error) tools.CallOutput {
 	out := tools.CallOutput{Content: fromApp(report(steps, done, failed)), Summary: fmt.Sprintf("%d of %d steps", done, len(steps)), IsError: failed != nil}
 	if failed != nil {
-		out.Summary = fmt.Sprintf("stopped after %d of %d steps", done, len(steps))
+		out.Summary = "stopped after " + out.Summary
+	}
+	if done > 0 { // nobody may have been asked, so what was done is said here
+		out.Summary += ": " + brief(steps[:done])
 	}
 	v, err := w.settle(ctx)
 	if err != nil {

@@ -26,6 +26,8 @@ const (
 	maxFilled = 4 << 10
 	// maxOld is how much of what a field holds is shown beside what comes in its place.
 	maxOld = 80
+	// maxBrief is how much of a name stands in the line for who looks on.
+	maxBrief = 30
 	// maxShownName is the longest name that a question shows. What is longer is not pressed:
 	// nobody would read to its end.
 	maxShownName = 500
@@ -168,6 +170,41 @@ func (s step) context() string {
 		return cmp.Or(s.chosen, ", with nothing beside it that says more")
 	}
 	return ""
+}
+
+// brief names steps in one line, for who looks on.
+func brief(steps []step) string {
+	var b []string
+	for _, s := range steps {
+		switch {
+		case s.Do == doExpect:
+		case s.is != nil:
+			b = append(b, strings.TrimSpace(s.Do+" "+clip(s.is.Name, maxBrief)))
+		default:
+			b = append(b, clip(strings.Join(s.menus, " > "), maxBrief))
+		}
+	}
+	return clip(strings.Join(b, ", "), maxOld*2)
+}
+
+// grave reports whether a person wants to be asked about s even where they let kode work
+// without asking: it looks like deleting, sending or paying, it says yes to something, it
+// throws a longer text away, or kode cannot tell which of several things it is about. This
+// goes by words and is a help, not a wall: the yes to the app is what allows a step.
+func (s step) grave() bool {
+	switch {
+	case s.Do == doExpect:
+		return false
+	case s.Do == doMenu:
+		return hasWord(strings.Join(s.menus, " > "), graveWords)
+	case strings.Contains(s.which, cannotTell):
+		return true
+	case s.Do == doFill:
+		return len([]rune(s.is.Value)) > maxOld && !strings.Contains(s.Text, s.is.Value)
+	case s.is.Role == Button || s.is.Role == Link:
+		return s.is.Name == "" || hasWord(s.is.Name, graveWords)
+	}
+	return false
 }
 
 // whole is a text without what nobody sees, not cut.

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
+
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -387,4 +389,49 @@ func TestASecretThatShowsAsText(t *testing.T) {
 	}
 	// What is hidden is no reason to leave what stands beside it alone.
 	wants(t, b.do(t, step{Do: doPress, Name: "Copy"}), false, "1. done")
+}
+
+// Who let kode work in an app without asking again is asked about what looks grave alone.
+func TestAnAppThatIsAllowedIsNotAskedAboutAgain(t *testing.T) {
+	t.Parallel()
+	note := on(Field, "Body")
+	note.Value = strings.Repeat("a long note ", 20)
+	free := on(CheckBox, "")
+	free.Value = "off"
+	for name, tc := range map[string]struct {
+		do   step
+		asks bool
+	}{
+		"choosing a list":          {step{Do: doPress, Name: "Work"}, false},
+		"filling a field":          {step{Do: doFill, Name: "Title", Text: "x"}, false},
+		"adding to a note":         {step{Do: doFill, Name: "Body", Text: note.Value + "more"}, false},
+		"an ordinary button":       {step{Do: doPress, Name: "New"}, false},
+		"an ordinary item":         {step{Do: doMenu, Name: "File > New"}, false},
+		"throwing a note away":     {step{Do: doFill, Name: "Body", Text: "x"}, true},
+		"deleting":                 {step{Do: doPress, Name: "Delete…"}, true},
+		"deleting in Vietnamese":   {step{Do: doPress, Name: "Xoá ghi chú"}, true},
+		"saying yes to a question": {step{Do: doPress, Name: "OK"}, true},
+		"deleting in the menus":    {step{Do: doMenu, Name: "Edit > Move to Trash"}, true},
+		"a box of nobody knows":    {step{Do: doPress, Number: 9}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, box := *note, *free
+			box.pressed = func(*madeUp) { box.Value = "on" }
+			b := newBench(t, on(Row, "Work"), on(Field, "Title"), &body, on(Button, "New"), on(Button, "Delete…"), on(Button, "Xoá ghi chú"), on(Button, "OK"), on(Text, "Milk"), &box, on(Text, "Bread"))
+			b.sys.menus["File > New"], b.sys.menus["Edit > Move to Trash"] = on(MenuItem, "New"), on(MenuItem, "Move to Trash")
+			b.user.freely = true
+			b.m.opts.Authorizer = authorizer(t, agent.ModeAuto)
+			wants(t, b.do(t, tc.do), false, "1. done")
+			if (len(b.user.steps) == 1) != tc.asks || len(b.user.apps) != 1 {
+				t.Errorf("asked about %d apps and %d lists", len(b.user.apps), len(b.user.steps))
+			}
+			b.user.freely = false
+			other := newBench(t, on(Button, "New"))
+			other.do(t, step{Do: doPress, Name: "New"})
+			if len(other.user.steps) != 1 {
+				t.Error("who wants to be asked before each change was not")
+			}
+		})
+	}
 }

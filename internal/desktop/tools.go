@@ -113,7 +113,7 @@ func (t *doTool) Spec() llm.ToolSpec {
 	}
 	return llm.ToolSpec{
 		Name: doName,
-		Description: "Do steps in an app on the user's desktop, one after the other, all that belong together in one call: it is allowed as a whole. " +
+		Description: "Do steps in an app on the user's desktop, one after the other, all that belong together in one call: where the user is asked, they allow it as a whole. " +
 			"It stops at the first step that does not go and says which were done; those are not to be done again. A step that changes more of the window than its own field or box has to be the last but for expect: look again after it. End with an expect step that shows that it worked.",
 		Parameters: json.RawMessage(`{
   "type": "object",

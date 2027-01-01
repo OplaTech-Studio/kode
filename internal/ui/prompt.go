@@ -848,17 +848,28 @@ type AppPrompt struct {
 	ID  string // names the app for good: another one can have the same name
 }
 
-// ApproveApp asks it. Only a person lets kode into an app.
+// ApproveApp asks it. Only a person lets kode into an app. ChoicePersist is a yes to all that
+// is done there in this session, ChoiceYes one to looking alone.
 func (p *Prompter) ApproveApp(ctx context.Context, req AppPrompt) (ApprovalResult, error) {
 	rows := []string{"app: " + req.App}
 	if req.ID != "" && req.ID != req.App {
 		rows = append(rows, "     "+req.ID)
 	}
-	return p.trustAtWork(ctx, &approvalDialog{
-		title:    "Work in " + req.App,
-		body:     indented(func(w int) []string { return textRows(w, rows...) }),
-		notes:    []string{"kode reads what its windows show, which goes to your model provider, and can press and fill what is in them. The sandbox does not cover that. It lasts until this session ends."},
+	if !CanAsk(ctx, p) {
+		return ApprovalResult{Choice: ChoiceNo}, nil
+	}
+	defer p.begin("")()
+	return p.decide(ctx, &approvalDialog{
+		title: "Work in " + req.App,
+		body:  indented(func(w int) []string { return textRows(w, rows...) }),
+		notes: []string{"kode reads what its windows show, which goes to your model provider, and can press and fill what is in them. The sandbox does not cover that. It lasts until this session ends.",
+			"With the first answer it still asks before a step that looks like deleting, sending or paying. It goes by the names of things for that, and can miss one."},
 		question: "Let kode work in this app?",
+		options: []dialogOption{
+			{label: "Yes, and don't ask again in " + req.App + " this session", choice: ChoicePersist},
+			{label: "Yes, but ask before each change", choice: ChoiceYes},
+			{label: "No", choice: ChoiceNo},
+		},
 	})
 }
 

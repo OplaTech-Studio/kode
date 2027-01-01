@@ -130,6 +130,7 @@ func on(r Role, name string) *thing {
 // person answers the questions, and keeps what they were.
 type person struct {
 	no       bool
+	freely   bool // lets kode work in the app without asking again
 	away     bool
 	apps     []string
 	steps    []ui.AppStepsPrompt
@@ -140,7 +141,11 @@ func (p *person) CanAnswer() bool { return !p.away }
 
 func (p *person) ApproveApp(_ context.Context, req ui.AppPrompt) (ui.ApprovalResult, error) {
 	p.apps = append(p.apps, req.App)
-	return ui.ApprovalResult{Approved: !p.no && !p.away}, nil
+	choice := ui.ChoiceYes
+	if p.freely {
+		choice = ui.ChoicePersist
+	}
+	return ui.ApprovalResult{Approved: !p.no && !p.away, Choice: choice}, nil
 }
 
 func (p *person) ApproveAppSteps(_ context.Context, req ui.AppStepsPrompt) (ui.ApprovalResult, error) {

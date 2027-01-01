@@ -46,9 +46,20 @@ var private = strings.Split("password,passwords,passcode,passphrase,secret,recov
 
 // secretive reports whether a name says that a secret is behind it.
 func secretive(name string) bool {
-	words := " " + strings.Join(strings.FieldsFunc(ui.FoldName(textutil.OneLine(name, 0)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ") + " "
-	return slices.ContainsFunc(private, func(w string) bool { return strings.Contains(words, " "+ui.FoldName(w)+" ") })
+	return hasWord(name, private)
 }
+
+// hasWord reports whether one of these words or groups of words stands in a text.
+func hasWord(text string, words []string) bool {
+	text = " " + strings.Join(strings.FieldsFunc(ui.FoldName(textutil.OneLine(text, 0)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ") + " "
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(text, " "+ui.FoldName(w)+" ") })
+}
+
+// graveWords are on what deletes, sends or pays, and on what says yes to a question.
+var graveWords = strings.Split("delete,remove,erase,trash,discard,clear all,reset,revert,replace,overwrite,don t save,uninstall,send,post,publish,share,submit,pay,buy,purchase,order,subscribe,unsubscribe,checkout,check out,book now,transfer,donate,call,accept,allow,authorize,ok,yes,confirm,continue,proceed,agree,sign out,log out,"+
+	"xoa,go bo,khong luu,thay the,dat lai,gui,dang bai,chia se,nop,thanh toan,tra tien,mua,dat hang,dat mua,dang ky,huy dang ky,chuyen tien,goi,chap nhan,cho phep,dong y,co,xac nhan,tiep tuc,dang xuat,"+
+	"eliminar,borrar,enviar,publicar,pagar,comprar,aceptar,confirmar,supprimer,effacer,envoyer,publier,payer,acheter,accepter,confirmer,loschen,entfernen,senden,bezahlen,kaufen,akzeptieren,bestatigen,excluir,apagar,"+
+	"削除,送信,投稿,支払う,購入,はい,删除,刪除,发送,發送,发布,支付,购买,確認,确认,삭제,보내기,결제,구매,확인", ",")
 
 // hidden stands in the place of a secret that an app shows as plain text.
 const hidden = "(a secret, not read)"
@@ -304,6 +315,9 @@ func (v view) which(e Element, sys System) (string, error) {
 	return fmt.Sprintf(", number %d of %d that look the same%s", number, all, mine), nil
 }
 
+// cannotTell is said of a thing that stands between two others.
+const cannotTell = "kode cannot tell to which of them it belongs"
+
 // place says between which texts of its group a thing stands. Whether the one before it or
 // the one after it is about the thing nobody can tell from their order, so neither is said
 // to be its name.
@@ -323,7 +337,7 @@ func (v view) place(at int) string {
 	before, after := mark(v.things[:at], true), mark(v.things[at+1:], false)
 	switch {
 	case before != "" && after != "":
-		return fmt.Sprintf(", between %q and %q (kode cannot tell to which of them it belongs)", before, after)
+		return fmt.Sprintf(", between %q and %q (%s)", before, after, cannotTell)
 	case before != "":
 		return fmt.Sprintf(", after %q", before)
 	case after != "":
