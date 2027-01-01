@@ -18,7 +18,6 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
-	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -472,27 +471,15 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 	return said, nil
 }
 
-// watchResizes tells when the terminal has another size.
-func watchResizes() (resized <-chan struct{}, stop func()) {
-	signals := make(chan os.Signal, 1)
+// watchResizes tells when the terminal has another size, and nothing more once stop has returned.
+func watchResizes() (resized <-chan os.Signal, stop func()) {
+	signals := make(chan os.Signal, 1) // the one that waits stands for all behind it
 	signal.Notify(signals, syscall.SIGWINCH)
-	out, done := make(chan struct{}, 1), make(chan struct{})
-	go func() {
-		defer crash.Recover()
-		for {
-			select {
-			case <-done:
-				return
-			case <-signals:
-				select {
-				case out <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	return out, func() {
+	return signals, func() {
 		signal.Stop(signals)
-		close(done)
+		select {
+		case <-signals: // nobody took it in time
+		default:
+		}
 	}
 }

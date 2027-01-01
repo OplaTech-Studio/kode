@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -60,7 +61,7 @@ func (r *rig) session() Session { return Session{socket: r.host.Path, key: r.hos
 // visit is a user at a terminal that shows the session.
 type visit struct {
 	typed   chan string
-	resized chan struct{}
+	resized chan os.Signal
 	mu      sync.Mutex
 	seen    bytes.Buffer
 	cols    int
@@ -89,7 +90,7 @@ func (v *visit) waitFor(t *testing.T, text string) {
 }
 
 func (r *rig) visit(ctx context.Context, name string) *visit {
-	v := &visit{typed: make(chan string), resized: make(chan struct{}, 1), cols: 90, left: make(chan struct{})}
+	v := &visit{typed: make(chan string), resized: make(chan os.Signal, 1), cols: 90, left: make(chan struct{})}
 	go func() {
 		defer close(v.left)
 		v.why, v.err = Attach(ctx, r.session(), Screen{
@@ -139,7 +140,7 @@ func TestATerminalAttachesAndLeaves(t *testing.T) {
 	v.mu.Lock()
 	v.cols = 60
 	v.mu.Unlock()
-	v.resized <- struct{}{}
+	v.resized <- syscall.SIGWINCH
 	r.want(t, "resized")
 	if cols, _, _ := r.term.Size(); cols != 60 {
 		t.Errorf("the session draws %d columns", cols)

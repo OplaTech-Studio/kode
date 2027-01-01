@@ -424,13 +424,21 @@ func TestAResizedTerminalIsPassedOn(t *testing.T) {
 		t.Error("a resize of the terminal was dropped although none was waiting")
 	}
 	stop()
-	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-resized:
-		t.Error("a resize was passed on after the watch had stopped")
-	case <-time.After(100 * time.Millisecond):
+	// Nor is one that came right before the end, or after it.
+	for range 200 {
+		resized, stop := watchResizes()
+		if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+			t.Fatal(err)
+		}
+		stop()
+		if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-resized:
+			t.Fatal("a resize was passed on after the watch had stopped")
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

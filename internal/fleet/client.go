@@ -116,7 +116,7 @@ type Screen struct {
 	Read    func(ctx context.Context, p []byte) (int, error)
 	Out     io.Writer
 	Size    func() (cols, rows int)
-	Resized <-chan struct{} // gets a value when Size changed
+	Resized <-chan os.Signal // gets a value when Size changed
 }
 
 // ErrLost is returned by Attach when the process of the session went away
