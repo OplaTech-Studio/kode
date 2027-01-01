@@ -446,8 +446,13 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	b.settle(t)
 	b.typeKeys(t, "\x1b[A")
 	b.settle(t)
-	b.typeKeys(t, "\x1b[A\r") // the heading over the two that are done
+	b.typeKeys(t, "\x1b[A") // the heading over the two that are done
+	b.waitScreen(t, "what enter does there", shows("enter to fold the group"))
+	b.typeKeys(t, "\r")
 	got := b.waitScreen(t, "the fold", shows("Completed · 2 folded"))
+	if !shows("enter to unfold the group")(got) {
+		t.Errorf("over a folded group the line under the box says\n%s", strings.Join(got, "\n"))
+	}
 	if shows("cli flag docs")(got) {
 		t.Error("a folded session is shown")
 	}
@@ -596,6 +601,28 @@ func TestThePanelHintNamesWhatCtrlXDoes(t *testing.T) {
 	got = b.waitScreen(t, "the panel over one that has ended", shows("reply to cli flag docs"))
 	if line := got[at(t, got, "ctrl+x")]; !strings.Contains(line, "ctrl+x to remove") {
 		t.Errorf("over a session that has ended the hint says %q", line)
+	}
+}
+
+// A name is cut only when its line has no room left, and what stands on the right stays.
+func TestANameGetsTheRoomThatIsLeft(t *testing.T) {
+	t.Parallel()
+	name := "the cart does not notice a negative amount of goods"
+	row := SessionRow{ID: "a", Name: name, State: "working", Since: time.Now(), Summary: "go test ./cart", Dir: "~/web", Model: "test-model", Usage: "1.2k", Running: true}
+	shown := func(change func(r *SessionRow)) string {
+		r := row
+		change(&r)
+		b := openBoard(t, 120, 24, nil, r)
+		got := b.waitScreen(t, "the row", shows("the cart does not"))
+		b.typeKeys(t, "\x1b")
+		b.leave(t)
+		return got[at(t, got, "the cart does not")]
+	}
+	if line := shown(func(*SessionRow) {}); !strings.Contains(line, name+"  go test ./cart") || !strings.Contains(line, "test-model · 1.2k · now") {
+		t.Errorf("with a short summary:\n%s", line)
+	}
+	if line := shown(func(r *SessionRow) { r.Summary = strings.Repeat("so much to say ", 9) }); strings.Contains(line, name) || !strings.Contains(line, "so much to say so much to say") {
+		t.Errorf("with a long summary:\n%s", line)
 	}
 }
 

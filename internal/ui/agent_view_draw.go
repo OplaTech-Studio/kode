@@ -19,6 +19,8 @@ const (
 	// what the session has used, its model and where it works.
 	minSummaryCols = 44
 	maxPlaceCols   = 28
+	// rowGaps are the columns of a row before its name, after it and before its tail.
+	rowGaps = 4 + 2 + 2
 
 	groupPrefix = "group:"
 
@@ -285,12 +287,17 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 		}
 		return []string{st.Dim(ellipsize(text, width))}, 0
 	}
-	nameW := 0
+	longest := 0
 	for _, r := range v.rows {
-		nameW = max(nameW, uniseg.StringWidth(oneLine(r.Name)))
+		longest = max(longest, uniseg.StringWidth(oneLine(r.Name)))
 	}
-	nameW = min(nameW, max(12, width/3))
-	more := v.moreColumns(width - 4 - nameW - 4 - minSummaryCols)
+	nameW := min(longest, max(12, width/3))
+	more := v.moreColumns(width - rowGaps - nameW - minSummaryCols)
+	restW := 0
+	for _, r := range v.rows {
+		restW = max(restW, uniseg.StringWidth(summaryOf(r))+uniseg.StringWidth(v.rowTail(r, more)))
+	}
+	nameW = min(longest, max(nameW, width-rowGaps-restW)) // the names get what nothing else needs
 	for i, g := range groups {
 		if i > 0 {
 			lines = append(lines, "")
@@ -345,20 +352,22 @@ func (v *agentView) moreColumns(free int) int {
 	return 0
 }
 
+// summaryOf is the line of a session, which says of one that failed or was stopped that it was.
+func summaryOf(r SessionRow) string {
+	summary := oneLine(r.Summary)
+	if (r.State == "failed" || r.State == "stopped") && !strings.HasPrefix(summary, r.State) {
+		return r.State + ": " + summary
+	}
+	return summary
+}
+
 func (v *agentView) rowLine(st Styles, r SessionRow, more, nameW, width int) string {
 	name := ellipsize(oneLine(r.Name), nameW)
 	name += strings.Repeat(" ", nameW-uniseg.StringWidth(name))
 	tail := v.rowTail(r, more)
 
-	summary := oneLine(r.Summary)
-	switch r.State {
-	case "failed", "stopped":
-		if !strings.HasPrefix(summary, r.State) {
-			summary = r.State + ": " + summary
-		}
-	}
-	room := width - 4 - nameW - 2 - uniseg.StringWidth(tail) - 2
-	summary = ellipsize(summary, max(1, room))
+	room := width - rowGaps - nameW - uniseg.StringWidth(tail)
+	summary := ellipsize(summaryOf(r), max(1, room))
 	pad := strings.Repeat(" ", max(2, room+2-uniseg.StringWidth(summary)))
 
 	mark := "·"

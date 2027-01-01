@@ -569,6 +569,11 @@ func (v *agentView) hintLocked(s *editSession) string {
 		return "enter to open · space to close · ↑/↓ for the next session · ctrl+x to " + what
 	case !empty:
 		return "enter to start a new session · esc to clear"
+	case strings.HasPrefix(v.sel, groupPrefix):
+		if v.folded[strings.TrimPrefix(v.sel, groupPrefix)] {
+			return "enter to unfold the group · ↑/↓ to move · ? for shortcuts"
+		}
+		return "enter to fold the group · ↑/↓ to move · ? for shortcuts"
 	case !ok:
 		return "enter to start a session · ? for shortcuts"
 	case row.Running:
