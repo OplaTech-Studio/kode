@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -521,12 +523,12 @@ func (e *evaluation) followsNames(cmd string, w buildWords) bool {
 			slashed := strings.ReplaceAll(name, ".", "/")
 			forms = append(forms, slashed, slashed+".py", slashed+".pyi", slashed+"/__init__.py")
 		}
-		if e.closesEnding(name) || !e.opens(in(from, forms...)) {
+		if e.closesEnding(name) || e.closesNamed(name) || !e.opens(in(from, forms...)) {
 			return false
 		}
 	}
 	for _, t := range w.targets {
-		if e.closesTarget(t) || !e.opens(in(from, t+".rs", t+"/main.rs")) {
+		if e.closesTarget(t) || e.closesNamed(path.Base(t)) || !e.opens(in(from, t+".rs", t+"/main.rs")) {
 			return false
 		}
 	}
@@ -646,19 +648,62 @@ func (e *evaluation) closedHere() (places []string, all bool) {
 			info, err := os.Stat(p)
 			return err != nil || !info.IsDir() && !codeFile.Get().MatchString(p) || !e.paths.writable(p) || madeByTools.Get().MatchString(p)
 		})
-		e.code = &closedCode{places: kept, all: (found != nil || err == nil) && len(found) <= maxDeniedPlaces}
+		names, readAll := manifestNames(kept)
+		e.code = &closedCode{places: kept, names: names, all: readAll && (found != nil || err == nil) && len(found) <= maxDeniedPlaces}
 	}
 	return e.code.places, e.code.all
 }
 
 type closedCode struct {
 	places []string
+	names  map[string]bool // what the manifests in places call their packages and programs
 	all    bool
+}
+
+// maxManifestFiles is how many files of closed places are looked through for manifests.
+const maxManifestFiles = 20_000
+
+// manifestNames are the names that the manifests in places give to packages, crates and
+// programs, and now and then the name of something else in them. all is false when some of them
+// could not be read.
+func manifestNames(places []string) (names map[string]bool, all bool) {
+	names, all = map[string]bool{}, true
+	files := 0
+	for _, place := range places {
+		_ = filepath.WalkDir(place, func(p string, d fs.DirEntry, err error) error {
+			if files++; files > maxManifestFiles {
+				all = false
+				return fs.SkipAll
+			}
+			switch {
+			case err != nil:
+				return fs.SkipDir // where nobody may look no build gets to either
+			case d.IsDir() && (d.Name() == ".git" || madeByTools.Get().MatchString(p)):
+				return fs.SkipDir
+			case !manifestFile.Get().MatchString(p):
+				return nil
+			}
+			raw, err := config.ReadRegularFileMax(p, maxGoFile)
+			all = all && err == nil
+			for _, m := range manifestName.Get().FindAllSubmatch(raw, -1) {
+				names[string(m[1])] = true
+			}
+			return nil
+		})
+	}
+	return names, all
 }
 
 func (e *evaluation) closesCode() bool {
 	places, all := e.closedHere()
 	return !all || len(places) > 0
+}
+
+// closesNamed reports whether a package, a crate or a program in a closed place is called name.
+// It may have the name of a directory that is open, so that one being there says nothing.
+func (e *evaluation) closesNamed(name string) bool {
+	_, all := e.closedHere()
+	return !all || e.code.names[name]
 }
 
 // closesEnding reports whether a closed place has one of ends for its last parts.
@@ -680,7 +725,11 @@ func (e *evaluation) closesTarget(t string) bool {
 }
 
 var (
-	codeFile = textutil.Lazily(`(?i)\.(?:go|rs|py[ix]?|[cm]?[jt]sx?|vue|svelte)$|(?:^|/)(?:package\.json|cargo\.toml)$`)
+	codeFile     = textutil.Lazily(`(?i)\.(?:go|rs|py[ix]?|[cm]?[jt]sx?|vue|svelte)$|(?:^|/)(?:package\.json|cargo\.toml)$`)
+	manifestFile = textutil.Lazily(`(?i)(?:^|/)(?:package\.json|cargo\.toml|(?:jest|vite|vitest)\.config\.[cm]?[jt]s)$`)
+	// manifestName matches the name of a package, of a crate or one of its programs, or of what
+	// jest and vitest call a project.
+	manifestName = textutil.Lazily(`\b(?:name|displayName)["']?\s*[=:]\s*["']([^"'\n]+)["']`)
 	// madeByTools matches where no module, crate or package of the project itself is.
 	madeByTools = textutil.Lazily(`/(?:node_modules|\.venv|dist|target)(?:/|$)`)
 	dottedName  = textutil.Lazily(`^\w+(?:\.\w+)*$`) // a module of Python

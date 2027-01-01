@@ -202,6 +202,30 @@ func TestNamesOfAClosedPlace(t *testing.T) {
 	}
 }
 
+// A package is called what its manifest says, whatever its directory is called: that one of the
+// same name is open says nothing about a package in a closed place.
+func TestAClosedPackageWithTheNameOfAnOpenDirectory(t *testing.T) {
+	t.Parallel()
+	auth, root := builderIn(t, agent.ModeAuto, true, config.PermissionsConfig{DenyPaths: []string{"secrets/**", "packages/one/package.json"}})
+	for file, text := range map[string]string{
+		"secrets/Cargo.toml": "[package]\nname = \"web\"\n\n[[bin]]\nname = \"run\"\npath = \"r.rs\"\n", "secrets/js/deep/package.json": `{"version": "1", "name":"api"}`, "packages/one/package.json": `{"name": "internal"}`,
+		"secrets/js/node_modules/open/package.json": `{"name": "open"}`, "open/package.json": `{"name": "open"}`, "secrets/vitest.config.ts": "export default { test: { name: 'units' } }", "units/a.ts": "", "src/bin/run.rs": "", "src/bin/other.rs": "", "api/a.js": "",
+	} {
+		file = filepath.Join(root, file)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for command, runs := range map[string]bool{
+		"cargo test -p web": false, "npm test -w api": false, "pnpm -F internal test": false, "cargo build --bin run": false, "vitest run --project units": false,
+		"npm test -w open": true, "cargo build --bin other": true, "cargo test": true, "npm test": true,
+	} {
+		if plan := auth.EvaluateShell(command); (plan.Decision == agent.DecisionAllow) != runs {
+			t.Errorf("%s: %s, %s", command, plan.Decision, plan.Reason)
+		}
+	}
+}
+
 // No crate, module or package is called like a file of keys, so with rules for such files alone
 // every build runs at once, and so it does with rules that close no file at all.
 func TestRulesThatNoNameCanMean(t *testing.T) {
