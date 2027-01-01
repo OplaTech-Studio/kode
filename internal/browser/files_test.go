@@ -21,7 +21,7 @@ func filesRig(t *testing.T) (*Manager, string) {
 	dir := filepath.Join(base, "repo")
 	for name, text := range map[string]string{
 		"repo/index.html": "<h1>home</h1>", "repo/site/index.html": "<h1>site</h1>", "repo/site/app.js": "1", "repo/a b.html": "space",
-		"repo/.env": "KEY=1", "repo/private/list.txt": "names", "repo/.git/config": "x", "secret.txt": "outside",
+		"repo/.env": "KEY=1", "repo/private/list.txt": "names", "repo/.local/token.txt": "mine", "repo/.git/config": "x", "secret.txt": "outside",
 	} {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -31,7 +31,7 @@ func filesRig(t *testing.T) (*Manager, string) {
 			t.Fatal(err)
 		}
 	}
-	for link, to := range map[string]string{"out.html": filepath.Join(base, "secret.txt"), "env.html": ".env", "list.html": "private/list.txt"} {
+	for link, to := range map[string]string{"out.html": filepath.Join(base, "secret.txt"), "env.html": ".env", "list.html": "private/list.txt", "token.html": ".local/token.txt", "local": ".local", "home": "."} {
 		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +73,7 @@ func TestFileAddress(t *testing.T) {
 		"a b.html":                       host + "/a%20b.html",
 		dir + "/index.html":              host + "/index.html",
 		"file://" + dir + "/site":        host + "/site/",
+		"home/index.html":                host + "/home/index.html",
 		"https://example.com/index.html": "https://example.com/index.html",
 		"file:///etc/passwd":             "file:///etc/passwd", // for the check of addresses to refuse
 		"javascript:alert(1)":            "javascript:alert(1)",
@@ -83,7 +84,7 @@ func TestFileAddress(t *testing.T) {
 	}
 	for given, want := range map[string]string{
 		"example.com": "no file example.com", "../secret.txt": "dot stay private", "/etc/passwd": "outside of the workspace",
-		".env": "dot stay private", "private/list.txt": "private/**", "out.html": "", "list.html": "private/**",
+		".env": "dot stay private", "private/list.txt": "private/**", "out.html": "", "list.html": "private/**", "token.html": "dot stay private", "local/token.txt": "dot stay private",
 	} {
 		if got, err := m.fileAddress(given); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s = %s, %v, want an error with %q", given, got, err, want)

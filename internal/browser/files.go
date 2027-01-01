@@ -11,7 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -75,10 +77,8 @@ func (m *Manager) fileAddress(given string) (string, error) {
 // the rules let kode read, and whose name says that it is no secret or bookkeeping.
 func (m *Manager) openFile(name string) (*os.File, fs.FileInfo, error) {
 	name = filepath.Clean(name)
-	for part := range strings.SplitSeq(filepath.ToSlash(name), "/") {
-		if strings.HasPrefix(part, ".") && part != "." {
-			return nil, nil, fmt.Errorf("the browser is not given %s: names that begin with a dot stay private", name)
-		}
+	if hasDotName(name) {
+		return nil, nil, staysPrivate(name)
 	}
 	dir := m.opts.Workspace.WorktreeRoot
 	if dir == "" || m.opts.Authorizer == nil {
@@ -94,20 +94,61 @@ func (m *Manager) openFile(name string) (*os.File, fs.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	target, err := behindLinks(dir, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hasDotName(target) {
+		return nil, nil, staysPrivate(name)
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
-	info, err := root.Stat(name)
+	f, err := root.OpenFile(target, os.O_RDONLY|syscall.O_NONBLOCK, 0) // opening a pipe would wait for its writer
 	if err != nil {
 		return nil, nil, err
 	}
-	if !info.Mode().IsRegular() && !info.IsDir() { // opening a pipe would wait for its writer
-		return nil, nil, fs.ErrNotExist
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+		err = fs.ErrNotExist
 	}
-	f, err := root.Open(name)
-	return f, info, err
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+// behindLinks is the file of dir that name leads to, named without a link in it.
+func behindLinks(dir, name string) (string, error) {
+	real, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	top, err := os.Stat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(real); err == nil && os.SameFile(info, top) {
+		return ".", nil
+	}
+	target, ok := pathguard.BelowByIdentity(top, real)
+	if !ok {
+		return "", fmt.Errorf("%s leads out of the workspace", name)
+	}
+	return target, nil
+}
+
+func hasDotName(name string) bool {
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(name), "/"), func(part string) bool {
+		return strings.HasPrefix(part, ".") && part != "."
+	})
+}
+
+func staysPrivate(name string) error {
+	return fmt.Errorf("the browser is not given %s: names that begin with a dot stay private", name)
 }
 
 // serveFile answers a request for a file of the workspace, and gives nil for any other.
