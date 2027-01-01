@@ -33,7 +33,7 @@ var savedLog = regexp.MustCompile(`full log saved to \S+`)
 // mayWait reports whether a call that keeps giving the same result can still be
 // getting somewhere: a check on something that runs elsewhere.
 func mayWait(c llm.ToolCall) bool {
-	return c.Name == "bash" || c.Name == "bash_output" || c.Name == "web_fetch" || strings.HasPrefix(c.Name, "mcp__")
+	return c.Name == "bash" || c.Name == "bash_output" || c.Name == "web_fetch" || strings.HasPrefix(c.Name, "mcp__") || strings.HasPrefix(c.Name, "terminal_")
 }
 
 // actsOnScreen reports whether a call changes what its result does not show.
