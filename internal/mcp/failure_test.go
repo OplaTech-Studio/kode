@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +71,41 @@ func TestWhyAServerDidNotComeUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			if notices := strings.Join(mgr.Notices(), "\n"); !strings.Contains(notices, `"srv" is not connected: `) || !strings.HasSuffix(notices, tc.want) {
+				t.Errorf("notices = %q, want %q", notices, tc.want)
+			}
+		})
+	}
+}
+
+// Who forgot to set a variable, or wrote a whole command line as the command, reads that.
+func TestMistakesInTheEntryOfAServer(t *testing.T) {
+	t.Setenv("MCPTEST_SET", "x")
+	for name, tc := range map[string]struct {
+		server config.MCPServerConfig
+		want   string
+	}{
+		"env_keys without a value": {config.MCPServerConfig{Command: "/usr/bin/fake", EnvKeys: []string{"MCPTEST_SET", "MCPTEST_UNSET"}},
+			`"srv" starts without MCPTEST_UNSET, which ~/.kode/config.yaml names for it and which has no value`},
+		"api_key_env without a value": {config.MCPServerConfig{URL: "http://127.0.0.1:1/mcp", APIKeyEnv: "MCPTEST_UNSET"},
+			`"srv" starts without MCPTEST_UNSET, which`},
+		"a command line":             {config.MCPServerConfig{Command: "no-such-npx -y server"}, "command is the program alone, and what follows it goes into args"},
+		"a command line with a path": {config.MCPServerConfig{Command: "python3 tools/server.py"}, "command is the program alone, and what follows it goes into args"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newRedTeamEnv(t, "default")
+			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": tc.server}
+			mgr, err := mcp.NewManager(mcp.ManagerOptions{Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.auth, LookPath: exec.LookPath,
+				StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+					return &said{strings.NewReader(""), make(chan struct{}), false}, nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			if err := mgr.DiscoverStartup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if notices := strings.Join(mgr.Notices(), "\n"); !strings.Contains(notices, tc.want) || strings.Contains(notices, "MCPTEST_SET") {
 				t.Errorf("notices = %q, want %q", notices, tc.want)
 			}
 		})

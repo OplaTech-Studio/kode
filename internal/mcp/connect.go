@@ -85,6 +85,10 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		m.emitNoticeOnce(fmt.Sprintf("MCP server %q refers to variables that are not set: %s; their ${...} is passed on as it is", srv.name, strings.Join(unset, ", ")))
 	}
 
+	if missing := srv.cfg.KeysNotSet(); len(missing) > 0 {
+		m.emitNoticeOnce(fmt.Sprintf("MCP server %q starts without %s, which %s names for it and which has no value", srv.name, strings.Join(missing, ", "), srv.source.file()))
+	}
+
 	opCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
 	defer cancel()
 	client, err := m.openClient(opCtx, srv)
@@ -268,6 +272,10 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 	// Messages have the command as it is written, without the value of a variable.
 	rawCmd, written := strings.TrimSpace(srv.cfg.Filled().Command), srv.cfg.Command
+	hint := ""
+	if strings.ContainsAny(written, " \t") {
+		hint = "; command is the program alone, and what follows it goes into args"
+	}
 	if rawCmd == "" {
 		return "", errors.New("empty stdio command")
 	}
@@ -275,7 +283,7 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 		resolved, err := m.lookPath(rawCmd)
 		if err != nil {
 			if errors.Is(err, exec.ErrNotFound) {
-				return "", fmt.Errorf("there is no program %s in your PATH · install it, or check its command in %s", written, srv.source.file())
+				return "", fmt.Errorf("there is no program %s in your PATH · install it, or check its command in %s%s", written, srv.source.file(), hint)
 			}
 			return "", fmt.Errorf("the program %s cannot be found: %w", written, err)
 		}
@@ -294,7 +302,7 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 		return filepath.Clean(rawCmd), nil
 	}
 	if !srv.source.IsProject() {
-		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH", written)
+		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH%s", written, hint)
 	}
 	// Worktree-relative command for a trusted, sandboxed project server: verify confinement.
 	if pathguard.CheckAll(m.guards, rawCmd) != nil {

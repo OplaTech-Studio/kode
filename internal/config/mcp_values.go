@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -133,6 +134,19 @@ func (s MCPServerConfig) Filled() MCPServerConfig {
 // Unset returns the variables that s refers to without a default and that are
 // not set. Their references stay as they are written.
 func (s MCPServerConfig) Unset() []string { return s.unset }
+
+// KeysNotSet returns the variables of env_keys and api_key_env that have no value.
+func (s MCPServerConfig) KeysNotSet() (names []string) {
+	for _, name := range s.EnvKeys {
+		if _, set := os.LookupEnv(name); !set && s.Env[name].IsEmpty() {
+			names = append(names, name)
+		}
+	}
+	if s.APIKeyEnv != "" && s.APIKey.IsEmpty() {
+		names = append(names, s.APIKeyEnv)
+	}
+	return names
+}
 
 // Secrets returns the credentials in s, which nothing may show.
 func (s MCPServerConfig) Secrets() []Secret {
