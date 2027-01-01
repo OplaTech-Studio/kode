@@ -25,6 +25,12 @@ func StaysHere(listen string) bool {
 	return host == "localhost" || ip.Unmap().IsLoopback()
 }
 
+// OpensHere reports whether only a browser on this computer can open address.
+func OpensHere(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && StaysHere(net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "80")))
+}
+
 // CheckListen refuses an address that the internet can reach. Whoever signs in there acts as
 // the user on this machine, and without HTTPS anybody on the way can take the sign-in.
 func CheckListen(listen string) error {

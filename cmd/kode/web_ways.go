@@ -107,7 +107,7 @@ const noHTTPS = "No HTTPS here: no notifications, and others on that network can
 var wayChoices = []slash.SettingChoice{
 	{Value: wayTailscale, Name: "Another device, over Tailscale", Does: "with HTTPS, for your own devices alone"},
 	{Value: wayHere, Name: "This computer only", Does: "http://localhost:7717"},
-	{Value: wayNetwork, Name: "My home network, or WireGuard", Does: "no HTTPS: others there can read along"},
+	{Value: wayNetwork, Name: "My home network, or WireGuard", Does: "no HTTPS: no notifications, and others there can read along"},
 	{Value: wayAddress, Name: "The internet, at my own address", Does: "needs HTTPS in front"},
 }
 

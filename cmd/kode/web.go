@@ -475,8 +475,10 @@ func (w *webTerminal) showCode() (<-chan time.Time, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := []string{"", "  Scan this with the phone. It works once, for 5 minutes."}
-	if rows, err := web.QR(w.address + "/#" + strings.ReplaceAll(code, "-", "")); err == nil {
+	lines, link := []string{"", "  Scan this with the phone. It works once, for 5 minutes."}, w.address+"/#"+strings.ReplaceAll(code, "-", "")
+	if web.OpensHere(w.address) { // no phone gets there
+		lines = []string{"", "  Open this on this computer. It works once, for 5 minutes.", "  " + w.styles.Accent(link)}
+	} else if rows, err := web.QR(link); err == nil {
 		lines = append(lines, w.styles.QR(rows, "  ")...)
 	}
 	lines = append(lines, "  or open the address and type  "+w.styles.Accent(code), "")

@@ -112,7 +112,7 @@ func TestTheKeysOfKodeWeb(t *testing.T) {
 	t.Parallel()
 	door := web.NewDoor(t.TempDir())
 	var out lockedTestBuf
-	w := &webTerminal{door: door, out: &out, styles: ui.NewStyles(true), address: "http://localhost:7717"}
+	w := &webTerminal{door: door, out: &out, styles: ui.NewStyles(true), address: "http://10.0.0.7:7717"}
 	keys, done := make(chan byte), make(chan error, 1)
 	go func() { done <- w.keys(t.Context(), keys) }()
 	codes := regexp.MustCompile(`type  ([A-Z2-9]{4}-[A-Z2-9]{4})\n`)
@@ -221,5 +221,21 @@ echo 'Available within your tailnet:'; echo up > "$0.up"; trap 'rm "$0.up"; exit
 	stop()
 	if _, err := os.Stat(program + ".up"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("after the end: %v", err)
+	}
+}
+
+// No phone reaches a page that only this computer opens, so there is nothing to scan.
+func TestNoQRCodeForThisComputerAlone(t *testing.T) {
+	t.Parallel()
+	for address, scans := range map[string]bool{"http://localhost:7717": false, "http://127.0.0.1:8000": false, "http://10.0.0.7:7717": true, "https://macbook.tail1234.ts.net": true} {
+		var out lockedTestBuf
+		w := &webTerminal{door: web.NewDoor(t.TempDir()), out: &out, styles: ui.NewStyles(true), address: address}
+		if _, err := w.showCode(); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if strings.Contains(got, "Scan this with the phone") != scans || (strings.Count(got, "\n") > 15) != scans || strings.Contains(got, address+"/#") == scans {
+			t.Errorf("%s:\n%s", address, got)
+		}
 	}
 }
