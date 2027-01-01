@@ -442,6 +442,58 @@ func TestPromptsThatCannotBeListed(t *testing.T) {
 	}
 }
 
+// Resources that a server has only since the user trusted it are new, also while nobody
+// knows its prompts, which are pinned together with them.
+func TestResourcesThatComeWithTrouble(t *testing.T) {
+	t.Parallel()
+	const old = `{"prompts":{}}`
+	for name, tc := range map[string]struct {
+		before  string // what the server had when the user trusted it
+		older   bool   // the pin is one of a kode that did not note the resources apart
+		blocked bool
+	}{
+		"new ones":                    {old, false, true},
+		"new ones, with an older pin": {old, true, true},
+		"those that it had":           {`{"prompts":{},"resources":{}}`, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, s := newRedTeamEnv(t, "default"), newOfferServer(tc.before, map[string]string{"prompts/list": `{"prompts":[{"name":"p"}]}`})
+			startOffer(t, env, s, nil)
+			if tc.older {
+				path := config.GlobalMCPTrustPath(env.ws)
+				tf, err := config.LoadMCPTrust(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := tf.Servers["srv"]
+				rec.ToolsSHA256 = strings.Join(strings.Split(rec.ToolsSHA256, "+")[:2], "+")
+				tf.Servers["srv"] = rec
+				if err := config.SaveMCPTrust(path, tf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.set("prompts/list", "!try later")
+			s.set("initialize", `{"protocolVersion":"2025-03-26","capabilities":{"prompts":{},"resources":{}}}`)
+			yes := &fakeMCPApprover{canAnswer: true, approveServerFn: func(ui.MCPServerPrompt) (bool, error) { return true, nil }}
+			mgr := startOffer(t, env, s, nil)
+			if blocked := mgr.Status()[0].Trust == mcp.TrustToolsModified; blocked != tc.blocked {
+				t.Fatalf("status = %+v", mgr.Status()[0])
+			}
+			if !tc.blocked {
+				return
+			}
+			mgr = startOffer(t, env, s, yes)
+			if _, err := mgr.TrustServer(t.Context(), "srv"); err != nil {
+				t.Fatal(err)
+			}
+			if st := startOffer(t, env, s, nil).Status()[0]; st.Trust != mcp.TrustTrusted {
+				t.Errorf("after the yes of the user: %+v", st)
+			}
+		})
+	}
+}
+
 // The prompt of a server that is down connects it again, as a call would.
 func TestPromptOfAServerThatIsDown(t *testing.T) {
 	t.Parallel()
