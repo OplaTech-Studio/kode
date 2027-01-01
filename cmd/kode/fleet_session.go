@@ -1066,9 +1066,8 @@ func (b *bgSession) teamsChanged(summary string) {
 	}
 }
 
-// stopBeside ends what goes on beside the conversation, as the session has worked
-// for as long as it may.
-func (b *bgSession) stopBeside(ctx context.Context, work []string) {
+// stopWork ends work beside the conversation, as atWork lists it. A team waits for the user then.
+func (b *bgSession) stopWork(ctx context.Context, work []string) {
 	teams := b.repl.app.teamsAtWork(false)
 	if err := b.repl.app.stopTeams(ctx); err != nil {
 		b.log("stop the team", err)
@@ -1082,6 +1081,25 @@ func (b *bgSession) stopBeside(ctx context.Context, work []string) {
 			b.log("stop "+id, err)
 		}
 	}
+}
+
+// stopAgents ends the agents beside the conversation, which ask the model and cost money, and
+// returns which. A command, such as a server, stays.
+func (b *bgSession) stopAgents(ctx context.Context) string {
+	if b == nil {
+		return ""
+	}
+	agents, _ := b.repl.app.atWork()
+	if len(agents) > 0 {
+		b.stopWork(ctx, agents)
+	}
+	return strings.Join(agents, ", ")
+}
+
+// stopBeside ends what goes on beside the conversation, as the session has worked
+// for as long as it may.
+func (b *bgSession) stopBeside(ctx context.Context, work []string) {
+	b.stopWork(ctx, work)
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()

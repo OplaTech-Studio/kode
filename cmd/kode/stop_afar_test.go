@@ -1,0 +1,70 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+)
+
+// A goal that waits for its next turn is at work, so the page offers to stop it. The stop reached nothing
+// then, and ended the next message of the user instead. Once the goal was stopped, what its model waited
+// for began a turn all the same.
+func TestAStopEndsAGoalThatWaits(t *testing.T) {
+	t.Parallel()
+	for state, enter := range map[string]func(r *fleetRig) (line, says string){
+		"for its provider": func(r *fleetRig) (string, string) {
+			r.refuses("name every flag", func(w http.ResponseWriter) { _, _ = io.WriteString(w, "<p>this is no model</p>") })
+			return "/goal x9 name every flag", "goes on at"
+		},
+		"for a check that fails again": func(*fleetRig) (string, string) { return `/goal check="false" x9 name every flag`, "goes on at" },
+		"for what its model waits for": func(*fleetRig) (string, string) { return "/goal x9 WAKE me", "looks again at" },
+	} {
+		for action, stop := range map[string]func(r *fleetRig, id string){
+			"the command": func(r *fleetRig, id string) { r.send(id, "/goal stop") },
+			"the button": func(r *fleetRig, id string) {
+				if err := r.webOf().Stop(r.t.Context(), id); err != nil {
+					r.t.Error(err)
+				}
+			},
+		} {
+			t.Run(state+", "+action, func(t *testing.T) {
+				t.Parallel()
+				r := newFleetRig(t, "")
+				line, says := enter(r)
+				id := r.start(line)
+				r.wait(id, "waiting", func(row fleet.Session) bool { return !row.InTurn && strings.Contains(row.Summary, says) })
+				stop(r, id)
+				row := r.wait(id, "at rest", func(row fleet.Session) bool { return row.State != fleet.Working })
+				if how := r.goalOf(row).How; how != goalStopped || r.keeper().kept(keptWake, row.SessionID, new(savedWake)) {
+					t.Errorf("the goal is %q, or what its model waits for begins a turn", how)
+				}
+				r.send(id, "and now")
+				r.wait(id, "done with the next message", func(row fleet.Session) bool {
+					return r.model.heard("and now") && row.State == fleet.Completed
+				})
+			})
+		}
+	}
+}
+
+// The agents beside the conversation ask the model as well, and their work costs as much.
+func TestAStopFromAfarEndsTheTeam(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	_, members := r.heldTeam()
+	t.Cleanup(func() { close(members) })
+	id := r.start("/swarm look at this")
+	r.wait(id, "at work for its team", func(row fleet.Session) bool { return !row.InTurn && strings.Contains(row.Summary, "swarm 0/2 · ") })
+	if err := r.webOf().Stop(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(id, "at rest", func(row fleet.Session) bool { return row.State != fleet.Working })
+	a := r.keeper()
+	r.wait(id, "a team that stays paused", func(row fleet.Session) bool {
+		var teams movingTeams
+		return a.kept(keptTeams, row.SessionID, &teams) && !teams.Swarm
+	})
+}

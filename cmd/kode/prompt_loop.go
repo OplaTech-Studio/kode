@@ -228,6 +228,9 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 	return every, runs, prompt, nil
 }
 
+// errStopsWaiting is a stop from elsewhere, such as the button of the page, while nothing runs here.
+var errStopsWaiting = errors.New("stopped from elsewhere")
+
 // readLine reads the next line for the REPL: what the user sends, the line of a
 // source, or the prompt of the loop when its time has come. What is in the input
 // box then stays in it.
@@ -236,9 +239,12 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 	l.drop()
 	for {
 		l.dueAt.Store(0)
-		wait, stop := ctx, func() { /* the plain wait has no timer to stop */ }
+		var wait context.Context
+		var stop func()
 		switch {
 		case l.prompt == "":
+			l.pressed.Store(false)
+			wait, stop = withInterruptCancel(ctx, l.signals)
 		case l.sessionID != l.active.currentID():
 			l.app.leaveLoop(l.sessionID)
 			l.say(l.end("stopped, as its conversation is closed"))
@@ -263,8 +269,8 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 		switch {
 		case l.prompt != "" && (errors.Is(err, ui.ErrInputInterrupted) || cut && l.interrupted()):
 			l.say(l.end("stopped"))
-		case errors.Is(err, ui.ErrInputInterrupted) && l.app.later.describe() != "":
-			l.say("kode waits for you again, and no longer looks by itself: " + l.app.later.drop())
+		case cut && l.interrupted():
+			return sentLine{}, errStopsWaiting
 		case !cut:
 			return l.send(sentLine{text: text, images: l.editor.TakeImages(), bash: l.editor.TakeBash()}), err
 		case l.woken:
@@ -431,13 +437,14 @@ func unsent(err error) bool {
 
 // lineDone stops the loop when the user pressed Ctrl+C during the line before
 // and that line did not end as interrupted: its work was just done, or it took
-// the key as leaving a dialog. It reports whether they did.
-func (l *promptLoop) lineDone() bool {
-	pressed := l.interrupted()
-	if pressed {
+// the key as leaving a dialog. It reports whether they did, and whether nothing
+// took it: it came once the line was over, or before this process read any.
+func (l *promptLoop) lineDone() (pressed, late bool) {
+	late = drainSignals(l.signals)
+	if pressed = l.pressed.Swap(false) || late; pressed {
 		l.stop()
 	}
-	return pressed
+	return pressed, late
 }
 
 // interrupted reports whether the user pressed Ctrl+C since it was last asked.

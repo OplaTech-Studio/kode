@@ -131,7 +131,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "stop":
 		if g.goal != "" {
-			return slash.Result{Output: g.end(goalStopped)}, nil
+			return slash.Result{Output: g.stop()}, nil
 		}
 		g.sessionID = g.active.currentID() // one from before, of the conversation that is open
 		g.app.goalDropped.Store(true)
@@ -258,8 +258,14 @@ func (g *goalLoop) stopped() bool {
 	if !g.app.goalEnds.Load() {
 		return false
 	}
-	g.over(goalStopped)
+	g.saysOf(g.stop(), "")
 	return true
+}
+
+// stop is the end that the user has asked for. What the model waits for would begin the next turn.
+func (g *goalLoop) stop() string {
+	g.app.later.drop()
+	return g.end(goalStopped)
 }
 
 // turnFailed ends the goal after a turn that the user or a limit has ended. After any
@@ -277,7 +283,7 @@ func (g *goalLoop) turnFailed(err error) {
 	case unsent(err) && (g.next != "" || g.beside):
 		return // a message of the user's, in front of the next turn of the goal
 	case endsTheRest(err) || unsent(err):
-		g.over(goalStopped)
+		g.saysOf(g.stop(), "")
 		return
 	}
 	wait := llm.NextTry(g.retries, g.failed, err)

@@ -90,7 +90,10 @@ var typedByNobody = "\n\n" + ui.ContextBlock("from_kode", nobodyTyped)
 
 // betweenLines is what is due once a line was dealt with and before the next one.
 func (r *repl) betweenLines(ctx context.Context) {
-	if r.loopCmd.lineDone() {
+	switch pressed, late := r.loopCmd.lineDone(); {
+	case late:
+		r.stopsWaiting()
+	case pressed:
 		r.goal.turnFailed(context.Canceled)
 	}
 	if r.goal.goal != "" {
@@ -249,14 +252,28 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		if r.editor.Repeats(exitHint) {
 			return line, false, io.EOF
 		}
-		r.goal.turnFailed(context.Canceled) // one that waits for its next turn
-		if r.goOn.drop() {
-			r.goal.says(goOnDropped)
-		}
+		r.stopsWaiting()
 		r.editor.SetNotice(exitHint)
+		return line, false, nil
+	case errors.Is(err, errStopsWaiting):
+		r.stopsWaiting()
+		if agents := r.opts.Background.stopAgents(ctx); agents != "" {
+			r.goal.says("stopped: " + agents)
+		}
 		return line, false, nil
 	}
 	return line, false, err
+}
+
+// stopsWaiting has nothing go on by itself that waits for its time.
+func (r *repl) stopsWaiting() {
+	r.goal.turnFailed(context.Canceled)
+	if r.goOn.drop() {
+		r.goal.says(goOnDropped)
+	}
+	if why := r.app.later.drop(); why != "" {
+		r.goal.says("kode waits for you again, and no longer looks by itself: " + why)
+	}
 }
 
 // rewindByKey is what esc esc in an empty input box does.
