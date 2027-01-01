@@ -3,6 +3,7 @@ import { $, agree, ago, el, icon, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
+import { teamRow } from './team.js'
 
 const parts = [
   ['Needs you', r => r.state === 'asks'],
@@ -37,6 +38,7 @@ function row(r, open) {
 }
 
 const heads = new Map(parts.map(([name]) => [name, el('h2', { class: 'part', text: name })]))
+const teams = new Map(), teamsHead = el('h2', { class: 'part', text: 'Active agent teams' })
 const none = el('p', { class: 'none', text: 'No sessions yet. Start one here, or with kode on the computer.' })
 
 // A row that moves away under a finger would lose the tap, or give it to another: while one is
@@ -49,11 +51,21 @@ const release = after => {
 $('#rows').addEventListener('pointerdown', () => release(2000))
 for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { if (held) release(0) })
 
-// drawList shows rows in their groups. The group that needs the user comes first.
-export function drawList(rows, open) {
-  late = held ? () => drawList(rows, open) : null
+// drawList shows the teams at work, and then rows in their groups. The group that needs the user
+// comes first.
+export function drawList(rows, open, team) {
+  late = held ? () => drawList(rows, open, team) : null
   if (held) return
   const nav = $('#rows'), left = new Set(rows), out = []
+  for (const r of rows.filter(r => r.team)) {
+    const e = teamRow(r, teams.get(r.id))
+    teams.set(r.id, e)
+    if (r.id === team) e.a.setAttribute('aria-current', 'true')
+    else e.a.removeAttribute('aria-current')
+    if (!out.length) out.push(teamsHead)
+    out.push(e.a)
+  }
+  for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)
   for (const [name, is] of parts) {
     const mine = rows.filter(r => left.has(r) && is(r))
     if (!mine.length) continue

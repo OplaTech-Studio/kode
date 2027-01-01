@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -58,7 +59,12 @@ type Host struct {
 	by    string  // that terminal and pid, the process that shows it
 	pid   int
 	calls sync.Mutex // held while an event runs
+
+	watches atomic.Int32 // see Watched
 }
+
+// Watched reports whether somebody hears of the feed now.
+func (h *Host) Watched() bool { return h.watches.Load() > 0 }
 
 // Listen opens the socket of a session, in dir when a socket can have so long a
 // path. A path does not say who may connect: a command in a sandbox runs as the

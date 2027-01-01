@@ -66,8 +66,9 @@ type BoardTask struct {
 	Group            BoardGroup
 	Note             string // what it waits for, or is blocked by
 	Detail           string
-	Cells            []string // how far it is in each of the stages
-	Under            bool     // part of the milestone above it
+	Cells            []string  // how far it is in each of the stages
+	Under            bool      // part of the milestone above it
+	At               time.Time // of its last change, when that is known
 }
 
 // BoardMember is an agent of the team.

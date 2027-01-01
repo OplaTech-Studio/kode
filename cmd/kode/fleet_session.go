@@ -89,6 +89,7 @@ type bgSession struct {
 	taking   bool      // a message is out of the inbox, and its turn has not ended
 
 	talk      *liveTalk // what others see that watch, nil before the session is open
+	team      teamShown
 	firstLeft time.Time // see leaveKey; one call at a time
 	turnBegan time.Time
 }
@@ -147,6 +148,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 		return err
 	}
 	defer b.host.Close()
+	defer b.leaveTeam()
 	b.showQuestion(struct{}{})
 	self, _ := procgroup.Inspect(os.Getpid()) // without it nobody sends this process a signal
 	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
@@ -773,6 +775,7 @@ func (b *bgSession) follow(ctx context.Context) {
 		over := b.limits.Time > 0 && b.worked >= b.limits.Time
 		inTurn, cut, slot := b.now.InTurn, b.cutTurn, b.slot
 		b.mu.Unlock()
+		b.showTeam(ctx)
 		tasks, commands := b.repl.app.atWork()
 		beside := len(tasks)+len(commands) > 0
 		switch {

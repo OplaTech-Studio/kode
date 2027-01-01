@@ -352,9 +352,9 @@ func TestACommandDuringATurnIsAnsweredAtOnce(t *testing.T) {
 	}
 	r.typeKeys(t, "/clear\r")
 	r.waitScreen(t, "the command that waits", shows("queued: /clear · "+waitingNote))
-	r.ed.SetSoon(func(line string) bool { return line == "/bg" })
-	r.typeKeys(t, "/bg\r")
-	r.waitScreen(t, "the command that the turn ends for", shows("queued: /bg · "+soonNote))
+	r.ed.SetSoon(func(line string) bool { return line == "/clear" })
+	r.typeKeys(t, "x")
+	r.waitScreen(t, "a command that the turn ends for", shows("queued: /clear · "+soonNote))
 }
 
 // What comes while a reply is printed stands after it.

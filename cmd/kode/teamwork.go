@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -48,6 +49,7 @@ type teamworkUI struct {
 	history func() []llm.Message
 	run     *teamworkRun // nil while none works in this process
 	blocked string       // why the last run of this process waits for the user
+	began   atomic.Bool  // one has begun or gone on in this process
 }
 
 // teamworkRun is a run at work.
@@ -80,7 +82,7 @@ func (a *app) teamwork() *teamworkUI { return a.teamworkRef.Load() }
 
 // treeFile holds what is known of the worktrees of a run.
 func (t *teamworkUI) treeFile(id string) string {
-	return filepath.Join(t.app.Workspace.ProjectStateDir, "teams", id, "worktrees.json")
+	return filepath.Join(t.app.Workspace.ProjectStateDir, teamsDir, id, "worktrees.json")
 }
 
 // open gives the engine the agents and the worktrees of a run.
@@ -270,6 +272,7 @@ func (t *teamworkUI) drive(id string, mode agent.Mode) error {
 		return fmt.Errorf("%s is at work already", t.run.id)
 	}
 	t.run, t.blocked = run, ""
+	t.began.Store(true)
 	go t.draw(run)
 	go func() {
 		defer crash.Recover()

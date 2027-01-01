@@ -99,6 +99,7 @@ func TestASessionIsWatched(t *testing.T) {
 	r := newRig(t)
 	r.host.Feed.Sync([]Entry{{Kind: EntryMe, Text: "hello"}, {Kind: EntryText, Text: "h"}})
 	r.host.Feed.SetStatus(map[string]string{"state": "working"})
+	r.host.Feed.SetBoard(map[string]string{"title": "team"})
 	type screen struct {
 		feed  *Feed
 		ready chan struct{}
@@ -110,7 +111,7 @@ func TestASessionIsWatched(t *testing.T) {
 		s.feed.Sync([]Entry{{Kind: EntryMe, Text: "hello"}}) // from before a break
 		go func() { s.ended <- Watch(t.Context(), r.session(), s.feed, func() { close(s.ready) }) }()
 		<-s.ready
-		if changes, _ := s.feed.Since(1); len(changes) != 2 || changes[0].Entry == nil || changes[0].Entry.Text != "h" || string(changes[1].Status) != `{"state":"working"}` {
+		if changes, _ := s.feed.Since(1); len(changes) != 3 || changes[0].Entry == nil || changes[0].Entry.Text != "h" || string(changes[1].Status) != `{"state":"working"}` || string(changes[2].Board) != `{"title":"team"}` || !r.host.Watched() {
 			raw, _ := json.Marshal(changes)
 			t.Errorf("at first it hears %s", raw)
 		}

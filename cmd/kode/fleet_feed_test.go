@@ -186,7 +186,7 @@ func (s *screen) wait(what string, ok func(all []fleet.Entry, now sessionStatus)
 				if err := json.Unmarshal(c.Asks, &s.asks); err != nil {
 					s.t.Fatal(err)
 				}
-			default:
+			case c.Status != nil:
 				s.status = sessionStatus{}
 				if err := json.Unmarshal(c.Status, &s.status); err != nil {
 					s.t.Fatal(err)

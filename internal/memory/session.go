@@ -402,13 +402,14 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 	return scanSummaries(rows)
 }
 
-// ListRecent returns the newest sessions of the project, whatever directory they are of.
-func (s *SessionStore) ListRecent(ctx context.Context, limit int) ([]SessionSummary, error) {
+// ListRecent returns the newest sessions of the project, whatever directory they are of, but for
+// those of the directories in besides.
+func (s *SessionStore) ListRecent(ctx context.Context, limit int, besides string) ([]SessionSummary, error) {
 	db, err := s.dbProv.DB(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM sessions ORDER BY updated_at DESC, id DESC LIMIT ?;`, limit)
+	rows, err := db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM sessions WHERE substr(cwd, 1, length(?1)) <> ?1 ORDER BY updated_at DESC, id DESC LIMIT ?2;`, besides+string(filepath.Separator), limit)
 	if err != nil {
 		return nil, fmt.Errorf("query recent sessions: %w", err)
 	}

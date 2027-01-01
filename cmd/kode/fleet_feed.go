@@ -124,6 +124,9 @@ type sessionStatus struct {
 	Mode    string      `json:"mode"`
 	InTurn  bool        `json:"inTurn"`
 	Since   int64       `json:"since,omitempty"` // when the turn began, in milliseconds
+	Team    string      `json:"team,omitempty"`  // how its team stands, in a line
+	// Agents are those who work beside a conversation without a team, and the latest who did.
+	Agents []ui.PageAgent `json:"agents,omitempty"`
 }
 
 // liveTalk keeps the feed of a session: the conversation as it is saved, and behind it what the
@@ -327,6 +330,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	if !b.turnBegan.IsZero() {
 		st.Since = b.turnBegan.UnixMilli()
 	}
+	st.Team, st.Agents = b.team.line, b.team.agents
 	b.mu.Unlock()
 	b.host.Feed.SetStatus(st)
 }

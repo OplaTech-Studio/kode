@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,11 +154,12 @@ func (t *talk) parsePlace(id string) uint64 {
 	return n
 }
 
-// next returns the events for what is new, each with its id.
-func (v *showing) next() (out []event) {
+// next returns the events for what is new, each with its id, and up to where that is.
+func (v *showing) next() (out []event, pos uint64) {
 	changes, now := v.t.feed.Since(v.pos)
-	if len(changes) == 0 {
-		return nil
+	changes = slices.DeleteFunc(changes, func(c fleet.Change) bool { return c.Board != nil })
+	if v.pos = now; len(changes) == 0 {
+		return nil, now
 	}
 	one := talkEvent{Session: v.t.id}
 	add := func(last bool) {
@@ -195,8 +198,7 @@ func (v *showing) next() (out []event) {
 		}
 	}
 	add(true)
-	v.pos = now
-	return out
+	return out, now
 }
 
 func (v *showing) entry(at int, e fleet.Entry, last bool) setEntry {
@@ -215,3 +217,41 @@ func (v *showing) entry(at int, e fleet.Entry, last bool) setEntry {
 	v.sentAt, v.sent = at, blocks
 	return out
 }
+
+// boardShown is what one page has of the board of a team.
+type boardShown struct {
+	t   *talk
+	has map[string]json.RawMessage
+}
+
+// next returns the parts of the board that are others now, by their names in a ui.PageBoard. What is
+// not there any more is null.
+func (v *boardShown) next() (out []event, pos uint64) {
+	raw, pos := v.t.feed.Board()
+	var now map[string]json.RawMessage
+	if json.Unmarshal(raw, &now) != nil || maps.EqualFunc(now, v.has, sameJSON) {
+		return nil, pos // nothing is known yet, or all of it
+	}
+	parts := map[string]json.RawMessage{}
+	for name := range v.has {
+		if now[name] == nil {
+			parts[name] = json.RawMessage("null")
+		}
+	}
+	for name, part := range now {
+		if !sameJSON(part, v.has[name]) {
+			parts[name] = part
+		}
+	}
+	body, err := json.Marshal(struct {
+		Session string                     `json:"session"`
+		Board   map[string]json.RawMessage `json:"board"`
+	}{v.t.id, parts})
+	if err != nil {
+		return nil, pos
+	}
+	v.has = now
+	return []event{{kind: "board", body: body}}, pos
+}
+
+func sameJSON(a, b json.RawMessage) bool { return string(a) == string(b) }

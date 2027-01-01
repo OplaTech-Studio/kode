@@ -284,15 +284,15 @@ func TestOnlyTheEndOfATextIsSentAgain(t *testing.T) {
 	v := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
 	text := "one\n\n" + strings.Repeat("long ", 1000) + "\n\nlast"
 	feed.Sync([]fleet.Entry{{Kind: fleet.EntryText, Text: text}})
-	if first := v.next(); len(first) != 1 || len(first[0].body) < 5000 || first[0].id == "" {
+	if first, _ := v.next(); len(first) != 1 || len(first[0].body) < 5000 || first[0].id == "" {
 		t.Fatalf("at first: %d events", len(first))
 	}
 	feed.Sync([]fleet.Entry{{Kind: fleet.EntryText, Text: text + " words"}})
-	then := v.next()
+	then, _ := v.next()
 	if len(then) != 1 || len(then[0].body) > 200 || !strings.Contains(string(then[0].body), `"from":2`) || !strings.Contains(string(then[0].body), "last words") {
 		t.Errorf("then: %d events, %.300s", len(then), then[0].body)
 	}
-	if again := v.next(); again != nil {
+	if again, _ := v.next(); again != nil {
 		t.Errorf("nothing new is %d events", len(again))
 	}
 }
@@ -458,7 +458,7 @@ func TestALongConversation(t *testing.T) {
 	feed.Sync(all)
 	v := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
 	began := time.Now()
-	events := v.next()
+	events, _ := v.next()
 	if took := time.Since(began); took > 3*time.Second {
 		t.Errorf("it takes %v", took)
 	}
@@ -471,5 +471,42 @@ func TestALongConversation(t *testing.T) {
 	}
 	if !p.has(all) {
 		t.Errorf("the page has %d entries", len(p.entries))
+	}
+}
+
+// Who has the board of a team open gets it alone, and then only the parts of it that change. The
+// conversation goes without.
+func TestTheBoardGoesToWhoShowsIt(t *testing.T) {
+	t.Parallel()
+	feed := fleet.NewFeed()
+	one := &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}
+	conversation, board := &showing{t: one}, &boardShown{t: one}
+	hears := func(next func() ([]event, uint64)) (all string) {
+		events, _ := next()
+		for _, e := range events {
+			all += e.kind + e.id + string(e.body)
+		}
+		return all
+	}
+	if got := hears(board.next); got != "" {
+		t.Errorf("before anything is known: %s", got)
+	}
+	for _, tc := range []struct {
+		board map[string]any
+		want  string
+	}{
+		{map[string]any{"goal": "fix it", "done": 1, "notice": "waits"}, `board{"session":"a","board":{"done":1,"goal":"fix it","notice":"waits"}}`},
+		{map[string]any{"goal": "fix it", "done": 2, "notice": "waits"}, `board{"session":"a","board":{"done":2}}`},
+		{map[string]any{"goal": "fix it", "done": 2}, `board{"session":"a","board":{"notice":null}}`},
+		{map[string]any{"goal": "fix it", "done": 2}, ""},
+	} {
+		feed.SetBoard(tc.board)
+		feed.Sync([]fleet.Entry{{Kind: fleet.EntryMe, Text: fmt.Sprint("go on ", len(tc.board), tc.board["done"])}})
+		if got := hears(board.next); got != tc.want {
+			t.Errorf("the board: %s, want %s", got, tc.want)
+		}
+		if got := hears(conversation.next); strings.Contains(got, "fix it") || tc.want != "" && !strings.Contains(got, "go on") {
+			t.Errorf("the conversation: %s", got)
+		}
 	}
 }

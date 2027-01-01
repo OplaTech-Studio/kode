@@ -312,6 +312,8 @@ type agentRow struct {
 	doing               string        // the first part of status
 	since               time.Duration // that it is at that
 	tokens              int
+	began               time.Time
+	took                time.Duration // until it ended or came to rest
 }
 
 // agentRows lists the sub-agents that run and the latest that ended, in the
@@ -337,6 +339,7 @@ func (a *Activity) agentRows() []agentRow {
 		}
 		rows[i].doing, rows[i].idle, rows[i].background, rows[i].tokens = doing, run.idle, run.background, run.tokens
 		rows[i].since = a.now().Sub(run.moved)
+		rows[i].began, rows[i].took = run.started, run.until(a.now()).Sub(run.started)
 		status := doing
 		if rows[i].running && !run.idle && rows[i].since >= longWait {
 			status += " for " + formatDuration(rows[i].since)

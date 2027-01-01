@@ -6,13 +6,14 @@ import { drawList, openNew } from './list.js'
 import { openMore, show, take, talkOf, told } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
+import { showTeam, takeBoard } from './team.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
-for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
+for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backteam', 'back'], ['talkto', 'chat'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
 $('#fresh').append('New session')
 
 const page = newKey() // tells this page from others of the same device
-let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, inside = false
+let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false
 
 let closed = false // the page was turned off over there, and has said so
 
@@ -45,7 +46,10 @@ function listen(patience = 5000) {
   events?.close()
   expect(patience)
   const about = new URLSearchParams({ page, kept: kept(), front: document.hidden ? '' : '1' })
-  if (open) {
+  if (team) {
+    about.set('session', team)
+    about.set('board', '1')
+  } else if (open) {
     about.set('session', open)
     about.set('after', talkOf(open).place)
   }
@@ -74,12 +78,13 @@ function listen(patience = 5000) {
   })
   on('device', d => note(`${d.name} has signed in`))
   on('talk', (t, place) => take(t, t.more ? '' : place))
+  on('board', b => takeBoard(b, rows?.find(r => r.id === team)?.place))
   on('list', l => {
     rows = l.sessions
-    drawList(rows, open)
+    drawList(rows, open, team)
     told(here())
     settled(rows)
-    if (!open && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
+    if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
   })
 }
 
@@ -107,15 +112,18 @@ function route() {
   const code = scanned()
   if (!inside) return code && start('', code) // a link that was opened where the sign-in stands already
   const [view, id] = location.hash.slice(1).split('/')
-  const now = view === 'chat' && id ? decodeURIComponent(id) : null
-  $('#app').dataset.view = now ? 'chat' : 'list'
-  $('#list').inert = !wide.matches && !!now
+  const now = view === 'chat' && id ? decodeURIComponent(id) : null, nowTeam = view === 'team' && id ? decodeURIComponent(id) : null
+  $('#app').dataset.view = nowTeam ? 'team' : now ? 'chat' : 'list'
+  $('#list').inert = !wide.matches && !!(now || nowTeam)
   $('#chat').inert = !now
-  if (now !== open || !events) {
+  $('#team').inert = !nowTeam
+  if (now !== open || nowTeam !== team || !events) {
     if ($('#sheet').open) $('#sheet').close() // it was about what the user has left
+    if (nowTeam !== team) showTeam(nowTeam)
     open = now
+    team = nowTeam
     show(open)
-    if (rows) drawList(rows, open)
+    if (rows) drawList(rows, open, team)
     told(here())
     listen()
   }
@@ -181,9 +189,11 @@ onSlow(() => { if (inside) listen(1500) })
 $('#devices').onclick = () => openDevices(leave)
 $('#fresh').onclick = openNew
 $('#more').onclick = openMore
+$('#backteam').onclick = () => { location.hash = '' }
+$('#talkto').onclick = () => { if (team) location.hash = 'chat/' + encodeURIComponent(team) }
 $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
-setInterval(() => { if (inside && rows) drawList(rows, open) }, 30000) // "now" becomes "1m"
+setInterval(() => { if (inside && rows) drawList(rows, open, team) }, 30000) // "now" becomes "1m"
 wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
 document.addEventListener('visibilitychange', () => {

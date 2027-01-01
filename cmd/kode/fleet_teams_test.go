@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/web"
@@ -37,10 +40,64 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 	if row.State != fleet.Working || row.InTurn {
 		t.Errorf("the session is %s, in a turn: %v", row.State, row.InTurn)
 	}
+	w := r.webOf()
+	r.wait(id, "a team in the list", func(fleet.Session) bool { return r.webRow(w, id).Team != nil })
+	if got := fmt.Sprintf("%+v", *r.webRow(w, id).Team); got != "{Kind:Swarm Goal:look at this Notice: Done:0 All:2 Blocked:0 Working:2 Looks:[0 1]}" {
+		t.Errorf("the team in the list: %s", got)
+	}
+	r.seesBoard(w, id, `"title":"Look one"`, "Swarm · 0 of 2 done")
 	close(members)
 	row = r.waitState(id, fleet.Completed)
 	if model.wait(t, "lead", 3); strings.Contains(row.Summary, "swarm") {
 		t.Errorf("its team has nothing to do, and it says %q", row.Summary)
+	}
+	r.wait(id, "no team in the list", func(fleet.Session) bool { return r.webRow(w, id).Team == nil })
+	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done")
+	if rows, err := w.List(t.Context()); err != nil || len(rows) != 1 {
+		t.Errorf("the members are sessions in the list: %+v, %v", rows, err)
+	}
+	if err := w.End(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done") // from what the process has left
+}
+
+// seesBoard waits until a page that follows the session has part of the board of its team, and line
+// over the conversation.
+func (r *fleetRig) seesBoard(w *webSessions, id, part, line string) {
+	r.t.Helper()
+	ctx, leaves := context.WithCancel(r.t.Context())
+	defer leaves()
+	feed := fleet.NewFeed()
+	go w.Follow(ctx, id, feed)
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		board, _ := feed.Board()
+		said := ""
+		changes, _ := feed.Since(0)
+		for _, c := range changes {
+			said += string(c.Status)
+		}
+		if strings.Contains(string(board), part) && strings.Contains(said, line) {
+			return
+		}
+		if time.Now().After(end) {
+			r.t.Fatalf("the board: %s\nthe status: %s", board, said)
+		}
+	}
+}
+
+// Agents of a conversation without a team stand over it while they work.
+func TestTheAgentsBesideAConversationAreShown(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("DELEGATE it", func(d *dispatch) { d.opts.PermissionMode = "plan" })
+	s := r.follow(w, id)
+	s.wait("an agent at work", func(_ []fleet.Entry, now sessionStatus) bool {
+		return len(now.Agents) == 1 && now.Agents[0].Works && now.Agents[0].Began > 0 && now.Team == ""
+	})
+	if row := r.webRow(w, id); row.Team != nil {
+		t.Errorf("a team in the list: %+v", row.Team)
 	}
 }
 

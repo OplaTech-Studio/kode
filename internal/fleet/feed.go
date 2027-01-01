@@ -48,7 +48,8 @@ type Change struct {
 	At     int             `json:"at,omitempty"`  // where Entry stands, in place of what was there
 	Entry  *Entry          `json:"entry,omitempty"`
 	Status json.RawMessage `json:"status,omitempty"`
-	Asks   json.RawMessage `json:"asks,omitempty"` // what it asks the user, {} for nothing
+	Asks   json.RawMessage `json:"asks,omitempty"`  // what it asks the user, {} for nothing
+	Board  json.RawMessage `json:"board,omitempty"` // how its team stands, {} without one
 }
 
 // Feed is a conversation and how it stands, for others that show it. It is no list of
@@ -63,6 +64,7 @@ type Feed struct {
 	cuts    []feedCut
 	status  feedPart
 	asks    feedPart
+	board   feedPart
 	wake    chan struct{}
 }
 
@@ -116,6 +118,8 @@ func (f *Feed) Apply(c Change) {
 		f.put(&f.status, c.Status)
 	case c.Asks != nil:
 		f.put(&f.asks, c.Asks)
+	case c.Board != nil:
+		f.put(&f.board, c.Board)
 	}
 }
 
@@ -152,6 +156,16 @@ func (f *Feed) SetStatus(v any) { f.tell(&f.status, v) }
 
 // SetAsks says what the session asks the user, struct{}{} that it asks nothing.
 func (f *Feed) SetAsks(v any) { f.tell(&f.asks, v) }
+
+// SetBoard says how the team of the session stands, struct{}{} that it has none.
+func (f *Feed) SetBoard(v any) { f.tell(&f.board, v) }
+
+// Board is what SetBoard has said last, nil for nothing.
+func (f *Feed) Board() (board json.RawMessage, now uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.board.raw, f.pos
+}
 
 func (f *Feed) tell(part *feedPart, v any) {
 	raw, err := json.Marshal(v)
@@ -200,6 +214,9 @@ func (f *Feed) Since(pos uint64) (changes []Change, now uint64) {
 	if f.asks.at > pos {
 		changes = append(changes, Change{Asks: f.asks.raw})
 	}
+	if f.board.at > pos {
+		changes = append(changes, Change{Board: f.board.raw})
+	}
 	return changes, f.pos
 }
 
@@ -233,6 +250,8 @@ func (h *Host) watch(conn net.Conn) {
 	if writeJSONFrame(conn, frameReply, reply{Version: protocolVersion}) != nil {
 		return
 	}
+	h.watches.Add(1)
+	defer h.watches.Add(-1)
 	ctx, end := context.WithCancel(h.life)
 	defer end()
 	go func() {
@@ -294,7 +313,7 @@ func Watch(ctx context.Context, s Session, into *Feed, ready func()) error {
 			into.Apply(c)
 		case c.Entry != nil:
 			first = append(first, *c.Entry)
-		case c.Status != nil || c.Asks != nil:
+		case c.Status != nil || c.Asks != nil || c.Board != nil:
 			parts = append(parts, c)
 		case bytes.Equal(body, wholeFrame):
 			// In one go, so that what into has already does not blink.

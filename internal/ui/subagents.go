@@ -106,14 +106,6 @@ func (a *Activity) blockLocked(run *subRun, k, cols int, now time.Time) []string
 // while unknown. A running sub-agent is timed up to now, and one that waits
 // until it last did something.
 func subTotals(run *subRun, now time.Time, hidden int) string {
-	end := run.ended
-	switch {
-	case !end.IsZero():
-	case run.idle:
-		end = run.moved
-	default:
-		end = now
-	}
 	uses := countOf(len(run.calls), "tool use", "tool uses")
 	if hidden > 0 {
 		uses = "+" + countOf(hidden, "more tool use", "more tool uses")
@@ -122,8 +114,19 @@ func subTotals(run *subRun, now time.Time, hidden int) string {
 	if run.tokens > 0 {
 		parts = append(parts, formatTokens(run.tokens)+" tokens")
 	}
-	parts = append(parts, formatDuration(end.Sub(run.started)))
+	parts = append(parts, formatDuration(run.until(now).Sub(run.started)))
 	return strings.Join(parts, " · ")
+}
+
+// until is when run ended or came to rest, and now while it works.
+func (run *subRun) until(now time.Time) time.Time {
+	switch {
+	case !run.ended.IsZero():
+		return run.ended
+	case run.idle:
+		return run.moved
+	}
+	return now
 }
 
 // formatTokens renders 850 as "850" and 31234 as "31.2k".

@@ -278,6 +278,15 @@ func readPage() (map[string]pageFile, error) {
 		}
 		files["/"+name] = newPageFile(name, body)
 	}
+	axolotls, err := ui.AxolotlsForPage()
+	if err != nil {
+		return nil, err
+	}
+	drawn, err := json.Marshal(axolotls)
+	if err != nil {
+		return nil, err
+	}
+	files["/axolotls.js"] = newPageFile("axolotls.js", slices.Concat([]byte("export default "), drawn))
 	files["/"] = files["/index.html"]
 	// The worker keeps the page for a time without a network, so it changes when that does.
 	names, all := slices.Sorted(maps.Keys(files)), sha256.New()

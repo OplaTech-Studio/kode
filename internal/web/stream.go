@@ -67,9 +67,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 		}
 		defer s.closeTalk(t)
 		v := &showing{t: t, pos: t.parsePlace(cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after")))}
+		next := v.next
+		if r.URL.Query().Get("board") != "" { // in place of the conversation
+			next = (&boardShown{t: t}).next
+		}
 		go func() {
 			defer crash.Recover()
-			s.showTalk(ctx, st, v)
+			showTalk(ctx, st, t, next)
 		}()
 	}
 	beat := time.NewTicker(beatEvery)
@@ -100,10 +104,12 @@ func (e event) String() string {
 	return b.String()
 }
 
-// showTalk sends what is new in a conversation until ctx ends.
-func (s *Server) showTalk(ctx context.Context, st *stream, v *showing) {
+// showTalk sends what next finds to be new in the feed of t, and the place that it has looked up to,
+// until ctx ends.
+func showTalk(ctx context.Context, st *stream, t *talk, next func() ([]event, uint64)) {
 	for {
-		for _, e := range v.next() {
+		news, pos := next()
+		for _, e := range news {
 			select {
 			case st.talk <- e: // it waits for a slow page, and then sends what is so by then
 			case <-ctx.Done():
@@ -115,7 +121,7 @@ func (s *Server) showTalk(ctx context.Context, st *stream, v *showing) {
 			return
 		case <-time.After(talkEvery):
 		}
-		if v.t.feed.Wait(ctx, v.pos) != nil {
+		if t.feed.Wait(ctx, pos) != nil {
 			return
 		}
 	}

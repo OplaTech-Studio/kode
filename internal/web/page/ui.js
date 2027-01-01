@@ -1,6 +1,8 @@
 // The small parts that every view uses. Nothing here or elsewhere makes HTML out of text:
 // what a model, a file or a person wrote goes into the page as text only.
 
+import axolotls from './axolotls.js'
+
 export const $ = (what, from = document) => from.querySelector(what)
 export const calm = matchMedia('(prefers-reduced-motion: reduce)')
 export const wide = matchMedia('(min-width: 860px)')
@@ -40,21 +42,21 @@ export const svg = (tag, props = {}, ...children) => {
 const paths = {
   back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14M5 12h14'], send: ['M12 19V6M6 11l6-6 6 6'], next: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
   yes: ['M5 12.5l4.5 4.5L19 7.5'], no: ['M6 6l12 12M18 6L6 18'], more: ['M5 12h.01M12 12h.01M19 12h.01'], stop: ['M7 7h10v10H7z'],
+  chat: ['M5 6.5h14v9H11l-4 3.5v-3.5H5z'],
   computer: ['M5 5h14v10H5z', 'M3 19h18'], copy: ['M9 9h11v11H9z', 'M15 5H4v11'],
   device: ['M9.5 3h5A2.5 2.5 0 0 1 17 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3z', 'M11 18h2'],
 }
 export const icon = name => svg('svg', { class: 'i i-' + name, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...paths[name].map(d => svg('path', { d })))
 
-// The axolotl of kode, from the same drawing that the terminal shows.
-const ink = { P: '#FFA7BE', G: '#5EDBB8', D: '#8B6CDC', E: '#2D3142', C: '#FF7F7F', Y: '#FFD166' }
-const looks = {
-  idle: ['.G...DDDDDD...G.', '..G.DPPPPPPD.G..', 'GGGPPPPPPPPPPGGG', '.GPPEPPPPPPEPPG.', '...CPPPPPPPC....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
-  blink: ['.G...DDDDDD...G.', '..G.DPPPPPPD.G..', 'GGGPEPPPPPPEPGGG', '.GPPPEPPPPEPPPG.', '...CEPPPPPPE....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
-  error: ['.C...DDDDDD...C.', '..C.DPPPPPPD.C..', 'CCCPPPPPPPPPPCCC', '.CPPEPPPPPPEPPC.', '...CPPPPPPPC....', '..PPPPPEPPPPPP..', '...PPPPPPPPPP...', '..PP.PPPPPP.PP..'],
-}
-export function draw(e, look = e.dataset.look) {
-  const dots = looks[look].flatMap((row, y) => [...row].map((c, x) => ink[c] && svg('rect', { x, y, width: 1.02, height: 1.02, fill: ink[c] })).filter(Boolean))
-  e.replaceChildren(svg('svg', { viewBox: '0 0 16 8', 'shape-rendering': 'crispEdges', 'aria-hidden': 'true' }, ...dots))
+// The axolotls, from the same drawing that the terminal shows. kode itself has the pink one, and
+// each agent of a team has one of the looks.
+const spot = (rows, ink) => svg('svg', { viewBox: `0 0 ${Math.max(...rows.map(row => row.replace(/\.+$/, '').length))} ${rows.length}`, 'shape-rendering': 'crispEdges', 'aria-hidden': 'true' },
+  ...rows.flatMap((row, y) => [...row.matchAll(/([A-Z])\1*/g)].map(run => svg('rect', { x: run.index, y, width: run[0].length + .02, height: 1.02, fill: ink[run[1]] }))))
+export function draw(e, look = e.dataset.look) { e.replaceChildren(spot(axolotls.frames[look], axolotls.ink)) }
+// pet is the axolotl of an agent. One that types has two pictures, which take turns.
+export const pet = (look, pose) => {
+  const f = axolotls.frames, rows = f[pose + '_a'] ? [f[pose + '_a'], f[pose + '_b']] : [f[pose] || f.idle]
+  return el('span', { class: 'pet' + (rows[1] ? ' moves' : '') }, ...rows.map(r => spot(r, { ...axolotls.ink, ...axolotls.looks[look % axolotls.looks.length] })))
 }
 export const axolotl = (look = 'idle') => {
   const e = el('span', { class: 'axolotl', 'data-look': look })

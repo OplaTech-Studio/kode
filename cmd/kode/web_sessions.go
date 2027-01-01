@@ -135,6 +135,9 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 		out.State = web.RowDone
 	}
 	out.Wants = inGeneral(row, out.State)
+	if row.Alive {
+		out.Team = teamOf(w.store.Dir(row.ID))
+	}
 	if openElsewhere(row) {
 		onlyInTerminal(&out)
 	}
@@ -233,7 +236,7 @@ func (w *webSessions) saved(ctx context.Context) map[string][]memory.SessionSumm
 		w.mu.Unlock()
 		if known.stamp != stamp {
 			err := w.withTalks(path, func(s *memory.SessionStore) (err error) {
-				known.talks, err = s.ListRecent(ctx, webOfProject)
+				known.talks, err = s.ListRecent(ctx, webOfProject, filepath.Join(filepath.Dir(path), teamsDir)) // members of a team are no sessions
 				return err
 			})
 			if err != nil {
@@ -358,7 +361,11 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 			return "", err
 		}
 		db = ws.StateDBPath
-		status = sessionStatus{State: row.State, Waiting: row.Waiting, Summary: row.Summary, Mode: row.Mode, InTurn: row.InTurn}
+		board, line := boardOf(w.store.Dir(id))
+		if board != nil {
+			feed.SetBoard(board)
+		}
+		status = sessionStatus{State: row.State, Waiting: row.Waiting, Summary: row.Summary, Mode: row.Mode, InTurn: row.InTurn, Team: line}
 	}
 	feed.SetStatus(status)
 	err = w.withTalks(db, func(s *memory.SessionStore) error {

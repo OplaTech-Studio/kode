@@ -28,6 +28,7 @@ type pixelPack struct {
 	palette map[byte]rgb
 	welcome map[string][]string
 	mini    map[string][]string
+	loaf    map[string][]string // a size larger, for other screens
 }
 
 // parsePixelPack decodes and validates a sprite pack. Even the embedded pack is
@@ -51,7 +52,7 @@ func parsePixelPack(raw []byte) (pixelPack, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return pixelPack{}, fmt.Errorf("decode sprite pack: %w", err)
 	}
-	p := pixelPack{palette: make(map[byte]rgb, len(doc.Palette)), welcome: doc.Welcome.Frames, mini: doc.Mini.Frames}
+	p := pixelPack{palette: make(map[byte]rgb, len(doc.Palette)), welcome: doc.Welcome.Frames, mini: doc.Mini.Frames, loaf: doc.Mini.Frames}
 	// The pet uses the smallest set the pack has.
 	if len(doc.Micro.Frames) > 0 {
 		p.mini = doc.Micro.Frames
@@ -70,6 +71,9 @@ func parsePixelPack(raw []byte) (pixelPack, error) {
 		return pixelPack{}, errors.New("sprite pack has no welcome idle frame")
 	}
 	if err := p.checkFrames(p.welcome); err != nil {
+		return pixelPack{}, err
+	}
+	if err := p.checkFrames(p.loaf); err != nil {
 		return pixelPack{}, err
 	}
 	if len(p.mini) > 0 {

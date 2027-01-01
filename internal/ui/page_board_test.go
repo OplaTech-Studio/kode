@@ -1,0 +1,94 @@
+package ui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTheBoardForAnotherScreen(t *testing.T) {
+	t.Parallel()
+	act := quietActivity()
+	act.SubagentStart(ToolCall{}, "ada", "look", true)
+	act.Start(ToolCall{Agent: "ada", Label: "Bash(go test ./...)", Count: 1})
+	b := TeamBoard{
+		Title: "swarm · fix\x1b[2J it · now", Facts: []string{"$0.10 of $1.00", "3 min"}, Notice: "the team waits",
+		Tasks: []BoardTask{
+			{ID: "1", Title: "one", Owner: "ada", Group: BoardDone, At: time.Unix(5, 0)}, {ID: "2", Title: "two", Owner: "eve", Group: BoardBlocked, Note: "no key"},
+			{ID: "3", Title: "three", Owner: "ada", Group: BoardWorking, Detail: strings.Repeat("x", 9000)}, {ID: "4", Title: "four", Group: BoardDone, At: time.Unix(9, 0)},
+		},
+		Team: []BoardMember{{Name: "old", State: "ended"}, {Name: "ada", Look: 1}, {Name: "bob", Look: 2, State: "failed"}, {Name: "eve", Look: 3, State: "idle"}, {Name: "joe", Look: 4, State: "idle"}},
+	}
+	for i := range 50 {
+		b.Log = append(b.Log, BoardEntry{Key: fmt.Sprint(i), At: time.UnixMilli(int64(i)), From: []string{"ada", "eve"}[i/49], Text: "did \u202e it"})
+	}
+	p := act.PageBoard(b)
+	if got := p.Line(); got != "Swarm · 2 of 4 done, 1 blocked" || p.Goal != `fix\x1b[2J it · now` || p.Working != 1 || fmt.Sprint(p.Looks) != "[1 2 3]" {
+		t.Errorf("the team: %q of %+v", got, p.PageTeam)
+	}
+	order, poses := "", ""
+	for _, task := range p.Tasks {
+		order += task.ID + " " + task.Group + ", "
+	}
+	for _, m := range p.Team {
+		poses += fmt.Sprintf("%s %s %q %v, ", m.Name, m.Pose, m.State, m.Rests)
+	}
+	if order != "2 blocked, 3 working, 4 done, 1 done, " {
+		t.Errorf("the tasks: %s", order)
+	}
+	if poses != `ada typing "Bash(go test ./...)" false, bob error "failed" false, eve stuck "blocked" false, joe sleeping "idle" true, old idle "ended" false, ` {
+		t.Errorf("the team: %s", poses)
+	}
+	if len(p.Tasks[1].Detail) != pageBoardText || len(p.Log) != pageEntriesEach+1 || p.Log[0].At != 43 || p.Log[6].From != "eve" || strings.Contains(p.Log[0].Text, "\u202e") {
+		t.Errorf("%d bytes of details, the log %+v", len(p.Tasks[1].Detail), p.Log)
+	}
+	for i := range 400 {
+		b.Tasks = append(b.Tasks, BoardTask{ID: fmt.Sprint(i), Title: strings.Repeat("\"", 300), Group: BoardGroup(i % 4), Detail: strings.Repeat("\n", 9000) + "x"})
+	}
+	p = act.PageBoard(b)
+	if raw, err := json.Marshal(p); err != nil || len(raw) > 500<<10 || p.More != 82 || p.All != 404 {
+		t.Errorf("a large one has %d bytes, %v, and %d of %d are not there", len(raw), err, p.More, p.All)
+	}
+}
+
+// A milestone is one card: how far it is in each stage in words, and who is at it.
+func TestAMilestoneOnAnotherScreen(t *testing.T) {
+	t.Parallel()
+	b := TeamBoard{Title: "teamwork · a page", Stages: []string{"explore", "work", "checks", "critic", "audit"}, Tasks: []BoardTask{
+		{ID: "M1", Title: "first", Group: BoardWorking, Cells: []string{"–", "1/3", "·", "✗ 2", "✓"}},
+		{ID: "T1", Title: "done one", Owner: "M1-T1", Group: BoardDone, Under: true}, {ID: "T2", Title: "form", Owner: "M1-T2", Group: BoardWorking, Under: true},
+		{ID: "M2", Title: "second", Group: BoardWaiting, Cells: []string{"·", "·"}},
+		{ID: "M3", Title: "third", Group: BoardWorking, Cells: []string{"✓", "✓", "✓", "■"}},
+	}, Team: []BoardMember{{Name: "m1-orchestrator", State: "ended"}, {Name: "m2-t1-explorer"}, {Name: "m3-auditor-r1", State: "ended"}, {Name: "m3-critic-r1"}}}
+	p := (*Activity)(nil).PageBoard(b)
+	if p.Line() != "Teamwork · 0 of 3 done" || len(p.Tasks) != 3 || p.Tasks[0].Owner != "M1-T2" || len(p.Tasks[0].Parts) != 2 || p.Tasks[0].Note != "work, 1 of 3" || p.Tasks[1].Stages != nil {
+		t.Errorf("%q with %+v", p.Line(), p.Tasks)
+	}
+	if p.Tasks[1].Owner != "" || p.Tasks[2].Owner != "m3-critic-r1" {
+		t.Errorf("%q waits and %q reviews", p.Tasks[1].Owner, p.Tasks[2].Owner)
+	}
+	if got := fmt.Sprint(p.Tasks[0].Stages); got != "[{work work, 1 of 3} {next checks to come} {bad critic failed, try 2} {done audit passed}]" {
+		t.Errorf("the stages: %s", got)
+	}
+}
+
+func TestTheAxolotlsForAnotherScreen(t *testing.T) {
+	t.Parallel()
+	all, err := AxolotlsForPage()
+	if err != nil || len(all.Looks) != len(looks) || all.Looks[7]["P"] != "#8ec9f0" {
+		t.Fatalf("%v, %+v", err, all.Looks)
+	}
+	for _, pose := range []mood{"typing_a", "typing_b", moodSleeps, moodStuck, moodFailed, moodIdle, "blink"} {
+		rows := all.Frames[string(pose)]
+		if len(rows) != 8 {
+			t.Errorf("%s has %d rows", pose, len(rows))
+		}
+		for _, letter := range strings.Join(rows, "") {
+			if letter != '.' && all.Ink[string(letter)] == "" {
+				t.Errorf("%s has a %q without a color", pose, letter)
+			}
+		}
+	}
+}

@@ -4,6 +4,7 @@ import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
+import { beside } from './team.js'
 
 const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
 export const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
@@ -186,6 +187,7 @@ function draw(first) {
   shown.forEach((c, i) => c.classList.toggle('answer', c.kind === 'text' && shown[i + 1]?.kind !== 'step' && (!!shown[i + 1] || !t.status.inTurn)))
   t.dirty = t.entries.length
   dock()
+  beside(open.status, open.id)
   $('#earlier')?.remove()
   if (earlier) talk.prepend(el('button', { class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
   tail(t)
@@ -260,6 +262,7 @@ export function show(id) {
     $('#talk').replaceChildren()
     $('#dock').replaceChildren()
     $('#title').textContent = $('#where').textContent = ''
+    $('#beside').hidden = true
     return
   }
   open.from = null

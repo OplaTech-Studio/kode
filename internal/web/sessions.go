@@ -60,6 +60,8 @@ type Row struct {
 	// done, without a word of a command or of what it found.
 	Name  string `json:"-"`
 	Wants string `json:"-"`
+	// Team is how the team stands that is at work for it, if there is one.
+	Team *ui.PageTeam `json:"team,omitempty"`
 	// Only says that it can only be read here, and why.
 	Only string `json:"only,omitempty"`
 }

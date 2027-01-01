@@ -477,10 +477,13 @@ func (h *teamHost) Changed() { h.refresh() }
 // WakeLead implements team.Host.
 func (h *teamHost) WakeLead() { h.wake() }
 
+// teamsDir has a directory for each team of the project.
+const teamsDir = "teams"
+
 // teamDir is where the run with id keeps its files. The lock on it says that
 // this process runs it.
 func (a *app) teamDir(id string) (dir string, unlock func(), err error) {
-	dir = filepath.Join(a.Workspace.ProjectStateDir, "teams", strings.ToLower(id))
+	dir = filepath.Join(a.Workspace.ProjectStateDir, teamsDir, strings.ToLower(id))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}

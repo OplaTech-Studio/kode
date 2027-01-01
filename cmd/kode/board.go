@@ -92,6 +92,25 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 	return b, nil
 }
 
+// pageBoard is the board of the team that this session has or had, for another screen. live says
+// that it is not over, and ok is false without one. What other sessions of the project did is not
+// meant.
+func (a *app) pageBoard(ctx context.Context) (b ui.PageBoard, live, ok bool) {
+	crew, tw, kind := a.swarm().Crew(), a.teamwork(), swarmBoardKind
+	switch {
+	case tw.at() != nil || tw != nil && tw.began.Load() && (crew == nil || crew.Ended()):
+		kind = teamworkBoardKind
+	case crew == nil:
+		return b, false, false
+	}
+	board, err := a.teamBoard(ctx, kind)
+	if err != nil {
+		return b, false, false
+	}
+	b = a.activity.PageBoard(board)
+	return b, !b.Over && (b.Done < b.All || b.Working > 0), true
+}
+
 // swarmBoard draws up the board of a team.
 func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	b := ui.TeamBoard{
@@ -101,7 +120,7 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	}
 	for _, t := range s.Tasks {
 		b.Tasks = append(b.Tasks, ui.BoardTask{
-			ID: strconv.Itoa(t.ID), Title: t.Title, Owner: t.Owner, Group: groupOf(t.State), Note: noteOf(t), Detail: aboutTask(t),
+			ID: strconv.Itoa(t.ID), Title: t.Title, Owner: t.Owner, Group: groupOf(t.State), Note: noteOf(t), Detail: aboutTask(t), At: t.UpdatedAt,
 		})
 	}
 	for i, m := range s.Members {
@@ -329,7 +348,7 @@ func (t *teamworkUI) board(ctx context.Context) (ui.TeamBoard, error) {
 		case t.elsewhere(o.Status):
 			b.Notice = "at work in another kode"
 		case over(o.State):
-			b.Notice = o.ID + " is " + string(o.State)
+			b.Notice, b.Over = o.ID+" is "+string(o.State), true
 		default:
 			b.Notice = strings.TrimSuffix("not at work: "+o.Reason, ": ") + " · /teamwork resume, /teamwork status for the choices"
 		}

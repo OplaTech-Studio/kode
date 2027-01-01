@@ -111,7 +111,7 @@ func readTreeRecord(file string) (r treeRecord, err error) {
 // worktreesOfTeams are the worktrees that the teams of this project have, which
 // go on with them however long they waited.
 func (a *app) worktreesOfTeams() (map[string]bool, error) {
-	teams := filepath.Join(a.Workspace.ProjectStateDir, "teams")
+	teams := filepath.Join(a.Workspace.ProjectStateDir, teamsDir)
 	dirs, err := os.ReadDir(teams)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

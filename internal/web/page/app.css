@@ -33,7 +33,7 @@ code, pre { font-family: var(--mono); font-size: .875em }
 .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .num { font-variant-numeric: tabular-nums }
 
-#app { height: var(--high, 100dvh); display: grid; grid-template: 1fr / 1fr; overflow: hidden }
+#app { height: var(--high, 100dvh); display: grid; grid-template: 1fr / 1fr; overflow: hidden; overflow: clip } /* nothing may scroll to a pane that waits beside the screen */
 .pane { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg) }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch }
 .bar, .lost, #tip-chat { flex: none } #tip-chat:not(:empty) { padding-bottom: 8px }
@@ -67,7 +67,7 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 
 /* chat */
 #chat { transition: transform var(--quick), visibility 0s; z-index: 1 }
-#app[data-view=list] #chat { transform: translateX(100%); visibility: hidden; transition: transform var(--quick), visibility 0s 220ms }
+#app:not([data-view=chat]) #chat { transform: translateX(100%); visibility: hidden; transition: transform var(--quick), visibility 0s 220ms }
 .name { flex: 1; min-width: 0; text-align: center }
 .name h1 { font-size: var(--body); font-weight: 600; line-height: 1.25 }
 .talk { padding: 16px 16px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 46rem; margin-inline: auto }
@@ -96,6 +96,34 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .busy .axolotl svg { height: 1.5rem }
 .plot { width: 100%; max-width: 26rem; height: auto; display: block }
 .plot text { font: 500 12px var(--font); fill: var(--label-2) }
+
+/* the board of a team */
+.crew { display: flex; flex: none } .pet svg { height: 100%; width: auto; display: block } .pet { display: block; flex: none } .crew .pet { height: min(1rem, 20px) } .teamrow > .foot { grid-column: 1 / -1 } .crew .pet + .pet { margin-left: -.5rem }
+.pet.moves { position: relative } .pet.moves svg { animation: types .84s step-end infinite } .pet.moves svg + svg { position: absolute; inset: 0; opacity: 0; animation-delay: -.42s } @keyframes types { 0% { opacity: 1 } 50% { opacity: 0 } }
+#team { z-index: 2; transition: transform var(--quick), visibility 0s } #app:not([data-view=team]) #team { transform: translateX(100%); visibility: hidden; transition: transform var(--quick), visibility 0s 220ms }
+#team.unknown :is(.tabs, .board) { visibility: hidden }
+.facts { padding: 10px 16px 12px; display: grid; gap: 8px; border-bottom: 1px solid var(--separator); flex: none; min-width: 0; background: var(--bg) }
+.bar-of { height: 6px; border-radius: 3px; background: var(--surface); overflow: hidden; display: flex } .bar-of i { background: var(--accent) } .bar-of i + i { background: var(--warn) }
+.facts .num { display: flex; gap: 4px 16px; flex-wrap: wrap } .facts .num b { color: var(--label) }
+.who { display: flex; gap: 8px; overflow-x: auto; padding: 2px 16px; margin: 0 -16px; scrollbar-width: none } .who .bad { color: var(--bad) }
+.who > span { display: flex; align-items: center; gap: 6px; flex: none; max-width: 18rem; font-size: var(--foot); background: var(--surface); border-radius: 16px; padding: 4px 12px 4px 8px } .who .pet { height: 1.25rem }
+.tabs { display: flex; gap: 4px; padding: 8px 12px; flex: none; background: var(--bg); overflow-x: auto; scrollbar-width: none } .tabs button { flex: 1 0 0; min-width: max-content; min-height: 44px; padding: 0 8px; border-radius: 22px; text-align: center; font-size: var(--foot); font-weight: 600; color: var(--label-2); white-space: nowrap } .tabs button[aria-selected=true] { background: var(--surface); color: var(--label) }
+.board { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 100%; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior: contain }
+.col { scroll-snap-align: start; scroll-snap-stop: always; overflow-y: auto; padding: 4px 16px calc(env(safe-area-inset-bottom) + 24px); min-width: 0 } .col h2 { display: none } .col h2 b { color: var(--label) }
+.cards { display: grid; gap: 10px } .cards > div { min-width: 0 }
+.card { width: 100%; background: var(--raised); border: 1px solid var(--separator); border-radius: 16px; padding: 12px 14px; display: grid; gap: 4px; overflow-wrap: anywhere } .card:active { opacity: .7 }
+.card b { font-weight: 600; font-size: var(--sub); line-height: 1.35 } .card .foot:first-child { font-family: var(--mono) }
+.card .own { display: flex; align-items: end; justify-content: space-between; gap: 8px; min-height: 2rem; margin-top: 2px; min-width: 0 } .card .own > .by { min-width: 0; font-size: var(--foot); font-weight: 600; line-height: 1.3; margin-bottom: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.card .own .pet { height: 2.5rem; margin: -.5rem -2px -4px 0 } .card .own > svg { width: 1.125rem; height: 1.125rem; color: var(--accent) }
+.card.blocked { border-color: var(--warn) } .card.blocked .why { color: var(--warn) } .why { font-size: var(--foot); color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
+.card.done { background: transparent } .card.done b { font-weight: 500; color: var(--label-2) }
+.dots { display: flex; gap: 6px; padding: 4px 0 } .dots i { width: 8px; height: 8px; border-radius: 4px; border: 1.5px solid var(--label-2) } .dots .done { background: var(--accent); border-color: var(--accent) } .dots .work { background: var(--warn); border-color: var(--warn) } .dots .bad { background: var(--bad); border-color: var(--bad) }
+.items .dots { flex: none } .items.stages { padding-block: 8px } .items.stages > * { min-height: 0; padding-block: 2px; border: 0; font-size: var(--sub) }
+.nothing { color: var(--label-2); font-size: var(--foot); padding: 12px 2px }
+::view-transition-group(*) { animation-duration: 420ms; animation-timing-function: cubic-bezier(.2, .8, .2, 1) } ::view-transition-old(root), ::view-transition-new(root) { animation: none }
+/* A card on its way is drawn over the whole page. What it passes under stays above it, and changes at once. */
+#team > :not(.board), .col h2 { view-transition-name: match-element; view-transition-class: above } ::view-transition-group(*.above) { z-index: 1 } ::view-transition-group(*.beside) { z-index: 2 }
+::view-transition-old(*.above) { display: none } ::view-transition-new(*.above) { animation: none }
 
 /* the message field, and the question in its place */
 .dock { position: relative; border-top: 1px solid var(--separator); padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); background: var(--bg) }
@@ -142,6 +170,8 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 100%; max-width: 34rem; margin: auto auto calc(100dvh - var(--high, 100dvh)); border-radius: 24px 24px 0 0; max-height: calc(var(--high, 100dvh) * .92); overflow: auto }
 dialog::backdrop { background: rgb(0 0 0 / .45) }
 dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: translateY(40px); opacity: 0 } }
+#beside { min-height: 44px; margin: 0 16px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 14px; background: var(--surface); font-size: var(--sub); font-weight: 600; text-align: start } #beside[hidden] { display: none } #beside svg { width: 1rem; height: 1rem; flex: none; color: var(--label-2) }
+.about { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--sub) } .items .when { flex: none; padding-right: 8px } .items > div > svg { color: var(--accent); width: 1rem; height: 1rem }
 .sheet form { display: grid; gap: 16px } .sheet { padding: 8px 16px calc(env(safe-area-inset-bottom) + 16px); display: grid; gap: 16px }
 .sheet header { display: flex; align-items: center; justify-content: space-between } .sheet h2 { font-size: 1.25rem }
 .sheet label { display: grid; gap: 6px; font-size: var(--sub); font-weight: 600 } .sheet label > * { font-weight: 400; font-size: var(--body) }
@@ -156,7 +186,10 @@ dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: tr
 
 @media (min-width: 860px) {
   #app { grid-template: 1fr / min(21rem, 38%) 1fr } #list { grid-area: 1 / 1; border-right: 1px solid var(--separator) }
-  #chat, #app[data-view=list] #chat { grid-area: 1 / 2; transform: none; visibility: visible } #back { visibility: hidden } 
+  #chat, #app:not([data-view=chat]) #chat { grid-area: 1 / 2; transform: none; visibility: visible } #back { visibility: hidden } 
+  #team, #app:not([data-view=team]) #team { grid-area: 1 / 2; transform: none } #backteam { visibility: hidden } .tabs { display: none }
+  #list { view-transition-name: match-element; view-transition-class: above beside }
+  .board { grid-auto-columns: minmax(11.5rem, 1fr); padding: 0 8px; scroll-snap-type: none; scrollbar-width: auto } .col { padding-inline: 8px } .col h2 { display: flex; gap: 8px; font-size: var(--foot); color: var(--label-2); font-weight: 600; padding: 14px 2px 4px; margin-bottom: 10px; position: sticky; top: -4px; background: var(--bg); z-index: 1 }
   dialog { margin: auto; border-radius: 24px }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important } }
