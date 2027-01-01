@@ -44,11 +44,18 @@ func TestATeamworkRunKeepsItsModeWhenItMoves(t *testing.T) {
 		t.Fatalf("sessions: %+v, %v", rows, err)
 	}
 	a := r.attach(rows[0].ID)
-	for _, step := range []string{"the auditor passed it", "Milestone M2 passed", "the report is /artifacts"} { // each has its own time on a busy machine
-		waitForPlain(t, a.seen, step)
-	}
+	waitForReport(t, a.seen)
 	if strings.Contains(plainOutput(a.seen.String()), "is not finished: /teamwork status") {
 		t.Error("the user is told to resume the run")
+	}
+}
+
+// waitForReport waits for the end of a run that is at its last milestone. Each step has a time of its
+// own, as all of them take long on a busy machine.
+func waitForReport(t *testing.T, seen *lockedTestBuf) {
+	t.Helper()
+	for _, step := range []string{"the auditor passed it", "Milestone M2 passed", "the report is /artifacts"} {
+		waitForPlain(t, seen, step)
 	}
 }
 

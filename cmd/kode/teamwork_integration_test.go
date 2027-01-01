@@ -381,7 +381,7 @@ func TestATeamworkRunMovesWithItsSession(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("sessions: %+v, %v", rows, err)
 	}
-	waitForPlain(t, r.attach(rows[0].ID).seen, "the report is /artifacts")
+	waitForReport(t, r.attach(rows[0].ID).seen)
 	if n := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker")); n != planned {
 		t.Errorf("a milestone that had passed was done again: %d requests, then %d", planned, n)
 	}
