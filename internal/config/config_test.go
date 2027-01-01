@@ -483,6 +483,24 @@ func TestLoadRejectsSpecialAndOversizedConfigFiles(t *testing.T) {
 	}
 }
 
+// A repository can have its .kode.yaml lead to a file of the user, and what is wrong with a
+// config is said with the line that it stands in.
+func TestAProjectConfigIsNoLink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	private, link := filepath.Join(dir, "private"), filepath.Join(dir, ".kode.yaml")
+	if err := os.WriteFile(private, []byte("only for the eyes of the user\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(private, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := config.Load(config.WithProjectConfigPath(link), config.WithEnvLookup(noEnv))
+	if err == nil || strings.Contains(err.Error(), "eyes") || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("error = %v", err)
+	}
+}
+
 func TestLoadDotEnvStripsInlineComments(t *testing.T) {
 	t.Parallel()
 

@@ -847,10 +847,14 @@ func (p projectModel) apply(role string, spec *ModelSpec, models ModelsConfig) s
 }
 
 func overlayProjectFile(path string, dst *Config) error {
-	raw, err := readConfigFile(path)
+	// What is wrong with it is said with the line: a link would show one of any file of the user.
+	raw, err := readRegular(path, maxConfigFileBytes, syscall.O_NOFOLLOW)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return fmt.Errorf("the project config %s is a symbolic link, which kode does not follow: put a file there", path)
 		}
 		return fmt.Errorf("read project config %s: %w", path, err)
 	}
@@ -1344,7 +1348,12 @@ func OpenRegular(root *os.Root, name string, maxBytes int64, flags int) (f *os.F
 // ReadRegularFileMax reads path only when it is a regular file of at most
 // maxBytes. It opens without blocking, so a FIFO or device fails at once.
 func ReadRegularFileMax(path string, maxBytes int) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	return readRegular(path, maxBytes, 0)
+}
+
+// readRegular is ReadRegularFileMax with flags for the opening.
+func readRegular(path string, maxBytes, flags int) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0)
 	if err != nil {
 		return nil, err
 	}
