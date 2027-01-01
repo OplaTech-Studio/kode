@@ -97,12 +97,18 @@ func TestStudyingEndsWithItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.before("I stop")
+	if err := instance.Todos.SetMainItems([]ui.TodoItem{{ID: "1", Content: "softmax of two numbers", Status: "in_progress"}}); err != nil {
+		t.Fatal(err)
+	}
 	res, err := s.command(t.Context(), "stop")
 	if err != nil || !strings.Contains(res.AgentPrompt, "Write down in study/softmax-by-hand.md") {
 		t.Errorf("the end without a new file: %+v, %v", res, err)
 	}
 	if open().footer() != "" {
 		t.Error("it goes on when the conversation is opened again")
+	}
+	if left := instance.Todos.MainItems(); len(left) != 0 {
+		t.Errorf("the list of the lesson still stands there: %+v", left)
 	}
 	if res, err = s.command(t.Context(), "softmax by hand"); err != nil || !strings.Contains(res.AgentPrompt, "from last time: what it says now is right") {
 		t.Errorf("the next time begins without the file: %+v, %v", res, err)
@@ -123,6 +129,30 @@ func TestStudyingEndsWithItsFile(t *testing.T) {
 	}
 	if _, err = s.command(t.Context(), "stop"); err == nil {
 		t.Error("nothing ends twice")
+	}
+}
+
+// What the user has shown of one topic is written down before the next one begins.
+func TestANewTopicKeepsTheOldOne(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	instance.Workspace.ProjectStateDir, instance.Workspace.WorktreeRoot = t.TempDir(), t.TempDir()
+	s := &study{app: instance, session: func() string { return "one" }, history: func() []llm.Message { return nil }}
+	for _, step := range []struct{ topic, says, tells string }{
+		{"softmax", "", ""},
+		{"Softmax", "", ""}, // the same file
+		{"gradient descent", "Softmax ends here, and study/softmax.md keeps how far you are", "write down in study/softmax.md how far I am"},
+	} {
+		res, err := s.command(t.Context(), step.topic)
+		if err != nil || !strings.Contains(res.AgentPrompt, goalOf(step.topic)) {
+			t.Fatalf("%s: %+v, %v", step.topic, res, err)
+		}
+		if first, _, _ := strings.Cut(res.Output, "\n"); step.says != "" && first != step.says || step.says == "" && strings.Contains(res.Output, "ends here") {
+			t.Errorf("%s: it says %q", step.topic, res.Output)
+		}
+		if strings.Contains(res.AgentPrompt, "write down in") != (step.tells != "") || !strings.Contains(res.AgentPrompt, step.tells) {
+			t.Errorf("%s: the model is told %q", step.topic, res.AgentPrompt)
+		}
 	}
 }
 

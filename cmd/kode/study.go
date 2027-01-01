@@ -58,23 +58,35 @@ func (s *study) command(ctx context.Context, args string) (slash.Result, error) 
 	case s.app.loopStatus.Load() != nil:
 		return slash.Result{}, errors.New("a goal or a loop is at work; end it with /goal stop or /loop stop first")
 	}
+	first, says := s.beginning(args), ""
+	if topic != "" && studyFile(topic) != studyFile(args) && !s.written(topic) {
+		first = "We leave " + textutil.OneLine(topic, 80) + ": write down in " + studyFile(topic) + " how far I am with it, as agreed, before anything else. Then: " + first
+		says = ui.TermSafe(topic) + " ends here, and " + studyFile(topic) + " keeps how far you are\n"
+	}
 	if err := s.keep(args); err != nil {
 		return slash.Result{}, err
 	}
 	return slash.Result{
-		Output:      "it goes on until you end it: /study stop. A question about something else is answered as always",
-		AgentPrompt: s.opening(args, s.beginning(args)),
+		Output:      says + "it goes on until you end it: /study stop. A question about something else is answered as always",
+		AgentPrompt: s.opening(args, first),
 	}, nil
+}
+
+// written reports whether the model has written down how far the user is with topic in this turn.
+func (s *study) written(topic string) bool {
+	s.mu.Lock()
+	began := s.began
+	s.mu.Unlock()
+	info, err := os.Stat(s.place(studyFile(topic)))
+	return err == nil && !began.IsZero() && info.ModTime().After(began)
 }
 
 // stop ends it, and has the model write down how far the user is unless it has just done so.
 func (s *study) stop(topic string) slash.Result {
-	s.mu.Lock()
-	began := s.began
-	s.mu.Unlock()
+	file, written := studyFile(topic), s.written(topic)
 	s.forget()
-	file := studyFile(topic)
-	if info, err := os.Stat(s.place(file)); err == nil && !began.IsZero() && info.ModTime().After(began) {
+	s.app.clearTodos() // it was the list of what they learned; the conversation has it for the file
+	if written {
 		s.mu.Lock()
 		s.over = true
 		s.mu.Unlock()

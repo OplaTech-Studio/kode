@@ -247,6 +247,16 @@ func (u *rewindUI) rewindConversation(
 	return true
 }
 
+// clearTodos takes the task list away, from the screen too.
+func (a *app) clearTodos() {
+	if a.Todos != nil {
+		a.Todos.Clear()
+	}
+	if a.activity != nil {
+		a.activity.RestoreTodos(nil)
+	}
+}
+
 // cutConversation takes the history, the todo list and the record of files
 // read back to what they were before the selected turn.
 func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tools.RestoreFilePlan) {
@@ -263,10 +273,7 @@ func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tool
 			nextTodos = reconstructTodosAt(prevHist, keep, u.app.Todos.MainItems())
 		}
 		if len(nextTodos) == 0 {
-			u.app.Todos.Clear()
-			if u.app.activity != nil {
-				u.app.activity.RestoreTodos(nil)
-			}
+			u.app.clearTodos()
 		} else {
 			_ = u.app.Todos.SetMainItems(nextTodos)
 			if u.app.activity != nil {
