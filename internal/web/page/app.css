@@ -47,7 +47,7 @@ code, pre { font-family: var(--mono); font-size: .875em }
 
 /* sessions */
 #list .bar { border: 0; padding-inline: 16px 8px }
-#list h1 { font-size: 1.75rem; line-height: 1.2; letter-spacing: -.01em; flex: 1; display: flex; align-items: center; gap: 10px }
+#list h1 { min-width: 0; overflow: hidden; font-size: 1.75rem; line-height: 1.2; letter-spacing: -.01em; flex: 1; display: flex; align-items: center; gap: 10px }
 .axolotl svg { height: 1.05em; width: auto; image-rendering: pixelated; flex: none }
 .machine { margin: 0 16px 8px; display: flex; align-items: center; gap: 8px; font-size: var(--sub); color: var(--label-2) }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); flex: none }
@@ -214,6 +214,8 @@ dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: tr
 
 /* the conversation: what kode makes of an answer */
 a.row { color: inherit; text-decoration: none }
+/* Each paragraph goes the way of its first letter: Arabic or Hebrew from the right. */
+.me > div, .it :is(p, li, h2, h3, h4, h5, h6, blockquote, td, th), .row :is(b, .cut), textarea { unicode-bidi: plaintext }
 .it a { color: var(--accent) }
 .it p, .it blockquote { white-space: pre-line }
 .it blockquote { border-left: 3px solid var(--separator); padding-left: 12px; color: var(--label-2) }
