@@ -439,7 +439,11 @@ func (c *remoteControl) inWords(code string, known []web.Device) string {
 		return "remote control is on. " + address + "/#chat/" + c.b.id + " opens this conversation on a device that is signed in; /remote-control gives another one a code."
 	}
 	go c.tellWhoComes(known)
-	return "remote control is on. On the phone, open " + address + " and type " + code + ". It works once, for 5 minutes; /remote-control shows one to scan."
+	device, again := "phone", "one to scan"
+	if web.OpensHere(address) {
+		device, again = "computer", "a new one"
+	}
+	return fmt.Sprintf("remote control is on. On the %s, open %s and type %s. It works once, for 5 minutes; /remote-control shows %s.", device, address, code, again)
 }
 
 // tellWhoComes waits for the device that signs in with the code which inWords has named.

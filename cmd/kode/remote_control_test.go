@@ -108,7 +108,7 @@ func TestThePanelThatMakesRoomLeavesItsCode(t *testing.T) {
 	r.send(id, "go on")
 	r.waitAsked("go on")
 	a = r.attach(id)
-	opens := "On the phone, open " + address + " and type "
+	opens := "On the computer, open " + address + " and type "
 	waitForPlain(t, a.seen, opens)
 	_, code, _ := strings.Cut(plainOutput(a.seen.String()), opens)
 	if _, _, err := web.NewDoor(r.home).SignIn(code[:len("2UZM-ZAPN")], "iPhone"); err != nil {
