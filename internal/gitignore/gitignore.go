@@ -226,12 +226,19 @@ func classChar(s string) (rune, int) {
 
 // writeClassRange adds lo to hi to a class, leaving out "/": git never matches
 // it with a class, and it would cut the pattern into segments. A reversed range
-// adds nothing.
+// adds nothing. The capitals get a range of their own, which foldPathCase can
+// lower without moving an end of it past the other.
 func writeClassRange(b *strings.Builder, lo, hi rune) {
 	switch {
 	case lo <= '/' && '/' <= hi:
 		writeClassRange(b, lo, '/'-1)
 		writeClassRange(b, '/'+1, hi)
+	case lo < 'A' && 'A' <= hi:
+		writeClassRange(b, lo, 'A'-1)
+		writeClassRange(b, 'A', hi)
+	case lo <= 'Z' && 'Z' < hi:
+		writeClassRange(b, lo, 'Z')
+		writeClassRange(b, 'Z'+1, hi)
 	case lo == hi:
 		b.WriteString(`\` + string(lo))
 	case lo < hi:

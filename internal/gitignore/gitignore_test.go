@@ -259,6 +259,12 @@ func TestBracketExpressionsMatchAsGitDoes(t *testing.T) {
 		{"class never matches a slash", "a[!/]b", []ignoreQuery{{"axb", false, true}, {"a/b", false, false}}},
 		{"range crossing slash", "x[.-0]y", []ignoreQuery{{"x.y", false, true}, {"x0y", false, true}, {"x1y", false, false}, {"x/y", false, false}}},
 		{"escaped member", "f[\\-a]x", []ignoreQuery{{"f-x", false, true}, {"fax", false, true}, {"fbx", false, false}}},
+		// On macOS git ignores case, and these ranges hold signs beside the letters.
+		{"range from a capital to a sign", "f[A-`]x", []ignoreQuery{{"f_x", false, true}, {"fBx", false, true}, {"f5x", false, false}, {"f{x", false, false}}},
+		{"range from a capital to a small letter", "f[Z-b]x", []ignoreQuery{{"f_x", false, true}, {"fax", false, true}, {"fZx", false, true}, {"fmx", false, false}}},
+		{"negated range over both cases", "f[!Z-b]x", []ignoreQuery{{"fmx", false, true}, {"f_x", false, false}, {"fax", false, false}}},
+		{"range over the capitals", "f[@-_]x", []ignoreQuery{{"fMx", false, true}, {"f@x", false, true}, {"f`x", false, false}}},
+		{"range that ends at a capital", "f[0-Z]x", []ignoreQuery{{"f5x", false, true}, {"fMx", false, true}, {"f_x", false, false}}},
 		{"multi-byte member", "x[é]y", []ignoreQuery{{"xéy", false, true}, {"xay", false, false}}},
 	}
 	for _, tc := range cases {
