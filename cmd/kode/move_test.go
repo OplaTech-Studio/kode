@@ -1,0 +1,340 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+)
+
+// plays gives the rig a model that answers its n-th request with what play returns, calls of tools or
+// a text.
+func (r *fleetRig) plays(play func(n int) (calls, text string)) *teamModel {
+	r.t.Helper()
+	model := &teamModel{asked: map[string][]modelRequest{}}
+	model.play = func(who, _ string) (calls, text string) { return play(len(model.requests(who))) }
+	srv := httptest.NewServer(model)
+	r.t.Cleanup(srv.Close)
+	writePricedProviderConfig(r.t, r.home, srv.URL)
+	return model
+}
+
+// slowToEnd has the process that the session leaves stand still once the new one has started, as it may
+// on a busy machine, until ends is called. there gets the id of the session.
+func (r *fleetRig) slowToEnd() (launch func(ctx context.Context, row fleet.Session) error, there <-chan string, ends func()) {
+	ids, over := make(chan string, 1), make(chan struct{})
+	return func(ctx context.Context, row fleet.Session) error {
+		err := r.launch(ctx, row)
+		ids <- row.ID
+		select {
+		case <-over:
+		case <-r.t.Context().Done():
+		}
+		return err
+	}, ids, func() { close(over) }
+}
+
+// What the goal knew of its own work is not in the conversation, so it has to be taken along: else the
+// model goes through it once more for nothing, the user is asked twice, and a limit is none.
+func TestAGoalArrivesAsItLeft(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writePricedProviderConfig(t, home, "http://127.0.0.1:1/v1")
+	a, err := newApp(cliOptions{HomeDir: home, CWD: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if err := os.MkdirAll(a.Workspace.ProjectStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.LLMRouter.CountFrom(llm.UsageSummary{TotalCostUSD: 1, HasCostUSD: true})
+	for name, tc := range map[string]struct {
+		leaves  func(g *goalLoop)
+		arrived func(g *goalLoop) bool
+	}{
+		"the model goes through it once more": {
+			func(g *goalLoop) { g.asked = true },
+			func(g *goalLoop) bool {
+				over, _ := g.lookAtAnswer("All of it holds.\n\n" + goalReached)
+				return strings.HasPrefix(over, "reached")
+			},
+		},
+		"its check may have the network": {
+			func(g *goalLoop) { g.network = goalOnline },
+			func(g *goalLoop) bool { return g.network == goalOnline },
+		},
+		"its money is used up": {
+			func(g *goalLoop) { g.spent = -9 }, // more than the session had cost in the background
+			func(*goalLoop) bool {
+				client, _, err := a.LLMRouter.Main()
+				if err == nil {
+					_, err = client.StreamChat(t.Context(), llm.ChatRequest{}, nil)
+				}
+				return errors.Is(err, llm.ErrSpendCap)
+			},
+		},
+		"its turn was cut": {
+			func(g *goalLoop) { g.cut, g.turnCost = true, 0.5 },
+			func(g *goalLoop) bool {
+				g.turnBegins()
+				g.turnOver(1)
+				return g.past[0].Cost == 0.5
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			goal := func() *goalLoop {
+				return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", ready: make(chan struct{}, 1)}
+			}
+			g, there := goal(), goal()
+			g.args, g.goal = "usd=4 all is well", "all is well"
+			tc.leaves(g)
+			g.save("")
+			if err := there.arrive(false, false); err != nil || !tc.arrived(there) {
+				t.Errorf("it arrives as %+v, %v", there, err)
+			}
+		})
+	}
+}
+
+// What was changed meanwhile is told to the model at the end of the conversation, which looks like a turn
+// that goes on by itself then. Nobody began the next one of the goal.
+func TestAGoalGoesOnThereAfterTheUserHasChangedAFile(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	answers := make(chan struct{})
+	model := r.plays(func(n int) (calls, text string) {
+		switch n {
+		case 1:
+			return toolCallJSON(0, "read_file", map[string]any{"path": "a.txt"}), ""
+		case 2:
+			<-answers
+		}
+		return "", "It is done.\n\n" + goalReached
+	})
+	s := r.open()
+	s.send("/goal x4 it is done\r")
+	model.wait(t, "lead", 2)
+	if err := os.WriteFile(filepath.Join(r.repo, "a.txt"), []byte("other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.send("/bg\r")
+	waitForOutput(t, s.out, "queued: /bg")
+	close(answers)
+	s.ends()
+	model.wait(t, "lead", 3)
+}
+
+// A goal that waits for its team waits there, too. It was told that the team had ended, and did the work
+// of the members itself.
+func TestAGoalWaitsForItsTeamThere(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	model, members := r.heldTeam()
+	r.trusts()
+	s := r.open()
+	s.send("/swarm look at this\r")
+	model.wait(t, "lead", 2)
+	waitForPlain(t, s.out, "team 2/2")
+	s.send("/goal x5 both have looked\r")
+	waitForPlain(t, s.out, "1 sub-agent is at work on it")
+	s.send("/bg\r")
+	s.ends()
+	row := s.onlyRow()
+	r.wait(row.ID, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2") })
+	close(members)
+	r.wait(row.ID, "the end of the goal", func(fleet.Session) bool { return r.goalOf(row).How != "" })
+	for _, q := range model.requests("lead") {
+		if strings.Contains(q.last, "what ran beside the conversation has ended") {
+			t.Errorf("with both members at work the lead is told: %s", q.last)
+		}
+	}
+}
+
+// Only one process can have a team, so one that the user has paused is let go of before the next process
+// starts. That one opened the session without it, and /swarm resume found no team.
+func TestAPausedTeamMovesToo(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	model, members := r.heldTeam()
+	defer close(members)
+	r.trusts()
+	launch, there, ends := r.slowToEnd()
+	s := r.open(func(o *cliOptions) { o.LaunchSession = launch })
+	s.send("/swarm look at this\r")
+	model.wait(t, "lead", 2)
+	waitForPlain(t, s.out, "team 2/2")
+	s.send("/swarm pause\r")
+	waitForPlain(t, s.out, "the team is paused")
+	s.send("/bg\r")
+	id := <-there
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "lead ends its turn")
+	ends()
+	s.ends()
+	r.send(id, "/swarm resume")
+	waitForPlain(t, a.seen, "the team goes on")
+}
+
+// What the user sends while the session moves is for the session, wherever it is by then: "/goal stop"
+// ended the move that was over already, and the goal worked on.
+func TestWhatIsSentDuringTheMoveArrives(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		begins, sends string
+		there         fleet.State // what the session does there by then
+		arrived       func(r *fleetRig, row fleet.Session) bool
+	}{
+		"a command in a turn": {"/goal x9 walk steps=9", "/goal stop", fleet.Working, func(r *fleetRig, row fleet.Session) bool { return r.goalOf(row).How == goalStopped }},
+		"a message after it":  {"walk steps=1", "and then this", fleet.Completed, func(r *fleetRig, _ fleet.Session) bool { return len(r.model.requests("and then this")) > 0 }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			r.trusts()
+			launch, there, ends := r.slowToEnd()
+			interrupt := make(chan os.Signal, 1)
+			s := r.open(func(o *cliOptions) {
+				o.LaunchSession, o.InterruptCh, o.Interrupt = launch, interrupt, func() { interrupt <- os.Interrupt }
+			})
+			release := r.model.holdAnswers()
+			s.send(tc.begins + "\r")
+			r.waitAsked("walk")
+			s.send("/bg\r")
+			waitForOutput(t, s.out, "queued: /bg")
+			if tc.there == fleet.Working {
+				defer r.model.holdAnswers()()
+			}
+			release()
+			id := <-there
+			waitForPlain(t, r.attach(id).seen, "walk")
+			r.waitState(id, tc.there)
+			s.send(tc.sends + "\r")
+			waitForPlain(t, s.out, "queued: "+tc.sends)
+			ends()
+			s.ends()
+			r.wait(id, name+" that has arrived", func(row fleet.Session) bool { return tc.arrived(r, row) })
+		})
+	}
+}
+
+// Of what waits behind /bg only what is for the session goes along. A second /bg or /rc opened its panel
+// once more there, and a command that the user runs themselves was sent to the model.
+func TestOnlyWhatIsForTheSessionGoesAlong(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open(func(o *cliOptions) { // nobody reads there what has arrived
+		o.LaunchSession = func(ctx context.Context, row fleet.Session) error { return r.s.store.NotLaunched(ctx, row.ID) }
+	})
+	release := r.model.holdAnswers()
+	s.send("walk steps=3\r")
+	r.waitAsked("walk")
+	s.send("/bg\r/bg\rand then this\r!echo hi\r")
+	waitForPlain(t, s.out, "echo hi")
+	release()
+	s.ends()
+	if got, err := r.s.store.Pending(t.Context(), s.onlyRow().ID); err != nil || !slices.Equal(got, []string{"and then this"}) {
+		t.Errorf("there arrive %q, %v", got, err)
+	}
+	waitForPlain(t, s.out, "!echo hi has not run")
+}
+
+// Who presses ctrl+c while the session moves has it here as it was. What puts it back was broken off
+// with the rest.
+func TestCtrlCPutsBackWhatWasToMove(t *testing.T) {
+	t.Parallel()
+	broken := func(o *cliOptions) {
+		interrupt := make(chan os.Signal, 1)
+		o.InterruptCh = interrupt
+		o.LaunchSession = func(ctx context.Context, _ fleet.Session) error {
+			interrupt <- os.Interrupt
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+	t.Run("a team", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		model, members := r.heldTeam()
+		r.trusts()
+		s := r.open(broken)
+		s.send("/swarm look at this\r")
+		model.wait(t, "lead", 2)
+		waitForPlain(t, s.out, "team 2/2")
+		s.send("/bg\r")
+		waitForPlain(t, s.out, "interrupted · type")
+		if rows, err := r.s.store.List(t.Context()); err != nil || len(rows) > 0 {
+			t.Errorf("there are sessions that did not start: %+v, %v", rows, err)
+		}
+		close(members)
+		model.wait(t, "lead", 3) // the mail of the members wakes it
+		s.send("\x04")
+		s.ends()
+	})
+	t.Run("a conversation that was in the background before", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		row := r.stopped("begin")
+		s := r.open(broken, func(o *cliOptions) { o.ResumeSession = row.SessionID })
+		waitForOutput(t, s.out, "resumed session")
+		release := r.model.holdAnswers()
+		s.send("walk steps=3\r")
+		r.waitAsked("walk")
+		s.send("/bg\r")
+		waitForOutput(t, s.out, "queued: /bg")
+		release()
+		waitForPlain(t, s.out, "interrupted · type")
+		if n, err := r.s.store.Waiting(t.Context(), row.ID); n != 0 || err != nil || !openElsewhere(r.row(row.ID)) {
+			t.Errorf("another process could go on with the turn: %d messages wait, %v; it is held here: %v", n, err, openElsewhere(r.row(row.ID)))
+		}
+		s.send("\x04")
+		s.ends()
+	})
+}
+
+// stopped is a session that has answered prompt in the background and has no process any more.
+func (r *fleetRig) stopped(prompt string) fleet.Session {
+	r.t.Helper()
+	row := r.waitState(r.start(prompt), fleet.Completed)
+	if _, err := r.s.stop(r.t.Context(), row); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.row(row.ID)
+}
+
+// The next start of a session does what its row says. After a move that had failed it opened the page to
+// the phone, and went on with a goal that the user had stopped meanwhile.
+func TestAMoveThatFailedChangesNoLaterStart(t *testing.T) {
+	t.Parallel()
+	r, _ := remoteRig(t)
+	before := r.stopped("begin")
+	s := r.open(func(o *cliOptions) {
+		o.ResumeSession, o.PermissionMode = before.SessionID, "acceptEdits"
+		o.LaunchSession = func(context.Context, fleet.Session) error { return errors.New("no more processes") }
+	})
+	waitForOutput(t, s.out, "resumed session")
+	release := r.model.holdAnswers()
+	s.send("/goal x4 walk steps=3\r")
+	r.waitAsked("walk")
+	s.send("/rc\r")
+	waitForOutput(t, s.out, "queued: /rc")
+	goesOn := r.model.holdAnswers() // so that the screen keeps what is said
+	release()
+	waitForOutput(t, s.out, "not moved: no more processes")
+	if now := r.row(before.ID); string(now.Launch) != string(before.Launch) || now.Mode != before.Mode {
+		t.Errorf("the next start was\n%s in %s, and is\n%s in %s", before.Launch, before.Mode, now.Launch, now.Mode)
+	}
+	goesOn()
+	s.send("\x04")
+	s.ends()
+}

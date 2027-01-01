@@ -112,6 +112,20 @@ func (s *leavingSession) onlyRow() fleet.Session {
 	return rows[0]
 }
 
+// goalOf is the goal of the conversation of row as it was saved last.
+func (r *fleetRig) goalOf(row fleet.Session) (goal savedGoal) {
+	r.t.Helper()
+	files, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "goal-"+row.SessionID+".json"))
+	if err != nil || len(files) != 1 {
+		return goal // it is not saved yet, or it was reached
+	}
+	raw, err := os.ReadFile(files[0])
+	if err == nil {
+		_ = json.Unmarshal(raw, &goal)
+	}
+	return goal
+}
+
 const pressLeft = "\x1b[D"
 
 // A turn that is moved goes on from the step it is at: every request is made
@@ -184,12 +198,8 @@ func TestBgTakesTheGoalAlong(t *testing.T) {
 			row := s.onlyRow()
 			var goal savedGoal
 			r.wait(row.ID, "the end of the goal", func(fleet.Session) bool {
-				files, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "goal-"+row.SessionID+".json"))
-				if err != nil || len(files) != 1 {
-					return false
-				}
-				raw, err := os.ReadFile(files[0])
-				return err == nil && json.Unmarshal(raw, &goal) == nil && goal.How != ""
+				goal = r.goalOf(row)
+				return goal.How != ""
 			})
 			if len(goal.Past) != goal.Turns || goal.Turns < 3 || goal.Past[0].Number != 1 {
 				t.Errorf("it ended with %+v", goal)
