@@ -27,8 +27,18 @@ type savedGoal struct {
 	How  string        `json:"how,omitempty"`
 	Took time.Duration `json:"took,omitempty"`
 	Past []ui.GoalTurn `json:"past,omitempty"`
-	// Next is what the next turn begins with, when it was to begin.
-	Next string `json:"next,omitempty"`
+	// The rest is for a session that moves in the middle of it: what the next turn begins with, when
+	// it was to begin, and how far the model and the check are.
+	Next    string `json:"next,omitempty"`
+	Asked   bool   `json:"asked,omitempty"`
+	Same    int    `json:"same,omitempty"`
+	Idle    int    `json:"idle,omitempty"`
+	Last    string `json:"last,omitempty"`
+	Network string `json:"network,omitempty"` // goalOnline once the user has allowed it
+	// Cut says that its turn goes on there, with what it has used.
+	Cut      bool          `json:"cut,omitempty"`
+	TurnTook time.Duration `json:"turn_took,omitempty"`
+	TurnCost float64       `json:"turn_cost,omitempty"`
 }
 
 // state is how the goal stood when it was saved.
@@ -70,10 +80,16 @@ func (g *goalLoop) save(how string) {
 	if path == "" {
 		return
 	}
-	raw, err := json.Marshal(savedGoal{
-		Args: g.args, Turns: g.turns, Spent: g.app.LLMRouter.Summary().TotalCostUSD - g.spent,
-		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past, Next: g.next,
-	})
+	cost := g.app.LLMRouter.Summary().TotalCostUSD
+	now := savedGoal{
+		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
+		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
+		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Last: g.last, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
+	}
+	if g.network == goalOnline {
+		now.Network = g.network
+	}
+	raw, err := json.Marshal(now)
 	if err == nil {
 		err = config.AtomicWriteFile(path, raw, 0o600)
 	}
@@ -82,9 +98,9 @@ func (g *goalLoop) save(how string) {
 	}
 }
 
-// arrive goes on with the goal of a session that has moved here from another process. inTurn says
-// that its turn was cut for that and goes on by itself.
-func (g *goalLoop) arrive(inTurn bool) error {
+// arrive goes on with the goal of a session that has moved here from another process. begins says that
+// its first message begins a turn or goes on with one, and teams that agents work on the goal beside it.
+func (g *goalLoop) arrive(begins, teams bool) error {
 	before, err := g.app.loadGoal(g.active.currentID())
 	if err != nil {
 		return err
@@ -94,10 +110,16 @@ func (g *goalLoop) arrive(inTurn bool) error {
 		return err
 	}
 	g.begin(set, before)
-	g.began, g.past, g.turnBegan = time.Now().Add(-before.Took), before.Past, time.Now()
-	if !inTurn {
-		g.next = cmp.Or(before.Next, "This is from kode, not a message from the user. The session has moved, and what ran beside the conversation has ended. Go on with the goal.")
-		g.wake()
+	g.began, g.past = time.Now().Add(-before.Took), before.Past
+	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
+	g.asked, g.same, g.idle, g.last, g.network = before.Asked, before.Same, before.Idle, before.Last, before.Network
+	if !begins {
+		if g.next, g.beside = before.Next, teams; g.next == "" && !teams {
+			g.next = "This is from kode, not a message from the user. The session has moved, and what ran beside the conversation has ended. Go on with the goal."
+		}
+		if g.next != "" { // else the end of the work beside it begins the next turn
+			g.wake()
+		}
 	}
 	g.showStatus("the model works on it")
 	return nil

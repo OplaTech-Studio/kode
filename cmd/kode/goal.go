@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -63,6 +64,7 @@ type goalLoop struct {
 	due         time.Time // when the next turn may begin, after one that broke off
 	failed      int       // turns in a row that broke off
 	beside      bool      // it waits for agents beside the conversation
+	cut         bool      // its turn was cut to move the session, and goes on
 	retries     []time.Duration
 
 	began, turnBegan time.Time
@@ -190,8 +192,8 @@ func (g *goalLoop) begin(set goalLoop, before savedGoal) {
 	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
 	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
-	if g.usd > 0 { // also within a turn, and for what its sub-agents send
-		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
+	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
+		g.app.LLMRouter.SetGoalCap(max(g.spent+g.usd, math.SmallestNonzeroFloat64))
 	}
 	g.began, g.past, g.now = time.Now(), nil, ""
 }
@@ -481,7 +483,10 @@ func (g *goalLoop) turnBegins() {
 	if g.goal == "" {
 		return
 	}
-	g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
+	if !g.cut {
+		g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
+	}
+	g.cut = false
 	g.showStatus(cmp.Or(g.now, "the model works on it"))
 }
 

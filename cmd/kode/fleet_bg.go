@@ -55,6 +55,7 @@ type mover struct {
 	// lock held, so that is one call at a time.
 	firstLeft time.Time
 	asked     atomic.Bool // ← was pressed twice
+	moving    atomic.Bool // what is typed now goes along, and stops nothing here
 
 	cut   bool   // the turn was ended between two steps for this
 	moved bool   // the session is over here
@@ -134,9 +135,19 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 func (m *mover) sendUnsent(ctx context.Context, id string) (err error) {
 	s := newSupervisor(m.repl.app.Workspace.HomeDir)
 	defer s.Close()
+	ctx = context.WithoutCancel(ctx) // the session has moved
 	waiting, _ := m.repl.editor.Unsent()
 	for _, u := range waiting {
-		err = errors.Join(err, s.store.Send(ctx, id, fleet.Message{Text: u.Text, Images: u.Images}))
+		switch {
+		case isBackgroundCommand(u.Text): // typed twice
+		case strings.HasPrefix(u.Text, ui.BashPrefix): // nobody but the user at a terminal runs one
+			err = errors.Join(err, errors.New(oneLine(u.Text)+" has not run"))
+		default:
+			err = errors.Join(err, s.store.Send(ctx, id, fleet.Message{Text: u.Text, Images: u.Images}))
+		}
+	}
+	if row, lost := s.store.Find(ctx, id); len(waiting) > 0 && lost == nil && row.Alive {
+		_ = fleet.AskToLook(ctx, row) // it may have read its inbox before; one that only starts reads it then
 	}
 	return err
 }
@@ -175,7 +186,8 @@ func (m *mover) trust(ctx context.Context) error {
 }
 
 func (m *mover) move(ctx context.Context, instruction string) (id string, err error) {
-	r := m.repl
+	r, undo := m.repl, context.WithoutCancel(ctx) // ctrl+c ends the move, and what puts all back has to run
+	m.moving.Store(true)
 	s := newSupervisor(r.app.Workspace.HomeDir)
 	defer s.Close()
 	s.confirm, s.confirmRisk = r.prompter.ConfirmStart, r.prompter.ConfirmRisk
@@ -196,7 +208,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	teams := r.app.teamsThatMove()
 	defer func() { r.opts.Arrives = nil }()
 	_, draft := r.editor.Unsent()
-	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || teams != (movingTeams{}) {
+	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Begins: m.message(instruction) != nil, movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || teams != (movingTeams{}) {
 		r.opts.Arrives = &now
 	}
 	if r.goal.goal != "" {
@@ -206,12 +218,14 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if err != nil {
 		return "", err
 	}
-	r.app.letTeamsGo(teams) // behind the last question, which may stand there for long
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, r.app.takeTeams(ctx, teams))
+			err = errors.Join(err, r.app.takeTeams(undo, teams))
 		}
 	}()
+	if err := r.app.letTeamsGo(); err != nil { // behind the last question, which may stand there for long
+		return "", err
+	}
 	r.active.mu.Lock()
 	row.SessionID, row.Name = r.active.id, r.active.name
 	r.active.mu.Unlock()
@@ -222,7 +236,12 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode)); err != nil {
 			return "", err
 		}
-		return old.ID, m.goOn(ctx, s, old, instruction)
+		err := m.goOn(ctx, s, old, instruction)
+		if err != nil { // or the next start of it would do what has failed here
+			err = errors.Join(err, s.store.SetLaunch(undo, old.ID, old.Launch, old.Unwatched),
+				s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode))
+		}
+		return old.ID, err
 	}
 	clean := r.app.scrubber()
 	title := instruction
@@ -278,9 +297,10 @@ func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, inst
 	m.repl.app.releaseTranscript()
 	err := s.launch(ctx, row)
 	if err != nil {
-		err = errors.Join(err, m.repl.app.holdTranscript(ctx, row.SessionID))
+		undo := context.WithoutCancel(ctx)
+		err = errors.Join(err, m.repl.app.holdTranscript(undo, row.SessionID))
 		if first != nil {
-			_, notBack := s.store.TakeBack(ctx, row.ID, *first)
+			_, notBack := s.store.TakeBack(undo, row.ID, *first)
 			err = errors.Join(err, notBack)
 		}
 	}
@@ -290,6 +310,7 @@ func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, inst
 // stayed goes on with a turn that was cut for a move that did not happen.
 func (m *mover) stayed(ctx context.Context) {
 	cut := m.cut
+	m.moving.Store(false)
 	m.cut, m.repl.opts.after.view = false, false
 	if cut && m.repl.session.InTurn() {
 		m.repl.turn(ctx, "", sentLine{})

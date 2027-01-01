@@ -40,6 +40,9 @@ type OwnMode struct {
 // NewOwnMode begins with mode. Only what the user has chosen belongs there.
 func NewOwnMode(mode Mode) *OwnMode { return &OwnMode{mode: mode} }
 
+// Mode is the one of now.
+func (m *OwnMode) Mode() Mode { return m.get() }
+
 func (m *OwnMode) get() Mode {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

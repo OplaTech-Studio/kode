@@ -38,7 +38,7 @@ type swarm struct {
 	crew *team.Crew // nil without a team
 	done string     // how many of its tasks are, such as "2/3"
 	host *teamHost
-	end  func()
+	end  func() error
 	// seen is the last message that the conversation of the lead has, and read
 	// the last one that was saved with it.
 	seen, read int64
@@ -97,33 +97,39 @@ func (s *swarm) open(run team.Run) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.crew, s.host = crew, host
-	s.end = func() {
+	s.end = func() (err error) {
 		cancel()
 		wait, stop := context.WithTimeout(context.WithoutCancel(s.ctx), taskStopTimeout)
 		defer stop()
-		if err := crew.Wait(wait); err != nil {
-			s.app.warnOnce("a member of the team is still stopping")
+		if crew.Wait(wait) != nil {
+			err = errors.New("a member of the team is still stopping")
+			s.app.warnOnce(err.Error())
 		}
 		showing.Wait()
 		host.suspend()
 		unlock()
+		return err
 	}
 	return nil
 }
 
 // leave lets go of the team, which waits for the next time the session is
 // opened, unless it has ended.
-func (s *swarm) leave() {
+func (s *swarm) leave() { _ = s.letGo() /* the user was told */ }
+
+// letGo is leave, with an error when a member still works although its time to stop is over.
+func (s *swarm) letGo() error {
 	if s == nil {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	end := s.end
 	s.crew, s.host, s.end, s.done, s.seen, s.read = nil, nil, nil, "", 0, 0
 	s.mu.Unlock()
-	if end != nil {
-		end()
+	if end == nil {
+		return nil
 	}
+	return end()
 }
 
 // restore opens the team that a saved session has, for the session to be

@@ -52,7 +52,7 @@ func (r *repl) openAside(ctx context.Context, question string) {
 // the end of the turn would then wait for ever.
 func (r *repl) stopsWork(line string) bool {
 	name, args, _ := slash.ParseSlash(line)
-	if args != "stop" || r.opts.Interrupt == nil {
+	if args != "stop" || r.opts.Interrupt == nil || r.mover.moving.Load() {
 		return false
 	}
 	st := r.app.goalState.Load()
@@ -63,7 +63,7 @@ func (r *repl) stopsWork(line string) bool {
 // lead, which may take long and starts new work meanwhile.
 func (r *repl) stopsTeam(line string) bool {
 	name, args, _ := slash.ParseSlash(line)
-	if name != "swarm" || args != "stop" || r.opts.Interrupt == nil {
+	if name != "swarm" || args != "stop" || r.opts.Interrupt == nil || r.mover.moving.Load() {
 		return false
 	}
 	crew := r.app.swarm().Crew()

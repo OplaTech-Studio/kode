@@ -69,7 +69,9 @@ func runInteractiveREPL(
 	r.renderer.BlankLine()
 	if r.tty.IsTerminal() {
 		instance.Files.WarmAsync()
-		instance.teamwork().mention()
+		if r.opts.Arrives == nil || r.opts.Arrives.Teamwork == "" { // that one goes on by itself
+			instance.teamwork().mention()
+		}
 	}
 	return r.run(ctx)
 }
@@ -355,6 +357,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.learn.afterTurn(ctx, outcome)
 	r.startWishedMode(ctx)
 	if r.mover.cut { // the rest of the turn comes, here or in the background
+		r.goal.cut = true
 		return
 	}
 	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" && r.pending == "" {

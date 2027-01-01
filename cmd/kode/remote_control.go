@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -27,6 +28,8 @@ import (
 type arrival struct {
 	Draft ui.Unsent `json:"draft"`          // what stood in the input box
 	Goal  bool      `json:"goal,omitempty"` // it was at work on one, which goes on
+	// Begins says that a message waits there with which a turn begins or goes on.
+	Begins bool `json:"begins,omitempty"`
 	movingTeams
 }
 
@@ -34,42 +37,37 @@ type arrival struct {
 type movingTeams struct {
 	Swarm    bool   `json:"swarm,omitempty"`
 	Teamwork string `json:"teamwork,omitempty"` // the id of the run
+	// Mode is that of the run, which the user has chosen for it: the session may be in another one.
+	Mode agent.Mode `json:"teamwork_mode,omitempty"`
 }
 
 func (a *app) teamsThatMove() (t movingTeams) {
 	crew := a.swarm().Crew()
 	t.Swarm = crew != nil && !crew.Ended() && !crew.Paused()
 	if run := a.teamwork().at(); run != nil {
-		t.Teamwork = run.id
+		t.Teamwork, t.Mode = run.id, run.mode.Mode()
 	}
 	return t
 }
 
-// letTeamsGo has the teams wait, for another process to go on with them.
-func (a *app) letTeamsGo(t movingTeams) {
-	if t.Swarm {
-		a.swarm().leave()
-	}
-	if t.Teamwork != "" {
-		a.teamwork().leave()
-	}
-}
+// letTeamsGo has the teams wait, for another process to go on with them. One that the user has paused is
+// let go of as well: only one process can have it.
+func (a *app) letTeamsGo() error { return errors.Join(a.swarm().letGo(), a.teamwork().letGo()) }
 
 // takeTeams has the teams go on that another process has let go, but for those that had ended by then.
 func (a *app) takeTeams(ctx context.Context, t movingTeams) (err error) {
-	if t.Swarm {
-		s := a.swarm()
+	if s := a.swarm(); s != nil {
 		if s.Crew() == nil { // the session itself was not opened anew
 			err = s.restore(ctx, s.active.currentID())
 		}
-		if crew := s.Crew(); err == nil && crew != nil && crew.Paused() {
+		if crew := s.Crew(); t.Swarm && err == nil && crew != nil && crew.Paused() {
 			_, err = s.resume(ctx, "")
 		}
 	}
 	if t.Teamwork != "" {
 		st, lost := a.teamwork().engine.Status(ctx, t.Teamwork)
 		if lost == nil && !over(st.State) {
-			lost = a.teamwork().drive(t.Teamwork, a.Authorizer.Mode())
+			lost = a.teamwork().drive(t.Teamwork, t.Mode)
 		}
 		err = errors.Join(err, lost)
 	}
@@ -153,13 +151,13 @@ func (b *bgSession) arrive(r *repl) {
 		return
 	}
 	b.changeLaunch(func(l *launchSettings) { l.Arrives = nil })
-	if arrives.Goal {
-		if err := r.goal.arrive(r.session.InTurn()); err != nil {
-			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
-		}
-	}
 	if err := r.app.takeTeams(b.ctx, arrives.movingTeams); err != nil {
 		r.renderer.Warn("its team does not go on by itself: " + err.Error())
+	}
+	if arrives.Goal {
+		if err := r.goal.arrive(arrives.Begins, arrives.Swarm || arrives.Teamwork != ""); err != nil {
+			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
+		}
 	}
 	if arrives.Draft.Text != "" {
 		r.editor.SetDraft(arrives.Draft.Text, arrives.Draft.Images)

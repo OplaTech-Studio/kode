@@ -304,7 +304,7 @@ func (t *teamworkUI) ended(run *teamworkRun, st teamwork.Status, err error) {
 		defer t.app.teamworkOver()
 	}
 	switch {
-	case t.ctx.Err() != nil || run.left.Load(): // kode ends, or another process goes on with it
+	case t.ctx.Err() != nil || run.left.Load() && !over(st.State): // kode ends, or another process goes on with it
 		return
 	case err != nil:
 		t.app.activity.Info(oneLineMax("teamwork: "+run.id+" stopped: "+err.Error(), maxWarningRunes))
@@ -344,16 +344,21 @@ func (t *teamworkUI) report(st teamwork.Status) {
 }
 
 // leave stops the run with kode. What it has done is saved.
-func (t *teamworkUI) leave() {
+func (t *teamworkUI) leave() { _ = t.letGo() /* kode ends, whatever still stops */ }
+
+// letGo is leave, with an error when the run has not stopped in time.
+func (t *teamworkUI) letGo() error {
 	run := t.at()
 	if run == nil {
-		return
+		return nil
 	}
 	run.left.Store(true)
 	run.cancel()
 	select {
 	case <-run.done:
+		return nil
 	case <-time.After(taskStopTimeout):
+		return errors.New(run.id + " is still stopping")
 	}
 }
 

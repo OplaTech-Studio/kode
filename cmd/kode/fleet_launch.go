@@ -492,7 +492,7 @@ func (s *supervisor) add(ctx context.Context, row fleet.Session, first *fleet.Me
 		return err
 	}
 	if err := s.launch(ctx, row); err != nil {
-		return errors.Join(err, s.store.Remove(ctx, row.ID))
+		return errors.Join(err, s.store.Remove(context.WithoutCancel(ctx), row.ID))
 	}
 	return nil
 }
