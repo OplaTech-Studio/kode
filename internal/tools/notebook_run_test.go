@@ -38,7 +38,11 @@ const shown = "lab.ipynb shows no run of its code cells, as they are now, from t
 // missing is what an answer is held back for.
 func (r *newsRig) missing(answer string) string {
 	r.t.Helper()
-	return r.reg.UnrunNotebook(r.t.Context(), answer)
+	notebook, missing := r.reg.UnrunNotebook(r.t.Context(), answer)
+	if notebook == "" && missing != "" {
+		r.t.Errorf("of no notebook the model hears %q", missing)
+	}
+	return missing
 }
 
 func (r *newsRig) bash(command string) string {
@@ -209,8 +213,8 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 				if out := edit(r, source); strings.Contains(out, "run") {
 					t.Errorf("an edit answers %q", out)
 				}
-				if got := r.missing("I changed lab.ipynb"); got != "" {
-					t.Errorf("before the answer: %q", got)
+				if notebook, got := r.reg.UnrunNotebook(t.Context(), "I changed lab.ipynb"); notebook+got != "" {
+					t.Errorf("before the answer: %q of %q", got, notebook)
 				}
 			}
 			r.run = func(string) {

@@ -300,8 +300,8 @@ func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpe
 	r.sentOn, r.begun, r.sentBack, r.held = 0, "", false, ""
 	assistantMsg := cloneMessage(resp.Message)
 	calls := directCalls(r.prefix.Tools, assistantMsg.ToolCalls)
-	r.noteWork(calls)
 	toolMsgs, action, batchErr := r.l.executeToolBatch(r.ctx, step, calls, &r.subagentsLeft, r.hooks)
+	r.noteWork(calls, toolMsgs)
 	toolImages := takeImages(toolMsgs)
 	r.history = append(r.history, assistantMsg)
 	r.history = append(r.history, toolMsgs...)

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -305,11 +306,11 @@ func (s *sharedFSState) runSince(ctx context.Context, path string, since time.Ti
 // coarseClock is how much earlier than now the system may date a file that is written now.
 const coarseClock = 10 * time.Millisecond
 
-// UnrunNotebook says of a lab that answer hands over what is missing in its run, once for
-// the same code, or returns "".
-func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
+// UnrunNotebook names the lab that answer hands over, "" for none, and says what is missing
+// in its run, once for the same code. A notebook of the user is none.
+func (r *Registry) UnrunNotebook(ctx context.Context, answer string) (notebook, missing string) {
 	if r == nil || r.fsState == nil {
-		return ""
+		return "", ""
 	}
 	s, t := r.fsState, r.fsState.defaultTracker
 	for _, name := range s.namedFiles(answer, s.ws.WorktreeRoot, s.ws.CWD) {
@@ -321,23 +322,24 @@ func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
 		if run == nil {
 			continue
 		}
-		missing := t.judge(key, *run)
+		lacks := t.judge(key, *run)
 		t.dropTaken(key, *run)
 		l := t.labOf(key)
 		if l == nil {
 			continue
 		}
+		notebook = cmp.Or(notebook, ui.SingleLineTermSafe(filepath.ToSlash(name)))
 		t.mu.Lock()
-		old := missing == "" || l.handedOver == run.code
+		old := lacks == "" || l.handedOver == run.code
 		if !old {
-			l.handedOver, l.told = run.code, missing
+			l.handedOver, l.told = run.code, lacks
 		}
 		t.mu.Unlock()
 		if !old {
-			return s.aboutRun(ctx, name, *run, missing)
+			return notebook, s.aboutRun(ctx, name, *run, lacks)
 		}
 	}
-	return ""
+	return notebook, ""
 }
 
 func (s *sharedFSState) aboutRun(ctx context.Context, name string, run notebookRun, missing string) string {

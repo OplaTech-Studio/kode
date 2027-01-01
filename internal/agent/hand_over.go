@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -134,34 +133,32 @@ func untried(answer, root string, ran map[string]bool) string {
 	return ""
 }
 
-var notebookName = regexp.MustCompile("[^\\s`\"'()\\[\\]*]+\\.ipynb\\b")
-
-// unopened is the first notebook in root that answer hands over although no program that
-// shows notebooks was started. That program picks the interpreter, and one that ran the
-// cells another way knows nothing about it.
-func unopened(answer, root string, ran map[string]bool) string {
+// opened reports whether a program that shows notebooks was started. That program picks the
+// interpreter, and one that ran the cells another way knows nothing about it.
+func opened(ran map[string]bool) bool {
 	for call := range ran {
 		program, with, _ := strings.Cut(call, " ")
 		program = path.Base(program)
 		if strings.HasPrefix(program, "euporie") || strings.HasPrefix(program, "jupyter-") || program == "jupyter" && (with == "lab" || with == "notebook") {
-			return ""
+			return true
 		}
 	}
-	for _, name := range notebookName.FindAllString(answer, -1) {
-		if info, err := os.Stat(filepath.Join(root, name)); err == nil && !info.IsDir() {
-			return name
-		}
-	}
-	return ""
+	return false
 }
 
-// noteWork keeps what the turn has done, for tries.
-func (r *turnRun) noteWork(calls []llm.ToolCall) {
+// noteWork keeps what the turn has done, for tries: calls and their results.
+func (r *turnRun) noteWork(calls []llm.ToolCall, results []llm.Message) {
 	r.did += len(calls)
+	failed := map[string]bool{}
+	for _, m := range results {
+		failed[m.ToolCallID] = m.IsError
+	}
 	for _, c := range calls {
 		switch c.Name {
 		case "edit_file", "write_file", "notebook_edit":
-			r.did += minWork
+			if !failed[c.ID] { // or the user said no
+				r.did += minWork
+			}
 		case "bash":
 			var in struct{ Command string }
 			_ = json.Unmarshal([]byte(c.Arguments), &in) // the tool says what is wrong with it
@@ -184,20 +181,20 @@ func (r *turnRun) tries(step int, reply llm.Message) bool {
 		return false
 	}
 	root := r.l.session.prefixOpts.WorktreeRoot
-	var why, unrun string
+	var why, notebook, unrun string
 	then := " Repair what goes wrong. Then add to your answer, without repeating it, what came of it and the right command, the whole line. " +
 		"If it cannot be run here, say that you have not tried it."
 	if r.l.unrun != nil {
-		unrun = r.l.unrun(r.ctx, reply.Content)
+		notebook, unrun = r.l.unrun(r.ctx, reply.Content)
 	}
 	if command := untried(reply.Content, root, r.ran); command != "" {
 		why = "tells the user to run `" + command + "`, which you have not run that way] Run it now as the user will, with the same program and from the same folder; " +
 			"of one with a screen of its own, or a server, start it for a moment or find out which interpreter, packages and files it takes."
-	} else if notebook := unopened(reply.Content, root, r.ran); notebook != "" {
+	} else if notebook != "" && !opened(r.ran) {
 		why = "hands over " + notebook + ", which you have not opened as the user will] The program that shows a notebook picks the interpreter, and that one may lack the packages. " +
 			"Take the program that the user named, or the one that is installed, start it with the notebook for a moment and see which interpreter its kernel runs."
 	} else if unrun != "" {
-		why = "hands over a notebook of yours]"
+		why = "hands over " + notebook + "]"
 		then = " Whether it should be run now is yours to decide. Add to your answer, without repeating it, what came of a run, or in one sentence that it has not been run."
 	} else {
 		return false

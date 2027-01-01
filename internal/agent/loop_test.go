@@ -125,13 +125,16 @@ type fakeTool struct {
 }
 
 type fakeToolExecutor struct {
-	tools map[string]fakeTool
+	deferred string // a tool that is not offered, and only found by a search
+	tools    map[string]fakeTool
 }
 
 func (e *fakeToolExecutor) Specs() []llm.ToolSpec {
 	out := make([]llm.ToolSpec, 0, len(e.tools))
-	for _, t := range e.tools {
-		out = append(out, t.spec)
+	for name, t := range e.tools {
+		if name != e.deferred {
+			out = append(out, t.spec)
+		}
 	}
 	return out
 }

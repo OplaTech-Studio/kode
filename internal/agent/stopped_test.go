@@ -156,6 +156,16 @@ func TestAReplyThatLedNowhereIsNotTheEndOfTheTurn(t *testing.T) {
 	}
 }
 
+// madeNotebook answers for the notebook testdata/lab.ipynb, which kode has made or not.
+func madeNotebook(made bool, missing string) func(context.Context, string) (string, string) {
+	return func(_ context.Context, answer string) (string, string) {
+		if !made || !strings.Contains(answer, "testdata/lab.ipynb") {
+			return "", ""
+		}
+		return "testdata/lab.ipynb", missing
+	}
+}
+
 // A model that has tested its work in its own way takes it for done; the user then is the
 // first who runs the command that the answer names.
 func TestACommandForTheUserIsTriedFirst(t *testing.T) {
@@ -182,6 +192,7 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		"a notebook not opened":  {[]scriptedStep{write, run("jupyter nbconvert --execute testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`, for the pane on the left")}, "testdata/lab.ipynb"},
 		"a cell changed":         {[]scriptedStep{cell, inline("the lab is `testdata/lab.ipynb`")}, "testdata/lab.ipynb"},
 		"a notebook opened":      {[]scriptedStep{write, run("tool/bin/euporie-notebook testdata/lab.ipynb"), inline("the lab is `testdata/lab.ipynb`")}, ""},
+		"a notebook of the user": {[]scriptedStep{write, inline("I changed `testdata/lab.ipynb`")}, ""},
 		"no such notebook":       {[]scriptedStep{write, inline("call it other.ipynb if you like")}, ""},
 		"only asked for help":    {[]scriptedStep{write, run("euporie notebook --help | head"), answer("euporie notebook lab.ipynb")}, "euporie notebook"},
 		"tried":                  {[]scriptedStep{write, run("cd lab && ./run.sh --fast"), answer("./run.sh")}, ""},
@@ -193,13 +204,13 @@ func TestACommandForTheUserIsTriedFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tools := map[string]fakeTool{}
-			for _, name := range []string{"write_file", "bash", "read_file", agent.UseToolName} {
+			for _, name := range []string{"write_file", "bash", "read_file", "notebook_edit", agent.UseToolName} {
 				tools[name] = simpleTool(name, agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "ok"}, nil
 				})
 			}
 			client := &scriptedLoopClient{steps: append(slices.Clone(tc.steps), look, answer("python other.py"))}
-			_, loop := newTestLoop(t, client, &fakeToolExecutor{tools: tools}, agent.LoopOptions{})
+			_, loop := newTestLoop(t, client, &fakeToolExecutor{tools: tools, deferred: "notebook_edit"}, agent.LoopOptions{UnrunNotebook: madeNotebook(name != "a notebook of the user", "")})
 			out, err := loop.RunTurn(t.Context(), "make a lab", agent.TurnHooks{})
 			if err != nil {
 				t.Fatal(err)
@@ -236,30 +247,31 @@ func TestALabThatHasNotRunIsNamedBeforeItIsHandedOver(t *testing.T) {
 	write := toolResp(llm.ToolCall{ID: "w", Name: "write_file", Arguments: "{}"})
 	opened := toolResp(llm.ToolCall{ID: "b", Name: "bash", Arguments: `{"command":"euporie-notebook testdata/lab.ipynb"}`})
 	ready := textResp("The lab is `testdata/lab.ipynb`.")
+	refused := toolResp(llm.ToolCall{ID: "w", Name: "write_file", Arguments: `{"refused":true}`})
 	for name, tc := range map[string]struct {
 		steps  []scriptedStep
 		unrun  string
 		told   []string // in this order, none for an answer that goes out as it is
 		absent string
 	}{
-		"opened, but not run":     {[]scriptedStep{write, opened, ready}, unrun, []string{"hands over a notebook of yours] " + unrun, "is yours to decide"}, "Repair"},
+		"opened, but not run":     {[]scriptedStep{write, opened, ready}, unrun, []string{"hands over testdata/lab.ipynb] " + unrun, "is yours to decide"}, "Repair"},
 		"neither opened nor run":  {[]scriptedStep{write, ready}, unrun, []string{"you have not opened as the user will]", unrun + " Repair what goes wrong."}, "yours to decide"},
 		"opened and run":          {[]scriptedStep{write, opened, ready}, "", nil, ""},
 		"an answer to a question": {[]scriptedStep{ready}, unrun, nil, ""},
+		"the user said no to it":  {[]scriptedStep{refused, ready}, unrun, nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ok := func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 				return agent.ToolResult{Content: "ok"}, nil
 			}
-			exec := &fakeToolExecutor{tools: map[string]fakeTool{"write_file": simpleTool("write_file", agent.ToolRiskReadOnly, ok), "bash": simpleTool("bash", agent.ToolRiskReadOnly, ok)}}
+			writes := func(_ context.Context, args json.RawMessage) (agent.ToolResult, error) {
+				no := strings.Contains(string(args), "refused")
+				return agent.ToolResult{Content: "ok", IsError: no, UserRejected: no, Feedback: "not like this"}, nil
+			}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"write_file": simpleTool("write_file", agent.ToolRiskReadOnly, writes), "bash": simpleTool("bash", agent.ToolRiskReadOnly, ok)}}
 			client := &scriptedLoopClient{steps: append(slices.Clone(tc.steps), textResp("It has not been run."))}
-			_, loop := newTestLoop(t, client, exec, agent.LoopOptions{UnrunNotebook: func(_ context.Context, answer string) string {
-				if !strings.Contains(answer, "lab.ipynb") {
-					return ""
-				}
-				return tc.unrun
-			}})
+			_, loop := newTestLoop(t, client, exec, agent.LoopOptions{UnrunNotebook: madeNotebook(true, tc.unrun)})
 			out, err := loop.RunTurn(t.Context(), "make a lab", agent.TurnHooks{})
 			if err != nil {
 				t.Fatal(err)
