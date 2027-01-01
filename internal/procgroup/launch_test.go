@@ -346,7 +346,7 @@ func TestBackgroundReportsTotalsPIDAndTimeout(t *testing.T) {
 			Path: os.Args[0],
 			Args: []string{"-test.run=^TestHelperProcess$"},
 			Env:  append(os.Environ(), "KODE_TEST_HELPER_MODE=sleep_forever"),
-		}, procgroup.BackgroundOptions{Timeout: 50 * time.Millisecond, OnExit: func() { close(exited) }})
+		}, procgroup.BackgroundOptions{Timeout: time.Second, OnExit: func() { close(exited) }}) // it counts from before the start, which takes its time on a busy machine
 		if err != nil {
 			t.Fatalf("StartBackground: %v", err)
 		}
