@@ -305,6 +305,38 @@ async function long() {
   check('also when all of it has come anew', shown() < 60, shown())
 }
 
+// asking is a step that waits for the user: nothing runs then.
+async function asking() {
+  await open('a')
+  await test('status?text=works')
+  await test('holds', [me('go'), { kind: 'step', what: 'Ran', how: 'rm -r old', state: 'runs' }])
+  const line = () => $('details.steps summary')?.innerText.trim()
+  await wait('the step', () => line() === 'Running rm -r old')
+  await test('asks')
+  await wait('the question', () => $('.ask'))
+  check('a step that is asked about does not run yet', line() === 'Wants to run rm -r old', line())
+  await test('answered')
+  await wait('the field', () => $('#text'))
+  check('and it does once the answer is there', line() === 'Running rm -r old', line())
+  await test('status?text=done')
+}
+
+// selecting is a finger on a text while an answer comes.
+async function selecting() {
+  await open('a')
+  const long = n => ({ kind: 'text', text: 'word '.repeat(n) })
+  await test('holds', [me('go'), { kind: 'text', text: 'First part.' }, me('more'), long(900)])
+  await wait('the answer', () => $('#talk').innerText.length > 4000)
+  await sleep(100)
+  const at = $('#scroll').scrollTop, text = [...document.querySelectorAll('#talk .it p')][0].firstChild
+  getSelection().setBaseAndExtent(text, 0, text, 5)
+  await test('holds', [me('go'), { kind: 'text', text: 'First part.' }, me('more'), long(1800)])
+  await wait('more of it', () => $('#talk').innerText.length > 8500)
+  check('the view stays with a text that is selected', $('#scroll').scrollTop === at && getSelection().toString() === 'First', `${at} to ${$('#scroll').scrollTop}`)
+  getSelection().removeAllRanges()
+  $('#scroll').scrollTop = 1e9
+}
+
 // copied is what the page puts on the clipboard for an answer.
 async function copied() {
   const { markdown, code } = await import('/blocks.js')
@@ -364,6 +396,7 @@ try {
   await tabs()
   await provider()
   await told()
+  await selecting()
   await long()
   await copied()
   await renewed()

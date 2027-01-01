@@ -201,11 +201,13 @@ function make(kind, entries) {
 }
 
 const box = () => $('#scroll')
+// holdsText is that the user has text of the conversation selected, which must not run away from them.
+const holdsText = () => { const s = getSelection(); return !s.isCollapsed && $('#talk').contains(s.anchorNode) }
 const atEnd = () => box().scrollHeight - box().scrollTop - box().clientHeight < 80
 
 // draw brings the screen up to the conversation. Only what has changed is made anew.
 function draw(first) {
-  const t = open, talk = $('#talk'), stay = !first && !atEnd()
+  const t = open, talk = $('#talk'), stay = !first && (!atEnd() || holdsText())
   let all = groups(t.entries)
   // Who reads at the end of a long night has only the end of it on the screen, or the page gets slow.
   if (!all.length) t.from = null
