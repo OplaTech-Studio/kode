@@ -50,6 +50,9 @@ type OutsideAnswer struct {
 	Option  int         `json:"option"` // the number of the option of an approval
 	Note    string      `json:"note,omitempty"`
 	Answers []AskAnswer `json:"answers,omitempty"` // to the questions of the agent
+	// Until is when whoever sent it is told that it did not arrive, in milliseconds: it does not
+	// count from then on, 0 for never.
+	Until int64 `json:"until,omitempty"`
 }
 
 // PageDiffLine is a line of a change. Kind is "a" for one that is new, "d" for one that goes,

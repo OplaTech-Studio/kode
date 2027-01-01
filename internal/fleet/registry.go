@@ -52,6 +52,9 @@ var (
 	// ErrAnswered is returned for an answer to a question that is not open any
 	// more.
 	ErrAnswered = errors.New("that question was answered already")
+	// ErrAnswerWaits is the one while the session has not taken that answer, which may be
+	// taken back yet.
+	ErrAnswerWaits = fmt.Errorf("%w, and the session has not taken the answer yet", ErrAnswered)
 )
 
 // Usage is what a session has used so far, over all of its processes.

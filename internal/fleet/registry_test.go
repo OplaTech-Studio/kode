@@ -495,6 +495,9 @@ func TestAQuestionIsAnsweredOnce(t *testing.T) {
 	if kept != 1 {
 		t.Errorf("%d answers were kept", kept)
 	}
+	if err := s.Send(t.Context(), "a1", Message{Text: "no", QuestionID: "q1"}); !errors.Is(err, ErrAnswerWaits) {
+		t.Errorf("an answer while another one waits: %v", err)
+	}
 	if err := s.Send(t.Context(), "a1", Message{Text: "and then this"}); err != nil {
 		t.Fatal(err)
 	}
@@ -506,6 +509,9 @@ func TestAQuestionIsAnsweredOnce(t *testing.T) {
 	}
 	if m, ok, err := s.Take(t.Context(), "a1", "q1", 1); ok || err != nil {
 		t.Errorf("the question took a second answer %v, %v", m, err)
+	}
+	if err := s.Send(t.Context(), "a1", Message{Text: "no", QuestionID: "q1"}); !errors.Is(err, ErrAnswered) || errors.Is(err, ErrAnswerWaits) {
+		t.Errorf("an answer after one that is taken: %v", err)
 	}
 	asks("q2")
 	if err := s.Send(t.Context(), "a1", Message{Text: "3", QuestionID: "q1"}); !errors.Is(err, ErrAnswered) {

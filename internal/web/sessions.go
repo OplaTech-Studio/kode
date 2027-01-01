@@ -248,8 +248,28 @@ func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request, dev Devi
 	if !read(w, r, &in) {
 		return
 	}
-	_, err := s.sent.once(r.Context(), "answer "+dev.ID+" "+in.Session+" "+in.Question, func() (string, error) {
-		return "", s.opts.Sessions.Answer(context.WithoutCancel(r.Context()), in.Session, in.Question, in.OutsideAnswer)
+	// A No after a Yes is not the same answer, so it must not hear what became of the Yes.
+	raw, err := json.Marshal(in)
+	if err != nil {
+		s.done(w, "answer the question", err, nil)
+		return
+	}
+	_, err = s.sent.once(r.Context(), "answer "+dev.ID+" "+string(raw), func() (string, error) {
+		s.answers.RLock()
+		defer s.answers.RUnlock()
+		// It goes on without the page, but not without kode web: then it is taken back.
+		ctx, stop := context.WithCancel(context.WithoutCancel(r.Context()))
+		defer stop()
+		s.mu.Lock()
+		life := s.life
+		s.mu.Unlock()
+		if life != nil {
+			defer context.AfterFunc(life, stop)()
+			if err := life.Err(); err != nil {
+				return "", err
+			}
+		}
+		return "", s.opts.Sessions.Answer(ctx, in.Session, in.Question, in.OutsideAnswer)
 	})
 	s.done(w, "answer the question", err, struct{}{})
 }

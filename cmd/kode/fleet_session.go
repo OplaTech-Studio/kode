@@ -985,15 +985,24 @@ func (b *bgSession) awaitAnswer(q ui.PageQuestion, answers chan<- ui.OutsideAnsw
 		}
 		text, ok, err := b.store.Answer(b.ctx, b.id, q.ID)
 		if err == nil && ok {
-			var a ui.OutsideAnswer
-			if a, ok = answerFor(q, text); !ok {
-				// It is for something else than what is asked, so it answers nothing.
-				b.write("drop an answer to another question", func(ctx context.Context, id string) error { return b.store.DropAnswer(ctx, id, q.ID) })
-				continue
+			a, fits := answerFor(q, text)
+			if over := time.Since(time.UnixMilli(a.Until)); over >= 0 && over < time.Minute {
+				continue // kode web takes it back, unless it was killed
 			}
-			if _, ok, err = b.store.Take(b.ctx, b.id, q.ID, b.savedRevision()); ok {
+			var m fleet.Message
+			if fits {
+				m, ok, err = b.store.Take(b.ctx, b.id, q.ID, b.savedRevision())
+			}
+			if fits && ok && m.Text != text { // that one was taken back, and another came
+				a, fits = answerFor(q, m.Text)
+			}
+			if fits && ok {
 				answers <- a
 				return true
+			}
+			if !fits {
+				// It is for something else than what is asked, or too old, so it answers nothing.
+				b.write("drop an answer that does not count", func(ctx context.Context, id string) error { return b.store.DropAnswer(ctx, id, q.ID) })
 			}
 		}
 		if err != nil {
@@ -1009,7 +1018,7 @@ func answerFor(q ui.PageQuestion, text string) (a ui.OutsideAnswer, ok bool) {
 		return a, true
 	}
 	a = ui.OutsideAnswer{}
-	if json.Unmarshal([]byte(text), &a) != nil || a.Digest != q.Digest {
+	if json.Unmarshal([]byte(text), &a) != nil || a.Digest != q.Digest || a.Until > 0 && time.Now().UnixMilli() >= a.Until {
 		return a, false
 	}
 	return a, len(a.Answers) == len(q.Parts)

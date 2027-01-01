@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -71,6 +72,104 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	}
 	if len(r.model.requests("digest")) != 0 {
 		t.Error("the answer went to the model as a message")
+	}
+}
+
+// A session that is busy does not look at its answers. What the page was told is not taken does
+// not count once it looks again, and the user may say something else.
+func TestAnAnswerThatIsNotTakenNeverCounts(t *testing.T) {
+	t.Parallel()
+	r := newViewRig(t, "")
+	w, err := newWebSessions(r.home, func(line string) { t.Log(line) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+	r.add(fleet.Session{ID: "a11111", Name: "bob", State: fleet.NeedsInput, Waiting: fleet.WaitQuestion,
+		Question: &fleet.Question{ID: "q1", Parts: []fleet.QuestionPart{{Text: "Create out.txt?"}}}})
+	release, err := r.s.store.Hold(t.Context(), "a11111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	yes, no := ui.OutsideAnswer{Digest: "d"}, ui.OutsideAnswer{Digest: "d", Option: 2}
+	soon := time.Now().Add(20 * time.Second)
+	looks := func() string {
+		m, _, err := r.s.store.Take(t.Context(), "a11111", "q1", 1)
+		if time.Now().After(soon) {
+			t.Fatal("no answer comes")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Text
+	}
+
+	w.answerTime = 50 * time.Millisecond
+	err = w.Answer(t.Context(), "a11111", "q1", yes)
+	if _, refused := errors.AsType[web.RefusedError](err); !refused {
+		t.Errorf("the page hears %v", err)
+	}
+	if got := looks(); got != "" {
+		t.Errorf("after the time is over it takes %s", got)
+	}
+
+	w.answerTime = time.Minute
+	ctx, leave := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() { first <- w.Answer(ctx, "a11111", "q1", yes) }()
+	for waits := false; !waits && time.Now().Before(soon); time.Sleep(time.Millisecond) {
+		_, waits, _ = w.store.Answer(t.Context(), "a11111", "q1")
+	}
+	err = w.Answer(t.Context(), "a11111", "q1", no)
+	if _, refused := errors.AsType[web.RefusedError](err); !refused {
+		t.Errorf("another answer while one is on its way: %v", err)
+	}
+	leave()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Errorf("one that was given up: %v", err)
+	}
+	if got := looks(); got != "" {
+		t.Errorf("after it was given up it takes %s", got)
+	}
+
+	go func() { first <- w.Answer(t.Context(), "a11111", "q1", no) }()
+	got := ""
+	for got == "" {
+		got = looks()
+	}
+	if err := <-first; err != nil || !strings.Contains(got, `"option":2`) {
+		t.Errorf("the No: %v, and the session takes %s", err, got)
+	}
+}
+
+// The time is over in the moment in which the session looks. Whatever comes of it, the page is
+// told the truth.
+func TestAnAnswerInTheLastMoment(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("WRITE a file")
+	s := r.follow(w, id)
+	q := s.asked("out.txt")
+	for tries := 1; tries < 200; tries++ {
+		w.answerTime = answerPoll / 8
+		err := w.Answer(t.Context(), id, q.ID, ui.OutsideAnswer{Digest: q.Digest})
+		if err == nil {
+			t.Logf("taken at try %d", tries)
+			break
+		}
+		if _, refused := errors.AsType[web.RefusedError](err); !refused {
+			t.Fatalf("try %d: %v", tries, err)
+		}
+		if r.written() != "" {
+			t.Fatalf("try %d was called not taken, and the file is there", tries)
+		}
+		time.Sleep(answerPoll / 7)
+	}
+	s.wait("end", answered("WRITE a file"))
+	if r.written() != "written\n" {
+		t.Errorf("the file has %q", r.written())
 	}
 }
 
@@ -159,6 +258,8 @@ func TestOnlyWordsAreAnsweredLate(t *testing.T) {
 	words, _ := json.Marshal(ui.OutsideAnswer{Digest: "d", Answers: []ui.AskAnswer{{Question: "Which?", Selected: []string{"This"}}}})
 	bare, _ := json.Marshal([]ui.AskAnswer{{Question: "Which?", Selected: []string{"This"}}})
 	yes, _ := json.Marshal(ui.OutsideAnswer{Digest: "d", Option: 1, Note: "rm it"})
+	late, _ := json.Marshal(ui.OutsideAnswer{Digest: "d", Option: 1, Until: time.Now().UnixMilli()})
+	soon, _ := json.Marshal(ui.OutsideAnswer{Digest: "d", Option: 1, Until: time.Now().Add(time.Hour).UnixMilli()})
 	for text, want := range map[string]string{string(words): "You asked: Which?\nMy answer: This", string(bare): "You asked: Which?\nMy answer: This", string(yes): "", "{": ""} {
 		if got := lateAnswer(text); got != want {
 			t.Errorf("%s says %q, want %q", text, got, want)
@@ -170,7 +271,7 @@ func TestOnlyWordsAreAnsweredLate(t *testing.T) {
 		text []byte
 		want bool
 	}{
-		"yes": {approval, yes, true}, "words for an approval": {approval, words, false}, "a list for an approval": {approval, bare, false},
+		"yes": {approval, yes, true}, "a yes of which the page was told that it is not taken": {approval, late, false}, "a yes in time": {approval, soon, true}, "words for an approval": {approval, words, false}, "a list for an approval": {approval, bare, false},
 		"words": {question, words, true}, "a list": {question, bare, true}, "a yes for a question": {question, yes, false},
 		"another digest": {ui.PageQuestion{Digest: "e"}, yes, false}, "nothing": {approval, nil, false},
 	} {

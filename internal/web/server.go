@@ -68,7 +68,8 @@ type Server struct {
 	mux     *http.ServeMux
 	self    string // tells this server from any other
 
-	sent sent
+	sent    sent
+	answers sync.RWMutex // read while an answer is on its way, so that the end waits for it
 
 	mu      sync.Mutex
 	life    context.Context // while it serves
@@ -144,6 +145,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		_ = srv.Close() // the streams never end by themselves
 	}()
 	err := srv.Serve(&fewConnections{Listener: l, free: make(chan struct{}, maxConnections)})
+	stop()
+	s.answers.Lock() // once those on their way have come or gone
+	defer s.answers.Unlock()
 	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
 		return nil
 	}

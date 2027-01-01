@@ -182,8 +182,8 @@ func TestInboxAnswersAndWaitingCount(t *testing.T) {
 	if err := s.Send(ctx, "a1", Message{Text: "second note"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.TakeBack(ctx, "a1", first); err != nil {
-		t.Fatal(err)
+	if back, err := s.TakeBack(ctx, "a1", first); err != nil || !back {
+		t.Fatal(back, err)
 	}
 	if n, err := s.Waiting(ctx, "a1"); err != nil || n != 1 {
 		t.Errorf("Waiting after TakeBack = %d, %v; want 1", n, err)
@@ -192,8 +192,10 @@ func TestInboxAnswersAndWaitingCount(t *testing.T) {
 	if err != nil || !ok || left.Text != "second note" {
 		t.Errorf("left after TakeBack = %+v, %v, %v; want the second note", left, ok, err)
 	}
-	if err := s.TakeBack(ctx, "a1", first); err != nil {
-		t.Errorf("TakeBack with nothing to remove = %v", err)
+	for _, m := range []Message{first, {Text: "second note"}} {
+		if back, err := s.TakeBack(ctx, "a1", m); err != nil || back {
+			t.Errorf("TakeBack of %q, which is not there or taken = %v, %v", m.Text, back, err)
+		}
 	}
 }
 

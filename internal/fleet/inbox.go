@@ -26,12 +26,15 @@ func (s *Store) Send(ctx context.Context, id string, m Message) error {
 			return err
 		}
 		if m.QuestionID != "" {
-			var answers int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox WHERE session = ? AND question_id = ?;`,
-				id, m.QuestionID).Scan(&answers); err != nil {
+			var answers, waiting int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE taken = 0) FROM inbox WHERE session = ? AND question_id = ?;`,
+				id, m.QuestionID).Scan(&answers, &waiting); err != nil {
 				return err
 			}
-			if open != m.QuestionID || answers > 0 {
+			switch {
+			case open == m.QuestionID && waiting > 0:
+				return ErrAnswerWaits
+			case open != m.QuestionID || answers > 0:
 				return ErrAnswered
 			}
 		}
@@ -165,15 +168,20 @@ func (s *Store) SettleAnswer(ctx context.Context, id, questionID string) error {
 	return s.settle(ctx, id, `taken > 0 AND question_id = ?`, questionID)
 }
 
-// TakeBack removes a message that was sent last and that no process has taken.
-func (s *Store) TakeBack(ctx context.Context, id string, m Message) error {
+// TakeBack removes a message that was sent last, unless a process has taken it: then it counts,
+// and back is false.
+func (s *Store) TakeBack(ctx context.Context, id string, m Message) (back bool, err error) {
 	db, err := s.open(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = db.ExecContext(ctx, `DELETE FROM inbox WHERE id = (SELECT MAX(id) FROM inbox
-		WHERE session = ? AND taken = 0 AND resume = ? AND text = ?);`, id, m.Resume, m.Text)
-	return err
+	res, err := db.ExecContext(ctx, `DELETE FROM inbox WHERE id = (SELECT MAX(id) FROM inbox
+		WHERE session = ? AND taken = 0 AND resume = ? AND question_id = ? AND text = ?);`, id, m.Resume, m.QuestionID, m.Text)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // Settle marks what was taken as arrived.

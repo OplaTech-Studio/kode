@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ type fakeSessions struct {
 	feeds   map[string]*fleet.Feed
 	sent    []string
 	asks    string // the id of the question that is open
+	busy    bool   // it takes no answer
 	follows int
 }
 
@@ -83,9 +85,17 @@ func (f *fakeSessions) Start(_ context.Context, folder string, m Message) (strin
 	return "c", nil
 }
 
-func (f *fakeSessions) Answer(_ context.Context, id, question string, a ui.OutsideAnswer) error {
+func (f *fakeSessions) Answer(ctx context.Context, id, question string, a ui.OutsideAnswer) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.busy && a.Option == 0 {
+		f.mu.Unlock()
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		f.mu.Lock()
+		f.sent = append(f.sent, "taken back")
+		return ctx.Err()
+	}
 	if question == "" || question != f.asks {
 		return fleet.ErrAnswered
 	}
@@ -329,6 +339,59 @@ func TestAnAnswerCountsOnce(t *testing.T) {
 	}
 	if got := strings.Join(r.sessions.sent, "|"); got != "a answers 1 d later" {
 		t.Errorf("the session got %q", got)
+	}
+}
+
+func (r *rig) serves() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.life != nil
+}
+
+// A session that is busy does not take the Yes of a page. The page may go away, and the No of the
+// user is another answer, which does not hear what becomes of the Yes. The end of kode web waits
+// until the Yes is taken back.
+func TestAnAnswerOnItsWay(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.sessions.asks, r.sessions.busy = "q1", true
+	phone := r.signIn(t, local, "phone")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- r.Serve(ctx, l) }()
+	for !r.serves() { // no page is answered before that
+		time.Sleep(time.Millisecond)
+	}
+	yes := make(chan int, 1)
+	page, leave := context.WithCancel(t.Context())
+	go func() {
+		yes <- r.call("POST", local, "/api/answer", `{"session":"a","question":"q1","option":0}`, with(phone), func(r *http.Request) { *r = *r.WithContext(page) }).Code
+	}()
+	for r.answers.TryLock() { // it is not on its way yet
+		r.answers.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	leave()
+	if w := r.call("POST", local, "/api/answer", `{"session":"a","question":"q1","option":2}`, with(phone)); w.Code != http.StatusOK {
+		t.Errorf("the No: %d %s", w.Code, w.Body)
+	}
+	select {
+	case code := <-yes:
+		t.Errorf("the Yes went with its page: %d", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	stop()
+	if err := <-served; err != nil {
+		t.Error(err)
+	}
+	r.sessions.mu.Lock()
+	defer r.sessions.mu.Unlock()
+	if got := strings.Join(r.sessions.sent, "|"); got != "a answers 2  |taken back" {
+		t.Errorf("at the end the session has got %q", got)
 	}
 }
 

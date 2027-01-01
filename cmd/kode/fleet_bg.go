@@ -235,7 +235,8 @@ func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, inst
 	if err != nil {
 		err = errors.Join(err, m.repl.app.holdTranscript(ctx, row.SessionID))
 		if first != nil {
-			err = errors.Join(err, s.store.TakeBack(ctx, row.ID, *first))
+			_, notBack := s.store.TakeBack(ctx, row.ID, *first)
+			err = errors.Join(err, notBack)
 		}
 	}
 	return err

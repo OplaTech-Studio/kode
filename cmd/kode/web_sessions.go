@@ -39,6 +39,8 @@ type webSessions struct {
 	*supervisor
 	clean *eventScrubber
 	log   func(string)
+	// answerTime is how long the page waits to hear that an answer counts.
+	answerTime time.Duration
 
 	mu       sync.Mutex
 	projects map[string]savedTalks // by the path of their database
@@ -55,7 +57,7 @@ func newWebSessions(home string, log func(string)) (*webSessions, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &webSessions{supervisor: newSupervisor(home), clean: newEventScrubber(cfg), log: log, projects: map[string]savedTalks{}}, nil
+	return &webSessions{supervisor: newSupervisor(home), clean: newEventScrubber(cfg), log: log, answerTime: 20 * time.Second, projects: map[string]savedTalks{}}, nil
 }
 
 // savedMark comes before the id of a conversation that no background session has.
@@ -419,7 +421,8 @@ func terminalCommand(text string) string {
 	return name
 }
 
-// Answer implements web.Sessions. It returns once the session has taken the answer.
+// Answer implements web.Sessions. It returns once the session has taken the answer. One that it
+// does not take is taken back: what the page calls not taken must never count later.
 func (w *webSessions) Answer(ctx context.Context, id, question string, a ui.OutsideAnswer) error {
 	row, err := w.store.Find(ctx, id)
 	if err != nil {
@@ -428,22 +431,43 @@ func (w *webSessions) Answer(ctx context.Context, id, question string, a ui.Outs
 	if !row.Alive || question == "" { // without a question it would be a message
 		return fleet.ErrAnswered
 	}
+	// The session looks at this too, as kode web may be killed before it takes the answer back.
+	a.Until = time.Now().Add(w.answerTime).UnixMilli()
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	if err := w.store.Send(ctx, row.ID, fleet.Message{Text: string(raw), QuestionID: question}); err != nil {
+	m := fleet.Message{Text: string(raw), QuestionID: question}
+	err = w.store.Send(ctx, row.ID, m)
+	if errors.Is(err, fleet.ErrAnswerWaits) {
+		return web.RefusedError{Why: "Another answer is on its way to the session. Look again in a moment."}
+	}
+	if err != nil {
 		return err
 	}
-	arrived, err := w.awaitArrival(ctx, row.ID, question, answerTime)
-	if err == nil && !arrived {
-		return web.RefusedError{Why: "The session does not take the answer. It may be busy: look again in a moment."}
+	arrived, late := w.awaitArrival(ctx, row.ID, question, w.answerTime)
+	if arrived || errors.Is(late, fleet.ErrAnswered) {
+		return late
 	}
-	return err
+	ctx = context.WithoutCancel(ctx)
+	if now, err := w.store.Find(ctx, row.ID); err == nil && !now.Alive && len(a.Answers) > 0 {
+		return nil // words wait for the next process of the session, as a message does
+	}
+	back, err := w.store.TakeBack(ctx, row.ID, m)
+	switch {
+	case err != nil:
+		return errors.Join(late, err)
+	case !back: // the session was faster
+		arrived, err := w.store.AnswerArrived(ctx, row.ID, question)
+		if err == nil && !arrived { // that is the answer of somebody else
+			err = fleet.ErrAnswered
+		}
+		return err
+	case late != nil:
+		return late
+	}
+	return web.RefusedError{Why: "The session did not take the answer, so it does not count. It may be busy: answer again in a moment."}
 }
-
-// answerTime is how long the page waits to hear that an answer counts.
-const answerTime = 25 * time.Second
 
 // Changes implements web.Sessions: what git says of the folder of the session, and without that
 // what kode has done to files.
