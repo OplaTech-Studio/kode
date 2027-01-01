@@ -188,7 +188,7 @@ func TestWhereMessagesMayGo(t *testing.T) {
 func TestWhatTheUserIsTold(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1_800_000_000, 0)
-	works, asks, done := Row{ID: "a", Title: "T", State: RowWorks}, Row{ID: "a", Title: "T", State: RowAsks, Asked: "1", Wants: "w"}, Row{ID: "a", Title: "T", State: RowDone, Wants: "d"}
+	works, asks, done := Row{ID: "a", Title: "T and more", Name: "T", State: RowWorks}, Row{ID: "a", Title: "T and more", Name: "T", State: RowAsks, Asked: "1", Wants: "w"}, Row{ID: "a", Title: "T and more", Name: "T", State: RowDone, Wants: "d"}
 	asks2 := asks
 	asks2.Asked = "2"
 	type step struct {
@@ -213,6 +213,9 @@ func TestWhatTheUserIsTold(t *testing.T) {
 			now = now.Add(s.after)
 			var got []string
 			for _, one := range a.next([]Row{s.row}, now) {
+				if !one.Gone && one.Title != "T" {
+					t.Errorf("%s, step %d: the phone shows %q", name, i, one.Title)
+				}
 				got = append(got, map[bool]string{true: "gone ", false: ""}[one.Gone]+one.Session+strings.TrimRight(" "+one.Text, " "))
 			}
 			if strings.Join(got, "|") != s.want {

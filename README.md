@@ -163,7 +163,7 @@ Leave the computer, take the work with you. `kode web` shows a code in the termi
   <img src="assets/readme/web.png" width="880" alt="kode web on three phones. The first lists the sessions: two need you, one asks to edit index.html and one to run git push origin main; one is working, and two are done. The second shows an answer about gradient descent with its formula and a chart of the loss after each step. The third asks before an edit: the change to index.html with removed lines in red and added lines in green, and the answers No, Yes, and Yes, allow all edits this session.">
 </p>
 
-It opens where you say: over Tailscale, for your own devices alone; in your home network; or at an address of your own with HTTPS in front. A code lets one device in, once, and you can sign each of them out. A yes from the phone counts only for exactly what the phone showed. Put it on the Home Screen, and it tells you when a session needs you or long work is done. A session that is open in a terminal can be read there; `/bg` hands it over.
+It opens where you say: over Tailscale, for your own devices alone; in your home network; or at an address of your own with HTTPS in front. A code lets one device in, once, and you can sign each of them out. A yes from the phone counts only for exactly what the phone showed. Put it on the Home Screen, and it tells you when a session needs you or long work is done. Such a notification has the short name of the session and what kind of thing it wants, never a command, a file or an answer; to keep the name off a locked screen too, turn previews off in the settings of the phone. A session that is open in a terminal can be read there; `/bg` hands it over.
 
 ## Fewer tokens for the same work
 

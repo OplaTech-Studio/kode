@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -186,5 +187,29 @@ func TestTheWebShowsAConversationOfATerminal(t *testing.T) {
 	r.follow(w, id).wait("the rest", func(all []fleet.Entry, now sessionStatus) bool { return answered("add 3")(all, now) && len(all) == 6 })
 	if rows, err := w.List(t.Context()); err != nil || len(rows) != 1 || rows[0].ID != id {
 		t.Errorf("the list has it twice: %+v, %v", rows, err)
+	}
+}
+
+// The list has room for much of what the user wrote. A notification has the short name alone.
+func TestANotificationHasTheShortName(t *testing.T) {
+	t.Parallel()
+	prompt := "Sign in to the router and look at its log, the password is Example-Pass-77"
+	w := &webSessions{}
+	for name, tc := range map[string]struct {
+		row  fleet.Session
+		want string
+	}{
+		"as it began":              {fleet.Session{ID: "a1", Name: nameFromPrompt(prompt), Prompt: prompt}, "Sign in to the router and look"},
+		"as the user calls it":     {fleet.Session{ID: "a1", Name: "router", Prompt: prompt}, "router"},
+		"of one without any words": {fleet.Session{ID: "a1"}, "a1"},
+	} {
+		row := w.row(tc.row)
+		page, err := json.Marshal(row)
+		if row.Name != tc.want || err != nil || strings.Contains(string(page), `"Name"`) {
+			t.Errorf("%s: %q, and the page gets %s, %v", name, row.Name, page, err)
+		}
+		if name == "as it began" && row.Title != prompt {
+			t.Errorf("the list shows %q", row.Title)
+		}
 	}
 }

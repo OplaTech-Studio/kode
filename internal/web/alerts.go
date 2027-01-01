@@ -80,7 +80,7 @@ func (a *alerts) next(rows []Row, now time.Time) (out []alert) {
 		}
 		if !is.over && row.State != RowWorks && now.Sub(is.since) >= alertAfter {
 			is.over, is.sent = true, true
-			out = append(out, alert{Session: row.ID, Title: row.Title, Text: row.Wants, urgent: row.State == RowAsks})
+			out = append(out, alert{Session: row.ID, Title: row.Name, Text: row.Wants, urgent: row.State == RowAsks})
 		}
 		if ended && is.over {
 			is.began = time.Time{}

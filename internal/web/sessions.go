@@ -53,9 +53,12 @@ type Row struct {
 	Mode  string `json:"mode"`
 	// Waiting are the messages that it has not read yet.
 	Waiting []string `json:"waiting,omitempty"`
-	// Asked is the question that is open, and Wants what a notification says: what the
-	// session wants or that it is done, without a word of a command or of what it found.
+	// Asked is the question that is open.
 	Asked string `json:"-"`
+	// Name and Wants are what a notification says, which lies on a locked phone: the short name
+	// of the session, as Title has much of what the user wrote, and what it wants or that it is
+	// done, without a word of a command or of what it found.
+	Name  string `json:"-"`
 	Wants string `json:"-"`
 	// Only says that it can only be read here, and why.
 	Only string `json:"only,omitempty"`

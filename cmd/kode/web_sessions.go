@@ -106,7 +106,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	if strings.HasPrefix(oneLine(row.Prompt), title) { // the name is its beginning, and there is room for more
 		title = oneLine(row.Prompt)
 	}
-	out := web.Row{ID: row.ID, Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
+	out := web.Row{ID: row.ID, Name: cmp.Or(row.Name, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
 	if row.Branch != "" {
 		out.Place += " · " + row.Branch
 	}
