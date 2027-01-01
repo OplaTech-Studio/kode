@@ -32,6 +32,7 @@ type newsRig struct {
 	prints string // by every command
 	// meanwhile is done once while kode waits for an editor.
 	meanwhile func()
+	closed    bool // a command without network cannot listen anywhere
 	// asked are the questions before a file is written, each of which is answered with yes.
 	asked []ui.EditPrompt
 	// onPath are the programs that are installed.
@@ -54,6 +55,7 @@ func (r *newsRig) start() {
 	r.env.tracker = tools.NewReadTracker()
 	r.reg = newCoreTestRegistry(r.t, r.env, func(opts *tools.CoreOptions) {
 		opts.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(r.env.ws.ProjectStateDir, "checkpoints")})
+		opts.SandboxStatus.Listens = func(context.Context) bool { return !r.closed }
 		opts.SessionID = func() string { return "01950000-0000-7000-8000-00000000000a" }
 		opts.Approver = &fakeApprover{interactive: true, onEdit: func(req ui.EditPrompt) (ui.ApprovalResult, error) {
 			r.asked = append(r.asked, req)

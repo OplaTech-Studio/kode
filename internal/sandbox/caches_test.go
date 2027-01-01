@@ -81,6 +81,36 @@ func homeWithModules(t *testing.T) string {
 	return home
 }
 
+// Jupyter writes into the home directory before it runs anything. It gets places of its own,
+// and still reads what the user has configured.
+func TestJupyterWritesIntoTheProjectOnly(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ env, want []string }{
+		"as it comes":       {[]string{"HOME=/home/u"}, []string{"JUPYTER_CONFIG_PATH=/home/u/.jupyter"}},
+		"with other places": {[]string{"HOME=/home/u", "JUPYTER_CONFIG_DIR=/etc/j", "JUPYTER_CONFIG_PATH=/opt/a:/opt/b"}, []string{"JUPYTER_CONFIG_PATH=/etc/j:/opt/a:/opt/b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tmp := realTempDir(t)
+			for range 2 { // the second command finds what the first one has made
+				env := envIn(t, tmp, tc.env...)
+				for _, want := range append(tc.want, "IPYTHONDIR="+filepath.Join(tmp, "ipython"), "JUPYTER_CONFIG_DIR="+filepath.Join(tmp, "jupyter"), "JUPYTER_RUNTIME_DIR="+filepath.Join(tmp, "jupyter-run")) {
+					if !slices.Contains(env, want) {
+						t.Errorf("%s is missing in %q", want, env)
+					}
+				}
+				if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "JUPYTER_DATA_DIR=") }) {
+					t.Error("the kernels of the user are not found in another data directory")
+				}
+			}
+			config, err := os.ReadFile(filepath.Join(tmp, "jupyter", "jupyter_config.json"))
+			if want := `{"KernelManager":{"ip":"` + filepath.Join(tmp, "kernel") + `","transport":"ipc"}}`; sandbox.OwnUnixSockets() != (string(config) == want) {
+				t.Errorf("a kernel is configured with %s (%v), want %s only where a command may have such sockets", config, err, want)
+			}
+		})
+	}
+}
+
 func TestTokenOfTheUserIsNotLinked(t *testing.T) {
 	t.Parallel()
 	home, tmp := homeWithModules(t), realTempDir(t)

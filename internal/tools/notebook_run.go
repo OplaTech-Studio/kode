@@ -128,7 +128,7 @@ func (t *ReadTracker) judge(key string, run notebookRun) (missing string) {
 
 // labEdited notes that a tool of kode has changed the notebook name from was to now, and
 // returns what the model has to hear of it. One that the user made is theirs.
-func (s *sharedFSState) labEdited(name, key, was, now string) string {
+func (s *sharedFSState) labEdited(ctx context.Context, name, key, was, now string) string {
 	after, ok := readRun(name, []byte(now))
 	if !ok {
 		return ""
@@ -143,7 +143,7 @@ func (s *sharedFSState) labEdited(name, key, was, now string) string {
 		return ""
 	}
 	t.keepLab(key, after, true)
-	return s.labNews(name, key, after)
+	return s.labNews(ctx, name, key, after)
 }
 
 // labKey is the key under which the notebook key is a lab, if it is one.
@@ -182,7 +182,7 @@ func (t *ReadTracker) keepLab(key string, run notebookRun, typed bool) {
 }
 
 // labNews tells of a lab that is not run, or that failed, once until that changes.
-func (s *sharedFSState) labNews(name, key string, run notebookRun) string {
+func (s *sharedFSState) labNews(ctx context.Context, name, key string, run notebookRun) string {
 	missing := s.defaultTracker.judge(key, run)
 	t := s.defaultTracker
 	t.mu.Lock()
@@ -195,7 +195,7 @@ func (s *sharedFSState) labNews(name, key string, run notebookRun) string {
 	if old {
 		return ""
 	}
-	return "[kode: " + s.aboutRun(name, run, missing) + "]"
+	return "[kode: " + s.aboutRun(ctx, name, run, missing) + "]"
 }
 
 // watchLabs returns what to call with the output of command after it has run: labNews of the
@@ -235,7 +235,7 @@ func (s *sharedFSState) watchLabs(ctx context.Context, command string) func(outp
 				return found
 			}
 			t.keepLab(key, *run, false)
-			if said := s.labNews(target.name, key, *run); said != "" {
+			if said := s.labNews(ctx, target.name, key, *run); said != "" {
 				news += "\n\n" + said
 			}
 			return found
@@ -309,28 +309,31 @@ func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
 		}
 		t.mu.Unlock()
 		if !old {
-			return s.aboutRun(name, *run, missing)
+			return s.aboutRun(ctx, name, *run, missing)
 		}
 	}
 	return ""
 }
 
-func (s *sharedFSState) aboutRun(name string, run notebookRun, missing string) string {
+func (s *sharedFSState) aboutRun(ctx context.Context, name string, run notebookRun, missing string) string {
 	shown := ui.SingleLineTermSafe(filepath.ToSlash(name))
 	if missing != notRun {
 		return shown + ": " + missing + " in its last run."
 	}
-	return shown + " shows no run of its code cells, as they are now, from the first to the last in a new kernel. " + s.wayToRun(name, run.kernel)
+	return shown + " shows no run of its code cells, as they are now, from the first to the last in a new kernel. " + s.wayToRun(ctx, name, run.kernel)
 }
 
 // wayToRun names a command that runs the notebook name here, or what is missing for one.
-func (s *sharedFSState) wayToRun(name, kernel string) string {
+func (s *sharedFSState) wayToRun(ctx context.Context, name, kernel string) string {
 	programs := []string{"jupyter", "jupyter-nbconvert"}
 	command := func(jupyter string) string {
 		file, _ := syntax.Quote(filepath.ToSlash(name), syntax.LangBash) // no name of a file has a NUL
 		return "`" + jupyter + " nbconvert --to notebook --execute --inplace " + file + "`"
 	}
-	const keeps = " and keeps what they print; one that trains or downloads for long does it then, too."
+	keeps := " and keeps what they print; one that trains or downloads for long does it then, too."
+	if listens := s.sandboxStatus.Listens; s.contained(s.defaultAuth) && listens != nil && !listens(ctx) {
+		keeps += ` It needs "network": true, as no command may open a port for a kernel on this system without it.`
+	}
 	env := s.pythonEnvOf(name)
 	if env != "" && !slices.ContainsFunc(programs, func(p string) bool { _, err := s.lstat(filepath.Join(env, "bin", p)); return err != nil }) {
 		return command(filepath.ToSlash(filepath.Join(env, "bin", "jupyter"))) + " runs them" + keeps

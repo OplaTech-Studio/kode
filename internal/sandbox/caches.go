@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"cmp"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,8 +27,31 @@ var ownCaches = [][2]string{
 	{"UV_TOOL_DIR", "uv-tools"},
 	{"PIP_CACHE_DIR", "pip"},
 	{"MPLCONFIGDIR", "matplotlib"},
+	// IPython, and jupyter when it looks for what to take over from there, end at once when
+	// they cannot write; a kernel keeps its connection in the last one.
+	{"IPYTHONDIR", "ipython"},
+	{jupyterConfig, "jupyter"},
+	{"JUPYTER_RUNTIME_DIR", "jupyter-run"},
 	// Chrome ends at once when it finds no place for reports of its crashes.
 	{"BREAKPAD_DUMP_LOCATION", "chrome-crashes"},
+}
+
+const jupyterConfig = "JUPYTER_CONFIG_DIR"
+
+// jupyterSettings have jupyter read the configuration of the user beside that of the project,
+// which is in tmpDir. Where a command without network may have unix sockets of its own there,
+// kernels are to use these in place of ports.
+func jupyterSettings(env []string, root *os.Root, tmpDir string) []string {
+	users := cmp.Or(EnvValue(env, jupyterConfig), filepath.Join(EnvValue(env, "HOME"), ".jupyter"))
+	if more := EnvValue(env, "JUPYTER_CONFIG_PATH"); more != "" {
+		users += string(filepath.ListSeparator) + more
+	}
+	const file = "jupyter/jupyter_config.json"
+	if _, err := root.Lstat(file); err != nil && ownUnixSockets() && root.MkdirAll(filepath.Dir(file), 0o700) == nil {
+		config, _ := json.Marshal(map[string]any{"KernelManager": map[string]string{"transport": "ipc", "ip": filepath.Join(tmpDir, "kernel")}})
+		_ = root.WriteFile(file, config, 0o600) // without it a kernel needs the network
+	}
+	return []string{"JUPYTER_CONFIG_PATH=" + users}
 }
 
 // moduleHome is where a tool keeps the modules that it has downloaded. Reading the
@@ -171,6 +195,7 @@ func cacheSettings(env []string, tmpDir string) ([]string, error) {
 		_ = root.Chtimes(c[1], now, now)
 		settings = append(settings, c[0]+"="+filepath.Join(tmpDir, c[1]))
 	}
+	settings = append(settings, jupyterSettings(env, root, tmpDir)...)
 	for _, home := range moduleHomes {
 		if root.Chtimes(home.name, now, now) == nil {
 			settings = append(settings, home.use(env, filepath.Join(tmpDir, home.name))...)

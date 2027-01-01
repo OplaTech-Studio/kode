@@ -19,6 +19,8 @@ func Detect(_ string) Status {
 	}
 }
 
+func ownUnixSockets() bool { return false }
+
 // Wrap returns an error on unsupported operating systems so callers fall back to explicit approval.
 func Wrap(_ context.Context, _ string, _ procgroup.Spec, _ Policy) (procgroup.Spec, error) {
 	return procgroup.Spec{}, errors.New("OS sandbox unsupported on " + runtime.GOOS)

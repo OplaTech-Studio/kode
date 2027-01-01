@@ -449,7 +449,7 @@ func (s *sharedFSState) commitLockedWrite(
 		}
 	}
 
-	if news := s.labEdited(relPath, trackerKey, res.oldContent, res.contentB); news != "" {
+	if news := s.labEdited(ctx, relPath, trackerKey, res.oldContent, res.contentB); news != "" {
 		parts = append(parts, news)
 	}
 

@@ -88,6 +88,9 @@ type Status struct {
 	// host, gaps included, for /doctor. It may be set when Available is false
 	// to say what the kernel offers and why that is not enough.
 	Coverage string
+	// Listens reports whether a command without network can open a port or a socket that
+	// others of its own reach, as the kernel of a notebook does. nil where that is not known.
+	Listens func(ctx context.Context) bool
 	// Gap is what ordinary commands cannot do on this host, "" when that is
 	// nothing. It is found out at the first call. nil when there is no gap.
 	Gap func(ctx context.Context) string

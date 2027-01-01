@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
 )
 
 // labOf is a notebook with code cells as "count|source|output", where an output that begins
@@ -262,6 +264,23 @@ func TestOnlyALabOfKodeIsSpokenOf(t *testing.T) {
 	r.prints = "wrote labs/Bài 1.ipynb\n"
 	if out := r.bash("python make_lab.py"); !strings.Contains(out, "[kode: labs/Bài 1.ipynb shows no run") {
 		t.Errorf("of one that a script has made: %q", out)
+	}
+}
+
+// A kernel listens somewhere. Where no command may do that without the network, the way to run
+// a lab says so, and not where kode has no sandbox around its commands.
+func TestTheWayToRunALabWhereNoPortCanBeOpened(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]bool{"acceptEdits": true, "bypassPermissions": false} {
+		r := newNewsRig(t, nil)
+		r.onPath, r.closed = []string{"jupyter", "jupyter-nbconvert"}, true
+		r.start()
+		if err := r.env.authorizer.SetMode(agent.Mode(mode)); err != nil {
+			t.Fatal(err)
+		}
+		if out := r.writeLab("null|x = 1|"); strings.Contains(out, `"network": true`) != want || !strings.Contains(out, "nbconvert") {
+			t.Errorf("in mode %s: %q", mode, out)
+		}
 	}
 }
 

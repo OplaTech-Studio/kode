@@ -5,3 +5,5 @@ var (
 	LandlockStatus        = landlockStatus
 	LandlockWritablePaths = landlockWritablePaths
 )
+
+var OwnUnixSockets = ownUnixSockets

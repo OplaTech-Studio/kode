@@ -28,6 +28,9 @@ func Detect(selfExe string) Status {
 		return Status{Available: false, Backend: "landlock", Detail: "kode executable path unknown"}
 	}
 	st := landlockStatus(queryLandlockABI())
+	st.Listens = func(ctx context.Context) bool {
+		return ownUnixSockets() || os.Getuid() != 0 && mountsAllowed(ctx, selfExe) && loopbackAllowed(ctx, selfExe)
+	}
 	st.Gap = func(ctx context.Context) string {
 		if mountsAllowed(ctx, selfExe) {
 			return ""
@@ -37,6 +40,10 @@ func Detect(selfExe string) Status {
 	}
 	return st
 }
+
+// ownUnixSockets reports whether Landlock tells the unix sockets of a command from those of
+// others; below that the filter closes them all.
+func ownUnixSockets() bool { return queryLandlockABI() >= landlockUnixABI }
 
 // Wrap rewrites spec on Linux to invoke "<selfExe> __sandbox <policy-json> -- <cmd> <args...>".
 func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
