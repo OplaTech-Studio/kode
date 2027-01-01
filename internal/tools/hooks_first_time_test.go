@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -125,5 +127,26 @@ func TestTheUserHearsOfAFormatterThatCannotRun(t *testing.T) {
 	write("c.txt")
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "hook fmt failed: start nosuchfmt") {
 		t.Errorf("the user reads %q, want the missing program once", warnings)
+	}
+}
+
+// A hook that moves the file away leaves nothing of what the model has written there.
+func TestAFileThatItsHookTakesAwayIsSaidToBeGone(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "sort", Glob: "*.txt", Command: []string{"sort-away"}}}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			if spec.Args[0] == "b.txt" {
+				return procgroup.Result{}, nil
+			}
+			return procgroup.Result{}, os.Remove(filepath.Join(spec.Dir, spec.Args[0]))
+		}
+	})
+	for name, gone := range map[string]bool{"a.txt": true, "b.txt": false} {
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": name, "content": "x\n"}))
+		if err != nil || out.IsError || gone != strings.Contains(out.Content, "the file is gone: the hook sort took it away") {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
 	}
 }

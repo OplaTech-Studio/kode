@@ -553,6 +553,9 @@ func (s *sharedFSState) runPostEdit(ctx context.Context, relPath string, before 
 	if readErr != nil || !exists {
 		after = []byte(written)
 	}
+	if readErr == nil && !exists && len(outcome.ranNames) > 0 {
+		outcome.notices = append(outcome.notices, "the file is gone: the hook "+outcome.label()+" took it away")
+	}
 	s.checkpoints.recordPostWrite(relPath, after)
 	s.defaultTracker.madeByKode(s.trackerKeyForRel(relPath), before, after)
 	return outcome, string(after), err
