@@ -114,7 +114,7 @@ function summary(steps) {
   }
   const files = new Set(['Read', 'Edited', 'Wrote']) // one that is read twice is one file
   const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
-  for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} did not work`)
+  for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} failed`)
   if (runs.length > 1) words.push(`${runs.length} steps at work`)
   else for (const s of runs) words.push(`${atWork(s).replace(/^./, c => c.toLowerCase())} ${bare(s)}`.trim())
   const line = words.join(', ')
@@ -123,7 +123,7 @@ function summary(steps) {
 
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
-  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.state === 'runs' ? atWork(s) : s.what, s.state === 'runs' && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
+  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} failed` : s.state === 'runs' ? atWork(s) : s.what, s.state === 'runs' && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
     el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
 }
 

@@ -328,7 +328,7 @@ async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
   await test('holds', [me('go'), step('Read', 'a.go'), step('Edited', 'a.go  +1 -1', 'failed', 'it is not there'), step('Ran', 'make', 'runs')])
   const line = await wait('the steps', () => $('details.steps summary')?.innerText.trim())
-  check('a step counts as done once it is, and when it worked', line === 'Read 1 file, 1 edit did not work, running make', line)
+  check('a step counts as done once it is, and when it worked', line === 'Read 1 file, 1 edit failed, running make', line)
   await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
