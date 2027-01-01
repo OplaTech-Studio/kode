@@ -146,7 +146,7 @@ func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.Too
 	if err != nil {
 		return nil, err
 	}
-	spec := agent.MemberSpec{Name: m.Name, Def: def, Tools: tools, OnUsage: onUsage}
+	spec := agent.MemberSpec{Name: m.Name, Def: def, Tools: tools, OnUsage: onUsage, Used: m.Usage.InputTokens + m.Usage.OutputTokens}
 	spec.OnStep = nowAndThen(memberSaves, func(am *agent.Member) {
 		if err := h.Save(context.WithoutCancel(ctx), m, am); err != nil {
 			h.Say(err.Error())

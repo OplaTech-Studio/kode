@@ -565,8 +565,8 @@ func (s *editSession) boardHint(width int) string {
 		return "space to close · ↑/↓ for the next one · pgup/pgdn to scroll"
 	}
 	other := "ctrl+s for " + map[bool]string{true: "the list", false: "kanban"}[b.kanban]
-	if len(b.data.Stages) > 0 {
-		other = ""
+	if len(b.data.Stages) > 0 || s.lastCols < minBoardCols && !b.kanban {
+		other = "" // the columns are not for these tasks, or need more room
 	}
 	for _, parts := range [][]string{
 		{nextPaneHint, "↑/↓ to choose", openItemHint, "space to read", other, "esc to go back", "? for all keys"},

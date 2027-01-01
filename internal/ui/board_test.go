@@ -317,7 +317,7 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 	r.scr.resized()
 	r.waitText(t, "❯ □ 4 write it down") // the list
 	r.typeKeys(t, "\x13")
-	r.waitText(t, "ctrl+s for kanban")
+	r.waitText(t, "space to read · esc to go back") // and no word of columns, for which there is no room
 	r.typeKeys(t, "\x13")
 	r.waitText(t, "the columns need a wider terminal")
 	r.typeKeys(t, esc)
@@ -741,12 +741,13 @@ func factsLine(t *testing.T, data TeamBoard, cols, height int) []string {
 func TestTheFactsLineLeavesOutWholeFacts(t *testing.T) {
 	t.Parallel()
 	data := teamData()
-	data.Facts = []string{"$0.22", "0 of 240 min", "299.6k tokens in (94% cached)", "6.4k out", "43.4k of 10M of the limit"}
-	price, time, sent, out, limit := data.Facts[0], data.Facts[1], data.Facts[2], data.Facts[3], data.Facts[4]
+	data.Facts = []string{"$0.22", "0 of 240 min", "299.6k tokens in (94% cached)", "6.4k out", "43.4k of 10M of the limit (a cached one counts a tenth)"}
+	price, time, sent, out, limit := data.Facts[0], data.Facts[1], data.Facts[2], data.Facts[3], "43.4k of 10M of the limit"
 	for _, tc := range []struct {
 		cols, height int
 		want         []string
 	}{
+		{160, 40, data.Facts},
 		{110, 40, []string{price, time, sent, out, limit}},
 		{100, 40, []string{price, time, sent, limit}},
 		{90, 40, []string{price, time, "299.6k tokens in", limit}},

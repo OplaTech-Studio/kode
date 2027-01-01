@@ -142,7 +142,11 @@ func tokenFacts(in, cached, out, counted, limit int) []string {
 	}
 	facts := []string{sent, ui.FormatTokens(out) + " out"}
 	if limit > 0 {
-		facts = append(facts, usedOf(counted, limit, ui.FormatTokens)+" of the limit")
+		of := usedOf(counted, limit, ui.FormatTokens) + " of the limit"
+		if cached > 0 {
+			of += " (a cached one counts a tenth)"
+		}
+		facts = append(facts, of)
 	}
 	return facts
 }

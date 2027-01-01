@@ -23,6 +23,8 @@ type MemberSpec struct {
 	Tools func(ToolExecutor) ToolExecutor
 	// History is the conversation it goes on with, "" of a new one.
 	History []llm.Message
+	// Used are the tokens that it has sent and got in another process, for its progress.
+	Used int
 	// OnUsage is told what each request used and cost.
 	OnUsage func(usage llm.TokenUsage, costUSD float64)
 	// OnStep is called before each request of a turn. History has the steps so
@@ -99,6 +101,8 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 	progress := m.s.opts.Hooks
 	progress.OnUsage = m.spec.OnUsage
 	r := newChildReport(ToolEvent{AgentName: "main", ToolName: "team", Summary: m.spec.Name}, childStart{m.spec.Name, prompt, true}, progress)
+	r.total = m.spec.Used // its progress is that of all its work
+	defer func() { m.spec.Used = r.total }()
 	hooks := r.hooks(progress)
 	hooks.TakeMail = take
 	if m.spec.OnStep != nil {
