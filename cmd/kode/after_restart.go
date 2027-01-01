@@ -92,6 +92,7 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 	cut := was.ended && last.InTurn && r.session.InTurn()
 	if err := r.app.takeTeams(b.ctx, was.movingTeams); err != nil {
 		r.renderer.Warn("its team does not go on by itself: " + err.Error())
+		b.says("its team does not go on by itself: "+err.Error(), fleet.NoteNo)
 	}
 	r.app.later.takeUp(b.ctx, id)
 	r.goOn.takeUp(id, true)
@@ -99,6 +100,7 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 		waits := was.Swarm || was.Teamwork != "" || r.app.later.describe() != ""
 		if err := r.goal.arrive(was.Begins || cut, waits); err != nil {
 			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
+			b.says("the goal does not go on by itself: "+err.Error(), fleet.NoteNo)
 		}
 	}
 	if was.Loop && !was.Goal {

@@ -513,6 +513,7 @@ func (l *promptLoop) end(how string) string {
 func (l *promptLoop) say(text string) {
 	l.renderer.Info(text)
 	l.renderer.BlankLine()
+	l.app.background.says(text, "")
 }
 
 // showStatus puts the loop in the footer.
