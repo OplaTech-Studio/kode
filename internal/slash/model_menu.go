@@ -200,6 +200,9 @@ func (m *modelMenu) row(s config.ModelSpec, info llm.ModelInfo) ui.PickRow {
 	if free := slices.Index(tags, "free"); free >= 0 {
 		price, tags = "free", slices.Delete(tags, free, free+1)
 	}
+	if info.Unfit != "" { // one that the user has set up, and that answered then
+		tags = append([]string{info.Unfit}, tags...)
+	}
 	rates := s.Pricing
 	if rates == (config.ModelPricing{}) {
 		rates = info.Pricing

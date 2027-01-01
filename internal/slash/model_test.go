@@ -744,6 +744,22 @@ func TestAChosenModelLearnsWhatTheConfigDoesNotSay(t *testing.T) {
 	}
 }
 
+// A model that its provider has paused is not offered, and one of the user's own says so.
+func TestAPausedModelSaysSo(t *testing.T) {
+	t.Parallel()
+	api := fakeModelsAPI(t, http.StatusOK, `{"data": [{"id": "gpt-5", "active": false}, {"id": "gpt-4.1"}, {"id": "other", "active": false}]}`)
+	env := newModelEnv(t, api, &scriptDialogs{})
+	env.run(t, "/model")
+	if _, there := rowIn(env.dlg.tabs[0], "default/other"); there {
+		t.Error("a paused model is offered")
+	}
+	for id, want := range map[string]string{five: "switched off", four: ""} {
+		if cells := env.dlg.shown(t, id).Cells; cells[len(cells)-1] != want {
+			t.Errorf("%s is %q, want %q at the end", id, cells, want)
+		}
+	}
+}
+
 // The list of a provider is asked for once a day, and shown until the new one is there or when it
 // does not come.
 func TestTheListsOfTheProvidersAreKept(t *testing.T) {
