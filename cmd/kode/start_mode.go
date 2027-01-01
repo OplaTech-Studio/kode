@@ -20,6 +20,13 @@ import (
 
 // startModeTool is start_mode: the commands that begin work, for the model. Without it a
 // model that was asked for a swarm took sub-agents and told the user that kode has none.
+//
+// The words of its description count. As long as it wanted a goal "with paths and what is done
+// already", two cheap models looked at the files first and then did the work themselves. Asked
+// for a mode in the words of a user, they started a swarm in 15 of 28 trials, a goal in 3 of 18
+// and teamwork in none of 12: each sentence once, and what had failed twice more. Since the call
+// comes first, with what the user said, it is 34 of 36, 17 of 18 and 9 of 12, each sentence
+// three times.
 type startModeTool struct{ app *app }
 
 // The modes are the names of the commands.
