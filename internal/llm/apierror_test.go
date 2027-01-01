@@ -108,10 +108,13 @@ func TestIsTooLong(t *testing.T) {
 		{400, `{"code":"Client specified an invalid argument","error":"This model's maximum prompt length is 131072 but the request contains 537812 tokens."}`, true}, // xAI
 		{400, `{"message":"Input Tokens Exceeded: Number of input tokens exceeds maximum length. Please update the input to try again."}`, true},                      // Nova
 		{400, `{"error":{"message":"Please reduce the length of the messages or completion."}}`, true},                                                                // Groq
-		{400, `{"error":{"message":"<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]"}}`, true},                                 // Qwen
+		{413, `{"error":{"message":"Request too large for model in organization on tokens per minute (TPM): Limit 8000, Requested 9000, please reduce your message size and try again.","code":"rate_limit_exceeded"}}`, true},
+		{400, `{"error":{"message":"<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]"}}`, true}, // Qwen
 		{400, `{"error":{"message":"messages.1: tool_use ids must be unique"}}`, false},
 		{413, `<html>Request Entity Too Large</html>`, false},
 		{429, `{"error":{"message":"prompt is too long for your quota"}}`, false},
+		{429, `{"error":{"message":"Request too large for gpt-6.2 in organization org-1 on tokens per min (TPM): Limit 30000, Requested 43236. The input or output tokens must be reduced in order to run successfully.","type":"tokens","code":"rate_limit_exceeded"}}`, true},
+		{429, `{"error":{"message":"Rate limit reached for gpt-6.2 on tokens per min (TPM): Limit 30000, Used 29000, Requested 4000. Please try again in 6s."}}`, false},
 	} {
 		if got := llm.IsTooLong(llm.NewAPIError(&httpclient.StatusError{StatusCode: tc.status, Body: tc.body}, "m")); got != tc.want {
 			t.Errorf("IsTooLong(%d %s) = %v", tc.status, tc.body, got)

@@ -154,7 +154,7 @@ func (r *Reply) EndedBy(err error) error {
 func (r *Reply) Fail(status int, raw []byte) error {
 	raw = bytes.TrimSpace(raw)
 	if status != 0 && !r.begun {
-		return &httpclient.StatusError{StatusCode: status, Body: r.redact(string(raw))}
+		return &httpclient.StatusError{StatusCode: status, Body: r.redact(string(raw)), RetryAfter: namedPause(status, string(raw))}
 	}
 	r.begun = true
 	var parsed struct {

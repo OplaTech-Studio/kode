@@ -507,6 +507,10 @@ func Redact(s string, secrets ...config.Secret) string {
 
 func (e *Endpoint) statusError(resp *http.Response, body []byte) error {
 	status := httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
+	status.RetryAfter = cmp.Or(status.RetryAfter, namedPause(resp.StatusCode, status.Body))
+	if llm.OverTheRate(status.Body) {
+		status.ShouldRetry = new(false)
+	}
 	if status.ShouldRetry == nil && resp.StatusCode == http.StatusBadRequest && strings.Contains(status.Body, `"bad_response_status_code"`) {
 		// So a relay (one-api, new-api) reports a failure of the provider behind it
 		// that it does not understand. The request may be fine and go through now.
