@@ -174,7 +174,7 @@ type app struct {
 	wake         *backgroundWake             // nil without a session that can be woken
 	later        *laterWake
 	pace         *pace
-	study        *study                       // nil without a session
+	studyRef     atomic.Pointer[study]        // nil without a session
 	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one
 	goalState    atomic.Pointer[ui.GoalState] // how the goal stands, or how the last one ended; nil without one
 	goalDropped  atomic.Bool                  // the user has a goal forgotten that was stopped

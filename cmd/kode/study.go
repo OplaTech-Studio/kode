@@ -36,6 +36,10 @@ type study struct {
 	over  bool      // it has ended, and the model does not know that yet
 }
 
+// study is the one of the session, nil before its prompt is there. The line below the input box
+// asks for it, which may be on the screen before that.
+func (a *app) study() *study { return a.studyRef.Load() }
+
 const (
 	studyUsage = "usage: /study <topic> · /study stop"
 	studyFiles = "study" // the folder of its files, in that of the user

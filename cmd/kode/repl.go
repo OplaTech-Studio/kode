@@ -117,7 +117,7 @@ func (r *repl) leaveToOther(ctx context.Context) {
 	}
 	if old, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, id); err == nil {
 		r.active.fork(old.Title, r.session.History())
-		r.app.study.goesAlong(id)
+		r.app.study().goesAlong(id)
 	}
 }
 
@@ -349,7 +349,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	if line.text != "" { // nobody wrote the other ones
 		r.tellOfFiles(ctx, line.text)
 	}
-	prompt, began := r.app.study.before(r.goOn.before(prompt)), r.now()
+	prompt, began := r.app.study().before(r.goOn.before(prompt)), r.now()
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if ctx.Err() != nil {

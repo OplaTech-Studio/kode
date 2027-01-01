@@ -221,7 +221,7 @@ func (a *app) footerDetail() string {
 			parts = append(parts, *status)
 		}
 	}
-	parts = append(parts, a.study.footer(), a.swarm().footer(), a.teamwork().footer(), a.waitingDetail())
+	parts = append(parts, a.study().footer(), a.swarm().footer(), a.teamwork().footer(), a.waitingDetail())
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 

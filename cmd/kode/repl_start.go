@@ -444,7 +444,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
 	r.goal = newGoalLoop(r)
 	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: llm.LaterTries, say: r.goal.say}
-	instance.study = &study{app: instance, session: r.active.currentID, history: r.session.History}
+	instance.studyRef.Store(&study{app: instance, session: r.active.currentID, history: r.session.History})
 	instance.dropGoOn = r.goOn.drop
 	instance.teamworkOver = r.goal.wake
 	r.loopCmd = &promptLoop{
@@ -596,7 +596,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
-			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command, Study: r.app.study.command, Recap: r.recap,
+			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command, Study: r.app.study().command, Recap: r.recap,
 			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers, RemoteControl: remote,
 			MayExport: r.resumer.mayExport, LoosensLimits: r.opts.Background.loosens,
 		},
