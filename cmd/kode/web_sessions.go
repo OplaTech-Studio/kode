@@ -200,8 +200,8 @@ var (
 )
 
 // answeredWith says in the conversation what the user has answered on the page to what title
-// names. A no stands there as the step that was refused.
-func answeredWith(title string, a ui.OutsideAnswer) string {
+// names and q has asked. A no stands there as the step that was refused.
+func answeredWith(title string, q ui.PageQuestion, a ui.OutsideAnswer) string {
 	if len(a.Answers) > 0 {
 		said := make([]string, 0, len(a.Answers))
 		for _, one := range a.Answers {
@@ -216,10 +216,23 @@ func answeredWith(title string, a ui.OutsideAnswer) string {
 	if command, ok := strings.CutPrefix(title, "Bash("); ok {
 		what = strings.TrimSuffix(command, ")")
 	}
-	if a.Option > 0 {
-		what += ", and to the next ones"
+	for _, o := range q.Options { // one yes may allow more than another, or less
+		if o.Number == a.Option {
+			what += yesAlso(o.Label)
+		}
 	}
 	return "You said yes to " + what
+}
+
+// yesAlso is what a yes with this label says beyond "yes, this once".
+func yesAlso(label string) string {
+	label = strings.TrimPrefix(strings.ReplaceAll(label, "`", ""), "Yes")
+	label = strings.TrimPrefix(label, ", ")
+	label = strings.TrimPrefix(strings.TrimPrefix(label, "and "), "but ")
+	if label == "" || label == "allow once" || label == "this file once" {
+		return ""
+	}
+	return ": " + label
 }
 
 // saved returns the newest conversations of every project, by the path of its database. One

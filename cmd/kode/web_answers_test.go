@@ -369,17 +369,32 @@ func TestTheWordsForAnAnswer(t *testing.T) {
 	for title, want := range map[string]string{
 		"Edit file · web/index.html": "the edit of web/index.html", "Bash(git push origin main)": "git push origin main", "Review the plan": "the plan", "Fetch example.com": "Fetch example.com", "explorer · Edit file · a.go": "explorer · the edit of a.go",
 	} {
-		if got := answeredWith(title, ui.OutsideAnswer{}); got != "You said yes to "+want {
+		if got := answeredWith(title, ui.PageQuestion{Options: []ui.PageOption{{Label: "Yes", Yes: true}}}, ui.OutsideAnswer{}); got != "You said yes to "+want {
 			t.Errorf("%s: %q", title, got)
 		}
 	}
-	if got := answeredWith("Edit file · a", ui.OutsideAnswer{Option: 1}); got != "You said yes to the edit of a, and to the next ones" {
+	// Which yes it was stands there in the words of the button, which may allow more or less than the
+	// first one.
+	for label, want := range map[string]string{
+		"Yes, allow once": "", "Yes, this file once": "",
+		"Yes, allow all edits this session":                "allow all edits this session",
+		"Yes, and don't ask again in Notes this session":   "don't ask again in Notes this session",
+		"Yes, but ask before each change":                  "ask before each change",
+		"Yes, auto-accept edits":                           "auto-accept edits",
+		"Yes, and don't ask again for `git push` commands": "don't ask again for git push commands",
+	} {
+		if want != "" {
+			want = ": " + want
+		}
+		q := ui.PageQuestion{Options: []ui.PageOption{{Number: 0, Label: "Yes"}, {Number: 2, Label: label, Yes: true}}}
+		if got := answeredWith("Review the plan", q, ui.OutsideAnswer{Option: 2}); got != "You said yes to the plan"+want {
+			t.Errorf("%s: %q", label, got)
+		}
+	}
+	if got := answeredWith("Retry", ui.PageQuestion{}, ui.OutsideAnswer{Option: ui.NoAnswers}); got != "You gave no answer" {
 		t.Error(got)
 	}
-	if got := answeredWith("Retry", ui.OutsideAnswer{Option: ui.NoAnswers}); got != "You gave no answer" {
-		t.Error(got)
-	}
-	if got := answeredWith("Retry", ui.OutsideAnswer{Answers: []ui.AskAnswer{{Selected: []string{"No"}, Custom: "only at night"}, {Selected: []string{"5"}}}}); !strings.HasPrefix(got, "You answered: ") || !strings.Contains(got, "only at night") || !strings.HasSuffix(got, "; 5") {
+	if got := answeredWith("Retry", ui.PageQuestion{}, ui.OutsideAnswer{Answers: []ui.AskAnswer{{Selected: []string{"No"}, Custom: "only at night"}, {Selected: []string{"5"}}}}); !strings.HasPrefix(got, "You answered: ") || !strings.Contains(got, "only at night") || !strings.HasSuffix(got, "; 5") {
 		t.Error(got)
 	}
 }
