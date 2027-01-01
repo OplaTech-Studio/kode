@@ -87,7 +87,7 @@ const makers = {
   list: b => list(b.items || []),
   rule: () => el('hr'),
   code: b => el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)]))),
-  math: b => maths(b.m, b.says, true),
+  math: b => el('div', { class: 'wide-one', tabindex: 0 }, maths(b.m, b.says, true)),
   table: b => {
     const [head = [], ...rows] = b.rows, side = i => b.sides?.[i] ? { class: 'to-' + b.sides[i] } : {}
     return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, i) => el('th', side(i), spans(c))))),
