@@ -23,7 +23,8 @@ import (
 // entriesOf is a conversation as another screen shows it: what the user wrote, what the model
 // answered, and one step for each tool call. label names a call as the terminal does.
 // broke has the calls of which it is known that they failed by themselves, whatever they say.
-func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, args string) string, broke map[string]bool) []fleet.Entry {
+// known has the texts that were cleaned before, and takes the new ones; it may be nil.
+func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, args string) string, broke map[string]bool, known map[string]string) []fleet.Entry {
 	results := map[string]llm.Message{}
 	for _, m := range history {
 		if m.Role == llm.RoleTool {
@@ -45,7 +46,7 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 			case agent.DeclinedNote, agent.OldDeclinedNote: // which names a command that only a terminal has
 				out = append(out, declinedHere)
 			default:
-				out = append(out, fleet.Entry{Kind: fleet.EntryText, Text: clean.CleanModelText(text)})
+				out = append(out, fleet.Entry{Kind: fleet.EntryText, Text: cleanedOnce(clean, known, text)})
 			}
 			if cut {
 				out = append(out, stoppedHere)
@@ -54,6 +55,19 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 				res := results[call.ID]
 				out = append(out, doneEntry(label(call.Name, call.Arguments), clean, res.Content, res.IsError, broke[call.ID]))
 			}
+		}
+	}
+	return out
+}
+
+// cleanedOnce is text without secrets. That takes long, a second for what a night has brought, and a
+// conversation is looked at after each step.
+func cleanedOnce(clean *eventScrubber, known map[string]string, text string) string {
+	out, ok := known[text]
+	if !ok {
+		out = clean.CleanModelText(text)
+		if known != nil {
+			known[text] = out
 		}
 	}
 	return out
@@ -196,8 +210,9 @@ type liveTalk struct {
 	kept    []fleet.Entry   // from before it
 	text    strings.Builder // that the model has written in this step
 	calls   []liveCall
-	broke   map[string]bool // the calls that failed and that nobody refused
-	notes   []talkNote      // what no message of the model holds, by their places
+	broke   map[string]bool   // the calls that failed and that nobody refused
+	known   map[string]string // the texts of base as they were and without secrets
+	notes   []talkNote        // what no message of the model holds, by their places
 	fail    string
 	due     bool // tell runs soon
 
@@ -302,7 +317,10 @@ func (l *liveTalk) saved(history []llm.Message) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	base, summary := entriesOf(history, l.clean, l.label, l.broke), ""
+	if l.known == nil || len(l.known) > 2*len(history) { // of what was taken back or summarized
+		l.known = map[string]string{}
+	}
+	base, summary := entriesOf(history, l.clean, l.label, l.broke, l.known), ""
 	if len(base) > 0 && base[0] == summarized {
 		summary = history[0].Content
 	}

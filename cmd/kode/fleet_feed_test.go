@@ -41,7 +41,7 @@ func TestAConversationAsEntries(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "**Done.**"},
 		{Role: llm.RoleUser, Content: "more"},
 		{Role: llm.RoleAssistant, Content: "I beg\n\n" + agent.InterruptedNote},
-	}, nil, label, nil)
+	}, nil, label, nil, nil)
 	want := []fleet.Entry{
 		summarized, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
 		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed", Text: "exit 1"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
@@ -78,7 +78,7 @@ func TestARefusedStepSaysSo(t *testing.T) {
 		{Role: llm.RoleTool, ToolCallID: "1", Content: "Retry: No"},
 		{Role: llm.RoleAssistant, Content: agent.DeclinedNote},
 		{Role: llm.RoleAssistant, Content: agent.OldDeclinedNote},
-	}, nil, plainToolLabel, nil)
+	}, nil, plainToolLabel, nil, nil)
 	if want := []fleet.Entry{{Kind: fleet.EntryStep, What: "Asked"}, declinedHere, declinedHere}; !slices.Equal(all, want) {
 		t.Errorf("entries: %+v", all)
 	}
@@ -190,6 +190,31 @@ func TestASummaryTakesNothingFromTheScreen(t *testing.T) {
 		if text := strings.Join(got, " "); text != tc.want {
 			t.Errorf("step %d shows %q, want %q", i, text, tc.want)
 		}
+	}
+}
+
+// A conversation is saved after each step. What it has from before is not cleaned of secrets anew each
+// time: after a long night that took a second.
+func TestALongConversationIsNotReadAnewForEachStep(t *testing.T) {
+	t.Parallel()
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	var history []llm.Message
+	for i := range 300 {
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: fmt.Sprint("go on ", i)}, llm.Message{Role: llm.RoleAssistant, Content: fmt.Sprint(i, strings.Repeat(" some words of an answer, with "+secret+" in it", 60))})
+	}
+	l := &liveTalk{feed: fleet.NewFeed(), clean: newEventScrubber(config.DefaultConfig()), label: plainToolLabel}
+	took := func() time.Duration {
+		began := time.Now()
+		l.saved(history)
+		return time.Since(began)
+	}
+	first := took()
+	history = append(history, llm.Message{Role: llm.RoleUser, Content: "and now"})
+	if next := min(took(), took(), took()); next > first/4 {
+		t.Errorf("one step more takes %v, and all of it took %v", next, first)
+	}
+	if text := l.base[1].Text; strings.Contains(text, secret) || len(l.base) != 601 {
+		t.Errorf("%d entries, the second begins with %.90q", len(l.base), text)
 	}
 }
 

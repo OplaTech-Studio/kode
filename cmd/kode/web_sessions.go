@@ -334,7 +334,7 @@ func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
 	if row, err := w.store.Find(ctx, id); err == nil && row.CutOff { // as when it is opened in a terminal
 		w.startsAgain(ctx, row)
 	}
-	seen := ""
+	seen, known := "", map[string]string{}
 	for ctx.Err() == nil {
 		if !strings.HasPrefix(id, savedMark) {
 			row, err := w.store.Find(ctx, id)
@@ -349,7 +349,7 @@ func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
 				}
 			}
 		}
-		if now, err := w.showSaved(ctx, id, feed, seen); err == nil {
+		if now, err := w.showSaved(ctx, id, feed, seen, known); err == nil {
 			seen = now
 		} else if ctx.Err() == nil && seen != err.Error() {
 			seen = err.Error()
@@ -422,7 +422,7 @@ func (w *webSessions) startsAgain(ctx context.Context, row fleet.Session) {
 }
 
 // showSaved brings feed up to the saved conversation, unless that is what it was as seen says.
-func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed, seen string) (now string, err error) {
+func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed, seen string, known map[string]string) (now string, err error) {
 	var db, cwd, transcript string
 	status := sessionStatus{State: fleet.Completed}
 	if strings.HasPrefix(id, savedMark) {
@@ -459,7 +459,7 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 		}
 		history, err := s.History(ctx, cwd, transcript)
 		if err == nil {
-			feed.Sync(withNotes(entriesOf(history, w.clean, plainToolLabel, nil), keptNotes(w.store.Dir(id))))
+			feed.Sync(withNotes(entriesOf(history, w.clean, plainToolLabel, nil, known), keptNotes(w.store.Dir(id))))
 		}
 		return err
 	})
