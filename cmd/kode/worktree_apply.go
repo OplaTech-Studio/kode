@@ -14,30 +14,105 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+// errAppliedBefore is returned for changes that the checkout has already from the last time.
+var errAppliedBefore = errors.New("the checkout has all of its changes already, from when they were applied before")
+
+// appliedPath is the patch that was applied last from the worktree called name.
+func (a *app) appliedPath(name string) string {
+	return filepath.Join(a.Workspace.ProjectStateDir, "applied", name+".patch")
+}
+
+// applyAll puts patch, which is all that the worktree called name has changed, into the files of
+// the checkout. A session goes on after its changes were applied, and its next patch has the first
+// ones once more: what the checkout has from the last time then makes room for it, which again says.
+func (a *app) applyAll(ctx context.Context, name string, patch []byte) (again bool, err error) {
+	path := a.appliedPath(name)
+	unlock, err := config.LockFile(filepath.Dir(path)) // nobody else applies anything now
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	before, err := config.ReadRegularFileMax(path, procgroup.MaxOutputBytes)
+	if err == nil && len(before) > 0 {
+		_, err = a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"apply", "--whitespace=nowarn", "--check", "--reverse", "-"}, before)
+		again = err == nil
+	}
+	switch {
+	case again && bytes.Equal(before, patch):
+		return true, errAppliedBefore
+	case !again: // it was never applied, or the user has taken it back or worked on it
+		before = nil
+	}
+	if err := a.replacePatch(ctx, before, patch); err != nil {
+		return again, err
+	}
+	a.keepApplied(name, patch)
+	return again, nil
+}
+
+// keepApplied notes what the checkout has from a worktree, for the next time.
+func (a *app) keepApplied(name string, patch []byte) {
+	path := a.appliedPath(name)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err == nil {
+		err = config.AtomicWriteFile(path, patch, 0o600)
+	}
+	if err != nil {
+		a.Logger.Warn("note what was applied", zap.Error(err))
+	}
+}
+
 // applyPatch puts a patch into the files of the checkout, all of it or none.
 func (a *app) applyPatch(ctx context.Context, patch []byte) error {
-	git := func(args ...string) ([]byte, error) {
+	return a.replacePatch(ctx, nil, patch)
+}
+
+// replacePatch takes the patch old, nil for none, out of the files of the checkout and puts patch
+// into them, all of it or none.
+func (a *app) replacePatch(ctx context.Context, old, patch []byte) error {
+	git := func(patch []byte, args ...string) ([]byte, error) {
 		res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, append(append([]string{"apply", "--whitespace=nowarn"}, args...), "-"), patch)
 		return res.Stdout, err
 	}
-	if err := a.patchFits(ctx, patch); err != nil {
+	write := func() error {
+		if len(old) > 0 {
+			if _, err := git(old, "--reverse"); err != nil {
+				return err
+			}
+		}
+		_, err := git(patch)
 		return err
+	}
+	if len(old) == 0 { // else it cannot fit before old is out
+		if err := a.patchFits(ctx, patch); err != nil {
+			return err
+		}
 	}
 	// git writes one file after the other, and stops where it cannot.
 	var paths []string
-	for _, args := range [][]string{{"--numstat", "-z"}, {"--numstat", "-z", "--reverse"}} { // the new names, and the old ones
-		listed, err := git(args...)
-		if err != nil {
-			return err
-		}
-		for file := range bytes.SplitSeq(listed, []byte{0}) {
-			if parts := bytes.SplitN(file, []byte{'\t'}, 3); len(parts) == 3 {
-				paths = append(paths, string(parts[2]))
+	for _, p := range [][]byte{old, patch} {
+		for _, args := range [][]string{{"--numstat", "-z"}, {"--numstat", "-z", "--reverse"}} { // the new names, and the old ones
+			if len(p) == 0 {
+				continue
+			}
+			listed, err := git(p, args...)
+			if err != nil {
+				return err
+			}
+			for file := range bytes.SplitSeq(listed, []byte{0}) {
+				if parts := bytes.SplitN(file, []byte{'\t'}, 3); len(parts) == 3 {
+					paths = append(paths, string(parts[2]))
+				}
 			}
 		}
 	}
@@ -45,7 +120,7 @@ func (a *app) applyPatch(ctx context.Context, patch []byte) error {
 	if err != nil {
 		return fmt.Errorf("nothing was changed, because the files could not be saved first: %w", err)
 	}
-	if _, err := git(); err != nil {
+	if err := write(); err != nil {
 		if backErr := saved.putBack(); backErr != nil {
 			return errors.Join(err, fmt.Errorf("going back failed; the files as they were are in %s: %w", saved.dir, backErr))
 		}
@@ -164,6 +239,31 @@ func (s *savedFiles) putBack() error {
 }
 
 func (s *savedFiles) drop() { _ = s.root.RemoveAll(s.dir) }
+
+// notTaken is the range of the commits up to head that the branch of the checkout does not have
+// yet, not as a copy either, and how many they are. When they do not simply follow those that it
+// has, it is all from start on.
+func (a *app) notTaken(ctx context.Context, start, head string) (commits string, n int, err error) {
+	list := func(args ...string) ([]string, error) {
+		out, err := a.runGit(ctx, append([]string{"rev-list"}, args...)...)
+		return strings.Fields(out), err
+	}
+	all, err := list(start + ".." + head)
+	if err != nil {
+		return "", 0, err
+	}
+	left, err := list("--right-only", "--cherry-pick", "HEAD..."+head, "^"+start)
+	if err != nil {
+		return "", 0, err
+	}
+	switch {
+	case len(all) > 0 && len(left) == 0:
+		return "", 0, errors.New("the branch of the checkout has all of its commits already")
+	case len(left) < len(all) && slices.Equal(all[:len(left)], left):
+		return all[len(left)] + ".." + head, len(left), nil
+	}
+	return start + ".." + head, len(all), nil
+}
 
 // pickCommits puts commits, a range, on the branch of the checkout, all of
 // them or none. It needs a checkout without changes, which going back could

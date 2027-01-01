@@ -1,11 +1,13 @@
 package config_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
@@ -46,6 +48,45 @@ func TestTryLockDirHoldsTheDirectoryAndRefusesASecondOwner(t *testing.T) {
 	}
 	if _, err := config.TryLockDir(filepath.Join(dir, "missing")); err == nil {
 		t.Error("TryLockDir on a missing directory succeeded")
+	}
+}
+
+// The owner of a DirLock lets others read, and has the directory alone again once they are done.
+// Nobody else gets the lock in all that time.
+func TestADirLockIsSharedWithReadersOnly(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := config.LockDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.TryReadDir(dir); !errors.Is(err, config.ErrLocked) {
+		t.Errorf("read while the owner works: %v", err)
+	}
+	if err := lock.LetRead(); err != nil {
+		t.Fatal(err)
+	}
+	done, err := config.TryReadDir(dir)
+	if err != nil {
+		t.Fatalf("read while the owner rests: %v", err)
+	}
+	if _, err := config.TryLockDir(dir); !errors.Is(err, config.ErrLocked) {
+		t.Errorf("locked under the owner: %v", err)
+	}
+	soon, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
+	if err := lock.Retake(soon); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("taken back under a reader: %v", err)
+	}
+	done()
+	if err := lock.Retake(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.TryReadDir(dir); !errors.Is(err, config.ErrLocked) {
+		t.Errorf("read while the owner works again: %v", err)
+	}
+	lock.Unlock()
+	if config.IsLocked(dir) {
+		t.Error("still locked")
 	}
 }
 

@@ -1,0 +1,186 @@
+//go:build integration
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+)
+
+// openTo waits until the worktree of a session can be read, or only the session has it.
+func (r *fleetRig) openTo(row fleet.Session, read bool) {
+	r.t.Helper()
+	r.wait(row.ID, "sharing its worktree as it should", func(row fleet.Session) bool {
+		release, err := config.TryReadDir(row.Worktree)
+		if err == nil {
+			release()
+		}
+		return (err == nil) == read
+	})
+}
+
+// What a session in the background has done is taken over while the session stays, and what it does
+// after that once more.
+func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("WRITE the file", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	r.openTo(row, true)
+	name := sessionWorktreeName(id)
+	c := openChangesRig(t, r.home, r.repo, r.gitIn)
+
+	// The list names the session, and nobody takes its worktree away under it.
+	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to the checkout | Leave it") {
+		t.Errorf("asked %q, said %q", c.term.asked, out)
+	}
+	c.refused("remove "+name, "still has it: kode stop "+id+", then /worktrees remove "+name)
+	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 1 file") || !strings.Contains(out, "can go on") {
+		t.Errorf("applied: %q", out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "out.txt")); string(raw) != "written\n" {
+		t.Errorf("the checkout has %q, %v", raw, err)
+	}
+	c.refused("apply "+name, "has all of its changes already")
+
+	// While a turn runs, nobody gets at it.
+	release := r.model.holdAnswers()
+	r.send(id, "look again")
+	r.waitAsked("look again")
+	r.openTo(row, false)
+	for _, verb := range []string{"apply", "commits", "remove"} {
+		c.refused(verb+" "+name, "the session "+row.Name+" is at work in it; it can be applied as soon as the session waits for you, and kode stop "+id+" ends it now")
+	}
+	put(t, row.Worktree, "out.txt", "written\nand more\n", 0o644)
+	put(t, row.Worktree, "a.txt", "short now\n", 0o644)
+	release()
+	r.waitState(id, fleet.Completed)
+	r.openTo(row, true)
+
+	// What is there from the first time makes room, whether it was committed or not.
+	r.git("add", "-A")
+	r.git("commit", "-qm", "the first part")
+	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 2 files") || !strings.Contains(out, "in place of what was applied from it before") {
+		t.Errorf("applied again: %q", out)
+	}
+	sameFiles(t, filesOf(t, r.repo), filesOf(t, row.Worktree))
+
+	// Once it has ended, its worktree goes, and with it what was noted of it.
+	if _, err := r.s.stop(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	c.run("remove " + name)
+	if _, err := os.Stat(c.app.appliedPath(name)); !os.IsNotExist(err) {
+		t.Errorf("the patch is still there: %v", err)
+	}
+}
+
+// A turn waits for somebody who just reads what the one before has left.
+func TestIntegrationATurnWaitsForWhoReadsTheWorktree(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("WRITE the file", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	r.openTo(row, true)
+	release, err := config.TryReadDir(row.Worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.send(id, "look again")
+	time.Sleep(300 * time.Millisecond)
+	if n := len(r.model.requests("look again")); n != 0 {
+		t.Errorf("the turn began while somebody read: %d requests", n)
+	}
+	release()
+	r.waitAsked("look again")
+}
+
+// What the user edited since keeps the changes of a session out, and nothing is lost.
+func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	put(t, dir, "new.txt", "new\n", 0o644)
+	r.run("apply " + name)
+
+	// The first part can be taken out, and the second does not fit then.
+	put(t, dir, "mine.txt", "the task has one now\n", 0o644)
+	put(t, r.repo, "mine.txt", "and so has the user\n", 0o644)
+	before := filesOf(t, r.repo)
+	r.refused("apply "+name, "so the files are as they were")
+	sameFiles(t, filesOf(t, r.repo), before)
+
+	// The user has gone on with the first part.
+	put(t, r.repo, "mine.txt", "the task has one now\n", 0o644)
+	put(t, r.repo, "README.md", "from the task, and better\n", 0o644)
+	before = filesOf(t, r.repo)
+	r.refused("apply "+name, "do not fit the files of the checkout")
+	sameFiles(t, filesOf(t, r.repo), before)
+
+	// The user has thrown it away: it comes as if for the first time.
+	r.git(r.repo, "checkout", "-q", "--", ".")
+	r.git(r.repo, "clean", "-fdq")
+	if out := r.run("apply " + name); strings.Contains(out, "in place of") {
+		t.Errorf("it took something for the changes: %q", out)
+	}
+	sameFiles(t, filesOf(t, r.repo), filesOf(t, dir))
+}
+
+// Commits that the checkout has are not taken twice, also when they are copies there.
+func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	commit := func(dir, file string) {
+		put(t, dir, file, file+"\n", 0o644)
+		r.git(dir, "add", "-A")
+		r.git(dir, "commit", "-m", file)
+	}
+	commit(dir, "one.txt")
+	commit(dir, "two.txt")
+	commit(r.repo, "mine.txt") // so that they arrive as copies
+	r.run("commits " + name)
+	r.refused("commits "+name, "has all of its commits already")
+	commit(dir, "three.txt")
+	if out := r.run("commits " + name); !strings.Contains(out, "✓ took 1 commit ") {
+		t.Errorf("then: %q", out)
+	}
+	if log := r.git(r.repo, "log", "--format=%s", "-4"); log != "three.txt\ntwo.txt\none.txt\nmine.txt\n" {
+		t.Errorf("the branch has\n%s", log)
+	}
+	// What is not in a commit yet comes with apply, without what the commits brought.
+	put(t, dir, "four.txt", "4\n", 0o644)
+	r.run("apply " + name)
+	if status := r.git(r.repo, "status", "--porcelain"); status != "?? four.txt\n" {
+		t.Errorf("git status:\n%s", status)
+	}
+}
+
+// Nothing arrives that the user has not seen.
+func TestIntegrationWorktreesApplyWhatWasShown(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "new.txt", "new\n", 0o644)
+	kept, err := r.app.worktreesWithWork(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := findWorktree(kept, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := r.app.changesSince(t.Context(), wt.taskWorktree, wt.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "later.txt", "later\n", 0o644)
+	if _, err := r.apply(t.Context(), wt, shown); err == nil || !strings.Contains(err.Error(), "has changed since you looked at it") {
+		t.Errorf("apply: %v", err)
+	}
+	if status := r.git(r.repo, "status", "--porcelain"); status != "" {
+		t.Errorf("git status:\n%s", status)
+	}
+}

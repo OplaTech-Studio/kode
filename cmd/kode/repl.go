@@ -229,8 +229,10 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		return line, true, nil
 	}
 	r.reading.Store(true)
+	r.opts.Background.atRest(ctx, true)
 	line, err = r.loopCmd.readLine(ctx, prompt)
 	r.reading.Store(false)
+	r.opts.Background.atRest(ctx, false)
 	switch {
 	case err == nil:
 		return line, true, nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -35,6 +36,80 @@ func (a *app) sessionWorktree(ctx context.Context, sessionID string) (taskWorktr
 	wt, err := a.openTaskWorktree(ctx, dir)
 	wt.branch = "worktree-" + name
 	return wt, err
+}
+
+// placeLock is what a session has of its worktree. As long as its process lives nobody else works
+// there or removes it. While something of the session is at work nobody reads there either, as they
+// would find files half done; while it only waits, /worktrees can apply what it has changed.
+type placeLock struct {
+	mu     sync.Mutex
+	dir    *config.DirLock // nil for a session that works in place
+	rests  bool            // the session waits for a line
+	shared bool
+}
+
+// readersPatience bounds how long the work of a session waits for somebody who reads in its
+// worktree, which takes a moment unless their process hangs.
+const readersPatience = 30 * time.Second
+
+func (p *placeLock) take(dir string) (err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dir, err = config.LockDir(dir)
+	return err
+}
+
+func (p *placeLock) free() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dir != nil {
+		p.dir.Unlock()
+		p.dir = nil
+	}
+}
+
+// atRest is called before the session waits for a line, and once it has one, before anything is
+// done about it.
+func (b *bgSession) atRest(ctx context.Context, rests bool) {
+	if b == nil {
+		return
+	}
+	b.place.mu.Lock()
+	b.place.rests = rests
+	b.place.mu.Unlock()
+	b.sharePlace(ctx)
+}
+
+// sharePlace lets others read in the worktree while nothing of the session is at work, and has it
+// for the session alone otherwise. It is called once a second as well, as agents and commands
+// beside the conversation end by themselves.
+func (b *bgSession) sharePlace(ctx context.Context) {
+	p := &b.place
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dir == nil {
+		return
+	}
+	rests := p.rests
+	if rests {
+		tasks, commands := b.repl.app.atWork()
+		rests = len(tasks)+len(commands) == 0
+	}
+	var err error
+	switch {
+	case rests == p.shared:
+		return
+	case rests:
+		err = p.dir.LetRead()
+	default:
+		ctx, cancel := context.WithTimeout(ctx, readersPatience)
+		defer cancel()
+		err = p.dir.Retake(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		b.log("share the worktree", err)
+	}
+	p.shared = rests
 }
 
 // cwdFor is the directory in wt that stands for the one the user is in.

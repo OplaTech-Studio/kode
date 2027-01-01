@@ -58,6 +58,7 @@ type bgSession struct {
 	ready chan struct{} // see wakeSource
 
 	remote *remoteControl
+	place  placeLock
 
 	// telling is held from looking at what goes on until the registry has it, so
 	// that of several that report the last one is right. It is taken before mu.
@@ -67,7 +68,6 @@ type bgSession struct {
 	repl *repl
 	open bool         // the session has its conversation
 	wt   taskWorktree // where it works, zero in place
-	free func()       // lets go of wt
 	now  fleet.Report // what was published last
 	owes bool         // the registry does not have now: writing it failed
 	// asking is set while a dialog is open, and under is what goes on behind it.
@@ -135,9 +135,9 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer end(nil)
 	b := &bgSession{
 		id: row.ID, store: store, term: fleet.NewTerminal(), limits: row.Limits,
-		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1), free: func() { /* it holds no worktree yet */ },
+		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1),
 	}
-	defer func() { b.free() }()
+	defer b.place.free()
 	b.now = fleet.Report{State: row.State, Waiting: row.Waiting, Summary: row.Summary, InTurn: row.InTurn, Usage: row.Usage}
 	b.away.since = time.Now()
 	b.restedAt = b.away.since
@@ -195,11 +195,10 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 			return opts, fmt.Errorf("make a worktree for the session: %w", err)
 		}
 		// Until the process ends, nothing else works in it or removes it.
-		free, err := config.TryLockDir(wt.dir)
-		if err != nil {
+		if err := b.place.take(wt.dir); err != nil {
 			return opts, fmt.Errorf("its worktree: %w", err)
 		}
-		b.wt, b.free = wt, free
+		b.wt = wt
 		opts.CWD, opts.GitWritePaths = wt.cwdFor(a.Workspace), wt.gitWritePaths(a.Workspace.AddedDirs)
 		if err := b.store.SetPlace(ctx, row.ID, opts.CWD, wt.dir, wt.branch); err != nil {
 			return opts, err
@@ -840,6 +839,7 @@ func (b *bgSession) follow(ctx context.Context) {
 			return // and lets go of the teams
 		}
 		b.keepTeams()
+		b.sharePlace(ctx)
 		tasks, commands := b.repl.app.atWork()
 		beside := len(tasks)+len(commands) > 0
 		switch {

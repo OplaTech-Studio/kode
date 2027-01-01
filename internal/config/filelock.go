@@ -1,11 +1,13 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // LockFile takes the lock that guards path against other kode processes and
@@ -53,19 +55,72 @@ func IsLocked(path string) bool {
 // TryLockDir locks a directory itself, without waiting and without a file in
 // it. The end of the process drops the lock too.
 func TryLockDir(dir string) (unlock func(), err error) {
+	l, err := LockDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	return l.Unlock, nil
+}
+
+// TryReadDir is TryLockDir for who only reads in dir. Several can at the same time, and so they
+// can while the owner of a DirLock lets them.
+func TryReadDir(dir string) (unlock func(), err error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := tryLock(f); err != nil {
+	if err := tryLock(f, syscall.LOCK_SH); err != nil {
 		return nil, err
 	}
 	return func() { Unlock(f) }, nil
 }
 
-// tryLock locks f, or closes it.
-func tryLock(f *os.File) error {
-	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+// DirLock is the lock of TryLockDir for an owner that keeps a directory for long and does not
+// work in it all the time.
+type DirLock struct{ f *os.File }
+
+// LockDir is TryLockDir for such an owner.
+func LockDir(dir string) (*DirLock, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := tryLock(f, syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	return &DirLock{f}, nil
+}
+
+// Unlock gives the directory back.
+func (l *DirLock) Unlock() { Unlock(l.f) }
+
+// LetRead lets others read in the directory with TryReadDir. It stays locked for everybody else.
+func (l *DirLock) LetRead() error {
+	return syscall.Flock(int(l.f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
+// readerPause is how long Retake waits before it looks again whether somebody reads.
+const readerPause = 20 * time.Millisecond
+
+// Retake has the directory for the owner alone again, once those that read there are done.
+func (l *DirLock) Retake(ctx context.Context) error {
+	for {
+		err := syscall.Flock(int(l.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		_ = l.LetRead() // the kernel may have taken that away with the attempt
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(readerPause):
+		}
+	}
+}
+
+// tryLock locks f in one of the two ways, or closes it.
+func tryLock(f *os.File, how int) error {
+	err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 	if err == nil {
 		return nil
 	}
@@ -88,7 +143,7 @@ func TryLockFile(path string) (unlock func(), err error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := tryLock(f); err != nil {
+		if err := tryLock(f, syscall.LOCK_EX); err != nil {
 			return nil, err
 		}
 		// The one before may have removed the file in between: then nobody else

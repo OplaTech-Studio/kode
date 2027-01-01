@@ -800,6 +800,7 @@ func (a *app) removeWorktree(ctx context.Context, wtDir, branch string) error {
 	if _, err := a.runGit(ctx, "branch", "-D", branch); err != nil {
 		return fmt.Errorf("delete branch %s: %w", branch, err)
 	}
+	_ = os.Remove(a.appliedPath(filepath.Base(wtDir))) // there is one only when something was applied
 	return nil
 }
 

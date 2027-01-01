@@ -99,6 +99,12 @@ func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
 	git := initWorktreeTestRepo(t, repoDir)
 	writeTestProviderConfig(t, homeDir, modelURL)
 	appendConfig(t, homeDir, settings)
+	return openChangesRig(t, homeDir, repoDir, git)
+}
+
+// openChangesRig is a kode that the user starts in repoDir.
+func openChangesRig(t *testing.T, homeDir, repoDir string, git func(dir string, args ...string) string) *changesRig {
+	t.Helper()
 	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {
 		t.Fatal(err)
