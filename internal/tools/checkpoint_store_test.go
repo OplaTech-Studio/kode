@@ -550,6 +550,55 @@ func TestCheckpointStoreDiscardsTurnsFrom(t *testing.T) {
 	}
 }
 
+// What later turns changed is from now on the work of the turn before them, with the content
+// that the first of all these turns found.
+func TestTurnsAreJoinedToTheOneBefore(t *testing.T) {
+	t.Parallel()
+	env, reg, cp := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+	const sess = "join-session"
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		writeWorktreeFile(t, env.ws.WorktreeRoot, name, "v0\n")
+	}
+	writeInTurn(t, reg, sess, 1, "a.txt", "v1\n")
+	writeInTurn(t, reg, sess, 2, "a.txt", "v2\n")
+	writeInTurn(t, reg, sess, 2, "c.txt", "v2\n")
+	writeInTurn(t, reg, sess, 4, "b.txt", "v4\n")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "c.txt", "of the user\n")
+	writeInTurn(t, reg, sess, 5, "c.txt", "v5\n")
+
+	if err := cp.JoinTurnsFrom(sess, 4); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cp.TurnCounts(sess), map[int]int{1: 1, 2: 2, 3: 2}; !equalCounts(got, want) {
+		t.Errorf("turns = %v, want %v", got, want)
+	}
+	if err := cp.JoinTurnsFrom(sess, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cp.TurnCounts(sess), map[int]int{1: 3}; !equalCounts(got, want) {
+		t.Errorf("turns = %v, want %v", got, want)
+	}
+
+	plan, err := reg.PlanRestore(sess, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unreachableReasons(plan.Files); len(got) != 1 || got["c.txt"] == "" {
+		t.Errorf("files that do not go back = %v, want c.txt, which the user changed between", got)
+	}
+	if _, err := reg.ExecuteRestore(t.Context(), plan, false); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a.txt": "v0\n", "b.txt": "v0\n", "c.txt": "v5\n"} {
+		if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, name)); string(got) != want {
+			t.Errorf("%s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if err := cp.JoinTurnsFrom(sess, 1); err != nil || cp.MaxTurn(sess) != 0 {
+		t.Errorf("the first turn has none before it, and %d are left (%v)", cp.MaxTurn(sess), err)
+	}
+}
+
 // Deleting a session removes every turn of it and leaves the other sessions
 // alone.
 func TestCheckpointStoreDeletesASession(t *testing.T) {

@@ -696,6 +696,91 @@ func (s *CheckpointStore) DiscardTurnsFrom(sessionID string, fromTurn int) error
 	return nil
 }
 
+// JoinTurnsFrom gives the changes of the turns from fromTurn on to the turn before them. That
+// is the last one when those have left the conversation and the files stay as they are: a
+// rewind to before it, or to before an earlier one, takes their changes back too. Before the
+// first turn there is none that could have them.
+func (s *CheckpointStore) JoinTurnsFrom(sessionID string, fromTurn int) error {
+	if fromTurn <= 1 {
+		return s.DiscardTurnsFrom(sessionID, fromTurn)
+	}
+	if s == nil || s.dir == "" || !validCheckpointSessionID(sessionID) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sessRoot, err := openCheckpointSession(s.dir, sessionID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sessRoot.Close() }()
+	for _, t := range listTurnNumbersInRoot(sessRoot) {
+		if t < fromTurn {
+			continue
+		}
+		if err := joinTurn(sessRoot, fromTurn-1, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func openCheckpointSession(dir, sessionID string) (*os.Root, error) {
+	baseRoot, err := openCheckpointBaseRoot(dir, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = baseRoot.Close() }()
+	return openCheckpointChildRoot(baseRoot, sessionID, false)
+}
+
+// joinTurn has the turn into have changed what the later turn from has.
+func joinTurn(sessRoot *os.Root, into, from int) error {
+	intoRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(into), true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = intoRoot.Close() }()
+	tm, err := loadTurnManifest(intoRoot, into)
+	if err != nil {
+		return err
+	}
+	fromRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(from), false)
+	if err != nil {
+		return err
+	}
+	later, err := loadTurnManifest(fromRoot, from)
+	_ = fromRoot.Close()
+	if err != nil {
+		return err
+	}
+	for _, e := range later.Entries {
+		i := slices.IndexFunc(tm.Entries, func(was checkpointEntry) bool { return was.RelPath == e.RelPath })
+		if i >= 0 {
+			was := &tm.Entries[i]
+			was.ForeignEdit = chainBroken([]loadedChainEntry{{entry: *was}, {entry: e}})
+			was.PostSHA256 = e.PostSHA256
+			was.MovedFrom = append(was.MovedFrom, e.MovedFrom...)
+			continue
+		}
+		if e.hasSnapshotBlob() && validBlobFilename(e.BlobFile) {
+			blob := strconv.Itoa(tm.NextSeq) + ".blob"
+			tm.NextSeq++
+			// One that is missing is found missing by the rewind that needs it.
+			_ = sessRoot.Rename(strconv.Itoa(from)+"/"+e.BlobFile, strconv.Itoa(into)+"/"+blob)
+			e.BlobFile = blob
+		}
+		tm.Entries = append(tm.Entries, e)
+	}
+	if err := saveTurnManifest(intoRoot, tm); err != nil {
+		return err
+	}
+	return removeTurnDirInRoot(sessRoot, strconv.Itoa(from))
+}
+
 // Fork gives the session to a copy of what the session from has, and the turn under way
 // goes on there. from may be open in another kode, which keeps its own.
 func (s *CheckpointStore) Fork(from, to string) error {

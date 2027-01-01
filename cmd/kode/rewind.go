@@ -222,15 +222,18 @@ func turnsCutWith(turns []rewindTurnEntry, selected rewindTurnEntry) (n int) {
 func (u *rewindUI) rewindConversation(
 	ctx context.Context,
 	selected rewindTurnEntry,
-	discardCheckpoints bool,
+	keepFiles bool,
 	skippedFiles []tools.RestoreFilePlan,
 ) bool {
 	if u.session == nil || u.active == nil {
 		return false
 	}
 	sessID := u.active.currentID()
-	if discardCheckpoints && u.app != nil && u.app.Checkpoints != nil {
-		_ = u.app.Checkpoints.DiscardTurnsFrom(sessID, selected.turn)
+	if keepFiles && u.app != nil && u.app.Checkpoints != nil {
+		if err := u.app.Checkpoints.JoinTurnsFrom(sessID, selected.turn); err != nil {
+			u.app.warnOnce("/rewind cannot put back what the turns that are gone changed: " + err.Error())
+			_ = u.app.Checkpoints.DiscardTurnsFrom(sessID, selected.turn) // else the next turns would count after them
+		}
 	}
 	if !selected.hasConversation {
 		return false
