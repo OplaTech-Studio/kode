@@ -108,6 +108,7 @@ type bgSession struct {
 type awayWork struct {
 	since        time.Time
 	turns, calls int
+	broke        int // of the turns, which a goal does not count
 }
 
 // Why a session ends its process.
@@ -770,7 +771,9 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	}
 	b.giveSlot()
 	b.mu.Lock()
-	b.outcome, b.err = out, err
+	if b.outcome, b.err = out, err; err != nil {
+		b.away.broke++
+	}
 	b.mu.Unlock()
 	b.showTurnEnd(err)
 	return out, err
@@ -1148,8 +1151,12 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 		}
 		return where, true
 	}
+	holds := held(open, commits, 0, 0)
+	if names, _, err := b.repl.app.openNamesIn(ctx, wt); err == nil && len(names) > 0 {
+		holds = strings.Replace(holds, notCommitted, notCommitted+": "+firstNames(names), 1)
+	}
 	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · /worktrees brings them into %s",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), home), false
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), holds, home), false
 }
 
 const asksForPermission = "asks for permission: "
@@ -1309,8 +1316,8 @@ func (b *bgSession) onAttached(by string) {
 	b.term.EndPaste()
 	b.term.Nudge()
 	if work.turns > 0 {
-		recap := fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · /recap tells more · ← goes back", time.Since(work.since.Round(0)).Round(time.Second), // also while the computer slept
-			work.turns, textutil.Plural(work.turns, "turn", "turns"), work.calls, textutil.Plural(work.calls, "call", "calls"))
+		recap := fmt.Sprintf("while you were away, for %s: %d %s%s, %d tool %s · /recap tells more · ← goes back", time.Since(work.since.Round(0)).Round(time.Second), // also while the computer slept
+			work.turns, textutil.Plural(work.turns, "turn", "turns"), brokeOff(work.broke), work.calls, textutil.Plural(work.calls, "call", "calls"))
 		go func() {
 			defer crash.Recover()
 			r.activity.Info(recap) // waits while a dialog is open, which nothing else may

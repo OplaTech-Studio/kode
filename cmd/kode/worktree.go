@@ -550,19 +550,38 @@ func (a *app) ignoredAmong(ctx context.Context, wt taskWorktree, files []string)
 // openFilesIn counts what is not committed in wt, whatever the user's git
 // settings hide, and the paths that git ignores.
 func (a *app) openFilesIn(ctx context.Context, wt taskWorktree) (open, ignored int, err error) {
-	status, err := a.runGitIn(ctx, wt, "status", gitPorcelain, "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
+	names, ignored, err := a.openNamesIn(ctx, wt)
 	if err != nil {
 		return 0, 0, err
 	}
-	for line := range strings.Lines(status) {
-		if strings.HasPrefix(line, "!! ") {
-			ignored++
-		} else {
-			open++
-		}
-	}
 	filled, err := a.filledSubmodules(ctx, wt)
-	return open + filled, ignored, err
+	return len(names) + filled, ignored, err
+}
+
+// openNamesIn names the files that openFilesIn counts, but for those of submodules.
+func (a *app) openNamesIn(ctx context.Context, wt taskWorktree) (names []string, ignored int, err error) {
+	status, err := a.runGitIn(ctx, wt, "status", gitPorcelain, "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
+	if err != nil {
+		return nil, 0, err
+	}
+	names, ignored = statusNames(status)
+	return names, ignored, nil
+}
+
+// statusNames reads what git status --porcelain prints.
+func statusNames(status string) (names []string, ignored int) {
+	for line := range strings.Lines(status) {
+		how, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if how == "!!" {
+			ignored++
+			continue
+		}
+		if _, now, renamed := strings.Cut(name, " -> "); renamed {
+			name = now
+		}
+		names = append(names, strings.Trim(strings.TrimSpace(name), `"`))
+	}
+	return names, ignored
 }
 
 // worktreesDir returns ~/.kode/projects/<repo-id>/worktrees, created 0700.

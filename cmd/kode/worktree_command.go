@@ -190,6 +190,8 @@ func (wt workedWorktree) detail(now time.Time) string {
 	return holds + " · " + ago(wt.changed, now)
 }
 
+const notCommitted = " not committed"
+
 // held is what a worktree holds in words, without what it does not.
 func held(open, commits, aside, ignored int) string {
 	var parts []string
@@ -197,7 +199,7 @@ func held(open, commits, aside, ignored int) string {
 		n   int
 		say string
 	}{
-		{open, textutil.Plural(open, "file", "files") + " not committed"},
+		{open, textutil.Plural(open, "file", "files") + notCommitted},
 		{commits, textutil.Plural(commits, "commit", "commits") + " of its own"},
 		{aside, "on its branch only"},
 		{ignored, "ignored by git"},

@@ -98,6 +98,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	terminal := r.attach(one)
 	waitForOutput(t, terminal.seen, a.Branch)
 	waitForPlain(t, terminal.seen, "/worktrees brings them into "+r.repo)
+	waitForPlain(t, terminal.seen, "1 file not committed: out.txt · ")
 	terminal.typed <- pressLeft
 	terminal.leaves()
 

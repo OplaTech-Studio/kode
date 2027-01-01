@@ -298,6 +298,14 @@ func (s story) notAllowed() (out []string) {
 	return out
 }
 
+// brokeOff stands behind a number of turns when n of them broke off, which a goal does not count.
+func brokeOff(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d broke off)", n)
+}
+
 func (s story) used() []string {
 	var total happened
 	turns, cut := s.of(diaryTurn), 0
@@ -310,11 +318,7 @@ func (s story) used() []string {
 	if len(turns) == 0 {
 		return nil
 	}
-	broke := ""
-	if cut > 0 { // a goal does not count them
-		broke = fmt.Sprintf(" (%d broke off)", cut)
-	}
-	row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), broke, plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+	row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
 	if total.Cost > 0 {
 		row = fmt.Sprintf("$%.2f · ", total.Cost) + row
 	}
