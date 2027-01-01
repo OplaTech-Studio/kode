@@ -140,7 +140,7 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 }
 
 // containerSockets are the places where the daemons of Docker, Podman, containerd and what is
-// built on them listen, those in home first.
+// built on them listen, those in home first and those that the user has named last.
 func containerSockets(home string) (out []string) {
 	if home != "" {
 		for _, rel := range []string{".docker/run", ".docker/desktop", ".colima", ".config/colima", ".orbstack/run", ".rd/docker.sock", ".lima", ".local/share/containers/podman"} {
@@ -153,6 +153,15 @@ func containerSockets(home string) (out []string) {
 	for _, dir := range []string{"/run", "/var/run", own} {
 		for _, name := range []string{"docker.sock", "docker", "containerd", "containerd-rootless", "podman", "crio", "cri-dockerd.sock", "k0s", "k3s", "buildkit"} {
 			out = append(out, filepath.Join(dir, name))
+		}
+	}
+	for _, socket := range config.ContainerSockets(home) {
+		// What cannot be written into a profile would take the network from every command, and
+		// where kode cannot look no command gets to.
+		if at, err := CanonicalPath(socket); err == nil {
+			if _, err := escapeSBPLString(at); err == nil {
+				out = append(out, at)
+			}
 		}
 	}
 	return out

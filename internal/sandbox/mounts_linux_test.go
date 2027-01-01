@@ -193,10 +193,12 @@ func TestTheSocketsOfContainerDaemonsOnLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	works := sandbox.Detect(self).Gap(t.Context()) == ""
+	own := filepath.Join(realTempDir(t), "own.sock")
+	t.Setenv("DOCKER_HOST", "unix://"+own)
 	box := newLinuxBox(t, map[string]string{"a.txt": "a"})
 	base := filepath.Dir(box.worktree)
 	daemon, agent := filepath.Join(base, ".docker", "run", "docker.sock"), filepath.Join(base, "a.sock")
-	for _, socket := range []string{daemon, agent} {
+	for _, socket := range []string{daemon, own, agent} {
 		if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +212,9 @@ func TestTheSocketsOfContainerDaemonsOnLinux(t *testing.T) {
 	if res := box.run("[ -S " + agent + " ]"); res.ExitCode != 0 {
 		t.Errorf("a socket of another kind is gone: %s", res.Stderr)
 	}
-	if res := box.run("[ -S " + daemon + " ]"); (res.ExitCode != 0) != works {
-		t.Errorf("the socket of docker: exit %d, want it covered: %v", res.ExitCode, works)
+	for _, socket := range []string{daemon, own} {
+		if res := box.run("[ -S " + socket + " ]"); (res.ExitCode != 0) != works {
+			t.Errorf("the socket of docker at %s: exit %d, want it covered: %v", socket, res.ExitCode, works)
+		}
 	}
 }

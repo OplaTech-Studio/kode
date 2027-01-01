@@ -217,6 +217,22 @@ func TestSeatbeltProfileDeniesEverythingNotExplicitlyAllowed(t *testing.T) {
 	}
 }
 
+// A daemon may listen where only a variable of the user says. What that cannot be is left out,
+// as a profile that cannot be written would stop every command with network.
+func TestTheSocketThatTheUserNamesIsClosed(t *testing.T) {
+	own := filepath.Join(t.TempDir(), "own.sock")
+	t.Setenv("DOCKER_HOST", "unix://"+own)
+	t.Setenv("CONTAINER_HOST", "unix:///a\nb/podman.sock")
+	pol := sandbox.DefaultPolicy(config.WorkspacePaths{WorktreeRoot: t.TempDir(), UserHomeDir: t.TempDir()}, true)
+	profile, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := sandbox.CanonicalPath(own); err != nil || !strings.Contains(profile, `(deny network-outbound (remote unix-socket (subpath "`+at+`")))`) {
+		t.Errorf("a command with network reaches %s, %v", own, err)
+	}
+}
+
 func TestSeatbeltProfileKeepsGitMetadataThatRunsCodeReadOnly(t *testing.T) {
 	t.Parallel()
 
