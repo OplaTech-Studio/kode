@@ -179,10 +179,10 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		most = fmt.Sprintf(" · %d turns at most", g.most)
 	}
 	if !g.app.autoMode() { // who leaves now finds it at its first question
-		asks = "\nIt stops at each question about a command or a file: shift+tab to auto lets it go on alone"
+		asks = "\nIt stops at each question about a command or a file; in auto mode it goes on alone"
 	}
 	return slash.Result{
-		Output: line + most + " · ctrl+c or /goal stop ends it" + asks,
+		Output: line + most + " · /goal stop ends it" + asks,
 		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: it is at work now, so start no mode for it; " + how +
 			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided. " + ui.MyLanguage,
 	}, nil
@@ -583,7 +583,7 @@ func (a *app) goalPage() string {
 	case !st.Ended.IsZero():
 		return "there is no goal now, this was the last one" + later + ":\n\n" + st.Page(time.Now())
 	}
-	return st.Page(time.Now()) + "\n`/goal stop` ends it, and so does ctrl+c."
+	return st.Page(time.Now()) + "\n`/goal stop` ends it."
 }
 
 func (g *goalLoop) end(how string) string {

@@ -419,6 +419,11 @@ func TestACommandThatSendsAMessageStandsThereOnce(t *testing.T) {
 			return !now.InTurn && now.Goal == nil && len(all) > before+2 && all[len(all)-1].Kind != fleet.EntryMe
 		})
 		command, _, _ := strings.Cut(line, " ")
+		for _, e := range s.all[before:] {
+			if strings.Contains(e.Text, "ctrl+") || strings.Contains(e.Text, "shift+") {
+				t.Errorf("%s tells a phone of a keyboard: %q", line, e.Text)
+			}
+		}
 		if me, note := s.all[before], s.all[before+1]; me.Kind != fleet.EntryMe || !strings.HasPrefix(me.Text, command) || note.Kind != fleet.EntryNote || !strings.HasPrefix(note.Text, says) || s.all[before+2].Kind != fleet.EntryText {
 			t.Errorf("%s is shown as %+v", line, s.all[before:])
 		}

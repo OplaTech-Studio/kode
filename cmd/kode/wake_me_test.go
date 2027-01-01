@@ -131,7 +131,7 @@ func TestALineOfACommandWakesTheSession(t *testing.T) {
 	waitForPlain(t, out, "I wait")
 	waitForPlain(t, out, "looks again at ")
 	send("/loop\r")
-	waitForPlain(t, out, "the deployment · /loop stop or ctrl+c ends that")
+	waitForPlain(t, out, "the deployment · /loop stop ends that")
 	send("\x03")
 	waitForPlain(t, out, "no longer looks by itself: the deployment")
 	end()

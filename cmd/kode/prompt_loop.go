@@ -149,7 +149,7 @@ func (l *promptLoop) look(stop bool) string {
 	at := l.seen.Load()
 	switch {
 	case at == nil && waits != "" && !stop:
-		return "kode " + waits + " · /loop stop or ctrl+c ends that"
+		return "kode " + waits + " · /loop stop ends that"
 	case at == nil && waits != "":
 		l.app.later.drop()
 		return "kode waits for you again, and no longer " + waits
@@ -188,7 +188,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	l.next, l.sessionID = l.now(), l.active.currentID()
 	l.save()
 	l.show()
-	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, plainDuration(every)), nil
+	return fmt.Sprintf("%d runs, %s apart · /loop stop ends it", runs, plainDuration(every)), nil
 }
 
 // plainDuration is d without the zeros that Go writes at its end: 10m, not 10m0s.
