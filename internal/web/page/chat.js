@@ -325,10 +325,10 @@ function tail(t) {
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
-  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing, away])
+  const out = away && cut(), key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing, out])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? away ? 'Not there yet, as the computer does not answer' : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
       doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
@@ -337,6 +337,7 @@ function tail(t) {
 
 // unheard is called when the computer does not answer any more, and when it does again.
 let away = false
+const cut = () => !navigator.onLine ? 'there is no network' : away ? 'the computer does not answer' : ''
 export function unheard(yes) {
   if (away && !yes && broke && broke === $('#wrong')?.textContent) wrong('')
   away = yes
@@ -673,8 +674,8 @@ function send(say, all = []) {
 // itself later: by then it may not be what the user wants to say any more. But it may have arrived,
 // unless it began without a network.
 function tellUnsent(m) {
-  const [why, when] = !navigator.onLine ? [', as there is no network', ' when there is one'] : away ? [', as the computer does not answer', ' when it does'] : ['', '']
-  m.says = m.why || `${m.off ? 'Not sent' : 'This may not have arrived'}${why}. It stays here: tap Send${when}${m.off ? '' : ', and it counts once'}.`
+  const why = cut(), when = !why ? '' : navigator.onLine ? ' when it does' : ' when there is one'
+  m.says = m.why || `${m.off ? 'Not sent' : 'This may not have arrived'}${why && ', as ' + why}. It stays here: tap Send${when}${m.off ? '' : ', and it counts once'}.`
   wrong(m.says)
 }
 
@@ -698,7 +699,7 @@ async function post(t, m) {
   } catch (problem) {
     // The answer alone may be lost, as when a phone is locked right after the tap: the message would
     // go back into the field, and out of it again.
-    if (problem.code === 'lost' && navigator.onLine && t === open) await heardAnew()
+    if (problem.code === 'lost' && !m.off && t === open) await heardAnew()
     if (!t.mine.includes(m)) return localStorage.removeItem('sending:' + t.id) // it is there, whatever became of the answer
     t.mine = t.mine.filter(one => one !== m)
     if (t === open && queued(m.text) > m.before) {

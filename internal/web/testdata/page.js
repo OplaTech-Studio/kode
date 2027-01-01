@@ -89,10 +89,12 @@ async function arriving() {
   const look = () => { back ||= $('#text').value === 'locked' }
   type('locked')
   await click('Send')
+  online(false) // a phone that wakes up has no network at first
   $('#text').addEventListener('input', look)
   await wait('the message whose answer alone was lost', () => has('locked'))
   await sleep(500)
   $('#text').removeEventListener('input', look)
+  online(true)
   check('a message that is there never goes back into the field', !back && !$('#text').value && !$('#wrong').textContent, $('#wrong').textContent)
   type('later')
   await click('Send')
