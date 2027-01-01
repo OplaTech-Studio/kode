@@ -112,8 +112,13 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 	if was.Loop && !was.Goal {
 		r.loopCmd.takeUp()
 	}
-	if was.ended {
+	switch {
+	case was.ended:
 		b.goOnFrom(r, last, cut)
+	case last.State == fleet.Working: // as what moves without a turn is listed until it is here
+		b.telling.Lock()
+		defer b.telling.Unlock()
+		b.rest(b.lastWord(r, last))
 	}
 	if was.Ends != "" { // the next turn, or the rest of the one that was cut off, begins with it
 		r.session.AddUserContext(ui.ContextBlock("background_task", "Another process of kode has this conversation now. What the one before ran in the background has ended with it, and nothing comes of it any more:\n"+
@@ -121,14 +126,19 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 	}
 }
 
+// lastWord is how the last turn of the conversation ended.
+func (b *bgSession) lastWord(r *repl, last fleet.Report) fleet.Report {
+	history := r.session.History()
+	if len(history) > 0 && !r.session.InTurn() {
+		return b.completed(history[len(history)-1].Content, last.Usage)
+	}
+	return fleet.Report{State: fleet.Idle, Summary: "its last turn is over", Usage: last.Usage}
+}
+
 // goOnFrom goes on after last, the last word of a process that was ended. cut says that this was in
 // the middle of a turn.
 func (b *bgSession) goOnFrom(r *repl, last fleet.Report, cut bool) {
-	history := r.session.History()
-	over := fleet.Report{State: fleet.Idle, Summary: "its last turn is over", Usage: last.Usage}
-	if len(history) > 0 && !r.session.InTurn() {
-		over = b.completed(history[len(history)-1].Content, last.Usage)
-	}
+	history, over := r.session.History(), b.lastWord(r, last)
 	waiting, err := b.store.Waiting(b.ctx, b.id)
 	switch {
 	case len(history) == 0 && (waiting > 0 || err != nil): // its first message

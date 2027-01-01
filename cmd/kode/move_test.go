@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -392,12 +394,46 @@ func TestAMoveThatFailedChangesNoLaterStart(t *testing.T) {
 	goesOn := r.model.holdAnswers() // so that the screen keeps what is said
 	release()
 	waitForOutput(t, s.out, "not moved: no more processes")
-	if now := r.row(before.ID); string(now.Launch) != string(before.Launch) || now.Mode != before.Mode {
-		t.Errorf("the next start was\n%s in %s, and is\n%s in %s", before.Launch, before.Mode, now.Launch, now.Mode)
+	if now := r.row(before.ID); string(now.Launch) != string(before.Launch) || now.Mode != before.Mode || now.State != before.State {
+		t.Errorf("the next start was\n%s in %s, %s, and is\n%s in %s, %s", before.Launch, before.Mode, before.State, now.Launch, now.Mode, now.State)
 	}
 	goesOn()
 	s.send("\x04")
 	s.ends()
+}
+
+// The process that the session moves to is ended before it has begun, as when the computer goes down right
+// after /bg. What waited for its time was listed as done then, and nobody went on with it.
+func TestAMoveThatIsCutShortIsGoneOnWith(t *testing.T) {
+	t.Parallel()
+	for name, line := range map[string]string{"a goal": "/goal x9 WAKE me", "what the model waits for": "WAKE me"} {
+		for _, again := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, there before %v", name, again), func(t *testing.T) {
+				t.Parallel()
+				r := newFleetRig(t, "")
+				r.trusts()
+				from := ""
+				if again {
+					from = r.stopped("begin").SessionID
+				}
+				s := r.open(func(o *cliOptions) {
+					o.ResumeSession = from
+					o.LaunchSession = func(context.Context, fleet.Session) error { return nil }
+				})
+				s.send(line + "\r")
+				waitForPlain(t, s.out, "looks again at")
+				s.send("/bg\r")
+				s.ends()
+				if row := s.onlyRow(); !row.CutOff {
+					t.Errorf("it is %s: %s", row.State, row.Summary)
+				}
+				r.webOf().startCutOff(t.Context(), time.Now().Add(time.Minute), map[string]startTry{})
+				r.wait(s.onlyRow().ID, "waiting on", func(row fleet.Session) bool {
+					return row.Alive && row.State == fleet.Working && strings.HasPrefix(row.Summary, "looks again at ")
+				})
+			})
+		}
+	}
 }
 
 // "/goal stop" that is typed during a move which then fails is not kept waiting by the turn that was cut for

@@ -289,6 +289,13 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if hist := r.session.History(); len(hist) > 0 && !r.session.InTurn() {
 		row.State, row.Summary = fleet.Completed, firstLineSummary(clean.CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
 	}
+	first := m.message(instruction)
+	switch { // where its process ends before it has begun, this is what the next one goes on for
+	case first != nil:
+		row.State, row.Summary = fleet.Queued, "starts"
+	case r.goal.goal != "", teams != (movingTeams{}), r.app.comesBack() != "":
+		row.State, row.Summary = fleet.Working, "starts"
+	}
 	if old, ok, err := s.store.OfTranscript(ctx, row.SessionID); err != nil {
 		return "", err
 	} else if ok {
@@ -313,10 +320,6 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	used := r.app.LLMRouter.Summary()
 	row.Usage = fleet.Usage{Steps: used.Turns, InputTokens: used.InputTokens, CachedInputTokens: used.CachedInputTokens,
 		OutputTokens: used.OutputTokens, CostUSD: used.TotalCostUSD, HasCost: used.HasCostUSD}
-	first := m.message(instruction)
-	if first != nil {
-		row.State, row.Summary = fleet.Queued, "starts"
-	}
 	return row.ID, s.add(ctx, row, first)
 }
 
@@ -332,7 +335,8 @@ func (m *mover) again(ctx context.Context, s *supervisor, old, row fleet.Session
 	if err != nil { // or the next start of it would do what has failed here
 		undo := context.WithoutCancel(ctx)
 		err = errors.Join(err, s.store.SetLaunch(undo, old.ID, old.Launch, old.Unwatched),
-			s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode))
+			s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode),
+			s.store.Publish(undo, old.ID, fleet.Report{State: old.State, Summary: old.Summary, Usage: old.Usage}))
 	}
 	return err
 }
