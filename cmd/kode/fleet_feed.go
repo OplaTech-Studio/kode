@@ -332,6 +332,12 @@ func (l *liveTalk) answered(text string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes})
+}
+
+// here is the place of what happens now: below what has come, and above the steps that still run.
+// l.mu is held.
+func (l *liveTalk) here() int {
 	at := len(l.base) + len(l.calls)
 	if strings.TrimSpace(l.text.String()) != "" {
 		at++
@@ -339,7 +345,7 @@ func (l *liveTalk) answered(text string) {
 	for i := len(l.calls) - 1; i >= 0 && l.calls[i].entry.State == fleet.StepRuns; i-- {
 		at--
 	}
-	l.note(at, fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes})
+	return at
 }
 
 // shows puts what a command says into the conversation of the other screens. It is no part of
@@ -375,7 +381,7 @@ func (l *liveTalk) says(text, state string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
+	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
 }
 
 // changed says where the changes of the session are, in the place of what it has said of them before.
@@ -550,14 +556,39 @@ func (b *bgSession) says(text, state string) {
 	}
 }
 
+// wentWell is the state of a note of how something ended.
+func wentWell(ok bool) string {
+	if ok {
+		return fleet.NoteYes
+	}
+	return fleet.NoteNo
+}
+
+// tells shows a line in the terminal, and says it to who watches the session elsewhere.
+func (a *app) tells(text, state string) {
+	if a.activity != nil {
+		a.activity.Info(text)
+	}
+	a.background.says(text, state)
+}
+
 // showTurnEnd shows the conversation as the turn has left it.
 func (b *bgSession) showTurnEnd(err error) {
 	why := ""
 	if err != nil && !endsQuietly(err) {
 		why = b.line(ui.FormatError(err.Error()))
 	}
-	b.talk.saved(b.repl.session.History())
+	history := b.repl.session.History()
+	b.talk.saved(history)
 	b.talk.failed(why)
+	b.mu.Lock()
+	out := b.outcome
+	b.mu.Unlock()
+	// The status says why a turn ended early, but only as long as nothing else happens. The model
+	// may have it as its last message.
+	if err == nil && !out.StoppedByUser && out.Notice != "" && (len(history) == 0 || !strings.Contains(history[len(history)-1].Content, out.Notice)) {
+		b.talk.says(strings.Trim(out.Notice, "[]"), fleet.NoteNo)
+	}
 }
 
 // endsQuietly reports whether the user themselves ended the turn.

@@ -99,9 +99,9 @@ func (a *app) onBackgroundTask(t agent.BackgroundTask) {
 		switch t.Outcome {
 		case "killed": // /bashes says so
 		case "stopped":
-			a.notice(fmt.Sprintf("%s stopped: %s", t.Name, t.Description))
+			a.tells(oneLineMax(fmt.Sprintf("%s stopped: %s", t.Name, t.Description), 300), "")
 		default:
-			a.notice(fmt.Sprintf("%s %s: %s", t.Name, t.Outcome, t.Description))
+			a.tells(oneLineMax(fmt.Sprintf("%s %s: %s", t.Name, t.Outcome, t.Description), 300), wentWell(t.Outcome != "failed"))
 			a.taskEnded.Store(true) // after the line, which stands above the turn that this begins
 			a.wake.changed()
 		}

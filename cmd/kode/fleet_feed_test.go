@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -254,6 +256,72 @@ func TestAWordBelowAMessageWaitsForIt(t *testing.T) {
 	l.saved([]llm.Message{{Role: llm.RoleUser, Content: "/weekly"}})
 	if n := shown(); n != 2 {
 		t.Errorf("%d entries with the message", n)
+	}
+}
+
+// What goes on by itself is told to who is away, too: the work in the background that ends, another
+// model that takes over, a run of a team that is over.
+func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	a, l := tw.app, &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	a.background = &bgSession{talk: l}
+	why := errors.New("upstream http status 503")
+	for _, tc := range []struct {
+		does  func()
+		want  string
+		state string
+	}{
+		{func() { a.onBackgroundTask(agent.BackgroundTask{Name: "task-1", Outcome: "done", Description: "dig"}) }, "task-1 done: dig", fleet.NoteYes},
+		{func() {
+			a.onBackgroundTask(agent.BackgroundTask{Name: "task-2", Outcome: "failed", Description: "dig"})
+		}, "task-2 failed: dig", fleet.NoteNo},
+		{func() {
+			a.onBackgroundTask(agent.BackgroundTask{Name: "task-3", Outcome: "stopped", Description: "dig"})
+		}, "task-3 stopped: dig", ""},
+		{func() { a.tellFailOver("", config.ModelSpec{Model: "one"}, config.ModelSpec{Model: "two"}, why) }, "one is unavailable (upstream http status 503); two takes over", ""},
+		{func() { a.tellFailOver("fast", config.ModelSpec{Model: "one"}, config.ModelSpec{Model: "two"}, why) }, "one, your fast model, is unavailable (upstream http status 503); two does its work", ""},
+		{func() { tw.report(teamwork.Status{ID: "tw-1", State: teamwork.RunCompleted, Documents: t.TempDir()}) }, "teamwork completed: the report is on the computer, ", fleet.NoteYes},
+	} {
+		tc.does()
+		changes, _ := l.feed.Since(0)
+		var last fleet.Entry
+		for _, c := range changes {
+			if c.Entry != nil {
+				last = *c.Entry
+			}
+		}
+		if last.Kind != fleet.EntryNote || last.State != tc.state || !strings.HasPrefix(last.Text, tc.want) {
+			t.Errorf("it shows %+v, want %q", last, tc.want)
+		}
+	}
+}
+
+// Why a turn ended early stands in the conversation also once the next one begins, and once alone.
+func TestWhyATurnEndedEarlyStays(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	me := llm.Message{Role: llm.RoleUser, Content: "go"}
+	for name, tc := range map[string]struct {
+		said string
+		out  agent.TurnOutcome
+		want int
+	}{
+		"cut off":             {"half an ans", agent.TurnOutcome{Incomplete: true, Notice: "[the answer was cut off]"}, 3},
+		"the model has it":    {"[the answer was cut off]", agent.TurnOutcome{Incomplete: true, Notice: "[the answer was cut off]"}, 2},
+		"stopped by the user": {"half", agent.TurnOutcome{Incomplete: true, Notice: "[x]", StoppedByUser: true}, 2},
+		"done":                {"all of it", agent.TurnOutcome{}, 2},
+	} {
+		l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+		b := &bgSession{talk: l, outcome: tc.out, repl: &repl{app: tw.app, session: sessionWithHistory(t, tw.app, []llm.Message{me, {Role: llm.RoleAssistant, Content: tc.said}})}}
+		b.showTurnEnd(nil)
+		changes, _ := l.feed.Since(0)
+		changes = slices.DeleteFunc(changes, func(c fleet.Change) bool { return c.Entry == nil })
+		if len(changes) != tc.want {
+			t.Errorf("%s: %d entries, want %d", name, len(changes), tc.want)
+		} else if last := *changes[len(changes)-1].Entry; tc.want == 3 && (last != fleet.Entry{Kind: fleet.EntryNote, State: fleet.NoteNo, Text: "the answer was cut off"}) {
+			t.Errorf("%s: %+v", name, last)
+		}
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/artifact"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
@@ -307,7 +308,7 @@ func (t *teamworkUI) ended(run *teamworkRun, st teamwork.Status, err error) {
 	case t.ctx.Err() != nil || run.left.Load() && !over(st.State): // kode ends, or another process goes on with it
 		return
 	case err != nil:
-		t.app.activity.Info(oneLineMax("teamwork: "+run.id+" stopped: "+err.Error(), maxWarningRunes))
+		t.app.tells(oneLineMax("teamwork: "+run.id+" stopped: "+err.Error(), maxWarningRunes), fleet.NoteNo)
 	case over(st.State):
 		t.report(st)
 	}
@@ -341,6 +342,7 @@ func (t *teamworkUI) report(st teamwork.Status) {
 		}
 	}
 	t.app.activity.Info("teamwork: the report is " + ui.TermSafe(where))
+	t.app.background.says("teamwork "+string(st.State)+": the report is on the computer, "+ui.TermSafe(where), wentWell(st.State == teamwork.RunCompleted))
 }
 
 // leave stops the run with kode. What it has done is saved.

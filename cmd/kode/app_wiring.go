@@ -69,11 +69,11 @@ func (a *app) tellFailOver(tier string, from, to config.ModelSpec, why error) {
 		failed, next = failed+" of "+cmp.Or(from.Provider, "default"), next+" of "+cmp.Or(to.Provider, "default")
 	}
 	if tier != "" {
-		a.activity.Info(fmt.Sprintf("%s, your %s model, is unavailable (%s); %s does its work for ten minutes%s", failed, tier, oneLine(scrubSecretsOnly(why.Error())), next, help))
+		a.tells(fmt.Sprintf("%s, your %s model, is unavailable (%s); %s does its work for ten minutes%s", failed, tier, oneLine(scrubSecretsOnly(why.Error())), next, help), "")
 		return
 	}
-	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over, and the prompt cache starts anew. In ten minutes your next message goes to %s again%s",
-		failed, oneLine(scrubSecretsOnly(why.Error())), next, a.LLMRouter.Chosen().Model, help))
+	a.tells(fmt.Sprintf("%s is unavailable (%s); %s takes over, and the prompt cache starts anew. In ten minutes your next message goes to %s again%s",
+		failed, oneLine(scrubSecretsOnly(why.Error())), next, a.LLMRouter.Chosen().Model, help), "")
 }
 
 // attachTools builds the tool registry, once per run, with the approver that
