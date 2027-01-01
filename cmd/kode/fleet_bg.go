@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -197,6 +198,40 @@ func (m *mover) trust(ctx context.Context) error {
 	return s.trust(ctx, m.repl.app)
 }
 
+// agree asks what the user has to agree to before the session works where nobody watches: once about the
+// folder and auto mode, and not again about that mode when this session had it there before, as opening it
+// from the list would go on in it too. What is left to ask about the mode newRow asks. The options are
+// those that it takes.
+func (m *mover) agree(ctx context.Context, s *supervisor) (opts cliOptions, err error) {
+	r, mode := m.repl, m.repl.app.Authorizer.Mode()
+	opts = r.opts
+	old, ok, err := s.store.OfTranscript(ctx, r.active.currentID())
+	if err != nil {
+		return opts, err
+	}
+	if ok && mode == agent.ModeAuto && old.Unwatched && launchOf(old).Mode == mode {
+		opts.PermissionMode = string(mode)
+	}
+	s.no = []string{"No leaves the session here, and it goes on as before. shift+tab picks another mode."}
+	trusted, err := config.IsWorkspaceTrusted(r.app.Workspace)
+	if err != nil {
+		return opts, err
+	}
+	if trusted || mode != agent.ModeAuto || opts.PermissionMode == string(mode) {
+		return opts, s.trust(ctx, r.app)
+	}
+	yes, err := s.confirm(ctx, "Auto mode in the background, in "+ui.ShortenPath(r.app.Workspace.ProjectRoot, r.app.Workspace.UserHomeDir, 0),
+		"Do you trust the files in this folder, and let the session work in it without asking you?", append([]string{autoUnseen, "What the files say can steer it."}, s.no...)...)
+	if err != nil {
+		return opts, err
+	}
+	if !yes {
+		return opts, notTrustedError{refused: true}
+	}
+	opts.PermissionMode = string(mode)
+	return opts, config.SaveWorkspaceTrust(r.app.Workspace)
+}
+
 func (m *mover) move(ctx context.Context, instruction string) (id string, err error) {
 	r, undo := m.repl, context.WithoutCancel(ctx)                // ctrl+c ends the move, and what puts all back has to run
 	if m.behind = ""; m.cut && textutil.IsCommand(instruction) { // it begins no turn in place of the one that was cut
@@ -217,14 +252,14 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 			return "", err
 		}
 	}
-	if err := s.trust(ctx, r.app); err != nil {
+	opts, err := m.agree(ctx, s)
+	if err != nil {
 		return "", err
 	}
 	teams := r.app.teamsThatMove()
-	defer func() { r.opts.Arrives = nil }()
 	_, draft := r.editor.Unsent()
 	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Loop: r.loopCmd.prompt != "", Begins: m.message(instruction) != nil && !textutil.IsCommand(instruction), movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || now.Loop || teams != (movingTeams{}) {
-		r.opts.Arrives = &now
+		opts.Arrives = &now
 	}
 	if r.goal.goal != "" {
 		r.goal.save("")
@@ -234,7 +269,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if r.loopCmd.prompt == "" {
 		r.app.leaveLoop(r.active.currentID())
 	}
-	row, err := s.newRow(ctx, r.app, r.opts)
+	row, err := s.newRow(ctx, r.app, opts)
 	if err != nil {
 		return "", err
 	}

@@ -358,6 +358,73 @@ func TestBgAsksForTrustInTheFolder(t *testing.T) {
 	}
 }
 
+// Two questions stood in a row, one about the folder and one about auto mode, while the work waited, and
+// neither said what a no does. One has both now, and a yes counts for both.
+func TestBgInAutoModeAsksOnce(t *testing.T) {
+	t.Parallel()
+	for answer, want := range map[string]string{"1": "kode attach", "2": "needs your trust in this folder"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "permissions:\n  default_mode: auto\n")
+			ws, err := config.ResolveWorkspace(r.repo, r.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := r.open()
+			s.send("/bg do it for me\r")
+			waitForPlain(t, s.out, "Do you trust the files in this folder, and let the session work in it without asking you?")
+			for _, part := range []string{"approves its own edits", "What the files say can steer it.", "No leaves the session here"} {
+				waitForPlain(t, s.out, part)
+			}
+			s.answer(answer, want)
+			if answer == "2" {
+				s.send("\x04")
+			}
+			s.ends()
+			if said := plainOutput(s.out.String()); strings.Contains(said, "Let this session work without asking you?") {
+				t.Error("it asks a second time")
+			}
+			if trusted, err := config.IsWorkspaceTrusted(ws); err != nil || trusted != (answer == "1") || r.s.store.Empty() != (answer == "2") {
+				t.Errorf("after %s the folder is trusted: %v, %v; no session: %v", answer, trusted, err, r.s.store.Empty())
+			}
+		})
+	}
+}
+
+// A session that had auto mode in the background goes back there without a question, as it would go on in it
+// when it is opened from the list. One that had it only in the terminal asks, and says what a no does.
+func TestBgAsksAboutAutoModeOnlyOnce(t *testing.T) {
+	t.Parallel()
+	for before, asks := range map[string]bool{"auto": false, "default": true} {
+		t.Run(before, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("begin", func(d *dispatch) { d.opts.PermissionMode = before })
+			row := r.waitState(id, fleet.Completed)
+			if _, err := r.s.stop(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			s := r.open(func(o *cliOptions) { o.ResumeSession = row.SessionID })
+			waitForOutput(t, s.out, "resumed session")
+			if before == "default" {
+				s.send(strings.Repeat("\x1b[Z", 2))
+			}
+			waitForPlain(t, s.out, "auto: edits and runs")
+			s.send("/bg and once more\r")
+			if asks {
+				waitForPlain(t, s.out, "Let this session work without asking you?")
+				waitForPlain(t, s.out, "No leaves the session here")
+				s.answer("1", "goes on in the background")
+			}
+			s.ends()
+			now := r.wait(id, "done again", func(row fleet.Session) bool { return row.Summary == "Did: and once more" })
+			if said := plainOutput(s.out.String()); now.Mode != "auto" || strings.Contains(said, "Let this session work") != asks {
+				t.Errorf("in mode %s, asked: %v", now.Mode, !asks)
+			}
+		})
+	}
+}
+
 // A move that fails leaves nothing behind that would happen later, and the
 // conversation belongs to this terminal as before.
 func TestBgThatFailsLeavesNoMessage(t *testing.T) {

@@ -111,6 +111,8 @@ type supervisor struct {
 	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
 	// confirmRisk is confirm for what may do harm; nil where confirm is.
 	confirmRisk func(ctx context.Context, title, question string, notes ...string) (bool, error)
+	// no says what a no to its questions does, where that is not plain.
+	no []string
 	// launch starts the process of a session.
 	launch func(ctx context.Context, row fleet.Session) error
 	kill   func(pid int, sig syscall.Signal) error
@@ -490,20 +492,23 @@ func (s *supervisor) add(ctx context.Context, row fleet.Session, first *fleet.Me
 	return nil
 }
 
+// autoUnseen is what the user agrees to with auto mode in the background.
+const autoUnseen = "It approves its own edits and every command that the sandbox can contain, also while nobody looks."
+
 // newRow is a session that works for a with what a was started with.
 func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet.Session, error) {
 	mode := a.Authorizer.Mode()
 	// The user names auto mode for this session, or is asked: a default that suits
 	// a session in front of them is not enough.
 	if mode.GoesAlone() && opts.PermissionMode != string(mode) {
-		confirm, name, does := s.confirm, "auto", "It approves its own edits and every command that the sandbox can contain, also while nobody looks."
+		confirm, name, does := s.confirm, "auto", autoUnseen
 		if mode == agent.ModeBypass {
 			confirm, name, does = s.confirmRisk, modeName(string(mode)), "It runs everything with all your rights, also what deletes, and no person and no model looks at it first."
 		}
 		if confirm == nil {
 			return fleet.Session{}, fmt.Errorf("%s mode runs commands without asking, and nobody watches a background session: name it with --permission-mode %s, or pick another mode", name, mode)
 		}
-		ok, err := confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", does)
+		ok, err := confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", append([]string{does}, s.no...)...)
 		if err != nil {
 			return fleet.Session{}, err
 		}
@@ -541,7 +546,7 @@ func (s *supervisor) trust(ctx context.Context, a *app) error {
 	}
 	ok, err := s.confirm(ctx, "Background sessions in "+ui.ShortenPath(a.Workspace.ProjectRoot, a.Workspace.UserHomeDir, 0),
 		"Do you trust the files in this folder?",
-		"Sessions work in it while nobody watches: what its files say can steer them. They ask before edits and commands as your permission mode says.")
+		append([]string{"Sessions work in it while nobody watches: what its files say can steer them. They ask before edits and commands as your permission mode says."}, s.no...)...)
 	if err != nil {
 		return err
 	}
