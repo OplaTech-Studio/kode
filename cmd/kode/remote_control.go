@@ -391,6 +391,10 @@ type cameIn string
 
 func (d cameIn) Error() string { return string(d) + " is in" }
 
+func (d cameIn) says() string {
+	return string(d) + " is in, and remote control is on. /remote-control shows this again."
+}
+
 // panel shows how another device gets to this session, until one does or the user goes on.
 func (c *remoteControl) panel(ctx context.Context) (said string, err error) {
 	known, err := c.door.Devices()
@@ -410,13 +414,44 @@ func (c *remoteControl) panel(ctx context.Context) (said string, err error) {
 		switch {
 		case needs, errors.Is(err, errPanelChanges):
 		case isIn:
-			return string(device) + " is in, and remote control is on. /remote-control shows this again.", nil
+			return device.says(), nil
+		case errors.Is(err, ui.ErrStoodBack):
+			return c.inWords(code, known), nil
 		case err != nil:
 			return "", err
 		case key == 'o':
 			return c.turnOff(), nil
 		case key == 0:
 			return "remote control is on. /remote-control shows how to get in, /remote-control off ends it.", nil
+		}
+	}
+}
+
+// inWords is what the panel showed, for a user who has gone for the phone when it had to make room
+// for the work. Without that they came back to nothing, and had a code that they did not know.
+func (c *remoteControl) inWords(code string, known []web.Device) string {
+	address := c.door.At()
+	switch {
+	case address == "":
+		return "remote control is on. /remote-control shows how to get in."
+	case code == "" || !c.door.CodeOpen():
+		return "remote control is on. " + address + "/#chat/" + c.b.id + " opens this conversation on a device that is signed in; /remote-control gives another one a code."
+	}
+	go c.tellWhoComes(known)
+	return "remote control is on. On the phone, open " + address + " and type " + code + ". It works once, for 5 minutes; /remote-control shows one to scan."
+}
+
+// tellWhoComes waits for the device that signs in with the code which inWords has named.
+func (c *remoteControl) tellWhoComes(known []web.Device) {
+	defer crash.Recover()
+	ctx, stop := context.WithTimeout(c.b.life, web.CodeLife)
+	defer stop()
+	for ctx.Err() == nil {
+		shown := c.until(ctx, known)
+		<-shown.Done()
+		if device, isIn := errors.AsType[cameIn](context.Cause(shown)); isIn {
+			c.b.repl.activity.Info(device.says())
+			return
 		}
 	}
 }

@@ -90,6 +90,31 @@ func TestRemoteControlTakesTheSessionAlong(t *testing.T) {
 	}
 }
 
+// The panel makes room for the work when nobody presses a key: the user has gone for the phone. What it
+// showed stands there in words then, and who comes in with the code is named.
+func TestThePanelThatMakesRoomLeavesItsCode(t *testing.T) {
+	t.Parallel()
+	r, address := remoteRig(t)
+	id := r.start("begin")
+	r.waitAsked("begin")
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "Did: begin")
+	a.typed <- "/rc\r"
+	waitForPlain(t, a.seen, address+"/#")
+	a.goes()
+	a.leaves()
+	r.send(id, "go on")
+	r.waitAsked("go on")
+	a = r.attach(id)
+	opens := "On the phone, open " + address + " and type "
+	waitForPlain(t, a.seen, opens)
+	_, code, _ := strings.Cut(plainOutput(a.seen.String()), opens)
+	if _, _, err := web.NewDoor(r.home).SignIn(code[:len("2UZM-ZAPN")], "iPhone"); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlain(t, a.seen, "iPhone is in, and remote control is on")
+}
+
 // What was typed is not lost: the box moves along, and so does what was sent during the turn.
 func TestRemoteControlInTheMiddleOfATurn(t *testing.T) {
 	t.Parallel()
