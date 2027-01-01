@@ -118,25 +118,38 @@ func (t *Truncator) truncate(toolName, content string, small int) string {
 		tail = slices.Concat([]string{page}, tail)
 	}
 
-	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
-	for idx := 0; idx < len(middle); idx++ {
-		if idx == maxScannedLines/2 && len(middle) > maxScannedLines {
-			idx = len(middle) - maxScannedLines/2
-		}
-		line := middle[idx]
-		if agent.DiagnosticLine.MatchString(line) || saysWhyTestFailed(lines, headCount+idx) {
-			lineNo := headCount + idx + 1
-			salient = append(salient, fmt.Sprintf("  [line %d] %s", lineNo, truncateSingleLine(line, 240)))
-			if len(salient) >= maxDiagnosticLines {
-				break
-			}
-		}
-	}
+	salient := salientLines(lines, headCount, len(lines)-tailCount)
 	trailer := formatTruncationTrailer(len(middle), len(content), savedPath)
 	out := joinTruncated(head, tail, salient, len(middle), 512) + trailer
 	// Long lines are cut shorter until what is left fits too.
 	for lineBytes := 256; len(out) > t.maxBytes && lineBytes >= 64; lineBytes /= 2 {
 		out = joinTruncated(head, tail, salient, len(middle), lineBytes) + trailer
+	}
+	return out
+}
+
+// salientLines are those of lines[from:to] that say what went wrong. Of too many the first and
+// the last are kept: what broke first often breaks the rest, and the end says what it came to.
+func salientLines(lines []string, from, to int) []string {
+	var found []int
+	for at := from; at < to; at++ {
+		if at == from+maxScannedLines/2 && to-from > maxScannedLines {
+			at = to - maxScannedLines/2
+		}
+		if agent.DiagnosticLine.MatchString(lines[at]) || saysWhyTestFailed(lines, at) {
+			found = append(found, at)
+		}
+	}
+	more := len(found) - maxDiagnosticLines
+	out := make([]string, 0, maxDiagnosticLines+1)
+	for i, at := range found {
+		switch {
+		case more > 0 && i == maxDiagnosticLines/2:
+			out = append(out, fmt.Sprintf("  ... [%d more of them] ...", more))
+		case more > 0 && i > maxDiagnosticLines/2 && i < maxDiagnosticLines/2+more:
+		default:
+			out = append(out, fmt.Sprintf("  [line %d] %s", at+1, truncateSingleLine(lines[at], 240)))
+		}
 	}
 	return out
 }

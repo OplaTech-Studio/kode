@@ -130,6 +130,32 @@ func TestTruncateCountsLinesOfLongLogsOnly(t *testing.T) {
 	}
 }
 
+// Of many errors the first and the last are kept, and the model hears that there are more.
+func TestTruncateKeepsTheLastOfManyErrors(t *testing.T) {
+	t.Parallel()
+	tr := tools.NewTruncator(tools.TruncatorOptions{TmpDir: filepath.Join(t.TempDir(), "logs")})
+	log := func(errors int) string {
+		var b strings.Builder
+		b.WriteString(strings.Repeat("a line of thirty bytes or so..\n", 400))
+		for i := range errors {
+			fmt.Fprintf(&b, "error: number %d.\nsomething else\n", i+1)
+		}
+		b.WriteString(strings.Repeat("a line of thirty bytes or so..\n", 400))
+		return b.String()
+	}
+	for errors, want := range map[int]struct{ first, gone, last, more string }{
+		40:  {"[line 401] error: number 1.", "", "[line 479] error: number 40.", ""},
+		41:  {"number 20.", "number 21.", "number 22.", "[1 more of them]"},
+		300: {"number 20.", "number 21.", "[line 999] error: number 300.", "[260 more of them]"},
+	} {
+		got := tr.Truncate("bash", log(errors))
+		if !strings.Contains(got, want.first) || !strings.Contains(got, want.last) || !strings.Contains(got, want.more) ||
+			want.gone != "" && strings.Contains(got, want.gone) || want.more == "" && strings.Contains(got, "more of them") || strings.Count(got, "error: number") != 40 {
+			t.Errorf("of %d errors:\n%s", errors, got)
+		}
+	}
+}
+
 type longTool struct{ namedTool }
 
 func (longTool) Execute(context.Context, json.RawMessage) (tools.CallOutput, error) {
