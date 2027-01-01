@@ -188,6 +188,29 @@ func TestAGoalCanGoOnLater(t *testing.T) {
 	}
 }
 
+// The check of a goal may read closed files only when a person has read it. One that the user types is
+// read, and of one that an older kode has saved nobody knows.
+func TestWhoHasReadTheCheckOfAGoal(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	for saved, unseen := range map[string]bool{
+		"": false, `{"args":"check=\"make\" it works"}`: true, `{"args":"check=\"make\" it works","seen":true}`: false,
+	} {
+		g := &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
+		args := `check="make" it works`
+		if saved != "" {
+			args = goalResume
+			if err := os.WriteFile(a.goalFile("one"), []byte(saved), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := g.command(t.Context(), args); err != nil || g.unseen != unseen {
+			t.Errorf("%q: unseen %v, %v", saved, g.unseen, err)
+		}
+		g.end(goalStopped)
+	}
+}
+
 func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	t.Parallel()
 	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}

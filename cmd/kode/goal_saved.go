@@ -16,8 +16,9 @@ type savedGoal struct {
 	Args  string  `json:"args"` // what the user typed after /goal
 	Turns int     `json:"turns"`
 	Spent float64 `json:"spent"`
-	// Unseen says that no person has read the check, see goalLoop.
-	Unseen bool `json:"unseen,omitempty"`
+	// Seen says that a person has read the check, see goalLoop. A goal that an older kode has saved
+	// does not say so.
+	Seen bool `json:"seen,omitempty"`
 	// How it ended, how long it took and its turns, for /goal. All of it is missing in a
 	// goal whose kode ended before it did.
 	How  string        `json:"how,omitempty"`
@@ -69,7 +70,7 @@ func (g *goalLoop) save(how string) {
 	cost := g.app.LLMRouter.Summary().TotalCostUSD
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
-		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
+		Seen: !g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
 		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Alone: g.alone, Last: g.failure, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
 	}
 	if g.network == goalOnline {

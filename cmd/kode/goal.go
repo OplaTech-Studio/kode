@@ -135,7 +135,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		g.app.goalDropped.Store(true)
 		return slash.Result{Output: g.end("dropped, so /goal resume does not go on with it")}, nil
 	}
-	var before savedGoal
+	before := savedGoal{Seen: true} // a new one, which the user has typed
 	var err error
 	if args == goalResume && g.goal == "" {
 		if before, err = g.app.loadGoal(g.active.currentID()); err != nil {
@@ -162,7 +162,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	before.Args = args
 	g.begin(set, before)
-	g.unseen = before.Unseen || g.app.modeStarted.Load() && g.app.autoMode()
+	g.unseen = !before.Seen || g.app.modeStarted.Load() && g.app.autoMode()
 	g.turnBegins()
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
@@ -188,7 +188,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 
 // begin takes set as the goal, with what before has used of it.
 func (g *goalLoop) begin(set goalLoop, before savedGoal) {
-	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, before.Unseen
+	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, !before.Seen
 	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
 	g.userCame()
 	g.app.goalDropped.Store(false)
