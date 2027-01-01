@@ -321,6 +321,7 @@ func TestReadImageFileNeedsAHomeForATildePath(t *testing.T) {
 }
 
 func TestWriteClipboardText(t *testing.T) {
+	t.Setenv("TMUX", "") // the one that the tests run in
 	if runtime.GOOS != "darwin" {
 		if err := writeClipboardText(context.Background(), "kode clipboard test"); !errors.Is(err, errNoTextClipboard) {
 			t.Fatalf("writeClipboardText = %v, want errNoTextClipboard", err)
@@ -336,5 +337,30 @@ func TestWriteClipboardText(t *testing.T) {
 	// does not always have; either answer is this function's own.
 	if err := writeClipboardText(context.Background(), "kode clipboard test"); err != nil && !strings.Contains(err.Error(), "pbcopy exited with ") {
 		t.Fatalf("writeClipboardText = %v, want nil or pbcopy's exit status", err)
+	}
+}
+
+// tmux does not take what a program in it sends to the terminal, unless it was told to.
+func TestTmuxTakesACopy(t *testing.T) {
+	dir := t.TempDir()
+	got := filepath.Join(dir, "got")
+	for name, tc := range map[string]struct {
+		exit  string
+		works bool
+	}{"it takes the text": {"0", true}, "an old one that does not know how": {"1", false}} {
+		t.Run(name, func(t *testing.T) {
+			script := "#!/bin/sh\n/bin/echo \"$@\" > " + got + "\n/bin/cat >> " + got + "\nexit " + tc.exit + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			t.Setenv("TMUX", "/run/tmux-1/default,12,0")
+			if err := writeTmuxClipboard(t.Context(), "đã sửa\n"); (err == nil) != tc.works {
+				t.Errorf("writeTmuxClipboard = %v", err)
+			}
+			if raw, err := os.ReadFile(got); err != nil || string(raw) != "-S /run/tmux-1/default load-buffer -w -\nđã sửa\n" {
+				t.Errorf("tmux got %q, %v", raw, err)
+			}
+		})
 	}
 }

@@ -173,12 +173,13 @@ func readImageFile(path, userHome string) (llm.Image, bool) {
 var errNoTextClipboard = errors.New("no system clipboard writer")
 
 // writeClipboardText puts text on the macOS clipboard with pbcopy, which
-// Terminal.app needs (it has no OSC 52). Elsewhere it returns
-// errNoTextClipboard: wl-copy and xclip leave a process running that owns
-// the clipboard, and procgroup ends a command's whole process group.
+// Terminal.app needs (it has no OSC 52). Elsewhere tmux takes it, if kode runs in one: as it
+// is set at first, tmux passes its own text on to the terminal and not that of the programs
+// in it. Without tmux it returns errNoTextClipboard: wl-copy and xclip leave a process
+// running that owns the clipboard, and procgroup ends a command's whole process group.
 func writeClipboardText(ctx context.Context, text string) error {
 	if runtime.GOOS != "darwin" {
-		return errNoTextClipboard
+		return writeTmuxClipboard(ctx, text)
 	}
 	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout)
 	defer cancel()
@@ -206,4 +207,22 @@ func writeClipboardText(ctx context.Context, text string) error {
 		return fmt.Errorf("pbcopy exited with %d", code)
 	}
 	return nil
+}
+
+// writeTmuxClipboard gives text to the tmux that kode runs in: for its own paste, prefix ],
+// and for the clipboard of the terminal around it, which tmux knows to do since 3.2.
+func writeTmuxClipboard(ctx context.Context, text string) error {
+	socket := config.TmuxSocket()
+	if socket == "" {
+		return errNoTextClipboard
+	}
+	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout)
+	defer cancel()
+	res, err := procgroup.Run(ctx, procgroup.Spec{
+		Path: "tmux", Args: []string{"-S", socket, "load-buffer", "-w", "-"}, Stdin: []byte(text), Env: config.MinimalChildEnv(),
+	})
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("tmux load-buffer exited with %d", res.ExitCode)
+	}
+	return err
 }
