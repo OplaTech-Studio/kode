@@ -331,6 +331,43 @@ func TestTheCommandsOnASessionFromTheShell(t *testing.T) {
 	}
 }
 
+// kode attach without a name opens the one session that can be meant, and the list when there are
+// several.
+func TestAttachWithoutANameFindsTheSession(t *testing.T) {
+	r := newShellRig(t, "")
+	t.Chdir(r.repo)
+	meant := func(want string) {
+		t.Helper()
+		row, ok, err := r.s.onlyOne(t.Context())
+		if err != nil || ok != (want != "") || row.ID != want {
+			t.Errorf("it is %q, %v, %v; want %q", row.ID, ok, err, want)
+		}
+	}
+	if code, _, errOut := r.run("attach"); code != 1 || !strings.Contains(errOut, "there is no session in the background") {
+		t.Errorf("without a session: %d, %q", code, errOut)
+	}
+	elsewhere := t.TempDir()
+	r.add(fleet.Session{ID: "a1", Name: "far away", Origin: elsewhere, CWD: elsewhere})
+	meant("a1")
+	r.add(fleet.Session{ID: "a2", Name: "one", CWD: r.repo})
+	meant("a2")
+	if code, _, errOut := r.run("attach"); code != 1 || !strings.Contains(errOut, "kode attach needs a terminal") {
+		t.Errorf("with one session: %d, %q", code, errOut)
+	}
+	r.add(fleet.Session{ID: "a3", Name: "two", CWD: r.repo})
+	meant("")
+	if code, _, errOut := r.run("attach"); code != 1 || !strings.Contains(errOut, "kode agents needs a terminal") {
+		t.Errorf("with two sessions: %d, %q", code, errOut)
+	}
+	if err := r.s.store.Launched(t.Context(), "a3"); err != nil { // it starts, so it goes on
+		t.Fatal(err)
+	}
+	meant("a3")
+	if code, _, errOut := r.run("stop"); code != 2 || !strings.Contains(errOut, "usage: kode stop <id or name>") {
+		t.Errorf("kode stop alone: %d, %q", code, errOut)
+	}
+}
+
 // What kode agents --json prints is what a script reads: the sessions that work
 // or wait, or with --all every one, each saying whether its process is there.
 func TestTheSessionsAScriptReads(t *testing.T) {

@@ -183,7 +183,8 @@ func printUsage(w io.Writer) {
 		"                                --max-output-tokens and --max-time\n"+
 		"  kode attach|logs|stop|respawn|rm <id or name>\n"+
 		"                                Open one, read it, end its process, start that again,\n"+
-		"                                take it off the list (its conversation stays)\n"+
+		"                                take it off the list (its conversation stays).\n"+
+		"                                kode attach alone opens the one that goes on here\n"+
 		"  kode web                      Go on with them from the phone or any browser\n"+
 		"                                (kode web --help)\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+

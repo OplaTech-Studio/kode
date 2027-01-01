@@ -57,6 +57,9 @@ func parseFleetCommand(args []string) (opts cliOptions, ok bool, err error) {
 	}
 	opts.Fleet.command = args[0]
 	if slices.Contains(fleetCommands, args[0]) {
+		if args[0] == "attach" && len(args) == 1 {
+			return opts, true, nil // the one that can be meant, see onlyOne
+		}
 		if len(args) != 2 || strings.HasPrefix(args[1], "-") {
 			return opts, true, fmt.Errorf("usage: kode %s <id or name>; a prompt that begins with this word needs quotes: kode \"%s ...\"", args[0], args[0])
 		}
@@ -183,7 +186,15 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 	case f.command == sessionCommand:
 		return runBackgroundSession(ctx, home, f.target, opts.SecretEnv, stderr)
 	}
-	row, err := s.store.Find(ctx, f.target)
+	var row fleet.Session
+	if f.target == "" {
+		var ok bool
+		if row, ok, err = s.onlyOne(ctx); err == nil && !ok {
+			return s.view(ctx, opts, "", afterwards{}, stdin, stdout)
+		}
+	} else {
+		row, err = s.store.Find(ctx, f.target)
+	}
 	if err != nil {
 		return err
 	}
@@ -208,6 +219,29 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 		_, err = io.WriteString(stdout, termSafe(said)+"\n")
 	}
 	return err
+}
+
+// onlyOne is the session that kode attach means when it names none: the only one of this folder that
+// goes on, or the only one of it at all. Without any here it may be one of another folder. ok is
+// false when it can be several.
+func (s *supervisor) onlyOne(ctx context.Context) (row fleet.Session, ok bool, err error) {
+	rows, err := s.startedIn(ctx, ".")
+	if err == nil && len(rows) == 0 {
+		rows, err = s.store.List(ctx)
+	}
+	if err != nil {
+		return row, false, err
+	}
+	if len(rows) == 0 {
+		return row, false, errors.New("there is no session in the background: /bg in a session moves it there, and kode --bg \"<prompt>\" starts one")
+	}
+	goOn := slices.DeleteFunc(slices.Clone(rows), func(row fleet.Session) bool { return processState(row) != "alive" || openElsewhere(row) })
+	for _, some := range [][]fleet.Session{goOn, rows} {
+		if len(some) == 1 {
+			return some[0], true, nil
+		}
+	}
+	return row, false, nil
 }
 
 // viewAfterwards opens the view for a session that was just moved to the
