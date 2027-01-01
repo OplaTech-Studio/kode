@@ -418,7 +418,7 @@ func TestATeamworkRunGoesOnWithItsSessionInTheBackground(t *testing.T) {
 		t.Fatalf("runs: %q", runs)
 	}
 	a.keep(keptTeams, lead.ID, movingTeams{Teamwork: filepath.Base(runs[0]), Mode: agent.ModeAuto}) // as a session in the background does
-	waitForPlain(t, r.attach("aa11").seen, "the report is /artifacts")
+	waitForReport(t, r.attach("aa11").seen)
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var left movingTeams
 		if a.kept(keptTeams, lead.ID, &left); left == (movingTeams{}) {

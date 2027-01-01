@@ -51,10 +51,13 @@ func TestATeamworkRunKeepsItsModeWhenItMoves(t *testing.T) {
 }
 
 // waitForReport waits for the end of a run that is at its last milestone. Each step has a time of its
-// own, as all of them take long on a busy machine.
+// own, and a long one: before the first, a worker, a reviewer and an auditor have had their turns.
 func waitForReport(t *testing.T, seen *lockedTestBuf) {
 	t.Helper()
 	for _, step := range []string{"the auditor passed it", "Milestone M2 passed", "the report is /artifacts"} {
+		for end := time.Now().Add(90 * time.Second); time.Now().Before(end) && !strings.Contains(plainOutput(seen.String()), step); {
+			time.Sleep(50 * time.Millisecond)
+		}
 		waitForPlain(t, seen, step)
 	}
 }
