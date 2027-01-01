@@ -448,6 +448,7 @@ function dock() {
   choose.value = mode
   drawModels()
   choose.onchange = () => setMode(open, choose.value)
+  choose.onblur = model.onblur = () => { if (open) dock() } // another device may have chosen something meanwhile
   const draft = localStorage.getItem('draft:' + open.id) || '', sending = localStorage.getItem('sending:' + open.id)
   if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
   text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, open.answered ? '' : word].filter(Boolean).join('\n\n')

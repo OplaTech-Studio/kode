@@ -170,6 +170,20 @@ async function commands() {
   type('')
 }
 
+// elsewhere is what another device does with the same session.
+async function elsewhere() {
+  await open('a')
+  await test('mode?text=auto')
+  await wait('the mode', () => $('#mode').value === 'auto')
+  $('#mode').focus()
+  await test('mode?text=plan')
+  await sleep(2500) // the list comes by then, and may not change what the user is about to choose
+  check('a choice that is open stays as it is', $('#mode').value === 'auto', $('#mode').value)
+  $('#mode').blur()
+  await sleep(100)
+  check('and shows what is so once it is left', $('#mode').value === 'plan', $('#mode').value)
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -228,6 +242,7 @@ try {
   await offline()
   await backwards()
   await commands()
+  await elsewhere()
   await told()
   await long()
   await copied()

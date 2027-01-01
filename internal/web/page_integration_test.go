@@ -94,6 +94,10 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		q = q.Signed()
 		q.ID = "q1"
 		feed.SetAsks(q)
+	case "mode": // another device has chosen it
+		r.sessions.mu.Lock()
+		r.sessions.rows[0].Mode = text
+		r.sessions.mu.Unlock()
 	case "answered":
 		feed.SetAsks(struct{}{})
 	case "sent":
