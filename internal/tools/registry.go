@@ -80,6 +80,11 @@ func (t *Truncator) TruncateText(toolName, content string) string {
 	return t.truncate(toolName, content, math.MaxInt)
 }
 
+// maxScannedLines is how many lines of a long output are looked through for errors: of a command
+// that wrote without end those near its beginning and its end, as a million of them kept a slow
+// machine busy for a minute, and who waited for the command with it.
+const maxScannedLines = 50_000
+
 // truncate cuts a content that has too many bytes, or more than small and too many
 // lines.
 func (t *Truncator) truncate(toolName, content string, small int) string {
@@ -110,7 +115,11 @@ func (t *Truncator) truncate(toolName, content string, small int) string {
 	tail := lines[len(lines)-tailCount:]
 
 	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
-	for idx, line := range middle {
+	for idx := 0; idx < len(middle); idx++ {
+		if idx == maxScannedLines/2 && len(middle) > maxScannedLines {
+			idx = len(middle) - maxScannedLines/2
+		}
+		line := middle[idx]
 		if agent.DiagnosticLine.MatchString(line) || saysWhyTestFailed(lines, headCount+idx) {
 			lineNo := headCount + idx + 1
 			salient = append(salient, fmt.Sprintf("  [line %d] %s", lineNo, truncateSingleLine(line, 240)))

@@ -167,3 +167,21 @@ func TestCommandOutputIsPlainText(t *testing.T) {
 		}
 	}
 }
+
+// A command that writes without end leaves a million lines. The errors near both ends are still
+// found, and nobody waits for a look at all that is between them.
+func TestErrorsNearTheEndsOfEndlessOutputAreFound(t *testing.T) {
+	t.Parallel()
+	lines := make([]string, 1_000_000)
+	for i := range lines {
+		lines[i] = "12345678"
+	}
+	lines[1000], lines[500_000], lines[999_000] = "a.go:1:2: the first", "a.go:3:4: lost in the middle", "a.go:5:6: the last"
+	tr := tools.NewTruncator(tools.TruncatorOptions{MaxBytes: 30_000, MaxLines: 200})
+	out := tr.Truncate("bash", strings.Join(lines, "\n"))
+	for text, want := range map[string]bool{"[line 1001] a.go:1:2: the first": true, "lost in the middle": false, "[line 999001] a.go:5:6: the last": true} {
+		if strings.Contains(out, text) != want {
+			t.Errorf("%q is shown: %v, want %v, in\n%s", text, !want, want, out)
+		}
+	}
+}
