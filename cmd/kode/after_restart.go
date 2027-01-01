@@ -114,8 +114,8 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 			b.says("the goal does not go on by itself: "+err.Error(), fleet.NoteNo)
 		}
 	}
-	if was.Loop && !was.Goal {
-		r.loopCmd.takeUp()
+	if was.Loop && !was.Goal && r.loopCmd.takeUp() {
+		r.runGoesOn()
 	}
 	switch {
 	case was.ended && last.AtWork():

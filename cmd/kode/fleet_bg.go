@@ -377,6 +377,9 @@ func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, inst
 // stayed goes on with a turn that was cut for a move that did not happen.
 func (m *mover) stayed(ctx context.Context) {
 	cut := m.cut
+	if cut {
+		m.repl.runGoesOn()
+	}
 	m.moving.Store(false)
 	m.cut, m.repl.opts.after.view = false, false
 	if cut && m.repl.session.InTurn() && !m.repl.editor.Queued(m.repl.stopsWork) {

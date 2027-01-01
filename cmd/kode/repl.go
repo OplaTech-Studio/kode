@@ -237,6 +237,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 	r.reading.Store(true)
 	r.opts.Background.atRest(ctx, true)
 	line, err = r.loopCmd.readLine(ctx, prompt)
+	if line.resume {
+		r.runGoesOn()
+	}
 	r.reading.Store(false)
 	r.opts.Background.atRest(ctx, false)
 	switch {
@@ -262,6 +265,12 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		return line, false, nil
 	}
 	return line, false, err
+}
+
+// runGoesOn is called before the rest of a turn that was cut off, which a run of the loop may be:
+// /loop stop ends that as well, also when it comes before the turn is at work.
+func (r *repl) runGoesOn() {
+	r.loopCmd.isRun.Store(r.session.InTurn() && r.loopCmd.began(r.session.History()))
 }
 
 // stopsWaiting has nothing go on by itself that waits for its time.

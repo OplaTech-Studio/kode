@@ -130,6 +130,17 @@ func (l *promptLoop) takeUp() bool {
 	return true
 }
 
+// began reports whether the last turn of history is a run of the loop.
+func (l *promptLoop) began(history []llm.Message) bool {
+	for i := len(history) - 1; i >= 0 && l.prompt != ""; i-- {
+		if agent.OpensTurn(history, i) {
+			_, said := ui.SplitBashContext(ui.StripContextBlocks(history[i].Content))
+			return typedTurnPrompt(said) == l.prompt
+		}
+	}
+	return false
+}
+
 // leaveLoop leaves a loop that its conversation goes on without to /loop resume.
 func (a *app) leaveLoop(sessionID string) {
 	if s, ok := a.loadLoop(sessionID); ok && !s.Left {

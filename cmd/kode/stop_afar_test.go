@@ -164,3 +164,22 @@ func TestACommandThatComesBeforeTheSessionIsOpenWaits(t *testing.T) {
 		t.Errorf("what waits for the session to open is %q, %v", waits, err)
 	}
 }
+
+// The run of a loop that was cut off goes on in the next process. "/loop stop" ended the loop there, and
+// left the run to go on.
+func TestLoopStopEndsARunThatWasTakenUp(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.model.holdAnswers()
+	id := r.start("/loop 30m x5 look at it")
+	r.waitAsked("look at it")
+	r.gone(id)
+	asked := len(r.model.requests("look at it"))
+	r.opens(id)
+	r.wait(id, "at its run again", func(fleet.Session) bool { return len(r.model.requests("look at it")) > asked })
+	r.send(id, "/loop stop")
+	row := r.waitState(id, fleet.Idle)
+	if _, kept := r.keeper().loadLoop(row.SessionID); kept {
+		t.Error("the loop goes on with the next process")
+	}
+}
