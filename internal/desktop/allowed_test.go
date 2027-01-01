@@ -391,6 +391,30 @@ func TestASecretThatShowsAsText(t *testing.T) {
 	wants(t, b.do(t, step{Do: doPress, Name: "Copy"}), false, "1. done")
 }
 
+func in(group string, t *thing) *thing {
+	t.In = group
+	return t
+}
+
+// Another program can call itself by the ID of one that is allowed.
+func TestAnAppIsNotItsIDAlone(t *testing.T) {
+	t.Parallel()
+	b := newBench(t, on(Row, "Work"))
+	b.user.freely = true
+	b.sys.apps[0].Place = "/Applications/Lists"
+	b.do(t, step{Do: doPress, Name: "Work"})
+	b.sys.apps[0].PID = 7 // started again
+	b.do(t, step{Do: doPress, Name: "Work"})
+	if len(b.user.apps) != 1 {
+		t.Errorf("asked %d times about one app", len(b.user.apps))
+	}
+	b.sys.apps[0].Place = "/tmp/Lists"
+	b.do(t, step{Do: doPress, Name: "Work"})
+	if len(b.user.apps) != 2 {
+		t.Error("another program went in with the yes to the first")
+	}
+}
+
 // Who let kode work in an app without asking again is asked about what looks grave alone.
 func TestAnAppThatIsAllowedIsNotAskedAboutAgain(t *testing.T) {
 	t.Parallel()
@@ -413,12 +437,17 @@ func TestAnAppThatIsAllowedIsNotAskedAboutAgain(t *testing.T) {
 		"saying yes to a question": {step{Do: doPress, Name: "OK"}, true},
 		"deleting in the menus":    {step{Do: doMenu, Name: "Edit > Move to Trash"}, true},
 		"a box of nobody knows":    {step{Do: doPress, Number: 9}, true},
+		"a button that is a sign":  {step{Do: doPress, Name: "✕"}, true},
+		"a word without spaces":    {step{Do: doPress, Name: "メモを削除"}, true},
+		"a word behind a secret":   {step{Do: doPress, Number: 13}, true},
+		"yes in other words":       {step{Do: doPress, Name: "Got it"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			body, box := *note, *free
 			box.pressed = func(*madeUp) { box.Value = "on" }
-			b := newBench(t, on(Row, "Work"), on(Field, "Title"), &body, on(Button, "New"), on(Button, "Delete…"), on(Button, "Xoá ghi chú"), on(Button, "OK"), on(Text, "Milk"), &box, on(Text, "Bread"))
+			b := newBench(t, on(Row, "Work"), on(Field, "Title"), &body, on(Button, "New"), on(Button, "Delete…"), on(Button, "Xoá ghi chú"), on(Button, "OK"), on(Text, "Milk"), &box, on(Text, "Bread"),
+				on(Button, "✕"), on(Button, "メモを削除"), on(Button, "Delete password 482913"), in("alert", on(Text, "Erase all 312 notes for good?")), in("alert", on(Button, "Got it")))
 			b.sys.menus["File > New"], b.sys.menus["Edit > Move to Trash"] = on(MenuItem, "New"), on(MenuItem, "Move to Trash")
 			b.user.freely = true
 			b.m.opts.Authorizer = authorizer(t, agent.ModeAuto)

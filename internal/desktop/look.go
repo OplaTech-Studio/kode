@@ -52,14 +52,22 @@ func secretive(name string) bool {
 // hasWord reports whether one of these words or groups of words stands in a text.
 func hasWord(text string, words []string) bool {
 	text = " " + strings.Join(strings.FieldsFunc(ui.FoldName(textutil.OneLine(text, 0)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ") + " "
-	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(text, " "+ui.FoldName(w)+" ") })
+	return slices.ContainsFunc(words, func(w string) bool {
+		if w = ui.FoldName(w); w != "" && []rune(w)[0] > firstUnspaced { // no spaces between words there
+			return strings.Contains(text, w)
+		}
+		return strings.Contains(text, " "+w+" ")
+	})
 }
 
+// firstUnspaced is about where the letters of Chinese, Japanese and Korean begin.
+const firstUnspaced = 0x1100
+
 // graveWords are on what deletes, sends or pays, and on what says yes to a question.
-var graveWords = strings.Split("delete,remove,erase,trash,discard,clear all,reset,revert,replace,overwrite,don t save,uninstall,send,post,publish,share,submit,pay,buy,purchase,order,subscribe,unsubscribe,checkout,check out,book now,transfer,donate,call,accept,allow,authorize,ok,yes,confirm,continue,proceed,agree,sign out,log out,"+
-	"xoa,go bo,khong luu,thay the,dat lai,gui,dang bai,chia se,nop,thanh toan,tra tien,mua,dat hang,dat mua,dang ky,huy dang ky,chuyen tien,goi,chap nhan,cho phep,dong y,co,xac nhan,tiep tuc,dang xuat,"+
+var graveWords = strings.Split("delete,remove,erase,trash,bin,empty,discard,clear all,reset,revert,replace,overwrite,don t save,uninstall,send,post,publish,share,submit,pay,buy,purchase,order,subscribe,unsubscribe,checkout,check out,book now,transfer,donate,call,accept,allow,authorize,ok,yes,confirm,continue,proceed,agree,sign out,log out,"+
+	"xoa,thung rac,go bo,khong luu,thay the,dat lai,gui,dang,chia se,nop,thanh toan,tra tien,mua,dat hang,dat mua,dang ky,huy dang ky,chuyen tien,goi,chap nhan,cho phep,dong y,co,xac nhan,tiep tuc,dang xuat,"+
 	"eliminar,borrar,enviar,publicar,pagar,comprar,aceptar,confirmar,supprimer,effacer,envoyer,publier,payer,acheter,accepter,confirmer,loschen,entfernen,senden,bezahlen,kaufen,akzeptieren,bestatigen,excluir,apagar,"+
-	"削除,送信,投稿,支払う,購入,はい,删除,刪除,发送,發送,发布,支付,购买,確認,确认,삭제,보내기,결제,구매,확인", ",")
+	"削除,送信,投稿,支払,購入,はい,删除,刪除,发送,發送,发布,支付,购买,確認,确认,삭제,보내기,결제,구매,확인", ",")
 
 // hidden stands in the place of a secret that an app shows as plain text.
 const hidden = "(a secret, not read)"

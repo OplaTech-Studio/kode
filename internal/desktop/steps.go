@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
@@ -201,10 +202,15 @@ func (s step) grave() bool {
 		return true
 	case s.Do == doFill:
 		return len([]rune(s.is.Value)) > maxOld && !strings.Contains(s.Text, s.is.Value)
-	case s.is.Role == Button || s.is.Role == Link:
-		return s.is.Name == "" || hasWord(s.is.Name, graveWords)
+	case s.is.Role != Button && s.is.Role != Link && s.is.Role != MenuItem:
+		return false
 	}
-	return false
+	// A bin or a cross says as little as no name, and a secret may have hidden the word. In a
+	// dialog the question says what "Got it" does.
+	return !strings.ContainsFunc(s.is.Name, unicode.IsLetter) || strings.Contains(s.is.Name, hidden) || hasWord(s.is.Name, graveWords) ||
+		slices.ContainsFunc(s.beside, func(t Element) bool {
+			return t.Role == Text && strings.Contains(t.Name, "?") && hasWord(t.Name, graveWords)
+		})
 }
 
 // whole is a text without what nobody sees, not cut.

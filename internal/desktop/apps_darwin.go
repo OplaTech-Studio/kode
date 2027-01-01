@@ -255,7 +255,7 @@ func (mac) App(ctx context.Context, name string) (App, error) {
 			return App{}, fmt.Errorf("%s does not say who it is, so kode leaves it alone", names[0])
 		}
 		if !slices.ContainsFunc(found, func(a App) bool { return a.ID == id }) {
-			found, where = append(found, App{ID: id, Name: names[len(names)-1], PID: b.pid}), append(where, b)
+			found, where = append(found, App{ID: id, Name: names[len(names)-1], PID: b.pid, Place: b.dir}), append(where, b)
 		}
 	}
 	switch len(found) {

@@ -69,6 +69,8 @@ type App struct {
 	Name string
 	Kind Kind
 	PID  int // 0 when it does not run
+	// Place is where its program lies: another one can call itself by the same ID.
+	Place string
 }
 
 // Window is one of an app, the front one first where there are several.
