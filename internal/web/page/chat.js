@@ -325,7 +325,8 @@ function dock() {
   if (q) {
     if ($('.ask')?.id === 'ask-' + q.id) return
     if (field && document.activeElement === field && Date.now() - typed < pause) { // it would swallow the next words
-      hint = briefly('kode has a question. It comes up once you stop typing.')
+      if (open.hinted !== q.id) hint = briefly('kode has a question. It comes up once you stop typing.')
+      open.hinted = q.id
       setTimeout(() => { if (open) dock() }, pause)
       return
     }
@@ -390,9 +391,11 @@ const pause = 1500 // milliseconds without a letter, after which the user does n
 let typed = 0 // when the last letter came
 let hint = null // the tip that a question waits for the end of that
 
-// setMode changes how the session goes on, from now on and not from the next message.
+// setMode changes how the session goes on, from now on and not from the next message. It is no
+// answer to a question that is open.
 async function setMode(t, mode) {
   t.mode = mode
+  if (mode === 'auto' && t.asks) briefly('Auto counts from the next step. This question still waits for you.')
   if (t.id.startsWith('saved-')) return // nothing runs that could hear it
   try {
     await ask('mode', { session: t.id, text: mode })

@@ -173,6 +173,27 @@ func TestAnAnswerInTheLastMoment(t *testing.T) {
 	}
 }
 
+// Who chooses Auto while kode asks has not said yes to what it asks.
+func TestAutoIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	id := r.start("WRITE a file")
+	s := r.follow(w, id)
+	q := s.asked("out.txt")
+	if err := w.SetMode(t.Context(), id, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the mode", func(_ []fleet.Entry, now sessionStatus) bool { return now.Mode == "auto" })
+	time.Sleep(3 * answerPoll)
+	if row := r.row(id); row.State != fleet.NeedsInput || s.asks.ID != q.ID || r.written() != "" {
+		t.Errorf("it is %s, asks %q, and the file has %q", row.State, s.asks.ID, r.written())
+	}
+	if err := w.Answer(t.Context(), id, q.ID, ui.OutsideAnswer{Digest: q.Digest, Option: 2}); err != nil || r.written() != "" {
+		t.Errorf("the No: %v, and the file has %q", err, r.written())
+	}
+}
+
 func TestThePageSaysNoAndWhatToDo(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
