@@ -86,21 +86,33 @@ const counted = {
   Searched: n => n === 1 ? 'searched' : `searched ${n} times`, Agent: n => `started ${n} ${n === 1 ? 'agent' : 'agents'}`, Planned: () => 'planned', Asked: () => 'asked you', Listed: () => 'listed files', Waited: () => 'waited', Used: n => `used ${n} ${n === 1 ? 'skill' : 'skills'}`, Fetched: n => `fetched ${n} ${n === 1 ? 'page' : 'pages'}`,
   Typed: n => n === 1 ? 'typed into it' : `typed ${n} times`, Stopped: n => `stopped ${n} ${n === 1 ? 'command' : 'commands'}`,
 }
+// tried names a step that did not work: it has done nothing that could be counted.
+const tried = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'command', 'You ran': 'command', Searched: 'search', Agent: 'agent', Fetched: 'page', Used: 'skill' }
+const bare = s => (s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, '') // without what an edit counts
+
 function summary(steps) {
-  const by = new Map()
+  const by = new Map(), failed = new Map()
   for (const s of steps) {
+    if (s.state === 'failed') {
+      const what = tried[s.what] || 'step'
+      failed.set(what, (failed.get(what) || 0) + 1)
+      continue
+    }
     const what = counted[s.what] ? s.what : ''
-    by.set(what, (by.get(what) || []).concat((s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, ''))) // without what an edit counts
+    by.set(what, (by.get(what) || []).concat(bare(s)))
   }
   const files = new Set(['Read', 'Edited', 'Wrote']) // one that is read twice is one file
   const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
-  const bad = steps.filter(s => s.state === 'failed').length
-  if (bad) words.push(`${bad} did not work`)
+  for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} did not work`)
   const line = words.join(', ')
   return line[0].toUpperCase() + line.slice(1)
 }
 
-const step = s => el('li', { class: s.state === 'failed' ? 'bad' : null }, s.what, s.state === 'runs' && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }), s.state === 'failed' && ', did not work', el('code', { class: 'cut', text: s.how }))
+const step = s => {
+  const bad = s.state === 'failed', name = tried[s.what] || 'step'
+  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.what, s.state === 'runs' && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
+    el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
+}
 
 function steps(list) {
   const items = el('ol'), words = el('span')
@@ -169,7 +181,7 @@ function letRun(say) {
 function make(kind, entries) {
   const e = entries[0]
   if (kind === 'step') return steps(entries)
-  if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: e.how || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
+  if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: bare(e) || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : e.what === '/recap' && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))

@@ -113,11 +113,46 @@ func doneEntry(label string, clean *eventScrubber, content string, isError, brok
 	// Every tool writes a refusal like this, with the words that came with it.
 	what, word, _ := strings.Cut(content, "; feedback: ")
 	if broke || !strings.HasSuffix(what, "was not approved") || strings.Contains(what, "\n") {
-		return stepEntry(label, clean, fleet.StepFailed)
+		e := stepEntry(label, clean, fleet.StepFailed)
+		e.Text = clean.Clean(failedWhy(label, content))
+		return e
 	}
 	e := stepEntry(label, clean, fleet.StepRefused)
-	e.Text = clean.Clean(oneLine(word))
+	word, _, _ = strings.Cut(word, anotherWay[:len("Reach the goal another way")]) // which some tools put on one line with it
+	if e.Text = clean.Clean(oneLine(ui.FailureReason(word))); strings.TrimSpace(word) == ui.NobodyAnswered {
+		e.Text = "Nobody answered in time."
+	}
 	return e
+}
+
+// failedRows is how many of the last lines that a command printed say why it failed.
+const failedRows = 3
+
+// failedWhy is why the step with this label failed, for the user, out of what the model was told.
+func failedWhy(label, content string) string {
+	lines := strings.Split(strings.TrimSpace(ui.TermSafe(stripANSI(content))), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
+	if len(lines) == 0 {
+		return ""
+	}
+	why := lines[0]
+	if strings.HasPrefix(why, "exit code ") {
+		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "[") && strings.HasSuffix(l, "]") }) // what kode adds for the model
+		for _, l := range lines[max(1, len(lines)-failedRows):] {
+			why += "\n" + ui.ClipOneLine(l, 200)
+		}
+		return why
+	}
+	// What a sub-agent wrote stands before why it did not finish.
+	if at := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, " did not finish; check what it did ") }); at > 0 {
+		why = strings.TrimPrefix(strings.Trim(lines[at-1], "[]"), "it failed: ")
+	}
+	if at := strings.LastIndex(why, ". "); at > 0 && strings.HasSuffix(why, ":") { // it leads to lines that are not shown
+		why = why[:at+1]
+	}
+	tool, on, _ := strings.Cut(label, ": ")
+	on, _, _ = strings.Cut(on, "  +") // the lines that an edit counts
+	return oneLine(ui.FailureReason(ui.FormatError(strings.TrimPrefix(why, tool+" "+on+": "))))
 }
 
 // sessionStatus is how a session stands, for a screen that watches it.

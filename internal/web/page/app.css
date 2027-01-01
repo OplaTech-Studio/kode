@@ -232,7 +232,7 @@ figure { display: grid; gap: 8px } figure img { max-width: 100%; height: auto; b
 .plot .grid { stroke: var(--separator); fill: none }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--foot); color: var(--label-2) } .legend span { display: inline-flex; align-items: center; gap: 6px } .legend svg { width: 10px; height: 10px }
 .drawing { display: block; max-width: none; height: auto } .drawing text { font: 14px var(--mono); fill: var(--label); white-space: pre } .drawing .lines { stroke: var(--label-2); stroke-width: 1.4; stroke-linecap: square; fill: none } .drawing .arrow { fill: var(--label-2) }
-.steps li .spin { display: inline-block; vertical-align: -2px; margin-left: 8px } .steps li.bad { color: var(--bad) }
+.steps li .spin { display: inline-block; vertical-align: -2px; margin-left: 8px } .steps li.bad { color: var(--bad) } .steps li .foot { display: block; white-space: pre-line; overflow-wrap: anywhere }
 .tail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px } .tail .me { justify-self: end } .tail .wait { justify-self: end; margin-top: -10px } .tail:empty { display: none }
 #earlier { align-self: center }
 .only { padding: 8px 8px 4px; text-align: center; text-wrap: balance }

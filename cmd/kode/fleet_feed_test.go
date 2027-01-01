@@ -41,7 +41,7 @@ func TestAConversationAsEntries(t *testing.T) {
 	}, nil, label, nil)
 	want := []fleet.Entry{
 		summarized, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
-		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
+		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed", Text: "exit 1"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
 		{Kind: "me", Text: "more"}, {Kind: "text", Text: "I beg"}, stoppedHere,
 	}
 	if !slices.Equal(got, want) {
@@ -52,12 +52,16 @@ func TestAConversationAsEntries(t *testing.T) {
 // What was refused did not run, and the page does not say that it did.
 func TestARefusedStepSaysSo(t *testing.T) {
 	t.Parallel()
+	const exit1 = "exit status 1"
 	for content, want := range map[string]fleet.Entry{
-		"command was not approved":                         {State: fleet.StepRefused},
-		"command was not approved; feedback: use docs/":    {State: fleet.StepRefused, Text: "use docs/"},
-		"network access to example.com was not approved":   {State: fleet.StepRefused},
-		"the pull request was not approved\nexit status 1": {State: fleet.StepFailed},
-		"exit status 1": {State: fleet.StepFailed},
+		"command was not approved; feedback: auto mode refuses this: it sends the notes away.\n" + anotherWay: {State: fleet.StepRefused, Text: "auto mode refuses this: it sends the notes away."},
+		"command was not approved; feedback: auto mode refuses this: it deletes a table. " + anotherWay:       {State: fleet.StepRefused, Text: "auto mode refuses this: it deletes a table."},
+		"command was not approved; feedback: " + ui.NobodyAnswered:                                            {State: fleet.StepRefused, Text: "Nobody answered in time."},
+		"command was not approved":                       {State: fleet.StepRefused},
+		"command was not approved; feedback: use docs/":  {State: fleet.StepRefused, Text: "use docs/"},
+		"network access to example.com was not approved": {State: fleet.StepRefused},
+		"the pull request was not approved\n" + exit1:    {State: fleet.StepFailed, Text: "the pull request was not approved"},
+		exit1: {State: fleet.StepFailed, Text: exit1},
 		"nothing was typed, as it was not approved; feedback: not that one": {State: fleet.StepRefused, Text: "not that one"},
 	} {
 		want.Kind, want.What, want.How = fleet.EntryStep, "Ran", "rm -rf build"
@@ -73,6 +77,24 @@ func TestARefusedStepSaysSo(t *testing.T) {
 	}, nil, plainToolLabel, nil)
 	if want := []fleet.Entry{{Kind: fleet.EntryStep, What: "Asked"}, declinedHere, declinedHere}; !slices.Equal(all, want) {
 		t.Errorf("entries: %+v", all)
+	}
+}
+
+// Why a step failed is said for the user, whatever else the model is told with it.
+func TestAFailedStepSaysWhy(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ tool, args, content, want string }{
+		"an edit": {"edit_file", `{"path":"cart.py","old_text":"a","new_text":"b"}`, "edit_file cart.py: old_text not found in file. The lines that look most like it:\n  12  total = 0", "old_text not found in file."},
+		"an agent without rights": {"task", `{"description":"look"}`,
+			"[it failed: upstream http status 403: {\"error\":{\"message\":\"this key has no right to the model\"}}]\n[explorer-1 did not finish; check what it did before relying on it]", "API 403: this key has no right to the model"},
+		"an agent that wrote something": {"task", `{"description":"look"}`, "I begin.\n[stopped after 50 steps]\n[explorer-1 did not finish; check what it did before relying on it]\n[while it worked, the user told explorer-1: go on]", "stopped after 50 steps"},
+		"a command":                     {"bash", `{"command":"go test"}`, "exit code 1\nok a\n\n--- FAIL: TestTotal\n    want 3\nFAIL\n[Run it with the network if it needs that.]", "exit code 1\n--- FAIL: TestTotal\nwant 3\nFAIL"},
+		"a command that says nothing":   {"bash", `{"command":"false"}`, "exit code 1\n", "exit code 1"},
+		"nothing at all":                {"bash", `{"command":"x"}`, "", ""},
+	} {
+		if got := doneEntry(plainToolLabel(tc.tool, tc.args), nil, tc.content, true, true); got.State != fleet.StepFailed || got.Text != tc.want {
+			t.Errorf("%s is %q, want %q", name, got.Text, tc.want)
+		}
 	}
 }
 
