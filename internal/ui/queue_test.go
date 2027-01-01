@@ -414,3 +414,22 @@ func TestAPathIsNoCommand(t *testing.T) {
 		}
 	}
 }
+
+// Only a command that may change what a message is about holds it back.
+func TestWhatHoldsAMessageBack(t *testing.T) {
+	t.Parallel()
+	for before, goes := range map[string]bool{"/provider": true, "/clear": false, "use b": true} {
+		e := &Editor{apart: func(line string) bool { return line == "/provider" }}
+		e.enqueueLocked(queuedLine{text: before})
+		e.enqueueLocked(queuedLine{text: "and go on"})
+		if got := e.goesLocked(e.queue[1]); got != goes {
+			t.Errorf("behind %q it goes at the next step: %v", before, got)
+		}
+	}
+	e := &Editor{apart: func(string) bool { return true }}
+	e.enqueueLocked(queuedLine{text: "provider", bash: true})
+	e.enqueueLocked(queuedLine{text: "and go on"})
+	if e.goesLocked(e.queue[1]) {
+		t.Error("it overtakes a line for the shell")
+	}
+}

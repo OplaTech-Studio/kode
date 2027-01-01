@@ -559,20 +559,6 @@ func (r *Router) Commands() []CommandSpec {
 // ParseSlash splits a "/name args" line, as textutil.SplitCommand.
 func ParseSlash(line string) (name, args string, ok bool) { return textutil.SplitCommand(line) }
 
-// atOnce names the commands that ask no model and change nothing that a running
-// turn works with, each with the arguments for which that is so.
-var atOnce = map[string]func(args string) bool{
-	"help": anyArgs, "copy": anyArgs, "cost": anyArgs, "context": anyArgs, "doctor": anyArgs, "cwd": anyArgs,
-	ui.TasksCommand: anyArgs, "bashes": anyArgs, ui.AsideCommand: anyArgs,
-	ui.GoalCommand: func(args string) bool { return args == "" },
-	"model":        anyArgs, "effort": anyArgs, // a provider that does not answer is what one switches away from
-	"mcp": onlyShows, "memory": onlyShows, "permissions": onlyShows, "lsp": onlyShows, "debug": onlyShows, "limits": onlyShows,
-}
-
-func anyArgs(string) bool { return true }
-
-func onlyShows(args string) bool { return args == "" || args == "list" || args == "status" }
-
 // IsLocal reports whether line is a command that works on the session it is typed in and
 // asks no model, so that it is no task for another session.
 func IsLocal(line string) bool {
@@ -581,21 +567,10 @@ func IsLocal(line string) bool {
 	return known && (entry.turn == nil || name == "help" && args == "")
 }
 
-// NeedNotWait reports whether line is a command that can answer while a turn runs.
-func NeedNotWait(line string) bool {
-	name, args, ok := ParseSlash(line)
-	may := atOnce[canonicalName(strings.ToLower(name))]
-	return ok && may != nil && may(args)
-}
-
-// asksBeside are those that open their list to choose from during a turn as well,
-// as a permission does. The others show it as text.
-var asksBeside = []string{"model", "effort", "copy"}
-
 // DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
 	opts := r.opts
-	if name, _, _ := ParseSlash(line); !slices.Contains(asksBeside, strings.ToLower(name)) {
+	if w, _ := wayOf(line); !w.asks {
 		opts.Picker = nil
 	}
 	return NewRouter(opts).Dispatch(ctx, line)

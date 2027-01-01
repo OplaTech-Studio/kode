@@ -43,10 +43,12 @@ func (q queuedLine) sendable() bool {
 
 // goesLocked reports whether q goes to the model at the next step of the running
 // turn. A plain message does, unless something that was sent before it has to
-// wait for the end of the turn; if the turn ends first, it is the next message.
+// wait for the end of the turn and may change what the message is about; if the
+// turn ends first, it is the next message.
 func (e *Editor) goesLocked(q queuedLine) bool {
 	return q.now || q.sendable() && !slices.ContainsFunc(e.queue, func(o queuedLine) bool {
-		return !o.sendable() && (q.seq == 0 || o.seq < q.seq)
+		apart := e.apart != nil && !o.bash && !o.eof && textutil.IsCommand(o.text) && e.apart(o.text)
+		return !o.sendable() && !apart && (q.seq == 0 || o.seq < q.seq)
 	})
 }
 
@@ -236,6 +238,14 @@ func (e *Editor) SetAtOnce(run func(line string) bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.atOnce = run
+}
+
+// SetApart says which commands have nothing to do with the conversation: while one of them waits
+// for the end of the turn, what is sent after it goes to the model.
+func (e *Editor) SetApart(is func(line string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.apart = is
 }
 
 // atOnceLocked runs the command in the box if it need not wait, and reports
