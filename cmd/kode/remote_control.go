@@ -181,6 +181,12 @@ func (b *bgSession) arrive(r *repl) {
 		return
 	}
 	arrives := r.opts.Arrives
+	if arrives == nil || !arrives.Goal { // one that a terminal has left: a process that comes after this one must not begin it again
+		r.app.stopGoal(r.active.currentID())
+	}
+	if arrives == nil || !arrives.Loop {
+		r.app.leaveLoop(r.active.currentID())
+	}
 	if arrives != nil {
 		b.goOnWith(r, *arrives)
 	}

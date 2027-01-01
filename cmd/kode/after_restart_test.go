@@ -513,3 +513,25 @@ func TestWhatATerminalHasOpenedSinceDoesNotGoOnByItself(t *testing.T) {
 		})
 	}
 }
+
+// A terminal is closed with a goal at work, and the conversation goes on in the background with a message
+// about something else. The goal began again there with the next process, and so did a loop.
+func TestAGoalThatATerminalHasLeftDoesNotBeginAgain(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	row := r.waitState(r.start("begin"), fleet.Completed)
+	r.gone(row.ID)
+	a := r.keeper()
+	a.keep(keptGoal, row.SessionID, savedGoal{Args: "x5 name every flag", Turns: 1})
+	a.keep(keptLoop, row.SessionID, savedLoop{Prompt: "look again", Every: time.Minute, Runs: 5})
+	r.model.holdAnswers()
+	r.send(row.ID, "only this")
+	r.waitAsked("only this")
+	if goal := r.goalOf(row); goal.Args == "" || goal.How != goalStopped {
+		t.Errorf("the goal that the next process finds is %+v", goal)
+	}
+	if loop, ok := a.loadLoop(row.SessionID); !ok || !loop.Left {
+		t.Errorf("the loop that it finds is %+v, %v", loop, ok)
+	}
+}
