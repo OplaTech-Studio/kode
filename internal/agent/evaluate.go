@@ -405,6 +405,9 @@ const NotAllowedYet = ", and it is not allowed yet"
 // notUnasked is why a command asks that no rule and no list allows. It names no rule, as
 // auto mode leaves what a rule says to the user.
 func notUnasked(name string) string {
+	if deleters[normCmd(name)] {
+		return fmt.Sprintf("%q deletes"+NotAllowedYet, name)
+	}
 	return fmt.Sprintf("%q may change something"+NotAllowedYet, name)
 }
 
