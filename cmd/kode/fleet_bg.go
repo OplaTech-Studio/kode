@@ -291,18 +291,8 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	}
 	if old, ok, err := s.store.OfTranscript(ctx, row.SessionID); err != nil {
 		return "", err
-	} else if ok { // it was in the background before, and how it stood there is long over
-		if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
-			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode),
-			s.store.Publish(ctx, old.ID, fleet.Report{State: row.State, Summary: row.Summary, Usage: old.Usage})); err != nil {
-			return "", err
-		}
-		err := m.goOn(ctx, s, old, instruction)
-		if err != nil { // or the next start of it would do what has failed here
-			err = errors.Join(err, s.store.SetLaunch(undo, old.ID, old.Launch, old.Unwatched),
-				s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode))
-		}
-		return old.ID, err
+	} else if ok {
+		return old.ID, m.again(ctx, s, old, row, instruction)
 	}
 	title := instruction
 	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
@@ -328,6 +318,23 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 		row.State, row.Summary = fleet.Queued, "starts"
 	}
 	return row.ID, s.add(ctx, row, first)
+}
+
+// again moves to old, which the session was in the background before, as row. How it stood there is
+// long over.
+func (m *mover) again(ctx context.Context, s *supervisor, old, row fleet.Session, instruction string) error {
+	if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
+		s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode),
+		s.store.Publish(ctx, old.ID, fleet.Report{State: row.State, Summary: row.Summary, Usage: old.Usage})); err != nil {
+		return err
+	}
+	err := m.goOn(ctx, s, old, instruction)
+	if err != nil { // or the next start of it would do what has failed here
+		undo := context.WithoutCancel(ctx)
+		err = errors.Join(err, s.store.SetLaunch(undo, old.ID, old.Launch, old.Unwatched),
+			s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode))
+	}
+	return err
 }
 
 // message is what the session begins with in the background, nil for nothing.
