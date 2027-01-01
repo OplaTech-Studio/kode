@@ -219,3 +219,34 @@ func TestIntegrationWorktreesApplyWhatWasShown(t *testing.T) {
 		t.Errorf("git status:\n%s", status)
 	}
 }
+
+// Work in the folder of the user is where they look for it, but nobody has committed it yet.
+func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
+	r := newChangesRig(t)
+	r.app.sessionID = func() string { return "one" }
+	r.app.diary = &diary{dir: t.TempDir(), session: r.app.sessionID, clean: scrubSecretsOnly, now: time.Now}
+	recap := func() string { return r.app.story(t.Context(), true, time.Now()).lay(100) }
+	const heading = "where its changes are\n  "
+	for _, name := range []string{"deep/one.txt", "two.txt", "gone.txt", ":!odd name.txt", "README.md", "/elsewhere/x.txt"} {
+		r.app.diary.note(happened{Kind: diaryFile, What: name, Added: 1})
+	}
+	if got := recap(); strings.Contains(got, heading) {
+		t.Errorf("with nothing to commit:\n%s", got)
+	}
+	put(t, r.repo, "deep/one.txt", "1\n", 0o644)
+	put(t, r.repo, "two.txt", "2\n", 0o644)
+	put(t, r.repo, "mine.txt", "of the user\n", 0o644)
+	if got := recap(); !strings.Contains(got, heading+"in this folder, not committed: deep/one.txt, two.txt") || strings.Contains(got, "mine.txt") {
+		t.Errorf("with two new files:\n%s", got)
+	}
+	put(t, r.repo, ":!odd name.txt", "3\n", 0o644)
+	put(t, r.repo, "README.md", "changed\n", 0o644)
+	if got := recap(); !strings.Contains(got, "not committed: README.md, :!odd name.txt, deep/one.txt and 1 more") {
+		t.Errorf("with four files:\n%s", got)
+	}
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "all of it")
+	if got := recap(); strings.Contains(got, heading) {
+		t.Errorf("once all is committed:\n%s", got)
+	}
+}

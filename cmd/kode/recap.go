@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,7 @@ type story struct {
 // wrote and was away.
 func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	s := story{now: now, since: now, happened: a.diary.read(a.sessionID())}
+	edited := s.of(diaryFile)
 	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
 	if !all {
 		// The words behind which something happened: who types /recap has just come back, and may have
@@ -82,8 +84,34 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.taken = []string{where}
 	case where != "":
 		s.place = []string{where}
+	default:
+		s.place = a.notCommittedHere(ctx, edited)
 	}
 	return s
+}
+
+// notCommittedHere says which of the files that kode has edited in this folder are in no commit yet.
+func (a *app) notCommittedHere(ctx context.Context, edited []happened) []string {
+	if a.checkGitRepository() != nil || a.background != nil && a.background.wt.dir != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	var files []string
+	for _, h := range edited {
+		if !filepath.IsAbs(h.What) { // that is in a folder of --add-dir
+			files = append(files, h.What)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	slices.Sort(files)
+	status, err := a.runGit(ctx, append([]string{"--literal-pathspecs", "status", gitPorcelain, "--untracked-files=all", ignoreSubmoduleFiles, "--"}, slices.Compact(files)...)...)
+	if names, _ := statusNames(status); err == nil && len(names) > 0 {
+		return []string{"in this folder," + notCommitted + ": " + firstNames(names)}
+	}
+	return nil
 }
 
 func lastIndex(all []happened, kind string) int {
