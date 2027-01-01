@@ -44,7 +44,9 @@ func TestATeamworkRunKeepsItsModeWhenItMoves(t *testing.T) {
 		t.Fatalf("sessions: %+v, %v", rows, err)
 	}
 	a := r.attach(rows[0].ID)
-	waitForPlain(t, a.seen, "the report is /artifacts")
+	for _, step := range []string{"the auditor passed it", "Milestone M2 passed", "the report is /artifacts"} { // each has its own time on a busy machine
+		waitForPlain(t, a.seen, step)
+	}
 	if strings.Contains(plainOutput(a.seen.String()), "is not finished: /teamwork status") {
 		t.Error("the user is told to resume the run")
 	}
