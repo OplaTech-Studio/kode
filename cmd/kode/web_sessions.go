@@ -543,6 +543,24 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	return row.ID, nil
 }
 
+const (
+	// recapColumns is so wide that /recap cuts nothing off: on the page its rows wrap.
+	recapColumns = 1000
+	// recapPlace stands there above where the changes are.
+	recapPlace = "where its changes are"
+)
+
+// recapOnPage is the page of /recap without what it says for a terminal alone.
+func (b *bgSession) recapOnPage(text string) string {
+	rows := strings.Split(strings.NewReplacer(" · /swarm board", "", " · /teamwork board", "").Replace(text), "\n")
+	if i := slices.Index(rows, recapPlace); i >= 0 && i+1 < len(rows) {
+		if where := b.placeOnPage(b.ctx); where != "" {
+			rows[i+1] = "  " + where
+		}
+	}
+	return strings.Join(rows, "\n")
+}
+
 // pageColumns is how wide the page of a command is for another screen.
 const pageColumns = 72
 
@@ -557,6 +575,9 @@ func (b *bgSession) commandSaid(line string, res slash.Result) {
 	if word, _, _ := strings.Cut(ui.TypedText(res.AgentPrompt), " "); word == "/"+name {
 		b.talk.under(res.Output)
 		return
+	}
+	if name == "recap" && res.Lay != nil {
+		res.Output = b.recapOnPage(res.Lay(recapColumns))
 	}
 	b.talk.shows("/"+name, res.Output, res.Markdown)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -242,20 +243,22 @@ func withNotes(all []fleet.Entry, notes []talkNote) []fleet.Entry {
 	return append(out, all[done:]...)
 }
 
-// remember takes up the notes of the process before, and has write keep them from now on.
-func (l *liveTalk) remember(dir string, write func(name string, content []byte)) {
+// remember takes up the notes of the process before, and has write keep them from now on. first is
+// that there is nothing in the conversation yet.
+func (l *liveTalk) remember(dir string, write func(name string, content []byte)) (first bool) {
 	if l == nil {
-		return
+		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.write != nil {
-		return
+		return false
 	}
 	l.write = write
 	before := slices.DeleteFunc(keptNotes(dir), func(n talkNote) bool { return n.At < 0 || n.At > len(l.base) })
 	l.notes = append(before, l.notes...)
 	l.tell()
+	return len(l.base)+len(l.notes) == 0
 }
 
 // note adds an entry that is no part of what the model gets. l.mu is held.
@@ -401,6 +404,36 @@ func (l *liveTalk) changed(where string) {
 	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, What: changesAre, Text: l.clean.Clean(stripANSI(where))})
 }
 
+// placeOnPage says where the changes of the session are to somebody who has no terminal there, and how
+// they come into the folder of the user. It is "" without any, or when they are in that folder.
+func (b *bgSession) placeOnPage(ctx context.Context) string {
+	if b == nil || b.wt.dir == "" {
+		return ""
+	}
+	_, open, commits, err := b.repl.app.changesIn(ctx, b.wt)
+	folder := b.folder(ctx)
+	if err != nil || folder == "" || open+commits == 0 {
+		return ""
+	}
+	var made []string
+	if commits > 0 {
+		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
+	}
+	if open > 0 {
+		made = append(made, fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files")))
+	}
+	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees.", strings.Join(made, " and "), folder)
+}
+
+// folder is the one that the user has chosen for the session, "" when that is not known.
+func (b *bgSession) folder(ctx context.Context) string {
+	row, err := b.store.Find(ctx, b.id)
+	if err != nil {
+		return ""
+	}
+	return ui.ShortenPath(termSafe(row.Origin), b.repl.app.Workspace.UserHomeDir, 0)
+}
+
 // changesAre marks the note of where the changes are, of which there is one.
 const changesAre = "changes"
 
@@ -517,7 +550,9 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	if b.host == nil || b.repl == nil {
 		return
 	}
-	b.talk.remember(b.store.Dir(b.id), b.keepFile)
+	if first := b.talk.remember(b.store.Dir(b.id), b.keepFile); first && b.wt.dir != "" {
+		b.talk.says("kode works in a copy of "+b.folder(b.ctx)+". Nothing changes in the folder itself until you take it over.", "")
+	}
 	b.mu.Lock()
 	switch {
 	case !r.InTurn:
