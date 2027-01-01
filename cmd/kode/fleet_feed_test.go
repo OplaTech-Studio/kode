@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -295,6 +296,33 @@ func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
 		if last.Kind != fleet.EntryNote || last.State != tc.state || !strings.HasPrefix(last.Text, tc.want) {
 			t.Errorf("it shows %+v, want %q", last, tc.want)
 		}
+	}
+}
+
+// What a team waits for the user with is said where it happened, so that an answer stands below it.
+func TestWhatATeamWaitsForIsSaidOnce(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	tw.app.teamworkRef.Store(tw)
+	tw.blocked = "milestone M1 has 1 problem left"
+	store := fleet.Open(t.TempDir())
+	defer func() { _ = store.Close() }()
+	host := &fleet.Host{Feed: fleet.NewFeed()}
+	b := &bgSession{id: "one", ctx: t.Context(), store: store, errs: io.Discard, host: host, repl: &repl{app: tw.app}, talk: &liveTalk{feed: host.Feed, label: plainToolLabel}}
+	waits := b.beside(fleet.Report{State: fleet.Completed, Summary: "done"})
+	b.talk.saved([]llm.Message{{Role: llm.RoleUser, Content: "begin"}})
+	b.showStatus(waits)
+	b.talk.saved([]llm.Message{{Role: llm.RoleUser, Content: "begin"}, {Role: llm.RoleUser, Content: "leave it out"}})
+	b.showStatus(waits)
+	var got []string
+	changes, _ := host.Feed.Since(0)
+	for _, c := range changes {
+		if c.Entry != nil {
+			got = append(got, c.Entry.Text)
+		}
+	}
+	if want := []string{"begin", "teamwork: " + tw.blocked, "leave it out"}; !slices.Equal(got, want) {
+		t.Errorf("it shows %q, want %q", got, want)
 	}
 }
 

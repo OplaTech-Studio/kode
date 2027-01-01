@@ -285,9 +285,9 @@ function tail(t) {
   const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.some(m => m.sent) && !t.status.inTurn
   // A goal goes on between two turns as well, when kode looks whether it is reached or waits.
   const goal = t.status.goal, rests = goal && !works && !t.status.inTurn
-  // Why a turn ended early, or a goal, may stand in the conversation.
-  const said = t.entries.findLast(e => e.kind === 'note' && e.state === 'no')
-  const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said?.text.startsWith(t.status.summary)
+  // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
+  const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
+  const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
   const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests, away])
   if (e.key === key) return
   e.key = key

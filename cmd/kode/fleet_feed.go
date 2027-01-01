@@ -392,6 +392,19 @@ func (l *liveTalk) says(text, state string) {
 	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
 }
 
+// stuck says once what the work beside the conversation waits for the user with. Their answer and what
+// came of it stand below it then, and not above.
+func (l *liveTalk) stuck(why string) {
+	if l == nil || why == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := (fleet.Entry{Kind: fleet.EntryNote, Text: why, State: fleet.NoteNo}); !slices.ContainsFunc(l.notes, func(n talkNote) bool { return n.Entry == e }) {
+		l.note(l.here(), e)
+	}
+}
+
 // changed says where the changes of the session are, in the place of what it has said of them before.
 func (l *liveTalk) changed(where string) {
 	if l == nil {
@@ -566,6 +579,9 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	}
 	st.Team, st.Agents = b.team.line, b.team.agents
 	b.mu.Unlock()
+	if r.Waiting == fleet.WaitLimit && r.Summary == b.line(b.repl.app.stuckOn()) {
+		b.talk.stuck(r.Summary)
+	}
 	if goal := b.repl.app.goalState.Load(); goal != nil && goal.Ended.IsZero() {
 		st.Goal = &goalLine{Goal: b.line(oneLine(goal.Goal)), Turn: fmt.Sprintf("turn %d of %d", goal.Turn, goal.Most), Now: b.line(oneLine(goal.Now))}
 	}
