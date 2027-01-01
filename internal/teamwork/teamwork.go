@@ -109,9 +109,9 @@ func (u Usage) add(v Usage) Usage {
 	return Usage{u.InputTokens + v.InputTokens, u.CachedTokens + v.CachedTokens, u.OutputTokens + v.OutputTokens, u.CostUSD + v.CostUSD}
 }
 
-// LastingError is an error of a Crew that trying again would not mend, such as
-// a wrong key, a refused request, an unknown model or a spend cap. It blocks the
-// run at once; any other error is taken for one that passes.
+// LastingError is an error of a Crew that trying again would not mend, such as a spend
+// cap. It blocks the run at once. Any other is taken for one that passes, a refused key
+// too: nobody may be there, and a provider that refused it may take it again.
 type LastingError struct{ Err error }
 
 func (e LastingError) Error() string { return e.Err.Error() }

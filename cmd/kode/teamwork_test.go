@@ -356,6 +356,8 @@ func TestTheClockStandsStillWhenAllAtWorkWait(t *testing.T) {
 	}
 }
 
+// A limit blocks a run. A provider that refuses is asked again, and the line about it says
+// what the user can do.
 func TestErrorsThatTryingAgainDoesNotMend(t *testing.T) {
 	t.Parallel()
 	api := func(code int) error {
@@ -364,12 +366,18 @@ func TestErrorsThatTryingAgainDoesNotMend(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want bool
+		help string
 	}{
-		{api(http.StatusUnauthorized), true}, {api(http.StatusNotFound), true}, {fmt.Errorf("%w: $5", llm.ErrSpendCap), true},
-		{api(http.StatusTooManyRequests), false}, {api(http.StatusServiceUnavailable), false}, {io.ErrUnexpectedEOF, false}, {nil, false},
+		{api(http.StatusUnauthorized), false, "/provider"}, {api(http.StatusPaymentRequired), false, "top it up"}, {api(http.StatusNotFound), false, "/model"},
+		{fmt.Errorf("%w: $5", llm.ErrSpendCap), true, ""}, {agent.NotSentError{}, true, ""},
+		{api(http.StatusTooManyRequests), false, ""}, {api(http.StatusServiceUnavailable), false, ""}, {io.ErrUnexpectedEOF, false, ""}, {nil, false, ""},
 	} {
-		if _, got := errors.AsType[teamwork.LastingError](lasting(tc.err)); got != tc.want {
+		err := forTheEngine(tc.err)
+		if _, got := errors.AsType[teamwork.LastingError](err); got != tc.want || !errors.Is(err, tc.err) {
 			t.Errorf("%v lasts: %v", tc.err, got)
+		}
+		if tc.help != "" && !strings.Contains(err.Error(), tc.help) {
+			t.Errorf("the user reads %q, without %q", err, tc.help)
 		}
 	}
 }

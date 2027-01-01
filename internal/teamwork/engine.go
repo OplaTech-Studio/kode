@@ -45,6 +45,9 @@ type session struct {
 	// while the run is not driven, when no time is counted.
 	mark    time.Time
 	active  time.Duration
+	calls   int             // agents that were asked something and have not answered
+	waiting int             // those of them that wait for another try
+	still   time.Time       // since when that is all of them, zero while it is not
 	spent   map[int64]Usage // by agent
 	prompts int
 

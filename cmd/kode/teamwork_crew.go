@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
-	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
@@ -88,7 +87,7 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	res.Answer, res.Blocked = out.FinalMessage.Content, refused.list()
 	res.Finished, res.Stopped = err == nil && !out.Incomplete && !stopped.Load(), stopped.Load()
 	c.keep(context.WithoutCancel(ctx), name, m, stopped.Load() || err != nil && !refusedForItsText(err))
-	return res, lasting(err)
+	return res, forTheEngine(err)
 }
 
 // goesOn comes before the prompt of an agent that was cut off.
@@ -149,18 +148,16 @@ func (c *teamworkCrew) keep(ctx context.Context, name string, m *agent.Member, c
 	c.saved[name] = revision
 }
 
-// lasting marks an error that trying again would not mend.
-func lasting(err error) error {
-	if lasts(err) {
+// forTheEngine marks an error that trying again would not mend, which are the limits of
+// the user, and says what does mend it when a provider refuses.
+func forTheEngine(err error) error {
+	switch help := modelErrorHint(err); {
+	case unsent(err) || errors.Is(err, llm.ErrSpendCap):
 		return teamwork.LastingError{Err: err}
+	case llm.Refused(err) && help != "":
+		return fmt.Errorf("%w · %s", err, help)
 	}
 	return err
-}
-
-func lasts(err error) bool {
-	_, refused := errors.AsType[*llm.APIError](err)
-	_, unsent := errors.AsType[agent.NotSentError](err)
-	return refused && !httpclient.IsRetryableError(err) || unsent || errors.Is(err, llm.ErrSpendCap) || errors.Is(err, llm.ErrNoAPIKey)
 }
 
 // agentLabel is a job's name as the list of sub-agents and the rules for names

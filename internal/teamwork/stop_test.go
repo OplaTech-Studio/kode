@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // badCart makes every work on cart/sum wrong, so that check cart never passes.
@@ -685,17 +688,44 @@ func TestAFailedCallIsTriedAgainAfterGrowingPauses(t *testing.T) {
 		t.Errorf("the critic was called %d times, in %d messages", n, st.Messages)
 	}
 
-	w = newWorld(t)
-	w.on["M1.critic.r0"] = func(context.Context, Job) (Result, error) { return Result{}, errors.New("no provider") }
-	p = w.process()
-	id = p.approved(testSpec)
-	st = p.mustRun(id, RunBlocked)
-	has(t, "reason", st.Reason, "M1.critic.r0 could not run", "no provider")
-	if !slices.Equal(w.clock.waited, retryPauses) || !slices.Contains(st.Choices, ChoiceResume) {
-		t.Errorf("it waited %v and offers %q", w.clock.waited, st.Choices)
+}
+
+// A run goes on when its provider comes back, also after days, and after it refused the key.
+// What it waited does not count as time in which it worked.
+func TestAProviderThatIsAwayForDaysDoesNotEndARun(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err   error
+		first time.Duration
+	}{
+		"it is down":          {errors.New("HTTP 529"), retryPauses[0]},
+		"it refuses the key":  {llm.NewAPIError(&httpclient.StatusError{StatusCode: 401}, "m"), 15 * time.Minute},
+		"there is no key now": {fmt.Errorf("main: %w", llm.ErrNoAPIKey), 15 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			var jobs []Job
+			w.on["M1.critic.r0"] = func(ctx context.Context, job Job) (Result, error) {
+				if jobs = append(jobs, job); len(jobs) > 60 {
+					return w.usual(ctx, job)
+				}
+				job.Spent(Usage{CostUSD: 0.01}) // it got somewhere
+				return Result{}, tc.err
+			}
+			p := w.process()
+			st := p.mustRun(p.approved(testSpec), RunCompleted)
+			if waited := w.clock.waited; len(waited) != 60 || waited[0] != tc.first || waited[59] != time.Hour {
+				t.Errorf("it waited %v", waited)
+			}
+			if st.Active > time.Hour {
+				t.Errorf("it says that it worked for %s", st.Active)
+			}
+			if again := jobs[60]; again.FollowUp == llm.Refused(tc.err) { // the conversation may be what was refused
+				t.Errorf("it is asked again with %+v", again)
+			}
+		})
 	}
-	w.on["M1.critic.r0"] = w.usual
-	p.mustRun(id, RunCompleted)
 }
 
 func TestAFailedCallGoesOnWhereItWas(t *testing.T) {
@@ -738,16 +768,16 @@ func TestAFailedCallGoesOnWhereItWas(t *testing.T) {
 	}
 }
 
-func TestAnErrorThatStaysIsNotTriedAgain(t *testing.T) {
+func TestALimitOfTheUserIsNotTriedAgain(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	p := w.process()
 	id := p.approved(testSpec)
 	w.on["M1.critic.r0"] = func(context.Context, Job) (Result, error) {
-		return Result{}, fmt.Errorf("call the model: %w", LastingError{errors.New("HTTP 401: wrong key")})
+		return Result{}, fmt.Errorf("call the model: %w", LastingError{errors.New("stopped by the spend cap")})
 	}
 	st := p.mustRun(id, RunBlocked)
-	has(t, "reason", st.Reason, "M1.critic.r0 could not run", "HTTP 401: wrong key")
+	has(t, "reason", st.Reason, "M1.critic.r0 could not run", "stopped by the spend cap")
 	if len(w.clock.waited) != 0 || !slices.Contains(st.Choices, ChoiceResume) {
 		t.Errorf("it waited %v and offers %q", w.clock.waited, st.Choices)
 	}

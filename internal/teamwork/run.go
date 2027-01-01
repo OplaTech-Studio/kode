@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // maxTries is how often an agent may answer: once, and twice more when it is
@@ -17,8 +18,8 @@ import (
 const maxTries = 3
 
 // retryPauses are how long to wait before a call that failed is tried again.
-// A provider that fails for some hours of the night does not end a run.
-var retryPauses = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour}
+// The last one comes again and again, see llm.NextTry.
+var retryPauses = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour}
 
 // Run drives an approved run until it is completed, paused, blocked or
 // cancelled, and returns how it stands then. It goes on where the run was,
@@ -226,7 +227,29 @@ func (s *session) worked(now time.Time) time.Duration {
 	if s.mark.IsZero() {
 		return s.active
 	}
-	return s.active + now.Sub(s.mark)
+	if !s.still.IsZero() {
+		now = s.still
+	}
+	return s.active + max(0, now.Sub(s.mark))
+}
+
+// count notes that more agents are asked something, and that more of them wait for another
+// try. While all do nobody works: a provider that is away for a night must not use up the
+// time of the run.
+func (s *session) count(calls, waiting int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.opts.Clock.Now()
+	if !s.still.IsZero() {
+		s.mark, s.still = s.mark.Add(now.Sub(s.still)), time.Time{}
+		if s.mark.After(now) {
+			s.mark = now
+		}
+	}
+	s.calls, s.waiting = s.calls+calls, s.waiting+waiting
+	if s.calls > 0 && s.calls == s.waiting {
+		s.still = now
+	}
 }
 
 // drive takes one step after the other until the run is completed or a step
@@ -369,9 +392,12 @@ func (s *session) prompt(c *call, kind, why string) error {
 
 // send gives the agent its prompt and waits for it to end. When that fails,
 // which is mostly a provider that has too much to do, it is tried again after
-// growing pauses before the run gives up. An agent that had got anywhere goes on
+// growing pauses until it works. An agent that had got anywhere goes on
 // from there, since its work is paid for.
 func (s *session) send(ctx context.Context, c *call, kind, why string) (Result, error) {
+	asked := c.job
+	s.count(1, 0)
+	defer s.count(-1, 0)
 	for failures := 0; ; failures++ {
 		if err := s.mayAsk(ctx); err != nil {
 			return Result{}, errors.Join(err, s.dismiss(c.agent, "stopped"))
@@ -394,18 +420,24 @@ func (s *session) send(ctx context.Context, c *call, kind, why string) (Result, 
 			return Result{}, errors.Join(&stopError{state: RunPaused, reason: "you stopped " + c.job.Name}, s.dismiss(c.agent, "stopped"))
 		case err == nil:
 			return res, nil
-		case failures == len(retryPauses) || lasts(err):
+		case lasts(err):
 			stop := &stopError{state: RunBlocked, reason: fmt.Sprintf("the agent %s could not run: %v", c.job.Name, err)}
 			return Result{}, errors.Join(stop, s.dismiss(c.agent, "failed"))
 		}
-		pause := retryPauses[failures]
-		s.tell(fmt.Sprintf("%s could not run (%s); it is tried again in %s", c.job.Name, shorten(err.Error(), 200), pause))
+		pause := llm.NextTry(retryPauses, failures, err)
+		s.tell(fmt.Sprintf("%s could not run (%s); it is tried again in %s · /teamwork pause ends that", c.job.Name, shorten(err.Error(), 300), pause))
+		s.count(0, 1)
 		select {
 		case <-s.opts.Clock.After(pause):
 		case <-ctx.Done():
+		}
+		if s.count(0, -1); ctx.Err() != nil {
 			return Result{}, errors.Join(s.halted(ctx), s.dismiss(c.agent, "stopped"))
 		}
-		if c.used != before {
+		switch {
+		case llm.Refused(err): // maybe for what its conversation holds, which is left out then
+			c.job.FollowUp, c.job.Prompt = asked.FollowUp, asked.Prompt
+		case c.used != before:
 			c.job.FollowUp, c.job.Prompt = true, goOn
 		}
 		kind, why = "call_repeated", err.Error()
