@@ -484,3 +484,32 @@ func TestATerminalThatIsClosedLeavesItsTurnToBeTakenUp(t *testing.T) {
 	s.send("\x04")
 	s.ends()
 }
+
+// Whoever opens a session whose process was killed in their terminal is told how it goes on, and says so
+// themselves. kode web started it again behind them once they had left, with a goal that they had ended.
+func TestWhatATerminalHasOpenedSinceDoesNotGoOnByItself(t *testing.T) {
+	t.Parallel()
+	for name, types := range map[string]string{"they end the goal": "/goal stop\r", "they only look": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			release := r.model.holdAnswers()
+			id := r.start("/goal x5 walk steps=3")
+			r.waitAsked("walk")
+			r.gone(id)
+			release()
+			s := r.open(func(o *cliOptions) { o.ResumeSession = r.row(id).SessionID })
+			waitForOutput(t, s.out, "its goal was not reached")
+			if types != "" {
+				s.send(types)
+				waitForOutput(t, s.out, "dropped")
+			}
+			s.send("\x04")
+			s.ends()
+			r.webOf().startCutOff(t.Context(), time.Now().Add(time.Minute), map[string]startTry{})
+			if row := r.row(id); row.Alive || row.CutOff || row.State != fleet.Stopped {
+				t.Errorf("it is %s, with a process %v, cut off %v: %s", row.State, row.Alive, row.CutOff, row.Summary)
+			}
+		})
+	}
+}
