@@ -168,7 +168,19 @@ function open(id) {
     ...t.parts ? [el('div', { class: 'items' }, ...t.parts.map(p => el('div', {}, el('span', { text: `${p.id} ${p.title}` }, el('span', { class: 'foot', text: [columns.find(([group]) => group === p.group)[1], p.owner].filter(Boolean).join(', ') })))))] : [],
     ...log.length ? [el('div', { class: 'items' }, ...log.map(e => el('div', {}, el('span', { text: `${time(e.at)} ${[e.to && 'to ' + e.to, e.tag].filter(Boolean).join(', ')}` }, el('span', { class: 'foot', text: e.text || '' })))))] : [],
     el('p', { class: 'sub', text: 'To change what this agent does, write to the lead in the conversation.' }),
-    el('button', { class: 'main', text: 'Write to the lead', onclick: () => { d.close(); location.hash = 'chat/' + encodeURIComponent(lead) } }))
+    el('button', { class: 'main', text: 'Write to the lead', onclick: () => { d.close(); toLead(lead, `Task #${t.id}, ${t.title}:\n`) } }))
+}
+
+// toLead opens the conversation with the lead, where about stands in the field when that is empty.
+// It all happens within the tap, without which a phone opens no keyboard.
+function toLead(lead, about) {
+  const draft = 'draft:' + lead
+  if (!localStorage.getItem(draft)?.trim()) localStorage.setItem(draft, about)
+  history.pushState(null, '', '#chat/' + encodeURIComponent(lead))
+  dispatchEvent(new HashChangeEvent('hashchange'))
+  const field = $('#text')
+  field?.focus({ preventScroll: true })
+  field?.setSelectionRange(field.value.length, field.value.length)
 }
 
 // teamRow is a team at work in the list of the sessions.
