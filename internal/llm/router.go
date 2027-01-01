@@ -432,7 +432,7 @@ func (r *Router) countUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.summary.OutputTokens += max(0, usage.OutputTokens)
 
 	p := spec.Pricing.For(in, time.Now())
-	if usage.costIsReported(spec.Pricing) || p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
+	if usage.costIsReported(spec.Pricing) || p.InputPer1M > 0 || p.CachedPer1M > 0 || p.CacheWritePer1M > 0 || p.OutputPer1M > 0 {
 		r.summary.TotalCostUSD += CostUSD(spec, usage)
 		r.summary.HasCostUSD = true
 	}

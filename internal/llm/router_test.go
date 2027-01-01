@@ -156,6 +156,7 @@ func TestCostOfInputWrittenToTheCache(t *testing.T) {
 		{"without a price it is input", usage, config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, OutputPer1M: 15}, 0.09 + 0.018 + 0.03},
 		{"a prompt at the limit of the short ones", usage, tiered(100_000), 0.03 + 0.018 + 0.1125},
 		{"a longer one costs more as a whole", usage, tiered(99_999), 2 * (0.03 + 0.018 + 0.1125)},
+		{"no other price", usage, config.ModelPricing{CacheWritePer1M: 3.75}, 0.1125},
 		{"never more than the input holds", llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 70_000}, pricing, 0.018 + 0.15},
 	} {
 		r, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{Main: config.ModelSpec{Model: "m"}})
@@ -163,7 +164,7 @@ func TestCostOfInputWrittenToTheCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.RecordUsage(config.ModelSpec{Model: "m", Pricing: tc.pricing}, tc.usage)
-		if sum := r.Summary(); math.Abs(sum.TotalCostUSD-tc.want) > 1e-9 || sum.InputTokens != 100_000 {
+		if sum := r.Summary(); !sum.HasCostUSD || math.Abs(sum.TotalCostUSD-tc.want) > 1e-9 || sum.InputTokens != 100_000 {
 			t.Errorf("%s: $%v for %d tokens, want $%v", tc.name, sum.TotalCostUSD, sum.InputTokens, tc.want)
 		}
 	}
