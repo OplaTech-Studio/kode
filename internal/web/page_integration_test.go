@@ -53,7 +53,7 @@ func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req) // it would keep the page for the next test
 	case strings.HasPrefix(path, "/test/"):
 		r.asked(w, req)
-	case path == "/api/door" || path == "/api/send":
+	case path == "/api/door" || path == "/api/send" || path == "/api/answer":
 		if !r.lost.Load() {
 			r.Server.ServeHTTP(w, req)
 			return

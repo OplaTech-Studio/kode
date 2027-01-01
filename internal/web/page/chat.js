@@ -2,7 +2,7 @@
 import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
-import { answeredElsewhere, answering, leftWords, question } from './ask.js'
+import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 import { beside } from './team.js'
 import { commandMenu, menuKey, offersOf, suggest } from './commands.js'
@@ -39,10 +39,17 @@ export function take(event, place) {
   }
   if (event.status) t.status = event.status
   if (event.asks) {
-    if (t === open && t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id)) answeredElsewhere()
+    const gone = t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id) && t.asks, mine = gone ? byThisPage(gone.id) : null
+    if (gone && !mine && t === open) answeredElsewhere()
     if (t.asks && answering.has(t.asks.id)) t.answered = true
     t.asks = event.asks.id ? event.asks : null
-    t.over = !t.asks
+    t.over = !t.asks && !mine
+    mine?.then(yes => { // nothing that was written is lost, and nothing that has arrived comes back
+      if (yes) leftWords(t.id, gone.id)
+      else if (t === open) answeredElsewhere()
+      t.over = !t.asks && !yes
+      if (t === open) dock()
+    })
     const runs = t.entries.findIndex(e => e.state === 'runs') // it waits for the answer, or goes on with it
     if (runs >= 0) t.dirty = Math.min(t.dirty, runs)
   }

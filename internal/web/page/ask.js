@@ -12,15 +12,26 @@ const load = (session, id) => {
   return kept && (!id || kept.id === id) ? kept : null
 }
 
-// leftWords takes what was written to a question of session that is not open any more.
-export function leftWords(session) {
-  const kept = load(session)
-  localStorage.removeItem(place(session))
+// leftWords takes what was written to a question of session that is not open any more: to that with id,
+// or to any.
+export function leftWords(session, id) {
+  const kept = load(session, id)
+  if (kept || !id) localStorage.removeItem(place(session))
   return kept ? kept.parts.map(p => p.custom).filter(Boolean).join('\n') : ''
 }
 
 // answering are the questions that this page has answered, or tries to.
 export const answering = new Set()
+
+// unheard are the answers that nothing came back for, by their questions.
+const unheard = new Map()
+
+// byThisPage says whether the answer of this page is the one that closed question id, undefined when it
+// has given none. kode counts the same answer once, and says so again when it is asked again.
+export function byThisPage(id) {
+  const given = unheard.get(id)
+  return given && ask('answer', given, { quietly: true }).then(() => true, () => false)
+}
 
 // question makes the view of q, a question of session. gone is called once it is not open any
 // more, with why when that was not the answer of this page.
@@ -34,14 +45,17 @@ export function question(session, q, gone) {
     e.setAttribute('aria-busy', 'true')
     wrong.textContent = ''
     answering.add(q.id)
+    const given = { session, question: q.id, digest: q.digest, ...answer }
+    unheard.delete(q.id)
     try {
-      await ask('answer', { session, question: q.id, digest: q.digest, ...answer })
+      await ask('answer', given)
       localStorage.removeItem(place(session))
       gone()
     } catch (problem) {
       if (problem.code === 'answered') return gone(problem.message)
       answering.delete(q.id)
-      wrong.textContent = problem.message
+      if (problem.code === 'lost') unheard.set(q.id, given)
+      wrong.textContent = problem.code === 'lost' ? 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.' : problem.message
     }
     sending = false
     e.removeAttribute('aria-busy')
