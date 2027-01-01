@@ -211,12 +211,15 @@ const euporieLab = `{
 }
 `
 
-// euporie empties the file, checks what it is about to write, and writes it half a second
+// euporie empties the file, checks what it is about to write, and writes it up to three seconds
 // later. Who reads in between finds no notebook.
 func TestANotebookThatIsBeingSavedIsReadWhenItIsThere(t *testing.T) {
 	t.Parallel()
 	saving := func(r *newsRig) {
 		writeWorktreeFile(r.t, r.env.ws.WorktreeRoot, "lab.ipynb", "")
+		if emptied := time.Now().Add(-3 * time.Second); os.Chtimes(r.path("lab.ipynb"), emptied, emptied) != nil {
+			r.t.Error("the file has no older time")
+		}
 		r.meanwhile = func() { writeWorktreeFile(r.t, r.env.ws.WorktreeRoot, "lab.ipynb", euporieLab) }
 	}
 	for name, look := range map[string]func(r *newsRig) string{

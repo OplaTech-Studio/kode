@@ -517,15 +517,19 @@ func (s *sharedFSState) knownTarget(ctx context.Context, key string) (target res
 	return target, !asks && target.denied == nil && s.workspaceReadDeny(main, target) == nil
 }
 
-// editorSaves is how long a file counts as one that an editor is still writing. Some empty
-// it first and check what they write before they do: euporie takes half a second.
-const editorSaves = 2 * time.Second
+// editorSaves is how long a file counts as one that an editor is still writing, and saveWait how
+// long kode waits for that. Some empty it first and check what they write before they do:
+// euporie takes half a second, and three the first time.
+const (
+	editorSaves = 10 * time.Second
+	saveWait    = 5 * time.Second
+)
 
 // untilSaved waits while an editor seems to be at work on the file: while a notebook is none,
 // or a file that had something in it is empty. It reports whether it waited.
 func (s *sharedFSState) untilSaved(target resolvedReadTarget, size int64) (waited bool) {
 	const nap = 50 * time.Millisecond
-	for range editorSaves / nap {
+	for range saveWait / nap {
 		info, err := target.root.Stat(target.relInRoot)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxReadableFileBytes || time.Since(info.ModTime()) > editorSaves {
 			break
