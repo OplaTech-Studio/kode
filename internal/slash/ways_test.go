@@ -21,3 +21,18 @@ func TestEveryCommandHasItsWay(t *testing.T) {
 		}
 	}
 }
+
+// What is said after a command that waits goes to the model before it, unless the command changes
+// what the work is done with: who turns the sandbox on and then names a script means it for that.
+func TestWhatIsSaidKeepsItsPlaceBehindAChange(t *testing.T) {
+	t.Parallel()
+	for line, apart := range map[string]bool{
+		"/provider": true, "/setup": true, "/tui classic": true, "/memory connect https://memory.example": true, "/memory disconnect": true,
+		"/config sandbox=on": false, "/agents create reviewer": false, "/agents untrust": false, "/import": false,
+		"/memory add the port is 7717": false, "/memory clear": false, "/clear": false, "/compact": false, "hello": false,
+	} {
+		if got := IsApart(line); got != apart {
+			t.Errorf("a message overtakes %q: %v", line, got)
+		}
+	}
+}

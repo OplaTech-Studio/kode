@@ -19,9 +19,10 @@ type way struct {
 	asks func(args string) bool
 	// leaves is for one that in a session in the background only ends or leaves it, at any time.
 	leaves bool
-	// apart is for one that has nothing to do with the conversation: while it waits, what is said
-	// after it goes to the model. The others keep their place among the messages.
-	apart bool
+	// apart says for which arguments it has nothing to do with what is said after it, which goes to
+	// the model then while it waits. The others keep their place among the messages: whoever turns
+	// the sandbox on, or makes an agent, means the next message for the time after that.
+	apart func(args string) bool
 	// screen says for which arguments it opens something of its own on the screen or leaves the
 	// session, which the model that gives it must not do in the middle of its turn.
 	screen func(args string) bool
@@ -62,20 +63,20 @@ var ways = map[string]way{
 	})},
 	"lsp":   {atOnce: anyArgs, model: byVerb(map[string]Ruling{"": shows, "restart": free})},
 	"debug": {atOnce: anyArgs, model: byVerb(map[string]Ruling{"": shows, "status": shows, "stop": free})},
-	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true, model: byVerb(map[string]Ruling{
+	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: onlyVerbs("connect", "disconnect"), model: byVerb(map[string]Ruling{
 		"": shows, "facts": shows, "sync": shows, "graph": shows, "add": {WithYes, "Every session in this project begins with it."},
 		"clear": {OnlyUser, "the notes are gone then"}, "connect": {OnlyUser, keysAreTheirs}, "disconnect": {OnlyUser, keysAreTheirs},
 	})},
-	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true, model: byVerb(map[string]Ruling{
+	"agents": {atOnce: onlyVerbs("list", "show", "preview"), model: byVerb(map[string]Ruling{
 		"": shows, "list": shows, "show": shows, "preview": shows, "create": {OnlyUser, mayDo}, "new": {OnlyUser, mayDo}, "edit": {OnlyUser, mayDo},
 		"trust": {OnlyUser, mayDo}, "untrust": {OnlyUser, mayDo},
 	})},
 	"limits": {atOnce: anyArgs, model: ruleLimits},
-	"config": {atOnce: anyArgs, asks: anyArgs, apart: true, model: ruleConfig}, // but see Setting.Waits
+	"config": {atOnce: anyArgs, asks: anyArgs, model: ruleConfig}, // but see Setting.Waits
 	// The list of /import asks by itself about all that it takes over.
-	"import": {apart: true, model: anyWay(free)}, "recap": {atOnce: func(args string) bool { return args == "" || args == "all" }, afar: true, model: byVerb(map[string]Ruling{"": shows, "all": shows, "allow": {OnlyUser, mayDo}})},
-	"provider": {apart: true, model: anyWay(Ruling{OnlyUser, keysAreTheirs})}, "setup": {apart: true, model: anyWay(Ruling{OnlyUser, keysAreTheirs})},
-	"tui":       {apart: true, model: anyWay(free)},
+	"import": {model: anyWay(free)}, "recap": {atOnce: func(args string) bool { return args == "" || args == "all" }, afar: true, model: byVerb(map[string]Ruling{"": shows, "all": shows, "allow": {OnlyUser, mayDo}})},
+	"provider": {apart: anyArgs, model: anyWay(Ruling{OnlyUser, keysAreTheirs})}, "setup": {apart: anyArgs, model: anyWay(Ruling{OnlyUser, keysAreTheirs})},
+	"tui":       {apart: anyArgs, model: anyWay(free)},
 	"artifacts": {atOnce: anyArgs, asks: anyArgs, screen: anyArgs, model: anyWay(shows)}, "diff": {atOnce: anyArgs, asks: anyArgs, screen: anyArgs, model: anyWay(shows)}, // what is decided there waits
 	// A team is paused by taking it down and setting it up again, which a tool of its lead would get
 	// in the way of, so that waits.
@@ -211,8 +212,8 @@ func OnlyAtTerminal(line string) (name string, others []string) {
 
 // IsApart reports whether line is a command that a message behind it need not wait for.
 func IsApart(line string) bool {
-	w, _ := wayOf(line)
-	return w.apart
+	w, args := wayOf(line)
+	return w.apart != nil && w.apart(args)
 }
 
 // SplitLoop takes the arguments of /loop apart. runs is "" when there is no such word.
