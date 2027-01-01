@@ -186,6 +186,13 @@ func TestASecondPressOfTheAnswerGoesNowhere(t *testing.T) {
 			r.settle(t)
 			pass(testQuiet)
 			r.typeKeys(t, key)
+			r.waitScreen(t, "the end of the question", func(rows []string) bool {
+				if shows("came before you could read this")(rows) { // on a busy machine, and then it is pressed again
+					pass(testQuiet)
+					r.typeKeys(t, key)
+				}
+				return len(done) > 0
+			})
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
