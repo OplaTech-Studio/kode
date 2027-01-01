@@ -300,7 +300,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	}
 	title = clean.Clean(title)
 	if row.Name == "" {
-		row.Name = nameFromPrompt(title)
+		row.Name = s.nameFor(ctx, title, row.ID)
 	}
 	row.Prompt, row.CWD = firstLineSummary(title, 200), row.Origin
 	row.Limits = toFleetLimits(r.app.Config.Agents.Limits)

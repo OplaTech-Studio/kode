@@ -78,7 +78,7 @@ func (r *Router) deleteSession(ctx context.Context, sel string) (string, error) 
 		if len(list) == 0 {
 			return r.listSessions(nil), nil
 		}
-		idx, ok, err := r.pick(ctx, "Delete a session", sessionItems(list))
+		idx, ok, err := r.pick(ctx, "Delete a session", sessionItems(list, time.Now()))
 		if err != nil || !ok {
 			return pickCancelled, err
 		}
@@ -171,7 +171,7 @@ func fromMachine(s memory.SessionSummary) string {
 // resumePicked lets the user choose one of list and restores it the way
 // "/resume <id>" does. Esc or ctrl+c leaves the session as it is.
 func (r *Router) resumePicked(ctx context.Context, title string, list []memory.SessionMatch) (string, error) {
-	idx, ok, err := r.pick(ctx, title, sessionItems(list))
+	idx, ok, err := r.pick(ctx, title, sessionItems(list, time.Now()))
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -182,11 +182,22 @@ func (r *Router) resumePicked(ctx context.Context, title string, list []memory.S
 // both fit on the row.
 const pickTitleRunes = 32
 
-func sessionItems(list []memory.SessionMatch) []ui.PickItem {
-	now := time.Now()
+// sessionItems are the rows of list. Of several that read the same each says when it began.
+func sessionItems(list []memory.SessionMatch, now time.Time) []ui.PickItem {
 	items := make([]ui.PickItem, len(list))
+	same := map[string]int{}
+	for _, s := range list {
+		same[ui.TypedText(s.Title)]++
+	}
 	for i, s := range list {
 		label := ui.TypedText(s.Title)
+		began := ""
+		if same[label] > 1 {
+			began = " · begun " + s.CreatedAt.Local().Format("Jan 2 15:04")
+			if s.CreatedAt.Local().Format(time.DateOnly) == now.Local().Format(time.DateOnly) {
+				began = " · begun at " + s.CreatedAt.Local().Format("15:04")
+			}
+		}
 		if s.Excerpt == label { // the match is the title itself
 			s.Excerpt = ""
 		}
@@ -196,7 +207,7 @@ func sessionItems(list []memory.SessionMatch) []ui.PickItem {
 		items[i] = ui.PickItem{
 			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, textutil.Plural(s.MessageCount, "msg", "msgs")),
 			Label:  label,
-			Note:   strings.TrimPrefix(s.Excerpt+fromMachine(s.SessionSummary), " · "),
+			Note:   strings.TrimPrefix(s.Excerpt+fromMachine(s.SessionSummary)+began, " · "),
 		}
 	}
 	return items

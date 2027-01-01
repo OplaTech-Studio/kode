@@ -466,7 +466,7 @@ func (v *fleetView) bring(ctx context.Context, sum memory.SessionSummary) (strin
 		return "", err
 	}
 	title := v.app.scrubber().Clean(ui.TypedText(sum.Title))
-	row.SessionID, row.Name, row.Prompt = sum.ID, cmp.Or(sum.Name, nameFromPrompt(title)), title
+	row.SessionID, row.Name, row.Prompt = sum.ID, cmp.Or(sum.Name, v.nameFor(ctx, title, row.ID)), title
 	row.CWD, row.State, row.Limits = row.Origin, fleet.Idle, v.limits
 	row.Summary = "an earlier conversation; reply to go on with it"
 	row.Usage = fleet.Usage{InputTokens: sum.Usage.InputTokens, CachedInputTokens: sum.Usage.CachedInputTokens, OutputTokens: sum.Usage.OutputTokens}

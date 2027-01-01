@@ -1128,6 +1128,30 @@ func describeFleetFlags(opts cliOptions, err error) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " ")
 }
 
+// Two sessions with the same task are told apart by when the second one began. A name that the user
+// gives stays as it is.
+func TestSessionsWithTheSameTaskHaveTheirOwnNames(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	names := map[string]bool{}
+	for range 3 {
+		names[r.row(r.start("fix the login test")).Name] = true
+	}
+	if len(names) != 3 || !names["fix the login test"] {
+		t.Errorf("they are called %v", names)
+	}
+	for name := range names {
+		if !regexp.MustCompile(`^fix the login test( · (\d\d:\d\d|[0-9a-f]{6}))?$`).MatchString(name) {
+			t.Errorf("one is called %q", name)
+		}
+	}
+	for range 2 {
+		if name := r.row(r.start("fix it", func(d *dispatch) { d.name = "bob" })).Name; name != "bob" {
+			t.Errorf("bob is called %q", name)
+		}
+	}
+}
+
 func TestNamesComeFromThePrompt(t *testing.T) {
 	t.Parallel()
 	for prompt, want := range map[string]string{

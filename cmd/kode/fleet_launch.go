@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -471,7 +472,7 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 	// The list and its JSON are no place for a key that was pasted by mistake.
 	clean := a.scrubber()
 	said := clean.Clean(d.prompt)
-	row.Prompt, row.Name = memory.SessionName(said), cmp.Or(clean.Clean(d.name), nameFromPrompt(said))
+	row.Prompt, row.Name = memory.SessionName(said), cmp.Or(clean.Clean(d.name), s.nameFor(ctx, said, row.ID))
 	row.State, row.Summary = fleet.Queued, "starts"
 	if a.checkGitRepository() != nil || a.Config.Agents.WorksInPlace(a.Workspace.WorktreeRoot, a.Workspace.UserHomeDir) {
 		row.CWD = row.Origin
@@ -606,6 +607,22 @@ func firstWords(words []string, most int) (text string) {
 		text = string([]rune(words[0])[:most])
 	}
 	return strings.TrimRight(text, ",.:;!?")
+}
+
+// nameFor is nameFromPrompt for a new session on the list. When another one there is called so, the
+// time at which it begins tells them apart, or its id when they begin at once.
+func (s *supervisor) nameFor(ctx context.Context, prompt, id string) string {
+	name := nameFromPrompt(prompt)
+	rows, err := s.store.List(ctx)
+	if err != nil {
+		return name // creating it says what is wrong
+	}
+	for _, more := range []string{"", " · " + time.Now().Format("15:04")} {
+		if !slices.ContainsFunc(rows, func(row fleet.Session) bool { return strings.EqualFold(row.Name, name+more) }) {
+			return name + more
+		}
+	}
+	return name + " · " + id
 }
 
 func toFleetLimits(l config.AgentLimits) fleet.Limits {
