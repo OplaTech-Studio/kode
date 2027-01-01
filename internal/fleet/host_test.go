@@ -405,3 +405,23 @@ func TestAnotherVersionIsNamed(t *testing.T) {
 		t.Errorf("it answers %+v", re)
 	}
 }
+
+// A session that ends takes nothing from its inbox any more. Whoever has sent something has to hear
+// that nobody is there, and starts the next process: an answer would leave the message lying.
+func TestASessionThatEndsDoesNotSayThatItIsThere(t *testing.T) {
+	t.Parallel()
+	ctx, end := context.WithCancel(t.Context())
+	h, err := Listen(ctx, t.TempDir(), NewTerminal(), HostEvents{Stop: end, Look: func() { /* there is no inbox */ }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	go h.Serve()
+	s := Session{ID: "a1", socket: h.Path, key: h.Key}
+	if err := errors.Join(AskToLook(t.Context(), s), AskToStop(t.Context(), s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := AskToLook(t.Context(), s); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("it ends, and says to a message: %v", err)
+	}
+}

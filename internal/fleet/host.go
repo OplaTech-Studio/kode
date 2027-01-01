@@ -53,6 +53,7 @@ type Host struct {
 	events  HostEvents
 	ln      net.Listener
 	tempDir string          // removed with the host, "" when the socket is in dir
+	session context.Context // ends when the session begins to
 	life    context.Context // ends with Close
 	end     context.CancelFunc
 
@@ -68,12 +69,12 @@ type Host struct {
 // Watched reports whether somebody hears of the feed now.
 func (h *Host) Watched() bool { return h.watches.Load() > 0 }
 
-// Listen opens the socket of a session, in dir when a socket can have so long a
+// Listen opens the socket of the session that ctx ends, in dir when a socket can have so long a
 // path. A path does not say who may connect: a command in a sandbox runs as the
 // same user, so a client also has to know the key, which only the registry has.
 func Listen(ctx context.Context, dir string, term *Terminal, events HostEvents) (*Host, error) {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
-	h := &Host{life: life, end: end, Path: filepath.Join(dir, "s"), Key: rand.Text(), Feed: NewFeed(), term: term, events: events}
+	h := &Host{session: ctx, life: life, end: end, Path: filepath.Join(dir, "s"), Key: rand.Text(), Feed: NewFeed(), term: term, events: events}
 	if len(h.Path) > maxSocketPath {
 		temp, err := os.MkdirTemp("", socketDirPrefix+"*") // 0700
 		if err != nil {
@@ -196,6 +197,9 @@ func (h *Host) answer(conn net.Conn) {
 	case askYield:
 		event = h.events.Yield
 	case askLook:
+		if h.session.Err() != nil {
+			return // no answer: what came into the inbox by now is for the next process
+		}
 	default:
 		refuse(unknownAsk + strings.ToValidUTF8(hi.Ask, "?"))
 		return
