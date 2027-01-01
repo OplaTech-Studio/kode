@@ -56,13 +56,16 @@ func (p *pace) turnOver(history []llm.Message) {
 // gap is how long the next turn has to wait after the last one that was woken.
 func (p *pace) gap() (gap time.Duration) {
 	if over := p.same - samePatience; over >= 0 {
-		gap = min(2*time.Minute<<min(over, 10), longestWake)
+		gap = slower(over)
 	}
 	if p.inRow >= manyTurns {
 		gap = max(gap, slowly)
 	}
 	return gap
 }
+
+// slower is the wait before a turn after over turns too many that saw nothing new.
+func slower(over int) time.Duration { return min(2*time.Minute<<min(over, 10), longestWake) }
 
 // soonest is when the next turn may begin.
 func (p *pace) soonest() time.Time { return p.last.Add(p.gap()) }

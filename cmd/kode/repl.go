@@ -147,6 +147,7 @@ func (r *repl) run(ctx context.Context) error {
 		}
 		if !line.pending { // else the model could keep the pace up with a command in each turn
 			r.app.pace.userCame()
+			r.goal.same, r.goal.idle = 0, 0 // they may say what helps
 			r.app.modeStarted.Store(false)
 		}
 		if line.bash {

@@ -25,13 +25,15 @@ const (
 	// Every turn costs money and nobody may be watching, so a goal always ends.
 	defaultGoalTurns = 20
 	maxGoalTurns     = 500
-	// goalPatience is how many turns in a row may end the same way before kode
-	// gives up: with the same failure of the check, or without a single tool call.
+	// goalPatience is how many turns in a row may end the same way before each next one
+	// waits: with the same failure of the check, or without a single tool call. It does not
+	// end the goal, see pace.
 	goalPatience     = 3
 	goalSilent       = "It printed nothing." // so nobody sees whether something changed
 	goalStopped      = "stopped"
 	goalCheckTimeout = 30 * time.Minute
-	goalOutputBytes  = 4 << 10
+	goalOutputBytes  = 4 << 10  // for the model
+	goalLookedAt     = 64 << 10 // for what has changed
 
 	goalReached    = "GOAL REACHED"
 	goalNotReached = "GOAL NOT REACHED"
@@ -54,13 +56,13 @@ type goalLoop struct {
 	args        string // as typed
 	sessionID   string
 	turns, most int
-	usd, spent  float64   // the limit, and what the session had cost before
-	asked       bool      // the model was asked to go through the goal, or to show why the check cannot pass
-	unseen      bool      // the model has chosen the check in auto mode, where nobody read it
-	network     string    // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
-	same, idle  int       // turns in a row with the same failure of the check, and with one answer only
-	last        string    // what the check said after the turn before
-	failure     string    // what it says now
+	usd, spent  float64 // the limit, and what the session had cost before
+	asked       bool    // the model was asked to go through the goal, or to show why the check cannot pass
+	unseen      bool    // the model has chosen the check in auto mode, where nobody read it
+	network     string  // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
+	same, idle  int     // turns in a row with the same failure of the check, and with one answer only
+	progress    checkProgress
+	failure     string    // what the check says now
 	next        string    // what the next turn begins with
 	due         time.Time // when the next turn may begin, after one that broke off
 	failed      int       // turns in a row that broke off
@@ -185,7 +187,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 // begin takes set as the goal, with what before has used of it.
 func (g *goalLoop) begin(set goalLoop, before savedGoal) {
 	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, before.Unseen
-	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
+	g.turns, g.same, g.idle, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, checkProgress{}, "", "", false, ""
 	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
@@ -297,7 +299,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	}
 	why, next := g.look(ctx, outcome)
 	if why == "" {
-		why = g.enough(outcome, len(commands) > 0)
+		why = g.enough()
 	}
 	if why != "" {
 		g.came = why
@@ -308,6 +310,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	g.next = next
+	slow, nothing := g.stuck(outcome)
 	if g.check == "" {
 		g.say(fmt.Sprintf("goal · turn %d of %d: %s", g.turns+1, g.most, g.now))
 	}
@@ -320,18 +323,32 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		g.say(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", plainDuration(wait), ui.TermSafe(commands[0])))
 		return
 	}
+	if slow > 0 {
+		g.next += "\n\nkode waited before this turn, as " + nothing + ". What you have tried does not help: look for the cause somewhere else, or go another way."
+		g.wait(slow)
+		g.showStatus(nothing + " · it goes on at " + g.due.Format("15:04"))
+		g.say(fmt.Sprintf("%s, so the goal goes on slowly: in %s, and with your next message at once · /goal stop ends it", nothing, plainDuration(slow)))
+		return
+	}
 	g.wake()
 }
 
-// enough says why the goal is given up although it is not reached, or "". While a
-// command runs in the background, a turn may change nothing as it waits for that.
-func (g *goalLoop) enough(outcome agent.TurnOutcome, waiting bool) string {
-	failure := anyNumber.ReplaceAllString(g.failure, "0") // but for the time that a test took
-	if g.check == "" || failure != g.last {
+// enough says which limit ends the goal although it is not reached, or "".
+func (g *goalLoop) enough() string {
+	if g.turns >= g.most {
+		return "not reached"
+	}
+	return g.spentAll()
+}
+
+// stuck says how long the next turn has to wait, and why: the last ones brought nothing.
+// Nobody may be there to help, so the goal goes on, but it must not pay for one useless turn
+// after the other all night.
+func (g *goalLoop) stuck(outcome agent.TurnOutcome) (wait time.Duration, why string) {
+	if g.check == "" || g.progress.gotOn(g.failure) {
 		g.same = 0
 	}
 	g.same++
-	g.last = failure
 	if g.idle++; outcome.Steps > 1 {
 		g.idle = 0
 	}
@@ -340,14 +357,12 @@ func (g *goalLoop) enough(outcome agent.TurnOutcome, waiting bool) string {
 		patience *= 3
 	}
 	switch {
-	case !waiting && g.same >= patience:
-		return fmt.Sprintf("given up: the check failed in the same way after %d turns in a row", patience)
-	case !waiting && g.idle >= patience:
-		return fmt.Sprintf("given up: the model only answered and did nothing in %d turns in a row", patience)
-	case g.turns >= g.most:
-		return "not reached"
+	case g.same >= patience:
+		return slower(g.same - patience), fmt.Sprintf("the check failed in the same way after %d turns in a row", g.same)
+	case g.idle >= patience:
+		return slower(g.idle - patience), fmt.Sprintf("the model only answered and did nothing in %d turns in a row", g.idle)
 	}
-	return g.spentAll()
+	return 0, ""
 }
 
 // spentAll says that the money for the goal is gone, or "".
@@ -383,11 +398,11 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	g.came = fmt.Sprintf("the check ended with exit code %d", code)
 	g.now = "the model goes on, as " + g.came
 	g.say(fmt.Sprintf("not yet: exit code %d · turn %d of %d", code, g.turns, g.most))
-	printed := goalSilent
+	printed, all := goalSilent, goalSilent
 	if output = strings.TrimSpace(output); output != "" {
-		printed = "What it printed last:\n\n" + textutil.TailUTF8(output, goalOutputBytes)
+		printed, all = "What it printed last:\n\n"+textutil.TailUTF8(output, goalOutputBytes), textutil.TailUTF8(output, goalLookedAt)
 	}
-	g.failure = fmt.Sprintf("exit code %d. %s", code, printed)
+	g.failure = fmt.Sprintf("exit code %d. %s", code, all)
 	goOn := "Go on."
 	if why := saysNotReached(lastLine(outcome.FinalMessage.Content)); why == "" {
 		g.asked = false

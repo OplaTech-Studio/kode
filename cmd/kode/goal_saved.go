@@ -84,7 +84,7 @@ func (g *goalLoop) save(how string) {
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
 		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
-		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Last: g.last, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
+		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Last: g.failure, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
 	}
 	if g.network == goalOnline {
 		now.Network = g.network
@@ -112,7 +112,8 @@ func (g *goalLoop) arrive(begins, teams bool) error {
 	g.begin(set, before)
 	g.began, g.past = time.Now().Add(-before.Took), before.Past
 	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
-	g.asked, g.same, g.idle, g.last, g.network = before.Asked, before.Same, before.Idle, before.Last, before.Network
+	g.asked, g.same, g.idle, g.network = before.Asked, before.Same, before.Idle, before.Network
+	g.progress.gotOn(before.Last) // the next failure is measured by it
 	if !begins {
 		if g.next, g.beside = before.Next, teams; g.next == "" && !teams {
 			g.next = "This is from kode, not a message from the user. The session has moved, and what ran beside the conversation has ended. Go on with the goal."

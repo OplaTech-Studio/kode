@@ -86,7 +86,6 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 	}{
 		"reached":              {[]string{"I did it. GOAL REACHED", "I looked again.\n\n**GOAL REACHED**"}, "goal reached, as the model has shown · 2 turns", 2},
 		"it cannot be reached": {[]string{"done", "GOAL NOT REACHED: the key is missing"}, "goal not reached: the key is missing · 2 turns", 2},
-		"it only talks":        {[]string{"I will do it"}, "goal given up: the model only answered and did nothing in 3 turns in a row · 3 turns", 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -231,36 +230,86 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	}
 }
 
+// A model that only talks is asked again more and more slowly: nobody may be there to help,
+// and nobody has said that the goal shall end.
+func TestAGoalThatGetsNowhereGoesOnSlowly(t *testing.T) {
+	t.Parallel()
+	url, asked := goalServer(t, "I will do it")
+	homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("/goal the docs name every flag\r")
+	waitForOutput(t, out, "the model only answered and did nothing in 3 turns in a row, so the goal")
+	send("do it now\r")
+	waitForOutput(t, out, "goal · turn 5 of") // at full speed, as the user has said something
+	send("/goal stop\r")
+	waitForOutput(t, out, "goal stopped · ")
+	end()
+	if got := asked(); len(got) < 4 || got[3] != "do it now" {
+		t.Errorf("the model was sent %q", got)
+	}
+}
+
+// Numbers are progress, but for those that are others in each run of the same check.
+func TestTheCheckOfAGoalGetsOn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		failures []string
+		gotOn    string // for each of them, + when it is news
+	}{
+		"fewer are left":        {[]string{"218 pieces are left", "205 pieces are left", "205 pieces are left", "204 pieces are left"}, "++-+"},
+		"more of it is covered": {[]string{"coverage 41.5%, want 80%", "coverage 47.0%, want 80%"}, "++"},
+		"it goes up and down":   {[]string{"21 left", "18 left", "20 left", "19 left", "21 left", "18 left", "17 left"}, "++----+"},
+		"how long it took":      {[]string{"FAIL pkg 0.1s", "FAIL pkg 12.35s", "FAIL pkg 1m2.5s", "FAIL pkg 840ms", "FAIL pkg 3 seconds"}, "+----"},
+		"when it was":           {[]string{"2026-12-31T23:59:59Z FAIL at 23:59:59.120", "2027-01-01T00:00:01Z FAIL at 00:00:01.001"}, "+-"},
+		"names that are random": {[]string{"0xc000123 /tmp/Test2183746512/001 1f0c2c5e-8d52-4b57-9d3c-0d5f7c2f6a11", "0xc0ffe12 /tmp/Test993746512/001 9a0c2c5e-1d52-4b57-9d3c-aa5f7c2f6a12"}, "+-"},
+		"two that take turns":   {[]string{"FAIL TestA", "FAIL TestB", "FAIL TestA", "FAIL TestB"}, "++--"},
+		"in any order":          {[]string{"FAIL TestA\nFAIL TestB\n", "FAIL TestB\nFAIL TestA\n"}, "+-"},
+		"one test less":         {[]string{"FAIL TestA\nFAIL TestB\n", "FAIL TestB\n"}, "++"},
+	} {
+		var p checkProgress
+		got := ""
+		for _, failure := range tc.failures {
+			got += map[bool]string{true: "+", false: "-"}[p.gotOn(failure)]
+		}
+		if got != tc.gotOn {
+			t.Errorf("%s: %s, want %s", name, got, tc.gotOn)
+		}
+	}
+}
+
 // A check that fails in the same way, but for the time it took, is no progress.
 func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	t.Parallel()
 	instance := &app{LLMRouter: &llm.Router{}}
 	g := &goalLoop{pin: noPin, app: instance, goal: "g", check: "make", most: 100}
-	enough := func(g *goalLoop, failure string, waiting bool) string {
+	stuck := func(g *goalLoop, failure string) (time.Duration, string) {
 		g.failure = failure
-		return g.enough(agent.TurnOutcome{Steps: 9}, waiting)
+		return g.stuck(agent.TurnOutcome{Steps: 9})
 	}
+	var waits []time.Duration
 	why := ""
-	for i := range goalPatience {
-		why = enough(g, fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), false)
+	for i := range 10 {
+		var wait time.Duration
+		wait, why = stuck(g, fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i))
+		waits = append(waits, wait)
 	}
-	if why := enough(g, "exit code 1: FAIL pkg 9s", true); why != "" {
-		t.Errorf("given up while a command runs that it may wait for: %q", why)
+	if want := []time.Duration{0, 0, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour, time.Hour}; !slices.Equal(waits, want) {
+		t.Errorf("the goal waits %v, want %v", waits, want)
 	}
-	if !strings.Contains(why, "failed in the same way") {
-		t.Errorf("after %d equal failures: %q", goalPatience, why)
+	if !strings.Contains(why, "failed in the same way after 10 turns") {
+		t.Errorf("after 10 equal failures: %q", why)
 	}
 	// A check that says nothing hides what the turns change.
 	g = &goalLoop{pin: noPin, app: instance, goal: "g", check: "test -s out", most: 100}
 	for i := range 3 * goalPatience {
-		if why := enough(g, "exit code 1. "+goalSilent, false); (why != "") != (i == 3*goalPatience-1) {
+		if wait, why := stuck(g, "exit code 1. "+goalSilent); (wait > 0) != (i == 3*goalPatience-1) {
 			t.Errorf("turn %d with a silent check: %q", i+1, why)
 		}
 	}
 	g = &goalLoop{pin: noPin, app: instance, goal: "g", check: "make", most: 100}
 	for i := range 2 * goalPatience {
-		if why := enough(g, "exit code 1: "+strings.Repeat("x", i+1), false); why != "" {
-			t.Errorf("given up although the failure changes: %q", why)
+		if wait, why := stuck(g, "exit code 1: "+strings.Repeat("x", i+1)); wait > 0 {
+			t.Errorf("it slows down although the failure changes: %q", why)
 		}
 	}
 }
@@ -364,7 +413,7 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 		if over, _ := g.look(t.Context(), outcome); over != "" {
 			t.Fatalf("over after %q: %s", answer, over)
 		}
-		why = g.enough(outcome, false)
+		_, why = g.stuck(outcome)
 	}
 	if !strings.Contains(why, "failed in the same way") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
