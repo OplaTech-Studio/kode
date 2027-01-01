@@ -129,6 +129,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .also { min-height: 44px; font-size: var(--sub); font-weight: 600; color: var(--accent); text-align: center }
 .note { display: grid; gap: 12px }
 .note textarea, .line { width: 100%; background: var(--surface); border-radius: 14px; padding: 12px 14px; min-height: 48px; resize: none }
+.pick { position: relative; display: grid } .pick select { appearance: none; padding-right: 40px; cursor: pointer } .pick svg { position: absolute; right: 14px; top: calc(50% - .5rem); width: 1rem; height: 1rem; color: var(--label-2); pointer-events: none }
 .box.diff { font: .8125rem/1.55 var(--mono); padding: 8px 0 }
 .diff div > span { display: grid; grid-template-columns: 3.4em 1fr; padding-right: 14px } .diff span > span { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; padding-left: 2ch; text-indent: -2ch } .diff i { font-style: normal; text-align: right; padding-right: 1em; color: var(--label-2) }
 .file-change summary { list-style: none; min-height: 44px; display: flex; align-items: center; gap: 8px; font-size: var(--sub); font-weight: 600; cursor: pointer } .file-change[open] summary .i { rotate: 90deg }

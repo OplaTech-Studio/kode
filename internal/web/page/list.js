@@ -1,5 +1,5 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, agree, ago, el, sends, sheet, wide } from './ui.js'
+import { $, agree, ago, el, icon, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
@@ -107,7 +107,7 @@ export async function openNew() {
   }
   want.value = localStorage.getItem('draft:new') || ''
   want.oninput = () => localStorage.setItem('draft:new', want.value)
-  const d = sheet('New session', el('label', {}, 'What should kode do?', want), el('label', {}, 'Folder', folder), el('label', {}, 'Mode', mode), wrong, start)
+  const d = sheet('New session', el('label', {}, 'What should kode do?', want), el('label', {}, 'Folder', el('span', { class: 'pick' }, folder, icon('down'))), el('label', {}, 'Mode', el('span', { class: 'pick' }, mode, icon('down'))), wrong, start)
   want.focus()
   try {
     const { folders } = await ask('folders')
