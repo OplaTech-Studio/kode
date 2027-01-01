@@ -263,8 +263,10 @@ func TestCapturePrefixSnapshotRefusesRootRuleSymlinksOutOfWorkspace(t *testing.T
 				if strings.Contains(sys, "fake-sentinel") {
 					t.Fatalf("symlinked %s pulled a protected file into the prefix:\n%s", name, sys)
 				}
-				if strings.Contains(sys, "<workspace_rules") {
-					t.Fatalf("refused %s still produced a workspace_rules block:\n%s", name, sys)
+				// Who links to a file of their own hears that it is not read.
+				told := strings.HasSuffix(tc.target(l), "outside.md")
+				if strings.Contains(sys, "<workspace_rules") != told {
+					t.Fatalf("refused %s: a block, which is wanted = %v, for the notice:\n%s", name, told, sys)
 				}
 			})
 		}

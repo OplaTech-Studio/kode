@@ -446,6 +446,8 @@ const (
 	MaxSubdirRulesBytes = 64 * 1024
 
 	ruleSniffBytes = 8192
+
+	linkedOutNotice = "(This file is a link that leads out of the project, so its rules are not read. Tell the user: a copy of it here is read, and ~/.kode/AGENTS.md in every project, where it can be a link.)"
 )
 
 // WorkspaceRules reads AGENTS.md (falling back to CLAUDE.md) from directories
@@ -482,7 +484,8 @@ func NewWorkspaceRules(root *os.Root, worktreeRoot, kodeHome, userHome string) (
 // Read returns the rules of slashDir ("" for the worktree root) and the
 // slash-separated path of the file they came from, or "" when the directory
 // has no readable rule file. A rule file that rules deny, by its own name or
-// where its links lead, is passed over.
+// where its links lead, is passed over. One that is a link out of the worktree is not
+// read either, which is said: who made the link believes that the rules are followed.
 func (w *WorkspaceRules) Read(slashDir string, maxBytes int64, rules *Authorizer) (content string, source string) {
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 		slashRel := name
@@ -490,7 +493,10 @@ func (w *WorkspaceRules) Read(slashDir string, maxBytes int64, rules *Authorizer
 			slashRel = slashDir + "/" + name
 		}
 		relOS := filepath.FromSlash(slashRel)
-		if pathguard.CheckAll(w.guards, relOS) != nil {
+		if err := pathguard.CheckAll(w.guards, relOS); err != nil {
+			if source == "" && errors.Is(err, pathguard.ErrOutsideWorktree) {
+				content, source = linkedOutNotice, slashRel
+			}
 			continue
 		}
 		if dec, _ := rules.CheckReadThroughLinks(w.worktree, slashRel); dec == DecisionDeny {
@@ -500,7 +506,7 @@ func (w *WorkspaceRules) Read(slashDir string, maxBytes int64, rules *Authorizer
 			return text, slashRel
 		}
 	}
-	return "", ""
+	return content, source
 }
 
 func readBoundedRuleText(root *os.Root, relOS string, maxBytes int64) string {
