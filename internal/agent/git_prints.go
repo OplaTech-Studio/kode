@@ -134,15 +134,16 @@ var gitTellsNames = []string{
 var gitTellsMore = textutil.Lazily(`^--(b|bl|blo|blob|lo|los|lost|lost-f.*)(=.*)?$|%\(\*?raw`)
 
 // gitLooks returns the git commands of prog that may print the content of a file which they
-// do not name. in is where they run when no cd in prog says otherwise.
-func (e *evaluation) gitLooks(prog *syntax.File, in []string, depth int) (looks []GitLook) {
+// do not name. in is where they run when no cd in prog says otherwise. alone says that git runs
+// in prog, and beside it nothing that reads files which it does not name.
+func (e *evaluation) gitLooks(prog *syntax.File, in []string, depth int) (looks []GitLook, alone bool) {
 	r := gitReader{e: e, in: in, depth: depth}
 	if !runsInOrder(prog) {
 		r.read(prog) // for what it leaves behind, which the first command of it may meet
 		r.looks = nil
 	}
 	r.read(prog)
-	return r.looks
+	return r.looks, r.runs && !r.roams
 }
 
 // runsInOrder reports whether the commands of prog run once and as they are written.
@@ -171,6 +172,9 @@ type gitReader struct {
 	// a name to what is no commit.
 	left            GitStore
 	others, renamed bool
+	// runs is set when one of them is git, and roams when one of the others may read files that
+	// it does not name.
+	runs, roams bool
 }
 
 // gitHosts are programs that check out what others wrote.
@@ -235,12 +239,13 @@ var (
 func (r *gitReader) nested(script string, n syntax.Node) {
 	sub, err := parseShell(script)
 	if err != nil || r.depth >= maxShellDepth {
-		r.looks = append(r.looks, GitLook{Stored: GitAnywhere})
+		r.looks, r.roams = append(r.looks, GitLook{Stored: GitAnywhere}), true
 		return
 	}
 	inner := gitReader{e: r.e, in: r.dirsOf(n), depth: r.depth + 1, left: r.left, others: r.others, renamed: r.renamed}
 	inner.read(sub)
 	r.looks, r.left, r.renamed = append(r.looks, inner.looks...), inner.left, inner.renamed
+	r.runs, r.roams = r.runs || inner.runs, r.roams || inner.roams
 }
 
 // dirsOf are the directories that n may run in, nil when nobody knows.
@@ -275,10 +280,12 @@ func (r *gitReader) call(n *syntax.CallExpr) {
 		}
 	}
 	calls := gitCalls(argv)
+	r.runs = r.runs || len(calls) > 0
 	led := slices.ContainsFunc(n.Assigns, pointsElsewhere)
 	if len(calls) == 0 {
 		name := normCmd(argv[0])
-		r.others = r.others || !strings.Contains(leavesFiles, " "+name+" ")
+		changes := !strings.Contains(leavesFiles, " "+name+" ")
+		r.others, r.roams = r.others || changes, r.roams || changes || readsUnseen(name, argv[1:])
 		if strings.Contains(gitHosts, " "+name+" ") || strings.Contains(argv[0], "/") || shells[name] && !givesOption(argv[1:], "-c") {
 			r.left = max(r.left, GitHistory) // it may well be a script that checks something out
 		}

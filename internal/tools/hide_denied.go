@@ -60,7 +60,7 @@ func (s *sharedFSState) projectHookPolicy(ctx context.Context) *sandbox.Policy {
 
 // hideDenied returns what the sandbox has to hide from the command of plan. asks
 // is set when kode cannot tell that and a person has to decide.
-func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command string, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
+func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
 	if !plan.HideDenied || !t.state.contained(ac.Authorizer) {
 		return nil, false, nil
 	}
@@ -70,7 +70,7 @@ func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command str
 		return nil, false, ctx.Err()
 	case !plan.Unseen:
 		// The rules let it run as it is. Git would not work without its own files.
-		if namesGit.MatchString(command) {
+		if plan.GitAlone {
 			places = slices.DeleteFunc(slices.Clone(places), inGitDir)
 		}
 		return places, false, nil
@@ -92,7 +92,7 @@ func (t *shellTool) hiddenFromCheck(ctx context.Context, command string) ([]stri
 	auth := t.state.defaultAuth
 	plan := auth.EvaluateShell(command)
 	plan.HideDenied = true
-	hidden, asks, err := t.hideDenied(ctx, AgentContext{Authorizer: auth}, command, &plan)
+	hidden, asks, err := t.hideDenied(ctx, AgentContext{Authorizer: auth}, &plan)
 	if err == nil && !asks {
 		asks, err = t.askAboutGit(ctx, auth, &plan)
 	}
@@ -101,8 +101,6 @@ func (t *shellTool) hiddenFromCheck(ctx context.Context, command string) ([]stri
 	}
 	return hidden, err
 }
-
-var namesGit = regexp.MustCompile(`\bgit\b`)
 
 func inGitDir(p string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), ".git")

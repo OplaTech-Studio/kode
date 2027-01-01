@@ -73,7 +73,7 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 			plan.Decision = agent.DecisionAllow
 		}
 	}
-	hidden, unlisted, err := t.hideDenied(ctx, call.ac, args.Command, plan)
+	hidden, unlisted, err := t.hideDenied(ctx, call.ac, plan)
 	if err != nil {
 		return q, nil, err
 	}
@@ -109,6 +109,8 @@ func (t *shellTool) settle(ctx context.Context, call *shellCall, plan *agent.She
 	}
 	return q, hidden, nil
 }
+
+var namesGit = regexp.MustCompile(`\bgit\b`)
 
 // outsideReason is why a command asks that is to run outside the sandbox: what that means,
 // and what the policy says of the command itself.

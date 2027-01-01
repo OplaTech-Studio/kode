@@ -139,7 +139,7 @@ func (a *Authorizer) WithNetwork(plan ShellPlan) ShellPlan {
 	}
 	plan = ShellPlan{
 		Decision: DecisionAsk, Reason: reason, NeedsNetwork: true,
-		HideDenied: plan.HideDenied, Unseen: plan.Unseen, GitLooks: plan.GitLooks,
+		HideDenied: plan.HideDenied, Unseen: plan.Unseen, GitLooks: plan.GitLooks, GitAlone: plan.GitAlone,
 	}
 	a.keepInBounds(&plan)
 	return plan

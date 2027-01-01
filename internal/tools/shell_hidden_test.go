@@ -87,6 +87,11 @@ func TestDeniedFilesAreHiddenFromCommands(t *testing.T) {
 		"git log -1":    keys,
 		"python3 x.py":  slices.Concat([]string{".git/hooks.pem"}, keys),
 		"T=git; $T log": slices.Concat([]string{".git/hooks.pem"}, keys),
+		// The name of git in a command is not git at work, and beside it nothing else reads what is closed.
+		"grep -rn x .git":               slices.Concat([]string{".git/hooks.pem"}, keys),
+		"grep -rn x . && echo git":      slices.Concat([]string{".git/hooks.pem"}, keys),
+		"grep -rn x . && git status":    slices.Concat([]string{".git/hooks.pem"}, keys),
+		"git log -1 | head -3; echo ok": keys,
 	} {
 		if _, hid, asked := h.run(command); !slices.Equal(hid, want) || asked != "" {
 			t.Errorf("%s: hidden %q, asked %q", command, hid, asked)

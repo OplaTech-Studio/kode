@@ -54,7 +54,7 @@ func (a *Authorizer) EvaluateTyped(t Typed) (decided ShellPlan) {
 			return ShellPlan{Decision: DecisionDeny, Reason: denied}
 		}
 		if e.guardsReads() {
-			looks = e.gitLooks(now, []string{a.worktreeRoot}, 0)
+			looks, _ = e.gitLooks(now, []string{a.worktreeRoot}, 0)
 		}
 		if plan := e.unasked(now, near, a.userHome); plan.Decision != DecisionAllow {
 			plan.NeedsNetwork = false // the program has it or not since its start

@@ -130,8 +130,9 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
 	var looks []GitLook
+	gitAlone := false
 	if e.guardsReads() {
-		looks = e.gitLooks(prog, []string{a.worktreeRoot}, 0)
+		looks, gitAlone = e.gitLooks(prog, []string{a.worktreeRoot}, 0)
 	}
 	if e.mode == ModeBypass {
 		plan := e.unasked(prog, nearDeny, a.userHome)
@@ -152,7 +153,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
 	plan.HideDenied = alone && e.held && e.guardsReads()
 	plan.Unseen = plan.HideDenied && e.unseen
-	plan.GitLooks = looks
+	plan.GitLooks, plan.GitAlone = looks, gitAlone
 	return plan
 }
 
