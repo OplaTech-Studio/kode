@@ -518,6 +518,23 @@ func TestTheViewRingsOncePerChange(t *testing.T) {
 	}
 }
 
+// The line under the box has room for one line: what a shell would get below it is not half shown.
+func TestTheListSaysOneLineOfASession(t *testing.T) {
+	t.Parallel()
+	b := openBoard(t, 90, 24, func(o *AgentViewOptions) {
+		o.Open = func(context.Context, string) (string, error) {
+			return "your phone still opens it\nkode attach q1 does, too", nil
+		}
+	}, boardRows()...)
+	b.typeKeys(t, "\r")
+	rows := b.waitScreen(t, "what it says", shows("your phone still opens it"))
+	if shows("kode attach")(rows) {
+		t.Errorf("more than a line:\n%s", strings.Join(rows, "\n"))
+	}
+	b.typeKeys(t, "\x1b")
+	b.leave(t)
+}
+
 // Who leaves kode in a session that was opened from the list is not led back to it.
 func TestTheListEndsWithTheSessionThatTheUserQuits(t *testing.T) {
 	t.Parallel()

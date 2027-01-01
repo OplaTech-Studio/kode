@@ -295,7 +295,7 @@ func (v *agentView) say(notice string, err error) {
 	if err != nil {
 		notice = err.Error()
 	}
-	if notice != "" {
+	if notice, _, _ = strings.Cut(notice, "\n"); notice != "" { // there is one row for it
 		v.notice = notice
 	}
 }
