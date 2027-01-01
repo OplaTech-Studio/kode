@@ -235,21 +235,26 @@ func (w *webTerminal) about(ctx context.Context, way webWay, server *web.Server,
 		}
 		secure, err := server.Reach(ctx, way.url)
 		if err == nil {
-			return append(lines, w.reached(secure, err))
+			return append(lines, w.reached(way.url, secure, err))
 		}
 		go func() {
 			defer crash.Recover()
-			w.untilReached(ctx, func() (bool, error) { return server.Reach(ctx, way.url) }, err)
+			w.untilReached(ctx, way.url, server.Reach, err)
 		}()
-		return append(lines, w.reached(secure, err))
+		return append(lines, w.reached(way.url, secure, err))
 	}
 	return nil
 }
 
 // reached says which of the two that an address needs is there.
-func (w *webTerminal) reached(secure bool, err error) string {
+func (w *webTerminal) reached(address string, secure bool, err error) string {
 	yes, no := w.styles.Accent("✓")+" ", w.styles.Warn("✗")+" "
+	plain := web.IsPlain(address)
 	switch {
+	case plain && err != nil:
+		return no + "it does not reach this kode: " + termSafe(err.Error())
+	case plain:
+		return yes + "it reaches this kode   " + no + noHTTPS
 	case !secure:
 		return no + "it does not answer over HTTPS: " + termSafe(err.Error())
 	case err != nil:
@@ -262,19 +267,19 @@ func (w *webTerminal) reached(secure bool, err error) string {
 const reachEvery = 5 * time.Second
 
 // untilReached tries until the address leads here, and says when it does or fails otherwise.
-func (w *webTerminal) untilReached(ctx context.Context, try func() (bool, error), before error) {
+func (w *webTerminal) untilReached(ctx context.Context, address string, try func(context.Context, string) (bool, error), before error) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(reachEvery):
 		}
-		secure, err := try()
+		secure, err := try(ctx, address)
 		if ctx.Err() != nil {
 			return
 		}
 		if err == nil || err.Error() != before.Error() {
-			w.print("  " + w.reached(secure, err))
+			w.print("  " + w.reached(address, secure, err))
 		}
 		if before = err; err == nil {
 			return

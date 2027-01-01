@@ -79,6 +79,12 @@ func parseOrigin(address string) (origin, error) {
 	return origin{u.Scheme, host}, nil
 }
 
+// IsPlain reports whether people open address without HTTPS.
+func IsPlain(address string) bool {
+	o, err := parseOrigin(address)
+	return err == nil && !o.secure()
+}
+
 // CheckURL refuses a web.url that nobody could open, or that would send the sign-in in the clear.
 func CheckURL(address string) error {
 	_, err := parseOrigin(address)

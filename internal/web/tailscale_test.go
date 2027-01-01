@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -85,6 +86,23 @@ func TestTailscaleServesWhileKodeIsOpen(t *testing.T) {
 	stop()
 	if _, err := os.Stat(up); !errors.Is(err, os.ErrNotExist) || len(lost) != 0 {
 		t.Errorf("after the end: %v, %q", err, lost)
+	}
+}
+
+// What a program writes comes in pieces.
+func TestTailscaleSpeaksInPieces(t *testing.T) {
+	t.Parallel()
+	ts, _ := standIn(t, connected, `{}`, `printf 'To enable '; sleep 0.3; echo 'HTTPS, visit: x'; printf 'Available within your tail'; sleep 0.3; echo 'net:'; while :; do sleep 0.05; done`)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var said []string
+	stop, err := ts.Serve(ctx, "https://macbook.tail1234.ts.net", "127.0.0.1:7717", func(line string) { said = append(said, line) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if len(said) != 1 || said[0] != "To enable HTTPS, visit: x" {
+		t.Errorf("it said %q", said)
 	}
 }
 

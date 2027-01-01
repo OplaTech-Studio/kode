@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,15 +138,19 @@ func (t *Tailscale) Serve(ctx context.Context, address, listen string, say, lost
 		return nil, err
 	}
 	var at int64
-	var last string
+	var said, last string // what it said that is not passed on yet, and the last that was
+	pass := func(text string) {
+		if text = strings.TrimSpace(text); text != "" {
+			say(text)
+			last = text
+		}
+	}
 	for {
 		out, next, _ := run.ReadSince(at)
 		at = next
-		text := strings.TrimSpace(string(out))
-		if before, _, ok := strings.Cut(text, serveReady); ok {
-			if before = strings.TrimSpace(before); before != "" {
-				say(before)
-			}
+		said += string(out) // it may pause in the middle of a line
+		if before, _, ok := strings.Cut(said, serveReady); ok {
+			pass(before)
 			go func() {
 				defer crash.Recover()
 				<-run.Done()
@@ -156,19 +161,16 @@ func (t *Tailscale) Serve(ctx context.Context, address, listen string, say, lost
 			}()
 			return func() { run.Kill() }, nil
 		}
-		if text != "" {
-			say(text)
-			last = text
-		}
+		whole := strings.LastIndexByte(said, '\n') + 1
+		pass(said[:whole])
+		said = said[whole:]
 		select {
 		case <-ctx.Done():
 			run.Kill()
 			return nil, ctx.Err()
 		case <-run.Done():
-			if out, _, _ := run.ReadSince(at); len(out) > 0 {
-				last = strings.TrimSpace(string(out))
-			}
-			return nil, errors.New("tailscale serve ended: " + last)
+			out, _, _ := run.ReadSince(at)
+			return nil, errors.New("tailscale serve ended: " + cmp.Or(strings.TrimSpace(said+string(out)), last))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

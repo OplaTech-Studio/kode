@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -157,5 +158,27 @@ func TestAProjectSaysNothingAboutTheWeb(t *testing.T) {
 	}
 	if a, err := newApp(cliOptions{CWD: repo, HomeDir: home}); err == nil || !strings.Contains(err.Error(), "web") {
 		t.Errorf("a project sets %+v, %v", a.Config.Web, err)
+	}
+}
+
+func TestWhatIsSaidOfTheWayHere(t *testing.T) {
+	t.Parallel()
+	w := &webTerminal{styles: ui.NewStyles(true)}
+	wrong := errors.New("something else answers there")
+	for _, tc := range []struct {
+		address string
+		secure  bool
+		err     error
+		want    string
+	}{
+		{"https://kode.example.com", true, nil, "✓ it answers over HTTPS   ✓ it reaches this kode"},
+		{"https://kode.example.com", true, wrong, "✓ it answers over HTTPS   ✗ it does not reach this kode: something else answers there"},
+		{"https://kode.example.com", false, wrong, "✗ it does not answer over HTTPS: something else answers there"},
+		{"http://10.0.0.7:8080", false, nil, "✓ it reaches this kode   ✗ " + noHTTPS},
+		{"http://10.0.0.7:8080", false, wrong, "✗ it does not reach this kode: something else answers there"},
+	} {
+		if got := w.reached(tc.address, tc.secure, tc.err); got != tc.want {
+			t.Errorf("%s, %v: %q, want %q", tc.address, tc.err, got, tc.want)
+		}
 	}
 }

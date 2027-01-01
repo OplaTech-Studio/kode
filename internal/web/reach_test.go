@@ -48,10 +48,30 @@ func TestWhatIsBetweenTheAddressAndKode(t *testing.T) {
 			}
 			defer front.Close()
 			r.opts.Client = httpclient.New(httpclient.WithTransport(front.Client().Transport))
-			secure, err := r.Reach(t.Context(), "https://"+front.Listener.Addr().String())
+			secure, err := r.Reach(t.Context(), "https://"+front.Listener.Addr().String()+"/")
 			if secure != tc.secure || (err == nil) != (tc.says == "") || err != nil && !strings.Contains(err.Error(), tc.says) {
 				t.Errorf("secure %v, %v; want %v, %q", secure, err, tc.secure, tc.says)
 			}
 		})
+	}
+}
+
+// An address in a private network may do without HTTPS, and then nobody says that it has it.
+func TestAnAddressWithoutHTTPS(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		req.Host = local
+		r.ServeHTTP(w, req)
+	}))
+	defer front.Close()
+	r.opts.Client = httpclient.New()
+	if secure, err := r.Reach(t.Context(), front.URL+"/"); secure || err != nil {
+		t.Errorf("secure %v, %v", secure, err)
+	}
+	for address, plain := range map[string]bool{"http://10.0.0.7:7717": true, "HTTP://localhost": true, "https://kode.example.com": false, "http://kode.example.com": false, "": false} {
+		if IsPlain(address) != plain {
+			t.Errorf("%q is plain: %v", address, !plain)
+		}
 	}
 }

@@ -17,9 +17,13 @@ const reachTime = 8 * time.Second
 // Reach asks address, the one that people open, for the page. secure reports that something
 // answers there over HTTPS, and err why that is not this kode.
 func (s *Server) Reach(ctx context.Context, address string) (secure bool, err error) {
+	o, err := parseOrigin(address)
+	if err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, reachTime)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+"/api/door", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.String()+"/api/door", nil)
 	if err != nil {
 		return false, err
 	}
@@ -31,19 +35,20 @@ func (s *Server) Reach(ctx context.Context, address string) (secure bool, err er
 		return false, err
 	}
 	defer func() { _ = res.Body.Close() }()
+	secure = o.secure()
 	var said doorSays
 	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<10))
 	switch {
 	case err != nil:
-		return true, err
+		return secure, err
 	case res.StatusCode != http.StatusOK:
-		return true, notHere(res.StatusCode)
+		return secure, notHere(res.StatusCode)
 	case json.Unmarshal(body, &said) != nil || said.Here == "":
-		return true, errors.New("something else answers there")
+		return secure, errors.New("something else answers there")
 	case said.Here != s.self:
-		return true, errors.New("another kode answers there")
+		return secure, errors.New("another kode answers there")
 	}
-	return true, nil
+	return secure, nil
 }
 
 func notHere(status int) error {
