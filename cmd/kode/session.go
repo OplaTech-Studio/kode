@@ -428,6 +428,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
 	}
 	r.session.Restore(prefix, res.Session.History)
+	r.app.Skills.Resumed(res.Session.History)
 	if elsewhere != "" {
 		res.Notice = elsewhere
 		r.session.AddUserContext(ui.ContextBlock("moved_here", "This conversation "+elsewhere+". Read a file again before you rely on what was said about it."))

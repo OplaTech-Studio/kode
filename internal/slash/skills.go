@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,6 +34,7 @@ const (
 	maxSkillFileBytes     = 256 * 1024 // 256 KiB cap per SKILL.md
 	maxSkillDirsScanned   = 32
 	maxSkillEntriesPerDir = 256
+	maxSkillsByName       = 2048 // in skillsByNameDir, which no start and no request waits for
 	maxSkillDescRunes     = 240
 	maxSkillArgHintRunes  = 64
 	skillBinarySniffBytes = 8192
@@ -58,7 +60,6 @@ const (
 var skillArgumentsPattern = regexp.MustCompile(`\$ARGUMENTS\b`)
 
 var (
-	errTooManyEntries  = fmt.Errorf("more than %d entries", maxSkillEntriesPerDir)
 	errManualOnlySkill = errors.New("manual-only skill")
 )
 
@@ -83,6 +84,7 @@ type skillEntry struct {
 	userRootDir string
 	relOSPath   string
 	dir         string // canonical, with the files of the skill; "" when they stay closed
+	byName      bool   // from skillsByNameDir
 }
 
 // displayPath is the SKILL.md location shown in notices: absolute for user
@@ -131,12 +133,18 @@ type Catalog struct {
 	auto    []agent.SkillSummary
 	dirs    []string // replaced as a whole, never written in place
 	notices []string
+
+	lateMu sync.Mutex      // held while skills are read
+	late   bool            // those of skillsByNameDir are not read yet
+	called map[string]bool // of them, whose folders are open to the model
 }
 
 // skillScan collects one Reload's results.
 type skillScan struct {
 	byName  map[string]skillEntry
 	private []os.FileInfo // see privateDirs
+	closed  []os.FileInfo // the private places themselves
+	agents  []os.FileInfo // those of them in which agents keep skills too
 	notices []string
 }
 
@@ -178,6 +186,8 @@ func (c *Catalog) Reload() error {
 	if c == nil {
 		return nil
 	}
+	c.lateMu.Lock()
+	defer c.lateMu.Unlock()
 	guards, allowedKodeSkills, err := buildSkillGuards(c.opts.Workspace)
 	if err != nil {
 		return err
@@ -187,7 +197,8 @@ func (c *Catalog) Reload() error {
 	c.allowedKodeSkills = allowedKodeSkills
 	c.mu.Unlock()
 
-	scan := &skillScan{byName: make(map[string]skillEntry), private: privateDirs(c.opts.Workspace)}
+	scan := &skillScan{byName: make(map[string]skillEntry)}
+	scan.privateDirs(c.opts.Workspace)
 
 	// User directories (kode home and absolute global skills.dirs) are user tier
 	// wherever they are, even inside the worktree (kode started in ~ or in a
@@ -195,8 +206,8 @@ func (c *Catalog) Reload() error {
 	var userDirs []string
 	var projectRelDirs []string
 
-	if c.opts.Workspace.HomeDir != "" {
-		userDirs = append(userDirs, filepath.Join(c.opts.Workspace.HomeDir, "skills"))
+	if home := c.opts.Workspace.HomeDir; home != "" {
+		userDirs = append(userDirs, filepath.Join(home, skillsDir))
 	}
 	for _, raw := range c.opts.Config.Skills.Dirs {
 		expanded := expandTilde(strings.TrimSpace(raw), c.opts.Workspace.UserHomeDir)
@@ -232,7 +243,7 @@ func (c *Catalog) Reload() error {
 			continue
 		}
 		scanned++
-		c.scanUserSkillDir(dir, scan)
+		c.scanUserSkillDir(dir, false, maxSkillEntriesPerDir, scan)
 	}
 	for _, relDir := range projectRelDirs {
 		if scanned >= maxSkillDirsScanned {
@@ -247,26 +258,50 @@ func (c *Catalog) Reload() error {
 		return err
 	}
 
-	sorted := make([]skillEntry, 0, len(scan.byName))
-	for _, entry := range scan.byName {
-		sorted = append(sorted, entry)
-	}
-	slices.SortFunc(sorted, func(a, b skillEntry) int {
-		return cmp.Compare(a.name, b.name)
-	})
+	sorted := slices.SortedFunc(maps.Values(scan.byName), func(a, b skillEntry) int { return cmp.Compare(a.name, b.name) })
 	auto := selectAutoSummaries(sorted, scan)
 
 	c.mu.Lock()
 	c.byName = scan.byName
 	c.sorted = sorted
 	c.auto = auto
-	c.dirs = skillDirsOf(sorted)
+	c.dirs = skillDirsOf(sorted, c.called)
 	c.notices = scan.notices
+	c.late = true
 	c.mu.Unlock()
 	return nil
 }
 
+// readLate adds the skills that are called by their name only, when somebody asks for the
+// first time: there may be a hundred and more, and no request and no start waits for them.
+func (c *Catalog) readLate() {
+	c.lateMu.Lock()
+	defer c.lateMu.Unlock()
+	c.mu.RLock()
+	late, scan := c.late, &skillScan{byName: maps.Clone(c.byName), notices: slices.Clone(c.notices)}
+	c.mu.RUnlock()
+	home := c.opts.Workspace.HomeDir
+	if !late {
+		return
+	}
+	if dir := filepath.Join(home, skillsByNameDir); home != "" {
+		if _, err := os.Lstat(dir); err == nil {
+			scan.privateDirs(c.opts.Workspace)
+			c.scanUserSkillDir(dir, true, maxSkillsByName, scan)
+		}
+	}
+	sorted := slices.SortedFunc(maps.Values(scan.byName), func(a, b skillEntry) int { return cmp.Compare(a.name, b.name) })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.byName, c.sorted, c.dirs, c.notices, c.late = scan.byName, sorted, skillDirsOf(sorted, c.called), scan.notices, false
+}
+
 const (
+	// skillsDir and skillsByNameDir, in the home of kode, have the skills of the user. Those
+	// in the second are called by their /name only, and the model is not told of them.
+	skillsDir       = "skills"
+	skillsByNameDir = "skills-by-name"
+
 	defaultProjectSkillsDir = ".kode/skills"
 	// sharedSkillsDir is where agents of several makers look for the skills of the
 	// user, in the home directory.
@@ -344,6 +379,7 @@ func (c *Catalog) SlashSpecs() []CommandSpec {
 	if c == nil {
 		return nil
 	}
+	c.readLate()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -365,11 +401,15 @@ func (c *Catalog) InvokeSlash(ctx context.Context, name, args string) (string, b
 		return "", false, nil
 	}
 	key := strings.ToLower(strings.TrimSpace(name))
+	c.readLate()
 	c.mu.RLock()
 	entry, ok := c.byName[key]
 	c.mu.RUnlock()
 	if !ok {
 		return "", false, nil
+	}
+	if entry.byName {
+		c.open(entry.name)
 	}
 	rendered, err := c.loadAndRender(entry, args, false)
 	if err != nil || entry.tier != tierBuiltin || entry.name != reviewSkill {
@@ -380,6 +420,40 @@ func (c *Catalog) InvokeSlash(ctx context.Context, name, args string) (string, b
 		return "", true, err
 	}
 	return rendered + attached, true, nil
+}
+
+// open lets the model read the folders of the named skills of skillsByNameDir. Those that
+// nobody has called stay closed: each open folder is looked at again with every command.
+func (c *Catalog) open(names ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	called := maps.Clone(c.called)
+	if called == nil {
+		called = make(map[string]bool, len(names))
+	}
+	for _, name := range names {
+		called[name] = true
+	}
+	c.called, c.dirs = called, skillDirsOf(c.sorted, called)
+}
+
+// loadedSkill is how a skill that was called begins in a conversation.
+var loadedSkill = regexp.MustCompile(`<skill name="([a-z0-9_-]+)">`)
+
+// Resumed opens the folders of the skills that were called in a conversation that goes on.
+func (c *Catalog) Resumed(history []llm.Message) {
+	if c == nil {
+		return
+	}
+	var names []string
+	for _, m := range history {
+		if m.Role == llm.RoleUser {
+			for _, found := range loadedSkill.FindAllStringSubmatch(m.Content, -1) {
+				names = append(names, found[1])
+			}
+		}
+	}
+	c.open(names...)
 }
 
 // isBuiltin reports whether /name is a skill that comes with kode.
@@ -503,7 +577,7 @@ func (t *skillTool) Execute(_ context.Context, raw json.RawMessage) (tools.CallO
 // loadAndRender reads the whole SKILL.md again, so an edit since the last scan
 // applies. byModel refuses a skill whose current frontmatter is manual-only.
 func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (string, error) {
-	rawText, _, err := c.readSkillFile(entry)
+	rawText, err := c.readSkillFile(entry)
 	if err != nil {
 		return "", err
 	}
@@ -518,31 +592,33 @@ func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (st
 	return fmt.Sprintf("<skill name=%q>\n%s\n</skill>", entry.name, safeBody), nil
 }
 
-func (c *Catalog) readSkillFile(entry skillEntry) (string, bool, error) {
+func (c *Catalog) readSkillFile(entry skillEntry) (string, error) {
 	if entry.tier == tierBuiltin {
 		raw, err := builtinSkillFiles.ReadFile(entry.relOSPath)
-		return string(raw), false, err
+		return string(raw), err
 	}
 	if entry.tier == tierUser {
 		absTarget := filepath.Join(entry.userRootDir, entry.relOSPath)
 		if !c.isAllowedUserSkillFile(absTarget) {
-			return "", false, errors.New("skill path resolves outside allowed skill directory")
+			return "", errors.New("skill path resolves outside allowed skill directory")
 		}
 		dirRoot, err := os.OpenRoot(entry.userRootDir)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		defer func() { _ = dirRoot.Close() }()
-		return readBoundedSkillText(dirRoot, entry.relOSPath, maxSkillFileBytes)
+		text, _, err := readBoundedSkillText(dirRoot, entry.relOSPath, maxSkillFileBytes)
+		return text, err
 	}
 
 	if c.opts.WorkspaceRoot == nil {
-		return "", false, errors.New("workspace root is not available")
+		return "", errors.New("workspace root is not available")
 	}
 	if c.isWorkspacePathBlocked(entry.relOSPath) {
-		return "", false, errors.New("project skill path is outside workspace confinement")
+		return "", errors.New("project skill path is outside workspace confinement")
 	}
-	return readBoundedSkillText(c.opts.WorkspaceRoot, entry.relOSPath, maxSkillFileBytes)
+	text, _, err := readBoundedSkillText(c.opts.WorkspaceRoot, entry.relOSPath, maxSkillFileBytes)
+	return text, err
 }
 
 // skillDir is one directory being scanned: root opens files, rel is the
@@ -553,9 +629,11 @@ type skillDir struct {
 	rel         string
 	userRootDir string // canonical directory of root; user tier only
 	display     string // directory as shown in notices
+	byName      bool   // the model is not told of its skills
+	most        int    // how many entries it may have
 }
 
-func (c *Catalog) scanUserSkillDir(rawDir string, scan *skillScan) {
+func (c *Catalog) scanUserSkillDir(rawDir string, byName bool, most int, scan *skillScan) {
 	cleanDir := filepath.Clean(rawDir)
 	canonDir, err := filepath.EvalSymlinks(cleanDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -588,6 +666,8 @@ func (c *Catalog) scanUserSkillDir(rawDir string, scan *skillScan) {
 		rel:         ".",
 		userRootDir: canonDir,
 		display:     canonDir,
+		byName:      byName,
+		most:        most,
 	}, filepath.Base(canonDir), scan)
 }
 
@@ -617,6 +697,7 @@ func (c *Catalog) scanWorkspaceSkillDir(rawRelDir string, scan *skillScan) {
 		root:    c.opts.WorkspaceRoot,
 		rel:     relDirOS,
 		display: relDirOS,
+		most:    maxSkillEntriesPerDir,
 	}, path.Base(cleanSlash), scan)
 }
 
@@ -624,7 +705,7 @@ func (c *Catalog) scanWorkspaceSkillDir(rawRelDir string, scan *skillScan) {
 // is read and sorted before anything is registered, so the result does not
 // depend on the filesystem's entry order.
 func (c *Catalog) scanSkillDir(d skillDir, fallbackName string, scan *skillScan) {
-	names, err := listSkillDir(d.root, d.rel)
+	names, err := listSkillDir(d.root, d.rel, d.most)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return
@@ -654,26 +735,26 @@ func (c *Catalog) scanLinkedSkill(d skillDir, name string, scan *skillScan) (lin
 		return false
 	}
 	defer func() { _ = root.Close() }()
-	c.tryRegisterSkill(skillDir{tier: tierUser, root: root, userRootDir: target}, skillFileName, name, scan)
+	c.tryRegisterSkill(skillDir{tier: tierUser, root: root, userRootDir: target, byName: d.byName}, skillFileName, name, scan)
 	return true
 }
 
 // listSkillDir returns the sorted, non-hidden entry names of a skill directory.
-// A directory with more than maxSkillEntriesPerDir entries is rejected whole:
+// A directory with more than most entries is rejected whole:
 // which subset a partial read returns depends on the filesystem, so it would
 // differ between machines.
-func listSkillDir(root *os.Root, rel string) ([]string, error) {
+func listSkillDir(root *os.Root, rel string, most int) ([]string, error) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	entries, err := f.ReadDir(maxSkillEntriesPerDir + 1)
+	entries, err := f.ReadDir(most + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	if len(entries) > maxSkillEntriesPerDir {
-		return nil, errTooManyEntries
+	if len(entries) > most {
+		return nil, fmt.Errorf("more than %d entries", most)
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -712,10 +793,20 @@ func (c *Catalog) tryRegisterSkill(d skillDir, relOS, defaultName string, scan *
 		scan.notef("skill %s skipped: %v", display, err)
 		return
 	}
-	if entry.dir, err = scan.openDir(filepath.Join(d.root.Name(), relOS)); err != nil {
+	entry.byName, entry.disableModelInvocation = d.byName, entry.disableModelInvocation || d.byName
+	if entry.dir, err = scan.openDir(filepath.Join(d.root.Name(), relOS), c.tree(d)); err != nil {
 		scan.notef("the other files of skill %s cannot be read: %v", display, err)
 	}
 	scan.add(entry)
+}
+
+// tree is the worktree for a skill of the project, and nil for one of the user.
+func (c *Catalog) tree(d skillDir) os.FileInfo {
+	if d.tier != tierProject {
+		return nil
+	}
+	info, _ := d.root.Stat(".") // without it the skill counts as lying elsewhere
+	return info
 }
 
 // fillSkillEntry parses the scanned head of a SKILL.md into entry. truncated
@@ -836,7 +927,9 @@ func buildSkillGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, []string, e
 	}
 	var allowed []string
 	if ws.HomeDir != "" {
-		allowed = append(allowed, sandbox.CanonicalOrClean(filepath.Join(ws.HomeDir, "skills")))
+		for _, dir := range []string{skillsDir, skillsByNameDir} {
+			allowed = append(allowed, sandbox.CanonicalOrClean(filepath.Join(ws.HomeDir, dir)))
+		}
 	}
 	if ws.UserHomeDir != "" {
 		allowed = append(allowed, sandbox.CanonicalOrClean(filepath.Join(ws.UserHomeDir, ".kode", "skills")))
