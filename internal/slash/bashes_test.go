@@ -113,6 +113,14 @@ func TestBashesCommandTextViewInspectKillAndTermSafe(t *testing.T) {
 		t.Fatalf("/bashes leaked raw escape or bidi control:\n%q", res.Output)
 	}
 
+	// A long command is cut, and never through the escape of a control character.
+	long := slash.NewRouter(slash.Options{Background: &fakeBgController{items: []slash.BackgroundProcessInfo{
+		{ID: "bg_3", Command: strings.Repeat("x", 97) + "\x1b[31m", Running: true, StartedAt: now},
+	}}})
+	if res, err := long.Dispatch(ctx, "/bashes"); err != nil || !strings.Contains(res.Output, strings.Repeat("x", 97)+"…") {
+		t.Errorf("/bashes with a long command: %q, %v", res.Output, err)
+	}
+
 	// 2. /bashes bg_1 inspects one process in detail.
 	inspectRes, err := sr.Dispatch(ctx, "/bashes bg_1")
 	if err != nil || !strings.Contains(inspectRes.Output, "READY") || !strings.Contains(inspectRes.Output, "/bashes kill bg_1") {

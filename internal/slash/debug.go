@@ -76,7 +76,7 @@ func (d *debugReport) writeStatus() {
 		stateLabel = "idle"
 	}
 	if d.st.Active && stateLabel == "paused" && strings.TrimSpace(d.st.StopReason) != "" {
-		stateLabel += " (" + oneLineSafe(d.st.StopReason, 80) + ")"
+		stateLabel += " (" + ui.ClipOneLine(d.st.StopReason, 80) + ")"
 	}
 	d.row("status", ui.TermSafe(stateLabel))
 }
@@ -97,7 +97,7 @@ func (d *debugReport) writeTarget() {
 	if len(d.st.Args) > 0 {
 		targetText += " " + strings.Join(d.st.Args, " ")
 	}
-	d.row("target", oneLineSafe(targetText, 120))
+	d.row("target", ui.ClipOneLine(targetText, 120))
 }
 
 // writePaused is where a paused session stands and what its locals hold.
@@ -112,8 +112,8 @@ func (d *debugReport) writePaused() {
 // writeLocation is the stop location of a paused session, with the function
 // that holds it when it is known.
 func (d *debugReport) writeLocation() {
-	loc := oneLineSafe(d.st.StopLocation, 120)
-	fn := oneLineSafe(d.st.StopFunction, 120)
+	loc := ui.ClipOneLine(d.st.StopLocation, 120)
+	fn := ui.ClipOneLine(d.st.StopFunction, 120)
 	switch {
 	case loc != "" && fn != "":
 		d.row("location", loc+" · "+fn)
@@ -133,9 +133,9 @@ func (d *debugReport) writeLocals() {
 	}
 	d.b.WriteString("\n  locals:")
 	for _, v := range d.st.Locals {
-		name := oneLineSafe(v.Name, 64)
-		val := oneLineSafe(v.Value, 140)
-		if typ := oneLineSafe(v.Type, 64); typ != "" {
+		name := ui.ClipOneLine(v.Name, 64)
+		val := ui.ClipOneLine(v.Value, 140)
+		if typ := ui.ClipOneLine(v.Type, 64); typ != "" {
 			_, _ = fmt.Fprintf(&d.b, "\n    %s (%s) = %s", name, typ, val)
 		} else {
 			_, _ = fmt.Fprintf(&d.b, "\n    %s = %s", name, val)
@@ -155,7 +155,7 @@ func (d *debugReport) writeBreakpoints() {
 		if bp.Verified {
 			badge = "verified"
 		}
-		_, _ = fmt.Fprintf(&d.b, "\n    [%s] %s", badge, oneLineSafe(bp.String(), 240))
+		_, _ = fmt.Fprintf(&d.b, "\n    [%s] %s", badge, ui.ClipOneLine(bp.String(), 240))
 	}
 }
 

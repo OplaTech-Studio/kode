@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -54,8 +55,9 @@ func TermSafe(s string) string {
 
 // ClipOneLine folds each run of spaces, tabs, CR and LF in s into one space,
 // applies TermSafe, trims the ends and, when maxRunes > 0, cuts the result to
-// maxRunes runes ending in "…". Unlike SingleLineTermSafe it drops line breaks
-// instead of escaping them, for summaries rather than exact values.
+// maxRunes runes ending in "…", with each escape whole or left out. Unlike
+// SingleLineTermSafe it drops line breaks instead of escaping them, for
+// summaries rather than exact values.
 func ClipOneLine(s string, maxRunes int) string {
 	var collapsed strings.Builder
 	collapsed.Grow(len(s))
@@ -71,13 +73,18 @@ func ClipOneLine(s string, maxRunes int) string {
 		prevSpace = false
 		collapsed.WriteRune(r)
 	}
-	safe := strings.TrimSpace(TermSafe(collapsed.String()))
-	if maxRunes > 0 {
-		if runes := []rune(safe); len(runes) > maxRunes {
-			return string(runes[:maxRunes-1]) + "…"
+	text := strings.TrimFunc(collapsed.String(), func(r rune) bool { return unicode.IsSpace(r) && !unsafeRune(r) })
+	safe := TermSafe(text)
+	if maxRunes <= 0 || utf8.RuneCountInString(safe) <= maxRunes {
+		return safe
+	}
+	// The cut goes through text and not through safe, where it could tear an escape.
+	runes := []rune(text)
+	for n := min(len(runes), maxRunes-1); ; n-- {
+		if safe = TermSafe(string(runes[:n])); utf8.RuneCountInString(safe) < maxRunes {
+			return safe + "…"
 		}
 	}
-	return safe
 }
 
 // unsafeRune reports runes that must not reach the terminal raw: C0 and C1

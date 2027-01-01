@@ -62,6 +62,9 @@ func TestClipOneLine(t *testing.T) {
 		{"fits exactly", "tiếng", 5, "tiếng"},
 		{"cuts with ellipsis inside the budget", "tiếng việt", 5, "tiến…"},
 		{"no limit when max is zero", "abcdef", 0, "abcdef"},
+		{"leaves out an escape that does not fit", "a\x1bb", 5, "a…"},
+		{"keeps an escape that fits", "\x1b[31mred\u202e", 6, `\x1b[…`},
+		{"shows a control character at the start", "\v\x1b[31mred", 6, `\x0b…`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

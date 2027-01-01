@@ -108,7 +108,7 @@ func (r *Router) killBashByID(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := oneLineSafe(after.Command, 80)
+	cmd := ui.ClipOneLine(after.Command, 80)
 	if !before.Running {
 		return fmt.Sprintf("%s had already finished (%s · %s)", ui.TermSafe(after.ID), bashStatusBadge(after), cmd), nil
 	}
@@ -127,7 +127,7 @@ func (r *Router) pickBashes(ctx context.Context, list []BackgroundProcessInfo) (
 		note := lastNonEmptyTailLine(p.Tail, 60)
 		item := ui.PickItem{
 			Detail: detail,
-			Label:  oneLineSafe(p.Command, 44), // what it printed stands beside it, enter shows all
+			Label:  ui.ClipOneLine(p.Command, 44), // what it printed stands beside it, enter shows all
 			Note:   note,
 		}
 		if p.Running {
@@ -172,14 +172,14 @@ func formatBashesList(list []BackgroundProcessInfo, now time.Time) string {
 			bashStatusBadge(p),
 			ui.TermSafe(p.ID),
 			formatBashDuration(p, now),
-			oneLineSafe(p.Command, 100),
+			ui.ClipOneLine(p.Command, 100),
 		)
 		tail := tailLines(p.Tail, bashesListTailLines)
 		if len(tail) == 0 {
 			b.WriteString("\n    (no output)")
 		} else {
 			for _, ln := range tail {
-				b.WriteString("\n    " + oneLineSafe(ln, 120))
+				b.WriteString("\n    " + ui.ClipOneLine(ln, 120))
 			}
 		}
 	}
@@ -197,7 +197,7 @@ func formatBashDetail(p BackgroundProcessInfo, now time.Time) string {
 		ui.TermSafe(p.ID),
 		bashStatusBadge(p),
 		formatBashDuration(p, now),
-		oneLineSafe(p.Command, 200),
+		ui.ClipOneLine(p.Command, 200),
 	)
 	if p.Dropped > 0 {
 		_, _ = fmt.Fprintf(&b, "\n  [older output omitted: %d bytes]", p.Dropped)
@@ -271,19 +271,8 @@ func lastNonEmptyTailLine(raw string, maxRunes int) string {
 	lines := tailLines(raw, 8)
 	for i := len(lines) - 1; i >= 0; i-- {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
-			return oneLineSafe(trimmed, maxRunes)
+			return ui.ClipOneLine(trimmed, maxRunes)
 		}
 	}
 	return ""
-}
-
-func oneLineSafe(s string, maxRunes int) string {
-	collapsed := strings.Join(strings.Fields(s), " ")
-	safe := ui.TermSafe(collapsed)
-	if maxRunes > 0 {
-		if r := []rune(safe); len(r) > maxRunes {
-			return string(r[:maxRunes-1]) + "…"
-		}
-	}
-	return safe
 }
