@@ -515,12 +515,12 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if goal == "" {
 		return slash.Result{}, errors.New(swarmUsage)
 	}
-	note := ""
+	said := "kode leads the team from this conversation"
 	if len(s.session.History()) > 0 {
 		if err := s.active.save(ctx, s.app, s.session); err != nil {
 			return slash.Result{}, fmt.Errorf("no team, because this session could not be saved: %w", err)
 		}
-		note = "; /resume " + memory.ShortSessionID(s.active.currentID()) + " goes back to the one without a team"
+		said = "the team has a session of its own, which begins with this conversation; /resume " + memory.ShortSessionID(s.active.currentID()) + " goes back to the one without a team"
 		s.active.mu.Lock()
 		s.active.startNew("team: "+ui.ClipOneLine(goal, 60), s.session.History())
 		s.active.mu.Unlock()
@@ -545,7 +545,7 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if err := s.active.saveAs(ctx, s.app, s.session, asked); err != nil {
 		s.app.warnLines(s.app.notSaved(err))
 	}
-	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits) + "\n/swarm board shows the team", AgentPrompt: prompt}, nil
+	return slash.Result{Output: said + "\n" + s.startNote(limits) + "\n/swarm board shows the team", AgentPrompt: prompt}, nil
 }
 
 // parseTeamLimits takes name=value words from the front of args, which change l,
