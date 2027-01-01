@@ -194,6 +194,7 @@ func (g *goalLoop) begin(set goalLoop, before savedGoal) {
 	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
 	g.userCame()
 	g.app.goalDropped.Store(false)
+	g.app.goalEnds.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
 		g.app.LLMRouter.SetGoalCap(max(g.spent+g.usd, math.SmallestNonzeroFloat64))
@@ -206,7 +207,7 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goalLoop) Take() (sentLine, bool) {
-	if g.goal == "" || g.movedOn() {
+	if g.goal == "" || g.movedOn() || g.stopped() {
 		return sentLine{}, false
 	}
 	if tasks, _ := g.app.atWork(); g.next == "" && g.beside && len(tasks) == 0 && g.app.later.describe() == "" {
@@ -249,6 +250,15 @@ func (g *goalLoop) movedOn() bool {
 		return false
 	}
 	g.over("stopped, as its conversation is closed")
+	return true
+}
+
+// stopped ends the goal when the user has said so beside a turn that was over by then.
+func (g *goalLoop) stopped() bool {
+	if !g.app.goalEnds.Load() {
+		return false
+	}
+	g.over(goalStopped)
 	return true
 }
 
@@ -301,7 +311,7 @@ func (g *goalLoop) wake() {
 
 // turnEnded looks whether the goal is reached, and if not has the next turn begin.
 func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
-	if g.goal == "" || g.movedOn() {
+	if g.goal == "" || g.movedOn() || g.stopped() {
 		return
 	}
 	g.turns, g.alone = g.turns+1, g.alone+1
@@ -609,6 +619,7 @@ func (g *goalLoop) end(how string) string {
 		totals = " · " + totals
 	}
 	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
+	g.app.goalEnds.Store(false)
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goesOn.Store(nil)

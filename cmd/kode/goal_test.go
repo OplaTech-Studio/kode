@@ -203,7 +203,7 @@ func TestWhoHasReadTheCheckOfAGoal(t *testing.T) {
 		args := `check="make" it works`
 		if saved != "" {
 			args = goalResume
-			if err := os.WriteFile(a.goalFile("one"), []byte(saved), 0o600); err != nil {
+			if err := os.WriteFile(a.keptFile(keptGoal, "one"), []byte(saved), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -728,5 +728,41 @@ func TestASideQuestionStaysOutOfTheConversation(t *testing.T) {
 	end()
 	if got := asked(); len(got) != 3 || !strings.Contains(got[1], "which colour?") || got[2] != "go on" {
 		t.Errorf("the model was sent %q", got)
+	}
+}
+
+// /goal stop ends the turn, and the goal with it. When the turn has ended by itself in the same
+// moment there is none to end, and the goal went on although the user had stopped it.
+func TestAGoalThatIsStoppedAsItsTurnEndsDoesNotGoOn(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(g *goalLoop){
+		"with an error": func(g *goalLoop) { g.turnFailed(errors.New("HTTP 500")) },
+		"well":          func(g *goalLoop) { g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2}) },
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, late), func(t *testing.T) {
+				t.Parallel()
+				a, said := &app{LLMRouter: &llm.Router{}}, ""
+				g := &goalLoop{app: a, active: &activeSession{}, goal: "g", began: time.Now(), ready: make(chan struct{}, 1), retries: llm.LaterTries,
+					pin: func(*ui.GoalState) { /* nobody looks */ }, say: func(line string) { said = line }}
+				r := &repl{app: a, goal: g, opts: cliOptions{Interrupt: func() { /* there is no turn to end */ }}, mover: &mover{}}
+				g.turnBegins()
+				if late {
+					ends(g)
+				}
+				r.besideTurn(t.Context(), "/goal stop", true)()
+				if !late {
+					ends(g)
+				}
+				select {
+				case <-g.Ready():
+				default:
+					t.Fatal("nothing has it looked at")
+				}
+				if line, ok := g.Take(); ok || g.goal != "" || !strings.HasPrefix(said, "goal stopped") {
+					t.Errorf("it goes on with %q, and says %q", line.text, said)
+				}
+			})
+		}
 	}
 }

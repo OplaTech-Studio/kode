@@ -115,7 +115,14 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 	}
 	switch {
 	case r.stopsWork(line):
-		return r.opts.Interrupt
+		if name != ui.GoalCommand {
+			return r.opts.Interrupt
+		}
+		return func() {
+			r.app.goalEnds.Store(true)
+			r.opts.Interrupt()
+			r.goal.wake() // the turn may have ended by itself just now, and the goal would go on
+		}
 	case r.stopsTeam(line):
 		return beside(func() {
 			r.opts.Interrupt()

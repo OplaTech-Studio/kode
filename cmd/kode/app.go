@@ -183,6 +183,7 @@ type app struct {
 	remoteOn     atomic.Bool                  // remote control shows this session to another device
 	teamworkOver func()                       // a /goal that waits for the run goes on
 	standsIn     atomic.Pointer[string]       // for which model a backup answers and why, shown while it does; nil before the first time
+	goalEnds     atomic.Bool                  // the user has ended the goal beside a turn, see stopsWork
 	goesOn       atomic.Pointer[string]       // when kode goes on by itself, see goalLoop and goOn; nil while it does not wait to
 	dropGoOn     func() bool                  // forgets that turn
 	nextCommand  atomic.Pointer[string]       // what the user has to do next, offered once in the input box
