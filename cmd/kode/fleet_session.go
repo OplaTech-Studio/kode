@@ -607,7 +607,7 @@ func (b *bgSession) atPrompt(ctx context.Context) {
 
 // noteChanges keeps the registry up to date with what commands can change.
 func (b *bgSession) noteChanges() {
-	a, main := b.repl.app, b.repl.app.LLMRouter.ModelsSnapshot().Main
+	a, main := b.repl.app, b.repl.app.LLMRouter.Chosen() // and not a backup, which the next process would keep
 	b.write("note settings", func(ctx context.Context, id string) error {
 		return errors.Join(
 			b.store.SetSettings(ctx, id, main.Provider, main.Model, main.ReasoningEffort, string(a.Authorizer.Mode())),

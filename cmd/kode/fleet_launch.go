@@ -518,7 +518,7 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 			return fleet.Session{}, fmt.Errorf("not started: %s mode was not confirmed", name)
 		}
 	}
-	main := a.LLMRouter.ModelsSnapshot().Main
+	main := a.LLMRouter.Chosen()
 	launch, err := json.Marshal(launchSettings{
 		Remote: opts.Remote, Arrives: opts.Arrives,
 		AddDirs: opts.AddDirs, Allow: opts.Allow, AllowedTools: opts.AllowedTools, DisallowedTools: opts.DisallowedTools,

@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
@@ -95,6 +97,31 @@ func TestABackupAnswersWhereTheKeyIsRefused(t *testing.T) {
 	end()
 	if got := out.String(); !strings.Contains(got, "test-main is unavailable (API 401: Invalid API key); backup takes over") || strings.Contains(got, "spare takes over") {
 		t.Errorf("the user reads\n%s", got)
+	}
+}
+
+// While the backup answers, the model that the user chose stays the one of the session: it is
+// what the next process begins with, and a provider that they repair is asked again at once.
+func TestABackupIsNoChoiceOfTheUser(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", "    fallbacks: [backup]\n  choices:\n    - {model: backup, context_window: 50000}\n")
+	opts := cliOptions{CWD: repo, HomeDir: home}
+	a, err := newApp(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	_, main, err := a.LLMRouter.Main()
+	if err != nil || !a.LLMRouter.FailOver(main, llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusForbidden}, "test-main"), false) {
+		t.Fatalf("no backup takes over: %v", err)
+	}
+	s := newSupervisor(home)
+	t.Cleanup(s.Close)
+	if row, err := s.newRow(t.Context(), a, opts); err != nil || row.Model != "test-main" {
+		t.Errorf("the next process begins with %q, %v", row.Model, err)
+	}
+	if _, err := a.reloadProviders(opts); err != nil || a.LLMRouter.ModelsSnapshot().Main.Model != "test-main" {
+		t.Errorf("after /provider %s answers, %v", a.LLMRouter.ModelsSnapshot().Main.Model, err)
 	}
 }
 

@@ -66,9 +66,11 @@ func (a *app) reloadConfig(opts cliOptions) error {
 
 // reloadProviders is reloadConfig after /provider changed a provider: every
 // provider client is rebuilt from the saved file, while the main and fast
-// models the session uses (a /model pick, --model) stay as they are.
+// models the session uses (a /model pick, --model) stay as they are. A backup that
+// answers meanwhile goes: its time was over as soon as the user repaired something.
 func (a *app) reloadProviders(opts cliOptions) (config.Config, error) {
 	live := a.LLMRouter.ModelsSnapshot()
+	live.Main = a.LLMRouter.Chosen()
 	if err := a.reload(opts, &live); err != nil {
 		return config.Config{}, err
 	}
