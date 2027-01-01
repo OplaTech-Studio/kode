@@ -23,10 +23,6 @@ import (
 
 const maxEphemeralCacheHints = 4
 
-// outOfResources is the finish reason with which DeepSeek gives up an answer
-// that it has begun.
-const outOfResources = "insufficient_system_resource"
-
 // Options configures an OpenAI-compatible Client.
 type Options struct {
 	stream.Endpoint
@@ -161,11 +157,10 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
 		reply.Usage = &usage
 	}
 	for _, choice := range chunk.Choices {
-		if choice.FinishReason == outOfResources {
-			return reply.Fail(http.StatusServiceUnavailable, []byte("the provider ran out of resources in the middle of the answer"))
-		}
 		if choice.FinishReason != "" {
-			reply.FinishReason = choice.FinishReason
+			if err := finish(reply, choice.FinishReason); err != nil {
+				return err
+			}
 		}
 		for _, tc := range choice.Delta.ToolCalls {
 			if err := reply.AddToolCall(stream.ToolCallDelta{
