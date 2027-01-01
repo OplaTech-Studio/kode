@@ -359,8 +359,7 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 		if i == 0 && strings.HasPrefix(m.Content, sessionCompactionPrefix) {
 			continue
 		}
-		// Trailing unsent AddUserContext (such as "!" bash mode before the next prompt) has no reply yet.
-		if i+1 >= len(hist) {
+		if i+1 >= len(hist) && !cutOff(hist) { // the output of a ! command, which the next prompt takes along
 			continue
 		}
 		_, message := ui.SplitBashContext(ui.StripContextBlocks(m.Content))
@@ -515,6 +514,8 @@ func (s *activeSession) beginTurn(a *app, sess *agent.Session, goesOn bool) func
 	preHist := sess.History()
 	preHistLen := len(preHist)
 	histTurns := len(extractHistoryTurns(preHist))
+	// What is said now joins a turn that was cut off; only a message of kode gives way to it.
+	goesOn = goesOn || cutOff(preHist) && !ui.SaidByKode(preHist[preHistLen-1].Content)
 
 	var reads map[string][32]byte
 	if a.ReadTracker != nil {
@@ -540,7 +541,9 @@ func (s *activeSession) beginTurn(a *app, sess *agent.Session, goesOn bool) func
 	if s.turnSnaps == nil {
 		s.turnSnaps = make(map[int]turnStateSnapshot)
 	}
-	s.turnSnaps[nextTurn] = turnStateSnapshot{reads: reads, todos: todos}
+	if !goesOn { // else it has begun before
+		s.turnSnaps[nextTurn] = turnStateSnapshot{reads: reads, todos: todos}
+	}
 	s.mu.Unlock()
 
 	if a.Tools != nil {

@@ -540,6 +540,17 @@ type turnWrite struct{ path, content string }
 func (r *rewindRig) runTurn(t *testing.T, prompt string, writes ...turnWrite) {
 	t.Helper()
 	end := r.active.beginTurn(r.app, r.sess, false)
+	r.write(t, writes...)
+	hist := append(r.sess.History(),
+		llm.Message{Role: llm.RoleUser, Content: prompt},
+		llm.Message{Role: llm.RoleAssistant, Content: "done: " + prompt},
+	)
+	r.sess.Restore(r.sess.Prefix(), hist)
+	end()
+}
+
+func (r *rewindRig) write(t *testing.T, writes ...turnWrite) {
+	t.Helper()
 	for _, w := range writes {
 		args, err := json.Marshal(map[string]string{"path": w.path, "content": w.content})
 		if err != nil {
@@ -550,12 +561,6 @@ func (r *rewindRig) runTurn(t *testing.T, prompt string, writes ...turnWrite) {
 			t.Fatalf("write_file(%s) = %+v, %v", w.path, out, err)
 		}
 	}
-	hist := append(r.sess.History(),
-		llm.Message{Role: llm.RoleUser, Content: prompt},
-		llm.Message{Role: llm.RoleAssistant, Content: "done: " + prompt},
-	)
-	r.sess.Restore(r.sess.Prefix(), hist)
-	end()
 }
 
 func (r *rewindRig) read(t *testing.T, name string) {
@@ -1085,6 +1090,42 @@ func TestTheModelHearsWhichFilesARewindChanged(t *testing.T) {
 	if news, files := r.app.Tools.FileNews(t.Context(), "go on"); !slices.Contains(files, "c.txt, changed line 1") {
 		t.Errorf("of the file that could not go back the model hears %q", news)
 	}
+}
+
+// A process that died in the middle of a turn leaves its message as the last one. That is a
+// turn with a number of its own, which the next message goes on with.
+func TestATurnThatWasCutOffKeepsItsNumber(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	r.runTurn(t, "first", turnWrite{"a.txt", "one\n"})
+	r.active.beginTurn(r.app, r.sess, false)
+	r.sess.Restore(r.sess.Prefix(), append(r.sess.History(), llm.Message{Role: llm.RoleUser, Content: "second"}))
+	r.save(t)
+	r.write(t, turnWrite{"a.txt", "two\n"})
+	r.app.Tools.EndTurn()
+
+	id := r.active.currentID()
+	stored, err := r.app.Sessions.Load(t.Context(), r.app.Workspace.CWD, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.active = newActiveSession()
+	r.active.resumed(r.app, stored)
+	expect := func(when, want string) {
+		t.Helper()
+		if got, err := r.ui().command(t.Context(), ""); err != nil || !strings.HasSuffix(got, want) || strings.Count(got, "\n") != 2 {
+			t.Errorf("%s:\n%s (%v)\nwant at the end%s", when, got, err, want)
+		}
+	}
+	expect("after the restart", "\n  #2  (1 file)  second\n  #1  (1 file)  first")
+
+	end := r.active.beginTurn(r.app, r.sess, false)
+	r.write(t, turnWrite{"b.txt", "new\n"})
+	hist := r.sess.History()
+	hist[len(hist)-1].Content += "\n\ngo on"
+	r.sess.Restore(r.sess.Prefix(), append(hist, llm.Message{Role: llm.RoleAssistant, Content: "done"}))
+	end()
+	expect("when it went on", "\n  #2  (2 files)  second go on\n  #1  (1 file)  first")
 }
 
 func TestRewindConversationNeedsASessionAndACompactedTurnKeepsItsOwn(t *testing.T) {
