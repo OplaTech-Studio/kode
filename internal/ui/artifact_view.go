@@ -1343,7 +1343,10 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		case <-ctx.Done():
 			return ArtifactDecision{}, ctx.Err()
 		case err := <-readErr:
-			if errors.Is(err, io.EOF) || viewCtx.Err() != nil {
+			if ctx.Err() != nil { // an answer from another screen ends the reading too, and may be seen here first
+				return ArtifactDecision{}, ctx.Err()
+			}
+			if errors.Is(err, io.EOF) {
 				if v.review {
 					return ArtifactDecision{}, ErrInputInterrupted
 				}

@@ -150,6 +150,28 @@ func TestAnotherScreenDecidesAboutAPlan(t *testing.T) {
 	}
 }
 
+// The answer from another screen also ends the reading of the keys here. On a busy machine that end
+// was seen first, and the answer counted as an interruption: the turn broke off.
+func TestAnAnswerAboutAPlanIsNoInterruption(t *testing.T) {
+	t.Parallel()
+	for range 12 { // which of the two is seen first is up to chance
+		r, w := newFullscreenRig(t, 100, 24), &waits{answers: make(chan OutsideAnswer, 1)}
+		r.ed.onWait = w.onWait
+		done := startView(t, r.p, r.ctx, newFakeArtifact("plan", samplePlan), true)
+		w.told(t)
+		r.waitText(t, "cache-plan.md")
+		r.scr.mu.Lock() // the view draws for so long that both are there when it looks again
+		r.scr.onResize()
+		time.Sleep(20 * time.Millisecond)
+		w.answers <- OutsideAnswer{Option: 4, Note: "smaller", Digest: w.page.Digest}
+		time.Sleep(20 * time.Millisecond)
+		r.scr.mu.Unlock()
+		if res := waitView(t, done); res.err != nil || res.dec.Reason != "smaller" {
+			t.Fatalf("decided %+v, %v", res.dec, res.err)
+		}
+	}
+}
+
 // What is too large to be shown can only be refused where it is not seen.
 func TestAQuestionTooLargeForAnotherScreen(t *testing.T) {
 	t.Parallel()
