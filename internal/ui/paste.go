@@ -308,7 +308,7 @@ func skipANSISequence(s string, start int) int {
 			}
 		}
 		return i
-	case ']': // OSC: ESC ] ... BEL (0x07) or ST (ESC \)
+	case ']', 'P', '_', '^', 'X': // OSC, DCS, APC, PM, SOS: ESC ] ... BEL (0x07) or ST (ESC \)
 		j := i + 1
 		for j < len(s) && s[j] >= 0x20 {
 			j++

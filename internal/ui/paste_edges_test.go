@@ -43,6 +43,9 @@ func TestPasteKeepsTextAfterABrokenEscapeSequence(t *testing.T) {
 		"\x1b]52;c;aGk=\x1b\\ok":                 "ok",
 		"\x1b]8;;http://x\x1b[1mok":              "]8;;http://xok",
 		"\x1b7saved":                             "saved",
+		"a\x1b_Gf=100;aGk=\x1b\\b":               "ab",
+		"a\x1bPq#0~~\x1b\\b\x1b^x\x1b\\c\x1bXx\x1b\\d": "abcd",
+		"\x1bPlease go on": "Please go on",
 	} {
 		if got := sanitizeInputText(in, true); got != want {
 			t.Errorf("%q is pasted as %q, want %q", in, got, want)
