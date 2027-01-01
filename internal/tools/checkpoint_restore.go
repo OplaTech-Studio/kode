@@ -94,6 +94,7 @@ func (r *Registry) BeginTurn(sessionID string, turn int) {
 func (r *Registry) EndTurn() {
 	if cs := r.Checkpoints(); cs != nil {
 		cs.EndTurn()
+		r.fsState.saveKnown()
 	}
 }
 

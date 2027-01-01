@@ -33,6 +33,12 @@ func labOf(more string, cells ...string) string {
 
 const shown = "lab.ipynb shows no run of its code cells, as they are now, from the first to the last in a new kernel. "
 
+// missing is what an answer is held back for.
+func (r *newsRig) missing(answer string) string {
+	r.t.Helper()
+	return r.reg.UnrunNotebook(r.t.Context(), answer)
+}
+
 func (r *newsRig) bash(command string) string {
 	r.t.Helper()
 	return r.call(r.t.Context(), "bash", map[string]any{"command": command})
@@ -71,7 +77,7 @@ func TestTheModelHearsOnceThatALabHasNotRun(t *testing.T) {
 		writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", labOf(`"execution":{"iopub.execute_input":"2027"}`, "null|#intro|", "1|x = 2|", "2|print(x + 1)|3"))
 	}
 	expect("run", r.bash("jupyter nbconvert --execute --inplace lab.ipynb"), false)
-	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+	if got := r.missing("see lab.ipynb"); got != "" {
 		t.Errorf("handed over after its run: %q", got)
 	}
 	r.run = nil
@@ -81,10 +87,10 @@ func TestTheModelHearsOnceThatALabHasNotRun(t *testing.T) {
 	expect("and another one", edit("c3", "print(x)"), false)
 
 	const answer = "The lab is ready: [lab.ipynb](lab.ipynb). Run it from top to bottom."
-	if got := r.reg.UnrunNotebook(t.Context(), answer); !strings.HasPrefix(got, shown) {
+	if got := r.missing(answer); !strings.HasPrefix(got, shown) {
 		t.Errorf("handed over without a run: %q", got)
 	}
-	if got := r.reg.UnrunNotebook(t.Context(), answer); got != "" {
+	if got := r.missing(answer); got != "" {
 		t.Errorf("handed over again as it was: %q", got)
 	}
 }
@@ -134,7 +140,7 @@ func TestARunIsReadFromTheFile(t *testing.T) {
 			if _, told, _ := strings.Cut(out, "[kode: "); told != strings.TrimPrefix(tc.told, "[kode: ") {
 				t.Errorf("behind the command: %q, want %q", out, tc.told)
 			}
-			if got := r.reg.UnrunNotebook(t.Context(), "Open `lab.ipynb` now."); (got == "") != (tc.handed == "") || !strings.HasPrefix(got, tc.handed) {
+			if got := r.missing("Open `lab.ipynb` now."); (got == "") != (tc.handed == "") || !strings.HasPrefix(got, tc.handed) {
 				t.Errorf("with the last answer: %q, want %q", got, tc.handed)
 			}
 		})
@@ -201,7 +207,7 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 				if out := edit(r, source); strings.Contains(out, "[kode:") {
 					t.Errorf("an edit answers %q", out)
 				}
-				if got := r.reg.UnrunNotebook(t.Context(), "I changed lab.ipynb"); got != "" {
+				if got := r.missing("I changed lab.ipynb"); got != "" {
 					t.Errorf("before the answer: %q", got)
 				}
 			}
@@ -216,7 +222,7 @@ func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
 	r := newNewsRig(t, nil)
 	r.writeLab("null|x = 1|", "null|y = 2|")
 	r.save("lab.ipynb", labOf("", "5|x = 1|", "null|y = 2|"))
-	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+	if got := r.missing("see lab.ipynb"); got != "" {
 		t.Errorf("one that they are running: %q", got)
 	}
 }
@@ -229,7 +235,7 @@ func TestALabSavedByEuporie(t *testing.T) {
 	ran := strings.NewReplacer(`"execution_count": null`, `"execution_count": 1`, `"metadata": {"jupyter"`, `"metadata": {"execution": {"iopub.status.idle": "2027-01-01T15:42:14Z"}, "jupyter"`).Replace(euporieLab)
 	r.run = func(string) { writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", ran) }
 	r.bash("jupyter nbconvert --to notebook --execute --inplace lab.ipynb")
-	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+	if got := r.missing("see lab.ipynb"); got != "" {
 		t.Errorf("after a run from the first to the last: %q", got)
 	}
 	if out := r.call(t.Context(), "read_file", map[string]any{"path": "lab.ipynb"}); !strings.Contains(out, "[cell 2, code, id b2]\nw = 4.0 # moi\neta = 0.1") {
@@ -247,7 +253,7 @@ func TestOnlyALabOfKodeIsSpokenOf(t *testing.T) {
 	r := newNewsRig(t, nil)
 	r.save("lab.ipynb", labOf("", "3|x = 1|", "null|y|"))
 	r.read("lab.ipynb")
-	if out, got := r.bash("grep x lab.ipynb"), r.reg.UnrunNotebook(t.Context(), "lab.ipynb is yours"); strings.Contains(out, "[kode:") || got != "" {
+	if out, got := r.bash("grep x lab.ipynb"), r.missing("lab.ipynb is yours"); strings.Contains(out, "[kode:") || got != "" {
 		t.Errorf("of a notebook of the user the model hears %q and %q", out, got)
 	}
 	r.run = func(string) {

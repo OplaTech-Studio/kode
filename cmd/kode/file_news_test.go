@@ -64,6 +64,8 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	save("y = 2", "y = 20")
 	hears(send, "what now", 1, "lab.ipynb: changed cell 2 (id bb)")
 	waitForPlain(t, out, "told the model that lab.ipynb has changed")
+	save("y = 20", "y = 21")
+	hears(send, "and again", 1, "lab.ipynb: changed cell 2 (id bb)")
 	hears(send, "and now", 1, "")
 
 	send("think about it\r")
@@ -74,7 +76,7 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	waitForPlain(t, out, "sending at the next step")
 	release()
 	got := r.model.wait(t, "lead", asked+1)
-	if at := slices.IndexFunc(got, func(m modelRequest) bool { return strings.HasSuffix(m.last, "is it right") }); at < 0 || !strings.Contains(got[at].last, "lab.ipynb: changed cells 1 (id aa), 2 (id bb)\n") {
+	if at := slices.IndexFunc(got, func(m modelRequest) bool { return strings.HasSuffix(m.last, "is it right") }); at < 0 || !strings.Contains(got[at].last, "lab.ipynb: changed cell 1 (id aa)\n") {
 		t.Errorf("the message into the turn came as %+v", got[asked:])
 	}
 	end()
@@ -82,7 +84,7 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	save("x = 10", "x = 100")
 	asked = len(r.model.requests("lead"))
 	send, _, end = r.open("latest")
-	hears(send, "good morning", 1, "lab.ipynb: changed")
+	hears(send, "good morning", 1, "lab.ipynb: changed cell 1 (id aa)")
 	hears(send, "go on", 1, "")
 	end()
 	if strings.Contains(plainOutput(out.String()), "files_changed") {

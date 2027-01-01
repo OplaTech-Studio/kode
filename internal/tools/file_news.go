@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/maphash"
+	"hash/fnv"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -35,9 +35,9 @@ const (
 
 	maxFilesTold  = 5 // one line each; the others are counted
 	maxPlacesTold = 8 // of one file
-	// mostTold is how often the model hears of a file that it does not read again: what a
-	// program writes all the time is different every time.
-	mostTold = 3
+	// mostTold is how often the model hears of a file that it does not look at in between:
+	// what a program writes all the time is different every time.
+	mostTold = 10
 	// fewLines is the length of a file of which every changed place is named.
 	fewLines = 20
 
@@ -48,16 +48,19 @@ const (
 // News that are not about lines or cells.
 const (
 	fileChanged = "changed"
+	fileEmptied = "emptied"
 	fileDeleted = "deleted"
-	fileAsKnown = "again as it was before"
+	fileBack    = "there again, as it was"
+	lastNews    = "; it changes all the time, so you hear no more of it until you look at it"
 )
 
-const fileNewsHead = "[kode: these files have changed since you last saw them or the user named them, by somebody else or by a command that did not name them. " +
+const fileNewsHead = "[kode: these files have changed since you last saw or heard of them, by somebody else or by a command that did not name them. " +
 	"Their content is not shown here; lines and cells have the numbers that they have now.]"
 
 // knownFile is what is kept of a file that the agent has read or the user has named, to say
-// later what somebody else changed in it: hashes, never the content. One is replaced as a
-// whole and not changed.
+// later what somebody else changed in it: hashes, never the content. It is the file as the
+// model takes it to be: as it saw it, or as it was when it last heard of a change. One is
+// replaced as a whole and not changed.
 type knownFile struct {
 	sum   [32]byte
 	size  int64
@@ -66,11 +69,12 @@ type knownFile struct {
 	// since stands for all of that in a conversation that was resumed: the file is known
 	// as it was then.
 	since time.Time
+	gone  bool // the model knows that it was deleted
+	times int  // how often the model has heard of it since it looked at it
 
-	seen  fileStamp // at the last look
-	news  string    // what was different then
-	told  string    // what the model takes it for, in the same words
-	times int       // how often it was told
+	seen fileStamp  // at the last look of kode
+	news string     // what was different then
+	next *knownFile // what it was then, when there are news
 }
 
 type knownCell struct{ id, source, outputs string }
@@ -81,10 +85,11 @@ type fileStamp struct{ size, modified int64 }
 
 const hashBytes = 8
 
-var hashSeed = maphash.MakeSeed()
-
+// hashOf is the same in every process, as a conversation goes on in another one.
 func hashOf(text string) string {
-	return string(binary.LittleEndian.AppendUint64(nil, maphash.String(hashSeed, text)))
+	h := fnv.New64a()
+	_, _ = io.WriteString(h, text)
+	return string(h.Sum(nil))
 }
 
 func knownAs(key string, data []byte) *knownFile {
@@ -116,6 +121,8 @@ func knownAs(key string, data []byte) *knownFile {
 // differs says what is different in now, which has another sum, in a few words.
 func (k *knownFile) differs(now *knownFile) string {
 	switch {
+	case now.size == 0 && k.size > 0:
+		return fileEmptied
 	case k.cells != nil && now.cells != nil:
 		return cellNews(k.cells, now.cells)
 	case k.lines != "" && now.lines != "":
@@ -143,7 +150,7 @@ func lineNews(was, now []string) string {
 		return fmt.Sprintf("new lines from line %d on", p.Is)
 	}
 	var changed, added, gone []string
-	nChanged, nAdded := 0, 0
+	nChanged, nAdded, nGone := 0, 0, 0
 	for _, p := range places {
 		span := strconv.Itoa(p.Is)
 		if p.IsCount > 1 {
@@ -151,17 +158,24 @@ func lineNews(was, now []string) string {
 		}
 		switch {
 		case p.IsCount == 0:
-			gone = append(gone, span)
 		case p.WasCount == 0:
 			added, nAdded = append(added, span), nAdded+p.IsCount
 		default:
 			changed, nChanged = append(changed, span), nChanged+p.IsCount
 		}
+		if fewer := p.WasCount - p.IsCount; fewer > 0 {
+			gone, nGone = append(gone, strconv.Itoa(p.Is+max(0, p.IsCount-1))), nGone+fewer
+		}
 	}
 	if len(now) > fewLines && 2*(nChanged+nAdded) > len(now) {
-		return "changed in most of its lines"
+		most, fewer := "changed in most of its lines", len(was)-len(now)
+		if fewer > 0 {
+			most += "; " + countLabel(fewer, "line", "lines") + " fewer than before"
+		}
+		return most
 	}
-	return joinNews(listed("changed", "line", nChanged, changed), listed("new", "line", nAdded, added), listed("lines gone after", "line", len(gone), gone))
+	return joinNews(listed("changed", "line", nChanged, changed), listed("new", "line", nAdded, added),
+		listed(countLabel(nGone, "line", "lines")+" gone after", "line", len(gone), gone))
 }
 
 // cellNews names the cells that differ. What else a notebook holds, such as how often a cell
@@ -260,9 +274,9 @@ func joinNews(parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "; ")
 }
 
-// heard reports whether the model knows all that k.news says.
-func (k *knownFile) heard() bool {
-	return k.news == k.told || k.times == mostTold || k.news == fileChanged && k.told != "" && k.told != fileDeleted
+// again is k without what was found out about the file since.
+func (k *knownFile) again() *knownFile {
+	return &knownFile{sum: k.sum, size: k.size, lines: k.lines, cells: k.cells, since: k.since, gone: k.gone}
 }
 
 // knownFiles are the files that are known now.
@@ -277,13 +291,31 @@ func (t *ReadTracker) knownFiles() map[string]*knownFile {
 func (t *ReadTracker) replaceKnown(key string, was, now *knownFile) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	switch {
-	case t.known[key] != was:
-	case now == nil:
-		delete(t.known, key)
-	default:
-		t.known[key] = now
+	if t.known[key] == was {
+		t.setKnown(key, now)
 	}
+}
+
+// maxPast bounds what is kept of files as they were known before.
+const maxPast = 500
+
+// setKnown makes now what is known of the file key, nil for nothing. What was known is kept
+// by its sum, as the conversation may go back to it. t.mu is held.
+func (t *ReadTracker) setKnown(key string, now *knownFile) {
+	if was := t.known[key]; was != nil && (now == nil || was.sum != now.sum) {
+		if len(t.past) >= maxPast {
+			clear(t.past)
+		}
+		t.past[was.sum] = was.again()
+	}
+	if was := t.known[key]; was == nil || now == nil || was.sum != now.sum || was.times != now.times || was.gone != now.gone {
+		t.changedKnown = true
+	}
+	if now == nil {
+		delete(t.known, key)
+		return
+	}
+	t.known[key] = now
 }
 
 // spelled is the key under which labs or known files, which are in, have the file key: a
@@ -329,12 +361,12 @@ func sameFile(a, b string) bool {
 // only a part, what others changed in the rest is still to be told. t.mu is held.
 func (t *ReadTracker) keepKnown(key string, now *knownFile, whole bool) {
 	key = spelled(t, t.known, key)
-	if was := t.known[key]; was != nil && !whole {
-		if news := was.differs(now); was.sum == now.sum || news != "" && news != was.told {
-			return
-		}
+	if was := t.known[key]; was != nil && !whole && was.sum != now.sum && was.differs(now) != "" {
+		looked := *was
+		looked.times = 0
+		now = &looked
 	}
-	t.known[key] = now
+	t.setKnown(key, now)
 }
 
 // madeByKode says that a tool of kode has changed the file key from before to after, for this
@@ -349,13 +381,12 @@ func (t *ReadTracker) madeByKode(key string, before, after []byte) {
 		return
 	}
 	now := knownAs(key, after)
-	t.known[key] = now
-	if was.sum == sha256Bytes(before) || !was.since.IsZero() {
+	t.setKnown(key, now)
+	if was.sum == sha256Bytes(before) || !was.since.IsZero() || was.gone {
 		return
 	}
 	between := knownAs(key, before)
-	others := was.differs(between)
-	if others == "" {
+	if was.differs(between) == "" {
 		return
 	}
 	kept := &knownFile{times: was.times}
@@ -365,14 +396,9 @@ func (t *ReadTracker) madeByKode(key string, before, after []byte) {
 	case was.lines != "" && between.lines != "" && now.lines != "":
 		kept.lines = strings.Join(withChanges(lineHashes(between.lines), lineHashes(was.lines), lineHashes(now.lines), func(line string) string { return line }), "")
 	}
-	news := kept.differs(now)
-	if news == "" {
-		return
+	if kept.differs(now) != "" {
+		t.setKnown(key, kept)
 	}
-	if was.told == others {
-		kept.told = news
-	}
-	t.known[key] = kept
 }
 
 // withChanges is from with what kode made of it in to, and elsewhere as it was before others
@@ -431,15 +457,16 @@ func singlePlaces(places []ui.Place) (out []singlePlace) {
 func (t *ReadTracker) knownAgain(sums map[string][32]byte) map[string]*knownFile {
 	again := make(map[string]*knownFile, len(sums))
 	for key, sum := range sums {
-		k := knownFile{sum: sum}
 		name := spelled(t, t.known, key)
-		if was := t.known[name]; was != nil && was.sum == sum {
-			k = *was
-			k.told, k.times = "", 0
-		} else if again[name] != nil {
-			continue // another spelling, with the newer read
+		switch was := t.known[name]; {
+		case was != nil && was.sum == sum:
+			again[name] = was.again()
+		case again[name] != nil: // another spelling, with the newer read
+		case t.past[sum] != nil:
+			again[name] = t.past[sum]
+		default:
+			again[name] = &knownFile{sum: sum}
 		}
-		again[name] = &k
 	}
 	return again
 }
@@ -448,7 +475,7 @@ func (t *ReadTracker) knownAgain(sums map[string][32]byte) map[string]*knownFile
 // stamp is another one and the agent may read it. A file that a tool of kode is at work on
 // is left for the next time.
 func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *knownFile {
-	if was.times == mostTold {
+	if was.times >= mostTold {
 		return was
 	}
 	info, err := os.Stat(key)
@@ -479,32 +506,44 @@ func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *k
 		}
 		stamp = stampOf(info)
 	}
-	now := *was
-	now.seen, now.news, now.since = stamp, "", time.Time{}
-	asSaved := !gone && !was.since.IsZero() && !info.ModTime().After(was.since)
+	found := &knownFile{size: stamp.size}
 	switch {
 	case gone:
-		if was.since.IsZero() { // else it may have gone before, by a command of the agent
-			now.news = fileDeleted
-		}
-	case asSaved && stamp.size > maxReadableFileBytes:
-		now.size = stamp.size
-	case stamp.size > maxReadableFileBytes, was.size > 0 && stamp.size != was.size && stamp.size > maxHashedBytes && !isNotebook(key):
-		now.news = fileChanged
-	default:
+		found = was.again()
+		found.since, found.gone = time.Time{}, true
+	case stamp.size <= maxReadableFileBytes:
 		data, failed := readRegularFileViaRoot(target, key)
 		if failed != nil {
 			return was
 		}
-		if asSaved {
-			now = *knownAs(key, data)
-			now.seen = stamp
-		} else if sha256Bytes(data) != was.sum {
-			now.news = was.differs(knownAs(key, data))
-		}
+		found = knownAs(key, data)
+	}
+	found.seen, found.times = stamp, was.times
+	now := *was
+	now.seen, now.news, now.next = stamp, was.newsOf(found, info), found
+	if now.news == "" {
+		now = *found
 	}
 	s.defaultTracker.replaceKnown(key, was, &now)
 	return &now
+}
+
+// newsOf is what the model has to hear when the file is as in found, with info when it is
+// there, or "".
+func (k *knownFile) newsOf(found *knownFile, info os.FileInfo) string {
+	switch {
+	case found.gone && (k.gone || !k.since.IsZero()): // it may have gone before the conversation was left
+		return ""
+	case found.gone:
+		return fileDeleted
+	case !k.since.IsZero() && !info.ModTime().After(k.since):
+		return ""
+	case k.sum != found.sum || found.size > maxReadableFileBytes:
+		return k.differs(found)
+	case k.gone:
+		return fileBack
+	}
+	return ""
 }
 
 func stampOf(info os.FileInfo) fileStamp {
@@ -637,6 +676,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		return "", nil
 	}
 	s := r.fsState
+	s.recallKnown()
 	type fileNews struct {
 		name, text string
 		modified   int64
@@ -644,21 +684,26 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 	var news []fileNews
 	for key, k := range s.defaultTracker.knownFiles() {
 		k = s.look(ctx, key, k)
-		if k.heard() {
+		if k.news == "" || k.times >= mostTold {
 			continue
 		}
-		told := *k
-		told.told, told.times = k.news, k.times+1
+		told := *k.next
+		told.times = k.times + 1
 		s.defaultTracker.replaceKnown(key, k, &told)
+		text := k.news
+		if told.times == mostTold {
+			text += lastNews
+		}
 		name, ok := s.fileName(key)
 		if !ok {
 			name = key
 		}
-		news = append(news, fileNews{ui.SingleLineTermSafe(filepath.ToSlash(name)), cmp.Or(k.news, fileAsKnown), k.seen.modified})
+		news = append(news, fileNews{ui.SingleLineTermSafe(filepath.ToSlash(name)), text, k.seen.modified})
 	}
 	for _, name := range s.namedFiles(said) {
 		s.know(ctx, name)
 	}
+	defer s.saveKnown()
 	if len(news) == 0 {
 		return "", nil
 	}
@@ -704,13 +749,13 @@ func (t *ReadTracker) addKnown(key string, k *knownFile) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if key = spelled(t, t.known, key); t.known[key] == nil {
-		t.known[key] = k
+		t.setKnown(key, k)
 	}
 }
 
-// KnowFrom starts anew with the files of a conversation that is resumed, which the agent
-// knows as they were when it was saved; with none of them when saved is no time. It has to
-// read one again before it changes it.
+// KnowFrom starts anew with the files of a conversation that is resumed: what was known of
+// them is on the disk, or else they are known as they were when it was saved. There are none
+// when saved is no time. The agent has to read one again before it changes it.
 func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 	if r == nil || r.fsState == nil {
 		return
@@ -720,6 +765,7 @@ func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 	if saved.IsZero() {
 		return
 	}
+	s.recall.Store(true)
 	for _, m := range history {
 		var names []string
 		if m.Role == llm.RoleUser {

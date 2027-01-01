@@ -18,6 +18,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // newsRig is a project in which files change, each time at another moment.
@@ -31,6 +32,8 @@ type newsRig struct {
 	prints string // by every command
 	// meanwhile is done once while kode waits for an editor.
 	meanwhile func()
+	// asked are the questions before a file is written, each of which is answered with yes.
+	asked []ui.EditPrompt
 	// onPath are the programs that are installed.
 	onPath []string
 }
@@ -41,7 +44,21 @@ func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
 	if mut != nil {
 		mut(r.env)
 	}
-	r.reg = newCoreTestRegistry(t, r.env, func(opts *tools.CoreOptions) {
+	r.start()
+	return r
+}
+
+// start begins kode in the project, as it does again for a conversation that goes on.
+func (r *newsRig) start() {
+	r.t.Helper()
+	r.env.tracker = tools.NewReadTracker()
+	r.reg = newCoreTestRegistry(r.t, r.env, func(opts *tools.CoreOptions) {
+		opts.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(r.env.ws.ProjectStateDir, "checkpoints")})
+		opts.SessionID = func() string { return "01950000-0000-7000-8000-00000000000a" }
+		opts.Approver = &fakeApprover{interactive: true, onEdit: func(req ui.EditPrompt) (ui.ApprovalResult, error) {
+			r.asked = append(r.asked, req)
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}}
 		opts.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
 			if r.run != nil {
 				r.run(strings.Join(append([]string{spec.Path}, spec.Args...), " "))
@@ -61,7 +78,6 @@ func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
 			return "/usr/bin/" + program, nil
 		}
 	})
-	return r
 }
 
 func (r *newsRig) path(name string) string { return filepath.Join(r.env.ws.WorktreeRoot, name) }
@@ -144,21 +160,24 @@ func TestFileNewsSaysWhereAFileHasChanged(t *testing.T) {
 	with := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(text) }
 	lab := book("a|x = 1|1", "b|y = 2|2", "c|z = 3|3")
 	for name, tc := range map[string]struct{ file, was, now, want string }{
-		"lines":                {"a.txt", text, with("line 5\n", "five\n", "line 12\nline 13\n", "12\n13\n"), "a.txt: changed lines 5, 12-13"},
-		"one line":             {"a.txt", text, with("line 5\n", "five\n"), "a.txt: changed line 5"},
-		"new and gone":         {"a.txt", text, with("line 5\n", "line 5\nnew\n", "line 20\nline 21\n", ""), "a.txt: new line 6; lines gone after line 20"},
-		"at the end":           {"a.txt", text, text + "more\nand more\n", "a.txt: new lines from line 31 on"},
-		"nearly all":           {"a.txt", text, strings.ReplaceAll(text, "line", "row"), "a.txt: changed in most of its lines"},
-		"many places":          {"a.txt", countedLines(1, 90), strings.ReplaceAll(countedLines(1, 90), "5\n", "five\n"), "a.txt: changed lines 5, 15, 25, 35, 45, 55, 65, 75 and 1 more"},
-		"only the line ends":   {"a.txt", text, strings.ReplaceAll(text, "\n", "\r\n"), ""},
-		"emptied":              {"a.txt", text, "", "a.txt: changed"},
-		"too many lines":       {"a.txt", strings.Repeat("x\n", 20001), strings.Repeat("x\n", 20000) + "y\n", "a.txt: changed"},
-		"grown over the limit": {"a.txt", text, text + strings.Repeat("x", 1<<20), "a.txt: changed"},
-		"saved as it was":      {"a.txt", text, text, ""},
-		"a cell":               {"lab.ipynb", lab, book("a|x = 1|1", "b|y = 5|2", "c|z = 3|3"), "lab.ipynb: changed cell 2 (id b)"},
-		"cells come and go":    {"lab.ipynb", lab, book("a|x = 1|1", "n|new|", "c|z = 3|4"), "lab.ipynb: new cell 2 (id n); other output of cell 3 (id c); deleted, by the numbers of before, cell 2 (id b)"},
-		"cells moved":          {"lab.ipynb", lab, book("b|y = 2|2", "a|x = 1|1", "c|z = 3|3"), "lab.ipynb: cells in another order"},
-		"only run again":       {"lab.ipynb", lab, strings.ReplaceAll(lab, `"execution_count":`, `"execution_count":4`), ""},
+		"lines":                 {"a.txt", text, with("line 5\n", "five\n", "line 12\nline 13\n", "12\n13\n"), "a.txt: changed lines 5, 12-13"},
+		"one line":              {"a.txt", text, with("line 5\n", "five\n"), "a.txt: changed line 5"},
+		"new and gone":          {"a.txt", text, with("line 5\n", "line 5\nnew\n", "line 20\nline 21\n", ""), "a.txt: new line 6; 2 lines gone after line 20"},
+		"cut to one other line": {"a.txt", text, "one\n", "a.txt: changed line 1; 29 lines gone after line 1"},
+		"two lines made one":    {"a.txt", "1\n2\n3\n4\n5\n", "1\n2\n3 and 4\n5\n", "a.txt: changed line 3; 1 line gone after line 3"},
+		"half of it gone":       {"a.txt", countedLines(1, 90), strings.ReplaceAll(countedLines(1, 30), "line", "row"), "a.txt: changed in most of its lines; 60 lines fewer than before"},
+		"at the end":            {"a.txt", text, text + "more\nand more\n", "a.txt: new lines from line 31 on"},
+		"nearly all":            {"a.txt", text, strings.ReplaceAll(text, "line", "row"), "a.txt: changed in most of its lines"},
+		"many places":           {"a.txt", countedLines(1, 90), strings.ReplaceAll(countedLines(1, 90), "5\n", "five\n"), "a.txt: changed lines 5, 15, 25, 35, 45, 55, 65, 75 and 1 more"},
+		"only the line ends":    {"a.txt", text, strings.ReplaceAll(text, "\n", "\r\n"), ""},
+		"emptied":               {"a.txt", text, "", "a.txt: emptied"},
+		"too many lines":        {"a.txt", strings.Repeat("x\n", 20001), strings.Repeat("x\n", 20000) + "y\n", "a.txt: changed"},
+		"grown over the limit":  {"a.txt", text, text + strings.Repeat("x", 1<<20), "a.txt: changed"},
+		"saved as it was":       {"a.txt", text, text, ""},
+		"a cell":                {"lab.ipynb", lab, book("a|x = 1|1", "b|y = 5|2", "c|z = 3|3"), "lab.ipynb: changed cell 2 (id b)"},
+		"cells come and go":     {"lab.ipynb", lab, book("a|x = 1|1", "n|new|", "c|z = 3|4"), "lab.ipynb: new cell 2 (id n); other output of cell 3 (id c); deleted, by the numbers of before, cell 2 (id b)"},
+		"cells moved":           {"lab.ipynb", lab, book("b|y = 2|2", "a|x = 1|1", "c|z = 3|3"), "lab.ipynb: cells in another order"},
+		"only run again":        {"lab.ipynb", lab, strings.ReplaceAll(lab, `"execution_count":`, `"execution_count":4`), ""},
 		"a notebook that broke": {
 			"lab.ipynb", lab, lab[:40], "lab.ipynb: changed",
 		},
@@ -183,7 +202,9 @@ func TestFileNewsSaysWhereAFileHasChanged(t *testing.T) {
 			r.expect("told already", "go on", "")
 			if tc.want != "" {
 				r.save(tc.file, tc.was)
-				r.expect("taken back", "go on", tc.file+": again as it was before")
+				if r.news("go on") == "" {
+					t.Error("that it was taken back is not told")
+				}
 			}
 			r.save(tc.file, tc.now)
 			if strings.Count(tc.now, "\n") > 200 { // more than read_file shows at once
@@ -242,7 +263,7 @@ func TestANotebookThatIsBeingSavedIsReadWhenItIsThere(t *testing.T) {
 	r.save("lab.ipynb", euporieLab)
 	r.read("lab.ipynb")
 	writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", "")
-	r.expect("nobody writes it", "", "lab.ipynb: changed")
+	r.expect("nobody writes it", "", "lab.ipynb: emptied")
 }
 
 // The user types a name in other cases, or with other bytes for its accents, or through a
@@ -358,40 +379,72 @@ func TestFileNewsOfFilesThatGoOrAreReplaced(t *testing.T) {
 	r.expect("removed", "", "a.txt: deleted")
 	r.expect("still gone", "", "")
 	r.save("a.txt", "one\nTWO\n")
-	r.expect("back", "", "a.txt: changed line 2")
+	r.expect("back", "", "a.txt: there again, as it was")
 }
 
-// A log is different at every look, and so is what a build writes.
-func TestAFileThatChangesAllTheTimeIsNotToldEveryTime(t *testing.T) {
+// The model hears of a change each time that the content is another one than it was told of
+// last, also when it is the same cell or line again.
+func TestTheSamePlaceChangedAgainIsToldAgain(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		now  func(i int) string
-		most int
-	}{
-		"a log":                {func(i int) string { return countedLines(1, 10+7*i) }, 1},
-		"a log over the limit": {func(i int) string { return countedLines(1, 10) + strings.Repeat("x\n", i*300_000) }, 1},
-		"a line that counts":   {func(i int) string { return strings.Replace(countedLines(1, 30), "line 7\n", fmt.Sprint(i, "\n"), 1) }, 1},
-		"a build":              {func(i int) string { return strings.ReplaceAll(countedLines(1, 30+i), "line", fmt.Sprint(i)) }, 1},
-		"another line each time": {func(i int) string {
-			return strings.Replace(countedLines(1, 30), fmt.Sprintf("line %d\n", 10+i), "x\n", 1)
-		}, 3},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRig(t, nil)
-			r.save("out.log", tc.now(0))
-			r.read("out.log")
-			told := 0
-			for i := range 6 {
-				r.save("out.log", tc.now(i+1))
-				if r.news("go on") != "" {
-					told++
-				}
+	r := newNewsRig(t, nil)
+	r.save("lab.ipynb", book("a|x|", "b|w = 1.0|", "c|z|"))
+	r.read("lab.ipynb")
+	r.save("a.txt", countedLines(1, 9))
+	r.read("a.txt")
+	for _, w := range []string{"2.0", "8.0"} {
+		r.save("lab.ipynb", book("a|x|", "b|w = "+w+"|", "c|z|"))
+		r.expect("w = "+w, "", "lab.ipynb: changed cell 2 (id b)")
+		r.save("a.txt", strings.Replace(countedLines(1, 9), "line 5", w, 1))
+		r.expect("line 5 is "+w, "", "a.txt: changed line 5")
+		r.expect("nothing since", "", "")
+	}
+	r.save("lab.ipynb", book("a|x|", "b|w = 8.0|", "c|z = 1|"))
+	r.expect("another cell", "", "lab.ipynb: changed cell 3 (id c)")
+}
+
+// A log is different at every look, and so is what a build writes. After ten times the model
+// hears that it will not hear of it again until it looks.
+func TestAFileThatChangesAllTheTimeGoesQuiet(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.save("out.log", countedLines(1, 10))
+	for round := range 2 {
+		r.read("out.log")
+		var told []string
+		for i := range 14 {
+			r.save("out.log", countedLines(1, 11+20*round+i))
+			if got := r.news("go on"); got != "" {
+				told = append(told, got)
 			}
-			if told != tc.most {
-				t.Errorf("told %d times, want %d", told, tc.most)
-			}
-		})
+		}
+		if len(told) != 10 || strings.Contains(strings.Join(told[:len(told)-1], ""), "all the time") || !strings.Contains(told[len(told)-1], "it changes all the time") {
+			t.Errorf("told %d times: %q", len(told), told)
+		}
+	}
+}
+
+// Whoever goes on with a conversation later hears which cell was changed in between, and of
+// the next change as well.
+func TestFileNewsGoOnAfterKodeWasLeft(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.reg.BeginTurn("01950000-0000-7000-8000-00000000000a", 1)
+	r.save("lab.ipynb", book("a|x|", "b|w = 1.0|"))
+	r.save("a.txt", "one\ntwo\n")
+	r.read("lab.ipynb")
+	r.read("a.txt")
+	r.reg.EndTurn()
+	r.save("a.txt", "one\nTWO\n")
+	r.expect("before kode is left", "", "a.txt: changed line 2")
+
+	r.start()
+	r.reg.KnowFrom([]llm.Message{{Role: llm.RoleUser, Content: "see lab.ipynb and a.txt"}}, time.Now())
+	r.save("lab.ipynb", book("a|x|", "b|w = 2.0|"))
+	r.expect("with the first message", "", "lab.ipynb: changed cell 2 (id b)")
+	r.save("lab.ipynb", book("a|x = 1|", "b|w = 2.0|"))
+	r.expect("with the next one", "", "lab.ipynb: changed cell 1 (id a)")
+	if r.env.tracker.Seen(r.path("lab.ipynb")) {
+		t.Error("the file counts as read, so the agent could change it unseen")
 	}
 }
 
@@ -589,7 +642,7 @@ func TestALookThatFailsSwallowsNoNews(t *testing.T) {
 	r.expect("where it may again", "", "sub/a.txt: new lines from line 2 on")
 	r.save("sub/a.txt", "ONE\ntwo\n")
 	failing("once more")
-	r.expect("and again", "", "sub/a.txt: new lines from line 1 on")
+	r.expect("and again", "", "sub/a.txt: changed line 1")
 }
 
 func TestFileNewsOfManyFilesNamesTheNewestAndCountsTheRest(t *testing.T) {
@@ -654,18 +707,25 @@ func TestFileNewsOfAConversationThatIsResumed(t *testing.T) {
 	if r.env.tracker.Seen(r.path("read.txt")) || r.env.tracker.Seen(r.path("other.txt")) {
 		t.Error("a file counts as read that this process has not shown")
 	}
-	big := func(size int64) { // it is never read
-		t.Helper()
-		if err := os.Truncate(r.path("quiet.txt"), size); err != nil {
-			t.Fatal(err)
-		}
-	}
-	big(11 << 20)
-	r.reg.KnowFrom(history, time.Now().Add(time.Minute))
-	r.expect("a large file that is as it was", "", "")
-	big(12 << 20)
-	r.expect("and has changed", "", "quiet.txt: changed")
 	r.reg.KnowFrom(history, time.Time{})
 	r.save("read.txt", "three\n")
 	r.expect("files of another machine", "", "")
+}
+
+// A file over the limit is never read, and so it is known by its size and time alone.
+func TestFileNewsOfALargeFileThatTheUserOnceNamed(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.save("all.csv", "")
+	for i, size := range []int64{11 << 20, 12 << 20} {
+		if err := os.Truncate(r.path("all.csv"), size); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			r.reg.KnowFrom([]llm.Message{{Role: llm.RoleUser, Content: "see all.csv"}}, time.Now().Add(time.Minute))
+			r.expect("as it was", "", "")
+			continue
+		}
+		r.expect("changed", "", "all.csv: changed")
+	}
 }

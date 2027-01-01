@@ -134,8 +134,12 @@ type ReadTracker struct {
 	// known is what each file was like, for news of what others change; see FileNews.
 	known  map[string]*knownFile
 	places map[string]string // see placeOf
-	labs   map[string]*lab   // see labEdited
-	ran    map[string]bool   // by the code of a notebook
+	// past is what was known before, by its sum, and changedKnown that known is not on
+	// the disk as it is.
+	past         map[[32]byte]*knownFile
+	changedKnown bool
+	labs         map[string]*lab // see labEdited
+	ran          map[string]bool // by the code of a notebook
 	// renumbered is of notebooks whose cells have no ids.
 	renumbered map[string]renumbering
 }
@@ -147,6 +151,7 @@ func NewReadTracker() *ReadTracker {
 		told:   make(map[string]toldNews),
 		known:  make(map[string]*knownFile),
 		places: make(map[string]string),
+		past:   make(map[[32]byte]*knownFile),
 		labs:   make(map[string]*lab),
 		ran:    make(map[string]bool),
 
@@ -237,7 +242,7 @@ func (t *ReadTracker) Forget(key string) {
 	}
 	t.mu.Lock()
 	delete(t.hashes, key)
-	delete(t.known, spelled(t, t.known, key))
+	t.setKnown(spelled(t, t.known, key), nil)
 	t.mu.Unlock()
 }
 
@@ -250,6 +255,8 @@ func (t *ReadTracker) Reset() {
 	clear(t.hashes)
 	clear(t.told)
 	clear(t.known)
+	clear(t.past)
+	t.changedKnown = false
 	clear(t.labs)
 	clear(t.ran)
 	clear(t.renumbered)
@@ -392,6 +399,7 @@ type sharedFSState struct {
 	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
 	wakes         atomic.Bool        // see Registry.WakesOnEnd
 	userWrote     func() bool        // see Registry.EndWaitsWhen
+	recall        atomic.Bool        // see recallKnown
 
 	defaultAuth    *agent.Authorizer
 	defaultTracker *ReadTracker

@@ -754,7 +754,7 @@ func (s *CheckpointStore) deleteSnapshots(sessionID string) error {
 		return err
 	}
 	defer func() { _ = baseRoot.Close() }()
-	return removeTurnDirInRoot(baseRoot, sessionID)
+	return errors.Join(removeTurnDirInRoot(baseRoot, sessionID), removeTurnDirInRoot(baseRoot, sessionID+knownSuffix))
 }
 
 // Project-wide checkpoint retention, applied at session start on top of the
@@ -842,7 +842,7 @@ func (s *CheckpointStore) pruneSnapshots(now time.Time) ([]string, error) {
 	for i := len(kept) - 1; i >= 0 && total > checkpointMaxProjectBytes; i-- {
 		remove(kept[i])
 	}
-	return removed, nil
+	return removed, pruneKnown(baseRoot, func(session string) bool { return slices.Contains(removed, session) }, now)
 }
 
 // checkpointSessionUsageIn measures one session directory: the newest

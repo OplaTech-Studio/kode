@@ -227,7 +227,8 @@ func (s *sharedFSState) watchLabs(ctx context.Context, command string) func(outp
 			// One that only the output names may have been there: then it was run before.
 			made := l == nil && k == nil && !there[key] && (inCommand || !run.ran)
 			ours := made || l != nil && (!run.ran || l.code == run.code)
-			if k != nil && (ours || (run.whole || run.failed != "") && sameSources(k.cells, now.cells)) {
+			ranHere := (run.whole || run.failed != "") && (k == nil || sameSources(k.cells, now.cells))
+			if k != nil && (ours || ranHere) {
 				t.replaceKnown(knownKey, k, now) // a run may end long after the command began
 			}
 			if !ours {
