@@ -579,7 +579,7 @@ func (b *bgSession) commandSaid(line string, res slash.Result) {
 	if name == "recap" && res.Lay != nil {
 		res.Output = b.recapOnPage(res.Lay(recapColumns))
 	}
-	b.talk.shows("/"+name, res.Output, res.Markdown)
+	b.talk.shows(ui.ClipOneLine(line, 200), res.Output, res.Markdown)
 }
 
 // wantedModel is the name in "/model <name>", "" for any other text.

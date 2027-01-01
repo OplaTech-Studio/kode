@@ -85,7 +85,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.follow(r.webOf(), one).wait("the words for somebody without a terminal", func(all []fleet.Entry, _ sessionStatus) bool {
-		if len(all) == 0 || all[len(all)-1].What != "/recap" {
+		if len(all) == 0 || all[len(all)-1].What != "/recap all" {
 			return false
 		}
 		const takes = ", and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees."
