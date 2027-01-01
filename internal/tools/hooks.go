@@ -907,7 +907,11 @@ func answerBelowText(out []byte) (answer []byte, found bool) {
 // plainHookAnswer takes what a hook printed that is no JSON answer. A guard that seems to
 // say something and is not understood must not let a call pass.
 func (h *hookExecutor) plainHookAnswer(ev config.HookEvent, label string, out []byte) agent.HookDecision {
-	if !hookDecides(out) {
+	switch {
+	case hookDecides(out):
+	case ev == config.HookSessionStart || ev == config.HookUserPromptSubmit: // plain text is for the model
+		return agent.HookDecision{Context: formatUntrustedHookOutput(string(ev), label, h.capContextString(string(out)))}
+	default:
 		return agent.HookDecision{}
 	}
 	why := "its JSON answer cannot be told from the text around it: " + ui.ClipOneLine(string(out[:min(len(out), 400)]), 80)
