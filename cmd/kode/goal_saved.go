@@ -3,8 +3,12 @@ package main
 import (
 	"cmp"
 	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -37,6 +41,8 @@ type savedGoal struct {
 	Cut      bool          `json:"cut,omitempty"`
 	TurnTook time.Duration `json:"turn_took,omitempty"`
 	TurnCost float64       `json:"turn_cost,omitempty"`
+	// Process is the one that is at it, 0 once it has ended.
+	Process int `json:"process,omitempty"`
 }
 
 // state is how the goal stood when it was saved.
@@ -59,6 +65,24 @@ func (a *app) loadGoal(sessionID string) (s savedGoal, err error) {
 	return s, nil
 }
 
+// goalElsewhere is the goal that a terminal is at with the conversation id, nil for none. mark is its
+// openMark, which lies beside what the project keeps.
+func goalElsewhere(mark string) *goalLine {
+	if !config.IsLocked(mark) {
+		return nil
+	}
+	dir, id := filepath.Dir(filepath.Dir(mark)), filepath.Base(mark)
+	goal, err := (&app{Workspace: config.WorkspacePaths{ProjectStateDir: dir}}).loadGoal(id)
+	if err != nil || goal.Process == 0 || syscall.Kill(goal.Process, 0) != nil { // it has ended since, or was killed
+		return nil
+	}
+	set, err := parseGoal(goal.Args)
+	if err != nil {
+		return nil
+	}
+	return &goalLine{Goal: oneLine(set.goal), Turn: ui.TurnOf(goal.Turns+1, set.most), Now: "kode works on it in the terminal"}
+}
+
 func (a *app) hasGoal(sessionID string) bool {
 	_, err := a.loadGoal(sessionID)
 	return err == nil
@@ -75,6 +99,9 @@ func (g *goalLoop) save(how string) {
 	}
 	if g.network == goalOnline {
 		now.Network = g.network
+	}
+	if how == "" {
+		now.Process = os.Getpid()
 	}
 	g.app.keep(keptGoal, g.sessionID, now)
 }

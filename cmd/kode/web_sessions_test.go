@@ -347,6 +347,20 @@ func TestThePageShowsWhatATerminalAsks(t *testing.T) {
 	if after := row("after the answer", func(r web.Row) bool { return r.State != web.RowAsks }); after.Only != openInTerminal || after.Wants != "" {
 		t.Errorf("after the answer: %+v", after)
 	}
+	waitForOutput(t, term.out, "Did: WRITE a file")
+	release := r.model.holdAnswers()
+	term.send("/goal x2 name every flag\r")
+	atGoal := row("a goal at work there", func(r web.Row) bool { return r.State == web.RowWorks })
+	if atGoal.Now != "goal, turn 1 of 2: name every flag" || atGoal.Only != openInTerminal || atGoal.Wants != "" {
+		t.Errorf("a goal at work there: %+v", atGoal)
+	}
+	s := r.follow(w, atGoal.ID)
+	s.wait("the goal on its page", func(_ []fleet.Entry, now sessionStatus) bool {
+		return now.Goal != nil && now.Goal.Goal == "name every flag" && now.Goal.Turn == "turn 1 of 2"
+	})
+	release()
+	row("the goal that is over", func(r web.Row) bool { return r.State == web.RowDone })
+	s.wait("its end", func(_ []fleet.Entry, now sessionStatus) bool { return now.Goal == nil })
 	term.send("\x04")
 	term.ends()
 }

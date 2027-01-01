@@ -79,7 +79,7 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 			listed[row.SessionID] = true
 			if openElsewhere(row) {
 				if marks, err := filepath.Glob(filepath.Join(w.home, "projects", "*", "open", row.SessionID)); err == nil && len(marks) == 1 {
-					row, _ = inTerminal(row, marks[0])
+					row, _ = atTerminal(row, marks[0])
 				}
 			}
 			one := w.row(row)
@@ -97,7 +97,7 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 				continue
 			}
 			title := w.clean.Clean(oneLine(sum.Title))
-			row, open := inTerminal(fleet.Session{ID: savedMark + sum.ID, Name: title, Origin: sum.CWD, State: fleet.Completed, Updated: sum.UpdatedAt}, filepath.Join(filepath.Dir(db), "open", sum.ID))
+			row, open := atTerminal(fleet.Session{ID: savedMark + sum.ID, Name: title, Origin: sum.CWD, State: fleet.Completed, Updated: sum.UpdatedAt}, filepath.Join(filepath.Dir(db), "open", sum.ID))
 			one := w.row(row)
 			if one.Name = nameFromPrompt(title); open {
 				onlyInTerminal(&one)
@@ -107,6 +107,17 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 	}
 	slices.SortStableFunc(out, func(a, b web.Row) int { return cmp.Compare(b.When, a.When) })
 	return out[:min(len(out), webRows)], nil
+}
+
+// atTerminal is inTerminal, and has row say that a goal goes on there.
+func atTerminal(row fleet.Session, mark string) (fleet.Session, bool) {
+	row, open := inTerminal(row, mark)
+	if row.State != fleet.NeedsInput && open {
+		if goal := goalElsewhere(mark); goal != nil {
+			row.State, row.Summary = fleet.Working, "goal, "+goal.Turn+": "+goal.Goal
+		}
+	}
+	return row, open
 }
 
 func folderName(dir string) string { return filepath.Base(cmp.Or(dir, "/")) }
@@ -455,6 +466,9 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 			feed.SetBoard(board)
 		}
 		status = sessionStatus{State: row.State, Waiting: row.Waiting, Summary: row.Summary, Mode: row.Mode, InTurn: row.InTurn, Team: line}
+	}
+	if goal := goalElsewhere(filepath.Join(filepath.Dir(db), "open", transcript)); goal != nil {
+		status.State, status.Goal = fleet.Working, goal
 	}
 	feed.SetStatus(status)
 	err = w.withTalks(db, func(s *memory.SessionStore) error {
