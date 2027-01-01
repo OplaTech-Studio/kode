@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
 const (
@@ -175,7 +176,7 @@ func (c credentials) refresh(ctx context.Context, client *httpclient.Client) (to
 			return err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return httpclient.NewStatusError(resp, string(body))
+			return httpclient.NewStatusError(resp, stream.Redact(string(body), config.NewSecret(c.ClientSecret), config.NewSecret(c.RefreshToken)))
 		}
 		return json.Unmarshal(body, &got)
 	})

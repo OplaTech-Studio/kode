@@ -81,7 +81,8 @@ type Endpoint struct {
 	Protocol       string // as in the config; marks the state of its answers
 	BaseURL        string
 	APIKey         config.Secret
-	APIKeyEnv      string // named in the error when the key is missing
+	AlsoSecret     []config.Secret // kept out of errors and the log, as APIKey is
+	APIKeyEnv      string          // named in the error when the key is missing
 	HTTPClient     *httpclient.Client
 	IdleTimeout    time.Duration
 	RetryBaseDelay time.Duration
@@ -489,10 +490,17 @@ func (e *Endpoint) checkAPIKey() error {
 	return fmt.Errorf("%w: run kode init (or /setup), or set %s in your environment or ~/.kode/.env (run /doctor to check)", llm.ErrNoAPIKey, env)
 }
 
-// redact takes the key out of a text of the provider, which may repeat it.
+// redact takes the secrets of e out of a text of the provider, which may repeat them.
 func (e *Endpoint) redact(s string) string {
-	if key := e.APIKey.Value(); len(key) >= minRedactedKey {
-		return strings.ReplaceAll(s, key, e.APIKey.String())
+	return Redact(Redact(s, e.APIKey), e.AlsoSecret...)
+}
+
+// Redact is s without the secrets in it.
+func Redact(s string, secrets ...config.Secret) string {
+	for _, secret := range secrets {
+		if v := secret.Value(); len(v) >= minRedactedKey {
+			s = strings.ReplaceAll(s, v, secret.String())
+		}
 	}
 	return s
 }

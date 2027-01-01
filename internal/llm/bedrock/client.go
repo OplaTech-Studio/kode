@@ -3,7 +3,6 @@
 package bedrock
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,10 +52,10 @@ func NewClient(opts Options) *Client {
 	}
 	if opts.APIKey.IsEmpty() {
 		c.aws = opts.AWS
-		// The secret that package stream keeps out of errors and the log: AWS
-		// answers a wrong signature with all that should have been signed, the
-		// session token included.
-		opts.APIKey = cmp.Or(opts.AWS.SessionToken, opts.AWS.SecretAccessKey)
+		// What package stream keeps out of errors and the log: AWS answers a wrong
+		// signature with all that should have been signed, the session token included.
+		opts.APIKey = opts.AWS.SecretAccessKey
+		opts.AlsoSecret = []config.Secret{opts.AWS.AccessKeyID, opts.AWS.SessionToken}
 	}
 	c.endpoint = stream.New(opts.Endpoint)
 	return c

@@ -162,6 +162,7 @@ func TestRefusals(t *testing.T) {
 		{"expired key", 403, `{"Message":"Bearer Token has expired"}`, 1, "get new ones"},
 		{"access", 403, `{"Message":"User is not authorized to perform: bedrock:InvokeModelWithResponseStream"}`, 1, "API 403: User is not authorized"},
 		{"signature", 403, `{"message":"The request signature we calculated does not match. The Canonical String for this request should have been 'POST x-amz-security-token:` + token + ` '"}`, 1, "does not match"},
+		{"all of them", 403, `{"message":"no access for ` + testCredentials.AccessKeyID.Value() + " with " + testCredentials.SecretAccessKey.Value() + " and " + token + `"}`, 1, "no access for [REDACTED] with [REDACTED] and [REDACTED]"},
 		{"validation", 400, `{"message":"The provided model identifier is invalid."}`, 1, "API 400: The provided model identifier is invalid."},
 		{"throttled", 429, `{"message":"Too many requests, please wait before trying again."}`, 10, "API 429: Too many requests"},
 		{"not ready", 429, `{"message":"Model is not ready for inference."}`, 10, "Model is not ready"},
@@ -190,7 +191,7 @@ func TestRefusals(t *testing.T) {
 				t.Errorf("%d tries, want %d", tries, tc.wantTries)
 			}
 			logged, _ := json.Marshal(logs.All())
-			for _, secret := range []string{token, testCredentials.SecretAccessKey.Value()} {
+			for _, secret := range []string{token, testCredentials.AccessKeyID.Value(), testCredentials.SecretAccessKey.Value()} {
 				if strings.Contains(err.Error(), secret) || strings.Contains(string(logged), secret) {
 					t.Errorf("a secret is in %v or in %s", err, logged)
 				}

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,7 +39,7 @@ func TestProviderEndpointKnowsItsProtocol(t *testing.T) {
 		Protocol: config.ProtocolGemini, BaseURL: "https://x.example", APIKey: config.NewSecret("k"), APIKeyEnv: "K", IdleTimeout: config.Duration(time.Second),
 	}
 	want := stream.Endpoint{Protocol: config.ProtocolGemini, BaseURL: "https://x.example", APIKey: config.NewSecret("k"), APIKeyEnv: "K", IdleTimeout: time.Second}
-	if got := providerEndpoint(p, nil); got != want {
+	if got := providerEndpoint(p, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("endpoint = %+v, want %+v", got, want)
 	}
 }

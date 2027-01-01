@@ -230,6 +230,20 @@ func TestVertexErrorsHideTheToken(t *testing.T) {
 	}
 }
 
+func TestARefusedSignInHidesTheLogin(t *testing.T) {
+	t.Parallel()
+	const login = `{"type":"authorized_user","client_id":"id.apps","client_secret":"made-up-client","refresh_token":"made-up-refresh"}`
+	client := vertexClient(login, func(r *http.Request) (int, string) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		return http.StatusBadRequest, `{"error":"invalid_grant: ` + r.Form.Get("refresh_token") + " of " + r.Form.Get("client_secret") + `"}`
+	})
+	if err := ask(client); err == nil || !strings.HasSuffix(err.Error(), "API 400: invalid_grant: [REDACTED] of [REDACTED]") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestUnusableCredentials(t *testing.T) {
 	t.Parallel()
 	ed := `{"type":"service_account","client_email":"a@b","private_key":"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n"}`
