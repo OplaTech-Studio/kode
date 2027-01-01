@@ -87,7 +87,15 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.mu.Lock()
 		r.sessions.asks = "q1"
 		r.sessions.mu.Unlock()
-		feed.SetAsks(ui.PageQuestion{ID: "q1", Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}.Signed())
+		q := ui.PageQuestion{Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
+		if text == "too much" {
+			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: strings.Repeat("Which? ", 100<<10)}}}
+		}
+		q = q.Signed()
+		q.ID = "q1"
+		feed.SetAsks(q)
+	case "answered":
+		feed.SetAsks(struct{}{})
 	case "sent":
 		r.sessions.mu.Lock()
 		defer r.sessions.mu.Unlock()

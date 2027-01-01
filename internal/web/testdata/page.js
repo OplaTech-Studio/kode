@@ -94,6 +94,13 @@ async function answers() {
   await wait('the field', () => $('#text'))
   check('what was typed before the question is there again', $('#text').value === 'half a thought', $('#text').value)
   type('')
+  await test('answered')
+  await test('asks?text=too much')
+  await wait('the question that is too large', () => $('.ask') && !$('.early'))
+  check('it says so', $('.ask').innerText.includes('too long to show here'), $('.ask').innerText)
+  await click('No')
+  await wait('that it was refused', async () => (await test('sent')).some(s => s.startsWith('a answers -1 ')))
+  await test('answered')
 }
 
 // copied is what the page puts on the clipboard for an answer.

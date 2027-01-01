@@ -370,6 +370,9 @@ func TestTheWordsForAnAnswer(t *testing.T) {
 	if got := answeredWith("Edit file · a", ui.OutsideAnswer{Option: 1}); got != "You said yes to the edit of a, and to the next ones" {
 		t.Error(got)
 	}
+	if got := answeredWith("Retry", ui.OutsideAnswer{Option: ui.NoAnswers}); got != "You gave no answer" {
+		t.Error(got)
+	}
 	if got := answeredWith("Retry", ui.OutsideAnswer{Answers: []ui.AskAnswer{{Selected: []string{"No"}, Custom: "only at night"}, {Selected: []string{"5"}}}}); !strings.HasPrefix(got, "You answered: ") || !strings.Contains(got, "only at night") || !strings.HasSuffix(got, "; 5") {
 		t.Error(got)
 	}

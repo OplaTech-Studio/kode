@@ -209,6 +209,9 @@ func answeredWith(title string, a ui.OutsideAnswer) string {
 		}
 		return "You answered: " + strings.Join(said, "; ")
 	}
+	if a.Option == ui.NoAnswers {
+		return "You gave no answer"
+	}
 	what := asDeed.Replace(title)
 	if command, ok := strings.CutPrefix(title, "Bash("); ok {
 		what = strings.TrimSuffix(command, ")")

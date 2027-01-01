@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,34 @@ var everyApproval = map[string]struct {
 	"trust": {func(r *fullscreenRig) (any, error) {
 		return r.p.ApproveProjectHooks(r.ctx, ProjectHooksPrompt{WorktreeRoot: "/w", Hooks: []string{"post_edit: make fmt"}})
 	}, `"from":"Project hooks · /w"`, "Yes|No", OutsideAnswer{Option: 1}, false},
+}
+
+// A question that is too large is cut down to what fits, says so, and can be refused, whatever part
+// of it is the large one.
+func TestAQuestionThatIsTooLarge(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("<\U0001F980", maxPageQuestion/4) // not one byte of it is one byte in JSON
+	options := []PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No"}}
+	for name, q := range map[string]PageQuestion{
+		"its text":      {Asks: "Run it?", Body: commandBlocks(long), Options: options},
+		"its notes":     {Asks: "Run it?", Notes: []string{"short", long, long}, Options: options},
+		"many notes":    {Asks: "Run it?", Notes: slices.Repeat([]string{strings.Repeat("a note ", 100)}, 2000), Options: options},
+		"its names":     {Title: long, From: long, Asks: long, Options: options},
+		"its questions": {Title: "Kind", Parts: []AskQuestion{{Question: long}}},
+	} {
+		got := q.Signed()
+		raw, err := json.Marshal(got)
+		if err != nil || len(raw) > maxPageQuestion {
+			t.Errorf("%s: %d bytes of %d, %v", name, len(raw), maxPageQuestion, err)
+		}
+		if len(got.Options) != 1 || got.Options[0].Yes || got.Body != nil || got.Parts != nil || len(got.Notes) == 0 || got.Notes[0] != tooLongForPage || got.Digest == "" {
+			t.Errorf("%s: %+v", name, got.Options)
+		}
+	}
+	small := PageQuestion{Title: "Kind", Parts: []AskQuestion{{Question: "Which?"}}, Notes: []string{"a", "b"}}
+	if got := small.Signed(); len(got.Parts) != 1 || len(got.Notes) != 2 || got.Options != nil {
+		t.Errorf("one that fits: %+v", got)
+	}
 }
 
 func TestAnotherScreenShowsAndAnswersEveryApproval(t *testing.T) {

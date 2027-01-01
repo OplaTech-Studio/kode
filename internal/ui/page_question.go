@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // PageQuestion is what kode asks a person, as another screen than its terminal shows it: an
@@ -67,6 +68,16 @@ type PageDiffLine struct {
 // where not all of it is seen.
 const maxPageQuestion = 600 << 10
 
+// Of a question that is too large so much of each of its other texts stays, and so many notes.
+const (
+	maxPageText  = 2 << 10
+	maxPageNotes = 8
+)
+
+// NoAnswers is the option by which the questions of the agent are left without an answer, where they
+// cannot be shown.
+const NoAnswers = -1
+
 const tooLongForPage = "This is too long to show here. Look at it in the terminal; here it can only be refused."
 
 // Signed is q with its digest, and without what makes it too large.
@@ -74,9 +85,16 @@ func (q PageQuestion) Signed() PageQuestion {
 	q.Digest = ""
 	raw, err := json.Marshal(q)
 	if err != nil || len(raw) > maxPageQuestion {
-		q.Body, q.Notes, q.Parts = nil, append([]string{tooLongForPage}, q.Notes...), nil
-		if len(q.Options) > 0 {
-			q.Options = q.Options[len(q.Options)-1:]
+		if len(q.Parts) > 0 {
+			q.Options = []PageOption{{Number: NoAnswers, Label: "No"}}
+		}
+		q.Body, q.Parts, q.Options = nil, nil, q.Options[max(0, len(q.Options)-1):]
+		q.Notes = append([]string{tooLongForPage}, q.Notes[:min(len(q.Notes), maxPageNotes)]...)
+		for _, text := range []*string{&q.Title, &q.From, &q.Asks} {
+			*text = textutil.Cut(*text, maxPageText, "…")
+		}
+		for i := range q.Notes {
+			q.Notes[i] = textutil.Cut(q.Notes[i], maxPageText, "…")
 		}
 		raw, _ = json.Marshal(q)
 	}
