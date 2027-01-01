@@ -114,6 +114,9 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	}
 	prog, err := parseCommand(a.shell, trimmed)
 	if err != nil {
+		if a.Mode() == ModeAuto { // a second model could say yes to what no rule was held against
+			return ShellPlan{Decision: DecisionDeny, Reason: "kode cannot read the syntax of this command" + writeItPlainly}
+		}
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 	e := a.newEvaluation(prog)

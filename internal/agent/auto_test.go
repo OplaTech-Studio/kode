@@ -124,6 +124,20 @@ func TestShellAutoModeAsksForXargsAndFindWhenThereAreRules(t *testing.T) {
 	}
 }
 
+// A command that kode cannot read may be anything that a rule forbids. A person can decide about it,
+// but not the second model, which answers what auto mode asks.
+func TestAutoModeRefusesWhatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]agent.Decision{"default": agent.DecisionAsk, "auto": agent.DecisionDeny} {
+		auth, _, _ := newTestAuthorizer(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"git push"}})
+		for _, command := range []string{"git push; echo )", "if git push; then", "echo ${"} {
+			if plan := auth.EvaluateShell(command); plan.Decision != want || want == agent.DecisionDeny && !strings.Contains(plan.Reason, "another way") {
+				t.Errorf("%s in %s: %+v", command, mode, plan)
+			}
+		}
+	}
+}
+
 func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
