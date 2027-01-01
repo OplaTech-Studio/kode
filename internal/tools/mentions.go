@@ -378,6 +378,7 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 	trackerKey := s.trackerKeyForRel(m.cleaned)
 	defer s.pathLocks.Lock(trackerKey)()
 	root, below := s.at(m.cleaned)
+	s.untilSaved(resolvedReadTarget{root: root, relInRoot: below}, 0)
 	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		_, lstatErr := os.Lstat(trackerKey)
@@ -447,8 +448,8 @@ func attachPreview(m mention, c mentionContent) (block string, notice MentionNot
 // attachFile attaches the text of a file that was read whole, with the rules of the
 // directory it lies in, and counts as a read of it before an edit.
 func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte, text string) (block string, notice MentionNotice, reason string) {
-	m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), data)
 	formatted, first, last, total := NumberedLines(m.rel, text, m.tok.startLine, m.tok.endLine, maxReadLineBytes)
+	m.ac.ReadTracker.record(s.trackerKeyForRel(m.cleaned), data, first <= 1 && last == total)
 	if bytes.HasPrefix(data, pdfMagic) {
 		formatted = underItsPage(formatted, text, m.tok.startLine)
 	}

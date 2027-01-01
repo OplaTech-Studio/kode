@@ -183,8 +183,10 @@ func (s *sharedFSState) labsAfter(ctx context.Context, text string, started time
 			t.judge("", *run)
 		default:
 			seen[key] = true
-			if named && (run.whole || run.failed != "") {
-				t.madeByKode(key, data) // a run may end long after the command began
+			if as, k := t.knownOf(key); named && k != nil && (run.whole || run.failed != "") {
+				if now := knownAs(path, data); sameSources(k.cells, now.cells) {
+					t.replaceKnown(as, k, now) // a run may end long after the command began
+				}
 			}
 			t.keepLab(key, "")
 			if said := s.labNews(target.name, key, *run); said != "" {
@@ -219,6 +221,7 @@ func (s *sharedFSState) runSince(ctx context.Context, path string, since time.Ti
 	if info.ModTime().Before(since) {
 		return target, nil, nil, true
 	}
+	s.untilSaved(target, 0)
 	data, failed := readRegularFileViaRoot(target, path)
 	if failed != nil {
 		return target, nil, nil, true

@@ -124,7 +124,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 	for _, f := range files {
 		s.checkpoints.recordPostWrite(f.relPath, []byte(f.New))
 		ac.changedFile(f.relPath)
-		outcome, after, err := s.runPostEdit(ctx, f.relPath, f.New)
+		outcome, after, err := s.runPostEdit(ctx, f.relPath, []byte(f.Old), f.New)
 		if err != nil {
 			interrupted = err
 			continue
@@ -136,7 +136,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 		}
 		lines = append(append(lines, line), outcome.notices...)
 		if f.trackerKey == namedKey {
-			ac.ReadTracker.Record(f.trackerKey, []byte(after))
+			ac.ReadTracker.record(f.trackerKey, []byte(after), false)
 			shown = extractReformattedRegion(f.Old, after)
 		} else {
 			// The agent has not seen the new content of the others.

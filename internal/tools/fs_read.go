@@ -149,6 +149,7 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *out, nil
 	}
 
+	t.state.untilSaved(target, 0)
 	// The per-path mutex is held by a write through its post-edit hook, and a
 	// formatter rewrites the file in place (truncate, then write): reading
 	// without it can see an empty or partial file and record its hash.
@@ -165,12 +166,12 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *readOut, nil
 	}
 
-	out := t.state.showFile(ctx, rawPath, data, args)
+	out, whole := t.state.showFile(ctx, rawPath, data, args)
 	if err := ctx.Err(); err != nil || out.IsError {
 		return out, err
 	}
 	if target.trackerKey != "" {
-		ac.ReadTracker.Record(target.trackerKey, data)
+		ac.ReadTracker.record(target.trackerKey, data, whole)
 	}
 	out.Content += t.state.besideFile(ctx, target.workspaceRelDir, target.name)
 	return out, nil
@@ -513,15 +514,15 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 	return data, nil
 }
 
-func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (text, summary string) {
-	text, first, last, _ := NumberedLines(displayPath, content, reqStart, reqEnd, maxReadLineBytes)
+func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (text, summary string, whole bool) {
+	text, first, last, total := NumberedLines(displayPath, content, reqStart, reqEnd, maxReadLineBytes)
 	switch {
 	case content == "":
-		return text, displayPath + " (0 lines)"
+		return text, displayPath + " (0 lines)", true
 	case last == 0:
-		return text, displayPath + " (past EOF)"
+		return text, displayPath + " (past EOF)", false
 	}
-	return text, fmt.Sprintf("%s:%d-%d", displayPath, first, last)
+	return text, fmt.Sprintf("%s:%d-%d", displayPath, first, last), first == 1 && last == total
 }
 
 // cutLine shortens a line that is over limit bytes, and says so in it: what is

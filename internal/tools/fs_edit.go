@@ -526,26 +526,26 @@ func (s *sharedFSState) writeLocked(
 	}
 	ac.changedFile(relPath)
 
-	hookOutcome, contentB, hookErr := s.runPostEdit(ctx, relPath, contentA)
+	hookOutcome, contentB, hookErr := s.runPostEdit(ctx, relPath, diskBytes, contentA)
 	if hookErr != nil {
 		return lockedWriteResult{}, hookErr
 	}
-	ac.ReadTracker.Record(trackerKey, []byte(contentB))
+	ac.ReadTracker.record(trackerKey, []byte(contentB), false)
 	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: contentB}, nil
 }
 
-// runPostEdit runs the post-edit hooks on a file that now holds written and
-// returns what it holds after them. An interrupted hook may already have
+// runPostEdit runs the post-edit hooks on a file that now holds written, in place of before,
+// and returns what it holds after them. An interrupted hook may already have
 // rewritten the file, so rewind learns what is on disk in every case; the agent
 // then gets no result, and its read of the file is left stale.
-func (s *sharedFSState) runPostEdit(ctx context.Context, relPath, written string) (hookRunOutcome, string, error) {
+func (s *sharedFSState) runPostEdit(ctx context.Context, relPath string, before []byte, written string) (hookRunOutcome, string, error) {
 	outcome, err := s.hooks.RunPostEdit(ctx, relPath)
 	after, _, exists, readErr := s.readForWrite(relPath)
 	if readErr != nil || !exists {
 		after = []byte(written)
 	}
 	s.checkpoints.recordPostWrite(relPath, after)
-	s.defaultTracker.madeByKode(s.trackerKeyForRel(relPath), after)
+	s.defaultTracker.madeByKode(s.trackerKeyForRel(relPath), before, after)
 	return outcome, string(after), err
 }
 

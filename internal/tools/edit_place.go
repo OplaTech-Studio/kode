@@ -44,7 +44,7 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 	if places == "" {
 		return out
 	}
-	ac.ReadTracker.Record(target.trackerKey, disk)
+	ac.ReadTracker.record(target.trackerKey, disk, false)
 	out.Content += "\nNothing was changed. The lines that the edit is about, as they are now; if it fits them, send it again:\n" + places +
 		s.besideFile(ctx, filepath.Dir(target.relPath), target.relPath)
 	return out

@@ -24,10 +24,10 @@ const pdfTimeout = 30 * time.Second
 
 // showFile turns a file into what the model gets: numbered lines, an image,
 // the text of a PDF, or the cells of a notebook. A range of lines asks for the
-// notebook's own JSON.
-func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, args readFileArgs) CallOutput {
-	refuse := func(why string) CallOutput {
-		return CallOutput{Content: fmt.Sprintf("read_file %s: %s", path, why), IsError: true}
+// notebook's own JSON. whole says that the model gets all of the file.
+func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, args readFileArgs) (out CallOutput, whole bool) {
+	refuse := func(why string) (CallOutput, bool) {
+		return CallOutput{Content: fmt.Sprintf("read_file %s: %s", path, why), IsError: true}, false
 	}
 	content := string(data)
 	switch mt := llm.ImageMediaType(data); {
@@ -43,7 +43,7 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 			Content: fmt.Sprintf("file: %s (%s, %d bytes), attached as an image", path, mt, len(data)),
 			Images:  []llm.Image{img},
 			Summary: "1 image",
-		}
+		}, true
 	case bytes.HasPrefix(data, pdfMagic):
 		text, err := s.pdfText(ctx, data)
 		if err != nil {
@@ -51,18 +51,18 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 		}
 		content = text
 	case strings.EqualFold(filepath.Ext(path), ".ipynb") && args.StartLine <= 0 && args.EndLine <= 0:
-		if out, ok := showNotebook(path, data); ok {
-			return out
+		if out, whole, ok := showNotebook(path, data); ok {
+			return out, whole
 		}
 	}
 	if holdsNUL(content) {
 		return refuse(fmt.Sprintf("binary file (%d bytes)", len(data)))
 	}
-	formatted, summary := formatNumberedSlice(path, content, args.StartLine, args.EndLine)
+	formatted, summary, whole := formatNumberedSlice(path, content, args.StartLine, args.EndLine)
 	if bytes.HasPrefix(data, pdfMagic) || strings.HasPrefix(filepath.Base(path), "web_fetch-") { // or a log of web_fetch
 		formatted = underItsPage(formatted, content, args.StartLine)
 	}
-	return CallOutput{Content: formatted, Summary: summary}
+	return CallOutput{Content: formatted, Summary: summary}, whole
 }
 
 // pdfMagic is how a PDF begins.
@@ -230,14 +230,14 @@ func decodeNotebook(data []byte) (nb notebook, err error) {
 var colorCodes = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 // showNotebook lists the cells of a Jupyter notebook with their outputs, and
-// attaches its first pictures. ok is false when data is no notebook with cells.
+// attaches its first pictures, whole when all of them fit. ok is false when data is no
+// notebook with cells.
 // It names notebook_edit, which the model may have to look up: nothing else does.
-func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
+func showNotebook(path string, data []byte) (out CallOutput, whole, ok bool) {
 	nb, err := decodeNotebook(data)
 	if err != nil || nb.Cells == nil {
-		return CallOutput{}, false
+		return out, false, false
 	}
-	var out CallOutput
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "file: %s (notebook, %d %s; change a cell with "+notebookEditName+", which tool_search finds when it is not among your tools; start_line shows the JSON)\n", path, len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
 	section := func(head, text string) {
@@ -275,10 +275,10 @@ func showNotebook(path string, data []byte) (_ CallOutput, ok bool) {
 		b.Write(data)
 	}
 	out.Content = strings.TrimRight(b.String(), "\n")
-	if len(out.Content) > maxReadOutputBytes {
+	if whole = len(out.Content) <= maxReadOutputBytes; !whole {
 		out.Content = textutil.TruncateUTF8(out.Content, maxReadOutputBytes) +
 			fmt.Sprintf("\n... [output reached the %d KiB read budget; read the JSON with start_line for the rest]", maxReadOutputBytes>>10)
 	}
 	out.Summary = fmt.Sprintf("%d %s", len(nb.Cells), textutil.Plural(len(nb.Cells), "cell", "cells"))
-	return out, true
+	return out, whole, true
 }

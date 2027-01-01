@@ -160,6 +160,40 @@ func TestALongRunIsNoNewsOfSomebodyElse(t *testing.T) {
 	r.expect("after the run", "", "notes.txt: changed line 1")
 }
 
+// The user works in a notebook with a red cell while kode runs it. A run changes no cell.
+func TestACellChangedDuringARunIsTold(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.save("lab.ipynb", labOf("", "1|x = 1|", "2|y|!NameError"))
+	r.read("lab.ipynb")
+	r.run = func(string) {
+		writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", labOf("", "1|x = 2|", "2|y|!NameError"))
+	}
+	r.bash("jupyter nbconvert --execute --stdout --to notebook lab.ipynb")
+	r.expect("afterwards", "", "lab.ipynb: changed cell 1 (id c1)")
+}
+
+// What euporie and nbconvert leave is read, changed and judged like any other.
+func TestALabSavedByEuporie(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t, nil)
+	r.writeLab("null|x = 1|")
+	ran := strings.NewReplacer(`"execution_count": null`, `"execution_count": 1`, `"metadata": {"jupyter"`, `"metadata": {"execution": {"iopub.status.idle": "2027-01-01T15:42:14Z"}, "jupyter"`).Replace(euporieLab)
+	r.run = func(string) { writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", ran) }
+	r.bash("jupyter nbconvert --to notebook --execute --inplace lab.ipynb")
+	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+		t.Errorf("after a run from the first to the last: %q", got)
+	}
+	if out := r.call(t.Context(), "read_file", map[string]any{"path": "lab.ipynb"}); !strings.Contains(out, "[cell 2, code, id b2]\nw = 4.0 # moi\neta = 0.1") {
+		t.Errorf("read_file shows %q", out)
+	}
+	r.call(t.Context(), "notebook_edit", map[string]any{"path": "lab.ipynb", "action": "replace", "cell": "b2", "source": "w = 5.0"})
+	now, err := os.ReadFile(r.path("lab.ipynb"))
+	if err != nil || !strings.Contains(string(now), `"source": ["w = 5.0"]`) && !strings.Contains(string(now), `"w = 5.0"`) || !strings.Contains(string(now), `"source_hidden": false`) {
+		t.Errorf("notebook_edit makes of it %s (%v)", now, err)
+	}
+}
+
 func TestOnlyALabOfKodeIsSpokenOf(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t, nil)

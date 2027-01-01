@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -50,7 +52,7 @@ const (
 	fileAsKnown = "again as it was before"
 )
 
-const fileNewsHead = "[kode: these files have changed since you last saw them or the user named them, and not by an edit of yours. " +
+const fileNewsHead = "[kode: these files have changed since you last saw them or the user named them, by somebody else or by a command that did not name them. " +
 	"Their content is not shown here; lines and cells have the numbers that they have now.]"
 
 // knownFile is what is kept of a file that the agent has read or the user has named, to say
@@ -284,25 +286,160 @@ func (t *ReadTracker) replaceKnown(key string, was, now *knownFile) {
 	}
 }
 
-// madeByKode says that the file key holds data because a tool of kode wrote that, for this
-// agent or for another one: it is no news then. The agent may still have to read it.
-func (t *ReadTracker) madeByKode(key string, data []byte) {
-	if was := t.knownFiles()[key]; was != nil {
-		t.replaceKnown(key, was, knownAs(key, data))
+// spelled is the key under which labs or known files, which are in, have the file key: a
+// person may write its name in other cases or with other bytes for an accent, or go through
+// a link. t.mu is held.
+func spelled[V any](t *ReadTracker, in map[string]V, key string) string {
+	if _, ok := in[key]; ok {
+		return key
+	}
+	place := t.placeOf(key)
+	for other := range in {
+		if t.placeOf(other) == place && sameFile(other, key) {
+			return other
+		}
+	}
+	return key
+}
+
+// placeOf is where key leads, written so that two names which a volume may take for one are
+// the same.
+func (t *ReadTracker) placeOf(key string) string {
+	place, ok := t.places[key]
+	if !ok {
+		place = foldedName(sandbox.CanonicalOrClean(key))
+		t.places[key] = place
+	}
+	return place
+}
+
+func foldedName(name string) string { return strings.ToLower(norm.NFD.String(name)) }
+
+// sameFile reports whether a and b, whose names are alike, are one file, or are both gone.
+func sameFile(a, b string) bool {
+	was, wasErr := os.Stat(a)
+	is, isErr := os.Stat(b)
+	if wasErr != nil || isErr != nil {
+		return errors.Is(wasErr, fs.ErrNotExist) && errors.Is(isErr, fs.ErrNotExist)
+	}
+	return os.SameFile(was, is)
+}
+
+// keepKnown keeps what the file key is like now that the agent has looked at it. When it saw
+// only a part, what others changed in the rest is still to be told. t.mu is held.
+func (t *ReadTracker) keepKnown(key string, now *knownFile, whole bool) {
+	key = spelled(t, t.known, key)
+	if was := t.known[key]; was != nil && !whole {
+		if news := was.differs(now); was.sum == now.sum || news != "" && news != was.told {
+			return
+		}
+	}
+	t.known[key] = now
+}
+
+// madeByKode says that a tool of kode has changed the file key from before to after, for this
+// agent or for another one: that is no news. What others had changed in it before still is,
+// until it is told. The agent may have to read the file again.
+func (t *ReadTracker) madeByKode(key string, before, after []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key = spelled(t, t.known, key)
+	was := t.known[key]
+	if was == nil {
+		return
+	}
+	now := knownAs(key, after)
+	t.known[key] = now
+	if was.sum == sha256Bytes(before) || !was.since.IsZero() {
+		return
+	}
+	between := knownAs(key, before)
+	others := was.differs(between)
+	if others == "" {
+		return
+	}
+	kept := &knownFile{times: was.times}
+	switch {
+	case was.cells != nil && between.cells != nil && now.cells != nil:
+		kept.cells = withChanges(between.cells, was.cells, now.cells, func(c knownCell) string { return c.id + "\n" + c.source + c.outputs })
+	case was.lines != "" && between.lines != "" && now.lines != "":
+		kept.lines = strings.Join(withChanges(lineHashes(between.lines), lineHashes(was.lines), lineHashes(now.lines), func(line string) string { return line }), "")
+	}
+	news := kept.differs(now)
+	if news == "" {
+		return
+	}
+	if was.told == others {
+		kept.told = news
+	}
+	t.known[key] = kept
+}
+
+// withChanges is from with what kode made of it in to, and elsewhere as it was before others
+// changed it: only what they did is different between that and to. Where both changed the
+// same, kode has seen theirs.
+func withChanges[T any](from, was, to []T, hash func(T) string) (out []T) {
+	hashes := func(list []T) []string {
+		out := make([]string, len(list))
+		for i, v := range list {
+			out[i] = hash(v)
+		}
+		return out
+	}
+	theirs, ours := singlePlaces(ui.Places(hashes(from), hashes(was))), singlePlaces(ui.Places(hashes(from), hashes(to)))
+	for i := 0; ; {
+		switch {
+		case len(ours) > 0 && ours[0].old <= i:
+			out = append(out, to[ours[0].new:ours[0].new+ours[0].newCount]...)
+			i = max(i, ours[0].old+ours[0].oldCount)
+			ours = ours[1:]
+			for len(theirs) > 0 && theirs[0].old < i {
+				theirs = theirs[1:]
+			}
+		case len(theirs) > 0 && theirs[0].old <= i:
+			out = append(out, was[theirs[0].new:theirs[0].new+theirs[0].newCount]...)
+			i += theirs[0].oldCount
+			theirs = theirs[1:]
+		case i == len(from):
+			return out
+		default:
+			out = append(out, from[i])
+			i++
+		}
 	}
 }
 
-// knownAgain is known after the conversation went back to where the agent had read the files
-// of sums. What it was told since then it has not heard.
-func knownAgain(known map[string]*knownFile, sums map[string][32]byte) map[string]*knownFile {
+// singlePlace is a ui.Place counted from 0, in which at most one entry has become another.
+type singlePlace struct{ old, oldCount, new, newCount int }
+
+func singlePlaces(places []ui.Place) (out []singlePlace) {
+	for _, p := range places {
+		old, now := p.Was-min(1, p.WasCount), p.Is-min(1, p.IsCount)
+		both := min(p.WasCount, p.IsCount)
+		for i := range both {
+			out = append(out, singlePlace{old + i, 1, now + i, 1})
+		}
+		if p.WasCount != p.IsCount {
+			out = append(out, singlePlace{old + both, p.WasCount - both, now + both, p.IsCount - both})
+		}
+	}
+	return out
+}
+
+// knownAgain is what is known after the conversation went back to where the agent had read
+// the files of sums. What it was told since then it has not heard.
+func (t *ReadTracker) knownAgain(sums map[string][32]byte) map[string]*knownFile {
 	again := make(map[string]*knownFile, len(sums))
 	for key, sum := range sums {
 		k := knownFile{sum: sum}
-		if was := known[key]; was != nil && was.sum == sum {
+		name := spelled(t, t.known, key)
+		if was := t.known[name]; was != nil && was.sum == sum {
 			k = *was
 			k.told, k.times = "", 0
+		} else if again[name] != nil {
+			continue // another spelling, with the newer read
 		}
-		again[key] = &k
+		again[name] = &k
 	}
 	return again
 }
@@ -333,14 +470,23 @@ func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *k
 	defer unlock()
 
 	now := *was
-	now.seen, now.news, now.since = stamp, "", time.Time{}
 	target, mayRead := s.knownTarget(ctx, key)
+	if mayRead && !gone && s.untilSaved(target, was.size) {
+		if info, err = os.Stat(key); err != nil {
+			return was
+		}
+		stamp = stampOf(info)
+	}
+	now.seen, now.news, now.since = stamp, "", time.Time{}
+	asSaved := !gone && !was.since.IsZero() && !info.ModTime().After(was.since)
 	switch {
 	case !mayRead:
 	case gone:
 		if was.since.IsZero() { // else it may have gone before, by a command of the agent
 			now.news = fileDeleted
 		}
+	case asSaved && stamp.size > maxReadableFileBytes:
+		now.size = stamp.size
 	case stamp.size > maxReadableFileBytes, was.size > 0 && stamp.size != was.size && stamp.size > maxHashedBytes && !isNotebook(key):
 		now.news = fileChanged
 	default:
@@ -348,7 +494,7 @@ func (s *sharedFSState) look(ctx context.Context, key string, was *knownFile) *k
 		if failed != nil {
 			break
 		}
-		if !was.since.IsZero() && !info.ModTime().After(was.since) {
+		if asSaved {
 			now = *knownAs(key, data)
 			now.seen = stamp
 		} else if sha256Bytes(data) != was.sum {
@@ -371,37 +517,108 @@ func (s *sharedFSState) knownTarget(ctx context.Context, key string) (target res
 	return target, !asks && target.denied == nil && s.workspaceReadDeny(main, target) == nil
 }
 
-// ownChanges is run for the commands of the agents and for the hooks: a known file that one
-// of them changes is no news, unless somebody else had changed it before, or it changes so
-// late that the user may have saved it.
+// editorSaves is how long a file counts as one that an editor is still writing. Some empty
+// it first and check what they write before they do: euporie takes half a second.
+const editorSaves = 2 * time.Second
+
+// untilSaved waits while an editor seems to be at work on the file: while a notebook is none,
+// or a file that had something in it is empty. It reports whether it waited.
+func (s *sharedFSState) untilSaved(target resolvedReadTarget, size int64) (waited bool) {
+	const nap = 50 * time.Millisecond
+	for range editorSaves / nap {
+		info, err := target.root.Stat(target.relInRoot)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxReadableFileBytes || time.Since(info.ModTime()) > editorSaves {
+			break
+		}
+		half := info.Size() == 0 && size > 0
+		if !half && isNotebook(target.relInRoot) {
+			data, failed := readRegularFileViaRoot(target, target.relInRoot)
+			half = failed == nil && !json.Valid(data)
+		}
+		if !half {
+			break
+		}
+		s.sleep(nap)
+		waited = true
+	}
+	return waited
+}
+
+// writesUnnamed matches a command that writes files which it does not name, such as a
+// formatter for a whole folder, or git when it takes another state.
+var writesUnnamed = textutil.Lazily(`\b(?:sed|perl)\b[^;|&]*\s-\w*i|\bgo(?:fmt|fumpt|imports)\b[^;|&]*\s-\w*w|\s--(?:write|fix|in-?place)\b` +
+	`|\bgit\s(?:-C\s+\S+\s+)?(?:am|apply|checkout|cherry-pick|clean|merge|mv|pull|rebase|reset|restore|revert|rm|stash|switch)\b` +
+	`|(?:^|[\s;|&(/])(?:black|cp|isort|mv|patch|rm|rsync|tar|unzip)\s|(?:^|[\s;|&(/:])(?:fmt|format|generate)(?:\s|$)|:fix\b`)
+
+// mayWrite returns whether command may be what changes the file key. The user saves files
+// while commands run, and what they change is told rather once too often than never.
+func mayWrite(command string) func(key string) bool {
+	unnamed, folded := writesUnnamed.Get().MatchString(command), foldedName(command)
+	return func(key string) bool { return unnamed || strings.Contains(folded, foldedName(filepath.Base(key))) }
+}
+
+// sameSources reports whether no cell of a notebook is another one: a run changes none.
+func sameSources(was, now []knownCell) bool {
+	return slices.EqualFunc(was, now, func(a, b knownCell) bool { return a.source == b.source })
+}
+
+// ownChanges is run for the commands of the agents and for the hooks. A known file that one
+// of them may write is no news when it changes, unless somebody else had changed it before,
+// or it changes so late that the user may have saved it, or it is a notebook with other cells.
 func (s *sharedFSState) ownChanges(run CommandRunner) CommandRunner {
 	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
-		before := s.defaultTracker.knownFiles()
-		for key, k := range before {
-			if k = s.look(ctx, key, k); k.news != "" {
-				delete(before, key)
-				continue
-			}
-			before[key] = k
-		}
+		before := s.asKnown(ctx, mayWrite(strings.Join(append([]string{spec.Path}, spec.Args...), " ")))
 		started := time.Now()
 		defer func() {
 			for key, k := range before {
-				info, err := os.Stat(key)
-				switch {
-				case errors.Is(err, fs.ErrNotExist):
-					s.defaultTracker.replaceKnown(key, k, nil)
-				case err != nil || stampOf(info) == k.seen || info.ModTime().Sub(started) >= ownChange:
-				default:
-					if target, ok := s.knownTarget(ctx, key); ok {
-						if data, failed := readRegularFileViaRoot(target, key); failed == nil {
-							s.defaultTracker.replaceKnown(key, k, knownAs(key, data))
-						}
-					}
-				}
+				s.changedByCommand(ctx, key, k, started)
 			}
 		}()
 		return run(ctx, spec, policy)
+	}
+}
+
+// asKnown are the files of those that may names which are as they are known. One that a tool
+// is changing is left out, as that says so itself.
+func (s *sharedFSState) asKnown(ctx context.Context, may func(key string) bool) map[string]*knownFile {
+	files := map[string]*knownFile{}
+	for key, k := range s.defaultTracker.knownFiles() {
+		if !may(key) {
+			continue
+		}
+		unlock, free := s.pathLocks.TryLock(key)
+		if !free {
+			continue
+		}
+		unlock()
+		if k = s.look(ctx, key, k); k.news == "" {
+			files[key] = k
+		}
+	}
+	return files
+}
+
+// changedByCommand takes the file key, which was as k says, for known as it is after a
+// command that started then, when that may have changed it.
+func (s *sharedFSState) changedByCommand(ctx context.Context, key string, k *knownFile, started time.Time) {
+	info, err := os.Stat(key)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.defaultTracker.replaceKnown(key, k, nil)
+		return
+	}
+	if err != nil || stampOf(info) == k.seen || info.ModTime().Sub(started) >= ownChange {
+		return
+	}
+	target, ok := s.knownTarget(ctx, key)
+	if !ok {
+		return
+	}
+	data, failed := readRegularFileViaRoot(target, key)
+	if failed != nil {
+		return
+	}
+	if now := knownAs(key, data); k.cells == nil || sameSources(k.cells, now.cells) {
+		s.defaultTracker.replaceKnown(key, k, now)
 	}
 }
 
@@ -459,11 +676,29 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 func (s *sharedFSState) know(ctx context.Context, name string) {
 	key := s.trackerKeyForRel(name)
 	target, ok := s.knownTarget(ctx, key)
-	if !ok || s.defaultTracker.knownFiles()[key] != nil {
+	if !ok {
 		return
 	}
+	s.untilSaved(target, 0)
 	if data, failed := readRegularFileViaRoot(target, key); failed == nil {
-		s.defaultTracker.replaceKnown(key, nil, knownAs(key, data))
+		s.defaultTracker.addKnown(key, knownAs(key, data))
+	}
+}
+
+// knownOf is what is known of the file key, and the key under which it is.
+func (t *ReadTracker) knownOf(key string) (string, *knownFile) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key = spelled(t, t.known, key)
+	return key, t.known[key]
+}
+
+// addKnown is for a file that is not known yet, under any of its names.
+func (t *ReadTracker) addKnown(key string, k *knownFile) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if key = spelled(t, t.known, key); t.known[key] == nil {
+		t.known[key] = k
 	}
 }
 
@@ -496,7 +731,7 @@ func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 			}
 		}
 		for _, name := range names {
-			s.defaultTracker.replaceKnown(s.trackerKeyForRel(name), nil, &knownFile{since: saved})
+			s.defaultTracker.addKnown(s.trackerKeyForRel(name), &knownFile{since: saved})
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -131,9 +132,10 @@ type ReadTracker struct {
 	hashes map[string][32]byte
 	told   map[string]toldNews // what the language server said last of a file
 	// known is what each file was like, for news of what others change; see FileNews.
-	known map[string]*knownFile
-	labs  map[string]*lab // see labEdited
-	ran   map[string]bool // by the code of a notebook
+	known  map[string]*knownFile
+	places map[string]string // see placeOf
+	labs   map[string]*lab   // see labEdited
+	ran    map[string]bool   // by the code of a notebook
 	// renumbered is of notebooks whose cells have no ids.
 	renumbered map[string]renumbering
 }
@@ -144,6 +146,7 @@ func NewReadTracker() *ReadTracker {
 		hashes: make(map[string][32]byte),
 		told:   make(map[string]toldNews),
 		known:  make(map[string]*knownFile),
+		places: make(map[string]string),
 		labs:   make(map[string]*lab),
 		ran:    make(map[string]bool),
 
@@ -187,13 +190,18 @@ func (t *ReadTracker) onlyNews(key, said string) string {
 }
 
 // Record saves that the agent knows the file key as it is now, which is data.
-func (t *ReadTracker) Record(key string, data []byte) {
+func (t *ReadTracker) Record(key string, data []byte) { t.record(key, data, true) }
+
+// record is Record also for an agent that has not seen the whole of data: it may change the
+// file, and still has to hear what others changed in the rest.
+func (t *ReadTracker) record(key string, data []byte, whole bool) {
 	if t == nil {
 		return
 	}
-	known := knownAs(key, data)
+	now := knownAs(key, data)
 	t.mu.Lock()
-	t.hashes[key], t.known[key] = known.sum, known
+	t.hashes[key] = now.sum
+	t.keepKnown(key, now, whole)
 	t.mu.Unlock()
 }
 
@@ -229,7 +237,7 @@ func (t *ReadTracker) Forget(key string) {
 	}
 	t.mu.Lock()
 	delete(t.hashes, key)
-	delete(t.known, key)
+	delete(t.known, spelled(t, t.known, key))
 	t.mu.Unlock()
 }
 
@@ -276,7 +284,7 @@ func (t *ReadTracker) Restore(snap map[string][32]byte) {
 	for k, v := range snap {
 		t.hashes[k] = v
 	}
-	t.known = knownAgain(t.known, snap)
+	t.known = t.knownAgain(snap)
 	t.mu.Unlock()
 }
 
@@ -339,6 +347,7 @@ type CoreOptions struct {
 	SelfExecutable     string
 	RipgrepPath        string
 	LookPath           func(program string) (string, error) // nil looks on the PATH
+	Sleep              func(time.Duration)                  // nil is time.Sleep
 	Runner             CommandRunner
 	BackgroundStarter  BackgroundStarter
 	OnBackgroundChange func()
@@ -393,6 +402,7 @@ type sharedFSState struct {
 	selfExe        string
 	rgPath         string
 	lookPath       func(program string) (string, error)
+	sleep          func(time.Duration)
 	runner         CommandRunner
 	usersRunner    CommandRunner // for the commands of the user, whose changes are news
 	webClient      *httpclient.WebClient
@@ -464,6 +474,10 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
 
 	st := &sharedFSState{
 		cfg:                 opts.Config,
@@ -481,6 +495,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		selfExe:             opts.SelfExecutable,
 		rgPath:              opts.RipgrepPath,
 		lookPath:            lookPath,
+		sleep:               sleep,
 		usersRunner:         runner,
 		webClient:           webClient,
 		searchClient:        searchClient,

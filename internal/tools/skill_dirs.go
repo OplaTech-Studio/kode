@@ -68,6 +68,6 @@ func (s *sharedFSState) forReading(ctx context.Context, raw json.RawMessage) (*s
 		cfg: s.cfg, ws: s.ws, wsRoot: s.wsRoot, canonWorktree: s.canonWorktree, guards: s.guards,
 		added:       []addedDir{skill},
 		defaultAuth: s.defaultAuth, defaultTracker: s.defaultTracker,
-		sandboxStatus: s.sandboxStatus, runner: s.runner,
+		sandboxStatus: s.sandboxStatus, runner: s.runner, sleep: s.sleep,
 	}, WithAgentContext(ctx, ac), done
 }

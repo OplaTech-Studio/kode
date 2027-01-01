@@ -397,7 +397,7 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 		for _, f := range known {
 			info, err := os.Stat(f.trackerKey)
 			if data, ok := read(f); ok && err == nil && info.ModTime().Sub(started) < ownChange {
-				ac.ReadTracker.Record(f.trackerKey, data)
+				ac.ReadTracker.record(f.trackerKey, data, false)
 			}
 		}
 	}
@@ -490,7 +490,8 @@ func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output
 	files, shown := showsOf(output, texts)
 	for f := range files {
 		if sum := sha256Bytes(texts[f]); before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
-			ac.ReadTracker.Record(f.trackerKey, texts[f])
+			whole := len(output) <= smallOutputBytes && strings.Contains(output, strings.TrimSpace(string(texts[f])))
+			ac.ReadTracker.record(f.trackerKey, texts[f], whole)
 			beside.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
 	}

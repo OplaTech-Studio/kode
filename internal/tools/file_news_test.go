@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -28,6 +29,8 @@ type newsRig struct {
 	// run stands for what a command does.
 	run    func(command string)
 	prints string // by every command
+	// meanwhile is done once while kode waits for an editor.
+	meanwhile func()
 	// onPath are the programs that are installed.
 	onPath []string
 }
@@ -44,6 +47,12 @@ func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
 				r.run(strings.Join(append([]string{spec.Path}, spec.Args...), " "))
 			}
 			return procgroup.Result{Stdout: []byte(r.prints)}, nil
+		}
+		opts.Sleep = func(time.Duration) {
+			if do := r.meanwhile; do != nil {
+				r.meanwhile = nil
+				do()
+			}
 		}
 		opts.LookPath = func(program string) (string, error) {
 			if !slices.Contains(r.onPath, program) {
@@ -157,6 +166,10 @@ func TestFileNewsSaysWhereAFileHasChanged(t *testing.T) {
 			"lab.ipynb", book("|a|", "|b|", "|c|", "|d|", "|e|"), book("|a|", "|new|", "|b|", "|C|", "|e|9"),
 			"lab.ipynb: changed cell 4; new cell 2; other output of cell 5; deleted, by the numbers of before, cell 4",
 		},
+		"a cell in euporie": { // another order of the keys, and more of them
+			"lab.ipynb", `{"cells":[{"cell_type":"markdown","id":"a1","metadata":{},"source":["# GD"]},{"cell_type":"code","id":"b2","metadata":{},"execution_count":null,"outputs":[],"source":["w = 4.0\n","eta = 0.1"]}],"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},"nbformat":4,"nbformat_minor":5}`,
+			euporieLab, "lab.ipynb: changed cell 2 (id b2)",
+		},
 		"no cells at first": {"lab.ipynb", `{"cells":[],"nbformat":4}`, book("|a|"), "lab.ipynb: new cell 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -173,10 +186,157 @@ func TestFileNewsSaysWhereAFileHasChanged(t *testing.T) {
 				r.expect("taken back", "go on", tc.file+": again as it was before")
 			}
 			r.save(tc.file, tc.now)
+			if strings.Count(tc.now, "\n") > 200 { // more than read_file shows at once
+				return
+			}
 			r.read(tc.file)
 			r.expect("read since", "go on", "")
 		})
 	}
+}
+
+// euporieLab is as euporie 2.10 saves a notebook.
+const euporieLab = `{
+ "cells": [
+  {"cell_type": "markdown", "execution_count": 0, "id": "a1", "metadata": {}, "source": ["# GD"]},
+  {"cell_type": "code", "execution_count": null, "id": "b2", "metadata": {"jupyter": {"source_hidden": false}}, "outputs": [], "source": ["w = 4.0 # moi\n", "eta = 0.1"]}
+ ],
+ "metadata": {
+  "kernelspec": {"display_name": "Python 3 (ipykernel)", "language": "python", "name": "python3"},
+  "language_info": {"codemirror_mode": {"name": "ipython", "version": 3}, "name": "python", "version": "3.12.16"},
+  "widgets": {"application/vnd.jupyter.widget-state+json": {"state": {}, "version_major": 2, "version_minor": 0}}
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+`
+
+// euporie empties the file, checks what it is about to write, and writes it half a second
+// later. Who reads in between finds no notebook.
+func TestANotebookThatIsBeingSavedIsReadWhenItIsThere(t *testing.T) {
+	t.Parallel()
+	saving := func(r *newsRig) {
+		writeWorktreeFile(r.t, r.env.ws.WorktreeRoot, "lab.ipynb", "")
+		r.meanwhile = func() { writeWorktreeFile(r.t, r.env.ws.WorktreeRoot, "lab.ipynb", euporieLab) }
+	}
+	for name, look := range map[string]func(r *newsRig) string{
+		"the next message": func(r *newsRig) string { return r.news("and now?") },
+		"read_file":        func(r *newsRig) string { return r.call(t.Context(), "read_file", map[string]any{"path": "lab.ipynb"}) },
+		"a mention":        func(r *newsRig) string { return r.reg.ExpandMentions(t.Context(), "see @lab.ipynb").Prompt },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			r.save("lab.ipynb", strings.Replace(euporieLab, " # moi", "", 1))
+			r.read("lab.ipynb")
+			saving(r)
+			if got := look(r); !strings.Contains(got, "changed cell 2 (id b2)") && !strings.Contains(got, "w = 4.0 # moi") {
+				t.Errorf("it shows %q", got)
+			}
+		})
+	}
+	r := newNewsRig(t, nil)
+	r.save("lab.ipynb", euporieLab)
+	r.read("lab.ipynb")
+	writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", "")
+	r.expect("nobody writes it", "", "lab.ipynb: changed")
+}
+
+// The user types a name in other cases, or with other bytes for its accents, or through a
+// link. It is one file, and what kode does to it under one name is no news under another.
+func TestAFileIsKnownOnceHoweverItIsSpelled(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		file, other string
+		link        func(old, new string) error
+	}{
+		"other cases":   {"README.md", "readme.md", os.Link},
+		"other accents": {"B\u00e0i 1.md", "Ba\u0300i 1.md", os.Link},
+		"a link":        {"notes.md", "link.md", os.Symlink},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			r.save(tc.file, "one\ntwo\n")
+			// On a volume that takes the two names for one the other is there already.
+			if err := tc.link(r.path(tc.file), r.path(tc.other)); err != nil && !errors.Is(err, fs.ErrExist) {
+				t.Fatal(err)
+			}
+			r.expect("when it is named", "see "+tc.other, "")
+			r.read(tc.file)
+			r.save(tc.file, "one\nTWO\n")
+			if got := r.news(""); strings.Count(got, "changed line 2") != 1 || strings.Contains(got, "\n") {
+				t.Errorf("one change is told as %q", got)
+			}
+			r.read(tc.file)
+			r.run = func(string) { writeWorktreeFile(t, r.env.ws.WorktreeRoot, tc.file, "formatted\n") }
+			r.call(t.Context(), "bash", map[string]any{"command": "make fmt"})
+			r.expect("a command of kode", "", "")
+			if name == "a link" { // an edit replaces the file, and takes a hard link apart
+				r.run = nil
+				r.read(tc.file)
+				r.call(t.Context(), "edit_file", map[string]any{"path": tc.file, "old_text": "formatted", "new_text": "edited"})
+				r.expect("an edit of kode", "", "")
+			}
+		})
+	}
+}
+
+// Who looks at a part of a file has not seen what others changed in the rest.
+func TestAPartialLookSwallowsNoNews(t *testing.T) {
+	t.Parallel()
+	was := countedLines(1, 30)
+	now := strings.NewReplacer("line 5\n", "five\n", "line 25\n", "twenty-five\n").Replace(was)
+	edit := func(r *newsRig) (tools.CallOutput, error) {
+		return r.reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "a.txt", "old_text": "five\nline 6", "new_text": "5\n6\nsix"}))
+	}
+	for name, tc := range map[string]struct {
+		look func(r *newsRig)
+		want string
+	}{
+		"a few lines read": {func(r *newsRig) {
+			r.call(t.Context(), "read_file", map[string]any{"path": "a.txt", "start_line": 1, "end_line": 10})
+		}, "a.txt: changed lines 5, 25"},
+		"one line found": {func(r *newsRig) {
+			r.prints = "5:five\n"
+			r.call(t.Context(), "bash", map[string]any{"command": "grep -n five a.txt"})
+		}, "a.txt: changed lines 5, 25"},
+		"some lines mentioned": {func(r *newsRig) { r.reg.ExpandMentions(t.Context(), "see @a.txt#L1-3") }, "a.txt: changed lines 5, 25"},
+		"an edit that was refused and sent again": {func(r *newsRig) {
+			if out, err := edit(r); err != nil || !out.IsError || !strings.Contains(out.Content, "five") {
+				t.Errorf("the first edit: %v %s", err, out.Content)
+			}
+			if out, err := edit(r); err != nil || out.IsError {
+				t.Errorf("the second edit: %v %s", err, out.Content)
+			}
+		}, "a.txt: changed line 26"},
+		"all of it read": {func(r *newsRig) { r.read("a.txt") }, ""},
+		"all of it printed": {func(r *newsRig) {
+			r.prints = now
+			r.call(t.Context(), "bash", map[string]any{"command": "cat a.txt"})
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			r.save("a.txt", was)
+			r.read("a.txt")
+			r.save("a.txt", now)
+			tc.look(r)
+			r.expect("with the next message", "", tc.want)
+			r.expect("told already", "", "")
+		})
+	}
+	t.Run("a cell beside the one that kode changes", func(t *testing.T) {
+		t.Parallel()
+		r := newNewsRig(t, nil)
+		r.save("lab.ipynb", book("a|x = 1|", "b|y = 2|", "c|z = 3|"))
+		r.read("lab.ipynb")
+		r.save("lab.ipynb", strings.ReplaceAll(book("a|x = 1|", "b|y = 2|", "c|z = 4|", "d|new|"), "},{", "},\n{"))
+		r.call(t.Context(), "read_file", map[string]any{"path": "lab.ipynb", "start_line": 1, "end_line": 1})
+		r.call(t.Context(), "notebook_edit", map[string]any{"path": "lab.ipynb", "action": "insert", "cell": "a", "type": "code", "source": "of kode"})
+		r.expect("with the next message", "", "lab.ipynb: changed cell 4 (id c); new cell 5 (id d)")
+	})
 }
 
 func TestFileNewsOfFilesThatGoOrAreReplaced(t *testing.T) {
@@ -229,6 +389,35 @@ func TestAFileThatChangesAllTheTimeIsNotToldEveryTime(t *testing.T) {
 				t.Errorf("told %d times, want %d", told, tc.most)
 			}
 		})
+	}
+}
+
+// An editor saves by itself while kode works. Only a command that names a file, or writes
+// files without naming them, can have changed it.
+func TestWhatTheUserSavesWhileACommandRunsIsTold(t *testing.T) {
+	t.Parallel()
+	for command, told := range map[string]bool{
+		"ls": true, "pytest -q": true, "grep -i two .": true, "python run.py > /dev/null": true, "git log --format=%h": true, "cat b.txt": true, "git status": true,
+		"sed -i s/two/2/ a.txt": false, "python fix.py A.txt": false, "gofmt -w .": false, "sed -i s/two/2/ *.txt": false, "git stash": false, "cd x && git checkout main": false,
+		"npm run format": false, "npm run lint:fix": false, "prettier --write .": false, "cp -r new/ .": false, "go generate ./...": false, "rm -r *": false,
+	} {
+		for what, want := range map[string]string{"one\nkept\n": "a.txt: changed line 2", "": "a.txt: deleted"} {
+			r := newNewsRig(t, nil)
+			r.save("a.txt", "one\ntwo\n")
+			r.read("a.txt")
+			r.run = func(string) {
+				if what == "" {
+					_ = os.Remove(r.path("a.txt"))
+					return
+				}
+				writeWorktreeFile(t, r.env.ws.WorktreeRoot, "a.txt", what)
+			}
+			r.call(t.Context(), "bash", map[string]any{"command": command})
+			if !told {
+				want = ""
+			}
+			r.expect(command, "", want)
+		}
 	}
 }
 
@@ -434,6 +623,17 @@ func TestFileNewsOfAConversationThatIsResumed(t *testing.T) {
 	if r.env.tracker.Seen(r.path("read.txt")) || r.env.tracker.Seen(r.path("other.txt")) {
 		t.Error("a file counts as read that this process has not shown")
 	}
+	big := func(size int64) { // it is never read
+		t.Helper()
+		if err := os.Truncate(r.path("quiet.txt"), size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	big(11 << 20)
+	r.reg.KnowFrom(history, time.Now().Add(time.Minute))
+	r.expect("a large file that is as it was", "", "")
+	big(12 << 20)
+	r.expect("and has changed", "", "quiet.txt: changed")
 	r.reg.KnowFrom(history, time.Time{})
 	r.save("read.txt", "three\n")
 	r.expect("files of another machine", "", "")
