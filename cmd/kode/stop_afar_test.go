@@ -76,3 +76,26 @@ func TestTheListSaysThatAGoalIsChecked(t *testing.T) {
 	id := r.start(`/goal check="sleep 2" x9 name every flag`)
 	r.wait(id, "checked", func(row fleet.Session) bool { return strings.Contains(row.Summary, "kode checks it: sleep 2") })
 }
+
+// Who says no to a step without a word of more is told that kode has stopped and waits for them. The
+// goal and the loop went on with their next turn all the same.
+func TestANoStopsWhatGoesOnByItself(t *testing.T) {
+	t.Parallel()
+	for line, says := range map[string]string{"/goal x4 WRITE it\r": "goal stopped", "/loop 30s WRITE it\r": "loop stopped"} {
+		t.Run(says, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			s := r.open()
+			s.send(line)
+			waitForPlain(t, s.out, "Do you want to create out.txt?")
+			s.answer("\x1b", "to decline without a note")
+			s.answer("\x1b", "Stopped, as you said no")
+			waitForPlain(t, s.out, says)
+			s.send("\x04")
+			s.ends()
+			if n := len(r.model.requests("")); n != 1 {
+				t.Errorf("the model was asked %d times", n)
+			}
+		})
+	}
+}

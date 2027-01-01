@@ -410,6 +410,8 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	if outcome.StoppedByUser { // what was to begin then belongs to the turn that they stopped
 		r.app.modeWish.Store(nil)
 		r.app.commandWish.Store(nil)
+		r.loopCmd.turnFailed(context.Canceled)
+		r.stopsWaiting()
 	}
 	r.startWishedMode(ctx)
 	if r.mover.cut { // the rest of the turn comes, here or in the background
