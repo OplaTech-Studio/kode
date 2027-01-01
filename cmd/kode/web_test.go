@@ -239,3 +239,17 @@ func TestNoQRCodeForThisComputerAlone(t *testing.T) {
 		}
 	}
 }
+
+// launchd and systemd give a service a PATH without go, node or brew.
+func TestTheServiceHasThePathOfTheUser(t *testing.T) {
+	t.Parallel()
+	got := webHelpFor(`/opt/a & b/bin:/usr/bin%1:/x"y`)
+	for _, want := range []string{`Environment="PATH=/opt/a & b/bin:/usr/bin%%1:/x\"y"`, "<string>/opt/a &amp; b/bin:/usr/bin%1:/x&#34;y</string>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "PATH}") {
+		t.Error("a place for the PATH is left")
+	}
+}

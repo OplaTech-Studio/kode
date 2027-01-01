@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"path/filepath"
@@ -27,6 +28,8 @@ type webOptions struct {
 	way   webWay
 }
 
+// webHelp is filled in with the PATH of the terminal that shows it, for each of the two files: a
+// service has none of the user, and a session that begins there would find no go, node or brew.
 const webHelp = `kode web: go on with your sessions from the phone, or in any browser.
 
   kode web                       asks where you will open it from, and shows a code to sign in
@@ -38,13 +41,14 @@ const webHelp = `kode web: go on with your sessions from the phone, or in any br
 What you choose is kept in ~/.kode/config.yaml, under web.
 
 To have it run always, let systemd or launchd start it with one of the flags. kode web in a
-terminal then shows a code for it.
+terminal then shows a code for it. PATH is that of this terminal: sessions find their programs by it.
 
   Linux, ~/.config/systemd/user/kode-web.service:
 
     [Unit]
     Description=kode web
     [Service]
+    Environment="PATH={systemd PATH}"
     ExecStart=%h/.local/bin/kode web --tailscale
     Restart=on-failure
     RestartSec=10
@@ -65,6 +69,9 @@ terminal then shows a code for it.
       <key>ProgramArguments</key><array>
         <string>/Users/me/.local/bin/kode</string><string>web</string><string>--tailscale</string>
       </array>
+      <key>EnvironmentVariables</key><dict>
+        <key>PATH</key><string>{launchd PATH}</string>
+      </dict>
       <key>RunAtLoad</key><true/>
       <key>KeepAlive</key><true/>
       <key>AbandonProcessGroup</key><true/>
@@ -72,6 +79,11 @@ terminal then shows a code for it.
 
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/kode-web.plist
 `
+
+// webHelpFor is webHelp with path in its files.
+func webHelpFor(path string) string {
+	return strings.NewReplacer("{systemd PATH}", strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(path), "{launchd PATH}", html.EscapeString(path)).Replace(webHelp)
+}
 
 // parseWebCommand reads kode web. ok is false for any other command line.
 func parseWebCommand(args []string) (opts cliOptions, ok bool, err error) {
@@ -103,7 +115,7 @@ var errAnotherWay = errors.New("another address")
 // gets in.
 func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.Writer) error {
 	if opts.Web.help {
-		_, err := io.WriteString(stdout, webHelp)
+		_, err := io.WriteString(stdout, webHelpFor(strings.Join(config.PathDirs(), string(filepath.ListSeparator))))
 		return err
 	}
 	home, err := opts.HomeDir, error(nil)
