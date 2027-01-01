@@ -660,6 +660,10 @@ func PathDirs() []string {
 	return out
 }
 
+// SearchPath is PATH as the user has it, for a service that is to run what their terminal does.
+// PathDirs is for programs that kode itself looks for.
+func SearchPath() string { return os.Getenv("PATH") }
+
 // ReadRegularFile safely reads a non-blocking regular file of at most 1 MiB.
 func ReadRegularFile(path string) ([]byte, error) {
 	return readConfigFile(path)

@@ -301,3 +301,18 @@ func TestTheServiceHasThePathOfTheUser(t *testing.T) {
 		t.Error("a place for the PATH is left")
 	}
 }
+
+// Who has ./bin in PATH runs the programs of each project by it, in a session of the service as well.
+func TestTheServiceLosesNothingOfThePath(t *testing.T) {
+	const path = "./bin:/opt/$HOME/bin:/usr/bin"
+	t.Setenv("PATH", path)
+	var out bytes.Buffer
+	if err := runWeb(t.Context(), cliOptions{Web: webOptions{help: true}}, nil, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Environment="PATH=` + path + `"`, "<string>" + path + "</string>"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %s in\n%s", want, out.String())
+		}
+	}
+}

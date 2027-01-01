@@ -117,7 +117,7 @@ var errAnotherWay = errors.New("another address")
 // gets in.
 func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.Writer) error {
 	if opts.Web.help {
-		_, err := io.WriteString(stdout, webHelpFor(strings.Join(config.PathDirs(), string(filepath.ListSeparator))))
+		_, err := io.WriteString(stdout, webHelpFor(config.SearchPath()))
 		return err
 	}
 	home, err := opts.HomeDir, error(nil)
