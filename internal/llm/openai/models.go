@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	if c.isAzure() {
 		return nil, errors.New("deployments are not listed by Azure; the model is the name of yours")
 	}
-	data, err := c.endpoint.ListModels(ctx, c.endpoint.BaseURL+"/models", c.header())
+	data, err := c.endpoint.ListModels(ctx, listAddress(c.endpoint.BaseURL), c.header())
 	if err != nil {
 		return nil, err
 	}
@@ -39,6 +40,16 @@ func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 		}
 	}
 	return models, err
+}
+
+// listAddress is where a provider lists its models. NanoGPT gives only their names unless it
+// is asked for more, and kode then held models that see images for blind.
+func listAddress(baseURL string) string {
+	address := baseURL + "/models"
+	if u, err := url.Parse(baseURL); err == nil && (u.Hostname() == "nano-gpt.com" || strings.HasSuffix(u.Hostname(), ".nano-gpt.com")) {
+		address += "?detailed=true"
+	}
+	return address
 }
 
 // addKnown adds what DeepSeek does not say of its models.
@@ -73,7 +84,7 @@ func parseModelList(data []byte) ([]llm.ModelInfo, error) {
 		info := llm.ModelInfo{ID: id, ContextWindow: contextWindowOf(m)}
 		info.Pricing, info.HasPricing = pricingOf(m["pricing"])
 		info.Vision, info.VisionKnown = visionOf(m["architecture"])
-		info.Efforts = effortsOf(m["supported_parameters"])
+		info.Efforts = effortsOf(m["reasoning_efforts"], m["supported_parameters"])
 		out = append(out, info)
 	}
 	slices.SortFunc(out, func(a, b llm.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
@@ -124,7 +135,10 @@ func pricingOf(raw json.RawMessage) (config.ModelPricing, bool) {
 		// A free or unpriced model: /cost cannot say anything true about it.
 		return config.ModelPricing{}, false
 	}
-	cached, _ := rate("input_cache_read", "cached_input", "cache_read")
+	cached, ok := rate("input_cache_read", "cached_input", "cache_read")
+	if v, known := number(p["cacheReadInputPer1kTokens"]); !ok && known && v >= 0 && v*1000 <= maxPricePer1M { // NanoGPT
+		cached = math.Round(v*1000*10_000) / 10_000
+	}
 	return config.ModelPricing{InputPer1M: in, CachedPer1M: cached, OutputPer1M: outRate}, true
 }
 
@@ -139,11 +153,16 @@ func visionOf(raw json.RawMessage) (vision, known bool) {
 	return slices.Contains(arch.InputModalities, "image"), true
 }
 
-// effortsOf offers the common reasoning levels when the provider says the model
-// takes the reasoning_effort parameter.
-func effortsOf(raw json.RawMessage) []string {
-	var params []string
-	if json.Unmarshal(raw, &params) != nil || !slices.Contains(params, "reasoning_effort") {
+// effortsOf offers the reasoning levels that the provider names for the model, or the common
+// ones when it only says that the model takes the reasoning_effort parameter.
+func effortsOf(named, parameters json.RawMessage) []string {
+	var levels, params []string
+	if json.Unmarshal(named, &levels) == nil {
+		if levels = slices.DeleteFunc(levels, func(l string) bool { return !slices.Contains(config.ReasoningEfforts, l) }); len(levels) > 0 {
+			return levels
+		}
+	}
+	if json.Unmarshal(parameters, &params) != nil || !slices.Contains(params, "reasoning_effort") {
 		return nil
 	}
 	return []string{"minimal", "low", "medium", "high"}

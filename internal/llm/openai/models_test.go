@@ -48,6 +48,9 @@ func TestListModelsReadsWhatTheProviderSays(t *testing.T) {
 		 "pricing": {"prompt": "-1", "completion": "-1"}, "architecture": "text->text"},
 		{"id": "d/free", "top_provider": {"context_length": 32768}, "pricing": {"prompt": "0", "completion": "0"}},
 		{"id": "e/huge-price", "pricing": {"prompt": 900000, "completion": 1}},
+		{"id": "f/nano", "context_length": 1048576, "architecture": {"input_modalities": ["text", "image", "video"]},
+		 "pricing": {"prompt": 0.435, "completion": 0.87, "cacheReadInputPer1kTokens": 3.6e-06, "unit": "per_million_tokens"},
+		 "reasoning_efforts": ["none", "high", "\u001b[2J"], "supported_parameters": ["reasoning_effort"]},
 		{"id": "b/plain"},
 		{"id": "bad id"},
 		{"id": "esc\u001b[2J"},
@@ -71,7 +74,7 @@ func TestListModelsReadsWhatTheProviderSays(t *testing.T) {
 		byID[m.ID] = m
 		ids = append(ids, m.ID)
 	}
-	if want := "a/vision b/plain c/nonsense d/free e/huge-price z-ai/glm-4.6"; strings.Join(ids, " ") != want {
+	if want := "a/vision b/plain c/nonsense d/free e/huge-price f/nano z-ai/glm-4.6"; strings.Join(ids, " ") != want {
 		t.Fatalf("ids = %q, want %q (sorted, deduplicated, invalid ones dropped)", strings.Join(ids, " "), want)
 	}
 	glm := byID["z-ai/glm-4.6"]
@@ -81,6 +84,9 @@ func TestListModelsReadsWhatTheProviderSays(t *testing.T) {
 	}
 	if v := byID["a/vision"]; v.ContextWindow != 131072 || v.Pricing.InputPer1M != 3 || v.Pricing.OutputPer1M != 15 || !v.Vision || !v.VisionKnown || v.Efforts != nil {
 		t.Errorf("per-1M prices and image input = %+v", v)
+	}
+	if n := byID["f/nano"]; n.Pricing != (config.ModelPricing{InputPer1M: 0.435, CachedPer1M: 0.0036, OutputPer1M: 0.87}) || !n.Vision || !slices.Equal(n.Efforts, []string{"none", "high"}) {
+		t.Errorf("NanoGPT = %+v", n)
 	}
 	for _, id := range []string{"b/plain", "c/nonsense", "d/free", "e/huge-price"} {
 		m := byID[id]
