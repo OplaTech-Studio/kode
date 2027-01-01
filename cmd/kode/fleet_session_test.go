@@ -346,6 +346,21 @@ func (r *fleetRig) attach(id string) *attached {
 	return a
 }
 
+// The session has started without a terminal, so it asks each one that opens it whether that is a
+// light one.
+func TestEachTerminalIsAskedForItsBackground(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	r.waitAsked("begin")
+	for range 2 {
+		a := r.attach(id)
+		waitForOutput(t, a.seen, "\x1b]11;?")
+		a.goes()
+		a.leaves()
+	}
+}
+
 func (a *attached) leaves() {
 	a.t.Helper()
 	select {

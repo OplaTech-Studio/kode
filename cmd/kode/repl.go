@@ -432,10 +432,15 @@ func (t *tuiSwitch) set(on bool) error {
 		t.renderer.SetFullscreen(false)
 		return err
 	}
-	if config.TerminalTellsItsBackground() {
+	t.askBackground()
+	return nil
+}
+
+// askBackground has the colors fit to the terminal that shows the session now.
+func (t *tuiSwitch) askBackground() {
+	if t != nil && config.TerminalTellsItsBackground() {
 		t.screen.AskBackground()
 	}
-	return nil
 }
 
 func (t *tuiSwitch) SetRenderer(_ context.Context, name string) (string, error) {

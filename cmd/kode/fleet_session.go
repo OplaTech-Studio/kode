@@ -1075,6 +1075,7 @@ func (b *bgSession) onAttached(by string) {
 		return // it is not drawn yet
 	}
 	r.editor.Redraw()
+	r.tui.askBackground()
 	b.term.EndPaste()
 	b.term.Nudge()
 	if work.turns > 0 {
