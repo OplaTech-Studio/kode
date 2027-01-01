@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -215,14 +216,35 @@ func (a *app) mentionSessions(ctx context.Context) {
 		rows = slices.DeleteFunc(rows, func(row fleet.Session) bool {
 			return row.Origin != a.Workspace.CWD || processState(row) != "alive" || openElsewhere(row)
 		})
-		switch len(rows) {
-		case 0:
-		case 1:
-			a.notice(rows[0].Name + " goes on here in the background · kode attach " + rows[0].ID + " opens it")
-		default:
-			a.notice(fmt.Sprintf("%d sessions go on here in the background · kode agents lists them", len(rows)))
+		if text := inBackground(rows); text != "" {
+			a.notice(text)
 		}
 	}()
+}
+
+// inBackground says what the sessions of a folder are at, "" without one.
+func inBackground(rows []fleet.Session) string {
+	done := 0
+	for _, row := range rows {
+		if !slices.Contains([]fleet.State{fleet.Working, fleet.Queued, fleet.NeedsInput}, row.State) {
+			done++
+		}
+	}
+	isDone := fmt.Sprintf("%d %s done", done, textutil.Plural(done, "is", "are"))
+	switch goOn := len(rows) - done; {
+	case len(rows) == 0:
+		return ""
+	case len(rows) == 1 && done == 1:
+		return rows[0].Name + " is done, in the background · kode attach " + rows[0].ID + " opens it"
+	case len(rows) == 1:
+		return rows[0].Name + " goes on here in the background · kode attach " + rows[0].ID + " opens it"
+	case goOn == 0:
+		return fmt.Sprintf("%d sessions of this folder are done, in the background · kode agents lists them", done)
+	case done == 0:
+		return fmt.Sprintf("%d sessions go on here in the background · kode agents lists them", goOn)
+	default:
+		return fmt.Sprintf("%d %s on here in the background, %s · kode agents lists them", goOn, textutil.Plural(goOn, "session goes", "sessions go"), isDone)
+	}
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript

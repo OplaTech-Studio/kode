@@ -466,8 +466,21 @@ func TestANewSessionNamesThoseInTheBackground(t *testing.T) {
 	first := r.start("ASK me")
 	r.waitState(first, fleet.NeedsInput)
 	says("ASK me goes on here in the background · kode attach " + first + " opens it")
+	r.waitState(r.start("say hello"), fleet.Completed)
+	says("1 session goes on here in the background, 1 is done · kode agents lists them")
 	r.waitState(r.start("ASK me too"), fleet.NeedsInput)
-	says("2 sessions go on here in the background · kode agents lists them")
+	says("2 sessions go on here in the background, 1 is done · kode agents lists them")
+}
+
+func TestANewSessionNamesOneThatIsDone(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("say hello")
+	r.waitState(id, fleet.Completed)
+	s := r.open()
+	waitForPlain(t, s.out, "say hello is done, in the background · kode attach "+id+" opens it")
+	s.send("\x04")
+	s.ends()
 }
 
 func TestTheFooterCountsWhoWaits(t *testing.T) {
