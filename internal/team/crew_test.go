@@ -44,6 +44,7 @@ type crewRig struct {
 	owns     []string // what the host was told of who may change what
 	overs    int      // how often the team was put away
 	wake     chan struct{}
+	checking func() // while a member is looked at that is to start
 }
 
 func newCrewRig(t *testing.T, limits team.Limits, play func(name string, conversation []llm.Message) (llm.Message, error)) *crewRig {
@@ -173,8 +174,13 @@ func (r *crewRig) Owns(name string, paths []string) {
 	defer r.mu.Unlock()
 	r.owns = append(r.owns, name+": "+strings.Join(paths, " "))
 }
-func (r *crewRig) Changed()                                     {}
-func (r *crewRig) Check(context.Context, team.MemberSpec) error { return nil }
+func (r *crewRig) Changed() {}
+func (r *crewRig) Check(context.Context, team.MemberSpec) error {
+	if r.checking != nil {
+		r.checking()
+	}
+	return nil
+}
 func (r *crewRig) Result(_ context.Context, command string) (string, error) {
 	return "handed in, after " + command, nil
 }
@@ -608,5 +614,31 @@ func TestTheUserSeesWhatWasSaidAndNotTheEnvelope(t *testing.T) {
 	}
 	if got := team.Shown("an ordinary prompt"); got != "an ordinary prompt" {
 		t.Errorf("shown is %q", got)
+	}
+}
+
+// Of two members of one name that start at once, one is refused: it would take the role of the other.
+func TestANameIsGivenOnce(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{Members: 3}, func(string, []llm.Message) (llm.Message, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: "done"}, nil
+	})
+	second := make(chan struct{})
+	var looked atomic.Int32
+	r.checking = func() {
+		if looked.Add(1) == 2 {
+			close(second)
+		}
+		select {
+		case <-second:
+		case <-time.After(50 * time.Millisecond): // the other one waits its turn
+		}
+	}
+	errs := make(chan error, 2)
+	for _, role := range []string{"to write", "to read"} {
+		go func() { errs <- r.crew.Spawn(t.Context(), "worker", team.MemberSpec{Role: role}) }()
+	}
+	if a, b := <-errs, <-errs; (a == nil) == (b == nil) {
+		t.Errorf("answers: %v and %v", a, b)
 	}
 }

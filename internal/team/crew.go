@@ -67,6 +67,9 @@ type Crew struct {
 	run   Run
 	ctx   context.Context // ends the crew
 
+	// spawning is held from the look whether a name is free until somebody has it.
+	spawning sync.Mutex
+
 	mu      sync.Mutex
 	members map[string]*seat
 	paused  bool // nobody starts anything new
@@ -201,6 +204,8 @@ func (c *Crew) Spawn(ctx context.Context, name string, spec MemberSpec) error {
 	if err := c.awaitLeaving(ctx, name); err != nil {
 		return err
 	}
+	c.spawning.Lock()
+	defer c.spawning.Unlock()
 	c.mu.Lock()
 	_, taken := c.members[name]
 	err := c.fullLocked()
