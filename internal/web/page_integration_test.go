@@ -121,6 +121,9 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		}
 		feed.SetStatus(map[string]any{"state": state, "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "provider":
+		r.sessions.mu.Lock()
+		r.sessions.rows[0].Now, r.sessions.rows[0].Place = text, "notes"
+		r.sessions.mu.Unlock()
 		feed.SetStatus(map[string]any{"state": "working", "waiting": "provider", "summary": text, "inTurn": !strings.HasPrefix(text, "goes on"), "since": time.Now().UnixMilli()})
 	case "answered":
 		feed.SetAsks(struct{}{})

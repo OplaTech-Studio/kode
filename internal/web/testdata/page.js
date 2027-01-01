@@ -2,7 +2,7 @@
 // found. See page_integration_test.go.
 const found = []
 const check = (what, ok, more = '') => found.push({ what, ok: !!ok, more: String(more) })
-const $ = what => document.querySelector(what)
+const $ = (what, on = document) => on.querySelector(what)
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const wait = async (what, is, time = 15000) => {
   for (const end = Date.now() + time; Date.now() < end; await sleep(20)) {
@@ -296,7 +296,10 @@ async function provider() {
   await wait('that it asks again', () => says() === 'Asks again: the provider had too many requests (HTTP 429)')
   await test('provider?text=' + encodeURIComponent('goes on at 17:48: API 429: the quota is used up'))
   await wait('when it goes on', () => says().startsWith('Goes on at 17:48'))
+  check('there is no colon left of the reason', /^Goes on at 17:48\s+Go on now$/.test(says()), says())
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
+  const row = await wait('the reason in the list', () => [...document.querySelectorAll('#rows .row')].find(e => e.innerText.includes('429')))
+  check('the list says why before when', $('.now', row).innerText.trim() === 'API 429: the quota is used up' && row.innerText.includes('notes · goes on at 17:48'), row.innerText)
   const go = () => $('#go').getAttribute('aria-label')
   check('what goes on by itself can be stopped meanwhile', go() === 'Stop', go())
   type('first this')

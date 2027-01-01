@@ -29,8 +29,9 @@ function row(r, open) {
   put(e.title, r.title)
   e.a.title = r.title
   put(e.when, ago(r.when))
-  put(e.now, r.now || (r.only ? 'Open in a terminal' : ''))
-  put(e.place, r.place)
+  const [, later, why] = /^(goes on at \d+:\d+): (.*)/s.exec(r.now) || [] // the reason would be cut
+  put(e.now, why || r.now || (r.only ? 'Open in a terminal' : ''))
+  put(e.place, later ? `${r.place} · ${later}` : r.place)
   e.sign.hidden = r.state !== 'works'
   e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
   if (r.id === open) e.a.setAttribute('aria-current', 'true')

@@ -309,7 +309,7 @@ function tail(t) {
   const goal = t.status.goal, rests = goal && !works && !t.status.inTurn
   // Its provider refuses: it asks again at once, or the turn has broken off, for the reason that stands
   // in the conversation, and goes on by itself later.
-  const later = /^goes on at [\d:]+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
+  const later = /^goes on at \d+:\d+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
   const doing = pause ? later || t.status.summary : works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
