@@ -483,6 +483,27 @@ func TestANewSessionNamesOneThatIsDone(t *testing.T) {
 	s.ends()
 }
 
+func TestWhatIsSaidOfTheSessionsInTheBackground(t *testing.T) {
+	t.Parallel()
+	of := func(states ...fleet.State) (rows []fleet.Session) {
+		for _, state := range states {
+			rows = append(rows, fleet.Session{ID: "a1", Name: "bob", State: state})
+		}
+		return rows
+	}
+	for want, rows := range map[string][]fleet.Session{
+		"": nil,
+		"bob is not done, and waits in the background · kode attach a1 opens it":                of(fleet.Idle),
+		"2 background sessions of this folder are done · kode agents lists them":                of(fleet.Completed, fleet.Completed),
+		"2 background sessions of this folder are done, 1 is not done · kode agents lists them": of(fleet.Completed, fleet.Stopped, fleet.Completed),
+		"1 session goes on here in the background, 2 are not done · kode agents lists them":     of(fleet.Failed, fleet.Working, fleet.Idle),
+	} {
+		if got := inBackground(rows); got != want {
+			t.Errorf("it says %q, want %q", got, want)
+		}
+	}
+}
+
 func TestTheFooterCountsWhoWaits(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")

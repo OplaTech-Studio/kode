@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -224,27 +225,48 @@ func (a *app) mentionSessions(ctx context.Context) {
 
 // inBackground says what the sessions of a folder are at, "" without one.
 func inBackground(rows []fleet.Session) string {
-	done := 0
+	const list = " · kode agents lists them"
+	goOn, done, rest := 0, 0, 0
 	for _, row := range rows {
-		if !slices.Contains([]fleet.State{fleet.Working, fleet.Queued, fleet.NeedsInput}, row.State) {
+		switch row.State {
+		case fleet.Working, fleet.Queued, fleet.NeedsInput:
+			goOn++
+		case fleet.Completed:
 			done++
+		default: // stopped, failed or given no task yet
+			rest++
 		}
 	}
-	isDone := fmt.Sprintf("%d %s done", done, textutil.Plural(done, "is", "are"))
-	switch goOn := len(rows) - done; {
-	case len(rows) == 0:
-		return ""
-	case len(rows) == 1 && done == 1:
-		return rows[0].Name + " is done, in the background · kode attach " + rows[0].ID + " opens it"
-	case len(rows) == 1:
-		return rows[0].Name + " goes on here in the background · kode attach " + rows[0].ID + " opens it"
-	case goOn == 0:
-		return fmt.Sprintf("%d sessions of this folder are done, in the background · kode agents lists them", done)
-	case done == 0:
-		return fmt.Sprintf("%d sessions go on here in the background · kode agents lists them", goOn)
-	default:
-		return fmt.Sprintf("%d %s on here in the background, %s · kode agents lists them", goOn, textutil.Plural(goOn, "session goes", "sessions go"), isDone)
+	if len(rows) == 1 {
+		is := "goes on here in the background"
+		switch {
+		case done == 1:
+			is = "is done, in the background"
+		case rest == 1:
+			is = "is not done, and waits in the background"
+		}
+		return rows[0].Name + " " + is + " · kode attach " + rows[0].ID + " opens it"
 	}
+	var parts []string
+	if goOn > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s on here in the background", goOn, textutil.Plural(goOn, "session goes", "sessions go")))
+	}
+	of := func(n int, is string) {
+		if n == 0 {
+			return
+		}
+		who := ""
+		if len(parts) == 0 {
+			who = textutil.Plural(n, " background session", " background sessions") + " of this folder"
+		}
+		parts = append(parts, fmt.Sprintf("%d%s %s %s", n, who, textutil.Plural(n, "is", "are"), is))
+	}
+	of(done, "done")
+	of(rest, "not done")
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, ", ") + list
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript

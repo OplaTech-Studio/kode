@@ -357,6 +357,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	}
 	if line.text != "" { // nobody wrote the other ones
 		r.tellOfFiles(ctx, line.text)
+		r.opts.Background.asked()
 	}
 	prompt, began := r.app.study().before(r.goOn.before(prompt)), r.now()
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)

@@ -83,7 +83,7 @@ type bgSession struct {
 	outcome agent.TurnOutcome
 	err     error
 	ended   fleet.Report
-	endedAt time.Time
+	askedAt time.Time // when the last turn began that the user asked for
 	worked  time.Duration
 	cutTurn context.CancelCauseFunc // ends the one that runs
 
@@ -986,11 +986,21 @@ func (b *bgSession) tellEnd() {
 	b.rest(r)
 }
 
+// asked notes that the user wants something now, and no longer what was open until then.
+func (b *bgSession) asked() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.askedAt = time.Now()
+}
+
 // beside is r, unless a goal, sub-agents or commands go on beside the conversation, or wait for
 // the user, or it goes on by itself later: a session whose turn is over is not done then.
 func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	b.mu.Lock()
-	since := b.endedAt
+	since := b.askedAt
 	b.mu.Unlock()
 	back, working := b.repl.app.comesBack(), "" // what the goal is at, between two turns or while it is checked
 	if at := b.repl.app.loopStatus.Load(); at != nil && b.repl.app.goalAtWork() {
@@ -1006,9 +1016,9 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	case r.State != fleet.Completed && r.State != fleet.Idle:
 		return r
 	}
-	goal, givenUp := working, ""
-	if r.State == fleet.Completed {
-		goal, givenUp = b.repl.app.goalStands(since)
+	goal, givenUp, stopped := b.repl.app.goalStands(since)
+	if r.State == fleet.Idle {
+		goal, givenUp = working, "" // the user has just stopped the turn, or given it more
 	}
 	if why := cmp.Or(b.repl.app.stuckOn(), givenUp); why != "" {
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(why)
@@ -1024,6 +1034,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 		r.State, r.Summary = fleet.Working, b.line(goal)
 	} else if back != "" {
 		r.State, r.Summary = fleet.Working, b.line(back+" · "+r.Summary)
+	} else if stopped != "" {
+		r.State, r.Summary = fleet.Idle, stopped
 	}
 	return r
 }
@@ -1083,7 +1095,7 @@ func (b *bgSession) stopBeside(ctx context.Context, work []string) {
 // rest publishes how the session stands until its next turn.
 func (b *bgSession) rest(r fleet.Report) {
 	b.mu.Lock()
-	b.ended, b.endedAt = r, time.Now()
+	b.ended = r
 	b.mu.Unlock()
 	b.publish(b.beside(r))
 }

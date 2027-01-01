@@ -57,7 +57,8 @@ var viewGroups = []stateGroup{
 	{"Needs input", []string{"needs_input"}},
 	{"Working", []string{"working"}},
 	{"Queued", []string{"queued"}},
-	{"Completed", []string{"completed", "idle", "failed", "stopped"}},
+	{"Not done", []string{"idle", "failed", "stopped"}},
+	{"Completed", []string{"completed"}},
 }
 
 func stateRank(state string) int {

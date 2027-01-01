@@ -185,6 +185,31 @@ func TestAGoalThatIsGivenUpNeedsTheUser(t *testing.T) {
 	r.waitState(id, fleet.Completed)
 }
 
+// A goal that the user has stopped is not reached, so its session is not done, also after a turn that
+// nobody typed, until the user asks for something else. Commands that only look change nothing.
+func TestAGoalThatIsStoppedIsNotDone(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("/goal name every flag")
+	r.waitAsked("name every flag")
+	r.send(id, "/goal stop")
+	stopped := func() {
+		t.Helper()
+		if row := r.waitState(id, fleet.Idle); row.Summary != "goal stopped, not reached · /goal resume goes on with it" {
+			t.Errorf("it says %q", row.Summary)
+		}
+	}
+	stopped()
+	release()
+	r.send(id, "/recap all")
+	r.wait(id, "asked for nothing", func(fleet.Session) bool { n, err := r.s.store.Waiting(t.Context(), id); return err == nil && n == 0 })
+	stopped()
+	r.send(id, "leave it")
+	r.waitAsked("leave it")
+	r.waitState(id, fleet.Completed)
+}
+
 func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)

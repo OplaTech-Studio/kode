@@ -252,20 +252,24 @@ func (a *app) stuckOn() string {
 	return a.swarm().stuckOn()
 }
 
-// goalStands is what the goal is at while it goes on, also between two of its turns, and why it was
-// given up, when that was after since, which is when the last turn ended. Both are "" for a goal
-// that is reached and for one that the user has ended.
-func (a *app) goalStands(since time.Time) (does, givenUp string) {
+// goalStands is what the goal is at while it goes on, also between two of its turns. When it has ended
+// after since, which is when the user last asked for something, without being reached, givenUp says
+// why it needs them, or stopped that somebody has ended it. All of it is "" for a goal that is
+// reached and for one that is dropped.
+func (a *app) goalStands(since time.Time) (does, givenUp, stopped string) {
 	goal := a.goalState.Load()
+	const resume = "/goal " + goalResume + " goes on with it"
 	switch {
 	case goal == nil:
-		return "", ""
+		return "", "", ""
 	case goal.Ended.IsZero():
-		return fmt.Sprintf("goal %d/%d · %s", goal.Turn, goal.Most, goal.Now), ""
-	case !goal.Ended.After(since), goal.Now == goalStopped, strings.HasPrefix(goal.Now, "reached"), !a.hasGoal(a.sessionID()): // or dropped by now
-		return "", ""
+		return fmt.Sprintf("goal %d/%d · %s", goal.Turn, goal.Most, goal.Now), "", ""
+	case !goal.Ended.After(since), strings.HasPrefix(goal.Now, "reached"), !a.hasGoal(a.sessionID()): // or dropped by now
+		return "", "", ""
+	case goal.Now == goalStopped:
+		return "", "", "goal stopped, not reached · " + resume
 	}
-	return "", "goal " + goal.Now + "; /goal " + goalResume + " goes on with it"
+	return "", "goal " + goal.Now + "; " + resume, ""
 }
 
 func (a *app) goalAtWork() bool {

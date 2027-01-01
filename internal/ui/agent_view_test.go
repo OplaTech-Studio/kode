@@ -178,7 +178,7 @@ func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 	})
 	order := []string{
 		"1 awaiting input · 1 working · 1 completed · 1 failed", "Needs input", "api client retries", "Working", "dark mode toggle",
-		"Completed", "cli flag docs", "flaky test", "❯ describe a task", "enter to open · space to reply",
+		"Not done", "flaky test", "Completed", "cli flag docs", "❯ describe a task", "enter to open · space to reply",
 	}
 	for i := 1; i < len(order); i++ {
 		if at(t, got, order[i-1]) >= at(t, got, order[i]) {
@@ -294,8 +294,8 @@ func TestTheKeysOfTheAgentView(t *testing.T) {
 		"left does nothing":        {[]string{left, "\r"}, "open q1"},
 		"pin":                      {[]string{ctrlT}, "pin q1 true"},
 		"rename":                   {[]string{ctrlR, "\x15", "a new name\r"}, "rename q1: a new name"},
-		"reorder":                  {[]string{"\x1b[F", shiftUp}, "swap d2 f1"},
-		"reorder down":             {[]string{"\x1b[F", up, shiftDown}, "swap f1 d2"},
+		"reorder":                  {[]string{"\x1b[F", shiftUp}, "swap d2 d1"},
+		"reorder down":             {[]string{"\x1b[F", up, shiftDown}, "swap d1 d2"},
 		"by directory":             {[]string{"\x13"}, "by directory true"},
 		"stop":                     {[]string{ctrlX}, "stop q1"},
 		"remove":                   {[]string{"\x1b[F", ctrlX, ctrlX}, "remove d2"},
@@ -316,22 +316,22 @@ func TestCtrlXAsksBeforeItRemoves(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 90, 24, nil, boardRows()...)
 	b.typeKeys(t, "\x1b[F\x18")
-	b.waitScreen(t, "the question", shows("ctrl+x again takes flaky test off the list"))
+	b.waitScreen(t, "the question", shows("ctrl+x again takes cli flag docs off the list"))
 	b.typeKeys(t, "\x1b[A") // another key takes it back
 	b.settle(t)
 	b.typeKeys(t, "\x1b[B")
 	b.settle(t)
-	if b.has("remove f1") || b.has("stop f1") {
+	if b.has("remove d1") || b.has("stop d1") {
 		t.Errorf("did %q", b.did)
 	}
 	b.typeKeys(t, "\x18")
-	b.waitScreen(t, "the question again", shows("ctrl+x again takes flaky test off the list"))
-	if b.has("remove f1") {
+	b.waitScreen(t, "the question again", shows("ctrl+x again takes cli flag docs off the list"))
+	if b.has("remove d1") {
 		t.Error("one ctrl+x removed it, after another key had taken the first one back")
 	}
 	b.typeKeys(t, "\x18")
-	b.waitDid(t, "remove f1")
-	b.waitScreen(t, "what happened", shows("removed f1"))
+	b.waitDid(t, "remove d1")
+	b.waitScreen(t, "what happened", shows("removed d1"))
 }
 
 func TestThePanelAnswersAQuestion(t *testing.T) {
@@ -352,7 +352,7 @@ func TestThePanelAnswersAQuestion(t *testing.T) {
 	b.waitDid(t, "reply w1: also the footer")
 	b.typeKeys(t, "/model big\r")
 	b.waitDid(t, "reply w1: /model big")
-	b.typeKeys(t, "\x1b[B")
+	b.typeKeys(t, "\x1b[B\x1b[B") // over the one that failed
 	b.waitScreen(t, "the answer of one that is done", shows("All links work."))
 	b.waitScreen(t, "that its process is gone", shows("its process has ended"))
 	b.typeKeys(t, " ")
@@ -445,7 +445,7 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 90, 24, nil, boardRows()...)
 	b.typeKeys(t, "\x1b[F\x0f")
-	got := b.waitScreen(t, "the fold", shows("Completed · 2 folded"))
+	got := b.waitScreen(t, "the fold", shows("Completed · 1 folded"))
 	if !shows("enter to unfold the group")(got) {
 		t.Errorf("over a folded group the line under the box says\n%s", strings.Join(got, "\n"))
 	}
@@ -455,7 +455,7 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	b.typeKeys(t, "n:cli")
 	b.waitScreen(t, "the match", shows("cli flag docs"))
 	b.typeKeys(t, "\x1b")
-	b.waitScreen(t, "the fold again", shows("Completed · 2 folded"))
+	b.waitScreen(t, "the fold again", shows("Completed · 1 folded"))
 	b.typeKeys(t, "\x1b[F\r") // a folded group is a line that enter opens, with its first session in hand
 	b.waitScreen(t, "the group", shows("cli flag docs"))
 	b.typeKeys(t, "\r")
@@ -624,7 +624,7 @@ func TestThePanelHintNamesWhatCtrlXDoes(t *testing.T) {
 	if line := got[at(t, got, "ctrl+x")]; !strings.Contains(line, "ctrl+x to stop") {
 		t.Errorf("over a session that runs the hint says %q", line)
 	}
-	b.typeKeys(t, "\x1b[B\x1b[B") // to the completed one
+	b.typeKeys(t, "\x1b[B\x1b[B\x1b[B") // to the completed one
 	got = b.waitScreen(t, "the panel over one that has ended", shows("reply to cli flag docs"))
 	if line := got[at(t, got, "ctrl+x")]; !strings.Contains(line, "ctrl+x to remove") {
 		t.Errorf("over a session that has ended the hint says %q", line)
