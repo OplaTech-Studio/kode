@@ -18,6 +18,7 @@ type PageBlock struct {
 	Level int           `json:"n,omitempty"`     // of a heading
 	Spans []PageSpan    `json:"s,omitempty"`     // of a paragraph, heading or quote, and the title of a chart
 	Lines [][]PageSpan  `json:"lines,omitempty"` // of code
+	Lang  string        `json:"lang,omitempty"`  // that the code is written in, for who copies it
 	Items []PageItem    `json:"items,omitempty"`
 	Rows  [][]PageCells `json:"rows,omitempty"`  // of a table, the header first
 	Sides []string      `json:"sides,omitempty"` // of its columns: "", "middle" or "right"
@@ -297,10 +298,10 @@ func (r *pageReader) table() {
 func (r *pageReader) fence(ch byte, n int, lang string) {
 	code, next, closed := fencedLines(r.lines, r.at, ch, n)
 	r.at = next
-	for i := range code {
-		code[i] = strings.ReplaceAll(code[i], "\t", codeTabSpaces)
-	}
 	if lang == plotLang || lang == chartLang || lang == mermaidLang {
+		for i := range code {
+			code[i] = strings.ReplaceAll(code[i], "\t", codeTabSpaces)
+		}
 		if !closed && r.more {
 			r.add(PageBlock{Kind: pageWait})
 			return
@@ -311,7 +312,7 @@ func (r *pageReader) fence(ch byte, n int, lang string) {
 			return
 		}
 	}
-	b := PageBlock{Kind: pageCode, Lines: make([][]PageSpan, len(code))}
+	b := PageBlock{Kind: pageCode, Lang: SingleLineTermSafe(lang), Lines: make([][]PageSpan, len(code))}
 	for i, line := range code {
 		if len(line) > maxMarkdownLineBytes {
 			b.Lines[i] = []PageSpan{{Text: TermSafe(line)}}

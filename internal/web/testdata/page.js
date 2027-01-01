@@ -96,11 +96,33 @@ async function answers() {
   type('')
 }
 
+// copied is what the page puts on the clipboard for an answer.
+async function copied() {
+  const { markdown, code } = await import('/blocks.js')
+  const text = ['Look:', '```go\nfunc a() {\n\treturn\n}\n```', '| Flag | Does |\n| --- | --- |\n| `a\\|b` | one \\| two |', '````\n```\ninside\n```\n````'].join('\n\n')
+  const blocks = await test('blocks?text=' + encodeURIComponent(text))
+  check('an answer is copied as it was written', markdown(blocks) === text, markdown(blocks))
+  check('and its code with the tabs', code(blocks[1]) === 'func a() {\n\treturn\n}', JSON.stringify(code(blocks[1])))
+  const all = []
+  for (let i = 0; i < 60; i++) all.push(me('question ' + i), { kind: 'text', text: 'Answer ' + i })
+  await test('holds', all)
+  await wait('the last answer', () => $('#talk').innerText.includes('Answer 59'))
+  await open('b')
+  await open('a')
+  await wait('all that came before', () => {
+    $('#scroll').scrollTop = 0
+    return document.querySelectorAll('#talk .said-all').length === 60
+  })
+  const bare = [...document.querySelectorAll('#talk .said-all')].filter(e => !e.classList.contains('answer'))
+  check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
+}
+
 try {
   await door()
   await drafts()
   await arriving()
   await answers()
+  await copied()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)
 }

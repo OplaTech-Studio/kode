@@ -123,8 +123,11 @@ const writers = {
   quote: b => written(b.s).replace(/^/gm, '> '),
   list: b => (b.items || []).map(i => '  '.repeat(i.n || 0) + (i.mark || '-') + ' ' + written(i.s)).join('\n'),
   rule: () => '---',
-  code: b => '```\n' + code(b) + '\n```',
-  table: b => b.rows.map(row => '| ' + row.map(written).join(' | ') + ' |').toSpliced(1, 0, '|' + ' --- |'.repeat(b.rows[0].length)).join('\n'),
+  code: b => {
+    const text = code(b), fence = '`'.repeat(Math.max(3, ...(text.match(/`{3,}/g) || []).map(ticks => ticks.length + 1)))
+    return `${fence}${b.lang || ''}\n${text}\n${fence}`
+  },
+  table: b => b.rows.map(row => '| ' + row.map(cell => written(cell).replaceAll('|', '\\|')).join(' | ') + ' |').toSpliced(1, 0, '|' + ' --- |'.repeat(b.rows[0].length)).join('\n'),
 }
 
 // markdown is an answer as text again, for other programs.

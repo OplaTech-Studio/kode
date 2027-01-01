@@ -219,9 +219,7 @@ function draw(first) {
     else talk.insertBefore(made, $('#tail'))
   })
   kids.slice(all.length).forEach(k => k.remove())
-  // What kode writes between two steps is no answer.
-  const shown = [...talk.children].filter(c => c.at !== undefined)
-  shown.forEach((c, i) => c.classList.toggle('answer', c.kind === 'text' && shown[i + 1]?.kind !== 'step' && (!!shown[i + 1] || !t.status.inTurn)))
+  markAnswers()
   t.dirty = t.entries.length
   dock()
   beside(open.status, open.id)
@@ -231,6 +229,12 @@ function draw(first) {
   face()
   if (!stay) box().scrollTop = box().scrollHeight
   $('#new')?.toggleAttribute('hidden', !stay || atEnd())
+}
+
+// markAnswers tells the answers, which can be copied, from what kode writes between two steps.
+function markAnswers() {
+  const shown = [...$('#talk').children].filter(c => c.at !== undefined)
+  shown.forEach((c, i) => c.classList.toggle('answer', c.kind === 'text' && shown[i + 1]?.kind !== 'step' && (!!shown[i + 1] || !open.status.inTurn)))
 }
 
 function put(e, g) {
@@ -246,6 +250,7 @@ function more() {
   open.from = Math.max(0, until - shownAtOnce)
   button.after(...groups(open.entries).slice(open.from, until).map(g => put(make(g.kind, open.entries.slice(g.at, g.at + g.n)), g)))
   if (!open.from) button.remove()
+  markAnswers()
   box().scrollTop = box().scrollHeight - before
 }
 
