@@ -145,6 +145,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 #menu { max-height: min(40vh, 19rem); overflow-y: auto; margin-bottom: 8px; border-radius: 16px; background: var(--surface) } #menu[hidden] { display: none }
 #menu > div { min-height: 44px; padding: 8px 16px; display: grid; grid-template-columns: auto 1fr; gap: 0 8px; align-items: baseline; align-content: center; cursor: pointer } #menu > div + div { border-top: 1px solid var(--separator) } #menu > [aria-selected=true] { background: var(--accent-soft) } #menu .does { grid-column: 1 / -1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
 .shown { display: grid; gap: 4px } .shown .box { font: .8125rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
+.recap h2 { font: inherit; margin-top: 12px; color: var(--label-2) } .recap p { padding-left: 3ch; text-indent: -3ch } .recap .link { display: block; padding: 0; text-indent: 0; font-family: var(--font) }
 .go { margin-left: auto; background: var(--accent); color: var(--on-accent) }
 .go.stop { background: var(--label); color: var(--bg) } .go.idle, .main:disabled { opacity: .45 }
 .ask { display: grid; gap: 12px; padding: 8px 4px 0 }

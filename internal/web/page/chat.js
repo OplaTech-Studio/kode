@@ -145,13 +145,34 @@ function me(e) {
   return el('div', { class: 'me' }, text && said, all, files, e.images && el('span', { class: 'foot', text: e.images === 1 ? '1 picture' : `${e.images} pictures` }))
 }
 
+// recapOpens tells the page of /recap from what /recap allow answers, which has what a command has
+// printed in it.
+const recapOpens = /^(since you wrote "|the whole session, )/
+
+// recap is that page in rows that wrap. Behind each command with a number, which may run after all,
+// it has a button, in the place of the line that says what to type.
+const recap = text => el('div', { class: 'box recap' }, text.split('\n').filter(line => line && !line.startsWith('  /recap allow ')).map((line, i) => {
+  const n = /^ {2}(\d+)\. /.exec(line)?.[1]
+  return el(line.startsWith('  ') ? 'p' : i ? 'h2' : 'div', {}, line.trim(),
+    n && el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => letRun('/recap allow ' + n) }))
+}))
+
+// letRun has kode ask whether a refused command may run. By this tap nothing runs, and a second one
+// before the question is there brings no second question. Without the field nothing can be sent.
+let letAt = 0
+function letRun(say) {
+  if (!$('#text') || Date.now() - letAt < 3000 || row?.waiting?.includes(say)) return
+  letAt = Date.now()
+  send(say)
+}
+
 function make(kind, entries) {
   const e = entries[0]
   if (kind === 'step') return steps(entries)
   if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: e.how || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
-  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), el('pre', { class: 'box', tabindex: 0, text: e.text }))
+  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.what === '/recap' && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   return el('p', { class: 'said' }, e.state === 'yes' && icon('yes'), el('span', { text: e.text }))
 }

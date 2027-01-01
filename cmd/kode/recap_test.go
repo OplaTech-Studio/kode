@@ -9,7 +9,8 @@ import (
 )
 
 // The page tells a night in the order in which one asks: what waits, what was done, what was refused,
-// what it cost.
+// what it cost. The page of kode web knows it by its first words, and has a button behind "1. ", which
+// stands for the line about /recap allow.
 func TestTheRecapOfANight(t *testing.T) {
 	t.Parallel()
 	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, clean: scrubSecretsOnly}
