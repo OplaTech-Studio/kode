@@ -9,6 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/OplaTech-Studio/kode/internal/agent"
 )
 
@@ -58,7 +60,8 @@ func FactsOfFile(ctx context.Context, store FactNamer, rel string) string {
 // namesFile reports whether text names the file rel: by its whole path, the end of
 // that, or its name alone. The name may hold spaces.
 func namesFile(text, rel string) bool {
-	text, rel = strings.ToLower(text), strings.ToLower(rel)
+	// Finder writes an accent in a name as a letter of its own, and a fact does not.
+	text, rel = strings.ToLower(norm.NFC.String(text)), strings.ToLower(norm.NFC.String(rel))
 	name := path.Base(rel)
 	inPath := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_-./@+", r)
@@ -73,6 +76,11 @@ func namesFile(text, rel string) bool {
 		after := strings.TrimLeft(text[from:], ".") // the end of a sentence
 		if r, _ := utf8.DecodeRuneInString(after); after != "" && inPath(r) {
 			continue
+		}
+		if before, ok := strings.CutSuffix(text[:from], rel); ok { // its folders may hold spaces, too
+			if r, _ := utf8.DecodeLastRuneInString(before); before == "" || r == '/' || !inPath(r) {
+				return true
+			}
 		}
 		dir := text[strings.LastIndexFunc(text[:at], func(r rune) bool { return !inPath(r) })+1 : at]
 		dir = strings.TrimPrefix(dir, "./")
