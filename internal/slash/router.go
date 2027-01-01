@@ -627,6 +627,7 @@ func canonicalName(name string) string {
 
 // Dispatch executes line if it starts with "/". Normal chat lines return Handled=false.
 func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
+	ctx = ui.OpenedByUser(ctx)
 	name, args, ok := ParseSlash(line)
 	if !ok {
 		return Result{Handled: false}, nil

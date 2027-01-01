@@ -1201,22 +1201,23 @@ func (p *Prompter) Fullscreen() bool {
 // prints the rendered artifact with line numbers and asks through a dialog.
 // review means plan_submit waits for the answer: the viewer only closes with
 // a decision, and Ctrl+C returns ErrInputInterrupted.
-func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review bool) (ArtifactDecision, error) {
+func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review bool) (dec ArtifactDecision, err error) {
 	if !p.CanAnswer() {
 		return ArtifactDecision{}, errors.New("no terminal to show the artifact on")
 	}
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
 	if !review {
+		ctx, closeList := p.openList(ctx)
+		defer closeList(&err)
 		return p.showArtifact(ctx, src, false)
 	}
+	p.lockQueue()
+	defer p.queueMu.Unlock()
+	defer p.activity.hold()()
 	modes, _ := p.planModes()
 	w := Wait{Title: "Review the plan"}
 	if p.editor.onWait != nil {
 		w.Page = planQuestion(src, modes)
 	}
-	var dec ArtifactDecision
 	nobody, err := p.attended(ctx, planPatience*p.patience(ctx), func(ctx context.Context) error {
 		outside, err := p.editor.askOutside(ctx, w, func(ctx context.Context) (err error) {
 			dec, err = p.showArtifact(ctx, src, true)
@@ -1326,7 +1327,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		e.questionShown()
 	} else {
 		e.dialogShownLocked()
-		e.waitForQuiet(0)
+		e.keysAtOnce()
 	}
 	e.src.ctx = viewCtx
 	started = true

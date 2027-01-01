@@ -73,7 +73,7 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 		return AskResult{Cancelled: true, Headless: true}, nil
 	}
 
-	p.queueMu.Lock()
+	p.lockQueue()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
 

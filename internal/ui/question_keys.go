@@ -60,6 +60,9 @@ const (
 	messagePauses = 10
 	// heldPauses is how long after a key the rest of a word can follow it.
 	heldPauses = 2
+	// stoodBackPauses is how long a key may still be on its way to a list that has just closed
+	// by itself.
+	stoodBackPauses = 3
 	// seeingPart of a quiet time is what it takes to see a question and press a key.
 	seeingPart = 0.4
 )
@@ -69,6 +72,7 @@ const (
 type quietTime struct {
 	mu        sync.Mutex
 	until     time.Time
+	gone      time.Time // until when a key can be meant for a list that stood back
 	attention attention
 	message   messageKeys
 	answer    inputEvent // the last key that a question took
@@ -82,6 +86,20 @@ func (e *Editor) waitForQuiet(wait time.Duration) {
 	e.quiet.mu.Lock()
 	defer e.quiet.mu.Unlock()
 	e.quiet.until = e.now().Add(wait)
+}
+
+// stoodBack runs as a list has closed by itself: the next key may still be meant for it.
+func (e *Editor) stoodBack() {
+	e.quiet.mu.Lock()
+	defer e.quiet.mu.Unlock()
+	e.quiet.gone = e.now().Add(stoodBackPauses * e.dialogQuiet)
+}
+
+// keysAtOnce has what the user opens take the next key, unless a list has just stood back.
+func (e *Editor) keysAtOnce() {
+	e.quiet.mu.Lock()
+	defer e.quiet.mu.Unlock()
+	e.quiet.until = e.quiet.gone
 }
 
 func (e *Editor) isQuiet() bool {
@@ -139,7 +157,7 @@ func (e *Editor) questionShown() {
 	if !e.isWriting(messagePauses) {
 		wait = max(wait-e.sinceKey(), time.Duration(seeingPart*float64(wait)))
 	}
-	e.waitForQuiet(wait)
+	e.waitForQuiet(max(wait, e.quiet.gone.Sub(e.now())))
 }
 
 // tooEarly returns how many keys ev has that cannot be meant for the open

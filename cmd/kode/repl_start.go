@@ -32,6 +32,7 @@ type repl struct {
 	tty      ui.Terminal
 	screen   *ui.Screen  // nil when stdin or stdout is no terminal
 	reading  atomic.Bool // it waits for a line, and nothing else runs
+	turning  atomic.Bool // a turn runs
 	styles   ui.Styles
 	renderer *ui.Renderer
 	editor   *ui.Editor
@@ -263,6 +264,7 @@ func (r *repl) openPrompts() {
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
 		Judge:        newAutoJudge(r.app).decide,
+		WorkWaits:    r.workWaits,
 		Mode:         func() string { return string(r.app.Authorizer.Mode()) },
 		Wait: func(ctx context.Context) time.Duration {
 			if !grants.authorizer(ctx).Unattended() {
@@ -299,6 +301,16 @@ func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 		}
 	}
 	return func() { _ = r.editor.SetFullscreen(ctx, false) }
+}
+
+// workWaits says to a list that stands open whether it keeps a goal, a run of /loop or what came
+// from elsewhere from going on, and how long it may without a key.
+func (r *repl) workWaits() (patience time.Duration, waits bool) {
+	patience = ui.ListPatience
+	if b := r.opts.Background; b != nil && !b.isAttached() {
+		patience = unseenPatience
+	}
+	return patience, r.loopCmd != nil && !r.turning.Load() && r.loopCmd.workWaits()
 }
 
 // setupWithBannerRows is the height of a window that has room for the banner over the

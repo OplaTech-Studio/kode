@@ -132,9 +132,6 @@ func (t *Terminal) Nudge() { t.feed([]byte("\x1b[99~")) }
 // away. Otherwise it is no key.
 func (t *Terminal) EndPaste() { t.feed([]byte("\x1b[201~")) }
 
-// Escape is the key that leaves a menu.
-func (t *Terminal) Escape() { t.feed([]byte("\x1b")) }
-
 func (t *Terminal) resize(to size) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

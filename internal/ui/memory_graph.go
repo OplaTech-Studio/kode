@@ -1039,11 +1039,10 @@ func (p *Prompter) pictures() *linker {
 // when the fullscreen renderer is on, and reports true once it is closed.
 // Otherwise it prints one still frame (80% of the terminal height) and
 // reports false. A focus naming no entity returns ErrGraphFocus.
-func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q MemoryGraphQuery) (bool, error) {
+func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q MemoryGraphQuery) (shown bool, err error) {
 	if p.CanAnswer() && p.editor.screen.Active() {
-		p.queueMu.Lock()
-		defer p.queueMu.Unlock()
-		defer p.activity.hold()()
+		ctx, closeList := p.openList(ctx)
+		defer closeList(&err)
 		v := newMemoryGraphView(p.styles, q)
 		lk := p.pictures()
 		v.r.pictures = p.modernGraph.Load() && lk.imagesOn() && lk.inCells.Load()

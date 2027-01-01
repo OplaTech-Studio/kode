@@ -87,3 +87,25 @@ func TestAGoalIsStoppedFromElsewhere(t *testing.T) {
 	}
 	s.wait("the goal to go on", func(_ []fleet.Entry, _ sessionStatus) bool { return len(r.model.requests("name every flag")) > before })
 }
+
+// A list that was opened during a turn of a goal does not keep the next one from beginning when
+// nobody is there any more.
+func TestAListHoldsUpNoGoal(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("/goal name every flag")
+	r.waitAsked("name every flag")
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "name every flag")
+	a.typed <- "/model\r"
+	waitForPlain(t, a.seen, "Select a model")
+	a.goes()
+	if err := <-a.left; err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.waitAsked("goal_status")
+	r.send(id, "/goal stop")
+	r.wait(id, "the end of the goal", func(row fleet.Session) bool { return !row.InTurn && row.State != fleet.Working })
+}

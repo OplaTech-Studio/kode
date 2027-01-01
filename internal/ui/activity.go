@@ -58,7 +58,7 @@ type Activity struct {
 	now     func() time.Time
 	pet     *Pet
 
-	mu         sync.Mutex
+	mu         outputLock
 	running    map[callKey]runningCall
 	steps      map[stepKey]*stepLines
 	phase      activityPhase
@@ -763,7 +763,9 @@ func (a *Activity) tick(stop chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			a.mu.Lock()
+			if !a.mu.TryLock() {
+				continue // a question stands there, or something is printed
+			}
 			if a.stop != stop {
 				a.mu.Unlock()
 				return

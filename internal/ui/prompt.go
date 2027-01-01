@@ -260,6 +260,9 @@ type PrompterOptions struct {
 	OnEditGrant func(ctx context.Context, req EditPrompt)
 	OnWebGrant  func(ctx context.Context, req WebPrompt) (notice string)
 	OnMCPGrant  func(ctx context.Context, req MCPToolPrompt) (notice string)
+	// WorkWaits reports whether work that is none of the questions here waits for the keyboard, and
+	// how long a list without a key may keep it, or a question, waiting. nil is never.
+	WorkWaits func() (patience time.Duration, waits bool)
 	// OnWait is told what the agent cannot go on without, for a caller that shows
 	// it somewhere else too, until done runs. A value of answers answers
 	// questions in place of the dialog; an approval has to be given in it.
@@ -282,8 +285,10 @@ type Prompter struct {
 	onEditGrant    func(ctx context.Context, req EditPrompt)
 	onWebGrant     func(ctx context.Context, req WebPrompt) string
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt) string
+	workWaits      func() (time.Duration, bool)
 	queueMu        sync.Mutex
-	granted        string // the notice of the grant just given, guarded by queueMu
+	queued         atomic.Int32 // who waits for queueMu
+	granted        string       // the notice of the grant just given, guarded by queueMu
 	asking         askingAgents
 	modernGraph    atomic.Bool
 }
@@ -317,6 +322,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		activity:       opts.Activity,
 		onShellGrant:   opts.OnShellGrant,
 		wait:           opts.Wait,
+		workWaits:      opts.WorkWaits,
 		judge:          opts.Judge,
 		mode:           opts.Mode,
 		onEditGrant:    opts.OnEditGrant,
@@ -348,7 +354,7 @@ func CanAsk(ctx context.Context, who interface{ CanAnswer() bool }) bool {
 // a time and never interleave with status lines. The returned func gives it back.
 func (p *Prompter) begin(agentName string) (release func()) {
 	p.asking.add(agentName, 1)
-	p.queueMu.Lock()
+	p.lockQueue()
 	hold := p.activity.hold()
 	who := "kode"
 	if agentName != "" {
@@ -705,7 +711,7 @@ func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
 }
 
 // choose is the answer to d, ChoiceNo when no one can give one.
-func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (Choice, error) {
+func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (choice Choice, err error) {
 	if !CanAsk(ctx, p) {
 		return ChoiceNo, nil
 	}
@@ -713,9 +719,24 @@ func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (Choice, error
 	if d.options == nil {
 		d.options = yesNoOptions()
 	}
-	choice, _, err := p.editor.runDialog(ctx, d)
+	if openedByUser(ctx) {
+		list, over := p.standsBack(ctx)
+		ctx = list
+		defer over(&err)
+	}
+	choice, _, err = p.editor.runDialog(ctx, d)
 	return choice, err
 }
+
+type openedKey struct{}
+
+// OpenedByUser marks the questions of a command that the user has typed: like their lists, they
+// stand back where the work needs the keyboard. Any other waits for its answer.
+func OpenedByUser(ctx context.Context) context.Context {
+	return context.WithValue(ctx, openedKey{}, true)
+}
+
+func openedByUser(ctx context.Context) bool { return ctx.Value(openedKey{}) != nil }
 
 // ApproveProjectHooks shows every hook from the project's .kode.yaml and asks for trust.
 func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksPrompt) (bool, error) {
@@ -1199,7 +1220,9 @@ func (p *Prompter) ApproveDropRemotePending(ctx context.Context, req RemoteRepoP
 
 // Confirm asks question with Yes / No. Esc, Ctrl+D or no one to answer
 // mean no; Ctrl+C returns ErrInputInterrupted. The caller escapes question.
-func (p *Prompter) Confirm(ctx context.Context, question string) (bool, error) {
+func (p *Prompter) Confirm(ctx context.Context, question string) (yes bool, err error) {
+	ctx, over := p.standsBack(ctx)
+	defer over(&err)
 	return p.trust(ctx, &approvalDialog{question: question, yesNo: true})
 }
 
@@ -1210,10 +1233,8 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 	if !CanAsk(ctx, p) {
 		return "", false, nil
 	}
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-	defer p.editor.menuOpens()()
+	ctx, closeList := p.openList(ctx)
+	defer closeList(&err)
 	return p.readWithDefault(ctx, label+escAside, def)
 }
 
@@ -1224,10 +1245,11 @@ func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secr
 	if !CanAsk(ctx, p) {
 		return config.Secret{}, false, nil
 	}
-	p.queueMu.Lock()
+	// It never stands back: the user may be looking for the key somewhere else, and what they paste
+	// then would land in the message box.
+	p.lockQueue()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
-	defer p.editor.menuOpens()()
 	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label+escAside)+": ")
 	if err != nil || cancelled {
 		return config.Secret{}, false, err

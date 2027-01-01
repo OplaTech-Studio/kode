@@ -280,11 +280,11 @@ type Editor struct {
 	agents agentPanel
 	find   findPanel
 	// asking counts the questions that need the input, and stepAside has the
-	// prompt that waits for the user let go of it. menus is for menuOpens, guarded by termMu.
-	asking, menus int
-	stepAside     func()
-	view          *agentView // the agent view while it is shown, guarded by mu
-	setup         *setupPage // while the setup has the screen, guarded by inputMu
+	// prompt that waits for the user let go of it.
+	asking    int
+	stepAside func()
+	view      *agentView // the agent view while it is shown, guarded by mu
+	setup     *setupPage // while the setup has the screen, guarded by inputMu
 	// activity answers ctrl+o with sub-agent details; set by NewPrompter.
 	activity *Activity
 

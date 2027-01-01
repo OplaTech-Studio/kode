@@ -114,26 +114,7 @@ func (e *Editor) enterDialogLocked(ctx context.Context) (func(), error) {
 	}
 	e.hideDock()
 	e.screen.jumpToBottom()
-	closed := e.menuOpens()
-	return func() { closed(); restore() }, nil
-}
-
-// menuOpens counts a menu, a viewer or a question that stands open until closed.
-func (e *Editor) menuOpens() (closed func()) {
-	count := func(n int) {
-		e.termMu.Lock()
-		defer e.termMu.Unlock()
-		e.menus += n
-	}
-	count(1)
-	return func() { count(-1) }
-}
-
-// MenuOpen reports whether a menu, a viewer or a question stands open, so that esc leaves it.
-func (p *Prompter) MenuOpen() bool {
-	p.editor.termMu.Lock()
-	defer p.editor.termMu.Unlock()
-	return p.editor.menus > 0
+	return restore, nil
 }
 
 // PickItem is one row of an arrow-key picker: a dim detail column, then the
@@ -178,9 +159,8 @@ func (p *Prompter) PickKey(ctx context.Context, title string, items []PickItem) 
 	if len(items) == 0 || !p.CanAnswer() {
 		return 0, 0, false, nil
 	}
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
+	ctx, closeList := p.openList(ctx)
+	defer closeList(&err)
 	return p.editor.runPicker(ctx, title, items)
 }
 
@@ -197,6 +177,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 	defer done()
 	list := newPickList(items)
 	list.leave = e.leaveHint()
+	e.keysAtOnce()
 	_ = e.discardTypeaheadLocked() // the user opens a list, and every key that comes once it is there is for it
 	for shown := false; ; shown = true {
 		cols, rows, _ := e.tty.Size()
@@ -216,11 +197,14 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 			}
 			return 0, 0, false, readErr
 		}
-		switch ev.kind {
-		case keyEscape, keyCtrlD:
-			return 0, 0, false, nil
-		case keyCtrlC:
+		if ev.kind == keyCtrlC {
 			return 0, 0, false, ErrInputInterrupted
+		}
+		if !e.isQuiet() { // a terminal has just attached, or the key was for a list that stood here
+			continue
+		}
+		if ev.kind == keyEscape || ev.kind == keyCtrlD {
+			return 0, 0, false, nil
 		}
 		if key, chosen := list.press(ev); chosen {
 			return list.view[list.cursor], key, true, nil

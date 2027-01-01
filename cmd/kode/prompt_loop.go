@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,10 @@ type promptLoop struct {
 	sources  []wakeSource
 	// woken: a source was ready, and since then not all of them came up empty.
 	woken bool
+	// waits: one is, and the prompt has not got to take its line yet. dueAt is when the next run
+	// of the loop begins, in Unix nanoseconds, 0 for none. A list that is open asks for both.
+	waits atomic.Bool
+	dueAt atomic.Int64
 
 	prompt     string // "" when there is no loop
 	images     []llm.Image
@@ -142,6 +147,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, error) {
 	l.isRun.Store(false)
 	for {
+		l.dueAt.Store(0)
 		wait, stop := ctx, func() { /* the plain wait has no timer to stop */ }
 		switch {
 		case l.prompt == "":
@@ -155,6 +161,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 			if l.next.IsZero() {
 				l.next = l.now().Add(l.every)
 			}
+			l.dueAt.Store(l.next.UnixNano())
 			l.showStatus(", next " + l.next.Format("15:04"))
 			wait, stop = l.untilDue(ctx)
 		}
@@ -209,6 +216,7 @@ func (l *promptLoop) untilWoken(ctx context.Context) (wait context.Context, stop
 			select {
 			case <-src.Ready():
 				ready.Store(true)
+				l.waits.Store(true)
 				cancel()
 			case <-wait.Done():
 			}
@@ -221,7 +229,14 @@ func (l *promptLoop) untilWoken(ctx context.Context) (wait context.Context, stop
 	}
 }
 
+// workWaits reports whether a line that nobody types now waits for the prompt.
+func (l *promptLoop) workWaits() bool {
+	due := l.dueAt.Load()
+	return l.waits.Load() || due > 0 && l.now().UnixNano() >= due || slices.ContainsFunc(l.sources, func(s wakeSource) bool { return len(s.Ready()) > 0 })
+}
+
 func (l *promptLoop) takeWoken() (sentLine, bool) {
+	l.waits.Store(false)
 	for _, src := range l.sources {
 		if line, ok := src.Take(); ok {
 			return line, true

@@ -1,0 +1,93 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
+
+// ErrStoodBack is the error of a list, a line or a view that the user has opened, and in which no
+// key was pressed while something else needed the keyboard.
+var ErrStoodBack = errors.New("closed without a choice, as kode had to go on")
+
+// ListPatience is how long a list without a key keeps waiting what waits behind it. Who reads it
+// has time, and where nobody is the work of a night goes on.
+const ListPatience = 30 * time.Second
+
+// outputLock is the lock of what is printed, which an open question or list has too. It knows
+// whether somebody waits for it, as a turn does that has something to show.
+type outputLock struct {
+	sync.Mutex
+	waiting atomic.Int32
+}
+
+func (l *outputLock) Lock() {
+	if l.TryLock() {
+		return
+	}
+	l.waiting.Add(1)
+	l.Mutex.Lock()
+	l.waiting.Add(-1)
+}
+
+// waits reports whether something waits to be printed.
+func (a *Activity) waits() bool { return a != nil && a.mu.waiting.Load() > 0 }
+
+// lockQueue takes the queue of the dialogs. Who waits for it is seen by the list that has it.
+func (p *Prompter) lockQueue() {
+	p.queued.Add(1)
+	p.queueMu.Lock()
+	p.queued.Add(-1)
+}
+
+// openList takes the queue for a list, a line or a view that the user has opened. closeList gives it
+// back, and makes ErrStoodBack of the error when it has stood back.
+func (p *Prompter) openList(ctx context.Context) (list context.Context, closeList func(err *error)) {
+	p.lockQueue()
+	hold := p.activity.hold()
+	list, over := p.standsBack(ctx)
+	return list, func(err *error) {
+		over(err)
+		hold()
+		p.queueMu.Unlock()
+	}
+}
+
+// standsBack returns a context that ends when something waits for the keyboard and no key has come
+// for a while. over has to run once it is not needed any more.
+func (p *Prompter) standsBack(ctx context.Context) (list context.Context, over func(err *error)) {
+	list, stop := context.WithCancelCause(ctx)
+	opened, watched := time.Now(), make(chan struct{})
+	go func() {
+		defer crash.Recover()
+		defer close(watched)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-list.Done():
+				return
+			case <-tick.C:
+			}
+			patience, waits := ListPatience, false
+			if p.workWaits != nil {
+				patience, waits = p.workWaits()
+			}
+			if (waits || p.queued.Load() > 0 || p.activity.waits()) && min(time.Since(opened), p.editor.sinceKey()) >= patience {
+				stop(ErrStoodBack)
+			}
+		}
+	}()
+	return list, func(err *error) {
+		if *err != nil && ctx.Err() == nil && errors.Is(context.Cause(list), ErrStoodBack) {
+			*err = ErrStoodBack
+			p.editor.stoodBack()
+		}
+		stop(nil)
+		<-watched
+	}
+}
