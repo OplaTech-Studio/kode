@@ -171,3 +171,28 @@ func TestTheUserSeesThatAStopHookObjects(t *testing.T) {
 		t.Errorf("the user reads %q", warnings)
 	}
 }
+
+// The screen says Bash and Edit, and so do the hooks of Claude Code.
+func TestAMatcherTakesTheNamesOnTheScreen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		matcher, tool string
+		runs          bool
+	}{
+		{"Bash", "bash", true}, {"^(Edit|Write|MultiEdit)$", "edit_file", true}, {"Edit|Write", "write_file", true}, {"WebFetch", "web_fetch", true},
+		{"Bash", "terminal_start", true}, {"Edit", "notebook_edit", true}, {"^bash$", "bash", true}, {"^edit_file$", "edit_file", true},
+		{"Bash", "read_file", false}, {"Bash", "bash_output", false}, {"Write", "edit_file", false}, {"Write", "todo_write", false}, {"^mcp__", "mcp__a__b", true}, {"Bash", "mcp__a__bash", false},
+	} {
+		env := setupTestSuiteEnv(t, "acceptEdits")
+		env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Matcher: tc.matcher, Command: []string{"guard"}}}
+		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+			o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+				return procgroup.Result{ExitCode: 2}, nil
+			}
+		})
+		call, err := reg.LifecycleHooks().PreToolUse(t.Context(), "main", tc.tool, "call-1", json.RawMessage(`{}`))
+		if err != nil || call.Blocked != tc.runs {
+			t.Errorf("%q for %s: blocked %t, %v; want %t", tc.matcher, tc.tool, call.Blocked, err, tc.runs)
+		}
+	}
+}

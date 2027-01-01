@@ -762,6 +762,19 @@ type matchedLifecycleHook struct {
 // bash guards those that get a terminal, and who guards edits guards those of a cell.
 var guardedLike = map[string]string{terminalStartName: "bash", notebookEditName: "edit_file"}
 
+// claudeName is what Claude Code calls a tool, such as Bash, Edit or WebFetch, and the screen
+// of kode shows most of them so. Who writes a matcher goes by that, and one that fits nothing
+// is a guard that nobody misses.
+func claudeName(tool string) string {
+	words := strings.Split(strings.TrimSuffix(tool, "_file"), "_")
+	for i, word := range words {
+		if word != "" {
+			words[i] = strings.ToUpper(word[:1]) + word[1:]
+		}
+	}
+	return strings.Join(words, "")
+}
+
 func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matchedLifecycleHook {
 	if len(hooks) == 0 {
 		return nil
@@ -784,7 +797,11 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 			out = append(out, matchedLifecycleHook{hook: item, label: label, regexErr: err})
 			continue
 		}
-		if like := guardedLike[target]; re.MatchString(target) || like != "" && re.MatchString(like) {
+		whole, err := regexp.Compile("^(?:" + item.Matcher + ")$") // as Claude Code reads it
+		fits := func(tool string) bool {
+			return re.MatchString(tool) || err == nil && whole.MatchString(claudeName(tool))
+		}
+		if like := guardedLike[target]; fits(target) || like != "" && fits(like) {
 			out = append(out, matchedLifecycleHook{hook: item, label: label})
 		}
 	}
