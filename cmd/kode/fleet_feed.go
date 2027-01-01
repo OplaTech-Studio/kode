@@ -253,6 +253,9 @@ func (l *liveTalk) tell() {
 	l.feed.Sync(all)
 }
 
+// mainAgent is the name in the events of the agent that the user talks to.
+const mainAgent = "main"
+
 // watch has the hooks of a turn tell the feed what happens. history is the conversation so far.
 func (l *liveTalk) watch(hooks *agent.TurnHooks, history func() []llm.Message) {
 	if l == nil {
@@ -277,7 +280,7 @@ func (l *liveTalk) watch(hooks *agent.TurnHooks, history func() []llm.Message) {
 	}
 	hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
 		broke := res.IsError && !res.UserRejected
-		if ev.AgentName == "" {
+		if ev.AgentName == mainAgent {
 			l.mu.Lock()
 			if l.broke == nil {
 				l.broke = map[string]bool{}
@@ -313,7 +316,7 @@ func (l *liveTalk) wrote(piece string) {
 
 // call notes a tool call of the main agent; those of sub-agents are theirs.
 func (l *liveTalk) call(ev agent.ToolEvent, entry fleet.Entry) {
-	if ev.AgentName != "" {
+	if ev.AgentName != mainAgent {
 		return
 	}
 	l.mu.Lock()

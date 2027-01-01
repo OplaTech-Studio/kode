@@ -697,7 +697,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	}
 
 	loop := agent.NewLoop(agent.LoopOptions{
-		AgentName:          "main",
+		AgentName:          mainAgent,
 		MaxSteps:           a.maxSteps,
 		BudgetNotices:      true,
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,

@@ -87,7 +87,7 @@ func TestAFailureInTheWordsOfARefusal(t *testing.T) {
 	for id, refused := range map[string]bool{"failed": false, "refused": true} {
 		calls = append(calls, llm.ToolCall{ID: id, Name: "bash", Arguments: `{"command":"` + id + `"}`})
 		results = append(results, llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: says, IsError: true})
-		hooks.OnToolDone(agent.ToolEvent{CallID: id, ToolName: "bash", Arguments: calls[len(calls)-1].Arguments}, agent.ToolResult{Content: says, IsError: true, UserRejected: refused})
+		hooks.OnToolDone(agent.ToolEvent{AgentName: "main", CallID: id, ToolName: "bash", Arguments: calls[len(calls)-1].Arguments}, agent.ToolResult{Content: says, IsError: true, UserRejected: refused})
 	}
 	states := func(when string) {
 		t.Helper()
@@ -108,6 +108,27 @@ func TestAFailureInTheWordsOfARefusal(t *testing.T) {
 	states("while it runs")
 	l.saved(append([]llm.Message{{Role: llm.RoleAssistant, ToolCalls: calls}}, results...))
 	states("when it is saved")
+}
+
+// What the main agent does stands on the page from its beginning, and what a sub-agent does nowhere.
+func TestAStepIsShownWhileItRuns(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	hooks := agent.TurnHooks{OnToolStart: func(agent.ToolEvent) { /* the terminal draws it */ }}
+	l.watch(&hooks, func() []llm.Message { return nil })
+	for _, who := range []string{"main", "explorer"} { // the names that a loop gives its events
+		hooks.OnToolStart(agent.ToolEvent{AgentName: who, CallID: who, ToolName: "bash", Arguments: `{"command":"` + who + `"}`})
+	}
+	var shown []fleet.Entry
+	changes, _ := l.feed.Since(0)
+	for _, c := range changes {
+		if c.Entry != nil {
+			shown = append(shown, *c.Entry)
+		}
+	}
+	if len(shown) != 1 || shown[0].How != "main" || shown[0].State != fleet.StepRuns {
+		t.Errorf("shown: %+v", shown)
+	}
 }
 
 // A summary takes the place of the conversation for the model, and not for who reads it.
