@@ -184,6 +184,7 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		if w.ways.tailscale == nil {
 			return errors.New("this computer has no Tailscale: get it from tailscale.com/download")
 		}
+		w.ways.tailscale.EndLeft() // nobody else serves the page now
 		address, err := w.ways.tailscale.Address(ctx)
 		if err != nil {
 			return err
@@ -206,9 +207,7 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	}()
 	defer func() { end(nil); <-served }()
 	if way.tailscale {
-		stop, err := w.ways.tailscale.Serve(ctx, urls[0], listen, w.sayAll, func(said string) {
-			w.warn("Tailscale does not pass the page on any more. " + strings.Join(strings.Fields(said), " "))
-		})
+		stop, err := w.passOn(ctx, urls[0], listen, reachEvery)
 		if err != nil {
 			return err
 		}
@@ -219,6 +218,59 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		return err
 	}
 	return w.run(ctx, w.about(ctx, way, server, listen))
+}
+
+// passAgain is the longest that passOn waits before it has Tailscale try again.
+const passAgain = 5 * time.Minute
+
+// passOn has Tailscale pass address on to listen until stop. When that ends by itself it begins
+// again after pause, and later each time: who is away could not get in any more.
+func (w *webTerminal) passOn(ctx context.Context, address, listen string, pause time.Duration) (stop func(), err error) {
+	ctx, end := context.WithCancel(ctx)
+	ended := make(chan string, 1)
+	begin := func() (stop func(), err error) {
+		return w.ways.tailscale.Serve(ctx, address, listen, w.sayAll, func(said string) { ended <- strings.Join(strings.Fields(said), " ") })
+	}
+	stopNow, err := begin()
+	if err != nil {
+		end()
+		return nil, err
+	}
+	var again sync.WaitGroup
+	again.Go(func() {
+		defer crash.Recover()
+		defer func() { stopNow() }()
+		for wait, began := pause, time.Now(); ; began = time.Now() {
+			select {
+			case <-ctx.Done():
+				return
+			case said := <-ended:
+				w.warn("Tailscale does not pass the page on any more, kode tries again. " + said)
+			}
+			if time.Since(began) > passAgain {
+				wait = pause
+			}
+			for err, said := error(nil), ""; ; wait = min(2*wait, passAgain) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+				var next func()
+				if next, err = begin(); err == nil {
+					stopNow = next
+					break
+				}
+				if ctx.Err() == nil && err.Error() != said {
+					said = err.Error()
+					w.warn(said)
+				}
+			}
+			wait = min(2*wait, passAgain)
+			w.say("Tailscale passes the page on again.")
+		}
+	})
+	return func() { end(); again.Wait() }, nil
 }
 
 // about says what the user has to know about the way, under the address.

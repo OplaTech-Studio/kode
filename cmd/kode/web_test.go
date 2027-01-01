@@ -184,3 +184,42 @@ func TestWhatIsSaidOfTheWayHere(t *testing.T) {
 		}
 	}
 }
+
+// Who is away could not get in any more when Tailscale ends and nobody starts it again.
+func TestTailscaleBeginsAgain(t *testing.T) {
+	t.Parallel()
+	program := filepath.Join(t.TempDir(), "tailscale")
+	// It ends the first time, refuses the second, and stays from then on.
+	script := `#!/bin/sh
+echo x >> "$0.n"
+case $(wc -l < "$0.n" | tr -d ' ') in
+1) echo 'Available within your tailnet:'; sleep 0.1; echo 'logged out'; exit 1;;
+2) echo 'not connected' >&2; exit 1;;
+esac
+echo 'Available within your tailnet:'; echo up > "$0.up"; trap 'rm "$0.up"; exit' TERM; while :; do sleep 0.05; done
+`
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out lockedTestBuf
+	w := &webTerminal{out: &out, styles: ui.NewStyles(true), ways: &webWays{tailscale: web.FindTailscale(func(string) (string, error) { return program, nil }, os.Environ())}}
+	stop, err := w.passOn(t.Context(), "https://macbook.tail1234.ts.net", "127.0.0.1:7717", 10*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, &out, "Tailscale passes the page on again.")
+	if got := out.String(); !strings.Contains(got, "does not pass the page on any more, kode tries again. ") || !strings.Contains(got, "logged out") || !strings.Contains(got, "not connected") {
+		t.Errorf("it says %q", got)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(program + ".up"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if _, err := os.Stat(program + ".up"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after the end: %v", err)
+	}
+}

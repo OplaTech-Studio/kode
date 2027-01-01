@@ -72,7 +72,11 @@ type webWays struct {
 type netAddress struct{ ip, network string }
 
 func newWebWays(prompter *ui.Prompter, home string, cfg config.Config) *webWays {
-	return &webWays{prompter: prompter, tailscale: web.FindTailscale(exec.LookPath, config.ChildEnv(cfg)), addresses: privateAddresses, path: filepath.Join(home, "config.yaml")}
+	w := &webWays{prompter: prompter, tailscale: web.FindTailscale(exec.LookPath, config.ChildEnv(cfg)), addresses: privateAddresses, path: filepath.Join(home, "config.yaml")}
+	if w.tailscale != nil {
+		w.tailscale.NoteAt(filepath.Join(home, "web", "tailscale.json"))
+	}
+	return w
 }
 
 // privateAddresses lists where others in the same network reach this computer.

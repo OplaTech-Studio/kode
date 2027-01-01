@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,27 @@ import (
 type Tailscale struct {
 	path string
 	env  []string
+	note string // the file that names the process which serves, "" for none
+}
+
+// NoteAt has Serve note its process in the file path, so that EndLeft finds it.
+func (t *Tailscale) NoteAt(path string) { t.note = path }
+
+// servingProcess is what that file holds.
+type servingProcess struct {
+	PID     int    `json:"pid"`
+	Started string `json:"started"`
+}
+
+// EndLeft ends the process of a kode web that was killed, and could not end it. It would hold the
+// port, and the page would get another address than the one that the phones know.
+func (t *Tailscale) EndLeft() {
+	var left servingProcess
+	if t.note == "" || readState(t.note, &left) != nil {
+		return
+	}
+	procgroup.EndGroup(left.PID, left.Started)
+	_ = os.Remove(t.note)
 }
 
 // macTailscale is where the app for macOS has it, which puts nothing into PATH.
@@ -121,7 +143,8 @@ func (t *Tailscale) Address(ctx context.Context) (address string, err error) {
 const serveReady = "Available within your tailnet"
 
 // Serve has Tailscale pass address, one that Address gave, on to listen, until stop. It runs
-// in the foreground, and Tailscale forgets the address when it ends, also when kode dies.
+// in the foreground, and Tailscale forgets the address when it ends. A kode that is killed leaves
+// it running, see EndLeft.
 // What the program says before that, such as where to allow HTTPS, goes to say, and what it
 // says at an end of its own to lost. Funnel, which opens it to the internet, is never used.
 func (t *Tailscale) Serve(ctx context.Context, address, listen string, say, lost func(string)) (stop func(), err error) {
@@ -136,6 +159,11 @@ func (t *Tailscale) Serve(ctx context.Context, address, listen string, say, lost
 	run, err := procgroup.StartBackground(ctx, procgroup.Spec{Path: t.path, Args: []string{"serve", "--https=" + port, "http://" + listen}, Env: t.env}, procgroup.BackgroundOptions{})
 	if err != nil {
 		return nil, err
+	}
+	if t.note != "" {
+		if info, err := procgroup.Inspect(run.PID()); err == nil {
+			_ = writeState(t.note, servingProcess{PID: run.PID(), Started: info.Started}) // without it only EndLeft does nothing
+		}
 	}
 	var at int64
 	var said, last string // what it said that is not passed on yet, and the last that was
@@ -159,7 +187,12 @@ func (t *Tailscale) Serve(ctx context.Context, address, listen string, say, lost
 					lost(strings.TrimSpace(string(rest)))
 				}
 			}()
-			return func() { run.Kill() }, nil
+			return func() {
+				run.Kill()
+				if t.note != "" {
+					_ = os.Remove(t.note)
+				}
+			}, nil
 		}
 		whole := strings.LastIndexByte(said, '\n') + 1
 		pass(said[:whole])

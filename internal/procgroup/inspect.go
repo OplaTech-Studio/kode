@@ -3,6 +3,8 @@ package procgroup
 import (
 	"fmt"
 	"os"
+	"syscall"
+	"time"
 )
 
 // ProcessInfo describes a running process of this host.
@@ -43,4 +45,24 @@ func IsSelfOrAncestor(pid int) bool {
 		cur = info.PPID
 	}
 	return false
+}
+
+// endPatience is how long EndGroup gives a program to end by itself.
+const endPatience = 3 * time.Second
+
+// EndGroup ends what an earlier kode has started as a group of its own and left behind. started
+// is ProcessInfo.Started from then: another process may have the number by now.
+func EndGroup(pid int, started string) {
+	runs := func() bool {
+		info, err := Inspect(pid)
+		return err == nil && info.Started == started
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		if !runs() || killGroup(pid, sig) != nil {
+			return
+		}
+		for end := time.Now().Add(endPatience); runs() && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 }

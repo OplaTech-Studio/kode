@@ -89,6 +89,46 @@ func TestTailscaleServesWhileKodeIsOpen(t *testing.T) {
 	}
 }
 
+// A kode web that was killed leaves the program running. The next one ends it, and nothing that
+// only has its number.
+func TestWhatAKilledKodeLeaves(t *testing.T) {
+	t.Parallel()
+	ts, _ := standIn(t, connected, `{}`, serves)
+	note, up := filepath.Join(t.TempDir(), "tailscale.json"), ts.path+".up"
+	ts.NoteAt(note)
+	ts.EndLeft() // nothing is there yet
+	stop, err := ts.Serve(t.Context(), "https://macbook.tail1234.ts.net", "127.0.0.1:7717", func(string) { /* nothing */ }, func(string) { /* it is ended on purpose */ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	runs := func() bool { _, err := os.Stat(up); return err == nil }
+	for deadline := time.Now().Add(5 * time.Second); !runs(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("it does not run")
+		}
+	}
+	var left servingProcess
+	if err := readState(note, &left); err != nil || left.PID == 0 || left.Started == "" {
+		t.Fatalf("the note: %+v, %v", left, err)
+	}
+	if err := writeState(note, servingProcess{PID: left.PID, Started: "another day"}); err != nil {
+		t.Fatal(err)
+	}
+	if ts.EndLeft(); !runs() {
+		t.Error("another process with the same number is ended")
+	}
+	if err := writeState(note, left); err != nil {
+		t.Fatal(err)
+	}
+	if ts.EndLeft(); runs() {
+		t.Error("it still runs")
+	}
+	if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the note is there yet: %v", err)
+	}
+}
+
 // What a program writes comes in pieces.
 func TestTailscaleSpeaksInPieces(t *testing.T) {
 	t.Parallel()
