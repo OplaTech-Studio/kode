@@ -22,10 +22,8 @@ import (
 )
 
 const (
-	goalUsage = `usage: /goal [check="<command>"] [x<turns>] [usd=<amount>] <what has to be true>, for example /goal check="go test ./..." all tests pass · /goal stop · /goal resume`
-	// Every turn costs money and nobody may be watching, so a goal always ends.
-	defaultGoalTurns = 20
-	maxGoalTurns     = 500
+	goalUsage    = `usage: /goal [check="<command>"] [x<turns>] [usd=<amount>] <what has to be true>, for example /goal check="go test ./..." all tests pass · /goal stop · /goal resume`
+	maxGoalTurns = 500
 	// goalPatience is how many turns in a row may end the same way before each next one
 	// waits: with the same failure of the check, or without a single tool call. It does not
 	// end the goal, see pace.
@@ -56,12 +54,13 @@ type goalLoop struct {
 	goal, check string // no goal when goal is ""
 	args        string // as typed
 	sessionID   string
-	turns, most int
+	turns, most int     // most is 0 where the user has set no limit: nothing else may end a night's work
 	usd, spent  float64 // the limit, and what the session had cost before
 	asked       bool    // the model was asked to go through the goal, or to show why the check cannot pass
 	unseen      bool    // the model has chosen the check in auto mode, where nobody read it
 	network     string  // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int     // turns in a row with the same failure of the check, and with one answer only
+	alone       int     // turns since the user has typed something
 	progress    checkProgress
 	failure     string    // what the check says now
 	next        string    // what the next turn begins with
@@ -86,7 +85,6 @@ var goalOption = regexp.MustCompile(`^(?:check="((?:[^"\\]|\\.)*)"|x(\d+)|usd=(\
 
 // parseGoal reads the options in front of the goal.
 func parseGoal(args string) (g goalLoop, err error) {
-	g.most = defaultGoalTurns
 	for {
 		m := goalOption.FindStringSubmatch(args)
 		if m == nil {
@@ -112,7 +110,7 @@ func parseGoal(args string) (g goalLoop, err error) {
 	if g.goal = strings.TrimSpace(args); g.goal == "" {
 		return g, errors.New(goalUsage)
 	}
-	if g.check == "" && g.most < 2 {
+	if g.check == "" && g.most == 1 {
 		return g, errors.New("without a check a goal needs 2 turns or more: the model goes through it once more before it counts")
 	}
 	return g, nil
@@ -150,7 +148,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, err
 	}
 	// Who goes on with a goal that had used up a limit gives it that one once more.
-	if before.Turns >= set.most {
+	if set.most > 0 && before.Turns >= set.most {
 		before.Turns = 0
 	}
 	if set.usd > 0 && before.Spent >= set.usd {
@@ -174,12 +172,15 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 			"change neither code nor tests for that, and once all else is done end your answer with the line " + goalNotReached + ": and that reason"
 		line = "kode goes on until this passes: " + ui.TermSafe(g.check)
 	}
-	asks := ""
+	most, asks := "", ""
+	if g.most > 0 {
+		most = fmt.Sprintf(" · %d turns at most", g.most)
+	}
 	if !g.app.autoMode() { // who leaves now finds it at its first question
 		asks = "\nIt stops at each question about a command or a file: shift+tab to auto lets it go on alone"
 	}
 	return slash.Result{
-		Output: fmt.Sprintf("%s · %d turns at most · ctrl+c or /goal stop ends it%s", line, g.most, asks),
+		Output: line + most + " · ctrl+c or /goal stop ends it" + asks,
 		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: it is at work now, so start no mode for it; " + how +
 			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided. " + ui.MyLanguage,
 	}, nil
@@ -188,7 +189,8 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 // begin takes set as the goal, with what before has used of it.
 func (g *goalLoop) begin(set goalLoop, before savedGoal) {
 	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, before.Unseen
-	g.turns, g.same, g.idle, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, checkProgress{}, "", "", false, ""
+	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
+	g.userCame()
 	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
@@ -278,21 +280,21 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	if g.goal == "" || g.movedOn() {
 		return
 	}
-	g.turns++
+	g.turns, g.alone = g.turns+1, g.alone+1
 	g.next, g.failed, g.due, g.beside = "", 0, time.Time{}, false // what broke off before is over
 	g.app.goesOn.Store(nil)
 	tasks, commands := g.app.atWork()
 	if len(tasks)+len(commands) > 0 {
 		g.app.pace.userCame() // what ends in the background begins the next turn, and the goal counts them
 	}
-	if len(tasks) > 0 && g.turns < g.most {
+	if len(tasks) > 0 && g.another() {
 		g.now = "the model looks at what its sub-agents did"
 		g.beside, g.came = true, fmt.Sprintf("%d %s went on with it", len(tasks), textutil.Plural(len(tasks), "sub-agent", "sub-agents"))
 		g.turnOver(g.turns)
 		g.showStatus(fmt.Sprintf("%d %s at work on it", len(tasks), textutil.Plural(len(tasks), "sub-agent is", "sub-agents are")))
 		return
 	}
-	if waits := g.app.later.describe(); waits != "" && g.turns < g.most {
+	if waits := g.app.later.describe(); waits != "" && g.another() {
 		g.now, g.beside, g.came = "the model "+waits, true, "it waits for something"
 		g.turnOver(g.turns)
 		g.showStatus("it " + waits)
@@ -311,9 +313,15 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	g.next = next
-	slow, nothing := g.stuck(outcome)
+	slow, why := g.stuck(outcome)
+	switch {
+	case slow > 0:
+		g.next += "\n\nkode waited before this turn, as " + why + ". What you have tried does not help: look for the cause somewhere else, or go another way."
+	case g.most == 0 && g.alone >= manyTurns:
+		slow, why = slowly, fmt.Sprintf("it has had %d turns without a word of yours", g.alone)
+	}
 	if g.check == "" {
-		g.say(fmt.Sprintf("goal · turn %d of %d: %s", g.turns+1, g.most, g.now))
+		g.say("goal · " + ui.TurnOf(g.turns+1, g.most) + ": " + g.now)
 	}
 	g.showStatus(g.now)
 	if len(commands) > 0 {
@@ -325,10 +333,9 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	if slow > 0 {
-		g.next += "\n\nkode waited before this turn, as " + nothing + ". What you have tried does not help: look for the cause somewhere else, or go another way."
 		g.wait(slow)
-		g.showStatus(nothing + " · it goes on at " + g.due.Format("15:04"))
-		g.say(fmt.Sprintf("%s, so the goal goes on slowly: in %s, and with your next message at once · /goal stop ends it", nothing, plainDuration(slow)))
+		g.showStatus(why + " · it goes on at " + g.due.Format("15:04"))
+		g.say(fmt.Sprintf("%s, so the goal goes on slowly: in %s, and with your next message at once · /goal stop ends it", why, plainDuration(slow)))
 		return
 	}
 	g.wake()
@@ -336,11 +343,17 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 
 // enough says which limit ends the goal although it is not reached, or "".
 func (g *goalLoop) enough() string {
-	if g.turns >= g.most {
+	if !g.another() {
 		return "not reached"
 	}
 	return g.spentAll()
 }
+
+// another reports whether the goal may have one more turn.
+func (g *goalLoop) another() bool { return g.most == 0 || g.turns < g.most }
+
+// userCame begins anew what slows the goal down: they may say what helps.
+func (g *goalLoop) userCame() { g.same, g.idle, g.alone = 0, 0, 0 }
 
 // stuck says how long the next turn has to wait, and why: the last ones brought nothing.
 // Nobody may be there to help, so the goal goes on, but it must not pay for one useless turn
@@ -400,7 +413,7 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	}
 	g.came = fmt.Sprintf("the check ended with exit code %d", code)
 	g.now = "the model goes on, as " + g.came
-	g.say(fmt.Sprintf("not yet: exit code %d · turn %d of %d", code, g.turns, g.most))
+	g.say(fmt.Sprintf("not yet: exit code %d · %s", code, ui.TurnOf(g.turns, g.most)))
 	printed, all := goalSilent, goalSilent
 	if output = strings.TrimSpace(output); output != "" {
 		printed, all = "What it printed last:\n\n"+textutil.TailUTF8(output, goalOutputBytes), textutil.TailUTF8(output, goalLookedAt)
@@ -485,13 +498,17 @@ func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
 
 // showStatus shows how the goal stands before and in its next turn, with what happens now.
 func (g *goalLoop) showStatus(now string) {
-	g.show(min(g.turns+1, g.most), now)
+	turn := g.turns
+	if g.another() {
+		turn++
+	}
+	g.show(turn, now)
 	g.save("")
 }
 
 // show shows how the goal stands at turn.
 func (g *goalLoop) show(turn int, now string) {
-	status := fmt.Sprintf("goal %d/%d", turn, g.most)
+	status := strings.TrimSuffix(fmt.Sprintf("goal %d/%d", turn, g.most), "/0")
 	g.app.loopStatus.Store(&status)
 	before, router := g.spent, g.app.LLMRouter
 	st := g.state(turn, now)

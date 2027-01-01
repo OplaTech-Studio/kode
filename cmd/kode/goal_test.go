@@ -30,10 +30,10 @@ import (
 func TestParseGoal(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]goalLoop{
-		"all tests pass": {goal: "all tests pass", most: defaultGoalTurns},
+		"all tests pass": {goal: "all tests pass"},
 		`check="go test ./..." x5 usd=1.5 all tests pass`: {goal: "all tests pass", check: "go test ./...", most: 5, usd: 1.5},
 		`x3 check="grep -q \"ok\" out" it says ok`:        {goal: "it says ok", check: `grep -q "ok" out`, most: 3},
-		"x is five": {goal: "x is five", most: defaultGoalTurns},
+		"x is five": {goal: "x is five"},
 	} {
 		got, err := parseGoal(in)
 		if err != nil || got.goal != want.goal || got.check != want.check || got.most != want.most || got.usd != want.usd {
@@ -96,7 +96,7 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 			send("/goal the docs name every flag\r")
 			waitForOutput(t, out, "shift+tab to auto lets it go on alone") // as a session starts in default mode
 			waitForOutput(t, out, tc.ends)
-			waitForOutput(t, out, fmt.Sprintf("goal · turn 2 of %d: the model goes through it once more before it counts", defaultGoalTurns))
+			waitForOutput(t, out, "goal · turn 2: the model goes through it once more before it counts")
 			send("/goal\r")
 			waitForOutput(t, out, "there is no goal now, this was the last one")
 			waitForOutput(t, out, "answered, but not looked through again yet") // of the first turn
@@ -241,12 +241,35 @@ func TestAGoalThatGetsNowhereGoesOnSlowly(t *testing.T) {
 	send("/goal the docs name every flag\r")
 	waitForOutput(t, out, "the model only answered and did nothing in 3 turns in a row, so the goal")
 	send("do it now\r")
-	waitForOutput(t, out, "goal · turn 5 of") // at full speed, as the user has said something
+	waitForOutput(t, out, "goal · turn 5: ") // at full speed, as the user has said something
 	send("/goal stop\r")
 	waitForOutput(t, out, "goal stopped · ")
 	end()
 	if got := asked(); len(got) < 4 || got[3] != "do it now" {
 		t.Errorf("the model was sent %q", got)
+	}
+}
+
+// A goal without a limit of the user has no last turn. Many without a word of theirs come
+// slowly, as their money may be running out unseen.
+func TestAGoalHasAsManyTurnsAsItTakes(t *testing.T) {
+	t.Parallel()
+	var said []string
+	a := &app{LLMRouter: &llm.Router{}, pace: &pace{now: time.Now}}
+	g := &goalLoop{pin: noPin, app: a, active: &activeSession{}, goal: "g", ready: make(chan struct{}, 1), say: func(line string) { said = append(said, line) }}
+	works := agent.TurnOutcome{Steps: 2}
+	for range manyTurns - 1 {
+		g.turnEnded(t.Context(), works)
+	}
+	if g.goal == "" || !g.due.IsZero() || *a.loopStatus.Load() != "goal 50" {
+		t.Fatalf("after %d turns: goes on at %s, %s", g.turns, g.due, *a.loopStatus.Load())
+	}
+	if g.turnEnded(t.Context(), works); time.Until(g.due) < slowly-time.Minute || !strings.Contains(said[len(said)-1], "50 turns without a word of yours, so the goal goes on slowly: in 10m") || strings.Contains(g.next, "does not help") {
+		t.Errorf("turn 51 begins at %s: %q", g.due, said[len(said)-1])
+	}
+	g.userCame()
+	if g.turnEnded(t.Context(), works); !g.due.IsZero() {
+		t.Errorf("with the user there it waits until %s", g.due)
 	}
 }
 

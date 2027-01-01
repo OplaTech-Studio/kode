@@ -15,7 +15,7 @@ import (
 // and for /goal. It does not change once it is shown.
 type GoalState struct {
 	Goal, Check  string // the check is a command, "" when the model has to show that the goal holds
-	Turn, Most   int    // the turn at work, and how many there may be
+	Turn, Most   int    // the turn at work, and how many there may be, 0 for any number
 	Began, Ended time.Time
 	Spent        func() float64
 	Limit        float64 // 0 for none
@@ -40,12 +40,20 @@ func Dollars(usd float64) string {
 	return "$" + amount
 }
 
+// TurnOf says which turn of a goal it is, and of how many where the user has set that.
+func TurnOf(turn, most int) string {
+	if most == 0 {
+		return fmt.Sprintf("turn %d", turn)
+	}
+	return fmt.Sprintf("turn %d of %d", turn, most)
+}
+
 // Totals is how far the goal is, how long it took and what it cost.
 func (g *GoalState) Totals(now time.Time) string {
 	if !g.Ended.IsZero() {
 		now = g.Ended
 	}
-	parts := []string{fmt.Sprintf("turn %d of %d", g.Turn, g.Most), formatDuration(now.Sub(g.Began))}
+	parts := []string{TurnOf(g.Turn, g.Most), formatDuration(now.Sub(g.Began))}
 	switch cost := g.Spent(); {
 	case g.Limit > 0:
 		parts = append(parts, fmt.Sprintf("$%.4f of %s", cost, Dollars(g.Limit)))
