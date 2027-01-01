@@ -23,7 +23,7 @@ import (
 type startModeTool struct{ app *app }
 
 // The modes are the names of the commands.
-var startModes = []string{"swarm", "teamwork", "goal", "loop", "challenge"}
+var startModes = []string{"swarm", "teamwork", "goal", "loop", "challenge", "study"}
 
 // offerStartMode registers it, kode_info and wake_me, where somebody can watch the work.
 func (a *app) offerStartMode(reg *tools.Registry, approver tools.Approver) error {
@@ -42,8 +42,9 @@ swarm: a team of agents side by side who write to each other, on a board that th
 teamwork: a long project in milestones, each reviewed by somebody else, at four to six times the time.
 goal: turn after turn until check passes, or all of the goal holds. Whenever the user says until when to go on, also when that looks quick: "keep going until the tests pass", "fix it until the linter is clean".
 loop: the same message again and again: "every hour, look at ...".
-challenge: somebody else tries to break what was changed.`,
-		Parameters: json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string","enum":["swarm","teamwork","goal","loop","challenge"]},` +
+challenge: somebody else tries to break what was changed.
+study: you teach the user something until they can do it alone. When they want to be taught ("teach me ..."), not for a single question. goal is only the topic, in two or three words, or the name of its file in study/.`,
+		Parameters: json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string","enum":["swarm","teamwork","goal","loop","challenge","study"]},` +
 			`"goal":{"type":"string","description":"All that the user wants, in their words, with what was said before that belongs to it"},` +
 			`"check":{"type":"string","description":"goal: a shell command"},"every":{"type":"string","description":"loop: such as 10m"}},"required":["mode","goal"]}`),
 	}

@@ -16,6 +16,9 @@ MORE THAN ONE AGENT
 - /bg moves the session to the background, with its goal and its team, which go on there; kode agents lists all sessions, kode attach <id> opens one.
 - /remote-control (or /rc) shows this session on the user's phone, with a code to scan; /remote-control off ends it. kode web does so for all sessions, without one that is open. While remote control is on, the computer does not fall asleep by itself (keep_awake: false turns that off), but closing its lid is stronger.
 
+LEARNING
+- /study <topic> teaches step by step until the user can do it alone: one idea at a time, then something that they do themselves. The task list says what they can do and what showed it, and study/<topic>.md keeps that for the next time. It goes on in the conversation until /study stop.
+
 ASKING IN WORDS
 - What a command does can be asked for in words, and kode gives the command: name or export this session, copy the answer, another model that is set up, how much it thinks, an MCP or language server that hangs, a setting, making room, an earlier session, the phone. It asks first where something costs more, lasts, opens a way in or leaves the session. Keys, providers, trust, permission rules and modes, the sandbox, deleting, /clear and /rewind stay with the user, who types them.
 

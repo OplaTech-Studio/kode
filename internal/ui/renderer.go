@@ -954,7 +954,7 @@ func FirstLine(s string) string {
 
 // contextTags name the blocks kode itself puts into user messages to tell the
 // model something the user did not type.
-var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message", "goal_status", "memory_note", "user_memory_news", "files_changed", "from_kode"}
+var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message", "goal_status", "memory_note", "user_memory_news", "files_changed", "study", "from_kode"}
 
 // ContextBlock is a block with something for the model that the user did not
 // type. The text may quote files and other people, so it cannot end the block or
@@ -1025,6 +1025,7 @@ const (
 	SwarmOpening     = "I want a team for this, and you are its lead:"
 	GoalOpening      = "I want this to be true in the end, and you go on until it is:"
 	ChallengeOpening = "I want this looked at with fresh eyes, and you see to it:"
+	StudyOpening     = "I want to learn this, and you teach me until I can do it alone:"
 	TeamworkOpening  = "I want to hand a longer project to a teamwork run:"
 	ReviseOpening    = "Change the specification of the teamwork run "
 
@@ -1041,7 +1042,7 @@ func typedTeam(content string) string {
 			return "/teamwork revise " + what
 		}
 	}
-	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork ", GoalOpening: "/goal ", ChallengeOpening: "/challenge "} {
+	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork ", GoalOpening: "/goal ", ChallengeOpening: "/challenge ", StudyOpening: "/study "} {
 		if _, rest, ok := strings.Cut(content, "<goal>\n"); ok && strings.HasPrefix(content, opening) {
 			goal, _, _ := strings.Cut(rest, "\n</goal>")
 			return command + goal

@@ -153,6 +153,8 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 		from = fmt.Sprintf("before turn %d", before.turn)
 	}
 	u.active.fork(old.Title, u.session.History())
+	u.app.study.goesAlong(oldID)
+	u.app.study.wentBack()
 	u.active.saveBestEffort(ctx, u.app, u.session)
 	if before != nil && u.onConversationRewound != nil {
 		u.onConversationRewound(before.typed, before.images)

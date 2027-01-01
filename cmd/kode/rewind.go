@@ -236,6 +236,9 @@ func (u *rewindUI) rewindConversation(
 		return false
 	}
 	u.cutConversation(selected, skippedFiles)
+	if u.app != nil {
+		u.app.study.wentBack()
+	}
 	u.active.rewindToBeforeTurn(selected.turn)
 	u.active.saveAfterRewind(ctx, u.app, u.session)
 	if u.onConversationRewound != nil {

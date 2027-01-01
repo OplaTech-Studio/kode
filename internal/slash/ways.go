@@ -103,6 +103,15 @@ var ways = map[string]way{
 		}
 		return beginsWork(args)
 	}},
+	"study": {afar: true, model: func(_ context.Context, _ *Router, args string) Ruling {
+		switch args {
+		case "":
+			return shows
+		case "stop":
+			return free
+		}
+		return beginsWork(args)
+	}},
 	"compact": {afar: true, model: anyWay(free)}, "init": {afar: true, model: anyWay(Ruling{OtherTool, "write AGENTS.md yourself"})},
 	"challenge": {afar: true, model: anyWay(Ruling{OtherTool, "begin it with the tool start_mode"})},
 	"loop": {atOnce: func(args string) bool { return args == "" || args == "stop" }, afar: true, model: func(_ context.Context, _ *Router, args string) Ruling {

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// registerTeams registers the commands for work that goes on by itself.
+// registerTeams registers the commands for what goes on for more than one turn.
 func (r *Router) registerTeams() {
 	r.registerTurn(CommandSpec{
 		Name:        "recap",
@@ -21,6 +21,13 @@ func (r *Router) registerTeams() {
 		Description: "go on until something is true, or a command passes",
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Goal, args)
+	})
+	r.registerTurn(CommandSpec{
+		Name:        "study",
+		ArgHint:     "<topic>|stop",
+		Description: "learn something step by step, until you can do it alone",
+	}, func(ctx context.Context, args string) (Result, error) {
+		return runTeam(ctx, r.opts.Conversation.Study, args)
 	})
 	r.registerTurn(CommandSpec{
 		Name:        "swarm",
@@ -40,7 +47,7 @@ func (r *Router) registerTeams() {
 
 func runTeam(ctx context.Context, run func(context.Context, string) (Result, error), args string) (Result, error) {
 	if run == nil {
-		return Result{Handled: true}, errors.New("teams need an interactive session")
+		return Result{Handled: true}, errors.New("this needs an interactive session")
 	}
 	res, err := run(ctx, strings.TrimSpace(args))
 	res.Handled = true
