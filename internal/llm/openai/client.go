@@ -175,8 +175,8 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
 			}
 		}
 		if err := reply.Emit(llm.StreamEvent{
-			TextDelta:      choice.Delta.Content,
-			ReasoningDelta: cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning),
+			TextDelta:      choice.Delta.Content.text + choice.Delta.Refusal,
+			ReasoningDelta: cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning, choice.Delta.Content.thinking),
 		}); err != nil {
 			return err
 		}
@@ -486,7 +486,8 @@ type wireStreamChunk struct {
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
-			Content          string              `json:"content"`
+			Content          deltaText           `json:"content"`
+			Refusal          string              `json:"refusal"`
 			ReasoningContent string              `json:"reasoning_content"`
 			Reasoning        string              `json:"reasoning"`
 			ToolCalls        []wireToolCallDelta `json:"tool_calls"`
