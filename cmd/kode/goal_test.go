@@ -512,7 +512,7 @@ func waitsForTheBackground(t *testing.T, a *app) {
 // break off and while the check runs, and say what happens at the moment.
 func TestAGoalSaysWhereItIs(t *testing.T) {
 	t.Parallel()
-	a := &app{LLMRouter: &llm.Router{}}
+	a := &app{LLMRouter: &llm.Router{}, diary: &diary{dir: t.TempDir(), session: func() string { return "s" }, now: time.Now, clean: scrubSecretsOnly}}
 	var pinned *ui.GoalState
 	g := &goalLoop{app: a, active: &activeSession{}, goal: "g", most: 9, began: time.Now(), ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour, time.Hour},
 		pin: func(st *ui.GoalState) { pinned = st }, say: func(string) { /* nobody listens */ }}
@@ -538,6 +538,9 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	}
 	if want := []int{1, 1, 2}; !slices.Equal(numbers, want) {
 		t.Errorf("the turns have the numbers %v, want %v", numbers, want)
+	}
+	if waits := (story{happened: a.diary.read("s")}).of(diaryWait); len(waits) != 2 || waits[0].Took != time.Hour.Milliseconds() {
+		t.Errorf("/recap hears of the waits %+v", waits)
 	}
 	g.show(g.turns, "kode checks it")
 	at(1, "kode checks it")

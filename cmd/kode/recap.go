@@ -254,7 +254,7 @@ func (s story) files() []string {
 	for i, p := range paths {
 		names[i] = fmt.Sprintf("%s +%d -%d", p, lines[p][0], lines[p][1])
 	}
-	return []string{fmt.Sprintf("%d %s, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))}
+	return []string{fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))}
 }
 
 func (s story) notAllowed() (out []string) {
@@ -287,14 +287,21 @@ func (s story) notAllowed() (out []string) {
 
 func (s story) used() []string {
 	var total happened
-	turns := s.of(diaryTurn)
+	turns, cut := s.of(diaryTurn), 0
 	for _, h := range turns {
+		if h.Bad {
+			cut++
+		}
 		total.Took, total.Cost, total.In, total.Cached, total.Out = total.Took+h.Took, total.Cost+h.Cost, total.In+h.In, total.Cached+h.Cached, total.Out+h.Out
 	}
 	if len(turns) == 0 {
 		return nil
 	}
-	row := fmt.Sprintf("%d %s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+	broke := ""
+	if cut > 0 { // a goal does not count them
+		broke = fmt.Sprintf(" (%d broke off)", cut)
+	}
+	row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), broke, plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
 	if total.Cost > 0 {
 		row = fmt.Sprintf("$%.2f · ", total.Cost) + row
 	}

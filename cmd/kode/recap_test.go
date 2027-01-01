@@ -31,7 +31,8 @@ func TestTheRecapOfANight(t *testing.T) {
 		{Kind: diaryAgent, What: "scout"},
 		{Kind: diaryAgent, What: "tester", Why: "Error: the key has no right", Bad: true},
 		{Kind: diaryWait, Why: "the quota is used up", Took: 30 * 60 * 1000},
-		{Kind: diaryTurn, Took: 2 * 60 * 60 * 1000, Cost: 3.5, In: 2_000_000, Cached: 1_800_000, Out: 40_000},
+		{Kind: diaryTurn, Took: 60 * 60 * 1000, Bad: true},
+		{Kind: diaryTurn, Took: 60 * 60 * 1000, Cost: 3.5, In: 2_000_000, Cached: 1_800_000, Out: 40_000},
 		{Kind: diaryGoal, What: "the shop works", Why: "reached"},
 		{Kind: diaryTyped, What: "good morning"},
 	} {
@@ -39,7 +40,7 @@ func TestTheRecapOfANight(t *testing.T) {
 	}
 	a := &app{diary: d, sessionID: d.session}
 	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
-	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h14m ago
+	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h15m ago
 
 failed
   agent tester: Error: the key has no right
@@ -48,7 +49,7 @@ done
   ✓ goal reached: the shop works
   1 agent is done
   1 refused command that you let run is done
-  2 files, +115 -3: shop.go +100 -0 · cart.go +15 -3
+  2 files edited, +115 -3: shop.go +100 -0 · cart.go +15 -3
   1 commit: abc1234 feat: a cart
 
 refused
@@ -57,12 +58,12 @@ refused
   /recap allow <number> lets one of these run, once
 
 used
-  $3.50 · 1 turn, 2h at work · 2M tokens in (90% cached), 40k out
+  $3.50 · 2 turns (1 broke off), 2h at work · 2M tokens in (90% cached), 40k out
   waited 30m for the provider: the quota is used up`
 	if got != want {
 		t.Errorf("it tells\n%s\nwant\n%s", got, want)
 	}
-	if all := a.story(t.Context(), true, clock).lay(100); !strings.HasPrefix(all, "the whole session, ") || !strings.Contains(all, "$4.50 · 2 turns") {
+	if all := a.story(t.Context(), true, clock).lay(100); !strings.HasPrefix(all, "the whole session, ") || !strings.Contains(all, "$4.50 · 3 turns") {
 		t.Errorf("all of it tells\n%s", all)
 	}
 	d.session = func() string { return "another" }

@@ -112,7 +112,7 @@ func connectionReason(err error) string {
 func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
 		if next.Most == 0 { // it is out of reach, or the quota is used up
-			book.note(happened{Kind: diaryWait, Why: retryReason(next.Err), Took: next.Delay.Milliseconds()})
+			book.waits(next.Delay, next.Err)
 		}
 		if streams.drop() {
 			again := "the answer broke off; asking for it again"

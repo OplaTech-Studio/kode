@@ -240,6 +240,11 @@ func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error) {
 	d.note(h)
 }
 
+// waits notes that the work stands still for a time, as the provider did not answer.
+func (d *diary) waits(long time.Duration, err error) {
+	d.note(happened{Kind: diaryWait, Why: retryReason(err), Took: long.Milliseconds()})
+}
+
 // userSaid notes the words of the user, which a judge reads and /recap begins at.
 func (a *app) userSaid(text string) {
 	a.Authorizer.UserSaid(text)

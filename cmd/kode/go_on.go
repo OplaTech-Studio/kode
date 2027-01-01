@@ -132,6 +132,7 @@ func (g *goOn) turnFailed(err error) {
 	g.failed++
 	g.begin(g.session(), "A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
 		". See how much of it is done, and go on with what it was about, after what else is asked here.", wait)
+	g.app.diary.waits(wait, err)
 	g.say("it " + goesOnIn(wait))
 }
 

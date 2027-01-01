@@ -282,6 +282,7 @@ func (g *goalLoop) turnFailed(err error) {
 		". See how much of it is done, and go on with the goal."
 	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.wait(wait)
+	g.app.diary.waits(wait, err)
 	g.says("the goal " + goesOnIn(wait))
 }
 
