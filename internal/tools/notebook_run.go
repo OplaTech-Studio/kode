@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,10 +18,13 @@ import (
 // the file tells whether that was seen: a program that runs the cells numbers them and
 // leaves what they print there. So nothing is guessed from commands.
 
-// lab is a notebook that the agent or a command of its own has written.
+// lab is a notebook that the agent or a command of its own has made, until the user runs
+// cells in it: from then on they know what ran, and have it open.
 type lab struct {
-	// wrote is the state in which a tool of kode left it: no run made the numbers in it.
-	wrote string
+	// left is the state and code the code in which a tool or a command of kode left it.
+	left, code string
+	// typed says that it was a tool: no run made the numbers in it.
+	typed bool
 	told  string // what the model has heard of its run
 	// handedOver is the code of which the model heard it once more with its last answer.
 	handedOver string
@@ -33,6 +35,7 @@ type notebookRun struct {
 	code   string // the sources of its code cells
 	state  string // all that a run changes, with them
 	cells  int    // that a run has to go through
+	ran    bool   // some cell has been
 	failed string // the cell that ended with an error, and with which
 	whole  bool   // each was run once, from the first to the last, in a new kernel
 	kernel string // as the notebook names it, "" for none
@@ -76,6 +79,7 @@ func readRun(path string, data []byte) (run notebookRun, ok bool) {
 			continue
 		}
 		run.cells++
+		run.ran = run.ran || m.Count != nil || len(c.Outputs) > 0
 		run.whole = run.whole && m.Count != nil && *m.Count == run.cells
 		for _, o := range c.Outputs {
 			if o.ErrorName != "" && run.failed == "" && !slices.Contains(m.Metadata.Tags, tagMayFail) {
@@ -107,7 +111,7 @@ func (t *ReadTracker) judge(key string, run notebookRun) (missing string) {
 	l := t.labs[key]
 	switch {
 	case run.cells == 0:
-	case l != nil && l.wrote == run.state, !run.whole && run.failed == "":
+	case l != nil && l.typed && l.left == run.state, !run.whole && run.failed == "":
 		if !t.ran[run.code] {
 			missing = notRun
 		}
@@ -123,30 +127,58 @@ func (t *ReadTracker) judge(key string, run notebookRun) (missing string) {
 }
 
 // labEdited notes that a tool of kode has changed the notebook name from was to now, and
-// returns what the model has to hear of it.
+// returns what the model has to hear of it. One that the user made is theirs.
 func (s *sharedFSState) labEdited(name, key, was, now string) string {
 	after, ok := readRun(name, []byte(now))
 	if !ok {
 		return ""
 	}
 	t := s.defaultTracker // a sub-agent writes for the session
+	key = t.labKey(key)
 	if before, ok := readRun(name, []byte(was)); ok {
 		t.judge(key, before)
+		t.dropTaken(key, before)
 	}
-	t.keepLab(key, after.state)
+	if was != "" && t.labOf(key) == nil {
+		return ""
+	}
+	t.keepLab(key, after, true)
 	return s.labNews(name, key, after)
 }
 
-// keepLab notes that the notebook key is a lab. wrote is "" when a command has written it.
-func (t *ReadTracker) keepLab(key, wrote string) {
+// labKey is the key under which the notebook key is a lab, if it is one.
+func (t *ReadTracker) labKey(key string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return spelled(t, t.labs, key)
+}
+
+func (t *ReadTracker) labOf(key string) *lab {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.labs[key]
+}
+
+// dropTaken forgets the lab key when run shows cells that somebody else has run in it. A
+// reminder to run it in place would have kode write over the notebook that they have open.
+func (t *ReadTracker) dropTaken(key string, run notebookRun) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if l := t.labs[key]; l != nil && run.ran && run.state != l.left {
+		delete(t.labs, key)
+	}
+}
+
+// keepLab notes in which state kode leaves the lab key.
+func (t *ReadTracker) keepLab(key string, run notebookRun, typed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.labs[key] == nil {
 		t.labs[key] = &lab{}
 	}
-	if wrote != "" {
-		t.labs[key].wrote = wrote
-	}
+	l := t.labs[key]
+	l.typed = typed || l.typed && l.left == run.state
+	l.left, l.code = run.state, run.code
 }
 
 // labNews tells of a lab that is not run, or that failed, once until that changes.
@@ -166,40 +198,52 @@ func (s *sharedFSState) labNews(name, key string, run notebookRun) string {
 	return "[kode: " + s.aboutRun(name, run, missing) + "]"
 }
 
-// labsAfter is labNews for the notebooks that a command has written since started: those
-// that text names, which is the command and what it printed, and those that are labs already.
-func (s *sharedFSState) labsAfter(ctx context.Context, text string, started time.Time) (news string) {
+// watchLabs returns what to call with the output of command after it has run: labNews of the
+// notebooks that it has made, and of the labs that it has changed.
+func (s *sharedFSState) watchLabs(ctx context.Context, command string) func(output string) (news string) {
+	const ending = ".ipynb"
 	t := s.defaultTracker
-	t.mu.RLock()
-	labs := slices.Sorted(maps.Keys(t.labs))
-	t.mu.RUnlock()
-	started = started.Add(-coarseClock)
-	seen := map[string]bool{}
-	look := func(path string, named bool) (found bool) {
-		target, data, run, found := s.runSince(ctx, path, started)
-		switch key := target.trackerKey; {
-		case run == nil || seen[key]:
-		case target.name == "": // it lies elsewhere, such as in $TMPDIR, and only its run counts
-			t.judge("", *run)
-		default:
-			seen[key] = true
-			if as, k := t.knownOf(key); named && k != nil && (run.whole || run.failed != "") {
-				if now := knownAs(path, data); sameSources(k.cells, now.cells) {
-					t.replaceKnown(as, k, now) // a run may end long after the command began
-				}
+	there := map[string]bool{}
+	if strings.Contains(command, ending) {
+		for _, name := range s.namedFiles(command) {
+			there[s.trackerKeyForRel(name)] = true
+		}
+	}
+	started := time.Now().Add(-coarseClock)
+	return func(output string) (news string) {
+		look := func(path string, inCommand bool) (found bool) {
+			target, data, run, found := s.runSince(ctx, path, started)
+			if run == nil {
+				return found
 			}
-			t.keepLab(key, "")
+			if target.name == "" { // it lies elsewhere, such as in $TMPDIR, and only its run counts
+				t.judge("", *run)
+				return found
+			}
+			key := t.labKey(target.trackerKey)
+			t.judge(key, *run)
+			l, now := t.labOf(key), knownAs(path, data)
+			knownKey, k := t.knownOf(key)
+			// One that only the output names may have been there: then it was run before.
+			made := l == nil && k == nil && !there[key] && (inCommand || !run.ran)
+			ours := made || l != nil && (!run.ran || l.code == run.code)
+			if k != nil && (ours || (run.whole || run.failed != "") && sameSources(k.cells, now.cells)) {
+				t.replaceKnown(knownKey, k, now) // a run may end long after the command began
+			}
+			if !ours {
+				return found
+			}
+			t.keepLab(key, *run, false)
 			if said := s.labNews(target.name, key, *run); said != "" {
 				news += "\n\n" + said
 			}
+			return found
 		}
-		return found
+		named := func(word string) bool { return strings.Contains(word, ending) }
+		spelledNames(command, named, func(name string) bool { return look(name, true) })
+		spelledNames(output, named, func(name string) bool { return look(name, false) })
+		return news
 	}
-	spelledNames(text, func(word string) bool { return strings.Contains(word, ".ipynb") }, func(name string) bool { return look(name, true) })
-	for _, key := range labs {
-		look(key, false)
-	}
-	return news
 }
 
 // runSince reads the notebook path, if the agent may read it. run is nil for one that was
@@ -243,11 +287,8 @@ func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
 	}
 	s, t := r.fsState, r.fsState.defaultTracker
 	for _, name := range s.namedFiles(answer) {
-		key := s.trackerKeyForRel(name)
-		t.mu.RLock()
-		l := t.labs[key]
-		t.mu.RUnlock()
-		if l == nil {
+		key := t.labKey(s.trackerKeyForRel(name))
+		if t.labOf(key) == nil {
 			continue
 		}
 		_, _, run, _ := s.runSince(ctx, key, time.Time{})
@@ -255,6 +296,11 @@ func (r *Registry) UnrunNotebook(ctx context.Context, answer string) string {
 			continue
 		}
 		missing := t.judge(key, *run)
+		t.dropTaken(key, *run)
+		l := t.labOf(key)
+		if l == nil {
+			continue
+		}
 		t.mu.Lock()
 		old := missing == "" || l.handedOver == run.code
 		if !old {

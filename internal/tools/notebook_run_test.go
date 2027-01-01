@@ -173,6 +173,54 @@ func TestACellChangedDuringARunIsTold(t *testing.T) {
 	r.expect("afterwards", "", "lab.ipynb: changed cell 1 (id c1)")
 }
 
+// In a notebook that the user has open the cells have run in the order in which they were
+// needed. A reminder after each edit would only be in the way, and to run it in place would
+// write over what they have open.
+func TestTheNotebookOfTheUserIsNoLab(t *testing.T) {
+	t.Parallel()
+	edit := func(r *newsRig, source string) string {
+		return r.call(t.Context(), "notebook_edit", map[string]any{"path": "lab.ipynb", "action": "replace", "cell": "c1", "source": source})
+	}
+	for name, begin := range map[string]func(r *newsRig){
+		"one that they made": func(r *newsRig) { r.save("lab.ipynb", labOf("", "7|x = 1|", "3|y = 2|")) },
+		"one that kode made and they have run": func(r *newsRig) {
+			r.writeLab("null|x = 1|", "null|y = 2|")
+			r.save("lab.ipynb", labOf("", "7|x = 1|", "3|y = 2|"))
+		},
+		"one that kode made, run from the first to the last": func(r *newsRig) {
+			r.writeLab("null|x = 1|", "null|y = 2|")
+			r.save("lab.ipynb", labOf("", "1|x = 1|", "2|y = 2|"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRig(t, nil)
+			begin(r)
+			r.read("lab.ipynb")
+			for _, source := range []string{"x = 2", "x = 3"} {
+				if out := edit(r, source); strings.Contains(out, "[kode:") {
+					t.Errorf("an edit answers %q", out)
+				}
+				if got := r.reg.UnrunNotebook(t.Context(), "I changed lab.ipynb"); got != "" {
+					t.Errorf("before the answer: %q", got)
+				}
+			}
+			r.run = func(string) {
+				writeWorktreeFile(t, r.env.ws.WorktreeRoot, "lab.ipynb", labOf("", "1|x = 3|!NameError", "2|y = 2|"))
+			}
+			if out := r.bash("jupyter nbconvert --allow-errors --execute --inplace lab.ipynb"); strings.Contains(out, "[kode:") {
+				t.Errorf("a run answers %q", out)
+			}
+		})
+	}
+	r := newNewsRig(t, nil)
+	r.writeLab("null|x = 1|", "null|y = 2|")
+	r.save("lab.ipynb", labOf("", "5|x = 1|", "null|y = 2|"))
+	if got := r.reg.UnrunNotebook(t.Context(), "see lab.ipynb"); got != "" {
+		t.Errorf("one that they are running: %q", got)
+	}
+}
+
 // What euporie and nbconvert leave is read, changed and judged like any other.
 func TestALabSavedByEuporie(t *testing.T) {
 	t.Parallel()
