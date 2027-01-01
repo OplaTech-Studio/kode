@@ -362,7 +362,11 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		said = "what git ignores is not shown; it is in " + ui.TermSafe(wt.dir)
 	}
 	if len(changes.files) > 0 {
-		if said, err = u.show(ctx, "worktree "+wt.name, changes); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
+		then := " · close this to apply it or leave it"
+		if wt.inUse() {
+			then = ""
+		}
+		if said, err = u.show(ctx, "worktree "+wt.name, changes, then); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
 			return said, err
 		}
 	}
@@ -406,14 +410,14 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	return strings.TrimPrefix(said+"\n"+did, "\n"), err
 }
 
-// show opens changes in the viewer; without a terminal it returns them as
-// text. The comments the user leaves go to the agent with the next message, or at
+// show opens changes in the viewer, with then behind what they are; without a terminal it returns
+// them as text. The comments the user leaves go to the agent with the next message, or at
 // once when they are sent.
-func (u *changesUI) show(ctx context.Context, name string, changes gitChanges) (string, error) {
+func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, then string) (string, error) {
 	if !u.prompter.CanAnswer() {
 		return ui.TermSafe(name+" · "+changes.summary()) + "\n\n" + ui.TermSafe(changes.text), nil
 	}
-	src := ui.NewDiffSource(name, changes.summary(), changes.text)
+	src := ui.NewDiffSource(name, changes.summary()+then, changes.text)
 	dec, err := u.prompter.ViewArtifact(ctx, src, false)
 	if err != nil {
 		return "", ignoreInterrupt(err)

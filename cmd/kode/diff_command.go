@@ -32,7 +32,7 @@ func (u *changesUI) diff(ctx context.Context, args string) (string, error) {
 	if len(changes.files) == 0 {
 		return none + changes.leftOut(), nil
 	}
-	return u.show(ctx, name, changes)
+	return u.show(ctx, name, changes, "")
 }
 
 // checkGitRepository returns an error when the workspace is not a checkout of
