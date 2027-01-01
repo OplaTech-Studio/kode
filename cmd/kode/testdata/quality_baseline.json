@@ -825,13 +825,6 @@
       "review_by": "2027-03-31"
     },
     {
-      "rule": "file-lines",
-      "key": "internal/ui/editor.go",
-      "value": 1523,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
       "rule": "func-lines",
       "key": "cmd/kode:TestArchitectureGatesRejectViolations",
       "value": 214,

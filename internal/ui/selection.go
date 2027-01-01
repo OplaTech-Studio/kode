@@ -405,14 +405,11 @@ func (s *Screen) showToast(text string) {
 	s.scheduleLocked()
 }
 
-// renderRowSelected appends row r like renderRow, cells [c0, c1) in reverse
-// video.
-func (t *vt) renderRowSelected(b *bytes.Buffer, r, cols, c0, c1 int) int {
+// renderRowPainted appends row r like renderRow, its cells as paint leaves them.
+func (t *vt) renderRowPainted(b *bytes.Buffer, r, cols int, paint func(cells []cell)) int {
 	t.scratch = t.appendCells(t.scratch[:0], r)
 	cells := t.scratch
-	for c := c0; c < min(c1, len(cells)); c++ {
-		cells[c].st.attrs ^= attrInverse
-	}
+	paint(cells)
 	t.renderLine(b, cells, cols)
 	return min(len(cells), cols)
 }

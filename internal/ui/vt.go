@@ -49,6 +49,8 @@ type vt struct {
 	// frozenTo is a row before which every row has been considered for
 	// freezing; a thawed row moves it back.
 	frozenTo int
+	// laid counts how often the rows were cut anew, which moves them.
+	laid int
 
 	state       vtState
 	apc         bool   // the string being read is an APC

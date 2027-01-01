@@ -49,6 +49,9 @@ const (
 	sgrPill        = "\x1b[0;30;48;2;94;219;184m"
 )
 
+// pillStyle is the style of sgrPill in a cell.
+var pillStyle = cellStyle{fg: colorIndexed, bg: colorRGB | 0x5edbb8}
+
 // cbreaker is a Terminal that can stop line buffering and echo while keeping
 // Ctrl+C as a signal, so mouse reports arrive while no prompt reads input.
 type cbreaker interface {
@@ -182,7 +185,8 @@ type Screen struct {
 	startAt    int                 // see showFrom; the row after it, 0 for none
 	blocks     map[uint32]layBlock // those of the conversation, by their numbers
 	lastBlock  uint32
-	wipe       bool // the terminal may still show what no longer fits
+	wipe       bool    // the terminal may still show what no longer fits
+	finder     *finder // the open search of ctrl+f, or nil
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -574,6 +578,7 @@ func (s *Screen) exitLocked() {
 		return
 	}
 	s.dropIntroLocked()
+	s.dropFinderLocked()
 	s.closePageLocked()
 	s.on = false
 	s.onFlag.Store(false)
@@ -945,7 +950,7 @@ func (s *Screen) viewTopLocked(g layout) int {
 		return maxTop
 	}
 	top := min(max(0, s.topAbs-s.vt.dropped), maxTop)
-	if top >= maxTop {
+	if top >= maxTop && !s.holdsLocked() {
 		s.follow, s.newBlocks = true, 0
 	}
 	return top
@@ -1151,6 +1156,7 @@ func (s *Screen) renderLocked() {
 		s.renderOverlayLocked()
 		return
 	}
+	s.followFindLocked()
 	f := s.frameLocked()
 	var out bytes.Buffer
 	out.WriteString(syncStart + hideCursor)
@@ -1198,6 +1204,7 @@ type screenFrame struct {
 	todoLines []string
 	liveRow   int // first screen row of the live region
 	pillRow   int // screen row of the pill, -1 while it is not shown
+	findCol   int // where the caret of the field of ctrl+f is
 	row       bytes.Buffer
 }
 
@@ -1233,9 +1240,10 @@ func (f *screenFrame) liveRowOn() int {
 // pillRowOn is the row the pill sits on: right above the input box, where the
 // pet's last row is, so the pet's other rows stay blank meanwhile rather than
 // show a pet cut in half; without a box it sits above the live region. It is
-// -1 while following the conversation.
+// -1 while the end of the conversation is in view, and while ctrl+f is open, whose match
+// it could hide.
 func (f *screenFrame) pillRowOn() int {
-	if f.s.follow {
+	if f.top >= max(0, f.g.c-f.g.v) || f.finding() {
 		return -1
 	}
 	if f.g.t == 0 && f.g.d > 0 {
@@ -1268,6 +1276,10 @@ func (f *screenFrame) drawRow(i int) int {
 	switch {
 	case i == s.rows-1 && s.toast != "": // over the footer of the input box
 		f.row.WriteString("  " + s.styles.Dim(shorten(s.toast, s.cols-3)))
+	case i == s.rows-1 && f.finding():
+		var line string
+		line, f.findCol = s.finder.line(s.styles, s.cols-1)
+		f.row.WriteString(line)
 	case i == f.pillRow:
 		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.left, s.cols, s.styles.NoColor())
 		s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
@@ -1301,12 +1313,19 @@ func (f *screenFrame) dockRow(i int) int {
 	return s.dock.renderRow(&f.row, r, s.cols)
 }
 
-// conversationRow draws conversation line top+i: the selected text, the
-// banner mascot's art, else the line as it is.
+// conversationRow draws conversation line top+i: the selected text, what ctrl+f found,
+// the banner mascot's art, else the line as it is.
 func (f *screenFrame) conversationRow(i int) int {
 	s := f.s
 	if c0, c1 := s.selRangeLocked(f.top + i); c1 > c0 {
-		return s.vt.renderRowSelected(&f.row, f.top+i, s.cols, c0, c1)
+		return s.vt.renderRowPainted(&f.row, f.top+i, s.cols, func(cells []cell) {
+			for c := c0; c < min(c1, len(cells)); c++ {
+				cells[c].st.attrs ^= attrInverse
+			}
+		})
+	}
+	if s.finder != nil {
+		return s.vt.renderRowPainted(&f.row, f.top+i, s.cols, func(cells []cell) { s.paintFoundLocked(f.top+i, cells) })
 	}
 	if art := s.vt.lines[f.top+i].art; art != 0 {
 		if drawn, ok := s.introRowLocked(&f.row, f.top+i, int(art)-1); ok {
@@ -1328,10 +1347,16 @@ func (f *screenFrame) writeCursor(out *bytes.Buffer) {
 	out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(s.left+min(ccol, s.cols-1)+1) + "H" + showCursor)
 }
 
+// finding reports whether the field of ctrl+f is drawn: a question, which takes the input
+// box away, takes it away too.
+func (f *screenFrame) finding() bool { return f.s.finder != nil && f.g.d > 0 }
+
 // cursorRow is where the cursor goes and whether it is shown at all.
 func (f *screenFrame) cursorRow() (crow, ccol int, show bool) {
 	s := f.s
 	switch {
+	case f.finding():
+		return s.rows - 1, f.findCol, true
 	case f.g.d > 0:
 		if r := s.dock.row - f.dockFirst; r >= 0 && r < f.g.d {
 			return f.dockTop + r, s.dock.col, !s.dock.hidden

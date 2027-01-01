@@ -34,7 +34,7 @@ func (s *editSession) keyLocked(ev inputEvent) (done bool, line string, err erro
 		return false, "", nil // the wheel or a resize, which means nothing here
 	}
 	s.editor.pet.keyPressed()
-	if s.asideKeyLocked(ev) {
+	if s.asideKeyLocked(ev) || s.findKeyLocked(ev) {
 		return false, "", nil
 	}
 	if s.suggestionKeyLocked(ev) || s.agentKeyLocked(ev) {

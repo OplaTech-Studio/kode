@@ -53,6 +53,14 @@ func (r *Renderer) folded(line, link string) string {
 	return osc8Open(link) + line + osc8Close
 }
 
+// foldText is the text behind link, if it is not too long ago.
+func (a *Activity) foldText(link string) (string, bool) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	p, ok := a.folds.text(link)
+	return p.text, ok
+}
+
 // foldPage is the text behind link as a page.
 func (a *Activity) foldPage(link string) (string, bool) {
 	a.runsMu.Lock()

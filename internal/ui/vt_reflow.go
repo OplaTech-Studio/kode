@@ -12,6 +12,7 @@ import (
 // they are. A cursor in the reflowed rows stays on its text; the returned
 // row is where row mark went.
 func (t *vt) reflow(keep, mark int) int {
+	t.laid++
 	keep = min(keep, len(t.lines))
 	if keep < len(t.lines) {
 		// The live region starts a line of its own.

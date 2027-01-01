@@ -120,7 +120,7 @@ func (e *Editor) refreshAgents(done chan struct{}) {
 func (e *Editor) closeAgents() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.agents.list, e.agents.view = false, ""
+	e.agents.list, e.agents.view, e.find = false, "", findPanel{}
 	e.showAgentsLocked()
 }
 
