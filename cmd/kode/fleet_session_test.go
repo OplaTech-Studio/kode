@@ -273,6 +273,21 @@ func TestTheTestBinaryIsNoSession(t *testing.T) {
 	}
 }
 
+// A session that began with a command which asks no model has no turn, and waits for a message then.
+// It would seem to start for ever.
+func TestASessionThatBeganWithACommandWaits(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	for _, line := range []string{"/recap", "/cost"} {
+		id := r.start(line)
+		if row := r.waitState(id, fleet.Idle); row.Summary != "has answered "+line+", and waits for your message" {
+			t.Errorf("%s: it says %q", line, row.Summary)
+		}
+		r.send(id, "hello after "+line)
+		r.waitState(id, fleet.Completed)
+	}
+}
+
 func TestEveryPromptIsASessionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")

@@ -632,6 +632,27 @@ func (b *bgSession) atPrompt(ctx context.Context) {
 	b.noteChanges()
 }
 
+// noTurnYet publishes that the session waits for a message, once what it began with has been
+// answered without the model. Until then it seems to start.
+func (b *bgSession) noTurnYet() {
+	b.telling.Lock()
+	defer b.telling.Unlock()
+	b.mu.Lock()
+	starts := b.open && !b.now.InTurn && b.now.State == fleet.Queued
+	b.mu.Unlock()
+	if !starts || !b.place.waits() {
+		return
+	}
+	if n, err := b.store.Waiting(b.ctx, b.id); err != nil || n > 0 {
+		return
+	}
+	row, err := b.store.Find(b.ctx, b.id)
+	if err != nil {
+		return // the next look is in a second
+	}
+	b.rest(fleet.Report{State: fleet.Idle, Usage: b.usage(), Summary: b.line("has answered " + row.Prompt + ", and waits for your message")})
+}
+
 // noteChanges keeps the registry up to date with what commands can change.
 func (b *bgSession) noteChanges() {
 	a, main := b.repl.app, b.repl.app.LLMRouter.Chosen() // and not a backup, which the next process would keep
@@ -900,6 +921,7 @@ func (b *bgSession) follow(ctx context.Context) {
 		}
 		b.keepTeams()
 		b.sharePlace(ctx)
+		b.noTurnYet()
 		tasks, commands := b.repl.app.atWork()
 		beside := len(tasks)+len(commands) > 0
 		switch {

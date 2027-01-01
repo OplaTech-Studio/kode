@@ -71,6 +71,13 @@ func (p *placeLock) free() {
 	}
 }
 
+// waits reports whether the session waits for a line.
+func (p *placeLock) waits() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rests
+}
+
 // atRest is called before the session waits for a line, and once it has one, before anything is
 // done about it.
 func (b *bgSession) atRest(ctx context.Context, rests bool) {
