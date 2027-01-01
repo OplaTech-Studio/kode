@@ -330,17 +330,26 @@ func NewRouter(opts Options) *Router {
 // exitAlias is the second name of /quit, handled directly by Dispatch.
 const exitAlias = "exit"
 
-// builtinNames holds every built-in command name, taken from registerBuiltins
-// itself so a new built-in can never be shadowed by a skill of the same name.
-var builtinNames = sync.OnceValue(func() map[string]bool {
-	r := &Router{}
-	r.registerBuiltins()
-	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true, agentAlias: true, backgroundAlias: true}
-	for name := range r.commands {
-		names[name] = true
-	}
-	return names
-})
+// builtins has every built-in command name once builtinNames has run. It has no
+// initializer, as /import, one of them, loads skills and so asks for the names.
+var builtins struct {
+	once  sync.Once
+	names map[string]bool
+}
+
+// builtinNames takes the names from registerBuiltins itself, so a new built-in can never be
+// shadowed by a skill of the same name.
+func builtinNames() map[string]bool {
+	builtins.once.Do(func() {
+		r := &Router{}
+		r.registerBuiltins()
+		builtins.names = map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true, agentAlias: true, backgroundAlias: true}
+		for name := range r.commands {
+			builtins.names[name] = true
+		}
+	})
+	return builtins.names
+}
 
 // IsBuiltin says whether /name is a command of kode itself.
 func IsBuiltin(name string) bool {
@@ -546,6 +555,10 @@ func (r *Router) registerSettings() {
 		Name:        "setup",
 		Description: "set up the default provider; /provider adds more",
 	}, r.handleSetup)
+	r.register(CommandSpec{
+		Name:        "import",
+		Description: "take over skills and MCP servers from Claude Code",
+	}, r.handleImport)
 }
 
 func (r *Router) register(spec CommandSpec, fn handlerFunc) {
@@ -925,6 +938,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	}
 
 	lines = append(lines, r.toolDoctorLines()...)
+	_ = r.opts.Skills.SlashSpecs() // has all of them read
 	for _, notice := range r.opts.Skills.Notices() {
 		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
 	}

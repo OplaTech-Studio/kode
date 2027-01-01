@@ -38,7 +38,7 @@ var ways = map[string]way{
 	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true},
 	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true}, "limits": {atOnce: anyArgs},
 	"config":   {atOnce: anyArgs, asks: anyArgs, apart: true}, // but see Setting.Waits
-	"provider": {apart: true}, "setup": {apart: true}, "tui": {apart: true},
+	"provider": {apart: true}, "import": {apart: true}, "setup": {apart: true}, "tui": {apart: true},
 	"artifacts": {atOnce: anyArgs, asks: anyArgs}, "diff": {atOnce: anyArgs, asks: anyArgs}, // what is decided there waits
 	// A team is paused by taking it down and setting it up again, which a tool of its lead would get
 	// in the way of, so that waits.

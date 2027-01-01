@@ -21,6 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/signin"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -119,6 +120,7 @@ func (a *app) runInteractiveOnboarding(
 	opts cliOptions,
 ) (summary string, notes []string, completed bool, err error) {
 	home := ui.TermSafe(ui.ShortenPath(a.Workspace.HomeDir, a.Workspace.UserHomeDir, 0))
+	first := config.NeedsOnboarding(a.Workspace.HomeDir, a.Config)
 	// Whoever does not want to wait for an answer presses esc or Ctrl+C, and is asked again.
 	stoppable := func(parent context.Context, work func(context.Context)) (stopped bool) {
 		drainSignals(opts.InterruptCh) // pressed before there was something to stop
@@ -189,7 +191,11 @@ func (a *app) runInteractiveOnboarding(
 			detail += " · Memory Zone: off"
 		}
 	}
-	return fmt.Sprintf("saved %s: %s", files, detail), notes, true, nil
+	summary = fmt.Sprintf("saved %s: %s", files, detail)
+	if first && slash.HasForeignHome(a.Workspace.UserHomeDir) {
+		summary += "\n  /import takes over your skills and MCP servers from Claude Code"
+	}
+	return summary, notes, true, nil
 }
 
 // shadowedChoices names what the reloaded session uses instead of what the

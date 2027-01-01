@@ -534,6 +534,16 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	return true, nil
 }
 
+// Describe is what a person has to see of a server before it is added to their own
+// configuration: what the trust prompt shows, with the program that would run.
+func Describe(ws config.WorkspacePaths, name string, cfg config.MCPServerConfig) ui.MCPServerPrompt {
+	m := &Manager{opts: ManagerOptions{Workspace: ws}, lookPath: exec.LookPath}
+	shown := m.buildServerPrompt(&managedServer{name: name, source: SourceGlobal, cfg: cfg}, false, false, offer{})
+	shown.Source = ""                                                            // it is in none of kode's files yet
+	shown.URL = strings.NewReplacer("$%7B", "${", "%7D", "}").Replace(shown.URL) // of a variable
+	return shown
+}
+
 func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModified bool, preview offer) ui.MCPServerPrompt {
 	srv.mu.Lock()
 	network := srv.network

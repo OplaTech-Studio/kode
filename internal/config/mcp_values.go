@@ -98,7 +98,7 @@ func (s *MCPServerConfig) fill(getEnv func(string) (string, bool), own bool) {
 			value, set := getEnv(m[1])
 			switch {
 			case set:
-				if credential || looksLikeSecretEnv(m[1], value) {
+				if credential || looksLikeSecretEnv(m[1], value) || own && strings.HasPrefix(m[1], movedKeyPrefix) {
 					keep(value)
 				}
 				return value

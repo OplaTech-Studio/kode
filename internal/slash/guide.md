@@ -38,4 +38,4 @@ APPS ON THE SCREEN
 
 SETTINGS
 - /config changes the common ones. All are in ~/.kode/config.yaml; the commented example is application-config/config.example.yaml at github.com/OplaTech-Studio/kode. A project adds rules in AGENTS.md, skills in .kode/skills, hooks and MCP servers in .kode.yaml.
-- MCP servers: mcp.servers in the config, or .mcp.json of the project; /mcp shows them. Skills: ~/.kode/skills and ~/.agents/skills, called with /name.
+- MCP servers: mcp.servers in the config, or .mcp.json of the project; /mcp shows them. Skills: ~/.kode/skills and ~/.agents/skills, called with /name; the model is not told of those in ~/.kode/skills-by-name. /import takes over the skills and MCP servers that the user has in Claude Code: it shows a list to choose from and moves keys into ~/.kode/.env.
