@@ -68,3 +68,11 @@ func TestAStopFromAfarEndsTheTeam(t *testing.T) {
 		return a.kept(keptTeams, row.SessionID, &teams) && !teams.Swarm
 	})
 }
+
+// A check may take half an hour. The list said that the model works meanwhile.
+func TestTheListSaysThatAGoalIsChecked(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start(`/goal check="sleep 2" x9 name every flag`)
+	r.wait(id, "checked", func(row fleet.Session) bool { return strings.Contains(row.Summary, "kode checks it: sleep 2") })
+}

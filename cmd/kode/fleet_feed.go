@@ -647,6 +647,7 @@ func (b *bgSession) goalMoved() {
 	}
 	go func() {
 		defer crash.Recover()
+		b.teamsChanged("") // a check may take half an hour, and the list says what goes on, too
 		b.telling.Lock()
 		defer b.telling.Unlock()
 		b.mu.Lock()
