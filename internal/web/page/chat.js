@@ -288,7 +288,7 @@ function tail(t) {
   const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests, away])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? away ? 'Waits until the computer answers' : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal ? [el('p', { class: 'busy' }, (works || rests) && axolotl(), el('span', {},
       works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now[0].toUpperCase() + goal.now.slice(1), works && el('span', { class: 'num', id: 'clock' }),
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
@@ -446,6 +446,7 @@ function dock() {
   if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
   text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, open.answered ? '' : word].filter(Boolean).join('\n\n')
   open.answered = false
+  if (open.failed && text.value.startsWith(open.failed.say)) wrong(open.failed.why || unsent())
   const grow = () => {
     face()
     if (CSS.supports('field-sizing', 'content')) return
@@ -591,6 +592,11 @@ function send(say, all = []) {
   box().scrollTop = box().scrollHeight
 }
 
+// unsent is what becomes of a message that got no answer. It does not go out by itself later: by then
+// it may not be what the user wants to say any more.
+const unsent = () => navigator.onLine ? 'kode does not answer, so this may not have arrived. It stays here: tap Send again, and it still counts once.'
+  : 'Not sent, as there is no network. It stays here: tap Send when there is one.'
+
 async function post(t, m) {
   const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
   try {
@@ -611,11 +617,12 @@ async function post(t, m) {
     if (!t.mine.includes(m)) return // it is there, whatever became of the answer
     t.mine = t.mine.filter(one => one !== m)
     t.failed = m
+    m.why = problem.code === 'lost' ? unsent() : problem.message
     t.files = m.files.concat(t.files)
     if (t === open && $('#text')) {
       write([m.say, $('#text').value].filter(Boolean).join('\n\n'))
       files()
-      wrong(problem.message)
+      wrong(m.why)
     } else localStorage.setItem(draft, m.say)
   }
   if (t === open) tail(t)
