@@ -975,6 +975,9 @@ func (l *Loop) checkImages(images []llm.Image) error {
 		if mt := llm.ImageMediaType(img.Data); mt == "" || mt != img.MediaType {
 			return fmt.Errorf("image %d is not a PNG, JPEG, GIF or WebP image", i+1)
 		}
+		if img.CutOff() {
+			return fmt.Errorf("image %d is cut off in the middle; save it again and attach that", i+1)
+		}
 	}
 	return nil
 }

@@ -61,6 +61,10 @@ func TestReadFileShowsImages(t *testing.T) {
 	if out := readFile(t, reg, map[string]any{"path": "photo.png"}); out.IsError || len(out.Images) != 1 || len(out.Images[0].Data) > llm.MaxImageBytes || llm.ImageMediaType(out.Images[0].Data) != out.Images[0].MediaType {
 		t.Errorf("a large picture that can be scaled down: %.300s", out.Content)
 	}
+	writeWorktreeFile(t, root, "half.png", file.String()[:1<<20]) // as of a screenshot that is being written
+	if out := readFile(t, reg, map[string]any{"path": "half.png"}); !out.IsError || len(out.Images) > 0 || !strings.Contains(out.Content, "cut off after 1048576 bytes") {
+		t.Errorf("half a picture: %.300s", out.Content)
+	}
 	if out := readFile(t, reg, map[string]any{"path": "fake.png"}); out.IsError || !strings.Contains(out.Content, "not an image") {
 		t.Errorf("text named .png: %+v", out)
 	}

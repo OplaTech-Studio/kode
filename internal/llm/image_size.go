@@ -2,10 +2,12 @@ package llm
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 )
 
 const (
@@ -21,6 +23,19 @@ const (
 	maxImagePixels = 64 << 20
 	imageQuality   = 80
 )
+
+// CutOff reports whether m ends too early, as a screenshot does that is still being written or a
+// download that broke. A provider refuses it, "Could not process image", and with it every later
+// request of the conversation.
+// ponytail: only for a PNG; many programs take a JPEG without its end, and a WebP is not read here
+func (m Image) CutOff() bool {
+	head, format, err := image.DecodeConfig(bytes.NewReader(m.Data))
+	if err != nil || format != "png" || int64(head.Width)*int64(head.Height) > maxImagePixels {
+		return false
+	}
+	_, err = png.Decode(bytes.NewReader(m.Data))
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, png.FormatError("not enough pixel data"))
+}
 
 // Light returns m small enough to be sent with every request of a conversation, or m
 // itself when nothing is to be gained or the format cannot be read here.

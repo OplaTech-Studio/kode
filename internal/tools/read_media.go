@@ -35,6 +35,9 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 	switch mt := llm.ImageMediaType(data); {
 	case mt != "":
 		img := llm.Image{MediaType: mt, Data: data}
+		if img.CutOff() {
+			return refuse(fmt.Sprintf("the image is cut off after %d bytes; it is damaged, or still being written", len(data)))
+		}
 		if len(data) > llm.MaxImageBytes {
 			img = img.Light()
 		}

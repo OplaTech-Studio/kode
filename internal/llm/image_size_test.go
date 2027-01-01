@@ -126,3 +126,26 @@ func TestAPhotoIsSentUpright(t *testing.T) {
 		}
 	}
 }
+
+func TestAPictureThatIsCutOffIsKnown(t *testing.T) {
+	t.Parallel()
+	whole := pngOf(t, 300, 200, func(x, y int) color.Color { return color.NRGBA{uint8(x), uint8(y), uint8(x * y), 0xff} })
+	var photo bytes.Buffer
+	if err := jpeg.Encode(&photo, image.NewGray(image.Rect(0, 0, 30, 20)), nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		want bool
+	}{
+		"whole":                 {whole.Data, false},
+		"cut in the middle":     {whole.Data[:len(whole.Data)/2], true},
+		"without its last byte": {whole.Data[:len(whole.Data)-1], true},
+		"a JPEG without an end": {photo.Bytes()[:photo.Len()-2], false}, // which many programs write
+		"no picture":            {[]byte("RIFF....WEBPVP8 "), false},
+	} {
+		if got := (Image{Data: tc.data}).CutOff(); got != tc.want {
+			t.Errorf("%s: cut off = %v", name, got)
+		}
+	}
+}

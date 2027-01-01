@@ -60,11 +60,16 @@ func TestRunTurnWithImagesSendsThemWithTheUserMessage(t *testing.T) {
 		t.Errorf("history user message = %+v, want the image kept for later requests", h[0])
 	}
 
-	// Too many images, or bytes that are not the declared image type, are
-	// refused before sending.
+	// Too many images, bytes that are not the declared image type, or only a
+	// part of an image are refused before sending.
+	cutOff, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAAAAACMmsGiAAAAD0lEQVR4nGNITEpOYUAlAD2QBikaUg==")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, imgs := range [][]llm.Image{
 		{testPNG, testPNG, testPNG, testPNG, testPNG},
 		{{MediaType: "image/png", Data: []byte("not an image")}},
+		{{MediaType: "image/png", Data: cutOff}},
 	} {
 		if _, err := loop.RunTurnWithImages(context.Background(), "again", imgs, agent.TurnHooks{}); err == nil {
 			t.Errorf("%d images accepted, want a refusal", len(imgs))
