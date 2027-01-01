@@ -42,6 +42,7 @@ func (p *Prompter) Panel(ctx context.Context, keys string, lines func(cols, rows
 			continue
 		}
 		if ctx.Err() != nil {
+			p.editor.stoodBack()
 			return 0, context.Cause(ctx)
 		}
 		return key, err

@@ -314,3 +314,37 @@ func TestWhatIsBeingTypedIsNeverTakenAway(t *testing.T) {
 		})
 	}
 }
+
+// The panel with the code of /rc says that esc closes it, and is gone as the phone signs in. Who looks
+// up from the phone and presses esc then ended the turn, and the goal of a night with it.
+func TestAnEscapeForWhatHasClosedByItselfStopsNoWork(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 24)
+	var stops atomic.Int32
+	r.ed.mu.Lock()
+	r.ed.onInterrupt = func() { stops.Add(1) }
+	r.ed.mu.Unlock()
+	shown, signedIn := context.WithCancelCause(r.ctx)
+	closed := make(chan error, 1)
+	go func() {
+		_, err := r.p.Panel(shown, "no", func(int, int) []string { return []string{"scan this · esc go on here"} })
+		closed <- err
+	}()
+	r.waitScreen(t, "the panel", shows("scan this"))
+	why := errors.New("a phone is in")
+	signedIn(why)
+	if err := <-closed; !errors.Is(err, why) {
+		t.Fatalf("the panel closes with %v", err)
+	}
+	const esc = "\x1b\x1b[99~"
+	r.typeKeys(t, esc)
+	r.waitScreen(t, "what esc would do now", shows(strayHint))
+	if n := stops.Load(); n != 0 {
+		t.Errorf("the work is stopped %d times by an esc for the panel", n)
+	}
+	r.typeKeys(t, esc)
+	r.settle(t)
+	if n := stops.Load(); n != 1 {
+		t.Errorf("the next esc stops the work %d times, want once", n)
+	}
+}

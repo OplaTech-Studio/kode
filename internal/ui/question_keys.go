@@ -65,6 +65,9 @@ const (
 	stoodBackPauses = 3
 	// seeingPart of a quiet time is what it takes to see a question and press a key.
 	seeingPart = 0.4
+	// strayEscape is how long after something has closed by itself an esc was meant for that, and not
+	// for the work behind it. Who has just signed in on the phone looks up only then.
+	strayEscape = 5 * time.Second
 )
 
 // quietTime is until when keys are no answer to the open dialog. The dialog sets
@@ -73,6 +76,7 @@ type quietTime struct {
 	mu        sync.Mutex
 	until     time.Time
 	gone      time.Time // until when a key can be meant for a list that stood back
+	closed    time.Time // when something closed by itself last, zero once an esc was taken for it
 	attention attention
 	message   messageKeys
 	answer    inputEvent // the last key that a question took
@@ -93,6 +97,17 @@ func (e *Editor) stoodBack() {
 	e.quiet.mu.Lock()
 	defer e.quiet.mu.Unlock()
 	e.quiet.gone = e.now().Add(stoodBackPauses * e.dialogQuiet)
+	e.quiet.closed = e.now()
+}
+
+// escapeIsStray reports, once, whether an esc comes so soon after something has closed by itself
+// that it was to close that. It ended the turn, and with it the goal of a night.
+func (e *Editor) escapeIsStray() bool {
+	e.quiet.mu.Lock()
+	defer e.quiet.mu.Unlock()
+	stray := !e.quiet.closed.IsZero() && e.now().Sub(e.quiet.closed) < strayEscape
+	e.quiet.closed = time.Time{}
+	return stray
 }
 
 // keysAtOnce has what the user opens take the next key, unless a list has just stood back.

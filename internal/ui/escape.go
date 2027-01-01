@@ -7,6 +7,7 @@ import "slices"
 const (
 	rewindHint = "press esc again to rewind (or type /rewind)"
 	clearHint  = "press esc again to clear the text"
+	strayHint  = "that had closed already; press esc again to stop the work"
 )
 
 // Repeats reports whether the last key came while hint stood under the box.
@@ -32,6 +33,11 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 		return false, "", nil
 	}
 	if s.background && s.editor.onInterrupt != nil {
+		if s.editor.escapeIsStray() {
+			s.notice = strayHint
+			s.redrawLocked(true)
+			return false, "", nil
+		}
 		// Who stops the turn stays, also when Ctrl+D came before.
 		if slices.ContainsFunc(s.editor.queue, queuedLine.ends) {
 			s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
