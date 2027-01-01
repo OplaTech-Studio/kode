@@ -224,7 +224,10 @@ func (s *sent) once(ctx context.Context, key string, do func() (string, error)) 
 	close(one.over)
 	if one.err != nil {
 		s.mu.Lock()
-		delete(s.done, key)
+		if s.done[key] == one {
+			delete(s.done, key)
+			s.keys = slices.DeleteFunc(s.keys, func(k string) bool { return k == key }) // the next try has a place of its own
+		}
 		s.mu.Unlock()
 	}
 	return one.id, one.err

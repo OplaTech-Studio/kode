@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -332,6 +333,25 @@ func TestAMessageArrivesOnce(t *testing.T) {
 	}
 	if want := []string{"a: push it", "a: ask", "a: push it"}; !slices.Equal(r.sessions.sent, want) {
 		t.Errorf("sent: %q", r.sessions.sent)
+	}
+}
+
+// A message that failed first and was sent again counts once for as long as any other.
+func TestAMessageThatFailedFirstArrivesOnce(t *testing.T) {
+	t.Parallel()
+	var s sent
+	done := 0
+	send := func(key string, err error) {
+		_, _ = s.once(t.Context(), key, func() (string, error) { done++; return "", err })
+	}
+	send("it", errors.New("the computer sleeps"))
+	send("it", nil)
+	for i := range keptKeys - 1 {
+		send(fmt.Sprint(i), nil)
+	}
+	before := done
+	if send("it", nil); done != before {
+		t.Error("the message arrived twice")
 	}
 }
 
