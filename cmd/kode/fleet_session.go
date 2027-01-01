@@ -990,8 +990,11 @@ func (b *bgSession) rest(r fleet.Report) {
 	b.publish(b.beside(r))
 }
 
+// limitWords begin what a session says that has used up what it may: others wait as it does.
+const limitWords = "limit reached: "
+
 func limitReached(err error) string {
-	return "limit reached: " + strings.TrimPrefix(err.Error(), llm.ErrSpendCap.Error()+": ") + "; /limits raises it"
+	return limitWords + strings.TrimPrefix(err.Error(), llm.ErrSpendCap.Error()+": ") + "; in a terminal, /limits raises it"
 }
 
 // tellPlace says after a turn where the changes of the session are.

@@ -215,6 +215,20 @@ func TestANotificationHasTheShortName(t *testing.T) {
 	}
 }
 
+func TestANotificationSaysWhyASessionWaits(t *testing.T) {
+	t.Parallel()
+	for summary, want := range map[string]string{
+		limitReached(errTimeLimit): "It has reached a limit.",
+		"goal given up: the model only answered; /goal resume goes on with it": "It cannot go on without you.",
+	} {
+		row := fleet.Session{}
+		row.State, row.Waiting, row.Summary = fleet.NeedsInput, fleet.WaitLimit, summary
+		if got := inGeneral(row, web.RowAsks); got != want {
+			t.Errorf("%q is told as %q, want %q", summary, got, want)
+		}
+	}
+}
+
 func TestCommandsThatOnlyATerminalShows(t *testing.T) {
 	t.Parallel()
 	for text, name := range map[string]string{

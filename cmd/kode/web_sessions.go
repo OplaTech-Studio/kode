@@ -164,8 +164,10 @@ func inGeneral(row fleet.Session, state string) string {
 		return "It is done."
 	case state == web.RowWrong:
 		return "It stopped before it was done."
-	case row.Waiting == fleet.WaitLimit:
+	case row.Waiting == fleet.WaitLimit && strings.HasPrefix(row.Summary, limitWords):
 		return "It has reached a limit."
+	case row.Waiting == fleet.WaitLimit: // a goal given up, a team with a problem left
+		return "It cannot go on without you."
 	case !permission:
 		return "It has a question."
 	case strings.HasPrefix(what, "Bash("):
