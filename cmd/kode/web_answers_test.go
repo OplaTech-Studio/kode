@@ -74,6 +74,12 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	if err := w.Answer(t.Context(), id, q.ID, yes); !errors.Is(err, fleet.ErrAnswered) {
 		t.Errorf("once more: %v", err)
 	}
+	if err := w.End(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.follow(w, id).wait("what was said, once the process has ended", func(all []fleet.Entry, _ sessionStatus) bool {
+		return len(all) == 4 && all[1] == fleet.Entry{Kind: fleet.EntryNote, Text: "You said yes to the new file out.txt", State: fleet.NoteYes}
+	})
 	if len(r.model.requests("digest")) != 0 {
 		t.Error("the answer went to the model as a message")
 	}
