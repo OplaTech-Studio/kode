@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
@@ -102,6 +103,18 @@ func TestAGoalArrivesAsItLeft(t *testing.T) {
 				t.Errorf("it arrives as %+v, %v", there, err)
 			}
 		})
+	}
+}
+
+// The session did not start where it was to go, and the user went on with it in a terminal. The goal that
+// they have stopped there began again with the next start.
+func TestAGoalThatHasEndedSinceDoesNotArrive(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	g := &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", args: "all is well", ready: make(chan struct{}, 1)}
+	g.save(goalStopped)
+	if err := g.arrive(false, false); err != nil || g.goal != "" {
+		t.Errorf("it is at work again: %q, %v", g.goal, err)
 	}
 }
 
@@ -227,6 +240,54 @@ func TestWhatIsSentDuringTheMoveArrives(t *testing.T) {
 	}
 }
 
+// A command behind /bg begins no turn, so what was at work has to go on without it: the turn that was cut,
+// and the next one of the goal.
+func TestBgWithACommandKeepsTheGoalGoing(t *testing.T) {
+	t.Parallel()
+	for name, goal := range map[string]string{"in a turn": "walk steps=3", "between two turns": "walk"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			r.trusts()
+			s := r.open()
+			release := r.model.holdAnswers()
+			s.send("/goal x4 " + goal + "\r")
+			r.waitAsked("walk")
+			s.send("/bg /rename the walk\r")
+			waitForOutput(t, s.out, "queued: /bg")
+			release()
+			s.ends()
+			r.wait(s.onlyRow().ID, "the end of the goal", func(row fleet.Session) bool { return r.goalOf(row).How != "" })
+		})
+	}
+}
+
+// Who types a second /bg with an instruction, or /rc, wants that as well.
+func TestASecondCommandToMoveCounts(t *testing.T) {
+	t.Parallel()
+	for second, counts := range map[string]func(r *fleetRig, id string) bool{
+		"/bg and mind the docs": func(r *fleetRig, _ string) bool { return len(r.model.requests("and mind the docs")) > 0 },
+		"/rc":                   func(r *fleetRig, id string) bool { return r.launchOf(id).Remote },
+	} {
+		t.Run(second, func(t *testing.T) {
+			t.Parallel()
+			r, _ := remoteRig(t)
+			s := r.open()
+			release := r.model.holdAnswers()
+			s.send("walk steps=2\r")
+			r.waitAsked("walk")
+			s.send("/bg\r")
+			waitForOutput(t, s.out, "queued: /bg")
+			s.send(second + "\r")
+			waitForPlain(t, s.out, "queued: "+second)
+			release()
+			s.ends()
+			id := s.onlyRow().ID
+			r.wait(id, "one that has heard of it", func(fleet.Session) bool { return counts(r, id) })
+		})
+	}
+}
+
 // Of what waits behind /bg only what is for the session goes along. A second /bg or /rc opened its panel
 // once more there, and a command that the user runs themselves was sent to the model.
 func TestOnlyWhatIsForTheSessionGoesAlong(t *testing.T) {
@@ -335,6 +396,38 @@ func TestAMoveThatFailedChangesNoLaterStart(t *testing.T) {
 		t.Errorf("the next start was\n%s in %s, and is\n%s in %s", before.Launch, before.Mode, now.Launch, now.Mode)
 	}
 	goesOn()
+	s.send("\x04")
+	s.ends()
+}
+
+// "/goal stop" that is typed during a move which then fails is not kept waiting by the turn that was cut for
+// it: that may take the night.
+func TestGoalStopEndsTheGoalOfAMoveThatFailed(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	starts, fails := make(chan struct{}), make(chan struct{})
+	interrupt := make(chan os.Signal, 1)
+	s := r.open(func(o *cliOptions) {
+		o.InterruptCh, o.Interrupt = interrupt, func() { interrupt <- os.Interrupt }
+		o.LaunchSession = func(context.Context, fleet.Session) error {
+			close(starts)
+			<-fails
+			return errors.New("no more processes")
+		}
+	})
+	release := r.model.holdAnswers()
+	s.send("/goal x4 walk steps=9\r")
+	r.waitAsked("walk")
+	s.send("/bg\r")
+	waitForOutput(t, s.out, "queued: /bg")
+	defer r.model.holdAnswers()() // the model never answers the rest of the turn
+	release()
+	<-starts
+	s.send("/goal stop\r")
+	waitForPlain(t, s.out, "queued: /goal stop")
+	close(fails)
+	waitForPlain(t, s.out, "goal stopped")
 	s.send("\x04")
 	s.ends()
 }

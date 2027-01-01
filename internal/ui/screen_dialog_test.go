@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -92,5 +93,85 @@ func TestWhatIsPrintedBehindALineIsNotLost(t *testing.T) {
 		if got := rows(); rowOf(got, "half a") != rowOf(got, "the work says")+1 || rowOf(got, "Name it") >= 0 {
 			t.Errorf("fullscreen %v, once it is closed:\n%s", fullscreen, strings.Join(got, "\n"))
 		}
+	}
+}
+
+// writes keeps every write, as a terminal gets them.
+type writes struct{ all []string }
+
+func (w *writes) Write(p []byte) (int, error) {
+	w.all = append(w.all, string(p))
+	return len(p), nil
+}
+
+// A dialog that is higher than a terminal without fullscreen cannot be taken away: its first rows are in the
+// scrollback. Every line that was printed left them there once more.
+func TestADialogHigherThanTheTerminalIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	out := &writes{}
+	s := NewScreen(out, screenTTY{80, 6}, NewStyles(true))
+	act := NewActivity(NewRenderer(s, NewStyles(true)), false, nil)
+	release := act.hold(byNobody)
+	f := &inlineFrame{out: s}
+	f.draw([]string{"Which one?", "1", "2", "3", "4", "5", "6", "7"}, 80)
+	for range 3 {
+		act.Info("a step is done")
+	}
+	f.erase()
+	release()
+	term, _ := newTestScreen(t, 80, 6, true) // whose cursor does not get above the window either
+	for _, w := range out.all {
+		_, _ = term.Write([]byte(w))
+	}
+	term.scrollToTop()
+	var b bytes.Buffer
+	for i := range term.vt.lines {
+		term.vt.renderRow(&b, i, 80)
+	}
+	if titles, steps := strings.Count(b.String(), "Which one?"), strings.Count(b.String(), "a step is done"); titles != 1 || steps != 3 {
+		t.Errorf("the title is there %d times and the steps %d times:\n%s", titles, steps, b.String())
+	}
+}
+
+// After the window has become narrower the terminal has wrapped the rows of the list. What came then left a
+// broken copy of it in the conversation.
+func TestOutputAfterAResizeLeavesNoSecondList(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 24)
+	act := NewActivity(NewRenderer(r.scr, NewStyles(true)), true, nil)
+	p := NewPrompter(PrompterOptions{Editor: r.ed, Styles: NewStyles(true), Activity: act})
+	go func() {
+		note := "with a long text about it that needs the whole width of a window of 80"
+		_, _, _ = p.Pick(r.ctx, "Which one?", []PickItem{{Label: "the first", Note: note}, {Label: "the second", Note: note}})
+	}()
+	r.waitText(t, "the second")
+	r.tty.resize(34, 24)
+	r.scr.resized()
+	act.Info("a step is done")
+	r.typeKeys(t, down)
+	rows := strings.Join(r.waitScreen(t, "the second row chosen", shows("❯ the second")), "\n")
+	if lists, steps := strings.Count(rows, "Which one?"), strings.Count(rows, "a step is done"); lists != 1 || steps != 1 {
+		t.Errorf("the list is there %d times and the step %d times:\n%s", lists, steps, rows)
+	}
+}
+
+// The tools work on behind a list, so their time goes on, too.
+func TestToolsAreTimedBehindAList(t *testing.T) {
+	t.Parallel()
+	var out syncBuf
+	act := NewActivity(NewRenderer(NewScreen(&out, screenTTY{80, 24}, NewStyles(true)), NewStyles(true)), false, nil)
+	now := time.Now()
+	act.now = func() time.Time { return now }
+	before, behind := ToolCall{Agent: "main", Label: "bash: make a", Count: 2}, ToolCall{Agent: "main", Label: "bash: make b", Index: 1, Count: 2}
+	act.Start(before)
+	release := act.hold(byNobody)
+	now = now.Add(10 * time.Second)
+	act.Start(behind)
+	now = now.Add(20 * time.Second)
+	release()
+	act.Done(before, "exit 0", false)
+	act.Done(behind, "exit 0", false)
+	if got := out.String(); !strings.Contains(got, "exit 0 (30") || !strings.Contains(got, "exit 0 (20") {
+		t.Errorf("one has worked for 30 and one for 20 seconds:\n%s", got)
 	}
 }
