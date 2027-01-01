@@ -346,6 +346,8 @@ func (r *fleetRig) attach(id string) *attached {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	// One that has just left is there for the session until it has noticed, and holds up the next.
+	r.wait(id, "free", func(row fleet.Session) bool { return row.AttachedBy == "" })
 	ctx, goes := context.WithCancel(r.t.Context())
 	a := &attached{t: r.t, goes: goes, typed: make(chan string), seen: &lockedTestBuf{}, left: make(chan error, 1)}
 	go func() {
