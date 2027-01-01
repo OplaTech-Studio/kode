@@ -76,6 +76,7 @@ func runInteractiveREPL(
 		if r.opts.Arrives == nil || r.opts.Arrives.Teamwork == "" { // that one goes on by itself
 			instance.teamwork().mention()
 		}
+		instance.mentionSessions(ctx)
 	}
 	return r.run(ctx)
 }

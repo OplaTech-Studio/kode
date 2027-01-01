@@ -375,6 +375,24 @@ func TestBgThatFailsLeavesNoMessage(t *testing.T) {
 	s.ends()
 }
 
+// Who starts kode where sessions go on in the background hears of them.
+func TestANewSessionNamesThoseInTheBackground(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	says := func(want string) {
+		t.Helper()
+		s := r.open()
+		waitForPlain(t, s.out, want)
+		s.send("\x04")
+		s.ends()
+	}
+	first := r.start("ASK me")
+	r.waitState(first, fleet.NeedsInput)
+	says("ASK me goes on here in the background · kode attach " + first + " opens it")
+	r.waitState(r.start("ASK me too"), fleet.NeedsInput)
+	says("2 sessions go on here in the background · kode agents lists them")
+}
+
 func TestTheFooterCountsWhoWaits(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")

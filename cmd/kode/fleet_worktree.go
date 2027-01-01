@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -188,6 +191,31 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	a.releaseTranscript()
 	a.heldTranscript, a.heldID = release, row.ID
 	return nil
+}
+
+// mentionSessions tells who starts kode in a folder that sessions go on there in the background. It
+// must not hold up the prompt.
+func (a *app) mentionSessions(ctx context.Context) {
+	if a.background != nil || a.fleet.Empty() {
+		return
+	}
+	go func() {
+		defer crash.Recover()
+		rows, err := a.fleet.List(ctx)
+		if err != nil {
+			return // kode agents says what is wrong
+		}
+		rows = slices.DeleteFunc(rows, func(row fleet.Session) bool {
+			return row.Origin != a.Workspace.CWD || processState(row) != "alive" || openElsewhere(row)
+		})
+		switch len(rows) {
+		case 0:
+		case 1:
+			a.notice(rows[0].Name + " goes on here in the background · kode attach " + rows[0].ID + " opens it")
+		default:
+			a.notice(fmt.Sprintf("%d sessions go on here in the background · kode agents lists them", len(rows)))
+		}
+	}()
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript
