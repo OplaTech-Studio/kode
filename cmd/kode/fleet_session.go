@@ -1196,7 +1196,7 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	b.mu.Lock()
 	rests := b.open && !b.remote.on() && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
-	if !rests || !b.told() || len(b.repl.app.staysHere()) > 0 {
+	if !rests || !b.told() || len(b.repl.app.staysHere(false)) > 0 {
 		return false
 	}
 	ok, err := b.store.Rest(ctx, b.id)
@@ -1206,11 +1206,16 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	return ok
 }
 
-// staysHere lists what runs in this process and could not go on in another one.
-func (a *app) staysHere() []string {
-	tasks, commands := a.atWork()
+// staysHere lists what runs in this process and could not go on in another one. When the session is
+// moving its goal and its teams go along, see arrival.
+func (a *app) staysHere(moving bool) []string {
+	tasks, commands := a.besideTurn()
 	out := append(commands, tasks...)
-	for _, status := range []*string{a.loopStatus.Load(), a.goesOn.Load(), a.looksAgain.Load()} {
+	loop := a.loopStatus.Load()
+	if goal := a.goalState.Load(); moving && goal != nil && goal.Ended.IsZero() {
+		loop = nil
+	}
+	for _, status := range []*string{loop, a.goesOn.Load(), a.looksAgain.Load()} {
 		if status != nil {
 			out = append(out, *status)
 		}
@@ -1218,7 +1223,7 @@ func (a *app) staysHere() []string {
 	if a.DAP != nil && a.DAP.Status().Active {
 		out = append(out, "the debugger")
 	}
-	if len(a.teamsAtWork(false)) == 0 {
+	if !moving {
 		out = append(out, a.teamsAtWork(true)...) // a team without anything to do goes too
 	}
 	return slices.Clip(out)

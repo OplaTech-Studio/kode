@@ -15,11 +15,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
-func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
-	t.Parallel()
-	r := newFleetRig(t, "")
+// heldTeam gives the rig a model that plays a lead with a team of two. The members get no answer
+// before the channel is closed.
+func (r *fleetRig) heldTeam() (*teamModel, chan struct{}) {
 	model := &teamModel{asked: map[string][]modelRequest{}}
-	members := make(chan struct{}) // they get no answer before it is closed
+	members := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		raw, _ := io.ReadAll(q.Body)
 		q.Body = io.NopCloser(bytes.NewReader(raw))
@@ -32,8 +32,15 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 		}
 		model.ServeHTTP(w, q)
 	}))
-	t.Cleanup(srv.Close)
-	writePricedProviderConfig(t, r.home, srv.URL)
+	r.t.Cleanup(srv.Close)
+	writePricedProviderConfig(r.t, r.home, srv.URL)
+	return model, members
+}
+
+func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	model, members := r.heldTeam()
 
 	id := r.start("/swarm look at this")
 	row := r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") })
@@ -60,6 +67,28 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done") // from what the process has left
+}
+
+// A team that is at work goes along with its session, and its members go on where they were.
+func TestBgTakesTheTeamAlong(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	model, members := r.heldTeam()
+	r.trusts()
+	s := r.open()
+	s.send("/swarm look at this\r")
+	model.wait(t, "lead", 2)
+	waitForPlain(t, s.out, "team 2/2")
+	s.send("/bg\r")
+	s.ends()
+	id := s.onlyRow().ID
+	r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") })
+	close(members)
+	r.waitState(id, fleet.Completed)
+	r.seesBoard(r.webOf(), id, `"done":2`, "Swarm · 2 of 2 done")
+	if said := plainOutput(s.out.String()); strings.Contains(said, "Stop") && strings.Contains(said, "move the session?") {
+		t.Error("it wanted to stop the team")
+	}
 }
 
 // seesBoard waits until a page that follows the session has part of the board of its team, and line

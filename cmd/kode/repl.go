@@ -354,6 +354,9 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
 	r.startWishedMode(ctx)
+	if r.mover.cut { // the rest of the turn comes, here or in the background
+		return
+	}
 	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" && r.pending == "" {
 		r.suggest.afterTurn(ctx, outcome)
 	}

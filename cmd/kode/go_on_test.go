@@ -22,7 +22,7 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 		g.mine = true
 		g.turnFailed(err)
 	}
-	waits := func() bool { return a.agentsAtWork() && len(a.staysHere()) == 1 }
+	waits := func() bool { return a.agentsAtWork() && len(a.staysHere(false)) == 1 }
 
 	g.turnFailed(overloaded) // one of the user, who sees it
 	if g.next != "" || said != 0 || waits() {
@@ -37,7 +37,7 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 		}
 		<-g.Ready()
 		line, ok := g.Take()
-		if !ok || !line.fromTeam || !strings.Contains(line.text, "HTTP 500: overloaded") || ui.TypedText(line.text) != "" || a.agentsAtWork() || len(a.staysHere()) != 0 {
+		if !ok || !line.fromTeam || !strings.Contains(line.text, "HTTP 500: overloaded") || ui.TypedText(line.text) != "" || a.agentsAtWork() || len(a.staysHere(false)) != 0 {
 			t.Fatalf("after the wait: %+v, %v", line, ok)
 		}
 	}

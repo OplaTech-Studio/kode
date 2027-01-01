@@ -143,13 +143,14 @@ func (s *swarm) restore(ctx context.Context, sessionID string) error {
 	return s.open(run)
 }
 
-// restored is called once the conversation of the lead is back.
-func (s *swarm) restored() {
+// restored is called once the conversation of the lead is back. goesOn says that the team does not
+// wait for the user.
+func (s *swarm) restored(goesOn bool) {
 	if crew := s.Crew(); crew != nil {
 		s.mu.Lock()
 		s.seen = team.LastLetter(s.session.History())
 		s.mu.Unlock()
-		if crew.Paused() {
+		if crew.Paused() && !goesOn {
 			s.app.notice("the team of this session waits: /swarm resume lets it go on, /swarm status shows it")
 		}
 	}

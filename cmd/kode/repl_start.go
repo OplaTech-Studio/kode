@@ -422,6 +422,9 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.Tools.SetSession(r.active.currentID)
 	instance.sessionID = r.active.currentID
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
+	if r.opts.Arrives != nil {
+		r.resumer.moved = *r.opts.Arrives
+	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		r.resumer.opener = &opener{r}
 	}

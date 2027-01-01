@@ -64,6 +64,7 @@ type teamworkRun struct {
 
 	changed     chan struct{} // see draw
 	over, drawn chan struct{}
+	left        atomic.Bool // this process has let go of it
 	done        chan struct{}
 }
 
@@ -303,7 +304,7 @@ func (t *teamworkUI) ended(run *teamworkRun, st teamwork.Status, err error) {
 		defer t.app.teamworkOver()
 	}
 	switch {
-	case t.ctx.Err() != nil: // kode ends
+	case t.ctx.Err() != nil || run.left.Load(): // kode ends, or another process goes on with it
 		return
 	case err != nil:
 		t.app.activity.Info(oneLineMax("teamwork: "+run.id+" stopped: "+err.Error(), maxWarningRunes))
@@ -348,6 +349,7 @@ func (t *teamworkUI) leave() {
 	if run == nil {
 		return
 	}
+	run.left.Store(true)
 	run.cancel()
 	select {
 	case <-run.done:

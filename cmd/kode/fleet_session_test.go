@@ -178,15 +178,21 @@ func newFleetRig(t *testing.T, extra string) *fleetRig {
 	}
 	writePricedProviderConfig(t, r.home, r.model.URL) // $0.003 a request
 	appendConfig(t, r.home, extra)
+	r.supervise()
+	return r
+}
+
+// supervise starts the sessions of the rig in this process, and ends them with the test.
+func (r *fleetRig) supervise() {
 	r.s = newSupervisor(r.home)
 	r.s.launch = r.launch
 	// The process of a session is the one of the test.
 	r.s.kill = func(pid int, sig syscall.Signal) error {
-		t.Errorf("signal %v to process %d", sig, pid)
+		r.t.Errorf("signal %v to process %d", sig, pid)
 		return nil
 	}
 	r.s.confirm = func(context.Context, string, string, ...string) (bool, error) { return true, nil }
-	t.Cleanup(func() {
+	r.t.Cleanup(func() {
 		rows, _ := r.s.store.List(context.Background())
 		for _, row := range rows {
 			_, _ = r.s.stop(context.Background(), row)
@@ -194,7 +200,6 @@ func newFleetRig(t *testing.T, extra string) *fleetRig {
 		r.running.Wait()
 		r.s.Close()
 	})
-	return r
 }
 
 // launch runs the process of a session as a goroutine.

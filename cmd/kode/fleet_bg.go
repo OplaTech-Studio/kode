@@ -143,12 +143,19 @@ func (m *mover) sendUnsent(ctx context.Context, id string) (err error) {
 
 // leavesBehind asks about what cannot move along, if there is anything.
 func (m *mover) leavesBehind(ctx context.Context, title string) (ok bool, err error) {
-	stays := m.repl.app.staysHere()
-	if len(stays) == 0 {
-		return true, nil
+	stays := m.repl.app.staysHere(true)
+	if len(stays) > 0 {
+		ok, err = m.repl.prompter.ConfirmList(ctx, title, "Stop "+textutil.Plural(len(stays), "it", "them")+" and move the session?", stays,
+			textutil.Plural(len(stays), "It cannot", "They cannot")+" move along.")
+		if err != nil || !ok {
+			return ok, err
+		}
 	}
-	return m.repl.prompter.ConfirmList(ctx, title, "Stop "+textutil.Plural(len(stays), "it", "them")+" and move the session?", stays,
-		textutil.Plural(len(stays), "It cannot", "They cannot")+" move along.")
+	if run := m.repl.app.teamwork().footer(); run != "" {
+		return m.repl.prompter.ConfirmList(ctx, title, "Move it with the session?", []string{run},
+			"It goes on there. What its agents have not handed in yet is done again.")
+	}
+	return true, nil
 }
 
 // notMoved is err in the words for the person who has typed /bg.
@@ -186,14 +193,25 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if err := s.trust(ctx, r.app); err != nil {
 		return "", err
 	}
-	if _, draft := r.editor.Unsent(); r.opts.Remote || draft.Text != "" {
-		r.opts.Arrives = &arrival{Draft: draft}
-		defer func() { r.opts.Arrives = nil }()
+	teams := r.app.teamsThatMove()
+	defer func() { r.opts.Arrives = nil }()
+	_, draft := r.editor.Unsent()
+	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || teams != (movingTeams{}) {
+		r.opts.Arrives = &now
+	}
+	if r.goal.goal != "" {
+		r.goal.save("")
 	}
 	row, err := s.newRow(ctx, r.app, r.opts)
 	if err != nil {
 		return "", err
 	}
+	r.app.letTeamsGo(teams) // behind the last question, which may stand there for long
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, r.app.takeTeams(ctx, teams))
+		}
+	}()
 	r.active.mu.Lock()
 	row.SessionID, row.Name = r.active.id, r.active.name
 	r.active.mu.Unlock()

@@ -25,7 +25,55 @@ import (
 
 // arrival is what a session takes along from the terminal where it was.
 type arrival struct {
-	Draft ui.Unsent `json:"draft"` // what stood in the input box
+	Draft ui.Unsent `json:"draft"`          // what stood in the input box
+	Goal  bool      `json:"goal,omitempty"` // it was at work on one, which goes on
+	movingTeams
+}
+
+// movingTeams are the agents that worked beside the conversation and go on with it in its new process.
+type movingTeams struct {
+	Swarm    bool   `json:"swarm,omitempty"`
+	Teamwork string `json:"teamwork,omitempty"` // the id of the run
+}
+
+func (a *app) teamsThatMove() (t movingTeams) {
+	crew := a.swarm().Crew()
+	t.Swarm = crew != nil && !crew.Ended() && !crew.Paused()
+	if run := a.teamwork().at(); run != nil {
+		t.Teamwork = run.id
+	}
+	return t
+}
+
+// letTeamsGo has the teams wait, for another process to go on with them.
+func (a *app) letTeamsGo(t movingTeams) {
+	if t.Swarm {
+		a.swarm().leave()
+	}
+	if t.Teamwork != "" {
+		a.teamwork().leave()
+	}
+}
+
+// takeTeams has the teams go on that another process has let go, but for those that had ended by then.
+func (a *app) takeTeams(ctx context.Context, t movingTeams) (err error) {
+	if t.Swarm {
+		s := a.swarm()
+		if s.Crew() == nil { // the session itself was not opened anew
+			err = s.restore(ctx, s.active.currentID())
+		}
+		if crew := s.Crew(); err == nil && crew != nil && crew.Paused() {
+			_, err = s.resume(ctx, "")
+		}
+	}
+	if t.Teamwork != "" {
+		st, lost := a.teamwork().engine.Status(ctx, t.Teamwork)
+		if lost == nil && !over(st.State) {
+			lost = a.teamwork().drive(t.Teamwork, a.Authorizer.Mode())
+		}
+		err = errors.Join(err, lost)
+	}
+	return err
 }
 
 const remoteUsage = "usage: /remote-control [off]"
@@ -105,6 +153,14 @@ func (b *bgSession) arrive(r *repl) {
 		return
 	}
 	b.changeLaunch(func(l *launchSettings) { l.Arrives = nil })
+	if arrives.Goal {
+		if err := r.goal.arrive(r.session.InTurn()); err != nil {
+			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
+		}
+	}
+	if err := r.app.takeTeams(b.ctx, arrives.movingTeams); err != nil {
+		r.renderer.Warn("its team does not go on by itself: " + err.Error())
+	}
 	if arrives.Draft.Text != "" {
 		r.editor.SetDraft(arrives.Draft.Text, arrives.Draft.Images)
 	}

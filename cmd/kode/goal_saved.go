@@ -27,6 +27,8 @@ type savedGoal struct {
 	How  string        `json:"how,omitempty"`
 	Took time.Duration `json:"took,omitempty"`
 	Past []ui.GoalTurn `json:"past,omitempty"`
+	// Next is what the next turn begins with, when it was to begin.
+	Next string `json:"next,omitempty"`
 }
 
 // state is how the goal stood when it was saved.
@@ -70,7 +72,7 @@ func (g *goalLoop) save(how string) {
 	}
 	raw, err := json.Marshal(savedGoal{
 		Args: g.args, Turns: g.turns, Spent: g.app.LLMRouter.Summary().TotalCostUSD - g.spent,
-		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
+		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past, Next: g.next,
 	})
 	if err == nil {
 		err = config.AtomicWriteFile(path, raw, 0o600)
@@ -78,6 +80,27 @@ func (g *goalLoop) save(how string) {
 	if err != nil {
 		g.app.warnOnce("the goal is not kept for later: " + err.Error())
 	}
+}
+
+// arrive goes on with the goal of a session that has moved here from another process. inTurn says
+// that its turn was cut for that and goes on by itself.
+func (g *goalLoop) arrive(inTurn bool) error {
+	before, err := g.app.loadGoal(g.active.currentID())
+	if err != nil {
+		return err
+	}
+	set, err := parseGoal(before.Args)
+	if err != nil {
+		return err
+	}
+	g.begin(set, before)
+	g.began, g.past, g.turnBegan = time.Now().Add(-before.Took), before.Past, time.Now()
+	if !inTurn {
+		g.next = cmp.Or(before.Next, "This is from kode, not a message from the user. The session has moved, and what ran beside the conversation has ended. Go on with the goal.")
+		g.wake()
+	}
+	g.showStatus("the model works on it")
+	return nil
 }
 
 func (g *goalLoop) forget() {

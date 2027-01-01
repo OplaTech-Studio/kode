@@ -183,13 +183,15 @@ type kodeAt struct {
 	cancel context.CancelFunc
 }
 
-func startKode(t *testing.T, home, repo string) *kodeAt {
+func startKode(t *testing.T, home, repo string, change ...func(o *cliOptions)) *kodeAt {
 	inR, inW := io.Pipe()
 	ctx, cancel := context.WithCancel(t.Context())
 	k := &kodeAt{t: t, in: inW, done: make(chan error, 1), cancel: cancel}
-	go func() {
-		k.done <- runApp(ctx, cliOptions{CWD: repo, HomeDir: home, Terminal: ui.Terminal(fakeAppTTY{}), OutputTerminal: true}, inR, &k.out, &bytes.Buffer{})
-	}()
+	opts := cliOptions{CWD: repo, HomeDir: home, Terminal: ui.Terminal(fakeAppTTY{}), OutputTerminal: true}
+	for _, c := range change {
+		c(&opts)
+	}
+	go func() { k.done <- runApp(ctx, opts, inR, &k.out, &bytes.Buffer{}) }()
 	return k
 }
 
@@ -347,6 +349,40 @@ func TestATeamworkRunGoesOnInTheNextSession(t *testing.T) {
 	}
 	if left := savedConversations(t, home); left != 0 {
 		t.Errorf("%d conversations are kept of agents that have finished", left)
+	}
+}
+
+// A run goes along when its session moves into the background: kode asks, as what its agents have not
+// handed in is done again, and nobody has to resume it there.
+func TestATeamworkRunMovesWithItsSession(t *testing.T) {
+	model, home, repo, _ := newShop(t)
+	model.block = make(chan struct{})
+	r := &fleetRig{t: t, home: home, repo: repo}
+	r.supervise()
+	r.trusts()
+	k := startKode(t, home, repo, func(o *cliOptions) { o.LaunchSession, o.after = r.launch, &afterwards{} })
+	k.submitShop()
+	k.approve()
+	model.waits(t, "m2-t1-worker", 2)
+	planned := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker"))
+	k.say("/bg")
+	k.sees("is done again")
+	k.answers("1", "Let this session work without asking you?", 1)
+	if !r.s.store.Empty() || model.asked("m2-t1-worker", "stopped") {
+		t.Error("the run is stopped while a question is open")
+	}
+	k.answers("1", "goes on in the background as", 1)
+	if err := <-k.done; err != nil {
+		t.Fatal(err)
+	}
+	close(model.block)
+	rows, err := r.s.store.List(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("sessions: %+v, %v", rows, err)
+	}
+	waitForPlain(t, r.attach(rows[0].ID).seen, "the report is /artifacts")
+	if n := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker")); n != planned {
+		t.Errorf("a milestone that had passed was done again: %d requests, then %d", planned, n)
 	}
 }
 

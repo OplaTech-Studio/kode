@@ -344,6 +344,8 @@ type appSessionResumer struct {
 	keepsMode, keepsModel bool
 	// opener opens a session that runs in the background; nil where nobody can see it.
 	opener *opener
+	// moved is what goes on by itself, as the session has just come from another process.
+	moved arrival
 }
 
 // mainModelOf is the model that the user chose as /model takes it: its name, and its
@@ -462,10 +464,11 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
-	if r.app.hasGoal(found.ID) {
+	if r.app.hasGoal(found.ID) && !r.moved.Goal {
 		res.Notice = strings.TrimPrefix(res.Notice+" · its goal was not reached: /goal "+goalResume+" goes on with it", " · ")
 	}
-	defer r.app.swarm().restored()
+	defer r.app.swarm().restored(r.moved.Swarm)
+	r.moved = arrival{}
 	if r.transcript != nil {
 		// The notice heads the reprinted conversation, as the result of the
 		// command, instead of trailing it.

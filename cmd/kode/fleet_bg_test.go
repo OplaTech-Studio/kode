@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -156,6 +159,46 @@ func TestBgMovesARunningTurn(t *testing.T) {
 			}
 			if want := (afterwards{view: name != "/bg", session: row.ID}); s.after != want {
 				t.Errorf("afterwards %+v, want %+v", s.after, want)
+			}
+		})
+	}
+}
+
+// A goal goes along with its session, in the middle of a turn or between two: nothing is asked, the
+// turn that was cut counts once, and its next turns come in the background.
+func TestBgTakesTheGoalAlong(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]string{"in a turn": "walk steps=3", "between two turns": "walk"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			r.trusts()
+			s := r.open()
+			release := r.model.holdAnswers()
+			s.send("/goal x4 " + first + "\r")
+			r.waitAsked("walk")
+			s.send("/bg\r")
+			waitForOutput(t, s.out, "queued: /bg")
+			release()
+			s.ends()
+			row := s.onlyRow()
+			var goal savedGoal
+			r.wait(row.ID, "the end of the goal", func(fleet.Session) bool {
+				files, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "goal-"+row.SessionID+".json"))
+				if err != nil || len(files) != 1 {
+					return false
+				}
+				raw, err := os.ReadFile(files[0])
+				return err == nil && json.Unmarshal(raw, &goal) == nil && goal.How != ""
+			})
+			if len(goal.Past) != goal.Turns || goal.Turns < 3 || goal.Past[0].Number != 1 {
+				t.Errorf("it ended with %+v", goal)
+			}
+			if got := r.model.requests("once more before it counts"); len(got) == 0 || strings.Contains(s.out.String(), "Stop it and move") {
+				t.Errorf("no next turn in the background: %+v", got)
+			}
+			if seen := r.attach(row.ID).seen; strings.Contains(plainOutput(seen.String()), "its goal was not reached: /goal resume") {
+				t.Error("it tells the user to do what goes on by itself")
 			}
 		})
 	}

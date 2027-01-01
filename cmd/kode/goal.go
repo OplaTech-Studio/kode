@@ -161,15 +161,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	if g.app.loopStatus.Load() != nil {
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
 	}
-	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
-	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
+	before.Args = args
+	g.begin(set, before)
 	g.unseen = before.Unseen || g.app.modeStarted.Load() && g.app.autoMode()
-	g.app.goalDropped.Store(false)
-	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
-	if g.usd > 0 { // also within a turn, and for what its sub-agents send
-		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
-	}
-	g.began, g.past, g.now = time.Now(), nil, ""
 	g.turnBegins()
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
@@ -188,6 +182,18 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: it is at work now, so start no mode for it; " + how +
 			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided. " + ui.MyLanguage,
 	}, nil
+}
+
+// begin takes set as the goal, with what before has used of it.
+func (g *goalLoop) begin(set goalLoop, before savedGoal) {
+	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, before.Unseen
+	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
+	g.app.goalDropped.Store(false)
+	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
+	if g.usd > 0 { // also within a turn, and for what its sub-agents send
+		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
+	}
+	g.began, g.past, g.now = time.Now(), nil, ""
 }
 
 // Ready implements wakeSource.
