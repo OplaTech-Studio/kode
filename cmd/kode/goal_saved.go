@@ -93,7 +93,7 @@ func (g *goalLoop) inTurn() {
 // work on the goal beside it, or that the model has set a time.
 func (g *goalLoop) arrive(begins, waits bool) error {
 	before, err := g.app.loadGoal(g.active.currentID())
-	if err != nil {
+	if err != nil || before.How != "" { // it has ended since, in a process between the two
 		return err
 	}
 	set, err := parseGoal(before.Args)

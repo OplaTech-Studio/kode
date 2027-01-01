@@ -64,21 +64,49 @@ func (a *app) letTeamsGo() error { return errors.Join(a.swarm().letGo(), a.teamw
 // takeTeams has the teams go on that another process has let go, but for those that had ended by then.
 func (a *app) takeTeams(ctx context.Context, t movingTeams) (err error) {
 	if s := a.swarm(); s != nil {
-		if s.Crew() == nil { // the session itself was not opened anew
-			err = s.restore(ctx, s.active.currentID())
-		}
-		if crew := s.Crew(); t.Swarm && err == nil && crew != nil && crew.Paused() {
-			_, err = s.resume(ctx, "")
-		}
+		s.mu.Lock()
+		gone := s.gone
+		s.mu.Unlock()
+		err = a.once(gone, func() (err error) {
+			if s.Crew() == nil { // the session itself was not opened anew
+				err = s.restore(ctx, s.active.currentID())
+			}
+			if crew := s.Crew(); t.Swarm && err == nil && crew != nil && crew.Paused() {
+				_, err = s.resume(ctx, "")
+			}
+			return err
+		})
 	}
-	if t.Teamwork != "" {
-		st, lost := a.teamwork().engine.Status(ctx, t.Teamwork)
-		if lost == nil && !over(st.State) {
-			lost = a.teamwork().drive(t.Teamwork, t.Mode)
-		}
-		err = errors.Join(err, lost)
+	if t.Teamwork == "" {
+		return err
 	}
-	return err
+	var gone chan struct{}
+	if run := a.teamwork().at(); run != nil {
+		gone = run.done
+	}
+	return errors.Join(err, a.once(gone, func() error {
+		st, err := a.teamwork().engine.Status(ctx, t.Teamwork)
+		if err != nil || over(st.State) {
+			return err
+		}
+		return a.teamwork().drive(t.Teamwork, t.Mode)
+	}))
+}
+
+// once runs do, and when something did not stop in time only once it has: two must not work at the
+// same. The error comes as a notice then.
+func (a *app) once(gone chan struct{}, do func() error) error {
+	if gone == nil {
+		return do()
+	}
+	go func() {
+		defer crash.Recover()
+		<-gone
+		if err := do(); err != nil {
+			a.warnOnce(err.Error())
+		}
+	}()
+	return nil
 }
 
 const remoteUsage = "usage: /remote-control [off]"

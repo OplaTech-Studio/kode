@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,9 +58,10 @@ type mover struct {
 	asked     atomic.Bool // ← was pressed twice
 	moving    atomic.Bool // what is typed now goes along, and stops nothing here
 
-	cut   bool   // the turn was ended between two steps for this
-	moved bool   // the session is over here
-	id    string // of the background session, "" when there was nothing to move
+	cut    bool   // the turn was ended between two steps for this
+	behind string // a command that the session gets once that turn is over there
+	moved  bool   // the session is over here
+	id     string // of the background session, "" when there was nothing to move
 }
 
 // leaveKey is ← in the empty input box.
@@ -106,6 +108,8 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	switch {
 	case !r.tty.IsTerminal():
 		return "", errors.New("/bg needs a terminal; kode --bg starts a session from a script")
+	case instruction == "" && r.editor.Queued(slash.IsRemoteControl): // the user wants both by now
+		return m.remoteControl(ctx, "")
 	case len(r.session.History()) == 0 && instruction == "":
 		if !r.opts.after.view {
 			return "", errors.New("there is nothing to move yet; /bg <task> starts with one")
@@ -137,9 +141,17 @@ func (m *mover) sendUnsent(ctx context.Context, id string) (err error) {
 	defer s.Close()
 	ctx = context.WithoutCancel(ctx) // the session has moved
 	waiting, _ := m.repl.editor.Unsent()
+	if m.behind != "" {
+		waiting = slices.Insert(waiting, 0, ui.Unsent{Text: m.behind})
+	}
 	for _, u := range waiting {
+		if isBackgroundCommand(u.Text) && !slash.IsRemoteControl(u.Text) { // what comes with the second one
+			_, u.Text, _ = textutil.SplitCommand(u.Text)
+		}
 		switch {
-		case isBackgroundCommand(u.Text): // typed twice
+		case u.Text == "", slash.IsRemoteControl(u.Text) && m.repl.opts.Remote: // typed twice
+		case slash.IsRemoteControl(u.Text):
+			err = errors.Join(err, errors.New(oneLine(u.Text)+" has not run"))
 		case strings.HasPrefix(u.Text, ui.BashPrefix): // nobody but the user at a terminal runs one
 			err = errors.Join(err, errors.New(oneLine(u.Text)+" has not run"))
 		default:
@@ -186,7 +198,10 @@ func (m *mover) trust(ctx context.Context) error {
 }
 
 func (m *mover) move(ctx context.Context, instruction string) (id string, err error) {
-	r, undo := m.repl, context.WithoutCancel(ctx) // ctrl+c ends the move, and what puts all back has to run
+	r, undo := m.repl, context.WithoutCancel(ctx)                // ctrl+c ends the move, and what puts all back has to run
+	if m.behind = ""; m.cut && textutil.IsCommand(instruction) { // it begins no turn in place of the one that was cut
+		instruction, m.behind = "", instruction
+	}
 	m.moving.Store(true)
 	s := newSupervisor(r.app.Workspace.HomeDir)
 	defer s.Close()
@@ -208,7 +223,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	teams := r.app.teamsThatMove()
 	defer func() { r.opts.Arrives = nil }()
 	_, draft := r.editor.Unsent()
-	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Loop: r.loopCmd.prompt != "", Begins: m.message(instruction) != nil, movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || now.Loop || teams != (movingTeams{}) {
+	if now := (arrival{Draft: draft, Goal: r.goal.goal != "", Loop: r.loopCmd.prompt != "", Begins: m.message(instruction) != nil && !textutil.IsCommand(instruction), movingTeams: teams}); r.opts.Remote || draft.Text != "" || now.Goal || now.Loop || teams != (movingTeams{}) {
 		r.opts.Arrives = &now
 	}
 	if r.goal.goal != "" {
@@ -318,7 +333,7 @@ func (m *mover) stayed(ctx context.Context) {
 	cut := m.cut
 	m.moving.Store(false)
 	m.cut, m.repl.opts.after.view = false, false
-	if cut && m.repl.session.InTurn() {
+	if cut && m.repl.session.InTurn() && !m.repl.editor.Queued(m.repl.stopsWork) {
 		m.repl.turn(ctx, "", sentLine{})
 	}
 }

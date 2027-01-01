@@ -42,6 +42,8 @@ type swarm struct {
 	stuck *team.Task
 	host  *teamHost
 	end   func() error
+	// gone is closed once the last team, a member of which did not stop in time, has ended.
+	gone chan struct{}
 	// seen is the last message that the conversation of the lead has, and read
 	// the last one that was saved with it.
 	seen, read int64
@@ -104,13 +106,27 @@ func (s *swarm) open(run team.Run) error {
 		cancel()
 		wait, stop := context.WithTimeout(context.WithoutCancel(s.ctx), taskStopTimeout)
 		defer stop()
-		if crew.Wait(wait) != nil {
-			err = errors.New("a member of the team is still stopping")
-			s.app.warnOnce(err.Error())
+		letGo := func() {
+			showing.Wait()
+			host.suspend()
+			unlock()
 		}
-		showing.Wait()
-		host.suspend()
-		unlock()
+		if crew.Wait(wait) == nil {
+			letGo()
+			return nil
+		}
+		err = errors.New("a member of the team is still stopping")
+		s.app.warnOnce(err.Error())
+		gone := make(chan struct{})
+		s.mu.Lock()
+		s.gone = gone
+		s.mu.Unlock()
+		go func() { // nobody else may work in its worktree before
+			defer crash.Recover()
+			defer close(gone)
+			_ = crew.Wait(context.WithoutCancel(s.ctx))
+			letGo()
+		}()
 		return err
 	}
 	return nil
