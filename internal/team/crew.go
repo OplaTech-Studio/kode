@@ -815,13 +815,13 @@ func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
 	c.mu.Lock()
 	s.said = append(s.said, "This is from kode: your turn before this broke off: "+why+". See how much of it is done, and go on with what is still yours.")
 	c.mu.Unlock()
-	over := time.NewTimer(wait)
-	defer over.Stop()
+	over, stop := llm.Later(wait)
+	defer stop()
 	for written := false; !written; {
 		select {
 		case <-ctx.Done():
 			return
-		case <-over.C:
+		case <-over:
 			return
 		case <-s.wake: // also for what others have done
 			mail, err := c.store.Unread(ctx, c.run.ID, s.name)

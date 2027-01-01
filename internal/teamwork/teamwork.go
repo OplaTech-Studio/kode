@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // Role is what an agent of a run is there for.
@@ -199,8 +201,13 @@ type Clock interface {
 
 type systemClock struct{}
 
-func (systemClock) Now() time.Time                         { return time.Now() }
-func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+func (systemClock) Now() time.Time { return time.Now() }
+
+// After ends by itself, at most an hour after the run that asked for it.
+func (systemClock) After(d time.Duration) <-chan time.Time {
+	over, _ := llm.Later(d)
+	return over
+}
 
 // Options are what an Engine is built from.
 type Options struct {
