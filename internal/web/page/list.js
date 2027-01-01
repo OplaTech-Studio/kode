@@ -3,6 +3,7 @@ import { $, agree, ago, el, icon, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
+import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
 const parts = [
@@ -88,11 +89,12 @@ export function drawList(rows, open, team) {
 
 // openNew asks what a new session should do and where.
 export async function openNew() {
-  const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: sends(() => start.click()) })
+  const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
   const mode = el('select', { class: 'line' }, modes.map(([value, text]) => el('option', { value, text })))
   const where = el('p', { class: 'foot' }), copies = new Set()
   const say = () => { where.textContent = copies.has(folder.value) ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you take it over on the computer.' : 'kode works in the folder itself.' }
-  const folder = el('select', { class: 'line', onchange: () => say() }), wrong = el('p', { class: 'err', role: 'alert' })
+  const places = {}, commands = () => folder.value && suggest(places[folder.value] ||= { folder: folder.value }, want)
+  const folder = el('select', { class: 'line', onchange: () => { say(); commands() } }), wrong = el('p', { class: 'err', role: 'alert' })
   const start = el('button', { class: 'main', text: 'Start' })
   const key = newKey()
   start.onclick = async () => {
@@ -120,14 +122,15 @@ export async function openNew() {
     start.disabled = false
   }
   want.value = localStorage.getItem('draft:new') || ''
-  want.oninput = () => localStorage.setItem('draft:new', want.value)
-  const d = sheet('New session', el('label', {}, 'What should kode do?', want), el('label', {}, 'Folder', el('span', { class: 'pick' }, folder, icon('down')), where), el('label', {}, 'Mode', el('span', { class: 'pick' }, mode, icon('down'))), wrong, start)
+  want.oninput = () => { localStorage.setItem('draft:new', want.value); commands() }
+  const d = sheet('New session', el('div', {}, el('label', {}, 'What should kode do?', want), ...commandMenu('Start')), el('label', {}, 'Folder', el('span', { class: 'pick' }, folder, icon('down')), where), el('label', {}, 'Mode', el('span', { class: 'pick' }, mode, icon('down'))), wrong, start)
   want.focus()
   try {
     const { folders } = await ask('folders')
     folder.replaceChildren(...folders.map(f => el('option', { value: f.path, text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name })))
     folders.filter(f => f.copy).forEach(f => copies.add(f.path))
     if (folders.length) say()
+    commands()
     if (!folders.length) {
       wrong.textContent = 'Start kode in a folder on the computer first, and say something to it. Then sessions can begin there from here.'
       start.disabled = true

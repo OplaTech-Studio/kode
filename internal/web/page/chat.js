@@ -498,7 +498,7 @@ function dock() {
     text.style.height = 'auto'
     text.style.height = text.scrollHeight + 'px'
   }
-  text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow(); suggest(open) }
+  text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow(); suggest(open, text) }
   const enter = sends(() => submit())
   text.onkeydown = e => { if (!menuKey(e)) enter(e) }
   text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }

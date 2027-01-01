@@ -40,8 +40,9 @@ type Sessions interface {
 	SetMode(ctx context.Context, id, mode string) error
 	// SetModel gives a session another model, for this session only.
 	SetModel(ctx context.Context, id, name string) error
-	// Offers are the models that a session can have and the commands that work on the page.
-	Offers(ctx context.Context, id string) (Offers, error)
+	// Offers are the models that a session can have and the commands that work on the page. Without an
+	// ID they are those for a new session in folder.
+	Offers(ctx context.Context, id, folder string) (Offers, error)
 	// End ends a session for good. Its conversation stays saved.
 	End(ctx context.Context, id string) error
 }
@@ -322,7 +323,8 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, _ Device) {
 }
 
 func (s *Server) offers(w http.ResponseWriter, r *http.Request, _ Device) {
-	offers, err := s.opts.Sessions.Offers(r.Context(), r.URL.Query().Get("session"))
+	about := r.URL.Query()
+	offers, err := s.opts.Sessions.Offers(r.Context(), about.Get("session"), about.Get("folder"))
 	s.done(w, "list the models and commands", err, offers)
 }
 

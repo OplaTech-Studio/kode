@@ -203,17 +203,28 @@ async function backwards() {
 // commands chooses from the list that / opens.
 async function commands() {
   await open('a')
+  const menu = () => $('.dock .commands'), next = () => $('.dock .next')
   for (const [name, rest, says] of [['/weekly', '', 'Send runs it.'], ['/goal', ' ', 'Add <what has to be true>, then tap Send.']]) {
     type(name.slice(0, 3))
-    const one = await wait('the list of commands', () => !$('#menu').hidden && [...$('#menu').children].find(e => e.innerText.startsWith(name)))
+    const one = await wait('the list of commands', () => !menu().hidden && [...menu().children].find(e => e.innerText.startsWith(name)))
     one.click()
     await sleep(300)
-    check(`${name} that was chosen closes the list`, $('#menu').hidden && $('#text').value === name + rest, $('#menu').innerText)
-    check('and it says beside the field what comes next', $('#next').textContent === says && $('#next').getBoundingClientRect().bottom <= $('.field').getBoundingClientRect().top, $('#next').textContent)
+    check(`${name} that was chosen closes the list`, menu().hidden && $('#text').value === name + rest, menu().innerText)
+    check('and it says beside the field what comes next', next().textContent === says && next().getBoundingClientRect().bottom <= $('.field').getBoundingClientRect().top, next().textContent)
   }
   type('something else')
-  check('for as long as it is there', $('#next').textContent === '')
+  check('for as long as it is there', next().textContent === '')
   type('')
+  await click('New session')
+  await wait('the folders', () => $('#sheet select').value)
+  type('/go', $('#want'))
+  const goal = await wait('the same list for a new session', () => $('#sheet .commands [role=option]'))
+  check('only there', menu().hidden, menu().innerText)
+  goal.click()
+  check('a command can be chosen for a new session', $('#want').value === '/goal ' && $('#sheet .commands').hidden && $('#sheet .next').textContent === 'Add <what has to be true>, then tap Start.', $('#sheet').innerText)
+  type('', $('#want'))
+  history.back()
+  await wait('the end of the sheet', () => !$('#sheet').open)
 }
 
 // elsewhere is what another device does with the same session.

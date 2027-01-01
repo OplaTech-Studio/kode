@@ -617,9 +617,14 @@ func wantedModel(text string) string {
 }
 
 // Offers implements web.Sessions: the models and the commands of the session, from the lists that
-// its terminal shows.
-func (w *webSessions) Offers(ctx context.Context, id string) (web.Offers, error) {
-	dir, _, err := w.placeOf(ctx, id)
+// its terminal shows. Without an ID they are for one that begins in folder.
+func (w *webSessions) Offers(ctx context.Context, id, folder string) (web.Offers, error) {
+	dir, err := folder, error(nil)
+	if id == "" {
+		err = w.beginsIn(ctx, folder)
+	} else {
+		dir, _, err = w.placeOf(ctx, id)
+	}
 	if err != nil {
 		return web.Offers{}, err
 	}
@@ -647,7 +652,7 @@ func (w *webSessions) Offers(ctx context.Context, id string) (web.Offers, error)
 	}
 	slices.SortStableFunc(commands, func(a, b slash.CommandSpec) int { return place(a) - place(b) })
 	for _, c := range commands {
-		if closed, _ := slash.OnlyAtTerminal("/" + c.Name); closed == "" || c.Name == "model" {
+		if closed, _ := slash.OnlyAtTerminal("/" + c.Name); closed == "" || c.Name == "model" && id != "" {
 			out.Commands = append(out.Commands, web.Offer{Name: ui.SingleLineTermSafe(c.Name), Takes: ui.SingleLineTermSafe(textutil.TruncateUTF8(c.ArgHint, 80)), Does: ui.SingleLineTermSafe(textutil.TruncateUTF8(c.Description, 300))})
 		}
 	}
@@ -921,14 +926,19 @@ func (w *webSessions) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
+// beginsIn reports why no session of the page may begin in folder.
+func (w *webSessions) beginsIn(ctx context.Context, folder string) error {
+	folders, err := w.Folders(ctx)
+	if err == nil && !slices.ContainsFunc(folders, func(f web.Folder) bool { return f.Path == folder }) {
+		err = web.RefusedError{Why: "A session begins in a folder where kode was before."}
+	}
+	return err
+}
+
 // Start implements web.Sessions.
 func (w *webSessions) Start(ctx context.Context, folder string, m web.Message) (string, error) {
-	folders, err := w.Folders(ctx)
-	if err != nil {
+	if err := w.beginsIn(ctx, folder); err != nil {
 		return "", err
-	}
-	if !slices.ContainsFunc(folders, func(f web.Folder) bool { return f.Path == folder }) {
-		return "", web.RefusedError{Why: "A session begins in a folder where kode was before."}
 	}
 	if err := refuseTerminalCommand(m.Text); err != nil {
 		return "", err

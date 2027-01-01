@@ -117,7 +117,7 @@ func (f *fakeSessions) Changes(_ context.Context, id string) (Changes, error) {
 
 func (f *fakeSessions) Rename(context.Context, string, string) error   { return nil }
 func (f *fakeSessions) SetModel(context.Context, string, string) error { return nil }
-func (f *fakeSessions) Offers(context.Context, string) (Offers, error) {
+func (f *fakeSessions) Offers(context.Context, string, string) (Offers, error) {
 	return Offers{Commands: []Offer{{Name: "weekly", Does: "the report of the week"}, {Name: "goal", Takes: "<what has to be true>"}}}, nil
 }
 func (f *fakeSessions) SetMode(context.Context, string, string) error { return nil }

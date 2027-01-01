@@ -462,6 +462,25 @@ func TestACommandThatSendsAMessageStandsThereOnce(t *testing.T) {
 	}
 }
 
+// What is written for a new session may be a command as well, but for the model it has a field.
+func TestThePageKnowsTheCommandsOfANewSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	r.waitState(r.start("begin"), fleet.Completed)
+	folders, err := w.Folders(t.Context())
+	if err != nil || len(folders) == 0 {
+		t.Fatalf("the folders: %v, %v", folders, err)
+	}
+	fresh, err := w.Offers(t.Context(), "", folders[0].Path)
+	if err != nil || !slices.ContainsFunc(fresh.Commands, func(c web.Offer) bool { return c.Name == "goal" }) || slices.ContainsFunc(fresh.Commands, func(c web.Offer) bool { return c.Name == "model" }) {
+		t.Errorf("a new session offers %+v, %v", fresh.Commands, err)
+	}
+	if _, err := w.Offers(t.Context(), "", t.TempDir()); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("the commands of any folder: %v", err)
+	}
+}
+
 // The page gives a session another model for itself alone, at once or for its next start, and
 // shows what the commands say that it can use.
 func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
@@ -472,7 +491,7 @@ func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
 	id := r.start("begin")
 	s := r.follow(w, id)
 	s.wait("the answer", answered("begin"))
-	offers, err := w.Offers(t.Context(), id)
+	offers, err := w.Offers(t.Context(), id, "")
 	if err != nil || len(offers.Models) != 2 || offers.Models[1].Name != "other-model" {
 		t.Fatalf("it offers %+v, %v", offers.Models, err)
 	}
