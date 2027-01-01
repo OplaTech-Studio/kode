@@ -20,6 +20,8 @@ type savedGoal struct {
 	Args  string  `json:"args"` // what the user typed after /goal
 	Turns int     `json:"turns"`
 	Spent float64 `json:"spent"`
+	// Unseen says that no person has read the check, see goalLoop.
+	Unseen bool `json:"unseen,omitempty"`
 	// How it ended, how long it took and its turns, for /goal. All of it is missing in a
 	// goal whose kode ended before it did.
 	How  string        `json:"how,omitempty"`
@@ -68,7 +70,7 @@ func (g *goalLoop) save(how string) {
 	}
 	raw, err := json.Marshal(savedGoal{
 		Args: g.args, Turns: g.turns, Spent: g.app.LLMRouter.Summary().TotalCostUSD - g.spent,
-		How: how, Took: time.Since(g.began), Past: g.past,
+		Unseen: g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
 	})
 	if err == nil {
 		err = config.AtomicWriteFile(path, raw, 0o600)

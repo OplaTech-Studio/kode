@@ -194,13 +194,13 @@ func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 		return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
 	}
 	g := goal()
-	g.args, g.goal, g.turns, g.spent = "x9 usd=4 all is well", "all is well", 7, -1.5 // the session has cost nothing, 1.5 more than before
+	g.args, g.goal, g.turns, g.spent, g.unseen = "x9 usd=4 all is well", "all is well", 7, -1.5, true // the session has cost nothing, 1.5 more than before
 	g.save("")
 	if said := g.end(goalStopped); !strings.Contains(said, "/goal resume") {
 		t.Errorf("esc ends it with %q", said)
 	}
 	g = goal()
-	if _, err := g.command(t.Context(), goalResume); err != nil || g.goal != "all is well" || g.turns != 7 || g.most != 9 || g.usd != 4 || g.spent != -1.5 {
+	if _, err := g.command(t.Context(), goalResume); err != nil || g.goal != "all is well" || g.turns != 7 || g.most != 9 || g.usd != 4 || g.spent != -1.5 || !g.unseen {
 		t.Errorf("%+v, %v", g, err)
 	}
 	g.turns = 9

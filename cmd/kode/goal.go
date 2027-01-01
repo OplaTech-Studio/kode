@@ -163,7 +163,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
 	g.turns, g.same, g.idle, g.last, g.failure, g.next, g.asked, g.network = before.Turns, 0, 0, "", "", "", false, ""
-	g.unseen = g.app.modeStarted.Load() && g.app.autoMode()
+	g.unseen = before.Unseen || g.app.modeStarted.Load() && g.app.autoMode()
 	g.app.goalDropped.Store(false)
 	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
