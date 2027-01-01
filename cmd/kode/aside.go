@@ -88,8 +88,12 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 	router := r.router.Load()
 	beside := func(do func()) func() {
 		return func() {
+			counts := afar && r.opts.Background.answers(1)
 			go func() {
 				defer crash.Recover()
+				if counts {
+					defer r.opts.Background.answers(-1)
+				}
 				do()
 			}()
 		}

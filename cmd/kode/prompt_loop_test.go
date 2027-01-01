@@ -21,6 +21,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // loopServer is a model that answers "answer N" to what the user says, except
@@ -514,6 +516,36 @@ func restingSession(t *testing.T) *bgSession {
 		t.Fatal(err)
 	}
 	return &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
+}
+
+// A command that is answered beside a turn is out of the inbox before its answer is there. A process
+// that ended in between, as it had nothing to do, took the answer with it.
+func TestASessionDoesNotRestBeforeItHasAnswered(t *testing.T) {
+	t.Parallel()
+	b := restingSession(t)
+	rested := make(chan bool, 1)
+	router := slash.NewRouter(slash.Options{Conversation: slash.ConversationCommands{Recap: func(ctx context.Context, _ string) (slash.Result, error) {
+		rested <- b.hasRested(ctx, 0)
+		return slash.Result{}, nil
+	}}})
+	b.repl.opts.Background = b
+	b.repl.activity = ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
+	b.repl.router.Store(router)
+	if err := b.store.Send(t.Context(), b.id, fleet.Message{Text: "/recap"}); err != nil {
+		t.Fatal(err)
+	}
+	b.answerNow()
+	if <-rested {
+		t.Error("it ends before the answer is there")
+	}
+	for end := time.Now().Add(20 * time.Second); !b.hasRested(t.Context(), 0); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it never rests again")
+		}
+	}
+	if b.answers(1) {
+		t.Error("it takes a command as it ends")
+	}
 }
 
 // A message whose turn could not be saved comes back after a crash, whatever was dealt with after it.

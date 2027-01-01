@@ -91,6 +91,8 @@ type bgSession struct {
 	taking   bool      // a message is out of the inbox, and its turn has not ended
 	rested   bool      // the process has decided to end, and takes nothing any more
 
+	answering int // see answers
+
 	talk      *liveTalk // what others see that watch, nil before the session is open
 	team      teamShown
 	teams     movingTeams // as keepTeams has written them down
@@ -452,6 +454,10 @@ func (b *bgSession) wakePrompt() {
 // Between two turns the prompt takes them.
 func (b *bgSession) answerNow() {
 	defer crash.Recover()
+	if !b.answers(1) {
+		return // the next process does
+	}
+	defer b.answers(-1)
 	b.mu.Lock()
 	r := b.repl
 	b.mu.Unlock()
@@ -469,6 +475,26 @@ func (b *bgSession) answerNow() {
 		}
 		run()
 	}
+}
+
+// answers counts what is being answered beside a turn. The inbox has given a command away before its
+// answer is there, so the process must not end as an idle one in between. As setTaking it waits for
+// hasRested, and is false once that has decided to.
+func (b *bgSession) answers(n int) (may bool) {
+	if b == nil {
+		return false
+	}
+	if n > 0 {
+		b.telling.Lock()
+		defer b.telling.Unlock()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > 0 && b.rested {
+		return false
+	}
+	b.answering += n
+	return true
 }
 
 // unseenPatience is the patience of a list that stands open where no terminal shows the session.
@@ -1269,7 +1295,7 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
-	rests := b.open && !b.remote.on() && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
+	rests := b.open && !b.remote.on() && !b.taking && b.answering == 0 && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
 	if !rests || !b.told() || len(b.repl.app.staysHere(false)) > 0 {
 		return false
