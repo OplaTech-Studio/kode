@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os/exec"
@@ -40,11 +41,23 @@ func (w webWay) name() string {
 		return wayTailscale
 	case w.url != "":
 		return wayAddress
-	case w.listen != "" && w.listen != web.DefaultListen:
+	case w.listen != "" && !web.StaysHere(w.listen):
 		return wayNetwork
 	default:
 		return wayHere
 	}
+}
+
+// check refuses what does not go together, whether it comes from the flags or from the config.
+func (w webWay) check() error {
+	switch {
+	case w.tailscale && w.url != "":
+		return errors.New("the way over Tailscale has an address of its own: leave out --url, or web.url in ~/.kode/config.yaml")
+	case w.tailscale && w.listen != "" && !web.StaysHere(w.listen):
+		return fmt.Errorf("with Tailscale only this computer may reach kode directly, and %s opens it to a whole network without HTTPS: "+
+			"leave out --listen, or web.listen in ~/.kode/config.yaml", w.listen)
+	}
+	return nil
 }
 
 // webWays asks the user where they will open kode from.

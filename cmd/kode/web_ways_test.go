@@ -1,12 +1,15 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -67,5 +70,83 @@ func TestTheWaysToOpenKode(t *testing.T) {
 	}
 	if got := (webWay{url: "https://kode.example.com"}).name(); got != wayAddress {
 		t.Errorf("an address of the user is %q", got)
+	}
+}
+
+// Tailscale is for the devices of the user alone, which an address of a network beside it would
+// undo. It does not matter where the two come from.
+func TestTailscaleGoesWithNoOtherAddress(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		listen, url string
+		tailscale   bool
+		leaveOut    string // "" when it goes together
+	}{
+		{tailscale: true},
+		{tailscale: true, listen: web.DefaultListen},
+		{tailscale: true, listen: "localhost:8000"},
+		{tailscale: true, listen: "[::1]:8000"},
+		{tailscale: true, listen: "10.0.0.7:7717", leaveOut: "web.listen"},
+		{tailscale: true, listen: "100.101.102.103:7717", leaveOut: "web.listen"},
+		{tailscale: true, url: "https://kode.example.com", leaveOut: "web.url"},
+		{tailscale: true, url: "https://kode.example.com", listen: "10.0.0.7:7717", leaveOut: "web.url"},
+		{listen: "10.0.0.7:7717"},
+		{listen: "10.0.0.7:7717", url: "https://kode.example.com"}, // the proxy is another machine
+		{url: "https://kode.example.com"},
+		{},
+	} {
+		args := []string{"web"}
+		if tc.tailscale {
+			args = append(args, "--tailscale")
+		}
+		if tc.listen != "" {
+			args = append(args, "--listen", tc.listen)
+		}
+		if tc.url != "" {
+			args = append(args, "--url", tc.url)
+		}
+		_, _, fromFlags := parseWebCommand(args)
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("web:\n  search: {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.SaveWebWay(path, tc.listen, tc.url, tc.tailscale); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(config.WithGlobalConfigPath(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for from, err := range map[string]error{"the flags": fromFlags, "the config": wayOf(cfg.Web).check()} {
+			if (err != nil) != (tc.leaveOut != "") || err != nil && !strings.Contains(err.Error(), tc.leaveOut) {
+				t.Errorf("%v from %s: %v", args, from, err)
+			}
+		}
+		if tc.leaveOut != "" {
+			w := &webTerminal{ways: &webWays{}}
+			if err := w.open(t.Context(), wayOf(cfg.Web)); err == nil || !strings.Contains(err.Error(), tc.leaveOut) {
+				t.Errorf("%v is opened: %v", args, err)
+			}
+		}
+	}
+}
+
+func TestWhatIsSaidOfAnAddressWithoutHTTPS(t *testing.T) {
+	t.Parallel()
+	w := &webTerminal{out: io.Discard, styles: ui.NewStyles(true)}
+	for way, want := range map[webWay]bool{
+		{listen: "10.0.0.7:7717"}:                               true,
+		{listen: "10.0.0.7:7717", url: "https://127.0.0.1:1"}:   true,
+		{listen: web.DefaultListen, url: "https://127.0.0.1:1"}: false,
+		{listen: "127.0.0.1:8000"}:                              false,
+		{listen: "127.0.0.1:8000", tailscale: true}:             false,
+	} {
+		server, err := web.New(web.Options{Listen: way.listen, Client: httpclient.New(), Sessions: &webSessions{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if said := strings.Join(w.about(t.Context(), way, server, way.listen), "\n"); strings.Contains(said, "read along") != want {
+			t.Errorf("%+v: it says %q", way, said)
+		}
 	}
 }

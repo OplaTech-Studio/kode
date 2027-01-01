@@ -18,6 +18,13 @@ const DefaultListen = "127.0.0.1:7717"
 // internet than those of a home network.
 var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 
+// StaysHere reports whether only this computer reaches listen.
+func StaysHere(listen string) bool {
+	host, _, _ := net.SplitHostPort(listen)
+	ip, _ := netip.ParseAddr(host)
+	return host == "localhost" || ip.Unmap().IsLoopback()
+}
+
 // CheckListen refuses an address that the internet can reach. Whoever signs in there acts as
 // the user on this machine, and without HTTPS anybody on the way can take the sign-in.
 func CheckListen(listen string) error {
@@ -28,11 +35,11 @@ func CheckListen(listen string) error {
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 		return fmt.Errorf("%q has no port that kode could listen on", listen)
 	}
-	if host == "localhost" {
+	if StaysHere(listen) {
 		return nil
 	}
 	ip, err := netip.ParseAddr(host)
-	if err == nil && (ip.IsLoopback() || ip.IsPrivate() || sharedAddresses.Contains(ip.Unmap())) {
+	if err == nil && (ip.IsPrivate() || sharedAddresses.Contains(ip.Unmap())) {
 		return nil
 	}
 	return fmt.Errorf("kode web does not listen on %s, where the internet may reach it: leave it on %s, put HTTPS in front (Caddy, nginx or a Cloudflare Tunnel) "+
@@ -85,7 +92,7 @@ func originsOf(listen string) []origin {
 		return nil
 	}
 	names := []string{host}
-	if ip, err := netip.ParseAddr(host); host == "localhost" || err == nil && ip.IsLoopback() {
+	if StaysHere(listen) {
 		names = []string{"localhost", "127.0.0.1", "::1"}
 	}
 	var out []origin

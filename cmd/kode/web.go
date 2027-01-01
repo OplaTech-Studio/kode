@@ -92,10 +92,8 @@ func parseWebCommand(args []string) (opts cliOptions, ok bool, err error) {
 		return opts, true, flagError(fs, err)
 	case fs.NArg() > 0:
 		return opts, true, errors.New("usage: kode web [--tailscale | --listen <address> | --url <address>]; a prompt that begins with this word needs quotes: kode \"web ...\"")
-	case opts.Web.way.tailscale && opts.Web.way.url != "":
-		return opts, true, errors.New("--tailscale has an address of its own, so it does not go with --url")
 	}
-	return opts, true, nil
+	return opts, true, opts.Web.way.check()
 }
 
 // errAnotherWay ends the page for the user to choose where they open it from.
@@ -172,6 +170,9 @@ func (w *webTerminal) openAnyWay(ctx context.Context, way webWay) error {
 
 // open serves the page for way until the user leaves, or chooses another one.
 func (w *webTerminal) open(ctx context.Context, way webWay) error {
+	if err := way.check(); err != nil {
+		return err
+	}
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	listen := cmp.Or(way.listen, web.DefaultListen)
@@ -229,6 +230,9 @@ func (w *webTerminal) about(ctx context.Context, way webWay, server *web.Server,
 		return []string{w.styles.Dim(noHTTPS)}
 	case wayAddress:
 		lines := []string{w.styles.Dim("Send that address to http://" + listen)}
+		if !web.StaysHere(listen) {
+			lines = append(lines, w.styles.Dim("http://"+listen+" has no HTTPS: others on that network can open it too, and read along."))
+		}
 		secure, err := server.Reach(ctx, way.url)
 		if err == nil {
 			return append(lines, w.reached(secure, err))
