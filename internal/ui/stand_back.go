@@ -18,6 +18,9 @@ var ErrStoodBack = errors.New("closed without a choice, as kode had to go on")
 // has time, and where nobody is the work of a night goes on.
 const ListPatience = 30 * time.Second
 
+// viewPatience is that of a view which is read, such as a plan or a diff.
+const viewPatience = 3 * time.Minute
+
 // outputLock is the lock of what is printed, which an open question or list has too. It knows
 // whether somebody waits for it, as a turn does that has something to show.
 type outputLock struct {
@@ -45,11 +48,12 @@ func (p *Prompter) lockQueue() {
 }
 
 // openList takes the queue for a list, a line or a view that the user has opened. closeList gives it
-// back, and makes ErrStoodBack of the error when it has stood back.
-func (p *Prompter) openList(ctx context.Context) (list context.Context, closeList func(err *error)) {
+// back, and makes ErrStoodBack of the error when it has stood back. reads is for a view that has more
+// to read than to choose.
+func (p *Prompter) openList(ctx context.Context, reads bool) (list context.Context, closeList func(err *error)) {
 	p.lockQueue()
 	hold := p.activity.hold()
-	list, over := p.standsBack(ctx)
+	list, over := p.standsBack(ctx, reads)
 	return list, func(err *error) {
 		over(err)
 		hold()
@@ -59,7 +63,7 @@ func (p *Prompter) openList(ctx context.Context) (list context.Context, closeLis
 
 // standsBack returns a context that ends when something waits for the keyboard and no key has come
 // for a while. over has to run once it is not needed any more.
-func (p *Prompter) standsBack(ctx context.Context) (list context.Context, over func(err *error)) {
+func (p *Prompter) standsBack(ctx context.Context, reads bool) (list context.Context, over func(err *error)) {
 	list, stop := context.WithCancelCause(ctx)
 	opened, watched := time.Now(), make(chan struct{})
 	go func() {
@@ -76,6 +80,9 @@ func (p *Prompter) standsBack(ctx context.Context) (list context.Context, over f
 			patience, waits := ListPatience, false
 			if p.workWaits != nil {
 				patience, waits = p.workWaits()
+			}
+			if reads && patience >= ListPatience { // or nobody can see it
+				patience = viewPatience
 			}
 			if (waits || p.queued.Load() > 0 || p.activity.waits()) && min(time.Since(opened), p.editor.sinceKey()) >= patience {
 				stop(ErrStoodBack)

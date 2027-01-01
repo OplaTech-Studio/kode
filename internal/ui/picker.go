@@ -159,7 +159,7 @@ func (p *Prompter) PickKey(ctx context.Context, title string, items []PickItem) 
 	if len(items) == 0 || !p.CanAnswer() {
 		return 0, 0, false, nil
 	}
-	ctx, closeList := p.openList(ctx)
+	ctx, closeList := p.openList(ctx, false)
 	defer closeList(&err)
 	return p.editor.runPicker(ctx, title, items)
 }

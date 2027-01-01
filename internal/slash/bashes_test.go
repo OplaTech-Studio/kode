@@ -172,6 +172,7 @@ func TestCommandsThatNeedNotWait(t *testing.T) {
 			"/mcp", "/mcp tools x", "/mcp trust x", "/mcp network x", "/mcp login x", "/lsp restart", "/debug stop",
 			"/memory", "/memory facts the key", "/memory SYNC", "/memory graph", "/agents", "/agent", "/agents show x", "/limits",
 			"/swarm", "/swarm status", "/swarm stop ann", "/teamwork", "/teamwork status tw-1", "/teamwork pause", "/teamwork raise usd=3", "/teamwork cancel tw-1",
+			"/diff", "/diff session", "/artifacts", "/artifact plan.md", "/config", "/config ui.bell=off", "/limits steps=3", "/loop", "/loop stop",
 			"/", "/no-such-command", "/modl",
 		}},
 		{false, []string{

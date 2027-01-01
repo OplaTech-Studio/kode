@@ -218,8 +218,8 @@ func (p *Prompter) ChoosePlanMode(ctx context.Context, name string) (mode string
 	if !p.CanAnswer() {
 		return "", false, nil
 	}
-	release := p.begin("")
-	defer release()
+	ctx, closeList := p.openList(ctx, false)
+	defer closeList(&err)
 	modes, first := p.planModes()
 	opts := make([]dialogOption, 0, len(modes)+1)
 	for i, c := range modes {

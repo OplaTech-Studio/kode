@@ -19,6 +19,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -107,10 +108,24 @@ type artifactUI struct {
 	editor []string
 	// next is the message that the REPL sends once the command is over, "" for none.
 	next *string
+	// held keeps a decision until the turn is over, beside which this looks at the artifacts. nil is
+	// for one between two turns.
+	held  func(do func(ctx context.Context) (string, error)) string
+	after *artifactUI // who does it then
+}
+
+// beside is u for a command beside a turn: what the user decides there goes to u once that is over.
+func (u *artifactUI) beside(held func(do func(ctx context.Context) (string, error)) string) *artifactUI {
+	other := *u
+	other.next, other.held, other.after = new(string), held, u
+	return &other
 }
 
 // command is /artifacts [name].
 func (u *artifactUI) command(ctx context.Context, name string) (string, error) {
+	if u.held == nil && slash.IsBeside(ctx) {
+		return u.beside(u.app.held).command(ctx, name)
+	}
 	if name != "" {
 		m, err := u.find(ctx, name)
 		if err != nil {
@@ -325,6 +340,9 @@ func waitingComments(n int) string {
 // next message. Comments that are sent, and changes that are requested, are the
 // next message.
 func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.ArtifactDecision) (string, error) {
+	if u.held != nil && slices.Contains([]ui.ArtifactAction{ui.ArtifactApprove, ui.ArtifactReject, ui.ArtifactRequestChanges, ui.ArtifactSendComments}, dec.Action) {
+		return u.held(func(ctx context.Context) (string, error) { return u.after.apply(ctx, m, dec) }), nil
+	}
 	var status artifact.Status
 	var note, shown string
 	name, before := ui.TermSafe(m.Name), u.app.Authorizer.Mode()
@@ -442,6 +460,9 @@ func (u *artifactUI) edit(ctx context.Context, m artifact.Meta) (string, error) 
 			return "", err
 		}
 		return "opened " + ui.TermSafe(m.Name) + " in the system viewer", u.openFile(ctx, path)
+	}
+	if u.held != nil { // it takes the whole terminal
+		return "", errors.New("your editor opens once this turn is over")
 	}
 	text, err := u.store.Content(m.ID)
 	if err != nil {

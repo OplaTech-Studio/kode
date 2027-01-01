@@ -595,14 +595,19 @@ func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error
 	if w, args := wayOf(line); w.asks == nil || !w.asks(args) {
 		return r.DispatchAfar(ctx, line)
 	}
-	return r.beside(r.opts.Picker).Dispatch(ctx, line)
+	return r.beside(r.opts.Picker).Dispatch(context.WithValue(ctx, besideKey{}, true), line)
 }
 
 // DispatchAfar runs a command for somebody who is not at the terminal: it says as text what it
 // would ask there.
 func (r *Router) DispatchAfar(ctx context.Context, line string) (Result, error) {
-	return r.beside(nil).Dispatch(ctx, line)
+	return r.beside(nil).Dispatch(context.WithValue(ctx, besideKey{}, true), line)
 }
+
+type besideKey struct{}
+
+// IsBeside reports whether a command runs beside a turn, which must not see what it decides.
+func IsBeside(ctx context.Context) bool { return ctx.Value(besideKey{}) != nil }
 
 // beside is r with picker to ask the user.
 func (r *Router) beside(picker SessionPicker) *Router {

@@ -1041,7 +1041,7 @@ func (p *Prompter) pictures() *linker {
 // reports false. A focus naming no entity returns ErrGraphFocus.
 func (p *Prompter) ShowMemoryGraph(ctx context.Context, src MemoryGraphSource, q MemoryGraphQuery) (shown bool, err error) {
 	if p.CanAnswer() && p.editor.screen.Active() {
-		ctx, closeList := p.openList(ctx)
+		ctx, closeList := p.openList(ctx, true)
 		defer closeList(&err)
 		v := newMemoryGraphView(p.styles, q)
 		lk := p.pictures()

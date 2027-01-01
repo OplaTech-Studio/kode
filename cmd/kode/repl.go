@@ -86,6 +86,7 @@ func (r *repl) betweenLines(ctx context.Context) {
 	if r.goal.goal != "" {
 		r.goal.movedOn() // the line may have been /clear or /resume
 	}
+	r.held.run(ctx)
 	r.opts.Background.atPrompt(ctx)
 	if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
 		if r.app.markOpen(id) {

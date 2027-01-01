@@ -289,8 +289,8 @@ func (p *Prompter) ArtifactList(ctx context.Context, opts ArtifactListOptions) (
 	if !p.CanAnswer() {
 		return 0, 0, false, nil
 	}
-	release := p.begin("")
-	defer release()
+	ctx, closeList := p.openList(ctx, true)
+	defer closeList(&err)
 	return p.editor.runArtifactList(ctx, &artifactList{st: p.styles, opts: opts, cursor: max(0, opts.Cursor)})
 }
 

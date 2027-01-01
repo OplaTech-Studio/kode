@@ -33,6 +33,7 @@ type repl struct {
 	screen   *ui.Screen  // nil when stdin or stdout is no terminal
 	reading  atomic.Bool // it waits for a line, and nothing else runs
 	turning  atomic.Bool // a turn runs
+	held     *heldBack
 	styles   ui.Styles
 	renderer *ui.Renderer
 	editor   *ui.Editor
@@ -430,6 +431,8 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
 	r.changes = newChangesUI(r.artifacts)
+	r.held = &heldBack{ctx: ctx, repl: r, ready: make(chan struct{}, 1)}
+	instance.held = r.held.keep
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
 	r.goal = newGoalLoop(r)
 	r.goOn = &goOn{app: instance, session: r.active.currentID, ready: make(chan struct{}, 1), retries: goalRetries, say: r.goal.say}
@@ -439,7 +442,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
 		// What the user has sent from elsewhere goes before what kode does by itself, as what they type does.
-		sources: append(slices.Clone(r.opts.WakeSources), instance.swarm(), instance.wake, instance.later, r.goal, r.goOn, r.mover),
+		sources: append(slices.Clone(r.opts.WakeSources), instance.swarm(), instance.wake, instance.later, r.held, r.goal, r.goOn, r.mover),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver

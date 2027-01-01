@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -360,12 +361,18 @@ func (u *changesUI) show(ctx context.Context, name string, changes gitChanges) (
 	if n == 0 {
 		return "", nil
 	}
-	u.tell(ctx, "diff_comments", fmt.Sprintf("The user commented on the diff of %s:%s", name, b.String()))
-	if dec.Action == ui.ArtifactSendComments {
-		*u.next = "Address my comments on the diff of " + name + "."
-		return "", nil
+	give := func(ctx context.Context) (string, error) {
+		u.tell(ctx, "diff_comments", fmt.Sprintf("The user commented on the diff of %s:%s", name, b.String()))
+		if dec.Action == ui.ArtifactSendComments {
+			*u.next = "Address my comments on the diff of " + name + "."
+			return "", nil
+		}
+		return waitingComments(n), nil
 	}
-	return waitingComments(n), nil
+	if slash.IsBeside(ctx) {
+		return u.app.held(give), nil
+	}
+	return give(ctx)
 }
 
 func indentLines(s, indent string) string {

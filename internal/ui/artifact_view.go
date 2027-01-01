@@ -1206,7 +1206,7 @@ func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review 
 		return ArtifactDecision{}, errors.New("no terminal to show the artifact on")
 	}
 	if !review {
-		ctx, closeList := p.openList(ctx)
+		ctx, closeList := p.openList(ctx, true)
 		defer closeList(&err)
 		return p.showArtifact(ctx, src, false)
 	}

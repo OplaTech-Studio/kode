@@ -227,7 +227,9 @@ type app struct {
 	unmark         func()
 	agentsWaiting  atomic.Int32
 	// handOver ends a turn of a session on a terminal between two steps.
-	handOver  func() bool
+	handOver func() bool
+	// held keeps what the user decided beside a turn until that is over, see heldBack.
+	held      func(do func(ctx context.Context) (string, error)) string
 	saveEvery time.Duration // see sessionSaves
 }
 
