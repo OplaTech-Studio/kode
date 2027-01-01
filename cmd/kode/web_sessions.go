@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
@@ -115,7 +116,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	if strings.HasPrefix(oneLine(row.Prompt), title) { // the name is its beginning, and there is room for more
 		title = oneLine(row.Prompt)
 	}
-	out := web.Row{ID: row.ID, Name: cmp.Or(row.Name, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode}
+	out := web.Row{ID: row.ID, Name: cmp.Or(row.Name, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode, Model: row.Model}
 	if row.Branch != "" && !strings.HasPrefix(row.Branch, "worktree-") { // that is kode's own name for it
 		out.Place += " · " + row.Branch
 	}
@@ -438,11 +439,15 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	if openElsewhere(row) {
 		return "", web.RefusedError{Why: openInTerminal}
 	}
-	if err := refuseTerminalCommand(m.Text); err != nil {
+	model := wantedModel(m.Text)
+	if err := refuseTerminalCommand(m.Text); err != nil && model == "" {
 		return "", err
 	}
-	if err := w.setMode(ctx, &row, m.Mode); err != nil {
+	if err := errors.Join(w.setMode(ctx, &row, m.Mode), w.setModel(ctx, &row, cmp.Or(model, m.Model))); err != nil {
 		return "", err
+	}
+	if model != "" {
+		return row.ID, nil // that was all of it
 	}
 	images, err := webImages(m.Images)
 	if err != nil {
@@ -456,6 +461,116 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 		w.log(fmt.Sprintf("start %s: %v", row.Name, err))
 	}
 	return row.ID, nil
+}
+
+// pageColumns is how wide the page of a command is for another screen.
+const pageColumns = 72
+
+// commandSaid shows what a command has answered on the page, too.
+func (b *bgSession) commandSaid(line, text string) {
+	name, _, ok := slash.ParseSlash(line)
+	if closed, _ := slash.OnlyAtTerminal(line); b != nil && ok && closed == "" {
+		b.talk.shows("/"+name, text)
+	}
+}
+
+// wantedModel is the name in "/model <name>", "" for any other text.
+func wantedModel(text string) string {
+	if name, args, _ := slash.ParseSlash(text); name == "model" {
+		return args
+	}
+	return ""
+}
+
+// Offers implements web.Sessions: the models and the commands of the session, from the lists that
+// its terminal shows.
+func (w *webSessions) Offers(ctx context.Context, id string) (web.Offers, error) {
+	dir, _, err := w.placeOf(ctx, id)
+	if err != nil {
+		return web.Offers{}, err
+	}
+	a, err := newApp(cliOptions{HomeDir: w.home, CWD: dir, PermissionMode: string(agent.ModeDefault)})
+	if err != nil {
+		return web.Offers{}, err
+	}
+	defer func() { _ = a.Close() }()
+	if w.trust(ctx, a) == nil { // the skills of a folder are for who trusts it
+		if err := a.attachTools(ctx, nil, nil); err != nil {
+			return web.Offers{}, err
+		}
+	}
+	router := slash.NewRouter(slash.Options{Models: a.LLMRouter, Config: a.Config, Skills: a.Skills})
+	var out web.Offers
+	for _, m := range router.ModelItems() {
+		out.Models = append(out.Models, web.Offer{Name: ui.SingleLineTermSafe(m.Name), Does: m.Note})
+	}
+	commands := router.Commands()
+	place := func(c slash.CommandSpec) int { // those of kode, then the skills
+		if slash.IsBuiltin(c.Name) {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(commands, func(a, b slash.CommandSpec) int { return place(a) - place(b) })
+	for _, c := range commands {
+		if closed, _ := slash.OnlyAtTerminal("/" + c.Name); closed == "" || c.Name == "model" {
+			out.Commands = append(out.Commands, web.Offer{Name: ui.SingleLineTermSafe(c.Name), Takes: ui.SingleLineTermSafe(textutil.TruncateUTF8(c.ArgHint, 80)), Does: ui.SingleLineTermSafe(textutil.TruncateUTF8(c.Description, 300))})
+		}
+	}
+	return out, nil
+}
+
+// SetModel implements web.Sessions.
+func (w *webSessions) SetModel(ctx context.Context, id, name string) error {
+	return w.change(ctx, id, name, w.setModel)
+}
+
+// change does what the user has chosen on the page with a session that the page can change.
+func (w *webSessions) change(ctx context.Context, id, to string, do func(context.Context, *fleet.Session, string) error) error {
+	row, err := w.store.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if openElsewhere(row) {
+		return web.RefusedError{Why: openInTerminal}
+	}
+	return do(ctx, &row, to)
+}
+
+// setModel gives a session the model that the user has chosen on the page, "" for the one it has.
+// It is for this session alone, as from the terminal, and holds when it starts again.
+func (w *webSessions) setModel(ctx context.Context, row *fleet.Session, name string) error {
+	if name == "" || name == row.Model {
+		return nil
+	}
+	a, err := newApp(cliOptions{HomeDir: w.home, CWD: cmp.Or(row.CWD, row.Origin), ModelOverride: row.Model, PermissionMode: string(agent.ModeDefault)})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = a.Close() }()
+	m, err := slash.NewRouter(slash.Options{Models: a.LLMRouter, Config: a.Config}).UseModel(name)
+	if err != nil {
+		return web.RefusedError{Why: sentenceOf(err)}
+	}
+	if row.Alive {
+		err := fleet.AskToSetModel(ctx, *row, name)
+		if refused, ok := errors.AsType[*fleet.RefusedError](err); ok {
+			return web.RefusedError{Why: sentenceOf(refused)}
+		}
+		if errors.Is(err, fleet.ErrUnknownAsk) {
+			return web.RefusedError{Why: "This session runs in an older kode, which cannot be asked for that. End it and write to it again."}
+		}
+		if err != nil && !errors.Is(err, fleet.ErrNotRunning) {
+			return err
+		}
+	}
+	row.Provider, row.Model, row.Effort = m.Provider, m.Model, m.ReasoningEffort
+	return w.store.SetSettings(ctx, row.ID, row.Provider, row.Model, row.Effort, row.Mode)
+}
+
+func sentenceOf(err error) string {
+	text := ui.SingleLineTermSafe(err.Error())
+	return strings.ToUpper(text[:min(1, len(text))]) + text[min(1, len(text)):] + "."
 }
 
 // refuseTerminalCommand refuses a command whose answer or menu shows only in a terminal: nobody
@@ -610,14 +725,7 @@ var webModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.Mode
 
 // SetMode implements web.Sessions.
 func (w *webSessions) SetMode(ctx context.Context, id, mode string) error {
-	row, err := w.store.Find(ctx, id)
-	if err != nil {
-		return err
-	}
-	if openElsewhere(row) {
-		return web.RefusedError{Why: openInTerminal}
-	}
-	return w.setMode(ctx, &row, mode)
+	return w.change(ctx, id, mode, w.setMode)
 }
 
 // setMode gives a session the mode that the user has chosen on the page, "" for the one it has.

@@ -38,6 +38,9 @@ const (
 	askWatch     = "watch"     // send the conversation, and what changes in it
 	askInterrupt = "interrupt" // end the turn, not the session
 	askMode      = "mode"      // work in the permission mode that Name says
+	askModel     = "model"     // ask the model that Name says from now on
+
+	unknownAsk = "unknown request " // begins what it says then
 )
 
 type hello struct {

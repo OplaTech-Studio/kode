@@ -5,6 +5,7 @@ import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 import { beside } from './team.js'
+import { commandMenu, menuKey, offersOf, suggest } from './commands.js'
 
 const shownAtOnce = 40 // groups; what is older comes when the user scrolls up to it
 export const modes = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]
@@ -150,6 +151,7 @@ function make(kind, entries) {
   if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, 'Not allowed: ', el('code', { text: e.how || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
+  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   return el('p', { class: 'said' }, e.state === 'yes' && icon('yes'), el('span', { text: e.text }))
 }
@@ -236,7 +238,7 @@ function tail(t) {
   const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : t.status.inTurn ? 'Read after this step' : 'Sent' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...t.status.waiting === 'limit' ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works ? [el('p', { class: 'busy' }, axolotl(), el('span', {}, t.status.state === 'queued' ? 'Waits for its turn' : 'Working', el('span', { class: 'num', id: 'clock' })))] : [])
   tick()
 }
@@ -365,6 +367,7 @@ function dock() {
   const mode = open.mode || row?.mode || open.status.mode || 'default'
   if (field) {
     if (document.activeElement !== $('#mode') && modes.some(([m]) => m === mode)) $('#mode').value = mode
+    drawModels()
     return face()
   }
   // What was typed for a question that somebody else has answered is not lost.
@@ -373,10 +376,12 @@ function dock() {
   const pick = el('input', { type: 'file', id: 'file', multiple: true, hidden: true })
   const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name })),
     !modes.some(([m]) => m === mode) && el('option', { value: mode, text: 'Bypass', disabled: true }))
-  $('#dock').replaceChildren(jump(), el('p', { class: 'err', role: 'alert', id: 'wrong' }), el('form', { class: 'field', onsubmit: submit }, el('div', { id: 'files' }), text,
+  const model = el('select', { id: 'model', 'aria-label': 'Model', onchange: () => setModel(open, model.value) })
+  $('#dock').replaceChildren(jump(), el('p', { class: 'err', role: 'alert', id: 'wrong' }), commandMenu(), el('form', { class: 'field', onsubmit: submit }, el('div', { id: 'files' }), text,
     el('div', {}, el('button', { type: 'button', class: 'icon', id: 'attach', 'aria-label': 'Add a photo or a file', onclick: () => pick.click() }, icon('plus')), pick,
-      el('label', { class: 'chip' }, choose, icon('down')), el('button', { class: 'icon go', id: 'go' }))))
+      el('label', { class: 'chip' }, choose, icon('down')), el('label', { class: 'chip', id: 'models' }, model, icon('down')), el('button', { class: 'icon go', id: 'go' }))))
   choose.value = mode
+  drawModels()
   choose.onchange = () => setMode(open, choose.value)
   const draft = localStorage.getItem('draft:' + open.id) || '', sending = localStorage.getItem('sending:' + open.id)
   if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
@@ -388,8 +393,9 @@ function dock() {
     text.style.height = 'auto'
     text.style.height = text.scrollHeight + 'px'
   }
-  text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow() }
-  text.onkeydown = sends(() => submit())
+  text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow(); suggest(open) }
+  const enter = sends(() => submit())
+  text.onkeydown = e => { if (!menuKey(e)) enter(e) }
   text.onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }
   pick.onchange = () => { add(pick.files); pick.value = '' }
   files()
@@ -413,6 +419,36 @@ async function setMode(t, mode) {
     t.mode = null
     if (t === open) { wrong(problem.message); dock() }
   }
+}
+
+// drawModels shows the model that the session asks now, and the others that it can have.
+function drawModels() {
+  const t = open, now = t.model || t.status.model || row?.model || ''
+  const fill = names => {
+    const e = $('#model')
+    if (t !== open || !e || document.activeElement === e) return
+    $('#models').hidden = !now
+    const all = names.some(n => n.name === now) ? names : [{ name: now }, ...names], key = JSON.stringify(all)
+    if (e.key !== key) e.replaceChildren(...all.map(n => el('option', { value: n.name, text: n.name, title: n.does })))
+    e.key = key
+    e.value = now
+  }
+  fill([])
+  offersOf(t, ({ models }) => fill(models || []))
+}
+
+// setModel has another model answer from the next request on, for this session alone.
+async function setModel(t, model) {
+  t.model = model
+  if (t.id.startsWith('saved-')) return // it goes with the next message
+  try {
+    await ask('model', { session: t.id, text: model })
+    if (t === open && t.entries.length > 20) briefly(works() ? 'It answers from the next step, and reads all of this anew.' : 'It reads all of this anew with your next message.')
+  } catch (problem) {
+    if (t === open) wrong(problem.message)
+  }
+  t.model = null
+  if (t === open) { $('#model')?.blur(); drawModels() }
 }
 
 // The view stays at the end when what is below it gets larger.
@@ -461,6 +497,11 @@ function submit(e) {
     return
   }
   const say = $('#text').value.trim(), all = open.files
+  if (say === '/model') { // the choice is beside the field
+    write('')
+    try { $('#model').showPicker() } catch { $('#model').focus() }
+    return
+  }
   open.files = []
   sentAt = Date.now()
   wrong('')
@@ -494,7 +535,7 @@ function send(say, all = []) {
 async function post(t, m) {
   const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
   try {
-    const go = agreed => ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', images, agreed }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
+    const go = agreed => ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', model: t.model || '', images, agreed }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
     const { session } = await go('').catch(async problem => {
       if (problem.code === 'confirm' && await agree(problem.more)) return go(problem.more.title)
       throw problem

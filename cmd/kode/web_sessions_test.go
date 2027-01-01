@@ -336,3 +336,81 @@ func TestThePageShowsWhatATerminalAsks(t *testing.T) {
 	term.send("\x04")
 	term.ends()
 }
+
+// addModel adds a model to those of the user, and returns the config and what it says now.
+func (r *fleetRig) addModel(name string) (path, now string) {
+	r.t.Helper()
+	path = filepath.Join(r.home, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	now = strings.Replace(string(raw), "models:\n", "models:\n  choices:\n    - {provider: default, model: "+name+", context_window: 64000}\n", 1)
+	if err := os.WriteFile(path, []byte(now), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return path, now
+}
+
+// The page gives a session another model for itself alone, at once or for its next start, and
+// shows what the commands say that it can use.
+func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	path, before := r.addModel("other-model")
+	w := r.webOf()
+	id := r.start("begin")
+	s := r.follow(w, id)
+	s.wait("the answer", answered("begin"))
+	offers, err := w.Offers(t.Context(), id)
+	if err != nil || len(offers.Models) != 2 || offers.Models[1].Name != "other-model" {
+		t.Fatalf("it offers %+v, %v", offers.Models, err)
+	}
+	names := map[string]bool{}
+	for _, c := range offers.Commands {
+		names[c.Name] = true
+	}
+	if !names["compact"] || !names["cost"] || !names["clear"] || !names["model"] || names["config"] || names["mcp"] || names["remote-control"] {
+		t.Errorf("the commands: %v", names)
+	}
+	if err := w.SetModel(t.Context(), id, "nobody-knows"); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("a model that is none of the user's: %v", err)
+	}
+	if err := w.SetModel(t.Context(), id, "other-model"); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the model in the status", func(_ []fleet.Entry, now sessionStatus) bool { return now.Model == "other-model" })
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/cost"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("what /cost says", func(all []fleet.Entry, _ sessionStatus) bool {
+		last := all[len(all)-1]
+		return last.Kind == fleet.EntryShown && last.What == "/cost" && strings.Contains(last.Text, "token") && !strings.Contains(last.Text, "\x1b")
+	})
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "and then"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the next answer, below it", func(all []fleet.Entry, now sessionStatus) bool {
+		return answered("and then")(all, now) && len(all) == 5 && all[2].Kind == fleet.EntryShown
+	})
+	if last := r.model.requests("and then"); len(last) != 1 || last[0].model != "other-model" {
+		t.Errorf("the model was asked %+v", last)
+	}
+	if err := w.End(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/clear"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("an empty conversation with the same model", func(all []fleet.Entry, now sessionStatus) bool { return len(all) == 0 && now.Model == "other-model" })
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/model " + offers.Models[0].Name}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the model that was typed", func(_ []fleet.Entry, now sessionStatus) bool { return now.Model == offers.Models[0].Name })
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/model"}); !errors.As(err, new(web.RefusedError)) {
+		t.Errorf("/model alone opens a list that only a terminal shows: %v", err)
+	}
+	if now, err := os.ReadFile(path); err != nil || string(now) != before {
+		t.Errorf("the config has changed: %v", err)
+	}
+}

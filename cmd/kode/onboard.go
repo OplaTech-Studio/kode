@@ -32,7 +32,11 @@ func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
 		cfg.Tools.Deferred = slices.DeleteFunc(cfg.Tools.Deferred, func(p string) bool { return p == config.PackDesktop })
 	}
 	if strings.TrimSpace(opts.ModelOverride) != "" {
+		was := cfg.Models.Main
 		cfg.Models.Override("main", &cfg.Models.Main, opts.ModelOverride)
+		if !was.Same(cfg.Models.Main) && !cfg.Models.Offers(was) { // so that /model has a way back
+			cfg.Models.Choices = append(slices.Clone(cfg.Models.Choices), was)
+		}
 		if err := cfg.Validate(); err != nil {
 			return fmt.Errorf("validate model override: %w", err)
 		}

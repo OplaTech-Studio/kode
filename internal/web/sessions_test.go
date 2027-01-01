@@ -114,9 +114,11 @@ func (f *fakeSessions) Changes(_ context.Context, id string) (Changes, error) {
 	return Changes{Summary: "1 file in " + id, Files: []ui.PageBlock{}}, nil
 }
 
-func (f *fakeSessions) Rename(context.Context, string, string) error  { return nil }
-func (f *fakeSessions) SetMode(context.Context, string, string) error { return nil }
-func (f *fakeSessions) End(context.Context, string) error             { return nil }
+func (f *fakeSessions) Rename(context.Context, string, string) error   { return nil }
+func (f *fakeSessions) SetModel(context.Context, string, string) error { return nil }
+func (f *fakeSessions) Offers(context.Context, string) (Offers, error) { return Offers{}, nil }
+func (f *fakeSessions) SetMode(context.Context, string, string) error  { return nil }
+func (f *fakeSessions) End(context.Context, string) error              { return nil }
 
 // pageCopy is what a page has made of the events that it heard.
 type pageCopy struct {

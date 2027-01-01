@@ -124,6 +124,8 @@ func New(opts Options) (*Server, error) {
 	s.mux.HandleFunc("POST /api/stop", s.known(s.about("stop the session", func(ctx context.Context, id, _ string) error { return opts.Sessions.Stop(ctx, id) })))
 	s.mux.HandleFunc("POST /api/rename", s.known(s.about("rename the session", opts.Sessions.Rename)))
 	s.mux.HandleFunc("POST /api/mode", s.known(s.about("change the mode", opts.Sessions.SetMode)))
+	s.mux.HandleFunc("POST /api/model", s.known(s.about("change the model", opts.Sessions.SetModel)))
+	s.mux.HandleFunc("GET /api/offers", s.known(s.offers))
 	s.mux.HandleFunc("POST /api/end", s.known(s.about("end the session", func(ctx context.Context, id, _ string) error { return opts.Sessions.End(ctx, id) })))
 	return s, nil
 }

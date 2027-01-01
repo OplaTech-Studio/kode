@@ -142,7 +142,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer b.term.Close()
 	b.host, err = fleet.Listen(ctx, store.Dir(row.ID), b.term, fleet.HostEvents{
 		Attached: b.onAttached, Resized: b.onResized, Detached: b.onDetached,
-		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield, Interrupt: b.term.Interrupt, SetMode: b.setMode,
+		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield, Interrupt: b.term.Interrupt, SetMode: b.setMode, SetModel: b.setModel,
 	})
 	if err != nil {
 		return err
@@ -523,6 +523,24 @@ func (b *bgSession) setMode(mode string) {
 	}
 	r.editor.Redraw()
 	b.showStatus(now)
+}
+
+// setModel is /model with a name from another place. The next request goes to it, also in the
+// middle of a turn.
+func (b *bgSession) setModel(name string) error {
+	b.mu.Lock()
+	r, now, open := b.repl, b.now, b.open
+	b.mu.Unlock()
+	if !open {
+		return errors.New("the session is only starting: try again in a moment")
+	}
+	if _, err := r.router.Load().UseModel(name); err != nil {
+		return err
+	}
+	b.noteChanges()
+	r.editor.Redraw()
+	b.showStatus(now)
+	return nil
 }
 
 func (b *bgSession) settle() { b.write("settle messages", b.store.Settle) }

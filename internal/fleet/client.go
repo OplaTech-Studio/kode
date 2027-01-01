@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,6 +82,19 @@ func AskToInterrupt(ctx context.Context, s Session) error { return askOnce(ctx, 
 func AskToSetMode(ctx context.Context, s Session, mode string) error {
 	return askFor(ctx, s, hello{Ask: askMode, Name: mode})
 }
+
+// AskToSetModel gives s the model that the user has chosen for it elsewhere. A RefusedError says
+// why it does not take it, and ErrUnknownAsk that it runs in a kode that cannot be asked.
+func AskToSetModel(ctx context.Context, s Session, name string) error {
+	err := askFor(ctx, s, hello{Ask: askModel, Name: name})
+	if refused, ok := errors.AsType[*RefusedError](err); ok && strings.HasPrefix(refused.Why, unknownAsk) {
+		return ErrUnknownAsk
+	}
+	return err
+}
+
+// ErrUnknownAsk is returned for a session in an older kode that does not know what it is asked.
+var ErrUnknownAsk = errors.New("the session runs in an older kode")
 
 func askOnce(ctx context.Context, s Session, what string) error {
 	return askFor(ctx, s, hello{Ask: what})

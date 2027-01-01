@@ -40,6 +40,8 @@ type HostEvents struct {
 	Stop, Look, Yield, Interrupt func()
 	// SetMode is the permission mode that the user has chosen in another place.
 	SetMode func(mode string)
+	// SetModel is the model that they have chosen there. The error is for them.
+	SetModel func(name string) error
 }
 
 // Host is the socket of a running session.
@@ -175,7 +177,7 @@ func (h *Host) answer(conn net.Conn) {
 		refuse("it runs in another version of kode; kode respawn restarts it in this one")
 		return
 	}
-	event := h.events.Look
+	event, err := h.events.Look, error(nil)
 	switch hi.Ask {
 	case askAttach:
 		h.attach(conn, hi, refuse)
@@ -189,14 +191,19 @@ func (h *Host) answer(conn net.Conn) {
 		event = h.events.Interrupt
 	case askMode:
 		event = func() { h.events.SetMode(hi.Name) }
+	case askModel:
+		event = func() { err = h.events.SetModel(hi.Name) }
 	case askYield:
 		event = h.events.Yield
 	case askLook:
 	default:
-		refuse("unknown request " + strings.ToValidUTF8(hi.Ask, "?"))
+		refuse(unknownAsk + strings.ToValidUTF8(hi.Ask, "?"))
 		return
 	}
-	h.run(event)
+	if h.run(event); err != nil {
+		refuse(err.Error())
+		return
+	}
 	_ = writeJSONFrame(conn, frameReply, reply{Version: protocolVersion})
 }
 

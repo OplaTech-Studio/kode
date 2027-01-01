@@ -122,6 +122,7 @@ type sessionStatus struct {
 	Waiting string      `json:"waiting,omitempty"`
 	Summary string      `json:"summary"`
 	Mode    string      `json:"mode"`
+	Model   string      `json:"model,omitempty"`
 	InTurn  bool        `json:"inTurn"`
 	Since   int64       `json:"since,omitempty"` // when the turn began, in milliseconds
 	Team    string      `json:"team,omitempty"`  // how its team stands, in a line
@@ -181,8 +182,10 @@ func (l *liveTalk) saved(history []llm.Message) {
 		}
 		l.summary = summary
 	}
+	if before := len(l.base); len(l.kept)+len(base) < before { // a part was taken back
+		l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.at > len(l.kept)+len(base) || len(base) == 0 })
+	}
 	l.base = slices.Concat(l.kept, base)
-	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.at > len(l.base) }) // of a part that was taken back
 	l.text.Reset()
 	l.calls = nil
 	l.tell()
@@ -203,6 +206,18 @@ func (l *liveTalk) answered(text string) {
 		at--
 	}
 	l.notes = append(l.notes, talkNote{at: at, entry: fleet.Entry{Kind: fleet.EntryNote, Text: text, State: fleet.NoteYes}})
+	l.tell()
+}
+
+// shows puts what a command says into the conversation of the other screens. It is no part of
+// what the model gets.
+func (l *liveTalk) shows(command, text string) {
+	if l == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notes = append(l.notes, talkNote{at: len(l.base), entry: fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))}})
 	l.tell()
 }
 
@@ -326,7 +341,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	case b.turnBegan.IsZero():
 		b.turnBegan = time.Now()
 	}
-	st := sessionStatus{State: r.State, Waiting: r.Waiting, Summary: r.Summary, InTurn: r.InTurn, Mode: string(b.repl.app.Authorizer.Mode())}
+	st := sessionStatus{State: r.State, Waiting: r.Waiting, Summary: r.Summary, InTurn: r.InTurn, Mode: string(b.repl.app.Authorizer.Mode()), Model: b.repl.app.LLMRouter.ModelsSnapshot().Main.Model}
 	if !b.turnBegan.IsZero() {
 		st.Since = b.turnBegan.UnixMilli()
 	}

@@ -44,6 +44,7 @@ type modelAsk struct {
 	task    string // the message that began the turn
 	results int    // of tools in the turn
 	users   []string
+	model   string
 }
 
 var stepsWord = regexp.MustCompile(`steps=(\d+)`)
@@ -54,10 +55,15 @@ func newTaskModel(t *testing.T) *taskModel {
 	close(m.hold)
 	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
+			Model    string        `json:"model"`
 			Messages []llm.Message `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		ask, last := modelAsk{}, body.Messages[len(body.Messages)-1]
+		if len(body.Messages) == 0 { // /cost asks for the balance
+			http.NotFound(w, r)
+			return
+		}
+		ask, last := modelAsk{model: body.Model}, body.Messages[len(body.Messages)-1]
 		for _, msg := range body.Messages {
 			switch msg.Role {
 			case llm.RoleTool:

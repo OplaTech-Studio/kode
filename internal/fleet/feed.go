@@ -26,11 +26,12 @@ type Entry struct {
 }
 
 const (
-	EntryMe   = "me"   // the user wrote it
-	EntryText = "text" // the model did, in Markdown
-	EntryStep = "step"
-	EntryNote = "note" // kode says it
-	EntryFail = "fail" // why a turn broke off
+	EntryMe    = "me"   // the user wrote it
+	EntryText  = "text" // the model did, in Markdown
+	EntryStep  = "step"
+	EntryNote  = "note"  // kode says it
+	EntryFail  = "fail"  // why a turn broke off
+	EntryShown = "shown" // what the command What has said, which the model does not get
 
 	StepRuns    = "runs"
 	StepFailed  = "failed"

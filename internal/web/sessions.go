@@ -38,6 +38,10 @@ type Sessions interface {
 	Rename(ctx context.Context, id, name string) error
 	// SetMode gives a session another mode at once, also while it works.
 	SetMode(ctx context.Context, id, mode string) error
+	// SetModel gives a session another model, for this session only.
+	SetModel(ctx context.Context, id, name string) error
+	// Offers are the models that a session can have and the commands that work on the page.
+	Offers(ctx context.Context, id string) (Offers, error)
 	// End ends a session for good. Its conversation stays saved.
 	End(ctx context.Context, id string) error
 }
@@ -51,6 +55,7 @@ type Row struct {
 	Now   string `json:"now"`   // what it wants, does or has found
 	When  int64  `json:"when"`  // of its last change, in milliseconds
 	Mode  string `json:"mode"`
+	Model string `json:"model,omitempty"`
 	// Waiting are the messages that it has not read yet.
 	Waiting []string `json:"waiting,omitempty"`
 	// Asked is the question that is open.
@@ -79,11 +84,26 @@ type Folder struct {
 	Name string `json:"name"`
 }
 
+// Offers is what the page lists for a session to choose from.
+type Offers struct {
+	Models   []Offer `json:"models"`
+	Commands []Offer `json:"commands"` // those of kode and the skills of the user
+}
+
+// Offer is one of them, by its name and with what it says of itself. Takes is what a command has
+// behind its name.
+type Offer struct {
+	Name  string `json:"name"`
+	Takes string `json:"takes,omitempty"`
+	Does  string `json:"does,omitempty"`
+}
+
 // Message is what the user sends from the page.
 type Message struct {
 	Text   string
 	Mode   string // that the session is to have from then on, "" for the one it has
 	Images [][]byte
+	Model  string // that it is to have, "" for the one it has
 	Agreed string // the title of a ConfirmError to which the user has said yes
 }
 
@@ -218,6 +238,7 @@ type messageBody struct {
 	Mode    string   `json:"mode"`
 	Images  [][]byte `json:"images"`
 	Agreed  string   `json:"agreed"`
+	Model   string   `json:"model"`
 }
 
 // message reads one, for a session that is there or for a new one.
@@ -238,7 +259,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, _ Device) {
 		return
 	}
 	id, err := s.sent.once(r.Context(), in.Session+" "+in.Key, func() (string, error) {
-		return s.opts.Sessions.Send(context.WithoutCancel(r.Context()), in.Session, Message{Text: in.Text, Mode: in.Mode, Images: in.Images, Agreed: in.Agreed})
+		return s.opts.Sessions.Send(context.WithoutCancel(r.Context()), in.Session, Message{Text: in.Text, Mode: in.Mode, Images: in.Images, Agreed: in.Agreed, Model: in.Model})
 	})
 	s.done(w, "send the message", err, map[string]string{"session": id})
 }
@@ -294,6 +315,11 @@ func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request, dev Devi
 func (s *Server) changes(w http.ResponseWriter, r *http.Request, _ Device) {
 	changes, err := s.opts.Sessions.Changes(r.Context(), r.URL.Query().Get("session"))
 	s.done(w, "list the changes", err, changes)
+}
+
+func (s *Server) offers(w http.ResponseWriter, r *http.Request, _ Device) {
+	offers, err := s.opts.Sessions.Offers(r.Context(), r.URL.Query().Get("session"))
+	s.done(w, "list the models and commands", err, offers)
 }
 
 // about reads a request that names a session and does something with it.

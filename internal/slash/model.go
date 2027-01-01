@@ -748,3 +748,23 @@ func (r *Router) modelStatus(snap config.ModelsConfig) string {
 	}
 	return out
 }
+
+// ModelItem is a model that /model offers, with what it says of it.
+type ModelItem struct{ Name, Note string }
+
+// ModelItems lists the models that the user has set up.
+func (r *Router) ModelItems() (out []ModelItem) {
+	for _, m := range r.configuredModels(r.opts.Models.ModelsSnapshot()) {
+		out = append(out, ModelItem{Name: m.Model, Note: modelNote(m)})
+	}
+	return out
+}
+
+// UseModel is /model with the name of one of them: for this session only, from the next request on.
+func (r *Router) UseModel(name string) (config.ModelSpec, error) {
+	m, ok := findModel(r.configuredModels(r.opts.Models.ModelsSnapshot()), name)
+	if !ok {
+		return m, fmt.Errorf("%s is not among your models", ui.TermSafe(name))
+	}
+	return m, r.opts.Models.SetMain(m)
+}

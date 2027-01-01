@@ -99,6 +99,9 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 		if err != nil {
 			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
+		if res.Output != "" {
+			r.opts.Background.commandSaid(line, res.Output)
+		}
 		switch {
 		case afar:
 			r.activity.Answer(line, res.Output)

@@ -28,7 +28,7 @@ type way struct {
 
 // ways has every command of kode, so that each new one has to say which way it goes.
 var ways = map[string]way{
-	"help": {atOnce: anyArgs}, "cost": {atOnce: anyArgs}, "context": {atOnce: anyArgs}, "doctor": {atOnce: anyArgs}, "cwd": {atOnce: anyArgs},
+	"help": {atOnce: anyArgs}, "cost": {atOnce: anyArgs, afar: true}, "context": {atOnce: anyArgs, afar: true}, "doctor": {atOnce: anyArgs}, "cwd": {atOnce: anyArgs},
 	ui.TasksCommand: {atOnce: anyArgs}, "bashes": {atOnce: anyArgs}, ui.AsideCommand: {atOnce: anyArgs}, "export": {atOnce: anyArgs},
 	"copy":  {atOnce: anyArgs, asks: anyArgs},
 	"model": {atOnce: anyArgs, asks: anyArgs}, "effort": {atOnce: anyArgs, asks: anyArgs}, // a provider that does not answer is what one switches away from
@@ -54,7 +54,7 @@ var ways = map[string]way{
 	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
 	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true},
 	"loop":  {atOnce: func(args string) bool { return args == "" || args == "stop" }, afar: true},
-	"clear": {}, "resume": {}, "fork": {}, "rewind": {}, "worktrees": {},
+	"clear": {afar: true}, "resume": {}, "fork": {}, "rewind": {}, "worktrees": {},
 }
 
 func anyArgs(string) bool { return true }
