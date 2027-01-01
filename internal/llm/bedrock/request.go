@@ -225,19 +225,16 @@ func fits(parts []part, m llm.Message) bool {
 }
 
 func callBlock(tc llm.ToolCall) block {
-	use := &toolUse{ID: toolUseID(tc.ID), Name: toolName(tc.Name), Input: json.RawMessage(tc.Arguments)}
+	use := &toolUse{ID: toolUseID(tc.ID), Name: llm.ToolName(tc.Name), Input: json.RawMessage(tc.Arguments)}
 	if !llm.ValidToolArguments(tc.Arguments) {
 		use.Input = json.RawMessage(`{}`) // cut off; the call was answered with an error
 	}
 	return block{ToolUse: use}
 }
 
-const maxNameBytes = 64
+const maxIDBytes = 64
 
-var (
-	validID       = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	notInToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
-)
+var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 // toolUseID returns id, or one made from it where Claude would refuse it, as it
 // does those that some other providers give.
@@ -245,14 +242,7 @@ func toolUseID(id string) string {
 	if validID.MatchString(id) {
 		return id
 	}
-	return fmt.Sprintf("call_%x", sha256.Sum256([]byte(id)))[:maxNameBytes]
-}
-
-// toolName mends a name that a model made up, which would be refused each time
-// the history is sent.
-func toolName(name string) string {
-	name = notInToolName.ReplaceAllString(name, "_")
-	return name[:min(len(name), maxNameBytes)]
+	return fmt.Sprintf("call_%x", sha256.Sum256([]byte(id)))[:maxIDBytes]
 }
 
 func toolSpecs(req llm.ChatRequest) []tool {

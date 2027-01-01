@@ -3,6 +3,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -278,6 +279,26 @@ func WaitsForQuota(ctx context.Context) bool {
 // embeddings call, so the router can count it in the session cost.
 type UsageEmbedder interface {
 	EmbedWithUsage(ctx context.Context, model string, inputs []string) ([][]float32, TokenUsage, error)
+}
+
+// maxToolName is what OpenAI and Amazon Bedrock take, the least of all.
+const maxToolName = 64
+
+// ToolName is name as every provider takes it back in a history. A model may make up one that
+// has other characters, such as multi_tool_use.parallel, and its call would have each later
+// request refused.
+func ToolName(name string) string { return WireName(name, maxToolName) }
+
+// WireName is s with "_" for all but letters, digits, "_" and "-", and of at most so many bytes.
+func WireName(s string, most int) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', r == '_', r == '-':
+			return r
+		}
+		return '_'
+	}, s)
+	return cmp.Or(s[:min(len(s), most)], "_")
 }
 
 // ValidToolArguments reports whether raw tool-call arguments are a JSON object.

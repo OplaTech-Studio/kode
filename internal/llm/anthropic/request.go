@@ -272,16 +272,7 @@ func toolUse(tc llm.ToolCall, id string) block {
 
 // wireName makes a name or an ID one that the API takes. Those of other
 // providers may have characters it refuses.
-func wireName(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', r == '_', r == '-':
-			return r
-		}
-		return '_'
-	}, s)
-	return cmp.Or(s[:min(len(s), maxNameBytes)], "_")
-}
+func wireName(s string) string { return llm.WireName(s, maxNameBytes) }
 
 // callIDs gives each tool call of a request an ID of its own: some providers
 // count from 0 in every answer.

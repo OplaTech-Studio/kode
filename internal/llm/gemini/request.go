@@ -224,7 +224,7 @@ func (c *Client) modelParts(m llm.Message, model string, answers map[string]func
 		parts = append(parts, part{Text: m.Content})
 	}
 	for i, tc := range m.ToolCalls {
-		call := functionCall{ID: tc.ID, Name: tc.Name, Args: json.RawMessage(tc.Arguments)}
+		call := functionCall{ID: tc.ID, Name: llm.ToolName(tc.Name), Args: json.RawMessage(tc.Arguments)}
 		if c.isVertex() {
 			call.ID = "" // v1 has no such field
 		}
@@ -236,7 +236,7 @@ func (c *Client) modelParts(m llm.Message, model string, answers map[string]func
 			p.ThoughtSignature = foreignSignature
 		}
 		parts = append(parts, p)
-		answers[tc.ID] = functionResponse{ID: call.ID, Name: tc.Name}
+		answers[tc.ID] = functionResponse{ID: call.ID, Name: call.Name}
 	}
 	return parts
 }

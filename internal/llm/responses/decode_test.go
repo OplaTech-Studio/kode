@@ -235,6 +235,7 @@ func TestAnswersWithoutAUsableState(t *testing.T) {
 		"broken arguments":        {call("0", "c0", "ls", `{"path":`)},
 		"no call_id":              {call("0", "", "ls", "{}")},
 		"a call_id twice":         {call("0", "c0", "ls", "{}"), call("1", "c0", "ls", "{}")},
+		"a tool it made up":       {call("0", "c0", "multi_tool_use.parallel", "{}")},
 		"an unfinished item":      {call("0", "c0", "ls", "{}"), added},
 	} {
 		t.Run(name, func(t *testing.T) {

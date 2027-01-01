@@ -258,7 +258,7 @@ func (d *decoder) finish(ev event, reason string) error {
 func (d *decoder) state() []byte {
 	ids := map[string]bool{}
 	for index, c := range d.calls {
-		if d.items[index] == nil || c.id == "" || ids[c.id] || !llm.ValidToolArguments(c.arguments.String()) {
+		if d.items[index] == nil || c.id == "" || ids[c.id] || c.name != llm.ToolName(c.name) || !llm.ValidToolArguments(c.arguments.String()) {
 			return nil
 		}
 		ids[c.id] = true

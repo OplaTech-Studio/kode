@@ -389,7 +389,7 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 					ID:   tc.ID,
 					Type: "function",
 					Function: wireToolCallFunction{
-						Name:      tc.Name,
+						Name:      llm.ToolName(tc.Name),
 						Arguments: replayArguments(tc.Arguments),
 					},
 				}

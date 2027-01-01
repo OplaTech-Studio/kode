@@ -197,7 +197,7 @@ func (c *Client) assistantItems(m llm.Message) []any {
 		items = append(items, wireItem{Type: "message", Role: "assistant", Content: m.Content})
 	}
 	for _, tc := range m.ToolCalls {
-		call := wireItem{Type: "function_call", CallID: callID(tc.ID), Name: tc.Name, Arguments: "{}"}
+		call := wireItem{Type: "function_call", CallID: callID(tc.ID), Name: llm.ToolName(tc.Name), Arguments: "{}"}
 		if llm.ValidToolArguments(tc.Arguments) {
 			call.Arguments = tc.Arguments
 		}
