@@ -226,9 +226,7 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 	if err := b.store.Recover(ctx, b.id, revision); err != nil {
 		return opts, err
 	}
-	if opts.Arrives == nil {
-		opts.Arrives = a.leftBehind(row)
-	}
+	opts.Arrives = a.leftBehind(row, opts.Arrives)
 	opts.Background, opts.WakeSources, opts.InterruptCh = b, []wakeSource{b}, b.term.Interrupts()
 	opts.Interrupt = b.term.Interrupt
 	opts.Terminal, opts.OutputTerminal = bgTerminal{b.term, ui.NewMargin(b.term.Size)}, true

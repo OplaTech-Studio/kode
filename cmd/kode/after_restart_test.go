@@ -535,3 +535,28 @@ func TestAGoalThatATerminalHasLeftDoesNotBeginAgain(t *testing.T) {
 		t.Errorf("the loop that it finds is %+v, %v", loop, ok)
 	}
 }
+
+// The user ends a session that has just moved, before its process has opened the conversation. What it
+// was to bring along stood in its row, and the goal went on with the next start.
+func TestAGoalThatIsStoppedOnItsWayDoesNotArrive(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open(func(o *cliOptions) { o.LaunchSession = func(context.Context, fleet.Session) error { return nil } }) // it ends at once
+	release := r.model.holdAnswers()
+	s.send("/goal x5 walk steps=3\r")
+	r.waitAsked("walk")
+	s.send("/bg\r")
+	waitForOutput(t, s.out, "queued: /bg")
+	release()
+	s.ends()
+	row := s.onlyRow()
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	r.opens(row.ID)
+	r.waitState(row.ID, fleet.Completed)
+	if how := r.goalOf(row).How; how != goalStopped {
+		t.Errorf("the goal is %q", how)
+	}
+}

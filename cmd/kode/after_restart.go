@@ -68,12 +68,18 @@ func (a *app) stopGoal(sessionID string) {
 
 // leftBehind is what the process before was at when it was ended, for this one to go on with as with
 // what a session brings along that moves. The registry says whether there was something: whatever a
-// session waits for, it is at work. nil stands for one at rest, or that the user has stopped.
-func (a *app) leftBehind(row fleet.Session) *arrival {
+// session waits for, it is at work. nil stands for one at rest, or that the user has stopped. Where the
+// session has moved and no process has opened it since, moves is what it brings along.
+func (a *app) leftBehind(row fleet.Session, moves *arrival) *arrival {
 	switch {
 	case row.State == fleet.Stopped && !row.InTurn:
 		a.stopKept(row.SessionID)
-		return nil
+		if moves != nil { // what the user has typed stays theirs
+			moves.Goal, moves.Loop, moves.movingTeams = false, false, movingTeams{Ends: moves.Ends}
+		}
+		return moves
+	case moves != nil:
+		return moves
 	case !row.InTurn && row.State != fleet.Working:
 		return nil
 	}
