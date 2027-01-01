@@ -27,7 +27,7 @@ func StartDetached(ctx context.Context, spec Spec, log *os.File, fdEnv string, p
 		cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], fdEnv+"=3")
 	}
 	if err := startTracked(cmd); err != nil {
-		return 0, fmt.Errorf("start %s: %w", spec.Path, err)
+		return 0, notStarted(spec, err)
 	}
 	pid = cmd.Process.Pid
 	go func() { // so that it does not stay as a zombie when it ends first

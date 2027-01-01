@@ -123,6 +123,15 @@ func (c *cappedBuffer) output() ([]byte, bool) {
 	return c.buf.Bytes(), dropped > 0
 }
 
+// notStarted says why a program did not start. Of a folder that is gone the system says the same
+// as of a program that is: that there is no such file.
+func notStarted(spec Spec, err error) error {
+	if _, gone := os.Stat(spec.Dir); spec.Dir != "" && gone != nil {
+		return fmt.Errorf("start %s: its working directory is gone: %w", spec.Path, gone)
+	}
+	return fmt.Errorf("start %s: %w", spec.Path, err)
+}
+
 // Run executes spec to completion, capturing stdout, stderr, and exit status.
 // Non-zero exit codes from the child process are returned via Result.ExitCode
 // with a nil error (unless ctx was canceled or the process failed to launch).
@@ -159,7 +168,7 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	}
 	if err := startTracked(cmd); err != nil {
 		closeExtraFiles(cmd)
-		return Result{}, fmt.Errorf("start %s: %w", spec.Path, err)
+		return Result{}, notStarted(spec, err)
 	}
 	closeExtraFiles(cmd)
 	err = cmd.Wait()
@@ -205,7 +214,7 @@ func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File)
 	cmd.ExtraFiles = spec.ExtraFiles
 	setGroupCancel(cmd)
 	if err := startTracked(cmd); err != nil {
-		return 0, fmt.Errorf("start %s: %w", spec.Path, err)
+		return 0, notStarted(spec, err)
 	}
 	err := cmd.Wait()
 	reapGroup(cmd.Process.Pid)
@@ -280,7 +289,7 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
-		return nil, fmt.Errorf("start %s: %w", spec.Path, err)
+		return nil, notStarted(spec, err)
 	}
 	closeExtraFiles(cmd)
 

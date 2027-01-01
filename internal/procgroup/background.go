@@ -3,7 +3,6 @@ package procgroup
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"sync"
@@ -220,7 +219,7 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 			_ = statusR.Close()
 		}
 		cancel()
-		return nil, fmt.Errorf("start %s: %w", spec.Path, err)
+		return nil, notStarted(spec, err)
 	}
 	closeExtraFiles(cmd)
 	started = true
