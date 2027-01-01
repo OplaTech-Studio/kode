@@ -92,7 +92,8 @@ func (r *repl) answerBeside(ctx context.Context, line string) bool {
 	if r.stopsWork(line) || r.stopsTeam(ctx, line) {
 		return true
 	}
-	if !slash.NeedNotWait(line) {
+	router := r.router.Load()
+	if router == nil || !slash.NeedNotWait(line) { // a hook of the start may still be at work
 		return false
 	}
 	go func() {
@@ -105,7 +106,7 @@ func (r *repl) answerBeside(ctx context.Context, line string) bool {
 			r.editor.OpenNote("/"+name, r.app.goalPage)
 			return
 		}
-		res, err := r.router.Load().DispatchBeside(ctx, line)
+		res, err := router.DispatchBeside(ctx, line)
 		if err != nil {
 			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
