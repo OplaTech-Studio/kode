@@ -79,12 +79,14 @@ type Server struct {
 	entered int // streams so far
 	talks   map[string]*talk
 	list    []byte // of the sessions, as the pages have it
+	version string // of the page
 
 	alerts alerts // of the loop that looks at the list
 	// news is what each device is still to be told, and pushPause how long the first pause is
 	// before another try.
 	news      map[string]*news
 	pushPause time.Duration
+	beat      time.Duration // how often a page hears that the connection is there
 }
 
 // New returns a server for opts.
@@ -92,7 +94,7 @@ func New(opts Options) (*Server, error) {
 	if err := CheckListen(opts.Listen); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}, self: randomText(), news: map[string]*news{}, pushPause: 4 * time.Second}
+	s := &Server{opts: opts, origins: map[string]origin{}, streams: map[*stream]bool{}, talks: map[string]*talk{}, self: randomText(), news: map[string]*news{}, pushPause: 4 * time.Second, beat: beatEvery}
 	for _, o := range originsOf(opts.Listen) {
 		s.origins[o.host] = o
 	}
@@ -107,6 +109,7 @@ func New(opts Options) (*Server, error) {
 	if s.files, err = readPage(); err != nil {
 		return nil, err
 	}
+	s.version = versionOf(s.files)
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("GET /api/door", s.door)
 	s.mux.HandleFunc("POST /api/sign-in", s.signIn)
@@ -296,16 +299,23 @@ func readPage() (map[string]pageFile, error) {
 	for _, name := range names {
 		_, _ = io.WriteString(all, name+files[name].tag)
 	}
-	list, err := json.Marshal(names)
+	list, err := json.Marshal(append(names, versionFile))
 	if err != nil {
 		return nil, err
 	}
 	head := fmt.Sprintf("const version = \"kode-%x\", files = %s\n", all.Sum(nil)[:8], list)
 	files[workerFile] = newPageFile(workerFile, append([]byte(head), files[workerFile].body...))
+	files[versionFile] = newPageFile(versionFile, []byte(fmt.Sprintf("export default %q\n", versionOf(files))))
 	return files, nil
 }
 
 const workerFile = "/worker.js"
+
+// versionFile is how a page knows which one it is: a newer kode may serve another one while it is open.
+const versionFile = "/version.js"
+
+// versionOf is the version of the page. The worker knows all of its files.
+func versionOf(files map[string]pageFile) string { return strings.Trim(files[workerFile].tag, `"`) }
 
 func newPageFile(name string, body []byte) pageFile {
 	kind := mime.TypeByExtension(path.Ext(name))

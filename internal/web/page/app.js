@@ -7,6 +7,7 @@ import { openMore, show, take, talkOf, told, unheard } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
 import { showTeam, takeBoard } from './team.js'
+import version from './version.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
 for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backteam', 'back'], ['talkto', 'chat'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
@@ -90,7 +91,7 @@ function listen(patience = 5000) {
     heard()
     f(JSON.parse(e.data), e.lastEventId)
   })
-  on('beat', () => {})
+  on('beat', b => { newer = b.page && b.page !== version ? b.page : '' })
   on('closed', () => {
     closed = true
     mine.close()
@@ -107,6 +108,18 @@ function listen(patience = 5000) {
     settled(rows)
     if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
   })
+}
+
+// renew loads the page anew when a newer kode has another one: somebody who opens it from their home
+// screen has no other way to get it. It is asked for when nobody looks at the page or as they go on to
+// another view, and does nothing while an answer is half typed. Drafts are kept.
+let newer = '' // the version that kode has, when it is not this one
+function renew() {
+  const last = JSON.parse(sessionStorage.getItem('renewed') || '{}')
+  if (!newer || $('#sheet').open || [...document.querySelectorAll('.ask textarea')].some(e => e.value) || last.to === newer && Date.now() - last.at < 60000) return false
+  sessionStorage.setItem('renewed', JSON.stringify({ to: newer, at: Date.now() })) // the worker may still have the old one
+  location.reload()
+  return true
 }
 
 // here is the row of the open session, null when the list does not have it, and undefined as long
@@ -142,6 +155,7 @@ function route() {
   }
   place = came || place + 1
   if (!came) history.replaceState({ place }, '')
+  if (renew()) return
   const [view, id] = location.hash.slice(1).split('/')
   const now = view === 'chat' && id ? decodeURIComponent(id) : null, nowTeam = view === 'team' && id ? decodeURIComponent(id) : null
   $('#app').dataset.view = nowTeam ? 'team' : now ? 'chat' : 'list'
@@ -233,7 +247,7 @@ setInterval(() => { if (inside && rows) drawList(rows, open, team) }, 30000) // 
 wide.addEventListener('change', route)
 // A phone that was asleep has lost the connection and does not say so.
 document.addEventListener('visibilitychange', () => {
-  if (!inside) return
+  if (!inside || renew()) return
   if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
   listen() // a phone may not come to it any more, so the line above says it too
 })

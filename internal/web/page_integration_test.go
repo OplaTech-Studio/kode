@@ -98,6 +98,10 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.mu.Lock()
 		r.sessions.rows[0].Mode = text
 		r.sessions.mu.Unlock()
+	case "newer": // kode has been brought up to date
+		r.mu.Lock()
+		r.version = "another"
+		r.mu.Unlock()
 	case "status":
 		feed.SetStatus(map[string]any{"state": "working", "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "answered":
@@ -134,6 +138,7 @@ func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &pageRig{rig: newRig(t), t: t, said: make(chan []byte, 1)}
+	r.beat = 200 * time.Millisecond
 	r.serve(t)
 	front := httptest.NewServer(r)
 	defer front.Close()

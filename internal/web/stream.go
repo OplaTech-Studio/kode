@@ -76,10 +76,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, dev Device) {
 			showTalk(ctx, st, t, next)
 		}()
 	}
-	beat := time.NewTicker(beatEvery)
+	beat := time.NewTicker(s.beat)
 	defer beat.Stop()
 	for {
-		text := "event: beat\ndata: {}\n\n"
+		s.mu.Lock()
+		text := event{kind: "beat", body: []byte(`{"page":"` + s.version + `"}`)}.String()
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

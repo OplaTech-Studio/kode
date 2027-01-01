@@ -281,6 +281,31 @@ async function copied() {
   check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
 }
 
+// renewed is a page that stays open while kode is brought up to date. The page that comes then goes on
+// with this test.
+async function renewed() {
+  await open('a')
+  type('half a thought')
+  await test('newer')
+  await sleep(600)
+  check('a page that is looked at stays', $('#text').value === 'half a thought')
+  sessionStorage.setItem('found', JSON.stringify(found))
+  $('#back').click()
+  await sleep(3000)
+  sessionStorage.removeItem('found')
+  check('the new page comes as the user goes on', false)
+}
+const before = JSON.parse(sessionStorage.getItem('found') || 'null')
+if (before) {
+  sessionStorage.removeItem('found')
+  found.push(...before)
+  await wait('the list', () => $('#rows .row'))
+  await open('a')
+  check('and has the draft', $('#text').value === 'half a thought', $('#text').value)
+  await test('over', found)
+  await new Promise(() => {})
+}
+
 try {
   await door()
   await drafts()
@@ -295,6 +320,7 @@ try {
   await told()
   await long()
   await copied()
+  await renewed()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)
 }
