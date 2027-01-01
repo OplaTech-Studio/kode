@@ -76,7 +76,9 @@ type Crew struct {
 	// clock is up to when the time that the run took is counted. While it is
 	// paused none is.
 	clock time.Time
-	wg    sync.WaitGroup
+	// idle is since when all members wait for something to do, which is no time of work.
+	idle time.Time
+	wg   sync.WaitGroup
 
 	over   sync.Once
 	result string // what Over said
@@ -478,6 +480,16 @@ func (c *Crew) rests(s *seat, resting bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.resting = resting
+	now, working := c.store.now(), false
+	for _, other := range c.members {
+		working = working || !other.resting
+	}
+	switch {
+	case !working:
+		c.idle = now
+	case !c.idle.IsZero():
+		c.clock, c.idle = c.clock.Add(now.Sub(c.idle)), time.Time{}
+	}
 }
 
 // work is what a member is asked next.
@@ -530,6 +542,9 @@ func (c *Crew) reached(ctx context.Context) (over, near string, err error) {
 func (c *Crew) countTime(ctx context.Context) error {
 	c.mu.Lock()
 	now, before, paused := c.store.now(), c.clock, c.paused
+	if !c.idle.IsZero() {
+		now = c.idle
+	}
 	c.clock = now
 	c.mu.Unlock()
 	if paused {

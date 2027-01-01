@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,9 +18,14 @@ import (
 // at has the crew of the next process find the clock d later.
 func (r *crewRig) at(d time.Duration) {
 	r.t.Helper()
+	r.clock(func() time.Time { return time.Now().Add(d) })
+}
+
+func (r *crewRig) clock(now func() time.Time) {
+	r.t.Helper()
 	db := sqlite.NewLazy(r.path, team.Migrations())
 	r.t.Cleanup(func() { _ = db.Close() })
-	r.store = team.NewStore(db, func() time.Time { return time.Now().Add(d) }, func(s string) string { return s })
+	r.store = team.NewStore(db, now, func(s string) string { return s })
 }
 
 func (r *crewRig) notices() string {
@@ -154,6 +160,28 @@ func TestOnlyTimeAtWorkCounts(t *testing.T) {
 	must(t, r.store.AddTime(t.Context(), runID, time.Minute))
 	r.crew.LeadUsed(llm.TokenUsage{InputTokens: 1}, 0)
 	r.waitFor("end after an hour of work", func() bool { return strings.Contains(r.notices(), "worked for 60 of 60 minutes") })
+}
+
+// A team that has done what there was stays for the next task. The hours until then are no work.
+func TestTimeWithoutATaskDoesNotCount(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{Minutes: 60}, dutiful)
+	r.end()
+	var ahead atomic.Int64
+	r.clock(func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
+	r.start()
+	r.crew.Resume()
+	r.spawn("a")
+	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+	ahead.Store(int64(8 * time.Hour))
+	addTask(t, r.store, team.NewTask{Title: "one"})
+	r.crew.Tell("a", "there is more")
+	r.waitFor("end of the task", func() bool {
+		return states(t, r.store) == "1:completed/a" || strings.Contains(r.notices(), "minutes")
+	})
+	if said := r.notices(); strings.Contains(said, "minutes") {
+		t.Errorf("the user is told %q", said)
+	}
 }
 
 func TestMailOutlivesAStopBeforeItIsRead(t *testing.T) {
