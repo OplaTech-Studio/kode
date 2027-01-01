@@ -214,7 +214,7 @@ func (s *SessionStore) Search(ctx context.Context, cwd, query string, limit int)
 		messageArgs = append(messageArgs, strings.Join(spaced, " AND "))
 	}
 
-	args := slices.Concat(messageArgs, []any{cleanedCWD}, nameArgs, []any{min(max(limit, 1), maxListSessionsLimit)})
+	args := slices.Concat(messageArgs, []any{cleanedCWD}, nameArgs, []any{min(max(limit, 1), maxSessionMatches)})
 	found, err := querySummaries(ctx, db, `
 		SELECT `+summaryColumns+`, coalesce((
 			SELECT m.message_json FROM session_messages m

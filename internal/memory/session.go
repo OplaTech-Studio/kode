@@ -26,7 +26,7 @@ import (
 
 const (
 	defaultListSessionsLimit = 20
-	maxListSessionsLimit     = 500
+	maxSessionMatches        = 500
 	maxSessionTitleRunes     = 96
 )
 
@@ -369,7 +369,9 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 	return storedRev + 1, nil
 }
 
-// ListByCWD returns saved sessions scoped strictly to cwd, newest updated first.
+// ListByCWD returns up to limit saved sessions scoped strictly to cwd, newest updated
+// first. It lists as many as it is asked for: each kode -p saves one, and a script with
+// them would push what the user wants to go on with out of a shorter list.
 func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]SessionSummary, error) {
 	if s == nil || s.dbProv == nil {
 		return nil, nil
@@ -381,7 +383,6 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 	if limit <= 0 {
 		limit = defaultListSessionsLimit
 	}
-	limit = min(limit, maxListSessionsLimit)
 
 	db, err := s.dbProv.DB(ctx)
 	if err != nil {
@@ -570,11 +571,11 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 
 	if len(sel) <= 3 {
 		if idx, convErr := strconv.Atoi(sel); convErr == nil && idx >= 1 {
-			list, err := s.ListByCWD(ctx, cwd, maxListSessionsLimit)
+			list, err := s.ListByCWD(ctx, cwd, idx)
 			if err != nil {
 				return "", err
 			}
-			if idx <= len(list) {
+			if idx == len(list) {
 				return list[idx-1].ID, nil
 			}
 		}

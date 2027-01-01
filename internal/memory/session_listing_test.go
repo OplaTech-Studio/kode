@@ -3,6 +3,8 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -71,5 +73,31 @@ func TestLatestSessionIsTheLastSaved(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"newer", "older"}) {
 		t.Errorf("sessions newest first = %v, want [newer older]", ids)
+	}
+}
+
+// A script with kode -p saves hundreds of sessions, and the one that the user wants to go
+// on with still is in the list.
+func TestListHasAllSessionsThatItIsAskedFor(t *testing.T) {
+	s := newInternalSessionStore(t)
+	base := time.Date(2026, 12, 22, 3, 0, 5, 0, time.UTC)
+	at := base
+	s.nowFn = func() time.Time { return at }
+	const all = 510
+	for i := range all {
+		at = base.Add(time.Duration(i) * time.Second)
+		saveOneMessage(t, s, fmt.Sprintf("s%03d", i))
+	}
+	list, err := s.ListByCWD(t.Context(), "/w", math.MaxInt)
+	if err != nil || len(list) != all || list[all-1].ID != "s000" {
+		t.Errorf("%d of %d sessions are listed, %v", len(list), all, err)
+	}
+	for sel, want := range map[string]string{"1": "s509", "510": "s000"} {
+		if got, err := s.Find(t.Context(), "/w", sel); err != nil || got.ID != want {
+			t.Errorf("/resume %s = %q, %v, want %s", sel, got.ID, err, want)
+		}
+	}
+	if _, err := s.Find(t.Context(), "/w", "511"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("/resume 511: %v", err)
 	}
 }
