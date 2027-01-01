@@ -50,6 +50,18 @@ func TestGrepShowsTheMatchInALongLine(t *testing.T) {
 	}
 }
 
+// Who asks what their documents say of something must not hear that they say nothing.
+func TestGrepNamesThePDFsItDidNotSearch(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "book.pdf", "%PDF-1.7\n% softmax in a stream that is packed\n")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "tool.bin", "\x00softmax")
+	out := execToolOK(t, reg, "grep", map[string]any{"pattern": "softmax"})
+	if want := "no matches found for pattern softmax\n(not searched: book.pdf (a PDF, whose text read_file shows))"; out.Content != want {
+		t.Errorf("%q, want %q", out.Content, want)
+	}
+}
+
 // An accent can be a letter of its own, in a text copied out of a PDF and in the names that
 // Finder gives. What a model writes has it in the letter, and must find both.
 func TestSearchFindsAccentsHoweverTheyAreWritten(t *testing.T) {

@@ -398,6 +398,8 @@ func readGrepTarget(root *os.Root, relOS string, isKodes func() bool) (data []by
 	// bytes, so unlike a binary it is worth naming.
 	case bytes.HasPrefix(data, []byte{0xff, 0xfe}), bytes.HasPrefix(data, []byte{0xfe, 0xff}):
 		return nil, "UTF-16 text"
+	case bytes.HasPrefix(data, pdfMagic): // a text to the user, too
+		return nil, "a PDF, whose text read_file shows"
 	case bytes.IndexByte(data[:min(len(data), grepBinarySniffSize)], 0) >= 0:
 		return nil, binaryFile
 	}
