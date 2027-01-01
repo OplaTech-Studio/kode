@@ -85,6 +85,9 @@ func runInteractiveREPL(
 // and the last language that the model has read is the one that it writes in.
 const nobodyTyped = "Nobody typed this message. Write to the user in the language of their own messages, not in that of these lines."
 
+// typedByNobody is its end as the model gets it.
+var typedByNobody = "\n\n" + ui.ContextBlock("from_kode", nobodyTyped)
+
 // betweenLines is what is due once a line was dealt with and before the next one.
 func (r *repl) betweenLines(ctx context.Context) {
 	if r.loopCmd.lineDone() {
@@ -152,7 +155,7 @@ func (r *repl) run(ctx context.Context) error {
 		if line.fromTeam {
 			r.renderer.BlankLine() // under the note that says what came
 			r.goOn.mine = r.goal.goal == ""
-			r.turn(ctx, line.text+"\n\n"+ui.ContextBlock("from_kode", nobodyTyped), sentLine{})
+			r.turn(ctx, line.text+typedByNobody, sentLine{})
 			continue
 		}
 		if !line.pending { // else the model could keep the pace up with a command in each turn
@@ -618,6 +621,7 @@ func executeInteractiveChatTurn(
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
+	prompt = r.app.deliverAgentMail(r.session, prompt)
 	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
 	r.app.userSaid(ui.TypedText(prompt))
 	r.activity.Thinking(0) // hooks and the memory come before the first step, and may take a while
@@ -667,7 +671,6 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return streams.flush()
 	}
-	r.app.deliverAgentMail(r.session)
 	hooks.TakeMail, hooks.OnUsage = r.app.takeAgentMail, r.app.swarm().used
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the

@@ -118,11 +118,18 @@ func (a *app) takeAgentMail() []string {
 	return append(news, a.swarm().takeMail()...)
 }
 
-// deliverAgentMail puts it before the next message of the user.
-func (a *app) deliverAgentMail(session *agent.Session) {
-	for _, text := range a.takeAgentMail() {
+// deliverAgentMail puts it before the next message of the user, and returns the prompt for the turn. One that
+// nobody typed began with older mail, which has to stay in front: a team that was paused seemed to be only
+// near its limit.
+func (a *app) deliverAgentMail(session *agent.Session, prompt string) string {
+	mail := a.takeAgentMail()
+	if began, untyped := strings.CutSuffix(prompt, typedByNobody); untyped {
+		return strings.Join(append([]string{began}, mail...), "\n\n") + typedByNobody
+	}
+	for _, text := range mail {
 		session.AddUserContext(text)
 	}
+	return prompt
 }
 
 // leaveConversation stops the background tasks of a conversation that ends, also

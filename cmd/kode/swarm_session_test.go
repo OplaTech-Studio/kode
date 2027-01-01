@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,6 +221,55 @@ func TestALimitPausesTheTeamUntilItIsRaised(t *testing.T) {
 	waitForPlain(t, out, "the team goes on; it pauses at 900k input tokens")
 	waitForPlain(t, out, "2/2")
 	end()
+}
+
+// stallingBuf is a terminal that stands still as a text comes, until goOn is closed.
+type stallingBuf struct {
+	lockedTestBuf
+	at            string
+	reached, goOn chan struct{}
+	once          sync.Once
+}
+
+func (b *stallingBuf) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(b.at)) {
+		b.once.Do(func() { close(b.reached); <-b.goOn })
+	}
+	return b.lockedTestBuf.Write(p)
+}
+
+// Mail begins a turn of the lead, and more comes before the model is asked. The lead reads it in the order in
+// which it was written: what came last stood in front, so that a team that was paused seemed to go on.
+func TestTheLeadReadsItsMailInOrder(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", nil)
+	out := &stallingBuf{at: "mail from ", reached: make(chan struct{}), goOn: make(chan struct{})}
+	in, typed := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- runApp(t.Context(), cliOptions{CWD: r.dir, HomeDir: r.home, Terminal: smallTTY{100, 30}, OutputTerminal: true}, in, out, io.Discard)
+	}()
+	_, _ = io.WriteString(typed, "/swarm look at this\r")
+	<-out.reached
+	r.query(func(db *sql.DB) error {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO team_messages (run_id, sender, recipient, kind, body, dedupe_key, created_at)
+			SELECT id, 'kode', 'lead', 'task_update', 'the team is paused', 'later', 0 FROM team_runs`)
+		return err
+	})
+	close(out.goOn)
+	mail := r.model.wait(t, "lead", 3)[2].last
+	var numbers []int
+	for _, found := range regexp.MustCompile(`Message (\d+) from`).FindAllStringSubmatch(mail, -1) {
+		n, _ := strconv.Atoi(found[1])
+		numbers = append(numbers, n)
+	}
+	if len(numbers) < 2 || !slices.IsSorted(numbers) || !strings.Contains(mail, "the team is paused") || !strings.HasSuffix(mail, typedByNobody) {
+		t.Errorf("the lead reads the messages %v:\n%s", numbers, mail)
+	}
+	_, _ = io.WriteString(typed, "\x04")
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
 }
 
 // Mail that is in no saved conversation has to be there after a crash.
