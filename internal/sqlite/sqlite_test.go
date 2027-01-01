@@ -73,6 +73,11 @@ INSERT INTO notes_fts (rowid, body) VALUES (1, 'merkle tree ast chunking');
 		t.Errorf("foreign_keys = %d, want 1", fkEnabled)
 	}
 
+	var walLimit int
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_size_limit;").Scan(&walLimit); err != nil || walLimit != 16<<20 {
+		t.Errorf("the log beside the database keeps any size: limit %d, %v", walLimit, err)
+	}
+
 	// Verify FTS5 virtual table search works out of the box with modernc.org/sqlite.
 	var matched string
 	err = db.QueryRowContext(ctx, "SELECT body FROM notes_fts WHERE notes_fts MATCH 'merkle';").Scan(&matched)

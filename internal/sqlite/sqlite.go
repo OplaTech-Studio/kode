@@ -277,6 +277,8 @@ func buildWALDSN(path string) string {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	// Else the file beside the database keeps the size that its largest hour gave it.
+	q.Add("_pragma", "journal_size_limit(16777216)")
 	// BEGIN IMMEDIATE takes the write lock when a transaction starts, so a second
 	// process waits out busy_timeout. A deferred transaction that read first fails
 	// with SQLITE_BUSY at its first write, and busy_timeout cannot help it.
