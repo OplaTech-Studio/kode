@@ -90,11 +90,14 @@ const counted = {
 }
 // tried names a step that did not work: it has done nothing that could be counted.
 const tried = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'command', 'You ran': 'command', Searched: 'search', Agent: 'agent', Fetched: 'page', Used: 'skill' }
+// doing names a step that still runs, in the words of the terminal.
+const doing = { Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Deleted: 'Deleting', Moved: 'Moving', Ran: 'Running', 'You ran': 'Running', Searched: 'Searching', Listed: 'Listing', Agent: 'Agent at work:', Fetched: 'Fetching', Waited: 'Waiting for', Stopped: 'Stopping', Typed: 'Typing', Planned: 'Planning', Asked: 'Asking you', Used: 'Using' }
 const bare = s => (s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, '') // without what an edit counts
 
 function summary(steps) {
-  const by = new Map(), failed = new Map()
+  const by = new Map(), failed = new Map(), runs = steps.filter(s => s.state === 'runs')
   for (const s of steps) {
+    if (s.state === 'runs') continue
     if (s.state === 'failed') {
       const what = tried[s.what] || 'step'
       failed.set(what, (failed.get(what) || 0) + 1)
@@ -106,13 +109,15 @@ function summary(steps) {
   const files = new Set(['Read', 'Edited', 'Wrote']) // one that is read twice is one file
   const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
   for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} did not work`)
+  if (runs.length > 1) words.push(`${runs.length} steps at work`)
+  else for (const s of runs) words.push(`${(doing[s.what] || s.what).replace(/^./, c => c.toLowerCase())} ${bare(s)}`.trim())
   const line = words.join(', ')
   return line[0].toUpperCase() + line.slice(1)
 }
 
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
-  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.what, s.state === 'runs' && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
+  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} did not work` : s.state === 'runs' ? doing[s.what] || s.what : s.what, s.state === 'runs' && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
     el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
 }
 

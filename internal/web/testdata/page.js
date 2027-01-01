@@ -103,6 +103,14 @@ async function answers() {
   await test('answered')
 }
 
+// told is what the line over the steps says of those that are done, failed or still run.
+async function told() {
+  const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
+  await test('holds', [me('go'), step('Read', 'a.go'), step('Edited', 'a.go  +1 -1', 'failed', 'it is not there'), step('Ran', 'make', 'runs')])
+  const line = await wait('the steps', () => $('details.steps summary')?.innerText.trim())
+  check('a step counts as done once it is, and when it worked', line === 'Read 1 file, 1 edit did not work, running make', line)
+}
+
 // copied is what the page puts on the clipboard for an answer.
 async function copied() {
   const { markdown, code } = await import('/blocks.js')
@@ -129,6 +137,7 @@ try {
   await drafts()
   await arriving()
   await answers()
+  await told()
   await copied()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)
