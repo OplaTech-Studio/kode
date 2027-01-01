@@ -36,6 +36,7 @@ const (
 type TeamBoard struct {
 	Title  string
 	Facts  []string // how it stands, the most important first
+	Brief  []string // the same in few words, for a small screen
 	Notice string   // what it waits for the user with
 	// Lead is the member that is kode itself, whose conversation is the one
 	// under the board. It gets what is typed.

@@ -103,7 +103,7 @@ func (a *Activity) PageBoard(b TeamBoard) PageBoard {
 	}
 	kind, goal, _ := strings.Cut(b.Title, " · ")
 	out := PageBoard{PageTeam: PageTeam{Kind: strings.ToUpper(kind[:min(1, len(kind))]) + kind[min(1, len(kind)):], Goal: boardText(goal, pageBoardTitle), Notice: boardText(b.Notice, pageBoardText)}, Over: b.Over}
-	for _, fact := range b.Facts {
+	for _, fact := range b.Brief {
 		out.Facts = append(out.Facts, SingleLineTermSafe(fact))
 	}
 	f.putTasks(&out)

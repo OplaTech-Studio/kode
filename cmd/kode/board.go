@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -117,6 +118,7 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 		Title: "swarm · " + s.Run.Goal, Lead: team.Lead,
 		Facts: append([]string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min"},
 			tokenFacts(s.Used.InputTokens, s.Used.CachedTokens, s.Used.OutputTokens, s.Used.Counted(), s.Run.Limits.InputTokens)...),
+		Brief: inShort(spent(s.Used.CostUSD, 0, s.Used.InputTokens), shareOf(s.Used.CostUSD, s.Run.Limits.CostUSD), shareOf(s.Worked.Minutes(), float64(s.Run.Limits.Minutes)), shareOf(float64(s.Used.Counted()), float64(s.Run.Limits.InputTokens))),
 	}
 	for _, t := range s.Tasks {
 		b.Tasks = append(b.Tasks, ui.BoardTask{
@@ -149,6 +151,22 @@ func tokenFacts(in, cached, out, counted, limit int) []string {
 		facts = append(facts, of)
 	}
 	return facts
+}
+
+// inShort is what a small screen says of what a team took: the money, and how much is used up of the
+// limit that it reaches first.
+func inShort(money string, shares ...float64) []string {
+	if most := slices.Max(shares); most > 0 {
+		return []string{money, fmt.Sprintf("%.0f%% of its limit", math.Ceil(most*100))}
+	}
+	return []string{money}
+}
+
+func shareOf(used, limit float64) float64 {
+	if limit <= 0 {
+		return 0
+	}
+	return used / limit
 }
 
 // spent is an amount of money and its limit. Tokens that cost nothing are those
@@ -365,6 +383,7 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 		Title: "teamwork · " + o.Goal, Stages: teamwork.Stages,
 		Facts: append([]string{spent(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min"},
 			tokenFacts(int(o.Usage.InputTokens), int(o.Usage.CachedTokens), int(o.Usage.OutputTokens), int(o.Usage.Counted()), int(o.Limits.Tokens))...),
+		Brief: inShort(spent(o.Usage.CostUSD, 0, int(o.Usage.InputTokens)), shareOf(o.Usage.CostUSD, o.Limits.USD), shareOf(o.Active.Minutes(), float64(o.Limits.Minutes)), shareOf(float64(o.Usage.Counted()), float64(o.Limits.Tokens))),
 	}
 	for _, m := range planned(o.Milestones) {
 		title := m.Goal

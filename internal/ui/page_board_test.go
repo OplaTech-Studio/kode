@@ -14,7 +14,7 @@ func TestTheBoardForAnotherScreen(t *testing.T) {
 	act.SubagentStart(ToolCall{}, "ada", "look", true)
 	act.Start(ToolCall{Agent: "ada", Label: "Bash(go test ./...)", Count: 1})
 	b := TeamBoard{
-		Title: "swarm · fix\x1b[2J it · now", Facts: []string{"$0.10 of $1.00", "3 min"}, Notice: "the team waits",
+		Title: "swarm · fix\x1b[2J it · now", Facts: []string{"$0.10 of $1.00", "3 min"}, Brief: []string{"$0.10"}, Notice: "the team waits",
 		Tasks: []BoardTask{
 			{ID: "1", Title: "one", Owner: "ada", Group: BoardDone, At: time.Unix(5, 0)}, {ID: "2", Title: "two", Owner: "eve", Group: BoardBlocked, Note: "no key"},
 			{ID: "3", Title: "three", Owner: "ada", Group: BoardWorking, Detail: strings.Repeat("x", 9000)}, {ID: "4", Title: "four", Group: BoardDone, At: time.Unix(9, 0)},
@@ -27,6 +27,9 @@ func TestTheBoardForAnotherScreen(t *testing.T) {
 	p := act.PageBoard(b)
 	if got := p.Line(); got != "Swarm · 2 of 4 done, 1 blocked" || p.Goal != `fix\x1b[2J it · now` || p.Working != 1 || fmt.Sprint(p.Looks, p.Others) != "[1 2 3] 1" {
 		t.Errorf("the team: %q of %+v", got, p.PageTeam)
+	}
+	if fmt.Sprint(p.Facts) != "[$0.10]" {
+		t.Errorf("what it took: %q", p.Facts)
 	}
 	order, poses := "", ""
 	for _, task := range p.Tasks {
