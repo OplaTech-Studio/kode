@@ -155,7 +155,7 @@ func TestTurningOffSaysWhatStaysOpen(t *testing.T) {
 	r.waitState(second, fleet.Completed)
 	serves(t, address, true)
 	a := r.attach(first)
-	waitForPlain(t, a.seen, "Did: one")
+	waitForPlain(t, a.seen, "while you were away") // it stands in the same place as what ← says, and comes last
 	a.typed <- "\x1b[D"
 	waitForPlain(t, a.seen, "← again leaves this session")
 	a.typed <- "/rc off\r"
