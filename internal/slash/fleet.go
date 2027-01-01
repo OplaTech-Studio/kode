@@ -8,8 +8,22 @@ import (
 // backgroundAlias is the second name of /bg.
 const backgroundAlias = "background"
 
+// remoteAliases are the other names of /remote-control.
+var remoteAliases = []string{"rc", "remote"}
+
+// IsRemoteControl reports whether line turns remote control on, or shows it.
+func IsRemoteControl(line string) bool {
+	name, args, ok := ParseSlash(line)
+	return ok && canonicalName(name) == "remote-control" && args != "off"
+}
+
 // registerFleet adds the commands about background sessions.
 func (r *Router) registerFleet() {
+	r.register(CommandSpec{
+		Name:        "remote-control",
+		ArgHint:     "[off]",
+		Description: "go on with this session from your phone (also /rc)",
+	}, onSession(r.opts.Conversation.RemoteControl))
 	r.register(CommandSpec{
 		Name:        "bg",
 		ArgHint:     "[instruction]",

@@ -77,6 +77,7 @@ func stayAwake(ctx context.Context, argv []string, every time.Duration, working 
 // startStayingAwake is stayAwake for this session, beside it. Its tools are there.
 func (a *app) startStayingAwake(ctx context.Context) {
 	if argv := awakeCommand(os.Getpid()); a.Config.Agent.KeepAwake && argv != nil {
-		go stayAwake(ctx, argv, awakeCheck, a.agentsAtWork)
+		// Who goes on from the phone has left the computer, also while the session waits for them.
+		go stayAwake(ctx, argv, awakeCheck, func() bool { return a.agentsAtWork() || a.remoteOn.Load() })
 	}
 }

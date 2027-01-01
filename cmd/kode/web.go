@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -208,8 +209,11 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		return err
 	}
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Errorf("another program uses %s already", listen)
+	}
 	if err != nil {
-		return fmt.Errorf("%w; another program may use this port, or this computer has another address now", err)
+		return fmt.Errorf("%w; this computer may have another address now", err)
 	}
 	served := make(chan struct{})
 	go func() {

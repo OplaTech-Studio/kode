@@ -56,6 +56,8 @@ type bgSession struct {
 	end   context.CancelCauseFunc
 	ready chan struct{} // see wakeSource
 
+	remote *remoteControl
+
 	// telling is held from looking at what goes on until the registry has it, so
 	// that of several that report the last one is right. It is taken before mu.
 	telling sync.Mutex
@@ -87,6 +89,7 @@ type bgSession struct {
 	taking   bool      // a message is out of the inbox, and its turn has not ended
 
 	talk      *liveTalk // what others see that watch, nil before the session is open
+	firstLeft time.Time // see leaveKey; one call at a time
 	turnBegan time.Time
 }
 
@@ -240,6 +243,7 @@ func (b *bgSession) over(ctx context.Context, err error) {
 		return // it is what it was, and goes on when it is needed
 	case errors.Is(why, errStopped):
 		r.State, r.Summary = fleet.Stopped, "stopped by you"
+		b.changeLaunch(func(l *launchSettings) { l.Remote = false }) // it does not open to the phone again by itself
 	case why != nil && r.InTurn:
 		// The user did not ask for that: the next process can go on with it.
 		r.State, r.Summary, inTurn = fleet.Stopped, "its process was ended in the middle of a turn", true
@@ -278,6 +282,7 @@ func (b *bgSession) opened(r *repl) {
 	defer b.telling.Unlock()
 	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel}
 	b.talk.saved(r.session.History())
+	defer b.arrive(r)
 	b.mu.Lock()
 	b.open = true
 	limits, last := b.limits, b.now
@@ -1099,6 +1104,16 @@ func (b *bgSession) onDetached() {
 	b.mu.Unlock()
 }
 
+// leaveKey is ← in the empty input box. Who has turned on remote control came here in the middle of
+// their work, and may not know that this is a visit.
+func (b *bgSession) leaveKey() string {
+	if now := time.Now(); b.remote.on() && now.Sub(b.firstLeft) > leaveWindow {
+		b.firstLeft = now
+		return "← again leaves this session, which goes on in the background"
+	}
+	return b.leave()
+}
+
 // leave lets the attached terminal go. The session stays.
 func (b *bgSession) leave() string {
 	b.host.Detach("")
@@ -1145,7 +1160,7 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
-	rests := b.open && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
+	rests := b.open && !b.remote.on() && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
 	if !rests || !b.told() || len(b.repl.app.staysHere()) > 0 {
 		return false

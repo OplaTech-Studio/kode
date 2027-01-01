@@ -55,6 +55,10 @@ func (notTrustedError) Is(target error) bool {
 // launchSettings are the flags of a session that its next process needs again.
 // The model, the permission mode and the limits are in the registry themselves.
 type launchSettings struct {
+	// Remote is set while remote control is on. Arrives is for the next process alone.
+	Remote  bool     `json:"remote,omitempty"`
+	Arrives *arrival `json:"arrives,omitempty"`
+
 	AddDirs            []string `json:"add_dirs,omitempty"`
 	Allow              []string `json:"allow,omitempty"`
 	AllowedTools       []string `json:"allowed_tools,omitempty"`
@@ -78,7 +82,7 @@ func sessionOptions(home string, row fleet.Session) (cliOptions, error) {
 		PermissionMode: string(stricterMode(l.Mode, agent.Mode(row.Mode))),
 		AddDirs:        l.AddDirs, Allow: l.Allow, AllowedTools: l.AllowedTools, DisallowedTools: l.DisallowedTools,
 		SystemPrompt: l.SystemPrompt, AppendSystemPrompt: l.AppendSystemPrompt,
-		DialogQuiet: dialogQuiet,
+		DialogQuiet: dialogQuiet, Remote: l.Remote, Arrives: l.Arrives,
 	}, nil
 }
 
@@ -516,6 +520,7 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 	}
 	main := a.LLMRouter.ModelsSnapshot().Main
 	launch, err := json.Marshal(launchSettings{
+		Remote: opts.Remote, Arrives: opts.Arrives,
 		AddDirs: opts.AddDirs, Allow: opts.Allow, AllowedTools: opts.AllowedTools, DisallowedTools: opts.DisallowedTools,
 		SystemPrompt: opts.SystemPrompt, AppendSystemPrompt: opts.AppendSystemPrompt, Mode: mode,
 	})

@@ -38,6 +38,15 @@ func (d *Door) Serving() (at string, release func(), err error) {
 	return "", unlock, nil
 }
 
+// At is the address under which a process serves the page, "" for none yet.
+func (d *Door) At() string {
+	var now serving
+	if !config.IsLocked(filepath.Join(d.dir, "serving")) || readState(d.servingPath(), &now) != nil {
+		return ""
+	}
+	return now.Address
+}
+
 // ServesAt notes the address under which this process serves the page, for others that make
 // a code for it.
 func (d *Door) ServesAt(address string) error {

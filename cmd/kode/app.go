@@ -48,6 +48,11 @@ import (
 
 // cliOptions holds parsed command-line execution parameters.
 type cliOptions struct {
+	// Remote has a background session show itself on the page of kode web, and Arrives is what
+	// it takes along from the terminal where it was.
+	Remote  bool
+	Arrives *arrival
+
 	CWD           string
 	HomeDir       string
 	ModelOverride string
@@ -172,6 +177,7 @@ type app struct {
 	goalDropped  atomic.Bool                  // the user has a goal forgotten that was stopped
 	unanswered   atomic.Bool                  // the user has said something into the turn, and the model nothing since
 	looksAgain   atomic.Pointer[string]       // when the model wakes by itself, see laterWake
+	remoteOn     atomic.Bool                  // remote control shows this session to another device
 	goalWaits    atomic.Bool                  // a turn that broke off goes on later, see goalLoop and goOn
 	teamworkOver func()                       // a /goal that waits for the run goes on
 	goesOn       atomic.Pointer[string]       // when a turn that broke off goes on; nil without one

@@ -29,7 +29,7 @@ export function openDoor({ machine, code, ended, why, then }) {
   function form(scanned) {
     const wrong = el('span', { class: 'err', role: 'alert', id: 'wrong' })
     const typed = scanned ? null : el('input', {
-      class: 'line code', id: 'code', maxlength: 24, autocomplete: 'one-time-code', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false',
+      class: 'line code', id: 'code', maxlength: 200, autocomplete: 'one-time-code', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false',
       placeholder: 'XXXX-XXXX', 'aria-describedby': 'wrong', inputmode: 'text',
     })
     const name = el('input', { class: 'line', value: deviceName(), maxlength: 40, autocomplete: 'off' })
@@ -37,7 +37,7 @@ export function openDoor({ machine, code, ended, why, then }) {
     const say = text => { wrong.textContent = text }
     const send = async e => {
       e.preventDefault()
-      const given = scanned || typed.value.toUpperCase().replace(letters, '')
+      const given = scanned || typed.value.replace(/^.*#/, '').split('/')[0].toUpperCase().replace(letters, '') // or the link that has it
       if (given.length !== 8) {
         say('Type the 8 letters and numbers that kode web shows.')
         return typed.focus()

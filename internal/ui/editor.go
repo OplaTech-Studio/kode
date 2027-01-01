@@ -302,12 +302,12 @@ type Editor struct {
 	// sent from it with Enter, oldest first, which ReadLine returns before
 	// reading anything new. active is the box on screen, redrawn after a
 	// resize, and lastPrompt the prompt ReadLine last showed.
-	draft, active *editSession
-	queue         []queuedLine
-	queueSeq      int // number of the last message queued
-	lastPrompt    string
-	suggested     suggestion
-	atOnce, apart func(line string) bool // see SetAtOnce and SetApart
+	draft, active       *editSession
+	queue               []queuedLine
+	queueSeq            int // number of the last message queued
+	lastPrompt          string
+	suggested           suggestion
+	atOnce, apart, soon func(line string) bool // see SetAtOnce, SetApart and SetSoon
 }
 
 // attachedImage is an image in the current edit and its "[Image #N]" placeholder.

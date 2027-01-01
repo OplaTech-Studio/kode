@@ -21,8 +21,12 @@ type opener struct{ repl *repl }
 func (o *opener) open(ctx context.Context, row fleet.Session) (here bool, err error) {
 	r := o.repl
 	if waits := []fleet.State{fleet.Idle, fleet.Completed, fleet.Failed, fleet.Stopped}; slices.Contains(waits, row.State) && row.AttachedBy == "" {
+		ends := "its process ends, with what it has left running"
+		if launchOf(row).Remote {
+			ends += " and with remote control"
+		}
 		choice, ok, err := loopPrompter{r.prompter, r.pressed}.Pick(ctx, "This session waits in the background", []ui.PickItem{
-			{Label: "Go on with it here", Note: "its process ends, with what it has left running"},
+			{Label: "Go on with it here", Note: ends},
 			{Label: "Open it where it runs"},
 		})
 		if err != nil || !ok {

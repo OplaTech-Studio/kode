@@ -30,8 +30,8 @@ const (
 	webOfProject = 30  // saved conversations of one project
 	webEvery     = 600 * time.Millisecond
 
-	openInTerminal = "It is open in a terminal on the computer. Type /bg there, and it can be answered here."
-	asksInTerminal = "It asks this in a terminal on the computer. Answer it there. After /bg its questions come here."
+	openInTerminal = "It is open in a terminal on the computer. Type /remote-control there, and it can be answered here too."
+	asksInTerminal = "It asks this in a terminal on the computer. Answer it there. After /remote-control its questions come here too."
 )
 
 // webSessions is what kode web shows and does: the background sessions of the registry, and the

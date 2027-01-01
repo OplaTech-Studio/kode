@@ -60,6 +60,7 @@ const (
 	sendNowAction  = "ctrl+x send now"
 	sendingNowNote = "sending at the next step"
 	waitingNote    = "runs after this turn"
+	soonNote       = "runs after this step"
 	leavesNote     = "ctrl+d: kode ends after this turn"
 )
 
@@ -110,15 +111,12 @@ type Unsent struct {
 	Images []llm.Image
 }
 
-// Unsent returns the messages that wait for the end of the turn, oldest first, for a session that
-// goes on in another process. They stay here.
-func (e *Editor) Unsent() (out []Unsent) {
+// Unsent returns the messages that wait for the end of the turn, oldest first, and what is being
+// typed, for a session that goes on in another process. They stay here.
+func (e *Editor) Unsent() (waiting []Unsent, draft Unsent) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, q := range e.queue {
-		if q.eof {
-			continue
-		}
+	of := func(q queuedLine) Unsent {
 		u := Unsent{Text: expandPastes(q.text, q.pastes)}
 		if q.bash {
 			u.Text = BashPrefix + u.Text
@@ -126,9 +124,17 @@ func (e *Editor) Unsent() (out []Unsent) {
 		for _, img := range q.images {
 			u.Images = append(u.Images, img.image)
 		}
-		out = append(out, u)
+		return u
 	}
-	return out
+	for _, q := range e.queue {
+		if !q.eof {
+			waiting = append(waiting, of(q))
+		}
+	}
+	if e.draft != nil && !e.draft.blankLocked() {
+		draft = of(e.draft.messageLocked())
+	}
+	return waiting, draft
 }
 
 // HasSendNow reports whether TakeSendNow has something to take.
@@ -275,6 +281,13 @@ func (e *Editor) SetApart(is func(line string) bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.apart = is
+}
+
+// SetSoon says of which commands the turn ends between two steps.
+func (e *Editor) SetSoon(is func(line string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.soon = is
 }
 
 // atOnceLocked runs the command in the box if it need not wait, and reports
@@ -467,6 +480,8 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 			action = sendingNowNote
 		case q.sendable():
 			action = sendNowAction
+		case !q.bash && s.editor.soon != nil && s.editor.soon(q.text):
+			action = soonNote
 		}
 		row++
 		aw := uniseg.StringWidth(action)

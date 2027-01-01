@@ -208,3 +208,29 @@ func TestAnOpenListTakesNoKeyOfWhoAttaches(t *testing.T) {
 		t.Error("the list still stands there")
 	}
 }
+
+// A panel can open by itself while the user types, as after a move into the background.
+func TestAPanelTakesNoKeyOfAMessage(t *testing.T) {
+	t.Parallel()
+	r, p := patientRig(t, 30*time.Second, false)
+	pressed := make(chan rune, 1)
+	go func() {
+		key, _ := p.Panel(context.Background(), "on", func(int, int) []string { return []string{"The panel"} })
+		pressed <- key
+	}()
+	r.waitText(t, "The panel")
+	r.ed.Redraw()
+	for _, key := range []string{"n", "o", "t"} {
+		r.send(t, key)
+		time.Sleep(300 * time.Millisecond)
+	}
+	select {
+	case key := <-pressed:
+		t.Fatalf("a letter of the message counts as %q", key)
+	case <-time.After(700 * time.Millisecond):
+	}
+	r.send(t, "o")
+	if key := <-pressed; key != 'o' {
+		t.Errorf("later it takes %q, want o", key)
+	}
+}

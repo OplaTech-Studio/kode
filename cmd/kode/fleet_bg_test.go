@@ -150,7 +150,7 @@ func TestBgMovesARunningTurn(t *testing.T) {
 	}
 }
 
-// What the user has sent behind /bg goes along, in its order.
+// What the user has sent behind /bg goes along, in its order, and so does what they were typing.
 func TestBgTakesAlongWhatWaits(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
@@ -158,7 +158,7 @@ func TestBgTakesAlongWhatWaits(t *testing.T) {
 	s := r.open()
 	s.send("work steps=30\r")
 	waitForOutput(t, s.out, "Read")
-	s.send("/bg\rfirst this\rand then that\r")
+	s.send("/bg\rfirst this\rand then that\rhalf a thou")
 	s.ends()
 	rows, err := r.s.store.List(t.Context())
 	if err != nil || len(rows) != 1 {
@@ -174,6 +174,7 @@ func TestBgTakesAlongWhatWaits(t *testing.T) {
 		}
 		return !now.InTurn && said == "work steps=30 first this and then that "
 	})
+	waitForPlain(t, r.attach(rows[0].ID).seen, "> half a thou") // what was being typed stands in the box there
 }
 
 func TestBgTakesTheConversationAlong(t *testing.T) {

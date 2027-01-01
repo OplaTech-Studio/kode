@@ -48,7 +48,8 @@ var ways = map[string]way{
 	"teamwork": {atOnce: func(args string) bool {
 		return bareVerb(args, "", "status", "board", "pause") || onlyVerbs("raise", "cancel")(args) && args != ""
 	}},
-	"bg": {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
+	"remote-control": {atOnce: anyArgs, asks: anyArgs},
+	"bg":             {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
 	// These change the conversation or begin work in it.
 	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
 	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true},

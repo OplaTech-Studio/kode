@@ -139,7 +139,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 	history := newPromptHistory(instance.Workspace.ProjectStateDir)
 	leave := r.mover.leaveKey
 	if r.opts.Background != nil {
-		leave = r.opts.Background.leave
+		leave = r.opts.Background.leaveKey
 	}
 	var onTerminal func(name string)
 	if r.screen != nil && config.TerminalSaysItsVersion() {
@@ -446,6 +446,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver
+		r.editor.SetSoon(isBackgroundCommand)
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.learn = &learner{app: instance, loop: r.loop}
@@ -502,10 +503,10 @@ func (r *repl) startOver() {
 
 func (r *repl) newRouter() *slash.Router {
 	instance, sbStatus := r.app, r.app.SandboxStatus
-	background := r.mover.command
+	background, remote := r.mover.command, r.mover.remoteControl
 	var stop, limits func(context.Context, string) (string, error)
 	if b := r.opts.Background; b != nil {
-		background, stop, limits = b.background, b.stopCommand, b.limitsCommand
+		background, stop, limits, remote = b.background, b.stopCommand, b.limitsCommand, b.remoteCommand
 	}
 	var tui slash.TUIController // stays a nil interface without a screen
 	if r.tui != nil && r.opts.Background == nil {
@@ -586,7 +587,7 @@ func (r *repl) newRouter() *slash.Router {
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
 			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command,
-			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers,
+			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers, RemoteControl: remote,
 		},
 	})
 }

@@ -202,6 +202,9 @@ func (a *app) modelDetail() string {
 // footerDetail is the model and what goes on beside the conversation.
 func (a *app) footerDetail() string {
 	parts := []string{a.modelDetail()}
+	if a.remoteOn.Load() {
+		parts = append(parts, "remote control")
+	}
 	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {
 		running += reg.RunningBackgroundCount()

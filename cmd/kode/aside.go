@@ -116,6 +116,8 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 		})
 	case router == nil || !router.NeedNotWait(line, r.opts.Background != nil && !afar): // a hook of the start may still be at work
 		return nil
+	case r.opts.Background == nil && slash.IsRemoteControl(line): // the session moves for it first, between two steps
+		return nil
 	case name == "quit" || name == "exit": // of a session in the background, which goes on
 		return beside(func() { r.opts.Background.leave() })
 	case afar:

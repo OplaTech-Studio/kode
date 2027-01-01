@@ -83,11 +83,15 @@ const note = text => tip([el('b', { text }), el('p', { class: 'sub', text: 'If t
   el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'OK', onclick: endTip }))])
 
 // scanned takes the code of a link out of the address. It is there once, and in no history or log.
+// The link of /remote-control names a session behind it, which opens once the device is in.
+let wanted = ''
 function scanned() {
-  if (!/^#[A-Za-z0-9-]{8,9}$/.test(location.hash)) return ''
-  const code = location.hash.slice(1).toUpperCase().replace(/-/g, '')
+  const link = /^#([A-Za-z0-9-]{8,9})(?:\/([\w-]+))?$/.exec(location.hash)
+  if (!link) return ''
   history.replaceState(null, '', location.pathname)
-  return code
+  if (link[2] && inside) location.replace('#chat/' + link[2])
+  else wanted = link[2] || ''
+  return link[1].toUpperCase().replace(/-/g, '')
 }
 
 function route() {
@@ -111,6 +115,8 @@ function route() {
 
 function enter() {
   inside = true
+  if (wanted) history.replaceState(null, '', '#chat/' + wanted)
+  wanted = ''
   $('#app').hidden = false
   $('#machine').replaceChildren(el('span', { class: 'dot' }), `${machine}, connected`)
   route()

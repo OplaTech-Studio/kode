@@ -465,6 +465,9 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 		if now, err := s.store.Find(ctx, row.ID); err == nil && (now.State == fleet.Working || now.State == fleet.Queued) {
 			said = row.Name + " goes on in the background"
 		}
+		if launchOf(row).Remote {
+			said = fmt.Sprintf("%s goes on in the background, and your phone still opens it\nkode attach %s opens it here, kode stop %s ends it", row.Name, id, id)
+		}
 	}
 	return said, nil
 }

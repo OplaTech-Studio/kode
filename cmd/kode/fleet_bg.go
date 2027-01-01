@@ -95,7 +95,7 @@ func (m *mover) handOver() bool {
 
 func isBackgroundCommand(line string) bool {
 	name, _, ok := slash.ParseSlash(line)
-	return ok && (name == "bg" || name == "background")
+	return ok && (name == "bg" || name == "background") || slash.IsRemoteControl(line)
 }
 
 // command is /bg: the session goes on in a process of its own, from where it is,
@@ -116,32 +116,39 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		m.moved = true
 		return "", nil
 	}
-	if stays := r.app.staysHere(); len(stays) > 0 {
-		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop "+textutil.Plural(len(stays), "it", "them")+" and move the session?", stays,
-			textutil.Plural(len(stays), "It cannot", "They cannot")+" move along.")
-		if err != nil || !ok {
-			return "not moved", err
-		}
+	if ok, err := m.leavesBehind(ctx, "Move to the background"); err != nil || !ok {
+		return "not moved", err
 	}
 	id, err := m.move(ctx, instruction)
 	if err != nil {
 		return "", notMoved(err)
 	}
 	m.moved, m.id, r.opts.after.session = true, id, id
-	if err := sendUnsent(ctx, r.app.Workspace.HomeDir, id, r.editor.Unsent()); err != nil {
+	if err := m.sendUnsent(ctx, id); err != nil {
 		return "", fmt.Errorf("%s goes on in the background, without the messages that waited: %w", id, err)
 	}
 	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
 }
 
 // sendUnsent gives the session what the user has sent during the turn and the turn has not taken.
-func sendUnsent(ctx context.Context, home, id string, waiting []ui.Unsent) (err error) {
-	s := newSupervisor(home)
+func (m *mover) sendUnsent(ctx context.Context, id string) (err error) {
+	s := newSupervisor(m.repl.app.Workspace.HomeDir)
 	defer s.Close()
+	waiting, _ := m.repl.editor.Unsent()
 	for _, u := range waiting {
 		err = errors.Join(err, s.store.Send(ctx, id, fleet.Message{Text: u.Text, Images: u.Images}))
 	}
 	return err
+}
+
+// leavesBehind asks about what cannot move along, if there is anything.
+func (m *mover) leavesBehind(ctx context.Context, title string) (ok bool, err error) {
+	stays := m.repl.app.staysHere()
+	if len(stays) == 0 {
+		return true, nil
+	}
+	return m.repl.prompter.ConfirmList(ctx, title, "Stop "+textutil.Plural(len(stays), "it", "them")+" and move the session?", stays,
+		textutil.Plural(len(stays), "It cannot", "They cannot")+" move along.")
 }
 
 // notMoved is err in the words for the person who has typed /bg.
@@ -175,6 +182,10 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	}
 	if err := s.trust(ctx, r.app); err != nil {
 		return "", err
+	}
+	if _, draft := r.editor.Unsent(); r.opts.Remote || draft.Text != "" {
+		r.opts.Arrives = &arrival{Draft: draft}
+		defer func() { r.opts.Arrives = nil }()
 	}
 	row, err := s.newRow(ctx, r.app, r.opts)
 	if err != nil {

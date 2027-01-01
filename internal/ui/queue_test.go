@@ -328,10 +328,11 @@ func TestACommandDuringATurnIsAnsweredAtOnce(t *testing.T) {
 	r := newFullscreenRig(t, 70, 18)
 	asked := make(chan string, 1)
 	r.ed.SetAtOnce(func(line string) bool {
-		if line != "/clear" {
+		if line != "/clear" && line != "/bg" {
 			asked <- line
+			return true
 		}
-		return line != "/clear"
+		return false
 	})
 	writeLines(r.scr, 1, 3)
 	r.waitScreen(t, "the box", shows("────"))
@@ -351,6 +352,9 @@ func TestACommandDuringATurnIsAnsweredAtOnce(t *testing.T) {
 	}
 	r.typeKeys(t, "/clear\r")
 	r.waitScreen(t, "the command that waits", shows("queued: /clear · "+waitingNote))
+	r.ed.SetSoon(func(line string) bool { return line == "/bg" })
+	r.typeKeys(t, "/bg\r")
+	r.waitScreen(t, "the command that the turn ends for", shows("queued: /bg · "+soonNote))
 }
 
 // What comes while a reply is printed stands after it.

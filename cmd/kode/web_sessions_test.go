@@ -169,7 +169,7 @@ func TestTheWebShowsAConversationOfATerminal(t *testing.T) {
 			row = rows[0]
 		}
 	}
-	if !strings.HasPrefix(row.ID, savedMark) || !strings.Contains(row.Only, "/bg") {
+	if !strings.HasPrefix(row.ID, savedMark) || !strings.Contains(row.Only, "/remote-control") {
 		t.Errorf("the row: %+v", row)
 	}
 	s := r.follow(w, row.ID)

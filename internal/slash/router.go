@@ -258,6 +258,8 @@ type ConversationCommands struct {
 	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)
 	// Answers are those of the conversation for /copy, the last one first.
 	Answers func() []Answer
+	// RemoteControl shows the session on the page of kode web, for the phone.
+	RemoteControl func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -342,7 +344,7 @@ var builtinNames = sync.OnceValue(func() map[string]bool {
 
 // IsBuiltin says whether /name is a command of kode itself.
 func IsBuiltin(name string) bool {
-	return builtinNames()[name]
+	return builtinNames()[canonicalName(name)]
 }
 
 // liveConfig is the config as the session has it, which a command beside a turn reads and changes
@@ -632,6 +634,8 @@ func canonicalName(name string) string {
 		return "bg"
 	case exitAlias:
 		return "quit"
+	case remoteAliases[0], remoteAliases[1]:
+		return "remote-control"
 	}
 	return name
 }
