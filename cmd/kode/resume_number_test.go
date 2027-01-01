@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
@@ -29,4 +30,18 @@ func TestResumeTakesTheNumbersOfItsList(t *testing.T) {
 	if got, err := r.Find(t.Context(), open); err != nil || got.ID != open {
 		t.Errorf("by its id: %q, %v", got.ID, err)
 	}
+}
+
+// Of several conversations about the same the user looks for the one that runs.
+func TestResumeSaysWhichConversationRuns(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	r.waitState(r.start("WRITE the file"), fleet.NeedsInput)
+	s := r.open()
+	s.send("/resume\r")
+	waitForPlain(t, s.out, "waits for you in the background")
+	s.send("\x1b")
+	s.send("\x04")
+	s.ends()
 }

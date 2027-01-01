@@ -157,15 +157,18 @@ func sessionLine(s memory.SessionSummary) string {
 	if !s.UpdatedAt.IsZero() {
 		stamp = s.UpdatedAt.Local().Format(time.DateTime)
 	}
-	return fmt.Sprintf("%-13s  %s  (%d msgs)  %s%s", memory.ShortSessionID(s.ID), stamp, s.MessageCount, ui.TermSafe(s.Title), fromMachine(s))
+	return fmt.Sprintf("%-13s  %s  (%d msgs)  %s%s", memory.ShortSessionID(s.ID), stamp, s.MessageCount, ui.TermSafe(s.Title), whereItIs(s))
 }
 
-// fromMachine marks a session of another machine.
-func fromMachine(s memory.SessionSummary) string {
-	if s.From == "" {
-		return ""
+// whereItIs marks a session of another machine, and one that runs.
+func whereItIs(s memory.SessionSummary) string {
+	switch {
+	case s.From != "":
+		return " · on " + ui.TermSafe(s.From)
+	case s.Now != "":
+		return " · " + s.Now
 	}
-	return " · on " + ui.TermSafe(s.From)
+	return ""
 }
 
 // resumePicked lets the user choose one of list and restores it the way
@@ -207,7 +210,7 @@ func sessionItems(list []memory.SessionMatch, now time.Time) []ui.PickItem {
 		items[i] = ui.PickItem{
 			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, textutil.Plural(s.MessageCount, "msg", "msgs")),
 			Label:  label,
-			Note:   strings.TrimPrefix(s.Excerpt+fromMachine(s.SessionSummary)+began, " · "),
+			Note:   strings.TrimPrefix(s.Excerpt+whereItIs(s.SessionSummary)+began, " · "),
 		}
 	}
 	return items

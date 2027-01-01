@@ -86,7 +86,10 @@ func (r *appSessionResumer) isAway(row fleet.Session) bool {
 	return row.Origin == here && row.CWD != "" && row.CWD != here
 }
 
-// withAway adds the sessions of away to mine, the newest first.
+// doingNow is what /resume says of a session whose process runs.
+var doingNow = map[fleet.State]string{fleet.Working: "at work in the background", fleet.NeedsInput: "waits for you in the background"}
+
+// withAway adds the sessions of away to mine, the newest first, and says which are at work.
 func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionSummary) []memory.SessionSummary {
 	if r.app.fleet == nil || r.app.fleet.Empty() {
 		return mine
@@ -96,13 +99,20 @@ func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionS
 		r.app.warnOnce("the sessions in the background: " + err.Error())
 		return mine
 	}
+	now := map[string]string{}
 	for _, row := range rows {
+		if row.Alive {
+			now[row.SessionID] = doingNow[row.State]
+		}
 		if !r.isAway(row) {
 			continue
 		}
 		if sum, err := r.app.Sessions.Find(ctx, row.CWD, row.SessionID); err == nil { // it may have said nothing yet
 			mine = append(mine, sum)
 		}
+	}
+	for i := range mine {
+		mine[i].Now = now[mine[i].ID]
 	}
 	slices.SortStableFunc(mine, func(x, y memory.SessionSummary) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
 	return mine

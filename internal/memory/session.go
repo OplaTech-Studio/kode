@@ -59,6 +59,8 @@ type SessionSummary struct {
 	// and Left is the state in which it was left there.
 	From string
 	Left WorkMeta
+	// Now is what its process in the background is at, "" for none.
+	Now string
 }
 
 // StoredSession holds the full persisted prefix snapshot and message history of a session.
