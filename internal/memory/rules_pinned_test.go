@@ -184,3 +184,45 @@ func TestSubdirRulesOverTheLimitSaySo(t *testing.T) {
 		t.Errorf("got %d bytes: %.400s", len(got), got)
 	}
 }
+
+// Somebody who keeps MEMORY.md with their dotfiles has a link in ~/.kode. Were it replaced
+// by a file, their other machines would never hear of a new line.
+func TestALinkedMemoryFileStaysLinked(t *testing.T) {
+	t.Parallel()
+	dir, dotfiles := t.TempDir(), filepath.Join(t.TempDir(), "memory.md")
+	if err := os.WriteFile(dotfiles, []byte("- one\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	store := memory.NewPinnedStore(dir)
+	if err := os.Symlink(dotfiles, store.Path()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		raw, err := os.ReadFile(dotfiles)
+		if err != nil || string(raw) != want {
+			t.Errorf("the linked file has %q, want %q (%v)", raw, want, err)
+		}
+		if at, err := os.Readlink(store.Path()); err != nil || at != dotfiles {
+			t.Errorf("the link leads to %q, %v", at, err)
+		}
+	}
+	if _, err := store.Append("- two"); err != nil {
+		t.Fatal(err)
+	}
+	check("- one\n- two\n")
+	if _, err := store.Remove("one"); err != nil {
+		t.Fatal(err)
+	}
+	check("- two\n")
+	if info, err := os.Stat(dotfiles); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("its permissions: %v, %v", info, err)
+	}
+	if err := store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	if text, lines, err := store.Load(); text != "" || lines != 0 || err != nil {
+		t.Errorf("after Clear: %q, %d, %v", text, lines, err)
+	}
+}

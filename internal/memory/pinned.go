@@ -26,8 +26,8 @@ const (
 // ErrPinnedLineLimit is returned when a Save or Append would push MEMORY.md past 150 lines.
 var ErrPinnedLineLimit = errors.New("MEMORY.md exceeds the 150-line limit")
 
-// PinnedStore manages ~/.kode/projects/<repo-id>/MEMORY.md with atomic 0600 writes
-// and a strict <= 150 line ceiling.
+// PinnedStore manages ~/.kode/projects/<repo-id>/MEMORY.md with atomic writes, 0600 for
+// a new file, and a strict <= 150 line ceiling.
 type PinnedStore struct {
 	path string
 	mu   sync.Mutex
@@ -58,7 +58,7 @@ func (s *PinnedStore) Load() (content string, lineCount int, err error) {
 	return readPinnedUnlocked(s.path)
 }
 
-// Save atomically writes content to MEMORY.md (0600) after verifying <= 150 lines.
+// Save atomically writes content to MEMORY.md after verifying <= 150 lines.
 func (s *PinnedStore) Save(content string) (int, error) {
 	if s == nil || strings.TrimSpace(s.path) == "" {
 		return 0, errors.New("memory: MEMORY.md path is not configured")
@@ -231,13 +231,18 @@ func writePinnedAtomic(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create project state dir: %w", err)
 	}
-	if err := config.AtomicWriteFile(path, []byte(content+"\n"), 0o600); err != nil {
+	if err := config.ReplaceFile(path, []byte(content+"\n")); err != nil {
 		return fmt.Errorf("save MEMORY.md: %w", err)
 	}
 	return nil
 }
 
+// removeIfExists removes MEMORY.md, or empties it when it is a link: what it leads to would
+// keep the lines, and go on giving them to who else reads it.
 func removeIfExists(path string) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return config.ReplaceFile(path, nil)
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove MEMORY.md: %w", err)
 	}

@@ -520,6 +520,17 @@ func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 	return err
 }
 
+// ReplaceFile is AtomicWriteFile for a file that the user may keep elsewhere, as in a
+// repository of dotfiles: a link at path stays, and the file it leads to is replaced and
+// keeps its permissions.
+func ReplaceFile(path string, data []byte) error {
+	target, perm, _, err := resolveWriteTarget(path)
+	if err != nil {
+		return err
+	}
+	return AtomicWriteFile(target, data, perm)
+}
+
 func isValidEnvKeyName(s string) bool {
 	if s == "" {
 		return false
