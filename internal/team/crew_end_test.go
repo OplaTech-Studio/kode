@@ -135,6 +135,36 @@ func TestALimitNamesWhoWasAtWhat(t *testing.T) {
 	}
 }
 
+// changer changes the database of the team behind its back, as a disk does that is full.
+func (r *crewRig) changer() func(stmt string) {
+	r.t.Helper()
+	db := sqlite.NewLazy(r.path, team.Migrations())
+	r.t.Cleanup(func() { _ = db.Close() })
+	conn, err := db.DB(r.t.Context())
+	must(r.t, err)
+	return func(stmt string) {
+		r.t.Helper()
+		_, err := conn.ExecContext(r.t.Context(), stmt)
+		must(r.t, err)
+	}
+}
+
+// The mail about the pause is the last that the lead hears. A disk that was full in that moment took it
+// away, and the lead waited for members that do nothing.
+func TestTheLeadHearsOfThePauseOnceTheDiskHasRoom(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{InputTokens: 300}, dutiful)
+	change := r.changer()
+	r.spawn("a")
+	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+	change(`CREATE TRIGGER full BEFORE INSERT ON team_messages BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
+	r.crew.LeadUsed(llm.TokenUsage{InputTokens: 1000}, 0) // which does not hold up the turn of the lead
+	change(`DROP TRIGGER full`)
+	if mail := r.waitLead(); !strings.Contains(mail, "The team is paused") {
+		t.Errorf("the lead gets\n%s", mail)
+	}
+}
+
 // The lead can reach the limit when every member has ended already.
 func TestALimitWithoutMembersTellsTheLeadToo(t *testing.T) {
 	t.Parallel()
@@ -494,14 +524,7 @@ func TestTheEndOfAMemberIsWrittenOnceTheDiskHasRoom(t *testing.T) {
 	r := newCrewRig(t, team.Limits{}, dutiful)
 	r.spawn("a")
 	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
-	db := sqlite.NewLazy(r.path, team.Migrations())
-	defer func() { _ = db.Close() }()
-	conn, err := db.DB(t.Context())
-	must(t, err)
-	change := func(stmt string) {
-		_, err := conn.ExecContext(t.Context(), stmt)
-		must(t, err)
-	}
+	change := r.changer()
 	change(`CREATE TRIGGER full BEFORE UPDATE OF state ON team_members BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
 	r.crew.Stop("a")
 	time.Sleep(100 * time.Millisecond)
@@ -523,14 +546,7 @@ func TestAMemberOutlivesAFullDisk(t *testing.T) {
 	r := newCrewRig(t, team.Limits{}, dutiful)
 	r.spawn("a")
 	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
-	db := sqlite.NewLazy(r.path, team.Migrations())
-	defer func() { _ = db.Close() }()
-	conn, err := db.DB(t.Context())
-	must(t, err)
-	change := func(stmt string) {
-		_, err := conn.ExecContext(t.Context(), stmt)
-		must(t, err)
-	}
+	change := r.changer()
 	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
 	res, err := lead.Execute(t.Context(), "task_create", []byte(`{"tasks":[{"title":"one"}]}`))
 	must(t, err)

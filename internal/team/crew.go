@@ -599,7 +599,16 @@ func (c *Crew) pause(why string) error {
 		why += "; it interrupted " + strings.Join(busy, ", ")
 	}
 	c.host.Say("the team pauses: " + why + " · /swarm resume with a higher limit lets it go on")
-	c.toLead(done, "kode", MsgTask, "The team is paused: "+why+". Nobody works until the user raises the limit, which only they can. Tell them what is done and proven, and what was interrupted. Do not do that work yourself.")
+	tell := func() error {
+		return c.write(done, "kode", MsgTask, "The team is paused: "+why+". Nobody works until the user raises the limit, which only they can. Tell them what is done and proven, and what was interrupted. Do not do that work yourself.")
+	}
+	if tell() != nil { // it is the last that the team says, and a turn of the lead may wait here
+		c.wg.Go(func() {
+			defer crash.Recover()
+			c.insist(c.ctx, tell)
+			c.wakeLead()
+		})
+	}
 	c.wakeLead()
 	return err
 }
