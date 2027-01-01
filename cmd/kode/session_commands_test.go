@@ -150,6 +150,47 @@ func TestForkFromHereAndFromTheStart(t *testing.T) {
 	}
 }
 
+// What the turns of a conversation changed can be taken back in its copy too, and in both.
+func TestAForkCanPutTheFilesBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, before, want string }{
+		{name: "from here", want: "one\n"},
+		// The files stay as they are, so what the turns that stay behind changed belongs to the first.
+		{name: "before a turn", before: "2", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRewindRig(t)
+			r.runTurn(t, "first", turnWrite{"a.txt", "one\n"})
+			r.runTurn(t, "second", turnWrite{"a.txt", "two\n"})
+			u, old := r.ui(), r.active.currentID()
+			if _, err := u.fork(t.Context(), tc.before); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{r.active.currentID(), old} {
+				turns := u.turns()
+				plan, err := u.rewindPlan(id, turns[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(plan.Files) != 1 || plan.RestorableCount() != 1 {
+					t.Errorf("rewind of %s to before turn %d = %+v, want a.txt", id, turns[0].turn, plan.Files)
+				}
+			}
+			turns := u.turns()
+			plan, err := u.rewindPlan(r.active.currentID(), turns[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := u.applyRewind(t.Context(), turns[0], ui.RewindBoth, plan); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(r.repo, "a.txt")); string(got) != tc.want {
+				t.Errorf("a.txt = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestForkOfASessionThatCannotBeSavedIsRefused(t *testing.T) {
 	t.Parallel()
 	r, u := savedConversation(t, threeTurns())

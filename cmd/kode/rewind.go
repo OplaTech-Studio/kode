@@ -228,12 +228,8 @@ func (u *rewindUI) rewindConversation(
 	if u.session == nil || u.active == nil {
 		return false
 	}
-	sessID := u.active.currentID()
-	if keepFiles && u.app != nil && u.app.Checkpoints != nil {
-		if err := u.app.Checkpoints.JoinTurnsFrom(sessID, selected.turn); err != nil {
-			u.app.warnOnce("/rewind cannot put back what the turns that are gone changed: " + err.Error())
-			_ = u.app.Checkpoints.DiscardTurnsFrom(sessID, selected.turn) // else the next turns would count after them
-		}
+	if keepFiles && u.app != nil {
+		u.app.leaveFilesOfTurnsFrom(u.active.currentID(), selected.turn)
 	}
 	if !selected.hasConversation {
 		return false
@@ -248,6 +244,15 @@ func (u *rewindUI) rewindConversation(
 		u.onConversationRewound(selected.typed, selected.images)
 	}
 	return true
+}
+
+// leaveFilesOfTurnsFrom is for turns that leave the conversation while what they changed stays:
+// that is then the work of the turn before them.
+func (a *app) leaveFilesOfTurnsFrom(sessID string, turn int) {
+	if err := a.Checkpoints.JoinTurnsFrom(sessID, turn); err != nil {
+		a.warnOnce("/rewind cannot put back what the turns that are gone changed: " + err.Error())
+		_ = a.Checkpoints.DiscardTurnsFrom(sessID, turn) // else the next turns would count after them
+	}
 }
 
 // clearTodos takes the task list away, from the screen too.

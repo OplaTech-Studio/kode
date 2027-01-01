@@ -78,11 +78,23 @@ func (s *activeSession) startNew(name string, hist []llm.Message) {
 	s.turnSnaps = nil
 }
 
-// fork is startNew for a copy of the conversation called title.
-func (s *activeSession) fork(title string, hist []llm.Message) {
+// fork is startNew for a copy of the conversation called title. Its turns keep their numbers
+// and what they know of the files they changed.
+func (s *activeSession) fork(a *app, title string, hist []llm.Message) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	from, turns := s.id, s.turnCount
 	s.startNew(forkPrefix+strings.TrimPrefix(ui.TypedText(title), forkPrefix), hist)
+	s.turnCount = max(s.turnCount, turns)
+	to := s.id
+	s.mu.Unlock()
+	a.copyCheckpoints(from, to)
+}
+
+// copyCheckpoints has /rewind put back files in the session to as it does in from.
+func (a *app) copyCheckpoints(from, to string) {
+	if err := a.Checkpoints.Fork(from, to); err != nil {
+		a.warnOnce("/rewind cannot put back the files of the turns before: " + err.Error())
+	}
 }
 
 // currentID is the session's id, saved or not.
@@ -218,9 +230,7 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 	turns := s.turnCount
 	s.mu.Unlock()
 	if in.ID != "" && in.ID != res.ID {
-		if err := a.Checkpoints.Fork(in.ID, res.ID); err != nil {
-			a.warnOnce("/rewind cannot put back the files of the turns before: " + err.Error())
-		}
+		a.copyCheckpoints(in.ID, res.ID)
 	}
 	if turns > len(extractHistoryTurns(hist)) {
 		if err := a.Checkpoints.KeepTurn(res.ID, turns); err != nil {

@@ -122,7 +122,7 @@ func (r *repl) leaveToOther(ctx context.Context) {
 		return
 	}
 	if old, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, id); err == nil {
-		r.active.fork(old.Title, r.session.History())
+		r.active.fork(r.app, old.Title, r.session.History())
 		r.app.study().goesAlong(id)
 	}
 }

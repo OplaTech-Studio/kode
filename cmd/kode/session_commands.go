@@ -153,9 +153,13 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 	from := "here"
 	if before != nil {
 		u.cutConversation(*before, nil)
+		u.active.rewindToBeforeTurn(before.turn)
 		from = fmt.Sprintf("before turn %d", before.turn)
 	}
-	u.active.fork(old.Title, u.session.History())
+	u.active.fork(u.app, old.Title, u.session.History())
+	if before != nil {
+		u.app.leaveFilesOfTurnsFrom(u.active.currentID(), before.turn)
+	}
 	u.app.study().goesAlong(oldID)
 	u.app.study().wentBack()
 	u.active.saveBestEffort(ctx, u.app, u.session)
