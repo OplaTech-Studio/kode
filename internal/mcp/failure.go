@@ -67,6 +67,23 @@ func checkProgram(path, command string, source ServerSource) error {
 	return nil // what else there is, its start tells
 }
 
+// programEnded reports whether err is what a call to a program gets that is gone.
+func programEnded(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed)
+}
+
+// whyEnded is how the program behind c ended, for after Close.
+func (c *stdioClient) whyEnded() string {
+	why := "its program ended before it answered"
+	if noise := c.noise.Load(); noise != nil && !c.heard.Load() {
+		why = "its program ended, and what it printed is no MCP message: " + ui.ClipOneLine(*noise, maxShownWords)
+	}
+	if p, ok := c.transport.(*stdioProcTransport); ok {
+		why += p.lastWords()
+	}
+	return why
+}
+
 // whyDown words err, with which srv did not come up. client is closed, and nil when its
 // program was never started.
 func whyDown(srv *managedServer, client rpcConn, err error) string {
@@ -76,14 +93,8 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 		check = " · check its command in " + srv.source.file()
 	}
 	switch {
-	case isLocal && (errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE)):
-		why = "its program ended before it answered"
-		if local.noise.Load() != nil {
-			why = "its program ended, and what it printed is no MCP message: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
-		}
-		if p, ok := local.transport.(*stdioProcTransport); ok {
-			why += p.lastWords()
-		}
+	case isLocal && programEnded(err):
+		why = local.whyEnded()
 	case errors.Is(err, errOnlyNoise):
 		why = "it prints text that is no MCP message: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
 		check += "; if it only starts slowly, give it a timeout there"

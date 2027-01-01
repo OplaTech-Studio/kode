@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +21,61 @@ func lookupResult(t *testing.T, mgr *mcp.Manager) tools.CallOutput {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// Who sees a call fail reads why on the screen, and the model reads it too.
+func TestAFailedCallSaysWhy(t *testing.T) {
+	t.Parallel()
+	failing := func(reply func(id json.RawMessage) string) mcp.StdioStarter {
+		return lookupServer(replyTo("tools/call", reply))
+	}
+	for name, tc := range map[string]struct {
+		start mcp.StdioStarter
+		want  string
+	}{
+		"the tool fails": {failing(func(id json.RawMessage) string {
+			return rpcResult(id, `{"isError":true,"content":[{"type":"text","text":"The key is not valid:\nset FOO_TOKEN"}]}`)
+		}), "The key is not valid: set FOO_TOKEN"},
+		"the server refuses": {failing(func(id json.RawMessage) string { return rpcFailure(id, "text must be a number") }), "text must be a number"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			configureLookup(t, env, "srv")
+			mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: tc.start})
+			if err := mgr.DiscoverStartup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if out := lookupResult(t, mgr); !out.IsError || !strings.Contains(out.Summary, tc.want) {
+				t.Errorf("shown to the user: %q (error %t), want %q in it", out.Summary, out.IsError, tc.want)
+			}
+		})
+	}
+}
+
+func TestAServerThatDiesInACallSaysHow(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := newRedTeamEnv(t, "default")
+	env.auth = allowAll(t, env, "default", "mcp__srv__echo")
+	env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: self, Args: []string{"mcp-stdio-server"}}}
+	mgr := newManager(t, env, mcp.ManagerOptions{})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const want = "its program ended before it answered (exit code 3): KeyError: 'token'"
+	for range 2 { // the second call starts it again
+		out, err := mgr.CallTool(t.Context(), "srv", "echo", json.RawMessage(`{"message":"die"}`))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, want) || !strings.Contains(out.Summary, want) {
+			t.Errorf("result = %+v, %v, want %q in both", out, err, want)
+		}
+	}
+	if st := mgr.Status(); st[0].State != mcp.ConnError || !strings.Contains(st[0].Error, want) {
+		t.Errorf("status = %s %q, want an error with %q", st[0].State, st[0].Error, want)
+	}
 }
 
 // A tool may work for minutes: a start that takes as long is broken, a call is not. Who

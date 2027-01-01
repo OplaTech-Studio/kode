@@ -109,13 +109,29 @@ func callTimeout(cfg config.MCPServerConfig) time.Duration {
 	return defaultCallTimeout
 }
 
-// callFailed is the result of a call that brought none.
+// callFailed says why a call brought no result, to the model and to the user.
 func (m *Manager) callFailed(ctx context.Context, srv *managedServer, client rpcConn, fullToolName, rawToolName string, err error) tools.CallOutput {
 	if timeout := callTimeout(srv.cfg); m.dropHungServer(ctx, srv, client, timeout, err) {
 		why := fmt.Sprintf("timed out after %s; a longer timeout for %s can be set in %s", timeout, srv.name, srv.source.file())
 		return tools.CallOutput{Content: "MCP tool " + fullToolName + " " + why, Summary: why, IsError: true}
 	}
-	return tools.CallOutput{Content: wrapUntrustedMCPResult(srv.name, rawToolName, "error: "+m.scrubAndSafe(err.Error(), 240)), Summary: "rpc error", IsError: true}
+	why := m.whyFailed(srv, client, err)
+	return tools.CallOutput{Content: wrapUntrustedMCPResult(srv.name, rawToolName, "error: "+why), Summary: why, IsError: true}
+}
+
+// whyFailed words err, which a request to srv over client ended with.
+func (m *Manager) whyFailed(srv *managedServer, client rpcConn, err error) string {
+	why := err.Error()
+	local, isLocal := client.(*stdioClient)
+	switch {
+	case isLocal && programEnded(err):
+		_ = client.Close() // which tells how it ended
+		why = local.whyEnded()
+		m.dropClient(srv, client, why)
+	case !errors.As(err, new(*rpcError)): // those are the words of the server
+		why = ui.FormatError(why)
+	}
+	return m.scrubAndSafe(why, 240)
 }
 
 // evaluateCall is what the permission rules say about a tool. A tool they deny

@@ -335,7 +335,7 @@ func formatMCPResultOutput(
 	summary := "ok"
 	switch {
 	case res.IsError:
-		summary = "mcp tool error"
+		summary = ui.ClipOneLine(body, 200)
 	case imageCount == 1:
 		summary = "1 image"
 	case imageCount > 1:

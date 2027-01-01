@@ -74,6 +74,10 @@ func runStdioTestServer() {
 		case "tools/call":
 			switch msg.Params.Name {
 			case "echo":
+				if msg.Params.Arguments.Message == "die" {
+					_, _ = io.WriteString(os.Stderr, "Traceback\nKeyError: 'token'\n")
+					os.Exit(3)
+				}
 				reply(msg.ID, text("echo: "+msg.Params.Arguments.Message, false), nil)
 			case "env":
 				env := os.Environ()

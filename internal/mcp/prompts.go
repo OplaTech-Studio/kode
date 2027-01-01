@@ -146,7 +146,7 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 	var res wirePromptResult
 	if err := conn.call(callCtx, "prompts/get", map[string]any{"name": prompt.RawName, "arguments": values}, &res); err != nil {
 		m.dropHungServer(ctx, srv, conn, srv.cfg.EffectiveTimeout(), err)
-		return "", fmt.Errorf("/%s: %s", prompt.Command, m.scrubAndSafe(err.Error(), 240))
+		return "", fmt.Errorf("/%s: %s", prompt.Command, m.whyFailed(srv, conn, err))
 	}
 	text := m.promptText(srv, res)
 	if text == "" {
