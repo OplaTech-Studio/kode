@@ -3,6 +3,8 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -86,5 +88,42 @@ func TestPlainTextOfAHookReachesTheModel(t *testing.T) {
 	}
 	if after != "" {
 		t.Errorf("after a call: %q, want nothing", after)
+	}
+}
+
+// A formatter that cannot be started is a mistake in the configuration: the user hears of it,
+// once, and not only the model. What it says about a file is for the model.
+func TestTheUserHearsOfAFormatterThatCannotRun(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "fmt", Glob: "*.txt", Command: []string{"nosuchfmt"}}}
+	var warnings []string
+	missing := true
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.OnHookWarning = func(msg string) { warnings = append(warnings, msg) }
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			if missing {
+				return procgroup.Result{}, fmt.Errorf("start nosuchfmt: %w", exec.ErrNotFound)
+			}
+			return procgroup.Result{ExitCode: 1, Stderr: []byte("line 1: bad syntax")}, nil
+		}
+	})
+	write := func(name string) string {
+		t.Helper()
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": name, "content": "x\n"}))
+		if err != nil || out.IsError {
+			t.Fatalf("write_file %s: %+v %v", name, out, err)
+		}
+		return out.Content
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if got := write(name); !strings.Contains(got, "hook fmt failed: start nosuchfmt") {
+			t.Errorf("the model reads %q", got)
+		}
+	}
+	missing = false
+	write("c.txt")
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "hook fmt failed: start nosuchfmt") {
+		t.Errorf("the user reads %q, want the missing program once", warnings)
 	}
 }

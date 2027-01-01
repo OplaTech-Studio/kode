@@ -144,6 +144,7 @@ type hookExecutor struct {
 	declinedDigest   string
 	nonTTYWarnedOnce bool
 	noSBWarnedOnce   bool
+	warned           []string // see warnOnce
 }
 
 func newHookExecutor(st *sharedFSState, sessionIDFn func() string, onWarning func(string)) *hookExecutor {
@@ -827,11 +828,7 @@ func (h *hookExecutor) executeLifecycleHook(
 		return agent.HookDecision{}, ctxErr
 	}
 	if runErr != nil {
-		if runCtx.Err() != nil {
-			h.emitWarning(fmt.Sprintf("hook %s (%s) timed out after %s", label, ev, timeout))
-			return agent.HookDecision{}, nil
-		}
-		h.emitWarning(fmt.Sprintf("hook %s (%s) failed: %v", label, ev, runErr))
+		h.emitWarning(fmt.Sprintf("hook %s (%s) %s", label, ev, whyHookDidNotRun(runCtx, timeout, runErr)))
 		return agent.HookDecision{}, nil
 	}
 
@@ -1124,38 +1121,53 @@ func (h *hookExecutor) executeSingleHook(
 		policy = h.state.projectHookPolicy(ctx)
 	}
 
-	ranLabel, hookNotice := runHookProcess(hookCtx, h.state.runner, spec, policy, label)
+	res, runErr := h.state.runner(hookCtx, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", "", ctxErr
 	}
-	return ranLabel, hookNotice, nil
+	if runErr != nil { // the model cannot repair that, the user can
+		notice = fmt.Sprintf("hook %s %s", label, whyHookDidNotRun(hookCtx, timeout, runErr))
+		h.warnOnce(notice)
+		return "", notice, nil
+	}
+	return label, hookExitNotice(label, res), nil
 }
 
-func runHookProcess(
-	hookCtx context.Context,
-	runner CommandRunner,
-	spec procgroup.Spec,
-	policy *sandbox.Policy,
-	label string,
-) (hookName string, notice string) {
-	res, err := runner(hookCtx, spec, policy)
-	if err != nil {
-		return "", fmt.Sprintf("hook %s failed: %v", label, err)
+// warnOnce is emitWarning for what is the same at each edit.
+func (h *hookExecutor) warnOnce(msg string) {
+	h.mu.Lock()
+	known := slices.Contains(h.warned, msg)
+	if !known {
+		h.warned = append(h.warned, msg)
 	}
-	if res.ExitCode != 0 {
-		errText := strings.TrimSpace(string(res.Stderr))
-		if errText == "" {
-			errText = strings.TrimSpace(string(res.Stdout))
-		}
-		if cut := textutil.TruncateUTF8(errText, 300); cut != errText {
-			errText = cut + "..."
-		}
-		if errText != "" {
-			return label, fmt.Sprintf("hook %s exited with code %d: %s", label, res.ExitCode, ui.TermSafe(errText))
-		}
-		return label, fmt.Sprintf("hook %s exited with code %d", label, res.ExitCode)
+	h.mu.Unlock()
+	if !known {
+		h.emitWarning(msg)
 	}
-	return label, ""
+}
+
+func whyHookDidNotRun(runCtx context.Context, timeout time.Duration, err error) string {
+	if runCtx.Err() != nil {
+		return fmt.Sprintf("timed out after %s", timeout)
+	}
+	return fmt.Sprintf("failed: %v", err)
+}
+
+func hookExitNotice(label string, res procgroup.Result) string {
+	if res.ExitCode == 0 {
+		return ""
+	}
+	errText := strings.TrimSpace(string(res.Stderr))
+	if errText == "" {
+		errText = strings.TrimSpace(string(res.Stdout))
+	}
+	if cut := textutil.TruncateUTF8(errText, 300); cut != errText {
+		errText = cut + "..."
+	}
+	if errText != "" {
+		return fmt.Sprintf("hook %s exited with code %d: %s", label, res.ExitCode, ui.TermSafe(errText))
+	}
+	return fmt.Sprintf("hook %s exited with code %d", label, res.ExitCode)
 }
 
 func filterMatchingHooks(hooks []config.PostEditHook, relPath string) []config.PostEditHook {
