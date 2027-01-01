@@ -375,15 +375,22 @@ func TestThePageShowsAGoalAndItsEnd(t *testing.T) {
 		}
 	}
 	s.wait("its second turn and its end", ended(0))
+	if _, err := w.Send(t.Context(), id, web.Message{Text: "/goal"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the page of the goal, to be drawn", func(all []fleet.Entry, now sessionStatus) bool {
+		last := all[len(all)-1]
+		return ended(1)(all, now) && last.What == "/goal" && last.State == fleet.ShownMarkdown && strings.Contains(last.Text, "- **It ended:** not reached")
+	})
 	if err := w.End(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	r.follow(w, id).wait("the same once its process is gone", ended(0))
+	r.follow(w, id).wait("the same once its process is gone", ended(1))
 	if _, err := w.Send(t.Context(), id, web.Message{Text: "and then"}); err != nil {
 		t.Fatal(err)
 	}
 	s.wait("the next message below it", func(all []fleet.Entry, now sessionStatus) bool {
-		return answered("and then")(all, now) && ended(2)(all, now)
+		return answered("and then")(all, now) && ended(3)(all, now)
 	})
 }
 

@@ -309,13 +309,17 @@ func (l *liveTalk) answered(text string) {
 
 // shows puts what a command says into the conversation of the other screens. It is no part of
 // what the model gets.
-func (l *liveTalk) shows(command, text string) {
+func (l *liveTalk) shows(command, text string, markdown bool) {
 	if l == nil || strings.TrimSpace(text) == "" {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))})
+	e := fleet.Entry{Kind: fleet.EntryShown, What: command, Text: l.clean.Clean(stripANSI(text))}
+	if markdown {
+		e.State = fleet.ShownMarkdown
+	}
+	l.note(len(l.base), e)
 }
 
 // under puts what a command says below the message that it is about to send to the model.

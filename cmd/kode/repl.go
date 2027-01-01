@@ -304,6 +304,8 @@ func (r *repl) finishCommand(ctx context.Context, line sentLine, res slash.Resul
 	case res.Lay != nil:
 		r.renderer.CommandPage(res.Lay)
 		out = res.Lay(pageColumns)
+	case res.Markdown:
+		r.renderer.Answer(out)
 	case out != "":
 		r.renderer.CommandResult(out)
 	}

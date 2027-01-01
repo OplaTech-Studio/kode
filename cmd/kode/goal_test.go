@@ -100,6 +100,9 @@ func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
 			send("/goal\r")
 			waitForOutput(t, out, "there is no goal now, this was the last one")
 			waitForOutput(t, out, "answered, but not looked through again yet") // of the first turn
+			if said := plainOutput(out.String()); strings.Contains(said, "**It ended:**") || strings.Contains(said, "|---|") {
+				t.Errorf("the page of the goal is not drawn:\n%s", said)
+			}
 			end()
 			got := asked()
 			if len(got) != tc.turns {

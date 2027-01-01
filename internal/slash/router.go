@@ -126,6 +126,8 @@ type Result struct {
 	AgentPrompt string
 	// Lay lays Output out for another width; nil when it is the same for each.
 	Lay func(width int) string
+	// Markdown says that Output is written in it, for who draws it.
+	Markdown bool
 	// Skill names the skill whose expanded prompt AgentPrompt holds.
 	Skill string
 }

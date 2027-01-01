@@ -21,7 +21,7 @@ type Entry struct {
 	Text   string `json:"text,omitempty"`   // what was written, or what a note says
 	What   string `json:"what,omitempty"`   // of a step, such as "Read"
 	How    string `json:"how,omitempty"`    // and on what
-	State  string `json:"state,omitempty"`  // of a step: one of the Step constants, or "" when it is done; of a note: one of the Note constants or ""
+	State  string `json:"state,omitempty"`  // of a step: one of the Step constants, or "" when it is done; of a note: one of the Note constants or ""; of EntryShown: ShownMarkdown or ""
 	Images int    `json:"images,omitempty"` // that came with a message
 }
 
@@ -39,6 +39,8 @@ const (
 
 	NoteYes = "yes" // a note of what the user has said yes to, or of what went well
 	NoteNo  = "no"  // and of what did not
+
+	ShownMarkdown = "markdown" // and no rows of a terminal
 )
 
 // maxEntryText is how much of one entry another screen gets: more than anybody reads there.

@@ -126,7 +126,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	switch {
 	case args == "":
-		return slash.Result{Output: ui.TermSafe(g.app.goalPage())}, nil
+		return slash.Result{Output: ui.TermSafe(g.app.goalPage()), Markdown: true}, nil
 	case g.goal == "" && args == "stop" && !g.app.hasGoal(g.active.currentID()):
 		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
 	case args == "stop":

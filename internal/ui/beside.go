@@ -11,23 +11,28 @@ func (a *Activity) Beside(text string) { a.printWhole(a.r.notice(text, a.r.style
 // Answer prints a line that the user sent beside the work and what came of it, as the
 // conversation has them and with room around, so that it can be read between the
 // rows of the work.
-func (a *Activity) Answer(line, answer string) {
-	a.printWhole(a.besideRows(line, answer))
+func (a *Activity) Answer(line, answer string, markdown bool) {
+	a.printWhole(a.besideRows(line, answer, markdown))
 }
 
 // AnswerNow is Answer for the user at the terminal: while a reply is printed, which may take
 // minutes, the panel over the input box has the answer until the conversation does.
 func (a *Activity) AnswerNow(line, answer string) {
-	if a.printWhole(a.besideRows(line, answer)) && a.input != nil {
+	if a.printWhole(a.besideRows(line, answer, false)) && a.input != nil {
 		a.input.showAnswer(line, answer)
 	}
 }
 
-func (a *Activity) besideRows(line, answer string) string {
+func (a *Activity) besideRows(line, answer string, markdown bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	a.r.transcriptPrompt(&b, ">", line)
-	b.WriteString(a.r.commandResult(answer))
+	if markdown {
+		b.WriteString("\n")
+		a.r.markdown(&b, answer, nil)
+	} else {
+		b.WriteString(a.r.commandResult(answer))
+	}
 	b.WriteString("\n")
 	return b.String()
 }

@@ -540,7 +540,7 @@ func (b *bgSession) commandSaid(line string, res slash.Result) {
 		b.talk.under(res.Output)
 		return
 	}
-	b.talk.shows("/"+name, res.Output)
+	b.talk.shows("/"+name, res.Output, res.Markdown)
 }
 
 // wantedModel is the name in "/model <name>", "" for any other text.

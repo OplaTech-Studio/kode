@@ -203,10 +203,10 @@ func (v *showing) next() (out []event, pos uint64) {
 
 func (v *showing) entry(at int, e fleet.Entry, last bool) setEntry {
 	out := setEntry{At: at, Kind: e.Kind, Text: e.Text, What: e.What, How: e.How, State: e.State, Images: e.Images}
-	if e.Kind != fleet.EntryText {
+	if e.Kind != fleet.EntryText && e.State != fleet.ShownMarkdown {
 		return out
 	}
-	blocks := v.t.blocks(at, e.Text, last)
+	blocks := v.t.blocks(at, e.Text, last && e.Kind == fleet.EntryText)
 	out.Text = ""
 	if v.sent != nil && v.sentAt == at {
 		for out.From < len(v.sent) && out.From < len(blocks) && string(v.sent[out.From]) == string(blocks[out.From]) {

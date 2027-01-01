@@ -496,6 +496,25 @@ func TestALongConversation(t *testing.T) {
 	}
 }
 
+// What a command says in Markdown arrives as blocks, as an answer does, and any other as its rows.
+func TestACommandThatSpeaksMarkdown(t *testing.T) {
+	t.Parallel()
+	feed := fleet.NewFeed()
+	feed.Sync([]fleet.Entry{{Kind: fleet.EntryShown, What: "/goal", Text: "- **Now:** work", State: fleet.ShownMarkdown}, {Kind: fleet.EntryShown, What: "/cost", Text: "a **b**"}})
+	v := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
+	events, _ := v.next()
+	p := &pageCopy{}
+	for _, e := range events {
+		p.hear(t, e.kind, e.id, string(e.body))
+	}
+	if raw, _ := json.Marshal(p.entries[0].Blocks); string(raw) != wantBlocks("- **Now:** work", false) || p.entries[0].Text != "" {
+		t.Errorf("the page has %+v", p.entries[0])
+	}
+	if rows := p.entries[1]; rows.Text != "a **b**" || len(rows.Blocks) != 0 {
+		t.Errorf("the page has %+v", rows)
+	}
+}
+
 // Who has the board of a team open gets it alone, and then only the parts of it that change. The
 // conversation goes without.
 func TestTheBoardGoesToWhoShowsIt(t *testing.T) {
