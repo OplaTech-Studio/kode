@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	mathrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -177,6 +178,19 @@ func joinTruncated(head, tail, salient []string, omitted, lineBytes int) string 
 	return b.String()
 }
 
+// logLimit bounds the log directory of a project. A team with a noisy test suite writes
+// gigabytes in a night. The parts of conversations go last, as nothing else has them.
+var logLimit = DirLimit{
+	Most: 512 << 20, Young: 10 * time.Minute, Full: 2 << 30,
+	Last: func(name string) bool { return strings.HasPrefix(name, conversationLabel) },
+}
+
+// logGone is why a log that a conversation names is not there.
+const logGone = "the log was removed: kode keeps the logs of a project for 30 days and as long as they take less than 512 MiB, and the oldest go first"
+
+// TrimLogs keeps the log directory dir within its limit.
+func TrimLogs(dir string, now time.Time) { TrimDir(dir, logLimit, now) }
+
 // saveLog writes content to a new file in the log directory dir, whose name
 // begins with label and cannot be guessed, and returns its path, "" when it could
 // not. kode runs outside the sandbox, so the write must never follow a symlink:
@@ -209,6 +223,12 @@ func saveLog(dir, label, content string) string {
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		_ = root.Remove(filename)
 		return ""
+	}
+	// Somebody has to notice when there is too much. Looking each time is dear with
+	// thousands of files, and a count is none with many processes, so each byte has the
+	// same chance to have it looked at: on average that is done once in an eighth of the limit.
+	if mathrand.Int64N(logLimit.Most/8) < int64(len(content)) {
+		TrimLogs(dir, time.Now())
 	}
 	return filepath.Join(dir, filename)
 }

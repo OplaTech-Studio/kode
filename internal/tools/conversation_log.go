@@ -36,6 +36,9 @@ func (s *CheckpointStore) Conversation(file string) (string, error) {
 	}
 	defer func() { _ = root.Close() }()
 	text, err := root.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", errors.New(logGone)
+	}
 	return string(text), err
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // goLeftover is a work directory of the go command, which removes it itself
@@ -49,6 +50,9 @@ func (a *app) sweep(now time.Time) {
 	defer crash.Recover()
 	sweepTmp(a.Workspace.SandboxTmpDir, tmpAge, now)
 	sweepTmp(a.Workspace.TmpDir, logAge, now)
+	tools.TrimLogs(a.Workspace.TmpDir, now)
+	// The profile of a browser goes with it, unless kode was killed.
+	sweepTmp(filepath.Join(filepath.Dir(a.Workspace.TmpDir), "browser"), tmpAge, now)
 	trimGoCache(filepath.Join(a.Workspace.SandboxTmpDir, goCacheName), maxGoCache, now)
 	// Earlier versions had it here, and one may still run.
 	before := filepath.Join(a.Workspace.ProjectStateDir, "tmp", "sandbox")
@@ -64,44 +68,11 @@ func (a *app) sweep(now time.Time) {
 	}
 }
 
-// trimGoCache removes what was not used for the longest time from a cache of the
-// go command that takes more than most bytes. The go command does that itself, but
-// only after five days without use, and a busy project fills a disk in one.
+// trimGoCache bounds a cache of the go command. That does it itself, but only after
+// five days without use, and a busy project fills a disk in one. A build may be using
+// what is young: go notes a use only when the last note is an hour old.
 func trimGoCache(dir string, most int64, now time.Time) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return // no go command has run
-	}
-	defer func() { _ = root.Close() }()
-	type entry struct {
-		name string
-		size int64
-		used time.Time
-	}
-	var entries []entry
-	var total int64
-	_ = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, _ error) error { // what cannot be read is left
-		if d == nil || !d.Type().IsRegular() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			entries, total = append(entries, entry{name, info.Size(), info.ModTime()}), total+info.Size()
-		}
-		return nil
-	})
-	if total <= most {
-		return
-	}
-	slices.SortFunc(entries, func(a, b entry) int { return a.used.Compare(b.used) })
-	for _, e := range entries {
-		// A build may be using it. Go notes a use only when the last note is an hour old.
-		if total <= most/4*3 || now.Sub(e.used) < 3*time.Hour {
-			return
-		}
-		if root.Remove(e.name) == nil {
-			total -= e.size
-		}
-	}
+	tools.TrimDir(dir, tools.DirLimit{Most: most, Young: 3 * time.Hour}, now)
 }
 
 // sweepTmp clears what is older than most in the project's TMPDIR, where commands

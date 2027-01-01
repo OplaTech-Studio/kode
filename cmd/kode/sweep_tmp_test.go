@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,7 +124,16 @@ func TestTheGoCacheHasALimit(t *testing.T) {
 		HomeDir: home, ProjectStateDir: filepath.Join(home, "projects", "busy"), TmpDir: filepath.Join(home, "projects", "busy", "tmp", "logs"),
 		SandboxTmpDir: filepath.Join(home, "t", "busy", "s"),
 	}}
+	profiles := filepath.Join(home, "projects", "busy", "tmp", "browser")
+	for name, age := range map[string]time.Duration{"profile-killed": 8 * day, "profile-open": day} {
+		if err := errors.Join(os.MkdirAll(filepath.Join(profiles, name), 0o700), os.Chtimes(filepath.Join(profiles, name), now.Add(-age), now.Add(-age))); err != nil {
+			t.Fatal(err)
+		}
+	}
 	a.sweep(now)
+	if got := names(t, profiles); !slices.Equal(got, []string{"profile-open"}) {
+		t.Errorf("of the browsers %q is left", got)
+	}
 	if got, rests := left(abandoned), left(resting); len(got) != 0 || len(rests) != 1 {
 		t.Errorf("abandoned: %q, resting: %q", got, rests)
 	}

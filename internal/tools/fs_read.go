@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -201,6 +202,7 @@ type resolvedReadTarget struct {
 	workspaceRelDir string
 	closeAfterRead  bool // a one-time root opened for a single approved file
 	oneName         bool // refuse a file with hard links, which a command may have made
+	log             bool // of the log directory, where the oldest files go
 	denied          *CallOutput
 }
 
@@ -362,7 +364,7 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
 			return deniedTarget(&CallOutput{Content: "invalid tmp path", IsError: true}), "", "", false
 		}
-		return resolvedReadTarget{root: tmpRoot, relInRoot: rel, oneName: !ours}, "", "", false
+		return resolvedReadTarget{root: tmpRoot, relInRoot: rel, oneName: !ours, log: ours}, "", "", false
 	}
 
 	// 3. Absolute path inside the workspace goes through the root that holds it.
@@ -455,8 +457,12 @@ func (s *sharedFSState) openAndCacheExternalRoot(canonDir string) (*os.Root, err
 func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]byte, *CallOutput) {
 	f, err := target.root.OpenFile(target.relInRoot, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		why := cannotRead(err)
+		if target.log && errors.Is(err, fs.ErrNotExist) {
+			why = logGone + ". Run the command again if you need what it printed"
+		}
 		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: %s", displayPath, cannotRead(err)),
+			Content: fmt.Sprintf("read_file %s: %s", displayPath, why),
 			IsError: true,
 		}
 	}
