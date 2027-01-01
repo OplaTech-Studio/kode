@@ -389,6 +389,7 @@ func TestTheSessionsAScriptReads(t *testing.T) {
 	waiting := r.add(fleet.Session{ID: "j2", Name: "waiting one", CWD: r.repo, State: fleet.NeedsInput,
 		Waiting: fleet.WaitQuestion, Summary: "Retry on 429?", Result: "",
 		Question: &fleet.Question{ID: "q1", Parts: []fleet.QuestionPart{{Text: "Retry on 429?"}}}})
+	r.alive(waiting.ID)
 
 	list := func(args ...string) []map[string]any {
 		t.Helper()
@@ -426,6 +427,7 @@ func TestTheSessionsAScriptReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	below := r.add(fleet.Session{ID: "j3", Name: "below it", CWD: elsewhere, State: fleet.NeedsInput, Waiting: fleet.WaitQuestion, Summary: "Which one?"})
+	r.alive(below.ID)
 	if rows := list("agents", "--json", "--cwd", elsewhere); len(rows) != 1 || rows[0]["id"] != below.ID {
 		t.Errorf("in %s it prints %v, want the one started there", elsewhere, rows)
 	}

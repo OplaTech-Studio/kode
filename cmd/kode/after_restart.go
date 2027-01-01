@@ -80,7 +80,7 @@ func (a *app) leftBehind(row fleet.Session, moves *arrival) *arrival {
 		return moves
 	case moves != nil:
 		return moves
-	case !row.InTurn && row.State != fleet.Working:
+	case !row.AtWork():
 		return nil
 	}
 	loop, ok := a.loadLoop(row.SessionID)

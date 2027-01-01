@@ -264,6 +264,7 @@ func TestTheListSaysWhatASessionWaitsFor(t *testing.T) {
 		v, _ := r.view("")
 		r.add(fleet.Session{ID: "d44444", Name: "write the docs", State: fleet.NeedsInput, Waiting: fleet.WaitPermission,
 			Summary: "asks for permission: run the tests", Origin: r.repo, CWD: r.repo})
+		r.alive("d44444")
 
 		row := r.rowsOf(v)[0]
 		if !row.OnlyInside || len(row.Questions) != 0 || row.QuestionID != "" {
@@ -281,6 +282,7 @@ func TestTheListSaysWhatASessionWaitsFor(t *testing.T) {
 				Header: "Retry", Text: "Retry on 429?", Multi: true,
 				Options: []fleet.Option{{Label: "Yes, retry", Description: "after a second"}, {Label: "No"}},
 			}}}})
+		r.alive("e55555")
 
 		row := r.rowsOf(v)[0]
 		if row.OnlyInside || row.QuestionID != "q1" || len(row.Questions) != 1 {

@@ -78,6 +78,8 @@ func TestASessionGoesOnWithWhatItsProcessHasLeft(t *testing.T) {
 			func(a *app, id string) { a.keep(keptGoal, id, savedGoal{Args: "x3 name every flag", Turns: 1}) }, "Another process of kode has this session now", ""},
 		"a command beside the conversation": {fleet.Report{State: fleet.Working, Summary: "at work: bg_1 make all"},
 			func(*app, string) {}, "This is what the session was at: at work: bg_1 make all. See what came of it", ""},
+		"a question beside the conversation": {fleet.Report{State: fleet.NeedsInput, Waiting: fleet.WaitPermission, Summary: asksForPermission + "Bash(go test ./...)"}, // of the check of its goal
+			func(a *app, id string) { a.keep(keptGoal, id, savedGoal{Args: "x3 name every flag", Turns: 1}) }, "Another process of kode has this session now", ""},
 		"a goal whose money is gone": {fleet.Report{State: fleet.Working, Summary: "goal 2: 1 sub-agent is at work on it"},
 			func(a *app, id string) { a.keep(keptGoal, id, savedGoal{Args: "usd=1 name every flag", Spent: 1.5}) }, "", fleet.NeedsInput},
 		"what the user has stopped": {fleet.Report{State: fleet.Stopped, Summary: "stopped by you"}, left, "", fleet.Stopped},
@@ -95,6 +97,9 @@ func TestASessionGoesOnWithWhatItsProcessHasLeft(t *testing.T) {
 			}
 			a := r.keeper()
 			tc.left(a, row.SessionID)
+			if tc.says != "" && !r.row(id).CutOff {
+				t.Error("nobody goes on with it until it is opened")
+			}
 			r.opens(id)
 			if tc.says != "" {
 				r.wait(id, "going on", func(fleet.Session) bool { return r.model.heard(tc.says) })

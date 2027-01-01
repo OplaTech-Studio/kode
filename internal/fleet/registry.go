@@ -163,11 +163,17 @@ func (s Session) Starting(now time.Time) bool {
 	return (!s.Alive || s.PID == 0) && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
 }
 
+// AtWork reports whether there was something to go on with when the process wrote that last: a turn,
+// work beside the conversation, or a question of either.
+func (s Session) AtWork() bool {
+	return s.InTurn || s.State == Working || s.State == NeedsInput && (s.Waiting == WaitPermission || s.Waiting == WaitQuestion)
+}
+
 // honest is s as it is: one that was in a turn when its process ended does not
 // work or wait any more, whatever that process wrote last. It says what it stands still at, and
 // what helps, as nothing else starts a process by itself.
 func (s Session) honest(now time.Time) Session {
-	if s.Alive || !s.InTurn && s.State != Queued && s.State != Working || s.Starting(now) {
+	if s.Alive || !s.AtWork() && s.State != Queued || s.Starting(now) {
 		return s
 	}
 	s.CutOff = true
@@ -527,7 +533,8 @@ func (s *Store) WorkStopped(ctx context.Context, id string) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE sessions SET in_turn = 0, state = ?, waiting = '', question = '', question_id = '',
-		summary = 'stopped by you' WHERE id = ? AND (in_turn = 1 OR state IN (?, ?));`, Stopped, id, Working, Queued)
+		summary = 'stopped by you' WHERE id = ? AND (in_turn = 1 OR state IN (?, ?) OR state = ? AND waiting IN (?, ?));`,
+		Stopped, id, Working, Queued, NeedsInput, WaitPermission, WaitQuestion) // see AtWork
 	return err
 }
 
