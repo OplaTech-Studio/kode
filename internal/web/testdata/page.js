@@ -212,6 +212,25 @@ async function aloud() {
   ear.disconnect()
 }
 
+// tabs is another tab of the same device, of which a page hears only through what both keep.
+async function tabs() {
+  const other = (was, is) => {
+    if (is) localStorage.setItem('draft:a', is)
+    else localStorage.removeItem('draft:a')
+    dispatchEvent(new StorageEvent('storage', { key: 'draft:a', oldValue: was, newValue: is }))
+  }
+  await open('a')
+  type('one draft')
+  other('one draft', 'one draft, and more')
+  check('a draft goes on in the other tab', $('#text').value === 'one draft, and more', $('#text').value)
+  other('one draft, and more', null)
+  check('what the other tab has sent is not left here', $('#text').value === '', $('#text').value)
+  type('mine')
+  other('theirs', null)
+  check('something else that was typed here stays', $('#text').value === 'mine', $('#text').value)
+  type('')
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -272,6 +291,7 @@ try {
   await commands()
   await elsewhere()
   await aloud()
+  await tabs()
   await told()
   await long()
   await copied()

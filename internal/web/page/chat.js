@@ -693,6 +693,13 @@ export function openMore() {
 }
 
 addEventListener('pagehide', keep)
+// Another tab of this device has the same draft. What it goes on with, or sends, is not left here as it
+// was, unless something else has been typed here.
+addEventListener('storage', e => {
+  const text = $('#text')
+  if (!open || !text || e.key !== 'draft:' + open.id || text.value !== (e.oldValue || '')) return
+  write(e.newValue || '')
+})
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.isComposing && open && !open.asks && works() && !hasMessage() && !$('#sheet').open) stop()
 })
