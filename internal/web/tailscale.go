@@ -32,15 +32,17 @@ type servingProcess struct {
 	Started string `json:"started"`
 }
 
-// EndLeft ends the process of a kode web that was killed, and could not end it. It would hold the
-// port, and the page would get another address than the one that the phones know.
-func (t *Tailscale) EndLeft() {
+// EndLeft ends the process that is noted in the file note, of a kode web that was killed and could
+// not end it. It would hold the port, so that the page got another address than the one that the
+// phones know, and would pass on what comes there also when the user wants that no more. Nobody else
+// may serve the page now.
+func EndLeft(note string) {
 	var left servingProcess
-	if t.note == "" || readState(t.note, &left) != nil {
+	if readState(note, &left) != nil {
 		return
 	}
 	procgroup.EndGroup(left.PID, left.Started)
-	_ = os.Remove(t.note)
+	_ = os.Remove(note)
 }
 
 // macTailscale is where the app for macOS has it, which puts nothing into PATH.

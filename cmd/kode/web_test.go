@@ -29,12 +29,13 @@ func freePort(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func get(t *testing.T, url string) (int, string) {
+func get(t *testing.T, url string, host ...string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Host = strings.Join(host, "") // "" is the one of url
 	res, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		return 0, err.Error()
@@ -221,6 +222,53 @@ echo 'Available within your tailnet:'; echo up > "$0.up"; trap 'rm "$0.up"; exit
 	stop()
 	if _, err := os.Stat(program + ".up"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("after the end: %v", err)
+	}
+}
+
+// After a kode web that was killed its "tailscale serve" passes on what comes from the devices of the
+// user. The next one ends that whatever way it is opened, also where it does not find Tailscale, and
+// answers nobody under that address meanwhile.
+func TestAKilledKodeWebLeavesNoWayOverTailscale(t *testing.T) {
+	t.Parallel()
+	home, listen := t.TempDir(), freePort(t)
+	program := filepath.Join(t.TempDir(), "tailscale")
+	script := `#!/bin/sh
+echo up > "$0.up"; trap 'rm "$0.up"; exit' TERM
+echo 'Available within your tailnet:'; while :; do sleep 0.05; done
+`
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Dir(tailscaleNote(home)), 0o700); err != nil { // kode web had made it
+		t.Fatal(err)
+	}
+	killed := web.FindTailscale(func(string) (string, error) { return program, nil }, os.Environ())
+	killed.NoteAt(tailscaleNote(home))
+	stop, err := killed.Serve(t.Context(), "https://macbook.tail1234.ts.net", listen, func(string) { /* nothing */ }, func(string) { /* the next one ends it */ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	opts, _, err := parseWebCommand([]string{"web", "--listen", listen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.HomeDir = home
+	ctx, end := context.WithCancel(t.Context())
+	var out lockedTestBuf
+	done := make(chan error, 1)
+	go func() { done <- runWeb(ctx, opts, strings.NewReader(""), &out, io.Discard) }()
+	waitForOutput(t, &out, "kode is open at http://")
+	if _, err := os.Stat(program + ".up"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tailscale serve runs on: %v", err)
+	}
+	if status, _ := get(t, "http://"+listen+"/", "macbook.tail1234.ts.net"); status != http.StatusMisdirectedRequest {
+		t.Errorf("under the address in the tailnet it answers %d", status)
+	}
+	end()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }
 

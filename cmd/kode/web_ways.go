@@ -72,10 +72,13 @@ type webWays struct {
 // netAddress is an address that this computer has in a private network.
 type netAddress struct{ ip, network string }
 
+// tailscaleNote is the file with the process that passes the page on, see web.EndLeft.
+func tailscaleNote(home string) string { return filepath.Join(home, "web", "tailscale.json") }
+
 func newWebWays(prompter *ui.Prompter, home string, cfg config.Config) *webWays {
 	w := &webWays{prompter: prompter, tailscale: web.FindTailscale(exec.LookPath, config.ChildEnv(cfg)), addresses: privateAddresses, path: filepath.Join(home, "config.yaml")}
 	if w.tailscale != nil {
-		w.tailscale.NoteAt(filepath.Join(home, "web", "tailscale.json"))
+		w.tailscale.NoteAt(tailscaleNote(home))
 	}
 	return w
 }

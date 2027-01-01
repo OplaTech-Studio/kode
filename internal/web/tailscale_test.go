@@ -96,7 +96,7 @@ func TestWhatAKilledKodeLeaves(t *testing.T) {
 	ts, _ := standIn(t, connected, `{}`, serves)
 	note, up := filepath.Join(t.TempDir(), "tailscale.json"), ts.path+".up"
 	ts.NoteAt(note)
-	ts.EndLeft() // nothing is there yet
+	EndLeft(note) // nothing is there yet
 	stop, err := ts.Serve(t.Context(), "https://macbook.tail1234.ts.net", "127.0.0.1:7717", func(string) { /* nothing */ }, func(string) { /* it is ended on purpose */ })
 	if err != nil {
 		t.Fatal(err)
@@ -115,13 +115,13 @@ func TestWhatAKilledKodeLeaves(t *testing.T) {
 	if err := writeState(note, servingProcess{PID: left.PID, Started: "another day"}); err != nil {
 		t.Fatal(err)
 	}
-	if ts.EndLeft(); !runs() {
+	if EndLeft(note); !runs() {
 		t.Error("another process with the same number is ended")
 	}
 	if err := writeState(note, left); err != nil {
 		t.Fatal(err)
 	}
-	if ts.EndLeft(); runs() {
+	if EndLeft(note); runs() {
 		t.Error("it still runs")
 	}
 	if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {

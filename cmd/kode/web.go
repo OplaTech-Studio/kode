@@ -145,6 +145,7 @@ func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.
 		return err
 	}
 	defer release()
+	web.EndLeft(tailscaleNote(home))
 	way := opts.Web.way
 	if way == (webWay{}) {
 		way = wayOf(cfg.Web)
@@ -198,7 +199,6 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		if w.ways.tailscale == nil {
 			return errors.New("this computer has no Tailscale: get it from tailscale.com/download")
 		}
-		w.ways.tailscale.EndLeft() // nobody else serves the page now
 		address, err := w.ways.tailscale.Address(ctx)
 		if err != nil {
 			return err
