@@ -179,6 +179,9 @@ func TestTypedTextLeavesOutWhatKodeAdded(t *testing.T) {
 		if got := ui.TypedText(block); got != "" {
 			t.Errorf("%s alone: TypedText = %q", tag, got)
 		}
+		if cut := "fix it\n\n" + strings.TrimSuffix(ui.ContextBlock(tag, "more"), "</"+tag+">"); ui.TypedText(cut) != "fix it" {
+			t.Errorf("%s: without its end it is typed: %q", tag, ui.TypedText(cut))
+		}
 		if open := "what is <" + tag + ">?"; ui.TypedText(open) != open {
 			t.Errorf("%s: TypedText = %q", tag, ui.TypedText(open))
 		}

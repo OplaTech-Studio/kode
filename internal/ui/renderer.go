@@ -977,7 +977,9 @@ func StripContextBlocks(content string) string {
 		for {
 			before, block, found := strings.Cut(content, "<"+tag+">")
 			_, after, closed := strings.Cut(block, "</"+tag+">")
-			if !found || !closed {
+			// A user may ask what the word means. A block of kode, which begins with a line of its
+			// own, can have lost its end with a secret that was left out: all behind it is of the block.
+			if !found || !closed && !strings.HasPrefix(block, "\n") {
 				break
 			}
 			content = strings.TrimSpace(before + "\n" + after)
