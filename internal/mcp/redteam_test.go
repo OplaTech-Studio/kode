@@ -542,10 +542,10 @@ func TestRedTeamHugeAndDeeplyNestedSchemasFailClosed(t *testing.T) {
 			tools: manyTools,
 		},
 		{
-			name: "ambiguous double-underscore tool slug",
+			name: "a name that no model API takes",
 			tools: []rawMCPTool{{
-				Name:        "bad__slug",
-				Description: "ambiguous",
+				Name:        "bad slug",
+				Description: "with a space",
 				InputSchema: json.RawMessage(`{"type":"object"}`),
 			}},
 		},

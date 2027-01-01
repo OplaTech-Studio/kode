@@ -206,8 +206,7 @@ func TestAToolThatCannotBeUsedIsLeftOut(t *testing.T) {
 		bad  rawMCPTool
 		want string
 	}{
-		{"a name with a double underscore", rawMCPTool{Name: "aws___read_documentation", InputSchema: object}, `"aws___read_documentation" must not contain "__"`},
-		{"a name with a dot", rawMCPTool{Name: "docs.read", InputSchema: object}, `"docs.read" must match`},
+		{"a name with a space", rawMCPTool{Name: "read docs", InputSchema: object}, `"read docs" must match`},
 		{"a schema that is no object", rawMCPTool{Name: "list", InputSchema: json.RawMessage(`{"type":"array"}`)}, `"list" has an inputSchema that cannot be used: root type must be "object"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

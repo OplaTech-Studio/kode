@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -35,11 +36,21 @@ type toolDigestEntry struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+// dotsAndUnderscores may stand in the name of a tool, but only a single underscore may
+// where kode puts mcp__<server>__ before it, and no dot, which model APIs refuse.
+var dotsAndUnderscores = regexp.MustCompile(`[._]+`)
+
+// exposedName is the name that a tool has in kode, for the model and for the rules.
+func exposedName(server, rawToolName string) (string, error) {
+	slug := strings.Trim(dotsAndUnderscores.ReplaceAllString(rawToolName, "_"), "_")
+	return config.FormatMCPToolName(server, cmp.Or(slug, rawToolName))
+}
+
 // readTools validates the tool list of a server and puts its tools, sanitized and
 // sorted by ExposedName, into got, with the canonical SHA-256 digest of their
 // definitions, which shows when one was changed. A tool with a name or a schema
-// that cannot be used is left out, and got says why; too many tools, two with one
-// name, or none that can be used refuse the list.
+// that cannot be used is left out, as is a second one of the same name, and got says
+// why; too many tools, or none that can be used refuse the list.
 func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 	if err := config.ValidateMCPServerName(serverName); err != nil {
 		return err
@@ -48,17 +59,21 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 		return fmt.Errorf("server %q returned %d tools (maximum is %d)", serverName, len(rawTools), MaxToolsPerServer)
 	}
 
-	seen := make(map[string]bool, len(rawTools))
+	taken := make(map[string]string, len(rawTools)) // the names in kode, and there
 	digestEntries := make([]toolDigestEntry, 0, len(rawTools))
 	infos := make([]ToolInfo, 0, len(rawTools))
 
-	for _, rt := range rawTools {
-		if seen[rt.Name] {
-			return fmt.Errorf("server %q advertised duplicate tool %q", serverName, rt.Name)
+	for i, rt := range rawTools {
+		if slices.ContainsFunc(rawTools[:i], rt.same) { // a server without pages sends them all for each
+			continue
 		}
-		seen[rt.Name] = true
-
-		exposed, err := config.FormatMCPToolName(serverName, rt.Name)
+		exposed, err := exposedName(serverName, rt.Name)
+		if other, known := taken[exposed]; err == nil && known {
+			err = fmt.Errorf("MCP tool name %q is that of the tool %q in kode", rt.Name, other)
+			if other == rt.Name {
+				err = fmt.Errorf("the server lists the tool %q twice", rt.Name)
+			}
+		}
 		if err != nil {
 			got.leftOut = append(got.leftOut, ui.ClipOneLine(err.Error(), 200))
 			continue
@@ -70,6 +85,7 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 			continue
 		}
 
+		taken[exposed] = rt.Name
 		digestEntries = append(digestEntries, toolDigestEntry{
 			Name:        rt.Name,
 			Description: rt.Description,

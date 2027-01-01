@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +133,10 @@ type wireToolDef struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+func (t wireToolDef) same(other wireToolDef) bool {
+	return t.Name == other.Name && t.Description == other.Description && bytes.Equal(t.InputSchema, other.InputSchema)
 }
 
 type wireContentItem struct {

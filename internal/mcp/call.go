@@ -25,7 +25,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		return tools.CallOutput{Content: "MCP manager is not initialized", Summary: "unavailable", IsError: true}, nil
 	}
 
-	fullToolName, err := config.FormatMCPToolName(serverName, rawToolName)
+	fullToolName, err := exposedName(serverName, rawToolName)
 	if err != nil {
 		return tools.CallOutput{
 			Content: "invalid MCP tool name: " + ui.ClipOneLine(err.Error(), 160),

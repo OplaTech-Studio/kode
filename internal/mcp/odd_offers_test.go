@@ -1,10 +1,13 @@
 package mcp_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/mcp"
 )
 
 func toolList(entries ...string) string { return `{"tools":[` + strings.Join(entries, ",") + `]}` }
@@ -29,8 +32,13 @@ func TestOddOffersAreUsed(t *testing.T) {
 		"empty objects as PHP writes them": {caps: `{"tools":[],"prompts":[]}`, tools: toolList(plainTool("a")), want: []string{"mcp__srv__a"}},
 		"no capabilities, as PHP has it":   {caps: `[]`, tools: toolList(plainTool("a")), want: []string{"mcp__srv__a"}},
 		"a capability that is only true":   {caps: `{"tools":true,"resources":false}`, tools: toolList(plainTool("a")), want: []string{"mcp__srv__a"}},
-		"a hundred tools":                  {caps: `{}`, tools: toolList(hundred...), count: 100},
-		"a schema without a type":          {caps: `{}`, tools: toolList(`{"name":"a","inputSchema":{}}`), want: []string{"mcp__srv__a"}},
+		"two tools of one name": {caps: `{}`, tools: toolList(plainTool("a"), plainTool("b"), `{"name":"a","inputSchema":{"type":"object"}}`),
+			want: []string{"mcp__srv__a", "mcp__srv__b"}, leftOut: `"a" twice`},
+		"all tools on each page": {caps: `{}`, tools: `{"tools":[` + plainTool("a") + `],"nextCursor":"more"}`, want: []string{"mcp__srv__a"}},
+		"a hundred tools":        {caps: `{}`, tools: toolList(hundred...), count: 100},
+		"names with dots": {caps: `{}`, tools: toolList(plainTool("files.read"), plainTool("files_read"), plainTool("aws___search"), plainTool("_own")),
+			want: []string{"mcp__srv__aws_search", "mcp__srv__files_read", "mcp__srv__own"}, leftOut: `"files_read"`},
+		"a schema without a type": {caps: `{}`, tools: toolList(`{"name":"a","inputSchema":{}}`), want: []string{"mcp__srv__a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -48,6 +56,33 @@ func TestOddOffersAreUsed(t *testing.T) {
 				t.Errorf("left out: %q, want %q", left, tc.leftOut)
 			}
 		})
+	}
+}
+
+// A tool is called at its server by the name that it has there, and asked about by the one
+// that the rules know.
+func TestAToolWithADotIsCalledByItsOwnName(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	s := newOfferServer(`{}`, map[string]string{"tools/list": toolList(plainTool("look.up"), plainTool("drop.all"))})
+	startOffer(t, env, s, nil) // sets the rules
+	env.auth = allowAll(t, env, "default", "mcp__srv__look_up")
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: s.start})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tools, err := mgr.NewProvider().Tools(t.Context())
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("tools = %v, %v", tools, err)
+	}
+	for _, tool := range tools {
+		out, err := tool.Execute(t.Context(), json.RawMessage(`{}`))
+		if allowed := tool.Spec().Name == "mcp__srv__look_up"; err != nil || out.IsError == allowed {
+			t.Errorf("%s: %s %v", tool.Spec().Name, out.Content, err)
+		}
+	}
+	if calls := s.requests("tools/call"); len(calls) != 1 || !strings.Contains(calls[0], `"look.up"`) {
+		t.Errorf("the server was called with %v, want look.up alone", calls)
 	}
 }
 
