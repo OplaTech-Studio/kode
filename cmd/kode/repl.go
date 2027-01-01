@@ -353,8 +353,9 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		r.app.modeWish.Store(nil)
 		r.app.commandWish.Store(nil)
 		// Work that was under way goes on without the user, who may have left it to kode for
-		// the night. Who soon gets no answer at all sits there, and a goal or a loop goes on itself.
-		left := outcome.Steps > 1 || r.now().Sub(began) >= longWait
+		// the night. Who soon gets no answer at all sits there, but for a session in the
+		// background, and a goal or a loop goes on itself.
+		left := outcome.Steps > 1 || r.now().Sub(began) >= longWait || r.opts.Background != nil
 		r.goOn.mine = r.goOn.mine || left && r.goal.goal == "" && !r.loopCmd.isRun.Load() && r.tty.IsTerminal()
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)

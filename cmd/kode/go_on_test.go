@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -141,4 +146,26 @@ func TestATurnThatNobodyTypedNeverGivesUp(t *testing.T) {
 	if wait := time.Until(g.due); g.next == "" || wait < 14*time.Minute || wait > 15*time.Minute {
 		t.Errorf("a key that was refused is tried again in %s", wait)
 	}
+}
+
+// Nobody sits at a session in the background: a message goes on there although it got no
+// answer at all, and the list says when and why.
+func TestAMessageToTheBackgroundGoesOnAfterAnError(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"message":"Invalid API key"}}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(refuses.Close)
+	path := filepath.Join(r.home, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(path, []byte(strings.ReplaceAll(string(raw), r.model.URL, refuses.URL)), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(r.start("look at it"), "going on later", func(row fleet.Session) bool {
+		return row.State == fleet.Working && strings.HasPrefix(row.Summary, "goes on at ") && strings.HasSuffix(row.Summary, "API 401: Invalid API key")
+	})
 }
