@@ -57,7 +57,7 @@ func TestTheLeadHearsWhyAMemberEnded(t *testing.T) {
 	t.Run("none can start", func(t *testing.T) {
 		t.Parallel()
 		r := newCrewRig(t, team.Limits{Messages: 1}, dutiful) // letters of kode do not count
-		r.open = func(string) error { return errors.New("the disk is full") }
+		r.open = func(string) error { return errors.New("the base commit is gone") }
 		addTask(t, r.store, team.NewTask{Title: "one"})
 		r.spawn("a", "b")
 		r.waitFor("end", func() bool { return r.crew.Size() == 0 })
@@ -67,7 +67,23 @@ func TestTheLeadHearsWhyAMemberEnded(t *testing.T) {
 				t.Errorf("the lead does not hear of %s:\n%s", name, mail)
 			}
 		}
-		if !strings.Contains(mail, "at task 1 (one): start ") || !strings.Contains(mail, "the disk is full") {
+		if !strings.Contains(mail, "at task 1 (one): start ") || !strings.Contains(mail, "the base commit is gone") {
+			t.Errorf("the lead gets\n%s", mail)
+		}
+	})
+	t.Run("none can start as long as the disk is full", func(t *testing.T) {
+		t.Parallel()
+		r := newCrewRig(t, team.Limits{}, dutiful)
+		tries := 0
+		r.open = func(string) error { // the rig is locked
+			if tries++; tries < 3 {
+				return errors.New("git add exited 128: fatal: sha1 file 'result.index.lock' write error. Out of diskspace")
+			}
+			return nil
+		}
+		addTask(t, r.store, team.NewTask{Title: "one"})
+		r.spawn("a")
+		if mail := r.waitLead(); !strings.Contains(mail, "a worked on task 1") || strings.Contains(mail, "has ended") {
 			t.Errorf("the lead gets\n%s", mail)
 		}
 	})

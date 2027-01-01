@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // maxTries is how often an agent may answer: once, and twice more when it is
@@ -51,9 +52,9 @@ func (e *Engine) Run(ctx context.Context, id string) (Status, error) {
 }
 
 // mayPass reports whether err is one of the disk or the database that ends by itself: nobody may be
-// there who would resume the run then. git and other programs only print what the system said.
+// there who would resume the run then.
 func mayPass(err error) bool {
-	return err != nil && (sqlite.MayPass(err) || strings.Contains(strings.ToLower(err.Error()), "no space left on device"))
+	return err != nil && (sqlite.MayPass(err) || textutil.SaysDiskFull(err.Error()))
 }
 
 // takeRun takes the run up and drives it until it ends, work does or it fails.

@@ -122,3 +122,19 @@ func TestOneLine(t *testing.T) {
 		}
 	}
 }
+
+func TestSaysDiskFull(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"write a.txt: no space left on device":                              true,
+		"fatal: unable to write loose object file: No space left on device": true,
+		"fatal: sha1 file 'index.lock' write error. Out of diskspace":       true,
+		"commit: database or disk is full (13)":                             true,
+		"fatal: Unable to create 'index.lock': File exists":                 false,
+		"": false,
+	} {
+		if got := textutil.SaysDiskFull(text); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}

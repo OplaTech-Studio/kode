@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -464,7 +465,14 @@ func (c *Crew) answerAll(ctx context.Context, s *seat, am **agent.Member) error 
 			c.rest(ctx, s)
 			continue
 		}
-		if err := c.answer(ctx, s, am, work); err != nil {
+		var err error
+		c.insist(ctx, func() error {
+			if err = c.answer(ctx, s, am, work); err != nil && (sqlite.MayPass(err) || textutil.SaysDiskFull(err.Error())) {
+				return err // it could not begin, and would end with the whole team for a disk that is full for a minute
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 	}
@@ -723,7 +731,8 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	return c.report(ctx, s, w.task, out, runErr)
+	c.report(ctx, s, w.task, out, runErr)
+	return nil
 }
 
 // count books a request and pauses everybody once the team may not send more.
@@ -749,23 +758,24 @@ const cutMark = "\n[cut]"
 
 // report tells the lead what came of a piece of work. A task that the member
 // left open is given to it once more, and is blocked after that.
-func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOutcome, runErr error) error {
+func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOutcome, runErr error) {
 	answer := strings.TrimSpace(out.FinalMessage.Content)
 	switch {
 	case errors.Is(runErr, llm.ErrSpendCap):
 		answer = "its turn failed: " + runErr.Error()
 	case runErr != nil:
 		c.brokeOff(ctx, s, runErr)
-		return nil
+		return
 	}
 	s.failed = 0
-	tasks, err := c.store.Tasks(ctx, c.run.ID)
-	if err != nil {
+	var tasks []Task
+	c.insist(ctx, func() (err error) {
+		tasks, err = c.store.Tasks(ctx, c.run.ID)
 		return err
-	}
+	})
 	open := slices.IndexFunc(tasks, func(t Task) bool { return t.Owner == s.name && t.State == TaskInProgress })
 	if open >= 0 && runErr == nil && c.remind(s, tasks[open].ID) {
-		return nil
+		return
 	}
 	if open >= 0 {
 		c.keep(c.store.UpdateTask(ctx, c.run.ID, tasks[open].ID, s.name, TaskChange{State: TaskBlocked, Note: textutil.Cut(cmp.Or(answer, "it ended its turn without finishing"), 500, cutMark)}))
@@ -776,7 +786,6 @@ func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOu
 	}
 	c.toLead(ctx, s.name, MsgIdle, head+":\n"+textutil.Cut(answer, maxAnswerBytes, cutMark))
 	c.wakeAll() // what it finished may have opened other tasks
-	return nil
 }
 
 // failuresTold is after how many of them in a row, which is about an hour, the lead hears of
