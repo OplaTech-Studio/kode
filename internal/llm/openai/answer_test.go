@@ -95,3 +95,30 @@ func TestWhyAnAnswerEndedInOtherWords(t *testing.T) {
 		}
 	}
 }
+
+// With the reason of the end the answer is whole. To ask again for a [DONE] that a provider
+// does not send would pay for the answer three times, and then lose it.
+func TestAnAnswerIsWholeWithoutDone(t *testing.T) {
+	t.Parallel()
+	call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read_file","arguments":"{\"path\":\"a.go\"}"}}]}}]}`
+	ended := `{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`
+	usage := `{"choices":[],"usage":{"prompt_tokens":70,"completion_tokens":8}}`
+	for name, tc := range map[string]struct {
+		answer    string
+		estimated bool
+	}{
+		"with its usage":       {chunks(call, ended, usage), false},
+		"cut before its usage": {chunks(call, ended) + "data: {\"choi", true},
+	} {
+		resp, asked, err := answersOf(t, tc.answer)
+		if err != nil || asked != 1 || len(resp.Message.ToolCalls) != 1 || resp.FinishReason != "tool_calls" {
+			t.Errorf("%s: %+v after %d requests, %v", name, resp, asked, err)
+		}
+		if !resp.HasUsage || resp.Usage.Estimated != tc.estimated || resp.Usage.OutputTokens == 0 {
+			t.Errorf("%s: usage = %+v", name, resp.Usage)
+		}
+	}
+	if _, asked, err := answersOf(t, chunks(call)); err == nil || asked != 3 {
+		t.Errorf("a call without an end: %d requests, %v", asked, err)
+	}
+}

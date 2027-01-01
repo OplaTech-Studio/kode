@@ -133,6 +133,20 @@ func (r *Reply) Grow(n int) error {
 	return nil
 }
 
+// EndedBy returns err, with which the stream ended, or nil when the model had told before why it
+// stopped. All of the answer is there then, and another would be paid for once more. What it
+// has cost is estimated when the provider did not come to say so.
+func (r *Reply) EndedBy(err error) error {
+	if err == nil || r.FinishReason == "" {
+		return err
+	}
+	if r.Usage == nil {
+		usage, _ := r.spent(err)
+		r.Usage = &usage
+	}
+	return nil
+}
+
 // Fail returns the error for one that the provider sent in the stream. raw is
 // its JSON object, or its text. status is the HTTP status it stands for, 0 when
 // it names none: with one it is as good as an answer with that status while

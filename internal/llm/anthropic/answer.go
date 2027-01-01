@@ -102,6 +102,9 @@ func (a *answer) read(body io.Reader) error {
 			return err
 		}
 	}
+	if a.stop != "" { // the reason of the end comes after all blocks
+		return a.finish()
+	}
 	return cmp.Or(scanner.Err(), io.ErrUnexpectedEOF)
 }
 

@@ -102,7 +102,8 @@ func (c *Client) header() http.Header {
 	return h
 }
 
-// StreamChat streams an assistant turn over SSE, which must end with [DONE].
+// StreamChat streams an assistant turn over SSE, which must end with [DONE] or at least come to
+// the reason why the model stopped.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
 	return c.endpoint.Chat(ctx, req, onEvent, c.chatRequest, decodeChat)
 }
@@ -134,13 +135,7 @@ func decodeChat(body io.Reader, reply *stream.Reply) error {
 			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	if !scanner.Done() {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+	return reply.EndedBy(scanner.Err())
 }
 
 func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {

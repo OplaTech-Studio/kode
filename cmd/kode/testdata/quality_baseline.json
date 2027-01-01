@@ -351,7 +351,7 @@
     {
       "rule": "cognitive",
       "key": "internal/httpclient:TestSSEScanner",
-      "value": 42,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

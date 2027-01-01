@@ -48,9 +48,6 @@ func (s *SSEScanner) Event() SSEEvent { return s.current }
 // io.ErrUnexpectedEOF when the stream ended before "data: [DONE]".
 func (s *SSEScanner) Err() error { return s.err }
 
-// Done reports whether the stream terminated via a "data: [DONE]" frame.
-func (s *SSEScanner) Done() bool { return s.done }
-
 // Next advances to the next SSE event frame. An event is dispatched only at its
 // terminating blank line, so a frame cut off by EOF is never returned.
 func (s *SSEScanner) Next() bool {

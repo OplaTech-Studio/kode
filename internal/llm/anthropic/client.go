@@ -41,7 +41,7 @@ func (c *Client) header() http.Header {
 }
 
 // StreamChat streams an assistant turn over SSE, which must end with
-// message_stop. A request that is refused with thinking of earlier answers in
+// message_stop or at least come to the reason why the model stopped. A request that is refused with thinking of earlier answers in
 // it is sent once more without: the API refuses such blocks for reasons kode
 // cannot see, and the same history would be refused for ever.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {

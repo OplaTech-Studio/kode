@@ -118,9 +118,6 @@ func TestSSEScanner(t *testing.T) {
 		if err := sc.Err(); err != nil {
 			t.Fatalf("sc.Err(): %v", err)
 		}
-		if !sc.Done() {
-			t.Errorf("expected Done() == true after [DONE]")
-		}
 		if len(events) != 2 {
 			t.Fatalf("len(events) = %d, want 2 (%+v)", len(events), events)
 		}
@@ -149,8 +146,8 @@ func TestSSEScanner(t *testing.T) {
 			for sc.Next() {
 				got = append(got, sc.Event().Data)
 			}
-			if !errors.Is(sc.Err(), io.ErrUnexpectedEOF) || sc.Done() {
-				t.Errorf("%s: Err() = %v, Done() = %v; want io.ErrUnexpectedEOF, false", name, sc.Err(), sc.Done())
+			if !errors.Is(sc.Err(), io.ErrUnexpectedEOF) {
+				t.Errorf("%s: Err() = %v; want io.ErrUnexpectedEOF", name, sc.Err())
 			}
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("%s: events = %q, want %q", name, got, tc.want)
@@ -166,8 +163,8 @@ func TestSSEScanner(t *testing.T) {
 			for sc.Next() {
 				n++
 			}
-			if sc.Err() != nil || !sc.Done() || n != 1 {
-				t.Errorf("%q: Err() = %v, Done() = %v, events = %d; want nil, true, 1", stream, sc.Err(), sc.Done(), n)
+			if sc.Err() != nil || n != 1 {
+				t.Errorf("%q: Err() = %v, events = %d; want nil, 1", stream, sc.Err(), n)
 			}
 		}
 	})

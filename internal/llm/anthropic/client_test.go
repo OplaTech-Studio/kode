@@ -379,6 +379,7 @@ func TestStreamsThatAreHardToRead(t *testing.T) {
 			textStart, helloText, ended("end_turn", `{}`),
 		), "aHello"},
 		{"two events of the end", sse(started(`{}`), textStart, helloText, `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `{"type":"message_delta","delta":{},"usage":{"output_tokens":3}}`, `{"type":"message_stop"}`), "Hello"},
+		{"no message_stop", strings.TrimSuffix(sse(started(`{}`), textStart, helloText, ended("end_turn", `{"output_tokens":3}`)), sse(`{"type":"message_stop"}`)), "Hello"},
 		{"a long event", sse(started(`{}`), textStart, strings.Replace(helloText, "Hello", long, 1), ended("end_turn", `{}`)), long},
 		{"no space after the colon, CRLF, comments", strings.ReplaceAll(strings.ReplaceAll(": hi\n\n"+sse(started(`{}`), textStart, helloText, ended("end_turn", `{}`)), "data: ", "data:"), "\n", "\r\n"), "Hello"},
 	} {
