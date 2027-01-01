@@ -35,7 +35,7 @@ export function take(event, place) {
     const blocks = s.from ? (t.entries[s.i]?.blocks || []).slice(0, s.from).concat(s.blocks || []) : s.blocks || []
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
-    if (s.kind === 'me') arrived(t, s)
+    if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what })
   }
   if (event.status) t.status = event.status
   if (event.asks) {
@@ -56,8 +56,12 @@ function arrived(t, s) {
   t.read = t.read.filter(r => Date.now() - r.at < 3000).concat({ text: s.text, at: Date.now() })
   const i = t.mine.findIndex(m => s.i >= m.at && m.text === s.text)
   if (i >= 0) t.mine.splice(i, 1)
+  if (t.failed && s.i >= t.failed.at && t.failed.text === s.text) notLost(t)
+}
+
+// notLost takes a message out of the field that has arrived after all.
+function notLost(t) {
   const was = t.failed
-  if (!was || s.i < was.at || was.text !== s.text) return
   t.failed = null
   localStorage.removeItem('sending:' + t.id)
   t.files = t.files.filter(f => !was.files.includes(f))
@@ -364,6 +368,19 @@ export function show(id) {
 }
 
 let missing = 0
+let waiters = [] // for the next list
+
+// heardAnew comes back once the page has heard how things stand now, or after a while without that.
+let listenAnew = () => {}
+export const onLost = f => { listenAnew = f }
+const heardAnew = () => new Promise(done => {
+  waiters.push(() => setTimeout(done, 300)) // the conversation comes right behind the list
+  setTimeout(done, 4000)
+  listenAnew()
+})
+
+// queued is how often text waits over there to be read.
+const queued = text => (row?.waiting || []).filter(one => one === text).length
 
 // told is called with the row of the open conversation each time that the list has changed, with
 // null when it is not in the list, and undefined as long as there is none.
@@ -374,7 +391,9 @@ export function told(r) {
   $('#where').textContent = r?.place || ''
   $('#more').hidden = !r
   clearTimeout(missing)
+  waiters.splice(0).forEach(f => f())
   if (!open) return
+  if (open.failed && queued(open.failed.text) > (open.failed.before || 0)) notLost(open)
   if (row && open.mode === row.mode) open.mode = null
   if (r === null && !open.entries.length) missing = setTimeout(() => { open.gone = true; dock() }, 3000) // a new one is there by then
   if (row && open.gone) {
@@ -648,6 +667,7 @@ function tellUnsent(m) {
 
 async function post(t, m) {
   const images = m.files.filter(f => f.data).map(f => f.data), draft = 'draft:' + t.id
+  m.before = t === open ? queued(m.text) : 0
   try {
     const go = agreed => ask('send', { session: t.id, key: m.key, text: m.text, mode: t.mode || '', model: t.model || '', images, agreed }, { time: images.length ? 170000 : 40000, large: images.length > 0 })
     const { session } = await go('').catch(async problem => {
@@ -663,8 +683,15 @@ async function post(t, m) {
       if (t === open) location.hash = 'chat/' + session
     }
   } catch (problem) {
-    if (!t.mine.includes(m)) return // it is there, whatever became of the answer
+    // The answer alone may be lost, as when a phone is locked right after the tap: the message would
+    // go back into the field, and out of it again.
+    if (problem.code === 'lost' && navigator.onLine && t === open) await heardAnew()
+    if (!t.mine.includes(m)) return localStorage.removeItem('sending:' + t.id) // it is there, whatever became of the answer
     t.mine = t.mine.filter(one => one !== m)
+    if (t === open && queued(m.text) > m.before) {
+      localStorage.removeItem('sending:' + t.id)
+      return tail(t)
+    }
     t.failed = m
     m.why = problem.code === 'lost' ? '' : problem.message
     t.files = m.files.concat(t.files)

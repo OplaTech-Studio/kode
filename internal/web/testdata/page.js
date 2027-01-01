@@ -77,6 +77,26 @@ async function arriving() {
   check('the message that arrived goes out of the field, and what was typed below it stays', b === 'and more', b)
   const c = await late('hey', 'hey', [me('for the first'), me('hi'), me('hello')])
   check('the field is empty when nothing else was typed', c === '', c)
+  const before = [me('for the first'), me('hi'), me('hello'), me('hey')]
+  await test('lose')
+  await test('then', [...before, me('locked')])
+  let back = false
+  const look = () => { back ||= $('#text').value === 'locked' }
+  type('locked')
+  await click('Send')
+  $('#text').addEventListener('input', look)
+  await wait('the message whose answer alone was lost', () => has('locked'))
+  await sleep(500)
+  $('#text').removeEventListener('input', look)
+  check('a message that is there never goes back into the field', !back && !$('#text').value && !$('#wrong').textContent, $('#wrong').textContent)
+  type('later')
+  await click('Send')
+  await wait('that it is back in the field', () => $('#text').value === 'later')
+  await test('waits?text=later')
+  await wait('it among those that wait to be read', () => $('#tail').innerText.includes('later'))
+  check('one that waits over there is not in the field as well', !$('#text').value && !$('#wrong').textContent, $('#text').value + $('#wrong').textContent)
+  await test('answer')
+  await test('waits')
   const sent = (await test('sent')).filter(s => s.startsWith('a: '))
   check('each message was sent once', new Set(sent).size === sent.length, sent)
 }
@@ -238,7 +258,7 @@ async function elsewhere() {
   await wait('the mode', () => $('#mode').value === 'auto')
   $('#mode').focus()
   await test('mode?text=plan')
-  await sleep(2500) // the list comes by then, and may not change what the user is about to choose
+  await sleep(1600) // the list comes by then, and may not change what the user is about to choose
   check('a choice that is open stays as it is', $('#mode').value === 'auto', $('#mode').value)
   $('#mode').blur()
   await sleep(100)
@@ -302,7 +322,7 @@ async function provider() {
   await wait('when it goes on', () => says().startsWith('Goes on at 17:48'))
   check('there is no colon left of the reason', /^Goes on at 17:48\s+Go on now$/.test(says()), says())
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
-  const row = await wait('the reason in the list', () => [...document.querySelectorAll('#rows .row')].find(e => e.innerText.includes('429')))
+  const row = await wait('the reason in the list', () => [...document.querySelectorAll('#rows .row')].find(e => e.innerText.includes('quota')))
   check('the list says why before when', $('.now', row).innerText.trim() === 'API 429: the quota is used up' && row.innerText.includes('notes · goes on at 17:48'), row.innerText)
   const go = () => $('#go').getAttribute('aria-label')
   check('what goes on by itself can be stopped meanwhile', go() === 'Stop', go())

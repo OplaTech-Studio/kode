@@ -33,8 +33,9 @@ const quickDoor = `<script>const later = setTimeout; window.setTimeout = (f, ms,
 type pageRig struct {
 	*rig
 	t    *testing.T
-	lost atomic.Bool // answers get lost, though kode has done what was asked; a browser asks again by itself
-	said chan []byte // what the script found
+	lost atomic.Bool                   // answers get lost, though kode has done what was asked; a browser asks again by itself
+	said chan []byte                   // what the script found
+	then atomic.Pointer[[]fleet.Entry] // the conversation once an answer was lost, if it is another one
 
 	questions int // so far
 }
@@ -58,6 +59,9 @@ func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		r.Server.ServeHTTP(httptest.NewRecorder(), req)
+		if then := r.then.Swap(nil); then != nil {
+			r.sessions.feeds["a"].Sync(*then)
+		}
 		panic(http.ErrAbortHandler)
 	default:
 		r.Server.ServeHTTP(w, req)
@@ -83,12 +87,20 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		answer(w, http.StatusOK, code)
 	case "lose", "answer":
 		r.lost.Store(strings.HasSuffix(req.URL.Path, "lose"))
-	case "holds": // the conversation, as a list
+	case "holds", "then": // the conversation, as a list
 		var all []fleet.Entry
 		if err := json.NewDecoder(req.Body).Decode(&all); err != nil {
 			r.t.Error(err)
 		}
+		if strings.HasSuffix(req.URL.Path, "then") {
+			r.then.Store(&all)
+			return
+		}
 		feed.Sync(all)
+	case "waits": // a message that the session has not read yet
+		r.sessions.mu.Lock()
+		r.sessions.rows[0].Waiting = strings.Fields(text)
+		r.sessions.mu.Unlock()
 	case "asks":
 		q := ui.PageQuestion{Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
 		if text == "parts" {

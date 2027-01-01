@@ -3,7 +3,7 @@ import { ask, kept, onSignedOut, onSlow } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
 import { drawList, openNew } from './list.js'
-import { openMore, show, take, talkOf, told, unheard } from './chat.js'
+import { onLost, openMore, show, take, talkOf, told, unheard } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
 import { showTeam, takeBoard } from './team.js'
@@ -235,6 +235,7 @@ async function start(why, code = scanned()) {
 
 onSignedOut(() => leave('This device is signed out.'))
 onSlow(() => { if (inside) listen(1500) })
+onLost(() => { if (inside) listen() })
 $('#devices').onclick = () => openDevices(leave)
 $('#fresh').onclick = openNew
 $('#more').onclick = openMore
