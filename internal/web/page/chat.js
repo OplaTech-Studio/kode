@@ -2,7 +2,7 @@
 import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
-import { answeredElsewhere, answering, question } from './ask.js'
+import { answeredElsewhere, answering, leftWords, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 import { beside } from './team.js'
 import { commandMenu, menuKey, offersOf, suggest } from './commands.js'
@@ -42,6 +42,7 @@ export function take(event, place) {
     if (t === open && t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id)) answeredElsewhere()
     if (t.asks && answering.has(t.asks.id)) t.answered = true
     t.asks = event.asks.id ? event.asks : null
+    t.over = !t.asks
   }
   if (place) t.place = place
   if (t === open && !event.more) draw()
@@ -408,6 +409,16 @@ function face() {
   go.setAttribute('aria-label', name)
 }
 
+// unanswered is what was typed for a question that somebody else has answered meanwhile, also before
+// the page was loaded anew. It is not lost.
+function unanswered() {
+  if (!open.over) return ''
+  open.over = false
+  const words = leftWords(open.id), mine = open.answered
+  open.answered = false
+  return mine ? '' : words
+}
+
 // dock is what stands below the conversation: what kode asks, why nothing can be sent, or the
 // field for a message.
 function dock() {
@@ -424,6 +435,7 @@ function dock() {
     }
     const t = open, view = question(open.id, q, why => {
       if (t.asks === q) t.asks = null
+      t.over = true
       t.answered = !why
       if (why) answeredElsewhere(why)
       if (t === open) { dock(); tail(t) }
@@ -446,12 +458,13 @@ function dock() {
   }
   const mode = open.mode || row?.mode || open.status.mode || 'default'
   if (field) {
+    const left = unanswered()
+    if (left) write([field.value, left].filter(Boolean).join('\n\n'))
     if (document.activeElement !== $('#mode') && modes.some(([m]) => m === mode)) $('#mode').value = mode
     drawModels()
     return face()
   }
-  // What was typed for a question that somebody else has answered is not lost.
-  const word = [...document.querySelectorAll('.ask textarea')].map(e => e.value.trim()).filter(Boolean).join('\n')
+  const word = unanswered()
   const text = el('textarea', { id: 'text', rows: 1, 'aria-label': 'Message to kode', enterkeyhint: 'enter' })
   const pick = el('input', { type: 'file', id: 'file', multiple: true, hidden: true })
   const choose = el('select', { id: 'mode', 'aria-label': 'Mode' }, modes.map(([value, name]) => el('option', { value, text: name })),
@@ -466,8 +479,7 @@ function dock() {
   choose.onblur = model.onblur = () => { if (open) dock() } // another device may have chosen something meanwhile
   const draft = localStorage.getItem('draft:' + open.id) || '', sending = localStorage.getItem('sending:' + open.id)
   if (sending && !open.mine.length) open.failed ||= { files: [], ...JSON.parse(sending) }
-  text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, open.answered ? '' : word].filter(Boolean).join('\n\n')
-  open.answered = false
+  text.value = [open.mine.some(m => !m.sent && m.say === draft) ? '' : draft, word].filter(Boolean).join('\n\n')
   if (open.failed && text.value.startsWith(open.failed.say)) wrong(open.failed.why || unsent())
   const grow = () => {
     face()

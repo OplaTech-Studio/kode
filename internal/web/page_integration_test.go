@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+// quickDoor has the page try again sooner as long as it is not signed in, which the test waits for.
+const quickDoor = `<script>const later = setTimeout; window.setTimeout = (f, ms, ...more) => later(f, ms === 5000 && !document.querySelector('#rows .row') ? 300 : ms, ...more)</script>`
+
 // pageRig is the page with the server behind it, in a browser, and what the script of the test asks
 // of them: an answer that gets lost, a message that arrives.
 type pageRig struct {
@@ -31,6 +35,8 @@ type pageRig struct {
 	t    *testing.T
 	lost atomic.Bool // answers get lost, though kode has done what was asked; a browser asks again by itself
 	said chan []byte // what the script found
+
+	questions int // so far
 }
 
 func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -41,7 +47,7 @@ func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			r.t.Error(err)
 		}
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write(bytes.Replace(html, []byte("</body>"), []byte(`<script type="module" src="/test/page.js"></script></body>`), 1))
+		_, _ = w.Write(bytes.Replace(html, []byte("</head>"), []byte(quickDoor+`<script type="module" src="/test/page.js"></script></head>`), 1))
 	case path == "/worker.js":
 		http.NotFound(w, req) // it would keep the page for the next test
 	case strings.HasPrefix(path, "/test/"):
@@ -84,15 +90,19 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		}
 		feed.Sync(all)
 	case "asks":
-		r.sessions.mu.Lock()
-		r.sessions.asks = "q1"
-		r.sessions.mu.Unlock()
 		q := ui.PageQuestion{Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
+		if text == "parts" {
+			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: "Which?", Options: []ui.AskOption{{Label: "Light"}, {Label: "Dark"}}}, {Question: "What?", MultiSelect: true, Options: []ui.AskOption{{Label: "Hours"}, {Label: "Map"}}}}}
+		}
 		if text == "too much" {
 			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: strings.Repeat("Which? ", 100<<10)}}}
 		}
 		q = q.Signed()
-		q.ID = "q1"
+		r.sessions.mu.Lock()
+		r.questions++
+		q.ID = fmt.Sprint("q", r.questions)
+		r.sessions.asks = q.ID
+		r.sessions.mu.Unlock()
 		feed.SetAsks(q)
 	case "mode": // another device has chosen it
 		r.sessions.mu.Lock()

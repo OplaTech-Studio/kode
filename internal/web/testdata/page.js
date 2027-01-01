@@ -34,7 +34,7 @@ async function door() {
   await click('Try again')
   const field = await wait('the sign-in', () => $('#code'))
   type('ABCD', field)
-  await sleep(5500) // the page would have tried again by itself by now
+  await sleep(700) // the page would have tried again by itself by now
   check('the sign-in stays while a code is typed', $('#code') === field && field.value === 'ABCD', $('#door').innerText)
   type(await test('code'), $('#code'))
   await click('Sign in')
@@ -84,6 +84,38 @@ async function arriving() {
 async function answers() {
   await open('a')
   button('Got it')?.click()
+  // A phone throws a page away that is out of sight, and loads it anew. To the question that is the same.
+  const again = async () => {
+    const was = $('.ask')
+    await open('b')
+    location.hash = 'chat/a'
+    await wait('the question once more', () => $('.ask') && $('.ask') !== was && !$('.early'))
+  }
+  await test('asks?text=parts')
+  await wait('the questions', () => $('.ask') && !$('.early'))
+  const choices = () => [...document.querySelectorAll('.ask input')]
+  choices()[1].click()
+  type('with a map', $('.ask textarea'))
+  choices()[3].click()
+  await again()
+  check('what was chosen and written stays with a question', !choices()[1].checked && $('.ask textarea').value === 'with a map' && choices()[3].checked && !button('Send').disabled, $('.ask').innerText)
+  await click('Send')
+  await wait('the answers', async () => (await test('sent')).some(s => s.startsWith('a answers 0')))
+  await test('answered')
+  await test('asks')
+  await wait('the question', () => $('.ask') && !$('.early'))
+  await click('No')
+  button('Back').click() // the second tap of two
+  check('a double tap on No opens the field', !$('.ask .note').hidden)
+  type('leave the footer alone', $('.ask textarea'))
+  await again()
+  check('the words to a no stay with it, and are in sight', $('.ask textarea').value === 'leave the footer alone' && !$('.ask .note').hidden, $('.ask textarea').value)
+  await sleep(800)
+  await click('Back')
+  check('back goes back', $('.ask .note').hidden)
+  await test('answered')
+  await wait('the field', () => $('#text'))
+  check('they are not lost with a question that somebody else has answered', $('#text').value === 'leave the footer alone', $('#text').value)
   type('half a thought')
   await test('asks')
   await wait('the question', () => $('.ask') && !$('.early'))
@@ -98,8 +130,8 @@ async function answers() {
   delete visualViewport.height
   document.documentElement.style.setProperty('--high', high)
   await click('Send no')
-  const said = await wait('the answer', async () => (await test('sent')).find(s => s.startsWith('a answers')))
-  check('a no has its words', said.startsWith('a answers 1 ') && said.endsWith(' not today'), said)
+  const said = await wait('the answer', async () => (await test('sent')).find(s => s.startsWith('a answers 1 ')))
+  check('a no has its words', said.endsWith(' not today'), said)
   await wait('the field', () => $('#text'))
   check('what was typed before the question is there again', $('#text').value === 'half a thought', $('#text').value)
   type('')
