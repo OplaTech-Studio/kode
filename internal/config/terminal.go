@@ -110,6 +110,9 @@ func TmuxSocket() string {
 	return socket
 }
 
+// OverSSH reports whether the person who sees the terminal sits at another computer.
+func OverSSH() bool { return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" }
+
 // TerminalSaysItsVersion reports whether the terminal shows images in cells only since a
 // version that it has to be asked for.
 func TerminalSaysItsVersion() bool {

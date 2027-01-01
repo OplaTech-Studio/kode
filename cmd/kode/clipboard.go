@@ -172,15 +172,24 @@ func readImageFile(path, userHome string) (llm.Image, bool) {
 // terminal's OSC 52 does the copy alone.
 var errNoTextClipboard = errors.New("no system clipboard writer")
 
-// writeClipboardText puts text on the macOS clipboard with pbcopy, which
-// Terminal.app needs (it has no OSC 52). Elsewhere tmux takes it, if kode runs in one: as it
-// is set at first, tmux passes its own text on to the terminal and not that of the programs
-// in it. Without tmux it returns errNoTextClipboard: wl-copy and xclip leave a process
-// running that owns the clipboard, and procgroup ends a command's whole process group.
+// writeClipboardText puts text on the clipboard of the computer that the person sits at. The tmux that
+// kode runs in hands it to the terminal there: as it is set at first, tmux passes its own text on and not
+// that of the programs in it. On macOS there is pbcopy, which Terminal.app needs (it has no OSC 52), unless
+// this is the far end of ssh: that clipboard is out of their reach. Without either it returns
+// errNoTextClipboard, and it is up to the terminal: wl-copy and xclip leave a process running that owns the
+// clipboard, and procgroup ends a command's whole process group.
 func writeClipboardText(ctx context.Context, text string) error {
-	if runtime.GOOS != "darwin" {
-		return writeTmuxClipboard(ctx, text)
+	err := writeTmuxClipboard(ctx, text)
+	if hasOwnClipboard(runtime.GOOS) { // that of tmux may be one further on, so it has both
+		return writeMacClipboard(ctx, text)
 	}
+	return err
+}
+
+// hasOwnClipboard reports whether the clipboard of this computer is the one that the person pastes from.
+func hasOwnClipboard(goos string) bool { return goos == "darwin" && !config.OverSSH() }
+
+func writeMacClipboard(ctx context.Context, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout)
 	defer cancel()
 	// UTF-8 whatever the locale, or pbcopy mangles anything past ASCII.

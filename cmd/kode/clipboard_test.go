@@ -321,7 +321,9 @@ func TestReadImageFileNeedsAHomeForATildePath(t *testing.T) {
 }
 
 func TestWriteClipboardText(t *testing.T) {
-	t.Setenv("TMUX", "") // the one that the tests run in
+	for _, name := range []string{"TMUX", "SSH_CONNECTION", "SSH_TTY"} { // those that the tests run in
+		t.Setenv(name, "")
+	}
 	if runtime.GOOS != "darwin" {
 		if err := writeClipboardText(context.Background(), "kode clipboard test"); !errors.Is(err, errNoTextClipboard) {
 			t.Fatalf("writeClipboardText = %v, want errNoTextClipboard", err)
@@ -337,6 +339,28 @@ func TestWriteClipboardText(t *testing.T) {
 	// does not always have; either answer is this function's own.
 	if err := writeClipboardText(context.Background(), "kode clipboard test"); err != nil && !strings.Contains(err.Error(), "pbcopy exited with ") {
 		t.Fatalf("writeClipboardText = %v, want nil or pbcopy's exit status", err)
+	}
+}
+
+// Who works on a Mac over ssh pastes on the computer in front of them. kode put the text on the clipboard of
+// the Mac, and said that it was copied.
+func TestTheClipboardAtTheFarEndOfSSHIsNotUsed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		goos, connection, tty string
+		own                   bool
+	}{
+		"a Mac":                 {"darwin", "", "", true},
+		"a Mac over ssh":        {"darwin", "192.0.2.7 50412 192.0.2.1 22", "", false},
+		"its terminal over ssh": {"darwin", "", "/dev/ttys001", false},
+		"Linux":                 {"linux", "", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SSH_CONNECTION", tc.connection)
+			t.Setenv("SSH_TTY", tc.tty)
+			if got := hasOwnClipboard(tc.goos); got != tc.own {
+				t.Errorf("its own clipboard is used: %v", got)
+			}
+		})
 	}
 }
 
