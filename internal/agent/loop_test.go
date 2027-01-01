@@ -1312,12 +1312,12 @@ func TestRepeatedStepsAreNotedAndStopped(t *testing.T) {
 	}{
 		{"the same result", "read_file", func(int) string { return "same" }, 10, true, "gave the same result 10 times"},
 		{"the same long result", "read_file", func(n int) string { return fmt.Sprintf("a\nfull log saved to /tmp/logs/%d.log — b", n) }, 10, true, "gave the same result 10 times"},
-		{"new results", "read_file", func(n int) string { return fmt.Sprint(n) }, 15, false, "done"},
-		{"waiting for a command", "bash_output", func(int) string { return "still running" }, 15, true, "done"},
-		{"asking a server again", "bash", func(int) string { return "in_progress" }, 15, true, "done"},
-		{"pressing a key again", "browser_act", func(int) string { return "same page" }, 15, false, "done"},
-		{"looking at a program in a terminal", "terminal_type", func(int) string { return "compiling" }, 15, true, "done"},
-		{"asking a server behind use_tool", "use_tool", func(int) string { return "in_progress" }, 15, true, "done"},
+		{"new results", "read_file", func(n int) string { return fmt.Sprint(n) }, 13, false, "done"},
+		{"waiting for a command", "bash_output", func(int) string { return "still running" }, 13, true, "done"},
+		{"asking a server again", "bash", func(int) string { return "in_progress" }, 13, true, "done"},
+		{"pressing a key again", "browser_act", func(int) string { return "same page" }, 13, false, "done"},
+		{"looking at a program in a terminal", "terminal_type", func(int) string { return "compiling" }, 13, true, "done"},
+		{"asking a server behind use_tool", "use_tool", func(int) string { return "in_progress" }, 13, true, "done"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1330,7 +1330,7 @@ func TestRepeatedStepsAreNotedAndStopped(t *testing.T) {
 				},
 			}}}
 			client := &scriptedLoopClient{}
-			for i := range 14 {
+			for i := range 12 {
 				client.steps = append(client.steps, toolResp(llm.ToolCall{ID: fmt.Sprint("c", i), Name: tc.tool, Arguments: `{"name":"mcp__ci__status","path":"a"}`}))
 			}
 			client.steps = append(client.steps, textResp("done"))

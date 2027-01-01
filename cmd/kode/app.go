@@ -775,6 +775,10 @@ func activityHooks(activity *ui.Activity, book *diary) agent.TurnHooks {
 			activity.Done(c, summary, res.IsError)
 		},
 		OnCompacting: func() { showCompacting(activity) },
+		OnPause: func(wait time.Duration, steps int) {
+			activity.Thinking(0)
+			activity.Detail(fmt.Sprintf("%d steps brought nothing new; the next one comes in %s · esc to stop", steps, wait))
+		},
 		OnBudgetAction: func(act agent.BudgetAction) {
 			if act.Summary != "" {
 				activity.Info(act.Summary)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -147,6 +148,10 @@ type TurnHooks struct {
 	OnBudgetAction func(action BudgetAction)
 	// OnCompacting is called when the conversation is about to be summarized.
 	OnCompacting func()
+	// OnPause is called when the loop waits before it asks the model again, as steps
+	// steps in a row have brought nothing new. What comes of TakeUserMessages or TakeMail
+	// ends the wait.
+	OnPause func(wait time.Duration, steps int)
 	// OnUsage reports what each model request of the turn used, those that shorten
 	// the conversation included, and its cost where the price is known.
 	OnUsage func(usage llm.TokenUsage, costUSD float64)
@@ -1181,6 +1186,7 @@ const (
 	batchContinue batchContinuation = iota
 	batchStopWithoutFeedback
 	batchRepeated
+	batchCircled
 )
 
 // endNote closes a turn that a batch of calls ended, and is "" for one that
@@ -1191,6 +1197,8 @@ func (b batchContinuation) endNote() string {
 		return DeclinedNote
 	case batchRepeated:
 		return repeatedStepsNote
+	case batchCircled:
+		return circlingNote
 	default:
 		return ""
 	}

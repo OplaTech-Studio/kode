@@ -6,24 +6,37 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (
-	// repeatsNoted is how many equal steps in a row the model is told about,
-	// and repeatsStopped how many end the turn.
+	// repeatsNoted is how often a step comes, with nothing new since, until the model is
+	// told, and repeatsStopped how many such steps in a row end the turn.
 	repeatsNoted   = 3
 	repeatsStopped = 10
+	// repeatsSeen is how many different steps are remembered: the longest circle that is noticed.
+	repeatsSeen = 12
+	// repeatsSlowed is after how many steps in a row that brought nothing new each waits
+	// before the next one, and actsSlowed the same where they pressed keys: thirty times
+	// the same key is no wonder.
+	repeatsSlowed, actsSlowed = 12, 50
+	longestPause              = time.Minute
 
 	repeatedStepsNote = "[stopped: the same tool call gave the same result 10 times in a row]"
+	circlingNote      = "[stopped: the same few tool calls were made again and again, with the same results]"
 )
 
-// repeatedSteps counts steps in a row that made the same calls and got the same
-// results: such a turn goes nowhere and is paid for all the same.
+// repeatedSteps watches for steps in a row that only make calls again that a step shortly
+// before made, and get the same results: such a turn goes nowhere and is paid for all the
+// same. It may be one step again and again, or a circle of several.
 type repeatedSteps struct {
-	last  string
-	count int
+	recent []string // the last steps that differ from each other, the latest at the end
+	// The rest is since a step last brought something new, that one included.
+	times       map[string]int // how often each step came
+	idle        int            // how many brought nothing new
+	waits, acts bool           // whether a call was one that mayWait, or actsOnScreen
 }
 
 // savedLog is the part of a long result that names the file with all of it, a new one
@@ -41,24 +54,45 @@ func actsOnScreen(c llm.ToolCall) bool {
 	return strings.HasPrefix(c.Name, "browser_") || strings.HasPrefix(c.Name, "debug_") || strings.HasPrefix(c.Name, "desktop_")
 }
 
-// add takes a finished step and returns a note for the model, or "", and
-// whether the turn goes on.
-func (r *repeatedSteps) add(calls []llm.ToolCall, results []llm.Message) (note string, next batchContinuation) {
-	var step strings.Builder
+// add takes a finished step and returns a note for the model, or "", whether the turn
+// goes on, and how long it has to wait before the next step.
+func (r *repeatedSteps) add(calls []llm.ToolCall, results []llm.Message) (note string, next batchContinuation, wait time.Duration) {
+	var made strings.Builder
 	for i, c := range calls {
-		_, _ = fmt.Fprintf(&step, "%q %q %q\n", c.Name, c.Arguments, savedLog.ReplaceAllString(results[i].Content, ""))
+		_, _ = fmt.Fprintf(&made, "%q %q %q\n", c.Name, c.Arguments, savedLog.ReplaceAllString(results[i].Content, ""))
 	}
-	if step.String() != r.last {
-		r.last, r.count = step.String(), 0
+	step := made.String()
+	if at := slices.Index(r.recent, step); at >= 0 {
+		r.recent = slices.Delete(r.recent, at, at+1)
+		r.idle++
+	} else {
+		*r = repeatedSteps{recent: r.recent, times: map[string]int{}}
 	}
-	r.count++
-	if r.count < repeatsNoted || slices.ContainsFunc(calls, actsOnScreen) {
-		return "", batchContinue
+	r.recent = append(r.recent, step)
+	r.recent = r.recent[max(0, len(r.recent)-repeatsSeen):]
+	r.times[step]++
+	r.waits = r.waits || slices.ContainsFunc(calls, mayWait)
+	r.acts = r.acts || slices.ContainsFunc(calls, actsOnScreen)
+
+	slowed := repeatsSlowed
+	if r.acts {
+		slowed = actsSlowed
 	}
-	if r.count >= repeatsStopped && !slices.ContainsFunc(calls, mayWait) {
-		next = batchRepeated
+	if over := r.idle - slowed; over >= 0 {
+		wait = min(time.Second<<min(over, 10), longestPause)
 	}
-	return fmt.Sprintf("\n\n[kode: this call gave the same result %d times in a row. If you are waiting for something, wait longer before the next check. Otherwise do something else, or say what is missing.]", r.count), next
+	if r.times[step] < repeatsNoted && wait == 0 || r.acts {
+		return "", batchContinue, wait
+	}
+	said, end := fmt.Sprintf("this call gave the same result %d times in a row.", r.times[step]), batchRepeated
+	if n := len(r.times); n > 1 {
+		said, end = fmt.Sprintf("the last %d steps brought nothing new: you go round in a circle of %d steps, which give the same results each time.", r.idle, n), batchCircled
+	}
+	// A circle has to come round again too: a model may read once more what has left its context.
+	if r.idle+1 >= repeatsStopped && r.times[step] >= repeatsNoted && !r.waits {
+		next = end
+	}
+	return "\n\n[kode: " + said + " If you are waiting for something, wait longer before the next check. Otherwise do something else, or say what is missing.]", next, wait
 }
 
 const (

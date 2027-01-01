@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -262,8 +263,11 @@ func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpe
 	if batchErr != nil {
 		return false, batchErr
 	}
+	wait := time.Duration(0)
 	if action == batchContinue { // after the appends: the provider's token count includes the reply
-		note, stuck := r.spend.repeated.add(calls, toolMsgs)
+		var note string
+		var stuck batchContinuation
+		note, stuck, wait = r.spend.repeated.add(calls, toolMsgs)
 		r.history[len(r.history)-1].Content += note + r.spend.alone.add(assistantMsg.ToolCalls) + r.l.stepNote(step, r.spend.sent, r.l.session.budget.UsageRatio(r.prefix, r.history, r.l.window(spec)))
 		action = stuck
 	}
@@ -272,17 +276,24 @@ func (r *turnRun) runTools(step int, resp llm.ChatResponse, spec config.ModelSpe
 		r.finish(llm.Message{Role: llm.RoleAssistant, Content: note}, note, nil)
 		return true, nil
 	}
-	r.betweenSteps(toolImages, spec)
+	r.betweenSteps(toolImages, spec, wait)
 	return false, nil
 }
 
 // betweenSteps adds the user message that follows the tool results of the step,
-// unless ctx is over: the step under way is then not whole and is done anew.
-func (r *turnRun) betweenSteps(toolImages []llm.Image, spec config.ModelSpec) {
+// unless ctx is over: the step under way is then not whole and is done anew. When
+// nobody says anything it waits for that, at most for wait.
+func (r *turnRun) betweenSteps(toolImages []llm.Image, spec config.ModelSpec, wait time.Duration) {
 	if r.ctx.Err() != nil {
 		return
 	}
 	mail, fromUser := r.hooks.messages()
+	if wait > 0 && len(mail)+len(fromUser) == 0 {
+		mail, fromUser = r.pause(wait)
+	}
+	if len(mail)+len(fromUser) > 0 {
+		r.spend.repeated = repeatedSteps{} // what it does again now, it does for another reason
+	}
 	if len(fromUser) > 0 {
 		r.spokeAt = r.out.Steps
 	}
@@ -293,6 +304,32 @@ func (r *turnRun) betweenSteps(toolImages []llm.Image, spec config.ModelSpec) {
 		}
 	}
 	r.whole = r.history
+}
+
+// lookForMessages is how often a turn that waits looks whether somebody has said something.
+const lookForMessages = 500 * time.Millisecond
+
+// pause waits before the next step of a turn that gets nowhere but may be waiting for
+// something, so that it does not pay for a request a second all night. It ends with the
+// turn, and with the first messages, which it returns.
+func (r *turnRun) pause(wait time.Duration) (mail, fromUser []string) {
+	if r.hooks.OnPause != nil {
+		r.hooks.OnPause(wait, r.spend.repeated.idle)
+	}
+	over, look := time.NewTimer(wait), time.NewTicker(lookForMessages)
+	defer over.Stop()
+	defer look.Stop()
+	for len(mail)+len(fromUser) == 0 {
+		select {
+		case <-r.ctx.Done():
+			return nil, nil
+		case <-over.C:
+			return nil, nil
+		case <-look.C:
+			mail, fromUser = r.hooks.messages()
+		}
+	}
+	return mail, fromUser
 }
 
 // finish commits msg as the last message of the turn, records how the turn

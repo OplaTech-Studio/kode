@@ -60,5 +60,5 @@ func isCutShort(m llm.Message) bool {
 
 func isStopNote(m llm.Message) bool {
 	text := strings.TrimSpace(m.Content)
-	return m.Role == llm.RoleAssistant && m.State == nil && (text == InterruptedNote || text == DeclinedNote || text == OldDeclinedNote || text == repeatedStepsNote)
+	return m.Role == llm.RoleAssistant && m.State == nil && slices.Contains([]string{InterruptedNote, DeclinedNote, OldDeclinedNote, repeatedStepsNote, circlingNote}, text)
 }
