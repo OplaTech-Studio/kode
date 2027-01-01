@@ -199,6 +199,8 @@ kode runs that command itself after every turn, so "done" is not the word of the
 
 Before you trust the result, let somebody who did not write it try to break it: `/challenge` gives the changes to a sub-agent of its own, which tests them and runs real files from your machine through them, and passes on only what it could show. In our own trial, a YAML library that kode had written passed all 402 cases of the official suite and three reviews, and still refused 58 of 299 real files on the same machine. `/challenge` named the cause in six minutes, and after the repair it read them all. In CI, `kode -p "/challenge the commits since main"` does the same.
 
+In the morning, `/recap` tells on one page what waits for you, what was done, what was refused and by whom, and what it cost. It reads what kode wrote down and asks no model. Was a command refused that should have run? `/recap allow 1` shows it to you, and with your yes exactly that command runs, once.
+
 You need not wait to ask, either. What you type while kode works goes to it at the next step, and `/btw what is left?` is answered right away in a panel of its own, beside the work and without becoming part of it.
 
 ## You see every change, and can take it back

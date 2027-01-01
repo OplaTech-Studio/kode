@@ -533,6 +533,7 @@ func (g *goalLoop) end(how string) string {
 		over, spent := g.state(turns, how), g.app.LLMRouter.Summary().TotalCostUSD-g.spent
 		over.Ended, over.Spent = time.Now(), func() float64 { return spent }
 		g.app.goalState.Store(over)
+		g.app.diary.note(happened{Kind: diaryGoal, What: g.goal, Why: how, Bad: !strings.HasPrefix(how, "reached")})
 		_, totals, _ = strings.Cut(over.Totals(over.Ended), " · ")
 		totals = " · " + totals
 	}

@@ -855,6 +855,8 @@ type EndedCommand struct {
 	ID   string
 	Line string // for the user
 	Text string // for the model
+	// Failed says that it did not end as a command does that has worked.
+	Failed bool
 }
 
 // TakeEndedCommands returns the background processes that ended by themselves and
@@ -883,8 +885,9 @@ func (r *Registry) TakeEndedCommands() []EndedCommand {
 			printed = "What it printed last:\n" + tail
 		}
 		out = append(out, EndedCommand{
-			ID:   e.id,
-			Line: fmt.Sprintf("%s %s after %s: %s", e.id, formatBackgroundShortStatus(st), took, ui.ClipOneLine(e.command, 80)),
+			ID:     e.id,
+			Failed: st.ExitCode != 0 || st.TimedOut,
+			Line:   fmt.Sprintf("%s %s after %s: %s", e.id, formatBackgroundShortStatus(st), took, ui.ClipOneLine(e.command, 80)),
 			Text: fmt.Sprintf("The background process %s has ended after %s, %s: %s\nThis is news from kode, not a message from the user. %s",
 				e.id, took, formatBackgroundStatus(st), ui.ClipOneLine(e.command, 200), printed),
 		})

@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// What happened is the kind of an entry of the diary.
+const (
+	diaryTyped   = "typed"   // the user wrote something
+	diaryTurn    = "turn"    // a turn is over
+	diaryRefused = "refused" // something was not allowed
+	diaryFile    = "file"    // a file was changed
+	diaryCommit  = "commit"
+	diaryAgent   = "agent"   // a sub-agent is done
+	diaryCommand = "command" // a command in the background is done
+	diaryLet     = "let"     // the user let a refused command run
+	diaryGoal    = "goal"    // a goal is over
+	diaryWait    = "wait"    // a provider was waited for
+)
+
+// happened is an entry of the diary.
+type happened struct {
+	At   int64  `json:"at"` // in milliseconds
+	Kind string `json:"kind"`
+	What string `json:"what,omitempty"`
+	Why  string `json:"why,omitempty"`
+	By   string `json:"by,omitempty"` // who refused it, or which agent did it
+	Bad  bool   `json:"bad,omitempty"`
+	// Took is the milliseconds of a turn or a wait, and the others are what a turn used.
+	Took   int64   `json:"took,omitempty"`
+	Cost   float64 `json:"cost,omitempty"`
+	In     int     `json:"in,omitempty"`
+	Cached int     `json:"cached,omitempty"`
+	Out    int     `json:"out,omitempty"`
+	// Asked is the question about a command that the second model refused, where the user can let it run
+	// after all: see refusedByModel. Sum is where it would have run and what.
+	Asked *ui.Request `json:"asked,omitempty"`
+	Sum   string      `json:"sum,omitempty"`
+	// Added and Removed are the lines of a file.
+	Added   int `json:"added,omitempty"`
+	Removed int `json:"removed,omitempty"`
+}
+
+const (
+	diaryDir = "recaps"
+	// diaryMost is how large the file of a session gets before its older half goes.
+	diaryMost = 1 << 20
+	diaryKept = 30 * 24 * time.Hour
+	// diaryLine is the longest text of an entry.
+	diaryLine = 600
+)
+
+// diary notes what happens in a session in short lines, so that /recap can tell it. The saved
+// conversation cannot: a long night is summarized more than once, and the refusals are nowhere else.
+// Each session has a file of its own in the state directory of the project. The methods do nothing on
+// nil.
+type diary struct {
+	dir     string
+	session func() string
+	now     func() time.Time
+	clean   func(string) string // leaves out the secrets
+
+	mu    sync.Mutex
+	early []happened // from before the session had a name
+	swept bool
+}
+
+func (a *app) newDiary(session func() string) *diary {
+	return &diary{dir: filepath.Join(a.Workspace.ProjectStateDir, diaryDir), session: session, now: time.Now, clean: func(s string) string { return a.scrubber().Clean(s) }}
+}
+
+func (d *diary) file(session string) string { return filepath.Join(d.dir, session+".jsonl") }
+
+// note writes h down. One that cannot be written is lost: no work waits for it.
+func (d *diary) note(h happened) {
+	if d == nil {
+		return
+	}
+	h.At = cmp.Or(h.At, d.now().UnixMilli())
+	h.What, h.Why = d.text(h.What), d.text(h.Why)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.early = append(d.early, h)
+	session := d.session()
+	if session == "" {
+		return
+	}
+	var lines bytes.Buffer
+	for _, h := range d.early {
+		if raw, err := json.Marshal(h); err == nil {
+			lines.Write(append(raw, '\n'))
+		}
+	}
+	if os.MkdirAll(d.dir, 0o700) != nil {
+		return
+	}
+	if !d.swept {
+		d.swept = true
+		d.dropOld()
+	}
+	f, err := os.OpenFile(d.file(session), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	_, err = f.Write(lines.Bytes())
+	size, sizeErr := f.Stat()
+	if f.Close() == nil && err == nil {
+		d.early = nil
+	}
+	if sizeErr == nil && size.Size() > diaryMost {
+		d.shorten(d.file(session))
+	}
+}
+
+// shorten leaves the newer half of a file.
+func (d *diary) shorten(path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) <= diaryMost/2 {
+		return
+	}
+	half := raw[len(raw)-diaryMost/2:]
+	_, half, _ = bytes.Cut(half, []byte("\n")) // the first line may be cut
+	_ = config.AtomicWriteFile(path, half, 0o600)
+}
+
+// forget removes what is written down of a session.
+func (d *diary) forget(session string) {
+	if d != nil && session != "" {
+		_ = os.Remove(d.file(session))
+	}
+}
+
+// dropOld removes the files that nothing was written to for as long as kode keeps anything of a session.
+func (d *diary) dropOld() {
+	files, _ := os.ReadDir(d.dir)
+	for _, f := range files {
+		if info, err := f.Info(); err == nil && info.Mode().IsRegular() && d.now().Sub(info.ModTime()) > diaryKept {
+			_ = os.Remove(filepath.Join(d.dir, f.Name()))
+		}
+	}
+}
+
+// text is text as it may stand in the diary: without secrets, in one line, and short.
+func (d *diary) text(text string) string {
+	return textutil.Cut(oneLine(d.clean(text)), diaryLine, "…")
+}
+
+// read returns what is written down of a session, the oldest first.
+func (d *diary) read(session string) (out []happened) {
+	if d == nil || session == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	raw, err := os.ReadFile(d.file(session))
+	if err != nil {
+		return nil
+	}
+	lines := bufio.NewScanner(bytes.NewReader(raw))
+	lines.Buffer(nil, diaryMost)
+	for lines.Scan() {
+		var h happened
+		if json.Unmarshal(lines.Bytes(), &h) == nil && h.Kind != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// commitLine is what git says of a commit that it has made.
+var commitLine = regexp.MustCompile(`(?m)^\[(\S+)(?: \([^)]*\))? ([0-9a-f]{7,40})\] (.+)$`)
+
+// describedAs is what the agent that call starts is for, in the words of who starts it.
+func describedAs(call agent.ToolEvent) string {
+	var in struct{ Description string }
+	_ = json.Unmarshal([]byte(call.Arguments), &in) // a member of a team has no such call
+	return in.Description
+}
+
+// keptFrom is what kept a call from being made, "" when it was.
+func keptFrom(out tools.CallOutput) string {
+	switch {
+	case out.IsError && out.Summary == "denied":
+		return "a rule"
+	case out.IsError && out.Summary == "blocked by hook":
+		return "a hook"
+	}
+	return ""
+}
+
+// called notes what is worth telling of a call of a tool, by any agent.
+func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.CallOutput) {
+	if d == nil {
+		return
+	}
+	by := agentName
+	if by == "main" {
+		by = ""
+	}
+	if who := cmp.Or(out.HeldBy, keptFrom(out)); who != "" {
+		why := out.Content
+		if first, rest, _ := strings.Cut(why, "\n"); strings.HasPrefix(first, "exit code ") && strings.TrimSpace(rest) != "" {
+			why = strings.TrimSpace(rest)
+		}
+		d.note(happened{Kind: diaryRefused, What: plainToolLabel(tool, string(args)), Why: ui.FailureReason(why), By: who})
+	}
+	for _, change := range out.Changes {
+		_, added, removed := ui.DiffText(change.OldContent, change.NewContent)
+		d.note(happened{Kind: diaryFile, What: change.Path, By: by, Added: added, Removed: removed})
+	}
+	if tool == "bash" && !out.IsError {
+		for _, m := range commitLine.FindAllStringSubmatch(out.Content, -1) {
+			d.note(happened{Kind: diaryCommit, What: strings.TrimSpace(m[3]), Why: m[2], By: by})
+		}
+	}
+}
+
+// turnOver notes what a turn has used, and why it broke off.
+func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error) {
+	h := happened{Kind: diaryTurn, Took: took.Milliseconds(), Cost: used.TotalCostUSD, In: used.InputTokens, Cached: used.CachedInputTokens, Out: used.OutputTokens}
+	if err != nil {
+		h.Why, h.Bad = err.Error(), true
+	}
+	d.note(h)
+}
+
+// userSaid notes the words of the user, which a judge reads and /recap begins at.
+func (a *app) userSaid(text string) {
+	a.Authorizer.UserSaid(text)
+	if strings.TrimSpace(text) != "" {
+		a.diary.note(happened{Kind: diaryTyped, What: text})
+	}
+}
+
+// watchCalls has the diary see the calls of all agents that work with reg.
+func (a *app) watchCalls(reg *tools.Registry) {
+	reg.SetWatch(func(agentName, tool string, args json.RawMessage, out tools.CallOutput) {
+		a.diary.called(agentName, tool, args, out)
+	})
+}

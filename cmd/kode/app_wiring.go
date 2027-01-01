@@ -199,8 +199,8 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err != nil {
 		return fail(err)
 	}
-	a.MCP = mcpMgr
-	a.Tools = reg
+	a.MCP, a.Tools = mcpMgr, reg
+	a.watchCalls(reg)
 	a.toolsRef.Store(reg)
 	a.Index = idx
 	a.resumeCodeUpload(ctx)

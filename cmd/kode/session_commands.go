@@ -70,6 +70,7 @@ func (r *appSessionResumer) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	r.app.currentRemoteSync().Kick()
+	r.app.diary.forget(id)
 	return r.app.Checkpoints.DeleteSession(id)
 }
 

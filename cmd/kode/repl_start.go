@@ -399,7 +399,8 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		instance.Tools.WakesOnEnd()
 		instance.Tools.EndWaitsWhen(func() bool { return instance.unanswered.Load() || r.editor.HasSendNow() })
 	}
-	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity)); err != nil {
+	instance.diary = instance.newDiary(func() string { return r.active.currentID() })
+	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity, instance.diary)); err != nil {
 		return err
 	}
 	r.active = newActiveSession()
@@ -589,7 +590,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
-			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command,
+			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command, Recap: r.recap,
 			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers, RemoteControl: remote,
 		},
 	})

@@ -1,6 +1,9 @@
 package ui
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // ShellPrompt describes a pending shell command requiring user review.
 type ShellPrompt struct {
@@ -14,6 +17,10 @@ type ShellPrompt struct {
 	Outside bool
 	// Terminal says that the command gets a terminal, whose screen kode reads.
 	Terminal bool
+	// Background says that the agent goes on while the command runs.
+	Background bool
+	// Network says that the command gets the network.
+	Network bool
 	// Into names the program in a terminal that Command is typed into, "" for a command.
 	Into string
 	// Unheld says that no sandbox will hold the command, for whatever reason, so a yes
@@ -75,7 +82,8 @@ func (r ShellPrompt) Request() Request {
 	if r.Into != "" {
 		kind = "input for a program that runs in a terminal"
 	}
-	return Request{Agent: r.AgentName, Kind: kind, Action: r.Command, Reason: r.Reason, Person: r.Outside, Unheld: r.Unheld}
+	return Request{Agent: r.AgentName, Kind: kind, Action: r.Command, Reason: r.Reason, Person: r.Outside, Unheld: r.Unheld,
+		How: fmt.Sprintf("terminal %t, background %t", r.Terminal, r.Background), Plain: !r.Terminal && !r.Background && !r.Outside && r.Into == "", Online: r.Network}
 }
 
 // shellGrantScope words what "don't ask again" covers for req, empty when

@@ -47,7 +47,7 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true)), editor: ui.NewEditor(ui.EditorOptions{})}
 		r.activity = ui.NewActivity(r.renderer, false, nil)
 		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-		retryNotice(r.activity, streams)(llm.Retry{Attempt: 2, Most: 10, Err: limited})
+		retryNotice(r.activity, streams, nil)(llm.Retry{Attempt: 2, Most: 10, Err: limited})
 		if answered {
 			if err := streams.writeDelta(llm.StreamEvent{TextDelta: "hello"}); err != nil {
 				t.Fatal(err)

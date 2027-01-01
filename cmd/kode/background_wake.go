@@ -69,6 +69,7 @@ func (a *app) endedCommands() []string {
 	for _, c := range a.Tools.TakeEndedCommands() {
 		a.notice(c.Line)
 		a.later.ended(c.ID)
+		a.diary.note(happened{Kind: diaryCommand, What: c.Line, Bad: c.Failed})
 		news = append(news, ui.ContextBlock("background_task", c.Text))
 	}
 	return news

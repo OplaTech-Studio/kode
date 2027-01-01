@@ -1,0 +1,314 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const recapUsage = "usage: /recap [all] · /recap allow <number>"
+
+// recap is /recap: what happened since the user last wrote, or in the whole session, from what kode
+// has written down. No model is asked.
+func (r *repl) recap(ctx context.Context, args string) (slash.Result, error) {
+	verb, rest, _ := strings.Cut(args, " ")
+	switch {
+	case verb == "allow":
+		return r.recapAllow(ctx, rest)
+	case args != "" && args != "all":
+		return slash.Result{}, errors.New(recapUsage)
+	}
+	story := r.app.story(ctx, args == "all", r.now())
+	if story.empty() {
+		return slash.Result{Output: "nothing has happened here since you wrote last · /recap all tells the whole session"}, nil
+	}
+	return slash.Result{Output: story.lay(80), Lay: story.lay}, nil
+}
+
+// story is what happened in a part of a session.
+type story struct {
+	now, since time.Time
+	began      string // what the user wrote then, "" for the whole session
+	waits      []string
+	place      []string // where its changes are, when that is not the folder of the user
+	todos      []ui.TodoItem
+	happened   []happened
+	// canRun are the refused commands of the whole session that the user can let run, by their number.
+	canRun []refusal
+}
+
+// story tells what the diary has of the open session: all of it, or what came since the user last
+// wrote and was away.
+func (a *app) story(ctx context.Context, all bool, now time.Time) story {
+	s := story{now: now, since: now, happened: a.diary.read(a.sessionID())}
+	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
+	if !all {
+		// The words behind which something happened: who types /recap has just come back, and may have
+		// said good morning first.
+		from := -1
+		for i, h := range s.happened {
+			if h.Kind == diaryTyped && slices.ContainsFunc(s.happened[i:], func(h happened) bool { return h.Kind == diaryTurn && h.Took >= longTurn.Milliseconds() }) {
+				from = i
+			}
+		}
+		if from < 0 {
+			from = max(0, lastIndex(s.happened, diaryTyped))
+		}
+		s.happened = s.happened[min(from, len(s.happened)):]
+	}
+	if len(s.happened) > 0 {
+		s.since = time.UnixMilli(s.happened[0].At)
+		if h := s.happened[0]; h.Kind == diaryTyped && !all {
+			s.began = h.What
+		}
+	}
+	if a.Todos != nil {
+		s.todos = a.Todos.MainItems()
+	}
+	s.waits = a.waitsForUser(ctx, s.happened)
+	if where := a.background.changesAt(ctx); where != "" {
+		s.place = []string{where}
+	}
+	return s
+}
+
+func lastIndex(all []happened, kind string) int {
+	for i, h := range slices.Backward(all) {
+		if h.Kind == kind {
+			return i
+		}
+	}
+	return -1
+}
+
+// waitsForUser is what goes on only once the user has done something.
+func (a *app) waitsForUser(ctx context.Context, all []happened) (out []string) {
+	if i := lastIndex(all, diaryGoal); i >= 0 && all[i].Bad {
+		out = append(out, "the goal is not reached, "+all[i].Why+": "+all[i].What+" · /goal resume goes on with it")
+	}
+	for _, kind := range []string{"swarm", "teamwork"} {
+		b, err := a.teamBoard(ctx, kind)
+		if err != nil || b.Over {
+			continue
+		}
+		for _, t := range b.Tasks {
+			if t.Group == ui.BoardBlocked {
+				out = append(out, "the team is stuck at "+t.Title+": "+t.Note+" · /"+kind+" board")
+			}
+		}
+	}
+	return out
+}
+
+func (s story) empty() bool {
+	return len(s.waits) == 0 && !slices.ContainsFunc(s.happened, func(h happened) bool { return h.Kind != diaryTyped })
+}
+
+func (s story) of(kind string) (out []happened) {
+	for _, h := range s.happened {
+		if h.Kind == kind {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// refusal is something that was not allowed, with how often it was tried.
+type refusal struct {
+	happened
+	times int
+}
+
+// eachOnce has each refusal once, the last one of its kind with its reason, in the place of the first.
+func eachOnce(all []happened) (out []refusal) {
+	for _, h := range all {
+		i := slices.IndexFunc(out, func(r refusal) bool { return r.same(h) })
+		if i < 0 {
+			out = append(out, refusal{h, 1})
+			continue
+		}
+		out[i] = refusal{h, out[i].times + 1}
+	}
+	return out
+}
+
+func (r refusal) same(h happened) bool {
+	return ui.ClipOneLine(r.What, 0) == ui.ClipOneLine(h.What, 0) && r.By == h.By
+}
+
+const (
+	// recapMost is how many of a kind the page names. The rest is counted.
+	recapMost = 6
+	recapName = 60
+)
+
+// lay is the page at a width.
+func (s story) lay(width int) string {
+	var b strings.Builder
+	head := "the whole session, begun"
+	if s.began != "" {
+		head = "since you wrote " + strconv.Quote(ui.ClipOneLine(s.began, recapName)) + ","
+	}
+	ago := "less than a minute"
+	if past := s.now.Sub(s.since).Round(time.Minute); past > 0 {
+		ago = plainDuration(past)
+	}
+	fmt.Fprintf(&b, "%s %s ago\n", head, ago)
+	part := func(title string, rows []string) {
+		if len(rows) == 0 {
+			return
+		}
+		b.WriteString("\n" + title + "\n")
+		for _, row := range rows {
+			b.WriteString("  " + ui.ClipOneLine(row, max(20, 3*width-10)) + "\n")
+		}
+	}
+	done, failed := s.ended()
+	part("waits for you", s.waits)
+	part("failed", failed)
+	part("done", done)
+	part("where its changes are", s.place)
+	part("refused", s.notAllowed())
+	part("used", s.used())
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// ended is what was brought to an end, and what failed.
+func (s story) ended() (out, failed []string) {
+	for _, h := range s.of(diaryGoal) {
+		if !h.Bad {
+			out = append(out, "✓ goal "+h.Why+": "+h.What)
+		}
+	}
+	for _, kind := range []struct{ kind, one, many string }{{diaryAgent, "agent", "agents"}, {diaryCommand, "command in the background", "commands in the background"}, {diaryLet, "refused command that you let run", "refused commands that you let run"}} {
+		all := s.of(kind.kind)
+		ended := 0
+		for _, h := range all {
+			if ended++; h.Bad {
+				ended--
+				failed = append(failed, strings.TrimSuffix(kind.one+" "+h.What+": "+h.Why, ": "))
+			}
+		}
+		if ended > 0 {
+			out = append(out, fmt.Sprintf("%d %s done", ended, textutil.Plural(ended, kind.one+" is", kind.many+" are")))
+		}
+	}
+	var finished []string
+	for _, t := range s.todos {
+		if t.Status == ui.TodoCompleted {
+			finished = append(finished, t.Content)
+		}
+	}
+	if len(finished) > 0 {
+		out = append(out, fmt.Sprintf("%d of %d steps: %s", len(finished), len(s.todos), named(finished)))
+	}
+	out = append(out, s.files()...)
+	if commits := s.of(diaryCommit); len(commits) > 0 {
+		names := make([]string, len(commits))
+		for i, h := range commits {
+			names[i] = h.Why + " " + h.What
+		}
+		out = append(out, fmt.Sprintf("%d %s: %s", len(names), textutil.Plural(len(names), "commit", "commits"), named(names)))
+	}
+	return out, failed
+}
+
+// named lists the first of names and counts the rest.
+func named(names []string) string {
+	out := strings.Join(names[:min(len(names), recapMost)], " · ")
+	if more := len(names) - recapMost; more > 0 {
+		out += fmt.Sprintf(" · and %d more", more)
+	}
+	return out
+}
+
+// files is the changed files with their lines, the most changed first.
+func (s story) files() []string {
+	lines := map[string][2]int{}
+	var paths []string
+	var added, removed int
+	for _, h := range s.of(diaryFile) {
+		n, known := lines[h.What]
+		if !known {
+			paths = append(paths, h.What)
+		}
+		lines[h.What] = [2]int{n[0] + h.Added, n[1] + h.Removed}
+		added, removed = added+h.Added, removed+h.Removed
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(paths, func(a, b string) int {
+		return cmp.Compare(lines[b][0]+lines[b][1], lines[a][0]+lines[a][1])
+	})
+	names := make([]string, len(paths))
+	for i, p := range paths {
+		names[i] = fmt.Sprintf("%s +%d -%d", p, lines[p][0], lines[p][1])
+	}
+	return []string{fmt.Sprintf("%d %s, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))}
+}
+
+func (s story) notAllowed() (out []string) {
+	offered, all := false, eachOnce(s.of(diaryRefused))
+	for i, r := range all {
+		mark := "   "
+		if n := 1 + slices.IndexFunc(s.canRun, func(c refusal) bool { return c.same(r.happened) }); n > 0 {
+			offered, mark = true, fmt.Sprintf("%d. ", n)
+		}
+		if i >= 2*recapMost {
+			continue // only counted
+		}
+		row := mark + ui.ClipOneLine(r.What, recapName)
+		if r.times > 1 {
+			row += fmt.Sprintf(" · %d times", r.times)
+		}
+		if slices.ContainsFunc(s.of(diaryLet), func(h happened) bool { return h.What == r.What && h.At >= r.At }) {
+			row += " · you let it run"
+		}
+		out = append(out, row+" · by "+r.By+": "+r.Why)
+	}
+	if more := len(all) - 2*recapMost; more > 0 {
+		out = append(out, fmt.Sprintf("   and %d more", more))
+	}
+	if offered {
+		out = append(out, "/recap allow <number> lets one of these run, once")
+	}
+	return out
+}
+
+func (s story) used() []string {
+	var total happened
+	turns := s.of(diaryTurn)
+	for _, h := range turns {
+		total.Took, total.Cost, total.In, total.Cached, total.Out = total.Took+h.Took, total.Cost+h.Cost, total.In+h.In, total.Cached+h.Cached, total.Out+h.Out
+	}
+	if len(turns) == 0 {
+		return nil
+	}
+	row := fmt.Sprintf("%d %s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+	if total.Cost > 0 {
+		row = fmt.Sprintf("$%.2f · ", total.Cost) + row
+	}
+	if total.In > 0 {
+		row += fmt.Sprintf(" · %s tokens in (%d%% cached), %s out", ui.FormatTokens(total.In), total.Cached*100/total.In, ui.FormatTokens(total.Out))
+	}
+	out := []string{row}
+	var waited int64
+	why := ""
+	for _, h := range s.of(diaryWait) {
+		waited, why = waited+h.Took, h.Why
+	}
+	if waited > 0 {
+		out = append(out, "waited "+plainDuration((time.Duration(waited)*time.Millisecond).Round(time.Second))+" for the provider: "+why)
+	}
+	return out
+}

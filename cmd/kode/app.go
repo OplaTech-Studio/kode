@@ -195,6 +195,7 @@ type app struct {
 	Work         *memory.SharedWork
 	shareAll     atomic.Bool   // the user has just said to share every repository
 	sessionID    func() string // of the conversation that is open; nil before there is one
+	diary        *diary        // what happens in it, for /recap
 	MemoryGraph  *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts      *artifact.Store
@@ -742,7 +743,7 @@ func showCompacting(activity *ui.Activity) {
 }
 
 // activityHooks reports tool progress and budget actions through activity.
-func activityHooks(activity *ui.Activity) agent.TurnHooks {
+func activityHooks(activity *ui.Activity, book *diary) agent.TurnHooks {
 	call := func(ev agent.ToolEvent) ui.ToolCall {
 		label := ev.Summary
 		if strings.TrimSpace(label) == "" {
@@ -797,6 +798,7 @@ func activityHooks(activity *ui.Activity) agent.TurnHooks {
 					return
 				}
 				activity.SubagentEnd(ev.Name, ev.Text, subagentFailure(ev))
+				book.note(happened{Kind: diaryAgent, What: cmp.Or(describedAs(ev.Parent), ev.Name), Why: subagentFailure(ev), Bad: subagentFailure(ev) != ""})
 			}
 		},
 	}

@@ -266,6 +266,13 @@ type Registry struct {
 	closers   []func() error
 
 	screenNote string
+	watch      func(agentName, tool string, args json.RawMessage, out CallOutput)
+}
+
+// SetWatch has fn told of each call of a tool, by any agent, once it is over. It may run several at
+// once. It is set before the first call.
+func (r *Registry) SetWatch(fn func(agentName, tool string, args json.RawMessage, out CallOutput)) {
+	r.watch = fn
 }
 
 // NewRegistry constructs an empty tool Registry.
@@ -488,6 +495,14 @@ func (r *Registry) callable(name string) (Tool, bool) {
 // Execute invokes the named tool with PreToolUse / PostToolUse lifecycle hooks,
 // strict pre-hook deny ordering, updated_input re-authorization, and Smart Output Truncation.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
+	out, err := r.execute(ctx, name, args)
+	if r.watch != nil && err == nil && r.fsState != nil {
+		r.watch(AgentFromContext(ctx, r.fsState.defaultAuth, r.fsState.defaultTracker).Name, name, args, out)
+	}
+	return out, err
+}
+
+func (r *Registry) execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
 	t, ok := r.callable(name)
 	if !ok {
 		return CallOutput{

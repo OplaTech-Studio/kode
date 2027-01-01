@@ -112,6 +112,9 @@ func (a *Authorizer) UserSaid(text string) {
 	a.session.said = textutil.TailUTF8(a.session.said+"\n"+strings.ToLower(text), maxUserWords)
 }
 
+// Root is the directory in which the commands of the agent run.
+func (a *Authorizer) Root() string { return a.worktreeRoot }
+
 // Said is what the user typed in this session, in lower case, the newest at the
 // end. Nothing that a file, a tool or a model wrote is in it.
 func (a *Authorizer) Said() string {

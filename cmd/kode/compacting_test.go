@@ -14,6 +14,6 @@ func TestTheScreenSaysThatItCompactsAtTheStartOfATurn(t *testing.T) {
 	var screen lockedTestBuf
 	activity := ui.NewActivity(ui.NewRenderer(&screen, ui.NewStyles(false)), true, func() int { return 80 })
 	defer activity.Finish()
-	activityHooks(activity).OnCompacting()
+	activityHooks(activity, nil).OnCompacting()
 	waitForOutput(t, &screen, strings.TrimSuffix(compactingLine, "…"))
 }

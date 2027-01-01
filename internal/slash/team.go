@@ -9,6 +9,13 @@ import (
 // registerTeams registers the commands for work that goes on by itself.
 func (r *Router) registerTeams() {
 	r.registerTurn(CommandSpec{
+		Name:        "recap",
+		ArgHint:     "[all]|allow <number>",
+		Description: "what happened while you were away",
+	}, func(ctx context.Context, args string) (Result, error) {
+		return runTeam(ctx, r.opts.Conversation.Recap, args)
+	})
+	r.registerTurn(CommandSpec{
 		Name:        "goal",
 		ArgHint:     "[check=\"<command>\"] [x<turns>] [usd=<amount>] <what has to be true>|stop|resume",
 		Description: "go on until something is true, or a command passes",

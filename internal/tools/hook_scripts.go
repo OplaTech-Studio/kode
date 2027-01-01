@@ -35,6 +35,17 @@ func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.Ho
 			argvs = append(argvs, item.Command)
 		}
 	}
+	return s.filesNamed(argvs)
+}
+
+// CommandFiles returns the content digest of every file inside the worktree that command names, so
+// that a yes to the command does not hold for other files of the same names.
+func (r *Registry) CommandFiles(command string) []config.HookScriptDigest {
+	return r.fsState.filesNamed([][]string{{command}})
+}
+
+// filesNamed are the files that the arguments of some commands name, each once.
+func (s *sharedFSState) filesNamed(argvs [][]string) []config.HookScriptDigest {
 	seenArg, seenPath := map[string]bool{}, map[string]bool{}
 	var out []config.HookScriptDigest
 	for _, argv := range argvs {

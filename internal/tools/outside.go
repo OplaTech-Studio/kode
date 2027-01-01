@@ -248,6 +248,8 @@ func (t *shellTool) word(ctx context.Context, ac AgentContext, q shellQuestion, 
 		Reason:          reason,
 		Outside:         q.outside,
 		Terminal:        q.terminal,
+		Background:      q.background,
+		Network:         plan.NeedsNetwork,
 		Unheld:          !sandboxed || q.outside,
 		PersistPrefixes: persistOffer(ac.Authorizer, plan, q.background),
 		// Without the OS sandbox every command is asked for, whatever the policy says.

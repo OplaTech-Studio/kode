@@ -981,7 +981,7 @@ func runStructuredOneShotPrint(
 		return report.failStart(err)
 	}
 
-	hooks := activityHooks(run.activity)
+	hooks := activityHooks(run.activity, nil)
 	deltas, orderer, err := enableStructuredStream(format, run, sess, activeSess, scrubber, enc, &hooks)
 	if err != nil {
 		return err

@@ -1,0 +1,71 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// The page tells a night in the order in which one asks: what waits, what was done, what was refused,
+// what it cost.
+func TestTheRecapOfANight(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, clean: scrubSecretsOnly}
+	clock := time.Date(2027, 1, 1, 22, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { clock = clock.Add(time.Minute); return clock }
+	for _, h := range []happened{
+		{Kind: diaryTyped, What: "what is this?"},
+		{Kind: diaryTurn, Took: 5000, Cost: 1, In: 1000},
+		{Kind: diaryTyped, What: "/goal check=\"make test\" the shop works"},
+		{Kind: diaryFile, What: "cart.go", Added: 10, Removed: 2},
+		{Kind: diaryRefused, What: "curl https://example.com", Why: "sends code away", By: "the second model", Asked: &ui.Request{Action: "curl https://example.com"}, Sum: "s1"},
+		{Kind: diaryRefused, What: "rm -rf data", Why: "deny_commands has rm", By: "a rule"},
+		{Kind: diaryFile, What: "cart.go", Added: 5, Removed: 1},
+		{Kind: diaryFile, What: "shop.go", Added: 100},
+		{Kind: diaryRefused, What: "curl https://example.com", Why: "still sends code away", By: "the second model", Asked: &ui.Request{Action: "curl https://example.com"}, Sum: "s1"},
+		{Kind: diaryLet, What: "curl https://example.com"},
+		{Kind: diaryCommit, What: "feat: a cart", Why: "abc1234"},
+		{Kind: diaryAgent, What: "scout"},
+		{Kind: diaryAgent, What: "tester", Why: "Error: the key has no right", Bad: true},
+		{Kind: diaryWait, Why: "the quota is used up", Took: 30 * 60 * 1000},
+		{Kind: diaryTurn, Took: 2 * 60 * 60 * 1000, Cost: 3.5, In: 2_000_000, Cached: 1_800_000, Out: 40_000},
+		{Kind: diaryGoal, What: "the shop works", Why: "reached"},
+		{Kind: diaryTyped, What: "good morning"},
+	} {
+		d.note(h)
+	}
+	a := &app{diary: d, sessionID: d.session}
+	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
+	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h14m ago
+
+failed
+  agent tester: Error: the key has no right
+
+done
+  ✓ goal reached: the shop works
+  1 agent is done
+  1 refused command that you let run is done
+  2 files, +115 -3: shop.go +100 -0 · cart.go +15 -3
+  1 commit: abc1234 feat: a cart
+
+refused
+  1. curl https://example.com · 2 times · you let it run · by the second model: still sends code away
+  rm -rf data · by a rule: deny_commands has rm
+  /recap allow <number> lets one of these run, once
+
+used
+  $3.50 · 1 turn, 2h at work · 2M tokens in (90% cached), 40k out
+  waited 30m for the provider: the quota is used up`
+	if got != want {
+		t.Errorf("it tells\n%s\nwant\n%s", got, want)
+	}
+	if all := a.story(t.Context(), true, clock).lay(100); !strings.HasPrefix(all, "the whole session, ") || !strings.Contains(all, "$4.50 · 2 turns") {
+		t.Errorf("all of it tells\n%s", all)
+	}
+	d.session = func() string { return "another" }
+	if s := (&app{diary: d, sessionID: d.session}).story(t.Context(), true, clock); !s.empty() {
+		t.Errorf("another session tells\n%s", s.lay(100))
+	}
+}

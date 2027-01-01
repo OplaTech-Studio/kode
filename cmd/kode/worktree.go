@@ -136,6 +136,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 		opened = append(opened, wtReg)
+		a.watchCalls(wtReg)
 		dapApprover, _ := approver.(dap.Approver)
 		wtDAP, err := dap.NewManager(dap.ManagerOptions{
 			Config:           a.Config,

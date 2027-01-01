@@ -109,8 +109,11 @@ func connectionReason(err error) string {
 
 // retryNotice shows that the model is asked again, and ends what the failed try
 // had printed.
-func retryNotice(activity *ui.Activity, streams *turnStreams) llm.RetryNoticeFunc {
+func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
+		if next.Most == 0 { // it is out of reach, or the quota is used up
+			book.note(happened{Kind: diaryWait, Why: retryReason(next.Err), Took: next.Delay.Milliseconds()})
+		}
 		if streams.drop() {
 			again := "the answer broke off; asking for it again"
 			if next.Most > 0 {

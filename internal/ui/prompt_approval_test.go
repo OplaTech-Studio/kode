@@ -134,7 +134,7 @@ func TestAJudgeAnswersShellWebAndMCPToolDialogs(t *testing.T) {
 	}{
 		{"shell command", func(ctx context.Context, p *ui.Prompter) (ui.ApprovalResult, error) {
 			return p.ApproveShell(ctx, ui.ShellPrompt{AgentName: "task-1", IsSubagent: true, Command: "make build", Reason: "writes to the repository root"})
-		}, ui.Request{Agent: "task-1", Kind: "shell command", Action: "make build", Reason: "writes to the repository root"}},
+		}, ui.Request{Agent: "task-1", Kind: "shell command", Action: "make build", Reason: "writes to the repository root", How: "terminal false, background false", Plain: true}},
 		{"web search", func(ctx context.Context, p *ui.Prompter) (ui.ApprovalResult, error) {
 			return p.ApproveWeb(ctx, ui.WebPrompt{
 				AgentName: "task-2", IsSubagent: true, Tool: "web_search", Domain: "docs.example.com",

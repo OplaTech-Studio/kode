@@ -68,6 +68,8 @@ type CallOutput struct {
 	IsError      bool
 	UserRejected bool
 	Feedback     string
+	// HeldBy names what kept a command from a part of its work, such as the sandbox.
+	HeldBy string
 	// RewrittenArgs holds the arguments the call actually ran with when a
 	// PreToolUse hook replaced the model's arguments; nil otherwise.
 	RewrittenArgs json.RawMessage

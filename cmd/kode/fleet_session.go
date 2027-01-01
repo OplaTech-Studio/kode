@@ -943,23 +943,31 @@ func limitReached(err error) string {
 
 // tellPlace says after a turn where the changes of the session are.
 func (b *bgSession) tellPlace(ctx context.Context) {
-	wt := b.wt
-	if wt.dir == "" {
-		return
+	if where := b.changesAt(ctx); where != "" {
+		b.repl.activity.Info("its changes are " + where)
 	}
+}
+
+// changesAt says where the changes of a session are that works in a worktree of its own, "" when there
+// are none or the folder of the user has them.
+func (b *bgSession) changesAt(ctx context.Context) string {
+	if b == nil || b.wt.dir == "" {
+		return ""
+	}
+	wt := b.wt
 	branch, open, commits, err := b.repl.app.changesIn(ctx, wt)
 	if err != nil {
 		b.log("look at the worktree", err)
-		return
+		return ""
 	}
 	b.write("note the branch", func(ctx context.Context, id string) error {
 		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
 	})
 	if open+commits == 0 {
-		return
+		return ""
 	}
-	b.repl.activity.Info(fmt.Sprintf("its changes are on branch %s in %s: %d uncommitted %s, %d %s on no other branch · /diff shows them, and /worktrees in the repository applies them",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, textutil.Plural(open, "file", "files"), commits, textutil.Plural(commits, "commit", "commits")))
+	return fmt.Sprintf("on branch %s in %s: %d uncommitted %s, %d %s on no other branch · /diff shows them, and /worktrees in the repository applies them",
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, textutil.Plural(open, "file", "files"), commits, textutil.Plural(commits, "commit", "commits"))
 }
 
 const asksForPermission = "asks for permission: "
@@ -1119,7 +1127,7 @@ func (b *bgSession) onAttached(by string) {
 	b.term.EndPaste()
 	b.term.Nudge()
 	if work.turns > 0 {
-		recap := fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · ← goes back", time.Since(work.since).Round(time.Second),
+		recap := fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · /recap tells more · ← goes back", time.Since(work.since).Round(time.Second),
 			work.turns, textutil.Plural(work.turns, "turn", "turns"), work.calls, textutil.Plural(work.calls, "call", "calls"))
 		go func() {
 			defer crash.Recover()

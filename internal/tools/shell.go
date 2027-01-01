@@ -238,6 +238,15 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	return out, err
 }
 
+// heldBySandbox is explained, which says more than what the command printed where the sandbox is why it
+// failed.
+func heldBySandbox(printed, explained CallOutput) CallOutput {
+	if explained.IsError && explained.Content != printed.Content {
+		explained.HeldBy = "the sandbox"
+	}
+	return explained
+}
+
 func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error) {
 	args, ac, plan := call.args, call.ac, call.plan
 	cmdStr := args.Command
@@ -327,7 +336,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden)
+	out = heldBySandbox(out, t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, cmdStr, policy, env, closedRoot), cmdStr, policy), cmdStr, policy), policy), hidden))
 	rules, shown := t.state.countAsRead(ctx, ac, out.Content, before)
 	out.Rules, out.Text = rules, shown > len(out.Content)/2
 	out.Content = shorter(cmdStr, out.Content)

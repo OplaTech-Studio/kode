@@ -72,6 +72,9 @@ func newAutoJudge(a *app) *autoJudge {
 // decide implements ui.PrompterOptions.Judge. When it leaves a question to the user that it
 // should have answered, the result says why.
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
+	if letByUser(ctx, req) {
+		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, true
+	}
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
 	if !auth.Unattended() || auth.Bypasses() || req.Person || needsPerson(req.Reason) || req.Kind == ui.ShellCommandKind && desktop.ByCommand(req.Action) {
@@ -102,6 +105,9 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	}
 	if main {
 		j.count(allow, reason)
+	}
+	if !allow {
+		j.app.refusedByModel(auth.Root(), req, reason)
 	}
 	if allow {
 		line := ui.ClipOneLine("auto mode allows it: "+reason, maxWarningRunes)

@@ -553,11 +553,11 @@ func executeInteractiveChatTurn(
 		}
 	}()
 	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams))
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
-	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
+	r.app.userSaid(ui.TypedText(prompt))
 	r.activity.Thinking(0) // hooks and the memory come before the first step, and may take a while
 	outcome, err = r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
 	endTurn()
@@ -568,6 +568,7 @@ func executeInteractiveChatTurn(
 	r.app.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
+	r.app.diary.turnOver(r.now().Sub(began), r.app.LLMRouter.Summary().Since(before), err)
 	if err != nil {
 		r.showTurnError(ctx, err, streams.failure())
 		return outcome, err
@@ -581,7 +582,7 @@ func executeInteractiveChatTurn(
 // turnHooks are what the turn reports to the terminal: tool lines, the
 // streaming answer, its usage and the messages the user sends into the turn.
 func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentNow, streams *turnStreams) agent.TurnHooks {
-	hooks := activityHooks(r.activity)
+	hooks := activityHooks(r.activity, r.app.diary)
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
 		if r.blocks.enter(blockTools) {
@@ -634,7 +635,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 		r.activity.Info("")
 	}
 	r.activity.UserMessage(m.Shown)
-	r.app.Authorizer.UserSaid(m.Text)
+	r.app.userSaid(m.Text)
 	if r.app.Tools == nil {
 		return m.Text
 	}

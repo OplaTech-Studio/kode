@@ -252,7 +252,7 @@ type Options struct {
 // interval and a prompt, /btw with a question. One that is nil is not available.
 type ConversationCommands struct {
 	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop, Aside func(ctx context.Context, arg string) (string, error)
-	Swarm, Teamwork, Goal                                      func(ctx context.Context, arg string) (Result, error)
+	Swarm, Teamwork, Goal, Recap                               func(ctx context.Context, arg string) (Result, error)
 	// Background moves the session to the background, with an optional
 	// instruction. Stop and Limits are for a session that is there.
 	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)

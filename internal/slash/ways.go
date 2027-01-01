@@ -50,6 +50,7 @@ var ways = map[string]way{
 	}},
 	"remote-control": {atOnce: anyArgs, asks: anyArgs},
 	"bg":             {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
+	"recap": {atOnce: func(args string) bool { return args == "" || args == "all" }, afar: true},
 	// These change the conversation or begin work in it.
 	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
 	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true},

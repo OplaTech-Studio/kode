@@ -37,6 +37,9 @@ type Request struct {
 	Reason string // of the policy, for asking
 	Person bool   // only a person can allow it
 	Unheld bool   // no sandbox will hold the command
+	How    string // what a command does not say itself: whether it runs in a terminal, or beside the agent
+	Plain  bool   // a command that runs in front of the agent, without a terminal and not outside the sandbox
+	Online bool   // the command gets the network
 }
 
 // Request is what a judge reads of the prompt.

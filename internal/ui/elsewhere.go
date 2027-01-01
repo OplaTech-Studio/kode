@@ -196,6 +196,21 @@ func (p *Prompter) ConfirmRisk(ctx context.Context, title, question string, note
 	return p.trust(ctx, &approvalDialog{title: title, notes: notes, question: question, start: 1})
 }
 
+// ConfirmCommand asks whether kode may run command now, which counts only once all of it has been on
+// the screen.
+func (p *Prompter) ConfirmCommand(ctx context.Context, title, question, command string, notes ...string) (bool, error) {
+	return p.trust(ctx, &approvalDialog{
+		title:    title,
+		about:    "Bash(" + command + ")",
+		body:     indented(func(w int) []string { return commandRows(command, w, p.styles) }),
+		blocks:   func() []PageBlock { return commandBlocks(command) },
+		maxBody:  maxCommandRows,
+		whole:    true,
+		notes:    notes,
+		question: question,
+	})
+}
+
 // ConfirmList is ConfirmStart about a list of things.
 func (p *Prompter) ConfirmList(ctx context.Context, title, question string, items []string, note string) (bool, error) {
 	return p.trust(ctx, &approvalDialog{

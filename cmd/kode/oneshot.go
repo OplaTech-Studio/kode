@@ -21,7 +21,7 @@ var errTurnIncomplete = errors.New("turn ended without a final answer")
 // openPrintSession starts the session of a -p run, or resumes the one
 // resumeSelector names.
 func openPrintSession(ctx context.Context, instance *app, approver tools.Approver, activity *ui.Activity, active *activeSession, resumeSelector string) (*agent.Session, *agent.Loop, error) {
-	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity))
+	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity, nil))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -63,7 +63,7 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 		return err
 	}
 
-	hooks := activityHooks(run.activity)
+	hooks := activityHooks(run.activity, nil)
 	// The text of a step is printed once it is whole: what stands on stdout
 	// cannot be taken back when an answer breaks off and is asked for again.
 	var step strings.Builder
