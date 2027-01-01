@@ -89,35 +89,68 @@ func listPrompts(ctx context.Context, c rpcConn, caps capabilities) ([]wirePromp
 	return prompts, err
 }
 
-// A pin is the digest of the tools, that of the prompts and resources, which is empty
+// A pin lists the offers that the user has approved, the latest first, with spaces between
+// them. A server that gets more tools while it is used has the earlier offer again each
+// time it starts.
+const maxApprovedOffers = 8
+
+// matches reports whether the user has approved o.
+func (o offer) matches(pin string) bool {
+	return slices.ContainsFunc(strings.Fields(pin), o.isApproved)
+}
+
+// pin is pin with what it does not say yet about the approved offer that o is, and for the
+// first offer of a server a new one.
+func (o offer) pin(pin string) string {
+	approved := strings.Fields(pin)
+	at := slices.IndexFunc(approved, o.isApproved)
+	if at < 0 {
+		return o.approval("")
+	}
+	approved[at] = o.approval(approved[at])
+	return strings.Join(approved, " ")
+}
+
+// approve is pin after the user has approved o too.
+func (o offer) approve(pin string) string {
+	approved := strings.Fields(pin)
+	latest := ""
+	if len(approved) > 0 {
+		latest = approved[0]
+	}
+	approved = slices.Insert(approved, 0, o.approval(latest))
+	return strings.Join(approved[:min(len(approved), maxApprovedOffers)], " ")
+}
+
+// An approval is the digest of the tools, that of the prompts and resources, which is empty
 // when the prompts are not known yet, and whether there were resources, with "+" between
-// them. The pins of an older kode have the first part only, or the first two.
-type pinned struct{ tools, prompts, resources string }
+// them. Those of an older kode have the first part only, or the first two.
+type approval struct{ tools, prompts, resources string }
 
 const (
 	withResources    = "resources"
 	withoutResources = "none"
 )
 
-func readPin(pin string) pinned {
-	parts := append(strings.SplitN(pin, "+", 3), "", "")
-	return pinned{parts[0], parts[1], parts[2]}
+func readApproval(text string) approval {
+	parts := append(strings.SplitN(text, "+", 3), "", "")
+	return approval{parts[0], parts[1], parts[2]}
 }
 
-// matches reports whether o is what pin stands for, as far as both know it. Resources
+// isApproved reports whether o is what text stands for, as far as both know it. Resources
 // are known without the prompts, and give the model a tool.
-func (o offer) matches(pin string) bool {
-	was := readPin(pin)
+func (o offer) isApproved(text string) bool {
+	was := readApproval(text)
 	if o.promptsErr != nil && bool(o.caps.Resources) && was.prompts != "" && was.resources != withResources {
 		return false
 	}
 	return was.tools == o.toolsDigest && (was.prompts == "" || o.promptsErr != nil || was.prompts == o.promptsDigest)
 }
 
-// pin is the pin for o, which replaces old. Prompts that are not known stay as
-// they were pinned.
-func (o offer) pin(old string) string {
-	now := readPin(old)
+// approval is the one for o, which replaces old. Prompts that are not known stay as
+// they were approved.
+func (o offer) approval(old string) string {
+	now := readApproval(old)
 	now.tools, now.prompts = o.toolsDigest, cmp.Or(o.promptsDigest, now.prompts)
 	switch {
 	case bool(o.caps.Resources):

@@ -888,7 +888,7 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 
 	newPin := ""
 	if toolsModified {
-		newPin = candidate.pin(pin)
+		newPin = candidate.approve(pin)
 	}
 	srv.mu.Lock()
 	network := srv.network || choice == ui.ChoiceNetwork
