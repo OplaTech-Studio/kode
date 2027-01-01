@@ -56,7 +56,7 @@ func (m *Manager) heedRevocation(srv *managedServer) error {
 	srv.mu.Lock()
 	srv.trust, srv.offer, srv.pin = TrustUntrusted, offer{}, ""
 	srv.mu.Unlock()
-	m.disconnectServer(srv, ConnDisconnected, "")
+	m.disconnectServer(srv, ConnDisconnected)
 	msg := fmt.Sprintf("MCP server %q is off: %s; run /mcp trust %s", srv.name, why, srv.name)
 	m.emitNoticeOnce(msg)
 	return errors.New(msg)

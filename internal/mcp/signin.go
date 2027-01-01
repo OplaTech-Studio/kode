@@ -258,7 +258,7 @@ func (m *Manager) Logout(name string) (string, error) {
 		return "not signed in to MCP server " + srv.name, nil
 	case unknown == nil:
 		name = srv.name
-		m.disconnectServer(srv, ConnDisconnected, "")
+		m.disconnectServer(srv, ConnDisconnected)
 	}
 	return fmt.Sprintf("signed out of MCP server %s (its tokens are deleted here; the sign-in server may still list kode among your applications)", name), nil
 }

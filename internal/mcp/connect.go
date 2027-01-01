@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -42,7 +43,7 @@ func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcC
 	if srv.reverify.Swap(false) {
 		if err := m.verifyLiveOffer(ctx, srv, cl); err != nil {
 			srv.reverify.Store(true)
-			m.dropHungServer(ctx, srv, err)
+			m.dropHungServer(ctx, srv, cl, srv.cfg.EffectiveTimeout(), err)
 			return nil, err
 		}
 	}
@@ -320,20 +321,31 @@ func (m *Manager) isInsideWorktree(absPath string) bool {
 // dropHungServer disconnects srv when err says that a request of ours timed out,
 // not one the caller gave up on: a stdio server that hangs is killed at once, so
 // no runaway child survives, and the next call starts a fresh one.
-func (m *Manager) dropHungServer(ctx context.Context, srv *managedServer, err error) bool {
+func (m *Manager) dropHungServer(ctx context.Context, srv *managedServer, client rpcConn, timeout time.Duration, err error) bool {
 	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		return false
 	}
-	m.disconnectServer(srv, ConnError, fmt.Sprintf("request timed out after %s", srv.cfg.EffectiveTimeout()))
+	m.dropClient(srv, client, fmt.Sprintf("request timed out after %s", timeout))
 	return true
 }
 
-func (m *Manager) disconnectServer(srv *managedServer, nextState ConnState, errMsg string) {
+// dropClient closes client because of why. Another call may have connected srv anew
+// meanwhile, and then that connection stays.
+func (m *Manager) dropClient(srv *managedServer, client rpcConn, why string) {
+	srv.mu.Lock()
+	if srv.client == client {
+		srv.client, srv.state, srv.lastErr = nil, ConnError, why
+	}
+	srv.mu.Unlock()
+	_ = client.Close()
+}
+
+func (m *Manager) disconnectServer(srv *managedServer, nextState ConnState) {
 	srv.mu.Lock()
 	cl := srv.client
 	srv.client = nil
 	srv.state = nextState
-	srv.lastErr = errMsg
+	srv.lastErr = ""
 	srv.mu.Unlock()
 	if cl != nil {
 		_ = cl.Close()

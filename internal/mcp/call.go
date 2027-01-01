@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -70,8 +71,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
-	timeout := srv.cfg.EffectiveTimeout()
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout(srv.cfg))
 	defer cancel()
 
 	wireRes, callErr := run(callCtx, client, rawToolName, args)
@@ -84,19 +84,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		if ctx.Err() != nil && (errors.Is(callErr, context.Canceled) || errors.Is(callErr, ui.ErrInputInterrupted)) {
 			return tools.CallOutput{}, ctx.Err()
 		}
-		if m.dropHungServer(ctx, srv, callErr) {
-			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP tool %s timed out after %s", fullToolName, timeout),
-				Summary: "timeout",
-				IsError: true,
-			}, nil
-		}
-		safeErr := m.scrubAndSafe(callErr.Error(), 240)
-		return tools.CallOutput{
-			Content: wrapUntrustedMCPResult(serverName, rawToolName, "error: "+safeErr),
-			Summary: "rpc error",
-			IsError: true,
-		}, nil
+		return m.callFailed(ctx, srv, client, fullToolName, rawToolName, callErr), nil
 	}
 
 	return formatMCPResultOutput(
@@ -108,6 +96,26 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		m.opts.Artifacts,
 		func(s string) string { return m.scrubFrom(srv, s) },
 	), nil
+}
+
+// defaultCallTimeout is how long a tool may work. Many take minutes, while a server that
+// takes as long to start is broken.
+const defaultCallTimeout = 5 * time.Minute
+
+func callTimeout(cfg config.MCPServerConfig) time.Duration {
+	if cfg.Timeout > 0 {
+		return cfg.Timeout.Std()
+	}
+	return defaultCallTimeout
+}
+
+// callFailed is the result of a call that brought none.
+func (m *Manager) callFailed(ctx context.Context, srv *managedServer, client rpcConn, fullToolName, rawToolName string, err error) tools.CallOutput {
+	if timeout := callTimeout(srv.cfg); m.dropHungServer(ctx, srv, client, timeout, err) {
+		why := fmt.Sprintf("timed out after %s; a longer timeout for %s can be set in %s", timeout, srv.name, srv.source.file())
+		return tools.CallOutput{Content: "MCP tool " + fullToolName + " " + why, Summary: why, IsError: true}
+	}
+	return tools.CallOutput{Content: wrapUntrustedMCPResult(srv.name, rawToolName, "error: "+m.scrubAndSafe(err.Error(), 240)), Summary: "rpc error", IsError: true}
 }
 
 // evaluateCall is what the permission rules say about a tool. A tool they deny

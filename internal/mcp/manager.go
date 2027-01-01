@@ -818,7 +818,7 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 	m.logPersistErr(saveErr)
 
 	if !enabled {
-		m.disconnectServer(srv, ConnDisabled, "")
+		m.disconnectServer(srv, ConnDisabled)
 		return fmt.Sprintf("disabled MCP server %s (disconnected; prefix updates after /clear)", srv.name), nil
 	}
 
@@ -956,7 +956,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	srv.pin = ""
 	srv.network = false
 	srv.mu.Unlock()
-	m.disconnectServer(srv, ConnDisconnected, "")
+	m.disconnectServer(srv, ConnDisconnected)
 
 	// The "no" first: a sign-in about to end looks for it. The tokens go even
 	// when it cannot be saved.

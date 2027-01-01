@@ -89,7 +89,7 @@ func (m *Manager) openHTTPClient(srv *managedServer, onChanged func()) (*httpCli
 		originScheme: strings.ToLower(parsed.Scheme),
 		originHost:   strings.ToLower(parsed.Host),
 		apiKey:       srv.cfg.APIKey,
-		web:          httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, trimmed, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), MaxMCPFrameBytes)),
+		web:          httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, trimmed, callTimeout(srv.cfg), !srv.source.IsProject(), MaxMCPFrameBytes)),
 		onChanged:    onChanged,
 		scrub:        func(s string) string { return m.scrubFrom(srv, s) },
 	}
