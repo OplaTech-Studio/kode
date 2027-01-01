@@ -27,10 +27,11 @@ var startModes = []string{"swarm", "teamwork", "goal", "loop", "challenge"}
 
 // offerStartMode registers it, kode_info and wake_me, where somebody can watch the work.
 func (a *app) offerStartMode(reg *tools.Registry, approver tools.Approver) error {
-	if _, somebody := approver.(*ui.Prompter); !somebody {
+	prompter, somebody := approver.(*ui.Prompter)
+	if !somebody {
 		return nil
 	}
-	return errors.Join(reg.Register(startModeTool{a}), reg.Register(kodeInfoTool{a}), reg.Register(wakeTool{a}))
+	return errors.Join(reg.Register(startModeTool{a}), reg.Register(kodeInfoTool{a, prompter}), reg.Register(wakeTool{a}))
 }
 
 func (startModeTool) Spec() llm.ToolSpec {
@@ -78,6 +79,8 @@ func (t startModeTool) command(ctx context.Context, raw json.RawMessage) (line, 
 		return "", "you have started a mode for this message already; for another one ask the user"
 	case crew != nil && !crew.Ended():
 		return "", "this session has a team already: team_spawn adds a member"
+	case t.app.commandWish.Load() != nil:
+		return "", "a command waits for the end of this turn: start the mode in the next one"
 	case t.app.loopStatus.Load() != nil:
 		return "", "a goal or a loop is at work: go on with it, and give parts of it to sub-agents with task"
 	}

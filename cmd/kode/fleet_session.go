@@ -359,6 +359,29 @@ func (b *bgSession) limitsCommand(ctx context.Context, args string) (string, err
 	return "limits: " + limitsText(limits) + "\n/limits steps=80 cost=2 time=30m changes them, and 0 takes one away", nil
 }
 
+// loosens reports whether /limits with args lets the session use more than now. Outside the
+// background there are no limits.
+func (b *bgSession) loosens(args string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	now := b.limits
+	b.mu.Unlock()
+	l := toConfigLimits(now)
+	for _, arg := range strings.Fields(args) {
+		if l.Set(arg) != nil {
+			return false // and nothing changes
+		}
+	}
+	then := toFleetLimits(l)
+	now.Steps = cmp.Or(now.Steps, agent.DefaultMaxLoopSteps) // without a limit the loop has its own
+	then.Steps = cmp.Or(then.Steps, agent.DefaultMaxLoopSteps)
+	more := func(was, is float64) bool { return was > 0 && (is <= 0 || is > was) } // 0 is no limit
+	return more(now.CostUSD, then.CostUSD) || more(float64(now.Steps), float64(then.Steps)) || more(float64(now.Time), float64(then.Time)) ||
+		more(float64(now.InputTokens), float64(then.InputTokens)) || more(float64(now.OutputTokens), float64(then.OutputTokens))
+}
+
 // limitRaised takes the session off the list of those that need the user, unless
 // what it has used is still over a limit.
 func (b *bgSession) limitRaised(l fleet.Limits) {

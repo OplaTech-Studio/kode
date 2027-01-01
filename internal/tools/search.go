@@ -430,7 +430,7 @@ func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
 		return "", denied
 	}
 	if loc.InGitMetadata || hasGitComponent(cleaned) {
-		return "", &CallOutput{Content: "searching .git metadata is blocked", IsError: true}
+		return "", &CallOutput{Content: "searching .git metadata is blocked" + gitByCommand, IsError: true}
 	}
 	if !loc.InWorktree {
 		return "", &CallOutput{Content: fmt.Sprintf("%s leads outside the project, %s", raw, s.ws.WorktreeRoot), IsError: true}

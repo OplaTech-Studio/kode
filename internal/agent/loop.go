@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultMaxLoopSteps      = 1000 // a task may run all night; repeatedSteps ends one that goes nowhere
+	DefaultMaxLoopSteps      = 1000 // a task may run all night; repeatedSteps ends one that goes nowhere
 	maxParallelReadOnlyCalls = 8
 	maxParallelSubagentCalls = 10
 	maxSubagentCallsPerStep  = 20
@@ -646,7 +646,7 @@ func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
 
 // SetMaxSteps changes the cap on the steps of a turn from the next one on; 0 is
 // the default.
-func (l *Loop) SetMaxSteps(n int) { l.maxSteps.Store(int64(cmp.Or(max(0, n), defaultMaxLoopSteps))) }
+func (l *Loop) SetMaxSteps(n int) { l.maxSteps.Store(int64(cmp.Or(max(0, n), DefaultMaxLoopSteps))) }
 
 func (l *Loop) stepLimit() int { return int(l.maxSteps.Load()) }
 

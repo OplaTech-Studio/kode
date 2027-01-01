@@ -165,7 +165,7 @@ func (t *lspEditTool) check(ctx context.Context, raw json.RawMessage) (args lspE
 		return args, auth, &tools.CallOutput{Content: fmt.Sprintf("invalid %s arguments: %v", lspEditName, err), IsError: true}
 	}
 	if auth != nil && auth.CheckEdit(args.Path) == agent.DecisionDeny {
-		return args, auth, &tools.CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}
+		return args, auth, &tools.CallOutput{Content: "file changes are blocked in plan/read-only mode" + tools.PlanModeEnds, IsError: true}
 	}
 	if t.mgr != nil {
 		if _, _, err := t.mgr.readable(args.Path, auth); err != nil {

@@ -13,7 +13,12 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
-const kodeHomeBlockedMsg = "access to kode configuration directory (~/.kode) is blocked"
+const (
+	kodeHomeBlockedMsg = "access to kode configuration directory (~/.kode) is blocked"
+	gitByCommand       = "; a git command in bash does it"
+	// PlanModeEnds says how work that plan mode refuses can go on.
+	PlanModeEnds = ": say what you would do; the user ends plan mode with shift+tab"
+)
 
 // newPathGuards guards kode's home (created first so it is checked by identity
 // even before kode writes to it) and, when it differs and exists, ~/.kode.
@@ -235,9 +240,9 @@ func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 	case err != nil:
 		return loc, fmt.Errorf("%s: %w", rel, err)
 	case loc.InKodeHome:
-		return loc, errors.New("writes to ~/.kode are blocked")
+		return loc, errors.New("writes to ~/.kode are blocked: the user changes what is there with /config, /provider and /mcp")
 	case loc.InGitMetadata || hasGitComponent(rel):
-		return loc, errors.New("writes inside .git metadata are blocked")
+		return loc, errors.New("writes inside .git metadata are blocked" + gitByCommand)
 	case !loc.InWorktree:
 		return loc, fmt.Errorf("%s leads outside the project, %s", rel, s.ws.WorktreeRoot)
 	}

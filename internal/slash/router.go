@@ -258,6 +258,10 @@ type ConversationCommands struct {
 	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)
 	// Answers are those of the conversation for /copy, the last one first.
 	Answers func() []Answer
+	// MayExport says for RuleFor whether the model may have the conversation written to file, and
+	// LoosensLimits whether a change of /limits lets the session use more.
+	MayExport     func(ctx context.Context, file string) Ruling
+	LoosensLimits func(args string) bool
 	// RemoteControl shows the session on the page of kode web, for the phone.
 	RemoteControl func(ctx context.Context, arg string) (string, error)
 }
@@ -539,7 +543,7 @@ func (r *Router) registerSettings() {
 	r.register(CommandSpec{
 		Name:        "config",
 		ArgHint:     "[key=value]",
-		Description: "change settings, such as the bell or web search",
+		Description: "settings for good, such as bell=off or tools.browser=on",
 	}, r.handleConfig)
 	r.register(CommandSpec{
 		Name:        "tui",

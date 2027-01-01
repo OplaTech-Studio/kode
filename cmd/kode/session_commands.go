@@ -16,10 +16,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -168,6 +171,48 @@ type exportedSession struct {
 	Messages   []llm.Message `json:"messages"`
 }
 
+// exportPath is where /export writes to file, which may be "" for a name of kode's own.
+func (r *appSessionResumer) exportPath(file string) (shown, path string) {
+	shown = cmp.Or(file, "kode-session-"+memory.ShortSessionID(r.active.currentID())+".md")
+	path = shown
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(r.app.Workspace.UserHomeDir, rest)
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(r.app.Workspace.CWD, path)
+	}
+	return shown, path
+}
+
+// mayExport says whether the model may have the conversation written to file, which holds what
+// it has said itself: in the project it has the rules of write_file, but that a name of kode's
+// own needs no question, and anywhere else the user says yes to the place.
+func (r *appSessionResumer) mayExport(ctx context.Context, file string) slash.Ruling {
+	_, path := r.exportPath(file)
+	rel, inside := pathguard.LexicalRel(r.app.Workspace.WorktreeRoot, path)
+	if !inside {
+		place, err := pathguard.Resolve(path)
+		hidden := slices.ContainsFunc(strings.Split(path+"/"+place, "/"), func(step string) bool { return strings.HasPrefix(step, ".") })
+		if ext := strings.ToLower(filepath.Ext(path)); err != nil || hidden || ext != ".md" && ext != ".json" {
+			return slash.Ruling{Grant: slash.OnlyUser, Why: "outside the project you may only ask for a .md or .json file that is in no hidden folder"}
+		}
+		return slash.Ruling{Grant: slash.WithYes, Why: "It writes this conversation to " + ui.TermSafe(place) + ", outside the project."}
+	}
+	write, _ := r.app.Tools.Get("write_file")
+	rules, ok := write.(tools.Denier)
+	if !ok {
+		return slash.Ruling{Grant: slash.OnlyUser, Why: "this session writes no files"}
+	}
+	args, _ := json.Marshal(map[string]string{"path": filepath.ToSlash(rel), "content": ""})
+	if denied := rules.Deny(ctx, args); denied != nil {
+		return slash.Ruling{Grant: slash.OnlyUser, Why: denied.Content}
+	}
+	if file != "" && r.app.Authorizer.CheckEdit(rel) != agent.DecisionAllow {
+		return slash.Ruling{Grant: slash.WithYes, Why: "It writes this conversation to that file."}
+	}
+	return slash.Ruling{Grant: slash.Free}
+}
+
 // export writes the conversation to file: JSON when its name ends in .json,
 // Markdown otherwise. What compactions replaced is in it, each time before the
 // summary. It never writes over a file.
@@ -177,16 +222,7 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 		return "nothing to export yet", nil
 	}
 	id := r.active.currentID()
-	if file == "" {
-		file = "kode-session-" + memory.ShortSessionID(id) + ".md"
-	}
-	path := file
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(r.app.Workspace.UserHomeDir, rest)
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(r.app.Workspace.CWD, path)
-	}
+	file, path := r.exportPath(file)
 
 	hist, lost := r.app.wholeConversation(hist)
 	scrub := r.app.scrubber()
@@ -207,7 +243,14 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 		out.writeMarkdown(&buf)
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	const flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	var f *os.File
+	var err error
+	if rel, inside := pathguard.LexicalRel(r.app.Workspace.WorktreeRoot, path); inside && slash.IsByModel(ctx) {
+		f, err = r.app.WorkspaceRoot.OpenFile(rel, flags, 0o600) // what its commands put in the way leads nowhere else
+	} else {
+		f, err = os.OpenFile(path, flags, 0o600)
+	}
 	if errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("%s exists already; name another file", ui.TermSafe(file))
 	}

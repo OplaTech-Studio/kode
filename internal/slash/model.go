@@ -501,7 +501,11 @@ func (r *Router) modelStatus(snap config.ModelsConfig) string {
 		ui.TermSafe(embedLabel),
 	)
 	if len(snap.Choices) == 0 {
-		out += "\n/model in an interactive session shows the models of your providers"
+		return out + "\n/model in an interactive session shows the models of your providers"
+	}
+	out += "\n/model <name> switches to one of"
+	for _, m := range r.configuredModels(snap) {
+		out += "\n  " + ui.TermSafe(m.Model) + "  " + modelNote(m)
 	}
 	return out
 }

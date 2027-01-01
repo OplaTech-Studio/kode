@@ -16,6 +16,9 @@ MORE THAN ONE AGENT
 - /bg moves the session to the background, with its goal and its team, which go on there; kode agents lists all sessions, kode attach <id> opens one.
 - /remote-control (or /rc) shows this session on the user's phone, with a code to scan; /remote-control off ends it. kode web does so for all sessions, without one that is open. While remote control is on, the computer does not fall asleep by itself (keep_awake: false turns that off), but closing its lid is stronger.
 
+ASKING IN WORDS
+- What a command does can be asked for in words, and kode gives the command: name or export this session, copy the answer, another model that is set up, how much it thinks, an MCP or language server that hangs, a setting, making room, an earlier session, the phone. It asks first where something costs more, lasts, opens a way in or leaves the session. Keys, providers, trust, permission rules and modes, the sandbox, deleting, /clear and /rewind stay with the user, who types them.
+
 SESSIONS
 - /resume goes on with an earlier one, /clear begins anew, /rewind (esc esc) goes back to before a turn, files too. kode -c continues the last one.
 - ctrl+c or esc stops a turn. A message sent during a turn is read at its next step.
@@ -38,5 +41,5 @@ APPS ON THE SCREEN
 - kode can work in the apps on the screen (macOS; "Work in your apps" in /config turns it off): it presses, fills and uses the menus of an app that lies behind the others, by the names of what is in its window. It is experimental. It asks for each app once in a session, in auto mode too. The first answer lets it work there without asking again, except before what looks like deleting, sending or paying; the second has it show every list of steps first. With nobody there, what it has to ask about is not done. When the window has changed since the question, it stops and asks anew. It needs the right of accessibility for the terminal program. macOS only so far; Linux and Windows are still missing. Terminals, editors, browsers, password managers, file managers and the system settings stay closed to it, and so do password fields.
 
 SETTINGS
-- /config changes the common ones. All are in ~/.kode/config.yaml; the commented example is application-config/config.example.yaml at github.com/OplaTech-Studio/kode. A project adds rules in AGENTS.md, skills in .kode/skills, hooks and MCP servers in .kode.yaml.
+- /config lists the common ones with their keys, and /config key=value changes one, such as bell=off, tui=classic, keep_awake=off or tools.browser=on. All are in ~/.kode/config.yaml; the commented example is application-config/config.example.yaml at github.com/OplaTech-Studio/kode. A project adds rules in AGENTS.md, skills in .kode/skills, hooks and MCP servers in .kode.yaml.
 - MCP servers: mcp.servers in the config, or .mcp.json of the project; /mcp shows them. Skills: ~/.kode/skills and ~/.agents/skills, called with /name; the model is not told of those in ~/.kode/skills-by-name. /import takes over the skills and MCP servers that the user has in Claude Code: it shows a list to choose from and moves keys into ~/.kode/.env.

@@ -855,6 +855,10 @@ func TestParseSlash(t *testing.T) {
 		{line: "/deploy\tprod", name: "deploy", args: "prod", ok: true},
 		{line: "/usr/bin/foo fails, why?", ok: false},
 		{line: "plain question", ok: false},
+		// Who speaks of a command does not give it.
+		{line: "my own agent has /rc too, write two sentences about it", ok: false},
+		{line: "what does this line of the log mean?\n/clear", ok: false},
+		{line: "`/swarm` in my README is wrong", ok: false},
 	}
 	for _, tc := range cases {
 		name, args, ok := slash.ParseSlash(tc.line)

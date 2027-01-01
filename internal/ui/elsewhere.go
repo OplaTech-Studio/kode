@@ -211,6 +211,17 @@ func (p *Prompter) ConfirmCommand(ctx context.Context, title, question, command 
 	})
 }
 
+// ApproveOwnCommand asks a person whether kode runs a command of its own that the model gives for
+// them; means says what it does, and nothing of why the model wants it.
+func (p *Prompter) ApproveOwnCommand(ctx context.Context, line, means string) (ApprovalResult, error) {
+	return p.trustAtWork(ctx, &approvalDialog{
+		title:    "Command of kode",
+		body:     indented(func(w int) []string { return textRows(w, line) }),
+		notes:    []string{means},
+		question: "Run it for you?",
+	})
+}
+
 // ConfirmList is ConfirmStart about a list of things.
 func (p *Prompter) ConfirmList(ctx context.Context, title, question string, items []string, note string) (bool, error) {
 	return p.trust(ctx, &approvalDialog{

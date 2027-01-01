@@ -1,6 +1,7 @@
 package slash
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,11 @@ type way struct {
 	// apart is for one that has nothing to do with the conversation: while it waits, what is said
 	// after it goes to the model. The others keep their place among the messages.
 	apart bool
+	// screen says for which arguments it opens something of its own on the screen or leaves the
+	// session, which the model that gives it must not do in the middle of its turn.
+	screen func(args string) bool
+	// model says whether the model may give it, when the user asks for what it does.
+	model func(ctx context.Context, r *Router, args string) Ruling
 	// afar is for one that does its work without a terminal that shows it, so that it can come from
 	// another device or the view of the sessions. Of the others nobody would see the answer.
 	afar bool
@@ -28,35 +34,99 @@ type way struct {
 
 // ways has every command of kode, so that each new one has to say which way it goes.
 var ways = map[string]way{
-	"help": {atOnce: anyArgs}, "cost": {atOnce: anyArgs, afar: true}, "context": {atOnce: anyArgs, afar: true}, "doctor": {atOnce: anyArgs}, "cwd": {atOnce: anyArgs},
-	ui.TasksCommand: {atOnce: anyArgs}, "bashes": {atOnce: anyArgs}, ui.AsideCommand: {atOnce: anyArgs}, "export": {atOnce: anyArgs},
-	"copy":  {atOnce: anyArgs, asks: anyArgs},
-	"model": {atOnce: anyArgs, asks: anyArgs}, "effort": {atOnce: anyArgs, asks: anyArgs}, // a provider that does not answer is what one switches away from
-	"permissions": {atOnce: anyArgs, asks: anyArgs}, "rename": {atOnce: anyArgs, asks: anyArgs},
+	"help": {atOnce: anyArgs, model: anyWay(shows)}, "cost": {atOnce: anyArgs, afar: true, model: anyWay(shows)},
+	"context": {atOnce: anyArgs, afar: true, model: anyWay(shows)}, "doctor": {atOnce: anyArgs, model: anyWay(shows)}, "cwd": {atOnce: anyArgs, model: anyWay(free)},
+	ui.TasksCommand: {atOnce: anyArgs, model: anyWay(shows)}, "export": {atOnce: anyArgs, model: ruleExport},
+	"bashes": {atOnce: anyArgs, model: func(_ context.Context, _ *Router, args string) Ruling {
+		if verb, id, _ := strings.Cut(args, " "); id != "" || strings.EqualFold(verb, "kill") || strings.EqualFold(verb, "stop") {
+			return Ruling{OtherTool, "use the tool bash_kill"}
+		}
+		return shows
+	}},
+	ui.AsideCommand: {atOnce: anyArgs, model: anyWay(Ruling{OtherTool, "answer it yourself"})},
+	"copy":          {atOnce: anyArgs, asks: anyArgs, model: anyWay(free)},
+	"model":         {atOnce: anyArgs, asks: anyArgs, model: ruleModel}, "effort": {atOnce: anyArgs, asks: anyArgs, model: anyWay(free)}, // a provider that does not answer is what one switches away from
+	"permissions": {atOnce: anyArgs, asks: anyArgs, model: func(_ context.Context, _ *Router, args string) Ruling {
+		if args == "" {
+			return shows
+		}
+		return Ruling{OnlyUser, mayDo}
+	}},
+	"rename": {atOnce: anyArgs, asks: anyArgs, model: ruleRename},
 	// The tools that the session has stay as they are until /clear, whatever its servers do.
-	"mcp": {atOnce: anyArgs, asks: anyArgs}, "lsp": {atOnce: anyArgs}, "debug": {atOnce: anyArgs},
-	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true},
-	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true}, "limits": {atOnce: anyArgs},
-	"config":   {atOnce: anyArgs, asks: anyArgs, apart: true}, // but see Setting.Waits
-	"provider": {apart: true}, "import": {apart: true}, "setup": {apart: true}, "tui": {apart: true},
-	"artifacts": {atOnce: anyArgs, asks: anyArgs}, "diff": {atOnce: anyArgs, asks: anyArgs}, // what is decided there waits
+	"mcp": {atOnce: anyArgs, asks: anyArgs, model: byVerb(map[string]Ruling{
+		"": shows, "list": shows, "status": shows, "tools": shows, "reconnect": free, "restart": free,
+		"enable": {WithYes, "Its tools are there from the next session on, until you turn it off."}, "disable": {WithYes, "Its tools are gone until you turn it on again."},
+		"trust": {OnlyUser, mayDo}, "network": {OnlyUser, mayDo}, "untrust": {OnlyUser, mayDo}, "revoke": {OnlyUser, mayDo},
+		"login": {OnlyUser, keysAreTheirs}, "auth": {OnlyUser, keysAreTheirs}, "logout": {OnlyUser, keysAreTheirs},
+	})},
+	"lsp":   {atOnce: anyArgs, model: byVerb(map[string]Ruling{"": shows, "restart": free})},
+	"debug": {atOnce: anyArgs, model: byVerb(map[string]Ruling{"": shows, "status": shows, "stop": free})},
+	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true, model: byVerb(map[string]Ruling{
+		"": shows, "facts": shows, "sync": shows, "graph": shows, "add": {WithYes, "Every session in this project begins with it."},
+		"clear": {OnlyUser, "the notes are gone then"}, "connect": {OnlyUser, keysAreTheirs}, "disconnect": {OnlyUser, keysAreTheirs},
+	})},
+	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true, model: byVerb(map[string]Ruling{
+		"": shows, "list": shows, "show": shows, "preview": shows, "create": {OnlyUser, mayDo}, "new": {OnlyUser, mayDo}, "edit": {OnlyUser, mayDo},
+		"trust": {OnlyUser, mayDo}, "untrust": {OnlyUser, mayDo},
+	})},
+	"limits": {atOnce: anyArgs, model: ruleLimits},
+	"config": {atOnce: anyArgs, asks: anyArgs, apart: true, model: ruleConfig}, // but see Setting.Waits
+	// The list of /import asks by itself about all that it takes over.
+	"import": {apart: true, model: anyWay(free)}, "recap": {atOnce: func(args string) bool { return args == "" || args == "all" }, afar: true, model: byVerb(map[string]Ruling{"": shows, "all": shows, "allow": {OnlyUser, mayDo}})},
+	"provider": {apart: true, model: anyWay(Ruling{OnlyUser, keysAreTheirs})}, "setup": {apart: true, model: anyWay(Ruling{OnlyUser, keysAreTheirs})},
+	"tui":       {apart: true, model: anyWay(free)},
+	"artifacts": {atOnce: anyArgs, asks: anyArgs, screen: anyArgs, model: anyWay(shows)}, "diff": {atOnce: anyArgs, asks: anyArgs, screen: anyArgs, model: anyWay(shows)}, // what is decided there waits
 	// A team is paused by taking it down and setting it up again, which a tool of its lead would get
 	// in the way of, so that waits.
 	"swarm": {atOnce: func(args string) bool {
 		return bareVerb(args, "", "status", "board") || onlyVerbs("stop")(args) && args != ""
-	}},
+	}, screen: isBoard, model: ruleSwarm},
 	"teamwork": {atOnce: func(args string) bool {
 		return bareVerb(args, "", "status", "board", "pause") || onlyVerbs("raise", "cancel")(args) && args != ""
-	}},
-	"remote-control": {atOnce: anyArgs, asks: anyArgs},
-	"bg":             {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
-	"recap": {atOnce: func(args string) bool { return args == "" || args == "all" }, afar: true},
+	}, screen: isBoard, model: ruleTeamwork},
+	"remote-control": {atOnce: anyArgs, asks: anyArgs, screen: func(args string) bool { return args == "" }, model: byVerb(map[string]Ruling{
+		"": {WithYes, "Whoever signs in on that page acts as you on this computer. It shows a code for your phone."}, "off": {WithYes, "The page closes, also for somebody who is on it from another device."},
+	})},
+	"bg":   {leaves: true, screen: anyArgs, model: anyWay(Ruling{WithYes, "The session goes on without this terminal."})},
+	"stop": {leaves: true, screen: anyArgs, model: anyWay(Ruling{WithYes, "This session in the background ends; opening it starts it again."})},
+	"quit": {leaves: true, screen: anyArgs, model: anyWay(Ruling{WithYes, "kode ends; the conversation stays saved."})},
 	// These change the conversation or begin work in it.
-	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
-	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true},
-	"loop":  {atOnce: func(args string) bool { return args == "" || args == "stop" }, afar: true},
-	"clear": {afar: true}, "resume": {}, "fork": {}, "rewind": {}, "worktrees": {},
+	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true, model: func(_ context.Context, _ *Router, args string) Ruling {
+		switch args {
+		case "":
+			return shows
+		case "stop":
+			return free
+		case "resume":
+			return Ruling{WithYes, "kode goes on with the goal by itself, turn after turn."}
+		}
+		return beginsWork(args)
+	}},
+	"compact": {afar: true, model: anyWay(free)}, "init": {afar: true, model: anyWay(Ruling{OtherTool, "write AGENTS.md yourself"})},
+	"challenge": {afar: true, model: anyWay(Ruling{OtherTool, "begin it with the tool start_mode"})},
+	"loop": {atOnce: func(args string) bool { return args == "" || args == "stop" }, afar: true, model: func(_ context.Context, _ *Router, args string) Ruling {
+		switch args {
+		case "":
+			return shows
+		case "stop":
+			return free
+		}
+		return beginsWork(args)
+	}},
+	"clear":  {afar: true, model: anyWay(Ruling{OnlyUser, "it ends the conversation that you are in"})},
+	"rewind": {model: anyWay(Ruling{OnlyUser, "it takes back files and parts of the conversation"})},
+	"resume": {model: ruleResume}, "fork": {model: anyWay(free)}, "worktrees": {model: ruleWorktrees},
 }
+
+var free, shows = Ruling{Grant: Free}, Ruling{Grant: Shows}
+
+const (
+	mayDo         = "what kode may do is theirs to decide"
+	keysAreTheirs = "keys and sign-ins are theirs alone"
+)
+
+func isBoard(args string) bool { return args == "board" }
 
 func anyArgs(string) bool { return true }
 

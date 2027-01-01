@@ -21,6 +21,9 @@ type Setting struct {
 	Set func(ctx context.Context, value string) (string, error)
 	// Waits is for one that a turn must not see change: it is set once that is over.
 	Waits bool
+	// Grant says whether the model may change it when the user asks for it. One that says nothing
+	// needs the yes of the user.
+	Grant Grant
 }
 
 // SettingChoice is a value of a Setting and what it does.
@@ -45,6 +48,18 @@ func (s Setting) Shown(value string) string {
 // what the list calls it.
 func (s Setting) called(name string) bool {
 	return name == s.Key || strings.EqualFold(name, s.Label) || name == s.Key[strings.LastIndexByte(s.Key, '.')+1:]
+}
+
+// choice is the one of Choices that value stands for.
+func (s Setting) choice(value string) (SettingChoice, bool) {
+	value = strings.TrimSpace(value)
+	i := slices.IndexFunc(s.Choices, func(c SettingChoice) bool {
+		return strings.EqualFold(c.Value, value) || strings.EqualFold(c.Name, value)
+	})
+	if i < 0 {
+		return SettingChoice{}, false
+	}
+	return s.Choices[i], true
 }
 
 func (s Setting) usage() string {
@@ -78,13 +93,11 @@ func (r *Router) handleConfig(ctx context.Context, args string) (string, error) 
 			if !s.called(key) {
 				continue
 			}
-			i := slices.IndexFunc(s.Choices, func(c SettingChoice) bool {
-				return strings.EqualFold(c.Value, value) || strings.EqualFold(c.Name, value)
-			})
-			if i < 0 {
+			c, ok := s.choice(value)
+			if !ok {
 				return "", errors.New("usage: " + s.usage())
 			}
-			return s.Set(ctx, s.Choices[i].Value)
+			return s.Set(ctx, c.Value)
 		}
 		args = key
 	}

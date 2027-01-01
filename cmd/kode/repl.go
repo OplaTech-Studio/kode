@@ -135,6 +135,7 @@ func (r *repl) run(ctx context.Context) error {
 		if !ok || trimmed == "" {
 			continue
 		}
+		r.app.userSpoke.Store(false)
 
 		// A line sent from bash mode runs as a shell command; its output
 		// sits right under its line, like a slash command's result.
@@ -144,8 +145,8 @@ func (r *repl) run(ctx context.Context) error {
 			r.turn(ctx, line.text+"\n\n"+ui.ContextBlock("from_kode", nobodyTyped), sentLine{})
 			continue
 		}
-		r.app.pace.userCame()
-		if !line.pending {
+		if !line.pending { // else the model could keep the pace up with a command in each turn
+			r.app.pace.userCame()
 			r.app.modeStarted.Store(false)
 		}
 		if line.bash {
@@ -262,6 +263,7 @@ func (r *repl) rewindByKey(ctx context.Context) {
 
 // sendMessage runs a turn on a line that is no command.
 func (r *repl) sendMessage(ctx context.Context, line sentLine) {
+	r.app.userSpoke.Store(!r.loopCmd.isRun.Load())
 	prompt := line.text
 	var notices []tools.MentionNotice
 	if r.app.Tools != nil {
@@ -344,6 +346,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 			r.editor.SetDraft(line.text, line.images)
 		}
 		r.app.modeWish.Store(nil)
+		r.app.commandWish.Store(nil)
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
 		r.goOn.turnFailed(err)
@@ -356,10 +359,17 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.app.pace.turnOver(r.session.History())
 	r.renderer.BlankLine()
 	r.learn.afterTurn(ctx, outcome)
+	if outcome.StoppedByUser { // what was to begin then belongs to the turn that they stopped
+		r.app.modeWish.Store(nil)
+		r.app.commandWish.Store(nil)
+	}
 	r.startWishedMode(ctx)
 	if r.mover.cut { // the rest of the turn comes, here or in the background
 		r.goal.cut = true
 		return
+	}
+	if r.takeCommandWish(); r.pending == "/goal stop" {
+		return // before the goal looks at the turn and begins the next one
 	}
 	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" && r.pending == "" {
 		r.suggest.afterTurn(ctx, outcome)
@@ -449,7 +459,7 @@ type tuiSwitch struct {
 // setting is the row of /config for it.
 func (t *tuiSwitch) setting() slash.Setting {
 	return slash.Setting{
-		Key: "ui.tui", Label: "Screen",
+		Key: "ui.tui", Label: "Screen", Grant: slash.Free,
 		Choices: []slash.SettingChoice{
 			{Value: config.TUIFullscreen, Does: "input pinned at the bottom, mouse wheel scrolling"},
 			{Value: config.TUIClassic, Does: "inline, with the terminal's own scrollback"},
@@ -659,6 +669,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 	}
 	r.activity.UserMessage(m.Shown)
 	r.app.userSaid(m.Text)
+	r.app.userSpoke.Store(true)
 	if r.app.Tools == nil {
 		return m.Text
 	}

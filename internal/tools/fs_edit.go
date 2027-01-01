@@ -332,7 +332,7 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 		decision = ac.Authorizer.CheckEdit(relPath)
 	}
 	if decision == agent.DecisionDeny {
-		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}
+		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode" + PlanModeEnds, IsError: true}
 	}
 	return changeTarget{relPath, trackerKey, decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)}, nil
 }

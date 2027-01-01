@@ -163,13 +163,15 @@ type app struct {
 	teamworkRef atomic.Pointer[teamworkUI] // see teamwork()
 	// confirmHere asks the user about a list of things; nil where nobody can answer.
 	confirmHere  func(ctx context.Context, title, question string, items []string, note string) (bool, error)
-	modeWish     atomic.Pointer[string]                                        // the command that the model asks for with start_mode
-	shows        atomic.Pointer[func(ctx context.Context, line string) string] // runs a command that only shows something, for kode_info
-	modeStarted  atomic.Bool                                                   // it has got one since the user last wrote
-	tasksRunning atomic.Int32                                                  // the tasks in the background
-	turnsRunning atomic.Int32                                                  // the turns of the conversation, 0 or 1
-	taskEnded    atomic.Bool                                                   // a task in the background ended by itself, see backgroundWake
-	wake         *backgroundWake                                               // nil without a session that can be woken
+	modeWish     atomic.Pointer[string]      // the command that the model asks for with start_mode
+	commands     atomic.Pointer[ownCommands] // what kode_info runs
+	commandWish  atomic.Pointer[string]      // the command that the model gave for the end of its turn
+	userSpoke    atomic.Bool                 // the user has written in the turn that runs, and nobody else began it
+	modeStarted  atomic.Bool                 // it has got one since the user last wrote
+	tasksRunning atomic.Int32                // the tasks in the background
+	turnsRunning atomic.Int32                // the turns of the conversation, 0 or 1
+	taskEnded    atomic.Bool                 // a task in the background ended by itself, see backgroundWake
+	wake         *backgroundWake             // nil without a session that can be woken
 	later        *laterWake
 	pace         *pace
 	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one

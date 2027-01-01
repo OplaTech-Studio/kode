@@ -7,8 +7,12 @@ func TestEveryCommandHasItsWay(t *testing.T) {
 	t.Parallel()
 	commands := NewRouter(Options{}).commands
 	for name := range commands {
-		if _, ok := ways[name]; !ok {
+		w, ok := ways[name]
+		if !ok {
 			t.Errorf("/%s does not say in ways whether it is answered during a turn", name)
+		}
+		if w.model == nil {
+			t.Errorf("/%s does not say in ways whether the model may give it", name)
 		}
 	}
 	for name := range ways {

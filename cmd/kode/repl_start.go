@@ -473,7 +473,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		return err
 	}
 	r.router.Store(r.newRouter())
-	r.showsItself()
+	r.offersCommands()
 	r.opts.Background.opened(r)
 	if r.tty.IsTerminal() {
 		go instance.countWaiting(ctx)
@@ -592,6 +592,7 @@ func (r *repl) newRouter() *slash.Router {
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
 			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command, Recap: r.recap,
 			Background: background, Stop: stop, Limits: limits, Answers: r.resumer.answers, RemoteControl: remote,
+			MayExport: r.resumer.mayExport, LoosensLimits: r.opts.Background.loosens,
 		},
 	})
 }

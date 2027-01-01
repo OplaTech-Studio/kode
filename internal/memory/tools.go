@@ -302,7 +302,7 @@ func (t *memoryUpsertTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 // Deny implements tools.Denier.
 func (*memoryUpsertTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
 	if auth := tools.AgentFromContext(ctx, nil, nil).Authorizer; auth != nil && auth.Mode() == agent.ModePlan {
-		return &tools.CallOutput{Content: "memory_upsert is blocked in plan mode", IsError: true}
+		return &tools.CallOutput{Content: "memory_upsert is blocked in plan mode" + tools.PlanModeEnds, IsError: true}
 	}
 	return nil
 }

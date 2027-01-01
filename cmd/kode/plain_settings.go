@@ -15,7 +15,7 @@ import (
 func (r *repl) plainSettings() []slash.Setting {
 	cfg := r.app.Config
 	mode := slash.Setting{
-		Key: "permissions.default_mode", Label: "Mode at the start",
+		Grant: slash.OnlyUser, Key: "permissions.default_mode", Label: "Mode at the start",
 		Choices: []slash.SettingChoice{
 			{Value: "default", Does: "asks before it changes a file or runs a command"},
 			{Value: "acceptEdits", Name: "accept edits", Does: "changes files without asking"},
@@ -43,10 +43,10 @@ func (r *repl) plainSettings() []slash.Setting {
 			r.app.Authorizer.SetSandboxOff(!now)
 			return " · from now on"
 		})
-	sandbox.Waits = true // a command that was judged for the sandbox has to run in it
+	sandbox.Grant, sandbox.Waits = slash.OnlyUser, true // a command that was judged for the sandbox has to run in it
 	next := func(bool) string { return nextStart }
-	return []slash.Setting{
-		mode, sandbox, graph,
+	taste := []slash.Setting{
+		graph,
 		r.switchSetting("ui.bell", "Bell", "rings when a long turn is over or a question is open, and you are not at the keyboard",
 			"never rings", cfg.UI.Bell, func(now bool) string { r.screen.SetBell(now); return "" }),
 		r.switchSetting("agent.keep_awake", "Keep the computer awake", "while agents work",
@@ -54,6 +54,10 @@ func (r *repl) plainSettings() []slash.Setting {
 		r.switchSetting("agents.open_by_default", "Open with the list of sessions", "kode without a prompt shows all sessions first",
 			"kode begins with a new conversation", cfg.Agents.OpenByDefault, next),
 	}
+	for i := range taste {
+		taste[i].Grant = slash.Free // none lets anybody do more, or costs more
+	}
+	return append([]slash.Setting{mode, sandbox}, taste...)
 }
 
 // switchSetting is a row that is on or off, now as is says. changed acts on a change and says when

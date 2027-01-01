@@ -148,7 +148,7 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	case call.ac.Authorizer == nil:
 		return call, &CallOutput{Content: "bash: permission authorizer is not configured", IsError: true}
 	case call.args.RunInBackground && call.ac.Authorizer.Mode() == agent.ModePlan:
-		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
+		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode" + PlanModeEnds, Summary: "denied", IsError: true}
 	}
 	call.ac.Authorizer = call.ac.Authorizer.PinSandbox()
 	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
