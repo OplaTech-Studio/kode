@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -136,7 +138,7 @@ func (r *Router) findForeignSkills(f *foreign) {
 		entry := scan.byName[name]
 		item := ui.CheckItem{Name: name, About: entry.description, CanMark: !entry.disableModelInvocation}
 		if without := c.foreignParts(entry); without != "" {
-			item.About = "without its " + without + afterWithout + item.About
+			item.About = withoutIts + without + afterWithout + item.About
 		}
 		if _, has := c.byName[name]; has {
 			item.Closed, item.About = true, "kode has one of this name · "+item.About
@@ -147,14 +149,19 @@ func (r *Router) findForeignSkills(f *foreign) {
 	}
 }
 
-// afterWithout stands between what kode leaves out of a skill and what it is for.
-const afterWithout = " · "
+// withoutIts stands before what kode leaves out of a skill or a server, and afterWithout
+// between that and what it is.
+const (
+	withoutIts   = "without its "
+	afterWithout = " · "
+)
 
-// foreignKeys are parts of a SKILL.md that change how Claude Code runs it, and that kode
-// does not know.
-var foreignKeys = []string{"agent", "context", "hooks", "model"}
+// quietKeys are parts of a SKILL.md that say something about it and change nothing in how
+// Claude Code runs it.
+var quietKeys = []string{"author", "compatibility", "license", "metadata", "tags", "version"}
 
-// foreignParts names those that entry has.
+// foreignParts names what the head of entry says and kode does not do, whatever it is: a
+// list of what is known to be lost would be silent about what comes next.
 func (c *Catalog) foreignParts(entry skillEntry) string {
 	head, err := c.readSkillFile(entry)
 	if err != nil {
@@ -165,8 +172,12 @@ func (c *Catalog) foreignParts(entry skillEntry) string {
 	if err != nil || yaml.Unmarshal([]byte(front), &keys) != nil {
 		return ""
 	}
-	has := slices.DeleteFunc(slices.Clone(foreignKeys), func(key string) bool { return keys[key] == nil })
-	return strings.Join(has, ", ")
+	known := reflect.VisibleFields(reflect.TypeFor[skillFrontmatter]())
+	maps.DeleteFunc(keys, func(key string, value any) bool {
+		return value == nil || key == "user-invocable" && value == true || slices.Contains(quietKeys, key) ||
+			slices.ContainsFunc(known, func(f reflect.StructField) bool { return f.Tag.Get("yaml") == key })
+	})
+	return ui.TermSafe(strings.Join(slices.Sorted(maps.Keys(keys)), ", "))
 }
 
 func looksLikeKey(text string) bool { return memory.ScrubSecretTokens(text) != text }
@@ -198,6 +209,9 @@ func (r *Router) findForeignServers(f *foreign) {
 			if s.Here {
 				item.About = "of this folder · " + item.About
 			}
+			if len(s.Without) > 0 {
+				item.About = withoutIts + ui.TermSafe(strings.Join(s.Without, ", ")) + afterWithout + item.About
+			}
 		}
 		f.add(item, nil, s)
 	}
@@ -209,7 +223,7 @@ func (f *foreign) chosenSkills(marked bool) (names []string) {
 	for i, it := range f.items {
 		if it.Chosen && f.skills[i] != nil && it.Marked == marked {
 			name := it.Name
-			if without, _, _ := strings.Cut(it.About, afterWithout); strings.HasPrefix(without, "without its ") {
+			if without, _, _ := strings.Cut(it.About, afterWithout); strings.HasPrefix(without, withoutIts) {
 				name += " (" + without + ")"
 			}
 			names = append(names, name)
@@ -230,9 +244,14 @@ func (r *Router) importPrompt(f *foreign) ui.ImportPrompt {
 		if s := f.servers[i]; it.Chosen && s != nil {
 			shown := ui.ImportServer{MCPServerPrompt: mcp.Describe(r.opts.Workspace, s.Name, s.Entry)}
 			shown.Env, shown.Headers = s.Shown()
-			if s.Here {
-				shown.Note = "it is set for this folder there; kode starts it in every folder"
+			var notes []string
+			if len(s.Without) > 0 {
+				notes = append(notes, withoutIts+ui.TermSafe(strings.Join(s.Without, ", "))+", which kode does not know")
 			}
+			if s.Here {
+				notes = append(notes, "it is set for this folder there; kode starts it in every folder")
+			}
+			shown.Note = strings.Join(notes, "; ")
 			req.Servers = append(req.Servers, shown)
 		}
 	}

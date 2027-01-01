@@ -110,6 +110,25 @@ func TestForeignServersLoseTheirCredentials(t *testing.T) {
 	}
 }
 
+// What kode does not take over of an entry is named, and never with its value.
+func TestForeignServersSayWhatTheyLose(t *testing.T) {
+	t.Parallel()
+	got := readTheirs(t, `{"mcpServers": {
+  "all": {"type": "stdio", "command": "x", "args": ["--port", "1"], "env": {"A": "1"}, "timeout": 5000},
+  "some": {"command": "x", "envKeys": ["MADE_UP_NAME"], "apiKeyEnv": "MADE_UP_NAME", "alwaysLoad": true, "Headers": {}, "a1b2c3d4e5f6g7h8i9": 1},
+  "ours": {"command": "x", "env_keys": ["MADE_UP_NAME"]},
+  "web": {"type": "http", "url": "https://example.com/mcp", "api_key_env": "MADE_UP_NAME"},
+  "signs-in": {"type": "http", "url": "https://example.com/mcp", "oauth": {"clientId": "c", "callbackPort": 1234}}
+}}`)
+	for name, want := range map[string][]string{
+		"all": nil, "some": {"(hidden)", "alwaysLoad", "apiKeyEnv", "envKeys"}, "ours": {"env_keys"}, "web": {"api_key_env"}, "signs-in": nil,
+	} {
+		if s := got[name]; s.Why != "" || !slices.Equal(s.Without, want) {
+			t.Errorf("%s is left out because %q and loses %q, want %q", name, s.Why, s.Without, want)
+		}
+	}
+}
+
 func TestBrokenForeignFilesSayNoMoreThanWhere(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

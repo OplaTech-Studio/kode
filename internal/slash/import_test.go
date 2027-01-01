@@ -161,6 +161,40 @@ func TestImportTakesOverWhatIsChosen(t *testing.T) {
 	}
 }
 
+// Whatever kode leaves out stands in the list and in the question: afterwards nobody looks.
+func TestImportNamesWhatItLeavesOut(t *testing.T) {
+	t.Parallel()
+	ws, skill := importHome(t)
+	skill(".claude/skills/safe", "---\ndescription: Reads\nlicense: MIT\nmetadata: {version: 2}\nuser-invocable: true\nallowed-tools: Read, Grep\nwhen_to_use: often\n\"a\\e[2Jb\": 1\neffort:\n---\nRead.")
+	skill(".claude/skills/plain", "---\ndescription: Reads\nlicense: MIT\nuser-invocable: true\nargument-hint: x\n---\nRead.")
+	servers := `{"mcpServers": {"web": {"type": "http", "url": "https://example.com/mcp", "apiKeyEnv": "MADE_UP"}, "fine": {"type": "http", "url": "https://example.com/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(ws.UserHomeDir, ".claude.json"), []byte(servers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &importPicker{choose: []string{"safe", "plain", "web", "fine"}, yes: true}
+	sr, _ := importRouter(t, ws, p)
+	if _, err := sr.Dispatch(t.Context(), "/import"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"safe": `without its a\x1b[2Jb, allowed-tools, when_to_use · Reads`, "plain": "Reads",
+		"web": "without its apiKeyEnv · https://example.com/mcp", "fine": "https://example.com/mcp",
+	} {
+		if got := p.item(name).About; got != want {
+			t.Errorf("the list says of %s %q, want %q", name, got, want)
+		}
+	}
+	if p.asked == nil || len(p.asked.Servers) != 2 {
+		t.Fatalf("asked %+v", p.asked)
+	}
+	if asked := fmt.Sprint(p.asked.Skills); !strings.Contains(asked, `safe (without its a\x1b[2Jb, allowed-tools, when_to_use)`) {
+		t.Errorf("the question does not name what the skill loses: %s", asked)
+	}
+	if fine, web := p.asked.Servers[0].Note, p.asked.Servers[1].Note; fine != "" || web != "without its apiKeyEnv, which kode does not know" {
+		t.Errorf("the question says %q of fine and %q of web", fine, web)
+	}
+}
+
 func TestImportDoesNothingWithoutAYes(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]*importPicker{"left the list": {}, "said no": {choose: []string{"deploy", "notes"}}} {

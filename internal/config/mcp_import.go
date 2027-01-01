@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,8 +31,14 @@ type ForeignServer struct {
 	Entry MCPServerConfig
 	Here  bool   // it is set for the folder that kode works in, not for all
 	Why   string // it cannot be taken over, and why
-	keys  []movedKey
+	// Without names what kode leaves out of the entry: settings that it does not know, and the
+	// names of variables, as the other agent gives a server all of them.
+	Without []string
+	keys    []movedKey
 }
+
+// hiddenName stands for a name that looks like a credential.
+const hiddenName = "(hidden)"
 
 // movedKey is a value that goes to ~/.kode/.env, and the name that is asked for it.
 type movedKey struct {
@@ -118,8 +125,9 @@ var notOfSlug = regexp.MustCompile(`[^A-Za-z0-9-]+`)
 
 // foreignServer reads one entry. What is wrong with it is said without any of its values.
 func foreignServer(name string, raw json.RawMessage, getEnv func(string) (string, bool), isKey func(string) bool) ForeignServer {
-	if isKey(name) || longRun(name) || strings.Contains(name, "=") {
-		return ForeignServer{Name: "(hidden)", Why: "its name looks like a credential"}
+	likeAKey := func(name string) bool { return isKey(name) || longRun(name) || strings.Contains(name, "=") }
+	if likeAKey(name) {
+		return ForeignServer{Name: hiddenName, Why: "its name looks like a credential"}
 	}
 	s := ForeignServer{Name: strings.Trim(notOfSlug.ReplaceAllString(name, "-"), "-")}
 	if s.Name == "" || len(s.Name) > maxMCPSlugBytes {
@@ -150,7 +158,19 @@ func foreignServer(name string, raw json.RawMessage, getEnv func(string) (string
 		s.Why = strings.ReplaceAll(strings.ReplaceAll(err.Error(), "mcp.servers."+s.Name, "its entry"), "\n", "; ")
 		return s
 	}
-	s.Entry, s.keys = entry, k.moved
+	s.Entry, s.keys, s.Without = entry, k.moved, unknownMembers(raw, reflect.TypeFor[mcpJSONWireServer]())
+	if len(entry.EnvKeys) > 0 {
+		s.Without = append(s.Without, "env_keys")
+	}
+	if entry.APIKeyEnv != "" {
+		s.Without = append(s.Without, "api_key_env")
+	}
+	for i, member := range s.Without {
+		if likeAKey(member) {
+			s.Without[i] = hiddenName
+		}
+	}
+	slices.Sort(s.Without)
 	return s
 }
 
