@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -102,6 +103,7 @@ type bgSession struct {
 	team      teamShown
 	teams     movingTeams // as keepTeams has written them down
 	firstLeft time.Time   // see leaveKey; one call at a time
+	cameAlong atomic.Bool // the terminal was here before the session went to the background
 	turnBegan time.Time
 }
 
@@ -1371,6 +1373,7 @@ func (b *bgSession) onResized() {
 }
 
 func (b *bgSession) onDetached() {
+	b.cameAlong.Store(false)
 	b.write("note the terminal", func(ctx context.Context, id string) error { return b.store.Attached(ctx, id, "") })
 	b.mu.Lock()
 	b.attached, b.away, b.restedAt = false, awayWork{since: time.Now()}, time.Now()
@@ -1378,9 +1381,9 @@ func (b *bgSession) onDetached() {
 }
 
 // leaveKey is ← in the empty input box. Who has turned on remote control came here in the middle of
-// their work, and may not know that this is a visit.
+// their work, and may not know that this is a visit. Who has opened the session from the list does.
 func (b *bgSession) leaveKey() string {
-	if now := time.Now(); b.remote.on() && now.Sub(b.firstLeft) > leaveWindow {
+	if now := time.Now(); b.cameAlong.Load() && now.Sub(b.firstLeft) > leaveWindow {
 		b.firstLeft = now
 		return "← again leaves this session, which goes on in the background"
 	}

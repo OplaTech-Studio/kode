@@ -204,6 +204,7 @@ func (b *bgSession) arrive(r *repl) {
 	if !r.opts.Remote {
 		return
 	}
+	b.cameAlong.Store(true)
 	go func() {
 		defer crash.Recover()
 		for !b.isAttached() {

@@ -77,6 +77,8 @@ func TestRemoteControlTakesTheSessionAlong(t *testing.T) {
 	waitForPlain(t, a.seen, "Did: add 1")
 	a.typed <- "add 2\r"
 	s.wait("what the terminal adds", answered("add 2"))
+	a.typed <- "\x1b[D" // one is not enough to leave a session that the user takes for the one they had begun
+	waitForPlain(t, a.seen, "← again leaves this session")
 	if l := r.launchOf(id); !l.Remote || l.Arrives != nil {
 		t.Errorf("the next process starts with %+v", l)
 	}
@@ -113,6 +115,8 @@ func TestThePanelThatMakesRoomLeavesItsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPlain(t, a.seen, "iPhone is in, and remote control is on")
+	a.typed <- "\x1b[D" // they have come from the list, and go back to it
+	a.leaves()
 }
 
 // What was typed is not lost: the box moves along, and so does what was sent during the turn.
@@ -170,7 +174,7 @@ func TestTheNextSessionServesThePage(t *testing.T) {
 }
 
 // Off in one session is not off for the phone while another keeps the page open, and the user has to
-// know. And one ← is not enough to leave a session that they took for the one they had begun.
+// know.
 func TestTurningOffSaysWhatStaysOpen(t *testing.T) {
 	t.Parallel()
 	r, address := remoteRig(t)
@@ -180,9 +184,7 @@ func TestTurningOffSaysWhatStaysOpen(t *testing.T) {
 	r.waitState(second, fleet.Completed)
 	serves(t, address, true)
 	a := r.attach(first)
-	waitForPlain(t, a.seen, "while you were away") // it stands in the same place as what ← says, and comes last
-	a.typed <- "\x1b[D"
-	waitForPlain(t, a.seen, "← again leaves this session")
+	waitForPlain(t, a.seen, "Did: one")
 	a.typed <- "/rc off\r"
 	waitForPlain(t, a.seen, "the session two keeps the page open")
 	a.goes()
