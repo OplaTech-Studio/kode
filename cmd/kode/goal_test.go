@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -375,10 +376,10 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close() })
-	code := 1
+	code, starts := 1, error(nil)
 	a.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
 	a.commandRunner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
-		return procgroup.Result{ExitCode: code, Stdout: []byte("mkdir ~/.shop: operation not permitted\n")}, nil
+		return procgroup.Result{ExitCode: code, Stdout: []byte("mkdir ~/.shop: operation not permitted\n")}, starts
 	}
 	if err := a.attachTools(t.Context(), nil, nil); err != nil {
 		t.Fatal(err)
@@ -404,6 +405,16 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 			t.Errorf("answer %d: over %q, next %q", i+1, over, next)
 		}
 	}
+	// A machine that cannot start it now may do so later. Without a sandbox it never can.
+	starts, g.asked = fmt.Errorf("start the shell: %w", syscall.EAGAIN), false
+	if over, next := g.look(t.Context(), agent.TurnOutcome{}); over != "" || !strings.Contains(next, "could not start it: start the shell: resource temporarily unavailable") {
+		t.Errorf("when the check could not start: over %q, next %q", over, next)
+	}
+	starts = errors.New("there is no OS sandbox to run commands in")
+	if over, _ := g.look(t.Context(), agent.TurnOutcome{}); !strings.Contains(over, "the check cannot run: there is no OS sandbox") {
+		t.Errorf("without a sandbox: over %q", over)
+	}
+	starts = nil
 	// What kode says to such an answer is no change of the failure.
 	g.asked, g.most, code = false, 100, 1
 	why := ""

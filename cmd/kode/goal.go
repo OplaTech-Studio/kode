@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -390,8 +391,10 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 	switch {
 	case ctx.Err() != nil:
 		return goalStopped, ""
-	case err != nil:
+	case err != nil && !passes(err):
 		return "stopped, as the check cannot run: " + err.Error(), ""
+	case err != nil: // as a failure, which the model may mend, and which slows the goal down
+		code, output = -1, "[kode could not start it: "+err.Error()+"]"
 	case code == 0:
 		return "reached", ""
 	}
@@ -414,6 +417,13 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 			"Then end with the same line, or go on if it can pass after all."
 	}
 	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. %s %s", g.check, code, goOn, printed)
+}
+
+// passes reports whether the operating system could not do something now that it may do
+// later, as with a full disk or too many processes. A rule of the user stays.
+func passes(err error) bool {
+	_, system := errors.AsType[syscall.Errno](err)
+	return system
 }
 
 // lastLine is the last line of an answer, without its Markdown.
