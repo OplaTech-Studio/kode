@@ -56,9 +56,13 @@ function arrived(t, s) {
   t.failed = null
   localStorage.removeItem('sending:' + t.id)
   t.files = t.files.filter(f => !was.files.includes(f))
-  if (localStorage.getItem('draft:' + t.id) === was.say) localStorage.removeItem('draft:' + t.id)
-  if (t !== open || $('#text')?.value.trim() !== was.say) return
-  write('')
+  // What was typed after it stays. Nothing may be left that asks to be sent once more.
+  const rest = text => text.startsWith(was.say) ? text.slice(was.say.length).trim() : text
+  const draft = rest(localStorage.getItem('draft:' + t.id) || '')
+  if (draft) localStorage.setItem('draft:' + t.id, draft)
+  else localStorage.removeItem('draft:' + t.id)
+  if (t !== open || !$('#text')) return
+  write(rest($('#text').value))
   files()
   wrong('')
 }
