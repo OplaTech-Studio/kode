@@ -211,7 +211,8 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	}
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
 	if errors.Is(err, syscall.EADDRINUSE) {
-		return fmt.Errorf("another program uses %s already", listen)
+		host, _, _ := net.SplitHostPort(listen)
+		return fmt.Errorf("another program uses %s already: end it, or give kode another port in ~/.kode/config.yaml, as web.listen: %s", listen, net.JoinHostPort(host, "7718"))
 	}
 	if err != nil {
 		return fmt.Errorf("%w; this computer may have another address now", err)

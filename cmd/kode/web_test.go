@@ -95,6 +95,24 @@ func TestKodeWebAsAService(t *testing.T) {
 }
 
 // What a repository or a server says is shown as text, and moves nothing in the terminal.
+func TestKodeWebNamesTheWayOutOfATakenPort(t *testing.T) {
+	t.Parallel()
+	other, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	opts, _, err := parseWebCommand([]string{"web", "--listen", other.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.HomeDir = t.TempDir()
+	err = runWeb(t.Context(), opts, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "another port in ~/.kode/config.yaml, as web.listen: 127.0.0.1:7718") {
+		t.Errorf("it says %v", err)
+	}
+}
+
 func TestWhatIsLoggedIsText(t *testing.T) {
 	t.Parallel()
 	var out lockedTestBuf
