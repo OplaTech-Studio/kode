@@ -222,6 +222,25 @@ func TestMemoryClearedOnTheServerIsClearedOnEveryMachine(t *testing.T) {
 	}
 }
 
+// A server with a new database in which another machine has made the project already may say
+// no more than that the project is there. This machine starts anew there all the same.
+func TestANewDatabaseThatHasTheProject(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	a := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	a.sync(t)
+	server.recreate("db-2")
+	b := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	b.save(t, memory.FactInput{Subject: "checkout", Relation: "ships with", Object: "DHL"})
+	b.sync(t)
+	server.conflictOnExisting.Store(true)
+	_ = a.syncer.Sync(t.Context()) // it finds out that the database is another one
+	a.sync(t)
+	if got := a.recalls(t, "checkout"); !slices.Equal(got, []string{"DHL"}) {
+		t.Errorf("it recalls %v", got)
+	}
+}
+
 // Whatever the server has a fault with waits alone: the rest goes out, and the
 // news comes in.
 func TestOneFactDoesNotKeepTheOthersBack(t *testing.T) {

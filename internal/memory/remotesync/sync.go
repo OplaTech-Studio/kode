@@ -1214,7 +1214,7 @@ func (s *Syncer) sameDatabaseLocked(ctx context.Context, cursor memory.SyncCurso
 	case feed.Instance == "":
 		return nil
 	case cursor.Instance != "" && feed.Instance != cursor.Instance:
-		s.ensuredProjectKey = ""
+		s.ensuredProjectKey, s.server.Instance = "", feed.Instance // the project may be there, and the server not say more
 		return errNewDatabase
 	case feed.NextAfter < cursor.AfterSeq:
 		// A backup from before: read all of it again, and send what it lacks.
