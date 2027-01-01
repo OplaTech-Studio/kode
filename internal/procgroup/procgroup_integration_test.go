@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,5 +65,14 @@ func TestAPatternThatMatchesNothingReachesTheCommand(t *testing.T) {
 		if err != nil || res.ExitCode != 0 || string(res.Stdout) != "--include=*.nothing\n" {
 			t.Errorf("%s: %d, %q, %q, %v", name, res.ExitCode, res.Stdout, res.Stderr, err)
 		}
+	}
+}
+
+// See TestAFolderThatIsGoneIsNamed.
+func TestAProgramThatIsGoneIsNotTakenForItsFolder(t *testing.T) {
+	t.Parallel()
+	_, err := procgroup.Run(t.Context(), procgroup.Spec{Path: filepath.Join(t.TempDir(), "gone"), Dir: t.TempDir()})
+	if err == nil || strings.Contains(err.Error(), "working directory") {
+		t.Errorf("without the program: %v", err)
 	}
 }

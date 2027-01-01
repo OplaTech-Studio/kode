@@ -483,12 +483,12 @@ func TestIsPeerOf(t *testing.T) {
 func TestAFolderThatIsGoneIsNamed(t *testing.T) {
 	t.Parallel()
 	gone := filepath.Join(t.TempDir(), "gone")
-	_, err := procgroup.Run(t.Context(), procgroup.Spec{Path: "/bin/sh", Args: []string{"-c", "true"}, Dir: gone})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = procgroup.Run(t.Context(), procgroup.Spec{Path: self, Dir: gone})
 	if err == nil || !strings.Contains(err.Error(), "working directory is gone") || !strings.Contains(err.Error(), gone) {
 		t.Errorf("without its folder: %v", err)
-	}
-	_, err = procgroup.Run(t.Context(), procgroup.Spec{Path: filepath.Join(gone, "sh"), Dir: t.TempDir()})
-	if err == nil || strings.Contains(err.Error(), "working directory") {
-		t.Errorf("without the program: %v", err)
 	}
 }
