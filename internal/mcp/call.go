@@ -194,6 +194,8 @@ func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawT
 		if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistMCPTool() {
 			_ = ac.Authorizer.PersistMCPTool(fullToolName)
 		}
+		_, _, denied = m.evaluateCall(ctx, fullToolName) // by a rule made while the question was open
+		return denied, nil
 	}
 	return nil, nil
 }

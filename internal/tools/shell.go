@@ -123,6 +123,7 @@ func commandLabel(command string) string {
 
 // shellCall is a bash call the rules do not refuse. Its plan may still ask.
 type shellCall struct {
+	raw         json.RawMessage
 	args        shellArgs
 	ac          AgentContext
 	plan        agent.ShellPlan
@@ -133,6 +134,7 @@ type shellCall struct {
 }
 
 func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
+	call.raw = raw
 	if call.args, denied = decodeStrictToolArgs[shellArgs](raw, "bash"); denied != nil {
 		return call, denied
 	}
@@ -255,6 +257,9 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 			return CallOutput{}, err
 		}
 		if denied != nil {
+			return *denied, nil
+		}
+		if denied := t.Deny(ctx, call.raw); denied != nil { // by a rule made while the question was open
 			return *denied, nil
 		}
 		folder = opened

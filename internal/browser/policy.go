@@ -231,6 +231,9 @@ func (m *Manager) authorizeDomain(
 	if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistDomain() {
 		_ = ac.Authorizer.PersistWebDomain(domain)
 	}
+	if dec, reason := ac.Authorizer.EvaluateDomain(domain); dec == agent.DecisionDeny { // by a rule made while the question was open
+		return &policyDeniedError{reason: reason}
+	}
 	m.approve(covered)
 	return nil
 }

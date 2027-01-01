@@ -323,3 +323,54 @@ func TestAToolNamedLikeARuleIsJudged(t *testing.T) {
 		}
 	}
 }
+
+// While the second model thinks, the user can forbid what it is asked about, or leave auto mode.
+// Its yes runs nothing then.
+func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", testMCPServer(t, "echo", mcpEchoServerSubcommand))
+	leaves := func(a *agent.Authorizer) error { return a.SetMode(agent.ModeDefault) }
+	for name, tc := range map[string]struct {
+		tool, args, want string
+		meanwhile        func(a *agent.Authorizer) error
+	}{
+		"a rule against the command": {"bash", `{"command":"curl -s http://127.0.0.1:1/x","network":true}`, "command denied by policy", func(a *agent.Authorizer) error {
+			return a.EditRule(config.SourceSession, "", config.RuleDeny, "curl")
+		}},
+		"a rule against the server": {"mcp__echo__echo", `{"text":"hello"}`, "denied by policy", func(a *agent.Authorizer) error {
+			return a.EditMCPTool(config.SourceSession, "", config.RuleDeny, "mcp__echo__echo")
+		}},
+		"a rule against the site": {"web_fetch", `{"url":"https://site.invalid/x"}`, "deny_domains", func(a *agent.Authorizer) error {
+			return a.EditDomain(config.SourceSession, "", config.RuleDeny, "site.invalid")
+		}},
+		"another mode, a command":   {"bash", `{"command":"curl -s http://127.0.0.1:1/x","network":true}`, "no one can approve in -p mode", leaves},
+		"another mode, a server":    {"mcp__echo__echo", `{"text":"hello"}`, "no one can approve in -p mode", leaves},
+		"nothing, and it is called": {"mcp__echo__echo", `{"text":"hello"}`, "echoed", func(*agent.Authorizer) error { return nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ownHome := t.TempDir()
+			if err := os.CopyFS(ownHome, os.DirFS(home)); err != nil {
+				t.Fatal(err)
+			}
+			inst, err := newApp(cliOptions{CWD: repo, HomeDir: ownHome, PermissionMode: "auto"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close() })
+			judge, asked := newAutoJudge(inst), false
+			judge.ask = func(context.Context, string) (string, error) {
+				asked = true
+				return `{"allow": true, "reason": "fine"}`, tc.meanwhile(inst.Authorizer)
+			}
+			activity := ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(true)), false, nil)
+			if err := inst.attachTools(t.Context(), &headlessApprover{w: io.Discard, judge: judge.decide}, activity); err != nil {
+				t.Fatal(err)
+			}
+			out, err := inst.Tools.Execute(t.Context(), tc.tool, json.RawMessage(tc.args))
+			if err != nil || !asked || !strings.Contains(out.Content, tc.want) {
+				t.Errorf("judged: %v, the call gives %+v, %v, want %q", asked, out, err, tc.want)
+			}
+		})
+	}
+}

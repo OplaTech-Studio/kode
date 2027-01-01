@@ -85,6 +85,9 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		ask = j.askModels
 	}
 	answer, err := ask(ctx, judgeQuestion(auth.Said(), req))
+	if !auth.Unattended() || auth.Bypasses() { // the user has left auto mode meanwhile, and decides again
+		return ui.ApprovalResult{}, false
+	}
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
 		why := "the second model gave no yes and no no"

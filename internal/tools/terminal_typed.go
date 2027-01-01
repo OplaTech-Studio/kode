@@ -221,6 +221,9 @@ func (t *terminalTypeTool) mayType(ctx context.Context, e *backgroundEntry, args
 	if e.term.outside && !res.ByPerson {
 		res.Approved = false
 	}
+	if now := t.rules(ctx, ac.Authorizer, e, args); !res.ByPerson && now.Decision != agent.DecisionAllow && now.Reason != plan.Reason {
+		return &CallOutput{Content: "nothing was typed: the rules have changed while this was being decided. Try it again", Summary: "denied", IsError: true}, nil
+	}
 	if !res.Approved {
 		msg := "nothing was typed, as it was not approved"
 		if res.Feedback != "" {
