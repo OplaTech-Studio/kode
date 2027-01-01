@@ -308,9 +308,11 @@ type commandEntry struct {
 
 // Router parses and dispatches "/..." commands.
 type Router struct {
-	opts     Options // its Config is that of the start, see config
-	live     *liveConfig
-	commands map[string]commandEntry
+	opts Options // its Config is that of the start, see config
+	live *liveConfig
+	// besideTurn says that a turn runs, so that nothing it works with may change.
+	besideTurn bool
+	commands   map[string]commandEntry
 }
 
 // NewRouter constructs a Router with all built-in slash commands registered.
@@ -590,7 +592,7 @@ func IsLocal(line string) bool {
 
 // DispatchBeside runs such a command beside a turn.
 func (r *Router) DispatchBeside(ctx context.Context, line string) (Result, error) {
-	if w, _ := wayOf(line); !w.asks {
+	if w, args := wayOf(line); w.asks == nil || !w.asks(args) {
 		return r.DispatchAfar(ctx, line)
 	}
 	return r.beside(r.opts.Picker).Dispatch(ctx, line)
@@ -604,8 +606,10 @@ func (r *Router) DispatchAfar(ctx context.Context, line string) (Result, error) 
 
 // beside is r with picker to ask the user.
 func (r *Router) beside(picker SessionPicker) *Router {
-	other := &Router{opts: r.opts, live: r.live}
-	other.opts.Picker = picker
+	other := &Router{opts: r.opts, live: r.live, besideTurn: true}
+	if other.opts.Picker = picker; picker == nil {
+		other.opts.GraphView = nil
+	}
 	other.registerBuiltins()
 	return other
 }
@@ -621,6 +625,8 @@ func canonicalName(name string) string {
 		return "agents"
 	case backgroundAlias:
 		return "bg"
+	case exitAlias:
+		return "quit"
 	}
 	return name
 }

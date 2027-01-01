@@ -79,11 +79,14 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	k.sees("half way through")
 	for _, c := range [][2]string{
 		{"/btw", "/btw how far are you?"}, {"/cost", "session usage"}, {"/doctor", "tool gofmt"}, {"/tasks", "no todos"},
-		{"/mcp", "MCP servers"}, {"/permissions", "to switch"},
+		{"/mcp", "MCP servers"},
 	} {
 		k.say(c[0])
 		k.sees(c[1])
 	}
+	k.say("/permissions") // opens its list beside the work, and esc gives the keys back
+	k.sees("to switch")
+	k.presses("\x1b")
 	k.say("mind the names @names.txt ")
 	k.sees("queued: mind the names @names.txt")
 	goOn()

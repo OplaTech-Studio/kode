@@ -99,7 +99,9 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 		if err != nil {
 			res.Output = oneLine(scrubSecretsOnly(err.Error()))
 		}
-		r.activity.Answer(line, res.Output)
+		if res.Output != "" && res.Output != "cancelled" { // or the user has just closed what it showed
+			r.activity.Answer(line, res.Output)
+		}
 	}
 	switch {
 	case r.stopsWork(line):
@@ -109,8 +111,10 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 			r.opts.Interrupt()
 			answer(func() (slash.Result, error) { return r.app.swarm().command(ctx, args) })
 		})
-	case router == nil || !slash.NeedNotWait(line): // a hook of the start may still be at work
+	case router == nil || !router.NeedNotWait(line, r.opts.Background != nil && !afar): // a hook of the start may still be at work
 		return nil
+	case name == "quit" || name == "exit": // of a session in the background, which goes on
+		return beside(func() { r.opts.Background.leave() })
 	case afar:
 		return beside(func() { answer(func() (slash.Result, error) { return router.DispatchAfar(ctx, line) }) })
 	case name == ui.AsideCommand:

@@ -113,7 +113,7 @@ func parseAgentTargetArgs(args []string, usage string) (name string, project boo
 }
 
 func (r *Router) reloadAgents() error {
-	if r.opts.Agents == nil {
+	if r.opts.Agents == nil || r.besideTurn { // the turn goes on with those that it began with
 		return nil
 	}
 	return r.opts.Agents.Reload()

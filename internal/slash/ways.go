@@ -13,9 +13,11 @@ type way struct {
 	// atOnce says for which arguments it is answered beside the turn: it asks no model then, and
 	// changes nothing that the turn works with. nil is for none, and it waits for the end.
 	atOnce func(args string) bool
-	// asks is for one that opens its list to choose from beside a turn as well, as a permission
-	// does. The others show it as text.
-	asks bool
+	// asks says for which arguments it opens its list to choose from, or a view, beside a turn as
+	// well, as a permission does. Otherwise it answers with text.
+	asks func(args string) bool
+	// leaves is for one that in a session in the background only ends or leaves it, at any time.
+	leaves bool
 	// apart is for one that has nothing to do with the conversation: while it waits, what is said
 	// after it goes to the model. The others keep their place among the messages.
 	apart bool
@@ -27,36 +29,76 @@ type way struct {
 // ways has every command of kode, so that each new one has to say which way it goes.
 var ways = map[string]way{
 	"help": {atOnce: anyArgs}, "cost": {atOnce: anyArgs}, "context": {atOnce: anyArgs}, "doctor": {atOnce: anyArgs}, "cwd": {atOnce: anyArgs},
-	ui.TasksCommand: {atOnce: anyArgs}, "bashes": {atOnce: anyArgs}, ui.AsideCommand: {atOnce: anyArgs},
-	"copy":  {atOnce: anyArgs, asks: true},
-	"model": {atOnce: anyArgs, asks: true}, "effort": {atOnce: anyArgs, asks: true}, // a provider that does not answer is what one switches away from
-	"mcp": {atOnce: onlyShows, apart: true}, "permissions": {atOnce: onlyShows, apart: true}, "lsp": {atOnce: onlyShows, apart: true},
-	"debug": {atOnce: onlyShows, apart: true}, "limits": {atOnce: onlyShows, apart: true}, "memory": {atOnce: onlyShows, apart: true},
-	"config": {apart: true}, "provider": {apart: true}, "setup": {apart: true}, "tui": {apart: true},
-	"artifacts": {apart: true}, "diff": {apart: true}, "agents": {apart: true}, "rename": {apart: true}, "export": {},
+	ui.TasksCommand: {atOnce: anyArgs}, "bashes": {atOnce: anyArgs}, ui.AsideCommand: {atOnce: anyArgs}, "export": {atOnce: anyArgs},
+	"copy":  {atOnce: anyArgs, asks: anyArgs},
+	"model": {atOnce: anyArgs, asks: anyArgs}, "effort": {atOnce: anyArgs, asks: anyArgs}, // a provider that does not answer is what one switches away from
+	"permissions": {atOnce: anyArgs, asks: anyArgs}, "rename": {atOnce: anyArgs, asks: anyArgs},
+	// The tools that the session has stay as they are until /clear, whatever its servers do.
+	"mcp": {atOnce: anyArgs, asks: anyArgs}, "lsp": {atOnce: anyArgs}, "debug": {atOnce: anyArgs},
+	"memory": {atOnce: onlyVerbs("list", "status", "facts", "sync", "graph"), asks: onlyVerbs("facts", "graph"), apart: true},
+	"agents": {atOnce: onlyVerbs("list", "show", "preview"), apart: true}, "limits": {atOnce: onlyVerbs("list", "status"), apart: true},
+	"config": {apart: true}, "provider": {apart: true}, "setup": {apart: true}, "tui": {apart: true}, "artifacts": {apart: true}, "diff": {apart: true},
+	// A team is paused by taking it down and setting it up again, which a tool of its lead would get
+	// in the way of, so that waits.
+	"swarm": {atOnce: func(args string) bool {
+		return bareVerb(args, "", "status", "board") || onlyVerbs("stop")(args) && args != ""
+	}},
+	"teamwork": {atOnce: func(args string) bool {
+		return bareVerb(args, "", "status", "board", "pause") || onlyVerbs("raise", "cancel")(args) && args != ""
+	}},
+	"bg": {leaves: true}, "stop": {leaves: true}, "quit": {leaves: true},
 	// These change the conversation or begin work in it.
 	ui.GoalCommand: {atOnce: func(args string) bool { return args == "" }, afar: true},
 	"compact":      {afar: true}, "init": {afar: true}, "challenge": {afar: true}, "loop": {afar: true},
 	"clear": {}, "resume": {}, "fork": {}, "rewind": {}, "worktrees": {},
-	"swarm": {}, "teamwork": {}, "bg": {}, "stop": {}, "quit": {},
 }
 
 func anyArgs(string) bool { return true }
 
-func onlyShows(args string) bool { return args == "" || args == "list" || args == "status" }
+// onlyVerbs is for no argument and for those that begin with one of the verbs.
+func onlyVerbs(verbs ...string) func(args string) bool {
+	return func(args string) bool {
+		verb, _, _ := strings.Cut(args, " ")
+		return args == "" || slices.Contains(verbs, verb)
+	}
+}
+
+// bareVerb reports whether args is one of the verbs, alone or with the id of a run: with more words
+// it is a goal that begins with that one.
+func bareVerb(args string, verbs ...string) bool {
+	verb, rest, _ := strings.Cut(args, " ")
+	return slices.Contains(verbs, verb) && (rest == "" || strings.HasPrefix(rest, "tw-") && !strings.Contains(rest, " "))
+}
 
 func wayOf(line string) (w way, args string) {
 	name, args, ok := ParseSlash(line)
 	if !ok {
 		return way{}, ""
 	}
-	return ways[canonicalName(name)], args
+	return ways[canonicalName(name)], strings.ToLower(args)
 }
 
-// NeedNotWait reports whether line is a command that can answer while a turn runs.
-func NeedNotWait(line string) bool {
+// NeedNotWait reports whether line is a command that can answer while a turn runs, which one that
+// nobody knows can as well. background says that the session is in the background.
+func (r *Router) NeedNotWait(line string, background bool) bool {
+	name, _, ok := ParseSlash(line)
 	w, args := wayOf(line)
-	return w.atOnce != nil && w.atOnce(strings.ToLower(args))
+	switch {
+	case !ok:
+		return false
+	case name == "": // the same as /help
+		return true
+	case w.leaves:
+		return background && args == ""
+	case w.atOnce == nil:
+		return !r.knows(name)
+	}
+	return w.atOnce(args)
+}
+
+// knows reports whether name is a command, a skill or a prompt of an MCP server.
+func (r *Router) knows(name string) bool {
+	return name == "" || IsBuiltin(name) || slices.ContainsFunc(r.Commands(), func(c CommandSpec) bool { return strings.EqualFold(c.Name, name) })
 }
 
 // OnlyAtTerminal returns the name of the command of kode that line is when it works only at the

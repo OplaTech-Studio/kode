@@ -158,21 +158,46 @@ func TestTasksCommand(t *testing.T) {
 	}
 }
 
-// What only shows something answers during a turn, as text, since a list to choose
-// from would take the keys from what the user types to the model. /model and /effort
-// open theirs: who types them during a turn wants to choose.
+// The commands that answer while a turn runs, and those that wait for its end.
 func TestCommandsThatNeedNotWait(t *testing.T) {
 	t.Parallel()
-	for line, want := range map[string]bool{
-		"/cost": true, "/help": true, "/tasks": true, "/btw": true, "/btw why?": true, "/bashes kill bg_1": true,
-		"/mcp": true, "/mcp list": true, "/mcp disable gh": false, "/permissions": true, "/permissions cycle": false,
-		"/memory": true, "/memory clear": false, "/clear": false, "/compact": false, "/model": true, "/model small": true, "/effort": true, "/quit": false,
-		"/nothing": false, "cost": false, "/tmp/cost": false,
+	r := slash.NewRouter(slash.Options{})
+	for _, tc := range []struct {
+		now   bool
+		lines []string
+	}{
+		{true, []string{
+			"/cost", "/tasks", "/HELP", "/help cost", "/bashes kill bg_1", "/btw why?", "/context", "/doctor", "/cwd copy", "/model", "/effort high",
+			"/permissions", "/permission", "/permissions cycle", "/rename", "/rename Stop it", "/export", "/export a.md", "/goal",
+			"/mcp", "/mcp tools x", "/mcp trust x", "/mcp network x", "/mcp login x", "/lsp restart", "/debug stop",
+			"/memory", "/memory facts the key", "/memory SYNC", "/memory graph", "/agents", "/agent", "/agents show x", "/limits",
+			"/swarm", "/swarm status", "/swarm stop ann", "/teamwork", "/teamwork status tw-1", "/teamwork pause", "/teamwork raise usd=3", "/teamwork cancel tw-1",
+			"/", "/no-such-command", "/modl",
+		}},
+		{false, []string{
+			"/clear", "/compact", "/resume", "/fork", "/rewind 2", "/worktrees", "/init", "/challenge", "/goal all tests pass", "/goal resume",
+			"/loop 5m go on", "/swarm review it", "/swarm status of the port", "/swarm pause", "/swarm resume", "/teamwork a shop", "/teamwork pause the billing job", "/teamwork resume", "/teamwork accept", "/teamwork revise",
+			"/provider", "/setup", "/tui classic", "/memory connect", "/memory disconnect", "/memory add x", "/memory clear", "/agents create x", "/agents edit x", "/agents trust", "/agents untrust",
+			"/quit", "/exit", "/bg", "/stop", "what about /cost", "/tmp/x", "",
+		}},
 	} {
-		if got := slash.NeedNotWait(line); got != want {
-			t.Errorf("NeedNotWait(%q) = %v, want %v", line, got, want)
+		for _, line := range tc.lines {
+			if got := r.NeedNotWait(line, false); got != tc.now {
+				t.Errorf("%q answers during a turn: %v, want %v", line, got, tc.now)
+			}
 		}
 	}
+	for line, now := range map[string]bool{"/quit": true, "/exit": true, "/bg": true, "/background": true, "/stop": true, "/bg and then this": false, "/clear": false} {
+		if got := r.NeedNotWait(line, true); got != now {
+			t.Errorf("in the background %q does at once: %v, want %v", line, got, now)
+		}
+	}
+}
+
+// Beside a turn a list shows as text, since one to choose from takes the keys from what the user
+// types to the model. Who types /permissions or /model wants to choose.
+func TestAListBesideATurnIsText(t *testing.T) {
+	t.Parallel()
 	picker := &fakeBashesPicker{pickOK: true}
 	ctrl := &fakeBgController{items: []slash.BackgroundProcessInfo{{ID: "bg_1", Command: "npm run dev", Running: true, StartedAt: time.Now()}}}
 	sr := slash.NewRouter(slash.Options{Background: ctrl, Picker: picker})
