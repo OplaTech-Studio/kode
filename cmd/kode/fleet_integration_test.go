@@ -79,7 +79,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 			return false
 		}
 		last := all[len(all)-1]
-		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "1 changed file in a copy of "+r.repo+", and not in the folder itself yet.")
+		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "1 changed file (out.txt) in a copy of "+r.repo+", and not in the folder itself yet.")
 	})
 	if folders, err := r.webOf().Folders(t.Context()); err != nil || len(folders) != 1 || !folders[0].Copy {
 		t.Errorf("the page is told of %+v, %v", folders, err)
@@ -93,7 +93,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 		}
 		const takes = ", and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees."
 		return all[0].Text == "kode works in a copy of "+r.repo+". Nothing changes in the folder itself until you take it over." &&
-			strings.Contains(all[len(all)-1].Text, recapPlace+"\n  1 changed file in a copy of "+r.repo+takes)
+			strings.Contains(all[len(all)-1].Text, recapPlace+"\n  1 changed file (out.txt) in a copy of "+r.repo+takes)
 	})
 	terminal := r.attach(one)
 	waitForOutput(t, terminal.seen, a.Branch)

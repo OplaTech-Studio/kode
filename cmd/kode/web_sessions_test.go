@@ -227,6 +227,9 @@ func TestANotificationSaysWhyASessionWaits(t *testing.T) {
 			t.Errorf("%q is told as %q, want %q", summary, got, want)
 		}
 	}
+	if got := inGeneral(fleet.Session{State: fleet.Idle}, web.RowDone); got != "It has stopped." {
+		t.Errorf("a goal that was stopped is told as %q", got)
+	}
 }
 
 func TestCommandsThatOnlyATerminalShows(t *testing.T) {

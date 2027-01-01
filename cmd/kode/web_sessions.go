@@ -171,6 +171,8 @@ func onlyInTerminal(row *web.Row) {
 func inGeneral(row fleet.Session, state string) string {
 	what, permission := strings.CutPrefix(row.Summary, asksForPermission)
 	switch {
+	case state == web.RowDone && row.State == fleet.Idle: // as when its goal was stopped
+		return "It has stopped."
 	case state == web.RowDone:
 		return "It is done."
 	case state == web.RowWrong:

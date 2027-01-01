@@ -480,7 +480,11 @@ func (b *bgSession) placeOnPage(ctx context.Context) string {
 		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
 	}
 	if open > 0 {
-		made = append(made, fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files")))
+		files := fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files"))
+		if names, _, err := b.repl.app.openNamesIn(ctx, b.wt); err == nil && len(names) > 0 {
+			files += " (" + firstNames(names) + ")"
+		}
+		made = append(made, files)
 	}
 	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees.", strings.Join(made, " and "), folder)
 }
