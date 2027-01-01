@@ -1,0 +1,104 @@
+// Goes through the page as a user does, with a connection that breaks, and tells the test what it
+// found. See page_integration_test.go.
+const found = []
+const check = (what, ok, more = '') => found.push({ what, ok: !!ok, more: String(more) })
+const $ = what => document.querySelector(what)
+const sleep = ms => new Promise(done => setTimeout(done, ms))
+const wait = async (what, is, time = 15000) => {
+  for (const end = Date.now() + time; Date.now() < end; await sleep(20)) {
+    const so = await is()
+    if (so) return so
+  }
+  throw new Error(`never: ${what}; the page says ${document.body.innerText}`)
+}
+const test = async (path, body) => {
+  const answer = await fetch('/test/' + path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) })
+  return answer.headers.get('Content-Type')?.includes('json') ? answer.json() : null
+}
+const button = name => [...document.querySelectorAll('button')].find(b => b.textContent === name || b.getAttribute('aria-label') === name)
+const click = async name => (await wait(`a button ${name}`, () => button(name))).click()
+const type = (text, field = $('#text')) => {
+  field.value = text
+  field.dispatchEvent(new Event('input'))
+}
+const open = async id => {
+  location.hash = 'chat/' + id
+  await wait('the field of ' + id, () => $('#text') && $('#title').textContent === { a: 'First', b: 'Second' }[id])
+}
+const has = text => [...document.querySelectorAll('#talk > .me')].some(e => e.innerText.trim() === text)
+const me = text => ({ kind: 'me', text })
+
+async function door() {
+  await wait('word that kode does not answer', () => $('#door .away'))
+  await test('answer')
+  await click('Try again')
+  const field = await wait('the sign-in', () => $('#code'))
+  type(await test('code'), field)
+  await click('Sign in')
+  await wait('the sessions', () => $('#rows .row'))
+}
+
+async function drafts() {
+  await open('a')
+  type('for the first')
+  await open('b')
+  check('a draft is not in another session', $('#text').value === '', $('#text').value)
+  type('for the second')
+  await open('a')
+  check('a draft is there again', $('#text').value === 'for the first', $('#text').value)
+  await click('Send')
+  check('the field is empty once it is sent', $('#text').value === '', $('#text').value)
+  await wait('the message', async () => (await test('sent')).includes('a: for the first'))
+  await test('holds', [me('for the first')])
+  await wait('one bubble of it', () => has('for the first') && !$('#tail .me'))
+}
+
+// late sends first, whose answer gets lost, has typed in the field then, and lets first arrive.
+async function late(first, typed, before) {
+  await test('lose')
+  type(first)
+  await click('Send')
+  await wait('it is back in the field', () => $('#text').value === first && $('#wrong').textContent)
+  await test('answer')
+  type(typed)
+  await test('holds', [...before, me(first)])
+  await wait('it arrives after all', () => has(first))
+  return $('#text').value
+}
+
+async function arriving() {
+  const a = await late('hi', 'history of the town', [me('for the first')])
+  check('what begins like a message that arrived late stays whole', a === 'history of the town', a)
+  check('and the draft as well', localStorage.getItem('draft:a') === a, localStorage.getItem('draft:a'))
+  const b = await late('hello', 'hello\n\nand more', [me('for the first'), me('hi')])
+  check('the message that arrived goes out of the field, and what was typed below it stays', b === 'and more', b)
+  const c = await late('hey', 'hey', [me('for the first'), me('hi'), me('hello')])
+  check('the field is empty when nothing else was typed', c === '', c)
+  const sent = (await test('sent')).filter(s => s.startsWith('a: '))
+  check('each message was sent once', new Set(sent).size === sent.length, sent)
+}
+
+async function answers() {
+  await open('a')
+  type('half a thought')
+  await test('asks')
+  await wait('the question', () => $('.ask') && !$('.early'))
+  await click('No')
+  $('.ask textarea').value = 'not today'
+  await click('Send no')
+  const said = await wait('the answer', async () => (await test('sent')).find(s => s.startsWith('a answers')))
+  check('a no has its words', said.startsWith('a answers 1 ') && said.endsWith(' not today'), said)
+  await wait('the field', () => $('#text'))
+  check('what was typed before the question is there again', $('#text').value === 'half a thought', $('#text').value)
+  type('')
+}
+
+try {
+  await door()
+  await drafts()
+  await arriving()
+  await answers()
+} catch (problem) {
+  check('the way through the page', false, problem.stack || problem)
+}
+await test('over', found)

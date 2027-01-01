@@ -58,8 +58,9 @@ function arrived(t, s) {
   t.failed = null
   localStorage.removeItem('sending:' + t.id)
   t.files = t.files.filter(f => !was.files.includes(f))
-  // What was typed after it stays. Nothing may be left that asks to be sent once more.
-  const rest = text => text.startsWith(was.say) ? text.slice(was.say.length).trim() : text
+  // What was typed after it stays. Nothing may be left that asks to be sent once more. A new text may
+  // begin with the same letters, so the message has to stand alone or on lines of its own.
+  const rest = text => text === was.say ? '' : was.say && text.startsWith(was.say + '\n') ? text.slice(was.say.length).trim() : text
   const draft = rest(localStorage.getItem('draft:' + t.id) || '')
   if (draft) localStorage.setItem('draft:' + t.id, draft)
   else localStorage.removeItem('draft:' + t.id)

@@ -1390,6 +1390,13 @@
       "review_by": "2027-03-31"
     },
     {
+      "rule": "test-skip",
+      "key": "internal/web:TestIntegrationThePageKeepsWhatIsTyped",
+      "value": 1,
+      "reason": "no Chrome or Chromium is installed on the machine running the integration suite",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "utf8-backoff-loop",
       "key": "internal/tools:trimLeadingUTF8Continuation",
       "value": 1,

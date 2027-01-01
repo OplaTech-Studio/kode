@@ -1,0 +1,163 @@
+//go:build integration
+
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/browser"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// pageRig is the page with the server behind it, in a browser, and what the script of the test asks
+// of them: an answer that gets lost, a message that arrives.
+type pageRig struct {
+	*rig
+	t    *testing.T
+	lost atomic.Bool // answers get lost, though kode has done what was asked; a browser asks again by itself
+	said chan []byte // what the script found
+}
+
+func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	switch path := req.URL.Path; {
+	case path == "/":
+		html, err := pageFiles.ReadFile("page/index.html")
+		if err != nil {
+			r.t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(bytes.Replace(html, []byte("</body>"), []byte(`<script type="module" src="/test/page.js"></script></body>`), 1))
+	case path == "/worker.js":
+		http.NotFound(w, req) // it would keep the page for the next test
+	case strings.HasPrefix(path, "/test/"):
+		r.asked(w, req)
+	case path == "/api/door" || path == "/api/send":
+		if !r.lost.Load() {
+			r.Server.ServeHTTP(w, req)
+			return
+		}
+		r.Server.ServeHTTP(httptest.NewRecorder(), req)
+		panic(http.ErrAbortHandler)
+	default:
+		r.Server.ServeHTTP(w, req)
+	}
+}
+
+// asked answers the script.
+func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
+	feed, text := r.sessions.feeds["a"], req.URL.Query().Get("text")
+	switch strings.TrimPrefix(req.URL.Path, "/test/") {
+	case "page.js":
+		script, err := os.ReadFile(filepath.Join("testdata", "page.js"))
+		if err != nil {
+			r.t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write(script)
+	case "code":
+		code, err := r.door.NewCode()
+		if err != nil {
+			r.t.Error(err)
+		}
+		answer(w, http.StatusOK, code)
+	case "lose", "answer":
+		r.lost.Store(strings.HasSuffix(req.URL.Path, "lose"))
+	case "holds": // the conversation, as a list
+		var all []fleet.Entry
+		if err := json.NewDecoder(req.Body).Decode(&all); err != nil {
+			r.t.Error(err)
+		}
+		feed.Sync(all)
+	case "asks":
+		r.sessions.mu.Lock()
+		r.sessions.asks = "q1"
+		r.sessions.mu.Unlock()
+		feed.SetAsks(ui.PageQuestion{ID: "q1", Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}.Signed())
+	case "sent":
+		r.sessions.mu.Lock()
+		defer r.sessions.mu.Unlock()
+		answer(w, http.StatusOK, append([]string{}, r.sessions.sent...))
+	case "blocks":
+		answer(w, http.StatusOK, ui.NewPages().Blocks(text, false))
+	case "over":
+		found, err := io.ReadAll(req.Body)
+		if err != nil {
+			r.t.Error(err)
+		}
+		r.said <- found
+	default:
+		http.NotFound(w, req)
+	}
+}
+
+// What the user has typed on the page is not lost, whatever becomes of the connection: the script
+// testdata/page.js goes through it in a browser.
+func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
+	home := t.TempDir()
+	ws, err := config.ResolveWorkspace(home, filepath.Join(home, "kode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chrome, err := browser.LocateChromeBinary(browser.LocateOptions{Workspace: ws})
+	if errors.Is(err, browser.ErrChromeNotFound) {
+		t.Skip("skipping the test of the page: Chrome or Chromium executable is not installed")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	r := &pageRig{rig: newRig(t), t: t, said: make(chan []byte, 1)}
+	r.serve(t)
+	front := httptest.NewServer(r)
+	defer front.Close()
+	for _, o := range originsOf(front.Listener.Addr().String()) {
+		r.origins[o.host] = o
+	}
+	r.lost.Store(true)
+	done := make(chan struct{})
+	ctx, end := context.WithTimeout(t.Context(), 100*time.Second)
+	go func() {
+		defer close(done)
+		_, err := procgroup.Run(ctx, procgroup.Spec{Path: chrome, Dir: home, Env: append(os.Environ(), "HOME="+home), Args: []string{
+			"--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
+			"--disable-background-networking", "--user-data-dir=" + filepath.Join(home, "profile"), front.URL,
+		}})
+		if err != nil && ctx.Err() == nil {
+			t.Errorf("the browser: %v", err)
+		}
+	}()
+	defer func() {
+		end()
+		<-done
+	}()
+	select {
+	case raw := <-r.said:
+		var found []struct {
+			What, More string
+			OK         bool
+		}
+		if err := json.Unmarshal(raw, &found); err != nil || len(found) == 0 {
+			t.Fatalf("it said %s, %v", raw, err)
+		}
+		for _, one := range found {
+			if !one.OK {
+				t.Errorf("%s: %s", one.What, one.More)
+			}
+		}
+	case <-ctx.Done():
+		t.Error("the script has not come to its end")
+	}
+}
