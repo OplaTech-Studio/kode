@@ -206,11 +206,14 @@ const atEnd = () => box().scrollHeight - box().scrollTop - box().clientHeight < 
 function draw(first) {
   const t = open, talk = $('#talk'), stay = !first && !atEnd()
   let all = groups(t.entries)
-  if (t.from === null && all.length || t.from > all.length) t.from = Math.max(0, all.length - shownAtOnce)
+  // Who reads at the end of a long night has only the end of it on the screen, or the page gets slow.
+  if (!all.length) t.from = null
+  else if (t.from === null || t.from > all.length || !stay && all.length - t.from > 3 * shownAtOnce) t.from = Math.max(0, all.length - shownAtOnce)
   const earlier = t.from
   all = all.slice(t.from)
   if (first) talk.replaceChildren()
-  const kids = [...talk.children].filter(c => c.at !== undefined)
+  const drawn = [...talk.children].filter(c => c.at !== undefined), kids = drawn.filter(c => c.at >= (all[0]?.at ?? 0))
+  drawn.slice(0, drawn.length - kids.length).forEach(k => k.remove())
   all.forEach((g, i) => {
     const now = t.entries.slice(g.at, g.at + g.n), kid = kids[i]
     if (kid && kid.at === g.at && kid.kind === g.kind) {

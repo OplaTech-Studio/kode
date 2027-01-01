@@ -172,6 +172,24 @@ async function told() {
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
 }
 
+// long is a conversation that gets long while it is open, or comes anew.
+async function long() {
+  const some = n => Array.from({ length: n }, (_, i) => [me('question ' + i), { kind: 'text', text: 'Answer ' + i }]).flat()
+  const shown = () => document.querySelectorAll('#talk > *').length
+  await open('a')
+  await test('holds', some(3))
+  await wait('its first messages', () => has('question 2'))
+  await test('holds', some(200))
+  await wait('its last message', () => has('question 199'))
+  check('not all of a long conversation is drawn', shown() < 60, shown())
+  check('and the view is at its end', $('#scroll').scrollHeight - $('#scroll').scrollTop - $('#scroll').clientHeight < 5)
+  await test('holds', [])
+  await wait('nothing', () => !has('question 199'))
+  await test('holds', some(200))
+  await wait('all of it once more', () => has('question 199'))
+  check('also when all of it has come anew', shown() < 60, shown())
+}
+
 // copied is what the page puts on the clipboard for an answer.
 async function copied() {
   const { markdown, code } = await import('/blocks.js')
@@ -202,6 +220,7 @@ try {
   await backwards()
   await commands()
   await told()
+  await long()
   await copied()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)
