@@ -68,6 +68,8 @@ type bgSession struct {
 	repl *repl
 	open bool         // the session has its conversation
 	wt   taskWorktree // where it works, zero in place
+	// applied is the file that is there once the user has taken its changes over, see takenOf.
+	applied string
 	// origin is the folder that it was started for.
 	origin string
 	now    fleet.Report // what was published last
@@ -204,7 +206,7 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 		if err := b.place.take(wt.dir); err != nil {
 			return opts, fmt.Errorf("its worktree: %w", err)
 		}
-		b.wt = wt
+		b.wt, b.applied = wt, a.appliedPath(sessionWorktreeName(row.ID))
 		opts.CWD, opts.GitWritePaths = wt.cwdFor(a.Workspace), wt.gitWritePaths(a.Workspace.AddedDirs)
 		if err := b.store.SetPlace(ctx, row.ID, opts.CWD, wt.dir, wt.branch); err != nil {
 			return opts, err
@@ -896,6 +898,7 @@ func (b *bgSession) follow(ctx context.Context) {
 	const every = time.Second
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+	taken := b.lastTaken()
 	for {
 		select {
 		case <-ctx.Done():
@@ -924,6 +927,10 @@ func (b *bgSession) follow(ctx context.Context) {
 		b.keepTeams()
 		b.sharePlace(ctx)
 		b.noTurnYet()
+		if at := b.lastTaken(); !at.Equal(taken) {
+			taken = at
+			b.tellPlace(ctx) // what it has said of its changes is not so any more
+		}
 		tasks, commands := b.repl.app.atWork()
 		beside := len(tasks)+len(commands) > 0
 		switch {
@@ -1090,32 +1097,47 @@ func limitReached(err error) string {
 
 // tellPlace says after a turn where the changes of the session are.
 func (b *bgSession) tellPlace(ctx context.Context) {
-	if where := b.changesAt(ctx); where != "" {
-		b.repl.activity.Info("its changes are " + where)
-		b.talk.changed(b.placeOnPage(ctx))
+	where, taken := b.changesAt(ctx)
+	if where == "" {
+		return
 	}
+	b.repl.activity.Info("its changes are " + where)
+	if taken {
+		b.talk.changed("its changes are " + where)
+		return
+	}
+	b.talk.changed(b.placeOnPage(ctx))
 }
 
 // changesAt says where the changes of a session are that works in a worktree of its own, "" when there
-// are none or the folder of the user has them.
-func (b *bgSession) changesAt(ctx context.Context) string {
+// are none or the folder of the user has them. taken says that the user has taken some over, which
+// is what it tells of then.
+func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if b == nil || b.wt.dir == "" {
-		return ""
+		return "", false
 	}
 	wt := b.wt
 	branch, open, commits, err := b.repl.app.changesIn(ctx, wt)
 	if err != nil {
 		b.log("look at the worktree", err)
-		return ""
+		return "", false
 	}
 	b.write("note the branch", func(ctx context.Context, id string) error {
 		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
 	})
 	if open+commits == 0 {
-		return ""
+		return "", false
+	}
+	takes := b.repl.app.takeOverFrom(b.origin)
+	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() {
+		where = "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
+		if len(t.new) > 0 {
+			where += " · to take that over, " + takes
+		}
+		return where, true
 	}
 	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · to take them over, %s",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), b.repl.app.takeOverFrom(b.origin))
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), held(open, commits, 0, 0), takes), false
 }
 
 const asksForPermission = "asks for permission: "

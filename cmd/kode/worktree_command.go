@@ -128,6 +128,7 @@ type workedWorktree struct {
 	session   fleet.Session
 	kept, own bool
 	taken     string // how the changes of own get into the folder of the user
+	had       takenOver
 }
 
 func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
@@ -180,7 +181,11 @@ func (wt workedWorktree) detail(now time.Time) string {
 	case name != "":
 		name += " · "
 	}
-	return name + held(wt.open, wt.commits, wt.aside, wt.ignored) + " · " + ago(wt.changed, now)
+	holds := name + held(wt.open, wt.commits, wt.aside, wt.ignored)
+	if !wt.had.at.IsZero() {
+		return holds + " · taken over at " + wt.had.when() + ", " + wt.had.news()
+	}
+	return holds + " · " + ago(wt.changed, now)
 }
 
 // held is what a worktree holds in words, without what it does not.
@@ -224,7 +229,9 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	}
 	out := make([]workedWorktree, len(kept))
 	for i, wt := range kept {
-		out[i], err = a.workIn(ctx, wt)
+		if out[i], err = a.workIn(ctx, wt); err == nil {
+			out[i].had = a.takenOf(ctx, wt.taskWorktree, out[i].start)
+		}
 		out[i].broken = err
 		if at := slices.IndexFunc(sessions, func(row fleet.Session) bool { return sessionWorktreeName(row.ID) == wt.name }); at >= 0 {
 			out[i].session, out[i].own = sessions[at], sessions[at].ID == a.ownFleetID()
@@ -269,19 +276,23 @@ func (a *app) teamIn(name string) string {
 	return ""
 }
 
-// workIn finds out what wt holds. Its branch was made at the first commit of
+// startOf is the commit that wt was made at. Its branch was made at the first commit of
 // the branch's reflog; without one, its history left that of the checkout
 // where the two still agree.
-func (a *app) workIn(ctx context.Context, wt keptWorktree) (workedWorktree, error) {
-	w := workedWorktree{keptWorktree: wt}
-	made, err := a.runGitIn(ctx, wt.taskWorktree, "reflog", "show", "--format=%H", "--no-show-signature", "refs/heads/"+wt.branch)
+func (a *app) startOf(ctx context.Context, wt taskWorktree) (string, error) {
+	made, err := a.runGitIn(ctx, wt, "reflog", "show", "--format=%H", "--no-show-signature", "refs/heads/"+wt.branch)
 	if err != nil || made == "" {
 		if made, err = a.runGit(ctx, "rev-parse", "HEAD"); err != nil {
-			return w, err
+			return "", err
 		}
 	}
-	made = made[strings.LastIndexByte(made, '\n')+1:]
-	if w.start, err = a.runGitIn(ctx, wt.taskWorktree, "merge-base", made, "HEAD"); err != nil {
+	return a.runGitIn(ctx, wt, "merge-base", made[strings.LastIndexByte(made, '\n')+1:], "HEAD")
+}
+
+// workIn finds out what wt holds.
+func (a *app) workIn(ctx context.Context, wt keptWorktree) (w workedWorktree, err error) {
+	w.keptWorktree = wt
+	if w.start, err = a.startOf(ctx, wt.taskWorktree); err != nil {
 		return w, err
 	}
 	count, err := a.runGitIn(ctx, wt.taskWorktree, "rev-list", "--count", w.start+"..HEAD")

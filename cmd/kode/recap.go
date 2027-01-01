@@ -41,6 +41,7 @@ type story struct {
 	began      string // what the user wrote then, "" for the whole session
 	waits      []string
 	place      []string // where its changes are, when that is not the folder of the user
+	taken      []string // or what the user has taken over of them
 	todos      []ui.TodoItem
 	happened   []happened
 	// canRun are the refused commands of the whole session that the user can let run, by their number.
@@ -76,7 +77,10 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.todos = a.Todos.MainItems()
 	}
 	s.waits = a.waitsForUser(ctx, s.happened)
-	if where := a.background.changesAt(ctx); where != "" {
+	switch where, taken := a.background.changesAt(ctx); {
+	case taken:
+		s.taken = []string{where}
+	case where != "":
 		s.place = []string{where}
 	}
 	return s
@@ -178,6 +182,7 @@ func (s story) lay(width int) string {
 	part("failed", failed)
 	part("done", done)
 	part("where its changes are", s.place)
+	part("its changes", s.taken)
 	part("refused", s.notAllowed())
 	part("used", s.used())
 	return strings.TrimRight(b.String(), "\n")

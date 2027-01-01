@@ -5,12 +5,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
 // openTo waits until the worktree of a session can be read, or only the session has it.
@@ -48,6 +51,36 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	}
 	c.refused("apply "+name, "has all of its changes already")
 
+	// It says so wherever it says where its changes are: in the conversation, in the list, and in
+	// /recap, on the page too.
+	r.follow(r.webOf(), id).wait("that they are taken over", func(all []fleet.Entry, _ sessionStatus) bool {
+		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes are taken over at ") })
+	})
+	recap := func(want string) {
+		t.Helper()
+		w := r.webOf()
+		if _, err := w.Send(t.Context(), id, web.Message{Text: "/recap all"}); err != nil {
+			t.Fatal(err)
+		}
+		r.follow(w, id).wait(want, func(all []fleet.Entry, _ sessionStatus) bool {
+			if len(all) == 0 || all[len(all)-1].What != "/recap all" {
+				return false
+			}
+			said := all[len(all)-1].Text
+			return regexp.MustCompile(want).MatchString(said) && !strings.Contains(said, "not in the folder itself yet")
+		})
+	}
+	listed := func(want string) {
+		t.Helper()
+		c.term.absent = true
+		defer func() { c.term.absent = false }()
+		if out := c.run(""); !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("the list has %q, want %q", out, want)
+		}
+	}
+	listed(`1 file not committed · taken over at \d\d:\d\d, nothing new since`)
+	recap(`taken over at \d\d:\d\d: out.txt; nothing new since`)
+
 	// While a turn runs, nobody gets at it.
 	release := r.model.holdAnswers()
 	r.send(id, "look again")
@@ -61,6 +94,8 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	release()
 	r.waitState(id, fleet.Completed)
 	r.openTo(row, true)
+	listed(`2 files not committed · taken over at \d\d:\d\d, new since then: a.txt, out.txt`)
+	recap(`taken over at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · to take that over, in .*: kode, then /worktrees`)
 
 	// What is there from the first time makes room, whether it was committed or not.
 	r.git("add", "-A")

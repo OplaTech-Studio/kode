@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// takenOver is what the user has taken over of a worktree with /worktrees.
+type takenOver struct {
+	at  time.Time // the last time, zero for never
+	had []string  // the files that it was about
+	new []string  // those that are others in the worktree since
+}
+
+// takenOf reads what was taken over of wt. start is the commit that it was made at, or "" to find
+// that out. For a worktree that nothing was taken of it costs a look for one file.
+func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t takenOver) {
+	path := a.appliedPath(filepath.Base(wt.dir))
+	info, err := os.Stat(path)
+	if err != nil {
+		return t
+	}
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	then, err := config.ReadRegularFileMax(path, procgroup.MaxOutputBytes)
+	if err == nil && start == "" {
+		start, err = a.startOf(ctx, wt)
+	}
+	if err != nil {
+		return t
+	}
+	now, err := a.changesSince(ctx, wt, start)
+	if err != nil || now.checkPatch() != nil {
+		return t
+	}
+	t.at = info.ModTime()
+	before, after := patchOfEach(then), patchOfEach(now.patch)
+	for _, f := range splitPatch(string(then)) {
+		file, _, _ := readFilePatch(f)
+		t.had = append(t.had, file.path)
+		if _, still := after[file.path]; !still {
+			t.new = append(t.new, file.path)
+		}
+	}
+	for _, f := range now.files {
+		if before[f.path] != after[f.path] {
+			t.new = append(t.new, f.path)
+		}
+	}
+	return t
+}
+
+// lastTaken is when the user has last taken over what the session has changed, zero for never.
+func (b *bgSession) lastTaken() (at time.Time) {
+	if info, err := os.Stat(b.applied); err == nil {
+		at = info.ModTime()
+	}
+	return at
+}
+
+func patchOfEach(patch []byte) map[string]string {
+	out := map[string]string{}
+	for _, section := range splitPatch(string(patch)) {
+		file, _, _ := readFilePatch(section)
+		out[file.path] = section
+	}
+	return out
+}
+
+// when is the time of day, with the day if that is not today.
+func (t takenOver) when() string {
+	if at := t.at.Local(); at.Format(time.DateOnly) != time.Now().Format(time.DateOnly) {
+		return at.Format("Jan 2 15:04")
+	}
+	return t.at.Local().Format("15:04")
+}
+
+// news is what is to be had since.
+func (t takenOver) news() string {
+	if len(t.new) == 0 {
+		return "nothing new since"
+	}
+	return "new since then: " + firstNames(t.new)
+}
+
+// firstNames are the first three of names, and how many more there are.
+func firstNames(names []string) string {
+	const most = 3
+	out := ui.TermSafe(strings.Join(names[:min(len(names), most)], ", "))
+	if more := len(names) - most; more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
+	}
+	return out
+}
