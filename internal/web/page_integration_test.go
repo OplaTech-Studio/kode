@@ -142,11 +142,12 @@ func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
 	r := &pageRig{rig: newRig(t), t: t, said: make(chan []byte, 1)}
 	r.beat = 200 * time.Millisecond
 	r.serve(t)
-	front := httptest.NewServer(r)
-	defer front.Close()
+	front := httptest.NewUnstartedServer(r)
 	for _, o := range originsOf(front.Listener.Addr().String()) {
 		r.origins[o.host] = o
 	}
+	front.Start()
+	defer front.Close()
 	r.lost.Store(true)
 	done := make(chan struct{})
 	ctx, end := context.WithTimeout(t.Context(), 100*time.Second)
