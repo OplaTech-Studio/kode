@@ -98,7 +98,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .plot text { font: 500 12px var(--font); fill: var(--label-2) }
 
 /* the board of a team */
-.crew { display: flex; flex: none } .pet svg { height: 100%; width: auto; display: block } .pet { display: block; flex: none } .crew .pet { height: min(1rem, 20px) } .teamrow > .foot { grid-column: 1 / -1 } .crew .pet + .pet { margin-left: -.5rem }
+.crew { display: flex; align-items: center; flex: none } .crew .foot { margin-left: 4px } .pet svg { height: 100%; width: auto; display: block } .pet { display: block; flex: none } .crew .pet { height: min(1rem, 20px) } .teamrow > .foot { grid-column: 1 / -1 } .crew .pet + .pet { margin-left: -.5rem }
 .pet.moves { position: relative } .pet.moves svg { animation: types .84s step-end infinite } .pet.moves svg + svg { position: absolute; inset: 0; opacity: 0; animation-delay: -.42s } @keyframes types { 0% { opacity: 1 } 50% { opacity: 0 } }
 #team { z-index: 2; transition: transform var(--quick), visibility 0s } #app:not([data-view=team]) #team { transform: translateX(100%); visibility: hidden; transition: transform var(--quick), visibility 0s 220ms }
 #team.unknown :is(.tabs, .board) { visibility: hidden }

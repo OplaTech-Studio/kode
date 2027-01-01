@@ -19,6 +19,7 @@ type PageTeam struct {
 	Blocked int    `json:"blocked,omitempty"`
 	Working int    `json:"working,omitempty"` // agents
 	Looks   []int  `json:"looks,omitempty"`   // of some of its agents
+	Others  int    `json:"others,omitempty"`  // agents that are not among them
 }
 
 // PageBoard is a TeamBoard for another screen: the same tasks, states and words.
@@ -199,8 +200,12 @@ func (f boardFrame) putTeam(out *PageBoard) {
 			out.Working++
 			out.putAt(boardText(m.Name, pageBoardTitle))
 		}
-		if len(out.Looks) < pageTeamLooks && at != hasEnded {
+		switch {
+		case at == hasEnded:
+		case len(out.Looks) < pageTeamLooks:
 			out.Looks = append(out.Looks, m.Look)
+		default:
+			out.Others++
 		}
 		out.Team = append(out.Team, PageBoardAgent{
 			Name: boardText(m.Name, pageBoardTitle), Look: m.Look, Pose: string(f.mood(m)), State: boardText(f.state(m), pageBoardTitle), Rests: at == isIdle, Usage: boardText(f.usage(m), pageBoardTitle), Detail: boardText(m.Detail, pageBoardText),

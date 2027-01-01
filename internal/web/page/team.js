@@ -180,7 +180,7 @@ export function teamRow(r, e) {
   e.now = now
   const wants = t.blocked ? `${t.blocked} blocked, needs you` : t.notice && 'paused, needs you'
   e.a.title = t.goal
-  e.a.replaceChildren(el('b', { class: 'cut', text: t.goal }), el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle'))),
+  e.a.replaceChildren(el('b', { class: 'cut', text: t.goal }), el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle')), t.others && el('span', { class: 'foot num', text: '+' + t.others })),
     el('span', { class: 'now' }, ...wants ? [el('span', { class: 'wants cut', text: wants })] : [t.working ? el('span', { class: 'spin', 'aria-hidden': 'true' }) : '', el('span', { class: 'sub cut', text: `${t.working || 0} at work` })]),
     el('span', { class: 'foot cut num', text: `${t.kind} · ${soFar(t)}` }))
   return e
