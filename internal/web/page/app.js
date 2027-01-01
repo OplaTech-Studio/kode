@@ -14,15 +14,18 @@ $('#fresh').append('New session')
 const page = newKey() // tells this page from others of the same device
 let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, inside = false
 
-// lost says on both panes that the computer does not answer.
+let closed = false // the page was turned off over there, and has said so
+
+// lost says on every pane that the computer does not answer.
 function lost(yes) {
   $('#machine').hidden = yes
-  document.querySelectorAll('.lost').forEach(e => e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: `${machine} is not answering` }),
-    el('span', { text: 'It may be asleep. kode tries again by itself, and what you type here is kept.' }))] : []))
+  const [what, more] = closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
+    : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
+  document.querySelectorAll('.lost').forEach(e => e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))
 }
 
 const heard = () => {
-  awaited = false
+  awaited = closed = false
   clearTimeout(silent)
   silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
   lost(false)
@@ -63,6 +66,12 @@ function listen(patience = 5000) {
     f(JSON.parse(e.data), e.lastEventId)
   })
   on('beat', () => {})
+  on('closed', () => {
+    closed = true
+    mine.close()
+    expect(3000) // another session may go on with the page at once
+    setTimeout(() => { if (mine === events) listen(3000) }, 1500)
+  })
   on('device', d => note(`${d.name} has signed in`))
   on('talk', (t, place) => take(t, t.more ? '' : place))
   on('list', l => {

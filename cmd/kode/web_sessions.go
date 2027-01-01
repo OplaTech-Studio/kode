@@ -16,6 +16,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
@@ -723,6 +724,18 @@ func (w *webSessions) End(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if row.PID == os.Getpid() { // it serves this very page, and answers before it ends
+		time.AfterFunc(goodbye, func() {
+			defer crash.Recover()
+			if _, err := w.stop(context.WithoutCancel(ctx), row); err != nil {
+				w.log("end the session: " + err.Error())
+			}
+		})
+		return nil
+	}
 	_, err = w.stop(ctx, row)
 	return err
 }
+
+// goodbye is how long a session that the page ends, and that serves the page, goes on for the answer.
+const goodbye = 300 * time.Millisecond

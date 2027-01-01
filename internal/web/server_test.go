@@ -24,6 +24,7 @@ const (
 
 // rig is a kode web with a clock that the test moves.
 type rig struct {
+	turnOff func() // once it serves
 	*Server
 	door *Door
 	home string
@@ -311,6 +312,7 @@ func (r *rig) serve(t *testing.T) string {
 		r.origins[o.host] = o
 	}
 	ctx, stop := context.WithCancel(t.Context())
+	r.turnOff = stop
 	done := make(chan error, 1)
 	go func() { done <- r.Serve(ctx, l) }()
 	t.Cleanup(func() {
@@ -444,6 +446,24 @@ func TestWhereKodeListens(t *testing.T) {
 	} {
 		if o, err := parseOrigin(address); (err != nil) != (want == "") || want != "" && o.String() != want {
 			t.Errorf("%q is %q, %v; want %q", address, o, err, want)
+		}
+	}
+}
+
+// A page whose server is turned off hears that, so that it does not take the computer for asleep.
+func TestThePagesHearThatItIsTurnedOff(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	address := r.serve(t)
+	lines := open(t, address, r.signIn(t, address, "iPhone"))
+	r.turnOff()
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatalf("the connection ended without a word: %v", err)
+		}
+		if line == "event: closed\n" {
+			return
 		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -68,6 +69,7 @@ type Server struct {
 	mux     *http.ServeMux
 	self    string // tells this server from any other
 
+	closing atomic.Bool // the user has turned it off
 	sent    sent
 	answers sync.RWMutex // read while an answer is on its way, so that the end waits for it
 
@@ -128,7 +130,10 @@ func New(opts Options) (*Server, error) {
 
 // Serve answers on l until ctx ends.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
-	ctx, stop := context.WithCancel(ctx)
+	// farewell is the time for the last word to the pages.
+	const farewell = 150 * time.Millisecond
+	asked := ctx.Done()
+	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	srv := &http.Server{
 		Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: maxHeaderBytes,
@@ -145,7 +150,14 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	}
 	go func() {
 		defer crash.Recover()
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-asked: // nothing new is done from here on, and the pages hear why they get no answer
+			s.closing.Store(true)
+			s.tell(func(*stream) bool { return true }, "closed", struct{}{})
+			time.Sleep(farewell)
+			stop()
+		}
 		_ = srv.Close() // the streams never end by themselves
 	}()
 	err := srv.Serve(&fewConnections{Listener: l, free: make(chan struct{}, maxConnections)})
@@ -224,6 +236,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, most)
 	if !api {
 		s.file(w, r)
+		return
+	}
+	if s.closing.Load() {
+		refuse(w, http.StatusServiceUnavailable, "closed", "This page was turned off on the computer.")
 		return
 	}
 	if _, pattern := s.mux.Handler(r); pattern == "" {
