@@ -275,8 +275,14 @@ async function provider() {
   await test('provider?text=' + encodeURIComponent('goes on at 17:48: API 429: the quota is used up'))
   await wait('when it goes on', () => says().startsWith('Goes on at 17:48'))
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
+  const go = () => $('#go').getAttribute('aria-label')
+  check('what goes on by itself can be stopped meanwhile', go() === 'Stop', go())
+  type('first this')
+  check('and written to', go() === 'Send', go())
+  type('')
   await test('status?text=done')
   await wait('the end of it', () => !says())
+  check('what is over cannot', go() === 'Send', go())
 }
 
 // board opens on a column that has something in it.

@@ -401,6 +401,8 @@ function write(text) {
 }
 
 const works = () => open?.status.inTurn
+// goesOn is that it works, or will by itself: a goal that waits for its next turn or for its provider, or a team.
+const goesOn = () => works() || open?.status.state === 'working'
 const hasMessage = () => $('#text')?.value.trim() || open?.files.length
 
 // face is what the round button does now: it stops kode while that works, and sends as soon as
@@ -408,7 +410,7 @@ const hasMessage = () => $('#text')?.value.trim() || open?.files.length
 function face() {
   const go = $('#go')
   if (!go) return
-  const stop = !!works() && !hasMessage(), name = stop ? 'Stop' : 'Send'
+  const stop = goesOn() && !hasMessage(), name = stop ? 'Stop' : 'Send'
   $('#text').placeholder = works() ? 'Add something while it works' : 'Message kode'
   go.classList.toggle('idle', !stop && !hasMessage())
   if (go.getAttribute('aria-label') === name) return
@@ -595,7 +597,7 @@ let sentAt = 0 // when the last message left the field
 function submit(e) {
   e?.preventDefault()
   if (!hasMessage()) {
-    if (e?.submitter && works() && Date.now() - sentAt > settle) stop()
+    if (e?.submitter && goesOn() && Date.now() - sentAt > settle) stop()
     return
   }
   const say = $('#text').value.trim(), all = open.files
@@ -711,8 +713,8 @@ export function openMore() {
   const saved = id.startsWith('saved-')
   const d = sheet(title, el('div', { class: 'items' }, el('button', { text: 'Rename', onclick: rename }), el('button', { text: 'Show what changed', onclick: changes }),
     !saved && el('button', { text: 'Compact the conversation', onclick: does('send', { key: newKey(), text: '/compact' }) }),
-    works() && el('button', { text: 'Stop what it does', onclick: does('stop') }),
-    !saved && el('button', { class: 'danger', text: 'End this session', onclick: () => works() ? sure('End this session?', 'kode still works on it. It stops at once, and the conversation stays.', 'End it', end)
+    goesOn() && el('button', { text: 'Stop what it does', onclick: does('stop') }),
+    !saved && el('button', { class: 'danger', text: 'End this session', onclick: () => goesOn() ? sure('End this session?', 'kode still works on it. It stops at once, and the conversation stays.', 'End it', end)
       : end().catch(problem => { bad.textContent = problem.message }) })), bad)
 }
 

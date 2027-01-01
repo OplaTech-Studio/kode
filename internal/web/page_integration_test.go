@@ -115,7 +115,11 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 	case "board":
 		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
 	case "status":
-		feed.SetStatus(map[string]any{"state": "working", "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
+		state := fleet.Completed
+		if text == "works" {
+			state = fleet.Working
+		}
+		feed.SetStatus(map[string]any{"state": state, "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "provider":
 		feed.SetStatus(map[string]any{"state": "working", "waiting": "provider", "summary": text, "inTurn": !strings.HasPrefix(text, "goes on"), "since": time.Now().UnixMilli()})
 	case "answered":
