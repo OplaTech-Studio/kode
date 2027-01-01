@@ -186,8 +186,13 @@ func (s *Server) tellDevice(ctx context.Context, device string, one alert, n *ne
 		}
 		return err
 	}, httpclient.WithMaxAttempts(6), httpclient.WithBaseDelay(s.pushPause), httpclient.WithMaxDelay(8*s.pushPause), httpclient.WithPause(pushPauseFor), httpclient.WithSleep(func(ctx context.Context, d time.Duration) error {
-		over := time.NewTimer(d)
-		defer over.Stop()
+		over, stop := context.WithCancel(ctx)
+		defer stop()
+		go func() {
+			defer crash.Recover()
+			_ = httpclient.SleepUntil(over, time.Now().Add(d)) // or there is no need to wait any more
+			stop()
+		}()
 		for {
 			s.mu.Lock()
 			old := slices.ContainsFunc(n.waits, func(newer alert) bool { return newer.Session == one.Session })
@@ -196,10 +201,8 @@ func (s *Server) tellDevice(ctx context.Context, device string, one alert, n *ne
 				return errOld
 			}
 			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-over.C:
-				return nil
+			case <-over.Done():
+				return ctx.Err() // nil when the time is over
 			case <-n.more:
 			}
 		}

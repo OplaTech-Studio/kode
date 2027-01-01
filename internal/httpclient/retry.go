@@ -159,15 +159,26 @@ func jitteredBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Durati
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
+	return SleepUntil(ctx, time.Now().Add(d))
+}
+
+// clockLook is how often a wait looks at the clock.
+const clockLook = time.Second
+
+// SleepUntil waits for due by the clock on the wall. A timer alone stands still while the computer
+// sleeps: an hour that began before the night would be over an hour after the morning.
+func SleepUntil(ctx context.Context, due time.Time) error { return sleepUntil(ctx, due, time.Now) }
+
+func sleepUntil(ctx context.Context, due time.Time, now func() time.Time) error {
+	due = due.Round(0) // without the reading of the clock that stands still
+	for left := due.Sub(now()); left > 0; left = due.Sub(now()) {
+		timer := time.NewTimer(min(left, clockLook))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return ctx.Err()
 }

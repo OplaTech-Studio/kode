@@ -38,6 +38,9 @@ func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 		if broken(overloaded); !waits() || a.loopStatus.Load() != nil {
 			t.Error("the computer or the session may go to sleep while it waits, or no /goal may begin")
 		}
+		if g.due != g.due.Round(0) {
+			t.Error("it goes by the clock that stands still while the computer sleeps")
+		}
 		if _, ok := g.Take(); ok {
 			t.Error("it does not wait")
 		}

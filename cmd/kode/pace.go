@@ -41,7 +41,7 @@ func (p *pace) userCame() {
 }
 
 // woke notes that text begins a turn.
-func (p *pace) woke(text string) { p.woken, p.last, p.inRow = text, p.now(), p.inRow+1 }
+func (p *pace) woke(text string) { p.woken, p.last, p.inRow = text, p.now().Round(0), p.inRow+1 }
 
 // turnOver looks whether a turn that nobody asked for saw or did anything new.
 func (p *pace) turnOver(history []llm.Message) {

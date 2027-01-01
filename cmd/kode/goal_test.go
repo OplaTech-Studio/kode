@@ -526,6 +526,9 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	at(1, "the model works on it")
 	g.turnFailed(errors.New("HTTP 500"))
 	at(1, "broke off: HTTP 500 · it goes on at ")
+	if g.due != g.due.Round(0) {
+		t.Error("it goes by the clock that stands still while the computer sleeps")
+	}
 	g.turnBegins() // the user has written something
 	at(1, "the model goes on after an error")
 	g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
