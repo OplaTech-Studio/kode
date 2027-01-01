@@ -433,6 +433,11 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		res.Notice = elsewhere
 		r.session.AddUserContext(ui.ContextBlock("moved_here", "This conversation "+elsewhere+". Read a file again before you rely on what was said about it."))
 	}
+	files := res.Session.Summary.UpdatedAt
+	if elsewhere != "" {
+		files = time.Time{} // those of this machine are others
+	}
+	r.app.Tools.KnowFrom(res.Session.History, files)
 	for _, text := range agent.KeptWords(res.Session.History) {
 		r.app.Authorizer.UserSaid(ui.TypedText(text))
 	}

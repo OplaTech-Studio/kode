@@ -36,6 +36,9 @@ func openPrintSession(ctx context.Context, instance *app, approver tools.Approve
 			return nil, nil, err
 		}
 		activity.Info(notice)
+		if news := instance.Tools.FileNews(ctx, ""); news != "" {
+			sess.AddUserContext(news)
+		}
 		startSource = "resume"
 	}
 	return sess, loop, instance.fireSessionStart(ctx, sess, startSource)

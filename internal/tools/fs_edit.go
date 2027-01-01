@@ -526,9 +526,7 @@ func (s *sharedFSState) writeLocked(
 	if hookErr != nil {
 		return lockedWriteResult{}, hookErr
 	}
-	if ac.ReadTracker != nil {
-		ac.ReadTracker.Record(trackerKey, sha256Bytes([]byte(contentB)))
-	}
+	ac.ReadTracker.Record(trackerKey, []byte(contentB))
 	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: contentB}, nil
 }
 
@@ -543,6 +541,7 @@ func (s *sharedFSState) runPostEdit(ctx context.Context, relPath, written string
 		after = []byte(written)
 	}
 	s.checkpoints.recordPostWrite(relPath, after)
+	s.defaultTracker.madeByKode(s.trackerKeyForRel(relPath), after)
 	return outcome, string(after), err
 }
 

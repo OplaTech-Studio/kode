@@ -327,6 +327,9 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 			r.session.AddUserContext(news)
 		}
 	}
+	if line.text != "" { // nobody wrote the other ones
+		r.tellOfFiles(ctx, line.text)
+	}
 	prompt = r.goOn.before(prompt)
 	outcome, err := executeInteractiveChatTurn(ctx, r, prompt, line.images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
@@ -350,6 +353,13 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.startWishedMode(ctx)
 	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" && r.pending == "" {
 		r.suggest.afterTurn(ctx, outcome)
+	}
+}
+
+// tellOfFiles puts into the next message which files somebody else has changed.
+func (r *repl) tellOfFiles(ctx context.Context, said string) {
+	if news := r.app.Tools.FileNews(ctx, said); news != "" {
+		r.session.AddUserContext(news)
 	}
 }
 
@@ -627,7 +637,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 			r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
 		}
 	}
-	return exp.Prompt
+	return strings.TrimSpace(r.app.Tools.FileNews(turnCtx, m.Text) + "\n\n" + exp.Prompt)
 }
 
 // turnStreams holds the streaming answer of one turn, so that hooks and the

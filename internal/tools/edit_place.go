@@ -44,7 +44,7 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 	if places == "" {
 		return out
 	}
-	ac.ReadTracker.Record(target.trackerKey, sha256Bytes(disk))
+	ac.ReadTracker.Record(target.trackerKey, disk)
 	out.Content += "\nNothing was changed. The lines that the edit is about, as they are now; if it fits them, send it again:\n" + places +
 		s.besideFile(ctx, filepath.Dir(target.relPath), target.relPath)
 	return out
@@ -58,7 +58,7 @@ func (s *sharedFSState) refuseUnseen(ctx context.Context, ac AgentContext, targe
 		return out
 	}
 	lines := textutil.SplitNormalizedLines(string(disk))
-	ac.ReadTracker.Record(target.trackerKey, sha256Bytes(disk))
+	ac.ReadTracker.Record(target.trackerKey, disk)
 	out.Content += "\nNothing was written. The file as it is now; to replace it all the same, send the call again, or change with edit_file what differs:\n" +
 		numberLines(lines, 1, len(lines)) + "\n" + s.besideFile(ctx, filepath.Dir(target.relPath), target.relPath)
 	return out

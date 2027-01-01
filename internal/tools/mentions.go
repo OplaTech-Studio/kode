@@ -447,9 +447,7 @@ func attachPreview(m mention, c mentionContent) (block string, notice MentionNot
 // attachFile attaches the text of a file that was read whole, with the rules of the
 // directory it lies in, and counts as a read of it before an edit.
 func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte, text string) (block string, notice MentionNotice, reason string) {
-	if m.ac.ReadTracker != nil {
-		m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), sha256Bytes(data))
-	}
+	m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), data)
 	formatted, first, last, total := NumberedLines(m.rel, text, m.tok.startLine, m.tok.endLine, maxReadLineBytes)
 	if bytes.HasPrefix(data, pdfMagic) {
 		formatted = underItsPage(formatted, text, m.tok.startLine)

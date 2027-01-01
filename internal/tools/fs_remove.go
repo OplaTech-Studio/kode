@@ -215,6 +215,9 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 
 	s.checkpoints.recordPost(rm.from.relPath, fileAbsent, "")
 	ac.changedFile(rm.from.relPath)
+	if ac.ReadTracker != s.defaultTracker {
+		s.defaultTracker.Forget(rm.from.trackerKey) // that it is gone is no news of somebody else
+	}
 	from := filepath.ToSlash(rm.from.relPath)
 	if rm.op == deleteFileName {
 		ac.ReadTracker.Forget(rm.from.trackerKey)
@@ -223,7 +226,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 	s.checkpoints.recordPost(rm.to.relPath, sha256Hex(content), rm.from.relPath)
 	ac.changedFile(rm.to.relPath)
 	if ac.ReadTracker.Seen(rm.from.trackerKey) {
-		ac.ReadTracker.Record(rm.to.trackerKey, sha256Bytes(content))
+		ac.ReadTracker.Record(rm.to.trackerKey, content)
 	}
 	ac.ReadTracker.Forget(rm.from.trackerKey)
 	return CallOutput{Content: "moved " + from + " to " + filepath.ToSlash(rm.to.relPath), Summary: "moved"}, nil

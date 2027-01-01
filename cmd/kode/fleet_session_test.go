@@ -65,6 +65,9 @@ func newTaskModel(t *testing.T) *taskModel {
 			case llm.RoleUser:
 				ask.users = append(ask.users, msg.Content)
 				ask.task, ask.results = msg.Content, 0
+				if _, typed, told := strings.Cut(msg.Content, "</files_changed>\n\n"); told { // what others changed meanwhile
+					ask.task = typed
+				}
 			}
 		}
 		m.mu.Lock()

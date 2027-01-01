@@ -136,7 +136,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 		}
 		lines = append(append(lines, line), outcome.notices...)
 		if f.trackerKey == namedKey {
-			ac.ReadTracker.Record(f.trackerKey, sha256Bytes([]byte(after)))
+			ac.ReadTracker.Record(f.trackerKey, []byte(after))
 			shown = extractReformattedRegion(f.Old, after)
 		} else {
 			// The agent has not seen the new content of the others.

@@ -858,7 +858,7 @@ func TestRewindBothRestoresRestorableFilesAndReportsSkippedOnes(t *testing.T) {
 	t.Parallel()
 	r := newRewindRig(t)
 	badKey := filepath.Join(r.app.Workspace.WorktreeRoot, "bad.txt")
-	r.app.ReadTracker.Record(badKey, [32]byte{7})
+	r.app.ReadTracker.Record(badKey, []byte("read\n"))
 	planned := []ui.TodoItem{{ID: "1", Content: "planned", Status: ui.TodoInProgress}}
 	if err := r.app.Todos.SetMainItems(planned); err != nil {
 		t.Fatal(err)

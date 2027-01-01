@@ -707,7 +707,7 @@ func (r *Registry) runPostToolUse(
 		// must still know those bytes. Only a delivered result counts as read.
 		st.checkpoints.recordPostWrite(relPath, after)
 		if err == nil {
-			ac.ReadTracker.Record(trackerKey, sha256Bytes(after))
+			ac.ReadTracker.Record(trackerKey, after)
 		}
 	}
 	return extra, err

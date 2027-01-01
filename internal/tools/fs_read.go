@@ -168,8 +168,8 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if err := ctx.Err(); err != nil || out.IsError {
 		return out, err
 	}
-	if target.trackerKey != "" && ac.ReadTracker != nil {
-		ac.ReadTracker.Record(target.trackerKey, sha256Bytes(data))
+	if target.trackerKey != "" {
+		ac.ReadTracker.Record(target.trackerKey, data)
 	}
 	out.Content += t.state.besideFile(ctx, target.workspaceRelDir, target.name)
 	return out, nil

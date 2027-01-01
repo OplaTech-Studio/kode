@@ -34,6 +34,20 @@ func diffOf(oldContent, newContent string) (notes []string, places []diffHunk) {
 	return invisibleChanges(oldContent, newContent, len(places) == 0), places
 }
 
+// Place is where two versions of a list differ: the number of its first entry in the old
+// one and in the new one, counted from 1, and how many it has there. Where it has none, the
+// number is that of the entry before.
+type Place struct{ Was, WasCount, Is, IsCount int }
+
+// Places compares two versions of a list, such as the lines of a file.
+func Places(was, is []string) []Place {
+	var places []Place
+	for _, h := range buildDiffHunks(computeDiffOps(was, is), 0) {
+		places = append(places, Place{h.oldStart, h.oldCount, h.newStart, h.newCount})
+	}
+	return places
+}
+
 // changedLines is what an edit does to a file, line by line as the user reads it.
 func changedLines(oldContent, newContent string) []changedLine {
 	if strings.ContainsRune(oldContent, 0) || strings.ContainsRune(newContent, 0) {

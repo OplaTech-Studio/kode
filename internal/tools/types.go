@@ -127,6 +127,8 @@ type ReadTracker struct {
 	mu     sync.RWMutex
 	hashes map[string][32]byte
 	told   map[string]toldNews // what the language server said last of a file
+	// known is what each file was like, for news of what others change; see FileNews.
+	known map[string]*knownFile
 	// renumbered is of notebooks whose cells have no ids.
 	renumbered map[string]renumbering
 }
@@ -136,6 +138,7 @@ func NewReadTracker() *ReadTracker {
 	return &ReadTracker{
 		hashes: make(map[string][32]byte),
 		told:   make(map[string]toldNews),
+		known:  make(map[string]*knownFile),
 
 		renumbered: make(map[string]renumbering),
 	}
@@ -176,13 +179,14 @@ func (t *ReadTracker) onlyNews(key, said string) string {
 	return said
 }
 
-// Record saves the full-file SHA-256 digest observed for key.
-func (t *ReadTracker) Record(key string, sum [32]byte) {
+// Record saves that the agent knows the file key as it is now, which is data.
+func (t *ReadTracker) Record(key string, data []byte) {
 	if t == nil {
 		return
 	}
+	known := knownAs(key, data)
 	t.mu.Lock()
-	t.hashes[key] = sum
+	t.hashes[key], t.known[key] = known.sum, known
 	t.mu.Unlock()
 }
 
@@ -218,6 +222,7 @@ func (t *ReadTracker) Forget(key string) {
 	}
 	t.mu.Lock()
 	delete(t.hashes, key)
+	delete(t.known, key)
 	t.mu.Unlock()
 }
 
@@ -229,6 +234,7 @@ func (t *ReadTracker) Reset() {
 	t.mu.Lock()
 	clear(t.hashes)
 	clear(t.told)
+	clear(t.known)
 	clear(t.renumbered)
 	t.mu.Unlock()
 }
@@ -261,6 +267,7 @@ func (t *ReadTracker) Restore(snap map[string][32]byte) {
 	for k, v := range snap {
 		t.hashes[k] = v
 	}
+	t.known = knownAgain(t.known, snap)
 	t.mu.Unlock()
 }
 
@@ -350,6 +357,13 @@ func (p *pathLockTable) Lock(key string) func() {
 	return mu.Unlock
 }
 
+// TryLock is Lock for who does without the file when somebody is at work on it.
+func (p *pathLockTable) TryLock(key string) (unlock func(), ok bool) {
+	actual, _ := p.locks.LoadOrStore(key, &sync.Mutex{})
+	mu := actual.(*sync.Mutex)
+	return mu.Unlock, mu.TryLock()
+}
+
 type sharedFSState struct {
 	cfg           config.Config
 	ws            config.WorkspacePaths
@@ -369,6 +383,7 @@ type sharedFSState struct {
 	selfExe        string
 	rgPath         string
 	runner         CommandRunner
+	usersRunner    CommandRunner // for the commands of the user, whose changes are news
 	webClient      *httpclient.WebClient
 	searchClient   *httpclient.WebClient
 
@@ -449,7 +464,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		sandboxStatus:       opts.SandboxStatus,
 		selfExe:             opts.SelfExecutable,
 		rgPath:              opts.RipgrepPath,
-		runner:              runner,
+		usersRunner:         runner,
 		webClient:           webClient,
 		searchClient:        searchClient,
 		subdirRules:         opts.SubdirRules,
@@ -458,6 +473,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),
 	}
+	st.runner = st.ownChanges(runner)
 	st.hooks = newHookExecutor(st, opts.SessionID, opts.OnHookWarning)
 	st.bg = newBackgroundManager(bgStarter, opts.OnBackgroundChange)
 	return st, nil

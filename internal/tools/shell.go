@@ -346,20 +346,22 @@ func atMost(n int, unit, most time.Duration) time.Duration {
 // gofmt -w, a script with open(...).write, a redirection, cp.
 var inPlace = regexp.MustCompile(`\s-\w*[iw]\b|\s--(?:write|fix|in-place)\b|\bwrite|[^0-9&]>|(?:^|[\s;|&(])(?:tee|cp|mv|patch|git (?:checkout|restore))\s`)
 
+// ownChange is how long after its start a command counts as the one that changed a file:
+// the user may save it while the tests behind a gofmt run, and that is news to the agent.
+const ownChange = 3 * time.Second
+
 // rewritten returns what to call after command has run: the files that the agent
 // knew and that its own command names and changes are still known to it, so it need
 // not read them again, or send a whole file twice. A file that somebody else has
 // changed before is not known, and stays so.
 //
-// The change has to come within ownChange of the start: the user may save the file
-// while the tests behind a gofmt run, and that is news to the agent.
+// The change has to come within ownChange of the start.
 func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
-	const ownChange = 3 * time.Second
 	started := time.Now()
 	var known []changeTarget
-	digest := func(f changeTarget) (sum [sha256.Size]byte, ok bool) {
+	read := func(f changeTarget) (data []byte, ok bool) {
 		data, _, exists, bad := s.readUnderPathLock(f.relPath, f.trackerKey)
-		return sha256Bytes(data), exists && bad == nil
+		return data, exists && bad == nil
 	}
 	if inPlace.MatchString(command) {
 		for key := range ac.ReadTracker.Snapshot() {
@@ -371,7 +373,7 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 			if denied != nil {
 				continue
 			}
-			if sum, ok := digest(f); ok && ac.ReadTracker.Matches(key, sum) {
+			if data, ok := read(f); ok && ac.ReadTracker.Matches(key, sha256Bytes(data)) {
 				known = append(known, f)
 			}
 		}
@@ -379,8 +381,8 @@ func (s *sharedFSState) rewritten(ac AgentContext, command string) func() {
 	return func() {
 		for _, f := range known {
 			info, err := os.Stat(f.trackerKey)
-			if sum, ok := digest(f); ok && err == nil && info.ModTime().Sub(started) < ownChange {
-				ac.ReadTracker.Record(f.trackerKey, sum)
+			if data, ok := read(f); ok && err == nil && info.ModTime().Sub(started) < ownChange {
+				ac.ReadTracker.Record(f.trackerKey, data)
 			}
 		}
 	}
@@ -473,7 +475,7 @@ func (s *sharedFSState) countAsRead(ctx context.Context, ac AgentContext, output
 	files, shown := showsOf(output, texts)
 	for f := range files {
 		if sum := sha256Bytes(texts[f]); before[f] == sum && s.hiddenFrom(ac, f.relPath) == "" {
-			ac.ReadTracker.Record(f.trackerKey, sum)
+			ac.ReadTracker.Record(f.trackerKey, texts[f])
 			beside.WriteString(s.besideFile(ctx, filepath.Dir(f.relPath), f.relPath))
 		}
 	}
@@ -752,7 +754,7 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	}
 	runCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
 	defer cancel()
-	res, err := t.state.runner(runCtx, procgroup.Spec{
+	res, err := t.state.usersRunner(runCtx, procgroup.Spec{
 		Path:     procgroup.DefaultShell().Name,
 		Args:     []string{"-c", cmdStr},
 		Dir:      t.state.ws.WorktreeRoot,
