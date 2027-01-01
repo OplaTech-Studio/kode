@@ -251,7 +251,7 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		}
 		r.goal.turnFailed(context.Canceled) // one that waits for its next turn
 		if r.goOn.drop() {
-			r.goOn.say(goOnDropped)
+			r.goal.says(goOnDropped)
 		}
 		r.editor.SetNotice(exitHint)
 		return line, false, nil

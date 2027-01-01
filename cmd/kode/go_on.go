@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -28,7 +27,7 @@ type goOn struct {
 	session func() string // the conversation that is open
 	ready   chan struct{}
 	retries []time.Duration
-	say     func(string)
+	say     func(what string, err error, due time.Time) // see goesOnAt
 
 	mine   bool   // the turn under way is one that goes on by itself when it breaks off
 	next   string // what the model is told
@@ -133,10 +132,15 @@ func (g *goOn) turnFailed(err error) {
 	g.begin(g.session(), "A turn before this broke off: "+oneLine(scrubSecretsOnly(err.Error()))+
 		". See how much of it is done, and go on with what it was about, after what else is asked here.", wait)
 	g.app.diary.waits(wait, err)
-	g.say("it " + goesOnIn(wait))
+	g.say("it", err, g.due)
 }
 
-// goesOnIn says when what broke off is tried again. Why it did stands above, with what mends it.
-func goesOnIn(wait time.Duration) string {
-	return fmt.Sprintf("goes on in %s, and with your next message at once; it tries until that works, at least once an hour · /goal stop ends it", plainDuration(wait))
+// goesOnAt says when what broke off with err goes on by itself: at a time, as the line stays. In
+// the terminal the error stands above it, and for who watches elsewhere it is in the line.
+func (g *goalLoop) goesOnAt(what string, err error, due time.Time) {
+	line := what + " goes on at " + due.Format("15:04") + ", and with your next message at once; it tries until that works, at least once an hour · /goal stop ends it"
+	g.say(line)
+	if g.tell != nil {
+		g.tell(ui.FormatError(oneLine(scrubSecretsOnly(err.Error())))+" · "+line, "")
+	}
 }

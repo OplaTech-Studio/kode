@@ -570,7 +570,7 @@ func TestAGoalThatWaitsCanBeLeft(t *testing.T) {
 			homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
 			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 			send("/goal it is done\r")
-			waitForOutput(t, out, "the goal goes on in 1m,")
+			waitForOutput(t, out, "the goal goes on at ")
 			for _, step := range steps {
 				send(step[0])
 				waitForOutput(t, out, step[1])

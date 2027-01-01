@@ -283,7 +283,7 @@ func (g *goalLoop) turnFailed(err error) {
 	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
 	g.wait(wait)
 	g.app.diary.waits(wait, err)
-	g.says("the goal " + goesOnIn(wait))
+	g.goesOnAt("the goal", err, g.due)
 }
 
 // wait has the next turn begin after d.

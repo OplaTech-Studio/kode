@@ -22,7 +22,7 @@ import (
 func TestATurnThatNobodyTypedGoesOnAfterAnError(t *testing.T) {
 	t.Parallel()
 	a, open, said := &app{}, "one", 0
-	g := &goOn{app: a, session: func() string { return open }, ready: make(chan struct{}, 1), retries: []time.Duration{30 * time.Millisecond, 40 * time.Millisecond}, say: func(string) { said++ }}
+	g := &goOn{app: a, session: func() string { return open }, ready: make(chan struct{}, 1), retries: []time.Duration{30 * time.Millisecond, 40 * time.Millisecond}, say: func(string, error, time.Time) { said++ }}
 	overloaded := errors.New("HTTP 500: overloaded")
 	broken := func(err error) {
 		g.mine = true
@@ -93,12 +93,12 @@ func TestWorkThatBrokeOffGoesOn(t *testing.T) {
 	send("hello\r")
 	waitForOutput(t, out, "The model is overloaded")
 	send("read a.txt\r")
-	waitForOutput(t, out, "it goes on in 1m, and with your next message at once")
+	waitForOutput(t, out, ", and with your next message at once")
 	waitForOutput(t, out, "goes on at ") // in the footer
 	send("\x03")
 	waitForOutput(t, out, goOnDropped)
 	end()
-	if n := strings.Count(out.String(), "it goes on in"); n != 1 {
+	if n := strings.Count(out.String(), "it goes on at"); n != 1 {
 		t.Errorf("it goes on after %d turns, want one", n)
 	}
 }
@@ -111,7 +111,7 @@ func TestARewindEndsWhatWasToGoOn(t *testing.T) {
 	say := func(line string) { said = append(said, line) }
 	r := &repl{
 		editor: ui.NewEditor(ui.EditorOptions{In: strings.NewReader(""), Out: io.Discard, Styles: ui.NewStyles(true)}),
-		goOn:   &goOn{app: a, session: active.currentID, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string) { /* it says when it goes on */ }},
+		goOn:   &goOn{app: a, session: active.currentID, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string, error, time.Time) { /* it says when it goes on */ }},
 		goal:   &goalLoop{pin: noPin, app: a, active: active, sessionID: "one", goal: "g", most: 9, began: time.Now(), ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: say},
 	}
 	overloaded := errors.New("HTTP 500: overloaded")
@@ -135,7 +135,7 @@ func TestARewindEndsWhatWasToGoOn(t *testing.T) {
 func TestATurnThatNobodyTypedNeverGivesUp(t *testing.T) {
 	t.Parallel()
 	a := &app{}
-	g := &goOn{app: a, session: func() string { return "one" }, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string) { /* it says when it goes on */ }}
+	g := &goOn{app: a, session: func() string { return "one" }, ready: make(chan struct{}, 1), retries: []time.Duration{time.Hour}, say: func(string, error, time.Time) { /* it says when it goes on */ }}
 	for range 20 {
 		g.mine = true
 		if g.turnFailed(errors.New("HTTP 500: overloaded")); g.next == "" || a.goesOn.Load() == nil {
@@ -171,4 +171,15 @@ func TestAMessageToTheBackgroundGoesOnAfterAnError(t *testing.T) {
 	r.wait(r.start("look at it"), "going on later", func(row fleet.Session) bool {
 		return row.State == fleet.Working && strings.HasPrefix(row.Summary, "goes on at ") && strings.HasSuffix(row.Summary, "API 401: Invalid API key")
 	})
+}
+
+// Who reads it later, or on the phone, sees what happened and a time that stays true.
+func TestWhatIsSaidOfATurnThatGoesOn(t *testing.T) {
+	t.Parallel()
+	here, elsewhere := "", ""
+	g := &goalLoop{say: func(line string) { here = line }, tell: func(line, state string) { elsewhere = line + state }}
+	g.goesOnAt("it", errors.New("API 429: You have used up the quota"), time.Date(2027, 1, 2, 17, 48, 0, 0, time.Local))
+	if want := "it goes on at 17:48, and with your next message at once; it tries until that works, at least once an hour · /goal stop ends it"; here != want || elsewhere != "API 429: You have used up the quota · "+want {
+		t.Errorf("the terminal says %q, and the page %q", here, elsewhere)
+	}
 }
