@@ -327,7 +327,7 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 		}
 		history, err := s.History(ctx, cwd, transcript)
 		if err == nil {
-			feed.Sync(entriesOf(history, w.clean, plainToolLabel))
+			feed.Sync(entriesOf(history, w.clean, plainToolLabel, nil))
 		}
 		return err
 	})

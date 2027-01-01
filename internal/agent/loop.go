@@ -34,7 +34,7 @@ const (
 	interruptedToolResult = "interrupted before this tool call finished"
 	InterruptedNote       = "[interrupted]"
 	DeclinedNote          = "Stopped, as you said no. That step was not done; the steps before it were. Type what to do instead, or /rewind to undo the turn."
-	oldDeclinedNote       = "[stopped: a tool action was not approved]" // in saved conversations
+	OldDeclinedNote       = "[stopped: a tool action was not approved]" // in saved conversations
 	cutOffNote            = "[reply cut off: output token limit reached]"
 	repeatedNote          = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
 	filteredNote          = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"

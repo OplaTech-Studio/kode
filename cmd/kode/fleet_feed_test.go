@@ -36,7 +36,7 @@ func TestAConversationAsEntries(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "**Done.**"},
 		{Role: llm.RoleUser, Content: "more"},
 		{Role: llm.RoleAssistant, Content: "I beg\n\n" + agent.InterruptedNote},
-	}, nil, label)
+	}, nil, label, nil)
 	want := []fleet.Entry{
 		summarized, {Kind: "me", Text: "fix it", Images: 2}, {Kind: "text", Text: "Looking."},
 		{Kind: "step", What: "Read", How: "a.go"}, {Kind: "step", What: "Ran", How: "go test ./...", State: "failed"}, {Kind: "step", What: "strange"}, {Kind: "text", Text: "**Done.**"},
@@ -59,7 +59,7 @@ func TestARefusedStepSaysSo(t *testing.T) {
 		"nothing was typed, as it was not approved; feedback: not that one": {State: fleet.StepRefused, Text: "not that one"},
 	} {
 		want.Kind, want.What, want.How = fleet.EntryStep, "Ran", "rm -rf build"
-		if got := doneEntry(plainToolLabel("bash", `{"command":"rm -rf build"}`), nil, content, true); got != want {
+		if got := doneEntry(plainToolLabel("bash", `{"command":"rm -rf build"}`), nil, content, true, false); got != want {
 			t.Errorf("%q is %+v, want %+v", content, got, want)
 		}
 	}
@@ -67,10 +67,47 @@ func TestARefusedStepSaysSo(t *testing.T) {
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "ask_user", Arguments: `{"questions":[]}`}}},
 		{Role: llm.RoleTool, ToolCallID: "1", Content: "Retry: No"},
 		{Role: llm.RoleAssistant, Content: agent.DeclinedNote},
-	}, nil, plainToolLabel)
-	if want := []fleet.Entry{{Kind: fleet.EntryStep, What: "Asked"}, declinedHere}; !slices.Equal(all, want) {
+		{Role: llm.RoleAssistant, Content: agent.OldDeclinedNote},
+	}, nil, plainToolLabel, nil)
+	if want := []fleet.Entry{{Kind: fleet.EntryStep, What: "Asked"}, declinedHere, declinedHere}; !slices.Equal(all, want) {
 		t.Errorf("entries: %+v", all)
 	}
+}
+
+// A program may say itself that something was not approved. While the session runs, kode knows
+// that nobody has refused it, and goes on to know it when the step is saved.
+func TestAFailureInTheWordsOfARefusal(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	hooks := agent.TurnHooks{}
+	l.watch(&hooks, func() []llm.Message { return nil })
+	const says = "the release was not approved"
+	var calls []llm.ToolCall
+	var results []llm.Message
+	for id, refused := range map[string]bool{"failed": false, "refused": true} {
+		calls = append(calls, llm.ToolCall{ID: id, Name: "bash", Arguments: `{"command":"` + id + `"}`})
+		results = append(results, llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: says, IsError: true})
+		hooks.OnToolDone(agent.ToolEvent{CallID: id, ToolName: "bash", Arguments: calls[len(calls)-1].Arguments}, agent.ToolResult{Content: says, IsError: true, UserRejected: refused})
+	}
+	states := func(when string) {
+		t.Helper()
+		changes, _ := l.feed.Since(0)
+		shown := 0
+		for _, c := range changes {
+			if c.Entry == nil {
+				continue
+			}
+			if shown++; c.Entry.State != c.Entry.How {
+				t.Errorf("%s: %q is shown as %q", when, c.Entry.How, c.Entry.State)
+			}
+		}
+		if shown != 2 {
+			t.Errorf("%s: %d steps", when, shown)
+		}
+	}
+	states("while it runs")
+	l.saved(append([]llm.Message{{Role: llm.RoleAssistant, ToolCalls: calls}}, results...))
+	states("when it is saved")
 }
 
 // A summary takes the place of the conversation for the model, and not for who reads it.

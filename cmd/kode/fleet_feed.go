@@ -17,7 +17,8 @@ import (
 
 // entriesOf is a conversation as another screen shows it: what the user wrote, what the model
 // answered, and one step for each tool call. label names a call as the terminal does.
-func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, args string) string) []fleet.Entry {
+// broke has the calls of which it is known that they failed by themselves, whatever they say.
+func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, args string) string, broke map[string]bool) []fleet.Entry {
 	results := map[string]llm.Message{}
 	for _, m := range history {
 		if m.Role == llm.RoleTool {
@@ -36,7 +37,7 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 			text, cut := strings.CutSuffix(strings.TrimSpace(strings.ReplaceAll(m.Content, "\r\n", "\n")), agent.InterruptedNote)
 			switch text = strings.TrimSpace(text); text {
 			case "":
-			case agent.DeclinedNote: // which names a command that only a terminal has
+			case agent.DeclinedNote, agent.OldDeclinedNote: // which names a command that only a terminal has
 				out = append(out, declinedHere)
 			default:
 				out = append(out, fleet.Entry{Kind: fleet.EntryText, Text: clean.CleanModelText(text)})
@@ -46,7 +47,7 @@ func entriesOf(history []llm.Message, clean *eventScrubber, label func(name, arg
 			}
 			for _, call := range m.ToolCalls {
 				res := results[call.ID]
-				out = append(out, doneEntry(label(call.Name, call.Arguments), clean, res.Content, res.IsError))
+				out = append(out, doneEntry(label(call.Name, call.Arguments), clean, res.Content, res.IsError, broke[call.ID]))
 			}
 		}
 	}
@@ -99,14 +100,15 @@ func stepEntry(label string, clean *eventScrubber, state string) fleet.Entry {
 	return fleet.Entry{Kind: fleet.EntryStep, What: what, How: clean.Clean(how), State: state}
 }
 
-// doneEntry is the step of a call that has the result content.
-func doneEntry(label string, clean *eventScrubber, content string, isError bool) fleet.Entry {
+// doneEntry is the step of a call that has the result content. In a saved conversation only its
+// words say whether it was refused, unless broke knows that it was not.
+func doneEntry(label string, clean *eventScrubber, content string, isError, broke bool) fleet.Entry {
 	if !isError {
 		return stepEntry(label, clean, "")
 	}
 	// Every tool writes a refusal like this, with the words that came with it.
 	what, word, _ := strings.Cut(content, "; feedback: ")
-	if !strings.HasSuffix(what, "was not approved") || strings.Contains(what, "\n") {
+	if broke || !strings.HasSuffix(what, "was not approved") || strings.Contains(what, "\n") {
 		return stepEntry(label, clean, fleet.StepFailed)
 	}
 	e := stepEntry(label, clean, fleet.StepRefused)
@@ -137,6 +139,7 @@ type liveTalk struct {
 	kept    []fleet.Entry   // from before it
 	text    strings.Builder // that the model has written in this step
 	calls   []liveCall
+	broke   map[string]bool // the calls that failed and that nobody refused
 	fail    string
 	due     bool // tell runs soon
 }
@@ -154,12 +157,12 @@ func (l *liveTalk) saved(history []llm.Message) {
 	if l == nil {
 		return
 	}
-	base, summary := entriesOf(history, l.clean, l.label), ""
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	base, summary := entriesOf(history, l.clean, l.label, l.broke), ""
 	if len(base) > 0 && base[0] == summarized {
 		summary = history[0].Content
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if summary != l.summary {
 		if l.kept = nil; summary != "" {
 			all := afterSummary(l.base, base)
@@ -225,7 +228,16 @@ func (l *liveTalk) watch(hooks *agent.TurnHooks, history func() []llm.Message) {
 		start(ev)
 	}
 	hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
-		l.call(ev, doneEntry(l.label(ev.ToolName, ev.Arguments), l.clean, res.Content, res.IsError || res.UserRejected))
+		broke := res.IsError && !res.UserRejected
+		if ev.AgentName == "" {
+			l.mu.Lock()
+			if l.broke == nil {
+				l.broke = map[string]bool{}
+			}
+			l.broke[ev.CallID] = broke
+			l.mu.Unlock()
+		}
+		l.call(ev, doneEntry(l.label(ev.ToolName, ev.Arguments), l.clean, res.Content, res.IsError || res.UserRejected, broke))
 		if done != nil {
 			done(ev, res)
 		}
