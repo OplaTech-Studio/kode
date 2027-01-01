@@ -124,7 +124,8 @@ func (a *Authorizer) keepInBounds(plan *ShellPlan) {
 }
 
 // WithNetwork is the plan for a command whose caller says that it needs the
-// network, where the command does not show it. A person is asked.
+// network, where the command does not show it. It is asked about, which may be
+// the second model, so what deny_paths forbids stays hidden as it was.
 func (a *Authorizer) WithNetwork(plan ShellPlan) ShellPlan {
 	if plan.Decision == DecisionDeny || plan.NeedsNetwork {
 		return plan
@@ -133,7 +134,10 @@ func (a *Authorizer) WithNetwork(plan ShellPlan) ShellPlan {
 	if plan.Decision == DecisionAsk {
 		reason = plan.Reason + "; " + reason
 	}
-	plan = ShellPlan{Decision: DecisionAsk, Reason: reason, NeedsNetwork: true}
+	plan = ShellPlan{
+		Decision: DecisionAsk, Reason: reason, NeedsNetwork: true,
+		HideDenied: plan.HideDenied, Unseen: plan.Unseen, GitLooks: plan.GitLooks,
+	}
 	a.keepInBounds(&plan)
 	return plan
 }

@@ -22,6 +22,8 @@ type hiding struct {
 	prints  string
 	tracked string // what git says it has of the forbidden files
 	common  string // what git says where the repository is
+	online  bool   // the model asks for the network
+	answer  ui.ApprovalResult
 
 	run func(command string) (out tools.CallOutput, hid []string, asked string)
 }
@@ -40,7 +42,7 @@ func newHiding(t *testing.T, rules ...string) *hiding {
 			if p.Recheck != nil && p.Recheck() {
 				t.Errorf("%s: the dialog would answer itself", p.Command)
 			}
-			return ui.ApprovalResult{}, nil
+			return h.answer, nil
 		}}
 		o.Runner = func(_ context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
 			switch {
@@ -64,7 +66,7 @@ func newHiding(t *testing.T, rules ...string) *hiding {
 	writeWorktreeFile(t, h.root, ".git/hooks.pem", "x")
 	h.run = func(command string) (tools.CallOutput, []string, string) {
 		hid, asked = nil, ""
-		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command, "network": h.online}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,6 +98,30 @@ func TestDeniedFilesAreHiddenFromCommands(t *testing.T) {
 	}
 	if _, hid, _ := h.run("git log -1"); slices.Contains(hid, ".git/objects") {
 		t.Errorf("git itself cannot work: hidden is %q", hid)
+	}
+}
+
+// A yes to the network, which the second model may give, opens none of the forbidden files: a command
+// could send them away.
+func TestTheNetworkOpensNoDeniedFile(t *testing.T) {
+	t.Parallel()
+	h := newHiding(t, "*.pem")
+	h.answer = ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
+	for _, command := range []string{"python3 x.py", "sh show.sh", "curl https://example.com; sh show.sh"} {
+		var want []string
+		for _, h.online = range []bool{false, true} {
+			_, hid, asked := h.run(command)
+			if want == nil {
+				want = hid
+			}
+			if len(hid) != 8 || !slices.Equal(hid, want) || h.online && !strings.Contains(asked, "network") {
+				t.Errorf("%s, network %v: hidden %q, asked %q", command, h.online, hid, asked)
+			}
+		}
+	}
+	h.tracked = "k0.pem\x00"
+	if _, _, asked := h.run("git log -p"); !strings.Contains(asked, "deny_paths") {
+		t.Errorf("git has a copy of the file, and asked is %q", asked)
 	}
 }
 
