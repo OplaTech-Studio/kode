@@ -120,10 +120,10 @@ func TestHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintf(os.Stdout, "%d\n", child.Process.Pid)
 		os.Exit(0)
 	case "daemon_and_stay":
-		// A build tool: what it starts is a daemon with a session of its own, whose parent has
-		// ended, and the tool goes on.
+		// A build tool: what it starts is a daemon with a session of its own and none of the
+		// environment, whose parent has ended, and the tool goes on.
 		tool := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestHelperProcess$")
-		tool.Env, tool.Stdout = append(os.Environ(), "KODE_TEST_HELPER_MODE=detach"), os.Stdout
+		tool.Env, tool.Stdout = []string{"KODE_TEST_HELPER_MODE=detach"}, os.Stdout
 		if err := tool.Run(); err != nil {
 			os.Exit(1)
 		}

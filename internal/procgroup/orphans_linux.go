@@ -4,8 +4,8 @@ package procgroup
 
 import (
 	"bytes"
-	"crypto/rand"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"strconv"
@@ -22,13 +22,29 @@ const maxReapRounds = 8
 
 var (
 	trackMu       sync.Mutex
-	live          = map[int]string{} // the commands that run, with what commandVar is for them
+	live          = map[int]uint64{} // the commands that run, each with its mark
 	subreaperOnce sync.Once
 )
 
-// commandVar tells the processes of one command from those of another, once they have lost
-// their parent: each has it from the command that started it.
-const commandVar = "KODE_COMMAND"
+// nextMark makes the mark of the command that is started next, and has it inherit that. It tells
+// the processes of one command from those of another once they have lost their parent. It is a
+// limit on the time that a process with real-time priority may run without a pause, in
+// microseconds, and so high that it limits nothing. The environment would be the plain place
+// for it, but many a daemon starts with an empty one, or writes its title over it. No process
+// gets rid of a limit: without rights of its own it can only lower it. 0 is no mark.
+func nextMark() uint64 {
+	var limit unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_RTTIME, &limit); err != nil || limit.Max < 1<<42 {
+		return 0 // somebody means it
+	}
+	// A kode inside of a command goes on from the mark of that one: steps of a random size keep
+	// the marks of both apart.
+	mark := min(limit.Max, 1<<62) - 1 - uint64(rand.Uint32())
+	if err := unix.Setrlimit(unix.RLIMIT_RTTIME, &unix.Rlimit{Cur: mark, Max: mark}); err != nil {
+		return 0
+	}
+	return mark
+}
 
 // startTracked starts cmd and records it as a live child. The first call makes
 // kode a child subreaper: a process that leaves its group (setsid, nohup plus
@@ -38,15 +54,11 @@ func startTracked(cmd *exec.Cmd) error {
 	subreaperOnce.Do(func() { _ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
 	trackMu.Lock()
 	defer trackMu.Unlock()
-	id := rand.Text() // or a command could name another one, and leave something behind
-	if cmd.Env == nil {
-		cmd.Env = cmd.Environ()
-	}
-	cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], commandVar+"="+id)
+	mark := nextMark()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	live[cmd.Process.Pid] = id
+	live[cmd.Process.Pid] = mark
 	return nil
 }
 
@@ -61,9 +73,9 @@ func untrack(pid int) {
 // procgroup child leads its own session, so an orphan still in the session of
 // a running child belongs to that command and is left for its own sweep. So is
 // one that made a session of its own, such as the daemon of a build tool, while
-// the command that it has commandVar from runs. A direct child sharing kode's session (none in kode itself, but a test
-// binary may start some) is left alone. It holds trackMu, so a child being
-// started cannot be mistaken for an orphan.
+// the command whose mark it has runs. A direct child sharing kode's session (none
+// in kode itself, but a test binary may start some) is left alone. It holds
+// trackMu, so a child being started cannot be mistaken for an orphan.
 func reapOrphans() {
 	trackMu.Lock()
 	defer trackMu.Unlock()
@@ -77,7 +89,7 @@ func reapOrphans() {
 		for _, c := range childrenOf(self, selfSID) {
 			_, isLive := live[c.pid]
 			_, inLiveSession := live[c.sid]
-			if !isLive && !inLiveSession && !ofLive(c.pid) {
+			if !isLive && !inLiveSession && (c.ended || !ofLive(c.pid)) {
 				orphans = append(orphans, c.pid)
 			}
 		}
@@ -93,20 +105,16 @@ func reapOrphans() {
 	}
 }
 
-// ofLive reports whether pid was started by a command that still runs. One that took the
-// variable out of its environment, or that kode may not look into, was not.
+// ofLive reports whether pid was started by a command that still runs. One without a mark, or
+// that kode may not look into, was not.
 func ofLive(pid int) bool {
-	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
-	if err != nil {
+	var limit unix.Rlimit
+	if err := unix.Prlimit(pid, unix.RLIMIT_RTTIME, nil, &limit); err != nil {
 		return false
 	}
-	for entry := range bytes.SplitSeq(raw, []byte{0}) {
-		if id, ok := bytes.CutPrefix(entry, []byte(commandVar+"=")); ok {
-			for _, one := range live {
-				if one == string(id) {
-					return true
-				}
-			}
+	for _, mark := range live {
+		if mark != 0 && mark == limit.Max {
+			return true
 		}
 	}
 	return false
@@ -128,7 +136,10 @@ func waitKilled(pid int) {
 	}
 }
 
-type childProc struct{ pid, sid int }
+type childProc struct {
+	pid, sid int
+	ended    bool // a zombie, which waits for somebody to ask how it ended
+}
 
 // childrenOf lists processes whose parent is ppid and whose session is not sid,
 // from /proc/<pid>/stat.
@@ -159,7 +170,7 @@ func childrenOf(ppid, sid int) []childProc {
 		p, _ := strconv.Atoi(string(f[1]))
 		s, _ := strconv.Atoi(string(f[3]))
 		if p == ppid && s != sid {
-			out = append(out, childProc{pid: pid, sid: s})
+			out = append(out, childProc{pid: pid, sid: s, ended: string(f[0]) == "Z"})
 		}
 	}
 	return out
