@@ -378,6 +378,21 @@ func (l *liveTalk) says(text, state string) {
 	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
 }
 
+// changed says where the changes of the session are, in the place of what it has said of them before.
+func (l *liveTalk) changed(where string) {
+	if l == nil {
+		return
+	}
+	where, _, _ = strings.Cut(where, " · /diff ") // what it can do with them only a terminal has
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.Entry.What == changesAre })
+	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, What: changesAre, Text: l.clean.Clean(stripANSI(where))})
+}
+
+// changesAre marks the note of where the changes are, of which there is one.
+const changesAre = "changes"
+
 // failed says why the turn broke off, "" that it has not.
 func (l *liveTalk) failed(why string) {
 	if l == nil {

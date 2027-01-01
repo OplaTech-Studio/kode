@@ -73,6 +73,13 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	if status := r.git("status", "--porcelain"); status != "" {
 		t.Errorf("the checkout changed: %s", status)
 	}
+	r.follow(r.webOf(), one).wait("where its changes are", func(all []fleet.Entry, _ sessionStatus) bool {
+		if len(all) == 0 {
+			return false
+		}
+		last := all[len(all)-1]
+		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "its changes are on branch "+a.Branch+" in ") && strings.HasSuffix(last.Text, ": 1 uncommitted file, 0 commits on no other branch")
+	})
 	terminal := r.attach(one)
 	waitForOutput(t, terminal.seen, a.Branch)
 	terminal.typed <- pressLeft
