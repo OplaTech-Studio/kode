@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,6 +217,44 @@ func TestALongConversationIsNotReadAnewForEachStep(t *testing.T) {
 	if text := l.base[1].Text; strings.Contains(text, secret) || len(l.base) != 601 {
 		t.Errorf("%d entries, the second begins with %.90q", len(l.base), text)
 	}
+}
+
+// A turn that broke off and goes on by itself is one line in the conversation: why, and since when. It
+// says nothing of what is to come, as it stays, and a night of the same failure adds nothing to it.
+func TestAPauseIsSaidOnce(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	history := []llm.Message{{Role: llm.RoleUser, Content: "go"}}
+	broke := func(why string) {
+		history = append(history, llm.Message{Role: llm.RoleAssistant, Content: agent.InterruptedNote}, llm.Message{Role: llm.RoleUser, Content: ui.ContextBlock("goal_status", "go on")})
+		l.saved(history)
+		l.says(why, notePaused)
+	}
+	shows := func(want ...string) {
+		t.Helper()
+		var got []string
+		changes, _ := l.feed.Since(0)
+		for _, c := range changes {
+			if c.Entry != nil {
+				_, why, _ := strings.Cut(c.Entry.Text, ": ")
+				got = append(got, cmp.Or(why, c.Entry.Text))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("it shows %q, want %q", got, want)
+		}
+	}
+	broke("the quota is used up")
+	shows("go", "the quota is used up")
+	broke("the quota is used up")
+	broke("the quota is used up")
+	shows("go", "the quota is used up")
+	broke("no route")
+	shows("go", "the quota is used up", "no route")
+	history = append(history, llm.Message{Role: llm.RoleAssistant, Content: "done"})
+	l.saved(history)
+	broke("no route")
+	shows("go", "the quota is used up", "no route", "done", "no route")
 }
 
 // What kode said stays where it was said when the conversation before it is summarized.

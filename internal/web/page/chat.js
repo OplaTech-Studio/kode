@@ -299,15 +299,19 @@ function tail(t) {
   const works = t.status.inTurn && t.status.state !== 'needs_input' || waiting.some(m => m.sent) && !t.status.inTurn
   // A goal goes on between two turns as well, when kode looks whether it is reached or waits.
   const goal = t.status.goal, rests = goal && !works && !t.status.inTurn
+  // Its provider refuses: it asks again at once, or the turn has broken off, for the reason that stands
+  // in the conversation, and goes on by itself later.
+  const later = /^goes on at [\d:]+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
+  const doing = pause ? later || t.status.summary : works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
-  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, rests, away])
+  const key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing])
   if (e.key === key) return
   e.key = key
   e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? away ? 'Waits until the computer answers' : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
-    ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal ? [el('p', { class: 'busy' }, (works || rests) && axolotl(), el('span', {},
-      works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now[0].toUpperCase() + goal.now.slice(1), works && el('span', { class: 'num', id: 'clock' }),
+    ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
+      doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()
 }

@@ -193,7 +193,7 @@ type sessionStatus struct {
 // goalLine is a goal at work as the rows above the input box of a terminal have it.
 type goalLine struct {
 	Goal string `json:"goal"`
-	Turn string `json:"turn"` // such as "turn 2 of 20"
+	Turn string `json:"turn"` // such as "turn 2"
 	Now  string `json:"now"`  // what happens, as the check of kode runs between two turns
 }
 
@@ -247,7 +247,8 @@ func keptNotes(dir string) (notes []talkNote) {
 	return notes
 }
 
-// withNotes puts the notes, which are in the order of their places, among the entries.
+// withNotes puts the notes, which are in the order of their places, among the entries. That a turn
+// stopped is not said once more beside why it did.
 func withNotes(all []fleet.Entry, notes []talkNote) []fleet.Entry {
 	out, done := make([]fleet.Entry, 0, len(all)+len(notes)), 0
 	for _, n := range notes {
@@ -255,7 +256,15 @@ func withNotes(all []fleet.Entry, notes []talkNote) []fleet.Entry {
 		out = append(append(out, all[done:at]...), n.Entry)
 		done = at
 	}
-	return append(out, all[done:]...)
+	out = append(out, all[done:]...)
+	kept := out[:0]
+	for i, e := range out {
+		if e == stoppedHere && (i+1 < len(out) && out[i+1].What == notePaused || len(kept) > 0 && kept[len(kept)-1].What == notePaused) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
 }
 
 // remember takes up the notes of the process before, and has write keep them from now on. first is
@@ -408,7 +417,27 @@ func (l *liveTalk) says(text, state string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, Text: l.clean.Clean(stripANSI(text)), State: state})
+	text = l.clean.Clean(stripANSI(text))
+	if state == notePaused {
+		l.paused(text)
+		return
+	}
+	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, Text: text, State: state})
+}
+
+// notePaused marks the note of why a turn broke off that goes on by itself, in place of a state.
+const notePaused = "paused"
+
+// paused says why a turn broke off. A night of tries that fail in the same way is one pause. l.mu is
+// held.
+func (l *liveTalk) paused(why string) {
+	if n := len(l.notes); n > 0 && l.notes[n-1].Entry.What == notePaused && strings.HasSuffix(l.notes[n-1].Entry.Text, ": "+why) {
+		since := l.base[min(l.notes[n-1].At, len(l.base)):]
+		if !slices.ContainsFunc(since, func(e fleet.Entry) bool { return e != stoppedHere }) {
+			return
+		}
+	}
+	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, What: notePaused, Text: "Paused at " + time.Now().Format("15:04") + ": " + why})
 }
 
 // stuck says once what the work beside the conversation waits for the user with. Their answer and what
@@ -601,7 +630,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 		b.talk.stuck(r.Summary)
 	}
 	if goal := b.repl.app.goalState.Load(); goal != nil && goal.Ended.IsZero() {
-		st.Goal = &goalLine{Goal: b.line(oneLine(goal.Goal)), Turn: fmt.Sprintf("turn %d of %d", goal.Turn, goal.Most), Now: b.line(oneLine(goal.Now))}
+		st.Goal = &goalLine{Goal: b.line(oneLine(goal.Goal)), Turn: ui.TurnOf(goal.Turn, goal.Most), Now: b.line(oneLine(goal.Now))}
 	}
 	b.host.Feed.SetStatus(st)
 }

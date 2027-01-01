@@ -231,6 +231,19 @@ async function tabs() {
   type('')
 }
 
+// provider is one that refuses for a while.
+async function provider() {
+  await open('a')
+  const says = () => $('#tail').innerText.trim()
+  await test('provider?text=' + encodeURIComponent('asks again: the provider had too many requests (HTTP 429)'))
+  await wait('that it asks again', () => says() === 'Asks again: the provider had too many requests (HTTP 429)')
+  await test('provider?text=' + encodeURIComponent('goes on at 17:48: API 429: the quota is used up'))
+  await wait('when it goes on', () => says().startsWith('Goes on at 17:48'))
+  check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
+  await test('status?text=done')
+  await wait('the end of it', () => !says())
+}
+
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
@@ -317,6 +330,7 @@ try {
   await elsewhere()
   await aloud()
   await tabs()
+  await provider()
   await told()
   await long()
   await copied()

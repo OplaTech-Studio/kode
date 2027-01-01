@@ -136,11 +136,12 @@ func (g *goOn) turnFailed(err error) {
 }
 
 // goesOnAt says when what broke off with err goes on by itself: at a time, as the line stays. In
-// the terminal the error stands above it, and for who watches elsewhere it is in the line.
+// the terminal the error stands above it. Who watches elsewhere sees the error where it happened, and
+// the time in the state of the session, which is gone once it is over.
 func (g *goalLoop) goesOnAt(what string, err error, due time.Time) {
 	line := what + " goes on at " + due.Format("15:04") + ", and with your next message at once; it tries until that works, at least once an hour · /goal stop ends it"
 	g.say(line)
 	if g.tell != nil {
-		g.tell(ui.FormatError(oneLine(scrubSecretsOnly(err.Error())))+" · "+line, "")
+		g.tell(ui.FormatError(oneLine(scrubSecretsOnly(err.Error()))), notePaused)
 	}
 }
