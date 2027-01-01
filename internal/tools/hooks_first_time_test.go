@@ -1,0 +1,61 @@
+package tools_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// A guard whose script prints something before its answer is heard all the same, and one that
+// cannot be understood does not let the call pass.
+func TestADecisionBesideOtherTextIsNotLost(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	probe := []config.LifecycleHook{{Name: "guard", Command: []string{"guard"}}}
+	env.cfg.Hooks.PreToolUse, env.cfg.Hooks.Stop = probe, probe
+	out := ""
+	var warnings []string
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.OnHookWarning = func(msg string) { warnings = append(warnings, msg) }
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{Stdout: []byte(out)}, nil
+		}
+	})
+	lh := reg.LifecycleHooks()
+	const block = `{"decision":"block","reason":"no rm here"}`
+	for _, tc := range []struct {
+		out    string
+		call   string // why the call is refused
+		stop   bool
+		warned string
+	}{
+		{"checking the command\n" + block, "no rm here", true, ""},
+		{"checking\n{\n \"decision\": \"block\",\n \"reason\": \"no rm here\"\n}\n", "no rm here", true, ""},
+		{"checking\n" + `{"decision":"approve"}`, "", false, ""},
+		{"checking\n" + `{"decision":"approve"}` + "\n" + block, "cannot be told from the text around it", false, "hook guard (Stop) answer ignored: its JSON answer cannot be told"},
+		{"checking\n" + block + "\ndone", "cannot be told from the text around it", false, "answer ignored"},
+		{"checking " + block, "cannot be told from the text around it", false, "answer ignored"},
+		{"all is well\n", "", false, ""},
+		{"[1, 2]", "", false, ""},
+	} {
+		out, warnings = tc.out, nil
+		call, err := lh.PreToolUse(t.Context(), "main", "bash", "call-1", json.RawMessage(`{"command":"ls"}`))
+		if err != nil || call.Blocked != (tc.call != "") || !strings.Contains(call.Reason, tc.call) {
+			t.Errorf("%q: call = %+v, %v", tc.out, call, err)
+		}
+		warnings = nil
+		stop, err := lh.Stop(t.Context(), false, "done")
+		if err != nil || stop.Blocked != tc.stop {
+			t.Errorf("%q: stop = %+v, %v", tc.out, stop, err)
+		}
+		if said := strings.Join(warnings, "\n"); tc.warned != "" && !strings.Contains(said, tc.warned) || tc.warned == "" && !tc.stop && said != "" {
+			t.Errorf("%q: warnings = %q", tc.out, said)
+		}
+	}
+}

@@ -868,7 +868,11 @@ func (h *hookExecutor) executeLifecycleHook(
 	}
 
 	if trimmedOut[0] != '{' {
-		return agent.HookDecision{}, nil
+		answer, found := answerBelowText(trimmedOut)
+		if !found {
+			return h.plainHookAnswer(ev, label, trimmedOut), nil
+		}
+		trimmedOut = answer
 	}
 
 	if err := checkJSONMaxDepth(trimmedOut, maxHookJSONDepth); err != nil {
@@ -889,6 +893,29 @@ func (h *hookExecutor) executeLifecycleHook(
 	}
 
 	return h.interpretHookJSON(ev, label, parsed, canBlock), nil
+}
+
+// answerBelowText finds the JSON answer of a hook that printed something else before it. All
+// from the first line that begins like one has to be that answer: a guard that repeats the
+// command it looks at could be made to print another above its own.
+func answerBelowText(out []byte) (answer []byte, found bool) {
+	_, answer, found = bytes.Cut(out, []byte("\n{"))
+	answer = append([]byte("{"), answer...)
+	return answer, found && hookDecides(answer) && json.Valid(answer)
+}
+
+// plainHookAnswer takes what a hook printed that is no JSON answer. A guard that seems to
+// say something and is not understood must not let a call pass.
+func (h *hookExecutor) plainHookAnswer(ev config.HookEvent, label string, out []byte) agent.HookDecision {
+	if !hookDecides(out) {
+		return agent.HookDecision{}
+	}
+	why := "its JSON answer cannot be told from the text around it: " + ui.ClipOneLine(string(out[:min(len(out), 400)]), 80)
+	if ev == config.HookPreToolUse {
+		return h.failClosedPreToolUse(label, why)
+	}
+	h.emitWarning(fmt.Sprintf("hook %s (%s) answer ignored: %s", label, ev, why))
+	return agent.HookDecision{}
 }
 
 func (h *hookExecutor) interpretHookJSON(
