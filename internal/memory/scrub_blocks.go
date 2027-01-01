@@ -359,6 +359,8 @@ func redactMarkup(s string) string {
 var commandSecretRes = []gatedRe{
 	{[]string{"requirepass", "masterauth"}, textutil.Lazily(`(?m)((?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)(?:[ \t]+|=)["']?)[^\s"'$<{][^\s"']*`)},
 	{[]string{"dockerlogin"}, textutil.Lazily(`(docker[ \t]+login\b[^\n]*?[ \t](?:-p|--password)(?:[ \t]+|=)["']?)[^\s"'$<{-][^\s"']*`)},
+	// --token value. A word without a digit is one of a sentence about the option.
+	{[]string{"--"}, textutil.Lazily(`(?i)([ \t]--(?:[a-z0-9]+[-_])*(?:token|passw(?:or)?d|passphrase|secret|api[-_]?key|access[-_]?key)[ \t]+)(?:"[^"\n$]+"|'[^'\n$]+'|[^\s"'$<{-][^\s"']*[0-9][^\s"']{2,})`)},
 	// curl -u user:password, also after a line continuation.
 	{[]string{"curl"}, textutil.Lazily(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`)},
 	{[]string{"sshpass"}, textutil.Lazily(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`)},

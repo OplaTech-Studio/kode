@@ -97,6 +97,37 @@ var secretsInProse = []string{
 	"user: bob, pass: ZEBRA, host: db, port: 1", "{user: bob, pass: ZEBRA, host: db}", "pass: ZEBRA, please rotate it",
 }
 
+// The tokens of services beside which nothing names a secret. They are put together here, as a
+// scanner of secrets would take them for real ones in this file.
+func TestScrubKnowsTheTokensOfServices(t *testing.T) {
+	t.Parallel()
+	some := func(n int) string { return strings.Repeat("ZEBRA0a1b2", n/10+1)[:n] }
+	for _, token := range []string{
+		"hf_" + some(34), "gsk_" + some(52), "r8_" + some(37), "sbp_" + some(40), "lin_api_" + some(40), "ntn_" + some(46), "dop_v1_" + some(64), "shpat_" + some(32),
+		"GOCSPX-" + some(28), "pypi-AgE" + some(60), "tvly-dev-" + some(32), "pplx-" + some(48), "xai-" + some(80), "nvapi-" + some(64),
+		"dckr_pat_" + some(27), "figd_" + some(40), "hvs." + some(40), "ya29." + some(80), "AGE-SECRET-KEY-1" + strings.ToUpper(some(58)),
+	} {
+		for _, text := range []string{"it is " + token + " here", "huggingface-cli login --token " + token, `{"x":"` + token + `"}`} {
+			if got := memory.ScrubSecrets(text); strings.Contains(got, "ZEBRA") {
+				t.Errorf("%q is left as %q", text, got)
+			}
+		}
+	}
+	for _, text := range []string{"tool login --token ZEBRA0pass", "tool --api-key 'ZEBRA 0pass' up", "x --client-secret ZEBRA-9pass"} {
+		if got := memory.ScrubSecrets(text); strings.Contains(got, "ZEBRA") {
+			t.Errorf("%q is left as %q", text, got)
+		}
+	}
+	for _, text := range []string{
+		"from hf_hub_download_with_progress_bar_and_more import x", "pypi-publish-with-attestations-and-more", "xai-grok-something", "pass --token to log in", "--max-tokens 4096",
+		"run it with --token $HF_TOKEN", "--token <your token>", "set --password or --password-file",
+	} {
+		if got := memory.ScrubSecrets(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
 func TestScrubCodeRedactsEveryWayASecretIsAssigned(t *testing.T) {
 	t.Parallel()
 	for _, in := range append(append([]string(nil), secretsInCode...), secretShapes...) {

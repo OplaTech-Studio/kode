@@ -382,6 +382,12 @@ var secretTokenRes = []*textutil.LazyRegexp{
 	textutil.Lazily(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`),
 	textutil.Lazily(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`),
 	textutil.Lazily(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
+	// Hugging Face, Groq, Replicate, Supabase, Linear, Notion, DigitalOcean and Shopify, which use
+	// letters and digits alone: a name in code that begins like one goes on with "_".
+	textutil.Lazily(`\b(?:hf|gsk|r8|sbp|lin_api|ntn|do[opr]_v1|shp(?:at|ca|pa|ss))_[A-Za-z0-9]{30,}`),
+	// Perplexity, xAI, NVIDIA, Tavily, Google's OAuth clients and access tokens, PyPI, Docker, Figma, Vault and age.
+	textutil.Lazily(`\b(?:pplx-[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|nvapi-[A-Za-z0-9_-]{60,}|tvly-(?:dev-|prod-)?[A-Za-z0-9]{24,}|GOCSPX-[A-Za-z0-9_-]{24,}|ya29\.[A-Za-z0-9_-]{30,}|` +
+		`pypi-AgE[A-Za-z0-9_-]{30,}|dckr_[op]at_[A-Za-z0-9_-]{20,}|figd_[A-Za-z0-9_-]{30,}|hvs\.[A-Za-z0-9_-]{24,}|AGE-SECRET-KEY-1[A-Z0-9]{50,})`),
 	textutil.Lazily(`\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}`),
 }
 

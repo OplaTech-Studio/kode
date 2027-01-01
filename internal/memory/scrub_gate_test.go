@@ -21,6 +21,7 @@ func TestNoPatternIsSkippedForTextItMatches(t *testing.T) {
 		"password: # rotated\n  zebra-pass1",
 		"requirepass zebra-pass1",
 		"docker   login -u ci -p zebra-pass1",
+		"tool login --api-token zebra-pass123",
 		"curl -u ci:zebra-pass1 https://example.org",
 		"sshpass -p zebra-pass1 ssh host",
 		"mysqldump -u root -pzebra-pass1 db",
