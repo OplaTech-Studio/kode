@@ -23,6 +23,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -688,7 +690,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 	}
 	pick := candidatePick{limit: max(32, limit*4), exclude: req.Exclude, unbounded: leftOut > 0}
 
-	tokens := extractSearchTokens(query)
+	tokens := extractSearchTokens(norm.NFC.String(query))
 	symHits, err := querySymbolCandidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, tokens, pick)
 	if err != nil {
 		return SearchResponse{}, err

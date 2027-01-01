@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
@@ -84,8 +86,9 @@ func ParseFile(ctx context.Context, selfExecutable, relPath string, src []byte) 
 	}
 
 	// Chunks are embedded and uploaded one by one, so secrets that take more
-	// than one line are redacted before the text is cut.
-	chunks := buildChunksFromSymbols(splitSourceLines(memory.RedactAcrossLines(normText)), symbols)
+	// than one line are redacted before the text is cut. An accent that is a letter of its
+	// own, as in text out of macOS, would end a word of the index.
+	chunks := buildChunksFromSymbols(splitSourceLines(norm.NFC.String(memory.RedactAcrossLines(normText))), symbols)
 
 	return ParsedFile{
 		RelPath:   relPath,

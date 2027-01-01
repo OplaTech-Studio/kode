@@ -50,6 +50,39 @@ func TestGrepShowsTheMatchInALongLine(t *testing.T) {
 	}
 }
 
+// An accent can be a letter of its own, in a text copied out of a PDF and in the names that
+// Finder gives. What a model writes has it in the letter, and must find both.
+func TestSearchFindsAccentsHoweverTheyAreWritten(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	apart := strings.NewReplacer("à", "a\u0300", "ạ", "a\u0323", "ậ", "a\u0323\u0302", "ế", "e\u0302\u0301", "ợ", "o\u031b\u0323", "ê", "e\u0302").Replace
+	whole := func(s string) string { return s }
+	writeWorktreeFile(t, env.ws.WorktreeRoot, apart("bài tập 1.md"), apart("đạo hàm của hàm hợp\n"))
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "bài tập 2.md", "đạo hàm của tổng\n")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "long.md", apart(strings.Repeat("ế", 400)+"đạo hàm riêng\n"))
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "latin.md", "th\xe9or\xe8me\n")
+	for _, form := range []func(string) string{whole, apart} {
+		out := execToolOK(t, reg, "grep", map[string]any{"pattern": form("đạo hàm")})
+		for _, want := range []string{"hợp", "tổng", "riêng"} {
+			if !strings.Contains(out.Content, want) && !strings.Contains(out.Content, apart(want)) {
+				t.Errorf("grep does not find the line with %q:\n%s", want, out.Content)
+			}
+		}
+		if out := execToolOK(t, reg, "glob", map[string]any{"pattern": form("**/bài tập*")}); !strings.Contains(out.Content, "1.md") || !strings.Contains(out.Content, "2.md") {
+			t.Errorf("glob: %q", out.Content)
+		}
+		if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "hàm", "include": form("bài*")}); out.Summary != "2 matches" {
+			t.Errorf("grep include: %q", out.Content)
+		}
+	}
+	if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "théorème"}); !strings.Contains(out.Content, "latin.md (not UTF-8") {
+		t.Errorf("grep says nothing of a file whose accents it cannot read: %q", out.Content)
+	}
+	if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "^th.or.me"}); strings.Contains(out.Content, "not searched") || out.Summary != "1 matches" {
+		t.Errorf("grep: %q", out.Content)
+	}
+}
+
 func TestShellRiskLabelIsValidUTF8(t *testing.T) {
 	t.Parallel()
 	_, reg := newEdgeRegistry(t)

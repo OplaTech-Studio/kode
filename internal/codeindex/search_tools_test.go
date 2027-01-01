@@ -398,3 +398,17 @@ func TestCodeIndexToolsReadOutlineAndSemanticSearchConfinement(t *testing.T) {
 		t.Errorf("unexpected semantic_search tool output:\n%s", sOut.Content)
 	}
 }
+
+// A text copied out of a PDF on macOS has each accent as a letter of its own.
+func TestSearchFindsAccentsHoweverTheyAreWritten(t *testing.T) {
+	t.Parallel()
+	ws, idx := setupTestIndexer(t, nil, nil, nil)
+	const apart = "đa\u0323o ha\u0300m"
+	writeRepoFile(t, ws.WorktreeRoot, "apart.md", "# Ghi chép\n\n"+apart+" riêng\n")
+	for _, query := range []string{"đạo hàm", apart} {
+		resp, err := idx.Search(t.Context(), codeindex.SearchRequest{Query: query})
+		if err != nil || len(resp.Hits) != 1 {
+			t.Errorf("%q: %+v, %v", query, resp, err)
+		}
+	}
+}

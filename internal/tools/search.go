@@ -15,6 +15,10 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -307,7 +311,8 @@ func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walk
 	return walked, false, failure
 }
 
-// grepSingleFile collects the matching lines of one file. It returns why the
+// grepSingleFile collects the matching lines of one file, whether their accents are
+// letters of their own, as in text and names out of macOS, or not. It returns why the
 // file was not searched, or "".
 func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) string {
 	root, rel := t.state.at(filepath.FromSlash(relSlash))
@@ -318,18 +323,29 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 	if why != "" {
 		return why
 	}
+	decomposed := !norm.NFC.IsNormal(data)
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64*1024), maxGrepFileSize+1024)
 	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Text()
-		if at := re.FindStringIndex(line); at != nil {
+		at := re.FindStringIndex(line)
+		if at == nil && decomposed {
+			composed := norm.NFC.String(line)
+			if at = re.FindStringIndex(composed); at != nil && len(line) > maxGrepLineDisplay {
+				line = composed // which at is a place in
+			}
+		}
+		if at != nil {
 			*totalMatches++
 			if len(*matches) < maxGrepMatches {
 				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
 			}
 		}
+	}
+	if !utf8.Valid(data) && strings.ContainsFunc(re.String(), func(r rune) bool { return r > unicode.MaxASCII }) {
+		return "not UTF-8, so accented letters in it do not match"
 	}
 	return ""
 }
@@ -439,7 +455,7 @@ func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
 }
 
 func compileGrepRegex(pattern string, caseInsensitive bool) (*regexp.Regexp, *CallOutput) {
-	expr := pattern
+	expr := norm.NFC.String(pattern)
 	if caseInsensitive && !strings.HasPrefix(expr, "(?i)") {
 		expr = "(?i)" + expr
 	}
@@ -721,7 +737,11 @@ func bracesMatchedNothing(label, raw string, walked walkedFiles) (CallOutput, bo
 	return CallOutput{Content: label + " " + raw + why + walked.note(), IsError: true}, true
 }
 
+// matchDoublestar matches a path against a pattern with "**". macOS gives names out of
+// Finder and most of its apps with each accent as a letter of its own, which no model and
+// no keyboard writes.
 func matchDoublestar(pattern, candidate string) bool {
+	pattern, candidate = norm.NFC.String(pattern), norm.NFC.String(candidate)
 	return textutil.MatchSegments(textutil.PathSegments(pattern), textutil.PathSegments(candidate), matchSegment)
 }
 
