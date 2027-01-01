@@ -195,9 +195,8 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
 		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
 	}
-	if resp.StatusCode == http.StatusNotFound && sid != "" {
-		// The server forgot this session, so it did not act on the request
-		// either: CallTool connects anew and asks again.
+	if sid != "" && forgotSession(resp) {
+		// It did not act on the request either: CallTool connects anew and asks again.
 		_ = c.Close()
 		return httpclient.WebResponse{}, errSessionGone
 	}
@@ -209,6 +208,14 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
 	}
 	return resp, nil
+}
+
+// forgotSession reports whether a server answers that it does not know the session of a
+// request, as after it was started again. The specification has it say 404; servers made
+// with the official SDKs say 400, in words.
+func forgotSession(resp httpclient.WebResponse) bool {
+	return resp.StatusCode == http.StatusNotFound ||
+		resp.StatusCode == http.StatusBadRequest && bytes.Contains(bytes.ToLower(resp.Body), []byte("session"))
 }
 
 // sendSignedIn sends body with the API key or, for a server that the user signs
