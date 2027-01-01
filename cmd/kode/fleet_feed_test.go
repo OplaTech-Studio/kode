@@ -378,16 +378,28 @@ func TestWhatATeamWaitsForIsSaidOnce(t *testing.T) {
 	b.showStatus(waits)
 	b.talk.saved([]llm.Message{{Role: llm.RoleUser, Content: "begin"}, {Role: llm.RoleUser, Content: "leave it out"}})
 	b.showStatus(waits)
-	var got []string
-	changes, _ := host.Feed.Since(0)
-	for _, c := range changes {
-		if c.Entry != nil {
-			got = append(got, c.Entry.Text)
+	shows := func(want ...string) {
+		t.Helper()
+		var got []string
+		changes, _ := host.Feed.Since(0)
+		for _, c := range changes {
+			if c.Entry != nil {
+				got = append(got, strings.TrimPrefix(c.Entry.State+" ", " ")+c.Entry.Text)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("it shows %q, want %q", got, want)
 		}
 	}
-	if want := []string{"begin", "teamwork: " + tw.blocked, "leave it out"}; !slices.Equal(got, want) {
-		t.Errorf("it shows %q, want %q", got, want)
-	}
+	why := "teamwork: " + tw.blocked
+	shows("begin", "no "+why, "leave it out")
+	again := tw.blocked
+	tw.blocked = ""
+	b.showStatus(fleet.Report{State: fleet.Completed, Summary: "done"})
+	shows("begin", why, "leave it out") // it is answered, and no alarm any more
+	tw.blocked = again
+	b.showStatus(waits)
+	shows("begin", why, "leave it out", "no "+why)
 }
 
 // Why a turn ended early stands in the conversation also once the next one begins, and once alone.

@@ -440,16 +440,33 @@ func (l *liveTalk) paused(why string) {
 	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, What: notePaused, Text: "Paused at " + time.Now().Format("15:04") + ": " + why})
 }
 
-// stuck says once what the work beside the conversation waits for the user with. Their answer and what
-// came of it stand below it then, and not above.
+// waitsWith marks the note of what the work beside the conversation waits for the user with.
+const waitsWith = "waits"
+
+// stuck says once what that is, "" that it waits no more. Their answer and what came of it stand below
+// it then, and not above, and it is no alarm any longer.
 func (l *liveTalk) stuck(why string) {
-	if l == nil || why == "" {
+	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if e := (fleet.Entry{Kind: fleet.EntryNote, Text: why, State: fleet.NoteNo}); !slices.ContainsFunc(l.notes, func(n talkNote) bool { return n.Entry == e }) {
-		l.note(l.here(), e)
+	said, over := false, false
+	for i := range l.notes {
+		if e := &l.notes[i].Entry; e.What == waitsWith && e.State == fleet.NoteNo {
+			if e.Text == why {
+				said = true
+			} else {
+				e.State, over = "", true
+			}
+		}
+	}
+	switch {
+	case why != "" && !said:
+		l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, What: waitsWith, Text: why, State: fleet.NoteNo})
+	case over:
+		l.keepNotes()
+		l.tell()
 	}
 }
 
@@ -633,8 +650,8 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	if r.Waiting == fleet.WaitBlocked { // the page shows who works beside it
 		r.Waiting, st.Waiting = fleet.WaitLimit, fleet.WaitLimit
 	}
-	if r.Waiting == fleet.WaitLimit && r.Summary == b.line(b.repl.app.stuckOn()) {
-		b.talk.stuck(r.Summary)
+	if why := b.line(b.repl.app.stuckOn()); why == "" || r.Waiting == fleet.WaitLimit && r.Summary == why {
+		b.talk.stuck(why)
 	}
 	if goal := b.repl.app.goalState.Load(); goal != nil && goal.Ended.IsZero() {
 		st.Goal = &goalLine{Goal: b.line(oneLine(goal.Goal)), Turn: ui.TurnOf(goal.Turn, goal.Most), Now: b.line(oneLine(goal.Now))}
