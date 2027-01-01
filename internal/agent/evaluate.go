@@ -139,10 +139,10 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 		return plan
 	}
 	e.findPrinted(prog)
-	leaves, complexControl := splitLeaves(prog)
-	if len(leaves) == 0 {
+	if len(prog.Stmts) == 0 {
 		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
 	}
+	leaves, complexControl := splitLeaves(prog) // none for "! a | b", which is judged as a whole
 	verdict := newShellVerdict(complexControl)
 	verdict.judgeLeaves(e, leaves)
 	plan := verdict.settle(e, prog, nearDeny)

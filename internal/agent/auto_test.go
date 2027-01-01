@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,27 @@ func TestShellAutoModeAsksForXargsAndFindWhenThereAreRules(t *testing.T) {
 	for _, cmd := range []string{"git ls-files | xargs wc -l", "find . -exec grep x {} +"} {
 		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
 			t.Errorf("%q = %v, want ask", cmd, plan.Decision)
+		}
+	}
+}
+
+// What stands behind "!", in a list that goes on beside the next command, or in a redirect alone is
+// judged as it is anywhere else: closed files stay hidden, and a rule to ask reaches a person.
+func TestAutoModeJudgesACommandInEveryForm(t *testing.T) {
+	t.Parallel()
+	auth, root, _ := newTestAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{"secret.txt"}, AskCommands: []string{"git push"}})
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{"%s", "! %s | cat", "%s | cat &", "%s && echo ok &", "<<< \"$(%s >&2)\"", "< <(%s)", "2> $(%s)", "{ %s; }", "echo ok; ! %s | cat"} {
+		if plan := auth.EvaluateShell(fmt.Sprintf(form, "sh show.sh")); plan.Decision != agent.DecisionDeny && (!plan.HideDenied || !plan.Unseen) {
+			t.Errorf(form+": hides nothing: %+v", "sh show.sh", plan)
+		}
+		if plan := auth.EvaluateShell(fmt.Sprintf(form, "git log -p")); plan.Decision != agent.DecisionDeny && len(plan.GitLooks) == 0 {
+			t.Errorf(form+": kode does not look at what git prints: %+v", "git log -p", plan)
+		}
+		if plan := auth.EvaluateShell(fmt.Sprintf(form, "git push")); plan.Decision == agent.DecisionAllow || plan.Decision == agent.DecisionAsk && !strings.Contains(plan.Reason, "rule") {
+			t.Errorf(form+": nobody hears of the rule: %+v", "git push", plan)
 		}
 	}
 }
