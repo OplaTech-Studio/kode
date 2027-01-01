@@ -145,6 +145,20 @@ func TestFindOpensAFoldedText(t *testing.T) {
 	r.waitScreen(t, "the draft goes on", shows("> draft!"))
 }
 
+// What the rows around a folded line show of its text is the same text, and was found there once more.
+func TestFindCountsWhatAFoldedTextShowsOnce(t *testing.T) {
+	t.Parallel()
+	r := foldRig(t) // which shows the last three of forty lines
+	r.typeKeys(t, "\x06printed line 3")
+	r.finds(t, "1 of 10", "printed line 30", "37 lines before")
+	r.typeKeys(t, strings.Repeat("\r", 7))
+	r.finds(t, "8 of 10", "37 lines before", "printed line 30")
+	r.typeKeys(t, "\r\r\r")
+	r.finds(t, "1 of 10", "printed line 30", "37 lines before")
+	r.typeKeys(t, "\x15make test") // the name of the command is no part of what it printed
+	r.finds(t, "1 of 1", "Bash(make test)", "")
+}
+
 func TestFindStaysAtItsPlaceWhileTextArrives(t *testing.T) {
 	t.Parallel()
 	r := newFullscreenRig(t, 60, 16)

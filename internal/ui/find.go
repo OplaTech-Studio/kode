@@ -219,8 +219,21 @@ func (r *foundRows) hitsFrom(off int) [][2]int {
 	return r.hits[sort.Search(len(r.hits), func(i int) bool { return r.hits[i][1] > off }):]
 }
 
-// places are the stops in the rows. What a folded text has more than the rows around its
-// line show is found there too.
+// shownOf counts the matches in the rows from up to to that are a part of text, and not the name of the
+// command or what it came to.
+func (r *foundRows) shownOf(text []byte, from, to int) (n int) {
+	for i := from; i < to; i++ {
+		row := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(r.text[r.at[i]:r.at[i+1]]), []byte("⎿")))
+		row = bytes.TrimSuffix(row, []byte("…")) // one that was cut
+		if len(row) > 0 && bytes.Contains(text, row) {
+			n += len(r.hitsFrom(r.at[i])) - len(r.hitsFrom(r.at[i+1]))
+		}
+	}
+	return n
+}
+
+// places are the stops in the rows, and those in the folded texts that the rows around their lines do not
+// show anyway.
 func (f *finder) places() []findStop {
 	stops := make([]findStop, 0, len(f.rows.hits))
 	for _, h := range f.rows.hits {
@@ -237,12 +250,10 @@ func (f *finder) places() []findStop {
 			}
 			f.folds[d.link] = text
 		}
-		many := bytes.Count(text, f.query)
-		shown := len(f.rows.hitsFrom(f.rows.at[d.from])) - len(f.rows.hitsFrom(f.rows.at[d.to+1]))
-		if many <= shown {
-			continue
-		}
-		for nth := range min(many, maxFoldStops) {
+		// What the rows show of it is its beginning above the line, and its end below.
+		many, above := bytes.Count(text, f.query), f.rows.shownOf(text, d.from, d.row)
+		below := f.rows.shownOf(text, d.row+1, d.to+1)
+		for nth := above; nth < min(many-below, above+maxFoldStops); nth++ {
 			stops = append(stops, findStop{off: f.rows.at[d.row], link: d.link, nth: nth, many: many})
 		}
 	}
