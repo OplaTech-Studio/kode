@@ -61,6 +61,9 @@ func settingsFor(req llm.ChatRequest) (maxTokens int, think *wireThinking, out *
 		if effort == "minimal" {
 			config.Effort = "low"
 		}
+		if effort == "xhigh" && version > 0 && version < 407 {
+			config.Effort = "high"
+		}
 	case effort != "":
 		room = cmp.Or(thinkingBudgets[effort], thinkingBudgets["high"])
 		think = &wireThinking{Type: "enabled", BudgetTokens: room}

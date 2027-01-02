@@ -63,6 +63,8 @@ func settings(req llm.ChatRequest) (inferenceConfig, map[string]any) {
 func claudeSettings(version int, limits inferenceConfig, effort string) (inferenceConfig, map[string]any) {
 	if version < 406 {
 		effort = ""
+	} else if effort == "xhigh" && version < 407 {
+		effort = "high"
 	}
 	thinks := effort != "" || version >= 500
 	if thinks || version >= 407 {
