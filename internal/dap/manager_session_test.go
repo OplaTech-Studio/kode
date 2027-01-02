@@ -861,15 +861,20 @@ func TestTheContextEndsWhileTheStackIsRead(t *testing.T) {
 }
 
 // A debug_start whose wait for a stop is cancelled returns the cancellation
-// instead of waiting out the launch time.
+// instead of waiting out the launch time, and ends the program: the user has
+// stopped the call, and nothing on the screen says that something runs on.
 func TestTheWaitForAStopIsCancelled(t *testing.T) {
 	t.Parallel()
 
 	env := newDAPEnv(t, agent.ModeAuto, true)
-	env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
-		if cmd == "configurationDone" {
+	ended := make(chan string, 1)
+	env.handler = func(cmd string, args json.RawMessage, peer *fakeDAPPeer) {
+		switch cmd {
+		case "configurationDone":
 			peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
 			return // the target never stops
+		case "disconnect":
+			ended <- string(args)
 		}
 		peer.defaultHandle(cmd)
 	}
@@ -899,6 +904,12 @@ func TestTheWaitForAStopIsCancelled(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("debug_start did not return after its context was cancelled")
+	}
+	if mgr.Status().Active {
+		t.Error("the program runs on after the call was stopped")
+	}
+	if got := <-ended; !strings.Contains(got, `"terminateDebuggee":true`) {
+		t.Errorf("disconnect = %s, want the program ended", got)
 	}
 }
 

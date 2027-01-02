@@ -600,6 +600,9 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 
 	if waitErr != nil {
 		if ctx.Err() != nil {
+			// The user sees that the call was stopped, and nobody would know of a program
+			// that runs on, perhaps in an endless loop.
+			m.cleanupFinishedSession(sess)
 			return tools.CallOutput{}, ctx.Err()
 		}
 		if sess.client.Dead() {

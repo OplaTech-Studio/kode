@@ -135,10 +135,14 @@ func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action 
 	sinceSeq, err := sess.client.resume(callCtx, request)
 	cancel()
 	if err != nil {
-		if sess.client.State().Paused {
+		paused := sess.client.State().Paused
+		if paused {
 			m.setSessionPause(sess, pause)
 		}
 		if ctx.Err() != nil {
+			if !paused { // it may run by now, as in awaitStopAndFormat
+				m.cleanupFinishedSession(sess)
+			}
 			return tools.CallOutput{}, ctx.Err()
 		}
 		return errorOutput(tool + " failed: " + sanitizeInline(err.Error(), 320)), nil
