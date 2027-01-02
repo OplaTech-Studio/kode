@@ -32,6 +32,9 @@ const (
 	maxHeaderLineLen = 4096
 	defaultCallWait  = 10 * time.Second
 	defaultDiagWait  = 1500 * time.Millisecond
+	// moreDiagnostics is how soon after one set of diagnostics without a version the next
+	// comes, when it belongs to the same content.
+	moreDiagnostics = 300 * time.Millisecond
 )
 
 var errClientClosed = errors.New("lsp client is closed")
@@ -68,6 +71,7 @@ type Diagnostic struct {
 type diagSnapshot struct {
 	seq         uint64
 	version     int // 0 when the server published without a version
+	came        time.Time
 	diagnostics []Diagnostic
 }
 
@@ -325,6 +329,9 @@ func (c *Client) resendAll() {
 // counts when it arrived after the frame was queued. That cannot tell apart a
 // late publish for the previous content that lands between queueing and the
 // server reading the change, so unversioned servers may rarely show one stale set.
+// Such a set may also be a part: the server of TypeScript publishes what it finds in the
+// syntax first, mostly nothing, and a moment later the errors. It counts once no other has
+// followed it for moreDiagnostics.
 func (c *Client) waitDiagnostics(ctx context.Context, uri string, t docTicket, waitTimeout time.Duration) ([]Diagnostic, bool) {
 	normURI := normalizeURIKey(uri)
 	if waitTimeout <= 0 {
@@ -339,11 +346,17 @@ func (c *Client) waitDiagnostics(ctx context.Context, uri string, t docTicket, w
 		ch := c.diagNotify
 		c.diagMu.Unlock()
 
+		var complete <-chan time.Time
 		if snapshotCovers(snap, t) {
-			return slices.Clone(snap.diagnostics), true
+			left := moreDiagnostics - time.Since(snap.came)
+			if snap.version != 0 || left <= 0 {
+				return slices.Clone(snap.diagnostics), true
+			}
+			complete = time.After(left)
 		}
 		select {
 		case <-ch:
+		case <-complete:
 		case <-c.Done():
 			return nil, false
 		case <-timer.C:
@@ -532,6 +545,7 @@ func (c *Client) handlePublishDiagnostics(rawParams json.RawMessage) {
 	c.diagsByURI[normURI] = diagSnapshot{
 		seq:         prev.seq + 1,
 		version:     p.Version,
+		came:        time.Now(),
 		diagnostics: p.Diagnostics,
 	}
 	oldCh := c.diagNotify

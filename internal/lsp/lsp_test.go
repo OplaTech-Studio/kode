@@ -55,6 +55,9 @@ type fakeOpts struct {
 	publishAfter <-chan struct{}
 	// unversioned publishes diagnostics without a document version.
 	unversioned bool
+	// partFirst publishes an empty list before the diagnostics, as the server of
+	// TypeScript does once it has read the syntax.
+	partFirst bool
 	// stopReadingAfterInit makes the server stop reading stdin once initialized,
 	// so every later client write blocks.
 	stopReadingAfterInit bool
@@ -443,13 +446,17 @@ func (s *fakeLSPServer) handleDocSync(uri string, version int, text string) {
 	if !s.opts.unversioned {
 		params["version"] = version
 	}
-	publish := func() {
+	send := func(params map[string]any) {
 		s.writeFrame(map[string]any{
 			"jsonrpc": "2.0",
 			"method":  "textDocument/publishDiagnostics",
 			"params":  params,
 		})
 	}
+	if s.opts.partFirst {
+		send(map[string]any{"uri": uri, "diagnostics": []any{}})
+	}
+	publish := func() { send(params) }
 	if s.opts.publishAfter != nil {
 		go func() {
 			<-s.opts.publishAfter
@@ -876,7 +883,7 @@ func TestStaleDiagnosticsAreNeverReportedAsCurrent(t *testing.T) {
 
 	t.Run("unversioned publishes count only after the change was sent", func(t *testing.T) {
 		t.Parallel()
-		env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{unversioned: true, silentAfter: 1}, diagWait: 200 * time.Millisecond})
+		env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{unversioned: true, silentAfter: 1}, diagWait: 2 * time.Second})
 		first := env.postEdit(t, ctx, "main.go", "package main\n\nvar x = undefinedIdent\n")
 		if !strings.Contains(first, "undefined: undefinedIdent") {
 			t.Fatalf("first edit output = %q, want the error", first)
@@ -884,6 +891,15 @@ func TestStaleDiagnosticsAreNeverReportedAsCurrent(t *testing.T) {
 		second := env.postEdit(t, ctx, "main.go", "package main\n\nvar x = 1\n")
 		if strings.Contains(second, "undefinedIdent") || !strings.Contains(second, "pending") {
 			t.Fatalf("second edit output = %q, want a pending note and no stale error", second)
+		}
+	})
+
+	// An edit that broke the code was called clean, for the errors came a tenth of a second later.
+	t.Run("the first part of them is not taken for all", func(t *testing.T) {
+		t.Parallel()
+		env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{unversioned: true, partFirst: true, publishDelay: 100 * time.Millisecond}, diagWait: 5 * time.Second})
+		if out := env.postEdit(t, ctx, "main.go", "package main\n\nvar x = undefinedIdent\n"); !strings.Contains(out, "undefined: undefinedIdent") {
+			t.Fatalf("edit output = %q, want the error", out)
 		}
 	})
 }
