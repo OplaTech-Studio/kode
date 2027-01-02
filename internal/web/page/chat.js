@@ -279,7 +279,7 @@ function goalEnd(state, how, why, took, resume, changes) {
 // mayGoOn leaves the button that goes on with a goal at the last one, as long as none is at work.
 function mayGoOn() {
   const all = document.querySelectorAll('#talk .goal-end')
-  all.forEach((e, i) => e.querySelectorAll('.resume').forEach(r => { r.hidden = i < all.length - 1 || !!open.status.goal || !!row?.only }))
+  all.forEach((e, i) => e.querySelectorAll('.resume').forEach(r => { r.hidden = i < all.length - 1 || !!open.status.goal || !!row?.only || !!open.status.only }))
 }
 
 const box = () => $('#scroll')
@@ -572,7 +572,7 @@ function dock() {
     if (end) box().scrollTop = box().scrollHeight
     return
   }
-  const only = open.gone ? 'This session is not on the computer any more.' : row?.only || asks && 'It waits for an answer in the terminal.'
+  const only = open.gone ? 'This session is not on the computer any more.' : row?.only || open.status.only || asks && 'It waits for an answer in the terminal.'
   if (only) {
     if ($('.only')?.textContent !== only) $('#dock').replaceChildren(el('p', { class: 'only sub', text: only }), jump())
     return

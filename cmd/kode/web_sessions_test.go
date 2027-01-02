@@ -665,6 +665,39 @@ func TestKodeWebHasSessionsGoOn(t *testing.T) {
 	r.wait(ids[0], "waiting again", func(row fleet.Session) bool { return row.Alive && row.State == fleet.Working })
 }
 
+// serveOlderConn answers one socket frame as a session of an older kode (protocol version 1,
+// only look, stop and yield are known).
+func serveOlderConn(conn net.Conn, watchCalls *atomic.Int32) {
+	defer func() { _ = conn.Close() }()
+	var head [5]byte
+	if _, err := io.ReadFull(conn, head[:]); err != nil {
+		return
+	}
+	body := make([]byte, binary.BigEndian.Uint32(head[1:]))
+	if _, err := io.ReadFull(conn, body); err != nil {
+		return
+	}
+	var hi struct {
+		Ask string `json:"ask"`
+	}
+	if json.Unmarshal(body, &hi) != nil {
+		return
+	}
+	if hi.Ask == "watch" {
+		watchCalls.Add(1)
+	}
+	re := `{"version":1}`
+	if hi.Ask != "look" && hi.Ask != "stop" && hi.Ask != "yield" {
+		raw, _ := json.Marshal(map[string]any{"version": 1, "error": "unknown request " + hi.Ask})
+		re = string(raw)
+	}
+	frame := make([]byte, 5+len(re))
+	frame[0] = 'R'
+	binary.BigEndian.PutUint32(frame[1:], uint32(len(re)))
+	copy(frame[5:], re)
+	_, _ = conn.Write(frame)
+}
+
 // olderSessionInRig starts a fake session socket that speaks protocol version 1 of an older kode
 // (only look, stop and yield are known) and records it as alive in the registry.
 func olderSessionInRig(t *testing.T, r *fleetRig, id string, report fleet.Report) (watchCalls *atomic.Int32, release func()) {
@@ -690,31 +723,7 @@ func olderSessionInRig(t *testing.T, r *fleetRig, id string, report fleet.Report
 			if err != nil {
 				return
 			}
-			var head [5]byte
-			if _, err := io.ReadFull(conn, head[:]); err == nil {
-				body := make([]byte, binary.BigEndian.Uint32(head[1:]))
-				if _, err := io.ReadFull(conn, body); err == nil {
-					var hi struct {
-						Ask string `json:"ask"`
-					}
-					if json.Unmarshal(body, &hi) == nil {
-						if hi.Ask == "watch" {
-							watchCalls.Add(1)
-						}
-						re := `{"version":1}`
-						if hi.Ask != "look" && hi.Ask != "stop" && hi.Ask != "yield" {
-							raw, _ := json.Marshal(map[string]any{"version": 1, "error": "unknown request " + hi.Ask})
-							re = string(raw)
-						}
-						frame := make([]byte, 5+len(re))
-						frame[0] = 'R'
-						binary.BigEndian.PutUint32(frame[1:], uint32(len(re)))
-						copy(frame[5:], re)
-						_, _ = conn.Write(frame)
-					}
-				}
-			}
-			_ = conn.Close()
+			serveOlderConn(conn, watchCalls)
 		}
 	}()
 	launch, _ := json.Marshal(launchSettings{Mode: agent.ModeDefault})
@@ -806,5 +815,69 @@ func TestTheWebRefusesModeModelAndStopOnAnOlderSession(t *testing.T) {
 	}
 	if pending, err := r.s.store.Pending(t.Context(), id); err != nil || len(pending) != 0 {
 		t.Errorf("inbox got messages after refused send: %v, %v", pending, err)
+	}
+}
+
+// While a background session of an older kode waits on a question or permission, the page says
+// what it asks, that it runs in an older kode, and what to do, without polling Watch every tick.
+func TestTheWebShowsWhatAnOlderSessionAsks(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	const id = "old456"
+	watchCalls, _ := olderSessionInRig(t, r, id, fleet.Report{
+		State: fleet.NeedsInput, Waiting: fleet.WaitQuestion, InTurn: true, Summary: "Retry on 429?",
+		Question: &fleet.Question{ID: "q1", Parts: []fleet.QuestionPart{{Text: "Retry on 429?"}}},
+	})
+
+	s := r.follow(w, id)
+	s.wait("the question", func(_ []fleet.Entry, now sessionStatus) bool { return now.State == fleet.NeedsInput })
+	for _, want := range []string{"Retry on 429?", "older kode", "kode attach " + id, "kode respawn " + id} {
+		if !strings.Contains(s.status.Only, want) {
+			t.Errorf("ask_user status.Only = %q, want %q", s.status.Only, want)
+		}
+	}
+	if s.asks.ID != "" {
+		t.Errorf("unexpected interactive asks for older session: %+v", s.asks)
+	}
+
+	if err := r.s.store.Publish(t.Context(), id, fleet.Report{
+		State: fleet.NeedsInput, Waiting: fleet.WaitPermission, InTurn: true, Summary: asksForPermission + "Create file · out.txt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the permission", func(_ []fleet.Entry, now sessionStatus) bool { return now.Waiting == fleet.WaitPermission })
+	for _, want := range []string{"Create out.txt?", "older kode", "kode attach " + id, "kode respawn " + id} {
+		if !strings.Contains(s.status.Only, want) {
+			t.Errorf("permission status.Only = %q, want %q", s.status.Only, want)
+		}
+	}
+
+	if err := r.s.store.Publish(t.Context(), id, fleet.Report{State: fleet.Working, InTurn: true, Summary: "editing"}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("back to working", func(_ []fleet.Entry, now sessionStatus) bool { return now.State == fleet.Working })
+	if s.status.Only != "" {
+		t.Errorf("working status.Only = %q, want empty", s.status.Only)
+	}
+	if got := watchCalls.Load(); got != 1 {
+		t.Errorf("Watch called %d times for the same older process, want 1", got)
+	}
+
+	// Edge cases of olderAsks and sessionAskError: multi-part question without punctuation, empty
+	// summary, and a session running in a newer protocol version.
+	multi := fleet.Session{ID: id, Question: &fleet.Question{ID: "q2", Parts: []fleet.QuestionPart{{Text: "Pick a port"}, {Text: "Use TLS"}}}}
+	if got := olderAsks(multi, fleet.ErrUnknownAsk); !strings.Contains(got, "It asks: Pick a port · Use TLS. This session runs in an older kode") {
+		t.Errorf("multi-part olderAsks = %q", got)
+	}
+	if got := olderAsks(fleet.Session{ID: id}, fleet.ErrUnknownAsk); strings.HasPrefix(got, "It asks:") || !strings.Contains(got, "older kode") {
+		t.Errorf("empty olderAsks = %q", got)
+	}
+	newer := &fleet.OtherVersionError{ID: id, Newer: true}
+	if got := olderAsks(fleet.Session{ID: id, Summary: "Retry?"}, newer); !strings.Contains(got, "newer kode") {
+		t.Errorf("newer olderAsks = %q", got)
+	}
+	if err := sessionAskError(id, newer); !errors.As(err, new(web.RefusedError)) || !strings.Contains(err.Error(), "newer kode") {
+		t.Errorf("newer sessionAskError = %v", err)
 	}
 }

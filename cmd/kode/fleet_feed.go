@@ -199,6 +199,8 @@ type sessionStatus struct {
 	Since   int64       `json:"since,omitempty"` // when the turn began, in milliseconds
 	Team    string      `json:"team,omitempty"`  // how its team stands, in a line
 	Goal    *goalLine   `json:"goal,omitempty"`  // that it is at, also between two turns
+	// Only says why the page cannot answer what the session asks now, and what to do.
+	Only string `json:"only,omitempty"`
 	// Agents are those who work beside a conversation without a team, and the latest who did.
 	Agents []ui.PageAgent `json:"agents,omitempty"`
 }

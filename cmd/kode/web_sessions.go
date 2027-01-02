@@ -371,22 +371,17 @@ func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
 	if row, err := w.store.Find(ctx, id); err == nil && row.CutOff { // as when it is opened in a terminal
 		w.startsAgain(ctx, row)
 	}
-	seen, known := "", map[string]string{}
+	seen, known, other := "", map[string]string{}, unwatchedSession{}
 	for ctx.Err() == nil {
-		if !strings.HasPrefix(id, savedMark) {
-			row, err := w.store.Find(ctx, id)
-			if errors.Is(err, fleet.ErrNotFound) {
-				feed.SetStatus(sessionStatus{State: "gone", Summary: "This session is not there any more."})
-				return
-			}
-			if err == nil && row.Alive {
-				if err := fleet.Watch(ctx, row, feed, func() { /* the feed says what it has */ }); errors.Is(err, fleet.ErrLost) {
-					seen = ""
-					continue
-				}
-			}
+		gone, retry := w.watchSession(ctx, id, feed, &other)
+		if gone {
+			return
 		}
-		if now, err := w.showSaved(ctx, id, feed, seen, known); err == nil {
+		if retry {
+			seen = ""
+			continue
+		}
+		if now, err := w.showSaved(ctx, id, feed, seen, known, other.err); err == nil {
 			seen = now
 		} else if ctx.Err() == nil && seen != err.Error() {
 			seen = err.Error()
@@ -397,6 +392,45 @@ func (w *webSessions) Follow(ctx context.Context, id string, feed *fleet.Feed) {
 		case <-time.After(webEvery):
 		}
 	}
+}
+
+type unwatchedSession struct {
+	pid   int
+	birth string
+	err   error
+}
+
+func (w *webSessions) watchSession(ctx context.Context, id string, feed *fleet.Feed, other *unwatchedSession) (gone, retry bool) {
+	if strings.HasPrefix(id, savedMark) {
+		return false, false
+	}
+	row, err := w.store.Find(ctx, id)
+	if errors.Is(err, fleet.ErrNotFound) {
+		feed.SetStatus(sessionStatus{State: "gone", Summary: "This session is not there any more."})
+		return true, false
+	}
+	if err != nil || !row.Alive {
+		*other = unwatchedSession{}
+		return false, false
+	}
+	if other.err != nil && row.PID == other.pid && row.Birth == other.birth {
+		return false, false
+	}
+	*other = unwatchedSession{}
+	err = fleet.Watch(ctx, row, feed, func() { /* the feed says what it has */ })
+	if errors.Is(err, fleet.ErrLost) {
+		return false, true
+	}
+	if isOtherVersion(err) {
+		*other = unwatchedSession{pid: row.PID, birth: row.Birth, err: err}
+		feed.SetAsks(struct{}{})
+	}
+	return false, false
+}
+
+func isOtherVersion(err error) bool {
+	_, other := errors.AsType[*fleet.OtherVersionError](err)
+	return other || errors.Is(err, fleet.ErrUnknownAsk)
 }
 
 const (
@@ -459,7 +493,7 @@ func (w *webSessions) startsAgain(ctx context.Context, row fleet.Session) {
 }
 
 // showSaved brings feed up to the saved conversation, unless that is what it was as seen says.
-func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed, seen string, known map[string]string) (now string, err error) {
+func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed, seen string, known map[string]string, otherErr error) (now string, err error) {
 	var db, cwd, transcript string
 	status := sessionStatus{State: fleet.Completed}
 	if strings.HasPrefix(id, savedMark) {
@@ -484,6 +518,9 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 			feed.SetBoard(board)
 		}
 		status = sessionStatus{State: row.State, Waiting: row.Waiting, Summary: row.Summary, Mode: row.Mode, InTurn: row.InTurn, Team: line}
+		if otherErr != nil && row.Alive && row.State == fleet.NeedsInput && row.Waiting != fleet.WaitLimit {
+			status.Only = olderAsks(row, otherErr)
+		}
 	}
 	if goal := goalElsewhere(filepath.Join(filepath.Dir(db), "open", transcript)); goal != nil {
 		status.State, status.Goal = fleet.Working, goal
@@ -504,6 +541,41 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 		return err
 	})
 	return now, err
+}
+
+// olderAsks says what a session of another version waits for, and what to do.
+func olderAsks(row fleet.Session, err error) string {
+	ask := olderQuestionText(row)
+	why := "This session runs in an older kode, so it cannot be answered here. Answer it in a terminal on the computer (kode attach " + row.ID + "), or run kode respawn " + row.ID + "."
+	if other, ok := errors.AsType[*fleet.OtherVersionError](err); ok && other.Newer {
+		why = sentenceOf(other)
+	}
+	if ask == "" {
+		return why
+	}
+	return "It asks: " + endSentence(ask) + " " + why
+}
+
+func olderQuestionText(row fleet.Session) string {
+	if row.Question != nil && len(row.Question.Parts) > 0 {
+		var parts []string
+		for _, p := range row.Question.Parts {
+			if text := oneLine(p.Text); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " · ")
+		}
+	}
+	return oneLine(wants(row))
+}
+
+func endSentence(text string) string {
+	if text == "" || strings.ContainsAny(text[len(text)-1:], ".!?") {
+		return text
+	}
+	return text + "."
 }
 
 // plainToolLabel names a tool call by what it is about. Every screen of the page uses it,
