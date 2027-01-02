@@ -3,7 +3,7 @@
 import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, sends, sheet, unheardOf, until, was, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
-import { modes } from './chat.js'
+import { MODE_SPECS } from './choosers.js'
 import { answeredElsewhere, compactHomeFallback, question } from './ask.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
@@ -332,7 +332,7 @@ export function drawList(rows, open, team, machine = 'this computer') {
 export async function openNew() {
   const want = el('textarea', { class: 'sheet-field', rows: 3, id: 'want', placeholder: 'What should kode work on?', 'aria-label': 'What should kode work on?', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
   let pickedMode = localStorage.getItem('draft:new-mode') || 'default'
-  if (!modes.some(([value]) => value === pickedMode)) pickedMode = 'default'
+  if (!MODE_SPECS.some(m => m.id === pickedMode)) pickedMode = 'default'
   let pickedFolder = ''
   const copies = new Set()
   const where = el('p', { class: 'foot' })
@@ -346,13 +346,13 @@ export async function openNew() {
       : 'kode works in the folder itself.'
   }
   const renderModes = () => {
-    modePills.replaceChildren(...modes.map(([value, label]) => el('button', {
+    modePills.replaceChildren(...MODE_SPECS.map(m => el('button', {
       type: 'button',
       class: 'pill-choice',
-      'data-mode': value,
-      'aria-pressed': String(pickedMode === value),
-      text: label.replace(' (default)', ''),
-      onclick: () => { pickedMode = value; localStorage.setItem('draft:new-mode', value); renderModes() },
+      'data-mode': m.id,
+      'aria-pressed': String(pickedMode === m.id),
+      text: m.label,
+      onclick: () => { pickedMode = m.id; localStorage.setItem('draft:new-mode', m.id); renderModes() },
     })))
   }
   renderModes()

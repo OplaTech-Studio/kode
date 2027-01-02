@@ -1233,11 +1233,12 @@ details.steps { min-width: 0; }
 details.steps summary {
   list-style: none;
   min-height: 44px;
-  margin: -10px 0;
+  margin: -11px 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: var(--t-past);
+  line-height: 1.5;
   color: var(--ink-3);
   cursor: pointer;
   max-width: 100%;
@@ -1530,12 +1531,13 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
   gap: 8px;
   align-items: flex-start;
   font-size: var(--t-past);
+  line-height: 1.5;
   color: var(--ink-2);
   min-width: 0;
 }
 .said span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .said .foot { display: block; }
-.said svg { width: 16px; height: 16px; margin-top: 3px; color: var(--mint); flex: none; }
+.said svg { width: 14px; height: 14px; margin-top: calc(0.75em - 7px); color: var(--mint); flex: none; }
 .said.no svg { color: var(--danger); }
 
 .goal-end, .noted { display: grid; gap: 6px; font-size: var(--t-sub); overflow-wrap: anywhere; }

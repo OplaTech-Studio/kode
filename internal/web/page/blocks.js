@@ -1,6 +1,6 @@
 // Makes elements of the blocks that kode has made of an answer. What a model wrote arrives as
 // text and numbers, and goes into the page as text and numbers.
-import { el, svg } from './ui.js'
+import { copies, el, svg } from './ui.js'
 import { chart, isPicture, legend } from './chart.js'
 
 const mathSpace = 'http://www.w3.org/1998/Math/MathML'
@@ -42,7 +42,7 @@ const spans = list => (list || []).map(span)
 // list makes nested lists of items with levels.
 function list(items) {
   const top = el('div', { class: 'lists' })
-  const open = [] // of the lists that are not over: { level, tag, e }
+  const open = []
   for (const item of items) {
     const level = item.n || 0, tag = item.mark ? 'ol' : 'ul'
     while (open.length && (open.at(-1).level > level || open.at(-1).level === level && open.at(-1).tag !== tag)) open.pop()
@@ -60,7 +60,7 @@ function drawing(d, says) {
   const w = 8.4, h = 18, e = svg('svg', { class: 'drawing', viewBox: `0 0 ${d.w * w} ${d.h * h}`, width: d.w * w, height: d.h * h, role: 'img', 'aria-label': says })
   e.append(svg('path', { class: 'lines', d: d.lines.map(([a, b, c, f]) => `M${a * w / 2} ${b * h / 2}L${c * w / 2} ${f * h / 2}`).join('') }))
   for (const [x, y, way] of d.arrows) {
-    const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way] // from where the line comes
+    const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]
     e.append(svg('path', { class: 'lines', d: `M${(x + .5 + dx / 2) * w} ${(y + .5 + dy / 2) * h}L${(x + .5) * w} ${(y + .5) * h}` }), svg('path', { class: 'arrow', d: 'M-4 3L0 -4L4 3Z', transform: `translate(${(x + .5) * w} ${(y + .5) * h}) rotate(${way * 90})` }))
   }
   for (const t of d.texts) {
@@ -70,8 +70,6 @@ function drawing(d, says) {
   }
   return el('div', { class: 'wide-one' }, e)
 }
-
-const signs = { a: '+ ', d: '- ', m: '  ' }
 
 // fades has an edge of e fade behind which it goes on to the side.
 function fades(e) {
@@ -85,31 +83,46 @@ function fades(e) {
 }
 
 // diff is a change line by line, with the numbers that the lines have in the file.
-export const diff = lines => el('div', { class: 'box diff' }, el('div', {}, lines.map(l => el('span', { class: l.k || null }, el('i', { text: l.n || '' }), el('span', { text: (signs[l.k] || '  ') + l.t })))))
+export const diff = lines => fades(el('div', { class: 'diff-slab', tabindex: 0 },
+  lines.map(l => el('div', { class: 'diff-line' + (l.k === 'a' ? ' is-add' : l.k === 'd' ? ' is-del' : l.k === 'm' ? ' is-meta' : '') },
+    el('span', { class: 'diff-ln num', text: l.n ? String(l.n) : '' }),
+    el('span', { class: 'diff-sig', text: l.k === 'a' ? '+' : l.k === 'd' ? '-' : ' ' }),
+    el('span', { class: 'diff-code', text: l.t })))))
 
 // changed counts the lines of a change.
-export const changed = lines => lines.length > 0 && el('span', { class: 'foot num' }, el('span', { class: 'plus', text: '+' + lines.filter(l => l.k === 'a').length }), ' ', el('span', { class: 'minus', text: '-' + lines.filter(l => l.k === 'd').length }))
+export const changed = lines => lines.length > 0 && el('span', { class: 'diff-stat num' },
+  el('span', { class: 'stat-add', text: '+' + lines.filter(l => l.k === 'a').length }),
+  el('span', { class: 'stat-del', text: '-' + lines.filter(l => l.k === 'd').length }))
+
+// codeBand renders a Direction A frameless full-width code band with a clear Copy button.
+export function codeBand(b) {
+  const pre = fades(el('pre', { class: 'code-pre', tabindex: 0 },
+    el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)]))))
+  return el('div', { class: 'code-band' },
+    el('div', { class: 'code-head' },
+      el('span', { class: 'code-file cut', text: b.says || b.lang || 'code' }),
+      copies('Copy the code', () => code(b), { label: 'Copy', flush: false })),
+    pre)
+}
 
 const makers = {
   diff: b => diff(b.diff || []),
   p: b => el('p', {}, spans(b.s)),
-  h: b => el('h' + Math.min(6, (b.n || 1) + 1), {}, spans(b.s)), // the title of the session is the h1
-  quote: b => el('blockquote', {}, b.blocks ? el('div', { class: 'it' }, b.blocks.map(block)) : spans(b.s)),
+  h: b => el('h' + Math.min(6, (b.n || 1) + 1), {}, spans(b.s)),
+  quote: b => el('blockquote', {}, spans(b.s)),
   list: b => list(b.items || []),
   rule: () => el('hr'),
-  code: b => fades(el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)])))),
+  code: b => codeBand(b),
   math: b => fades(el('div', { class: 'wide-one', tabindex: 0 }, maths(b.m, b.says, true))),
   table: b => {
     const [head = [], ...rows] = b.rows, side = i => b.sides?.[i] ? { class: 'to-' + b.sides[i] } : {}
     const heads = head.map((c, i) => {
-      // A few columns share the width, each with room for its longest word. Of many, which scroll anyway,
-      // each has room for more than a word on a line.
       const e = el('th', side(i), spans(c)), texts = b.rows.map(row => (row[i] || []).map(s => s.t).join(''))
       const most = Math.max(...texts.flatMap(t => head.length > 4 ? t.length : t.split(/\s+/).map(word => word.length)))
       e.style.minWidth = `calc(${Math.min(most, 12)}ch + 24px)`
       return e
     })
-    return fades(el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, heads)),
+    return fades(el('div', { class: 'wide-one table-wrap', tabindex: 0 }, el('table', { class: 'clean-table' }, el('thead', {}, el('tr', {}, heads)),
       el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c)))))))))
   },
   chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart, b.picture, b.says), legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale })),
@@ -118,7 +131,6 @@ const makers = {
   wait: () => el('p', { class: 'foot', text: 'Drawing…' }),
 }
 
-// code is the text of a block of code.
 export const code = b => (b.lines || []).map(line => line.map(s => s.t).join('')).join('\n')
 
 const marks = [['c', '`'], ['x', '~~'], ['i', '*'], ['b', '**']]
@@ -146,7 +158,6 @@ const writers = {
   table: b => b.rows.map(row => '| ' + row.map(cell => written(cell).replaceAll('|', '\\|')).join(' | ') + ' |').toSpliced(1, 0, '|' + ' --- |'.repeat(b.rows[0].length)).join('\n'),
 }
 
-// markdown is an answer as text again, for other programs.
 export const markdown = blocks => blocks.map(b => (writers[b.k] || (b => b.says || written(b.s)))(b)).filter(Boolean).join('\n\n')
 
 export const block = b => (makers[b.k] || makers.p)(b)
