@@ -393,6 +393,13 @@ async function told() {
   await test('holds', [me('go'), step('Read', 'a.go'), step('Checking whether it may run', 'curl -s x', 'checked')])
   await wait('the step that is checked', () => $('details.steps summary')?.innerText.trim() === 'Read 1 file, checking whether it may run curl -s x')
   await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
+  const offer = text => test('holds', [me('go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why'), { kind: 'note', what: 'allow', text: 'You can read it and let it run after all: /recap allow 2' }, ...text ? [{ kind: 'shown', what: '/recap allow 2', text }] : []])
+  await offer('')
+  await click('Let it run after all')
+  await wait('the question for it', async () => (await test('sent')).includes('a: /recap allow 2'))
+  await offer('it ran once · done · rm x')
+  await wait('that it has run', () => $('#talk').innerText.includes('You have let it run.') && !button('Let it run after all'))
+  await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
 }

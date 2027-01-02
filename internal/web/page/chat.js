@@ -35,6 +35,7 @@ export function take(event, place) {
     const blocks = s.from ? (t.entries[s.i]?.blocks || []).slice(0, s.from).concat(s.blocks || []) : s.blocks || []
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
+    if (s.kind === 'shown' && s.what.startsWith('/recap allow ')) t.dirty = 0 // what offered it says now that it has run
     if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what })
   }
   if (event.status) t.status = event.status
@@ -192,8 +193,12 @@ const recapOpens = /^(since you wrote "|the whole session, )/
 const recap = text => el('div', { class: 'box recap' }, text.split('\n').filter(line => line && !line.startsWith('  /recap allow ')).map((line, i) => {
   const n = /^ {2}(\d+)\. /.exec(line)?.[1]
   return el(line.startsWith('  ') ? 'p' : i ? 'h2' : 'div', {}, line.trim(),
-    n && el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => letRun('/recap allow ' + n) }))
+    n && letsRun(n))
 }))
+
+// letsRun is the button for the refused command with number n, and a word in its place once it has run.
+const letsRun = n => open.entries.some(e => e.kind === 'shown' && e.what === '/recap allow ' + n && e.text.startsWith('it ran once')) ? el('span', { class: 'foot', text: 'You have let it run.' })
+  : el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => letRun('/recap allow ' + n) })
 
 // letRun has kode ask whether a refused command may run. By this tap nothing runs, and a second one
 // before the question is there brings no second question. Without the field nothing can be sent.
@@ -215,6 +220,7 @@ function make(kind, entries) {
   if (kind === 'me') return me(e)
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
+  if (e.what === 'allow') return el('p', { class: 'after' }, letsRun(/\d+$/.exec(e.text)?.[0]))
   return el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: e.text }))
 }
 

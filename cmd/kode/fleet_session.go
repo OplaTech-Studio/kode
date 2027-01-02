@@ -304,7 +304,7 @@ func (b *bgSession) opened(r *repl) {
 	}
 	b.telling.Lock()
 	defer b.telling.Unlock()
-	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel}
+	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel, lets: b.letsRun}
 	b.talk.saved(r.session.History())
 	b.mu.Lock()
 	b.open = true

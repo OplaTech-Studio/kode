@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -202,6 +203,7 @@ type liveTalk struct {
 	feed  *fleet.Feed
 	clean *eventScrubber
 	label func(name, args string) string
+	lets  func(args string) int // see letsRun
 
 	mu      sync.Mutex
 	base    []fleet.Entry
@@ -612,11 +614,40 @@ func (l *liveTalk) watch(hooks *agent.TurnHooks, history func() []llm.Message) {
 			l.broke[ev.CallID] = broke
 			l.mu.Unlock()
 		}
-		l.call(ev, doneEntry(l.label(ev.ToolName, ev.Arguments), l.clean, res.Content, res.IsError || res.UserRejected, broke))
+		e := doneEntry(l.label(ev.ToolName, ev.Arguments), l.clean, res.Content, res.IsError || res.UserRejected, broke)
+		l.call(ev, e)
+		if e.State == fleet.StepRefused && ev.AgentName == mainAgent && ev.ToolName == "bash" && l.lets != nil {
+			l.offers(l.lets(ev.Arguments))
+		}
 		if done != nil {
 			done(ev, res)
 		}
 	}
+}
+
+// mayAfterAll marks the note of a command that was refused and that the user can let run. Its text ends
+// with the command of kode that does.
+const mayAfterAll = "allow"
+
+// offers says that the command which was refused last can run as number n of /recap, 0 that it cannot.
+func (l *liveTalk) offers(n int) {
+	if n == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.note(l.here(), fleet.Entry{Kind: fleet.EntryNote, What: mayAfterAll, Text: fmt.Sprintf("You can read it and let it run after all: /recap allow %d", n)})
+}
+
+// letsRun is the number under which /recap allow lets the command of a call run that has just been
+// refused, 0 when it does not.
+func (b *bgSession) letsRun(args string) int {
+	var call struct{ Command string }
+	all := slices.DeleteFunc(b.repl.app.diary.read(b.repl.active.currentID()), func(h happened) bool { return h.Kind != diaryRefused || h.Asked == nil })
+	if json.Unmarshal([]byte(args), &call) != nil || len(all) == 0 || all[len(all)-1].Asked.Action != call.Command {
+		return 0
+	}
+	return 1 + slices.IndexFunc(eachOnce(all), func(r refusal) bool { return r.same(all[len(all)-1]) })
 }
 
 // wrote takes a piece of the answer. All of it is cleaned each time it is passed on, as a secret

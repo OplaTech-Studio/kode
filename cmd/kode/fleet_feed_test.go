@@ -435,7 +435,8 @@ func TestACommandThatIsCheckedDoesNotRunYet(t *testing.T) {
 	})
 	over()
 	s.wait("that it was refused", func(all []fleet.Entry, now sessionStatus) bool {
-		return !now.InTurn && slices.ContainsFunc(all, func(e fleet.Entry) bool { return e.What == "Ran" && e.State == fleet.StepRefused })
+		at := slices.IndexFunc(all, func(e fleet.Entry) bool { return e.What == "Ran" && e.State == fleet.StepRefused })
+		return !now.InTurn && at > 0 && all[at+1].What == mayAfterAll && strings.HasSuffix(all[at+1].Text, ": /recap allow 1")
 	})
 }
 
