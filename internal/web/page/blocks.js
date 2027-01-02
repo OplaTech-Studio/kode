@@ -132,7 +132,7 @@ function drawing(d, says) {
     text.textContent = t.t
     e.append(text)
   }
-  return el('div', { class: 'wide-one' }, e)
+  return fades(el('div', { class: 'wide-one', tabindex: 0 }, e))
 }
 
 // fades has an edge of e fade behind which it goes on to the side.
@@ -195,7 +195,11 @@ const makers = {
     return fades(el('div', { class: 'wide-one table-wrap', tabindex: 0 }, el('table', { class: 'clean-table' }, el('thead', {}, el('tr', {}, heads)),
       el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c)))))))))
   },
-  chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart, b.picture, b.says), legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale })),
+  chart: b => {
+    const plot = chart(b.chart, b.picture, b.says)
+    if (plot?.classList?.contains('wide-one')) fades(plot)
+    return el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), plot, legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale }))
+  },
   picture: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), isPicture(b.picture) && el('img', { src: b.picture, alt: b.says || 'A picture' }), legend(b.legend), b.says && el('p', { class: 'foot', text: b.says })),
   drawing: b => drawing(b.drawing, b.says),
   wait: () => el('p', { class: 'foot', text: 'Drawing…' }),

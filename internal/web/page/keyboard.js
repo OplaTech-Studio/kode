@@ -30,7 +30,7 @@ function revealInScroller(el) {
 
 function revealAsk() {
   const typing = document.activeElement?.closest?.('.ask textarea')
-  if (typing) setTimeout(() => [typing.closest('.note'), typing].forEach(e => e?.scrollIntoView({ block: 'nearest' })), 50)
+  if (typing) setTimeout(() => [typing.closest('.q-part'), typing].forEach(e => e?.scrollIntoView({ block: 'nearest' })), 50)
 }
 
 let wasKeyboardOpenForImpl = el => !!el && document.activeElement === el

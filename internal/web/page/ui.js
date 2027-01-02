@@ -334,6 +334,7 @@ export function initSheetGestures() {
   }
   d.addEventListener('close', () => {
     if (d.open) return
+    d.style.pointerEvents = ''
     d.getAnimations().forEach(a => a.cancel())
     d.returnValue = ''
     onSheetHidden()
@@ -385,8 +386,9 @@ export function initSheetGestures() {
     const projected = currentDy + Math.max(-220, Math.min(480, (vy / 1000) * 0.992 / (1 - 0.992)))
     if (projected > h * 0.36 || currentDy > h * 0.42) {
       if (calm.matches) { dragAnim?.cancel(); closeSheet(); return }
+      d.style.pointerEvents = 'none'
       const out = d.animate([{ transform: `translateY(${currentDy}px)`, opacity: 1 }, { transform: `translateY(${h + 24}px)`, opacity: 0.6 }], { duration: 220, easing: 'cubic-bezier(0.32, 0, 0.67, 0)', fill: 'forwards' })
-      out.finished.then(() => { out.cancel(); dragAnim?.cancel(); closeSheet() }, () => {})
+      out.finished.then(() => { out.cancel(); dragAnim?.cancel(); d.style.pointerEvents = ''; closeSheet() }, () => { d.style.pointerEvents = '' })
     } else {
       const back = d.animate([{ transform: `translateY(${currentDy}px)` }, { transform: 'translateY(0px)' }], { duration: calm.matches ? 100 : 340, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1.02)' })
       back.finished.then(() => { dragAnim?.cancel(); dragAnim = null }, () => {})

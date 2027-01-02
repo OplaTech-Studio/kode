@@ -20,8 +20,9 @@ export function leftWords(session, id) {
   return kept ? kept.parts.map(p => p.custom).filter(Boolean).join('\n') : ''
 }
 
-// answering are the questions that this page has answered, or tries to.
+// answering are the questions that this page has answered, or tries to, keyed by session and id.
 export const answering = new Set()
+export const answerKey = (session, id) => `${session}:${id}`
 
 // unheard are the answers that nothing came back for, by their questions.
 const unheard = new Map()
@@ -281,8 +282,9 @@ export function question(session, q, gone, opts = {}) {
 
   let root = null
   let sending = false
+  const key = answerKey(session, q.id)
   const send = async (answer, onErr) => {
-    if (sending || answering.has(q.id) || root.classList.contains('early')) return false
+    if (sending || answering.has(key) || root.classList.contains('early')) return false
     if (unheardOf()) {
       const msg = 'The computer is not answering right now. Try again once it reconnects.'
       wrong.textContent = msg
@@ -292,7 +294,7 @@ export function question(session, q, gone, opts = {}) {
     sending = true
     root.setAttribute('aria-busy', 'true')
     wrong.textContent = ''
-    answering.add(q.id)
+    answering.add(key)
     const given = { session, question: q.id, digest: q.digest, ...answer }
     unheard.delete(q.id)
     try {
@@ -303,15 +305,15 @@ export function question(session, q, gone, opts = {}) {
       const phrase = settlePhrase(q, answer)
       announce(phrase)
       gone('', { approved, phrase })
-      setTimeout(() => answering.delete(q.id), 3000)
+      setTimeout(() => answering.delete(key), 3000)
       return true
     } catch (problem) {
       if (problem.code === 'answered') {
-        answering.delete(q.id)
+        answering.delete(key)
         gone(problem.message)
         return true
       }
-      answering.delete(q.id)
+      answering.delete(key)
       if (problem.code === 'lost') unheard.set(q.id, given)
       const msg = problem.code === 'lost' ? 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.' : problem.message
       wrong.textContent = msg

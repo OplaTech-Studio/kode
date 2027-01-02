@@ -5,7 +5,7 @@ import { wasKeyboardOpenFor } from './keyboard.js'
 import { setChatDrop } from './drop.js'
 import { ask } from './api.js'
 import { block, diff, markdown } from './blocks.js'
-import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
+import { answeredElsewhere, answering, answerKey, byThisPage, leftWords, question } from './ask.js'
 import { attached, newKey, withFiles } from './send.js'
 import { beside } from './team.js'
 import { commandMenu, menuKey, offersOf, suggest } from './commands.js'
@@ -61,10 +61,11 @@ export function take(event, place) {
   if (!event.more) t.fresh = false
   if (asks) {
     const prev = t.asks
-    const gone = prev && prev.id !== asks.id && !answering.has(prev.id) && prev, mine = gone ? byThisPage(gone.id) : null
+    const prevKey = prev ? answerKey(t.id, prev.id) : ''
+    const gone = prev && prev.id !== asks.id && !answering.has(prevKey) && prev, mine = gone ? byThisPage(gone.id) : null
     if (prev && prev.id !== asks.id && $('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
     if (gone && !mine && t === open) answeredElsewhere()
-    if (prev && answering.has(prev.id)) t.answered = true
+    if (prev && answering.has(prevKey)) t.answered = true
     t.asks = asks.id ? asks : null
     syncQuestion(t.id, t.asks)
     t.over = !t.asks && !mine

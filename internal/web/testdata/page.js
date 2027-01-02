@@ -933,13 +933,13 @@ async function stageStability() {
     cardAfter === cardBefore && slabAfter === slabBefore && slabAfter.scrollTop === 200 && !earlyAfter && !$('#focus-stage .reveal-btn'),
     JSON.stringify({ sameCard: cardAfter === cardBefore, sameSlab: slabAfter === slabBefore, scrollTop: slabAfter?.scrollTop, early: earlyAfter, reFolded: !!$('#focus-stage .reveal-btn') }))
 
-  // Duplicate submission guard via answering.has(q.id)
-  const { answering, question } = await import('/ask.js')
+  // Duplicate submission guard via answering.has(answerKey(session, q.id))
+  const { answering, answerKey, question } = await import('/ask.js')
   const host = document.createElement('div')
   document.body.append(host)
   let goneCalled = 0
   const dupQ = { id: 'q-in-flight', digest: 'd-dup', asks: 'Proceed?', options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }] }
-  answering.add('q-in-flight')
+  answering.add(answerKey('a', 'q-in-flight'))
   const dupView = question('a', dupQ, () => { goneCalled++ }, { home: false })
   host.append(dupView)
   await sleep(750)
@@ -948,10 +948,29 @@ async function stageStability() {
   allowDup.click()
   await sleep(150)
   const afterSent = (await test('sent')).length
-  check('answering.has blocks a duplicate answer request for the same question id',
+  check('answering.has blocks a duplicate answer request for the same session and question id',
     goneCalled === 0 && afterSent === beforeSent && !dupView.querySelector('.err')?.textContent,
     JSON.stringify({ goneCalled, sentDelta: afterSent - beforeSent, err: dupView.querySelector('.err')?.textContent }))
-  answering.delete('q-in-flight')
+  // Another session with the same question id must NOT be blocked
+  const origFetchDup = window.fetch
+  let otherSent = 0
+  window.fetch = (url, opts) => {
+    if (String(url).includes('/api/answer')) {
+      otherSent++
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }
+    return origFetchDup(url, opts)
+  }
+  const otherView = question('b', dupQ, () => {}, { home: false })
+  host.append(otherView)
+  await sleep(750)
+  ;[...otherView.querySelectorAll('button')].find(b => b.textContent === 'Allow').click()
+  await sleep(60)
+  window.fetch = origFetchDup
+  check('answering key is scoped per session so another session with the same question id is not blocked',
+    otherSent === 1, `otherSent=${otherSent}`)
+  answering.delete(answerKey('a', 'q-in-flight'))
+  answering.delete(answerKey('b', 'q-in-flight'))
   host.remove()
 
   await test('answered')
@@ -965,7 +984,7 @@ async function stageStability() {
 // smallUiAndCleanupFixes verifies folder select when >5 folders, reveal-btn vertical padding,
 // image pill alongside attached text files, natural "signed in on" device dates, and answering Set cleanup.
 async function smallUiAndCleanupFixes() {
-  const { answering, question } = await import('/ask.js')
+  const { answering, answerKey, question } = await import('/ask.js')
   const origFetch = window.fetch
   try {
     // 1. >5 folders in New session renders a <select> inside .pick instead of a tall pill wall
@@ -1043,8 +1062,8 @@ async function smallUiAndCleanupFixes() {
     host.append(view)
     await sleep(750)
     ;[...view.querySelectorAll('button')].find(b => b.textContent === 'Allow').click()
-    await wait('q-cleanup-1 removed from answering Set after settlement', () => !answering.has('q-cleanup-1'), 4500)
-    check('answering Set cleans up question IDs after settlement', !answering.has('q-cleanup-1'))
+    await wait('q-cleanup-1 removed from answering Set after settlement', () => !answering.has(answerKey('a', 'q-cleanup-1')), 4500)
+    check('answering Set cleans up question IDs after settlement', !answering.has(answerKey('a', 'q-cleanup-1')))
     host.remove()
 
     // 6. .sheet-option.danger keeps danger color and long .sheet-title clamps to 2 lines
@@ -1590,6 +1609,16 @@ async function noSidewaysOverflow() {
       JSON.stringify({
         wide: wideSpans.map(s => ({ cls: s.className, cw: s.clientWidth, sw: s.scrollWidth, tab: s.tabIndex })),
         short: shortSpans.map(s => ({ cls: s.className, display: getComputedStyle(s).display, tab: s.hasAttribute('tabindex') })),
+      }))
+
+    const wideDraw = wrap.querySelector('.drawing')?.parentElement
+    const wideCells = wrap.querySelector('.cells')?.parentElement
+    check('wide drawing and heatmap cells get horizontal scroll fades and keyboard tabindex',
+      wideDraw?.tabIndex === 0 && wideDraw.classList.contains('goes-right') &&
+        wideCells?.tabIndex === 0 && wideCells.classList.contains('goes-right'),
+      JSON.stringify({
+        draw: wideDraw && { tab: wideDraw.tabIndex, cls: wideDraw.className, cw: wideDraw.clientWidth, sw: wideDraw.scrollWidth },
+        cells: wideCells && { tab: wideCells.tabIndex, cls: wideCells.className, cw: wideCells.clientWidth, sw: wideCells.scrollWidth },
       }))
 
     const scrollerOverflowX = ['#scroll', '#home-scroll', '#sheet-body', '#list', '#chat', '#team', '#app'].map(sel => [sel, getComputedStyle($(sel)).overflowX])

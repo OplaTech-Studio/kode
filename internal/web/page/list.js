@@ -5,7 +5,7 @@ import { ask } from './api.js'
 import { attached, newKey } from './send.js'
 import { setNewSessionDrop } from './drop.js'
 import { MODE_SPECS } from './choosers.js'
-import { answeredElsewhere, answering, byThisPage, compactHomeFallback, leftWords, question } from './ask.js'
+import { answeredElsewhere, answering, answerKey, byThisPage, compactHomeFallback, leftWords, question } from './ask.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
@@ -174,7 +174,7 @@ function renderStage(rows, open, team, machine, transitionOpts) {
     const prev = stagedQ
     stagedQ = null
     if ($('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
-    if (prev.sessionId !== open && !answering.has(prev.id)) {
+    if (prev.sessionId !== open && !answering.has(answerKey(prev.sessionId, prev.id))) {
       const mine = byThisPage(prev.id)
       if (mine) {
         mine.then(yes => {
