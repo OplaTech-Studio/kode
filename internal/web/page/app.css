@@ -728,7 +728,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   justify-content: center;
   gap: 8px;
   text-align: center;
-  transition: transform var(--dur-press) ease-out, background-color 140ms ease-out, opacity 140ms ease-out;
+  transition: transform var(--dur-press) ease-out, background-color 140ms ease-out, color 140ms ease-out, opacity 140ms ease-out;
 }
 .btn:not(:disabled):active, .main:not(:disabled):active, .quiet:not(:disabled):active { transform: scale(0.97); }
 .btn:disabled, .main:disabled, .quiet:disabled { opacity: 0.38; cursor: not-allowed; }
@@ -909,6 +909,8 @@ svg.ic-xs { width: 14px; height: 14px; }
   align-items: baseline;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--well-soft);
@@ -918,7 +920,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   color: var(--ink-2);
 }
 .rail-card-summary .cut { min-width: 0; flex: 0 1 auto; }
-.rail-summary-meta { flex: none; white-space: nowrap; }
+.rail-summary-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-open-badge {
   display: inline-flex;
   align-items: center;

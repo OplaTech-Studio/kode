@@ -115,7 +115,7 @@ function diffLineRange(diffLines) {
   if (!ranges.length) return ''
   if (ranges.length === 1) return ranges[0].includes('\u2013') ? `lines ${ranges[0]}` : `line ${ranges[0]}`
   if (ranges.length === 2) return `lines ${ranges[0]}, ${ranges[1]}`
-  return `lines ${ranges[0]}, ${ranges[1]} + ${ranges.length - 2} more`
+  return `lines ${ranges[0]} + ${ranges.length - 1} more`
 }
 
 export function railSummary(q) {
