@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -250,4 +252,117 @@ func (*stubMirrorStore) TakenOutbox(context.Context, string, int) ([]memory.Outb
 }
 func (*stubMirrorStore) PendingOutbox(context.Context, string, int) ([]memory.OutboxEntry, error) {
 	return nil, nil
+}
+
+func newEmptySyncServer(t *testing.T, snapshots *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/projects":
+			_, _ = w.Write([]byte(`{"id":"kode-p1","name":"folder"}`))
+		case strings.HasSuffix(r.URL.Path, "/facts/snapshot"):
+			if snapshots != nil {
+				snapshots.Add(1)
+			}
+			_, _ = w.Write([]byte(`{"feed_after":0,"next_cursor":null,"facts":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"next_after":0,"has_more":false,"changes":[]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newFolderTestSyncer(t *testing.T, srvURL string, onConnected func()) *Syncer {
+	t.Helper()
+	dir := t.TempDir()
+	return New(Options{
+		Workspace:   config.WorkspacePaths{ProjectStateDir: dir, WorktreeRoot: dir},
+		Remote:      config.RemoteConfig{Mode: "sync", URL: srvURL, SyncTimeout: config.Duration(2 * time.Second)},
+		Store:       &stubMirrorStore{},
+		OnConnected: onConnected,
+	})
+}
+
+func TestConnectedIsCalledOnceWhenKicksMeet(t *testing.T) {
+	t.Parallel()
+
+	var snapshots atomic.Int32
+	srv := newEmptySyncServer(t, &snapshots)
+
+	var calls atomic.Int32
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+
+	s := newFolderTestSyncer(t, srv.URL, func() {
+		if calls.Add(1) == 1 {
+			entered <- struct{}{}
+			<-release
+		}
+	})
+	t.Cleanup(func() {
+		free()
+		_ = s.Close()
+	})
+
+	s.Start(t.Context())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnConnected was not called after initial sync")
+	}
+
+	// Start a second sync while the first run is still inside OnConnected.
+	before := snapshots.Load()
+	s.Kick()
+	deadline := time.Now().Add(5 * time.Second)
+	for snapshots.Load() == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if snapshots.Load() == before {
+		t.Fatal("second Kick did not run a sync")
+	}
+	if !s.Settle(t.Context()) {
+		t.Fatal("second sync did not settle")
+	}
+	free()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("OnConnected called %d times, want 1", got)
+	}
+}
+
+func TestConnectedIsCalledOnceAcrossRepeatedCloseKicks(t *testing.T) {
+	t.Parallel()
+
+	srv := newEmptySyncServer(t, nil)
+	for i := range 50 {
+		var calls atomic.Int32
+		s := newFolderTestSyncer(t, srv.URL, func() {
+			runtime.Gosched()
+			calls.Add(1)
+		})
+		s.Start(t.Context())
+		if !s.Settle(t.Context()) {
+			_ = s.Close()
+			t.Fatalf("iter %d: first sync did not settle", i)
+		}
+		s.Kick()
+		s.Kick()
+		if !s.Settle(t.Context()) {
+			_ = s.Close()
+			t.Fatalf("iter %d: second sync did not settle", i)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("iter %d: Close: %v", i, err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("iter %d: OnConnected called %d times, want 1", i, got)
+		}
+	}
 }

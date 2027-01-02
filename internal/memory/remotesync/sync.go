@@ -452,7 +452,6 @@ type Syncer struct {
 	notes     *UserNotes
 	onError   func(error)
 	onLeftOut func(memory.WorkItem, error)
-	connected func() // nil once it was called
 	retryBase time.Duration
 	// now and sleep schedule background retries; tests replace them to check
 	// the scheduled delays instead of wall-clock gaps.
@@ -477,11 +476,12 @@ type Syncer struct {
 
 	noSearch moment // see SearchFacts
 
-	bgCtx    context.Context
-	bgCancel context.CancelFunc
-	wg       sync.WaitGroup
+	wg sync.WaitGroup
 
 	runMu        sync.Mutex
+	bgCtx        context.Context
+	bgCancel     context.CancelFunc
+	connected    func() // nil once it was called
 	running      bool
 	resting      bool // until nextAttempt
 	rerun        bool
@@ -614,7 +614,7 @@ func (s *Syncer) Kick() {
 	}
 	s.running = true
 	s.wg.Add(1)
-	go s.run()
+	go s.run(s.bgCtx)
 }
 
 // Settle waits until the background sync that runs now is over, or ctx ends, and reports
@@ -687,7 +687,7 @@ func (s *Syncer) Close() error {
 	return nil
 }
 
-func (s *Syncer) run() {
+func (s *Syncer) run(ctx context.Context) {
 	defer crash.Recover()
 	defer s.wg.Done()
 	for {
@@ -698,36 +698,44 @@ func (s *Syncer) run() {
 		s.runMu.Unlock()
 
 		if wait > 0 {
-			s.sleep(s.bgCtx, wait)
+			s.sleep(ctx, wait)
 			s.runMu.Lock()
 			s.resting = false
 			s.runMu.Unlock()
 		}
-		var err error
-		if s.bgCtx.Err() == nil {
-			err = s.Sync(s.bgCtx)
+		if ctx.Err() != nil {
+			s.runMu.Lock()
+			s.running = false
+			s.runMu.Unlock()
+			return
 		}
+		err := s.Sync(ctx)
 
 		s.runMu.Lock()
 		retry := s.recordLocked(err)
-		again := (retry || s.rerun) && s.bgCtx.Err() == nil
+		again := (retry || s.rerun) && ctx.Err() == nil
 		if !again {
 			s.running = false
 		}
+		var connected func()
 		report := false
-		if s.bgCtx.Err() == nil && err != nil && err.Error() != s.lastReported {
-			s.lastReported = err.Error()
-			report = true
+		if ctx.Err() == nil {
+			switch {
+			case err == nil:
+				connected, s.connected = s.connected, nil
+			case err.Error() != s.lastReported:
+				s.lastReported = err.Error()
+				report = true
+			}
 		}
 		s.runMu.Unlock()
 
 		switch {
-		case s.bgCtx.Err() != nil:
+		case ctx.Err() != nil:
 		case report && s.onError != nil:
 			s.onError(err)
-		case err == nil && s.connected != nil:
-			s.connected()
-			s.connected = nil
+		case connected != nil:
+			connected()
 		}
 		if !again {
 			return
