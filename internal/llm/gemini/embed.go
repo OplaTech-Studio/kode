@@ -98,7 +98,8 @@ func (c *Client) embedBatch(ctx context.Context, signed *Client, model string, i
 }
 
 // embedCall is the call that embeds inputs, and its body. On Vertex AI there is
-// one input, and the models before Gemini know only predict.
+// one input; text-embedding-* and gemini-embedding-001 use predict, while newer
+// Gemini embedding models (gemini-embedding-2+) use embedContent.
 func (c *Client) embedCall(model string, inputs []string) (method string, body any) {
 	text := func(s string) content { return content{Parts: []any{part{Text: s}}} }
 	switch {
@@ -108,7 +109,7 @@ func (c *Client) embedCall(model string, inputs []string) (method string, body a
 			requests[i] = embedRequest{Model: "models/" + model, Content: text(input)}
 		}
 		return "batchEmbedContents", map[string]any{"requests": requests}
-	case strings.HasPrefix(model, "gemini-"):
+	case strings.HasPrefix(model, "gemini-") && !strings.HasPrefix(model, "gemini-embedding-001") && !strings.HasPrefix(model, "gemini-embedding-exp"):
 		return "embedContent", embedRequest{Content: text(inputs[0])}
 	}
 	return "predict", map[string]any{"instances": []map[string]string{{"content": inputs[0]}}}

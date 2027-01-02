@@ -82,6 +82,9 @@ func TestEmbed(t *testing.T) {
 		{config.ProtocolVertex, "gemini-embedding-2",
 			[]string{`{"embedding":{"values":[1,0.5]},"usageMetadata":{"promptTokenCount":3},"truncated":false}`, `{"embedding":{"values":[2,0.5]},"usageMetadata":{"promptTokenCount":4}}`},
 			[]string{vertexModels + `gemini-embedding-2:embedContent {"content":{"parts":[{"text":"a"}]}}`, vertexModels + `gemini-embedding-2:embedContent {"content":{"parts":[{"text":"b"}]}}`}},
+		{config.ProtocolVertex, "gemini-embedding-001",
+			[]string{`{"predictions":[{"embeddings":{"values":[1,0.5],"statistics":{"token_count":3,"truncated":false}}}]}`, `{"predictions":[{"embeddings":{"values":[2,0.5],"statistics":{"token_count":4.0}}}]}`},
+			[]string{vertexModels + `gemini-embedding-001:predict {"instances":[{"content":"a"}]}`, vertexModels + `gemini-embedding-001:predict {"instances":[{"content":"b"}]}`}},
 		// docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/text-embeddings-api
 		{config.ProtocolVertex, "text-embedding-005",
 			[]string{`{"predictions":[{"embeddings":{"values":[1,0.5],"statistics":{"token_count":3,"truncated":false}}}]}`, `{"predictions":[{"embeddings":{"values":[2,0.5],"statistics":{"token_count":4.0}}}]}`},
