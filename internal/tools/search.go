@@ -29,6 +29,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -475,6 +476,9 @@ func (s *sharedFSState) searchStart(ctx context.Context, toolName, raw string) (
 			return "", &CallOutput{Content: toolName + ": " + reason, IsError: true}
 		}
 	}
+	if auth.HomeSecret(loc.Abs) {
+		return "", &CallOutput{Content: fmt.Sprintf("%s: %s is not searched, as %s", toolName, named, secretsThere), IsError: true}
+	}
 	return start, nil
 }
 
@@ -523,21 +527,38 @@ type walkedFiles struct {
 	ignored    []string // files and directories git ignores
 	private    []string // those of homeSecrets that are there
 
-	homeSecrets map[string]bool
+	homeSecrets HomePlaces
 }
 
+// secretsThere is why a search does not go to a place, and what to do instead.
+const secretsThere = "the home of the user has credentials or private data there; read_file asks them for one file"
+
+// HomePlaces are places of a workspace by their path in it, in small letters, as some file
+// systems know no others.
+type HomePlaces map[string]bool
+
+// Has reports whether slashRel is one of them, and not whether it lies below one.
+func (p HomePlaces) Has(slashRel string) bool { return len(p) > 0 && p[strings.ToLower(slashRel)] }
+
 // HomeSecretsBelow is where the user's home has credentials, histories and private data of
-// other programs, seen from a workspace that holds the home, and nothing for another one. A
+// other programs, seen from a workspace that holds them, and nothing for another one. A
 // terminal opens in the home, so people start kode there and ask for "the file with the
-// password of the wifi": no search goes into these places that was not sent there.
-func HomeSecretsBelow(ws config.WorkspacePaths) map[string]bool {
-	home, ok := pathguard.LexicalRel(ws.WorktreeRoot, ws.UserHomeDir)
-	if !ok {
-		return nil
+// password of the wifi": no search goes into these places. agent.Authorizer.HomeSecret says
+// it of one path, by identity; a search of many files goes by the names.
+func HomeSecretsBelow(ws config.WorkspacePaths) HomePlaces {
+	below := HomePlaces{}
+	add := func(place string) bool {
+		at, ok := pathguard.LexicalRel(ws.WorktreeRoot, place)
+		if ok = ok && at != "."; ok {
+			below[strings.ToLower(filepath.ToSlash(at))] = true
+		}
+		return ok
 	}
-	below := make(map[string]bool, len(config.HomeSecrets))
 	for _, rel := range config.HomeSecrets {
-		below[path.Join(filepath.ToSlash(home), rel)] = true
+		place := filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel))
+		if filepath.IsAbs(place) && add(place) {
+			add(sandbox.CanonicalOrClean(place)) // where it leads when it is a link
+		}
 	}
 	return below
 }
@@ -554,7 +575,7 @@ func (w walkedFiles) note() string {
 		note += fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
 	}
 	if len(w.private) > 0 {
-		note += "\n(not searched, as credentials and private data of the user are there: " + firstNames(w.private) + "; only if they ask for one, give it as path)"
+		note += "\n(not searched: " + firstNames(w.private) + "; " + secretsThere + ")"
 	}
 	return note
 }
@@ -665,7 +686,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 // workspace. It enters a directory that is not ignored.
 func (w *walkedFiles) skipUnasked(rules *gitignore.Stack, inRoot, name string, isDir bool) bool {
 	switch {
-	case w.homeSecrets[name]:
+	case w.homeSecrets.Has(name):
 		w.private = append(w.private, name)
 		return true
 	case rules == nil:
@@ -704,6 +725,10 @@ func (s *sharedFSState) skipEntry(auth *agent.Authorizer, slashRel string, d fs.
 	}
 	// A link is also refused when the rules deny where it leads.
 	loc, err := s.locate(filepath.FromSlash(slashRel))
+	if err == nil && auth.HomeSecret(loc.Abs) {
+		out.private = append(out.private, slashRel)
+		return true
+	}
 	if err != nil || s.resolvedReadDeny(auth, loc) != "" {
 		out.denied++
 		return true

@@ -123,7 +123,7 @@ func (a *Authorizer) Said() string {
 	return strings.TrimSpace(a.session.said + "\n" + strings.ToLower(a.bounds.Approved))
 }
 
-// AutoRead judges a file outside the workspace that a file tool wants to read:
+// AutoRead judges a file outside the workspace, or a HomeSecret, that a file tool wants to read:
 // allow when auto mode reads it unasked, a reason when it refuses to, and
 // neither when a person has to decide.
 func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
@@ -134,12 +134,16 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 	if a.Bypasses() || paths.systemReadOK(path, useRead, false) {
 		return true, ""
 	}
+	where := " is outside the workspace"
+	if paths.homeSecret(path) {
+		where = homeSecretSuffix
+	}
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
 	if userNamed(a.session.said, path, a.userHome) {
 		return false, ""
 	}
-	return false, path + " is outside the workspace" + notNamed(paths.worktree)
+	return false, path + where + notNamed(paths.worktree)
 }
 
 // userNamed reports whether said, in lower case, names path or a directory on

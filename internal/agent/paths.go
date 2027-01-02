@@ -32,6 +32,8 @@ type pathChecker struct {
 	packageDirs   []string
 	tmp           []*pathguard.Guard // the two tmp dirs of the project, once they exist
 	tmpDir        string             // what $TMPDIR is for a command
+	secrets       []*pathguard.Guard // what homeSecrets found, nil before it looked
+	secretPlaces  []string           // their paths
 	tmpGuard      *pathguard.Guard   // its place in tmp, which a command may also write to; nil until it exists
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
@@ -619,10 +621,10 @@ func namesNothing(p string) bool {
 }
 
 // inside reports whether p resolves into the worktree or an added directory
-// (but not ~/.kode), or into the project tmp dir.
+// (but not ~/.kode, nor to the secrets of a home), or into the project tmp dir.
 func (c *pathChecker) inside(p string) bool {
 	if c.passes(p, (*pathguard.Guard).CheckRead) {
-		return true
+		return !c.homeSecret(p)
 	}
 	return slices.ContainsFunc(c.tmp, func(tmp *pathguard.Guard) bool { return c.lands(p, tmp) })
 }
@@ -945,7 +947,7 @@ func (c *pathChecker) readable(p string) bool { return c.everywhere(p, c.inside)
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
 	if !c.everywhere(p, func(q string) bool {
-		return c.passes(q, (*pathguard.Guard).CheckWrite) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
+		return c.passes(q, (*pathguard.Guard).CheckWrite) && !c.homeSecret(q) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
 	}) {
 		return false
 	}

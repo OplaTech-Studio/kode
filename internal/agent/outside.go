@@ -212,7 +212,7 @@ func (e *evaluation) unlessUnheld(cmd string, args []string, v leafVerdict) leaf
 		return v
 	case (cmd == "git" || cmd == "go") && (e.elsewhere || e.strayGit): // go asks git for the version
 		return unsafeVerdict("without the sandbox, " + cmd + " may run a program that the files there name")
-	case len(e.denyPaths) > 0 && (readsUnseen(cmd, args) || pathMutators[cmd]):
+	case len(e.denyPaths) > 0 && (readsUnseen(cmd, args) || pathMutators[cmd]), e.paths.reachesSecrets(cmd, args):
 		return unsafeVerdict("without the sandbox, it may print files that the user keeps closed, or give them another name")
 	}
 	return v

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
@@ -401,8 +402,8 @@ func TestCodeIndexToolsReadOutlineAndSemanticSearchConfinement(t *testing.T) {
 
 // Of a home that is the workspace, the index keeps and sends no credentials.
 func TestTheIndexOfAHomeHoldsNoSecrets(t *testing.T) {
-	t.Parallel()
 	home := t.TempDir()
+	t.Setenv("HOME", home)
 	for _, name := range []string{".ssh/config", ".zsh_history", ".config/gh/hosts.yml", "notes/wifi.md"} {
 		writeRepoFile(t, home, name, "zebra\n")
 	}
@@ -418,10 +419,19 @@ func TestTheIndexOfAHomeHoldsNoSecrets(t *testing.T) {
 	t.Cleanup(func() { _ = root.Close() })
 	db := sqlite.NewLazy(ws.StateDBPath, codeindex.Migrations())
 	t.Cleanup(func() { _ = db.Close() })
-	idx := codeindex.NewIndexer(codeindex.IndexerOptions{Workspace: ws, WorkspaceRoot: root, Store: codeindex.NewStore(db)})
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{WorktreeRoot: ws.WorktreeRoot, HomeKodeDir: ws.HomeDir, SandboxAvailable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := codeindex.NewIndexer(codeindex.IndexerOptions{Workspace: ws, WorkspaceRoot: root, Store: codeindex.NewStore(db), Authorizer: auth})
 	resp, err := idx.Search(t.Context(), codeindex.SearchRequest{Query: "zebra"})
 	if err != nil || len(resp.Hits) != 1 || resp.Hits[0].RelPath != "notes/wifi.md" || resp.IndexedFiles != 1 {
 		t.Errorf("%+v, %v", resp, err)
+	}
+	for _, path := range []string{".ssh/config", ".ssh", filepath.Join(ws.WorktreeRoot, ".zsh_history")} {
+		if out := runOutline(t, readOutlineTool(t, idx), path); !out.IsError || !strings.Contains(out.Content, "read_file asks") {
+			t.Errorf("read_outline %s: %+v", path, out)
+		}
 	}
 }
 

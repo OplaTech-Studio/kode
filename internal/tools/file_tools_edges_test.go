@@ -57,22 +57,14 @@ func TestGrepShowsTheMatchInALongLine(t *testing.T) {
 
 // A terminal opens in the home of the user, so that is where many start kode.
 func TestASearchInTheHomeLeavesSecretsAlone(t *testing.T) {
-	t.Parallel()
-	env := setupTestSuiteEnv(t, "acceptEdits")
-	env.ws.UserHomeDir = env.ws.WorktreeRoot
-	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
-	for _, name := range []string{".ssh/config", ".zsh_history", ".config/gh/hosts.yml", ".config/app/app.yml", "notes/wifi.md"} {
-		writeWorktreeFile(t, env.ws.WorktreeRoot, name, "password\n")
-	}
-	const note = "credentials and private data of the user are there: .config/gh, .ssh, .zsh_history;"
-	for tool, args := range map[string]map[string]any{"grep": {"pattern": "password"}, "glob": {"pattern": "**/*"}} {
+	env, reg, _ := secretHome(t, "default", "", nil)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, ".zsh_history", "plain\n")
+	const note = "(not searched: .aws, .claude, .config/gh, .netrc, .ssh and 4 more; the home of the user has credentials or private data there; read_file asks"
+	for tool, args := range map[string]map[string]any{"grep": {"pattern": "."}, "glob": {"pattern": "**/*"}} {
 		out := execToolOK(t, reg, tool, args).Content
-		if !strings.Contains(out, "app.yml") || !strings.Contains(out, "wifi.md") || strings.Contains(out, "hosts.yml") || strings.Contains(out, ".ssh/config") || !strings.Contains(out, note) {
+		if !strings.Contains(out, "app.yml") || !strings.Contains(out, "a.md") || strings.Contains(out, "hosts.yml") || strings.Contains(out, ".ssh/config") || !strings.Contains(out, note) {
 			t.Errorf("%s: %s", tool, out)
 		}
-	}
-	if out := execToolOK(t, reg, "grep", map[string]any{"pattern": "password", "path": ".ssh"}); !strings.Contains(out.Content, ".ssh/config") {
-		t.Errorf("a search of the place itself: %s", out.Content)
 	}
 }
 

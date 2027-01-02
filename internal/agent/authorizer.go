@@ -641,8 +641,12 @@ func (s *sessionPolicy) anchor(rule string) string {
 }
 
 // CheckReadThroughLinks is CheckRead for slashRel below root, a canonical
-// directory, both as named and where its links lead.
+// directory, both as named and where its links lead. It is for what asks nobody, so a
+// HomeSecret is refused.
 func (a *Authorizer) CheckReadThroughLinks(root, slashRel string) (Decision, string) {
+	if a.HomeSecret(filepath.Join(root, slashRel)) {
+		return DecisionDeny, slashRel + homeSecretSuffix + "; only read_file asks them for it"
+	}
 	if dec, reason := a.CheckRead(slashRel); dec == DecisionDeny {
 		return dec, reason
 	}

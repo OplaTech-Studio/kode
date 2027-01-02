@@ -158,8 +158,13 @@ func (h *headlessApprover) ApproveExternalRead(ctx context.Context, req ui.Exter
 	} else if ok {
 		return ui.ReadDenied, ui.ReadRefusal(res.Feedback)
 	}
-	// Reads outside ask in every permission mode; only a directory of the workspace is open to them.
-	h.notice("denied reading %s outside the workspace (no one can approve in -p mode; --add-dir %s lets kode work there)", oneLine(req.TargetPath), oneLine(shellQuoted(req.Directory)))
+	// Reads outside ask in every permission mode; only a directory of the workspace is open to them,
+	// and not even that when the home keeps its secrets there.
+	where, hint := "outside the workspace", "--add-dir "+shellQuoted(req.Directory)+" lets kode work there"
+	if req.Secret {
+		where, hint = "with credentials or private data of yours", withoutPrint
+	}
+	h.notice("denied reading %s %s (no one can approve in -p mode; %s)", oneLine(req.TargetPath), where, oneLine(hint))
 	return ui.ReadDenied, ui.ReadRefusal("denied automatically: no one can approve in -p mode")
 }
 

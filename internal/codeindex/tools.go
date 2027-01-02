@@ -478,7 +478,7 @@ func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
 // home of the user.
 func (idx *Indexer) denied(auth *agent.Authorizer) func(slashRel string) bool {
 	deny, private := denyFunc(auth), tools.HomeSecretsBelow(idx.ws)
-	return func(slashRel string) bool { return private[slashRel] || deny(idx.name(slashRel)) }
+	return func(slashRel string) bool { return private.Has(slashRel) || deny(idx.name(slashRel)) }
 }
 
 // name is what the tools call the file slashRel.
@@ -571,6 +571,12 @@ func (idx *Indexer) resolveSafeWorkspaceRel(ctx context.Context, rawPath string)
 	for _, p := range []string{slash, idx.resolveDirSymlink(cleaned, slash)} {
 		if dec, reason := auth.CheckRead(idx.name(p)); dec == agent.DecisionDeny {
 			return "", "", &tools.CallOutput{Content: reason, IsError: true}
+		}
+	}
+	if auth.HomeSecret(filepath.Join(idx.ws.WorktreeRoot, cleaned)) {
+		return "", "", &tools.CallOutput{
+			Content: "the home of the user has credentials or private data in " + slash + "; read_file asks them for one file",
+			IsError: true,
 		}
 	}
 	return cleaned, slash, nil

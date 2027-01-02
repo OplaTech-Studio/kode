@@ -288,7 +288,7 @@ func (v *shellVerdict) settle(e *evaluation, prog *syntax.File, nearDeny string)
 		v.network = v.network || network
 	}
 	if !v.allAllowed && (e.mode != ModeAuto || e.unheld || e.ps.named) {
-		if why, _ := e.review(prog, 0); strings.HasSuffix(why, outsideWorkspaceSuffix) && e.mode != ModeAuto || e.psSets {
+		if why, _ := e.review(prog, 0); saysWhere(why) && e.mode != ModeAuto || e.psSets {
 			v.reasons = append([]string{why}, v.reasons...) // the place or the danger says more than the form of the command
 		}
 	}
@@ -939,14 +939,15 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			if e.paths != nil && e.paths.lost && !filepath.IsAbs(p) && e.paths.inside(p) {
 				through = ", as an earlier cd, or a command whose name stands in a variable, may have changed the directory"
 			}
+			where := e.paths.sayWhere(p, through)
 			switch use {
 			case useWrite:
-				return writesPrefix + p + outsideWorkspaceSuffix + through
+				return writesPrefix + p + where
 			case useChdir:
-				return "changes to " + p + outsideWorkspaceSuffix + through
+				return "changes to " + p + where
 			default:
 				e.recordReadDir(p, partial, through)
-				return "reads " + p + outsideWorkspaceSuffix + through
+				return "reads " + p + where
 			}
 		}
 	}

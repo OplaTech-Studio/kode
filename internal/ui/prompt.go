@@ -79,13 +79,6 @@ type EditPrompt struct {
 // FileDiff is the change of one file.
 type FileDiff struct{ Path, OldContent, NewContent string }
 
-// ExternalReadPrompt describes a request to read a directory outside the active worktree.
-type ExternalReadPrompt struct {
-	AgentName  string
-	TargetPath string
-	Directory  string
-}
-
 // WebPrompt describes a pending outbound HTTP call (web_fetch or web_search)
 // requiring per-domain user review.
 type WebPrompt struct {
@@ -100,15 +93,6 @@ type WebPrompt struct {
 	// turn comes so parallel requests to the same domain ask at most once.
 	Recheck func() bool
 }
-
-// ReadScope is the user's answer to an external read prompt.
-type ReadScope uint8
-
-const (
-	ReadDenied    ReadScope = iota
-	ReadFileOnly            // this one file, this one time
-	ReadDirectory           // the whole directory, read-only, for the session
-)
 
 // ProjectHooksPrompt describes untrusted .kode.yaml post-edit hooks requiring folder trust.
 type ProjectHooksPrompt struct {
@@ -628,40 +612,6 @@ func appendGrant(options []dialogOption, label string) []dialogOption {
 
 // maxCommandRows is how many rows of a command an approval shows before v is pressed.
 const maxCommandRows = 10
-
-// ApproveExternalRead asks whether a file outside the workspace may be read:
-// once, or with its directory readable for the session, or not at all.
-func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadPrompt) (ReadScope, error) {
-	if !CanAsk(ctx, p) {
-		return ReadDenied, nil
-	}
-	res, err := p.settled(ctx, req.Request(), func(left ApprovalResult) (ApprovalResult, error) { return p.askRead(ctx, req, left) })
-	switch {
-	case err != nil:
-		return ReadDenied, err
-	case !res.Approved && res.Feedback != "":
-		return ReadDenied, ReadRefusal(res.Feedback)
-	case !res.Approved:
-		return ReadDenied, nil
-	case res.Choice == ChoicePersist:
-		return ReadDirectory, nil
-	}
-	return ReadFileOnly, nil
-}
-
-func (p *Prompter) askRead(ctx context.Context, req ExternalReadPrompt, left ApprovalResult) (ApprovalResult, error) {
-	defer p.begin(req.AgentName)()
-	options := appendGrant([]dialogOption{{label: "Yes, this file once", choice: ChoiceYes}},
-		"Yes, and allow reading "+req.Directory+" for this session")
-	return p.decide(ctx, &approvalDialog{
-		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
-		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
-		notes:    askingBecause("", left),
-		later:    left.Later,
-		question: "Do you want to allow this read?",
-		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
-	})
-}
 
 // ApproveWeb shows the target domain and redacted URL of an outbound web call
 // and offers allow once, don't ask again for <domain> in this project, or deny.

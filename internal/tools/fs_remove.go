@@ -77,7 +77,7 @@ func (s *sharedFSState) resolveRemoval(ctx context.Context, ac AgentContext, op 
 	if rm.from, denied = s.resolveChange(ctx, ac, args.Path); denied != nil {
 		return rm, denied
 	}
-	if reason := s.hiddenFrom(ac, rm.from.relPath); reason != "" {
+	if reason := s.readDenied(ac, rm.from.relPath); reason != "" {
 		return rm, &CallOutput{Content: op + ": " + reason, IsError: true}
 	}
 	if op == moveFileName {
@@ -86,8 +86,16 @@ func (s *sharedFSState) resolveRemoval(ctx context.Context, ac AgentContext, op 
 	return rm, denied
 }
 
-// hiddenFrom returns why the agent may not read a workspace file, or "".
+// hiddenFrom returns why the agent may not see a workspace file without asking, or "".
 func (s *sharedFSState) hiddenFrom(ac AgentContext, relPath string) string {
+	if ac.Authorizer.HomeSecret(relPath) {
+		return "the user is asked before it is read"
+	}
+	return s.readDenied(ac, relPath)
+}
+
+// readDenied returns why the agent may never read a workspace file, or "".
+func (s *sharedFSState) readDenied(ac AgentContext, relPath string) string {
 	if ac.Authorizer == nil {
 		return ""
 	}
@@ -125,6 +133,16 @@ func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	if denied != nil {
 		return *denied, nil
 	}
+	// Moved, it would be a file like any other, which nobody is asked about.
+	if rm.op == moveFileName && ac.Authorizer.HomeSecret(rm.from.relPath) {
+		denied, err := s.agreesToRead(ctx, ac, rm.from.relPath)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		if denied != nil {
+			return *denied, nil
+		}
+	}
 	if rm.from.ask || rm.to.ask {
 		denied, err := s.promptEditApproval(ctx, ac, ui.EditPrompt{
 			Operation: rm.op, Path: rm.from.relPath, OldContent: string(content), NewPath: filepath.ToSlash(rm.to.relPath),
@@ -137,6 +155,19 @@ func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		}
 	}
 	return s.commitRemoval(ctx, ac, rm, content)
+}
+
+// agreesToRead asks about the home secret relPath as read_file does.
+func (s *sharedFSState) agreesToRead(ctx context.Context, ac AgentContext, relPath string) (denied *CallOutput, err error) {
+	loc, err := s.locate(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if !ui.CanAsk(ctx, s.approver) {
+		return &CallOutput{Content: fmt.Sprintf("moving %s, which holds private data of the user, requires interactive approval", relPath), IsError: true}, nil
+	}
+	_, denied, err = s.askToRead(ctx, ac, loc.Abs, loc.Abs)
+	return denied, err
 }
 
 // readForRemoval returns the content of the file that goes away, or why it may

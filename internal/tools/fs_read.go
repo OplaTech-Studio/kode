@@ -191,7 +191,7 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	}
 	if target.trackerKey != "" {
 		ac.ReadTracker.record(target.trackerKey, data, whole)
-		if target.name != "" && target.resolved.Abs != target.trackerKey { // a link, and the file is changed by its own name
+		if target.resolved.Abs != "" && target.resolved.Abs != target.trackerKey { // a link, and the file is changed by its own name
 			ac.ReadTracker.record(target.resolved.Abs, data, whole)
 		}
 	}
@@ -270,42 +270,57 @@ func (t *readFileTool) resolveReadRoot(
 		return localTarget, nil
 	}
 
-	st := t.state
 	extDir := filepath.Dir(resolvedAbs)
-	if ac.Authorizer != nil {
-		allow, refusal := ac.Authorizer.AutoRead(resolvedAbs)
-		if refusal != "" {
-			return deniedTarget(&CallOutput{Content: readFileErrorPrefix + refusal, Summary: "denied", IsError: true}), nil
-		}
-		if allow {
-			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
-		}
+	scope, denied, err := t.state.askToRead(ctx, ac, displayAbs, resolvedAbs)
+	if err != nil {
+		return resolvedReadTarget{}, fmt.Errorf("read_file %s: %w", displayAbs, err)
 	}
-	st.hooks.NotifyApprovalNeeded(ctx, "read_file outside workspace requires approval: "+displayAbs)
-	scope, promptErr := st.approver.ApproveExternalRead(ctx, ui.ExternalReadPrompt{
-		AgentName:  ac.Name,
-		TargetPath: displayAbs,
-		Directory:  extDir,
-	})
-	if why, ok := errors.AsType[ui.ReadRefusal](promptErr); ok {
-		return deniedTarget(externalReadRefusal(string(why))), nil
-	}
-	if promptErr != nil {
-		return resolvedReadTarget{}, fmt.Errorf("read_file %s: approval: %w", displayAbs, promptErr)
+	if denied != nil {
+		return deniedTarget(denied), nil
 	}
 	if now, _, _, _ := t.resolveReadRootLocal(ctx, rawPath); now.denied != nil { // by a rule made while the question was open
 		return now, nil
 	}
-	switch scope {
-	case ui.ReadFileOnly:
-		return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
-	case ui.ReadDirectory:
-		if granted := ac.Authorizer == nil || ac.Authorizer.AllowReadDir(extDir) == nil; !granted { // it is never open as a whole
-			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
-		}
-		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
+	// A directory with secrets is never open as a whole.
+	if scope == ui.ReadDirectory && (ac.Authorizer == nil || ac.Authorizer.AllowReadDir(extDir) == nil) {
+		return t.state.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
 	}
-	return deniedTarget(externalReadRefusal("")), nil
+	once := openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs))
+	once.trackerKey, once.resolved = localTarget.trackerKey, localTarget.resolved // of a file in the workspace, which may be edited then
+	return once, nil
+}
+
+// askToRead has the user, or what decides for them, agree to the read of a file outside the
+// workspace or of a home secret in it. denied is the answer when it must not be read.
+func (s *sharedFSState) askToRead(ctx context.Context, ac AgentContext, displayAbs, resolvedAbs string) (scope ui.ReadScope, denied *CallOutput, err error) {
+	if ac.Authorizer != nil {
+		allow, refusal := ac.Authorizer.AutoRead(resolvedAbs)
+		if refusal != "" {
+			return ui.ReadDenied, &CallOutput{Content: readFileErrorPrefix + refusal, Summary: "denied", IsError: true}, nil
+		}
+		if allow {
+			return ui.ReadFileOnly, nil, nil
+		}
+	}
+	req := ui.ExternalReadPrompt{
+		AgentName: ac.Name, TargetPath: displayAbs, Directory: filepath.Dir(resolvedAbs), Secret: ac.Authorizer.HomeSecret(resolvedAbs),
+	}
+	what := "read_file outside workspace requires approval: "
+	if req.Secret {
+		what = "read_file of private data requires approval: "
+	}
+	s.hooks.NotifyApprovalNeeded(ctx, what+displayAbs)
+	scope, promptErr := s.approver.ApproveExternalRead(ctx, req)
+	if why, ok := errors.AsType[ui.ReadRefusal](promptErr); ok {
+		return ui.ReadDenied, externalReadRefusal(string(why)), nil
+	}
+	switch {
+	case promptErr != nil:
+		return ui.ReadDenied, nil, fmt.Errorf("approval: %w", promptErr)
+	case scope != ui.ReadFileOnly && scope != ui.ReadDirectory:
+		return ui.ReadDenied, externalReadRefusal(""), nil
+	}
+	return scope, nil, nil
 }
 
 // externalReadRefusal is the answer for a read outside that was refused. Without a
@@ -361,7 +376,7 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		cleaned := filepath.Clean(rawPath)
 		if cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 			cleaned, _ = st.fileName(cleaned)
-			return st.workspaceTarget(cleaned, rawPath), "", "", false
+			return t.unlessSecret(ctx, st.workspaceTarget(cleaned, rawPath))
 		}
 		rawPath = filepath.Join(st.ws.WorktreeRoot, cleaned)
 	}
@@ -400,7 +415,7 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		if !ok {
 			return deniedTarget(&CallOutput{Content: "invalid workspace path", IsError: true}), "", "", false
 		}
-		return st.workspaceTarget(rel, rawPath), "", "", false
+		return t.unlessSecret(ctx, st.workspaceTarget(rel, rawPath))
 	}
 
 	// 4. External path: read the resolved file, never a symlink on the way.
@@ -420,6 +435,24 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		}), "", "", false
 	}
 	return resolvedReadTarget{}, displayAbs, resolvedAbs, true
+}
+
+// unlessSecret returns target, a file of the workspace, as one that may be read, or as one
+// to ask about like a file outside, when it lies where the home of the user has its secrets.
+// What is shown then is where it lies, and not a link that leads there.
+func (t *readFileTool) unlessSecret(ctx context.Context, target resolvedReadTarget) (_ resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if target.denied != nil || !ac.Authorizer.HomeSecret(target.resolved.Abs) {
+		return target, "", "", false
+	}
+	denied := t.state.workspaceReadDeny(ac, target)
+	if denied == nil && !ui.CanAsk(ctx, t.state.approver) {
+		denied = &CallOutput{Content: fmt.Sprintf("reading %s, which holds private data of the user, requires interactive approval", target.name), IsError: true}
+	}
+	if denied != nil {
+		return deniedTarget(denied), "", "", false
+	}
+	return target, target.resolved.Abs, target.resolved.Abs, true
 }
 
 // openOneTimeReadTarget opens extDir for a single read that is not remembered:

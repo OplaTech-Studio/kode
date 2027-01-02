@@ -34,6 +34,8 @@ const (
 	// that names .git metadata is.
 	outsideWorkspaceRefusal = "path is outside the workspace"
 	gitMetadataRefusal      = "access to .git metadata is blocked"
+	// homeSecretRefusal is for a place where a home in the workspace has secrets.
+	homeSecretRefusal = "your home has credentials or private data there; ask for it in words, and kode asks you before it reads it"
 
 	// invalidLineRangePrefix starts the refusal of an @ mention whose line
 	// range is none, before the fragment itself.
@@ -313,6 +315,8 @@ func (s *sharedFSState) mentionRefusal(ac AgentContext, cleaned string) string {
 		return gitMetadataRefusal
 	case !loc.InWorktree:
 		return outsideWorkspaceRefusal
+	case ac.Authorizer.HomeSecret(loc.Abs):
+		return homeSecretRefusal
 	}
 	return s.resolvedReadDeny(ac.Authorizer, loc)
 }

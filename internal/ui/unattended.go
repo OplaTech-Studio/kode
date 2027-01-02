@@ -49,7 +49,11 @@ func (r WebPrompt) Request() Request {
 
 // Request is what a judge reads of the prompt.
 func (r ExternalReadPrompt) Request() Request {
-	return Request{Agent: r.AgentName, Kind: "read of a file", Action: r.TargetPath, Reason: "critical in auto mode: the file is outside the project"}
+	why := "the file is outside the project"
+	if r.Secret {
+		why = "the file lies where the home of the user has credentials or private data"
+	}
+	return Request{Agent: r.AgentName, Kind: "read of a file", Action: r.TargetPath, Reason: "critical in auto mode: " + why}
 }
 
 // Request is what a judge reads of the prompt.
