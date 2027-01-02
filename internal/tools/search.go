@@ -564,6 +564,17 @@ type HomePlaces map[string]bool
 // Has reports whether slashRel is one of them, and not whether it lies below one.
 func (p HomePlaces) Has(slashRel string) bool { return len(p) > 0 && p[strings.ToLower(slashRel)] }
 
+// Holds reports whether slashRel is one of them or lies below one. That is the question for a
+// file that no walk has come to, as the index and kode server may have some from before.
+func (p HomePlaces) Holds(slashRel string) bool {
+	for at := slashRel; len(p) > 0 && at != "." && at != "/"; at = path.Dir(at) {
+		if p.Has(at) {
+			return true
+		}
+	}
+	return false
+}
+
 // HomeSecretsBelow is where the user's home has credentials, histories and private data of
 // other programs, seen from a workspace that holds them, and nothing for another one. A
 // terminal opens in the home, so people start kode there and ask for "the file with the

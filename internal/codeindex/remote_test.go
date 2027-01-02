@@ -501,6 +501,7 @@ type remoteFixtureOptions struct {
 	embedder      codeindex.Embedder
 	ensureProject func(context.Context) error
 	authorizer    *agent.Authorizer
+	isHome        bool // the repository is the home of the user
 	// scrub defaults to memory.ScrubCode.
 	scrub func(string) string
 }
@@ -516,6 +517,9 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 	ws, err := config.ResolveWorkspace(repoDir, homeDir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if o.isHome {
+		ws.UserHomeDir = ws.WorktreeRoot
 	}
 	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
 	if err != nil {

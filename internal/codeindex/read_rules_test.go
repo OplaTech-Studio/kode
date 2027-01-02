@@ -236,6 +236,39 @@ func TestDeniedServerHitsAreDropped(t *testing.T) {
 	}
 }
 
+// Who started kode in their home before it knew of the secrets there has them in the index and on
+// the server. Neither gives them to the model any more, nor does the server keep them.
+func TestSecretsOfTheHomeLeaveTheIndexAndTheServer(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	home := filepath.Join(t.TempDir(), "home")
+	writeTree(t, home, map[string]string{
+		"main.go": "package main\n\nfunc main() {}\n", ".docker/config.json": "{\"zebra\": 1}\n", ".config/gh/hosts.yml": "zebra: 1\n",
+	})
+	before := newRemoteFixture(t, home, srv.URL, remoteFixtureOptions{})
+	before.settle(t)
+	if got := fake.treePaths(); !slices.Equal(got, []string{".config/gh/hosts.yml", ".docker/config.json", "main.go"}) {
+		t.Fatalf("control: server holds %q", got)
+	}
+	if err := before.idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	after := newRemoteFixture(t, home, srv.URL, remoteFixtureOptions{isHome: true})
+	var hits []map[string]any
+	for _, rel := range []string{".docker/config.json", ".Docker/Config.json", ".config/gh/hosts.yml"} {
+		hits = append(hits, map[string]any{"rel_path": rel, "start_line": 1, "end_line": 1, "content": "zebra", "score": 1, "channels": []string{"bm25"}})
+	}
+	fake.set(func(f *strictCodeServer) { f.evilHits = hits })
+	for _, h := range after.search(t, "zebra").Hits {
+		t.Errorf("a secret of the home is found: %s", h.RelPath)
+	}
+	after.waitIdle(t)
+	if got := fake.treePaths(); !slices.Equal(got, []string{"main.go"}) {
+		t.Errorf("server holds %q, want only main.go", got)
+	}
+}
+
 // ruleAddingEmbedder adds a deny rule when the index first asks for the model,
 // which is after that sync has listed the files.
 type ruleAddingEmbedder struct {

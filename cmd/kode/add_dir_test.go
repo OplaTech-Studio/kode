@@ -81,6 +81,13 @@ func TestAddedDirs(t *testing.T) {
 		}
 	}
 
+	// Nor can a project elsewhere take the home in: its keys would be files of the workspace.
+	elsewhere := ws
+	elsewhere.WorktreeRoot, elsewhere.CWD, elsewhere.ProjectRoot = filepath.Join(base, "far"), filepath.Join(base, "far"), ""
+	if got, _, err := addedDirs(elsewhere, []string{"~"}, nil); err == nil || !strings.Contains(err.Error(), "may not read") {
+		t.Errorf("the home beside a project: %q, %v", got, err)
+	}
+
 	// In a worktree elsewhere the checkout it belongs to is no less the workspace.
 	away := ws
 	away.WorktreeRoot, away.CWD, away.ProjectRoot = filepath.Join(base, "far"), filepath.Join(base, "far"), ws.WorktreeRoot

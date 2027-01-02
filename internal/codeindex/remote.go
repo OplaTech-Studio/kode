@@ -27,6 +27,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -133,6 +134,7 @@ type RemoteSyncer struct {
 	store        *Store
 	worktreeRoot string
 	authorizer   *agent.Authorizer
+	private      tools.HomePlaces // what of the worktree is private in the home of the user
 
 	// localGen counts local index changes; a cached client root holds only
 	// for the generation it was computed at.
@@ -554,9 +556,10 @@ type remotePass struct {
 }
 
 // excluded reports paths that must not be on kode server, whatever the local
-// index still holds: credential files and files the read rules deny.
+// index still holds: credential files, what is private in the home of the user and files the
+// read rules deny.
 func (r *RemoteSyncer) excluded(rel string) bool {
-	return isSecretFile(path.Base(rel)) || denyFunc(r.authorizer)(rel)
+	return isSecretFile(path.Base(rel)) || r.private.Holds(rel) || denyFunc(r.authorizer)(rel)
 }
 
 // newPass loads the local files that may be uploaded: excluded files, names

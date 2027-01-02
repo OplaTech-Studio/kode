@@ -202,6 +202,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 func (idx *Indexer) SetRemote(remote *RemoteSyncer) {
 	if remote != nil {
 		remote.store, remote.worktreeRoot, remote.authorizer = idx.store, idx.ws.WorktreeRoot, idx.authorizer
+		remote.private = tools.HomeSecretsBelow(idx.ws)
 	}
 	if old := idx.remote.Swap(remote); old != nil {
 		old.close()

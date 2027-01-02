@@ -478,7 +478,7 @@ func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
 // home of the user.
 func (idx *Indexer) denied(auth *agent.Authorizer) func(slashRel string) bool {
 	deny, private := denyFunc(auth), tools.HomeSecretsBelow(idx.ws)
-	return func(slashRel string) bool { return private.Has(slashRel) || deny(idx.name(slashRel)) }
+	return func(slashRel string) bool { return private.Holds(slashRel) || deny(idx.name(slashRel)) }
 }
 
 // name is what the tools call the file slashRel.
