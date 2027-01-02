@@ -863,6 +863,126 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// asyncSyncResilience verifies chat approvals survive offline/online transitions in place,
+// model picker falls back visibly when /api/offers fails, and Home question fetching retries
+// transient errors while backing off on 409 refused.
+async function asyncSyncResilience() {
+  const { unheard, talkOf } = await import('/chat.js')
+  const { stopClock } = await import('/ui.js')
+  const now = Date.now()
+
+  // 1. Offline/online blip must preserve #chat-ask DOM node, expanded state, and scrollTop
+  await open('a')
+  const { id: qBig } = await test('asks?text=bigedit')
+  await wait('bigedit chat-ask for offline test', () => $('#chat-ask .reveal-btn'))
+  const askEl = $('#chat-ask')
+  askEl.querySelector('.reveal-btn').click()
+  await sleep(60)
+  const slab = askEl.querySelector('.diff-slab')
+  slab.scrollTop = 120
+  const scrollBefore = slab.scrollTop
+  stopClock(true)
+  unheard(true)
+  await sleep(40)
+  const sameNodeOff = $('#chat-ask') === askEl
+  const declinedDisabledOff = [...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))?.disabled
+  stopClock(false)
+  unheard(false)
+  await sleep(40)
+  const sameNodeOn = $('#chat-ask') === askEl
+  const scrollAfter = askEl.querySelector('.diff-slab')?.scrollTop
+  check('offline/online transitions update #chat-ask in place without destroying expanded diff or scroll position',
+    sameNodeOff && sameNodeOn && declinedDisabledOff === true && scrollBefore > 0 && scrollAfter === scrollBefore,
+    JSON.stringify({ sameNodeOff, sameNodeOn, declinedDisabledOff, scrollBefore, scrollAfter }))
+  await test('answered')
+  await wait('composer back after offline chat-ask test', () => $('#text'))
+
+  // 2. Failing /api/offers on #btn-model opens fallback chooser or shows notice instead of silent no-op
+  const origFetch = window.fetch
+  try {
+    const t = talkOf('a')
+    t.models = []
+    t.offers = null
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'works', model: 'claude-sonnet-4-6', place: 'x', now: '', when: now },
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await wait('model trigger visible', () => $('#btn-model') && !$('#btn-model').hidden)
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/offers')) {
+        return Promise.resolve(new Response(JSON.stringify({ code: 'fail', text: 'offers unavailable' }), { status: 500, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    $('#btn-model').click()
+    await sleep(150)
+    const opened = $('#sheet').open || $('#pop-model').matches(':popover-open')
+    const notice = $('#composer-notice')?.textContent || ''
+    check('tapping model trigger when /api/offers fails still responds with fallback chooser and notice',
+      opened && notice.length > 0,
+      JSON.stringify({ opened, notice }))
+    if ($('#sheet').open) $('#sheet').close()
+    else if ($('#pop-model').matches(':popover-open')) $('#pop-model').hidePopover()
+
+    // 3. Home fetchQuestion retries transient 500 and stops spamming on 409 refused
+    $('#back').click()
+    await wait('on home for fetchQuestion tests', () => $('#app').dataset.view === 'list')
+    let qCalls = 0
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/question?session=a')) {
+        qCalls++
+        if (qCalls === 1) {
+          return Promise.resolve(new Response(JSON.stringify({ code: 'fail', text: 'temporary error' }), { status: 500, headers: { 'Content-Type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          id: 'q-retry-1', kind: 'command', digest: 'd-r1', asks: 'Run recovered command?',
+          body: [{ k: 'code', lines: [[{ t: 'make test' }]] }],
+          options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'asks', asksId: 'q-retry-1', now: 'Run recovered command?', place: 'x', when: now },
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await wait('retried question renders full card on home', () => $('#focus-stage').innerText.includes('make test'), 4500)
+    check('Home fetchQuestion retries a transient 500 error and renders the full question card',
+      qCalls >= 2 && $('#focus-stage').innerText.includes('make test'),
+      `qCalls=${qCalls}`)
+
+    let refusedCalls = 0
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/question?session=a')) {
+        refusedCalls++
+        return Promise.resolve(new Response(JSON.stringify({ code: 'refused', text: 'older session' }), { status: 409, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'asks', asksId: 'q-refused-1', now: 'Old session?', place: 'x', when: now },
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await wait('refused question fallback shown and fetched once', () => $('#focus-stage').innerText.includes('Old session?') && refusedCalls >= 1)
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'asks', asksId: 'q-refused-1', now: 'Old session?', place: 'x', when: now },
+      { id: 'b', title: 'Second', state: 'works', place: 'x', now: 'Working', when: now },
+    ])
+    await wait('second session updated to Working in rows', () => [...document.querySelectorAll('#rows .row')].some(r => r.innerText.includes('Second') && r.dataset.state === 'works'))
+    await sleep(200)
+    check('Home fetchQuestion does not spam /api/question after 409 refused for the same asksId',
+      refusedCalls === 1,
+      `refusedCalls=${refusedCalls}`)
+  } finally {
+    window.fetch = origFetch
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now },
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await wait('restored default rows after asyncSyncResilience', () => $('#focus-stage .calm-stage'))
+  }
+}
+
 // darkDisabledButtons verifies disabled primary buttons in dark mode drop the bright white fill
 // in favor of a recessed muted surface quieter than an enabled quiet button, and disabled session
 // links remain legible.
@@ -1706,6 +1826,7 @@ try {
   await foldedHomeDiff()
   await noSidewaysOverflow()
   await darkDisabledButtons()
+  await asyncSyncResilience()
   await focusStage()
   await themeAndChoosers()
   await badHash()

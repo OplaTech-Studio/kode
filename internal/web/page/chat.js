@@ -499,7 +499,7 @@ export function unheard(yes) {
     beside(open.status, open.id)
     const runs = open.entries.findIndex(ongoing)
     if (runs >= 0) open.dirty = Math.min(open.dirty, runs)
-    if (open.asks) { $('#chat-ask')?.remove(); dock() }
+    if (open.asks) $('#chat-ask')?.syncOffline?.()
     if (runs >= 0) draw()
   }
   tail(open)
@@ -848,6 +848,11 @@ function openModel() {
   offersOf(t, ({ models }) => {
     t.models = models || []
     showPicker(t.models)
+  }, problem => {
+    if (t !== open) return
+    const cur = currentModelName()
+    if (cur) showPicker([cur])
+    showNotice(problem?.message || 'Could not load models.')
   })
 }
 

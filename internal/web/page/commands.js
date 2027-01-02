@@ -4,12 +4,13 @@ import { ask } from './api.js'
 
 // offersOf fetches them once for a conversation t, or a folder in which one may begin, and calls then
 // with them each time it is asked.
-export async function offersOf(t, then) {
+export async function offersOf(t, then, onErr) {
   try {
     t.offers ||= ask(t.folder ? 'offers?folder=' + encodeURIComponent(t.folder) : 'offers?session=' + encodeURIComponent(t.id), undefined, { quietly: true })
     then(await t.offers)
-  } catch {
+  } catch (problem) {
     t.offers = null // the next time, perhaps
+    onErr?.(problem)
   }
 }
 

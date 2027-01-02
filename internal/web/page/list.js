@@ -15,8 +15,17 @@ const canStage = r => r.state === 'asks' && !r.byTeam && !r.only
 
 // Cache of full PageQuestion objects fetched via GET /api/question or synced from open chat.
 const qCache = new Map() // id -> { key, q }
+const qRefused = new Map() // id -> asksId for older sessions that refuse /api/question
+const qRetries = new Map() // id -> { asksId, count, timer }
 let qApiMissing = false
 const fetching = new Set()
+
+function clearQRetry(id) {
+  const r = qRetries.get(id)
+  if (!r) return
+  clearTimeout(r.timer)
+  qRetries.delete(id)
+}
 
 // Focus Stage state: pin the top card so SSE list updates never swap a question under the user's finger.
 let pinnedId = null
@@ -37,6 +46,8 @@ export function syncQuestion(sessionId, q) {
 
 export function clearList() {
   qCache.clear()
+  qRefused.clear()
+  for (const id of [...qRetries.keys()]) clearQRetry(id)
   known.clear()
   teams.clear()
   pinnedId = null
@@ -60,18 +71,46 @@ async function fetchQuestion(row) {
   if (!row.asksId) return
   const cached = qCache.get(row.id)
   if (cached && cached.q?.id === row.asksId) return
+  if (qRefused.get(row.id) === row.asksId) return
+  const pending = qRetries.get(row.id)
+  if (pending && pending.asksId === row.asksId && pending.timer) return
   if (qApiMissing || fetching.has(row.id) || unheardOf()) return
   fetching.add(row.id)
   try {
     const res = await ask('question?session=' + encodeURIComponent(row.id), undefined, { quietly: true })
     const q = res?.id ? res : res?.question?.id ? res.question : null
     if (q) {
+      clearQRetry(row.id)
+      qRefused.delete(row.id)
       qCache.set(row.id, { key: q.id, q })
       if (lastArgs) renderStage(...lastArgs, null)
     }
   } catch (problem) {
-    if (problem.code === 'path') qApiMissing = true
-    else if (problem.code === 'answered' || problem.code === 'gone') qCache.delete(row.id)
+    if (problem.code === 'path') {
+      qApiMissing = true
+      clearQRetry(row.id)
+    } else if (problem.code === 'refused') {
+      qRefused.set(row.id, row.asksId)
+      clearQRetry(row.id)
+    } else if (problem.code === 'answered' || problem.code === 'gone') {
+      qCache.delete(row.id)
+      clearQRetry(row.id)
+    } else {
+      const prev = qRetries.get(row.id)
+      const count = prev && prev.asksId === row.asksId ? prev.count : 0
+      if (count < 2) {
+        clearQRetry(row.id)
+        const delay = count === 0 ? 1500 : 3000
+        const timer = setTimeout(() => {
+          const cur = qRetries.get(row.id)
+          if (!cur || cur.asksId !== row.asksId) return
+          cur.timer = 0
+          const live = lastArgs?.[0]?.find(r => r.id === row.id && canStage(r) && r.asksId === row.asksId)
+          if (live && !unheardOf()) fetchQuestion(live)
+        }, delay)
+        qRetries.set(row.id, { asksId: row.asksId, count: count + 1, timer })
+      }
+    }
   } finally {
     fetching.delete(row.id)
   }
@@ -121,6 +160,14 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   for (const [id, item] of qCache) {
     const w = waitingById.get(id)
     if (!w || !w.asksId || item.q?.id !== w.asksId) qCache.delete(id)
+  }
+  for (const [id, asksId] of qRefused) {
+    const w = waitingById.get(id)
+    if (!w || w.asksId !== asksId) qRefused.delete(id)
+  }
+  for (const [id, item] of qRetries) {
+    const w = waitingById.get(id)
+    if (!w || w.asksId !== item.asksId) clearQRetry(id)
   }
   if (stagedQ && !waiting.some(r => r.id === stagedQ.sessionId && r.asksId === stagedQ.id)) {
     const prev = stagedQ
