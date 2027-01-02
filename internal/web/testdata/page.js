@@ -354,6 +354,7 @@ async function provider() {
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
   const row = await wait('the reason in the list', () => [...document.querySelectorAll('#rows .row')].find(e => e.innerText.includes('quota')))
   check('the list says why before when', $('.now', row).innerText.trim() === 'API 429: the quota is used up' && row.innerText.includes('notes · goes on at 17:48'), row.innerText)
+  check('and it does not look like work', $('.spin', row).hidden && row.previousElementSibling.textContent === 'Goes on later', row.previousElementSibling.textContent)
   const go = () => $('#go').getAttribute('aria-label')
   check('what goes on by itself can be stopped meanwhile', go() === 'Stop', go())
   type('first this')

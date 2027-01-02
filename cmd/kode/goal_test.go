@@ -293,6 +293,9 @@ func TestAGoalHasAsManyTurnsAsItTakes(t *testing.T) {
 	if g.turnEnded(t.Context(), works); time.Until(g.due) < slowly-time.Minute || !strings.Contains(said[len(said)-1], "50 turns without a word of yours, so the goal goes on slowly: in 10m") || strings.Contains(g.next, "does not help") {
 		t.Errorf("turn 51 begins at %s: %q", g.due, said[len(said)-1])
 	}
+	if got := a.goesOnBeside("", a.comesBack(), "the last answer"); got != "goes on at "+g.due.Format("15:04")+": it has had 50 turns without a word of yours" {
+		t.Errorf("elsewhere it waits because %q", got)
+	}
 	g.userCame()
 	if g.turnEnded(t.Context(), works); !g.due.IsZero() {
 		t.Errorf("with the user there it waits until %s", g.due)

@@ -300,7 +300,7 @@ func (a *app) comesBack() string {
 // session said last.
 func (a *app) goesOnBeside(goal, back, last string) string {
 	if a.goesOn.Load() != nil {
-		return back + ": " + last
+		return back + ": " + cmp.Or(a.goalWaits(), last)
 	}
 	if waits := cmp.Or(a.later.describe(), a.teamDoes()); waits != "" {
 		return waits
@@ -312,6 +312,19 @@ func (a *app) goesOnBeside(goal, back, last string) string {
 		return back + " · " + last
 	}
 	return goal
+}
+
+// goalWaits is why the goal does not go on at once, "" without one.
+func (a *app) goalWaits() string {
+	goal := a.goalState.Load()
+	if goal == nil || !goal.Ended.IsZero() {
+		return ""
+	}
+	why, when, _ := strings.Cut(goal.Now, "it goes on at ")
+	if _, or, ok := strings.Cut(when, ", or once "); why == "" && ok {
+		return "it waits until " + or
+	}
+	return strings.TrimSuffix(why, " · ")
 }
 
 // stopTeams has the agents beside the conversation wait for the user, who can

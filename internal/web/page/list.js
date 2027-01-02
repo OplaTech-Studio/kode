@@ -6,9 +6,13 @@ import { modes } from './chat.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
+// waits is when a session goes on by itself that does nothing until then, and why it waits.
+const waits = r => r.state === 'works' && /^((?:goes on|looks again) at \d+:\d+): (.*)/s.exec(r.now)
+
 const parts = [
   ['Needs you', r => r.state === 'asks'],
-  ['Working', r => r.state === 'works'],
+  ['Working', r => r.state === 'works' && !waits(r)],
+  ['Goes on later', waits],
   ['Today', r => new Date(r.when).toDateString() === new Date().toDateString()],
   ['Earlier', () => true],
 ]
@@ -28,10 +32,10 @@ function row(r, open) {
   }
   named(e.title, r.title)
   put(e.when, ago(r.when))
-  const [, later, why] = /^(goes on at \d+:\d+): (.*)/s.exec(r.now) || [] // the reason would be cut
+  const [, later, why] = waits(r) || [] // in one line the reason would be cut
   put(e.now, why || r.now || (r.only ? 'Open in a terminal' : ''))
   put(e.place, later ? `${r.place} · ${later}` : r.place)
-  e.sign.hidden = r.state !== 'works'
+  e.sign.hidden = r.state !== 'works' || !!later
   e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
   if (r.id === open) e.a.setAttribute('aria-current', 'true')
   else e.a.removeAttribute('aria-current')
