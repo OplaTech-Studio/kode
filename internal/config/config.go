@@ -1399,7 +1399,7 @@ func readRegular(path string, maxBytes, flags int) ([]byte, error) {
 
 func (r RemoteConfig) validate() []error {
 	if !slices.Contains(validRemoteModes, r.Mode) {
-		return []error{fmt.Errorf("%w (/memory connect sets it up)", wrongChoice("remote.mode", r.Mode, validRemoteModes))}
+		return []error{wrongChoice("remote.mode", r.Mode, validRemoteModes)} // no session starts with it, so no command is named
 	}
 	if r.Share != "" && r.Share != ShareAll {
 		return []error{fmt.Errorf("remote.share %q must be %s, or left out", r.Share, ShareAll)}
