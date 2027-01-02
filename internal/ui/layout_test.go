@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/png"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -97,7 +98,8 @@ func TestCommandResultPrintsALaidOutTableUnchangedAt80Columns(t *testing.T) {
 	out.Reset()
 	r = NewRenderer(&out, NewStyles(false))
 	r.SetInteractive(func() int { return 80 })
-	r.CommandResult("doctor:\n  [ok] provider openai (https://api.openai.com/v1, cache_mode=auto): api key loaded from OPENAI_API_KEY\n  [info] tool rg: not found in PATH, grep falls back to the slower built-in scanner here")
+	const doctor = "doctor:\n  [ok] provider openai (https://api.openai.com/v1, cache_mode=auto): api key loaded from OPENAI_API_KEY\n  [info] tool rg: not found in PATH, grep falls back to the slower built-in scanner here"
+	r.CommandResult(doctor)
 	wantColor := "\x1b[2m  ⎿  \x1b[0mdoctor:\n" +
 		"       \x1b[32m✓\x1b[0m provider openai (https://api.openai.com/v1, cache_mode=auto): api key\n" +
 		"         loaded from OPENAI_API_KEY\n" +
@@ -105,6 +107,11 @@ func TestCommandResultPrintsALaidOutTableUnchangedAt80Columns(t *testing.T) {
 		"         \x1b[2mscanner here\x1b[0m\n"
 	if out.String() != wantColor {
 		t.Errorf("badges at 80 columns:\n%q\nwant:\n%q", out.String(), wantColor)
+	}
+	full := NewRenderer(newFullscreenRig(t, 80, 24).scr, NewStyles(false))
+	full.SetInteractive(func() int { return 80 })
+	if got := regexp.MustCompile(markOpen+`[^\x1b]*\x1b\\`).ReplaceAllString(full.commandResult(doctor, false), ""); got != wantColor {
+		t.Errorf("badges in fullscreen:\n%q\nwant:\n%q", got, wantColor)
 	}
 }
 

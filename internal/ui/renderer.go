@@ -394,19 +394,17 @@ func (r *Renderer) layoutPlain(safe string, width int) []string {
 		return lines
 	}
 	inInfo := false
+	badge := map[string]func(string) string{"✓": r.styles.DiffAdd, "!": r.styles.Warn, "✗": r.styles.DiffDel}
 	for i, ln := range lines {
-		switch {
-		case strings.HasPrefix(ln, "  ✓ "):
-			lines[i], inInfo = "  "+r.styles.DiffAdd("✓")+ln[len("  ✓"):], false
-		case strings.HasPrefix(ln, "  ! "):
-			lines[i], inInfo = "  "+r.styles.Warn("!")+ln[len("  !"):], false
-		case strings.HasPrefix(ln, "  ✗ "):
-			lines[i], inInfo = "  "+r.styles.DiffDel("✗")+ln[len("  ✗"):], false
-		case strings.HasPrefix(ln, "  · "):
-			lines[i], inInfo = "  "+r.styles.Dim(ln[2:]), true
-		case inInfo && strings.HasPrefix(ln, "    "):
-			// A wrapped info line stays dim.
-			lines[i] = "    " + styledRow(ln[4:], r.styles.Dim)
+		lead, text := behindMark(ln)
+		mark, rest, more := strings.Cut(text, " ")
+		switch first := leadingSpaces(ln) == 2 && more; {
+		case first && badge[mark] != nil:
+			lines[i], inInfo = lead+badge[mark](mark)+" "+rest, false
+		case first && mark == "·":
+			lines[i], inInfo = lead+r.styles.Dim(text), true
+		case inInfo && leadingSpaces(ln) >= 4: // a wrapped info line stays dim
+			lines[i] = lead + r.styles.Dim(text)
 		default:
 			inInfo = false
 		}
