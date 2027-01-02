@@ -111,6 +111,7 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	st := *old
 	st.Lflag &^= unix.ECHO | unix.ICANON | unix.IEXTEN
 	st.Iflag &^= unix.ICRNL // Enter stays \r, and ctrl+j is \n
+	st.Iflag &^= unix.IXON  // ctrl+s is a key, and does not hold back what is drawn until ctrl+q
 	st.Cc[unix.VMIN], st.Cc[unix.VTIME] = 1, 0
 	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
 	// would end kode with the terminal left in this mode.

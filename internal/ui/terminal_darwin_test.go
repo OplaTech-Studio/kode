@@ -127,6 +127,9 @@ func TestMakeCbreakKeepsSignalsButNotQuit(t *testing.T) {
 	if st.Lflag&(unix.ECHO|unix.ICANON|unix.IEXTEN) != 0 || st.Lflag&unix.ISIG == 0 {
 		t.Errorf("lflag = %#x: want echo, canonical mode and IEXTEN off, signals on", st.Lflag)
 	}
+	if st.Iflag&unix.IXON != 0 {
+		t.Errorf("iflag = %#x: ctrl+s would stop the output", st.Iflag)
+	}
 	if st.Cc[unix.VQUIT] != posixVDisable || st.Cc[unix.VINTR] != before.Cc[unix.VINTR] || st.Cc[unix.VMIN] != 1 {
 		t.Errorf("VQUIT %#x VINTR %#x VMIN %d: want Ctrl+\\ off, Ctrl+C kept", st.Cc[unix.VQUIT], st.Cc[unix.VINTR], st.Cc[unix.VMIN])
 	}
