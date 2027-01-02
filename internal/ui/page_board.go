@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -22,15 +25,45 @@ type PageTeam struct {
 	Others  int    `json:"others,omitempty"`  // agents that are not among them
 }
 
+// PageCost is what a team or an agent has spent in US dollars, or Unknown when a model has no
+// configured price. In JSON it is a number, or the string "unknown".
+type PageCost struct {
+	USD     float64
+	Unknown bool
+}
+
+// MarshalJSON encodes a known cost as a JSON number and an unknown or invalid one as "unknown".
+func (c PageCost) MarshalJSON() ([]byte, error) {
+	if c.Unknown || math.IsNaN(c.USD) || math.IsInf(c.USD, 0) || c.USD < 0 {
+		return []byte(`"unknown"`), nil
+	}
+	return json.Marshal(c.USD)
+}
+
+// UnmarshalJSON decodes either a JSON number or the string "unknown".
+func (c *PageCost) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte(`"unknown"`)) {
+		*c = PageCost{Unknown: true}
+		return nil
+	}
+	var usd float64
+	if err := json.Unmarshal(data, &usd); err != nil {
+		return err
+	}
+	*c = PageCost{USD: usd}
+	return nil
+}
+
 // PageBoard is a TeamBoard for another screen: the same tasks, states and words.
 type PageBoard struct {
 	PageTeam
-	Facts []string         `json:"facts,omitempty"`
-	Over  bool             `json:"over,omitempty"`
-	Tasks []PageBoardTask  `json:"tasks,omitempty"` // those that are done last, the latest first
-	More  int              `json:"more,omitempty"`  // done ones that are not here
-	Team  []PageBoardAgent `json:"team,omitempty"`
-	Log   []PageBoardEntry `json:"log,omitempty"`
+	Facts   []string         `json:"facts,omitempty"`
+	CostUSD *PageCost        `json:"costUsd,omitempty"`
+	Over    bool             `json:"over,omitempty"`
+	Tasks   []PageBoardTask  `json:"tasks,omitempty"` // those that are done last, the latest first
+	More    int              `json:"more,omitempty"`  // done ones that are not here
+	Team    []PageBoardAgent `json:"team,omitempty"`
+	Log     []PageBoardEntry `json:"log,omitempty"`
 }
 
 // PageBoardTask is a BoardTask. Group is one of the boardGroupNames.
@@ -54,13 +87,14 @@ type PageBoardStage struct {
 // PageBoardAgent is a BoardMember. Pose names a frame of its axolotl, or the two of one that
 // moves, and State is what the board says of it.
 type PageBoardAgent struct {
-	Name   string `json:"name"`
-	Look   int    `json:"look"`
-	Pose   string `json:"pose"`
-	State  string `json:"state"`
-	Rests  bool   `json:"rests,omitempty"` // it waits for something to do
-	Usage  string `json:"usage,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Name    string    `json:"name"`
+	Look    int       `json:"look"`
+	Pose    string    `json:"pose"`
+	State   string    `json:"state"`
+	Rests   bool      `json:"rests,omitempty"` // it waits for something to do
+	Usage   string    `json:"usage,omitempty"`
+	CostUSD *PageCost `json:"costUsd,omitempty"`
+	Detail  string    `json:"detail,omitempty"`
 }
 
 // PageBoardEntry is a BoardEntry.
@@ -102,7 +136,7 @@ func (a *Activity) PageBoard(b TeamBoard) PageBoard {
 		f.live = a.agentRows()
 	}
 	kind, goal, _ := strings.Cut(b.Title, " · ")
-	out := PageBoard{PageTeam: PageTeam{Kind: strings.ToUpper(kind[:min(1, len(kind))]) + kind[min(1, len(kind)):], Goal: boardText(goal, pageBoardTitle), Notice: boardText(b.Notice, pageBoardText)}, Over: b.Over}
+	out := PageBoard{PageTeam: PageTeam{Kind: strings.ToUpper(kind[:min(1, len(kind))]) + kind[min(1, len(kind)):], Goal: boardText(goal, pageBoardTitle), Notice: boardText(b.Notice, pageBoardText)}, CostUSD: b.Cost, Over: b.Over}
 	for _, fact := range b.Brief {
 		out.Facts = append(out.Facts, SingleLineTermSafe(fact))
 	}
@@ -211,7 +245,7 @@ func (f boardFrame) putTeam(out *PageBoard) {
 			out.Others++
 		}
 		out.Team = append(out.Team, PageBoardAgent{
-			Name: boardText(m.Name, pageBoardTitle), Look: m.Look, Pose: string(f.mood(m)), State: boardText(f.state(m), pageBoardTitle), Rests: at == isIdle, Usage: boardText(f.usage(m), pageBoardTitle), Detail: boardText(m.Detail, pageBoardText),
+			Name: boardText(m.Name, pageBoardTitle), Look: m.Look, Pose: string(f.mood(m)), State: boardText(f.state(m), pageBoardTitle), Rests: at == isIdle, Usage: boardText(f.usage(m), pageBoardTitle), CostUSD: m.Cost, Detail: boardText(m.Detail, pageBoardText),
 		})
 	}
 }

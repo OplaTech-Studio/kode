@@ -126,13 +126,30 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 		})
 	}
 	for i, m := range s.Members {
+		tokens := m.Usage.InputTokens + m.Usage.OutputTokens
 		b.Team = append(b.Team, ui.BoardMember{
 			Name: m.Name, Look: i, State: memberState(m.State), Detail: aboutMember(m),
-			Usage: ui.FormatTokens(m.Usage.InputTokens+m.Usage.OutputTokens) + " tokens" + priced(m.Usage.CostUSD),
+			Usage: ui.FormatTokens(tokens) + " tokens" + priced(m.Usage.CostUSD),
+			Cost:  costOf(m.Usage.CostUSD, tokens),
 		})
 	}
+	b.Cost = teamCostOf(s.Used.CostUSD, s.Used.InputTokens+s.Used.OutputTokens, b.Team)
 	b.Log = swarmLog(s)
 	return b
+}
+
+func costOf(usd float64, tokens int) *ui.PageCost {
+	if usd == 0 && tokens > 0 {
+		return &ui.PageCost{Unknown: true}
+	}
+	return &ui.PageCost{USD: usd}
+}
+
+func teamCostOf(usd float64, tokens int, members []ui.BoardMember) *ui.PageCost {
+	if slices.ContainsFunc(members, func(m ui.BoardMember) bool { return m.Cost != nil && m.Cost.Unknown }) {
+		return &ui.PageCost{Unknown: true}
+	}
+	return costOf(usd, tokens)
 }
 
 // tokenFacts are the tokens that a team sent and got, and how much of its limit
@@ -421,13 +438,15 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 	names := map[string]bool{}
 	for _, a := range o.Agents {
 		names[agentLabel(a.Name)] = true
-		m := ui.BoardMember{Name: agentLabel(a.Name), Look: roleLook(a.Role), Usage: ui.FormatTokens(int(a.Usage.InputTokens+a.Usage.OutputTokens)) + " tokens" + priced(a.Usage.CostUSD),
-			Detail: strings.ReplaceAll(string(a.Role), "_", " ")}
+		tokens := int(a.Usage.InputTokens + a.Usage.OutputTokens)
+		m := ui.BoardMember{Name: agentLabel(a.Name), Look: roleLook(a.Role), Usage: ui.FormatTokens(tokens) + " tokens" + priced(a.Usage.CostUSD),
+			Cost: costOf(a.Usage.CostUSD, tokens), Detail: strings.ReplaceAll(string(a.Role), "_", " ")}
 		if m.State = "ended"; a.Working {
-			m.State, m.Usage = "", "" // it is counted when the agent has answered
+			m.State, m.Usage, m.Cost = "", "", nil // it is counted when the agent has answered
 		}
 		b.Team = append(b.Team, m)
 	}
+	b.Cost = teamCostOf(o.Usage.CostUSD, int(o.Usage.InputTokens+o.Usage.OutputTokens), b.Team)
 	for _, l := range o.Log {
 		from := agentLabel(l.Agent)
 		if worker := from + "-" + string(teamwork.RoleWorker); names[worker] {

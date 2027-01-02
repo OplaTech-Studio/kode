@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,63 @@ func TestTheAxolotlsForAnotherScreen(t *testing.T) {
 			if letter != '.' && all.Ink[string(letter)] == "" {
 				t.Errorf("%s has a %q without a color", pose, letter)
 			}
+		}
+	}
+}
+
+// Team and agent costs marshal as JSON numbers when priced, as "unknown" when unpriced, and
+// round-trip cleanly through board.json.
+func TestPageBoardCostIsANumberOrUnknown(t *testing.T) {
+	t.Parallel()
+	b := TeamBoard{
+		Title: "swarm · check pricing",
+		Cost:  &PageCost{USD: 0.84},
+		Team: []BoardMember{
+			{Name: "ada", Look: 0, Cost: &PageCost{USD: 0.28}},
+			{Name: "bob", Look: 1, Cost: &PageCost{USD: 0}},
+			{Name: "chi", Look: 2, Cost: &PageCost{Unknown: true}},
+			{Name: "dan", Look: 3}, // running agent whose usage is not counted yet
+		},
+	}
+	p := (*Activity)(nil).PageBoard(b)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{`"costUsd":0.84`, `"name":"ada","look":0,"pose":"thinking","state":"working","costUsd":0.28`, `"name":"bob","look":1,"pose":"thinking","state":"working","costUsd":0`, `"name":"chi","look":2,"pose":"thinking","state":"working","costUsd":"unknown"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("encoded %s\nwant %s", text, want)
+		}
+	}
+	if strings.Contains(text, `"name":"dan","look":3,"pose":"thinking","state":"working","costUsd"`) {
+		t.Errorf("uncached running agent should omit costUsd: %s", text)
+	}
+
+	var decoded PageBoard
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.CostUSD == nil || decoded.CostUSD.Unknown || decoded.CostUSD.USD != 0.84 {
+		t.Errorf("decoded team cost = %+v, want 0.84", decoded.CostUSD)
+	}
+	if len(decoded.Team) != 4 || decoded.Team[0].CostUSD.USD != 0.28 || decoded.Team[1].CostUSD.USD != 0 || !decoded.Team[2].CostUSD.Unknown || decoded.Team[3].CostUSD != nil {
+		t.Errorf("decoded agent costs = %+v", decoded.Team)
+	}
+
+	unknown := (*Activity)(nil).PageBoard(TeamBoard{Title: "swarm · local", Cost: &PageCost{Unknown: true}})
+	raw, err = json.Marshal(unknown)
+	if err != nil || !strings.Contains(string(raw), `"costUsd":"unknown"`) {
+		t.Fatalf("unknown team cost: %s, %v", raw, err)
+	}
+	decoded = PageBoard{}
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.CostUSD == nil || !decoded.CostUSD.Unknown {
+		t.Errorf("decoded unknown = %+v, %v", decoded.CostUSD, err)
+	}
+
+	for name, bad := range map[string]PageCost{"nan": {USD: math.NaN()}, "inf": {USD: math.Inf(1)}, "neg": {USD: -0.5}} {
+		if raw, err := json.Marshal(bad); err != nil || string(raw) != `"unknown"` {
+			t.Errorf("%s: got %s, %v; want \"unknown\"", name, raw, err)
 		}
 	}
 }

@@ -162,3 +162,71 @@ func TestTheCommandsForTheBoard(t *testing.T) {
 		t.Errorf("the latest run: %+v, %v", b, err)
 	}
 }
+
+// Team and member costs carry numeric USD when priced and Unknown when tokens were used with no price.
+func TestTeamBoardCostMatchesPricing(t *testing.T) {
+	t.Parallel()
+	priced := swarmBoard(team.Snapshot{
+		Run:  team.Run{Goal: "priced"},
+		Used: team.Usage{InputTokens: 10000, OutputTokens: 500, CostUSD: 0.05},
+		Members: []team.Member{
+			{Name: "ann", Usage: team.Usage{InputTokens: 9000, CostUSD: 0.05}},
+			{Name: "bo"},
+		},
+	})
+	if priced.Cost == nil || priced.Cost.Unknown || priced.Cost.USD != 0.05 {
+		t.Errorf("priced swarm cost = %+v, want 0.05", priced.Cost)
+	}
+	if priced.Team[0].Cost == nil || priced.Team[0].Cost.USD != 0.05 || priced.Team[1].Cost == nil || priced.Team[1].Cost.USD != 0 || priced.Team[1].Cost.Unknown {
+		t.Errorf("priced swarm member costs = %+v, %+v", priced.Team[0].Cost, priced.Team[1].Cost)
+	}
+
+	empty := swarmBoard(team.Snapshot{Run: team.Run{Goal: "empty"}})
+	if empty.Cost == nil || empty.Cost.Unknown || empty.Cost.USD != 0 {
+		t.Errorf("empty swarm cost = %+v, want known 0", empty.Cost)
+	}
+
+	unpriced := swarmBoard(team.Snapshot{
+		Run:  team.Run{Goal: "local"},
+		Used: team.Usage{InputTokens: 5000, CostUSD: 0},
+		Members: []team.Member{
+			{Name: "ann", Usage: team.Usage{InputTokens: 5000, CostUSD: 0}},
+		},
+	})
+	if unpriced.Cost == nil || !unpriced.Cost.Unknown || unpriced.Team[0].Cost == nil || !unpriced.Team[0].Cost.Unknown {
+		t.Errorf("unpriced swarm: team=%+v member=%+v", unpriced.Cost, unpriced.Team[0].Cost)
+	}
+
+	mixed := swarmBoard(team.Snapshot{
+		Run:  team.Run{Goal: "mixed"},
+		Used: team.Usage{InputTokens: 14000, CostUSD: 0.02},
+		Members: []team.Member{
+			{Name: "ann", Usage: team.Usage{InputTokens: 9000, CostUSD: 0.02}},
+			{Name: "bo", Usage: team.Usage{InputTokens: 5000, CostUSD: 0}},
+		},
+	})
+	if mixed.Cost == nil || !mixed.Cost.Unknown || mixed.Team[0].Cost.USD != 0.02 || !mixed.Team[1].Cost.Unknown {
+		t.Errorf("mixed swarm: team=%+v ann=%+v bo=%+v", mixed.Cost, mixed.Team[0].Cost, mixed.Team[1].Cost)
+	}
+
+	tw := teamworkBoard(teamwork.Overview{
+		Status: teamwork.Status{ID: "tw-1", Goal: "shop", Usage: teamwork.Usage{InputTokens: 8000, OutputTokens: 200, CostUSD: 0.12}},
+		Agents: []teamwork.AgentStatus{
+			{Name: "plan.v1", Role: teamwork.RoleOrchestrator, Usage: teamwork.Usage{InputTokens: 8000, OutputTokens: 200, CostUSD: 0.12}},
+			{Name: "M1.T1.worker", Role: teamwork.RoleWorker, Working: true},
+		},
+	})
+	if tw.Cost == nil || tw.Cost.Unknown || tw.Cost.USD != 0.12 || tw.Team[0].Cost == nil || tw.Team[0].Cost.USD != 0.12 || tw.Team[1].Cost != nil {
+		t.Errorf("priced teamwork: team=%+v agents=%+v %+v", tw.Cost, tw.Team[0].Cost, tw.Team[1].Cost)
+	}
+
+	twUnpriced := teamworkBoard(teamwork.Overview{
+		Status: teamwork.Status{ID: "tw-2", Goal: "local", Usage: teamwork.Usage{InputTokens: 4000}},
+		Agents: []teamwork.AgentStatus{
+			{Name: "plan.v1", Role: teamwork.RoleOrchestrator, Usage: teamwork.Usage{InputTokens: 4000}},
+		},
+	})
+	if twUnpriced.Cost == nil || !twUnpriced.Cost.Unknown || twUnpriced.Team[0].Cost == nil || !twUnpriced.Team[0].Cost.Unknown {
+		t.Errorf("unpriced teamwork: team=%+v agent=%+v", twUnpriced.Cost, twUnpriced.Team[0].Cost)
+	}
+}

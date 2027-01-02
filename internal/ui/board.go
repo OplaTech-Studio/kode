@@ -36,9 +36,10 @@ const (
 // TeamBoard is what the board shows of a team.
 type TeamBoard struct {
 	Title  string
-	Facts  []string // how it stands, the most important first
-	Brief  []string // the same in few words, for a small screen
-	Notice string   // what it waits for the user with
+	Facts  []string  // how it stands, the most important first
+	Brief  []string  // the same in few words, for a small screen
+	Cost   *PageCost // nil when not reported
+	Notice string    // what it waits for the user with
 	// Lead is the member that is kode itself, whose conversation is the one
 	// under the board. It gets what is typed.
 	Lead string
@@ -80,7 +81,8 @@ type BoardMember struct {
 	Look int // which axolotl it is
 	// State is idle, failed, ended or another word; "" is at work.
 	State  string
-	Usage  string // "" for what the running agent has used so far
+	Usage  string    // "" for what the running agent has used so far
+	Cost   *PageCost // nil while not yet counted
 	Detail string
 }
 
