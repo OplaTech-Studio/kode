@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -129,7 +130,8 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	if strings.HasPrefix(oneLine(row.Prompt), title) { // the name is its beginning, and there is room for more
 		title = oneLine(row.Prompt)
 	}
-	out := web.Row{ID: row.ID, Name: cmp.Or(firstWords(strings.Fields(row.Name), lockScreenRunes), row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode, Model: row.Model}
+	name, own := ui.NameApart(row.Name)
+	out := web.Row{ID: row.ID, Name: cmp.Or(firstWords(strings.Fields(name), lockScreenRunes-utf8.RuneCountInString(own))+own, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode, Model: row.Model}
 	if row.Branch != "" && !strings.HasPrefix(row.Branch, "worktree-") { // that is kode's own name for it
 		out.Place += " · " + row.Branch
 	}

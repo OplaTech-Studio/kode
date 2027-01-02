@@ -1,5 +1,5 @@
 // One conversation: what is in it, and the field below it.
-import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, sends, settle, sheet, sure } from './ui.js'
+import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, named, sends, settle, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
@@ -398,7 +398,7 @@ const queued = text => (row?.waiting || []).filter(one => one === text).length
 export function told(r) {
   const before = row
   row = r || null
-  $('#title').textContent = $('#title').title = r?.title || ''
+  named($('#title'), r?.title || '')
   $('#where').textContent = r?.place || ''
   $('#more').hidden = !r
   clearTimeout(missing)

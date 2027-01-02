@@ -1,5 +1,5 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, agree, ago, el, icon, sends, sheet, wide } from './ui.js'
+import { $, agree, ago, el, icon, named, sends, sheet, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
@@ -22,12 +22,11 @@ const put = (e, text) => { if (e.textContent !== text) e.textContent = text }
 function row(r, open) {
   let e = known.get(r.id)
   if (!e) {
-    const [title, when, sign, now, place] = [el('b', { class: 'cut' }), el('span', { class: 'foot num' }), el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span'), el('span', { class: 'foot cut' })]
+    const [title, when, sign, now, place] = [el('b', { class: 'named' }), el('span', { class: 'foot num' }), el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span'), el('span', { class: 'foot cut' })]
     e = { a: el('a', { class: 'row', href: '#chat/' + r.id }, title, when, el('span', { class: 'now' }, sign, now), place), title, when, sign, now, place }
     known.set(r.id, e)
   }
-  put(e.title, r.title)
-  e.a.title = r.title
+  named(e.title, r.title)
   put(e.when, ago(r.when))
   const [, later, why] = /^(goes on at \d+:\d+): (.*)/s.exec(r.now) || [] // the reason would be cut
   put(e.now, why || r.now || (r.only ? 'Open in a terminal' : ''))

@@ -8,6 +8,15 @@ export const calm = matchMedia('(prefers-reduced-motion: reduce)')
 export const wide = matchMedia('(min-width: 860px)')
 export const mouse = matchMedia('(pointer: fine)') // and so most likely a keyboard
 
+// named puts the name of a session into e. What kode has added to it because another one is called the
+// same, such as " · 23:45", stands at the end and is never cut.
+export function named(e, name) {
+  if (e.textContent === name) return
+  const [, rest, own] = /^(.+)( · [^·]{1,9})$/s.exec(name) || [0, name, '']
+  e.replaceChildren(el('span', { class: 'cut', text: rest }), ...own ? [el('span', { text: own })] : [])
+  e.title = name
+}
+
 let stopped = 0 // since when it is known that the computer does not answer, 0 while it does
 // clock is the time for what goes on over there, which does not go on counting in that while.
 export const clock = () => stopped || Date.now()

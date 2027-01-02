@@ -429,6 +429,19 @@ async function asking() {
   await test('status?text=done')
 }
 
+// names are two sessions that are called the same.
+async function names() {
+  const { named } = await import('/ui.js')
+  const e = document.createElement('b')
+  e.className = 'named'
+  e.style.width = '160px'
+  document.body.append(e)
+  named(e, 'keep the cart free of negative counts · 23:45')
+  const [name, own] = e.children
+  check('what tells two names apart is not cut', e.textContent.endsWith(' · 23:45') && own.getBoundingClientRect().right <= e.getBoundingClientRect().right && name.scrollWidth > name.clientWidth, e.innerText)
+  e.remove()
+}
+
 // selecting is a finger on a text while an answer comes.
 async function selecting() {
   await open('a')
@@ -506,6 +519,7 @@ try {
   await provider()
   await told()
   await asking()
+  await names()
   await selecting()
   await long()
   await copied()

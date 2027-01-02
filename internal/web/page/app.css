@@ -31,6 +31,7 @@ code, pre { font-family: var(--mono); font-size: .875em }
 .sub { color: var(--label-2); font-size: var(--sub) }
 .foot { color: var(--label-2); font-size: var(--foot) }
 .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.named { display: flex; min-width: 0 } .named span + span { flex: none; white-space: pre }
 .num { font-variant-numeric: tabular-nums }
 
 #app { height: var(--high, 100dvh); display: grid; grid-template: 1fr / 1fr; overflow: hidden; overflow: clip } /* nothing may scroll to a pane that waits beside the screen */
@@ -69,7 +70,7 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 #chat { transition: transform var(--quick), visibility 0s; z-index: 1 }
 #app:not([data-view=chat]) #chat { transform: translateX(100%); visibility: hidden; transition: transform var(--quick), visibility 0s 220ms }
 .name { flex: 1; min-width: 0; text-align: center }
-.name h1 { font-size: var(--body); font-weight: 600; line-height: 1.25 }
+.name h1 { justify-content: center; font-size: var(--body); font-weight: 600; line-height: 1.25 }
 .talk { padding: 16px 16px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 46rem; margin-inline: auto }
 .me { align-self: flex-end; max-width: 86%; background: var(--surface); padding: 10px 16px; border-radius: 20px; white-space: pre-wrap; overflow-wrap: anywhere }
 .me .long { max-height: 15lh; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent) } .me .foot { display: block } .me .file-change summary { min-width: 0 } .me .box { background: var(--raised); white-space: pre-wrap; max-height: 40dvh; overflow: auto }

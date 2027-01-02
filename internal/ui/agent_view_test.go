@@ -535,6 +535,21 @@ func TestTheListSaysOneLineOfASession(t *testing.T) {
 	b.leave(t)
 }
 
+// What tells two sessions of one name apart stays where the name has to be cut.
+func TestTheListShowsWhichOfTwoSessionsItIs(t *testing.T) {
+	t.Parallel()
+	v := &agentView{now: time.Now}
+	for name, want := range map[string]string{
+		"keep the cart free of negative counts · 23:45": "keep the cart … · 23:45",
+		"keep the cart free of negative counts":         "keep the cart free of …",
+		"short · 23:45":                                 "short · 23:45",
+	} {
+		if line := v.rowLine(NewStyles(false), SessionRow{Name: name, Running: true}, 0, 23, 80); !strings.Contains(line, " "+want) {
+			t.Errorf("%q, want %q", line, want)
+		}
+	}
+}
+
 // Who leaves kode in a session that was opened from the list is not led back to it.
 func TestTheListEndsWithTheSessionThatTheUserQuits(t *testing.T) {
 	t.Parallel()

@@ -203,6 +203,7 @@ func TestANotificationHasTheShortName(t *testing.T) {
 		"as it began":              {fleet.Session{ID: "a1", Name: nameFromPrompt(prompt), Prompt: prompt}, "Sign in to the router and look"},
 		"as the user calls it":     {fleet.Session{ID: "a1", Name: "router", Prompt: prompt}, "router"},
 		"of one without any words": {fleet.Session{ID: "a1"}, "a1"},
+		"of the second of a name":  {fleet.Session{ID: "a1", Name: "keep the night shift of the harbour quiet · 23:45"}, "keep the night shift of · 23:45"},
 	} {
 		row := w.row(tc.row)
 		page, err := json.Marshal(row)

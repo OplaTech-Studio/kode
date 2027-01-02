@@ -339,6 +339,18 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 	return lines, at
 }
 
+// maxOwn is how long the end of a name is at most that tells it from another of the same name.
+const maxOwn = 12
+
+// NameApart parts a name from what kode has added to it, such as " · 23:45", because another session
+// has the same one. Where there is too little room the name is cut, and never that.
+func NameApart(name string) (rest, own string) {
+	if at := strings.LastIndex(name, " · "); at > 0 && uniseg.StringWidth(name[at:]) <= maxOwn {
+		return name[:at], name[at:]
+	}
+	return name, ""
+}
+
 // rowTail is the end of a row: its age, and before that as many as more of what
 // the session has used, its model and where it works.
 func (v *agentView) rowTail(r SessionRow, more int) string {
@@ -376,7 +388,8 @@ func summaryOf(r SessionRow) string {
 }
 
 func (v *agentView) rowLine(st Styles, r SessionRow, more, nameW, width int) string {
-	name := ellipsize(oneLine(r.Name), nameW)
+	name, own := NameApart(oneLine(r.Name))
+	name = ellipsize(name, max(1, nameW-uniseg.StringWidth(own))) + own
 	name += strings.Repeat(" ", nameW-uniseg.StringWidth(name))
 	tail := v.rowTail(r, more)
 
