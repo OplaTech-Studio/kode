@@ -587,15 +587,20 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 	waitForPlain(t, a.seen, question)
 	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
 	a.typed <- "2"
-	time.Sleep(200 * time.Millisecond)
+	waitForPlain(t, a.seen, "cancelled")
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("it came without a yes: %v", err)
 	}
 	a.typed <- apply
+	found := false
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if _, second, _ := strings.Cut(plainOutput(a.seen.String()), "cancelled"); strings.Contains(second, question) {
+			found = true
 			break
 		}
+	}
+	if !found {
+		t.Fatalf("the second apply question never appeared:\n%s", plainOutput(a.seen.String()))
 	}
 	time.Sleep(dialogQuiet + 200*time.Millisecond)
 	a.typed <- "1"
