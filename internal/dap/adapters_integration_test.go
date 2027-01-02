@@ -205,6 +205,17 @@ func TestIntegrationDelveLogsAndForgetsBreakpoints(t *testing.T) {
 	env.ok(t, "debug_continue", `{}`, "exited with code 0")
 }
 
+// Nobody can answer a program that asks for something: it is told so at once, as in the shell,
+// and does not stand still until the wait for a stop is over.
+func TestIntegrationDelveProgramFindsItsInputEmpty(t *testing.T) {
+	needDebugger(t, "dlv")
+	env := newRealEnv(t, map[string]string{
+		"main.go": "package main\n\nimport (\n\t\"bufio\"\n\t\"os\"\n)\n\nfunc main() {\n\t_, err := bufio.NewReader(os.Stdin).ReadString('\\n')\n\tprintln(\"input:\", err.Error())\n}\n",
+	})
+	env.ok(t, "debug_start", `{"program":"."}`, "exited with code 0")
+	env.ok(t, "debug_start", `{"program":"."}`, "input: EOF")
+}
+
 // attachTarget is a program that runs outside the sandbox.
 func attachTarget(t *testing.T, env *breakEnv, files map[string]string, build ...string) (pid int, progress func() int64) {
 	t.Helper()

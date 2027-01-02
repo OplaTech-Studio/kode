@@ -158,6 +158,9 @@ func startAdapter(procCtx context.Context, adapter ResolvedAdapter, args []strin
 	streams := []io.Reader{proc.Stderr()}
 	if adapter.Spec.Transport != TransportStdio {
 		streams = append(streams, proc.Stdout())
+		// The program has the same input. One that asks for something finds it empty, as a
+		// command of the shell does, and does not wait for an answer that nobody can give.
+		_ = proc.Stdin().Close()
 	}
 	p.output = drainAdapter(streams)
 	return p, nil
