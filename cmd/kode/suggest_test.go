@@ -72,6 +72,9 @@ func TestSuggestedMessageIsTakenAndSent(t *testing.T) {
 			Messages []struct{ Content string }
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) == 0 {
+			return // it asks which models there are
+		}
 		last, answer := req.Messages[len(req.Messages)-1].Content, "fixed"
 		if strings.Contains(last, "not the user") {
 			last, answer = "SUGGEST", "run the tests"
