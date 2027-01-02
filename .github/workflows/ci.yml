@@ -15,18 +15,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: check (${{ matrix.os }})
+  gates:
+    name: gates (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      # The whole history, for the base of the ratchet and touched-coverage: on
-      # a pull request HEAD is the merge commit and HEAD^1 the base branch tip;
-      # on a push to main it is the tip the push replaced, however many commits
-      # it brought.
+      # The whole history, for the base of the ratchet: on a pull request HEAD
+      # is the merge commit and HEAD^1 the base branch tip; on a push to main
+      # it is the tip the push replaced, however many commits it brought.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -36,20 +35,32 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # fmt, both lint passes (host and GOOS=linux), the ratchet against the
-      # base, race tests with the architecture gates, govulncheck.
-      - name: make check
-        run: make -f Makefile check BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+      # fmt, lint (host, Linux, macOS without cgo), packages, deadcode,
+      # binary-budget, ratchet against BASE, vuln, and non-integration test compile.
+      - name: make check-gates
+        run: make -f Makefile check-gates BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
-      # make check starts with fmt, which rewrites files, so unformatted code
-      # would pass lint here without ever being reported.
-      - name: make check changed no file
+      # make check-gates starts with fmt, which rewrites files, so unformatted
+      # code would pass lint here without ever being reported.
+      - name: make check-gates changed no file
         run: git diff --exit-code
 
-      # Warns, never fails: GitHub annotations and a job summary list changed
-      # code that no test executes.
-      - name: make touched-coverage
-        run: make -f Makefile touched-coverage COVER_BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
 
       # The integration tests need zsh and gofmt and skip the gopls,
       # rust-analyzer, dlv and pdftotext cases when those are absent; gopls and,
@@ -67,5 +78,25 @@ jobs:
         if: runner.os == 'Linux'
         run: go install github.com/go-delve/delve/cmd/dlv@latest
 
+      # Runs every unit and integration test under -race (no file is excluded by
+      # the integration build tag) and verifies both repository gates passed.
       - name: make test-integration
         run: make -f Makefile test-integration
+
+  touched-coverage:
+    name: touched-coverage (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Warns, never fails: GitHub annotations and a job summary list changed
+      # code that no test executes.
+      - name: make touched-coverage
+        run: make -f Makefile touched-coverage COVER_BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}

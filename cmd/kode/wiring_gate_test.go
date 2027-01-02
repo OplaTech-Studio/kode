@@ -29,37 +29,61 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // its file: every target still runs, a failure still fails make, and no check
 // step is conditional or allowed to fail.
 var pinnedWiringSums = map[string]string{
-	"Makefile":     "4d1cf6e876ed28df2fda3fc954adecf914c21ac97bb4d7ddf4bbe0c8cf7608b8",
-	ciWorkflowPath: "c50952d0f1732e4424d41183071413a2f7d0f6e658bff237f5c2188b50eeca11",
+	"Makefile":     "e572c32384b04270f2789892ecb2bc1e92a0b33dc7e1d47b68ed350702644890",
+	ciWorkflowPath: "30ed61d93890f728b2eda94a70f8d2da4d38dd1d21c26ccdd846f85f309a500a",
 }
 
 // checkPrerequisites is everything `make check` runs.
 var checkPrerequisites = []string{"fmt", "lint", "packages", "deadcode", "binary-budget", "ratchet", "test", "vuln"}
+
+// checkGatesPrerequisites is everything `make check-gates` runs in CI beside
+// the parallel test-integration job.
+var checkGatesPrerequisites = []string{"fmt", "lint", "packages", "deadcode", "binary-budget", "ratchet", "vuln"}
 
 // ciBase is what CI compares a change with: the tip a push replaced, so that
 // every commit of the push is compared, and the base branch tip of a pull
 // request.
 const ciBase = "${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}"
 
-// gatingRuns are the CI steps that fail a change. -f keeps a GNUmakefile from
-// taking over.
-var gatingRuns = []string{"make -f Makefile check BASE=" + ciBase, "git diff --exit-code", "make -f Makefile test-integration"}
+// gatingJobNames are the CI jobs that must run on every OS in the matrix.
+var gatingJobNames = []string{"gates", "test"}
 
-var checkRule = regexp.MustCompile(`(?m)^check\s*:(.*)$`)
+// gatingRuns maps each gating CI job to the steps that fail a change. -f keeps
+// a GNUmakefile from taking over.
+var gatingRuns = map[string][]string{
+	"gates": {"make -f Makefile check-gates BASE=" + ciBase, "git diff --exit-code"},
+	"test":  {"make -f Makefile test-integration"},
+}
 
-// checkCheckTarget requires one check rule with exactly its prerequisites.
+var (
+	checkRule      = regexp.MustCompile(`(?m)^check\s*:(.*)$`)
+	checkGatesRule = regexp.MustCompile(`(?m)^check-gates\s*:(.*)$`)
+)
+
+// checkCheckTarget requires one check rule and one check-gates rule with
+// exactly their prerequisites.
 func checkCheckTarget(makefile string) []string {
-	rules := checkRule.FindAllStringSubmatch(makefile, -1)
-	if len(rules) != 1 || !slices.Equal(strings.Fields(rules[0][1]), checkPrerequisites) {
-		return []string{fmt.Sprintf("Makefile: want the single rule \"check: %s\", got %q", strings.Join(checkPrerequisites, " "), rules)}
+	var out []string
+	for _, spec := range []struct {
+		name  string
+		rule  *regexp.Regexp
+		wants []string
+	}{
+		{"check", checkRule, checkPrerequisites},
+		{"check-gates", checkGatesRule, checkGatesPrerequisites},
+	} {
+		rules := spec.rule.FindAllStringSubmatch(makefile, -1)
+		if len(rules) != 1 || !slices.Equal(strings.Fields(rules[0][1]), spec.wants) {
+			out = append(out, fmt.Sprintf("Makefile: want the single rule \"%s: %s\", got %q", spec.name, strings.Join(spec.wants, " "), rules))
+		}
 	}
-	return nil
+	return out
 }
 
 // ciTriggers is when CI runs: every pull request, and every push to main.
 var ciTriggers = map[string]any{"push": map[string]any{"branches": []any{"main"}}, "pull_request": nil}
 
-// ciRunners are the systems the check job runs on, each through the matrix.
+// ciRunners are the systems each gating job runs on, each through the matrix.
 var ciRunners = map[string]any{"os": []any{"macos-latest", "ubuntu-latest"}}
 
 type ciWorkflow struct {
@@ -76,32 +100,30 @@ func checkCIRuns(workflow ciWorkflow) []string {
 	if !reflect.DeepEqual(workflow.On, ciTriggers) {
 		out = append(out, ciWorkflowPath+": run on every pull_request and on a push to main, unfiltered")
 	}
-	job := workflow.Jobs["check"]
-	strategy, _ := job["strategy"].(map[string]any)
-	if !reflect.DeepEqual(strategy["matrix"], ciRunners) || job["runs-on"] != "${{ matrix.os }}" {
-		out = append(out, ciWorkflowPath+": the check job runs on each of macos-latest and ubuntu-latest, through the matrix")
-	}
 	// MAKEFLAGS=-i or a shell that runs nothing would pass every step.
 	if workflow.Env != nil || workflow.Defaults != nil {
 		out = append(out, ciWorkflowPath+": the workflow must not set env or defaults")
 	}
-	for _, key := range []string{"if", "continue-on-error", "env", "defaults"} {
-		if _, set := job[key]; set {
-			out = append(out, ciWorkflowPath+": the check job must not set "+key)
+	for _, name := range gatingJobNames {
+		job := workflow.Jobs[name]
+		strategy, _ := job["strategy"].(map[string]any)
+		if !reflect.DeepEqual(strategy["matrix"], ciRunners) || job["runs-on"] != "${{ matrix.os }}" {
+			out = append(out, ciWorkflowPath+": the "+name+" job runs on each of macos-latest and ubuntu-latest, through the matrix")
+		}
+		for _, key := range []string{"if", "continue-on-error", "env", "defaults"} {
+			if _, set := job[key]; set {
+				out = append(out, ciWorkflowPath+": the "+name+" job must not set "+key)
+			}
 		}
 	}
 	return out
 }
 
-// checkGatingSteps requires the CI job and its gating steps to be
-// unconditional and unable to pass when they fail.
-func checkGatingSteps(ci string) []string {
-	var workflow ciWorkflow
-	if err := yaml.Unmarshal([]byte(ci), &workflow); err != nil {
-		return []string{ciWorkflowPath + ": " + err.Error()}
-	}
-	out := checkCIRuns(workflow)
-	steps, _ := workflow.Jobs["check"]["steps"].([]any)
+// checkJobSteps checks one CI job's steps for GITHUB_ENV, explicit make -f,
+// and unconditional gating runs.
+func checkJobSteps(jobName string, job map[string]any, required []string) []string {
+	var out []string
+	steps, _ := job["steps"].([]any)
 	found := map[string]bool{}
 	for _, s := range steps {
 		step, _ := s.(map[string]any)
@@ -114,7 +136,7 @@ func checkGatingSteps(ci string) []string {
 				out = append(out, ciWorkflowPath+": name the file, make -f Makefile: "+line)
 			}
 		}
-		if !slices.Contains(gatingRuns, run) {
+		if !slices.Contains(required, run) {
 			continue
 		}
 		found[run] = true
@@ -124,9 +146,30 @@ func checkGatingSteps(ci string) []string {
 			}
 		}
 	}
-	for _, run := range gatingRuns {
+	for _, run := range required {
 		if !found[run] {
-			out = append(out, fmt.Sprintf("%s: no step of the check job runs exactly %q", ciWorkflowPath, run))
+			out = append(out, fmt.Sprintf("%s: no step of the %s job runs exactly %q", ciWorkflowPath, jobName, run))
+		}
+	}
+	return out
+}
+
+// checkGatingSteps requires the CI jobs and their gating steps to be
+// unconditional and unable to pass when they fail.
+func checkGatingSteps(ci string) []string {
+	var workflow ciWorkflow
+	if err := yaml.Unmarshal([]byte(ci), &workflow); err != nil {
+		return []string{ciWorkflowPath + ": " + err.Error()}
+	}
+	out := checkCIRuns(workflow)
+	seen := map[string]bool{}
+	for _, name := range gatingJobNames {
+		seen[name] = true
+		out = append(out, checkJobSteps(name, workflow.Jobs[name], gatingRuns[name])...)
+	}
+	for name, job := range workflow.Jobs {
+		if !seen[name] {
+			out = append(out, checkJobSteps(name, job, nil)...)
 		}
 	}
 	return out
@@ -206,14 +249,16 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 		// structural edits are caught even after the pin is updated to them.
 		structural = true
 		pinOnly    = false
-		checkStep  = "        run: make -f Makefile check BASE=" + ciBase + "\n"
+		checkStep  = "        run: make -f Makefile check-gates BASE=" + ciBase + "\n"
 		diffStep   = "        run: git diff --exit-code\n"
+		testStep   = "        run: make -f Makefile test-integration\n"
 	)
 	for _, tc := range []struct {
 		name, file, old, new string
 		structural           bool
 	}{
 		{"lint dropped from check", inMakefile, "check: fmt lint ", "check: fmt ", structural},
+		{"lint dropped from check-gates", inMakefile, "check-gates: fmt lint ", "check-gates: fmt ", structural},
 		{"second check rule", inMakefile, "\ncheck: fmt", "\ncheck: fmt\ncheck: fmt", structural},
 		{"failure ignored", inMakefile, "exit $$fail\n", "exit 0\n", pinOnly},
 		{"recipe line that may fail", inMakefile, "\tgo tool govulncheck ./...\n", "\t-go tool govulncheck ./...\n", pinOnly},
@@ -223,10 +268,12 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 		{"linter config left to be found", inMakefile, "fmt --config .golangci.yml", "fmt", structural},
 		{"check may fail in CI", inCI, checkStep, "        continue-on-error: true\n" + checkStep, structural},
 		{"diff step made conditional", inCI, diffStep, "        if: github.event_name == 'push'\n" + diffStep, structural},
+		{"test step removed", inCI, testStep, "        run: echo skipped\n", structural},
 		{"job may fail", inCI, "    runs-on:", "    continue-on-error: true\n    runs-on:", structural},
 		{"job made conditional", inCI, "    runs-on:", "    if: github.event_name == 'push'\n    runs-on:", structural},
+		{"test job may fail", inCI, "  test:\n    name: test (${{ matrix.os }})\n", "  test:\n    name: test (${{ matrix.os }})\n    continue-on-error: true\n", structural},
 		{"check step removed", inCI, checkStep, "        run: echo skipped\n", structural},
-		{"a push compared with its last commit", inCI, checkStep, "        run: make -f Makefile check BASE=HEAD^1\n", structural},
+		{"a push compared with its last commit", inCI, checkStep, "        run: make -f Makefile check-gates BASE=HEAD^1\n", structural},
 		{"make found by name", inCI, "make -f Makefile touched-coverage", "make touched-coverage", structural},
 		{"pull requests not checked", inCI, "  pull_request:\n", "", structural},
 		{"pull requests filtered", inCI, "  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n", structural},

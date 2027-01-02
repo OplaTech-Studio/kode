@@ -1,4 +1,4 @@
-.PHONY: run build test test-integration bench lint fmt vuln packages deadcode binary-budget ratchet touched-coverage check
+.PHONY: run build test test-integration bench lint fmt vuln packages deadcode binary-budget ratchet touched-coverage check-gates check
 
 # Link-time version stamp read by `kode --version` (see cmd/kode/version.go).
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -15,10 +15,12 @@ build:
 # A test binary can end itself with status 0 before a single test runs, and go
 # test then reports ok. The repository gates are therefore counted from go
 # test's own JSON event stream in the same pass, outside the test binary.
-test:
+TEST_TAGS :=
+test-integration: TEST_TAGS = -tags=integration
+test test-integration:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	pkg="$$(go list -m)/cmd/kode"; \
-	rc=0; go test -race -timeout 25m -json ./... > "$$tmp/events.json" || rc=$$?; \
+	rc=0; go test -race $(TEST_TAGS) -timeout 25m -json ./... > "$$tmp/events.json" || rc=$$?; \
 	awk -v pkg="$$pkg" -v rc="$$rc" ' \
 		function field(line, key,    i, s) { \
 			i = index(line, "\"" key "\":\""); if (!i) return ""; \
@@ -50,12 +52,9 @@ test:
 		END { if (rc == 0 && !(arch && qual)) exit 2 } \
 	' "$$tmp/events.json" "$$tmp/events.json" || { \
 		if [ "$$rc" != 0 ]; then exit "$$rc"; fi; \
-		echo "test: the two repository gates did not both run and pass"; exit 1; \
+		echo "$@: the two repository gates did not both run and pass"; exit 1; \
 	}; \
 	[ "$$rc" = 0 ] || exit "$$rc"
-
-test-integration:
-	go test -race -tags=integration -timeout 25m ./...
 
 bench:
 	go test -bench=. -benchmem -run=^$$ ./internal/codeindex ./internal/agent
@@ -193,6 +192,12 @@ touched-coverage:
 	git diff -U0 --no-color $$(git merge-base $(COVER_BASE) HEAD) -- '*.go' ':(exclude)*_test.go' > "$$tmp/diff"; \
 	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
 	"$$tmp/kode.test" touched-coverage "$$tmp/diff" "$$tmp/cover.out"
+
+# Static and binary gates plus a compile check of the non-integration build,
+# for CI where test-integration runs every unit and integration test in a
+# parallel job. Local definition of done stays `make check`.
+check-gates: fmt lint packages deadcode binary-budget ratchet vuln
+	go test -run=^$$ ./...
 
 # Definition of done for every change.
 check: fmt lint packages deadcode binary-budget ratchet test vuln
