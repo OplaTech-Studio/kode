@@ -364,25 +364,41 @@ export function initSheetGestures() {
 
 // 1:1 left-edge swipe back on phone sub-panes.
 export function setupEdgeSwipe(panes, onBack) {
+  const skipTarget = 'button, a, input, textarea, select, label, summary, .code-pre, .table-wrap, .wide-one, .diff-slab, .cmd-slab'
   panes.forEach(pane => {
-    let swiping = false, startX = 0, baseDx = 0, lastX = 0, lastT = 0, vx = 0, dx = 0, swipeAnim = null
+    let armed = false, swiping = false, pointerId = -1, startX = 0, startY = 0, baseDx = 0, lastX = 0, lastT = 0, vx = 0, dx = 0, swipeAnim = null
     pane.addEventListener('pointerdown', e => {
-      if (wide.matches || $('#app').dataset.view === 'list') return
+      if (e.pointerType !== 'touch' || wide.matches || $('#app').dataset.view === 'list') return
+      if (e.target instanceof Element && e.target.closest(skipTarget)) return
       const rect = pane.getBoundingClientRect()
       if (e.clientX - rect.left > 28) return
-      const m = new DOMMatrixReadOnly(getComputedStyle(pane).transform)
-      baseDx = Math.max(0, m.m41 || 0)
-      pane.getAnimations().forEach(a => a.cancel())
-      swipeAnim = null
-      swiping = true
+      armed = true
+      swiping = false
+      pointerId = e.pointerId
       startX = lastX = e.clientX
+      startY = e.clientY
       lastT = performance.now()
       vx = 0
-      dx = baseDx
-      pane.setPointerCapture(e.pointerId)
+      dx = 0
     })
     pane.addEventListener('pointermove', e => {
-      if (!swiping) return
+      if (!armed || e.pointerId !== pointerId) return
+      if (!swiping) {
+        const moveX = e.clientX - startX, moveY = e.clientY - startY
+        if (Math.abs(moveY) > 10 && Math.abs(moveY) >= Math.abs(moveX)) {
+          armed = false
+          return
+        }
+        if (moveX <= 10 || Math.abs(moveX) <= Math.abs(moveY) * 1.5) return
+        const m = new DOMMatrixReadOnly(getComputedStyle(pane).transform)
+        baseDx = Math.max(0, m.m41 || 0)
+        pane.getAnimations().forEach(a => a.cancel())
+        swipeAnim = null
+        swiping = true
+        startX = lastX = e.clientX
+        lastT = performance.now()
+        try { pane.setPointerCapture(e.pointerId) } catch {}
+      }
       const now = performance.now(), dt = Math.max(1, now - lastT)
       vx = ((e.clientX - lastX) / dt) * 1000
       lastX = e.clientX
@@ -391,14 +407,29 @@ export function setupEdgeSwipe(panes, onBack) {
       swipeAnim?.cancel()
       swipeAnim = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: `translateX(${dx}px)` }], { duration: 1, fill: 'forwards' })
     })
-    const finish = () => {
-      if (!swiping) return
+    const finish = e => {
+      if (!armed || e.pointerId !== pointerId) return
+      const wasSwiping = swiping
+      armed = false
       swiping = false
+      pointerId = -1
+      if (!wasSwiping) return
       const w = pane.getBoundingClientRect().width || 428
-      if (dx > w * 0.34 || vx > 650) {
+      if (e.type !== 'pointercancel' && (dx > w * 0.34 || vx > 650)) {
+        if (calm.matches) {
+          swipeAnim?.cancel()
+          swipeAnim = null
+          onBack()
+          return
+        }
         const out = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: `translateX(${w}px)` }], { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
         out.finished.then(() => { swipeAnim?.cancel(); swipeAnim = null; onBack() }, () => {})
       } else {
+        if (calm.matches) {
+          swipeAnim?.cancel()
+          swipeAnim = null
+          return
+        }
         const snap = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: 'translateX(0px)' }], { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
         snap.finished.then(() => { swipeAnim?.cancel(); swipeAnim = null }, () => {})
       }

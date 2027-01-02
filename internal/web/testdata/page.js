@@ -624,6 +624,65 @@ async function copied() {
   check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
 }
 
+// edgeSwipe verifies left-edge swipe back never steals taps on Back, radio controls, mouse clicks,
+// or vertical scrolls, and only captures a touch gesture once it moves clearly horizontally.
+async function edgeSwipe() {
+  await open('a')
+  await test('asks?text=parts')
+  await wait('parts question for edge swipe test', () => $('#chat-ask input[type="radio"]'))
+  const pane = $('#chat')
+  const rect = pane.getBoundingClientRect()
+  const origCapture = pane.setPointerCapture
+  let captures = 0
+  pane.setPointerCapture = () => { captures++ }
+  const fire = (target, type, opts) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, ...opts }))
+  try {
+    // Tapping Back at x=16px must not capture pointer
+    const back = $('#back')
+    const br = back.getBoundingClientRect()
+    captures = 0
+    fire(back, 'pointerdown', { pointerType: 'touch', clientX: br.left + 8, clientY: br.top + 8 })
+    fire(back, 'pointerup', { pointerType: 'touch', clientX: br.left + 8, clientY: br.top + 8 })
+    check('tapping Back near the left edge is not captured by edge swipe', captures === 0, `captures=${captures}`)
+
+    // Tapping a radio button at x<=28px must not capture pointer
+    const radio = $('#chat-ask input[type="radio"]')
+    const rr = radio.getBoundingClientRect()
+    captures = 0
+    fire(radio, 'pointerdown', { pointerType: 'touch', clientX: Math.min(rect.left + 20, rr.left + 4), clientY: rr.top + 4 })
+    fire(radio, 'pointerup', { pointerType: 'touch', clientX: Math.min(rect.left + 20, rr.left + 4), clientY: rr.top + 4 })
+    check('tapping a radio input near the left edge is not captured by edge swipe', captures === 0, `captures=${captures}`)
+
+    // Mouse pointerdown near left edge must never trigger edge swipe
+    captures = 0
+    fire(pane, 'pointerdown', { pointerType: 'mouse', clientX: rect.left + 10, clientY: rect.top + 120 })
+    fire(pane, 'pointermove', { pointerType: 'mouse', clientX: rect.left + 80, clientY: rect.top + 120 })
+    fire(pane, 'pointerup', { pointerType: 'mouse', clientX: rect.left + 80, clientY: rect.top + 120 })
+    check('mouse drags near the left edge do not trigger touch edge swipe', captures === 0, `captures=${captures}`)
+
+    // Vertical touch scroll near left edge must not trigger edge swipe
+    captures = 0
+    fire(pane, 'pointerdown', { pointerType: 'touch', clientX: rect.left + 10, clientY: rect.top + 120 })
+    fire(pane, 'pointermove', { pointerType: 'touch', clientX: rect.left + 14, clientY: rect.top + 160 })
+    fire(pane, 'pointerup', { pointerType: 'touch', clientX: rect.left + 14, clientY: rect.top + 160 })
+    check('vertical touch scroll near the left edge does not trigger edge swipe', captures === 0, `captures=${captures}`)
+
+    // Clear horizontal touch drag on empty pane edge DOES activate swipe
+    captures = 0
+    fire(pane, 'pointerdown', { pointerType: 'touch', clientX: rect.left + 8, clientY: rect.top + 120 })
+    const capOnDown = captures
+    fire(pane, 'pointermove', { pointerType: 'touch', clientX: rect.left + 32, clientY: rect.top + 122 })
+    const capOnMove = captures
+    fire(pane, 'pointercancel', { pointerType: 'touch', clientX: rect.left + 32, clientY: rect.top + 122 })
+    check('horizontal touch edge swipe captures only after horizontal threshold', capOnDown === 0 && capOnMove === 1, `down=${capOnDown} move=${capOnMove}`)
+  } finally {
+    pane.setPointerCapture = origCapture
+    pane.getAnimations().forEach(a => a.cancel())
+    await test('answered')
+    await wait('chat field back after edge swipe test', () => $('#text'))
+  }
+}
+
 // exactCommand verifies commands keep spaces, tabs, line ends and escapes intact, and non-command
 // dialogs are not mislabeled as shell commands.
 async function exactCommand() {
@@ -840,6 +899,7 @@ try {
   await long()
   await copied()
   await exactCommand()
+  await edgeSwipe()
   await focusStage()
   await themeAndChoosers()
   await badHash()
