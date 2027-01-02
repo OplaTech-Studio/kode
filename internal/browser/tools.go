@@ -95,9 +95,11 @@ func (t *openTool) check(ctx context.Context, raw json.RawMessage) (args openArg
 		return args, ac, denied
 	}
 	if args, denied = decodeStrictArgs[openArgs](raw, t.name); denied != nil {
+		t.mgr.markNoTab(ac.Name)
 		return args, ac, denied
 	}
 	if args.URL = strings.TrimSpace(args.URL); args.URL == "" {
+		t.mgr.markNoTab(ac.Name)
 		return args, ac, &tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}
 	}
 	address, err := t.mgr.fileAddress(args.URL)
@@ -106,6 +108,7 @@ func (t *openTool) check(ctx context.Context, raw json.RawMessage) (args openArg
 		err = t.mgr.refusedAddress(ac, t.name, address)
 	}
 	if err != nil {
+		t.mgr.markNoTab(ac.Name)
 		out, _ := blockedResult(ctx, t.name, "browser_open blocked", err)
 		return args, ac, &out
 	}

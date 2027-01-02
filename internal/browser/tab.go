@@ -260,6 +260,22 @@ func (m *Manager) worksOn(agent string, t *tab) {
 	m.at[agent] = t
 }
 
+// markNoTab records that agent has no open tab when it is not yet on one,
+// so a failed first browser_open cannot later fall onto another agent's tab.
+func (m *Manager) markNoTab(agent string) {
+	if agent == "" {
+		return
+	}
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if _, bound := m.at[agent]; !bound {
+		if m.at == nil {
+			m.at = make(map[string]*tab)
+		}
+		m.at[agent] = nil
+	}
+}
+
 // claimTab gives agent ownership of an unowned tab and notes that agent is on t.
 func (m *Manager) claimTab(agent string, t *tab) {
 	m.stateMu.Lock()

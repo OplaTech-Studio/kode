@@ -263,3 +263,101 @@ func TestHungTabReplacedBeforeFailedLoadStaysWithItsAgent(t *testing.T) {
 		t.Errorf("task-1 fell onto task-2's tab: %+v", out)
 	}
 }
+
+// When an agent's first browser_open fails, it has no tab and its next calls
+// must not fall onto or pin to another agent's tab.
+func TestFailedFirstOpenLeavesAgentWithoutATab(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(h *browserHarness) map[string]any
+	}{
+		{
+			name: "navigate error",
+			setup: func(h *browserHarness) map[string]any {
+				h.cdp.answer = func(method string, params map[string]any) map[string]any {
+					if method == "Page.navigate" && params["session"] == "sess-2" {
+						return map[string]any{"frameId": "frame-1", "errorText": "net::ERR_CONNECTION_REFUSED"}
+					}
+					return nil
+				}
+				return map[string]any{"url": "https://approved.example/fail"}
+			},
+		},
+		{
+			name: "chrome error page",
+			setup: func(h *browserHarness) map[string]any {
+				h.cdp.answer = func(method string, params map[string]any) map[string]any {
+					if method == "Page.getFrameTree" && params["session"] == "sess-2" {
+						return map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "frame-1", "url": "chrome-error://chromewebdata/"}}}
+					}
+					return nil
+				}
+				return map[string]any{"url": "https://approved.example/broken"}
+			},
+		},
+		{
+			name: "blocked domain",
+			setup: func(*browserHarness) map[string]any {
+				return map[string]any{"url": "https://unapproved.example/"}
+			},
+		},
+		{
+			name: "denied scheme",
+			setup: func(*browserHarness) map[string]any {
+				return map[string]any{"url": "file:///etc/passwd"}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkFailedFirstOpen(t, tc.setup)
+		})
+	}
+}
+
+func checkFailedFirstOpen(t *testing.T, setup func(*browserHarness) map[string]any) {
+	t.Helper()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/one"})
+	h.cdp.emitEvent("sess-1", "Runtime.consoleAPICalled", map[string]any{
+		"type": "log", "args": []map[string]any{{"value": "secret-of-task-1"}},
+	})
+	h.cdp.emitEvent("sess-1", "Network.requestWillBeSent", map[string]any{
+		"requestId": "req-t1", "timestamp": 1.0, "type": "XHR",
+		"request": map[string]any{"method": "GET", "url": "https://approved.example/private-api"},
+	})
+	runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{})
+
+	if out := runAsAgent(t, h, "task-2", "browser_open", setup(h)); !out.IsError {
+		t.Fatalf("expected failed first browser_open, got %+v", out)
+	}
+	// Console and request listing must neither leak task-1 nor pin task-2 to tab 1.
+	if out := runAsAgent(t, h, "task-2", "browser_console", map[string]any{}); strings.Contains(out.Content, "secret-of-task-1") {
+		t.Errorf("task-2 console leaked task-1: %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-2", "browser_console", map[string]any{"request": "list"}); strings.Contains(out.Content, "private-api") {
+		t.Errorf("task-2 request list leaked task-1: %+v", out)
+	}
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"browser_snapshot", map[string]any{}},
+		{"browser_click", map[string]any{"ref": "e3"}},
+		{"browser_act", act("tab", "", "")},
+	} {
+		if out := runAsAgent(t, h, "task-2", call.tool, call.args); !out.IsError || strings.Contains(out.Content, "/one") {
+			t.Errorf("task-2 %s after failed first open = %+v, want error without /one", call.tool, out)
+		}
+	}
+	// A subsequent valid browser_open still gives task-2 its own tab without disturbing task-1.
+	h.cdp.answer = nil
+	if out := runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/two"}); out.IsError || !strings.Contains(out.Content, "/two") {
+		t.Fatalf("task-2 second open = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Errorf("task-1 lost its tab or refs: %+v", out)
+	}
+}

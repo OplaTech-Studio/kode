@@ -32,6 +32,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 
 	parsedURL, err := m.mayOpen(ctx, ac, "browser_open", rawURL, tools.HookForceAskFromContext(ctx))
 	if err != nil {
+		m.markNoTab(ac.Name)
 		return blockedResult(ctx, "browser_open", "browser_open blocked", err)
 	}
 
@@ -112,6 +113,7 @@ func (m *Manager) openBeside(ctx context.Context, ac tools.AgentContext, toolNam
 	defer cancel()
 	t, err := m.newTab(limited, cdp, ac.Name)
 	if err != nil {
+		m.markNoTab(ac.Name)
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
 		}
@@ -119,6 +121,7 @@ func (m *Manager) openBeside(ctx context.Context, ac tools.AgentContext, toolNam
 	}
 	out, err := m.load(ctx, ac, toolName, cdp, t, address)
 	if err != nil || out.IsError {
+		m.markNoTab(ac.Name)
 		dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = m.closeTab(dropCtx, cdp, t, ac.Name)
