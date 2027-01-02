@@ -56,6 +56,24 @@ func TestTurnsThatSeeNothingNewComeSlower(t *testing.T) {
 	}
 }
 
+// Each turn takes the next piece of a list. What the model does is another thing then, also when
+// only a number tells one from the other, and the list is not to take all night for that.
+func TestANumberedListIsWorkedThrough(t *testing.T) {
+	t.Parallel()
+	p := &pace{now: func() time.Time { return time.Unix(0, 0) }}
+	for i := range 20 {
+		p.woke("the next piece is due")
+		p.turnOver([]llm.Message{
+			{Role: llm.RoleUser, Content: "go"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "edit_file", Arguments: fmt.Sprintf(`{"path":"pieces/%04d.txt"}`, i)}}},
+			{Role: llm.RoleTool, ToolCallID: "1", Content: fmt.Sprintf("updated pieces/%04d.txt", i)},
+		})
+		if p.gap() != 0 {
+			t.Fatalf("after piece %d the next one waits %s", i, p.gap())
+		}
+	}
+}
+
 // A night in which one build after the other ends is no reason to wait, until there are
 // very many.
 func TestANightOfNewsGoesOn(t *testing.T) {

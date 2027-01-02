@@ -93,10 +93,12 @@ func wakeAfter(wait time.Duration, wake func()) (due time.Time, stop func()) {
 }
 
 // whatTurnSaw is what woke the last turn of history, what it called and what came back. The
-// numbers are left out: a time or a percentage that has moved on is nothing new by itself.
+// numbers of what came back are left out: a time or a percentage that has moved on is nothing new
+// by itself. Those of a call stay, as one for the next piece of a list does something else.
 func whatTurnSaw(woken string, history []llm.Message) string {
 	var b strings.Builder
-	b.WriteString(woken)
+	came := func(text string) { b.WriteString("\n" + anyNumber.ReplaceAllString(text, "0")) }
+	came(woken)
 	at := len(history)
 	for at > 0 && history[at-1].Role != llm.RoleUser {
 		at--
@@ -109,10 +111,10 @@ func whatTurnSaw(woken string, history []llm.Message) string {
 			}
 		}
 		if m.Role == llm.RoleTool && !wakes[m.ToolCallID] {
-			b.WriteString("\n" + m.Content)
+			came(m.Content)
 		}
 	}
-	return anyNumber.ReplaceAllString(b.String(), "0")
+	return b.String()
 }
 
 func setsWake(c llm.ToolCall) bool {
