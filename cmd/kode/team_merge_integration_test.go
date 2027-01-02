@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,5 +165,55 @@ func TestAWorktreeNeedsACommit(t *testing.T) {
 	}
 	if err := h.Check(t.Context(), team.MemberSpec{}); err != nil {
 		t.Errorf("one that only reads: %v", err)
+	}
+}
+
+// One makes a directory where another has a file. Git takes away what is in the way, and
+// the work of hours was gone without a word.
+func TestWhatIsInTheWayOfOthersIsNotLost(t *testing.T) {
+	for _, c := range []struct{ name, theirs, mine string }{
+		{"a directory where others changed a file", "old.txt", "old.txt/part.txt"},
+		{"a file where others made a directory", "conf/x.txt", "conf"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newTreeRig(t, "ann", "bo")
+			put(t, r.dirs["ann"], c.theirs, "by ann\n", 0o644)
+			r.submit("ann", anything, c.theirs)
+			if c.theirs == "old.txt" {
+				if err := os.Remove(filepath.Join(r.dirs["bo"], "old.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(t, r.dirs["bo"], c.mine, "work of hours\n", 0o644)
+			_, err := r.tree.Submit(t.Context(), "bo", anything)
+			if _, conflict := errors.AsType[mergeConflict](err); !conflict {
+				t.Fatalf("bo does not hear of it: %v", err)
+			}
+			_, after, _ := strings.Cut(err.Error(), "git cat-file -p ")
+			blob, _, _ := strings.Cut(after, " ")
+			if got := r.git(r.dirs["bo"], "cat-file", "-p", blob); got != "work of hours\n" {
+				t.Errorf("the named object has %q; bo was told: %v", got, err)
+			}
+			if got := r.read(r.dirs["bo"], c.theirs); got != "by ann\n" {
+				t.Errorf("the worktree of bo has %q from ann", got)
+			}
+		})
+	}
+}
+
+// One moves a file while another edits it at its old place. Who is only told that it was
+// removed brings the old one back beside the new one, or gives its edit up.
+func TestWhoEditsAFileThatMovedHearsWhereItIs(t *testing.T) {
+	r := newTreeRig(t, "ann", "bo")
+	if err := os.Rename(filepath.Join(r.dirs["ann"], "api/a.txt"), filepath.Join(r.dirs["ann"], "api/orders.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r.remove("ann", "old.txt")
+	r.submit("ann", anything, "api/a.txt", "api/orders.txt", "old.txt")
+	put(t, r.dirs["bo"], "api/a.txt", "one\nTWO\n", 0o644)
+	put(t, r.dirs["bo"], "old.txt", "newer\n", 0o644)
+	_, err := r.tree.Update(t.Context(), "bo")
+	if err == nil || !strings.Contains(err.Error(), "it is api/orders.txt now, so bring your change there; old.txt, which you changed, was removed by others: your worktree still has it, remove it unless it is needed after all. Settle this") {
+		t.Errorf("bo hears %v", err)
 	}
 }

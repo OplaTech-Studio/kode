@@ -566,7 +566,9 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) (came []s
 	ctx = context.WithoutCancel(ctx)
 	var take []treeChange
 	var conflicts mergeConflict
+	names := newNames(theirs)
 	for _, c := range theirs {
+		conflicts = append(conflicts, inTheWay(changes, c)...)
 		m, both := mine[c.path]
 		if !both {
 			take = append(take, c)
@@ -578,6 +580,9 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) (came []s
 		}
 		if taken {
 			take = append(take, c)
+		}
+		if name := names[c.path]; why != "" && name != "" {
+			why += "; it is " + name + " now, so bring your change there"
 		}
 		if why != "" {
 			conflicts = append(conflicts, why)
@@ -598,6 +603,37 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) (came []s
 		return pathsOf(take), conflicts
 	}
 	return pathsOf(take), nil
+}
+
+// newNames are the names that files have now which changes only moved, by their old ones.
+func newNames(changes []treeChange) map[string]string {
+	made, names := map[string]string{}, map[string]string{}
+	for _, c := range changes {
+		if c.was == "000000" { // it was not there
+			made[c.blob] = c.path
+		}
+	}
+	for _, c := range changes {
+		if name := made[c.fromBlob]; c.gone && name != "" {
+			names[c.path] = name
+		}
+	}
+	return names
+}
+
+// inTheWay says which files of an agent (mine) have to go for a path that others handed in (theirs): a
+// file cannot be where a directory is. Git would take them away without a word.
+func inTheWay(mine []treeChange, theirs treeChange) (why []string) {
+	if theirs.gone {
+		return nil
+	}
+	for _, m := range mine {
+		if m.gone || m.path == theirs.path || !pathguard.LexicallyWithin(theirs.path, m.path) && !pathguard.LexicallyWithin(m.path, theirs.path) {
+			continue
+		}
+		why = append(why, fmt.Sprintf("%s, which you made, cannot be there beside %s, which others handed in: your worktree now has theirs, and git cat-file -p %s prints yours, to put it elsewhere", m.path, theirs.path, m.blob))
+	}
+	return why
 }
 
 // notHandedIn is why a submission does not fit the bounds of its agent.
@@ -1012,9 +1048,11 @@ func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string,
 }
 
 // treeChange is a path that differs between two trees, with the mode and the
-// object that it has in the second one; gone says that it is not there.
+// object that it has in the second one; gone says that it is not there. was and
+// fromBlob are those of the first one.
 type treeChange struct {
 	path, mode, blob string
+	was, fromBlob    string
 	gone             bool
 }
 
@@ -1051,7 +1089,7 @@ func (t *teamTree) changed(ctx context.Context, from, to string) ([]treeChange, 
 		if len(about) != 5 {
 			return nil, fmt.Errorf("git diff-tree says %q", fields[i])
 		}
-		out = append(out, treeChange{path: fields[i+1], mode: about[1], blob: about[3], gone: about[4] == "D"})
+		out = append(out, treeChange{path: fields[i+1], mode: about[1], blob: about[3], was: strings.TrimPrefix(about[0], ":"), fromBlob: about[2], gone: about[4] == "D"})
 	}
 	return out, nil
 }
