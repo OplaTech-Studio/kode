@@ -147,7 +147,7 @@ function summary(steps) {
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
   return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} failed` : ongoing(s) ? atWork(s) : s.what, ongoing(s) && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': s.state }),
-    el('code', { class: s.what === 'Wrote to' ? null : 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
+    el('code', { class: s.what === 'Wrote to' ? null : 'cut', text: bad ? bare(s) : s.how }), s.text && el('span', { class: bad ? 'foot' : 'foot printed', text: s.text }))
 }
 
 function steps(list) {

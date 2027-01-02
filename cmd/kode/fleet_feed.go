@@ -109,7 +109,11 @@ func userEntries(m llm.Message, clean *eventScrubber) []fleet.Entry {
 	var out []fleet.Entry
 	runs, rest := ui.SplitBashContext(m.Content)
 	for _, run := range runs {
-		out = append(out, fleet.Entry{Kind: fleet.EntryStep, What: "You ran", How: oneLine(clean.Clean(run.Command))})
+		e := fleet.Entry{Kind: fleet.EntryStep, What: "You ran", How: oneLine(clean.Clean(run.Command)), Text: clean.Clean(lastPrinted(run.Stdout + "\n" + run.Stderr))}
+		if run.ExitCode != 0 {
+			e.State, e.Text = fleet.StepFailed, strings.TrimSpace(fmt.Sprintf("exit code %d\n%s", run.ExitCode, e.Text))
+		}
+		out = append(out, e)
 	}
 	if text := strings.TrimSpace(strings.ReplaceAll(ui.TypedText(rest), "\r\n", "\n")); text != "" || len(m.Images) > 0 {
 		out = append(out, fleet.Entry{Kind: fleet.EntryMe, Text: clean.CleanModelText(text), Images: len(m.Images)})
@@ -126,7 +130,11 @@ func stepEntry(label string, clean *eventScrubber, state string) fleet.Entry {
 // words say whether it was refused, unless broke knows that it was not.
 func doneEntry(label string, clean *eventScrubber, content string, isError, broke bool) fleet.Entry {
 	if !isError {
-		return stepEntry(label, clean, "")
+		e := stepEntry(label, clean, "")
+		if e.What == "Ran" {
+			e.Text = clean.Clean(lastPrinted(content))
+		}
+		return e
 	}
 	// Every tool writes a refusal like this, with the words that came with it.
 	what, word, _ := strings.Cut(content, "; feedback: ")
@@ -147,6 +155,27 @@ func doneEntry(label string, clean *eventScrubber, content string, isError, brok
 
 // refusesItself has how a refusal begins that no person has given.
 var refusesItself = []string{autoRefuses, nobodyDecides, "denied automatically", "only a person can "}
+
+// printedRows is how many of the last lines that a command printed the other screens show.
+const printedRows = 12
+
+// lastPrinted is the end of what a command printed, without what kode adds to it for the model.
+func lastPrinted(content string) string {
+	lines := strings.Split(ui.TermSafe(stripANSI(content)), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool {
+		return strings.TrimSpace(l) == "" || strings.HasPrefix(l, "[kode: ") || strings.HasPrefix(l, "[output ")
+	})
+	before := ""
+	if more := len(lines) - printedRows; more > 0 {
+		before, lines = fmt.Sprintf("… %d %s before\n", more, textutil.Plural(more, "line", "lines")), lines[more:]
+	}
+	for i := range lines {
+		if l := textutil.TruncateUTF8(lines[i], 300); l != lines[i] {
+			lines[i] = l + "…"
+		}
+	}
+	return before + strings.Join(lines, "\n")
+}
 
 // failedRows is how many of the last lines that a command printed say why it failed.
 const failedRows = 3

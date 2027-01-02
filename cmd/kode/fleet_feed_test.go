@@ -54,6 +54,33 @@ func TestAConversationAsEntries(t *testing.T) {
 	}
 }
 
+// The phone shows what a command has printed, as the terminal does: the end of it, in its columns. The
+// text of a file that kode has read is not for it.
+func TestWhatACommandPrintedGoesAlong(t *testing.T) {
+	t.Parallel()
+	long := ""
+	for i := range 40 {
+		long += fmt.Sprintf("row  %d\n", i+1)
+	}
+	for content, want := range map[string]string{
+		"1 test  passed\n": "1 test  passed", "": "", "[1, 2]\n\n\x1b[32mok\x1b[0m\n[kode: a note for the model]": "[1, 2]\nok",
+		long: "… 28 lines before\n" + strings.Join(strings.Split(strings.TrimSpace(long), "\n")[28:], "\n"),
+	} {
+		if got := doneEntry(plainToolLabel("bash", `{"command":"make test"}`), nil, content, false, false); got.What != "Ran" || got.Text != want || got.State != "" {
+			t.Errorf("%q is %+v, want %q", content, got, want)
+		}
+	}
+	if got := doneEntry(plainToolLabel("read_file", `{"path":".env"}`), nil, "KEY=1", false, false); got.Text != "" {
+		t.Errorf("the phone gets %q of a file", got.Text)
+	}
+	typed := (ui.BashRun{Command: "ls", Stdout: "a.txt\n"}).ContextBlock() + "\n" + (ui.BashRun{Command: "false", Stderr: "no\n", ExitCode: 1}).ContextBlock()
+	got := entriesOf([]llm.Message{{Role: llm.RoleUser, Content: typed + "\n\nsee that"}}, nil, nil, nil, nil)
+	want := []fleet.Entry{{Kind: "step", What: "You ran", How: "ls", Text: "a.txt"}, {Kind: "step", What: "You ran", How: "false", State: "failed", Text: "exit code 1\nno"}, {Kind: "me", Text: "see that"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the lines for the shell are %+v, want %+v", got, want)
+	}
+}
+
 // What was refused did not run, and the page does not say that it did.
 func TestARefusedStepSaysSo(t *testing.T) {
 	t.Parallel()

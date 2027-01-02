@@ -424,6 +424,10 @@ async function told() {
   await test('answer')
   online(true)
   await wait('that it does', () => $('details.steps summary').innerText.trim() === line)
+  await test('holds', [me('go'), step('Ran', 'make test', '', '3 tests  passed')])
+  await wait('the command', () => $('details.steps summary')?.innerText.trim() === 'Ran 1 command')
+  $('details.steps').open = true
+  await wait('what it has printed', () => $('details.steps .printed')?.textContent === '3 tests  passed')
   await test('holds', [me('go'), step('Read', 'a.go'), step('Checking whether it may run', 'curl -s x', 'checked')])
   await wait('the step that is checked', () => $('details.steps summary')?.innerText.trim() === 'Read 1 file, checking whether it may run curl -s x')
   await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
