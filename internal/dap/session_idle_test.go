@@ -49,9 +49,15 @@ func TestAnAgentIsKeptFromTheProgramOfAnother(t *testing.T) {
 	}
 	for tool, args := range map[string]string{
 		"debug_start": `{"program":"."}`, "debug_stack": `{}`, "debug_continue": `{}`, "debug_step": `{"kind":"over"}`, "debug_eval": `{"expr":"x"}`,
+		"debug_break": `{"file":"main.go","line":1,"log":"{x}"}`,
 	} {
 		if out := call("task-2", tool, args); !out.IsError || !strings.Contains(out.Content, "the agent task-1 debugs .") {
 			t.Errorf("%s of another agent = %+v, want it refused", tool, out)
+		}
+	}
+	for _, action := range []string{"remove", "list", "exceptions"} {
+		if out := call("task-2", "debug_break", `{"action":"`+action+`"}`); !out.IsError || !strings.Contains(out.Content, "the agent task-1 debugs .") {
+			t.Errorf("debug_break %s of another agent = %+v, want it refused", action, out)
 		}
 	}
 	if out := call("task-1", "debug_stack", `{}`); out.IsError {

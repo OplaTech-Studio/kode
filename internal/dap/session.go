@@ -44,6 +44,9 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 	if rt.Terminated || rt.Exited {
 		body = "debug session stopped: " + howItEnded(rt)
 	}
+	if sess.owner != m.agentContext(ctx).Name {
+		return tools.CallOutput{Content: body, Summary: "stopped"}, nil // what it printed is for the other agent
+	}
 	content := sess.client.withOutput(body)
 	if content != body {
 		content = wrapUntrustedDebuggerOutput("stopped_session", content)
@@ -83,6 +86,17 @@ func (m *Manager) usedByOther(ctx context.Context, sess *activeSession) *tools.C
 	out := errorOutput(fmt.Sprintf("the debugger is in use: the agent %s debugs %s, and only one program can be debugged at a time; debug_stop ends that session if nobody needs it any more",
 		ui.TermSafe(sess.owner), ui.TermSafe(sess.target)))
 	return &out
+}
+
+// inUse is usedByOther for the session that there is now.
+func (m *Manager) inUse(ctx context.Context) *tools.CallOutput {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	sess := m.session
+	m.mu.Unlock()
+	return m.usedByOther(ctx, sess)
 }
 
 // ended reports whether nothing of a session is left to look at.

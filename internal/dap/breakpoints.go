@@ -95,9 +95,10 @@ func (b BreakpointInfo) String() string {
 }
 
 // Break sets, removes or lists breakpoints, or chooses the exceptions that
-// pause. Without a session the changes wait for the next debug_start.
+// pause. Without a session the changes wait for the next debug_start. In the program of another
+// agent they would stop it, or have it compute something.
 func (m *Manager) Break(ctx context.Context, req BreakRequest) (tools.CallOutput, error) {
-	if denied := m.refusal(ctx, "debug_break"); denied != nil {
+	if denied := cmp.Or(m.refusal(ctx, "debug_break"), m.inUse(ctx)); denied != nil {
 		return *denied, nil
 	}
 	switch req.Action {
@@ -113,6 +114,9 @@ func (m *Manager) Break(ctx context.Context, req BreakRequest) (tools.CallOutput
 
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	if used := m.inUse(ctx); used != nil { // since the question
+		return *used, nil
+	}
 	switch req.Action {
 	case "remove":
 		return m.removeBreakpoints(ctx, req)
@@ -176,6 +180,9 @@ func (m *Manager) setBreakpoint(ctx context.Context, req BreakRequest) (tools.Ca
 
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	if used := m.inUse(ctx); used != nil { // since the question
+		return *used, nil
+	}
 	client := m.liveClient()
 	if client != nil && bp.Log != "" && !client.caps.LogPoints {
 		return errorOutput("debug_break: this debug adapter has no logpoints"), nil

@@ -327,7 +327,7 @@ func (m *Manager) Stack(ctx context.Context) (tools.CallOutput, error) {
 // Eval authorizes and evaluates req.Expr in the selected frame, by default the one whose
 // variables the last result has shown.
 func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, error) {
-	if denied := m.refusal(ctx, "debug_eval"); denied != nil {
+	if denied := cmp.Or(m.refusal(ctx, "debug_eval"), m.inUse(ctx)); denied != nil {
 		return *denied, nil
 	}
 
