@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/team"
 )
 
@@ -322,5 +323,48 @@ func TestTheWorkOfATeamChangesNoSecretUnasked(t *testing.T) {
 	}
 	if len(asked) != 2 || !strings.HasPrefix(asked[0], ".ssh/authorized_keys (") || asked[1] != "api/new.txt" {
 		t.Errorf("the user is asked about %q", asked)
+	}
+}
+
+// Stopping a team after a limit pause ends it without running Leave(..., over=true) on each
+// member. Over must still drop clean member worktrees, report only unsubmitted ones, and
+// release every directory flock.
+func TestOverDropsCleanMemberWorktreesAndReleasesLocks(t *testing.T) {
+	r := newTreeRig(t)
+	r.notices()
+	h := &teamHost{app: r.app, run: team.Run{ID: "res8"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	tree, err := h.openTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	annDir, err := tree.Place(t.Context(), "ann")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, annDir, "api/a.txt", "by ann\n", 0o644)
+	if _, err := tree.Submit(t.Context(), "ann", anything); err != nil {
+		t.Fatal(err)
+	}
+	boDir, err := tree.Place(t.Context(), "bo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, boDir, "ui/b.txt", "by bo unsubmitted\n", 0o644)
+
+	said := h.Over(t.Context())
+	if strings.Contains(said, "that of ann") {
+		t.Errorf("clean member worktree was falsely reported as unsubmitted: %q", said)
+	}
+	if !strings.Contains(said, "/worktrees apply team-res8-result") || !strings.Contains(said, "that of bo (/worktrees team-res8-bo shows it)") {
+		t.Errorf("unexpected Over summary: %q", said)
+	}
+	if list := r.git(r.repo, "worktree", "list"); strings.Contains(list, "team-res8-ann") {
+		t.Errorf("clean member worktree leaked after Over:\n%s", list)
+	}
+	unlock, err := config.TryLockDir(boDir)
+	if err != nil {
+		t.Errorf("flock leaked on unsubmitted member worktree %s: %v", boDir, err)
+	} else {
+		unlock()
 	}
 }

@@ -471,9 +471,13 @@ func (h *teamHost) Over(ctx context.Context) string {
 	dir, delivered, left := "", false, ""
 	tree, err := h.openTree(ctx) // this process may not have needed it yet
 	if err == nil {
+		defer tree.Suspend()
+		err = tree.Discard(ctx, checksPlace)
+		_ = tree.DropAll(ctx) // clean places go; those with work stay for leftWith
 		delivered = tree.Delivered() == tree.ResultTree()
-		dir, err = tree.Close(ctx)
-		err = errors.Join(err, tree.Discard(ctx, checksPlace))
+		var closeErr error
+		dir, closeErr = tree.Close(ctx)
+		err = errors.Join(err, closeErr)
 		left = tree.leftWith()
 	}
 	h.mu.Lock()
