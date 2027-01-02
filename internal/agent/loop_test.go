@@ -801,6 +801,10 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 	cutOff.resp.FinishReason = "length"
 	withheld := toolResp(call("w", "read_file"))
 	withheld.resp.FinishReason = "content_filter"
+	schemaFailed := scriptedStep{resp: llm.ChatResponse{
+		Message:      llm.Message{Role: llm.RoleAssistant, State: &llm.ProviderState{Protocol: "anthropic", Model: "m", Data: []byte(`{"discard":true}`)}},
+		FinishReason: "schema_enforcement_failed",
+	}}
 
 	for _, tc := range []struct {
 		name       string
@@ -826,6 +830,12 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 			name:       "the calls of a withheld reply do not run",
 			steps:      []scriptedStep{withheld},
 			wantNotice: "filter",
+			wantLen:    2,
+		},
+		{
+			name:       "schema enforcement failure ends incomplete",
+			steps:      []scriptedStep{schemaFailed},
+			wantNotice: "schema",
 			wantLen:    2,
 		},
 		{

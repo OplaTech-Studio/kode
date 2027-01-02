@@ -285,7 +285,7 @@ func (a *answer) finish() error {
 			return err
 		}
 	case a.stop == "schema_enforcement_failed":
-		reason, state.Discard = a.stop, true
+		return a.reply.Fail(http.StatusBadGateway, []byte("the model stopped with schema_enforcement_failed"))
 	default:
 		reason = "length"
 		a.log.Warn("the answer ended for a reason that kode does not know", zap.String("stop_reason", a.stop))

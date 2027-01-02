@@ -197,7 +197,6 @@ func TestStopReasons(t *testing.T) {
 		"model_context_window_exceeded": {"length", 1},
 		"server_timeout":                {"length", 1},
 		"refusal":                       {"content_filter", 0},
-		"schema_enforcement_failed":     {"schema_enforcement_failed", 0},
 		"pause_turn":                    {"length", 0},
 		"a_reason_of_tomorrow":          {"length", 0},
 	} {
@@ -207,6 +206,67 @@ func TestStopReasons(t *testing.T) {
 			t.Errorf("%s: finish %q, calls %+v, text %q", reason, resp.FinishReason, resp.Message.ToolCalls, resp.Message.Content)
 		}
 	}
+}
+
+func TestSchemaEnforcementFailedRetriesAndCountsUsage(t *testing.T) {
+	t.Parallel()
+	failed := sse(started(`{"input_tokens":10}`), textStart, helloText, ended("schema_enforcement_failed", `{"output_tokens":3}`))
+	succeeded := sse(started(`{"input_tokens":10}`), textStart, helloText, ended("end_turn", `{"output_tokens":4}`))
+
+	t.Run("recovers on retry", func(t *testing.T) {
+		t.Parallel()
+		tries := 0
+		client := clientFor(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			tries++
+			w.Header().Set("Content-Type", "text/event-stream")
+			if tries == 1 {
+				_, _ = io.WriteString(w, failed)
+				return
+			}
+			_, _ = io.WriteString(w, succeeded)
+		})
+		router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: opus}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		main, spec, err := router.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := main.StreamChat(context.Background(), hi(spec.Model), nil)
+		if err != nil || tries != 2 || resp.FinishReason != "stop" || resp.Message.Content != "Hello" {
+			t.Fatalf("tries=%d resp=%+v err=%v", tries, resp, err)
+		}
+		router.RecordUsage(spec, resp.Usage)
+		if got := router.Summary(); got.InputTokens != 20 || got.OutputTokens != 7 {
+			t.Errorf("summary = %+v, want 20 in / 7 out", got)
+		}
+	})
+
+	t.Run("stops after retries and counts failed usage", func(t *testing.T) {
+		t.Parallel()
+		tries := 0
+		client := clientFor(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			tries++
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, failed)
+		})
+		router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: opus}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		main, spec, err := router.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = main.StreamChat(context.Background(), hi(spec.Model), nil)
+		if err == nil || !strings.Contains(err.Error(), "schema_enforcement_failed") || tries != 3 {
+			t.Fatalf("tries=%d err=%v, want 3 tries with schema_enforcement_failed", tries, err)
+		}
+		if got := router.Summary(); got.InputTokens != 30 || got.OutputTokens != 9 {
+			t.Errorf("summary = %+v, want 30 in / 9 out", got)
+		}
+	})
 }
 
 func TestToolInput(t *testing.T) {

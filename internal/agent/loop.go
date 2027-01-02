@@ -40,6 +40,7 @@ const (
 	cutOffNote            = "[reply cut off: output token limit reached]"
 	repeatedNote          = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
 	filteredNote          = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
+	schemaFailedNote      = "[reply cut off: the model could not match the response schema]"
 	emptyReplyNote        = "[the reply was empty]"
 	// The first line of a message with the images that tools returned ends or
 	// begins with these.
@@ -716,7 +717,7 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 // answer are withheld too, and those next to a loop are not trusted.
 func (l *Loop) runsCalls(resp llm.ChatResponse, step int, spend *turnSpend) bool {
 	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" && resp.FinishReason != llm.FinishRepeated &&
-		l.executor != nil && step < l.stepLimit() && spend.stopNote() == ""
+		resp.FinishReason != "schema_enforcement_failed" && l.executor != nil && step < l.stepLimit() && spend.stopNote() == ""
 }
 
 // cutShortNote says why resp ends the turn although the model had not finished,
@@ -725,6 +726,8 @@ func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	switch {
 	case resp.FinishReason == "content_filter":
 		return filteredNote
+	case resp.FinishReason == "schema_enforcement_failed":
+		return schemaFailedNote
 	case resp.FinishReason == llm.FinishRepeated:
 		return repeatedNote
 	case len(resp.Message.ToolCalls) > 0:
