@@ -180,7 +180,9 @@ func (s *swarm) restored(goesOn bool) {
 		s.turnEnded(s.ctx, false) // what it waited for the user with, it still does
 		if crew.Paused() && !goesOn {
 			left := "waits: /swarm resume lets it go on"
-			if tasks, err := crew.Tasks(s.ctx); err == nil && len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t team.Task) bool { return t.State != team.TaskCompleted && t.State != team.TaskCancelled }) {
+			if crew.Limited() {
+				left = "is paused at its limit: /swarm resume with a higher limit lets it go on"
+			} else if tasks, err := crew.Tasks(s.ctx); err == nil && len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t team.Task) bool { return t.State != team.TaskCompleted && t.State != team.TaskCancelled }) {
 				left = "has done all its tasks"
 			}
 			s.app.notice("the team of this session " + left + ", /swarm status shows it")

@@ -140,9 +140,17 @@ func NewCrew(ctx context.Context, store *Store, host Host, run Run) (*Crew, erro
 	if err != nil {
 		return nil, err
 	}
+	over, _, err := store.Reached(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	limited := over != ""
 	// Set before any member starts, which reads it.
-	waits := slices.ContainsFunc(before, func(m Member) bool { return !m.State.Ended() })
-	c := &Crew{store: store, host: host, run: run, ctx: ctx, members: map[string]*seat{}, paused: waits, clock: store.now()}
+	waits := limited || slices.ContainsFunc(before, func(m Member) bool { return !m.State.Ended() })
+	c := &Crew{store: store, host: host, run: run, ctx: ctx, members: map[string]*seat{}, paused: waits, limited: limited, clock: store.now()}
+	if limited {
+		return c, nil
+	}
 	for _, m := range before {
 		if m.State.Ended() {
 			continue

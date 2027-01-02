@@ -776,3 +776,46 @@ func TestSpendCapMemberDoesNotBlockWholeBoard(t *testing.T) {
 		t.Errorf("lead mail = %s", mail)
 	}
 }
+
+func TestRestartAtLimitKeepsLimitedState(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{InputTokens: 300}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		return call("task_list", obj{})
+	})
+	addTask(t, r.store, team.NewTask{Title: "one"})
+	r.spawn("a")
+	r.waitFor("pause", func() bool { return r.crew.Limited() && r.crew.Size() == 0 })
+	beforeAsked := r.asked("a")
+	r.end()
+
+	r.start()
+	if !r.crew.Paused() || !r.crew.Limited() || r.crew.Size() != 0 {
+		t.Fatalf("after restart at limit: paused=%v limited=%v size=%d, want true, true, 0",
+			r.crew.Paused(), r.crew.Limited(), r.crew.Size())
+	}
+	if r.crew.Tell("a", "go on") {
+		t.Error("Tell succeeded on a team restarted at its limit")
+	}
+	if err := r.crew.Spawn(t.Context(), "b", team.MemberSpec{Role: "more"}); err == nil {
+		t.Error("Spawn succeeded on a team restarted at its limit")
+	}
+	r.crew.Resume()
+	time.Sleep(30 * time.Millisecond)
+	if !r.crew.Paused() || !r.crew.Limited() {
+		t.Errorf("Resume cleared limit: paused=%v limited=%v", r.crew.Paused(), r.crew.Limited())
+	}
+	if got := r.asked("a"); got != beforeAsked {
+		t.Errorf("a made %d more requests after restart at limit", got-beforeAsked)
+	}
+	events, err := r.store.Events(t.Context(), runID, 50)
+	must(t, err)
+	pauses := 0
+	for _, ev := range events {
+		if ev.Kind == "run_paused" {
+			pauses++
+		}
+	}
+	if pauses != 1 {
+		t.Errorf("run_paused events = %d, want 1", pauses)
+	}
+}

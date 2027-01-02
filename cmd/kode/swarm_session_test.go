@@ -368,3 +368,30 @@ func TestTheLineOfTheLeadDoesNotCountTheMembers(t *testing.T) {
 	waitForPlain(t, out, "have nothing to do")
 	end()
 }
+
+func TestTeamAtLimitStaysLimitedAfterRestart(t *testing.T) {
+	t.Parallel()
+	var finish atomic.Bool
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who != "lead" && !finish.Load() {
+			return toolCallJSON(0, "task_list", map[string]any{}), ""
+		}
+		return "", ""
+	})
+	appendConfig(t, r.home, "team:\n  max_input_tokens: 8000\n")
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	waitForPlain(t, out, "the team pauses: ")
+	waitForPlain(t, out, "Do not do that work yourself")
+	end()
+
+	send, out, end = r.open("latest")
+	waitForPlain(t, out, "the team of this session is paused at its limit: /swarm resume with a higher limit lets it go on")
+	send("/swarm resume\r")
+	waitForPlain(t, out, "set a higher limit, as in /swarm resume usd=<amount>")
+	finish.Store(true)
+	send("/swarm resume tokens=900000\r")
+	waitForPlain(t, out, "the team goes on; it pauses at 900k input tokens")
+	waitForPlain(t, out, "2 of 2 working")
+	end()
+}
