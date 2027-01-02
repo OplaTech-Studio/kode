@@ -626,7 +626,7 @@ func (d *mentionDir) entryKind(e fs.DirEntry, childSlash string) (isDir, kept bo
 	if e.Type().IsRegular() {
 		return false, true
 	}
-	return false, e.Type() == fs.ModeIrregular && isRegularFileInRoot(d.root, filepath.Join(d.below, e.Name()))
+	return false, e.Type() == fs.ModeIrregular && isRegularFileInRoot(d.root, filepath.Join(d.below, e.Name()), e)
 }
 
 // linkedKind is entryKind for a directory or a link: both have to land in the

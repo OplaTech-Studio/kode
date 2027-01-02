@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -80,6 +81,24 @@ func TestGrepNamesThePDFsItDidNotSearch(t *testing.T) {
 	out := execToolOK(t, reg, "grep", map[string]any{"pattern": "softmax"})
 	if want := "no matches found for pattern softmax\n(not searched: book.pdf (a PDF, whose text read_file shows))"; out.Content != want {
 		t.Errorf("%q, want %q", out.Content, want)
+	}
+}
+
+// Files are searched at the same time, and shown in their order up to the limit.
+func TestGrepKeepsTheOrderOfManyFiles(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	var want strings.Builder
+	for i := range 250 {
+		name := fmt.Sprintf("f%03d.txt", i)
+		writeWorktreeFile(t, env.ws.WorktreeRoot, name, strings.Repeat("x\n", i%7)+"needle\n"+strings.Repeat("y\n", 3000*(i%3))+"needle\n")
+		if i < 100 {
+			_, _ = fmt.Fprintf(&want, "%[1]s:%[2]d:needle\n%[1]s:%[3]d:needle\n", name, i%7+1, i%7+2+3000*(i%3))
+		}
+	}
+	out := execToolOK(t, reg, "grep", map[string]any{"pattern": "needle"})
+	if want.WriteString("... (300 more matches omitted; narrow path or include filter)"); out.Content != want.String() || out.Summary != "500 matches" {
+		t.Errorf("%s: %q", out.Summary, out.Content)
 	}
 }
 

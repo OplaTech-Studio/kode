@@ -12,8 +12,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -254,28 +258,25 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *failure, nil
 	}
 
-	matches := make([]string, 0, 32)
-	totalMatches := 0
-	included := 0
-
-	for _, relSlash := range walked.files {
-		if err := ctx.Err(); err != nil {
-			return CallOutput{}, err
-		}
-		if includeGlob != "" {
-			if !matchDoublestar(includeGlob, relSlash) && !matchDoublestar(includeGlob, path.Base(relSlash)) {
-				continue
-			}
-		}
-		included++
-		if why := t.grepSingleFile(relSlash, re, &matches, &totalMatches); why != "" && (named || why != binaryFile) {
-			walked.unsearched = append(walked.unsearched, relSlash+" ("+why+")")
+	included := walked.files
+	if includeGlob != "" {
+		included = slices.DeleteFunc(slices.Clone(included), func(relSlash string) bool {
+			return !matchDoublestar(includeGlob, relSlash) && !matchDoublestar(includeGlob, path.Base(relSlash))
+		})
+	}
+	matches, totalMatches, unsearched := t.grepFiles(ctx, included, re)
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+	for _, u := range unsearched {
+		if named || u.why != binaryFile {
+			walked.unsearched = append(walked.unsearched, u.name+" ("+u.why+")")
 		}
 	}
 
 	if totalMatches == 0 {
 		content := "no matches found for pattern " + args.Pattern
-		if includeGlob != "" && included == 0 {
+		if includeGlob != "" && len(included) == 0 {
 			if hint, ok := bracesMatchedNothing("grep include", args.Include, walked); ok {
 				return hint, nil
 			}
@@ -311,21 +312,68 @@ func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walk
 	return walked, false, failure
 }
 
+// grepResult is what grep found in one file, or why it did not search it.
+type grepResult struct {
+	name, why string
+	lines     []string // the first maxGrepMatches
+	total     int
+}
+
+// InParallel calls do with each number below n, workers of them at the same time, and
+// returns when all that began are done. It begins no more once ctx has ended.
+func InParallel(ctx context.Context, n, workers int, do func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(workers, n) {
+		wg.Go(func() {
+			defer crash.Recover()
+			for i := int(next.Add(1)) - 1; i < n && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				do(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// grepFiles searches files, a few at a time, as most of it is waiting for the system, and
+// gives what it found in their order: the first maxGrepMatches lines, how many there are,
+// and the files that it did not search.
+func (t *grepTool) grepFiles(ctx context.Context, files []string, re *regexp.Regexp) (lines []string, total int, unsearched []grepResult) {
+	workers := max(2, runtime.GOMAXPROCS(0))
+	// So many files at most have lines held that are not shown.
+	for some := range slices.Chunk(files, 8*workers) {
+		found := make([]grepResult, len(some))
+		InParallel(ctx, len(some), workers, func(i int) { found[i] = t.grepSingleFile(some[i], re) })
+		if ctx.Err() != nil {
+			return nil, 0, nil
+		}
+		for _, f := range found {
+			total += f.total
+			lines = append(lines, f.lines[:min(len(f.lines), maxGrepMatches-len(lines))]...)
+			if f.why != "" {
+				unsearched = append(unsearched, f)
+			}
+		}
+	}
+	return lines, total, unsearched
+}
+
 // grepSingleFile collects the matching lines of one file, whether their accents are
-// letters of their own, as in text and names out of macOS, or not. It returns why the
-// file was not searched, or "".
-func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) string {
+// letters of their own, as in text and names out of macOS, or not.
+func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp) (found grepResult) {
+	found.name = relSlash
 	root, rel := t.state.at(filepath.FromSlash(relSlash))
-	data, why := readGrepTarget(root, rel, func() bool {
+	var data []byte
+	data, found.why = readGrepTarget(root, rel, func() bool {
 		loc, err := t.state.locate(filepath.FromSlash(relSlash))
 		return err != nil || loc.InKodeHome
 	})
-	if why != "" {
-		return why
+	if found.why != "" {
+		return found
 	}
 	decomposed := !norm.NFC.IsNormal(data)
 	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 64*1024), maxGrepFileSize+1024)
+	scanner.Buffer(nil, maxGrepFileSize+1024)
 	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
@@ -338,16 +386,15 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 			}
 		}
 		if at != nil {
-			*totalMatches++
-			if len(*matches) < maxGrepMatches {
-				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
+			if found.total++; found.total <= maxGrepMatches {
+				found.lines = append(found.lines, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
 			}
 		}
 	}
 	if !utf8.Valid(data) && strings.ContainsFunc(re.String(), func(r rune) bool { return r > unicode.MaxASCII }) {
-		return "not UTF-8, so accented letters in it do not match"
+		found.why = "not UTF-8, so accented letters in it do not match"
 	}
-	return ""
+	return found
 }
 
 // grepExcerpt cuts a long line to a part that shows the match at: read_file
@@ -601,7 +648,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string,
 		}
 
 		// Verify target via *os.Root Stat so symlinks pointing outside WorkspaceRoot are rejected by the kernel.
-		if isRegularFileInRoot(root, relOS) {
+		if isRegularFileInRoot(root, relOS, d) {
 			out.files = append(out.files, p)
 		}
 		return nil
@@ -697,7 +744,10 @@ func (s *sharedFSState) searchHidden(slashRel, name string) bool {
 	return err != nil || loc.InKodeHome || loc.InGitMetadata || !loc.InWorktree
 }
 
-func isRegularFileInRoot(root *os.Root, relOS string) bool {
+func isRegularFileInRoot(root *os.Root, relOS string, d fs.DirEntry) bool {
+	if d.Type().IsRegular() {
+		return true // without asking the system for each file once more
+	}
 	info, err := root.Stat(relOS)
 	return err == nil && info.Mode().IsRegular()
 }
