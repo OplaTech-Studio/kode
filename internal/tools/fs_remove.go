@@ -217,7 +217,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 		return CallOutput{Content: fmt.Sprintf("%s %s: %v", rm.op, rm.from.relPath, err), IsError: true}, nil
 	}
 
-	s.checkpoints.recordPost(rm.from.relPath, fileAbsent, "")
+	s.checkpoints.recordPost(rm.from.relPath, fileAbsent, "", nil)
 	ac.changedFile(rm.from.relPath)
 	if ac.ReadTracker != s.defaultTracker {
 		s.defaultTracker.Forget(rm.from.trackerKey) // that it is gone is no news of somebody else
@@ -227,7 +227,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 		ac.ReadTracker.Forget(rm.from.trackerKey)
 		return CallOutput{Content: "deleted " + from, Summary: "deleted"}, nil
 	}
-	s.checkpoints.recordPost(rm.to.relPath, sha256Hex(content), rm.from.relPath)
+	s.checkpoints.recordPost(rm.to.relPath, sha256Hex(content), rm.from.relPath, content)
 	ac.changedFile(rm.to.relPath)
 	if ac.ReadTracker.Seen(rm.from.trackerKey) {
 		ac.ReadTracker.Record(rm.to.trackerKey, content)

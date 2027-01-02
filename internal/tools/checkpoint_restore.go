@@ -36,10 +36,13 @@ type RestoreFilePlan struct {
 	ModeChange string
 	Restorable bool
 	Reason     string
+	// Keeps says that others have changed the file since, and that their lines stay.
+	Keeps bool
 
 	cleanRel     string
 	trackerKey   string
-	preBytes     []byte
+	preBytes     []byte // what it gets
+	before       []byte // what it was before kode changed it: the same, but for one with Keeps
 	preMode      os.FileMode
 	expectedDisk string // the fileState the plan was made for
 	movedGroup   string // the same for files that moves connect, see blockMovedTogether
@@ -210,7 +213,7 @@ func (r *Registry) PlanRestore(sessionID string, fromTurn int) (RestorePlan, err
 	slices.Sort(paths)
 
 	for _, slashRel := range paths {
-		fp, keep := st.planSingleFileRestore(slashRel, chains[slashRel])
+		fp, keep := st.planSingleFileRestore(sessionID, slashRel, chains[slashRel])
 		if keep {
 			plan.Files = append(plan.Files, fp)
 		}
@@ -257,7 +260,7 @@ func movedTogetherReason(other string) string {
 	return "moved from or to " + other + ", which is not restorable"
 }
 
-func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedChainEntry) (RestoreFilePlan, bool) {
+func (s *sharedFSState) planSingleFileRestore(sessionID, slashRel string, chain []loadedChainEntry) (RestoreFilePlan, bool) {
 	cleanRel := filepath.FromSlash(slashRel)
 	trackerKey := s.trackerKeyForRel(cleanRel)
 	fp := RestoreFilePlan{
@@ -300,12 +303,21 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 		return fp, false
 	}
 	fp.expectedDisk = fileState(diskBytes, diskExists)
+	fp.before = earliest.preBytes
 	if fp.expectedDisk != latest.entry.PostSHA256 {
 		fp.Reason = modifiedOutsideReason
 		if !diskExists {
 			fp.Reason = "deleted outside kode's file tools"
+			return fp, true
 		}
-		return fp, true
+		without, err := s.checkpoints.withoutKode(sessionID, slashRel, chain, diskBytes)
+		if err != nil {
+			return fp, true
+		}
+		fp.Reason, fp.Keeps, fp.Restorable = "", true, true
+		fp.Action, fp.preBytes, fp.preMode = RestoreActionUpdate, without, diskPerm.Perm()
+		fp.Added, fp.Removed = countLineDelta(string(diskBytes), string(without))
+		return fp, !bytes.Equal(without, diskBytes)
 	}
 
 	if earliest.entry.PreState == CheckpointPreAbsent {
@@ -475,6 +487,9 @@ func (s *sharedFSState) restoreFiles(ctx context.Context, plan RestorePlan, out 
 			continue
 		}
 		applied = append(applied, fp.RelPath)
+		if fp.Action != RestoreActionDelete {
+			s.checkpoints.inSession(plan.SessionID, func(sessRoot *os.Root) { keepWritten(sessRoot, fp.RelPath, fp.before) })
+		}
 		if fp.Action == RestoreActionDelete {
 			out.Deleted = append(out.Deleted, fp.RelPath)
 		} else {

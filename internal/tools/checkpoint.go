@@ -362,12 +362,12 @@ func markForeignEdit(turnRoot *os.Root, tm turnManifest, i int, preBytes []byte,
 }
 
 func (s *CheckpointStore) recordPostWrite(relPath string, postBytes []byte) {
-	s.recordPost(relPath, sha256Hex(postBytes), "")
+	s.recordPost(relPath, sha256Hex(postBytes), "", postBytes)
 }
 
 // recordPost notes the state a change left relPath in, and the file its content
-// was moved from, if any.
-func (s *CheckpointStore) recordPost(relPath, state, movedFrom string) {
+// was moved from, if any. content is that of a file that is there.
+func (s *CheckpointStore) recordPost(relPath, state, movedFrom string, content []byte) {
 	if s == nil || s.dir == "" {
 		return
 	}
@@ -414,6 +414,9 @@ func (s *CheckpointStore) recordPost(relPath, state, movedFrom string) {
 		tm.Entries[idx].MovedFrom = append(tm.Entries[idx].MovedFrom, from)
 	}
 	_ = saveTurnManifest(turnRoot, tm)
+	if state != fileAbsent {
+		keepWritten(sessRoot, slashRel, content)
+	}
 }
 
 // turnUsage is how many snapshot bytes one turn holds under a session.

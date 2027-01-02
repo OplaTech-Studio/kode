@@ -169,6 +169,7 @@ func rewindFileSummaries(files []tools.RestoreFilePlan) []ui.RewindFileSummary {
 			ModeChange: f.ModeChange,
 			Restorable: f.Restorable,
 			Reason:     f.Reason,
+			Keeps:      f.Keeps,
 		}
 	}
 	return summaries

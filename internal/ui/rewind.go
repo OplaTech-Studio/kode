@@ -43,6 +43,7 @@ type RewindFileSummary struct {
 	ModeChange string
 	Restorable bool
 	Reason     string
+	Keeps      bool // the lines that others have changed in it since
 }
 
 // RewindConfirmPrompt configures the boxed /rewind confirmation dialog.
@@ -237,6 +238,11 @@ func (p *Prompter) formatRewindFileRow(f RewindFileSummary, width int) []string 
 		s := fmt.Sprintf("-%d", f.Removed)
 		plainMeta = append(plainMeta, s)
 		styledMeta = append(styledMeta, p.styles.DiffDel(s))
+	}
+	if f.Keeps {
+		const keeps = "what others changed since stays"
+		plainMeta = append(plainMeta, keeps)
+		styledMeta = append(styledMeta, p.styles.Dim(keeps))
 	}
 	if mc := oneLine(f.ModeChange); mc != "" {
 		plainMeta = append(plainMeta, mc)

@@ -1102,7 +1102,7 @@ func newCoreTestRegistry(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOp
 }
 
 // Bytes saved by someone else while kode waits for diagnostics were never shown
-// to the agent: they stay unread, and a rewind leaves them alone.
+// to the agent: they stay unread, and a rewind takes out only what kode wrote.
 func TestPostToolUseDoesNotMarkBytesSavedMeanwhileAsRead(t *testing.T) {
 	t.Parallel()
 	const sessID = "01950000-0000-7000-8000-00000000000a"
@@ -1139,8 +1139,14 @@ func TestPostToolUseDoesNotMarkBytesSavedMeanwhileAsRead(t *testing.T) {
 			}
 			reg.EndTurn()
 			plan, err := reg.PlanRestore(sessID, 1)
-			if err != nil || len(plan.Files) != 1 || plan.Files[0].Restorable {
-				t.Errorf("plan = %+v (err %v), want a.go not restorable", plan.Files, err)
+			if err != nil || len(plan.Files) != 1 || !plan.Files[0].Keeps {
+				t.Fatalf("plan = %+v (err %v), want that a.go keeps the lines of others", plan.Files, err)
+			}
+			if _, err := reg.ExecuteRestore(t.Context(), plan, true); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.go")); err != nil || string(got) != "one\ntwo\nUSER WORK\n" {
+				t.Errorf("after the rewind a.go = %q (err %v), want the line of the user and not that of kode", got, err)
 			}
 		})
 	}
