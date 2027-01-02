@@ -142,6 +142,7 @@ func (s *editSession) ctrlCLocked() (done bool, line string, err error) {
 		s.redrawLocked(false)
 		return false, "", nil
 	case s.background:
+		s.interruptTurnLocked()
 		return false, "", nil
 	}
 	s.abandonLocked()

@@ -196,3 +196,73 @@ func TestQuietKeysTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
 		t.Error("restore did not put the status character back")
 	}
 }
+
+func waitPTYCondition(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func checkCtrlCFormOnPTY(t *testing.T, form keyForm) {
+	t.Helper()
+	master, slave := openTestPTY(t)
+	var out syncBuf
+	tty := NewOSTerminal(slave, slave)
+	scr := NewScreen(&out, tty, NewStyles(true))
+	stops := make(chan struct{}, 2)
+	ed := NewEditor(EditorOptions{
+		In: slave, Out: scr, Styles: NewStyles(true), Terminal: tty, Screen: scr,
+		OnInterrupt: func() { stops <- struct{}{} },
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := ed.SetFullscreen(ctx, true); err != nil {
+		t.Fatalf("SetFullscreen: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = ed.SetFullscreen(context.Background(), false)
+	})
+	sfd := int(slave.Fd())
+	waitPTYCondition(t, "pump raw mode on PTY", func() bool {
+		st, err := unix.IoctlGetTermios(sfd, ioctlGetTermios)
+		return err == nil && st.Lflag&unix.ISIG == 0
+	})
+	if _, err := master.WriteString("hello" + form.seq); err != nil {
+		t.Fatal(err)
+	}
+	waitPTYCondition(t, "draft cleared for "+form.name, func() bool {
+		return strings.Contains(out.String(), "ctrl+y puts the text back")
+	})
+	select {
+	case <-stops:
+		t.Fatalf("%s with text in box unexpectedly interrupted", form.name)
+	default:
+	}
+	if _, err := master.WriteString(form.seq); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stops:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s on empty box did not interrupt", form.name)
+	}
+}
+
+// On a real OS PTY in fullscreen during a turn, plain 0x03, kitty CSI u and
+// xterm modifyOtherKeys all flow through the editor: text in the box is cleared
+// without interrupting, and an empty box interrupts.
+func TestCtrlCAllFormsOnARealPTYDuringATurn(t *testing.T) {
+	t.Parallel()
+	for _, form := range ctrlCFormList {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			checkCtrlCFormOnPTY(t, form)
+		})
+	}
+}

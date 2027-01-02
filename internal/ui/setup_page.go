@@ -20,8 +20,10 @@ type setupPage struct {
 	leave  string // what esc does at the open question
 	enter  string // what Enter does while nothing is typed, "" for going on
 	quiet  func() // undoes that typed keys are not echoed, nil in fullscreen
-	// escaped is set when esc, not Ctrl+C, stopped what ran between two questions.
-	escaped atomic.Bool
+	// escaped is set when esc stopped what ran between two questions; interrupted
+	// is set when Ctrl+C did.
+	escaped     atomic.Bool
+	interrupted atomic.Bool
 }
 
 // openSetup takes the screen for the setup until close.
@@ -80,6 +82,7 @@ func (s *setupPage) cut(n int) { s.lines = s.lines[:min(n, len(s.lines))] }
 func (s *setupPage) during(style func(string) string, what string, work func()) {
 	n := len(s.lines)
 	s.escaped.Store(false)
+	s.interrupted.Store(false)
 	s.say(style, what)
 	work()
 	s.cut(n)
@@ -166,8 +169,20 @@ func (e *Editor) cols() int {
 	return cols
 }
 
-// pump is what reads the keys in fullscreen while no question does.
+// interruptFn returns the registered interrupt handler under e.mu.
+func (e *Editor) interruptFn() func() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.onInterrupt
+}
+
+// pump is what reads the keys in fullscreen while no question does. Raw mode
+// sends plain 0x03 through the same key parser as kitty CSI u and xterm
+// modifyOtherKeys so Ctrl+C behaves identically in every terminal.
 func (e *Editor) pump(ctx context.Context) {
+	if restore, err := e.rawMode(); err == nil {
+		defer restore()
+	}
 	if e.setup == nil {
 		e.pumpInput(ctx)
 		return
@@ -178,12 +193,21 @@ func (e *Editor) pump(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		switch {
-		case ev.kind == keyCtrlZ:
+		switch ev.kind {
+		case keyCtrlZ:
 			e.screen.suspend()
-		case ev.kind == keyEscape && e.onInterrupt != nil:
-			e.setup.escaped.Store(true)
-			e.onInterrupt()
+		case keyEscape:
+			if stop := e.interruptFn(); stop != nil {
+				e.setup.escaped.Store(true)
+				e.setup.interrupted.Store(false)
+				stop()
+			}
+		case keyCtrlC:
+			if stop := e.interruptFn(); stop != nil {
+				e.setup.escaped.Store(false)
+				e.setup.interrupted.Store(true)
+				stop()
+			}
 		}
 	}
 }

@@ -76,7 +76,7 @@ func (e *Editor) suspend(st *editSession) {
 	}
 	if e.screen.Active() {
 		e.screen.suspend()
-		e.reportKeys()
+		e.restoreReportedKeys()
 		return
 	}
 	e.mu.Lock()
@@ -97,6 +97,6 @@ func (e *Editor) suspend(st *editSession) {
 	e.screen.stop()
 	raw()
 	_, _ = io.WriteString(e.out, enablePasteANSI)
-	e.reportKeys()
+	e.restoreReportedKeys()
 	st.redrawLocked(true)
 }

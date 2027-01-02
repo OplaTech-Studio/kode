@@ -111,9 +111,17 @@ func (e *Editor) resumeMarker() (bool, error) {
 	return true, nil
 }
 
-// ctrlCForms are the bytes terminals send for Ctrl+C: plain, and with the
-// modified-key reports of kitty and xterm.
-var ctrlCForms = []string{"\x03", "\x1b[99;5u", "\x1b[27;5;99~"}
+// isCtrlCKey reports whether b is Ctrl+C in any form the editor decodes: plain
+// 0x03, kitty CSI u, or xterm modifyOtherKeys.
+func isCtrlCKey(b []byte) bool {
+	if len(b) == 1 && b[0] == 0x03 {
+		return true
+	}
+	if rest, ok := bytes.CutPrefix(b, []byte("\x1b[")); ok {
+		return decodeModifiedKey(string(rest)).kind == keyCtrlC
+	}
+	return false
+}
 
 // pasteStall is how long a paste has to pause before Ctrl+C is the user giving
 // up on it, and not a byte of its text.
@@ -130,7 +138,7 @@ func (e *Editor) readBracketedPasteBody() (inputEvent, error) {
 	e.paste = openPaste{}
 	for {
 		if e.bufIn.Buffered() == 0 && !e.src.waitMore(pasteStall) {
-			if key := e.arrived(); slices.Contains(ctrlCForms, string(key)) {
+			if key := e.arrived(); isCtrlCKey(key) {
 				_, _ = e.bufIn.Discard(len(key))
 				e.paste.lost = true
 				return inputEvent{kind: keyCtrlC}, nil

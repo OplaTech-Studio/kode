@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
@@ -67,10 +68,17 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 	screen := ui.NewScreen(stdout, tty, styles)
 	files := codeindex.NewFileList(codeindex.FileListOptions{Workspace: a.Workspace, WorkspaceRoot: a.WorkspaceRoot})
 	defer func() { _ = files.Close() }()
+	viewCtx, cancelView := context.WithCancel(ctx)
+	defer cancelView()
+	var interrupted atomic.Bool
 	editor := ui.NewEditor(ui.EditorOptions{
 		In: stdin, Out: screen, Styles: styles, Terminal: tty, Screen: screen, Files: files.Entries,
 		Commands: func() []ui.SlashItem { return viewCommands },
 		Status:   func() (string, ui.Tone) { return "", ui.ToneNormal }, // the view says what the keys do
+		OnInterrupt: func() {
+			interrupted.Store(true)
+			cancelView()
+		},
 		PasteImage: func(ctx context.Context) (llm.Image, error) {
 			return readClipboardImage(ctx, a.Workspace.TmpDir)
 		},
@@ -82,15 +90,15 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 		term:     &attacher{editor: editor, tty: tty, out: stdout},
 	}
 	s.confirm, s.confirmRisk = v.prompter.ConfirmStart, v.prompter.ConfirmRisk
-	if err := s.trust(ctx, a); err != nil {
+	if err := s.trust(viewCtx, a); err != nil {
 		return err
 	}
 	s.confirm, s.confirmRisk = v.confirmByEnter(errConfirmAuto), v.confirmByEnter(errConfirmBypass)
-	if err := editor.SetFullscreen(ctx, true); err != nil {
+	if err := editor.SetFullscreen(viewCtx, true); err != nil {
 		return err
 	}
 	defer func() {
-		_ = editor.SetFullscreen(ctx, false)
+		_ = editor.SetFullscreen(viewCtx, false)
 		if v.said != "" {
 			_, _ = io.WriteString(stdout, termSafe(v.said)+"\n")
 		}
@@ -101,17 +109,20 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 	files.WarmAsync()
 
 	for selected := back.session; ; {
-		leftByEsc, err := v.prompter.AgentView(ctx, v.options(selected))
+		leftByEsc, err := v.prompter.AgentView(viewCtx, v.options(selected))
+		if interrupted.Load() && ctx.Err() == nil {
+			return nil
+		}
 		if err != nil || back.session == "" || !leftByEsc {
 			return err
 		}
 		// The view was opened from this session, so the way out leads there.
-		if _, err := v.open(ctx, back.session); errors.Is(err, io.EOF) {
+		if _, err := v.open(viewCtx, back.session); errors.Is(err, io.EOF) {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if row, err := s.store.Find(ctx, back.session); err != nil || !row.Alive {
+		if row, err := s.store.Find(viewCtx, back.session); err != nil || !row.Alive {
 			return err
 		}
 		selected = back.session

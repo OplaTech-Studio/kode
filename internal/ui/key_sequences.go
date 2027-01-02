@@ -1,12 +1,36 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+// ReadKey reads one key using the editor's sequence parser so legacy bytes,
+// kitty CSI u and xterm modifyOtherKeys decode identically: "\x03" for Ctrl+C,
+// "\x04" for Ctrl+D, "\x1b" for Esc, typed text for keyText, or "" for other
+// escape sequences (arrows, mouse, function keys).
+func (e *Editor) ReadKey(ctx context.Context) (string, error) {
+	e.src.ctx = ctx
+	ev, err := e.readKey()
+	if err != nil {
+		return "", err
+	}
+	switch ev.kind {
+	case keyCtrlC:
+		return "\x03", nil
+	case keyCtrlD:
+		return "\x04", nil
+	case keyEscape:
+		return "\x1b", nil
+	case keyText:
+		return ev.text, nil
+	}
+	return "", nil
+}
 
 func (e *Editor) readKey() (inputEvent, error) {
 	if e.pasteComing() {
@@ -45,27 +69,31 @@ func (e *Editor) readKey() (inputEvent, error) {
 
 // controlKeys are the Ctrl+letter bytes the editor uses.
 var controlKeys = map[byte]keyKind{
-	0x01: keyHome,  // Ctrl+A
-	0x02: keyLeft,  // Ctrl+B
-	0x03: keyCtrlC, // Ctrl+C
-	0x04: keyCtrlD, // Ctrl+D
-	0x05: keyEnd,   // Ctrl+E
-	0x06: keyRight, // Ctrl+F
-	0x07: keyCtrlG, // Ctrl+G
-	0x0b: keyCtrlK, // Ctrl+K
-	0x0c: keyCtrlL, // Ctrl+L
-	0x0e: keyDown,  // Ctrl+N
-	0x0f: keyCtrlO, // Ctrl+O
-	0x10: keyUp,    // Ctrl+P
-	0x12: keyCtrlR, // Ctrl+R
-	0x14: keyCtrlT, // Ctrl+T
-	0x15: keyCtrlU, // Ctrl+U
-	0x16: keyCtrlV, // Ctrl+V
-	0x17: keyCtrlW, // Ctrl+W
-	0x18: keyCtrlX, // Ctrl+X
-	0x19: keyCtrlY, // Ctrl+Y
-	0x1a: keyCtrlZ, // Ctrl+Z
-	0x1f: keyUndo,  // Ctrl+_ and Ctrl+/
+	0x01: keyHome,      // Ctrl+A
+	0x02: keyLeft,      // Ctrl+B
+	0x03: keyCtrlC,     // Ctrl+C
+	0x04: keyCtrlD,     // Ctrl+D
+	0x05: keyEnd,       // Ctrl+E
+	0x06: keyRight,     // Ctrl+F
+	0x07: keyCtrlG,     // Ctrl+G
+	0x08: keyBackspace, // Ctrl+H
+	0x09: keyTab,       // Ctrl+I
+	0x0a: keyNewline,   // Ctrl+J
+	0x0b: keyCtrlK,     // Ctrl+K
+	0x0c: keyCtrlL,     // Ctrl+L
+	0x0d: keyEnter,     // Ctrl+M
+	0x0e: keyDown,      // Ctrl+N
+	0x0f: keyCtrlO,     // Ctrl+O
+	0x10: keyUp,        // Ctrl+P
+	0x12: keyCtrlR,     // Ctrl+R
+	0x14: keyCtrlT,     // Ctrl+T
+	0x15: keyCtrlU,     // Ctrl+U
+	0x16: keyCtrlV,     // Ctrl+V
+	0x17: keyCtrlW,     // Ctrl+W
+	0x18: keyCtrlX,     // Ctrl+X
+	0x19: keyCtrlY,     // Ctrl+Y
+	0x1a: keyCtrlZ,     // Ctrl+Z
+	0x1f: keyUndo,      // Ctrl+_ and Ctrl+/
 }
 
 // controlByteEvent is the key of a Ctrl+letter byte: its editing key, or an empty
@@ -83,12 +111,17 @@ var applicationKeys = map[byte]keyKind{
 // altKeys are the keys that a terminal sends as ESC and the key itself while Alt
 // or Option is held: Option with an arrow arrives as b and f in Ghostty and
 // Terminal.app. Any other key with Alt means nothing.
-var altKeys = map[int]keyKind{'b': keyWordLeft, 'f': keyWordRight, 'd': keyWordOut, 0x7f: keyCtrlW, 0x08: keyCtrlW}
+var altKeys = map[int]keyKind{
+	'b': keyWordLeft, 'B': keyWordLeft,
+	'f': keyWordRight, 'F': keyWordRight,
+	'd': keyWordOut, 'D': keyWordOut,
+	0x7f: keyCtrlW, 0x08: keyCtrlW,
+}
 
 // reportedKeys are keys by their code and their modifiers as decodeModifiedKey has them.
 // Cmd with backspace takes the line out in every text field of a Mac.
 var reportedKeys = map[[2]int]keyKind{
-	{'\t', 0}: keyTab, {'\t', 1}: keyShiftTab, {127, 8}: keyCtrlU, {8, 8}: keyCtrlU,
+	{'\t', 0}: keyTab, {'\t', 1}: keyShiftTab, {'[', 4}: keyEscape, {127, 8}: keyCtrlU, {8, 8}: keyCtrlU,
 	{'z', 8}: keyUndo, {'/', 4}: keyUndo, {'_', 4}: keyUndo, {'_', 5}: keyUndo, {'-', 5}: keyUndo,
 }
 
@@ -244,6 +277,15 @@ func (e *Editor) readControlSequence() (inputEvent, error) {
 	return decodeModifiedKey(seq), nil
 }
 
+// kittyLockMods are Caps Lock and Num Lock in kitty's modifier bitmask.
+const kittyLockMods = 64 | 128
+
+// isKittyRelease reports whether a kitty modifier field marks a key-up event (:3).
+func isKittyRelease(mods string) bool {
+	_, ev, ok := strings.Cut(mods, ":")
+	return ok && atoiPrefix(ev) == 3
+}
+
 // modifiedSequence matches Home and End with Ctrl (any other modifiers too), and the
 // left and right arrow with Alt, Ctrl or Cmd, as xterm sends them ("1;5H", "4;5~", "1;3D").
 func modifiedSequence(seq string) (inputEvent, bool) {
@@ -251,7 +293,10 @@ func modifiedSequence(seq string) (inputEvent, bool) {
 	if !ok {
 		return inputEvent{}, false
 	}
-	bits := atoiPrefix(mods) - 1
+	if isKittyRelease(mods) {
+		return inputEvent{}, true
+	}
+	bits := (atoiPrefix(mods) - 1) &^ kittyLockMods
 	ctrl, alt := bits&4 != 0, bits&2 != 0
 	switch key += seq[len(seq)-1:]; {
 	case ctrl && (key == "1H" || key == "1~" || key == "7~"):
@@ -266,8 +311,39 @@ func modifiedSequence(seq string) (inputEvent, bool) {
 		return inputEvent{kind: keyWordLeft}, true
 	case (ctrl || alt) && key == "1C":
 		return inputEvent{kind: keyWordRight}, true
+	case bits&8 != 0 && key == "3~":
+		return inputEvent{kind: keyCtrlK}, true
+	case (ctrl || alt) && key == "3~":
+		return inputEvent{kind: keyWordOut}, true
+	case bits&1 != 0 && key == "1Z":
+		return inputEvent{kind: keyShiftTab}, true
 	}
 	return inputEvent{}, false
+}
+
+// parseModifiedKey extracts code and mods from kitty "code;mods u" or xterm
+// "27;mods;code~". Key-up events (:3) return ok=false so they are ignored.
+func parseModifiedKey(seq string) (code, mods int, ok bool) {
+	switch {
+	case strings.HasSuffix(seq, "u"):
+		fields := strings.Split(strings.TrimSuffix(seq, "u"), ";")
+		code, mods = atoiPrefix(fields[0]), 1
+		if len(fields) > 1 {
+			if isKittyRelease(fields[1]) {
+				return 0, 0, false
+			}
+			mods = atoiPrefix(fields[1])
+		}
+	case strings.HasPrefix(seq, "27;") && strings.HasSuffix(seq, "~"):
+		fields := strings.Split(strings.TrimSuffix(seq, "~"), ";")
+		if len(fields) != 3 || isKittyRelease(fields[1]) {
+			return 0, 0, false
+		}
+		mods, code = atoiPrefix(fields[1]), atoiPrefix(fields[2])
+	default:
+		return 0, 0, false
+	}
+	return code, mods, code > 0 && mods > 0
 }
 
 // decodeModifiedKey reads the two reports of a key with modifiers: kitty's
@@ -276,28 +352,11 @@ func modifiedSequence(seq string) (inputEvent, bool) {
 // with kitty's protocol on, Esc and Ctrl+letter also arrive this way and map
 // back to their legacy keys.
 func decodeModifiedKey(seq string) inputEvent {
-	var code, mods int
-	switch {
-	case strings.HasSuffix(seq, "u"):
-		fields := strings.Split(strings.TrimSuffix(seq, "u"), ";")
-		code = atoiPrefix(fields[0])
-		mods = 1
-		if len(fields) > 1 {
-			mods = atoiPrefix(fields[1])
-		}
-	case strings.HasPrefix(seq, "27;") && strings.HasSuffix(seq, "~"):
-		fields := strings.Split(strings.TrimSuffix(seq, "~"), ";")
-		if len(fields) != 3 {
-			return inputEvent{}
-		}
-		mods, code = atoiPrefix(fields[1]), atoiPrefix(fields[2])
-	default:
+	code, mods, ok := parseModifiedKey(seq)
+	if !ok {
 		return inputEvent{}
 	}
-	if code <= 0 || mods <= 0 {
-		return inputEvent{}
-	}
-	bits := mods - 1
+	bits := (mods - 1) &^ kittyLockMods
 	ctrl := bits&4 != 0
 	if code == kittyKeypadEnter {
 		code = '\r'
@@ -319,7 +378,7 @@ func decodeModifiedKey(seq string) inputEvent {
 		return inputEvent{kind: keyTab}
 	case bits&(2|4) == 0 && (code == 127 || code == 8):
 		return inputEvent{kind: keyBackspace}
-	case ctrl && code >= 'a' && code <= 'z':
+	case ctrl && bits&(2|8) == 0 && (code >= 'a' && code <= 'z' || code >= 'A' && code <= 'Z'):
 		return controlByteEvent(byte(code) & 0x1f)
 	case bits&(2|4) != 0:
 		return inputEvent{kind: altKeys[code]}

@@ -612,7 +612,7 @@ func (b *bgSession) setMode(mode string) {
 		b.log("change the mode", err)
 		return
 	}
-	r.editor.Redraw()
+	r.editor.Resized()
 	b.showStatus(now)
 }
 
@@ -629,7 +629,7 @@ func (b *bgSession) setModel(name string) error {
 		return err
 	}
 	b.noteChanges()
-	r.editor.Redraw()
+	r.editor.Resized()
 	b.showStatus(now)
 	return nil
 }

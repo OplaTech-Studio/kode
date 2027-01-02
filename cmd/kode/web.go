@@ -131,8 +131,10 @@ func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.
 		return err
 	}
 	tty := ui.NewOSTerminal(stdin, stdout)
-	w := &webTerminal{door: web.NewDoor(home), out: stdout, in: stdin, tty: tty, styles: ui.NewStyles(!isTerminalWriter(stdout)), alone: !tty.IsTerminal() || !isTerminalWriter(stdout)}
-	w.ways = newWebWays(ui.NewPrompter(ui.PrompterOptions{In: stdin, Out: stdout, Terminal: tty, Styles: w.styles}), home, cfg)
+	styles := ui.NewStyles(!isTerminalWriter(stdout))
+	editor := ui.NewEditor(ui.EditorOptions{In: stdin, Out: stdout, Terminal: tty, Styles: styles})
+	w := &webTerminal{door: web.NewDoor(home), out: stdout, in: stdin, tty: tty, editor: editor, styles: styles, alone: !tty.IsTerminal() || !isTerminalWriter(stdout)}
+	w.ways = newWebWays(ui.NewPrompter(ui.PrompterOptions{Editor: editor, Out: stdout, Styles: w.styles}), home, cfg)
 	if w.sessions, err = newWebSessions(home, w.say); err != nil {
 		return err
 	}
@@ -380,6 +382,7 @@ type webTerminal struct {
 	out      io.Writer
 	in       io.Reader
 	tty      *ui.OSTerminal
+	editor   *ui.Editor
 	styles   ui.Styles
 	alone    bool // nobody sees it or types: it runs as a service
 	address  string
@@ -431,17 +434,33 @@ func (w *webTerminal) run(ctx context.Context, about []string) error {
 		w.print("  " + line)
 	}
 	keys := make(chan byte)
+	ed := w.editor
+	if ed == nil {
+		opts := ui.EditorOptions{In: w.in, Out: w.out, Styles: w.styles}
+		if w.tty != nil {
+			opts.Terminal = w.tty
+		}
+		ed = ui.NewEditor(opts)
+	}
+	readCtx, stopRead := context.WithCancel(ctx)
+	defer stopRead()
 	go func() {
 		defer crash.Recover()
-		var key [1]byte
-		for key[0] != otherAddressKey { // what comes after it is for the list of the ways
-			if n, err := w.in.Read(key[:]); err != nil || n == 0 {
+		for {
+			got, err := ed.ReadKey(readCtx)
+			if err != nil {
 				return // the terminal is gone, and a signal says so too
 			}
-			select {
-			case keys <- key[0]:
-			case <-ctx.Done():
-				return
+			for i := 0; i < len(got); i++ {
+				b := got[i]
+				select {
+				case keys <- b:
+				case <-readCtx.Done():
+					return
+				}
+				if b == 'q' || b == 3 || b == 4 || b == otherAddressKey && !w.guest {
+					return // what comes after it is for the list of the ways, or kode web ends
+				}
 			}
 		}
 	}()
@@ -475,7 +494,7 @@ func (w *webTerminal) keys(ctx context.Context, keys <-chan byte) error {
 			w.say("This code has ended. n makes a new one.")
 		case key := <-keys:
 			switch {
-			case key == 'q' || key == 4:
+			case key == 'q' || key == 3 || key == 4:
 				return nil
 			case key == otherAddressKey && !w.guest:
 				return errAnotherWay

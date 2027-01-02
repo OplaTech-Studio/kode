@@ -363,10 +363,11 @@ func runInitCommand(
 	}
 
 	editor := ui.NewEditor(ui.EditorOptions{
-		In:       stdin,
-		Out:      stdout,
-		Styles:   styles,
-		Terminal: tty,
+		In:          stdin,
+		Out:         stdout,
+		Styles:      styles,
+		Terminal:    tty,
+		OnInterrupt: opts.Interrupt,
 	})
 	defer func() {
 		if p := recover(); p != nil {

@@ -302,7 +302,12 @@ func (s *setupRun) askKey(ctx context.Context) (setupMove, error) {
 // signIn has the user sign in, which nobody does twice: there is no way back to it.
 func (s *setupRun) signIn(ctx context.Context) (setupMove, error) {
 	s.page.settle() // the address of the sign-in is printed below
+	s.page.escaped.Store(false)
+	s.page.interrupted.Store(false)
 	if err := s.opts.SignIn(ctx); err != nil {
+		if errors.Is(err, context.Canceled) && s.page.interrupted.Load() {
+			return setupBack, ErrInputInterrupted
+		}
 		end := "the sign-in failed: " + err.Error()
 		if errors.Is(err, context.Canceled) {
 			end = "the sign-in was given up"

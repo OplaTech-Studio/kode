@@ -208,6 +208,9 @@ func (t *shellTool) startInTerminal(ctx context.Context, call *shellCall, spec p
 		session.answer(e.proc.Done())
 	}()
 	session.settle(ctx, e.proc.Done(), awaited{}, terminalSlow, terminalWait)
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
 	out := e.look(true)
 	out.Content = fmt.Sprintf("started %s in a terminal of %d columns and %d rows; terminal_type types into it and shows the screen, bash_kill ends it\n", id, call.size.cols, call.size.rows) + out.Content
 	if !e.proc.State().Running {

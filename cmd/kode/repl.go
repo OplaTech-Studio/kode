@@ -262,8 +262,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		if r.editor.Repeats(exitHint) {
 			return line, false, io.EOF
 		}
-		r.stopsWaiting()
-		r.editor.SetNotice(exitHint)
+		if !r.stopsWaiting() {
+			r.editor.SetNotice(exitHint)
+		}
 		return line, false, nil
 	case errors.Is(err, errStopsWaiting):
 		r.stopsWaiting()
@@ -282,16 +283,23 @@ func (r *repl) runGoesOn() {
 	r.loopCmd.isRun.Store(seen != nil && r.session.InTurn() && seen.began(r.session.History()))
 }
 
-// stopsWaiting has nothing go on by itself that waits for its time.
-func (r *repl) stopsWaiting() {
-	r.goal.turnFailed(context.Canceled)
+// stopsWaiting has nothing go on by itself that waits for its time, and reports
+// whether anything was waiting.
+func (r *repl) stopsWaiting() (stopped bool) {
+	if r.goal.goal != "" {
+		stopped = true
+		r.goal.turnFailed(context.Canceled)
+	}
 	if r.goOn.drop() {
+		stopped = true
 		r.goal.says(goOnDropped)
 	}
 	r.opts.Background.stopResuming()
 	if why := r.app.later.drop(); why != "" {
+		stopped = true
 		r.goal.says("kode waits for you again, and no longer looks by itself: " + why)
 	}
+	return stopped
 }
 
 // rewindByKey is what esc esc in an empty input box does.

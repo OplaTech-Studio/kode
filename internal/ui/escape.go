@@ -47,13 +47,7 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 			s.redrawLocked(true)
 			return false, "", nil
 		}
-		// Who stops the turn stays, also when Ctrl+D came before.
-		if slices.ContainsFunc(s.editor.queue, queuedLine.ends) {
-			s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
-			s.editor.pendingNotice = "kode stays open, as you stopped the turn"
-		}
-		s.redrawLocked(true)
-		s.editor.onInterrupt()
+		s.interruptTurnLocked()
 		return false, "", nil
 	}
 	if s.background || s.transient {
@@ -74,6 +68,20 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 	}
 	s.abandonLocked()
 	return true, "", ErrRewindRequested
+}
+
+// interruptTurnLocked stops the running turn and cancels any queued ctrl+d exit.
+func (s *editSession) interruptTurnLocked() {
+	if s.editor.onInterrupt == nil {
+		return
+	}
+	// Who stops the turn stays, also when Ctrl+D came before.
+	if slices.ContainsFunc(s.editor.queue, queuedLine.ends) {
+		s.editor.queue = slices.DeleteFunc(s.editor.queue, queuedLine.ends)
+		s.editor.pendingNotice = "kode stays open, as you stopped the turn"
+	}
+	s.redrawLocked(true)
+	s.editor.onInterrupt()
 }
 
 // emptyLocked reports whether there is nothing in the box, not even a blank.

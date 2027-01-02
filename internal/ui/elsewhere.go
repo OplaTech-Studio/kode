@@ -91,17 +91,22 @@ func (e *Editor) leaves(ev inputEvent, left bool) bool {
 	return false
 }
 
+// restoreReportedKeys re-enables modified-key reporting if a prompt had it on.
+func (e *Editor) restoreReportedKeys() {
+	e.termMu.Lock()
+	if e.keysOn {
+		_, _ = io.WriteString(e.out, enableKeysANSI)
+	}
+	e.termMu.Unlock()
+}
+
 // Redraw draws everything on a terminal that has taken the place of the one
 // before, in fullscreen. What was typed before the user can see it answers no
 // dialog.
 func (e *Editor) Redraw() {
 	e.waitForQuiet(e.dialogQuiet)
 	e.screen.reenter()
-	e.termMu.Lock()
-	if e.keysOn {
-		_, _ = io.WriteString(e.out, enableKeysANSI)
-	}
-	e.termMu.Unlock()
+	e.restoreReportedKeys()
 	e.screen.resized()
 }
 
