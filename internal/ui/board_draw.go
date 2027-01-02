@@ -74,6 +74,7 @@ func (f boardFrame) lines(cols int) []string {
 	if f.reads {
 		return append(head, f.reading(f.height-len(head))...)
 	}
+	head = slices.Concat(head[:len(head)-1], f.questions(max(2, f.height/4)), head[len(head)-1:])
 	team := f.team(max(4, f.height/4+1))
 	rest := f.height - len(head) - len(team)
 	var detail []string
@@ -127,6 +128,29 @@ func (f boardFrame) head() []string {
 	return append(out, "")
 }
 
+// questions are what the members wait for the user with, in at most room rows: all of it, before anything
+// else, as it is what keeps the work from going on.
+func (f boardFrame) questions(room int) (out []string) {
+	for _, t := range f.data.Tasks {
+		if t.Asks == "" {
+			continue
+		}
+		who := oneLine(cmp.Or(t.Owner, "task "+t.ID))
+		rows := wrapWords(who+" asks: "+oneLine(t.Asks), max(10, f.width-2))
+		for i, row := range rows {
+			if rest, ok := strings.CutPrefix(row, who); i == 0 && ok {
+				out = append(out, f.st.Warn("! ")+f.name(who)+rest)
+				continue
+			}
+			out = append(out, "  "+row)
+		}
+	}
+	if over := len(out) - room; over > 0 {
+		out = append(out[:room-1], f.st.Dim(ellipsize(fmt.Sprintf("  … %d more lines · space reads a task in full", over+1), f.width)))
+	}
+	return out
+}
+
 // allDone reports whether the team has no task left.
 func (f boardFrame) allDone() bool {
 	return len(f.data.Tasks) > 0 && !slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Group != BoardDone })
@@ -153,6 +177,8 @@ func (f boardFrame) leadLine(width int) string {
 		return tint(ellipsize(at, width))
 	case f.data.Lead != "" && (f.data.Over || f.allDone() && !slices.ContainsFunc(f.data.Team, func(m BoardMember) bool { return m.State == "" })):
 		return f.st.Dim(ellipsize(name+" · waits for you", width))
+	case f.data.Lead != "" && slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Asks != "" }):
+		return f.st.Warn(ellipsize(name+" · waits for your answer", width))
 	case f.data.Lead != "":
 		return f.st.Dim(ellipsize(name+" · waits for mail from the team, and for you", width))
 	}
@@ -320,6 +346,9 @@ func (f boardFrame) ownerCols() (w int) {
 // taskNote says what holds a task up. What its agent does is under Team.
 func (f boardFrame) taskNote(t BoardTask) string {
 	note := oneLine(t.Note)
+	if t.Asks != "" { // which stands over the tasks, in full
+		note = "asks you"
+	}
 	if t.Group == BoardBlocked && note != "" {
 		return f.st.Warn(note)
 	}
@@ -509,7 +538,7 @@ func (f boardFrame) memberRows(members []BoardMember, room int) []string {
 	}
 	if fit := (left - 1) / avatarRows * f.cardsPerRow(); fit > 0 && fit < busy { // and a line for the rest
 		if cards := f.cards(members[:fit], false, left); cards != nil {
-			return slices.Concat(cards, []string{f.namesLine("also at work", members, fit, busy, len(cards))}, f.standingLines(members, busy, len(cards)+1))
+			return slices.Concat(cards, []string{f.namesLine(f.st.Dim("  also at work"), members, fit, busy, len(cards))}, f.standingLines(members, busy, len(cards)+1))
 		}
 	}
 	if len(members) <= room {
@@ -543,15 +572,15 @@ func (f boardFrame) standingLines(members []BoardMember, from, y int) (out []str
 		if y >= 0 {
 			at += len(out)
 		}
-		out = append(out, f.namesLine(how.String(), members, from, to, at))
+		out = append(out, f.namesLine("  "+f.toned(how, how.String(), f.st.Dim), members, from, to, at))
 		from = to
 	}
 	return out
 }
 
 // namesLine names some of the members, the highlighted one always among them.
-func (f boardFrame) namesLine(title string, members []BoardMember, from, to, y int) string {
-	head := fmt.Sprintf("  %s · %d: ", title, to-from)
+func (f boardFrame) namesLine(how string, members []BoardMember, from, to, y int) string {
+	head := how + f.st.Dim(fmt.Sprintf(" · %d: ", to-from))
 	names := make([]string, 0, to-from)
 	at := -1
 	for i, m := range members[from:to] {
@@ -562,7 +591,7 @@ func (f boardFrame) namesLine(title string, members []BoardMember, from, to, y i
 		names = append(names, name)
 	}
 	line := func(first, last int) string {
-		out := f.st.Dim(head)
+		out := head
 		if first > 0 {
 			out += f.st.Dim("… ")
 		}
@@ -604,15 +633,15 @@ func (f boardFrame) state(m BoardMember) string {
 	return "working"
 }
 
-// tinted has a state stand out that keeps a member from its work.
-func (f boardFrame) tinted(m BoardMember, state string) string {
-	switch f.standing(m) {
+// toned has text stand out about who is kept from its work, and is as in does it for the others.
+func (f boardFrame) toned(how standing, text string, as func(string) string) string {
+	switch how {
 	case hasFailed:
-		return f.st.DiffDel(state)
+		return f.st.DiffDel(text)
 	case isBlocked:
-		return f.st.Warn(state)
+		return f.st.Warn(text)
 	}
-	return state
+	return as(text)
 }
 
 func (f boardFrame) usage(m BoardMember) string {
@@ -666,7 +695,7 @@ func (f boardFrame) memberLine(m BoardMember, chosen bool) string {
 	state := ellipsize(f.state(m), max(6, f.width-2-nameW-2-uniseg.StringWidth(usage)-2))
 	stateW := max(uniseg.StringWidth(state), min(34, f.width/3))
 	return clipStyled(f.mark(paneTeam, chosen)+agentName(f.st, m.Look, name)+strings.Repeat(" ", nameW-uniseg.StringWidth(name)+2)+
-		state+strings.Repeat(" ", stateW-uniseg.StringWidth(state)+2)+f.st.Dim(usage), f.width)
+		f.toned(f.standing(m), state, f.st.Plain)+strings.Repeat(" ", stateW-uniseg.StringWidth(state)+2)+f.st.Dim(usage), f.width)
 }
 
 func (f boardFrame) cardsPerRow() int { return max(1, (f.width-2)/minCardCols) }
@@ -702,7 +731,7 @@ func (f boardFrame) cards(members []BoardMember, gap bool, room int) []string {
 			if start+i == f.at(paneTeam) && f.pane == paneTeam {
 				name = f.st.Accent("❯ ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			}
-			text := []string{name, "  " + f.tinted(m, ellipsize(f.state(m), textW-2)), "  " + f.st.Dim(f.cardUsage(m, textW-2))}
+			text := []string{name, "  " + f.toned(f.standing(m), ellipsize(f.state(m), textW-2), f.st.Plain), "  " + f.st.Dim(f.cardUsage(m, textW-2))}
 			for len(lines) < len(art) {
 				lines = append(lines, "  ")
 			}
@@ -781,6 +810,8 @@ func (f boardFrame) tag(l BoardEntry) string {
 	switch {
 	case l.Good:
 		return f.st.DiffAdd("✓ " + oneLine(l.Tag))
+	case l.Stuck:
+		return f.st.Warn(groupMarks[BoardBlocked] + " " + oneLine(l.Tag))
 	case l.Bad:
 		return f.st.DiffDel("✗ " + oneLine(l.Tag))
 	}

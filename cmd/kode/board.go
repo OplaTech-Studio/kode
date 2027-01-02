@@ -122,7 +122,7 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	}
 	for _, t := range s.Tasks {
 		b.Tasks = append(b.Tasks, ui.BoardTask{
-			ID: strconv.Itoa(t.ID), Title: t.Title, Owner: t.Owner, Group: groupOf(t.State), Note: noteOf(t), Detail: aboutTask(t), At: t.UpdatedAt,
+			ID: strconv.Itoa(t.ID), Title: t.Title, Owner: t.Owner, Group: groupOf(t.State), Note: noteOf(t), Asks: asksOf(t), Detail: aboutTask(t), At: t.UpdatedAt,
 		})
 	}
 	for i, m := range s.Members {
@@ -224,6 +224,14 @@ func noteOf(t team.Task) string {
 		return strings.TrimSuffix(string(t.State)+": "+t.Note, ": ")
 	}
 	return ""
+}
+
+// asksOf is what its member needs before the task goes on, "" for any other one.
+func asksOf(t team.Task) string {
+	if t.State != team.TaskBlocked {
+		return ""
+	}
+	return t.Note
 }
 
 func joinInts(ids []int) string {
@@ -331,6 +339,7 @@ func eventEntry(e team.Event) ui.BoardEntry {
 	case "task_completed":
 		l.Tag, l.Good = task, true
 	case "task_blocked", "task_failed":
+		l.Stuck = e.Kind == "task_blocked"
 		l.Tag, l.Bad = task+" "+strings.TrimPrefix(e.Kind, "task_"), true
 	case "task_cancelled":
 		l.Tag = "cancelled " + task

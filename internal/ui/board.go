@@ -67,6 +67,7 @@ type BoardTask struct {
 	ID, Title, Owner string
 	Group            BoardGroup
 	Note             string // what it waits for, or is blocked by
+	Asks             string // what its agent needs to know before it goes on
 	Detail           string
 	Cells            []string  // how far it is in each of the stages
 	Under            bool      // part of the milestone above it
@@ -93,6 +94,7 @@ type BoardEntry struct {
 	Text     string
 	Good     bool
 	Bad      bool
+	Stuck    bool // it waits for an answer, and has not failed
 }
 
 // BoardUser is who an entry of the user is from.

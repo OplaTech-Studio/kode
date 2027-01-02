@@ -1009,3 +1009,49 @@ func TestTheColumnsFitInAHundred(t *testing.T) {
 	r.scr.resized()
 	r.waitText(t, "· esc to go back")
 }
+
+// What a member asks is what keeps the team from going on. It was cut off in a small window and in the
+// columns, with empty rows below it, and its state was yellow here, red there and dim in a third place.
+func TestWhatAMemberAsksStandsFirstAndInFull(t *testing.T) {
+	t.Parallel()
+	const asks = "on which device do we try it first, the iPhone or the Android phone that lies in the drawer?"
+	for _, tc := range []struct {
+		name       string
+		cols, rows int
+		kanban     bool
+	}{{"small", 56, 20, false}, {"list", 96, 32, false}, {"columns", 156, 45, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := teamData()
+			b.Tasks = slices.Clone(b.Tasks)
+			b.Tasks[2].Note, b.Tasks[2].Asks = asks, asks
+			b.Log = slices.Clone(b.Log)
+			b.Log[2].Stuck = true
+			st := NewStyles(true)
+			act := NewActivity(NewRenderer(io.Discard, st), false, nil)
+			board := &teamBoard{data: b, loaded: true, kanban: tc.kanban, pane: paneTasks}
+			drawn := board.text(st, act, clockAt(5), tc.cols, tc.rows-4)
+			plain := strings.Split(promptSGR.ReplaceAllString(drawn, ""), "\r\n")
+			text := strings.Join(strings.Fields(strings.Join(plain, " ")), " ")
+			if !strings.Contains(text, "! bo asks: "+asks) || !strings.Contains(text, "lead · waits for your answer") {
+				t.Errorf("the board is\n%s", strings.Join(plain, "\n"))
+			}
+			first := slices.IndexFunc(plain, func(row string) bool { return strings.Contains(row, "bo asks: ") })
+			if tasks := slices.IndexFunc(plain, func(row string) bool { return strings.Contains(row, "Tasks · ") }); first < 0 || first > tasks {
+				t.Errorf("it stands in row %d, the tasks in %d", first, tasks)
+			}
+			for _, row := range strings.Split(drawn, "\r\n") {
+				if strings.Contains(row, "task 3 blocked") && !strings.Contains(row, st.Warn("! task 3 blocked")) ||
+					strings.Contains(row, "blocked · 1") && !strings.Contains(row, st.Warn("blocked")) {
+					t.Errorf("blocked has another color in %q", row)
+				}
+				if _, question, ok := strings.Cut(row, " asks: "); ok && strings.Contains(question, "\x1b[") {
+					t.Errorf("the question has not the full contrast: %q", row)
+				}
+			}
+			if len(plain) > tc.rows-4+1 {
+				t.Errorf("%d rows, and there are %d", len(plain)-1, tc.rows-4)
+			}
+		})
+	}
+}

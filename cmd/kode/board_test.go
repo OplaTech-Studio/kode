@@ -62,6 +62,10 @@ func TestTheBoardOfASwarm(t *testing.T) {
 	if want := []string{"1 d ", "2 r ", "3 b needs a key", "4 w after 2, 3", "5 d cancelled: not now"}; !slices.Equal(tasks, want) {
 		t.Errorf("tasks %q, want %q", tasks, want)
 	}
+	stuck := slices.IndexFunc(b.Log, func(l ui.BoardEntry) bool { return l.Stuck })
+	if b.Tasks[2].Asks != "needs a key" || b.Tasks[4].Asks != "" || stuck < 0 || b.Log[stuck].Tag != "task 3 blocked" {
+		t.Errorf("what it waits for the user with: %+v, entry %d", b.Tasks, stuck)
+	}
 	if d := b.Tasks[0].Detail; !strings.Contains(d, "done when: a line") || !strings.Contains(d, "evidence: cart.go:7") {
 		t.Errorf("detail %q", d)
 	}
