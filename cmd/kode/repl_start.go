@@ -271,8 +271,11 @@ func (r *repl) openPrompts() {
 		Styles:       r.styles,
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
-		Judge:        judge.decide,
-		JudgeAgain:   judge.again,
+		Judge:        r.opts.Background.whileJudged(judge.decide),
+		JudgeAgain: func(ctx context.Context) error {
+			r.opts.Background.checks(ctx) // until it has said something
+			return judge.again(ctx)
+		},
 		Unanswered: func(ctx context.Context, req ui.Request) {
 			r.app.refused(grants.authorizer(ctx).Root(), req, "", "nobody answered in time")
 		},

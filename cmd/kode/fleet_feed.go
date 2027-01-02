@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -376,7 +377,7 @@ func (l *liveTalk) here() int {
 	if strings.TrimSpace(l.text.String()) != "" {
 		at++
 	}
-	for i := len(l.calls) - 1; i >= 0 && l.calls[i].entry.State == fleet.StepRuns; i-- {
+	for i := len(l.calls) - 1; i >= 0 && slices.Contains([]string{fleet.StepRuns, fleet.StepChecked}, l.calls[i].entry.State); i-- {
 		at--
 	}
 	return at
@@ -601,6 +602,43 @@ func (l *liveTalk) call(ev agent.ToolEvent, entry fleet.Entry) {
 	}
 	l.calls = append(l.calls, liveCall{id: ev.CallID, entry: entry})
 	l.tell()
+}
+
+// wouldDo is what a step would do that ui.ToolDone calls so once it is done.
+var wouldDo = map[string]string{"Ran": "run", "Read": "read", "Fetched": "open", "Edited": "edit", "Wrote": "write", "Deleted": "delete", "Moved": "move", "Typed": "type into"}
+
+type judgeFunc = func(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool)
+
+// checks has the other screens say of the step of the main agent that ctx runs for that it is checked,
+// and not that it runs, until over: in auto mode the second model thinks about it, and that takes
+// minutes when its provider refuses.
+func (b *bgSession) checks(ctx context.Context) (over func()) {
+	ev, ok := agent.ToolEventFromContext(ctx)
+	if b == nil || !ok || ev.AgentName != mainAgent || !b.repl.app.Authorizer.Unattended() {
+		return func() { /* nothing was said */ }
+	}
+	runs := stepEntry(b.talk.label(ev.ToolName, ev.Arguments), b.clean, fleet.StepRuns)
+	checked := runs
+	checked.State, checked.What = fleet.StepChecked, "Checking whether it may "+cmp.Or(wouldDo[runs.What], "use "+runs.What)
+	b.talk.call(ev, checked)
+	b.working(fleet.Working, checked.What+" "+checked.How)
+	return func() {
+		b.talk.call(ev, runs)
+		b.working(fleet.Working, ui.ToolSummary(cmp.Or(ev.Summary, ev.ToolName)))
+	}
+}
+
+// whileJudged is judge with a word of it on the other screens, see checks. What it leaves to the user
+// is theirs to say.
+func (b *bgSession) whileJudged(judge judgeFunc) judgeFunc {
+	return func(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
+		over := b.checks(ctx)
+		res, ok := judge(ctx, req)
+		if !ok || res.Approved {
+			over()
+		}
+		return res, ok
+	}
 }
 
 // showStatus tells the feed how the session stands. b.mu is not held.

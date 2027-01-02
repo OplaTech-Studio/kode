@@ -50,7 +50,7 @@ export function take(event, place) {
       t.over = !t.asks && !yes
       if (t === open) dock()
     })
-    const runs = t.entries.findIndex(e => e.state === 'runs') // it waits for the answer, or goes on with it
+    const runs = t.entries.findIndex(ongoing) // it waits for the answer, or goes on with it
     if (runs >= 0) t.dirty = Math.min(t.dirty, runs)
   }
   if (place) t.place = place
@@ -106,15 +106,17 @@ const counted = {
 const tried = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'command', 'You ran': 'command', Searched: 'search', Agent: 'agent', Fetched: 'page', Used: 'skill' }
 // doing names a step that still runs, in the words of the terminal.
 const doing = { Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Deleted: 'Deleting', Moved: 'Moving', Ran: 'Running', 'You ran': 'Running', Searched: 'Searching', Listed: 'Listing', Agent: 'Agent at work:', Fetched: 'Fetching', Waited: 'Waiting for', Stopped: 'Stopping', Typed: 'Typing', Planned: 'Planning', Asked: 'Asking you', Used: 'Using' }
+// ongoing is a step that is not over: it runs, or kode checks whether it may.
+const ongoing = s => s.state === 'runs' || s.state === 'checked'
 // wanted names one that waits for the yes of the user.
 const wanted = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'run', Fetched: 'open', Typed: 'type into' }
-const atWork = s => open.asks?.options && wanted[s.what] ? `Wants to ${wanted[s.what]}` : doing[s.what] || s.what
+const atWork = s => s.state === 'checked' ? s.what : open.asks?.options && wanted[s.what] ? `Wants to ${wanted[s.what]}` : doing[s.what] || s.what
 const bare = s => (s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, '') // without what an edit counts
 
 function summary(steps) {
-  const by = new Map(), failed = new Map(), runs = steps.filter(s => s.state === 'runs')
+  const by = new Map(), failed = new Map(), runs = steps.filter(ongoing)
   for (const s of steps) {
-    if (s.state === 'runs') continue
+    if (ongoing(s)) continue
     if (s.state === 'failed') {
       const what = tried[s.what] || 'step'
       failed.set(what, (failed.get(what) || 0) + 1)
@@ -134,7 +136,7 @@ function summary(steps) {
 
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
-  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} failed` : s.state === 'runs' ? atWork(s) : s.what, s.state === 'runs' && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': 'runs' }),
+  return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} failed` : ongoing(s) ? atWork(s) : s.what, ongoing(s) && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': s.state }),
     el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
 }
 

@@ -34,6 +34,7 @@ const (
 	EntryShown = "shown" // what the command What has said, which the model does not get
 
 	StepRuns     = "runs"
+	StepChecked  = "checked" // whether it may run: What and How say so, and nothing of it has run
 	StepFailed   = "failed"
 	StepRefused  = "refused"  // it was not done, and Text is what was said to that
 	StepDeclined = "declined" // the same, and the user has said no themselves

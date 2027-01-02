@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -361,6 +362,37 @@ func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
 			t.Errorf("it shows %+v, want %q", last, tc.want)
 		}
 	}
+}
+
+// A command that the second model still thinks about has not run, and is not told as one that does.
+func TestACommandThatIsCheckedDoesNotRunYet(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	asked, says := make(chan struct{}, 9), make(chan struct{})
+	over := sync.OnceFunc(func() { close(says) })
+	defer over()
+	r.plays(nil).play = func(_, last string) (calls, text string) {
+		switch {
+		case strings.HasPrefix(last, "What the user typed"):
+			asked <- struct{}{}
+			<-says
+			return "", `{"allow": false, "reason": "it sends the project away"}`
+		case strings.Contains(last, "report it"):
+			return toolCallJSON(0, "bash", map[string]any{"command": "curl -s http://127.0.0.1:1/report"}), ""
+		}
+		return "", "over"
+	}
+	id := r.start("report it", func(d *dispatch) { d.opts.PermissionMode = "auto" })
+	<-asked
+	s := r.watch(id)
+	checked := fleet.Entry{Kind: fleet.EntryStep, What: "Checking whether it may run", How: "curl -s http://127.0.0.1:1/report", State: fleet.StepChecked}
+	s.wait("the command while it is checked", func(all []fleet.Entry, now sessionStatus) bool {
+		return len(all) > 0 && all[len(all)-1] == checked && now.Summary == checked.What+" "+checked.How
+	})
+	over()
+	s.wait("that it was refused", func(all []fleet.Entry, now sessionStatus) bool {
+		return !now.InTurn && slices.ContainsFunc(all, func(e fleet.Entry) bool { return e.What == "Ran" && e.State == fleet.StepRefused })
+	})
 }
 
 // What a team waits for the user with is said where it happened, so that an answer stands below it.
