@@ -429,8 +429,18 @@ async function told() {
   await wait('that it has run', () => $('#talk').innerText.includes('You have let it run.') && !button('Let it run after all'))
   await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
+  await test('holds', [me('go'), step('Read', 'a.go'), { kind: 'note', state: 'yes', text: 'You said yes to the edit of a.go, and to the next ones. '.repeat(9) }, step('Ran', 'make'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
+  await wait('a yes between two steps', () => $('.said svg.i-yes'))
+  const lines = [...$('#talk').children].filter(e => e.matches('.steps, .said')).map(e => {
+    const words = document.createRange(), sign = e.querySelector('svg').getBoundingClientRect()
+    words.selectNodeContents(e.querySelector('span'))
+    const line = words.getClientRects()[0], all = words.getBoundingClientRect()
+    return { left: line.left, top: all.top, bottom: all.bottom, off: Math.abs((sign.top + sign.bottom) / 2 - (line.top + line.bottom) / 2) }
+  })
+  check('what the user has said stands at the edge of the steps, with its sign at the first line', lines.length === 4 && lines.every(l => Math.abs(l.left - lines[0].left) < 1 && l.off < 2), JSON.stringify(lines))
+  const gaps = lines.slice(1).map((l, i) => l.top - lines[i].bottom)
+  check('and the gaps are even', Math.max(...gaps) - Math.min(...gaps) < 2, gaps)
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
-  await test('holds', [me('go'), { kind: 'note', text: 'goal reached · 4 turns\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }])
   await test('holds', [me('go'), { kind: 'shown', what: '/recap', text: ['since you wrote "go", 10m ago', '/recap all tells what was before', '', 'waits for you', '  the goal is not reached, stopped: it · /goal resume goes on with it', '', 'done', '  a.go edited, +2 -0',
     '', 'where its changes are', '  in ~/notes, not committed: a.go', '', 'refused', '  2. curl x · no', '     rm y · by you', '  /recap allow <number> lets one with a number run, once'].join('\n') }])
   const recap = await wait('the recap', () => $('.recap')), rows = [...recap.children]

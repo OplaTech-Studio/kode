@@ -373,19 +373,17 @@ func TestTheWordsForAnAnswer(t *testing.T) {
 			t.Errorf("%s: %q", title, got)
 		}
 	}
-	// Which yes it was stands there in the words of the button, which may allow more or less than the
-	// first one.
+	// Which yes it was stands there in a few words, or in those of the button when it allows less than
+	// the first one.
 	for label, want := range map[string]string{
 		"Yes, allow once": "", "Yes, this file once": "",
-		"Yes, allow all edits this session":                "allow all edits this session",
-		"Yes, and don't ask again in Notes this session":   "don't ask again in Notes this session",
-		"Yes, but ask before each change":                  "ask before each change",
-		"Yes, auto-accept edits":                           "auto-accept edits",
-		"Yes, and don't ask again for `git push` commands": "don't ask again for git push commands",
+		"Yes, allow all edits this session":                ", and to the next ones",
+		"Yes, and allow reading /x for this session":       ", and to the next ones",
+		"Yes, and don't ask again in Notes this session":   ", and to the next ones",
+		"Yes, but ask before each change":                  ": ask before each change",
+		"Yes, auto-accept edits":                           ": auto-accept edits",
+		"Yes, and don't ask again for `git push` commands": ", and to the next ones",
 	} {
-		if want != "" {
-			want = ": " + want
-		}
 		q := ui.PageQuestion{Options: []ui.PageOption{{Number: 0, Label: "Yes"}, {Number: 2, Label: label, Yes: true}}}
 		if got := answeredWith("Review the plan", q, ui.OutsideAnswer{Option: 2}); got != "You said yes to the plan"+want {
 			t.Errorf("%s: %q", label, got)

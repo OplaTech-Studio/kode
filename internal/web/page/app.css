@@ -85,17 +85,18 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 .it p code, .it li code { background: var(--surface); padding: .1em .35em; border-radius: 6px }
 .box { background: var(--surface); border-radius: 14px; padding: 12px 14px; overflow-x: auto; line-height: 1.5 }
 math[display=block] { font-size: 1.25rem; padding: 4px 0; width: max-content; min-width: 100% }
-details.steps summary { list-style: none; min-height: 44px; margin-block: -8px; display: flex; align-items: center; gap: 8px; color: var(--label-2); font-size: var(--sub); cursor: pointer }
+details.steps summary { list-style: none; min-height: 44px; margin-block: -11px; display: flex; align-items: center; gap: 8px; color: var(--label-2); font-size: var(--sub); cursor: pointer }
 details.steps summary span { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
 details.steps summary::-webkit-details-marker { display: none }
 details.steps summary svg { width: 1rem; height: 1rem; transition: transform var(--quick) }
 details.steps[open] summary svg { transform: rotate(90deg) }
 .steps ol { list-style: none; padding: 4px 0 4px 14px; margin-left: 7px; border-left: 2px solid var(--separator); display: grid; gap: 10px; font-size: var(--sub) }
 .steps li { min-width: 0 } .steps li code { display: block; color: var(--label-2) }
-.after { margin-top: -14px; padding-left: 26px } .after .link { margin-left: -5px }
-.said { display: flex; gap: 8px; align-items: center; font-size: var(--sub); color: var(--label-2); min-width: 0 }
-.said span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line } .said .foot { display: block } .said.no { align-items: flex-start }
-.said svg { width: 1.125rem; height: 1.125rem; color: var(--accent) } .said.no svg { color: var(--bad) }
+.after { margin-top: -14px; padding-left: 24px } .after .link { margin-left: -5px }
+/* Its text begins where that of the steps does, whose sign is smaller, and the sign stands at its first line. */
+.said { display: flex; gap: 6px; align-items: flex-start; font-size: var(--sub); color: var(--label-2); min-width: 0 }
+.said span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line } .said .foot { display: block }
+.said svg { width: 1.125rem; height: 1.125rem; margin-top: calc(.725em - .5625rem); color: var(--accent) } .said.no svg { color: var(--bad) }
 .goal-end { display: grid; gap: 4px; font-size: var(--sub); overflow-wrap: anywhere } .goal-end b { font-weight: 600; color: var(--label) } .goal-end > p:not(.said) { padding-left: 24px } .goal-end .quiet { max-width: 24rem; margin-top: 8px } .goal-end .i-stop { color: var(--label-2) }
 .busy { display: flex; align-items: center; gap: 10px; color: var(--label-2); font-size: var(--sub) }
 .busy .axolotl svg { height: 1.5rem } .busy > span + span, .busy > span:only-child { min-width: 0; overflow-wrap: anywhere } .busy .foot { display: block }

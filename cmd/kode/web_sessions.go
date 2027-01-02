@@ -250,8 +250,11 @@ func yesAlso(label string) string {
 	label = strings.TrimPrefix(strings.ReplaceAll(label, "`", ""), "Yes")
 	label = strings.TrimPrefix(label, ", ")
 	label = strings.TrimPrefix(strings.TrimPrefix(label, "and "), "but ")
-	if label == "" || label == "allow once" || label == "this file once" {
+	switch {
+	case label == "", label == "allow once", label == "this file once":
 		return ""
+	case strings.HasPrefix(label, "allow all edits"), strings.HasPrefix(label, "allow reading "), strings.HasPrefix(label, "don't ask again "):
+		return ", and to the next ones" // the button has said which
 	}
 	return ": " + label
 }
