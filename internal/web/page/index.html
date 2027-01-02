@@ -64,17 +64,18 @@
     <header class="topbar topbar-sub bar">
       <div class="topbar-sub-inner">
         <button type="button" class="icon-btn back-btn" id="backteam" aria-label="Back to sessions"></button>
-        <div class="chat-head">
+        <button type="button" class="chat-head" id="team-head" aria-label="Open conversation with the lead">
           <h1 class="chat-head-title cut" id="goal"></h1>
           <span class="chat-head-folder cut" id="kind"></span>
-        </div>
+        </button>
+        <button type="button" class="cost-pill num" id="team-cost" aria-label="Team spend" hidden></button>
         <button type="button" class="icon-btn" id="talkto" aria-label="Open the conversation with the lead"></button>
       </div>
     </header>
     <div class="lost" role="status"></div>
-    <div class="facts" id="facts"></div>
-    <div class="tabs" id="tabs" role="tablist" aria-label="Columns"></div>
-    <div class="board" id="board"></div>
+    <div class="scroll scroller" id="team-scroll">
+      <div class="team-inner" id="team-body"></div>
+    </div>
   </section>
 </div>
 <main class="pane door-pane" id="door" aria-label="Sign in to kode" hidden></main>

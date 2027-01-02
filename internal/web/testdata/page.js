@@ -410,21 +410,37 @@ async function provider() {
   check('what is over cannot', go() === 'Send', go())
 }
 
-// board opens on a column that has something in it.
+// board shows the Direction B team board: finished calm state, stuck card with inline reply,
+// task detail sheet, working/done rows, and team spend breakdown sheet.
 async function board() {
   await test('board')
   location.hash = 'team/a'
-  const at = () => $('#tabs [aria-selected=true]')?.textContent
-  await wait('the board', () => $('#board .card') && at())
-  check('the board of a team that has finished opens on what is done', at() === 'Done 2', at())
+  await wait('the finished team board', () => $('#team-body .calm-stage') && $('#team-body').innerText.includes('Done · 2'))
+  check('a finished team shows calm stage and done tasks', $('#team-body .calm-title').textContent === 'Team finished' && $('#team-body').innerText.includes('2 of 2 tasks done'), $('#team-body').innerText)
   await test('board?text=blocked')
-  await wait('the card', () => $('.card.blocked'))
-  $('.card.blocked').click()
+  await wait('the stuck card', () => $('#team-stuck-heading')?.textContent === 'Three')
+  check('the stuck card shows owner ask and reply input', $('#team-body').innerText.includes('ann asks:') && $('#team-body').innerText.includes('which one?') && !!$('#team-body .team-reply-input'), $('#team-body').innerText)
+  $('#team-body .team-title-btn').click()
   await wait('all there is to know of it', () => $('#sheet').open)
   const all = $('#sheet').innerText
   const [first, second] = $('#sheet .sheet').querySelectorAll('p')
   check('the question to the user comes first, as plain as the text of the page', first.innerText === 'which one?' && getComputedStyle(first).color === getComputedStyle(document.body).color && second.innerText === 'Blocked, ann', all)
   check('a sheet asks its question once', all.split('which one?').length === 2 && all.includes('task 3 blocked') && all.includes('joined'), all)
+  $('#sheet').close()
+
+  // Inline reply sends through lead via POST /api/send with task prefix.
+  const replyField = $('#team-body .team-reply-input')
+  type('use the first one', replyField)
+  $('#team-body .team-reply-send').click()
+  await wait('inline team reply sent to lead', async () => (await test('sent')).some(s => s.includes('Task #3 (Three) for ann: use the first one')))
+  await wait('sent hint on stuck card', () => $('#team-body .settle-line')?.innerText.includes('Sent through the team lead to ann.'))
+  check('inline team reply clears input and confirms delivery', replyField.value === '' || !replyField.isConnected)
+
+  // Team spend pill opens breakdown sheet.
+  check('team spend pill displays formatted USD cost', !$('#team-cost').hidden && $('#team-cost').textContent === '$0.84', $('#team-cost').textContent)
+  $('#team-cost').click()
+  await wait('team spend sheet', () => $('#sheet').open && $('#sheet-title').textContent.includes('$0.84'))
+  check('team spend sheet lists agents and spend', $('#sheet').innerText.includes('ann') && $('#sheet').innerText.includes('bo') && $('#sheet').innerText.includes('$0.28'), $('#sheet').innerText)
   $('#sheet').close()
 }
 

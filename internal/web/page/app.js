@@ -6,7 +6,7 @@ import { clearList, drawList, openNew } from './list.js'
 import { onLost, openMore, show, take, talkOf, told, unheard } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
-import { showTeam, takeBoard } from './team.js'
+import { openTeamCostSheet, showTeam, syncTeamRow, takeBoard, teamOffline } from './team.js'
 import version from './version.js'
 import './keyboard.js'
 
@@ -25,6 +25,7 @@ function lost(yes) {
   stopClock(yes)
   unheard(yes)
   if (wasLost !== yes && rows) drawList(rows, open, team, machine)
+  if (wasLost !== yes && team) teamOffline()
   const [what, more] = !navigator.onLine ? ['This device has no network', `What kode does on ${machine} goes on. This page comes back by itself, and what you type here is kept.`] : closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
     : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
   const key = yes ? what + more : ''
@@ -100,11 +101,12 @@ function listen(patience = 5000) {
   })
   on('device', d => note(`${d.name} has signed in`))
   on('talk', (t, place) => take(t, t.more ? '' : place))
-  on('board', b => takeBoard(b, rows?.find(r => r.id === team)?.place))
+  on('board', b => takeBoard(b, rows?.find(r => r.id === team)))
   on('list', l => {
     rows = l.sessions
     drawList(rows, open, team, machine)
     told(here())
+    if (team) syncTeamRow(rows.find(r => r.id === team))
     settled(rows)
     if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + encodeURIComponent(rows[0].id))
   })
@@ -156,7 +158,7 @@ function route() {
   $('#team').inert = !nowTeam
   if (now !== open || nowTeam !== team || !events) {
     if ($('#sheet').open) $('#sheet').close()
-    if (nowTeam !== team) showTeam(nowTeam)
+    if (nowTeam !== team) showTeam(nowTeam, rows?.find(r => r.id === nowTeam))
     open = now
     team = nowTeam
     show(open)
@@ -244,6 +246,8 @@ $('#fresh').onclick = openNew
 $('#more').onclick = openMore
 $('#chat-head').onclick = () => { if (!$('#more').hidden) openMore() }
 $('#backteam').onclick = () => { location.hash = '' }
+$('#team-head').onclick = () => { if (team) location.hash = 'chat/' + encodeURIComponent(team) }
+$('#team-cost').onclick = openTeamCostSheet
 $('#talkto').onclick = () => { if (team) location.hash = 'chat/' + encodeURIComponent(team) }
 $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
