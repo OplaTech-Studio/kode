@@ -2,6 +2,7 @@ package bedrock
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -39,20 +40,28 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 			usage.InputTokens += out.Tokens
 		}
 	case strings.Contains(model, "cohere.embed"):
+		v4 := strings.Contains(model, "embed-v4")
 		texts := make([]string, len(inputs))
 		for i, text := range inputs {
 			texts[i] = text
-			if !strings.Contains(model, "embed-v4") {
+			if !v4 {
 				texts[i] = textutil.TruncateUTF8(text, cohere3MaxBytes)
 			}
 		}
-		var out struct {
-			Embeddings [][]float32 `json:"embeddings"`
+		body := map[string]any{"input_type": "search_document", "texts": texts}
+		if v4 {
+			body["embedding_types"] = []string{"float"}
 		}
-		if err := c.invoke(ctx, model, map[string]any{"input_type": "search_document", "texts": texts}, &out); err != nil {
+		var out struct {
+			Embeddings json.RawMessage `json:"embeddings"`
+		}
+		if err := c.invoke(ctx, model, body, &out); err != nil {
 			return nil, usage, err
 		}
-		vecs = out.Embeddings
+		var err error
+		if vecs, err = decodeCohereEmbeddings(out.Embeddings); err != nil {
+			return nil, usage, err
+		}
 	default:
 		return nil, usage, fmt.Errorf("on Bedrock kode makes embeddings with the text models of Titan and Cohere, not with %s", model)
 	}
@@ -60,6 +69,20 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		return nil, usage, fmt.Errorf("embeddings count mismatch: got %d, want %d", len(vecs), len(inputs))
 	}
 	return vecs, usage, nil
+}
+
+func decodeCohereEmbeddings(raw json.RawMessage) ([][]float32, error) {
+	var flat [][]float32
+	if err := json.Unmarshal(raw, &flat); err == nil {
+		return flat, nil
+	}
+	var byType struct {
+		Float [][]float32 `json:"float"`
+	}
+	if err := json.Unmarshal(raw, &byType); err != nil {
+		return nil, fmt.Errorf("decode embeddings response: %w", err)
+	}
+	return byType.Float, nil
 }
 
 func (c *Client) invoke(ctx context.Context, model string, body, out any) error {

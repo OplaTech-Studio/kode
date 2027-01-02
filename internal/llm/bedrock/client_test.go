@@ -350,8 +350,12 @@ func TestEmbed(t *testing.T) {
 			[]string{`{"input_type":"search_document","texts":["a","` + long[:2048] + `"]}`}, 0,
 		},
 		{
-			"us.cohere.embed-v4:0", `{"id":"i","embeddings":[[1,2],[1,2]],"response_type":"embeddings_floats"}`,
-			[]string{`{"input_type":"search_document","texts":["a","` + long + `"]}`}, 0,
+			"cohere.embed-v4:0", `{"id":"i","embeddings":{"float":[[1,2],[1,2]]},"response_type":"embeddings_by_type"}`,
+			[]string{`{"embedding_types":["float"],"input_type":"search_document","texts":["a","` + long + `"]}`}, 0,
+		},
+		{
+			"us.cohere.embed-v4:0", `{"id":"i","embeddings":{"float":[[1,2],[1,2]]},"response_type":"embeddings_by_type"}`,
+			[]string{`{"embedding_types":["float"],"input_type":"search_document","texts":["a","` + long + `"]}`}, 0,
 		},
 	} {
 		var bodies []string
