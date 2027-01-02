@@ -248,7 +248,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 // agent may see there, or somebody let kode change that home secret.
 func (s *sharedFSState) mayMove(ac AgentContext, relPath string, content []byte) bool {
 	file := s.leadsTo(relPath)
-	return s.mayShow(ac, relPath, content) || ac.Authorizer.HomeSecret(file) && s.isAgreed(file)
+	return s.mayShow(ac, relPath, content) || ac.Authorizer.HomeSecret(file) && s.isAgreed(relPath, file)
 }
 
 func (s *sharedFSState) removeFile(relPath string) error {

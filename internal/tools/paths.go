@@ -312,7 +312,7 @@ func (s *sharedFSState) openWritableDir(relPath string) (*os.Root, error) {
 		return nil, err
 	}
 	loc, err := s.locateWritable(relDir)
-	if err == nil && !s.isAgreed(s.leadsTo(filepath.Join(loc.Abs, filepath.Base(relPath)))) {
+	if err == nil && !s.isAgreed(relPath, s.leadsTo(filepath.Join(loc.Abs, filepath.Base(relPath)))) {
 		err = fmt.Errorf("%s leads to private data of the user now", relPath)
 	}
 	if err == nil {
@@ -329,10 +329,15 @@ func (s *sharedFSState) openWritableDir(relPath string) (*os.Root, error) {
 	return dir, nil
 }
 
-// isAgreed reports whether file, an absolute path without links, is no home secret, or one that
-// somebody let kode change.
-func (s *sharedFSState) isAgreed(file string) bool {
-	if _, agreed := s.agreedSecrets.Load(file); agreed {
+// agreement is a yes to the change of file under the name that the call had for it. Each call that
+// names a home secret asks; a call with another name does not, and gets nothing from that yes when
+// a link to the secret is put in the place of its file meanwhile.
+type agreement struct{ name, file string }
+
+// isAgreed reports whether file, an absolute path without links that relPath leads to, is no home
+// secret, or one that somebody let kode change by that name.
+func (s *sharedFSState) isAgreed(relPath, file string) bool {
+	if _, agreed := s.agreedSecrets.Load(agreement{relPath, file}); agreed {
 		return true
 	}
 	why, refusal := s.defaultAuth.CheckHomeEdit(file)

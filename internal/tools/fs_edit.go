@@ -396,10 +396,11 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	for _, other := range req.Also {
 		paths = append(paths, other.Path)
 	}
-	var guarded, reasons []string
+	var guarded []agreement
+	var reasons []string
 	for _, p := range paths {
 		if why, _ := ac.Authorizer.CheckHomeEdit(p); why != "" {
-			guarded, reasons = append(guarded, s.leadsTo(p)), append(reasons, why)
+			guarded, reasons = append(guarded, agreement{p, s.leadsTo(p)}), append(reasons, why)
 		}
 	}
 	req.Secret = strings.Join(reasons, "; ")
@@ -431,8 +432,8 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	if res.Choice == ui.ChoiceAutoEdit && ac.Authorizer != nil {
 		_ = ac.Authorizer.EnableAcceptEdits()
 	}
-	for _, p := range guarded {
-		s.agreedSecrets.Store(p, true)
+	for _, yes := range guarded {
+		s.agreedSecrets.Store(yes, true)
 	}
 	return nil, nil
 }

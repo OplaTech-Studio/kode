@@ -432,7 +432,7 @@ type sharedFSState struct {
 	pathLocks pathLockTable
 	denied    deniedFiles
 	ruleFiles sync.Map // by tracker key, see knowRuleFile
-	// agreedSecrets are the home secrets that somebody let kode change, see openWritableDir.
+	// agreedSecrets has an agreement for each home secret that somebody let kode change, see openWritableDir.
 	agreedSecrets sync.Map
 	gitCopies     gitCopies
 	hooks         *hookExecutor

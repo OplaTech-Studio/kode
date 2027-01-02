@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -186,11 +187,13 @@ func TestADirectoryThatLeadsToTheKeysMeanwhileIsNotWrittenTo(t *testing.T) {
 		}))
 		home = env.ws.WorktreeRoot
 		writeWorktreeFile(t, home, ".cargo/config.toml", "")
-		execToolOK(t, reg, "write_file", map[string]any{"path": filepath.Join(target, "other"), "content": "x"}) // a yes for that
-		asked = nil
-		if err := os.Remove(filepath.Join(home, "fresh")); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"other", file} { // a yes for each by its own name
+			execToolOK(t, reg, "write_file", map[string]any{"path": filepath.Join(target, name), "content": "x"})
+			if err := errors.Join(os.Remove(filepath.Join(home, "fresh")), os.Remove(filepath.Join(home, target, name))); err != nil {
+				t.Fatal(err)
+			}
 		}
+		asked = nil
 		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "fresh/" + file, "content": "x"}))
 		if _, statErr := os.Lstat(filepath.Join(home, target, file)); err != nil || !out.IsError || len(asked) != 1 || asked[0].Secret != "" || statErr == nil {
 			t.Errorf("%s in %s: %q, %v, asked %+v, written: %v", file, target, out.Content, err, asked, statErr == nil)
