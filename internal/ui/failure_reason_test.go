@@ -68,3 +68,20 @@ func TestAShortenedTextUnderAListEndsWithAWord(t *testing.T) {
 		t.Errorf("capped = %q, want all rows", got)
 	}
 }
+
+// The parameters of a tool are words for the model. Why an edit was not made is said with the name of
+// the file, in the line of the step and where the conversation is shown again.
+func TestAnEditThatFailedIsSaidForAPerson(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]string{
+		"edit_file cart.py: old_text not found in file. The lines that look most like it:\n  3\tx":                                    "the text to replace is not in cart.py",
+		"edit_file a b.py: edit 2 of 3: old_text not found in file; no edit was made":                                                 "the text to replace is not in a b.py",
+		"edit_file cart.py: old_text matched 4 locations; include more surrounding lines to make old_text unique, or set replace_all": "the text to replace stands in cart.py 4 times",
+		"edit_file: old_text and new_text are identical":                                                                              "the new text is the one that it would replace",
+		"edit_file cart.py: not done, as the file has to be read first":                                                               "edit_file cart.py: not done, as the file has to be read first",
+	} {
+		if got := FailureReason(content); got != want {
+			t.Errorf("%q is said as %q, want %q", content, got, want)
+		}
+	}
+}

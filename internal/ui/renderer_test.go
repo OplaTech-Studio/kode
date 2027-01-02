@@ -46,7 +46,7 @@ func TestTranscriptRendersLikeTheLiveConversation(t *testing.T) {
 		"  x := 1",
 		"",
 		"⏺ Update(a.go)",
-		"  ⎿  Error: old_text not found in file",
+		"  ⎿  Error: the text to replace is not in a.go",
 		"",
 		"⏺ Bash(go test)",
 		"  ⎿  Error: exit code 1",

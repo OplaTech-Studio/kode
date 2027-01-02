@@ -90,7 +90,7 @@ func TestARefusedStepSaysSo(t *testing.T) {
 func TestAFailedStepSaysWhy(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ tool, args, content, want string }{
-		"an edit": {"edit_file", `{"path":"cart.py","old_text":"a","new_text":"b"}`, "edit_file cart.py: old_text not found in file. The lines that look most like it:\n  12  total = 0", "old_text not found in file."},
+		"an edit": {"edit_file", `{"path":"cart.py","old_text":"a","new_text":"b"}`, "edit_file cart.py: old_text not found in file. The lines that look most like it:\n  12  total = 0", "the text to replace is not in cart.py"},
 		"an agent without rights": {"task", `{"description":"look"}`,
 			"[it failed: upstream http status 403: {\"error\":{\"message\":\"this key has no right to the model\"}}]\n[explorer-1 did not finish; check what it did before relying on it]", "API 403: this key has no right to the model"},
 		"an agent that wrote something": {"task", `{"description":"look"}`, "I begin.\n[stopped after 50 steps]\n[explorer-1 did not finish; check what it did before relying on it]\n[while it worked, the user told explorer-1: go on]", "stopped after 50 steps"},

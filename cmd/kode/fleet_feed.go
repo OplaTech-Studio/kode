@@ -174,7 +174,11 @@ func failedWhy(label, content string) string {
 	}
 	tool, on, _ := strings.Cut(label, ": ")
 	on, _, _ = strings.Cut(on, "  +") // the lines that an edit counts
-	return oneLine(ui.FailureReason(ui.FormatError(strings.TrimPrefix(why, tool+" "+on+": "))))
+	head := tool + " " + on + ": "
+	if said := ui.FailureReason(why); strings.HasPrefix(why, head) && !strings.HasPrefix(said, head) {
+		return oneLine(said) // there are words for it that name the file themselves
+	}
+	return oneLine(ui.FailureReason(ui.FormatError(strings.TrimPrefix(why, head))))
 }
 
 // sessionStatus is how a session stands, for a screen that watches it.

@@ -669,6 +669,17 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 // maxReasonRunes is how much of why a call failed the user is shown.
 const maxReasonRunes = 240
 
+// editFailures are the reasons of edit_file that name its parameters, and how they are said to who
+// knows nothing of those.
+var editFailures = []struct {
+	told *regexp.Regexp
+	said string
+}{
+	{regexp.MustCompile(`^edit_file (.+?): (?:edit \d+ of \d+: )?old_text not found in file\b.*`), "the text to replace is not in $1"},
+	{regexp.MustCompile(`^edit_file (.+?): (?:edit \d+ of \d+: )?old_text matched (\d+) locations\b.*`), "the text to replace stands in $1 $2 times"},
+	{regexp.MustCompile(`^edit_file: (?:edit \d+ of \d+: )?old_text and new_text are identical$`), "the new text is the one that it would replace"},
+}
+
 // FailureReason is why a call failed, for the user, out of what the model is told: the
 // sentences of its first line that are not too many to read.
 func FailureReason(content string) string {
@@ -676,7 +687,13 @@ func FailureReason(content string) string {
 	if lines := strings.SplitN(content, "\n", 4); len(lines) > 3 && strings.HasPrefix(content, "<untrusted_") && strings.HasPrefix(lines[1], "[untrusted ") {
 		content = lines[2]
 	}
-	reason := []rune(strings.TrimSpace(FirstLine(content)))
+	first := strings.TrimSpace(FirstLine(content))
+	for _, f := range editFailures {
+		if f.told.MatchString(first) {
+			return f.told.ReplaceAllString(first, f.said)
+		}
+	}
+	reason := []rune(first)
 	if len(reason) <= maxReasonRunes {
 		return string(reason)
 	}
