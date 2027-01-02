@@ -2,10 +2,12 @@
 // what a model, a file or a person wrote goes into the page as text only.
 
 import axolotls from './axolotls.js'
+import { onSheetHidden, onSheetShown } from './keyboard.js'
 
 export const $ = (what, from = document) => from.querySelector(what)
 export const calm = matchMedia('(prefers-reduced-motion: reduce)')
 export const wide = matchMedia('(min-width: 900px)')
+export const tall = matchMedia('(min-height: 560px)')
 export const mouse = matchMedia('(pointer: fine)')
 
 // Theme preference (system / light / dark), persisted in localStorage.
@@ -250,16 +252,38 @@ export function wireHScrollFades(root = document) {
 let afterSheetClose = null
 const sheetEl = () => $('#sheet')
 
+function runSheetClose() {
+  const cb = afterSheetClose
+  afterSheetClose = null
+  cb?.()
+}
+
+export function closeSheet() {
+  const d = sheetEl()
+  if (!d?.open) return
+  d.getAnimations().forEach(a => a.cancel())
+  d.returnValue = ''
+  d.close()
+  onSheetHidden()
+  runSheetClose()
+}
+
 export function sheet(title, ...content) {
   const d = sheetEl(), body = $('#sheet-body')
-  if (d.open) d.close()
+  const titleEl = $('#sheet-title'), closeBtn = $('#sheet-close')
   afterSheetClose = null
-  const head = el('div', { class: 'sheet-head', id: 'sheet-drag-head' },
-    el('h1', { class: 'sheet-title', id: 'sheet-title', text: title }),
-    el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => d.close() }, icon('close')))
-  body.replaceChildren(head, ...content.flat().filter(c => c !== null && c !== undefined && c !== false))
+  if (titleEl) titleEl.textContent = title
+  if (closeBtn && !closeBtn.childElementCount) {
+    closeBtn.append(icon('close'))
+    closeBtn.onclick = () => closeSheet()
+  }
+  body.classList.remove('early')
+  body.replaceChildren(...content.flat().filter(c => c !== null && c !== undefined && c !== false))
+  body.scrollTop = 0
   d.returnValue = ''
-  d.showModal()
+  onSheetShown(d)
+  if (!d.open) d.showModal()
+  if (!d.querySelector('[autofocus]')) titleEl?.focus({ preventScroll: true })
   return d
 }
 
@@ -269,12 +293,17 @@ export function initSheetGestures() {
   const d = sheetEl()
   if (!d || d.dataset.gestured) return
   d.dataset.gestured = '1'
+  const closeBtn = $('#sheet-close')
+  if (closeBtn && !closeBtn.childElementCount) {
+    closeBtn.append(icon('close'))
+    closeBtn.onclick = () => closeSheet()
+  }
   d.addEventListener('close', () => {
+    if (d.open) return
     d.getAnimations().forEach(a => a.cancel())
     d.returnValue = ''
-    const cb = afterSheetClose
-    afterSheetClose = null
-    cb?.()
+    onSheetHidden()
+    runSheetClose()
   })
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     const outside = e => {
@@ -283,7 +312,7 @@ export function initSheetGestures() {
     }
     let downOut = false
     d.addEventListener('pointerdown', e => { downOut = outside(e) })
-    d.addEventListener('pointerup', e => { if (downOut && outside(e)) d.close() })
+    d.addEventListener('pointerup', e => { if (downOut && outside(e)) closeSheet() })
   }
   let dragging = false, startY = 0, baseOffset = 0, lastY = 0, lastT = 0, vy = 0, currentDy = 0, dragAnim = null
   const setDragY = y => {
@@ -291,7 +320,7 @@ export function initSheetGestures() {
     dragAnim = d.animate([{ transform: `translateY(${y}px)` }, { transform: `translateY(${y}px)` }], { duration: 1, fill: 'forwards' })
   }
   d.addEventListener('pointerdown', e => {
-    if (!d.open || wide.matches) return
+    if (!d.open || (wide.matches && tall.matches && mouse.matches)) return
     if (!e.target.closest('#sheet-grab, #sheet-drag-head') || e.target.closest('button')) return
     const m = new DOMMatrixReadOnly(getComputedStyle(d).transform)
     baseOffset = m.m42 || 0
@@ -321,9 +350,9 @@ export function initSheetGestures() {
     const h = d.getBoundingClientRect().height || 320
     const projected = currentDy + Math.max(-220, Math.min(480, (vy / 1000) * 0.992 / (1 - 0.992)))
     if (projected > h * 0.36 || currentDy > h * 0.42) {
-      if (calm.matches) { dragAnim?.cancel(); d.close(); return }
+      if (calm.matches) { dragAnim?.cancel(); closeSheet(); return }
       const out = d.animate([{ transform: `translateY(${currentDy}px)`, opacity: 1 }, { transform: `translateY(${h + 24}px)`, opacity: 0.6 }], { duration: 220, easing: 'cubic-bezier(0.32, 0, 0.67, 0)', fill: 'forwards' })
-      out.finished.then(() => { out.cancel(); dragAnim?.cancel(); d.close() }, () => {})
+      out.finished.then(() => { out.cancel(); dragAnim?.cancel(); closeSheet() }, () => {})
     } else {
       const back = d.animate([{ transform: `translateY(${currentDy}px)` }, { transform: 'translateY(0px)' }], { duration: calm.matches ? 100 : 340, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1.02)' })
       back.finished.then(() => { dragAnim?.cancel(); dragAnim = null }, () => {})

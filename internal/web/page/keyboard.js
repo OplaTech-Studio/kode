@@ -33,6 +33,14 @@ function revealAsk() {
   if (typing) setTimeout(() => [typing.closest('.note'), typing].forEach(e => e?.scrollIntoView({ block: 'nearest' })), 50)
 }
 
+let wasKeyboardOpenForImpl = el => !!el && document.activeElement === el
+let onSheetShownImpl = () => {}
+let onSheetHiddenImpl = () => {}
+
+export const wasKeyboardOpenFor = el => wasKeyboardOpenForImpl(el)
+export const onSheetShown = dialog => onSheetShownImpl(dialog)
+export const onSheetHidden = () => onSheetHiddenImpl()
+
 if (!ios) {
   sight?.addEventListener('resize', () => {
     if (sight.scale > 1.01) return
@@ -56,9 +64,93 @@ if (!ios) {
   let openTimer = 0
   let openSince = 0
   let opening = false
+  let lastFieldBeforeTap = null
+  let lastFieldAt = 0
+  let lastBlurField = null
+  let lastBlurAt = 0
+  let sheetOpenedAt = 0
+  let sheetBlurAt = 0
 
   const isField = el => el instanceof HTMLElement && el !== decoy && el.matches(fieldSelector) && !el.disabled && !el.readOnly
   const openHeight = () => root.clientHeight - sight.height > 100 // a keyboard takes >100px in both portrait and landscape
+
+  function fitSheet(openEl) {
+    const d = openEl || document.querySelector('dialog.sheet-dialog[open]')
+    if (!d) {
+      const any = document.querySelector('dialog.sheet-dialog')
+      if (any) {
+        any.style.removeProperty('bottom')
+        any.style.removeProperty('max-height')
+        delete any.dataset.lifted
+        delete any.dataset.tight
+      }
+      return
+    }
+    const all = root.clientHeight
+    const h = sight.height
+    const top = Math.max(0, sight.offsetTop)
+    const fieldInSheet = (pending && d.contains(pending)) ||
+      (isField(document.activeElement) && d.contains(document.activeElement)) ||
+      (document.activeElement === decoy && d.contains(decoy))
+    const keys = openHeight()
+    const now = performance.now()
+    const smallBar = !keys && (all - h - top > 2)
+    const stillUp = smallBar || (keys && (fieldInSheet || (now - sheetOpenedAt > 650 && now - sheetBlurAt > 650)))
+    const useH = stillUp ? h : all
+    const bottom = stillUp ? Math.max(0, all - h - top) : 0
+    const centeredModal = !stillUp && innerWidth >= 900 && innerHeight >= 560
+    if (centeredModal) {
+      d.style.removeProperty('bottom')
+      d.style.removeProperty('max-height')
+    } else {
+      const bottomPx = Math.round(bottom) + 'px'
+      if (d.style.bottom !== bottomPx) d.style.bottom = bottomPx
+      const tight = useH < 260
+      const maxH = tight
+        ? `calc(${Math.round(useH)}px - env(safe-area-inset-top, 0px) - 4px)`
+        : `min(${Math.round(useH * 0.9)}px, calc(${Math.round(useH)}px - env(safe-area-inset-top, 0px) - 12px))`
+      if (d.style.maxHeight !== maxH) d.style.maxHeight = maxH
+      if (tight) d.dataset.tight = '1'
+      else delete d.dataset.tight
+    }
+    if (bottom > 40) d.dataset.lifted = '1'
+    else delete d.dataset.lifted
+    if (centeredModal) delete d.dataset.tight
+  }
+
+  wasKeyboardOpenForImpl = el => {
+    if (!el) return false
+    if (document.activeElement === el || pending === el) return true
+    const now = performance.now()
+    if (lastFieldBeforeTap === el && now - lastFieldAt < 700) return true
+    if (lastBlurField === el && now - lastBlurAt < 700) return true
+    return false
+  }
+
+  onSheetShownImpl = dialog => {
+    sheetOpenedAt = performance.now()
+    // Cancel any in-flight keyboard handoff for a field now inert behind the modal sheet.
+    if (pending && (!dialog || !dialog.contains(pending))) {
+      pending = null
+      clearTimeout(openTimer)
+      openTimer = 0
+      opening = false
+      root.classList.remove('keys-in')
+      if (document.activeElement === decoy) decoy.blur()
+      if (decoy.parentElement !== document.body) document.body.append(decoy)
+    }
+    if (isField(document.activeElement) && (!dialog || !dialog.contains(document.activeElement))) {
+      document.activeElement.blur()
+    }
+    fitSheet(dialog)
+    follow(1000)
+  }
+
+  onSheetHiddenImpl = () => {
+    if (decoy.parentElement !== document.body) document.body.append(decoy)
+    fitSheet()
+    follow(600)
+  }
 
   function applyOpen() {
     const all = root.clientHeight
@@ -111,7 +203,8 @@ if (!ios) {
     if (!pending) return
     const target = pending
     pending = null
-    if (!target.isConnected) {
+    const openDialog = document.querySelector('dialog[open]')
+    if (!target.isConnected || (openDialog && !openDialog.contains(target))) {
       decoy.blur()
       return
     }
@@ -157,6 +250,7 @@ if (!ios) {
     const now = performance.now()
     if (now < until) raf = requestAnimationFrame(fit)
     if (sight.scale > 1.01) return
+    fitSheet()
     const keys = openHeight()
     const focused = !!(pending || isField(document.activeElement) || document.activeElement === decoy)
     if (keys && focused) {
@@ -234,6 +328,13 @@ if (!ios) {
     if (!moved) {
       startX = e.touches[0].clientX
       startY = e.touches[0].clientY
+      const active = pending || (isField(document.activeElement) ? document.activeElement : null)
+      if (active) {
+        lastFieldBeforeTap = active
+        lastFieldAt = performance.now()
+      } else {
+        lastFieldBeforeTap = null
+      }
     }
   }, { passive: true })
   addEventListener('touchmove', e => {
@@ -264,11 +365,17 @@ if (!ios) {
     if (document.hidden) return
     if (e.target === decoy && pending) return
     if (e.target !== decoy && !isField(e.target)) return
+    if (isField(e.target)) {
+      lastBlurField = e.target
+      lastBlurAt = performance.now()
+      if (e.target.closest?.('dialog[open]')) sheetBlurAt = lastBlurAt
+    }
     clearTimeout(blurTimer)
     blurTimer = setTimeout(() => {
       blurTimer = 0
       if (document.hidden || pending || isField(document.activeElement) || document.activeElement === decoy) return
       beginClose()
+      fitSheet()
       follow(600)
     }, 0)
   })

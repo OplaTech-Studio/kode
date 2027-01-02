@@ -1,6 +1,7 @@
 // Mode and Model choosers: anchored light popovers on wide screens (< 150ms),
 // native bottom sheets on phones, sharing one keyboard and accessible grammar.
-import { $, el, icon, onSheetClose, sheet, shortModelName, wide } from './ui.js'
+import { $, closeSheet, el, icon, mouse, onSheetClose, sheet, shortModelName, tall, wide } from './ui.js'
+import { wasKeyboardOpenFor } from './keyboard.js'
 
 export const MODE_SPECS = [
   { id: 'default', label: 'Ask first', desc: 'Asks before it edits files or runs commands.', wideFreedom: false },
@@ -56,18 +57,27 @@ export function isChooserOpen() {
 
 function saveCursor() {
   const field = $('#text')
-  if (!field) return
-  savedSel = { start: field.selectionStart ?? field.value.length, end: field.selectionEnd ?? field.value.length }
+  if (!field) { savedSel = null; return }
+  savedSel = {
+    start: field.selectionStart ?? field.value.length,
+    end: field.selectionEnd ?? field.value.length,
+    restore: mouse.matches || wasKeyboardOpenFor(field),
+  }
 }
 
 function restoreCursor() {
+  const sel = savedSel
+  if (!sel?.restore) return
+  savedSel = null
   const field = $('#text')
   if (!field || !field.isConnected || field.closest('#dock')?.hidden) return
   field.focus({ preventScroll: true })
-  if (savedSel) {
-    const len = field.value.length
-    try { field.setSelectionRange(Math.min(savedSel.start, len), Math.min(savedSel.end, len)) } catch {}
-  }
+  const len = field.value.length
+  try { field.setSelectionRange(Math.min(sel.start, len), Math.min(sel.end, len)) } catch {}
+}
+
+function usePopover(pop) {
+  return wide.matches && tall.matches && mouse.matches && typeof pop?.showPopover === 'function'
 }
 
 export function closePopovers(returnFocus = false) {
@@ -306,7 +316,7 @@ export function openModeChooser({ currentMode, isWorking, onPick, onSync }) {
   wirePopovers(onSync)
   saveCursor()
   const btn = $('#btn-mode')
-  if (wide.matches && typeof popMode()?.showPopover === 'function') {
+  if (usePopover(popMode())) {
     const pop = popMode()
     if (pop.matches(':popover-open')) { closePopovers(true); return }
     closePopovers(false)
@@ -318,10 +328,11 @@ export function openModeChooser({ currentMode, isWorking, onPick, onSync }) {
     requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
   } else {
     openSheetKind = 'mode'
-    const { shell, focusTarget } = buildModePicker(currentMode, isWorking, id => { $('#sheet').close(); onPick(id) }, () => $('#sheet').close())
+    const finish = id => { closeSheet(); onPick(id) }
+    const { shell, focusTarget } = buildModePicker(currentMode, isWorking, finish, () => closeSheet())
     sheet('Permission mode', shell)
     onSheetClose(() => { openSheetKind = ''; onSync?.(); restoreCursor() })
-    requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
+    if (mouse.matches) requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
   }
 }
 
@@ -329,7 +340,7 @@ export function openModelChooser({ currentModel, models, isWorking, onPick, onSy
   wirePopovers(onSync)
   saveCursor()
   const btn = $('#btn-model')
-  if (wide.matches && typeof popModel()?.showPopover === 'function') {
+  if (usePopover(popModel())) {
     const pop = popModel()
     if (pop.matches(':popover-open')) { closePopovers(true); return }
     closePopovers(false)
@@ -341,9 +352,10 @@ export function openModelChooser({ currentModel, models, isWorking, onPick, onSy
     requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
   } else {
     openSheetKind = 'model'
-    const { shell, focusTarget } = buildModelPicker(currentModel, models, isWorking, id => { $('#sheet').close(); onPick(id) }, () => $('#sheet').close())
+    const finish = id => { closeSheet(); onPick(id) }
+    const { shell, focusTarget } = buildModelPicker(currentModel, models, isWorking, finish, () => closeSheet())
     sheet('Model', shell)
     onSheetClose(() => { openSheetKind = ''; onSync?.(); restoreCursor() })
-    requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
+    if (mouse.matches) requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }))
   }
 }
