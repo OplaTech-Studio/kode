@@ -863,6 +863,42 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// foldedHomeDiff verifies a folded single-file diff on mobile Home Focus Stage keeps buttons above
+// the fold, uses no negative text-indent, and does not duplicate +add/-del in the file separator.
+async function foldedHomeDiff() {
+  const { question } = await import('/ask.js')
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;width:390px;height:844px;overflow-y:auto;padding:64px 18px 24px;z-index:9999;background:var(--bg)'
+  document.body.append(host)
+  try {
+    const q = {
+      id: 'q-home-fold', kind: 'edit', digest: 'd-hf', asks: 'Make this edit to auth.go?', whole: true,
+      notes: ['Rule: Ask first mode asks before editing files.'],
+      body: [{
+        k: 'diff', says: 'internal/web/middleware/auth.go',
+        diff: Array.from({ length: 40 }, (_, i) => ({
+          k: i % 3 === 0 ? 'a' : '',
+          n: i + 1,
+          t: `    // Line ${i + 1}: keep middleware ordering strict for proxy forwarded headers across routes`,
+        })),
+      }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const view = question('a', q, () => {}, { home: true, title: 'Refactor auth', queueTotal: 1 })
+    host.append(view)
+    await sleep(40)
+    const lineCount = view.querySelectorAll('.diff-line').length
+    const sepStats = view.querySelectorAll('.diff-file-sep .diff-stat').length
+    const indent = getComputedStyle(view.querySelector('.diff-code')).textIndent
+    const pairBottom = Math.round(view.querySelector('.action-pair').getBoundingClientRect().bottom)
+    check('folded Home diff shows at most 6 lines, drops duplicate stats and negative indent, and keeps actions within 844px',
+      lineCount <= 6 && sepStats === 0 && indent === '0px' && pairBottom <= 844,
+      JSON.stringify({ lineCount, sepStats, indent, pairBottom }))
+  } finally {
+    host.remove()
+  }
+}
+
 // pastAnswerPresentation verifies short past answers hide Read in full and show Copy answer,
 // past answers do not inherit a later model name, and code/table blocks are not line-clamped as -webkit-box.
 async function pastAnswerPresentation() {
@@ -1488,6 +1524,7 @@ try {
   await calmListMetadata()
   await minimalDomMutations()
   await pastAnswerPresentation()
+  await foldedHomeDiff()
   await focusStage()
   await themeAndChoosers()
   await badHash()

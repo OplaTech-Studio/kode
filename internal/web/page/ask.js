@@ -398,22 +398,24 @@ export function question(session, q, gone, opts = {}) {
     if (isDiffBody(q)) {
       const filesCount = q.files || q.body.length
       const totalLines = q.lines || stats.lines
-      const shouldFold = !expanded && (filesCount > 1 || totalLines > 16)
+      const foldLimit = inHome ? 6 : 10
+      const shouldFold = !expanded && (filesCount > 1 || totalLines > (inHome ? 6 : 16))
       folded = shouldFold
       const blocksToShow = shouldFold ? [q.body[0]] : q.body
-      const slab = el('div', { class: 'diff-slab', role: 'region', 'aria-label': 'Proposed changes', tabindex: '0' })
+      const slab = el('div', { class: shouldFold ? 'diff-slab is-folded' : 'diff-slab', role: 'region', 'aria-label': 'Proposed changes', tabindex: '0' })
       let shownLines = 0
       let maxLn = 0
+      const multiFile = filesCount > 1 || q.body.length > 1
       blocksToShow.forEach((b, bIdx) => {
-        if (filesCount > 1 || q.body.length > 1 || (b.says && !(q.asks || q.title || '').includes(b.says))) {
-          const bst = diffStats([b])
+        if (multiFile || (b.says && !(q.asks || q.title || '').includes(b.says))) {
+          const bst = multiFile ? diffStats([b]) : null
           slab.append(el('div', { class: 'diff-file-sep' },
             el('span', { class: 'cut', text: b.says || `File ${bIdx + 1}` }),
-            el('span', { class: 'diff-stat num' },
+            bst && el('span', { class: 'diff-stat num' },
               bst.adds ? el('span', { class: 'stat-add', text: '+' + bst.adds }) : null,
               bst.dels ? el('span', { class: 'stat-del', text: '-' + bst.dels }) : null)))
         }
-        const lines = shouldFold ? (b.diff || []).slice(0, 10) : (b.diff || [])
+        const lines = shouldFold ? (b.diff || []).slice(0, foldLimit) : (b.diff || [])
         shownLines += lines.length
         const rows = []
         for (const l of lines) {

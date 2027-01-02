@@ -910,11 +910,12 @@ svg.ic-xs { width: 14px; height: 14px; }
   font-family: var(--font-mono);
   font-size: 0.765625rem;
   line-height: 1.54;
-  overflow: hidden;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
   max-height: 48dvh;
-  overflow-y: auto;
   overscroll-behavior: contain;
 }
+.decision-card .diff-slab.is-folded { max-height: 28dvh; }
 .diff-file-sep {
   position: sticky;
   left: 0;
@@ -930,7 +931,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 }
 .diff-slab.goes-right .diff-file-sep { padding-right: 38px; }
 .diff-file-sep:first-child { margin-top: 0; padding-top: 2px; border-top: 0; }
-.diff-lines { width: 100%; }
+.diff-lines { min-width: 100%; width: max-content; }
 .diff-line {
   display: grid;
   grid-template-columns: calc(var(--ln-ch, 4) * 1ch + 12px) 1.35ch minmax(0, 1fr);
@@ -952,31 +953,9 @@ svg.ic-xs { width: 14px; height: 14px; }
 .diff-line.is-meta { color: var(--ink-3); }
 .diff-code {
   color: var(--ink);
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-  tab-size: 4;
-  padding-left: 1.5ch;
-  text-indent: -1.5ch;
-}
-.chat-ask-body .diff-slab,
-.it .diff-slab,
-.file-change .diff-slab {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-.chat-ask-body .diff-lines,
-.it .diff-lines,
-.file-change .diff-lines {
-  min-width: 100%;
-  width: max-content;
-}
-.chat-ask-body .diff-code,
-.it .diff-code,
-.file-change .diff-code {
   white-space: pre;
   overflow-wrap: normal;
-  padding-left: 0;
-  text-indent: 0;
+  tab-size: 4;
 }
 
 .cmd-slab {
