@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
 )
 
 // An agent links the installed packages of the checkout to run the tests. The rule deps/ does
@@ -104,5 +106,31 @@ func TestNewFilesOutsideOfASparseCheckout(t *testing.T) {
 	}
 	if got := r.read(r.repo, "ui/new.txt"); got != "outside\n" {
 		t.Errorf("the checkout has %q", got)
+	}
+}
+
+// With core.safecrlf git refuses a file whose line ends it would change, such as one that kode
+// has merged, or that a tool has written. The member could not hand in any more.
+func TestLineEndsKeepNobodyFromHandingIn(t *testing.T) {
+	r := newTreeRig(t)
+	r.git(r.repo, "config", "core.autocrlf", "true")
+	r.git(r.repo, "config", "core.safecrlf", "true")
+	var err error
+	if r.tree, err = r.app.openTeamTree(t.Context(), "run2", filepath.Join(t.TempDir(), "tree.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ann", "bo"} {
+		if r.dirs[name], err = r.tree.Place(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n"
+	put(t, r.dirs["ann"], "api/a.txt", strings.Replace(lines, "one", "ONE", 1), 0o644)
+	r.submit("ann", anything, "api/a.txt")
+	put(t, r.dirs["bo"], "api/a.txt", strings.Replace(lines, "seven", "SEVEN", 1), 0o644)
+	put(t, r.dirs["bo"], "api/new.txt", "new\n", 0o644)
+	r.submit("bo", agent.OwnedOnly([]string{"api/"}), "api/a.txt", "api/new.txt")
+	if got := strings.ReplaceAll(r.read(r.tree.ResultDir(), "api/a.txt"), "\r", ""); got != "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n" {
+		t.Errorf("the result has %q", got)
 	}
 }

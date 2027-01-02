@@ -18,13 +18,15 @@ import (
 // repository it discovers from the working directory: a directory shaped like
 // one can set core.worktree and programs of its own. It stays out of submodules,
 // where the programs in their own config count. Names of files come as they are,
-// not in escapes, unless they hold control characters.
+// not in escapes, unless they hold control characters. And it takes a file whose
+// line ends it will change, as a merge leaves it, whatever the user's git refuses.
 var gitSafetyArgs = []string{
 	"-c", "safe.bareRepository=explicit",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
 	"-c", "core.quotePath=false",
 	"-c", "submodule.recurse=false",
+	"-c", "core.safecrlf=false",
 }
 
 // ignoreSubmoduleFiles is for commands that look for changes. They would run git
