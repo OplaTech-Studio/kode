@@ -38,7 +38,10 @@ export function take(event, place) {
     if (s.kind === 'shown' && s.what.startsWith('/recap allow ') || s.what === 'changes') t.dirty = 0 // what offered it says now that it has run, or is applied
     if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what }, s.kind === 'me' && event.cut === undefined)
   }
-  if (event.status) t.status = event.status
+  if (event.status) {
+    t.status = event.status
+    t.said = null
+  }
   if (event.asks) {
     const gone = t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id) && t.asks, mine = gone ? byThisPage(gone.id) : null
     if (gone && !mine && t === open) answeredElsewhere()
@@ -502,9 +505,22 @@ export function told(r) {
 }
 
 // outdated corrects what the page has last heard of t itself, where the list has heard more since and
-// nobody answers any more: a goal that is reached looked as if it were at work.
+// nobody answers any more: a goal that is reached looked as if it were at work. Once the computer is
+// there again it tells only what has changed, so what it had said counts again if nothing comes.
 function outdated(t) {
-  if (!t || !away && navigator.onLine || row?.state !== 'done' || !t.status.inTurn && !t.status.goal) return
+  if (!t) return
+  if (!away && navigator.onLine) {
+    const said = t.said
+    if (said) setTimeout(() => {
+      if (t.said !== said || away) return
+      t.status = said
+      t.said = null
+      if (t === open) tail(t)
+    }, 2000)
+    return
+  }
+  if (row?.state !== 'done' || !t.status.inTurn && !t.status.goal) return
+  t.said = t.status
   t.status = { ...t.status, inTurn: false, goal: undefined, state: 'completed', waiting: undefined, summary: row.now }
 }
 

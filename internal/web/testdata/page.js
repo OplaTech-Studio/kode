@@ -457,6 +457,7 @@ async function told() {
   online(false)
   await wait('that it does not any more, as the list has heard', () => !$('#tail .busy') && button('Send'))
   online(true)
+  await wait('that it does, as the computer has nothing newer', () => $('#tail .busy')?.innerText.startsWith('Working'))
   await test('status?text=team')
   await wait('that the team works on', () => $('#tail .busy')?.innerText.includes('The team is at work'))
   await test('status?text=done')
