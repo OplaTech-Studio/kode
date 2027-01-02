@@ -225,3 +225,56 @@ func TestDisabledOrUntrustedServerSkipsHooksAndApproval(t *testing.T) {
 		})
 	}
 }
+
+// A server revoked in another session must also be refused before PreToolUse
+// hooks run or CallTool prompts and persists an always-allow rule.
+func TestCrossSessionRevocationSkipsHooksAndApproval(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: "fake"}}
+	prompts := 0
+	approver := &fakeMCPApprover{
+		canAnswer: true,
+		approveToolFn: func(ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+			prompts++
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoicePersist}, nil
+		},
+	}
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t), Approver: approver})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Another session revokes srv on disk while mgr still thinks it is trusted.
+	revokeLookup(t, env)
+
+	cfg := env.cfg
+	cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "pre", Command: []string{"pre"}}}
+	preHooks := 0
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config: cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.auth, Approver: &hookConfirmApprover{},
+		Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			preHooks++
+			return procgroup.Result{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(t.Context(), mgr.NewProvider()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := reg.Execute(t.Context(), "mcp__srv__lookup", json.RawMessage(`{}`))
+	if err != nil || !out.IsError {
+		t.Fatalf("Execute = %+v, %v; want refusal", out, err)
+	}
+	if preHooks != 0 {
+		t.Errorf("PreToolUse hook ran %d time(s) for cross-session revoked server", preHooks)
+	}
+	if prompts != 0 {
+		t.Errorf("user was prompted %d time(s) for cross-session revoked server", prompts)
+	}
+	if dec, _ := env.auth.EvaluateMCPTool("mcp__srv__lookup", "mcp__srv__lookup"); dec != agent.DecisionAsk {
+		t.Errorf("permission decision became %v, want DecisionAsk", dec)
+	}
+}

@@ -271,5 +271,12 @@ func (m *Manager) usableServer(serverName string) (*managedServer, *tools.CallOu
 			IsError: true,
 		}
 	}
+	if err := m.heedRevocation(srv); err != nil {
+		return nil, &tools.CallOutput{
+			Content: err.Error(),
+			Summary: "untrusted",
+			IsError: true,
+		}
+	}
 	return srv, nil
 }
