@@ -738,3 +738,41 @@ func TestRestartDuringBrokeOffDoesNotDropMemberMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestSpendCapMemberDoesNotBlockWholeBoard(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		if name == "broke" {
+			return llm.Message{}, fmt.Errorf("spend cap reached: %w", llm.ErrSpendCap)
+		}
+		return dutiful(name, conversation)
+	})
+	for _, title := range []string{"one", "two", "three"} {
+		addTask(t, r.store, team.NewTask{Title: title})
+	}
+	r.spawn("broke")
+	r.waitFor("broke stops or rests", func() bool {
+		return r.asked("broke") >= 1 && (r.crew.Size() == 0 || r.crew.Working() == 0)
+	})
+
+	tasks, err := r.store.Tasks(t.Context(), runID)
+	must(t, err)
+	var blocked, ready int
+	for _, task := range tasks {
+		switch task.State {
+		case team.TaskBlocked:
+			blocked++
+		case team.TaskReady:
+			ready++
+		}
+	}
+	if got := r.asked("broke"); got != 1 {
+		t.Errorf("broke made %d requests after hitting spend cap, want 1 (board: %s)", got, states(t, r.store))
+	}
+	if blocked != 0 || ready != 3 {
+		t.Errorf("board = %q: spend-capped member stole and blocked untouched tasks", states(t, r.store))
+	}
+	if mail := r.waitLead(); !strings.Contains(mail, "broke has ended") || !strings.Contains(mail, "spend cap reached") {
+		t.Errorf("lead mail = %s", mail)
+	}
+}

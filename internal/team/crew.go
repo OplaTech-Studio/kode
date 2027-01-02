@@ -784,6 +784,9 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
+	if errors.Is(runErr, llm.ErrSpendCap) {
+		return runErr
+	}
 	c.report(ctx, s, w.task, out, runErr)
 	return nil
 }
@@ -812,14 +815,11 @@ const cutMark = "\n[cut]"
 // report tells the lead what came of a piece of work. A task that the member
 // left open is given to it once more, and is blocked after that.
 func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOutcome, runErr error) {
-	answer := strings.TrimSpace(out.FinalMessage.Content)
-	switch {
-	case errors.Is(runErr, llm.ErrSpendCap):
-		answer = "its turn failed: " + runErr.Error()
-	case runErr != nil:
+	if runErr != nil {
 		c.brokeOff(ctx, s, runErr)
 		return
 	}
+	answer := strings.TrimSpace(out.FinalMessage.Content)
 	s.failed = 0
 	var tasks []Task
 	c.insist(ctx, func() (err error) {
@@ -827,7 +827,7 @@ func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOu
 		return err
 	})
 	open := slices.IndexFunc(tasks, func(t Task) bool { return t.Owner == s.name && t.State == TaskInProgress })
-	if open >= 0 && runErr == nil && c.remind(s, tasks[open].ID) {
+	if open >= 0 && c.remind(s, tasks[open].ID) {
 		return
 	}
 	if open >= 0 {
