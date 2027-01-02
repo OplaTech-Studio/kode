@@ -157,7 +157,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		before.Spent = 0
 	}
 	if !g.terminal {
-		return slash.Result{}, errors.New("/goal needs a terminal, where the session stays open for its next turns; kode bg works on by itself")
+		return slash.Result{}, errors.New("/goal needs a terminal, where the session stays open for its next turns; kode --bg \"/goal ...\" works on by itself")
 	}
 	if g.app.loopStatus.Load() != nil {
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
