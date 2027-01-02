@@ -383,6 +383,9 @@ func (r *repl) finishCommand(ctx context.Context, line sentLine, res slash.Resul
 // turn has the model answer prompt, which the user sent as line: that is back in the box
 // when the model cannot take it.
 func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
+	if !r.opts.Background.setTaking(true) {
+		return
+	}
 	r.turning.Store(true)
 	defer r.turning.Store(false)
 	defer r.app.Files.Invalidate()

@@ -23,6 +23,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -814,6 +815,84 @@ func TestASessionDoesNotRestBeforeTheRegistryKnowsItsEnd(t *testing.T) {
 	}
 	if row, err := store.Find(t.Context(), "aa11"); err != nil || row.State != fleet.Completed || row.InTurn {
 		t.Errorf("the registry has %+v, %v", row, err)
+	}
+}
+
+// Startup can take longer than idle_exit on a loaded machine. The idle clock
+// starts once the session has opened, not before prepare finishes.
+func TestTheRestOfASessionBeginsOnceItOpens(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	home, repo := filepath.Join(base, "home"), filepath.Join(base, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := fleet.Open(home)
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Summary: "done", Launch: json.RawMessage(`{}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Up(t.Context(), "aa11", fleet.Process{PID: os.Getpid(), Socket: "/tmp/s", Key: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	writePricedProviderConfig(t, home, "http://127.0.0.1:1")
+	inst, err := newApp(cliOptions{CWD: repo, HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if err := inst.attachTools(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess, loop, err := inst.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &repl{app: inst, session: sess, loop: loop, active: newActiveSession(), renderer: ui.NewRenderer(io.Discard, ui.NewStyles(true))}
+	b := &bgSession{
+		store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, repl: r,
+		host: &fleet.Host{Feed: fleet.NewFeed()}, restedAt: time.Now().Add(-time.Hour),
+	}
+	b.opened(r)
+	if b.hasRested(t.Context(), time.Minute) {
+		t.Error("the session rested immediately after opening")
+	}
+}
+
+// Once hasRested closes a session for idle exit, a racing turn publication must
+// not mark it InTurn in the registry, which would make it look cut off mid-turn.
+func TestASessionThatHasRestedPublishesNoTurn(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	store := fleet.Open(home)
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: fleet.Completed, Summary: "done", Launch: json.RawMessage(`{}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Up(t.Context(), "aa11", fleet.Process{PID: os.Getpid(), Socket: "/tmp/s", Key: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	writePricedProviderConfig(t, home, "http://127.0.0.1:1")
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := newApp(cliOptions{CWD: repo, HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	b := &bgSession{
+		store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true,
+		now: fleet.Report{State: fleet.Completed, Summary: "done"}, restedAt: time.Now().Add(-time.Hour),
+		repl: &repl{app: inst},
+	}
+	if !b.hasRested(t.Context(), time.Minute) {
+		t.Fatal("expected the idle session to rest")
+	}
+	b.works(fleet.Working, "", "Thinking")
+	if row, err := store.Find(t.Context(), "aa11"); err != nil || row.InTurn || row.State != fleet.Completed {
+		t.Errorf("registry after late works = %+v, %v; want Completed and not InTurn", row, err)
 	}
 }
 

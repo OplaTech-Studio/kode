@@ -265,7 +265,7 @@ func (b *bgSession) over(ctx context.Context, err error) {
 	b.mu.Unlock()
 	inTurn := false
 	switch {
-	case errors.Is(why, errIdle), errors.Is(why, errYields):
+	case errors.Is(why, errIdle) && !r.InTurn, errors.Is(why, errYields):
 		return // it is what it was, and goes on when it is needed
 	case errors.Is(why, errStopped):
 		r.State, r.Summary = fleet.Stopped, "stopped by you"
@@ -312,7 +312,7 @@ func (b *bgSession) opened(r *repl) {
 	b.talk = &liveTalk{feed: b.host.Feed, clean: b.clean, label: plainToolLabel, lets: b.letsRun}
 	b.talk.saved(r.session.History())
 	b.mu.Lock()
-	b.open = true
+	b.open, b.restedAt = true, time.Now()
 	limits, last := b.limits, b.now
 	b.mu.Unlock()
 	b.showStatus(last)
@@ -894,6 +894,10 @@ func (b *bgSession) works(state fleet.State, waiting, doing string) {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
+	if b.rested {
+		b.mu.Unlock()
+		return
+	}
 	last := b.now
 	if b.asking {
 		last = b.under
@@ -1335,11 +1339,11 @@ func answerFor(q ui.PageQuestion, text string) (a ui.OutsideAnswer, ok bool) {
 }
 
 func (b *bgSession) onAttached(by string) {
-	b.write("note the terminal", func(ctx context.Context, id string) error { return b.store.Attached(ctx, id, by) })
 	b.mu.Lock()
 	r, work := b.repl, b.away
 	b.attached = true
 	b.mu.Unlock()
+	b.write("note the terminal", func(ctx context.Context, id string) error { return b.store.Attached(ctx, id, by) })
 	if r == nil {
 		return // it is not drawn yet
 	}
