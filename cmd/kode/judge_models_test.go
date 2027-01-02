@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -82,5 +84,40 @@ func TestAJudgeThatNeverAnswersIsGivenUp(t *testing.T) {
 	j := &autoJudge{app: &app{LLMRouter: router}, patience: 50 * time.Millisecond}
 	if answer, err := j.askModels(ctx, "may it?"); answer != "" || err == nil || !strings.Contains(err.Error(), "no answer in time") {
 		t.Errorf("%q, %v", answer, err)
+	}
+}
+
+// Of two models that fail in different ways the one that will be back counts: a key that is refused
+// says nothing of the quota of the other.
+func TestTheJudgeThatWillBeBackCounts(t *testing.T) {
+	t.Parallel()
+	status := func(code int) error {
+		return llm.NewAPIError(&httpclient.StatusError{StatusCode: code, RetryAfter: time.Hour, Body: "quota"}, "m")
+	}
+	const soon = 50 * time.Millisecond
+	for name, c := range map[string]struct {
+		fast, main *judgeModel
+		later      bool
+	}{
+		"the quota, then the key":          {&judgeModel{err: status(http.StatusTooManyRequests)}, &judgeModel{err: status(http.StatusUnauthorized), after: soon}, true},
+		"the key, then the quota":          {&judgeModel{err: status(http.StatusUnauthorized)}, &judgeModel{err: status(http.StatusTooManyRequests), after: soon}, true},
+		"the quota, then nonsense":         {&judgeModel{err: status(http.StatusTooManyRequests)}, &judgeModel{says: "well"}, true},
+		"two keys":                         {&judgeModel{err: status(http.StatusUnauthorized)}, &judgeModel{err: status(http.StatusForbidden)}, false},
+		"a key, then a model of that name": {&judgeModel{err: status(http.StatusUnauthorized)}, &judgeModel{err: status(http.StatusNotFound)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, err := llm.NewRouter(map[string]llm.Client{"a": c.fast, "b": c.main}, config.ModelsConfig{
+				Main: config.ModelSpec{Provider: "b", Model: "main"}, Fast: config.ModelSpec{Provider: "a", Model: "fast"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := &autoJudge{app: &app{LLMRouter: router}, patience: time.Hour, pause: time.Minute}
+			_, later, err := j.answer(t.Context(), "may it?", false)
+			if later != c.later || later && err.Error() != "the quota is used up (HTTP 429)" || c.main.asked.Load() != 1 {
+				t.Errorf("later %v, %v", later, err)
+			}
+		})
 	}
 }

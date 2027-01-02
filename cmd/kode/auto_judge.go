@@ -332,7 +332,8 @@ type verdict struct {
 
 // askModels asks the fast model, and the main one too when that fails, says something else
 // than yes or no, or is slow: the user should not have to answer for a poor model. The
-// first yes or no counts. Both together have judgeTimeout, as an agent waits for them.
+// first yes or no counts. Both together have judgeTimeout, as an agent waits for them. When one is
+// refused only for now, that is the error, whatever becomes of the other: it will answer another time.
 func (j *autoJudge) askModels(ctx context.Context, question string) (string, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, judgeTimeout, errJudgeSlow)
 	defer cancel()
@@ -349,6 +350,7 @@ func (j *autoJudge) askModels(ctx context.Context, question string) (string, err
 	ask(router.Fast)
 	slow := time.NewTimer(j.patience)
 	defer slow.Stop()
+	var later error
 	for waiting, both := 1, false; ; {
 		var last verdict
 		select {
@@ -360,12 +362,18 @@ func (j *autoJudge) askModels(ctx context.Context, question string) (string, err
 			if last.err != nil && !both {
 				router.FailOver(last.asked, last.err, false)
 			}
+			if !llm.Refused(last.err) && httpclient.IsRetryableError(last.err) {
+				later = last.err
+			}
 		case <-slow.C:
 			if fast, main := router.ModelsSnapshot().Fast, router.ModelsSnapshot().Main; fast.Model == "" || llm.SameModel(fast, main) {
 				continue // it would only have more to do
 			}
 		}
-		if ctx.Err() != nil || both && waiting == 0 {
+		switch over := ctx.Err() != nil || both && waiting == 0; {
+		case over && later != nil:
+			return "", later
+		case over:
 			return last.answer, cmp.Or(context.Cause(ctx), last.err)
 		}
 		if !both {
