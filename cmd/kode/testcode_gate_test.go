@@ -363,6 +363,9 @@ func exitsBeforeTests(s qualitySource, byName map[string]string) map[ast.Node]bo
 func checkExitBeforeTests(fset *token.FileSet, s qualitySource) []qualityFinding {
 	byName, _ := fileImports(s.file)
 	exits := exitsBeforeTests(s, byName)
+	if len(exits) == 0 {
+		return nil
+	}
 	return countByFunc(fset, s, func(n ast.Node) string {
 		if exits[n] {
 			return ruleExitBeforeTests
@@ -377,7 +380,7 @@ func checkExitBeforeTests(fset *token.FileSet, s qualitySource) []qualityFinding
 // without it compiles says so: putting one behind !cgo is no longer the same
 // test.
 func readTestNames(root string) ([]string, error) {
-	sources, err := readGoSources(root, token.NewFileSet())
+	sources, err := readGoSources(root, nil)
 	if err != nil {
 		return nil, err
 	}

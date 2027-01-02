@@ -81,31 +81,43 @@ func discardedNames(file *ast.File) map[*ast.Ident]bool {
 // whose name is written once outside tests: in its own declaration. A name put
 // into "_" does not count. Known ceiling: any other identifier spelled the same
 // way, a field or a method included, hides it.
+func countIdentUses(file *ast.File) map[string]int {
+	local := map[string]int{}
+	discarded := discardedNames(file)
+	ast.Inspect(file, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && !discarded[id] {
+			local[id.Name]++
+		}
+		return true
+	})
+	return local
+}
+
 func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualityFinding {
-	uses := map[string]int{}
 	var shipped []qualitySource
 	for _, s := range sources {
-		if s.isTest() {
-			continue
+		if !s.isTest() {
+			shipped = append(shipped, s)
 		}
-		shipped = append(shipped, s)
-		discarded := discardedNames(s.file)
-		ast.Inspect(s.file, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && !discarded[id] {
-				uses[id.Name]++
-			}
-			return true
-		})
+	}
+	perUses := make([]map[string]int, len(shipped))
+	runParallel(len(shipped), func(i int) { perUses[i] = countIdentUses(shipped[i].file) })
+	uses := map[string]int{}
+	for _, local := range perUses {
+		for name, n := range local {
+			uses[name] += n
+		}
 	}
 	var out []qualityFinding
 	for _, s := range shipped {
 		if !strings.HasPrefix(s.rel, "internal/") {
 			continue
 		}
+		fs := s.fileSet(fset)
 		for _, name := range declaredNames(s.file, uses) {
 			if name.IsExported() && uses[name.Name] == 1 {
 				out = append(out, qualityFinding{Rule: ruleDeadDeclaration, Key: s.dir() + ":" + name.Name, Value: 1,
-					Where: fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(name.Pos(), false).Line)})
+					Where: fmt.Sprintf("%s:%d", s.rel, fs.PositionFor(name.Pos(), false).Line)})
 			}
 		}
 	}
@@ -157,7 +169,7 @@ func movedInto(a *ast.AssignStmt) []string {
 
 // valueReads lists where each name of a body is read, and for a read that only
 // moves the value, the names it moves into.
-func valueReads(body *ast.BlockStmt) (reads map[string][]*ast.Ident, moves map[*ast.Ident][]string) {
+func valueReads(body *ast.BlockStmt) (reads map[string][]*ast.Ident, moves map[*ast.Ident][]string, hasBlank bool) {
 	reads, moves = map[string][]*ast.Ident{}, map[*ast.Ident][]string{}
 	notRead := map[ast.Expr]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -167,6 +179,7 @@ func valueReads(body *ast.BlockStmt) (reads map[string][]*ast.Ident, moves map[*
 				notRead[lhs] = true
 			}
 			if into := movedInto(n); into != nil {
+				hasBlank = hasBlank || slices.Contains(into, "_")
 				for _, rhs := range n.Rhs {
 					ast.Inspect(rhs, func(n ast.Node) bool {
 						if id, ok := n.(*ast.Ident); ok {
@@ -185,14 +198,17 @@ func valueReads(body *ast.BlockStmt) (reads map[string][]*ast.Ident, moves map[*
 		}
 		return true
 	})
-	return reads, moves
+	return reads, moves, hasBlank
 }
 
 // discardedOnly are the names of a body whose every read ends in "_", through
 // pure expressions and other such locals. Known ceiling: scopes are not told
 // apart.
 func discardedOnly(body *ast.BlockStmt) map[string]bool {
-	reads, moves := valueReads(body)
+	reads, moves, hasBlank := valueReads(body)
+	if !hasBlank {
+		return nil
+	}
 	dead := map[string]bool{"_": true}
 	for grew := true; grew; {
 		grew = false
@@ -209,6 +225,20 @@ func discardedOnly(body *ast.BlockStmt) map[string]bool {
 	return dead
 }
 
+func hasNamedParam(sig *ast.FuncType) bool {
+	if sig == nil || sig.Params == nil {
+		return false
+	}
+	for _, field := range sig.Params.List {
+		for _, name := range field.Names {
+			if name.Name != "_" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // blankedParams are the parameters that are "used" only to be thrown away,
 // which silences the unused-parameter check and nothing else.
 func blankedParams(file *ast.File) map[ast.Node]bool {
@@ -222,13 +252,18 @@ func blankedParams(file *ast.File) map[ast.Node]bool {
 		case *ast.FuncLit:
 			signature, body = f.Type, f.Body
 		}
-		if body == nil {
+		if body == nil || !hasNamedParam(signature) {
 			return true
 		}
 		dead := discardedOnly(body)
+		if len(dead) == 0 {
+			return true
+		}
 		for _, field := range signature.Params.List {
 			for _, name := range field.Names {
-				found[name] = name.Name != "_" && dead[name.Name]
+				if name.Name != "_" && dead[name.Name] {
+					found[name] = true
+				}
 			}
 		}
 		return true
@@ -239,6 +274,9 @@ func blankedParams(file *ast.File) map[ast.Node]bool {
 // checkBlankedParams counts them per function, in tests too.
 func checkBlankedParams(fset *token.FileSet, s qualitySource) []qualityFinding {
 	blanked := blankedParams(s.file)
+	if len(blanked) == 0 {
+		return nil
+	}
 	return countByFunc(fset, s, func(n ast.Node) string {
 		if blanked[n] {
 			return ruleBlankedParam

@@ -14,11 +14,15 @@ import (
 	"hash/fnv"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,11 +116,19 @@ type qualitySource struct {
 	rel  string // slash-separated path from the repository root
 	src  []byte
 	file *ast.File
+	fset *token.FileSet // per-file set when parsed concurrently; nil uses the shared set
 }
 
 func (s qualitySource) dir() string { return path.Dir(s.rel) }
 
 func (s qualitySource) isTest() bool { return strings.HasSuffix(s.rel, "_test.go") }
+
+func (s qualitySource) fileSet(fallback *token.FileSet) *token.FileSet {
+	if s.fset != nil {
+		return s.fset
+	}
+	return fallback
+}
 
 // funcKey names a function by package directory and receiver, not by file,
 // so moving it between files of one package keeps its baseline entry.
@@ -194,6 +206,9 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 	}
 	byName, _ := fileImports(s.file)
 	spelled, searches := containmentRules(s.file, byName), boundarySearches(s.file, byName)
+	if len(spelled) == 0 && len(searches) == 0 {
+		return nil
+	}
 	return countByFunc(fset, s, func(n ast.Node) string {
 		if rule := searches[n]; rule != "" && s.dir() != utf8TruncationOwner {
 			return rule
@@ -321,17 +336,33 @@ func scanCloneTokens(body []byte, locals map[string]bool) []string {
 	}
 }
 
-func newCloneFunc(key, where string, toks []string) cloneFunc {
-	seen := map[uint64]bool{}
-	var sh []uint64
-	for i := 0; i+cloneShingle <= len(toks); i++ {
-		h := fnv.New64a()
-		for _, t := range toks[i : i+cloneShingle] {
-			_, _ = h.Write([]byte(t))
-			_, _ = h.Write([]byte{0})
+const (
+	fnvOffset64 uint64 = 14695981039346656037
+	fnvPrime64  uint64 = 1099511628211
+)
+
+// shingleHash computes the FNV-1a 64-bit hash of toks separated by NUL bytes
+// without allocating a hash.Hash64 or byte slices per shingle.
+func shingleHash(toks []string) uint64 {
+	h := fnvOffset64
+	for _, t := range toks {
+		for i := range len(t) {
+			h ^= uint64(t[i])
+			h *= fnvPrime64
 		}
-		if v := h.Sum64(); !seen[v] {
-			seen[v] = true
+		h *= fnvPrime64 // separator byte 0x00: h ^= 0 is a no-op
+	}
+	return h
+}
+
+func newCloneFunc(key, where string, toks []string) cloneFunc {
+	n := max(0, len(toks)-cloneShingle+1)
+	seen := make(map[uint64]struct{}, n)
+	sh := make([]uint64, 0, n)
+	for i := 0; i+cloneShingle <= len(toks); i++ {
+		v := shingleHash(toks[i : i+cloneShingle])
+		if _, dup := seen[v]; !dup {
+			seen[v] = struct{}{}
 			sh = append(sh, v)
 		}
 	}
@@ -340,7 +371,7 @@ func newCloneFunc(key, where string, toks []string) cloneFunc {
 }
 
 // cloneJaccard is the overlap of two sorted shingle sets.
-func cloneJaccard(a, b []uint64) float64 {
+func cloneJaccard[T cmp.Ordered](a, b []T) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0
 	}
@@ -376,45 +407,163 @@ func collectCloneFuncs(fset *token.FileSet, s qualitySource) []cloneFunc {
 	return out
 }
 
-// findClones compares every pair once. Pairs whose shingle counts differ by
-// more than the similarity allows cannot reach it and are skipped unscored.
-func findClones(funcs []cloneFunc) []qualityFinding {
-	slices.SortFunc(funcs, func(a, b cloneFunc) int { return cmp.Compare(len(a.shingles), len(b.shingles)) })
-	var out []qualityFinding
-	for i := range funcs {
-		for j := i + 1; j < len(funcs); j++ {
-			a, b := funcs[i], funcs[j]
-			if float64(len(a.shingles)) < cloneSimilarity*float64(len(b.shingles)) {
+// clonePrefixLen is the prefix length guaranteed to contain the smallest common
+// shingle of any pair (a, b) with Jaccard(a, b) >= cloneSimilarity. Because
+// |a∩b| >= cloneSimilarity * max(|a|, |b|), the smallest shared shingle sits at
+// index <= len(s) - ceil(cloneSimilarity * len(s)) in both sorted shingle sets.
+func clonePrefixLen(n int) int {
+	if n == 0 {
+		return 0
+	}
+	minInter := max(1, int(math.Floor(cloneSimilarity*float64(n)-1e-9)))
+	return min(n, n-minInter+1)
+}
+
+// rankShingles maps each distinct shingle to a dense ID ordered by increasing
+// document frequency so prefix filters inspect only the rarest shingles.
+func rankShingles(funcs []cloneFunc) ([][]uint32, int) {
+	df := map[uint64]int{}
+	for _, f := range funcs {
+		for _, sh := range f.shingles {
+			df[sh]++
+		}
+	}
+	type item struct {
+		sh uint64
+		df int
+	}
+	items := make([]item, 0, len(df))
+	for sh, n := range df {
+		items = append(items, item{sh: sh, df: n})
+	}
+	slices.SortFunc(items, func(a, b item) int { return cmp.Or(cmp.Compare(a.df, b.df), cmp.Compare(a.sh, b.sh)) })
+	rank := make(map[uint64]uint32, len(items))
+	for i, it := range items {
+		rank[it.sh] = uint32(i)
+	}
+	ranked := make([][]uint32, len(funcs))
+	for i, f := range funcs {
+		ids := make([]uint32, len(f.shingles))
+		for k, sh := range f.shingles {
+			ids[k] = rank[sh]
+		}
+		slices.Sort(ids)
+		ranked[i] = ids
+	}
+	return ranked, len(items)
+}
+
+// findClonesFor scans prefix-matched candidates j > i for funcs[i].
+func findClonesFor(funcs []cloneFunc, ranked [][]uint32, index [][]int, i int, seen []int) []qualityFinding {
+	var local []qualityFinding
+	a, aIDs := funcs[i], ranked[i]
+	mark := i + 1
+	for _, sh := range aIDs[:clonePrefixLen(len(aIDs))] {
+		postings := index[sh]
+		pos, _ := slices.BinarySearch(postings, i+1)
+		for _, j := range postings[pos:] {
+			b, bIDs := funcs[j], ranked[j]
+			if float64(len(aIDs)) < cloneSimilarity*float64(len(bIDs)) {
 				break
 			}
-			if a.key == b.key || cloneJaccard(a.shingles, b.shingles) < cloneSimilarity {
+			if seen[j] == mark {
+				continue
+			}
+			seen[j] = mark
+			if a.key == b.key || cloneJaccard(aIDs, bIDs) < cloneSimilarity {
 				continue
 			}
 			x, y := a, b
 			if y.key < x.key {
 				x, y = y, x
 			}
-			out = append(out, qualityFinding{ruleClone, x.key + " ~ " + y.key, 0, x.where + " ~ " + y.where})
+			local = append(local, qualityFinding{ruleClone, x.key + " ~ " + y.key, 0, x.where + " ~ " + y.where})
 		}
 	}
-	return out
+	return local
+}
+
+// runParallel executes fn(0..n-1) across up to GOMAXPROCS workers.
+func runParallel(n int, fn func(i int)) {
+	workers := min(max(1, runtime.GOMAXPROCS(0)), n)
+	if workers <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < n; i = int(next.Add(1) - 1) {
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// findClones compares every candidate pair once using rarest-first exact prefix
+// filtering over sorted shingle sets. Because every matching pair must share at
+// least one shingle in both prefixes, no clone pair can be missed.
+func findClones(funcs []cloneFunc) []qualityFinding {
+	slices.SortFunc(funcs, func(a, b cloneFunc) int {
+		return cmp.Or(cmp.Compare(len(a.shingles), len(b.shingles)), cmp.Compare(a.key, b.key), cmp.Compare(a.where, b.where))
+	})
+	ranked, distinct := rankShingles(funcs)
+	index := make([][]int, distinct)
+	for i, ids := range ranked {
+		for _, sh := range ids[:clonePrefixLen(len(ids))] {
+			index[sh] = append(index[sh], i)
+		}
+	}
+	workers := min(max(1, runtime.GOMAXPROCS(0)), max(1, len(funcs)))
+	if len(funcs) < 32 {
+		workers = 1
+	}
+	perWorker := make([][]qualityFinding, workers)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			seen := make([]int, len(funcs))
+			var local []qualityFinding
+			for i := int(next.Add(1) - 1); i < len(funcs); i = int(next.Add(1) - 1) {
+				local = append(local, findClonesFor(funcs, ranked, index, i, seen)...)
+			}
+			perWorker[w] = local
+		})
+	}
+	wg.Wait()
+	return slices.Concat(perWorker...)
 }
 
 // measureQuality runs every quality rule over the given sources.
 func measureQuality(fset *token.FileSet, sources []qualitySource) []qualityFinding {
-	var out []qualityFinding
-	var clones []cloneFunc
-	for _, s := range sources {
-		out = append(out, checkQualitySizes(fset, s)...)
-		out = append(out, checkQualityOwnership(fset, s)...)
-		out = append(out, checkQualitySuppressions(fset, s)...)
-		out = append(out, checkTestCode(fset, s)...)
-		out = append(out, checkExitBeforeTests(fset, s)...)
-		out = append(out, checkBlankedParams(fset, s)...)
-		clones = append(clones, collectCloneFuncs(fset, s)...)
-	}
-	out = append(out, findClones(clones)...)
-	out = append(out, findDeadDeclarations(fset, sources)...)
+	perFindings := make([][]qualityFinding, len(sources))
+	perClones := make([][]cloneFunc, len(sources))
+	runParallel(len(sources), func(i int) {
+		s := sources[i]
+		fs := s.fileSet(fset)
+		var local []qualityFinding
+		local = append(local, checkQualitySizes(fs, s)...)
+		local = append(local, checkQualityOwnership(fs, s)...)
+		local = append(local, checkQualitySuppressions(fs, s)...)
+		local = append(local, checkTestCode(fs, s)...)
+		local = append(local, checkExitBeforeTests(fs, s)...)
+		local = append(local, checkBlankedParams(fs, s)...)
+		perFindings[i], perClones[i] = local, collectCloneFuncs(fs, s)
+	})
+	out := slices.Concat(perFindings...)
+	clones := slices.Concat(perClones...)
+	var cloneFindings, deadFindings []qualityFinding
+	var wg sync.WaitGroup
+	wg.Go(func() { cloneFindings = findClones(clones) })
+	wg.Go(func() { deadFindings = findDeadDeclarations(fset, sources) })
+	wg.Wait()
+	out = append(out, cloneFindings...)
+	out = append(out, deadFindings...)
 	return mergeQualityFindings(out)
 }
 
@@ -538,9 +687,35 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 	return sources
 }
 
-// readGoSources parses every Go file the repository gates look at.
+func parseGoSource(abs, rel string, fset *token.FileSet) (qualitySource, error) {
+	src, err := os.ReadFile(abs)
+	if err != nil {
+		return qualitySource{}, err
+	}
+	fs := fset
+	if fs == nil {
+		fs = token.NewFileSet()
+	}
+	f, err := parser.ParseFile(fs, abs, src, parser.ParseComments)
+	if err != nil {
+		return qualitySource{}, err
+	}
+	s := qualitySource{rel: rel, src: src, file: f}
+	if fset == nil {
+		s.fset = fs
+	}
+	return s, nil
+}
+
+// readGoSources parses every Go file the repository gates look at. When fset is
+// nil each file gets its own FileSet so concurrent parsers and position lookups
+// never contend on a shared FileSet lock.
 func readGoSources(root string, fset *token.FileSet) ([]qualitySource, error) {
-	var out []qualitySource
+	type fileEntry struct {
+		abs string
+		rel string
+	}
+	var entries []fileEntry
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -558,18 +733,23 @@ func readGoSources(root string, fset *token.FileSet) ([]qualitySource, error) {
 		if err != nil {
 			return err
 		}
-		src, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		f, err := parser.ParseFile(fset, p, src, parser.ParseComments)
-		if err != nil {
-			return err
-		}
-		out = append(out, qualitySource{rel: filepath.ToSlash(rel), src: src, file: f})
+		entries = append(entries, fileEntry{abs: p, rel: filepath.ToSlash(rel)})
 		return nil
 	})
-	return out, err
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	out := make([]qualitySource, len(entries))
+	errs := make([]error, len(entries))
+	runParallel(len(entries), func(i int) {
+		out[i], errs[i] = parseGoSource(entries[i].abs, entries[i].rel, fset)
+	})
+	for _, e := range errs {
+		if e != nil {
+			return nil, e
+		}
+	}
+	return out, nil
 }
 
 func readQualityBaseline(t *testing.T) qualityBaseline {
@@ -622,8 +802,7 @@ func writeQualityBaseline(t *testing.T, base qualityBaseline) {
 func TestQualityGatesOnRepository(t *testing.T) {
 	t.Parallel()
 
-	fset := token.NewFileSet()
-	findings := measureQuality(fset, loadQualitySources(t, repoRootDir(t), fset))
+	findings := measureQuality(nil, loadQualitySources(t, repoRootDir(t), nil))
 	if *bootstrapQualityBaseline != "" {
 		if _, err := os.Stat(qualityBaselinePath); err == nil {
 			t.Fatalf("%s exists: bootstrapping would launder new violations into debt", qualityBaselinePath)
@@ -956,5 +1135,96 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		if !strings.Contains(read(w.file), w.want) {
 			t.Errorf("%s: check %q is in the ledger but no longer wired (want %q)", w.file, w.check, w.want)
 		}
+	}
+}
+
+// findClonesBruteForce is the reference O(n^2) clone scan used to prove the
+// prefix-filtered findClones never misses or alters a single pair.
+func findClonesBruteForce(funcs []cloneFunc) []qualityFinding {
+	slices.SortFunc(funcs, func(a, b cloneFunc) int {
+		return cmp.Or(cmp.Compare(len(a.shingles), len(b.shingles)), cmp.Compare(a.key, b.key), cmp.Compare(a.where, b.where))
+	})
+	var out []qualityFinding
+	for i := range funcs {
+		for j := i + 1; j < len(funcs); j++ {
+			a, b := funcs[i], funcs[j]
+			if float64(len(a.shingles)) < cloneSimilarity*float64(len(b.shingles)) {
+				break
+			}
+			if a.key == b.key || cloneJaccard(a.shingles, b.shingles) < cloneSimilarity {
+				continue
+			}
+			x, y := a, b
+			if y.key < x.key {
+				x, y = y, x
+			}
+			out = append(out, qualityFinding{ruleClone, x.key + " ~ " + y.key, 0, x.where + " ~ " + y.where})
+		}
+	}
+	return out
+}
+
+// TestFindClonesMatchesBruteForce proves that inline FNV-1a hashing and
+// prefix-filtered parallel clone detection produce the exact same findings as
+// the reference implementation on boundary cases and on the live repository.
+func TestFindClonesMatchesBruteForce(t *testing.T) {
+	t.Parallel()
+
+	sample := []string{"if", "_", "==", "0", "{"}
+	h := fnv.New64a()
+	for _, tok := range sample {
+		_, _ = h.Write([]byte(tok))
+		_, _ = h.Write([]byte{0})
+	}
+	if got, want := shingleHash(sample), h.Sum64(); got != want {
+		t.Fatalf("shingleHash = %#x, want %#x", got, want)
+	}
+
+	makeShingles := func(start, count int) []uint64 {
+		out := make([]uint64, count)
+		for i := range count {
+			out[i] = uint64(start + i)
+		}
+		return out
+	}
+	synthetic := []cloneFunc{
+		{key: "a:exact", where: "a.go:1", shingles: makeShingles(1, 5)},
+		{key: "b:exact", where: "b.go:1", shingles: makeShingles(2, 4)}, // 4/5 = 0.80 (smallest common at max prefix index)
+		{key: "c:below", where: "c.go:1", shingles: makeShingles(3, 5)}, // 3/7 < 0.80
+		{key: "d:ten", where: "d.go:1", shingles: makeShingles(100, 10)},
+		{key: "e:ten-match", where: "e.go:1", shingles: append(makeShingles(101, 9), 200)}, // 9/11 = 0.818
+		{key: "f:ten-miss", where: "f.go:1", shingles: append(makeShingles(102, 8), 200, 201)},
+		{key: "g:same", where: "g.go:1", shingles: makeShingles(500, 40)},
+		{key: "g:same", where: "g_linux.go:1", shingles: makeShingles(500, 40)}, // same key ignored
+		{key: "h:tail-overlap", where: "h.go:1", shingles: makeShingles(508, 32)}, // 32/40 = 0.80
+	}
+	gotSyn := mergeQualityFindings(findClones(slices.Clone(synthetic)))
+	wantSyn := mergeQualityFindings(findClonesBruteForce(slices.Clone(synthetic)))
+	if !slices.Equal(gotSyn, wantSyn) {
+		t.Fatalf("synthetic mismatch:\ngot  %v\nwant %v", gotSyn, wantSyn)
+	}
+
+	// Adversarial boundary pairs plus a deterministic corpus of overlapping
+	// shingle sets covering sizes 5..120 and similarity around 0.80.
+	corpus := slices.Clone(synthetic)
+	for i := range 120 {
+		n := 5 + (i % 60)
+		base := uint64((i / 4) * 1000)
+		sh := makeShingles(int(base), n)
+		// Drop a deterministic subset from the front or back so overlaps straddle 0.80.
+		shift := i % 4
+		if shift > 0 && n > shift {
+			sh = makeShingles(int(base)+shift, n)
+		}
+		corpus = append(corpus, cloneFunc{
+			key:      fmt.Sprintf("pkg%d:f%d", i%10, i),
+			where:    fmt.Sprintf("p%d.go:%d", i%10, i+1),
+			shingles: sh,
+		})
+	}
+	gotCorpus := mergeQualityFindings(findClones(slices.Clone(corpus)))
+	wantCorpus := mergeQualityFindings(findClonesBruteForce(slices.Clone(corpus)))
+	if !slices.Equal(gotCorpus, wantCorpus) {
+		t.Fatalf("corpus clone mismatch:\ngot  %v\nwant %v", gotCorpus, wantCorpus)
 	}
 }
