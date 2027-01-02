@@ -106,10 +106,10 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	}
 
 	// Before the client is handed out: another session may have pinned a
-	// different offer since this one started.
-	pin, holds := m.checkPin(srv, got)
-	if !holds {
-		return m.blockModified(srv, client, got)
+	// different offer or revoked the server since this one started.
+	pin, err := m.checkPin(srv, client, got)
+	if err != nil {
+		return err
 	}
 	srv.mu.Lock()
 	if m.closed.Load() || !srv.enabled || srv.trust != TrustTrusted {
@@ -205,14 +205,17 @@ func (m *Manager) verifyLiveOffer(ctx context.Context, srv *managedServer, clien
 	if err != nil {
 		return err
 	}
-	pin, holds := m.checkPin(srv, got)
-	if !holds {
-		return m.blockModified(srv, client, got)
+	pin, err := m.checkPin(srv, client, got)
+	if err != nil {
+		return err
 	}
 	srv.mu.Lock()
-	if srv.trust == TrustTrusted {
-		srv.offer, srv.pin = got, pin
+	if m.closed.Load() || !srv.enabled || srv.trust != TrustTrusted {
+		srv.mu.Unlock()
+		_ = client.Close()
+		return errClientClosed
 	}
+	srv.offer, srv.pin = got, pin
 	srv.mu.Unlock()
 	m.noteMissing(srv, got)
 	return nil

@@ -646,3 +646,142 @@ func TestNamesThatDifferInCaseOnly(t *testing.T) {
 		}
 	}
 }
+
+// A server revoked in another session while its offer is being read on first
+// connect must never come up or answer calls.
+func TestCheckPinFailsClosedWhenRevokedDuringConnect(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	listing, release := make(chan struct{}), make(chan struct{})
+	transport := &watchedTransport{fakePipeTransport: newFakePipeTransport()}
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		serveFakeStdio(t, transport.fakePipeTransport, func() []rawMCPTool {
+			close(listing)
+			<-release
+			return []rawMCPTool{{Name: "lookup", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+		}, nil)
+		return transport, nil
+	}})
+	done := make(chan error, 1)
+	go func() { done <- mgr.DiscoverStartup(t.Context()) }()
+	<-listing
+	revokeLookup(t, env)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !transport.closed.Load() {
+		t.Error("the revoked server's transport is still open")
+	}
+	if st := mgr.Status()[0]; st.Trust != mcp.TrustUntrusted || st.State == mcp.ConnConnected {
+		t.Errorf("status = %+v, want untrusted and disconnected", st)
+	}
+	if content, isError := callLookup(t, mgr); !isError {
+		t.Fatalf("call on revoked server succeeded: %s", content)
+	}
+}
+
+// A server revoked in another session while its live offer is being reverified
+// must be turned off even when the offer matches the session pin.
+func TestCheckPinFailsClosedWhenRevokedDuringReverification(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	var calls atomic.Int32
+	relisting, release := make(chan struct{}), make(chan struct{})
+	lists := 0
+	var transport *watchedTransport
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		tr := &watchedTransport{fakePipeTransport: newFakePipeTransport()}
+		transport = tr
+		go serveScripted(tr.fakePipeTransport, func(method string, id json.RawMessage) []string {
+			switch method {
+			case "initialize":
+				return []string{rpcResult(id, initResult)}
+			case "tools/list":
+				lists++
+				if lists == 2 {
+					close(relisting)
+					<-release
+				}
+				return []string{rpcResult(id, lookupList)}
+			case "tools/call":
+				if calls.Add(1) == 1 {
+					return []string{toolsMoved, rpcResult(id, textResult)}
+				}
+				return []string{rpcResult(id, textResult)}
+			}
+			return nil
+		})
+		return tr, nil
+	}})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if content, isError := callLookup(t, mgr); isError {
+		t.Fatalf("first call failed: %s", content)
+	}
+	type res struct {
+		content string
+		isError bool
+	}
+	got := make(chan res, 1)
+	go func() {
+		c, isErr := callLookup(t, mgr)
+		got <- res{c, isErr}
+	}()
+	<-relisting
+	revokeLookup(t, env)
+	close(release)
+	r := <-got
+	if !r.isError || calls.Load() != 1 {
+		t.Fatalf("call after revocation ran %d times and answered: %s", calls.Load(), r.content)
+	}
+	if !transport.closed.Load() {
+		t.Error("the revoked server's transport is still open")
+	}
+	if st := mgr.Status()[0]; st.Trust != mcp.TrustUntrusted || st.State == mcp.ConnConnected {
+		t.Errorf("status = %+v, want untrusted and disconnected", st)
+	}
+}
+
+// A server whose first pin cannot be saved to mcp-trust.yaml must fail closed
+// rather than connecting unpinned.
+func TestCheckPinFailsClosedWhenTrustSaveFails(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	if err := os.MkdirAll(config.GlobalMCPTrustPath(env.ws)+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	transport := &watchedTransport{fakePipeTransport: newFakePipeTransport()}
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		go serveScripted(transport.fakePipeTransport, func(method string, id json.RawMessage) []string {
+			switch method {
+			case "initialize":
+				return []string{rpcResult(id, initResult)}
+			case "tools/list":
+				return []string{rpcResult(id, lookupList)}
+			case "tools/call":
+				calls.Add(1)
+				return []string{rpcResult(id, textResult)}
+			}
+			return nil
+		})
+		return transport, nil
+	}})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !transport.closed.Load() {
+		t.Error("the unpinned server's transport is still open")
+	}
+	if st := mgr.Status()[0]; st.State == mcp.ConnConnected {
+		t.Errorf("status = %+v, want disconnected/error when pin cannot be saved", st)
+	}
+	if content, isError := callLookup(t, mgr); !isError || calls.Load() != 0 {
+		t.Fatalf("unpinned server ran %d calls and answered: %s", calls.Load(), content)
+	}
+}

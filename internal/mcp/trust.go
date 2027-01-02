@@ -38,25 +38,41 @@ func (m *Manager) trustPath(srv *managedServer) string {
 	return m.globalTrustPath
 }
 
-// heedRevocation turns srv off when the trust file says "no" to it: another
-// session may have revoked it since this one read the file. A global server is
-// trusted unless the file says otherwise, so an unreadable file counts too.
+// heedRevocation turns srv off when the trust file says "no" to it, or cannot
+// be read: another session may have revoked it since this one read the file.
 func (m *Manager) heedRevocation(srv *managedServer) error {
+	return m.heedRevocationFor(srv, nil)
+}
+
+func (m *Manager) heedRevocationFor(srv *managedServer, client rpcConn) error {
 	tf, err := config.LoadMCPTrust(m.trustPath(srv))
 	rec, recorded := tf.Servers[srv.name]
 	var why string
 	switch {
-	case err != nil && !srv.source.IsProject():
+	case err != nil:
 		why = "the trust file cannot be read and may revoke it"
 	case recorded && !rec.Trusted:
 		why = "revoked in another session"
 	default:
 		return nil
 	}
+	return m.turnOffRevoked(srv, client, why)
+}
+
+func (m *Manager) turnOffRevoked(srv *managedServer, client rpcConn, why string) error {
 	srv.mu.Lock()
+	cl := srv.client
+	srv.client = nil
 	srv.trust, srv.offer, srv.pin = TrustUntrusted, offer{}, ""
+	srv.state = ConnDisconnected
+	srv.lastErr = ""
 	srv.mu.Unlock()
-	m.disconnectServer(srv, ConnDisconnected)
+	if cl != nil {
+		_ = cl.Close()
+	}
+	if client != nil && client != cl {
+		_ = client.Close()
+	}
 	msg := fmt.Sprintf("MCP server %q is off: %s; run /mcp trust %s", srv.name, why, srv.name)
 	m.emitNoticeOnce(msg)
 	return errors.New(msg)
@@ -147,40 +163,52 @@ func (m *Manager) persistServerTrust(srv *managedServer, trusted bool) error {
 	})
 }
 
-// checkPin reports whether offered is what the user trusts srv with, and returns
-// the pin that says so: that of this session or, on first use, one for offered
-// itself, which is then saved. A pin that another session saved meanwhile for
-// this definition stays, and offered has to match that one. A revocation stays
-// too. What a pin does not cover yet is added to it.
-func (m *Manager) checkPin(srv *managedServer, offered offer) (pin string, holds bool) {
-	defer func() {
-		if holds {
-			m.rememberTools(srv, pin, offered)
-		}
-	}()
+// checkPin verifies that offered matches what the user trusts srv with and
+// returns the pin that says so: that of this session or, on first use, one for
+// offered itself, which is then saved. A pin that another session saved
+// meanwhile for this definition stays, and offered has to match that one. A
+// revocation stays too, and a trust file that cannot be read or saved fails
+// closed. What a pin does not cover yet is added to it.
+func (m *Manager) checkPin(srv *managedServer, client rpcConn, offered offer) (pin string, err error) {
 	srv.mu.Lock()
 	pin = srv.pin
 	srv.mu.Unlock()
 	switch {
 	case pin == "":
 	case !offered.matches(pin):
-		return pin, false
+		return "", m.blockModified(srv, client, offered)
 	case offered.pin(pin) == pin:
-		return pin, true
+		if err := m.heedRevocationFor(srv, client); err != nil {
+			return "", err
+		}
+		m.rememberTools(srv, pin, offered)
+		return pin, nil
 	}
-	pin, holds = offered.pin(pin), true
-	m.logPersistErr(m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
+	nextPin := offered.pin(pin)
+	revoked, modified := false, false
+	err = m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
 		if recorded && !rec.Trusted {
+			revoked = true
 			return
 		}
 		if recorded && rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "" {
 			if !offered.matches(rec.ToolsSHA256) {
-				pin, holds = rec.ToolsSHA256, false
+				nextPin, modified = rec.ToolsSHA256, true
 				return
 			}
-			pin = offered.pin(rec.ToolsSHA256)
+			nextPin = offered.pin(rec.ToolsSHA256)
 		}
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, pin
-	}))
-	return pin, holds
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, nextPin
+	})
+	switch {
+	case revoked:
+		return "", m.turnOffRevoked(srv, client, "revoked in another session")
+	case modified:
+		return "", m.blockModified(srv, client, offered)
+	case err != nil:
+		m.logPersistErr(err)
+		return "", m.connectFailed(srv, client, err)
+	}
+	m.rememberTools(srv, nextPin, offered)
+	return nextPin, nil
 }
