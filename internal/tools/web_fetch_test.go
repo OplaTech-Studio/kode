@@ -752,6 +752,8 @@ func TestWebFetchDecodesSingleByteCharsets(t *testing.T) {
 		"/plain":   {"text/plain; charset=koi8-r", "\xf0\xd2\xc9\xd7\xc5\xd4", "\u041f\u0440\u0438\u0432\u0435\u0442"},
 		"/lies":    {"text/plain; charset=iso-8859-1", "caf\u00e9", "caf\u00e9"},
 		"/unknown": {"text/plain; charset=gbk", "ascii \xc4\xe3", "ascii "},
+		"/silent":  {"text/html", "<p>caf\xe9 \xa3100</p>", "caf\u00e9 \u00a3100"},
+		"/broken":  {"text/html", "<p>caf\u00e9 \u0111\u1eb9p \xe9</p>", "caf\u00e9 \u0111\u1eb9p \ufffd"},
 		"/cp":      {"text/html; charset=cp1251", "<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>", "\u041f\u0440\u0438\u0432\u0435\u0442"},
 		"/utf16":   {"text/html; charset=utf-16le", "\xff\xfe<\x00p\x00>\x00\x10\x01\xe0\x00<\x00/\x00p\x00>\x00", "\u0110\u00e0"},
 		"/marked":  {"text/html", "\xfe\xff\x00<\x00p\x00>\x01\x10\x00\xe0\x00<\x00/\x00p\x00>", "\u0110\u00e0"},

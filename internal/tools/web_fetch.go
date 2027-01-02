@@ -464,8 +464,9 @@ var (
 )
 
 // decodeWebText returns body as UTF-8. A body that is not UTF-8 is read in the
-// single-byte charset its header or its <meta> names; Chinese, Japanese and
-// Korean charsets are not decoded, since their tables would add a megabyte.
+// single-byte charset its header or its <meta> names, and where neither does in
+// that of Western Europe, as browsers do; Chinese, Japanese and Korean charsets
+// are not decoded, since their tables would add a megabyte.
 func decodeWebText(body []byte, contentType string) string {
 	if utf8.Valid(body) {
 		return string(body)
@@ -477,6 +478,11 @@ func decodeWebText(body []byte, contentType string) string {
 	}
 	name := charsetIgnored.Replace(strings.ToLower(label))
 	switch name {
+	case "":
+		if mostlyUTF8(body) {
+			return string(body)
+		}
+		name = "windows1252"
 	case "iso88591", "latin1", "ascii", "usascii", "cp1252":
 		name = "windows1252" // what browsers read under these names
 	}
@@ -492,6 +498,23 @@ func decodeWebText(body []byte, contentType string) string {
 		}
 	}
 	return string(body)
+}
+
+// mostlyUTF8 reports whether body is UTF-8 with a few bytes broken: it has more letters beyond ASCII
+// than bytes that make none.
+func mostlyUTF8(body []byte) bool {
+	letters, broken := 0, 0
+	for rest := body; len(rest) > 0; {
+		r, size := utf8.DecodeRune(rest)
+		rest = rest[size:]
+		switch {
+		case r == utf8.RuneError && size == 1:
+			broken++
+		case size > 1:
+			letters++
+		}
+	}
+	return letters > broken
 }
 
 // fromUTF16 returns body as UTF-8 when its first bytes or its header say that it is
