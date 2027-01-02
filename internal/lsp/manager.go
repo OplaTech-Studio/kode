@@ -563,7 +563,14 @@ func (m *Manager) getOrStart(ctx context.Context, lang string) (*Client, string,
 				return nil, "", ctx.Err()
 			}
 		case stateFailed:
+			ready := srv.ready
 			m.mu.Unlock()
+			if ready != nil { // nil after a crash; a start that failed says so before anybody hears of it here
+				select {
+				case <-ready:
+				case <-ctx.Done():
+				}
+			}
 			return nil, srv.spec.Binary, srv.err
 		}
 		if !srv.client.Dead() {
