@@ -58,15 +58,17 @@ type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Auth
 // InWorktree attaches to the executor of a worktree what is not that of the
 // session there: the skill summaries, which a task running in it lists in
 // <available_skills> instead of SubagentOptions.SkillsLoader, so that the list
-// matches what its skill tool reads, and the keeper.
-func InWorktree(exec ToolExecutor, loader func() []SkillSummary, keeper Keeper) ToolExecutor {
-	return worktreeExecutor{ToolExecutor: exec, loader: loader, keeper: keeper}
+// matches what its skill tool reads, and the keeper. note comes with the first
+// that an agent is asked there.
+func InWorktree(exec ToolExecutor, loader func() []SkillSummary, keeper Keeper, note string) ToolExecutor {
+	return worktreeExecutor{ToolExecutor: exec, loader: loader, keeper: keeper, note: note}
 }
 
 type worktreeExecutor struct {
 	ToolExecutor
 	loader func() []SkillSummary
 	keeper Keeper
+	note   string
 }
 
 // DeferredSpecs passes on what the wrapped executor defers.

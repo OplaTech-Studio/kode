@@ -176,6 +176,7 @@ type taskPlace struct {
 	skills func() []SkillSummary
 	keeper Keeper
 	dir    string // its git worktree, or "" for the workspace of the session
+	note   string // what to know about it
 	close  func(changed []string) error
 }
 
@@ -201,7 +202,7 @@ func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth
 		place.close = func([]string) error { return nil }
 	}
 	if own, ok := exec.(worktreeExecutor); ok {
-		place.skills, place.keeper = own.loader, own.keeper
+		place.skills, place.keeper, place.note = own.loader, own.keeper, own.note
 	}
 	return place, ""
 }
@@ -373,7 +374,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 		}
 	}()
 	if place.dir != "" && run.session == nil {
-		prompt += ownWorktreeNote
+		prompt += ownWorktreeNote + place.note
 	}
 	setup, refused := s.setUpTask(job.def, place, job.readOnly, job.auth)
 	if refused != "" {

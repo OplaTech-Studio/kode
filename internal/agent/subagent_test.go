@@ -725,7 +725,7 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 		WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 			wtExec := agent.InWorktree(newExec(), func() []agent.SkillSummary {
 				return []agent.SkillSummary{{Name: "wt-only", Description: "from the worktree"}}
-			}, agent.Keeper{})
+			}, agent.Keeper{}, "")
 			return wtExec, "/wt", nil, nil
 		},
 	})

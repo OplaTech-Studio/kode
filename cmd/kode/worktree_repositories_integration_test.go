@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/team"
 )
 
 // An agent links the installed packages of the checkout to run the tests. The rule deps/ does
@@ -132,5 +133,37 @@ func TestLineEndsKeepNobodyFromHandingIn(t *testing.T) {
 	r.submit("bo", agent.OwnedOnly([]string{"api/"}), "api/a.txt", "api/new.txt")
 	if got := strings.ReplaceAll(r.read(r.tree.ResultDir(), "api/a.txt"), "\r", ""); got != "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n" {
 		t.Errorf("the result has %q", got)
+	}
+}
+
+// The tests need the installed packages, which git ignores, so that no worktree has them: every
+// check of a lead failed, and its members installed them anew or gave up. And who works at an older
+// commit, without what the user has changed since, has to know of it.
+func TestAnAgentHearsWhatItsWorktreeDoesNotHave(t *testing.T) {
+	r := newTreeRig(t)
+	start := strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD"))
+	if got := r.app.notInWorktree(t.Context(), start); got != "" {
+		t.Errorf("where it has all: %q", got)
+	}
+	r.notices()
+	if err := r.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	h := &teamHost{app: r.app, run: team.Run{ID: "res5"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	if _, err := h.openTree(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	put(t, r.repo, ".gitignore", "*.log\ndeps/\n.pkg_cache/\n", 0o644)
+	r.git(r.repo, "commit", "-am", "ignore the packages")
+	for _, file := range []string{"web/app/deps/one.js", "deps/one.js", ".pkg_cache/x", "a.log", "ui/b.txt"} {
+		put(t, r.repo, file, "1\n", 0o644)
+	}
+	want := "[This session works in " + r.app.Workspace.WorktreeRoot + ". That has what this worktree does not: 1 of the commits on its branch; " +
+		"what is not committed there, in ui/b.txt; the directories that git ignores: deps, web/app/deps. To run"
+	if out, err := h.Result(t.Context(), "ls deps/one.js"); err != nil || !strings.Contains(out, want) {
+		t.Errorf("a check that fails for want of them: %q, %v", out, err)
+	}
+	if out, err := h.Result(t.Context(), "true"); err != nil || out != "exit code 0\n" {
+		t.Errorf("one that does not: %q, %v", out, err)
 	}
 }

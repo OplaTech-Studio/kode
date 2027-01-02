@@ -185,8 +185,54 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			}
 			return a.finishTaskWorktree(ctx, wt, changed, opened.Close())
 		}
-		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, a.worktreeKeeper(wtReg, wtWS)), wt.dir, cleanup, nil
+		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, a.worktreeKeeper(wtReg, wtWS), a.notInWorktree(ctx, wt.startHead)), wt.dir, cleanup, nil
 	}
+}
+
+// maxLeftBehind is how many directories notInWorktree names.
+const maxLeftBehind = 6
+
+// notInWorktree tells an agent what of the checkout is not in its worktree, which was made at the
+// commit start: newer commits, what is not committed, and the directories that git ignores. The
+// tests need some of these, such as that of the installed packages, and an agent does not know
+// where the checkout is. It is "" when nothing is missing.
+func (a *app) notInWorktree(ctx context.Context, start string) string {
+	var missing []string
+	if n, err := a.runGit(ctx, "rev-list", "--count", start+"..HEAD"); err == nil && n != "0" {
+		missing = append(missing, n+" of the commits on its branch")
+	}
+	status, err := a.runGit(ctx, "status", gitPorcelain, "--untracked-files=normal", ignoreSubmoduleFiles)
+	if names, _ := statusNames(status); err == nil && len(names) > 0 {
+		missing = append(missing, "what is not committed there, in "+firstNames(names))
+	}
+	if dirs := a.ignoredDirs(ctx); len(dirs) > 0 {
+		missing = append(missing, "the directories that git ignores: "+ui.TermSafe(strings.Join(dirs[:min(len(dirs), maxLeftBehind)], ", "))+
+			". To run what needs one of these, such as the installed packages, put a link to it here")
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "\n\n[This session works in " + ui.TermSafe(a.Workspace.WorktreeRoot) + ". That has what this worktree does not: " + strings.Join(missing, "; ") + ". You may read there; change nothing there.]"
+}
+
+// ignoredDirs are the directories of the checkout that git ignores, those at the top first,
+// without caches.
+func (a *app) ignoredDirs(ctx context.Context) (dirs []string) {
+	res, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"}, nil)
+	if err != nil {
+		return nil
+	}
+	for _, name := range namesIn(res.Stdout) {
+		if dir, is := strings.CutSuffix(name, "/"); is && !strings.Contains(dir, "cache") {
+			dirs = append(dirs, dir)
+		}
+	}
+	all := slices.Clone(dirs)
+	dirs = slices.DeleteFunc(dirs, func(dir string) bool { // git names those around it too, when nothing else is there
+		return slices.ContainsFunc(all, func(other string) bool { return other != dir && pathguard.LexicallyWithin(dir, other) })
+	})
+	slices.SortStableFunc(dirs, func(x, y string) int { return strings.Count(x, "/") - strings.Count(y, "/") })
+	return dirs
 }
 
 // worktreeKeeper is the keeper of an agent that works in ws. One with a log

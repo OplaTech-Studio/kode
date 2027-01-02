@@ -345,7 +345,11 @@ func (h *teamHost) Result(ctx context.Context, command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("exit code %d\n%s", code, lastOf(output, teamResultBytes)), nil
+	note := ""
+	if code != 0 {
+		note = h.app.notInWorktree(ctx, tree.record.Result.StartHead)
+	}
+	return fmt.Sprintf("exit code %d\n%s", code, lastOf(output, teamResultBytes)) + note, nil
 }
 
 const maxNamedFiles = 12 // in the question about them
