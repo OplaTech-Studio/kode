@@ -176,6 +176,9 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 	s := newSupervisor(home)
 	defer s.Close()
 	f := opts.Fleet
+	if f.start && opts.AllowedToolsDeprecated && stderr != nil {
+		_, _ = fmt.Fprintln(stderr, allowedToolsNotice)
+	}
 	switch {
 	case f.start:
 		return s.startFromShell(ctx, opts, stdin, stdout)

@@ -15,6 +15,8 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -185,10 +187,12 @@ func TestAllowedToolsAreTheWholeSession(t *testing.T) {
 		want []string
 		call string // a tool the model tries anyway
 	}{
-		{"named tools", []string{"--allowed-tools", "read_file,grep", "--allowed-tools", "browser_open"}, []string{"browser_open", "grep", "read_file"}, "task"},
-		{"task without explorers", []string{"--allowed-tools", "task read_file"}, []string{"read_file", "task"}, "explore_codebase"},
-		{"one MCP server", []string{"--allowed-tools", "mcp__echo"}, []string{"mcp__echo__echo"}, "bash"},
-		{"one tool taken away again", []string{"--allowed-tools", "bash*", "--disallowed-tools", "bash_kill"}, []string{"bash", "bash_output"}, "bash_kill"},
+		{"named tools", []string{"--tools", "read_file,grep", "--tools", "browser_open"}, []string{"browser_open", "grep", "read_file"}, "task"},
+		{"claude code names", []string{"--tools", "Read,Grep", "--tools", "BrowserOpen"}, []string{"browser_open", "grep", "read_file"}, "task"},
+		{"legacy allowed-tools", []string{"--allowed-tools", "read_file,grep", "--allowed-tools", "browser_open"}, []string{"browser_open", "grep", "read_file"}, "task"},
+		{"task without explorers", []string{"--tools", "task read_file"}, []string{"read_file", "task"}, "explore_codebase"},
+		{"one MCP server", []string{"--tools", "mcp__echo"}, []string{"mcp__echo__echo"}, "bash"},
+		{"one tool taken away again", []string{"--tools", "bash*", "--disallowed-tools", "bash_kill"}, []string{"bash", "bash_output"}, "bash_kill"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,6 +215,133 @@ func TestAllowedToolsTheSessionLacksAreNamed(t *testing.T) {
 	if !slices.Equal(offered, []string{"read_file", "task"}) || strings.Count(notices, "--allowed-tools ") != 1 ||
 		!strings.Contains(notices, "--allowed-tools web_search: this session has no such tool") {
 		t.Errorf("offered %v with notices %q", offered, notices)
+	}
+	_, offered, notices = startWithEchoServer(t, "--tools", "WebSearch,Task,Read")
+	if !slices.Equal(offered, []string{"read_file", "task"}) || strings.Count(notices, "--tools ") != 1 ||
+		!strings.Contains(notices, "--tools web_search: this session has no such tool") {
+		t.Errorf("--tools offered %v with notices %q", offered, notices)
+	}
+}
+
+func assertAllowedToolsDeniesAction(t *testing.T, format, tool, args, denied string) {
+	t.Helper()
+	ran := false
+	call := fmt.Sprintf(`{"index":0,"id":"c1","type":"function","function":{"name":%q,"arguments":%q}}`, tool, args)
+	srv := newFakeSSEServer(t, func(turn, _ int) []string {
+		if turn == 1 {
+			return []string{`data: {"choices":[{"delta":{"tool_calls":[` + call + `]}}]}`, `data: [DONE]`}
+		}
+		return []string{`data: {"choices":[{"delta":{"content":"denied"}}]}`, `data: [DONE]`}
+	})
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, testMCPServer(t, "echo", mcpEchoServerSubcommand))
+	opts, err := parseFlags([]string{"--allowed-tools", "Bash,Write,mcp__echo", "--output-format", format, "-p", "try"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.HomeDir, opts.CWD = homeDir, repoDir
+	opts.CommandRunner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+		ran = true
+		return procgroup.Result{Stdout: []byte("ran\n")}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runApp(context.Background(), opts, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("runApp: %v (stderr=%s)", err, stderr.String())
+	}
+	errOut, out := stderr.String(), stdout.String()
+	if strings.Count(errOut, "--allowed-tools") != 1 || !strings.Contains(errOut, "--tools") || !strings.Contains(errOut, "Claude Code") {
+		t.Errorf("stderr warning missing or duplicated:\n%s", errOut)
+	}
+	if strings.Contains(out, "--allowed-tools") || strings.Contains(out, "--tools") {
+		t.Errorf("warning leaked into -p stdout (%s):\n%s", format, out)
+	}
+	if format == "json" {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Errorf("-p json stdout is not valid JSON: %v\n%s", err, out)
+		}
+	}
+	if ran {
+		t.Error("--allowed-tools approved bash command")
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "secret.txt")); err == nil {
+		t.Error("--allowed-tools approved write_file")
+	}
+	if !strings.Contains(errOut, denied) {
+		t.Errorf("stderr missing %q:\n%s", denied, errOut)
+	}
+}
+
+// --allowed-tools keeps limiting the offered tools, warns once on stderr (never on -p stdout),
+// and approves nothing: mutating bash, file writes and MCP calls are still denied.
+func TestAllowedToolsWarnsOnStderrAndApprovesNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, format, tool, args, denied string
+	}{
+		{"bash in text", "text", "bash", `{"command":"touch nope"}`, "denied bash: touch nope"},
+		{"write_file in json", "json", "write_file", `{"path":"secret.txt","content":"x"}`, "denied write_file"},
+		{"mcp in stream-json", "stream-json", "mcp__echo__echo", `{}`, "denied MCP tool mcp__echo__echo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assertAllowedToolsDeniesAction(t, tc.format, tc.tool, tc.args, tc.denied)
+		})
+	}
+
+	t.Run("--tools prints no deprecation warning", func(t *testing.T) {
+		t.Parallel()
+		run := runPrint(t, "", strings.NewReader(""), answerDone, "--tools", "Read,Grep", "-p", "hi")
+		if run.err != nil {
+			t.Fatalf("runPrint: %v", run.err)
+		}
+		if strings.Contains(run.stderr, "--allowed-tools") {
+			t.Errorf("unexpected deprecation warning on stderr: %q", run.stderr)
+		}
+	})
+
+	t.Run("interactive prints one warning line on stderr", func(t *testing.T) {
+		t.Parallel()
+		srv := newFakeSSEServer(t, func(int, int) []string {
+			return []string{`data: {"choices":[{"delta":{"content":"ok"}}]}`, `data: [DONE]`}
+		})
+		homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+		opts, err := parseFlags([]string{"--allowed-tools", "Read"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.HomeDir, opts.CWD = homeDir, repoDir
+		var stdout, stderr bytes.Buffer
+		if err := runApp(context.Background(), opts, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("runApp interactive: %v", err)
+		}
+		if errOut := stderr.String(); strings.Count(errOut, "--allowed-tools") != 1 || !strings.Contains(errOut, "--tools") {
+			t.Errorf("interactive stderr warning missing: %q", errOut)
+		}
+	})
+
+	t.Run("both --tools and --allowed-tools is exit 2", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := runCLI([]string{"--tools", "Read", "--allowed-tools", "Grep", "-p", "hi"}, nil, strings.NewReader(""), &out, &errBuf)
+		if code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), "--tools") || !strings.Contains(errBuf.String(), "--allowed-tools") {
+			t.Errorf("code=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
+		}
+	})
+}
+
+func TestBackgroundAllowedToolsWarnsOnStderr(t *testing.T) {
+	t.Setenv("KODE_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"--bg", "--cwd", t.TempDir(), "--allowed-tools", "Read", "check"}, nil, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("expected untrusted temp dir to fail --bg start")
+	}
+	if errOut := stderr.String(); strings.Count(errOut, "--allowed-tools") != 1 || !strings.Contains(errOut, "--tools") {
+		t.Errorf("--bg stderr warning missing: %q", errOut)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("--bg stdout leaked warning: %q", stdout.String())
 	}
 }
 

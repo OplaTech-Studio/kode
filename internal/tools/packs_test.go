@@ -238,13 +238,33 @@ func TestToolFlagsNarrowTheSelection(t *testing.T) {
 	}
 }
 
+func TestParseToolNamesAcceptsClaudeCodeNames(t *testing.T) {
+	t.Parallel()
+
+	got, err := tools.ParseToolNames("Bash,Read,Edit,Write,Grep,Glob,WebFetch,WebSearch,NotebookEdit,TodoWrite,Task,Skill,Delete,Move")
+	if err != nil {
+		t.Fatalf("ParseToolNames: %v", err)
+	}
+	want := []string{"bash", "read_file", "edit_file", "write_file", "grep", "glob", "web_fetch", "web_search", "notebook_edit", "todo_write", "task", "skill", "delete_file", "move_file"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	sel := tools.NewSelection(config.ToolsConfig{}, got, nil)
+	for _, name := range want {
+		if !sel.Offers(name) {
+			t.Errorf("%s not offered after Claude Code name selection", name)
+		}
+	}
+}
+
 func TestParseToolNamesRejectsMisspellings(t *testing.T) {
 	t.Parallel()
 
 	for list, want := range map[string]string{
 		"bsah":         `unknown tool or pack "bsah"`,
 		"bash,raed*":   `unknown tool or pack "raed*"`,
-		"Bash":         `unknown tool or pack "Bash"`,
+		"BASH":         `unknown tool or pack "BASH"`,
+		"Bash(git *)":  `unknown tool or pack "Bash(git"`,
 		"bash(git *)":  `unknown tool or pack "bash(git"`,
 		" , ":          "needs a tool or pack name",
 		"":             "needs a tool or pack name",

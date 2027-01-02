@@ -158,6 +158,7 @@ func TestPrintUsageListsPermissionFlags(t *testing.T) {
 		"--resume",
 		"--permission-mode",
 		"--allow",
+		"--tools",
 		"never saved",
 		"sent as\nits first message",
 		"Exit codes:",
@@ -165,6 +166,9 @@ func TestPrintUsageListsPermissionFlags(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("usage missing %q:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "--allowed-tools") {
+		t.Errorf("usage still advertises deprecated --allowed-tools:\n%s", out.String())
 	}
 }
 
@@ -210,9 +214,45 @@ func TestParseFlagsStepCap(t *testing.T) {
 	if _, err := parseFlags([]string{"--max-steps", "-1"}); err == nil {
 		t.Error("parseFlags accepted a negative --max-steps")
 	}
-	for _, args := range [][]string{{"--allowed-tools", "raed_file"}, {"--disallowed-tools", "bsah"}, {"--disallowed-tools", ""}} {
+	for _, args := range [][]string{
+		{"--tools", "raed_file"},
+		{"--tools", ""},
+		{"--allowed-tools", "raed_file"},
+		{"--disallowed-tools", "bsah"},
+		{"--disallowed-tools", ""},
+		{"--tools", "read_file", "--allowed-tools", "grep"},
+		{"--bg", "--tools", "Read", "fix it", "--allowed-tools", "Grep"},
+	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("parseFlags accepted %q", args)
 		}
+	}
+}
+
+func TestToolsFlagParsesClaudeCodeNamesAndBackground(t *testing.T) {
+	t.Parallel()
+	opts, err := parseFlags([]string{"--tools", "Read,Edit", "--tools", "Bash", "-p", "fix"})
+	if err != nil {
+		t.Fatalf("parseFlags(--tools): %v", err)
+	}
+	if want := []string{"read_file", "edit_file", "bash"}; !slices.Equal(opts.AllowedTools, want) || opts.AllowedToolsDeprecated {
+		t.Errorf("opts = (%v, deprecated=%v), want (%v, false)", opts.AllowedTools, opts.AllowedToolsDeprecated, want)
+	}
+
+	bgBefore, err := parseFlags([]string{"--bg", "--tools", "Read,Grep", "check code"})
+	if err != nil || !slices.Equal(bgBefore.AllowedTools, []string{"read_file", "grep"}) {
+		t.Fatalf("--bg before prompt: opts %v, err %v", bgBefore.AllowedTools, err)
+	}
+	bgAfter, err := parseFlags([]string{"--bg", "check code", "--tools", "Read,Grep"})
+	if err != nil || !slices.Equal(bgAfter.AllowedTools, []string{"read_file", "grep"}) {
+		t.Fatalf("--bg after prompt: opts %v, err %v", bgAfter.AllowedTools, err)
+	}
+
+	legacy, err := parseFlags([]string{"--allowed-tools", "Read,Bash", "-p", "fix"})
+	if err != nil {
+		t.Fatalf("parseFlags(--allowed-tools): %v", err)
+	}
+	if want := []string{"read_file", "bash"}; !slices.Equal(legacy.AllowedTools, want) || !legacy.AllowedToolsDeprecated {
+		t.Errorf("legacy opts = (%v, deprecated=%v), want (%v, true)", legacy.AllowedTools, legacy.AllowedToolsDeprecated, want)
 	}
 }

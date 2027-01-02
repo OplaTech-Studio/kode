@@ -454,7 +454,7 @@ func (r *Registry) ReplaceToolsByPrefix(prefix string, list []Tool) error {
 	return nil
 }
 
-// UnmatchedMCPEntries returns the MCP entries of --allowed-tools and
+// UnmatchedMCPEntries returns the MCP entries of --tools, --allowed-tools and
 // --disallowed-tools that matched no tool of a connected server.
 func (r *Registry) UnmatchedMCPEntries() []string {
 	r.mu.RLock()

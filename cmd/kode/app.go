@@ -81,9 +81,10 @@ type cliOptions struct {
 	// PinMemory (--pin-memory) lets the model pin facts to MEMORY.md with -p,
 	// where nobody can approve them.
 	PinMemory bool
-	// AllowedTools and DisallowedTools narrow the tools the session offers;
-	// see tools.ParseToolNames.
+	// AllowedTools (--tools or deprecated --allowed-tools) and DisallowedTools
+	// narrow the tools the session offers; see tools.ParseToolNames.
 	AllowedTools, DisallowedTools []string
+	AllowedToolsDeprecated        bool
 	AddDirs                       []string // --add-dir
 	ShowVersion                   bool
 	RunInit                       bool
@@ -146,6 +147,7 @@ type app struct {
 	userPrompt agent.UserPrompt // --system-prompt and --append-system-prompt
 	// toolSelection is which tools the session offers the model.
 	toolSelection *tools.Selection
+	toolsFlag     string // "--tools" or "--allowed-tools", for notices
 	Tools         *tools.Registry
 	toolsRef      atomic.Pointer[tools.Registry]
 	interrupts    <-chan os.Signal // esc and ctrl+c of the user, nil when no one is there
@@ -387,6 +389,7 @@ func newApp(opts cliOptions) (*app, error) {
 		pinMemory:         opts.PinMemory,
 		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
 		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, disallowed),
+		toolsFlag:         cmp.Or(map[bool]string{true: "--allowed-tools"}[opts.AllowedToolsDeprecated], "--tools"),
 		background:        opts.Background,
 		fleet:             fleet.Open(ws.HomeDir),
 	}
@@ -561,6 +564,9 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 	if jsonMode && !hasPrintPrompt {
 		return errors.New("--output-format json and stream-json require -p/--print")
 	}
+	if opts.AllowedToolsDeprecated && stderr != nil {
+		_, _ = fmt.Fprintln(stderr, allowedToolsNotice)
+	}
 
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -680,7 +686,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	a.Subagents = fullExec
 	a.LLMRouter.OnFailOver(a.tellFailOver)
 	for _, entry := range a.toolSelection.Unmatched(slices.Concat(fullExec.Specs(), a.Tools.DeferredSpecs())) {
-		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
+		a.warnOnce(fmt.Sprintf("%s %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", cmp.Or(a.toolsFlag, "--tools"), entry))
 	}
 
 	withLead := &team.LeadTools{ToolExecutor: fullExec, Crew: func() *team.Crew { return a.swarm().Crew() }}

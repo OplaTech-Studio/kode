@@ -78,7 +78,8 @@ type Selection struct {
 }
 
 // NewSelection returns the selection of a loaded config, narrowed by the names
-// given to --allowed-tools, which replace the packs, and --disallowed-tools.
+// given to --tools (or deprecated --allowed-tools), which replace the packs,
+// and --disallowed-tools.
 func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selection {
 	if cfg.DeferredByDefault && len(allowed) > 0 {
 		cfg.Deferred = nil // who names the tools of a session gets them outright
@@ -89,17 +90,22 @@ func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selecti
 	}
 }
 
-// ParseToolNames splits the value of --allowed-tools or --disallowed-tools at
-// commas and spaces. An entry is a tool, a pack, mcp, mcp__<server>, or a name
-// ending in * for every tool that starts like it. A name that matches no
-// built-in tool is an error: a misspelled --disallowed-tools entry would
-// otherwise leave the tool on.
+// ParseToolNames splits the value of --tools, --allowed-tools or
+// --disallowed-tools at commas and spaces. An entry is a tool (including the
+// Claude Code names kode translates, such as Bash, Read or Edit), a pack, mcp,
+// mcp__<server>, or a name ending in * for every tool that starts like it. A
+// name that matches no built-in tool is an error: a misspelled
+// --disallowed-tools entry would otherwise leave the tool on.
 func ParseToolNames(list string) ([]string, error) {
 	entries := strings.FieldsFunc(list, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	if len(entries) == 0 {
 		return nil, errors.New("needs a tool or pack name")
 	}
-	for _, e := range entries {
+	for i, e := range entries {
+		if canonical := toolByClaudeName(e); canonical != "" {
+			entries[i] = canonical
+			continue
+		}
 		known := strings.HasPrefix(e, mcpToolPrefix) || e == config.PackMCP
 		for _, names := range packTools {
 			known = known || slices.ContainsFunc(names, func(name string) bool { return entryMatches(e, name) })
@@ -109,6 +115,19 @@ func ParseToolNames(list string) ([]string, error) {
 		}
 	}
 	return entries, nil
+}
+
+// toolByClaudeName maps a Claude Code tool name (such as Bash, Read or Edit)
+// to kode's built-in tool name, or "" when no built-in tool translates to it.
+func toolByClaudeName(entry string) string {
+	for _, names := range packTools {
+		for _, name := range names {
+			if claudeName(name) == entry {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // entryMatches reports whether a ParseToolNames entry covers the tool.
@@ -174,8 +193,8 @@ func (s *Selection) Defers(name string) bool {
 // are large together.
 func (s *Selection) defersLargeMCP() bool { return s != nil && !s.chosen }
 
-// Unmatched returns the --allowed-tools entries that chose none of the offered
-// tools. MCP entries are left to Registry.UnmatchedMCPEntries.
+// Unmatched returns the --tools (or --allowed-tools) entries that chose none
+// of the offered tools. MCP entries are left to Registry.UnmatchedMCPEntries.
 func (s *Selection) Unmatched(offered []llm.ToolSpec) []string {
 	if s == nil {
 		return nil

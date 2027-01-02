@@ -134,6 +134,9 @@ const dialogQuiet = 500 * time.Millisecond
 // terminal put back. SIGHUP comes when the terminal itself goes away.
 var endSignals = []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
 
+// allowedToolsNotice is printed once on stderr when --allowed-tools is passed.
+const allowedToolsNotice = "kode: --allowed-tools limits the tools offered to the model here (use --tools instead); in a later version it will approve tools without asking, as in Claude Code"
+
 func printUsage(w io.Writer) {
 	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n       kode agents | attach | logs | stop | respawn | rm | web\n\n"+
 		"kode starts an interactive session; a prompt given as an argument is sent as\n"+
@@ -161,9 +164,10 @@ func printUsage(w io.Writer) {
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved. Each\n"+
 		"                                part of a && b is judged by itself; reading needs none\n"+
-		"      --allowed-tools <names>   Offer the model only these tools, comma-separated:\n"+
-		"                                tools, packs (core, web, browser, debug, artifacts),\n"+
-		"                                mcp, mcp__<server> or a prefix such as \"bash*\"\n"+
+		"      --tools <names>           Offer the model only these tools, comma-separated:\n"+
+		"                                tools (also Claude Code names like Read, Edit, Bash),\n"+
+		"                                packs (core, web, browser, terminal, debug, artifacts,\n"+
+		"                                desktop), mcp, mcp__<server> or a prefix like \"bash*\"\n"+
 		"      --disallowed-tools <names> Take these tools away, named the same way\n"+
 		"      --system-prompt <text>    Replace kode's own instructions to the model; rule\n"+
 		"                                files, memory and skills still follow\n"+
@@ -222,7 +226,7 @@ func (l *allowList) Set(v string) error {
 	return nil
 }
 
-// toolList collects the names of --allowed-tools and --disallowed-tools.
+// toolList collects the names of --tools, --allowed-tools and --disallowed-tools.
 type toolList []string
 
 func (l *toolList) String() string {
@@ -233,6 +237,21 @@ func (l *toolList) Set(v string) error {
 	names, err := tools.ParseToolNames(v)
 	*l = append(*l, names...)
 	return err
+}
+
+// applyToolFlags validates --tools against deprecated --allowed-tools and
+// stores the chosen list on opts.
+func applyToolFlags(opts *cliOptions, toolsFlag, allowedFlag []string) error {
+	if len(toolsFlag) > 0 && len(allowedFlag) > 0 {
+		return errors.New("use either --tools or --allowed-tools, not both")
+	}
+	if len(allowedFlag) > 0 {
+		opts.AllowedTools = allowedFlag
+		opts.AllowedToolsDeprecated = true
+		return nil
+	}
+	opts.AllowedTools = toolsFlag
+	return nil
 }
 
 // textFlag sets dst to the value of a flag that makes no sense empty, as when
@@ -279,7 +298,9 @@ func parseFlags(args []string) (cliOptions, error) {
 	})
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
-	fs.Var((*toolList)(&opts.AllowedTools), "allowed-tools", "offer only these tools or packs (repeatable)")
+	var toolsFlag, allowedFlag toolList
+	fs.Var(&toolsFlag, "tools", "offer only these tools or packs (repeatable)")
+	fs.Var(&allowedFlag, "allowed-tools", "offer only these tools or packs (repeatable; use --tools)")
 	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
 	fs.Func("system-prompt", "replace kode's own instructions", textFlag(&opts.SystemPrompt))
 	fs.Func("append-system-prompt", "add text after kode's own instructions", textFlag(&opts.AppendSystemPrompt))
@@ -306,10 +327,14 @@ func parseFlags(args []string) (cliOptions, error) {
 		_ = fs.Set("p", first)
 	}
 	if opts.Fleet.start {
+		toolsFlag, allowedFlag, opts.DisallowedTools = nil, nil, nil
 		var err error
 		if words, err = parseAroundPrompt(fs, args); err != nil {
 			return cliOptions{}, err
 		}
+	}
+	if err := applyToolFlags(&opts, toolsFlag, allowedFlag); err != nil {
+		return cliOptions{}, err
 	}
 	if opts.MaxSteps < 0 {
 		return cliOptions{}, fmt.Errorf("--max-steps %d: want 0 (default) or more", opts.MaxSteps)
