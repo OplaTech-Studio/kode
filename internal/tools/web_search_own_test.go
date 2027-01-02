@@ -20,7 +20,11 @@ func TestASearchServerOfOnesOwnMayBePrivate(t *testing.T) {
 		if !opts.NoRedirects {
 			t.Errorf("%s: the client follows redirects", provider)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond) // nothing answers there
+		wait := time.Millisecond // nothing answers there
+		if refused {
+			wait = time.Minute // which needs no answer, but a moment on a busy machine
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
 		_, err := httpclient.NewWebClient(opts).Fetch(ctx, httpclient.WebRequest{Method: http.MethodGet, URL: "https://10.255.255.1/search"})
 		cancel()
 		if errors.Is(err, httpclient.ErrDisallowedAddress) != refused {
