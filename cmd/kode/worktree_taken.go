@@ -86,8 +86,12 @@ func (b *bgSession) lastTaken() (at time.Time) {
 	return at
 }
 
-// tellPlace says after a turn where the changes of the session are.
+// tellPlace says after a turn, or at the end of a goal, where the changes of the session are. What is half
+// done is nothing to apply yet.
 func (b *bgSession) tellPlace(ctx context.Context) {
+	if b.repl.app.goalAtWork() {
+		return
+	}
 	where, taken := b.changesAt(ctx)
 	if where == "" {
 		return

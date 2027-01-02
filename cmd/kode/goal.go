@@ -247,6 +247,9 @@ func (g *goalLoop) saysOf(line, state string) {
 	if g.tell != nil {
 		g.tell(line, state)
 	}
+	if b := g.app.background; b != nil {
+		b.tellPlace(b.ctx)
+	}
 }
 
 // movedOn ends the goal when another conversation is open than the one it is for.

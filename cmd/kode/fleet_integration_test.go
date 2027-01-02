@@ -614,3 +614,18 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 		t.Errorf("the worktree has changed: %q", status)
 	}
 }
+
+// Between two turns of a goal the work is half done. That it can be applied is said once, when the goal
+// is over.
+func TestIntegrationAGoalSaysAtItsEndWhereItsChangesAre(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("/goal x2 WRITE the file", acceptEdits)
+	r.follow(r.webOf(), id).wait("its end", func(all []fleet.Entry, now sessionStatus) bool {
+		end := slices.IndexFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "goal not reached") })
+		place := slices.IndexFunc(all, func(e fleet.Entry) bool { return e.What == changesAre })
+		if place >= 0 && (end < 0 || place < end) {
+			t.Fatalf("it is offered before the goal is over: %+v", all)
+		}
+		return !now.InTurn && place > end
+	})
+}
