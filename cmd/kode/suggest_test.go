@@ -39,6 +39,7 @@ func TestSuggestionsAreAskedForOnlyWhenTheyHelp(t *testing.T) {
 		{"declined", "on", agent.TurnOutcome{StoppedByUser: true}, nil, false},
 		{"plan mode", "on", agent.TurnOutcome{}, func(s *suggester) { _ = s.app.Authorizer.SetMode(agent.ModePlan) }, false},
 		{"a loop sends the next one", "on", agent.TurnOutcome{}, func(s *suggester) { s.loopCmd.prompt = "is it green?" }, false},
+		{"the next one comes by itself", "on", agent.TurnOutcome{}, func(s *suggester) { s.app.looksAgain.Store(new(string)) }, false},
 		{"nobody watches", "on", agent.TurnOutcome{}, func(s *suggester) { s.screen = false }, false},
 		{"the model cannot do it", "on", agent.TurnOutcome{}, func(s *suggester) { s.misses.Store(maxSuggestMisses) }, false},
 	} {

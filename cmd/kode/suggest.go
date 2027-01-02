@@ -80,6 +80,8 @@ func (s *suggester) wanted(outcome agent.TurnOutcome) bool {
 		return false
 	case outcome.Incomplete, outcome.HandedOver, outcome.StoppedByUser, s.app.Authorizer.Mode() == agent.ModePlan, s.loopCmd.prompt != "":
 		return false
+	case s.app.agentsAtWork(): // the next turn begins with what they say, and would take it away: with a team at work it was a third of the cost
+		return false
 	case s.app.study().now() != "": // it would be the answer to what the user is to find out alone
 		return false
 	}
@@ -92,7 +94,7 @@ func (s *suggester) setting() slash.Setting {
 		Key: "prompt_suggestions", Label: "Suggested messages",
 		Choices: []slash.SettingChoice{
 			{Value: config.SuggestionsAuto, Does: "after a turn, while the prompt cache makes them cheap"},
-			{Value: config.SuggestionsOn, Does: "after every turn"},
+			{Value: config.SuggestionsOn, Does: "after every turn that waits for you"},
 			{Value: config.SuggestionsOff, Does: "never"},
 		},
 		Value: func() string { return *s.mode.Load() },
