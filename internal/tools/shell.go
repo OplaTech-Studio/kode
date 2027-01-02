@@ -316,8 +316,9 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		policy.ExtraWritePaths = append(policy.ExtraWritePaths, folder)
 	}
 	closedRoot := t.rootClosed(ctx, policy)
+	tidy := func() {} // a command in the background goes on, and its folders with it
 	if closedRoot {
-		t.state.makeInRoot(cmdStr)
+		tidy = t.state.makeInRoot(cmdStr)
 	}
 
 	unasked := question.outside && plan.Decision == agent.DecisionAllow
@@ -342,6 +343,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	rewritten := t.state.rewritten(ac, cmdStr)
 	labsAfter := t.state.watchLabs(ctx, cmdStr)
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
+	tidy()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}

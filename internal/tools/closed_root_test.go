@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // present lists which of names there are in dir.
@@ -72,6 +73,70 @@ func TestACommandMakesWhatItNamesInAClosedRoot(t *testing.T) {
 				}
 				if got := strings.Contains(out.Content, "directly in the root of the project"); got != told {
 					t.Errorf("run %d is told about the root: %v, want %v", i+1, got, told)
+				}
+			}
+		})
+	}
+}
+
+// writeInto writes into the files of root, and a file into its directories.
+func writeInto(t *testing.T, root string, names []string) {
+	t.Helper()
+	for _, name := range names {
+		if info, err := os.Stat(filepath.Join(root, name)); err == nil && info.IsDir() {
+			name = filepath.Join(name, "x")
+		}
+		writeWorktreeFile(t, root, name, "x")
+	}
+}
+
+// npm, Go and venv make folders and files directly in the root, which took a model three
+// calls of other tools for each new project. They find these there, and what they have not
+// used is gone afterwards.
+func TestAnInstallFindsItsPlaceInAClosedRoot(t *testing.T) {
+	t.Parallel()
+	const modules, lock = "node_modules", "package-lock.json"
+	for name, tc := range map[string]struct {
+		before, command string
+		during          string
+	}{
+		"npm":                       {"package.json", "npm install left-pad", modules + " " + lock},
+		"npm without a project":     {"", "npm install left-pad", ""},
+		"npm for the whole machine": {"package.json", "npm install -g left-pad", ""},
+		"npm in another folder":     {"package.json", "cd web && npm install", ""},
+		"Go":                        {"go.mod", "go get github.com/google/uuid", "go.sum"},
+		"a virtual environment":     {"", "python3 -m venv --system-site-packages ve && ve/bin/pip list", "ve"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "auto")
+			root := env.ws.WorktreeRoot
+			if tc.before != "" {
+				writeWorktreeFile(t, root, tc.before, "{}")
+			}
+			names, during, works := []string{modules, lock, "go.sum", "ve"}, "not run", false
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock", Gap: func(context.Context) string { return "closed" }}
+				o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+					return ui.ApprovalResult{Approved: true}, nil
+				}}
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					if during = present(root, names...); works {
+						writeInto(t, root, strings.Fields(during))
+					}
+					return procgroup.Result{}, nil
+				}
+			})
+			for _, works = range []bool{false, true} {
+				if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command})); err != nil || out.IsError {
+					t.Fatalf("%+v, %v", out, err)
+				}
+				after := ""
+				if works {
+					after = tc.during
+				}
+				if got := present(root, names...); during != tc.during || got != after {
+					t.Errorf("it found %q and left %q (it worked: %v), want %q and %q", during, got, works, tc.during, after)
 				}
 			}
 		})
