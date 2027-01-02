@@ -53,14 +53,7 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 		return t
 	}
 	t.at, t.unseen = info.ModTime(), now.submodules
-	before, after := patchOfEach(then), patchOfEach(now.patch)
-	for _, f := range splitPatch(string(then)) {
-		file, _, _ := readFilePatch(f)
-		t.had = append(t.had, file.path)
-		if _, still := after[file.path]; !still {
-			t.new = append(t.new, file.path)
-		}
-	}
+	t.had, t.new = diffApplied(then, now)
 	home, done, err := a.atHome()
 	if err == nil {
 		t.gone, err = home.takenOut(ctx, start, then)
@@ -70,12 +63,46 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 		a.Logger.Warn("look whether what was applied is still there", zap.Error(err))
 	}
 	t.had = slices.DeleteFunc(t.had, func(file string) bool { return slices.Contains(t.gone, file) })
-	for _, f := range now.files {
-		if before[f.path] != after[f.path] {
-			t.new = append(t.new, f.path)
+	return t
+}
+
+// diffApplied compares the patch applied last (then) with what the worktree holds now. had are the
+// files that then touched, and fresh are those that differ in now (added, changed, or gone since).
+func diffApplied(then []byte, now gitChanges) (had, fresh []string) {
+	before, after := patchOfEach(then), patchOfEach(now.patch)
+	for _, f := range splitPatch(string(then)) {
+		file, _, _ := readFilePatch(f)
+		had = append(had, file.path)
+		if _, still := after[file.path]; !still {
+			fresh = append(fresh, file.path)
 		}
 	}
-	return t
+	for _, f := range now.files {
+		if before[f.path] != after[f.path] {
+			fresh = append(fresh, f.path)
+		}
+	}
+	return had, fresh
+}
+
+// copyWaitingFiles counts how many changed files wait in wt beyond what was already applied.
+func (a *app) copyWaitingFiles(ctx context.Context, wt taskWorktree) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	start, err := a.startOf(ctx, wt)
+	if err != nil {
+		return 0, err
+	}
+	now, err := a.changesSince(ctx, wt, start)
+	if err != nil || len(now.files) == 0 {
+		return 0, err
+	}
+	then, err := config.ReadRegularFileMax(a.appliedPath(filepath.Base(wt.dir)), procgroup.MaxOutputBytes)
+	if err != nil || now.checkPatch() != nil {
+		return len(now.files), nil
+	}
+	_, fresh := diffApplied(then, now)
+	return len(fresh), nil
 }
 
 // lastTaken is when the user has last applied what the session has changed, zero for never.

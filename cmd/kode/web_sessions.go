@@ -47,10 +47,19 @@ type webSessions struct {
 	// answerTime is how long the page waits to hear that an answer counts.
 	answerTime time.Duration
 	// within is the session whose process serves the page, "" for kode web. It cannot start itself anew.
-	within string
+	within    string
+	countCopy func(ctx context.Context, row fleet.Session) (files int, gitDir string, err error)
 
 	mu       sync.Mutex
 	projects map[string]savedTalks // by the path of their database
+	copies   map[string]copyCount  // by session id
+}
+
+// copyCount caches how many changed files wait in a session's copy at stamp.
+type copyCount struct {
+	stamp  string
+	gitDir string
+	files  int
 }
 
 // savedTalks are the conversations in the database of a project, as it was at stamp.
@@ -64,7 +73,9 @@ func newWebSessions(home string, log func(string)) (*webSessions, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &webSessions{supervisor: newSupervisor(home), clean: newEventScrubber(cfg), log: log, answerTime: 20 * time.Second, projects: map[string]savedTalks{}}, nil
+	w := &webSessions{supervisor: newSupervisor(home), clean: newEventScrubber(cfg), log: log, answerTime: 20 * time.Second, projects: map[string]savedTalks{}, copies: map[string]copyCount{}}
+	w.countCopy = w.countCopyFiles
+	return w, nil
 }
 
 // savedMark comes before the id of a conversation that no background session has.
@@ -74,6 +85,7 @@ const savedMark = "saved-"
 func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 	out := []web.Row{}
 	listed := map[string]bool{}
+	seenCopies := map[string]bool{}
 	if !w.store.Empty() {
 		rows, err := w.store.List(ctx)
 		if err != nil {
@@ -81,6 +93,9 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 		}
 		for _, row := range rows {
 			listed[row.SessionID] = true
+			if row.Worktree != "" {
+				seenCopies[row.ID] = true
+			}
 			if openElsewhere(row) {
 				if marks, err := filepath.Glob(filepath.Join(w.home, "projects", "*", "open", row.SessionID)); err == nil && len(marks) == 1 {
 					row, _ = atTerminal(row, marks[0])
@@ -92,9 +107,11 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 			if one.Waiting, err = w.store.Pending(ctx, row.ID); err != nil {
 				return nil, err
 			}
+			one.CopyFiles = w.copyFiles(ctx, row)
 			out = append(out, one)
 		}
 	}
+	w.pruneCopies(seenCopies)
 	for db, saved := range w.saved(ctx) {
 		for _, sum := range saved {
 			if listed[sum.ID] {
@@ -125,6 +142,101 @@ func atTerminal(row fleet.Session, mark string) (fleet.Session, bool) {
 }
 
 func folderName(dir string) string { return filepath.Base(cmp.Or(dir, "/")) }
+
+// copyFiles returns how many changed files wait in row's copy, caching across list polls and
+// keeping the last count while a turn writes in the worktree.
+func (w *webSessions) copyFiles(ctx context.Context, row fleet.Session) int {
+	if row.Worktree == "" {
+		return 0
+	}
+	w.mu.Lock()
+	known, ok := w.copies[row.ID]
+	w.mu.Unlock()
+	stamp, exists := copyStamp(row, known.gitDir)
+	if !exists {
+		if ok {
+			w.mu.Lock()
+			delete(w.copies, row.ID)
+			w.mu.Unlock()
+		}
+		return 0
+	}
+	if ok && known.stamp == stamp {
+		return known.files
+	}
+	release, err := config.TryReadDir(row.Worktree)
+	if err != nil {
+		return known.files
+	}
+	defer release()
+	count := w.countCopy
+	if count == nil {
+		count = w.countCopyFiles
+	}
+	files, gitDir, err := count(ctx, row)
+	if err != nil {
+		return known.files
+	}
+	if fresh, ok := copyStamp(row, gitDir); ok {
+		stamp = fresh
+	}
+	w.mu.Lock()
+	if w.copies == nil {
+		w.copies = map[string]copyCount{}
+	}
+	w.copies[row.ID] = copyCount{stamp: stamp, gitDir: gitDir, files: files}
+	w.mu.Unlock()
+	return files
+}
+
+func (w *webSessions) countCopyFiles(ctx context.Context, row fleet.Session) (int, string, error) {
+	a, err := newApp(cliOptions{HomeDir: w.home, CWD: row.Origin, PermissionMode: string(agent.ModeDefault)})
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = a.Close() }()
+	if err := w.trust(ctx, a); err != nil {
+		return 0, "", nil // untrusted folder: run no git there
+	}
+	wt, err := a.openTaskWorktree(ctx, row.Worktree)
+	if err != nil {
+		return 0, "", err
+	}
+	wt.branch = "worktree-" + sessionWorktreeName(row.ID)
+	files, err := a.copyWaitingFiles(ctx, wt)
+	return files, wt.gitDir, err
+}
+
+func copyStamp(row fleet.Session, gitDir string) (string, bool) {
+	info, err := os.Stat(row.Worktree)
+	if err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d %s %d ", row.Updated.UnixNano(), row.Branch, info.ModTime().UnixNano())
+	paths := []string{filepath.Join(filepath.Dir(filepath.Dir(row.Worktree)), "applied", filepath.Base(row.Worktree)+".patch")}
+	if gitDir != "" {
+		paths = append(paths, filepath.Join(gitDir, "HEAD"), filepath.Join(gitDir, "index"))
+	}
+	for _, path := range paths {
+		if st, err := os.Stat(path); err == nil {
+			fmt.Fprintf(&b, "%d %d ", st.ModTime().UnixNano(), st.Size())
+		} else {
+			b.WriteString("- ")
+		}
+	}
+	return b.String(), true
+}
+
+func (w *webSessions) pruneCopies(keep map[string]bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id := range w.copies {
+		if !keep[id] {
+			delete(w.copies, id)
+		}
+	}
+}
 
 func (w *webSessions) row(row fleet.Session) web.Row {
 	title := cmp.Or(row.Name, oneLine(row.Prompt), row.ID)

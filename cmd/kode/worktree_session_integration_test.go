@@ -41,6 +41,10 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	c := openChangesRig(t, r.home, r.repo, r.gitIn)
 
 	// The list names the session, and nobody takes its worktree away under it.
+	w := r.webOf()
+	if got := r.webRow(w, id); got.CopyFiles != 1 {
+		t.Errorf("before apply: copyFiles = %d, want 1", got.CopyFiles)
+	}
 	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to "+r.repo+" | End the session and remove the copy | Leave it") {
 		t.Errorf("asked %q, said %q", c.term.asked, out)
 	}
@@ -59,6 +63,9 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 		t.Errorf("the checkout has %q, %v", raw, err)
 	}
 	c.hasAll(name)
+	if got := r.webRow(w, id); got.CopyFiles != 0 {
+		t.Errorf("after apply: copyFiles = %d, want 0", got.CopyFiles)
+	}
 
 	// It says so wherever it says where its changes are: in the conversation, in the list, and in
 	// /recap, on the page too.
@@ -110,6 +117,9 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	release()
 	r.waitState(id, fleet.Completed)
 	r.openTo(row, true)
+	if got := r.webRow(w, id); got.CopyFiles != 2 {
+		t.Errorf("after two more changes: copyFiles = %d, want 2", got.CopyFiles)
+	}
 	listed(`2 files not committed · applied at \d\d:\d\d, new since then: a.txt, out.txt`)
 	recap(`applied at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · /worktrees in a terminal applies that to /`)
 
@@ -120,6 +130,9 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 		t.Errorf("applied again: %q", out)
 	}
 	sameFiles(t, filesOf(t, r.repo), filesOf(t, row.Worktree))
+	if got := r.webRow(w, id); got.CopyFiles != 0 {
+		t.Errorf("after second apply: copyFiles = %d, want 0", got.CopyFiles)
+	}
 
 	// One command ends it and takes its worktree away, and with that what was noted of it. What was said
 	// stays, and belongs to the folder now.

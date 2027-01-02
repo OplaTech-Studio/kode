@@ -65,6 +65,8 @@ type Row struct {
 	Waiting []string `json:"waiting,omitempty"`
 	// AsksID is the id of the question that is open now, when it can be answered from the page.
 	AsksID string `json:"asksId,omitempty"`
+	// CopyFiles is how many changed files wait in a copy of the folder, not yet applied.
+	CopyFiles int `json:"copyFiles,omitempty"`
 	// Asked is the question that is open.
 	Asked string `json:"-"`
 	// Name and Wants are what a notification says, which lies on a locked phone: the short name

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -879,5 +880,124 @@ func TestTheWebShowsWhatAnOlderSessionAsks(t *testing.T) {
 	}
 	if err := sessionAskError(id, newer); !errors.As(err, new(web.RefusedError)) || !strings.Contains(err.Error(), "newer kode") {
 		t.Errorf("newer sessionAskError = %v", err)
+	}
+}
+
+// CopyFiles counts the files waiting in a copy, caches across list polls, waits while a turn locks
+// the worktree, and updates when changes are applied or the copy is removed.
+func TestCopyFilesInListIsCachedAndFollowsWorktreeState(t *testing.T) {
+	t.Parallel()
+	r := newViewRig(t, "")
+	w, err := newWebSessions(r.home, func(line string) { t.Log(line) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+
+	projectDir := filepath.Join(r.home, "projects", "p1")
+	wtDir := filepath.Join(projectDir, "worktrees", "session-c11111")
+	gitDir := filepath.Join(projectDir, "gitdir")
+	appliedDir := filepath.Join(projectDir, "applied")
+	for _, dir := range []string{wtDir, gitDir, appliedDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/worktree-session-c11111\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.add(fleet.Session{ID: "a11111", Name: "in-place", Origin: r.home, CWD: r.home, State: fleet.Completed})
+	r.add(fleet.Session{ID: "c11111", Name: "in-copy", Origin: r.home, CWD: wtDir, Worktree: wtDir, Branch: "worktree-session-c11111", State: fleet.Completed})
+
+	calls, wantFiles := 0, 2
+	w.countCopy = func(_ context.Context, row fleet.Session) (int, string, error) {
+		calls++
+		if row.ID != "c11111" {
+			t.Errorf("unexpected copy count for %s", row.ID)
+		}
+		return wantFiles, gitDir, nil
+	}
+
+	rowOf := func(id string) web.Row {
+		t.Helper()
+		rows, err := w.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(r web.Row) bool { return r.ID == id })
+		if i < 0 {
+			t.Fatalf("missing %s in %+v", id, rows)
+		}
+		return rows[i]
+	}
+
+	inPlace, inCopy := rowOf("a11111"), rowOf("c11111")
+	if inPlace.CopyFiles != 0 || inCopy.CopyFiles != 2 || calls != 1 {
+		t.Fatalf("first poll: inPlace=%d inCopy=%d calls=%d", inPlace.CopyFiles, inCopy.CopyFiles, calls)
+	}
+	raw, _ := json.Marshal(inCopy)
+	if !strings.Contains(string(raw), `"copyFiles":2`) {
+		t.Errorf("json = %s, want copyFiles:2", raw)
+	}
+
+	// Second poll with unchanged files hits the cache and spawns nothing.
+	if got := rowOf("c11111"); got.CopyFiles != 2 || calls != 1 {
+		t.Errorf("cached poll: copyFiles=%d calls=%d", got.CopyFiles, calls)
+	}
+
+	// Writing the applied patch invalidates the cache and drops the count to 0.
+	wantFiles = 0
+	if err := os.WriteFile(filepath.Join(appliedDir, "session-c11111.patch"), []byte("diff --git a/a.go b/a.go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowOf("c11111"); got.CopyFiles != 0 || calls != 2 {
+		t.Errorf("after apply: copyFiles=%d calls=%d", got.CopyFiles, calls)
+	}
+	raw, _ = json.Marshal(rowOf("c11111"))
+	if strings.Contains(string(raw), `"copyFiles"`) {
+		t.Errorf("zero copyFiles should be omitted: %s", raw)
+	}
+
+	// While a turn holds the exclusive lock on the worktree, List keeps the last count without
+	// freezing the new stamp, so once unlocked it recalculates.
+	lock, err := config.LockDir(wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFiles = 3
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("deadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowOf("c11111"); got.CopyFiles != 0 || calls != 2 {
+		t.Errorf("while locked: copyFiles=%d calls=%d", got.CopyFiles, calls)
+	}
+	lock.Unlock()
+	if got := rowOf("c11111"); got.CopyFiles != 3 || calls != 3 {
+		t.Errorf("after unlock: copyFiles=%d calls=%d", got.CopyFiles, calls)
+	}
+
+	// Removing the worktree clears CopyFiles without calling countCopy.
+	if err := os.RemoveAll(wtDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowOf("c11111"); got.CopyFiles != 0 || calls != 3 {
+		t.Errorf("after remove: copyFiles=%d calls=%d", got.CopyFiles, calls)
+	}
+}
+
+func TestDiffAppliedCountsOnlyUnappliedFiles(t *testing.T) {
+	t.Parallel()
+	patchA := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"
+	patchB := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-1\n+2\n"
+	patchB2 := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-1\n+3\n"
+	patchC := "diff --git a/c.go b/c.go\n--- a/c.go\n+++ b/c.go\n@@ -1 +1 @@\n-x\n+y\n"
+
+	same := gitChanges{patch: []byte(patchA + patchB), files: []changedFile{{path: "a.go"}, {path: "b.go"}}}
+	if _, fresh := diffApplied([]byte(patchA+patchB), same); len(fresh) != 0 {
+		t.Errorf("all applied: fresh=%q", fresh)
+	}
+	more := gitChanges{patch: []byte(patchA + patchB2 + patchC), files: []changedFile{{path: "a.go"}, {path: "b.go"}, {path: "c.go"}}}
+	if _, fresh := diffApplied([]byte(patchA+patchB), more); !slices.Equal(fresh, []string{"b.go", "c.go"}) {
+		t.Errorf("changed and added since apply: fresh=%q", fresh)
 	}
 }
