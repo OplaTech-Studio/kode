@@ -67,6 +67,7 @@ type terminalSession struct {
 	cols    int
 	seen    sight // as the agent saw it last
 	told    sight // that, or what it has heard of since, by a wake
+	same    bool  // it was told that nothing has changed
 	typed   typedText
 	trusted trust
 }
@@ -243,13 +244,15 @@ func (e *backgroundEntry) look(whole bool) CallOutput {
 			shown.WriteString(ui.TermSafe(line) + "\n")
 		}
 	}
-	rows, changed := s.rows(v, whole)
+	rows, changed := s.rows(v, whole || s.same)
 	up := sightOf(v).line - s.seen.line
+	// A conversation that was summarized has lost the screen, and only who asks twice says so.
+	s.same = changed && len(rows) == 0
 	switch {
 	case changed && up > 0:
 		fmt.Fprintf(&shown, "[the screen has moved up by %d row(s); what is new on it, the others are as before]\n", up)
 	case changed && len(rows) == 0:
-		shown.WriteString("[nothing has changed on the screen]\n")
+		shown.WriteString("[nothing has changed on the screen; the next look shows all of it]\n")
 	case changed:
 		shown.WriteString("[the rows that have changed; the others are as before]\n")
 	case len(rows) == 0:

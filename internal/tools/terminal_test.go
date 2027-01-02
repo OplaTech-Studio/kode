@@ -272,8 +272,12 @@ func TestWhatOnlyMovesUpIsNotShownAgain(t *testing.T) {
 	if got := look(); !strings.HasPrefix(got, "[lines that left the screen at its top: 2, here the last 2]\nthree\nx\n[the screen, without its empty rows]\n 1| x\n") {
 		t.Errorf("after more than a screen:\n%s", got)
 	}
-	if got := look(); got != "[nothing has changed on the screen]\n" {
+	if got := look(); !strings.HasPrefix(got, "[nothing has changed on the screen;") {
 		t.Errorf("after nothing:\n%s", got)
+	}
+	// Who has lost the screen, as with a summary of the conversation, gets it by asking again.
+	if got := look(); !strings.HasPrefix(got, "[the screen, without its empty rows]\n 1| x\n") {
+		t.Errorf("after nothing for the second time:\n%s", got)
 	}
 }
 
