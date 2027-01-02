@@ -35,7 +35,7 @@ export function take(event, place) {
     const blocks = s.from ? (t.entries[s.i]?.blocks || []).slice(0, s.from).concat(s.blocks || []) : s.blocks || []
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
-    if (s.kind === 'shown' && s.what.startsWith('/recap allow ')) t.dirty = 0 // what offered it says now that it has run
+    if (s.kind === 'shown' && s.what.startsWith('/recap allow ') || s.what === 'changes') t.dirty = 0 // what offered it says now that it has run, or is applied
     if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what }, s.kind === 'me' && event.cut === undefined)
   }
   if (event.status) t.status = event.status
@@ -196,13 +196,21 @@ const recapOpens = /^(since you wrote "|the whole session, )/
 
 // recap is that page for a small screen: its parts have headings, and where it says what to type for
 // something that the page can do there is a button.
-function recap(text) {
+function recap(text, entry) {
+  // What was to be applied then may have been since, and nobody should do it once more.
+  const since = open.entries.slice(open.entries.indexOf(entry) + 1).findLast(e => e.what === 'changes' && e.text.startsWith('its changes '))
   const [head, ...rows] = text.split('\n'), out = [el('p', { class: 'foot', text: upper(head) })]
   const does = (name, act) => out.push(el('button', { class: 'link', text: name, onclick: act }))
   let part = ''
   for (const row of rows) {
     const line = row.trim(), n = /^ {2}(\d+)\. /.exec(row)?.[1], says = line.replace(/^\d+\. /, n ? '' : '$&').replace(/ · \/goal resume [^·]*$/, '')
     if (!line || line.startsWith('/recap allow ')) continue
+    if (since && row.startsWith(' ') && part === 'where its changes are') {
+      out.push(el('p', { text: upper(since.text) }))
+      part = ''
+      continue
+    }
+    if (!part && row.startsWith(' ')) continue
     if (line.startsWith('/recap all ')) does('Show the whole session', () => sendOnce('/recap all'))
     else if (!row.startsWith(' ')) out.push(el('h2', { text: upper(part = line) }))
     else out.push(el('p', { text: part !== 'refused' && /^[a-z]+[ ,]/.test(says) ? upper(says) : says }))
@@ -243,7 +251,7 @@ function make(kind, entries) {
   if (kind === 'refused') return el('p', { class: 'said no' }, icon('no'), el('span', {}, e.state === 'declined' ? 'You said no to ' + (deeds[e.what] || '') : 'Not allowed: ', el('code', { text: bare(e) || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e)
   if (kind === 'me') return me(e)
-  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
+  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text, e) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   if (e.what === 'allow') return el('p', { class: 'after' }, letsRun(/\d+$/.exec(e.text)?.[0]))
   const end = goalEnds.exec(e.text)

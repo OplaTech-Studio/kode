@@ -457,6 +457,10 @@ async function told() {
   const recap = await wait('the recap', () => $('.recap')), rows = [...recap.children]
   check('a recap has headings, and buttons for what the page can do', rows.map(e => (e.matches('h2') ? '# ' : e.matches('button') ? '> ' : '') + e.innerText).join(' | ') === 'Since you wrote "go", 10m ago | > Show the whole session | # Needs you | The goal is not reached, stopped: it | > Go on with the goal | # Done | a.go edited, +2 -0 | # Where its changes are | In ~/notes, not committed: a.go | > Show what changed | # Refused | curl x · no | > Let it run after all | rm y · by you', rows.map(e => e.innerText).join(' | '))
   check('in the letters of the page, at one edge', getComputedStyle(rows[3]).fontFamily === getComputedStyle(document.body).fontFamily && new Set(rows.map(e => Math.round(e.getBoundingClientRect().left))).size === 1, getComputedStyle(rows[3]).fontFamily)
+  const old = { kind: 'shown', what: '/recap', text: 'since you wrote "go", 10m ago\n\nwhere its changes are\n  a.go changed, in the copy only. To apply it, type /worktrees\n\nused\n  1 turn' }
+  await test('holds', [me('go'), old, { kind: 'note', what: 'changes', text: 'its changes were applied at 08:35: a.go' }])
+  await wait('an old recap that knows of it', () => $('.recap')?.innerText.includes('Its changes were applied at 08:35'))
+  check('and sends nobody to apply them again', !$('.recap').innerText.includes('/worktrees') && $('.recap').innerText.includes('1 turn'), $('.recap').innerText)
   await offer('cart.py has changed since: tell kode to do it again, and it is judged anew')
   await wait('that it cannot run any more', () => $('#talk').innerText.includes('It cannot run as it was any more.') && !button('Let it run after all'))
   await test('holds', [me('go'), { kind: 'note', what: 'changes', text: 'a.go changed, in the copy only. To apply it, type /worktrees in kode on the computer.' }])
