@@ -93,21 +93,31 @@ function renderNotes(notes) {
 }
 
 function railSummary(q) {
-  if (q.parts?.length) return `${q.parts.length} ${q.parts.length === 1 ? 'question' : 'questions'}`
+  if (q.parts?.length) return el('div', { class: 'rail-card-summary' }, el('span', { class: 'cut', text: `${q.parts.length} ${q.parts.length === 1 ? 'question' : 'questions'}` }))
   if (isDiffBody(q)) {
     const st = diffStats(q.body)
     const first = q.body[0]?.says || q.from || 'file'
     const files = q.files || st.files
     const lines = q.lines || st.lines
-    return files > 1 ? `${first} + ${files - 1} more ${files - 1 === 1 ? 'file' : 'files'} · ${lines} lines` : `${first} · ${lines} ${lines === 1 ? 'line' : 'lines'}`
+    const label = files > 1 ? `${first} + ${files - 1} more ${files - 1 === 1 ? 'file' : 'files'}` : first
+    const meta = `· ${lines} ${lines === 1 ? 'line' : 'lines'}`
+    return el('div', { class: 'rail-card-summary' },
+      el('span', { class: 'cut', text: label }),
+      el('span', { class: 'rail-summary-meta num', text: meta }))
   }
   if (isCodeBody(q)) {
     const lines = commandLines(q.body)
     const total = q.lines || lines.length
-    if (total > 1) return isCommandQuestion(q) ? `${total}-line command · ${lines[0] || ''}` : `${total} lines · ${lines[0] || ''}`
-    return lines[0] || q.asks || ''
+    if (total > 1) {
+      const head = isCommandQuestion(q) ? `${total}-line command ·` : `${total} lines ·`
+      return el('div', { class: 'rail-card-summary' },
+        el('span', { class: 'rail-summary-meta num', text: head }),
+        el('span', { class: 'cut', text: lines[0] || '' }))
+    }
+    const text = lines[0] || q.asks || ''
+    return text ? el('div', { class: 'rail-card-summary' }, el('span', { class: 'cut', text })) : null
   }
-  return q.from || ''
+  return q.from ? el('div', { class: 'rail-card-summary' }, el('span', { class: 'cut', text: q.from })) : null
 }
 
 function primaryYesLabel(q, opt) {
@@ -326,7 +336,7 @@ export function question(session, q, gone, opts = {}) {
         el('span', { class: 'decision-origin-text', text: opts.title || session }),
         icon('chevron', 'ic-xs')),
       titleRow,
-      summary && el('div', { class: 'rail-card-summary', text: summary }),
+      summary,
       isDelete && el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }),
       left,
       ...renderNotes(q.notes),

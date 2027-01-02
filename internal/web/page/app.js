@@ -255,12 +255,14 @@ wide.addEventListener('change', () => {
 document.addEventListener('keydown', e => {
   if (!inside || $('#sheet').open || !wide.matches || !e.altKey) return
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-  const list = rows || []
-  if (!list.length) return
+  const links = [...document.querySelectorAll('#rows a.row')]
+  if (!links.length) return
   e.preventDefault()
-  const cur = list.findIndex(r => r.id === (open || team))
-  const next = list[(cur + (e.key === 'ArrowDown' ? 1 : list.length - 1) + list.length) % list.length]
-  location.hash = (next.team && next.byTeam ? 'team/' : 'chat/') + encodeURIComponent(next.id)
+  const cur = links.findIndex(a => a.getAttribute('aria-current') === 'true')
+  const step = e.key === 'ArrowDown' ? 1 : -1
+  const next = links[(cur < 0 ? (step > 0 ? 0 : links.length - 1) : cur + step + links.length) % links.length]
+  const href = next?.getAttribute('href')
+  if (href) location.hash = href.slice(1)
 })
 document.addEventListener('visibilitychange', () => {
   if (!inside || renew()) return

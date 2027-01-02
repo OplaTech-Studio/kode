@@ -863,6 +863,62 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// wideRailSummaryAndAltNav verifies long diff paths in the wide rail keep the line count visible
+// and Alt+ArrowDown/Up navigates in rendered #rows order rather than raw server order.
+async function wideRailSummaryAndAltNav() {
+  const { question } = await import('/ask.js')
+  const { wide } = await import('/ui.js')
+  const now = Date.now()
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;width:300px;padding:12px;z-index:9999;background:var(--bg)'
+  document.body.append(host)
+  Object.defineProperty(wide, 'matches', { value: true, configurable: true })
+  try {
+    const longPath = 'internal/services/authentication/middleware/very_long_nested_session_verification_handler.go'
+    const q = {
+      id: 'q-wide-sum', kind: 'edit', digest: 'd-ws', asks: 'Edit handler?',
+      body: [{ k: 'diff', says: longPath, diff: Array.from({ length: 42 }, (_, i) => ({ k: 'a', n: i + 1, t: 'x' })) }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const deck = question('a', q, () => {}, { home: true, title: 'First', queueTotal: 1, openOnRight: false })
+    host.append(deck)
+    const box = deck.querySelector('.rail-card-summary')
+    const meta = box.querySelector('.rail-summary-meta')
+    const boxR = box.getBoundingClientRect()
+    const metaR = meta?.getBoundingClientRect()
+    check('wide rail diff summary keeps the line count unclipped beside a long filename',
+      !!meta && meta.textContent.includes('42 lines') && metaR.right <= boxR.right + 1 && meta.scrollWidth <= meta.clientWidth,
+      JSON.stringify({ hasMeta: !!meta, text: box.textContent, metaRight: metaR && Math.round(metaR.right), boxRight: Math.round(boxR.right) }))
+    deck.remove()
+
+    // Raw rows: b (done), a (works), c (done). Rendered #rows order: a (works), b (done), c (done).
+    await test('rows', [
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+      { id: 'a', title: 'First', state: 'works', place: 'x', now: 'Working', when: now },
+      { id: 'c', title: 'Third', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await wait('rows rendered in visual order a, b, c', () => {
+      const ids = [...document.querySelectorAll('#rows a.row')].map(a => a.getAttribute('href'))
+      return ids.join(',') === '#chat/a,#chat/b,#chat/c'
+    })
+    await open('a')
+    await wait('row a marked aria-current', () => $('#rows a.row[href="#chat/a"]')?.getAttribute('aria-current') === 'true')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+    await sleep(60)
+    check('Alt+ArrowDown navigates to the next visible row in rendered order',
+      location.hash === '#chat/b',
+      `hash=${location.hash}`)
+  } finally {
+    delete wide.matches
+    host.remove()
+    await test('rows', [
+      { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now },
+      { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+    ])
+    await open('a')
+  }
+}
+
 // wideRailSingleAction verifies a single Review button in the wide rail or fallback card spans the
 // full card width instead of sitting in one half of a two-column .action-pair.
 async function wideRailSingleAction() {
@@ -1888,6 +1944,7 @@ try {
   await asyncSyncResilience()
   await reconnectClearsGhostQuestion()
   await wideRailSingleAction()
+  await wideRailSummaryAndAltNav()
   await focusStage()
   await themeAndChoosers()
   await badHash()
