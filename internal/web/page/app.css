@@ -2263,6 +2263,10 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   min-width: 0;
   overflow-wrap: anywhere;
   outline: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .sheet-close { flex: none; }
 .sheet-body {
@@ -2335,6 +2339,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   font-size: 0.96875rem;
   color: var(--ink);
 }
+.sheet-option.danger { color: var(--danger); }
 .sheet-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sheet-option-desc { font-size: var(--t-meta); color: var(--ink-3); }
 .sheet-check { color: var(--mint); flex: none; }
@@ -2847,6 +2852,12 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
     max-width: 68ch;
     margin-inline: auto;
     padding-inline: 28px;
+  }
+  #tip-chat:not(:empty), #tip-team:not(:empty), #tip-recap:not(:empty) {
+    width: 100%;
+    max-width: 68ch;
+    margin-inline: auto;
+    padding: 8px 28px 0;
   }
   #beside {
     width: calc(100% - 56px);

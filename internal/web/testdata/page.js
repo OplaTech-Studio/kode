@@ -1042,6 +1042,38 @@ async function smallUiAndCleanupFixes() {
     await wait('q-cleanup-1 removed from answering Set after settlement', () => !answering.has('q-cleanup-1'), 4500)
     check('answering Set cleans up question IDs after settlement', !answering.has('q-cleanup-1'))
     host.remove()
+
+    // 6. .sheet-option.danger keeps danger color and long .sheet-title clamps to 2 lines
+    const { sheet, briefly, wide } = await import('/ui.js')
+    const dangerBtn = document.createElement('button')
+    dangerBtn.className = 'sheet-option danger'
+    dangerBtn.textContent = 'End this session'
+    const normalBtn = document.createElement('button')
+    normalBtn.className = 'sheet-option'
+    normalBtn.textContent = 'Rename'
+    const d = sheet('Background worker session with a very long title that would otherwise wrap onto three or four lines on a phone screen', normalBtn, dangerBtn)
+    await sleep(30)
+    const dangerColor = getComputedStyle(dangerBtn).color
+    const normalColor = getComputedStyle(normalBtn).color
+    const titleCS = getComputedStyle($('#sheet-title'))
+    check('sheet-option.danger keeps danger color instead of plain ink',
+      dangerColor !== normalColor,
+      JSON.stringify({ dangerColor, normalColor }))
+    check('long sheet title clamps to two lines',
+      titleCS.webkitLineClamp === '2' && titleCS.overflow === 'hidden',
+      JSON.stringify({ clamp: titleCS.webkitLineClamp, overflow: titleCS.overflow }))
+    d.close()
+
+    // 7. #tip-chat aligns to the 68ch column on wide screens
+    if (wide.matches) {
+      briefly('This was answered elsewhere.', true)
+      await sleep(30)
+      const tipW = Math.round($('#tip-chat').getBoundingClientRect().width)
+      const talkW = Math.round($('#talk').getBoundingClientRect().width)
+      check('wide #tip-chat stays aligned to the 68ch reading column',
+        Math.abs(tipW - talkW) <= 4,
+        JSON.stringify({ tipW, talkW }))
+    }
   } finally {
     window.fetch = origFetch
     if ($('#sheet').open) $('#sheet').close()
