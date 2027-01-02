@@ -127,9 +127,9 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 	if h.By == "" {
 		notes[0] = "It was refused, as " + h.Why + "."
 	}
-	for _, ran := range slices.Backward(r.app.story(ctx, true, r.now()).of(diaryLet)) {
-		if ran.What == h.What {
-			notes = append(notes, "You have let it run before, at "+time.UnixMilli(ran.At).Format("15:04")+".")
+	for _, ran := range slices.Backward(r.app.story(ctx, true, r.now()).happened) {
+		if before := map[string]string{diaryLet: "You have let it run before, at ", diaryRan: "It has run since, at "}[ran.Kind]; before != "" && ran.What == h.What {
+			notes = append(notes, before+time.UnixMilli(ran.At).Format("15:04")+".")
 			break
 		}
 	}

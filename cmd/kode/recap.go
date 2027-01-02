@@ -422,6 +422,8 @@ func (s story) notAllowed() (out []string) {
 		}
 		if ran {
 			row += " · you let it run"
+		} else if slices.ContainsFunc(s.of(diaryRan), func(h happened) bool { return h.What == r.What && h.At >= r.At }) {
+			row += " · it ran later"
 		}
 		if r.By != "" {
 			row += " · by " + r.By + ":"

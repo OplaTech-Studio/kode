@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ const (
 	diaryAgent   = "agent"   // a sub-agent is done
 	diaryCommand = "command" // a command in the background is done
 	diaryLet     = "let"     // the user let a refused command run
+	diaryRan     = "ran"     // a refused command ran later, as it was asked again and allowed
 	diaryGoal    = "goal"    // a goal is over
 	diaryWait    = "wait"    // a provider was waited for
 )
@@ -227,6 +229,24 @@ func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.C
 	if tool == "bash" && !out.IsError {
 		for _, m := range commitLine.FindAllStringSubmatch(out.Content, -1) {
 			d.note(happened{Kind: diaryCommit, What: strings.TrimSpace(m[3]), Why: m[2], By: by})
+		}
+		d.ranAfterAll(args, by)
+	}
+}
+
+// ranAfterAll notes that the command of args has run, if the last that is known of it is a refusal
+// that the user can still undo.
+func (d *diary) ranAfterAll(args json.RawMessage, by string) {
+	var in struct{ Command string }
+	_ = json.Unmarshal(args, &in)
+	command := strings.TrimSpace(in.Command)
+	for _, h := range slices.Backward(d.read(d.session())) {
+		switch {
+		case h.Kind == diaryRefused && h.Asked != nil && h.Asked.Action == command:
+			d.note(happened{Kind: diaryRan, What: command, By: by})
+			return
+		case (h.Kind == diaryLet || h.Kind == diaryRan) && h.What == d.text(command):
+			return
 		}
 	}
 }

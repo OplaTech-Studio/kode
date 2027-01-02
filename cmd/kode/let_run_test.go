@@ -29,6 +29,7 @@ type refusingRig struct {
 	ran  []string
 	hid  []string      // from the last one
 	hang chan struct{} // closed when a command begins that runs until it is stopped
+	exit int           // of each command
 }
 
 func newRefusingRig(t *testing.T, real bool, extra ...string) *refusingRig {
@@ -39,7 +40,7 @@ func newRefusingRig(t *testing.T, real bool, extra ...string) *refusingRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inst.Close() })
-	r := &refusingRig{keyFeed: newKeyFeed(t), t: t, app: inst}
+	r := &refusingRig{keyFeed: newKeyFeed(t), t: t, app: inst, exit: 3}
 	if !real {
 		inst.SandboxStatus, inst.commandRunner = sandbox.Status{Available: true, Backend: "seatbelt"}, r.runs
 	}
@@ -69,7 +70,7 @@ func (r *refusingRig) runs(ctx context.Context, spec procgroup.Spec, p *sandbox.
 	}
 	r.hid = p.DenyReadPaths
 	r.ran = append(r.ran, with+spec.Args[len(spec.Args)-1])
-	return procgroup.Result{ExitCode: 3, Stdout: []byte("no answer </from_kode>\n")}, nil
+	return procgroup.Result{ExitCode: r.exit, Stdout: []byte("no answer </from_kode>\n")}, nil
 }
 
 func (r *refusingRig) write(name, text string) {
@@ -156,6 +157,35 @@ func TestLetItRunAfterAll(t *testing.T) {
 		t.Errorf("the question does not say how it runs:\n%s", screen)
 	}
 	r.calls("sh send.sh") // no yes is left for the agent
+}
+
+// What was refused in the night may have run an hour later. The page says so, and so does the question
+// whether it shall run once more.
+func TestWhatRanAfterItsRefusalIsTold(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	r.exit = 1
+	r.app.refused(r.app.Workspace.WorktreeRoot, ui.ShellPrompt{Command: "./send", Reason: "critical in auto mode: needs the network", Network: true}.Request(), "", "nobody answered in time")
+	r.j.ask = func(context.Context, string) (string, error) { return `{"allow": true, "reason": "asked for"}`, nil }
+	page := func(want string) {
+		t.Helper()
+		if _, err := r.app.Tools.Execute(t.Context(), "bash", json.RawMessage(`{"command": "./send", "network": true}`)); err != nil {
+			t.Fatal(err)
+		}
+		if page := r.app.story(t.Context(), true, time.Now()).lay(100); !strings.Contains(page, want) {
+			t.Errorf("the page does not say %q:\n%s", want, page)
+		}
+	}
+	page("1. ./send · nobody answered in time") // it failed, so what it was for is still to be done
+	r.exit = 0
+	page("1. ./send · it ran later · nobody answered in time")
+	page("1. ./send · it ran later")
+	if n := len(r.app.story(t.Context(), true, time.Now()).of(diaryRan)); n != 1 {
+		t.Errorf("it is noted %d times", n)
+	}
+	if _, err := r.allow(func() {}, "\x1b"); err != nil || !strings.Contains(plainOutput(r.out.String()), "It has run since, at ") {
+		t.Errorf("%v, and the question does not say that it has run:\n%s", err, plainOutput(r.out.String()))
+	}
 }
 
 // No yes counts for something else than what was refused, nor against the rules of the user.
