@@ -468,7 +468,7 @@ func openOneTimeReadTarget(extDir, fileName string) resolvedReadTarget {
 	if err != nil {
 		return deniedTarget(&CallOutput{Content: "open external directory: " + err.Error(), IsError: true})
 	}
-	return resolvedReadTarget{root: r, relInRoot: fileName, closeAfterRead: true}
+	return resolvedReadTarget{root: r, relInRoot: fileName, unlinked: fileName, closeAfterRead: true}
 }
 
 func (s *sharedFSState) openExternalReadTarget(extDir, fileName, canonAbs string) resolvedReadTarget {
@@ -556,7 +556,7 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 			IsError: true,
 		}
 	}
-	if target.name != "" && !pathguard.LiesAt(target.root, target.unlinked, info) {
+	if (target.name != "" || target.closeAfterRead) && !pathguard.LiesAt(target.root, target.unlinked, info) {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: another file took its place while it was opened; call it again", displayPath),
 			IsError: true,
