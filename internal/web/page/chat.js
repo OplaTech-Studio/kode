@@ -327,6 +327,12 @@ function mayGoOn() {
 const box = () => $('#scroll')
 const holdsText = () => { const s = getSelection(); return !s.isCollapsed && $('#talk').contains(s.anchorNode) }
 const atEnd = () => box().scrollHeight - box().scrollTop - box().clientHeight < 80
+const askInView = () => {
+  const askEl = $('#chat-ask')
+  if (!askEl) return atEnd()
+  const sr = box().getBoundingClientRect(), ar = askEl.getBoundingClientRect()
+  return ar.top < sr.bottom - 48
+}
 function scrollToEnd() {
   const scroller = box()
   const askEl = $('#chat-ask')
@@ -375,7 +381,7 @@ function draw(first) {
   face()
   readAloud(t, first)
   if (!stay) scrollToEnd()
-  $('#new')?.toggleAttribute('hidden', !stay || atEnd())
+  $('#new')?.toggleAttribute('hidden', open.asks ? askInView() : !stay || atEnd())
 }
 
 function readAloud(t, first) {
@@ -497,14 +503,17 @@ export function show(id) {
   if (!open) {
     $('#talk').replaceChildren()
     $('#dock').replaceChildren()
+    $('#dock').classList.remove('ask-jump')
     $('#dock').hidden = false
     $('#title').textContent = $('#where').textContent = ''
     $('#beside').hidden = true
     return
   }
+  stuck = true
   open.from = null
   open.dirty = 0
   $('#dock').replaceChildren()
+  $('#dock').classList.remove('ask-jump')
   $('#dock').hidden = false
   draw(true)
 }
@@ -684,15 +693,18 @@ function dock() {
     existing?.remove()
     $('#talk').classList.add('has-ask')
     $('#talk').insertBefore(view, $('#tail'))
-    $('#dock').replaceChildren()
-    $('#dock').hidden = true
+    $('#dock').hidden = false
+    $('#dock').classList.add('ask-jump')
+    $('#dock').replaceChildren(jump(true))
     view.arrived()
     if (end) scrollToEnd()
+    $('#new')?.toggleAttribute('hidden', askInView())
     return
   }
   // No active question: remove inline approval and show dock
   $('#chat-ask')?.remove()
   $('#talk').classList.remove('has-ask')
+  $('#dock').classList.remove('ask-jump')
   $('#dock').hidden = false
 
   const only = open.gone ? 'This session is not on the computer any more.' : row?.only || open.status.only || asks && 'It waits for an answer in the terminal.'
@@ -854,14 +866,30 @@ async function setModel(t, model) {
 let stuck = true
 new ResizeObserver(() => { if (stuck && !$('#chat-ask')) box().scrollTop = box().scrollHeight }).observe(box())
 
-const jump = () => {
-  const e = el('button', { type: 'button', class: 'new', id: 'new', text: 'New below', hidden: true, onclick: () => {
-    box().scrollTo({ top: box().scrollHeight, behavior: calm.matches ? 'auto' : 'smooth' })
-    if (mouse.matches) $('#text')?.focus({ preventScroll: true })
-  } })
+const jump = (forAsk = false) => {
+  const e = el('button', {
+    type: 'button',
+    class: forAsk ? 'new ask-jump-btn' : 'new',
+    id: 'new',
+    text: forAsk ? 'kode has a question — Jump to review' : 'New below',
+    hidden: forAsk ? askInView() : true,
+    onclick: () => {
+      if (forAsk) {
+        const askEl = $('#chat-ask')
+        if (askEl) {
+          askEl.scrollIntoView({ block: askEl.scrollHeight > box().clientHeight - 40 ? 'start' : 'end', behavior: calm.matches ? 'auto' : 'smooth' })
+          askEl.arrived?.()
+        }
+        return
+      }
+      box().scrollTo({ top: box().scrollHeight, behavior: calm.matches ? 'auto' : 'smooth' })
+      if (mouse.matches) $('#text')?.focus({ preventScroll: true })
+    },
+  })
   box().onscroll = () => {
     stuck = atEnd()
-    if (stuck) e.hidden = true
+    if (open?.asks) e.hidden = askInView()
+    else if (stuck) e.hidden = true
     if (box().scrollTop < 300) more()
   }
   return e

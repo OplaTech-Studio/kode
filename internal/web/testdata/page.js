@@ -851,6 +851,40 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// questionWhileScrolledUp verifies a question arriving while reading earlier chat history shows a
+// visible jump button that scrolls directly to the question.
+async function questionWhileScrolledUp() {
+  await open('a')
+  const many = Array.from({ length: 30 }, (_, i) => [me('earlier ' + i), { kind: 'text', text: 'Reply ' + i + ' with enough text to fill the viewport comfortably.' }]).flat()
+  await test('holds', many)
+  await wait('last message for scroll test', () => $('#talk').innerText.includes('Reply 29'))
+  const scroller = $('#scroll')
+  scroller.scrollTop = 0
+  scroller.dispatchEvent(new Event('scroll'))
+  await sleep(50)
+  await test('asks')
+  await wait('question inserted below viewport', () => $('#chat-ask'))
+  await sleep(50)
+  const sr = scroller.getBoundingClientRect()
+  const ar = $('#chat-ask').getBoundingClientRect()
+  const jumpBtn = $('#new')
+  check('a question arriving while scrolled up keeps a visible jump button',
+    ar.top >= sr.bottom - 48 && !$('#dock').hidden && !!jumpBtn && !jumpBtn.hidden && jumpBtn.offsetHeight > 0,
+    JSON.stringify({ askTop: Math.round(ar.top), scrollerBottom: Math.round(sr.bottom), dockHidden: $('#dock').hidden, hasNew: !!jumpBtn, newHidden: jumpBtn?.hidden }))
+  if (jumpBtn && !jumpBtn.hidden) {
+    jumpBtn.click()
+    await wait('question scrolled into view after clicking jump', () => {
+      const r = $('#chat-ask')?.getBoundingClientRect()
+      return r && r.top < scroller.getBoundingClientRect().bottom - 48
+    })
+    await wait('jump button hides once question is in view', () => $('#new')?.hidden)
+    check('clicking the jump button brings the question into view and hides the button', $('#new').hidden)
+  }
+  await test('answered')
+  await wait('composer back after questionWhileScrolledUp', () => $('#text'))
+  await test('holds', [])
+}
+
 // sheetSettle verifies agree() and sure() reject activation during the 700ms settle window,
 // sure() prevents double invocation while busy, and .early timers never bleed across sheets.
 async function sheetSettle() {
@@ -1110,6 +1144,7 @@ try {
   await stageStability()
   await staleQuestionCache()
   await sheetSettle()
+  await questionWhileScrolledUp()
   await focusStage()
   await themeAndChoosers()
   await badHash()

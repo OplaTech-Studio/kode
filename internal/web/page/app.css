@@ -1780,6 +1780,17 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
   font-weight: 600;
   color: var(--ink);
 }
+.composer-dock.ask-jump {
+  padding: 0;
+  background: none;
+}
+.composer-dock.ask-jump .new {
+  translate: -50% calc(-12px - env(safe-area-inset-bottom));
+  white-space: nowrap;
+  max-width: calc(100vw - 28px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Slash command menu */
 .commands {
