@@ -80,6 +80,8 @@ const (
 // ErrNotFound reports an artifact or comment that does not exist.
 var ErrNotFound = errors.New("artifact not found")
 
+var errCommentsTooLarge = errors.New("artifact comments exceed the file size limit")
+
 // Meta describes one artifact.
 type Meta struct {
 	ID        string    `json:"id"`
@@ -652,13 +654,15 @@ func (s *Store) undeliveredLocked(ctx context.Context, sid string) ([]Pending, e
 		return nil, err
 	}
 	var out []Pending
+	var errs []error
 	for _, m := range all {
 		if m.Kind == KindMedia {
 			continue
 		}
 		open, err := s.Open(m.ID)
 		if err != nil {
-			return nil, err
+			errs = append(errs, fmt.Errorf("artifact %q: %w", m.Name, err))
+			continue
 		}
 		if sid != "" {
 			open = slices.DeleteFunc(open, func(c Comment) bool {
@@ -670,7 +674,7 @@ func (s *Store) undeliveredLocked(ctx context.Context, sid string) ([]Pending, e
 			out = append(out, Pending{Meta: m, Comments: open})
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // maxContextBlockBytes bounds the comments one message carries.
@@ -709,9 +713,9 @@ func (s *Store) TakeContextBlock(ctx context.Context, keep ...func(block string)
 		return "", 0, err
 	}
 	defer release()
-	pending, err := s.undeliveredLocked(ctx, s.sessionID())
-	if err != nil || len(pending) == 0 {
-		return "", 0, err
+	pending, readErr := s.undeliveredLocked(ctx, s.sessionID())
+	if len(pending) == 0 {
+		return "", 0, readErr
 	}
 	var save func(string) bool
 	if len(keep) > 0 {
@@ -732,7 +736,7 @@ func (s *Store) TakeContextBlock(ctx context.Context, keep ...func(block string)
 			marks = append(marks, commentMark{id: p.Meta.ID, cids: ids})
 		} else if err := s.markDeliveredLocked(p.Meta.ID, ids); err != nil {
 			if taken == 0 {
-				return "", 0, err
+				return "", 0, errors.Join(readErr, err)
 			}
 			waiting += n // the next message tries again; those before are marked and must go out
 			continue
@@ -746,11 +750,11 @@ func (s *Store) TakeContextBlock(ctx context.Context, keep ...func(block string)
 	block = ui.ContextBlock("artifact_comments", b.String())
 	if save != nil {
 		if !save(block) {
-			return "", 0, nil
+			return "", 0, readErr
 		}
-		return block, taken, s.markBatchLocked(marks)
+		return block, taken, errors.Join(readErr, s.markBatchLocked(marks))
 	}
-	return block, taken, nil
+	return block, taken, readErr
 }
 
 // firstComments formats as many comments as fit into maxBytes, and with atLeastOne
@@ -836,10 +840,14 @@ func (s *Store) writeMetaLocked(m Meta) error {
 func (s *Store) writeCommentsLocked(id string, all []Comment) error {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
 	for _, c := range all {
 		if err := enc.Encode(c); err != nil {
 			return err
 		}
+	}
+	if b.Len() > maxCommentsFileBytes {
+		return fmt.Errorf("%w (%d bytes; limit %d)", errCommentsTooLarge, b.Len(), maxCommentsFileBytes)
 	}
 	return writeAtomic(filepath.Join(s.dir, id, "comments.jsonl"), b.Bytes())
 }

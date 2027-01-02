@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -141,7 +142,13 @@ func (s *Store) PutPlan(it memory.WorkItem) error {
 	if m.From == "" {
 		m.From = "another machine"
 	}
-	return s.putLocked(m, p.Text, p.Comments)
+	if err := s.putLocked(m, p.Text, p.Comments); err != nil {
+		if errors.Is(err, errCommentsTooLarge) {
+			return fmt.Errorf("%w: %w", memory.ErrUnusableWork, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // putLocked writes an artifact with one revision, whose comments the agent has been

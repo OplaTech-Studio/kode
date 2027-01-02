@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 // Comments that are marked as delivered must go out, also when those of the next
@@ -124,5 +126,88 @@ func TestTakeContextBlockWaitsForStoreLockBeforeReading(t *testing.T) {
 	got := <-done
 	if got.err != nil || got.n != 0 || got.block != "" {
 		t.Fatalf("TakeContextBlock read before taking the store lock and duplicated delivery: %+v", got)
+	}
+}
+
+// HTML characters (<, >, &) must not expand 6x in comments.jsonl, and encoded
+// comments that would exceed maxCommentsFileBytes must be refused before write
+// instead of poisoning subsequent reads.
+func TestCommentsEncodingBoundsAndHTMLChars(t *testing.T) {
+	t.Parallel()
+	t.Run("HTML characters stay compact and readable", func(t *testing.T) {
+		t.Parallel()
+		s := newTestStore(t, "sess")
+		m := mustWrite(t, s, KindDoc, "html.md", "line\n")
+		body := strings.Repeat("<a>&", 1000) // 4000 bytes
+		all := make([]Comment, 300)
+		for i := range all {
+			all[i] = Comment{ID: "c", Revision: 1, LineStart: 1, LineEnd: 1, Body: body, Author: AuthorUser}
+		}
+		if err := s.writeCommentsLocked(m.ID, all); err != nil {
+			t.Fatalf("writeCommentsLocked: %v", err)
+		}
+		if got, err := s.Comments(m.ID); err != nil || len(got) != len(all) {
+			t.Fatalf("Comments after writing HTML-heavy comments: %d, %v", len(got), err)
+		}
+	})
+
+	t.Run("oversized escaped comments are refused before write", func(t *testing.T) {
+		t.Parallel()
+		s := newTestStore(t, "sess")
+		m := mustWrite(t, s, KindDoc, "quotes.md", "line\n")
+		if _, err := s.Comment(m.ID, Comment{LineStart: 1, LineEnd: 1, Body: "initial"}); err != nil {
+			t.Fatal(err)
+		}
+		heavy := strings.Repeat(`"`, MaxCommentBytes) // escapes 2x to 8192 bytes each
+		tooBig := make([]Comment, 400)                // ~3.3 MB > maxCommentsFileBytes
+		for i := range tooBig {
+			tooBig[i] = Comment{ID: "c", Revision: 1, LineStart: 1, LineEnd: 1, Body: heavy, Author: AuthorUser}
+		}
+		if err := s.writeCommentsLocked(m.ID, tooBig); err == nil {
+			t.Fatal("writeCommentsLocked wrote a comments.jsonl larger than maxCommentsFileBytes")
+		}
+		// Existing comments.jsonl must stay intact and readable.
+		if got, err := s.Comments(m.ID); err != nil || len(got) != 1 || got[0].Body != "initial" {
+			t.Fatalf("existing comments damaged: %+v, %v", got, err)
+		}
+		// PutPlan must refuse an incoming plan whose escaped comments exceed the file bound as unusable.
+		id := "0000000000000000002a"
+		it := workItem(id, "laptop", packedPlan(t, sharedPlan{
+			Meta:     Meta{ID: id, Name: "remote.md", Kind: KindPlan, Status: StatusDraft},
+			Text:     "line\n",
+			Comments: tooBig,
+		}))
+		if err := s.PutPlan(it); !errors.Is(err, memory.ErrUnusableWork) {
+			t.Fatalf("PutPlan with oversized escaped comments = %v, want ErrUnusableWork", err)
+		}
+	})
+}
+
+// One artifact with a damaged comments.jsonl must not stop Undelivered or
+// TakeContextBlock from delivering comments on other healthy artifacts.
+func TestBrokenCommentsFileDoesNotBlockOtherArtifacts(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t, "sess")
+	good := mustWrite(t, s, KindDoc, "good.md", "one\n")
+	if _, err := s.Comment(good.ID, Comment{LineStart: 1, LineEnd: 1, Body: "deliver me"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := mustWrite(t, s, KindDoc, "bad.md", "one\n")
+	if err := os.WriteFile(filepath.Join(s.Dir(), bad.ID, "comments.jsonl"), []byte("{not json}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.Undelivered(t.Context())
+	if err == nil {
+		t.Error("Undelivered hid the broken artifact error")
+	}
+	if len(pending) != 1 || pending[0].Meta.ID != good.ID {
+		t.Fatalf("Undelivered = %+v, want good.md pending despite bad.md", pending)
+	}
+	block, n, err := s.TakeContextBlock(t.Context())
+	if err == nil {
+		t.Error("TakeContextBlock hid the broken artifact error")
+	}
+	if n != 1 || !strings.Contains(block, "deliver me") {
+		t.Fatalf("TakeContextBlock = n=%d, err=%v:\n%s", n, err, block)
 	}
 }
