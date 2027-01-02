@@ -612,8 +612,10 @@ func (s *Store) purgeMissingWorktrees(ctx context.Context) {
 	})
 }
 
-// PurgeWorktree removes the files and the remote sync state of worktreeRoot, and
-// what only its files held (used when a worktree is removed).
+// PurgeWorktree removes the local files and per-file remote sync state of
+// worktreeRoot, and what only its files held (used when a worktree is removed).
+// codeindex_remote_trees keeps the worktree's tree_id (marked out of sync) so
+// dropGoneTrees can delete the index on kode server before forgetting it.
 func (s *Store) PurgeWorktree(ctx context.Context, worktreeRoot string) error {
 	if s == nil || s.dbProv == nil || worktreeRoot == "" {
 		return nil
@@ -624,11 +626,14 @@ func (s *Store) PurgeWorktree(ctx context.Context, worktreeRoot string) error {
 	}
 	for _, table := range []string{
 		"code_files", "codeindex_syncs",
-		"codeindex_remote_files", "codeindex_remote_trees", "codeindex_remote_rejected",
+		"codeindex_remote_files", "codeindex_remote_rejected",
 	} {
 		if _, err := db.ExecContext(ctx, `DELETE FROM `+table+` WHERE worktree_root = ?;`, worktreeRoot); err != nil {
 			return fmt.Errorf("purge worktree %s from %s: %w", worktreeRoot, table, err)
 		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE codeindex_remote_trees SET in_sync = 0 WHERE worktree_root = ?;`, worktreeRoot); err != nil {
+		return fmt.Errorf("mark remote tree of %s out of sync: %w", worktreeRoot, err)
 	}
 	if _, err := db.ExecContext(ctx, dropUnusedContentsSQL); err != nil {
 		return fmt.Errorf("purge the contents of worktree %s: %w", worktreeRoot, err)

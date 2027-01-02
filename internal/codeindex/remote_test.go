@@ -1194,13 +1194,17 @@ func TestPurgeWorktreeRemovesRemoteState(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left int
-	for _, table := range []string{"codeindex_remote_files", "codeindex_remote_trees", "codeindex_remote_rejected"} {
+	for _, table := range []string{"codeindex_remote_files", "codeindex_remote_rejected"} {
 		var n int
 		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+`;`).Scan(&n)
 		left += n
 	}
 	if left != 0 {
-		t.Fatalf("%d remote rows left after PurgeWorktree", left)
+		t.Fatalf("%d remote file/rejected rows left after PurgeWorktree", left)
+	}
+	var inSync int
+	if err := db.QueryRowContext(ctx, `SELECT in_sync FROM codeindex_remote_trees WHERE worktree_root = ?;`, fx.ws.WorktreeRoot).Scan(&inSync); err != nil || inSync != 0 {
+		t.Fatalf("codeindex_remote_trees row after PurgeWorktree: in_sync=%d, err=%v; want kept with in_sync=0 for dropGoneTrees", inSync, err)
 	}
 }
 
