@@ -43,7 +43,7 @@ func TestTheBoardOfASwarm(t *testing.T) {
 			{ID: 3, At: at(8), From: team.User, To: "bo", Kind: team.MsgText, Body: "wait: for me"},
 		},
 	})
-	if got := strings.Join(b.Facts, " · "); got != "$0.05 of $1.00 · 4 min · 100k tokens in (90% cached) · 3k out · 19k of 2M of the limit (a cached one counts a tenth)" {
+	if got := strings.Join(b.Facts, " · "); got != "$0.05 of $1.00 · 4 min · 100k tokens in (90% cached) · 3k out · 1% of the token limit" {
 		t.Errorf("facts: %s", got)
 	}
 	if got := strings.Join(b.Brief, " · "); got != "$0.05 · 5% of its limit" {

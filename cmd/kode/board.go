@@ -116,7 +116,7 @@ func (a *app) pageBoard(ctx context.Context) (b ui.PageBoard, live, ok bool) {
 func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "swarm · " + s.Run.Goal, Lead: team.Lead,
-		Facts: append([]string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min"},
+		Facts: append([]string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes) + " min"},
 			tokenFacts(s.Used.InputTokens, s.Used.CachedTokens, s.Used.OutputTokens, s.Used.Counted(), s.Run.Limits.InputTokens)...),
 		Brief: inShort(spent(s.Used.CostUSD, 0, s.Used.InputTokens), shareOf(s.Used.CostUSD, s.Run.Limits.CostUSD), shareOf(s.Worked.Minutes(), float64(s.Run.Limits.Minutes)), shareOf(float64(s.Used.Counted()), float64(s.Run.Limits.InputTokens))),
 	}
@@ -136,7 +136,7 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 }
 
 // tokenFacts are the tokens that a team sent and got, and how much of its limit
-// they are: that counts a token from the cache as a tenth.
+// they are: that counts a token from the cache as a tenth, so it is no number to set beside the others.
 func tokenFacts(in, cached, out, counted, limit int) []string {
 	sent := ui.FormatTokens(in) + " tokens in"
 	if in > 0 && cached > 0 {
@@ -144,11 +144,7 @@ func tokenFacts(in, cached, out, counted, limit int) []string {
 	}
 	facts := []string{sent, ui.FormatTokens(out) + " out"}
 	if limit > 0 {
-		of := usedOf(counted, limit, ui.FormatTokens) + " of the limit"
-		if cached > 0 {
-			of += " (a cached one counts a tenth)"
-		}
-		facts = append(facts, of)
+		facts = append(facts, percent(shareOf(float64(counted), float64(limit)))+" of the token limit")
 	}
 	return facts
 }
@@ -157,10 +153,13 @@ func tokenFacts(in, cached, out, counted, limit int) []string {
 // limit that it reaches first.
 func inShort(money string, shares ...float64) []string {
 	if most := slices.Max(shares); most > 0 {
-		return []string{money, fmt.Sprintf("%.0f%% of its limit", math.Ceil(most*100))}
+		return []string{money, percent(most) + " of its limit"}
 	}
 	return []string{money}
 }
+
+// percent is a share in whole percent, and no less than that.
+func percent(share float64) string { return fmt.Sprintf("%.0f%%", math.Ceil(share*100)) }
 
 func shareOf(used, limit float64) float64 {
 	if limit <= 0 {
@@ -181,11 +180,11 @@ func spent(used, limit float64, tokens int) string {
 	return fmt.Sprintf("$%.2f", used)
 }
 
-func usedOf(used, limit int, format func(int) string) string {
+func usedOf(used, limit int) string {
 	if limit > 0 {
-		return format(used) + " of " + format(limit)
+		return fmt.Sprintf("%d of %d", used, limit)
 	}
-	return format(used)
+	return strconv.Itoa(used)
 }
 
 func priced(usd float64) string {
@@ -381,7 +380,7 @@ func (t *teamworkUI) board(ctx context.Context) (ui.TeamBoard, error) {
 func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "teamwork · " + o.Goal, Stages: teamwork.Stages,
-		Facts: append([]string{spent(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min"},
+		Facts: append([]string{spent(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes) + " min"},
 			tokenFacts(int(o.Usage.InputTokens), int(o.Usage.CachedTokens), int(o.Usage.OutputTokens), int(o.Usage.Counted()), int(o.Limits.Tokens))...),
 		Brief: inShort(spent(o.Usage.CostUSD, 0, int(o.Usage.InputTokens)), shareOf(o.Usage.CostUSD, o.Limits.USD), shareOf(o.Active.Minutes(), float64(o.Limits.Minutes)), shareOf(float64(o.Usage.Counted()), float64(o.Limits.Tokens))),
 	}

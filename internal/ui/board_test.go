@@ -741,8 +741,8 @@ func factsLine(t *testing.T, data TeamBoard, cols, height int) []string {
 func TestTheFactsLineLeavesOutWholeFacts(t *testing.T) {
 	t.Parallel()
 	data := teamData()
-	data.Facts = []string{"$0.22", "0 of 240 min", "299.6k tokens in (94% cached)", "6.4k out", "43.4k of 10M of the limit (a cached one counts a tenth)"}
-	price, time, sent, out, limit := data.Facts[0], data.Facts[1], data.Facts[2], data.Facts[3], "43.4k of 10M of the limit"
+	data.Facts = []string{"$0.22", "0 of 240 min", "299.6k tokens in (94% cached)", "6.4k out", "1% of the token limit"}
+	price, time, sent, out, limit := data.Facts[0], data.Facts[1], data.Facts[2], data.Facts[3], data.Facts[4]
 	for _, tc := range []struct {
 		cols, height int
 		want         []string
@@ -750,9 +750,9 @@ func TestTheFactsLineLeavesOutWholeFacts(t *testing.T) {
 		{160, 40, data.Facts},
 		{110, 40, []string{price, time, sent, out, limit}},
 		{100, 40, []string{price, time, sent, limit}},
-		{90, 40, []string{price, time, "299.6k tokens in", limit}},
-		{80, 40, []string{price, time, limit}},
-		{60, 40, []string{price, time}},
+		{86, 40, []string{price, time, "299.6k tokens in", limit}},
+		{70, 40, []string{price, time, limit}},
+		{56, 40, []string{price, time}},
 	} {
 		if got := factsLine(t, data, tc.cols, tc.height); !slices.Equal(got, tc.want) {
 			t.Errorf("%d columns of %d rows: facts = %q, want %q", tc.cols, tc.height, got, tc.want)

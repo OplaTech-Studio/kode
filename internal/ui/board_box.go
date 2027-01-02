@@ -131,8 +131,7 @@ func (f boardFrame) title(pane boardPane, name, count string) string {
 // narrowFacts joins the facts that fit in w columns. A fact is left out whole,
 // the least important first, so that a narrow terminal does not cut one in the
 // middle: the tokens written, then how much was cached, then the tokens read,
-// then what was used of the limit. Before all of these goes how the limit counts.
-// Price and time stay longest.
+// then what was used of the limit. Price and time stay longest.
 func narrowFacts(facts []string, w int) string {
 	kept := slices.Clone(facts)
 	shown := func() string { return oneLine(strings.Join(kept, " · ")) }
@@ -141,20 +140,16 @@ func narrowFacts(facts []string, w int) string {
 			kept = slices.DeleteFunc(kept, has)
 		}
 	}
-	shorten := func(aside string) {
-		if uniseg.StringWidth(shown()) > w {
-			for i, s := range kept {
-				if at := strings.Index(s, " ("); at > 0 && strings.HasSuffix(s, aside) {
-					kept[i] = s[:at]
-				}
+	drop(func(s string) bool { return strings.HasSuffix(s, " out") })
+	if uniseg.StringWidth(shown()) > w {
+		for i, s := range kept {
+			if at := strings.Index(s, " ("); at > 0 && strings.HasSuffix(s, " cached)") {
+				kept[i] = s[:at]
 			}
 		}
 	}
-	shorten(" a tenth)")
-	drop(func(s string) bool { return strings.HasSuffix(s, " out") })
-	shorten(" cached)")
 	drop(func(s string) bool { return strings.HasSuffix(s, " tokens in") })
-	drop(func(s string) bool { return strings.HasSuffix(s, " of the limit") })
+	drop(func(s string) bool { return strings.HasSuffix(s, " of the token limit") })
 	for len(kept) > 1 && uniseg.StringWidth(shown()) > w {
 		kept = kept[:len(kept)-1]
 	}
