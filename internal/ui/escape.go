@@ -17,6 +17,15 @@ func (e *Editor) Repeats(hint string) bool {
 	return e.lastNotice == hint
 }
 
+// takeNoticeLocked begins the box of a prompt with what is to stand below it. What answers a key that was
+// pressed while the turn came to its end stays, as no other came after it, unless it was about the turn.
+func (s *editSession) takeNoticeLocked() {
+	if s.editor.pendingNotice != "" || s.notice == strayHint {
+		s.notice = s.editor.pendingNotice
+	}
+	s.editor.pendingNotice = ""
+}
+
 // escapeLocked leaves what is open, from the inside out: bash mode, then the
 // menu. Then it stops the running turn, with what is typed left in the box, or
 // between turns offers to clear the box, or to rewind when it is empty.

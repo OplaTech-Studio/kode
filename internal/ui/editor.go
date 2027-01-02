@@ -649,7 +649,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	defer stopBlink()
 
 	e.locked(func() {
-		st.notice, e.pendingNotice = e.pendingNotice, ""
+		st.takeNoticeLocked()
 		st.redrawLocked(true)
 	})
 

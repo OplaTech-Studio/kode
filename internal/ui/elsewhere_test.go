@@ -166,6 +166,20 @@ func TestLeavingIsLeftToTheCaller(t *testing.T) {
 	if got := <-line; got != "go" || presses != 1 {
 		t.Errorf("sent %q after %d presses", got, presses)
 	}
+
+	// Pressed while a turn comes to its end, it is answered below the next box too.
+	r.typeKeys(t, "\x1b[D")
+	r.waitScreen(t, "the notice during the turn", shows("one more"))
+	go func() { text, _ := r.ed.ReadLine(r.ctx, "> "); line <- text }()
+	r.waitScreen(t, "the next box with the notice", func(rows []string) bool {
+		r.ed.mu.Lock()
+		defer r.ed.mu.Unlock()
+		return r.ed.active != nil && r.ed.active.frameRows > 0 && shows("one more")(rows)
+	})
+	r.settle(t)
+	r.waitScreen(t, "the notice after it", shows("one more"))
+	r.typeKeys(t, "x")
+	r.waitScreen(t, "no notice behind another key", func(rows []string) bool { return !shows("one more")(rows) })
 }
 
 func TestSummariesOfToolsAndAnswers(t *testing.T) {
