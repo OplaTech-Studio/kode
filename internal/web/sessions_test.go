@@ -653,3 +653,60 @@ func TestRecapEndpoint(t *testing.T) {
 		t.Errorf("unknown session: %d %s", w.Code, w.Body)
 	}
 }
+
+// A full replay (cut: 0) from a fresh feed with no open question emits an explicit empty asks
+// object on the last event so a reconnecting page clears any stale question from an earlier feed.
+func TestTalkReplayClearsStaleAsks(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		entries    int
+		asks       any
+		wantChunks int
+		wantAsks   string
+	}{
+		{name: "fresh replay without asks", entries: 2, wantChunks: 1, wantAsks: `{}`},
+		{name: "chunked replay without asks", entries: entriesAtOnce + 3, wantChunks: 2, wantAsks: `{}`},
+		{name: "fresh replay with live question", entries: 1, asks: map[string]string{"id": "q9"}, wantChunks: 1, wantAsks: `{"id":"q9"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			feed := fleet.NewFeed()
+			list := make([]fleet.Entry, tc.entries)
+			for i := range list {
+				list[i] = fleet.Entry{Kind: fleet.EntryMe, Text: fmt.Sprint("m", i)}
+			}
+			feed.Sync(list)
+			feed.SetStatus(map[string]any{"state": "done", "inTurn": false})
+			if tc.asks != nil {
+				feed.SetAsks(tc.asks)
+			}
+			view := &showing{t: &talk{id: "a", name: "n", feed: feed, marks: ui.NewPages(), made: map[int]madeText{}}}
+			events, _ := view.next()
+			if len(events) != tc.wantChunks {
+				t.Fatalf("got %d chunks, want %d", len(events), tc.wantChunks)
+			}
+			var last talkEvent
+			if err := json.Unmarshal(events[len(events)-1].body, &last); err != nil {
+				t.Fatal(err)
+			}
+			if string(last.Asks) != tc.wantAsks {
+				t.Errorf("last asks = %s, want %s", last.Asks, tc.wantAsks)
+			}
+			// An incremental update afterwards must not synthesize asks.
+			feed.Sync(append(list, fleet.Entry{Kind: fleet.EntryMe, Text: "next"}))
+			more, _ := view.next()
+			if len(more) != 1 {
+				t.Fatalf("incremental chunks = %d, want 1", len(more))
+			}
+			var inc talkEvent
+			if err := json.Unmarshal(more[0].body, &inc); err != nil {
+				t.Fatal(err)
+			}
+			if inc.Asks != nil {
+				t.Errorf("incremental update synthesized asks = %s", inc.Asks)
+			}
+		})
+	}
+}

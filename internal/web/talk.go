@@ -181,10 +181,14 @@ func (v *showing) next() (out []event, pos uint64) {
 			lastAt = c.At
 		}
 	}
+	hadCut0 := false
 	for _, c := range changes {
 		switch {
 		case c.Cut != nil:
 			one.Cut = c.Cut
+			if *c.Cut == 0 {
+				hadCut0 = true
+			}
 			v.sentAt, v.sent = 0, nil
 		case c.Entry != nil:
 			if len(one.Set) == entriesAtOnce {
@@ -196,6 +200,9 @@ func (v *showing) next() (out []event, pos uint64) {
 		default:
 			one.Asks = c.Asks
 		}
+	}
+	if hadCut0 && one.Asks == nil {
+		one.Asks = json.RawMessage("{}")
 	}
 	add(true)
 	return out, now
