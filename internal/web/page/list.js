@@ -19,7 +19,8 @@ const fetching = new Set()
 
 // Focus Stage state: pin the top card so SSE list updates never swap a question under the user's finger.
 let pinnedId = null
-let lastStageKey = ''
+let lastCardKey = ''
+let lastOff = false
 let settleNote = ''
 let settleTimer = 0
 let celebrating = false
@@ -37,7 +38,8 @@ export function clearList() {
   known.clear()
   teams.clear()
   pinnedId = null
-  lastStageKey = ''
+  lastCardKey = ''
+  lastOff = false
   lastArgs = null
   $('#focus-stage')?.replaceChildren()
   $('#rows')?.replaceChildren()
@@ -82,6 +84,24 @@ function showSettle(phrase, clearedAll, approved) {
   }
 }
 
+function syncSettleLine(stage) {
+  const existing = stage.querySelector(':scope > .settle-line')
+  if (!settleNote) {
+    existing?.remove()
+    return null
+  }
+  if (existing) {
+    const label = existing.lastElementChild
+    if (label && label.textContent !== settleNote) label.textContent = settleNote
+    return existing
+  }
+  const line = el('p', { class: 'settle-line', role: 'status' },
+    el('span', { class: 'settle-check' }, icon('check', 'ic-xs')),
+    el('span', { text: settleNote }))
+  stage.append(line)
+  return line
+}
+
 function renderStage(rows, open, team, machine, transitionOpts) {
   const stage = $('#focus-stage')
   if (!stage) return
@@ -97,12 +117,31 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   const off = unheardOf()
   const workingCount = rows.filter(r => r.state === 'works' && !waits(r) && !asksAgain(r.now)).length
   const openOnRight = wide.matches && top && open === top.id
-  const stageKey = JSON.stringify([
-    top?.id || '', top?.asksId || '', top?.now || '', cached?.id || '', cached?.digest || '',
-    waiting.length, openOnRight, wide.matches, off, settleNote, celebrating, workingCount, rows.length === 0, machine,
-  ])
-  if (!transitionOpts && stageKey === lastStageKey) return
-  lastStageKey = stageKey
+  const cardKey = top
+    ? cached
+      ? JSON.stringify(['q', top.id, cached.id, cached.digest, wide.matches, !!openOnRight])
+      : JSON.stringify(['fb', top.id, top.now || '', wide.matches, !!openOnRight])
+    : JSON.stringify(['calm', off, celebrating, workingCount, rows.length === 0, machine])
+
+  if (!transitionOpts && cardKey === lastCardKey) {
+    if (top) {
+      const deck = stage.querySelector(':scope > .stage-deck:not(.stage-outgoing)')
+      const pill = deck?.querySelector('.stage-queue-pill')
+      const pillText = waiting.length > 1 ? `1 of ${waiting.length}` : 'Needs you'
+      if (pill && pill.textContent !== pillText) pill.textContent = pillText
+      const origin = deck?.querySelector('.decision-origin-text')
+      const titleText = top.title || top.id
+      if (origin && origin.textContent !== titleText) origin.textContent = titleText
+      if (off !== lastOff) {
+        deck?.syncOffline?.()
+        lastOff = off
+      }
+    }
+    syncSettleLine(stage)
+    return
+  }
+  lastCardKey = cardKey
+  lastOff = off
 
   const sessionsSection = $('#sessions-section')
   let outgoing = null, oldHeight = 0
@@ -126,15 +165,16 @@ function renderStage(rows, open, team, machine, transitionOpts) {
       incoming = question(top.id, cached, (why, meta) => {
         qCache.delete(top.id)
         if (why) answeredElsewhere(why)
-        const remaining = rows.filter(r => canStage(r) && r.id !== top.id)
+        const [curRows, curOpen, curTeam] = lastArgs || [rows, open, team]
+        const remaining = curRows.filter(r => canStage(r) && r.id !== top.id)
         if (meta?.phrase) showSettle(meta.phrase, remaining.length === 0, meta.approved)
-        const nextRows = rows.map(r => r.id === top.id ? { ...r, state: 'works', now: '' } : r)
+        const nextRows = curRows.map(r => r.id === top.id ? { ...r, state: 'works', now: '' } : r)
         pinnedId = remaining[0]?.id || null
-        lastStageKey = ''
+        lastCardKey = ''
         if (lastArgs) {
           lastArgs[0] = nextRows
           renderStage(...lastArgs, { approved: meta ? meta.approved : true })
-          drawRows(nextRows, open, team, pinnedId)
+          drawRows(nextRows, curOpen, curTeam, pinnedId)
         }
       }, { home: true, title: top.title, queueTotal: waiting.length, openOnRight })
     } else {
@@ -160,13 +200,7 @@ function renderStage(rows, open, team, machine, transitionOpts) {
     stage.append(incoming)
   }
 
-  let settleEl = null
-  if (settleNote) {
-    settleEl = el('p', { class: 'settle-line', role: 'status' },
-      el('span', { class: 'settle-check' }, icon('check', 'ic-xs')),
-      el('span', { text: settleNote }))
-    stage.append(settleEl)
-  }
+  const settleEl = syncSettleLine(stage)
 
   if (transitionOpts && !calm.matches) {
     const newHeight = stage.getBoundingClientRect().height

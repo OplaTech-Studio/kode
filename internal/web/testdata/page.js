@@ -790,6 +790,67 @@ async function exactCommand() {
   host.remove()
 }
 
+// stageStability verifies background session updates do not destroy an open Focus Stage card
+// under the user's hands, and answering.has prevents duplicate submissions.
+async function stageStability() {
+  await open('a')
+  const { id: qid } = await test('asks?text=bigedit')
+  await wait('bigedit synced in chat', () => $('#chat-ask'))
+  const now = Date.now()
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', asksId: qid, now: 'Edit big.go?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'works', now: 'Running tests', place: 'notes', when: now },
+  ])
+  $('#back').click()
+  await wait('home focus stage with bigedit', () => $('#focus-stage .reveal-btn') && !$('#focus-stage .stage-deck.early'))
+  $('#focus-stage .reveal-btn').click()
+  await sleep(60)
+  const cardBefore = $('#focus-stage .decision-card')
+  const slabBefore = $('#focus-stage .diff-slab')
+  slabBefore.scrollTop = 200
+  // Background session finishes and another session asks: card DOM, expansion, scroll, and settle must survive.
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', asksId: qid, now: 'Edit big.go?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: 'Tests passed', place: 'notes', when: now },
+    { id: 'c', title: 'Third', state: 'asks', asksId: 'q-other', now: 'Run make?', place: 'notes', when: now },
+  ])
+  await wait('queue pill updates to 1 of 2', () => $('#focus-stage .stage-queue-pill')?.textContent === '1 of 2')
+  const cardAfter = $('#focus-stage .decision-card')
+  const slabAfter = $('#focus-stage .diff-slab')
+  const earlyAfter = $('#focus-stage .stage-deck')?.classList.contains('early')
+  check('background updates keep the Focus Stage card DOM, scroll position, and settle state intact',
+    cardAfter === cardBefore && slabAfter === slabBefore && slabAfter.scrollTop === 200 && !earlyAfter && !$('#focus-stage .reveal-btn'),
+    JSON.stringify({ sameCard: cardAfter === cardBefore, sameSlab: slabAfter === slabBefore, scrollTop: slabAfter?.scrollTop, early: earlyAfter, reFolded: !!$('#focus-stage .reveal-btn') }))
+
+  // Duplicate submission guard via answering.has(q.id)
+  const { answering, question } = await import('/ask.js')
+  const host = document.createElement('div')
+  document.body.append(host)
+  let goneCalled = 0
+  const dupQ = { id: 'q-in-flight', digest: 'd-dup', asks: 'Proceed?', options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }] }
+  answering.add('q-in-flight')
+  const dupView = question('a', dupQ, () => { goneCalled++ }, { home: false })
+  host.append(dupView)
+  await sleep(750)
+  const beforeSent = (await test('sent')).length
+  const allowDup = [...dupView.querySelectorAll('button')].find(b => b.textContent === 'Allow')
+  allowDup.click()
+  await sleep(150)
+  const afterSent = (await test('sent')).length
+  check('answering.has blocks a duplicate answer request for the same question id',
+    goneCalled === 0 && afterSent === beforeSent && !dupView.querySelector('.err')?.textContent,
+    JSON.stringify({ goneCalled, sentDelta: afterSent - beforeSent, err: dupView.querySelector('.err')?.textContent }))
+  answering.delete('q-in-flight')
+  host.remove()
+
+  await test('answered')
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', now: '', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
+}
+
 // focusStage verifies answering directly from Home Focus Stage, 700ms settle lock, and Whole fold/reveal lock.
 async function focusStage() {
   const { question } = await import('/ask.js')
@@ -963,6 +1024,7 @@ try {
   await exactCommand()
   await edgeSwipe()
   await wholeReadLock()
+  await stageStability()
   await focusStage()
   await themeAndChoosers()
   await badHash()

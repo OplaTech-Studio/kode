@@ -1,6 +1,6 @@
 // What kode asks, on the Home Focus Stage or inline in a conversation. All of what it is about
 // can be read here, and an answer goes out with the digest of exactly that.
-import { $, announce, briefly, el, icon, makeAxo, sends, settle, sheet, unheardOf, until, wide, wireHScrollFades } from './ui.js'
+import { $, announce, briefly, draw, el, icon, makeAxo, sends, settle, sheet, unheardOf, until, wide, wireHScrollFades } from './ui.js'
 import { ask } from './api.js'
 import { block, diff } from './blocks.js'
 
@@ -186,13 +186,24 @@ function openDeclineSheet(session, q, noOpt, send, kept, keep) {
   d.addEventListener('close', () => { delete d.dataset.forQuestion; visualViewport?.removeEventListener('resize', reveal) }, { once: true })
 }
 
+function setAxoMood(axo, mood) {
+  if (!axo) return
+  const norm = mood === 'error' ? 'alert' : mood
+  if (axo.dataset.mood === norm) return
+  const frame = mood === 'typing' ? 'typing_a' : norm
+  axo.dataset.mood = norm
+  axo.dataset.look = frame
+  draw(axo, frame)
+}
+
 // compactHomeFallback renders a Direction B Focus Stage card when a session is waiting but its
 // full PageQuestion has not been fetched (or GET /api/question is not yet served).
 export function compactHomeFallback(row, queueTotal, openOnRight) {
   const off = unheardOf()
   const deck = el('div', { class: 'stage-deck', 'data-session': row.id })
+  const axo = makeAxo(off ? 'sleep' : 'idle', 'axo-perch')
   const perch = el('div', { class: 'stage-perch' },
-    makeAxo(off ? 'sleep' : 'idle', 'axo-perch'),
+    axo,
     el('span', { class: 'stage-queue-pill num', text: queueTotal > 1 ? `1 of ${queueTotal}` : 'Needs you' }))
   const card = el('article', { class: 'decision-card', 'aria-labelledby': 'home-decision-heading' },
     el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(row.id) },
@@ -206,6 +217,7 @@ export function compactHomeFallback(row, queueTotal, openOnRight) {
       : el('div', { class: 'action-pair', 'data-equal': 'true' },
           el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(row.id), text: 'Review' })))
   deck.append(perch, card)
+  deck.syncOffline = () => setAxoMood(axo, unheardOf() ? 'sleep' : 'idle')
   return deck
 }
 
@@ -225,7 +237,7 @@ export function question(session, q, gone, opts = {}) {
   let root = null
   let sending = false
   const send = async (answer, onErr) => {
-    if (sending || root.classList.contains('early') || unheardOf()) return false
+    if (sending || answering.has(q.id) || root.classList.contains('early') || unheardOf()) return false
     sending = true
     root.setAttribute('aria-busy', 'true')
     wrong.textContent = ''
@@ -285,11 +297,19 @@ export function question(session, q, gone, opts = {}) {
   if (wideRail) {
     const deck = el('div', { class: 'stage-deck ask early', 'data-session': session, role: 'group', 'aria-labelledby': headingId })
     root = deck
+    const axo = makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch')
     const perch = el('div', { class: 'stage-perch' },
-      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      axo,
       el('span', { class: 'stage-queue-pill num', text: (opts.queueTotal || 1) > 1 ? `1 of ${opts.queueTotal}` : 'Needs you' }))
     const summary = railSummary(q)
     const no = q.options?.at(-1)
+    const declineBtn = no && el('button', {
+      type: 'button',
+      class: 'btn btn-quiet',
+      text: no.note ? 'Decline…' : 'Decline',
+      disabled: off,
+      onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
+    })
     const card = el('article', { class: 'decision-card' },
       el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
         el('span', { class: 'decision-origin-text', text: opts.title || session }),
@@ -302,18 +322,17 @@ export function question(session, q, gone, opts = {}) {
       opts.openOnRight
         ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
         : el('div', { class: 'action-pair', 'data-equal': 'true' },
-            no && el('button', {
-              type: 'button',
-              class: 'btn btn-quiet',
-              text: no.note ? 'Decline…' : 'Decline',
-              disabled: off,
-              onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
-            }),
+            declineBtn,
             el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(session), text: 'Review' })),
       wrong)
     deck.append(perch, card)
     setTimeout(() => deck.classList.remove('early'), settle)
     deck.arrived = () => titleEl.focus({ preventScroll: true })
+    deck.syncOffline = () => {
+      const isOff = unheardOf()
+      setAxoMood(axo, isOff ? 'sleep' : isDelete ? 'alert' : 'idle')
+      if (declineBtn) declineBtn.disabled = isOff
+    }
     return deck
   }
 
@@ -461,6 +480,9 @@ export function question(session, q, gone, opts = {}) {
 
   let controls = []
   let partsView = null
+  let syncPartsFn = null
+  let leaveBtn = null
+  let refusalBtn = null
   if (q.parts?.length) {
     const parts = q.parts.map((p, n) => {
       const kind = p.multi ? 'checkbox' : 'radio'
@@ -506,6 +528,8 @@ export function question(session, q, gone, opts = {}) {
       go.disabled = unheardOf() || !all.every(a => a.selected.length || a.custom)
       if (all.some(a => a.selected.length || a.custom)) keep(all)
     }
+    syncPartsFn = syncParts
+    leaveBtn = leave
     syncParts()
     partsView = el('div', { class: 'q-parts' }, parts.map(p => p.view))
     controls = [el('div', { class: 'action-pair', 'data-equal': 'true' }, leave, go)]
@@ -518,6 +542,7 @@ export function question(session, q, gone, opts = {}) {
       disabled: off,
       onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
     })
+    refusalBtn = refusal
     const makeYes = (o, cls, text) => {
       const b = el('button', {
         type: 'button',
@@ -538,10 +563,11 @@ export function question(session, q, gone, opts = {}) {
     controls = [lockHint, pair, ...rest].filter(Boolean)
   }
 
+  const axo = makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch')
   if (inHome) {
     root = el('div', { class: 'stage-deck ask early', 'data-session': session, role: 'group', 'aria-labelledby': headingId })
     const perch = el('div', { class: 'stage-perch' },
-      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      axo,
       el('span', { class: 'stage-queue-pill num', text: (opts.queueTotal || 1) > 1 ? `1 of ${opts.queueTotal}` : 'Needs you' }))
     const card = el('article', { class: 'decision-card' },
       el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
@@ -558,7 +584,7 @@ export function question(session, q, gone, opts = {}) {
     root.append(perch, card)
   } else {
     root = el('section', { class: 'chat-ask-body ask early', role: 'group', 'aria-labelledby': headingId },
-      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      axo,
       q.from && !isDiffBody(q) && el('p', { class: 'foot from', text: q.from }),
       titleRow,
       evidenceWrap,
@@ -572,6 +598,17 @@ export function question(session, q, gone, opts = {}) {
   renderEvidence()
   setTimeout(() => root.classList.remove('early'), settle)
   root.arrived = () => titleEl.focus({ preventScroll: true })
+  root.syncOffline = () => {
+    const isOff = unheardOf()
+    setAxoMood(axo, isOff ? 'sleep' : isDelete ? 'alert' : 'idle')
+    if (syncPartsFn) {
+      syncPartsFn()
+      if (leaveBtn) leaveBtn.disabled = isOff
+    } else {
+      if (refusalBtn) refusalBtn.disabled = isOff
+      updateWholeLock()
+    }
+  }
   return root
 }
 

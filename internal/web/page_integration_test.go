@@ -110,6 +110,17 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		if text == "parts" {
 			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: "Which?", Options: []ui.AskOption{{Label: "Light"}, {Label: "Dark"}}}, {Question: "What?", MultiSelect: true, Options: []ui.AskOption{{Label: "Hours"}, {Label: "Map"}}}}}
 		}
+		if text == "bigedit" {
+			lines := make([]ui.PageDiffLine, 60)
+			for i := range lines {
+				lines[i] = ui.PageDiffLine{Kind: "a", Number: i + 1, Text: fmt.Sprintf("const line_%d = %d", i+1, i+1)}
+			}
+			q = ui.PageQuestion{
+				Kind: ui.PageKindEdit, Title: "Edit file · big.go", Asks: "Make this edit to big.go?", Whole: true,
+				Body:    []ui.PageBlock{{Kind: "diff", Says: "big.go", Diff: lines}},
+				Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}},
+			}
+		}
 		if text == "too much" {
 			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: strings.Repeat("Which? ", 100<<10)}}}
 		}
@@ -118,8 +129,10 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.questions++
 		q.ID = fmt.Sprint("q", r.questions)
 		r.sessions.asks = q.ID
+		r.sessions.question = q
 		r.sessions.mu.Unlock()
 		feed.SetAsks(q)
+		answer(w, http.StatusOK, map[string]string{"id": q.ID})
 	case "rows": // the list, as the page gets it
 		var rows []Row
 		if err := json.NewDecoder(req.Body).Decode(&rows); err != nil {
