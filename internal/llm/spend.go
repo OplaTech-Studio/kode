@@ -1,9 +1,12 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -56,6 +59,49 @@ func (r *Router) CountFrom(used UsageSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.summary = used
+}
+
+// Part is what some requests of a session were for, other than the turns of its conversation. The
+// Summary has them too.
+type Part struct {
+	What                  string
+	Requests, InputTokens int
+	CostUSD               float64
+}
+
+type partKey struct{}
+
+// ForPart has what is asked with ctx counted as what too. Who works for somebody else, as the
+// sub-agent of a member, is a part of that.
+func ForPart(ctx context.Context, what string) context.Context {
+	if ctx.Value(partKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, partKey{}, what)
+}
+
+// Parts are those parts, the most expensive first.
+func (r *Router) Parts() []Part {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.SortedFunc(maps.Values(r.parts), func(a, b Part) int {
+		return cmp.Or(cmp.Compare(b.CostUSD, a.CostUSD), cmp.Compare(b.InputTokens, a.InputTokens), cmp.Compare(a.What, b.What))
+	})
+}
+
+func (r *Router) countPart(ctx context.Context, spec config.ModelSpec, usage TokenUsage) {
+	what, ok := ctx.Value(partKey{}).(string)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.parts[what]
+	p.What, p.Requests, p.InputTokens, p.CostUSD = what, p.Requests+1, p.InputTokens+max(0, usage.InputTokens), p.CostUSD+CostUSD(spec, usage)
+	if r.parts == nil {
+		r.parts = map[string]Part{}
+	}
+	r.parts[what] = p
 }
 
 // meteredLocked is client, counting its failed answers and checking the spend cap
@@ -139,7 +185,9 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		return ChatResponse{}, err
 	}
 	ctx = context.WithValue(ctx, failedUsageKey{}, func(usage TokenUsage) error {
-		r.countUsage(c.spec, usage.withInputOf(req))
+		usage = usage.withInputOf(req)
+		r.countUsage(c.spec, usage)
+		r.countPart(ctx, c.spec, usage)
 		return r.checkCap()
 	})
 	var began time.Time
@@ -162,6 +210,9 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		return onEvent(ev)
 	})
 	resp.Usage = resp.Usage.withInputOf(req)
+	if resp.HasUsage {
+		r.countPart(ctx, c.spec, resp.Usage)
+	}
 	if err == nil && !began.IsZero() && !resp.Usage.Estimated {
 		r.countSpeed(resp.Usage.OutputTokens, time.Since(began))
 	}

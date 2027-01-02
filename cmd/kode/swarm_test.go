@@ -212,6 +212,8 @@ func TestATeamWorksBesideTheSessionAndWakesIt(t *testing.T) {
 	_, _ = io.WriteString(inW, "\x1b\x1b[99~")
 	send("/swarm stop")
 	waitForLockedBuf(t, &out, "the team has ended")
+	send("/cost")
+	waitForPlain(t, &out, "for the members of a team, in 5")
 	send("/quit")
 	if err := <-done; err != nil {
 		t.Fatal(err)

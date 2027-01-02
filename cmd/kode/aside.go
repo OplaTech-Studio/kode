@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -29,7 +30,7 @@ func (r *repl) aside(ctx context.Context, question string) (string, error) {
 func (r *repl) askAside(ctx context.Context, question string, earlier []ui.AsideExchange, said func(text string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, asideTimeout)
 	defer cancel()
-	return r.loop.Aside(ctx, question, earlier, said)
+	return r.loop.Aside(llm.ForPart(ctx, "your questions beside the work"), question, earlier, said)
 }
 
 // openAside shows the panel of questions beside the work, and has question answered in it.

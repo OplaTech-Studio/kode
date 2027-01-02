@@ -8,6 +8,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -53,7 +54,7 @@ func (s *suggester) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
 	s.editor.Suggest(ctx, func(wanted context.Context) string {
 		limited, cancel := context.WithTimeout(wanted, suggestTimeout)
 		defer cancel()
-		text, err := s.loop.SuggestPrompt(limited)
+		text, err := s.loop.SuggestPrompt(llm.ForPart(limited, "suggested messages"))
 		switch {
 		case err == nil:
 			s.misses.Store(0)

@@ -110,6 +110,8 @@ func TestSuggestedMessageIsTakenAndSent(t *testing.T) {
 	waitForLockedBuf(t, &out, "saved as ui.prompt_suggestions")
 	_, _ = io.WriteString(inW, "thanks\r")
 	requests(5)
+	_, _ = io.WriteString(inW, "/cost\r")                    // no line under an answer has them
+	waitForLockedBuf(t, &out, "for suggested messages, in ") // one or two: the key that takes one ends what is asked for the next
 	_, _ = io.WriteString(inW, "/quit\r")
 	if err := <-done; err != nil {
 		t.Fatal(err)

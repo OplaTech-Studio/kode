@@ -394,7 +394,7 @@ func askOnce(ctx context.Context, router *llm.Router, model func() (llm.Client, 
 	if slices.Contains(spec.Efforts, "low") {
 		req.ReasoningEffort = "low"
 	}
-	resp, err := client.StreamChat(ctx, req, func(llm.StreamEvent) error { return nil })
+	resp, err := client.StreamChat(llm.ForPart(ctx, "the second model of auto mode"), req, func(llm.StreamEvent) error { return nil })
 	if resp.HasUsage {
 		router.RecordUsage(spec, resp.Usage)
 	}

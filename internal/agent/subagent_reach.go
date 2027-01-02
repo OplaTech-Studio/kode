@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"sync"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // errStoppedByUser ends one sub-agent and not the turn it belongs to.
@@ -161,7 +163,7 @@ func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, start ch
 	answers := "" // of the turns before this one
 	for steps := 0; ; {
 		var turn TurnOutcome
-		turn, err = loop.RunTurn(ctx, prompt, hooks)
+		turn, err = loop.RunTurn(llm.ForPart(ctx, "sub-agents"), prompt, hooks)
 		steps += turn.Steps
 		out.stopped = err != nil && parent.Err() == nil && errors.Is(context.Cause(ctx), errStoppedByUser)
 		switch {

@@ -1051,3 +1051,40 @@ func TestHelpOnOneCommand(t *testing.T) {
 		t.Errorf("/help guide: %q, %v", res.Output, err)
 	}
 }
+
+type countedClient struct{ nopClient }
+
+func (*countedClient) StreamChat(context.Context, llm.ChatRequest, func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	return llm.ChatResponse{HasUsage: true, Usage: llm.TokenUsage{InputTokens: 4_000, OutputTokens: 10}, Message: llm.Message{Content: "yes"}}, nil
+}
+
+// The lines under the answers count their own turns. What a session costs beside those was in the sum
+// alone, which nobody could follow then.
+func TestCostNamesWhatWasAskedBesideTheTurns(t *testing.T) {
+	t.Parallel()
+	for price, want := range map[float64]string{
+		1: "  cost             $0.0120 (estimated)\n  of that          $0.0080 for suggested messages, in 2 requests",
+		0: "  of that          8,000 input tokens for suggested messages, in 2 requests",
+	} {
+		models, err := llm.NewRouter(map[string]llm.Client{"default": &countedClient{}}, config.ModelsConfig{Main: config.ModelSpec{Provider: "default", Model: "m", Pricing: config.ModelPricing{InputPer1M: price}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		beside := llm.ForPart(t.Context(), "suggested messages")
+		for _, ctx := range []context.Context{t.Context(), beside, llm.ForPart(beside, "a part of it")} {
+			client, spec, err := models.Main()
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.StreamChat(ctx, llm.ChatRequest{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			models.RecordUsage(spec, resp.Usage)
+		}
+		res, err := slash.NewRouter(slash.Options{Models: models, Session: &fakeSession{}}).Dispatch(t.Context(), "/cost")
+		if err != nil || !strings.HasSuffix(res.Output, want) {
+			t.Errorf("%v\n%s\nwant at its end\n%s", err, res.Output, want)
+		}
+	}
+}

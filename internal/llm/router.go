@@ -68,6 +68,7 @@ type Router struct {
 	mu      sync.RWMutex
 	models  config.ModelsConfig
 	summary UsageSummary
+	parts   map[string]Part
 	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
 	// a response under a cap came without usage.
 	spendCap float64

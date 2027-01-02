@@ -46,6 +46,7 @@ type ModelController interface {
 	ListModels(ctx context.Context, provider string) ([]llm.ModelInfo, error)
 	Balance(ctx context.Context) (string, error)
 	Summary() llm.UsageSummary
+	Parts() []llm.Part
 }
 
 // SessionController manages conversation history mutations from slash commands.
@@ -877,6 +878,15 @@ func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	}
 	if sum.HasCostUSD {
 		row("cost", fmt.Sprintf("$%.4f (estimated)", sum.TotalCostUSD))
+	}
+	head := "of that"
+	for _, p := range r.opts.Models.Parts() { // which no line under an answer counts, or not by name
+		cost := fmt.Sprintf("%s input tokens", ui.FormatInt(p.InputTokens))
+		if sum.HasCostUSD {
+			cost = fmt.Sprintf("$%.4f", p.CostUSD)
+		}
+		row(head, fmt.Sprintf("%s for %s, in %d %s", cost, p.What, p.Requests, textutil.Plural(p.Requests, "request", "requests")))
+		head = ""
 	}
 	switch left, err := r.opts.Models.Balance(ctx); {
 	case err != nil:

@@ -9,6 +9,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
@@ -69,7 +70,7 @@ func (l *learner) learn(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	add, gone, err := l.loop.Lessons(ctx, lessonsIn(strings.Split(text, "\n")))
+	add, gone, err := l.loop.Lessons(llm.ForPart(ctx, "what it learns for later"), lessonsIn(strings.Split(text, "\n")))
 	if err != nil || len(add)+len(gone) == 0 {
 		return // it was worth one try
 	}
