@@ -29,9 +29,10 @@ func TestAConversationHearsWhatChangedInTheMemoryOfEveryProject(t *testing.T) {
 	}
 	old := prompt("- commit in English\n- no emojis\n")
 	var history []llm.Message
+	rules := ""
 	turn := func(now string, want ...string) {
 		t.Helper()
-		got := agent.UserMemoryNews(old, history, now)
+		got := agent.UserMemoryNews(old, history, rules, now)
 		if (got == "") != (len(want) == 0) {
 			t.Errorf("with %q: %q", now, got)
 		}
@@ -66,4 +67,17 @@ func TestAConversationHearsWhatChangedInTheMemoryOfEveryProject(t *testing.T) {
 	long := strings.Repeat("- a rule\n", 100) + strings.Repeat("- another\n", 49) + "- the last that fits\n- too long\n"
 	old, history = prompt(long), nil
 	turn(long)
+
+	// The rules of every project are heard of in the same way.
+	rules = "# Mine\n\nAnswer in French.\nNever push.\n"
+	if err := os.WriteFile(filepath.Join(home, "AGENTS.md"), []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, history = prompt("- tea\n"), nil
+	turn("- tea\n")
+	rules = "# Mine\n\nAnswer in German.\nNever push.\n"
+	turn("- tea\n", "from now on:\nAnswer in German.\n", "no longer counts:\nAnswer in French.")
+	turn("- tea\n")
+	rules = ""
+	turn("- tea\n", "no longer counts:\n", "Never push.")
 }

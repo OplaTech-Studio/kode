@@ -14,18 +14,20 @@ const (
 	userMemoryGone = "The user took this back, so it no longer counts:"
 )
 
-// UserMemoryNews is what the model has to hear before its next turn about the memory of
-// every project, or "". The prompt says what it was when the session began, which may be
-// weeks ago, and history what the conversation has heard since. now is the text of it.
-func UserMemoryNews(prompt PrefixSnapshot, history []llm.Message, now string) string {
-	known := userMemoryLines(prompt.UserMemory())
+// UserMemoryNews is what the model has to hear before its next turn about the rules and the
+// memory of every project, or "". The prompt says what they were when the session began, which
+// may be weeks ago, and history what the conversation has heard since. rules and now are the
+// texts of them: it may read neither of the files itself.
+func UserMemoryNews(prompt PrefixSnapshot, history []llm.Message, rules, now string) string {
+	known := userMemoryLines(prompt.globalRules() + "\n" + prompt.UserMemory())
 	for _, m := range history {
 		if m.Role == llm.RoleUser {
 			known = afterNews(known, m.Content)
 		}
 	}
 	now, _ = capPinnedMemory(now) // as the prompt has it
-	lines := userMemoryLines(now)
+	rules, _, _ = strings.Cut(rules, globalRulesClose)
+	lines := userMemoryLines(rules + "\n" + now)
 	var parts []string
 	if came := without(lines, known); len(came) > 0 {
 		parts = append(parts, userMemoryNew+"\n"+strings.Join(came, "\n"))

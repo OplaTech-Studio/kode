@@ -219,6 +219,9 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 const (
 	userMemoryOpen  = "<user_memory>\nWhat the user wants in every project:\n"
 	userMemoryClose = "\n</user_memory>"
+
+	globalRulesOpen  = "<global_rules>\n"
+	globalRulesClose = "\n</global_rules>"
 )
 
 // UserMemory is the memory of every project as it was when s was made, "" for none.
@@ -228,17 +231,29 @@ func (s PrefixSnapshot) UserMemory() string {
 	return block
 }
 
+// globalRules are the rules of the user for every project as they were when s was made.
+func (s PrefixSnapshot) globalRules() string {
+	_, rest, _ := strings.Cut(s.SystemMessage.Content, globalRulesOpen)
+	rules, _, _ := strings.Cut(rest, globalRulesClose)
+	return rules
+}
+
+// GlobalRules reads them from the directory of kode in the home, "" for none.
+func GlobalRules(homeKodeDir string) (string, error) {
+	return readOptionalRegularText(filepath.Join(homeKodeDir, "AGENTS.md"))
+}
+
 // everyProjectSections are the rules and the memory of the user for all projects.
 func everyProjectSections(homeKodeDir string) (sections []string, err error) {
 	if homeKodeDir == "" {
 		return nil, nil
 	}
-	rules, err := readOptionalRegularText(filepath.Join(homeKodeDir, "AGENTS.md"))
+	rules, err := GlobalRules(homeKodeDir)
 	if err != nil {
 		return nil, fmt.Errorf("read global AGENTS.md: %w", err)
 	}
 	if rules != "" {
-		sections = append(sections, "<global_rules>\n"+rules+"\n</global_rules>")
+		sections = append(sections, globalRulesOpen+rules+globalRulesClose)
 	}
 	user, err := readOptionalRegularText(filepath.Join(homeKodeDir, "MEMORY.md"))
 	if err != nil {

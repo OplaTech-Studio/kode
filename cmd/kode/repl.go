@@ -394,8 +394,10 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, textutil.Plural(n, "comment", "comments")))
 	}
 	if now, _, err := r.app.UserMemory.Load(); err == nil {
-		if news := agent.UserMemoryNews(r.session.Prefix(), r.session.History(), now); news != "" {
-			r.session.AddUserContext(news)
+		if rules, err := agent.GlobalRules(r.app.Workspace.HomeDir); err == nil {
+			if news := agent.UserMemoryNews(r.session.Prefix(), r.session.History(), rules, now); news != "" {
+				r.session.AddUserContext(news)
+			}
 		}
 	}
 	if line.text != "" { // nobody wrote the other ones
