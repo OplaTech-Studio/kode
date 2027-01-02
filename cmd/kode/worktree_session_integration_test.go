@@ -122,6 +122,36 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	}
 }
 
+// A session that goes back on what was applied from it takes it out of the folder the same way, and
+// the user's own work there stays.
+func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	put(t, dir, "new.txt", "new\n", 0o644)
+	r.run("apply " + name)
+	put(t, r.repo, "mine.txt", "mine\n", 0o644)
+	r.git(dir, "checkout", "-q", "--", ".")
+	r.git(dir, "clean", "-fdq")
+	r.term.absent = true
+	if out := r.run(""); !regexp.MustCompile(`no changes · taken over at \d\d:\d\d, new since then: README.md, new.txt`).MatchString(out) {
+		t.Errorf("the list has %q", out)
+	}
+	r.term.absent = false
+	r.term.picks = []string{name, "Take back out of the checkout what was applied"}
+	if out := r.run(""); !strings.Contains(out, "✓ applied 2 files · +1 -2 to the checkout") {
+		t.Errorf("taken back: %q", out)
+	}
+	if status := r.git(r.repo, "status", "--porcelain"); status != "?? mine.txt\n" {
+		t.Errorf("git status:\n%s", status)
+	}
+	r.refused("apply "+name, "changes nothing")
+	r.term.absent = true
+	if out := r.run(""); strings.Contains(out, "taken over") {
+		t.Errorf("then the list has %q", out)
+	}
+}
+
 // A turn waits for somebody who just reads what the one before has left.
 func TestIntegrationATurnWaitsForWhoReadsTheWorktree(t *testing.T) {
 	r := newProcessRig(t, "")

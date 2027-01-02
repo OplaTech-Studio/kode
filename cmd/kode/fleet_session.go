@@ -1184,15 +1184,15 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	b.write("note the branch", func(ctx context.Context, id string) error {
 		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
 	})
-	if open+commits == 0 {
-		return "", false
-	}
-	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() {
+	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
 		where = "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
 		if len(t.new) > 0 {
 			where += " · /worktrees in a terminal brings that into " + b.home()
 		}
 		return where, true
+	}
+	if open+commits == 0 {
+		return "", false
 	}
 	return b.inCopy(ctx, open, commits) + " · /diff shows them · /worktrees brings them over", false
 }

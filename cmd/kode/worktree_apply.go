@@ -33,6 +33,10 @@ func (a *app) appliedPath(name string) string {
 // keepApplied notes what the checkout has from a worktree, for the next time.
 func (a *app) keepApplied(name string, patch []byte) {
 	path := a.appliedPath(name)
+	if len(patch) == 0 {
+		_ = os.Remove(path)
+		return
+	}
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err == nil {
 		err = config.AtomicWriteFile(path, patch, 0o600)

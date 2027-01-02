@@ -85,7 +85,7 @@ func (c gitChanges) leftOut() string {
 
 // checkPatch returns an error when there is no patch with all changes.
 func (c gitChanges) checkPatch() error {
-	if c.cut || c.patch == nil {
+	if c.cut || c.patch == nil && len(c.files) > 0 {
 		return errors.New("the changes are too large to apply as one patch; commit them in the worktree and take the commits")
 	}
 	return nil

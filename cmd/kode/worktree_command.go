@@ -441,9 +441,13 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		run  func() (string, error)
 	}
 	var actions []action
-	if len(changes.files) > 0 {
+	label := ui.PickItem{Label: "Apply it to " + wt.home, Note: "as uncommitted changes"}
+	if len(changes.files) == 0 {
+		label = ui.PickItem{Label: "Take back out of " + wt.home + " what was applied", Note: firstNames(wt.had.new)}
+	}
+	if len(changes.files)+len(wt.had.new) > 0 {
 		actions = append(actions, action{
-			ui.PickItem{Label: "Apply it to " + wt.home, Note: "as uncommitted changes"},
+			label,
 			func() (string, error) {
 				return wt.hold(config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 			},
@@ -543,13 +547,16 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	if err != nil {
 		return "", err
 	}
-	if len(changes.files) == 0 {
+	if len(changes.files)+len(wt.had.new) == 0 {
 		return "", fmt.Errorf("%s changes nothing", ui.TermSafe(wt.name))
 	}
 	if err := changes.checkPatch(); err != nil {
 		return "", err
 	}
 	question := fmt.Sprintf("Apply %s (%s) to %s, uncommitted?", ui.TermSafe(wt.name), changes.summary(), wt.home)
+	if len(changes.files) == 0 {
+		question = fmt.Sprintf("Take back out of %s what was applied from %s (%s)?", wt.home, ui.TermSafe(wt.name), firstNames(wt.had.new))
+	}
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
 
