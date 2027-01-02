@@ -759,6 +759,24 @@ func TestActivityShowsADetailWhileTheModelIsAsked(t *testing.T) {
 	a.Finish()
 }
 
+// While the user is asked nobody works, but for those behind a list that they have opened themselves.
+func TestTheTimeThatTheUserIsAsked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		a := NewActivity(NewRenderer(io.Discard, NewStyles(true)), true, func() int { return 80 })
+		defer a.Finish()
+		a.Thinking(1)
+		for asker, long := range map[string]time.Duration{"main": time.Minute, byNobody: time.Hour, "scout": time.Second} {
+			over := a.hold(asker)
+			time.Sleep(long)
+			over()
+		}
+		if got := a.Waited(); got != time.Minute {
+			t.Errorf("it has waited for %s", got)
+		}
+	})
+}
+
 // A provider that says nothing is not a model that thinks.
 func TestActivityTellsASilentProvider(t *testing.T) {
 	t.Parallel()

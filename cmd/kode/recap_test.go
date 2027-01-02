@@ -38,7 +38,7 @@ func TestTheRecapOfANight(t *testing.T) {
 		{Kind: diaryAgent, What: "scout"},
 		{Kind: diaryAgent, What: "tester", Why: "Error: the key has no right", Bad: true},
 		{Kind: diaryWait, Why: "the quota is used up", Took: 30 * 60 * 1000},
-		{Kind: diaryTurn, Took: 60 * 60 * 1000, Bad: true},
+		{Kind: diaryTurn, Took: 60 * 60 * 1000, Bad: true, What: "the quota is used up (HTTP 429)"},
 		{Kind: diaryTyped, What: "keep the names"}, // in the middle of it, so the night began before
 		{Kind: diaryTurn, Took: 60 * 60 * 1000, Cost: 3.5, In: 2_000_000, Cached: 1_800_000, Out: 40_000},
 		{Kind: diaryGoal, What: "the shop works", Why: "reached"},
@@ -53,6 +53,9 @@ func TestTheRecapOfANight(t *testing.T) {
 	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
 	const want = `since you wrote "/goal check=\"make test\" the shop works", 10h19m ago, and 2 more messages after that
 /recap all tells what was before
+
+needs you
+  no question is open
 
 done
   ✓ goal reached at CLOCK: the shop works
@@ -74,7 +77,7 @@ refused
   what the sandbox refused: tell kode to run it outside of it, and it asks you first
 
 used
-  $3.50 · 1 turn and 1 that broke off, 2h at work · 2M tokens in (90% cached), 40k out
+  $3.50 · 1 turn and 1 that broke off (the quota was used up), 2h at work · 2M tokens in (90% cached), 40k out
   waited 30m for the provider: the quota was used up`
 	reached := slices.IndexFunc(d.read("one"), func(h happened) bool { return h.Kind == diaryGoal })
 	if want := strings.Replace(want, "CLOCK", clockOf(d.read("one")[reached]), 1); got != want {

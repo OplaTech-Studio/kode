@@ -675,7 +675,7 @@ func executeInteractiveChatTurn(
 	r.app.currentRemoteSync().Refresh()
 	r.app.turnsRunning.Add(1)
 	defer r.app.turnsRunning.Add(-1)
-	began, before, had := r.now(), r.app.LLMRouter.But(agent.OfMembers), len(r.session.History()) // a team works beside the turn
+	began, before, had, waited := r.now(), r.app.LLMRouter.But(agent.OfMembers), len(r.session.History()), r.activity.Waited() // a team works beside the turn
 	defer func() {
 		if took := r.now().Sub(began); took >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
 			how := "Done"
@@ -704,7 +704,7 @@ func executeInteractiveChatTurn(
 	r.app.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
-	r.app.diary.turnOver(r.now().Sub(began), r.app.LLMRouter.But(agent.OfMembers).Since(before), err, err == nil && r.mover.cut)
+	r.app.diary.turnOver(r.now().Sub(began)-(r.activity.Waited()-waited), r.app.LLMRouter.But(agent.OfMembers).Since(before), err, err == nil && r.mover.cut)
 	if err != nil {
 		r.showTurnError(ctx, err, streams.failure(), r.goesOnLater(outcome.Steps, r.now().Sub(began)))
 		return outcome, err

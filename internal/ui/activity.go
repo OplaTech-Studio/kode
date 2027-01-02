@@ -115,6 +115,7 @@ type Activity struct {
 	aboveInput func(text string) bool
 	input      *Editor         // the box below, nil without one
 	beside     []func() string // to be printed after the reply, see Beside
+	waited     time.Duration   // see Waited
 }
 
 // activityPhase is what the turn is doing, for the status zone.
@@ -732,6 +733,13 @@ func (a *Activity) TaskList() string {
 // byNobody is what a dialog has for its asker that the user has opened: all work goes on behind it.
 const byNobody = ""
 
+// Waited is how long the main agent has waited for answers of the user so far, which is no work.
+func (a *Activity) Waited() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.waited
+}
+
 // hold makes room for a dialog: it clears the status zone, and the returned func redraws it. What is
 // printed meanwhile goes above the dialog, so the work goes on behind a list that stands open. Where
 // no Screen can do that it waits. asker is the agent that waits for the answer, whose tools do not work
@@ -761,6 +769,9 @@ func (a *Activity) hold(asker string) func() {
 		}
 		defer a.mu.Unlock()
 		waited := a.now().Sub(heldAt)
+		if asker == "main" {
+			a.waited += waited
+		}
 		for k, rc := range a.running {
 			if (!beside || k.agent == asker) && !rc.started.After(heldAt) {
 				rc.started = rc.started.Add(waited)

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -50,7 +52,8 @@ type happened struct {
 	// More is of a turn that was cut to move the session: the rest of it has an entry of its own. It is
 	// also of a wait that is not over.
 	More bool `json:"more,omitempty"`
-	// Took is the milliseconds of a turn or a wait, and the others are what a turn used.
+	// Took is the milliseconds of a turn or a wait, without those in which the user was asked, and the
+	// others are what a turn used.
 	Took   int64   `json:"took,omitempty"`
 	Cost   float64 `json:"cost,omitempty"`
 	In     int     `json:"in,omitempty"`
@@ -251,7 +254,12 @@ func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.C
 		if first, rest, _ := strings.Cut(why, "\n"); strings.HasPrefix(first, "exit code ") && strings.TrimSpace(rest) != "" {
 			why = strings.TrimSpace(rest)
 		}
-		d.note(happened{Kind: diaryRefused, What: plainToolLabel(tool, string(args)), Why: ui.FailureReason(why), By: who})
+		what := plainToolLabel(tool, string(args))
+		var in struct{ Command string }
+		if json.Unmarshal(args, &in) == nil && in.Command != "" { // all of it: the page shows both of its ends
+			what = tool + ": " + in.Command
+		}
+		d.note(happened{Kind: diaryRefused, What: what, Why: ui.FailureReason(why), By: who})
 	}
 	if out.UserRejected && tool != "ask_user" && tool != "plan_submit" && out.Feedback != ui.NobodyAnswered &&
 		!slices.ContainsFunc(refusesItself, func(begin string) bool { return strings.HasPrefix(out.Feedback, begin) }) {
@@ -295,6 +303,9 @@ func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error, m
 	h := happened{Kind: diaryTurn, More: more, Took: took.Milliseconds(), Cost: used.TotalCostUSD, In: used.InputTokens, Cached: used.CachedInputTokens, Out: used.OutputTokens}
 	if err != nil {
 		h.Why, h.Bad = err.Error(), true
+		if _, ok := errors.AsType[*httpclient.StatusError](err); ok {
+			h.What = retryReason(err)
+		}
 	}
 	d.note(h)
 }

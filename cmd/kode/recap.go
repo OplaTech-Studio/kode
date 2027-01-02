@@ -400,6 +400,9 @@ func (s story) lay(width int) string {
 		}
 	}
 	done, failed := s.ended()
+	if len(s.waits) == 0 && s.began != "" { // what one wants to know first
+		s.waits = []string{"no question is open"}
+	}
 	part("needs you", s.waits)
 	part("done", done)
 	part("where its changes are", s.place) // before what failed, or they look like those of that
@@ -525,7 +528,7 @@ func (s story) notAllowed() (out []string) {
 		if i >= 2*recapMost {
 			continue // only counted
 		}
-		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), 2*recapName)
+		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), 3*recapName)
 		if r.times > 1 {
 			row += fmt.Sprintf(" · %d times", r.times)
 		}
@@ -575,16 +578,25 @@ func turnsOf(all, broke int) string {
 // clockOf is when h was, by the clock on the wall.
 func clockOf(h happened) string { return time.UnixMilli(h.At).Format("15:04") }
 
+// inThePast is why the provider had to be asked again, now that it is over.
+func inThePast(why string) string {
+	return strings.Replace(strings.Replace(why, " is ", " was ", 1), " has ", " had ", 1)
+}
+
 func (s story) used() []string {
 	var total happened
-	turns, cut := s.of(diaryTurn), 0
+	turns, cut, broke := s.of(diaryTurn), 0, ""
 	whole := 0
 	for _, h := range turns {
 		if !h.More {
 			whole++
 		}
 		if h.Bad {
-			cut++
+			if cut++; cut == 1 {
+				broke = h.What
+			} else if broke != h.What {
+				broke = ""
+			}
 		}
 		for _, w := range s.of(diaryWait) { // that is told apart
 			if w.At < h.At && w.At >= h.At-h.Took {
@@ -595,7 +607,11 @@ func (s story) used() []string {
 	}
 	var out []string
 	if len(turns) > 0 {
-		row := fmt.Sprintf("%s, %s at work", turnsOf(whole, cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+		worked := turnsOf(whole, cut)
+		if why, _, _ := strings.Cut(broke, " (HTTP "); why != "" {
+			worked += " (" + inThePast(why) + ")"
+		}
+		row := fmt.Sprintf("%s, %s at work", worked, plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
 		if total.Cost > 0 {
 			row = fmt.Sprintf("$%.2f · ", total.Cost) + row
 		}
@@ -608,7 +624,7 @@ func (s story) used() []string {
 	why := ""
 	for _, h := range s.of(diaryWait) {
 		if waited, why = waited+h.Took, h.Why; !h.More {
-			why = strings.Replace(why, " is ", " was ", 1)
+			why = inThePast(why)
 		}
 	}
 	if waited >= noteworthyWait.Milliseconds() {
