@@ -340,7 +340,7 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 	}
 	sameFiles(t, filesOf(t, r.repo), before)
 
-	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -1 to the checkout\nnot applied: README.md\n"+way) || strings.Contains(out, "remove") {
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -1 to the checkout, merged with what was there\nnot applied: README.md\n"+way) || strings.Contains(out, "remove") {
 		t.Errorf("the rest: %q", out)
 	}
 	has("README.md", "the user's own edit\n")
@@ -352,12 +352,15 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 	}
 	r.term.absent = false
 
-	// Once somebody has brought the two together, it fits.
-	put(t, dir, "README.md", "the user's own edit\nfrom the task\n", 0o644)
+	// Once somebody has brought the two together, it fits, and what the task did to its mode comes too.
+	put(t, dir, "README.md", "the user's own edit\nfrom the task\n", 0o755)
 	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 1 file · +1 -0 to the checkout, merged with what was there") {
 		t.Errorf("brought together: %q", out)
 	}
 	has("README.md", "the user's own edit\nfrom the task\n")
+	if info, err := os.Stat(filepath.Join(r.repo, "README.md")); err != nil || info.Mode().Perm()&0o100 == 0 {
+		t.Errorf("README.md cannot be run: %v, %v", info, err)
+	}
 	has("close.txt", "1\n2 of the task\n3\n4 of the user\n")
 	r.refused("apply "+name, "has all of its changes already")
 }
@@ -400,6 +403,57 @@ func TestIntegrationWorktreesTakeCommits(t *testing.T) {
 	}
 	if got := filesOf(t, r.repo); got["one.txt"] == "" || got["two.txt"] == "" || got["untracked.txt"] == "" {
 		t.Errorf("files = %v", got)
+	}
+}
+
+// A file that the worktree has renamed takes along what the user changed in it, and is known by its
+// new name from then on.
+func TestIntegrationWorktreesApplyARenameOnce(t *testing.T) {
+	r := newChangesRig(t)
+	put(t, r.repo, "old.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "more")
+	name, dir := r.task()
+	r.git(dir, "mv", "old.txt", "new.txt")
+	put(t, dir, "new.txt", "1\n2\n3\n4 of the task\n5\n6\n7\n8\n9\n", 0o644)
+	put(t, r.repo, "old.txt", "1\n2\n3\n4\n5\n6 of the user\n7\n8\n9\n", 0o644)
+	if out := r.run("apply " + name); !strings.Contains(out, "merged with what was there") {
+		t.Errorf("applied: %q", out)
+	}
+	files := filesOf(t, r.repo)
+	if got, want := files["new.txt"], filesOf(t, dir)["new.txt"]; got != strings.Replace(want, `6\n`, `6 of the user\n`, 1) || files["old.txt"] != "" {
+		t.Errorf("new.txt is %q, and old.txt %q", got, files["old.txt"])
+	}
+	r.refused("apply "+name, "has all of its changes already")
+	sameFiles(t, filesOf(t, r.repo), files)
+}
+
+// git takes the last line of a file without a newline for the same one in the middle of a longer
+// file, and would put what the user wrote behind it on that line.
+func TestIntegrationWorktreesKeepLinesApart(t *testing.T) {
+	r := newChangesRig(t)
+	put(t, r.repo, "open.txt", "1\n2\n3\n4\n5\n6", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "more")
+	name, dir := r.task()
+	put(t, dir, "open.txt", "1\n2\n3 of the task\n4\n5\n6", 0o644)
+	put(t, r.repo, "open.txt", "1\n2\n3\n4\n5\n6\n7 of the user\n", 0o644)
+	kept, err := r.app.worktreesWithWork(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := r.app.changesSince(t.Context(), kept[0].taskWorktree, kept[0].start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := filesOf(t, r.repo)
+	if err := r.app.applyPatch(t.Context(), changes.patch); err == nil || !strings.Contains(err.Error(), "open.txt goes on behind what was its last line") {
+		t.Errorf("the patch alone: %v", err)
+	}
+	sameFiles(t, filesOf(t, r.repo), before)
+	r.run("apply " + name)
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "open.txt")); string(raw) != "1\n2\n3 of the task\n4\n5\n6\n7 of the user\n" {
+		t.Errorf("open.txt is %q, %v", raw, err)
 	}
 }
 

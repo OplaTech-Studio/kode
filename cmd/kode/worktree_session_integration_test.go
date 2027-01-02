@@ -100,7 +100,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	// What is there from the first time makes room, whether it was committed or not.
 	r.git("add", "-A")
 	r.git("commit", "-qm", "the first part")
-	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 2 files") || !strings.Contains(out, "in place of what was applied from it before") {
+	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 2 files") {
 		t.Errorf("applied again: %q", out)
 	}
 	sameFiles(t, filesOf(t, r.repo), filesOf(t, row.Worktree))
@@ -149,10 +149,13 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 	r.refused("apply "+name, "mine.txt does not fit what is in the checkout by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
-	// The user has gone on with the first part.
+	// The user has gone on with the first part. It is theirs now, and nothing new has come.
 	put(t, r.repo, "mine.txt", "the task has one now\n", 0o644)
 	put(t, r.repo, "README.md", "from the task, and better\n", 0o644)
 	before = filesOf(t, r.repo)
+	r.refused("apply "+name, "has all of its changes already")
+	sameFiles(t, filesOf(t, r.repo), before)
+	put(t, dir, "README.md", "from the task, in another way\n", 0o644)
 	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
@@ -163,6 +166,23 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 		t.Errorf("it took something for the changes: %q", out)
 	}
 	sameFiles(t, filesOf(t, r.repo), filesOf(t, dir))
+}
+
+// What was applied before makes room for what comes now, and the mode that the user has given a file
+// since is not a part of it.
+func TestIntegrationWorktreesApplyAgainKeepsModes(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	r.run("apply " + name)
+	if err := os.Chmod(filepath.Join(r.repo, "README.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "README.md", "from the task, and better\n", 0o644)
+	r.run("apply " + name)
+	if got := filesOf(t, r.repo)["README.md"]; !strings.Contains(got, "better") || !strings.HasPrefix(got, "true") {
+		t.Errorf("README.md is %s", got)
+	}
 }
 
 // Commits that the checkout has are not taken twice, also when they are copies there.

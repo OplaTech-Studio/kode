@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"go.uber.org/zap"
-
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -569,42 +567,15 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		return "", err
 	}
 	defer done()
-	again, err := home.applyAll(ctx, wt.name, changes.patch)
-	if why, misfit := errors.AsType[errMisfit](err); misfit {
-		return u.applyWhatFits(ctx, home, wt, changes, why)
-	}
+	f, err := home.fit(ctx, wt.name, wt.start, changes.patch)
 	if err != nil {
-		return "", err
-	}
-	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted.", wt.name, wt.home))
-	left := wt.leavesIgnored()
-	if again {
-		left = ", in place of what was applied from it before" + left
-	}
-	return fmt.Sprintf("✓ applied %s to %s%s%s", changes.summary(), wt.home, left, wt.whatNext()), nil
-}
-
-func (wt workedWorktree) leavesIgnored() string {
-	if wt.ignored == 0 {
-		return ""
-	}
-	return fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
-}
-
-// applyWhatFits is for changes that the folder of the user, which is that of home, did not take in
-// one piece, and why says so. What git can bring together goes in; of the others the user hears
-// how they get them, and whether the rest is to come without them is theirs to say.
-func (u *changesUI) applyWhatFits(ctx context.Context, home *app, wt workedWorktree, changes gitChanges, why error) (string, error) {
-	f, err := home.fit(ctx, wt.name, changes.patch)
-	if err != nil {
-		u.app.Logger.Warn("look for what fits", zap.Error(err))
-		return "", why
+		return "", fmt.Errorf("nothing was applied: %w", err)
 	}
 	if len(f.open) == 0 && len(f.files) == 0 {
 		home.keepApplied(wt.name, f.note)
-		return "", errAppliedBefore
+		return "", errors.New(wt.home + " has all of its changes already")
 	}
-	said := ", merged with what was there" + wt.leavesIgnored() + wt.whatNext()
+	said := wt.leavesIgnored() + wt.whatNext()
 	if len(f.open) > 0 {
 		misfits := firstNames(f.open) + " " + textutil.Plural(len(f.open), "does", "do") + " not fit what is in " + wt.home + " by now"
 		way := u.bringTogether(ctx, home, wt, changes, f.open)
@@ -621,12 +592,27 @@ func (u *changesUI) applyWhatFits(ctx context.Context, home *app, wt workedWorkt
 		}
 		said = wt.leavesIgnored() + "\nnot applied: " + firstNames(f.open) + "\n" + way
 	}
-	if err := home.replacePatch(ctx, nil, f.patch); err != nil {
+	if f.merged {
+		said = ", merged with what was there" + said
+	}
+	unlock, err := config.LockFile(filepath.Dir(home.appliedPath(wt.name))) // nobody else applies anything now
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := home.applyPatch(ctx, f.patch); err != nil {
 		return "", err
 	}
 	home.keepApplied(wt.name, f.note)
-	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied changes of task worktree %s to %s, uncommitted, merged with what was there. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
+	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
+}
+
+func (wt workedWorktree) leavesIgnored() string {
+	if wt.ignored == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
 }
 
 // mostMisfit is how much of the changes that do not fit the model gets to read.
