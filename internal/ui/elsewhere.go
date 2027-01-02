@@ -167,6 +167,8 @@ var toolPast = map[string]string{
 	"edit_file": "Edited", "notebook_edit": "Edited", "lsp_edit": "Edited", "write_file": "Wrote", "artifact_write": "Wrote", "delete_file": "Deleted", "move_file": "Moved",
 	"bash": "Ran", "bash_output": "Waited", "bash_kill": "Stopped", "terminal_start": "Ran", "terminal_type": "Typed", "explore_codebase": "Agent", "task": "Agent",
 	"web_fetch": "Fetched", "web_search": "Searched", "todo_write": "Planned", "skill": "Used", "ask_user": "Asked", "plan_submit": "Planned",
+	"team_spawn": "Started the team", "team_message": "Wrote to", "team_status": "Looked at the team", "team_result": "Checked what the team handed in", "team_shutdown": "Ended members",
+	"task_create": "Added tasks", "task_list": "Looked at the board", "task_get": "Read a task", "task_claim": "Took a task", "task_update": "Changed a task", "task_complete": "Completed a task",
 }
 
 // ToolDone says what a tool call did and on what, given its label.

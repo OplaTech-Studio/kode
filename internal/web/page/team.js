@@ -164,7 +164,7 @@ function open(id) {
   const t = shown.board.tasks?.find(t => t.id === id), lead = shown.id
   if (!t) return
   const mine = new Set([t.owner, ...(t.parts || []).map(p => p.owner)].filter(Boolean)), asks = e => t.note && e.text?.includes(t.note) // which stands above
-  const log = (shown.board.log || []).filter(e => mine.has(e.from) && !(e.to && asks(e))).slice(-6)
+  const log = (shown.board.log || []).filter(e => mine.has(e.from) && !(e.to && asks(e)) || mine.has(e.to)).slice(-6)
   const asked = t.group === 'blocked' && t.note // of the user, so it comes first
   const state = [columns.find(([group]) => group === t.group)[1], t.owner, !asked && (t.note || does(t))].filter(Boolean).join(', ')
   const said = ['owner: ' + t.owner, 'note: ' + t.note, t.note?.replace('after', 'after:'), t.title] // the line above has them

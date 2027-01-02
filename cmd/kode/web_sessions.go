@@ -510,7 +510,11 @@ func (w *webSessions) showSaved(ctx context.Context, id string, feed *fleet.Feed
 // whether the session runs or not, so that a step keeps its words.
 func plainToolLabel(name, args string) string {
 	var in map[string]any
-	_ = json.Unmarshal([]byte(args), &in) // one that was cut off has no words
+	_ = json.Unmarshal([]byte(args), &in)     // one that was cut off has no words
+	if to, _ := in["to"].(string); to != "" { // what an agent writes to another
+		said, _ := in["message"].(string)
+		return name + ": " + oneLine(to+": "+said)
+	}
 	path, _ := in["path"].(string)
 	if counts := editCounts(name, []byte(args)); counts != "" && path != "" {
 		return name + ": " + oneLine(path) + counts
@@ -805,6 +809,10 @@ func (w *webSessions) Changes(ctx context.Context, id string) (web.Changes, erro
 		}
 		return web.Changes{}, err
 	}
+	all := ""
+	if !inOwnWorktree(a.Workspace) { // where others work, too
+		all = " · all that is not committed in this folder, also what came from elsewhere"
+	}
 	changes, err := a.uncommittedChanges(ctx)
 	if err != nil || len(changes.files) == 0 { // no repository, or all of it is in a commit
 		if err := a.attachTools(ctx, nil, nil); err != nil {
@@ -813,11 +821,12 @@ func (w *webSessions) Changes(ctx context.Context, id string) (web.Changes, erro
 		if changes, err = a.sessionChanges(transcript); err != nil {
 			return web.Changes{}, err
 		}
+		all = ""
 	}
 	if len(changes.files) == 0 {
 		return web.Changes{Summary: "Nothing has changed.", Files: []ui.PageBlock{}}, nil
 	}
-	return web.Changes{Summary: changes.summary(), Files: changes.blocks()}, nil
+	return web.Changes{Summary: changes.summary() + all, Files: changes.blocks()}, nil
 }
 
 // placeOf is where a session works, and the id of its conversation.

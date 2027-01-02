@@ -693,3 +693,11 @@ func TestAKeyIsHiddenBeforeItsLineIsCut(t *testing.T) {
 		t.Errorf("the page shows %+v", got)
 	}
 }
+
+// Who has answered a member through the lead sees on the page that the answer went there.
+func TestAStepOfTheLeadSaysToWhomItWrote(t *testing.T) {
+	t.Parallel()
+	if what, how := ui.ToolDone(plainToolLabel("team_message", `{"to":"chi","kind":"","message":"iPhone first"}`)); what != "Wrote to" || how != "chi: iPhone first" {
+		t.Errorf("%s %s", what, how)
+	}
+}
