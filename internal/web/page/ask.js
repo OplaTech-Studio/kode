@@ -92,7 +92,32 @@ function renderNotes(notes) {
   })
 }
 
-function railSummary(q) {
+function diffLineRange(diffLines) {
+  const ranges = []
+  let lo = Infinity, hi = 0
+  const flush = () => {
+    if (hi > 0) ranges.push(lo === hi ? String(lo) : `${lo}\u2013${hi}`)
+    lo = Infinity
+    hi = 0
+  }
+  for (const l of diffLines || []) {
+    if (l.k === 'm') {
+      flush()
+      continue
+    }
+    if (l.n > 0) {
+      if (l.n < lo) lo = l.n
+      if (l.n > hi) hi = l.n
+    }
+  }
+  flush()
+  if (!ranges.length) return ''
+  if (ranges.length === 1) return ranges[0].includes('\u2013') ? `lines ${ranges[0]}` : `line ${ranges[0]}`
+  if (ranges.length === 2) return `lines ${ranges[0]}, ${ranges[1]}`
+  return `lines ${ranges[0]}, ${ranges[1]} + ${ranges.length - 2} more`
+}
+
+export function railSummary(q) {
   if (q.parts?.length) return el('div', { class: 'rail-card-summary' }, el('span', { class: 'cut', text: `${q.parts.length} ${q.parts.length === 1 ? 'question' : 'questions'}` }))
   if (isDiffBody(q)) {
     const st = diffStats(q.body)
@@ -100,7 +125,8 @@ function railSummary(q) {
     const files = q.files || st.files
     const lines = q.lines || st.lines
     const label = files > 1 ? `${first} + ${files - 1} more ${files - 1 === 1 ? 'file' : 'files'}` : first
-    const meta = `· ${lines} ${lines === 1 ? 'line' : 'lines'}`
+    const range = files === 1 ? diffLineRange(q.body[0]?.diff) : ''
+    const meta = range ? `· ${range} · 1 file` : `· ${lines} ${lines === 1 ? 'line' : 'lines'}`
     return el('div', { class: 'rail-card-summary' },
       el('span', { class: 'cut', text: label }),
       el('span', { class: 'rail-summary-meta num', text: meta }))

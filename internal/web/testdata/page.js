@@ -1036,8 +1036,8 @@ async function wideRailSummaryAndAltNav() {
     const meta = box.querySelector('.rail-summary-meta')
     const boxR = box.getBoundingClientRect()
     const metaR = meta?.getBoundingClientRect()
-    check('wide rail diff summary keeps the line count unclipped beside a long filename',
-      !!meta && meta.textContent.includes('42 lines') && metaR.right <= boxR.right + 1 && meta.scrollWidth <= meta.clientWidth,
+    check('wide rail diff summary keeps the line range unclipped beside a long filename',
+      !!meta && meta.textContent.includes('lines 1\u201342') && metaR.right <= boxR.right + 1 && meta.scrollWidth <= meta.clientWidth,
       JSON.stringify({ hasMeta: !!meta, text: box.textContent, metaRight: metaR && Math.round(metaR.right), boxRight: Math.round(boxR.right) }))
     deck.remove()
 
@@ -1928,6 +1928,27 @@ async function focusStage() {
   await sleep(50)
   check('after revealing all files and scrolling to bottom, allow unlocks', !allowBtn.disabled && view.innerText.includes('b.go') && !view.classList.contains('early'))
   host.remove()
+
+  // Countdown over 60s counts by the second (e.g. "in 4m 12s") and single-file diff rail summary shows line numbers.
+  const { until } = await import('/ui.js')
+  const { railSummary } = await import('/ask.js')
+  const countStr = until(Date.now() + 252 * 1000)
+  check('question countdown counts by the second above one minute', /^in 4m 1[12]s$/.test(countStr), countStr)
+  const oneFileEdit = {
+    id: 'q-range', digest: 'd2', asks: 'Edit cart.py?',
+    body: [{ k: 'diff', says: 'cart.py', diff: [{ k: '', n: 12, t: 'def add():' }, { k: 'a', n: 15, t: 'if count < 1:' }, { k: '', n: 17, t: 'return' }] }],
+    options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+  }
+  const gotSummary = railSummary(oneFileEdit)
+  const gotText = [...gotSummary.children].map(c => c.textContent).join(' ')
+  check('wide rail card shows exact line range for single-file diff', gotText === 'cart.py · lines 12\u201317 · 1 file', gotText)
+
+  // Live activity line shows what runs now with the small axolotl.
+  await open('a')
+  await test('status?text=' + encodeURIComponent('Running tests'))
+  await wait('live activity line with summary and axolotl', () => $('#tail .live-line .axo-inline') && $('#tail .live-line').innerText.includes('Running tests'))
+  check('live activity line renders what runs now with the small axolotl', $('#tail .live-line .axo-inline') && $('#tail .live-line').innerText.includes('Running tests'), $('#tail').innerText)
+  await test('status?text=done')
 
   // Live Home Focus Stage with session a asking
   await open('a')

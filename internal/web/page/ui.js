@@ -55,11 +55,17 @@ let stopped = 0 // since when it is known that the computer does not answer, 0 w
 export const clock = () => stopped || Date.now()
 export const unheardOf = () => stopped > 0
 export const was = text => text.replace(/^goes on/, 'was to go on').replace(/^looks again/, 'was to look again').replace(/^asks again/, 'was asking again')
+export const pastTense = text => (text || 'Working').replace(/^(?=[A-Z][a-z]+ing\b)./, c => 'Was ' + c.toLowerCase())
 export const stopClock = yes => { stopped = yes ? stopped || Date.now() : 0 }
 
 export const until = at => {
   const s = Math.max(0, Math.ceil((at - clock()) / 1000))
-  return s > 60 ? `in ${Math.ceil(s / 60)} minutes` : s ? `in ${s} ${s === 1 ? 'second' : 'seconds'}` : 'now'
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60
+    return `in ${h}h ${String(m).padStart(2, '0')}m ${String(r).padStart(2, '0')}s`
+  }
+  if (s >= 60) return `in ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+  return s ? `in ${s} ${s === 1 ? 'second' : 'seconds'}` : 'now'
 }
 
 export const asksAgain = said => {
@@ -158,10 +164,17 @@ const largeFallback = {
   ],
 }
 
-const fullInk = () => ({ R: '#D9433B', ...axolotls.ink })
+const fullInk = (look = null) => {
+  const base = { R: '#D9433B', ...axolotls.ink }
+  if (look !== null && look !== undefined && look !== '' && axolotls.looks?.length) {
+    const idx = Number(look)
+    if (Number.isInteger(idx) && idx >= 0) return { ...base, ...axolotls.looks[idx % axolotls.looks.length] }
+  }
+  return base
+}
 
 function largeFrame(name) {
-  const alt = { sleep: 'sleeping', sleeping: 'sleep', error: 'alert', alert: 'error' }[name]
+  const alt = { sleep: 'sleeping', sleeping: 'sleep', error: 'alert', alert: 'error', stuck: 'alert' }[name]
   return axolotls.welcome?.[name] || (alt && axolotls.welcome?.[alt]) ||
     axolotls.frames?.['welcome_' + name] || (alt && axolotls.frames?.['welcome_' + alt]) ||
     largeFallback[name] || (alt && largeFallback[alt]) || largeFallback.idle
@@ -177,24 +190,26 @@ const spot = (rows, ink) => svg('svg', { viewBox: `0 0 ${Math.max(...rows.map(ro
 
 export function draw(e, look = e.dataset.look) {
   const large = e.dataset.scale === 'large'
-  e.replaceChildren(spot(large ? largeFrame(look) : miniFrame(look), fullInk()))
+  e.replaceChildren(spot(large ? largeFrame(look) : miniFrame(look), fullInk(e.dataset.lookId)))
 }
 
 export const pet = (look, pose) => {
   const f = axolotls.frames, rows = f[pose + '_a'] ? [f[pose + '_a'], f[pose + '_b']] : [f[pose] || f.idle]
-  return el('span', { class: 'pet' + (rows[1] ? ' moves' : '') }, ...rows.map(r => spot(r, { ...fullInk(), ...axolotls.looks[look % axolotls.looks.length] })))
+  return el('span', { class: 'pet' + (rows[1] ? ' moves' : '') }, ...rows.map(r => spot(r, fullInk(look))))
 }
 
-export function makeAxo(mood = 'idle', sizeClass = 'axo-perch') {
-  const large = sizeClass === 'axo-perch' || sizeClass === 'axo-calm' || sizeClass === 'axo-inline'
-  const frameName = mood === 'typing' ? 'typing_a' : mood === 'error' ? 'alert' : mood
+export function makeAxo(mood = 'idle', sizeClass = 'axo-perch', look = null) {
+  const large = sizeClass === 'axo-perch' || sizeClass === 'axo-calm'
+  const norm = mood === 'error' ? 'alert' : mood
+  const frameName = norm === 'typing' ? 'typing_a' : norm === 'stuck' ? (large ? 'alert' : 'stuck') : norm
   const e = el('span', {
     class: `axo-wrap axolotl ${sizeClass}`,
-    'data-mood': mood === 'error' ? 'alert' : mood,
+    'data-mood': norm,
     'data-look': frameName,
+    'data-look-id': look !== null && look !== undefined ? String(look) : null,
     'data-scale': large ? 'large' : 'mini',
   })
-  e.replaceChildren(spot(large ? largeFrame(frameName) : miniFrame(frameName), fullInk()))
+  e.replaceChildren(spot(large ? largeFrame(frameName) : miniFrame(frameName), fullInk(look)))
   return e
 }
 
@@ -207,7 +222,7 @@ setInterval(() => {
   document.querySelectorAll('.axo-wrap[data-mood="typing"]').forEach(w => {
     const large = w.dataset.scale === 'large'
     const frame = typingPhase ? 'typing_b' : 'typing_a'
-    w.replaceChildren(spot(large ? largeFrame(frame) : miniFrame(frame), fullInk()))
+    w.replaceChildren(spot(large ? largeFrame(frame) : miniFrame(frame), fullInk(w.dataset.lookId)))
   })
 }, 340)
 
@@ -215,9 +230,9 @@ setInterval(() => {
   if (calm.matches || document.hidden || unheardOf()) return
   const all = [...document.querySelectorAll('.axo-wrap[data-mood="idle"]')]
   if (!all.length) return
-  all.forEach(w => w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('blink') : miniFrame('blink'), fullInk())))
+  all.forEach(w => w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('blink') : miniFrame('blink'), fullInk(w.dataset.lookId))))
   setTimeout(() => all.forEach(w => {
-    if (w.isConnected && w.dataset.mood === 'idle') w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('idle') : miniFrame('idle'), fullInk()))
+    if (w.isConnected && w.dataset.mood === 'idle') w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('idle') : miniFrame('idle'), fullInk(w.dataset.lookId)))
   }), 155)
 }, 3900)
 

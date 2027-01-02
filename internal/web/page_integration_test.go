@@ -157,11 +157,17 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		}
 		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
 	case "status":
-		state := fleet.Completed
-		if text == "works" || text == "team" {
+		state, summary, inTurn := fleet.Completed, "", false
+		switch text {
+		case "works":
+			state, inTurn = fleet.Working, true
+		case "team":
 			state = fleet.Working
+		case "", "done":
+		default:
+			state, summary = fleet.Working, text
 		}
-		feed.SetStatus(map[string]any{"state": state, "summary": "", "team": map[bool]string{true: "team: 1 of 2 working"}[text == "team"], "inTurn": text == "works", "since": time.Now().UnixMilli()})
+		feed.SetStatus(map[string]any{"state": state, "summary": summary, "team": map[bool]string{true: "team: 1 of 2 working"}[text == "team"], "inTurn": inTurn, "since": time.Now().UnixMilli()})
 	case "provider":
 		next := time.Now().Add(40 * time.Second).UnixMilli()
 		r.sessions.mu.Lock()

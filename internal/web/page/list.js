@@ -1,6 +1,6 @@
 // Home Focus Stage (one question at a time + Calm Stage), the quiet borderless Sessions list,
 // and the New Session bottom sheet.
-import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, sends, sheet, unheardOf, until, was, wide } from './ui.js'
+import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, pastTense, sends, sheet, unheardOf, until, was, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { MODE_SPECS } from './choosers.js'
@@ -336,13 +336,6 @@ const known = new Map()
 const teams = new Map()
 
 const put = (e, text) => { if (e.textContent !== text) e.textContent = text }
-
-function pastTense(text) {
-  return (text || 'Working')
-    .replace(/^Running\b/, 'Was running')
-    .replace(/^Working\b/, 'Was working')
-    .replace(/^Waiting\b/, 'Was waiting')
-}
 
 function row(r, open) {
   let e = known.get(r.id)

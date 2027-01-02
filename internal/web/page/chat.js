@@ -1,6 +1,6 @@
 // One conversation: Direction A reading in Direction B frame, inline approvals,
 // and the composer with separate Mode and Model choosers.
-import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, copies, el, icon, makeAxo, mouse, named, onSheetClose, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
+import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, copies, el, icon, makeAxo, mouse, named, onSheetClose, pastTense, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
 import { wasKeyboardOpenFor } from './keyboard.js'
 import { ask } from './api.js'
 import { block, diff, markdown } from './blocks.js'
@@ -470,8 +470,15 @@ function tail(t) {
   const goal = t.status.goal, rests = goal && !working && !t.status.inTurn
   const later = /^(goes on|looks again) at \d+:\d+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
   const again = t.status.waiting === 'provider' && asksAgain(t.status.summary)
-  const besideTeam = !working && !goal && !pause && t.status.state === 'working'
-  const activeText = besideTeam ? `${t.status.team ? 'the team' : 'what it has started'} ${away ? 'was' : 'is'} at work` : again ? `${again}. kode ${away ? was('asks again') : 'asks again'} by itself` : pause ? away && later ? was(later) : later || t.status.summary : working ? away ? t.status.state === 'queued' ? 'Waited for its turn' : 'Was working' : t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && (away ? 'Was working' : goal.now)
+  const rowActive = !t.status.state && row?.state === 'works' && !asksAgain(row.now) && !/^(goes on|looks again) at /.test(row.now)
+  const besideTeam = !working && !goal && !pause && (t.status.state === 'working' || rowActive)
+  const liveSummary = (t.status.summary && !asksAgain(t.status.summary) && !/^(goes on|looks again) at /.test(t.status.summary) ? t.status.summary : '') || (rowActive ? row.now : '')
+  const activeText = besideTeam
+    ? (t.status.team ? `the team ${away ? 'was' : 'is'} at work` : liveSummary ? (away ? pastTense(liveSummary) : liveSummary) : `what it has started ${away ? 'was' : 'is'} at work`)
+    : again ? `${again}. kode ${away ? was('asks again') : 'asks again'} by itself`
+    : pause ? away && later ? was(later) : later || t.status.summary
+    : working ? (t.status.state === 'queued' ? (away ? 'Waited for its turn' : 'Waits for its turn') : liveSummary ? (away ? pastTense(liveSummary) : liveSummary) : (away ? 'Was working' : 'Working'))
+    : rests && (away ? 'Was working' : goal.now)
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
   const out = away && cut(), key = JSON.stringify([waiting, working, t.status.state, t.status.waiting, goal, activeText, out, !!t.asks])
