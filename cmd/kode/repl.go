@@ -674,7 +674,11 @@ func executeInteractiveChatTurn(
 
 	r.app.currentRemoteSync().Refresh()
 	r.app.turnsRunning.Add(1)
-	defer r.app.turnsRunning.Add(-1)
+	r.app.worksHere()
+	defer func() {
+		r.app.turnsRunning.Add(-1)
+		r.app.worksHere()
+	}()
 	began, before, had, waited := r.now(), r.app.LLMRouter.But(agent.OfMembers), len(r.session.History()), r.activity.Waited() // a team works beside the turn
 	defer func() {
 		if took := r.now().Sub(began); took >= longTurn && !r.editor.Queued(func(string) bool { return true }) {

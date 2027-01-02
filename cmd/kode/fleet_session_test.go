@@ -1116,9 +1116,15 @@ func TestWhatATerminalAsksIsSeenWhole(t *testing.T) {
 	}
 	close(over)
 	writing.Wait()
-	a.sayOpen(openSays{})
-	if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.Completed {
+	a.turnsRunning.Add(1) // the turn goes on with the answer, and the phone said only that it is open
+	a.worksHere()
+	if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.Working {
 		t.Errorf("after the answer: open %v, %s", open, row.State)
+	}
+	a.turnsRunning.Add(-1)
+	a.worksHere()
+	if row, open := inTerminal(fleet.Session{State: fleet.Completed}, mark); !open || row.State != fleet.Completed {
+		t.Errorf("after the turn: open %v, %s", open, row.State)
 	}
 }
 

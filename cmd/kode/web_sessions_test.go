@@ -409,7 +409,7 @@ func TestThePageShowsWhatATerminalAsks(t *testing.T) {
 	waitForOutput(t, term.out, "Did: WRITE a file")
 	release := r.model.holdAnswers()
 	term.send("/goal x2 name every flag\r")
-	atGoal := row("a goal at work there", func(r web.Row) bool { return r.State == web.RowWorks })
+	atGoal := row("a goal at work there", func(r web.Row) bool { return r.State == web.RowWorks && r.Now != "" }) // its turn is at work first
 	if atGoal.Now != "goal, turn 1 of 2: name every flag" || atGoal.Only != openInTerminal || atGoal.Wants != "" {
 		t.Errorf("a goal at work there: %+v", atGoal)
 	}

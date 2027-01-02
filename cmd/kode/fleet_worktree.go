@@ -299,7 +299,7 @@ func (a *app) markOpen(transcriptID string) (elsewhere bool) {
 	return false
 }
 
-// saysFile is the file next to an openMark that is there while the agent waits for the user. It is
+// saysFile is the file next to an openMark that is there while the agent works or waits for the user. It is
 // one of its own, as the mark has a lock on it and cannot be replaced: who read it while it was
 // written over found nothing, or half of a question.
 func saysFile(mark string) string { return mark + ".asks" }
@@ -314,11 +314,16 @@ func (a *app) waitsHere(w ui.Wait) (answers <-chan ui.OutsideAnswer, done func()
 	}
 	says.Since = time.Now()
 	a.sayOpen(says)
-	return nil, func() { a.sayOpen(openSays{}) }
+	return nil, a.worksHere
 }
 
-// openSays is what the agent of an open conversation waits for, the zero value for nothing.
+// worksHere notes whether a turn runs in this terminal, once one begins, ends or has its answer.
+func (a *app) worksHere() { a.sayOpen(openSays{Works: a.turnsRunning.Load() > 0}) }
+
+// openSays is what the agent of an open conversation waits for, or that it works, the zero value for
+// neither.
 type openSays struct {
+	Works   bool      `json:"works,omitempty"`
 	Waits   string    `json:"waits,omitempty"`
 	Summary string    `json:"summary,omitempty"`
 	Since   time.Time `json:"since,omitzero"`
@@ -343,15 +348,21 @@ func (a *app) sayOpen(says openSays) {
 }
 
 // inTerminal reports whether a conversation is open in a terminal, by its openMark, and has row
-// say what it waits for there.
+// say that it works there, or what it waits for.
 func inTerminal(row fleet.Session, mark string) (fleet.Session, bool) {
 	if !config.IsLocked(mark) {
 		return row, false
 	}
 	raw, err := config.ReadRegularFileMax(saysFile(mark), maxOpenSays)
 	var says openSays
-	if err == nil && json.Unmarshal(raw, &says) == nil && says.Waits != "" {
+	if err != nil || json.Unmarshal(raw, &says) != nil {
+		return row, true
+	}
+	switch {
+	case says.Waits != "":
 		row.State, row.Waiting, row.Summary, row.Since = fleet.NeedsInput, says.Waits, says.Summary, says.Since
+	case says.Works:
+		row.State = fleet.Working
 	}
 	return row, true
 }
