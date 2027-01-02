@@ -26,7 +26,7 @@ func TestTheBoardForAnotherScreen(t *testing.T) {
 		b.Log = append(b.Log, BoardEntry{Key: fmt.Sprint(i), At: time.UnixMilli(int64(i)), From: []string{"ada", "eve"}[i/49], Text: "did \u202e it"})
 	}
 	p := act.PageBoard(b)
-	if got := p.Line(); got != "Swarm · 2 of 4 done, 1 blocked" || p.Goal != `fix\x1b[2J it · now` || p.Working != 1 || fmt.Sprint(p.Looks, p.Others) != "[1 2 3] 1" {
+	if got := p.Line(); got != "Swarm · 2 of 4 done, 1 blocked" || p.Goal != `fix\x1b[2J it · now` || p.Working != 1 || p.StuckBy != "eve" || fmt.Sprint(p.Looks, p.Others) != "[1 2 3] 1" {
 		t.Errorf("the team: %q of %+v", got, p.PageTeam)
 	}
 	if fmt.Sprint(p.Facts) != "[$0.10]" {

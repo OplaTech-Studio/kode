@@ -20,6 +20,7 @@ type PageTeam struct {
 	Done    int    `json:"done"`
 	All     int    `json:"all"`
 	Blocked int    `json:"blocked,omitempty"`
+	StuckBy string `json:"stuckBy,omitempty"` // owner of the single blocked task, if any
 	Working int    `json:"working,omitempty"` // agents
 	Looks   []int  `json:"looks,omitempty"`   // of some of its agents
 	Others  int    `json:"others,omitempty"`  // agents that are not among them
@@ -177,6 +178,11 @@ func (f boardFrame) putTasks(out *PageBoard) {
 			continue
 		case BoardBlocked:
 			out.Blocked++
+			if out.Blocked == 1 {
+				out.StuckBy = boardText(t.Owner, pageBoardTitle)
+			} else {
+				out.StuckBy = ""
+			}
 		}
 		out.Tasks = append(out.Tasks, f.pageTask(t, &room))
 	}
