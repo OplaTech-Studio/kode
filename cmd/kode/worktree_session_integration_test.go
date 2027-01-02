@@ -232,6 +232,22 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 	}
 }
 
+// A file that the session has deleted since reads like one that it has made, unless it says so.
+func TestIntegrationADeletedFileIsNamedAsSuch(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "new.txt", "new\n", 0o644)
+	r.run("apply " + name)
+	if err := os.Remove(filepath.Join(dir, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "second.txt", "new\n", 0o644)
+	r.term.absent = true
+	if out := r.run(""); !regexp.MustCompile(`applied at \d\d:\d\d, new since then: README.md \(deleted\), second.txt`).MatchString(out) {
+		t.Errorf("the list has %q", out)
+	}
+}
+
 // A session that goes back on what was applied from it takes it out of the folder the same way, and
 // the user's own work there stays.
 func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {

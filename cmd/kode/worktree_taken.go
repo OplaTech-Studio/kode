@@ -54,6 +54,12 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 	}
 	t.at, t.unseen = info.ModTime(), now.submodules
 	t.had, t.new = diffApplied(then, now)
+	after := patchOfEach(now.patch)
+	for i, name := range t.new { // or a file that applying it would delete reads like one that it brings
+		if head, _, _ := strings.Cut(after[name], "\n@@"); strings.Contains(head, "\ndeleted file mode ") {
+			t.new[i] = name + " (deleted)"
+		}
+	}
 	home, done, err := a.atHome()
 	if err == nil {
 		t.gone, err = home.takenOut(ctx, start, then)
