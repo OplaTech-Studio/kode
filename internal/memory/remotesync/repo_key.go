@@ -169,14 +169,17 @@ func resolveKeyFromDirs(ctx context.Context, gitDir, commonDir string) (string, 
 	return "", ErrNoRemoteRepoKey
 }
 
-// KeyResolver caches a workspace's remote_repo_key for the process. The key is
-// resolved again only when the git dirs or the git config file (size or
-// mtime) change, so a memory tool call never repeats the root-commit walk.
+// KeyResolver caches a workspace's remote_repo_key for the process. Once a git
+// key (origin or root commit) is resolved it stays cached until the git dirs or
+// git config file (size or mtime) change, so a memory tool call never repeats
+// the root-commit walk. While no git key exists yet, HEAD is also checked so a
+// first commit in a running session is seen without .git/config changing.
 type KeyResolver struct {
 	projectRoot string
 
 	mu        sync.Mutex
 	cached    bool
+	hasGitKey bool
 	stamp     keyStamp
 	key       string
 	resultErr error
@@ -186,6 +189,7 @@ type keyStamp struct {
 	gitDir, commonDir string
 	cfgSize           int64
 	cfgMod            time.Time
+	head              string
 }
 
 // NewKeyResolver returns a resolver for the repository at projectRoot.
@@ -214,14 +218,24 @@ func (r *KeyResolver) Key(ctx context.Context) (string, error) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cached && r.stamp == stamp {
+	if r.cached && r.hasGitKey && r.stamp == stamp {
+		return r.key, r.resultErr
+	}
+	stamp.head = headCommit(gitDir, commonDir)
+	if r.cached && !r.hasGitKey && r.stamp == stamp {
 		return r.key, r.resultErr
 	}
 	key, err := resolveKeyFromDirs(ctx, gitDir, commonDir)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	r.cached, r.stamp, r.key, r.resultErr = true, stamp, key, err
+	hasGitKey := err == nil
+	if hasGitKey {
+		// Subsequent commits keep the same root commit, so do not tie the
+		// cached git key to HEAD.
+		stamp.head = ""
+	}
+	r.cached, r.hasGitKey, r.stamp, r.key, r.resultErr = true, hasGitKey, stamp, key, err
 	return key, err
 }
 

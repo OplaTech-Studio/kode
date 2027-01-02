@@ -655,3 +655,47 @@ func TestSaveRemoteTrustReportsWhereItCannotWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestKeyResolverSeesFirstCommitWithoutGitConfigChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("unborn git repo gets a first commit", func(t *testing.T) {
+		t.Parallel()
+		repoDir := t.TempDir()
+		gitDir := filepath.Join(repoDir, ".git")
+		writeRepoFile(t, filepath.Join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n")
+		writeRepoFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/main\n")
+
+		keys := remotesync.NewKeyResolver(repoDir)
+		if key, err := keys.Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || key != "" {
+			t.Fatalf("before first commit: Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
+		}
+
+		// Write the first commit without touching .git/config.
+		rootSHA := writeLooseGitCommit(t, gitDir, "", "initial commit")
+		writeRepoFile(t, filepath.Join(gitDir, "refs", "heads", "main"), rootSHA+"\n")
+
+		if key, err := keys.Key(ctx); err != nil || key != "commit:"+rootSHA {
+			t.Fatalf("after first commit: Key = (%q, %v), want %q", key, err, "commit:"+rootSHA)
+		}
+	})
+
+	t.Run("plain folder initializes git and commits", func(t *testing.T) {
+		t.Parallel()
+		repoDir := t.TempDir()
+		keys := remotesync.NewKeyResolver(repoDir)
+		if key, err := keys.Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || key != "" {
+			t.Fatalf("before git init: Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
+		}
+
+		gitDir := filepath.Join(repoDir, ".git")
+		writeRepoFile(t, filepath.Join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n")
+		rootSHA := writeLooseGitCommit(t, gitDir, "", "initial commit")
+		writeHeadRef(t, gitDir, rootSHA)
+
+		if key, err := keys.Key(ctx); err != nil || key != "commit:"+rootSHA {
+			t.Fatalf("after git init + commit: Key = (%q, %v), want %q", key, err, "commit:"+rootSHA)
+		}
+	})
+}
