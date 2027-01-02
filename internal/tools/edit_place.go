@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -28,7 +29,7 @@ type lineSpan struct{ first, last int }
 // need not read all of the file to send the edit again.
 func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, target changeTarget, disk []byte, edits []textEdit) CallOutput {
 	out := CallOutput{Content: staleReadMessage("edit_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
-	if s.hiddenFrom(ac, target.relPath) != "" {
+	if !s.mayShow(ac, target.relPath, disk) {
 		return out
 	}
 	if holdsNUL(string(disk)) {
@@ -62,7 +63,7 @@ func refuseBinary(op, relPath string, disk []byte) CallOutput {
 // shows a small file, so that the agent need not read it to write it again.
 func (s *sharedFSState) refuseUnseen(ctx context.Context, ac AgentContext, target changeTarget, disk []byte) CallOutput {
 	out := CallOutput{Content: staleReadMessage("write_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
-	if s.hiddenFrom(ac, target.relPath) != "" {
+	if !s.mayShow(ac, target.relPath, disk) {
 		return out
 	}
 	if holdsNUL(string(disk)) {
@@ -76,6 +77,25 @@ func (s *sharedFSState) refuseUnseen(ctx context.Context, ac AgentContext, targe
 	out.Content += "\nNothing was written. The file as it is now; to replace it all the same, send the call again, or change with edit_file what differs:\n" +
 		numberLines(lines, 1, len(lines)) + "\n" + s.besideFile(ctx, filepath.Dir(target.relPath), target.relPath)
 	return out
+}
+
+// mayShow reports whether the agent may see disk, which was read to change relPath, without a
+// question. It is judged by what lies there and is looked at again, as another file may have
+// been there when disk was read.
+func (s *sharedFSState) mayShow(ac AgentContext, relPath string, disk []byte) bool {
+	target, unasked := s.unasked(ac, relPath)
+	if !unasked {
+		return false
+	}
+	now, failed := readRegularFileViaRoot(target, relPath)
+	return failed == nil && bytes.Equal(now, disk)
+}
+
+// unasked is where the workspace file relPath lies now, and whether the agent may read it
+// there without a question.
+func (s *sharedFSState) unasked(ac AgentContext, relPath string) (target resolvedReadTarget, ok bool) {
+	target = s.workspaceTarget(relPath, relPath)
+	return target, target.denied == nil && !ac.Authorizer.HomeSecret(target.resolved.Abs) && s.workspaceReadDeny(ac, target) == nil
 }
 
 // lookedLike shows the lines of content that look most like old, which is not

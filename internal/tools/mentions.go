@@ -19,6 +19,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -402,6 +403,9 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 		return c, fmt.Sprintf("non-regular file (%s)", info.Mode().Type())
 	case m.tok.rangeErr != "":
 		return c, m.tok.rangeErr
+	}
+	if target, ok := s.unasked(m.ac, m.cleaned); !ok || !pathguard.LiesAt(target.root, target.unlinked, info) {
+		return c, "another file took its place while it was opened"
 	}
 	c.size = info.Size()
 	limit := int64(maxReadableFileBytes + 1)

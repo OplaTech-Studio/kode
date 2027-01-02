@@ -198,7 +198,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 	if denied != nil {
 		return *denied, nil
 	}
-	if string(content) != string(approved) {
+	if string(content) != string(approved) || rm.op == moveFileName && !s.mayMove(ac, rm.from.relPath, content) {
 		return CallOutput{Content: fmt.Sprintf("%s %s: file changed before it could go, read it again", rm.op, rm.from.relPath), IsError: true}, nil
 	}
 
@@ -242,6 +242,13 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 	}
 	ac.ReadTracker.Forget(rm.from.trackerKey)
 	return CallOutput{Content: "moved " + from + " to " + filepath.ToSlash(rm.to.relPath), Summary: "moved"}, nil
+}
+
+// mayMove reports whether content, which was read at relPath, may get another name: it is what the
+// agent may see there, or somebody let kode change that home secret.
+func (s *sharedFSState) mayMove(ac AgentContext, relPath string, content []byte) bool {
+	file := s.leadsTo(relPath)
+	return s.mayShow(ac, relPath, content) || ac.Authorizer.HomeSecret(file) && s.isAgreed(file)
 }
 
 func (s *sharedFSState) removeFile(relPath string) error {

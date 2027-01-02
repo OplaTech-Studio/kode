@@ -42,8 +42,9 @@ const (
 	maxUnsearchedShown  = 5
 
 	// Why grep did not search a file.
-	notRegular = "not a regular file"
-	binaryFile = "binary"
+	notRegular  = "not a regular file"
+	binaryFile  = "binary"
+	notReadable = "unreadable"
 )
 
 type globArgs struct {
@@ -265,7 +266,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 			return !matchDoublestar(includeGlob, relSlash) && !matchDoublestar(includeGlob, path.Base(relSlash))
 		})
 	}
-	matches, totalMatches, unsearched := t.grepFiles(ctx, included, re)
+	matches, totalMatches, unsearched := t.grepFiles(ctx, included, t.grepReader(ctx), re)
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
@@ -336,15 +337,42 @@ func InParallel(ctx context.Context, n, workers int, do func(i int)) {
 	wg.Wait()
 }
 
+// grepReader returns the text of a file that grep has listed, or why it does not search it.
+type grepReader func(relSlash string) (data []byte, why string)
+
+// grepReader reads what lies where the files were listed. Between that and the last of them are
+// seconds, in which a command left running can put a link to the keys of a home in the place of
+// one, so there each is looked at again.
+func (t *grepTool) grepReader(ctx context.Context) grepReader {
+	s, auth := t.state, AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker).Authorizer
+	inHome := len(HomeSecretsBelow(s.ws)) > 0
+	return func(relSlash string) ([]byte, string) {
+		name := filepath.FromSlash(relSlash)
+		root, rel := s.at(name)
+		isIt := func(fs.FileInfo) bool { return true }
+		if inHome {
+			target := s.workspaceTarget(name, relSlash)
+			if target.denied != nil || target.unlinked != rel && auth.HomeSecret(target.resolved.Abs) {
+				return nil, notReadable
+			}
+			isIt = func(opened fs.FileInfo) bool { return pathguard.LiesAt(target.root, target.unlinked, opened) }
+		}
+		return readGrepTarget(root, rel, isIt, func() bool {
+			loc, err := s.locate(name)
+			return err != nil || loc.InKodeHome
+		})
+	}
+}
+
 // grepFiles searches files, a few at a time, as most of it is waiting for the system, and
 // gives what it found in their order: the first maxGrepMatches lines, how many there are,
 // and the files that it did not search.
-func (t *grepTool) grepFiles(ctx context.Context, files []string, re *regexp.Regexp) (lines []string, total int, unsearched []grepResult) {
+func (t *grepTool) grepFiles(ctx context.Context, files []string, read grepReader, re *regexp.Regexp) (lines []string, total int, unsearched []grepResult) {
 	workers := max(2, runtime.GOMAXPROCS(0))
 	// So many files at most have lines held that are not shown.
 	for some := range slices.Chunk(files, 8*workers) {
 		found := make([]grepResult, len(some))
-		InParallel(ctx, len(some), workers, func(i int) { found[i] = t.grepSingleFile(some[i], re) })
+		InParallel(ctx, len(some), workers, func(i int) { found[i] = grepSingleFile(some[i], read, re) })
 		if ctx.Err() != nil {
 			return nil, 0, nil
 		}
@@ -361,14 +389,10 @@ func (t *grepTool) grepFiles(ctx context.Context, files []string, re *regexp.Reg
 
 // grepSingleFile collects the matching lines of one file, whether their accents are
 // letters of their own, as in text and names out of macOS, or not.
-func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp) (found grepResult) {
+func grepSingleFile(relSlash string, read grepReader, re *regexp.Regexp) (found grepResult) {
 	found.name = relSlash
-	root, rel := t.state.at(filepath.FromSlash(relSlash))
 	var data []byte
-	data, found.why = readGrepTarget(root, rel, func() bool {
-		loc, err := t.state.locate(filepath.FromSlash(relSlash))
-		return err != nil || loc.InKodeHome
-	})
+	data, found.why = read(relSlash)
 	if found.why != "" {
 		return found
 	}
@@ -417,16 +441,16 @@ func grepExcerpt(line string, at []int) string {
 }
 
 // readGrepTarget returns the text of a file grep can search, or why it cannot.
-func readGrepTarget(root *os.Root, relOS string, isKodes func() bool) (data []byte, why string) {
+func readGrepTarget(root *os.Root, relOS string, isIt func(opened fs.FileInfo) bool, isKodes func() bool) (data []byte, why string) {
 	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, "unreadable"
+		return nil, notReadable
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil {
-		return nil, "unreadable"
+	if err != nil || !isIt(info) {
+		return nil, notReadable
 	}
 	if !info.Mode().IsRegular() {
 		return nil, notRegular
@@ -439,7 +463,7 @@ func readGrepTarget(root *os.Root, relOS string, isKodes func() bool) (data []by
 	data, err = io.ReadAll(io.LimitReader(f, maxGrepFileSize+1))
 	switch {
 	case err != nil:
-		return nil, "unreadable"
+		return nil, notReadable
 	case len(data) > maxGrepFileSize:
 		return nil, fmt.Sprintf("over %d MiB", maxGrepFileSize>>20)
 	// A byte order mark says it is text, which the pattern cannot match as

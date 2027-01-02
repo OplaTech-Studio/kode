@@ -307,7 +307,7 @@ func readAndHashFile(
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes || !pathguard.LiesAt(root, relOS, info) {
 		return ScannedFile{}, nil, false
 	}
 

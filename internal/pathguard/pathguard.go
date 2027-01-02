@@ -357,6 +357,47 @@ func Resolve(abs string) (string, error) {
 	return cur, nil
 }
 
+// OpenDir opens the directory name inside parent, refusing a symlink
+// and a directory replaced between the check and the open.
+func OpenDir(parent *os.Root, name string) (*os.Root, error) {
+	linfo, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory (symbolic links are not followed)", name)
+	}
+	sub, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if rinfo, sErr := sub.Stat("."); sErr != nil || !os.SameFile(linfo, rinfo) {
+		_ = sub.Close()
+		return nil, fmt.Errorf("directory %s changed while it was opened", name)
+	}
+	return sub, nil
+}
+
+// LiesAt reports whether opened is the file at rel below root, with no link on the way there.
+// A path is judged first and opened then, and what a command left running puts in its place
+// in between is opened just the same: only what this is true for is what was judged.
+func LiesAt(root *os.Root, rel string, opened fs.FileInfo) bool {
+	dir, err := root.OpenRoot(".")
+	for err == nil {
+		name, below, deeper := strings.Cut(rel, string(filepath.Separator))
+		if !deeper {
+			now, statErr := dir.Lstat(name)
+			_ = dir.Close()
+			return statErr == nil && os.SameFile(now, opened)
+		}
+		var next *os.Root
+		next, err = OpenDir(dir, name)
+		_ = dir.Close()
+		dir, rel = next, below
+	}
+	return false
+}
+
 // HasParentStep reports whether p goes up with a ".." at any point, wherever it
 // ends.
 func HasParentStep(p string) bool {

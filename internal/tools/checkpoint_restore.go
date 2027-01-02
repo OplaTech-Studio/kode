@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 // RestoreAction describes the workspace operation needed to revert a file.
@@ -595,7 +597,7 @@ func openRestoreParent(root *os.Root, relDir string, create bool) (*os.Root, err
 				return nil, mkErr
 			}
 		}
-		next, openErr := openDirNoFollow(cur, seg)
+		next, openErr := pathguard.OpenDir(cur, seg)
 		_ = cur.Close()
 		if openErr != nil {
 			return nil, openErr
@@ -603,25 +605,4 @@ func openRestoreParent(root *os.Root, relDir string, create bool) (*os.Root, err
 		cur = next
 	}
 	return cur, nil
-}
-
-// openDirNoFollow opens the directory name inside parent, refusing a symlink
-// and a directory replaced between the check and the open.
-func openDirNoFollow(parent *os.Root, name string) (*os.Root, error) {
-	linfo, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory (symbolic links are not followed)", name)
-	}
-	sub, err := parent.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	if rinfo, sErr := sub.Stat("."); sErr != nil || !os.SameFile(linfo, rinfo) {
-		_ = sub.Close()
-		return nil, fmt.Errorf("directory %s changed while it was opened", name)
-	}
-	return sub, nil
 }

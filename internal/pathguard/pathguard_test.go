@@ -485,3 +485,44 @@ func TestFilesOfCommandsDoNotCountAsKodeHome(t *testing.T) {
 		t.Errorf("Locate = %+v, %v, want a file outside of kode home", loc, err)
 	}
 }
+
+func TestLiesAt(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a/b/x", "other"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"a/link": "b/x", "l": "a", "a/b/up": "../../other"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, tc := range []struct {
+		opened, rel string
+		want        bool
+	}{
+		{"other", "other", true}, {"a/b/x", "a/b/x", true},
+		{"a/link", "a/b/x", true},   // opened by a link, and looked at where that leads
+		{"a/link", "a/link", false}, // a link itself
+		{"l/b/x", "l/b/x", false},   // behind one
+		{"a/b/up", "a/b/up", false}, {"a/b/up", "a/b/x", false}, {"other", "a/b/x", false},
+		{"other", "gone", false}, {"other", "other/x", false}, {"other", "", false}, {"other", ".", false},
+	} {
+		info, err := root.Stat(filepath.FromSlash(tc.opened))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pathguard.LiesAt(root, filepath.FromSlash(tc.rel), info); got != tc.want {
+			t.Errorf("%s opened, at %q: %v", tc.opened, tc.rel, got)
+		}
+	}
+}

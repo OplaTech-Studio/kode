@@ -57,6 +57,13 @@ func TestReadAndHashFileSkipsMissingBinaryAndOversizedFiles(t *testing.T) {
 	}
 	guards := []*pathguard.Guard{g}
 
+	if err := os.Symlink("ok.go", filepath.Join(wt, "since.go")); err != nil { // the walk lists no link
+		t.Fatal(err)
+	}
+	if _, data, ok := readAndHashFile(root, guards, "since.go", 1<<20); ok {
+		t.Errorf("what has become a link since is read: %q", data)
+	}
+
 	sf, data, ok := readAndHashFile(root, guards, "ok.go", 1<<20)
 	if !ok || string(data) != "package ok" || sf.LineCount != 1 || sf.Language != "go" {
 		t.Fatalf("readAndHashFile(ok.go) = (%+v, %q, %v)", sf, data, ok)

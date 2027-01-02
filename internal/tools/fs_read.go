@@ -221,6 +221,7 @@ type resolvedReadTarget struct {
 	root            *os.Root
 	relInRoot       string
 	resolved        pathguard.Location // where relInRoot lands in the workspace, symlinks followed
+	unlinked        string             // resolved as a path in root
 	trackerKey      string
 	workspaceRelDir string
 	closeAfterRead  bool // a one-time root opened for a single approved file
@@ -352,11 +353,16 @@ func (s *sharedFSState) workspaceTarget(name, display string) resolvedReadTarget
 		relDir = ""
 	}
 	root, rel := s.at(name)
+	unlinked := ""
+	if top, err := root.Stat("."); err == nil {
+		unlinked, _ = pathguard.BelowByIdentity(top, loc.Abs)
+	}
 	return resolvedReadTarget{
 		name:            name,
 		root:            root,
 		relInRoot:       rel,
 		resolved:        loc,
+		unlinked:        unlinked,
 		trackerKey:      s.trackerKeyForRel(name),
 		workspaceRelDir: relDir,
 	}
@@ -547,6 +553,12 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 	if !info.Mode().IsRegular() {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: refusing to read non-regular file (%s)", displayPath, info.Mode().Type()),
+			IsError: true,
+		}
+	}
+	if target.name != "" && !pathguard.LiesAt(target.root, target.unlinked, info) {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: another file took its place while it was opened; call it again", displayPath),
 			IsError: true,
 		}
 	}

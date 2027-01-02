@@ -119,7 +119,7 @@ func (m *Manager) openFile(name string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+	if err == nil && (!info.Mode().IsRegular() && !info.IsDir() || !pathguard.LiesAt(root, target, info)) { // or a link took its place
 		err = fs.ErrNotExist
 	}
 	if err != nil {
