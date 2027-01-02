@@ -97,7 +97,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .said { display: flex; gap: 6px; align-items: flex-start; font-size: var(--sub); color: var(--label-2); min-width: 0 }
 .said span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line } .said .foot { display: block }
 .said svg { width: 1.125rem; height: 1.125rem; margin-top: calc(.725em - .5625rem); color: var(--accent) } .said.no svg { color: var(--bad) }
-.goal-end { display: grid; gap: 4px; font-size: var(--sub); overflow-wrap: anywhere } .goal-end b { font-weight: 600; color: var(--label) } .goal-end > p:not(.said) { padding-left: 24px } .goal-end .quiet { max-width: 24rem; margin-top: 8px } .goal-end .i-stop { color: var(--label-2) }
+.goal-end, .noted { display: grid; gap: 4px; font-size: var(--sub); overflow-wrap: anywhere } .goal-end b { font-weight: 600; color: var(--label) } .goal-end > p:not(.said) { padding-left: 24px } :is(.goal-end, .noted) .quiet { max-width: 24rem; margin-top: 8px } .goal-end .i-stop { color: var(--label-2) }
 .busy { display: flex; align-items: center; gap: 10px; color: var(--label-2); font-size: var(--sub) }
 .busy .axolotl svg { height: 1.5rem } .busy > span + span, .busy > span:only-child { min-width: 0; overflow-wrap: anywhere } .busy .foot { display: block }
 .plot { width: 100%; max-width: 26rem; height: auto; display: block }

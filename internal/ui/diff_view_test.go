@@ -59,7 +59,7 @@ func TestLayoutDiffWrapsAndCutsLongLines(t *testing.T) {
 func TestDiffInTheArtifactViewer(t *testing.T) {
 	t.Parallel()
 	src := NewDiffSource("worktree a", "2 files · +2 -1", sampleDiff)
-	src.Applies, src.Closing = true, ", then more to choose"
+	src.Applies, src.Closing = true, " for other choices"
 	v, err := newArtifactView(NewStyles(true), src, false)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestDiffInTheArtifactViewer(t *testing.T) {
 		t.Errorf("comment = %+v", c)
 	}
 	v.resize(60, 15)
-	if rows := strings.Split(rendered(v), "\n"); !strings.Contains(rows[len(rows)-1], "a apply · s send 1 comment · q close, then more to choose") {
+	if rows := strings.Split(rendered(v), "\n"); !strings.Contains(rows[len(rows)-1], "a apply · s send 1 comment · q close for other choices") {
 		t.Errorf("the last row is %q", rows[len(rows)-1])
 	}
 	if done, _ := keys(v, text("q")); !done || v.decision.Action != ArtifactClosed {

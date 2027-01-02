@@ -139,7 +139,7 @@ func (g *goOn) turnFailed(err error) {
 // the terminal the error stands above it. Who watches elsewhere sees the error where it happened, and
 // the time in the state of the session, which is gone once it is over.
 func (g *goalLoop) goesOnAt(what string, err error, due time.Time) {
-	line := what + " goes on at " + due.Format("15:04") + ", and with your next message at once; it tries until that works, at least once an hour · /goal stop ends that, also without a goal"
+	line := what + " goes on at " + due.Format("15:04") + ", and with your next message at once; it tries until that works, at least once an hour · /goal stop gives it up"
 	g.say(line)
 	if g.tell != nil {
 		g.tell(ui.FormatError(oneLine(scrubSecretsOnly(err.Error()))), notePaused)

@@ -179,7 +179,7 @@ func TestWhatIsSaidOfATurnThatGoesOn(t *testing.T) {
 	here, elsewhere := "", ""
 	g := &goalLoop{say: func(line string) { here = line }, tell: func(line, state string) { elsewhere = line + state }}
 	g.goesOnAt("it", errors.New("API 429: You have used up the quota"), time.Date(2027, 1, 2, 17, 48, 0, 0, time.Local))
-	if want := "it goes on at 17:48, and with your next message at once; it tries until that works, at least once an hour · /goal stop ends that, also without a goal"; here != want || elsewhere != "API 429: You have used up the quota"+notePaused {
+	if want := "it goes on at 17:48, and with your next message at once; it tries until that works, at least once an hour · /goal stop gives it up"; here != want || elsewhere != "API 429: You have used up the quota"+notePaused {
 		t.Errorf("the terminal says %q, and the page %q", here, elsewhere)
 	}
 }

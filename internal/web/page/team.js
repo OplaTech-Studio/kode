@@ -173,7 +173,7 @@ function open(id) {
     ...t.stages ? [el('div', { class: 'items stages' }, ...t.stages.map(s => el('div', {}, el('span', { class: 'dots', 'aria-hidden': 'true' }, el('i', { class: s.state })), el('span', { text: s.says }))))] : [],
     ...t.parts ? [el('div', { class: 'items' }, ...t.parts.map(p => el('div', {}, el('span', { text: `${p.id} ${p.title}` }, el('span', { class: 'foot', text: [columns.find(([group]) => group === p.group)[1], p.owner].filter(Boolean).join(', ') })))))] : [],
     ...log.length ? [el('div', { class: 'items' }, ...log.map(e => el('div', {}, el('span', { text: `${time(e.at)} ${[e.to && 'to ' + e.to, e.tag].filter(Boolean).join(', ')}` }, el('span', { class: 'foot', text: asks(e) ? '' : e.text || '' })))))] : [],
-    el('p', { class: 'sub', text: 'To change what this agent does, write to the lead in the conversation.' }),
+    el('p', { class: 'sub', text: asked ? `Answer in the conversation. The lead passes it on${t.owner ? ' to ' + t.owner : ''}.` : 'To change what this agent does, write to the lead in the conversation.' }),
     el('button', { class: 'main', text: 'Write to the lead', onclick: () => { d.close(); toLead(lead, `Task #${t.id}, ${t.title}:\n`) } }))
 }
 

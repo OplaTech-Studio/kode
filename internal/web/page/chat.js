@@ -212,9 +212,14 @@ function recap(text) {
 const upper = text => text[0].toUpperCase() + text.slice(1)
 const openChanges = () => showChanges(open.id).catch(problem => wrong(problem.message))
 
-// letsRun is the button for the refused command with number n, and a word in its place once it has run.
-const letsRun = n => open.entries.some(e => e.kind === 'shown' && e.what === '/recap allow ' + n && e.text.startsWith('it ran once')) ? el('span', { class: 'foot', text: 'You have let it run.' })
-  : el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => sendOnce('/recap allow ' + n) })
+// letsRun is the button for the refused command with number n, and a word in its place once it has run,
+// or cannot any more as it was: kode has said why.
+const letsRun = n => {
+  const came = open.entries.filter(e => e.kind === 'shown' && e.what === '/recap allow ' + n).map(e => e.text)
+  if (came.some(text => text.startsWith('it ran once'))) return el('span', { class: 'foot', text: 'You have let it run.' })
+  if (came.some(text => text.endsWith('it is judged anew'))) return el('span', { class: 'foot', text: 'It cannot run as it was any more.' })
+  return el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => sendOnce('/recap allow ' + n) })
+}
 
 // sendOnce gives a command for a button. A second tap before anything has come of the first brings no
 // second one. By /recap allow nothing runs yet, kode asks first. Without the field nothing can be sent.
@@ -238,6 +243,7 @@ function make(kind, entries) {
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   if (e.what === 'allow') return el('p', { class: 'after' }, letsRun(/\d+$/.exec(e.text)?.[0]))
   const end = goalEnds.exec(e.text)
+  if (e.what === 'changes' && !e.text.startsWith('its changes ')) return el('div', { class: 'noted' }, el('p', { class: 'said' }, el('span', { text: e.text })), el('button', { class: 'quiet', text: 'Show what changed', onclick: openChanges }))
   return end ? goalEnd(e.state, ...end.slice(1)) : el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: e.text }))
 }
 

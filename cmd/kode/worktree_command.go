@@ -532,7 +532,7 @@ func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, e
 	}
 	src := ui.NewDiffSource(name, changes.summary(), changes.text)
 	if src.Applies = elsewhere; elsewhere {
-		src.Closing = ", then more to choose"
+		src.Closing = " for other choices"
 	}
 	dec, err := u.prompter.ViewArtifact(ctx, src, false)
 	if err != nil {

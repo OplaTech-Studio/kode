@@ -288,7 +288,7 @@ func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
 
 	r.term.picks = []string{name, "Apply it"}
 	out := r.run("")
-	if !strings.HasSuffix(r.term.status, ", then more to choose, a applies") {
+	if !strings.HasSuffix(r.term.status, " for other choices, a applies") {
 		t.Errorf("with the diff stands %q", r.term.status)
 	}
 
