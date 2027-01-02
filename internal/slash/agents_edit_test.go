@@ -135,6 +135,11 @@ func TestSlashAgentsEditPicksTheRightScope(t *testing.T) {
 
 	wantAgentsError(t, router, "/agents edit ghost",
 		"no agent file at ~/.kode/agents/ghost.md", "/agents create ghost creates one")
+	// What an error names is about the same file: without --project one of the user comes first.
+	wantAgentsError(t, router, "/agents edit mine --project",
+		".kode/agents/mine.md", "/agents create mine --project creates one")
+	wantAgentsError(t, router, "/agents create theirs --project",
+		"already exists at ", "use /agents edit theirs --project")
 
 	// A name the catalog would never accept never reaches the filesystem.
 	for bad, want := range map[string]string{

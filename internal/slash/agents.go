@@ -256,7 +256,7 @@ func (r *Router) createAgent(ctx context.Context, name string, projectScope bool
 	}
 
 	if _, statErr := os.Lstat(targetPath); statErr == nil {
-		return "", fmt.Errorf("agent %q already exists at %s; use /agents edit %s", name, r.shortPath(targetPath), name)
+		return "", fmt.Errorf("agent %q already exists at %s; use /agents edit %s", name, r.shortPath(targetPath), name+scopeFlag(projectScope))
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return "", fmt.Errorf("stat %s: %w", r.shortPath(targetPath), statErr)
 	}
@@ -316,7 +316,7 @@ func (r *Router) editAgent(ctx context.Context, name string, projectOnly bool) (
 	}
 	info, err := os.Lstat(targetPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("no agent file at %s (/agents create %s creates one)", r.shortPath(targetPath), name)
+		return "", fmt.Errorf("no agent file at %s (/agents create %s creates one)", r.shortPath(targetPath), name+scopeFlag(projectScope))
 	}
 	if err != nil {
 		return "", fmt.Errorf("stat %s: %w", r.shortPath(targetPath), err)
@@ -332,6 +332,15 @@ func (r *Router) editAgent(ctx context.Context, name string, projectOnly bool) (
 	defer func() { _ = dirRoot.Close() }()
 
 	return r.finishAgentEdit(ctx, "edited", name, dirRoot, name+".md", targetPath, projectScope)
+}
+
+// scopeFlag is what a command about the same agent file needs behind the name: without it, one of the
+// user with that name comes first.
+func scopeFlag(projectScope bool) string {
+	if projectScope {
+		return " --project"
+	}
+	return ""
 }
 
 func (r *Router) finishAgentEdit(
@@ -368,7 +377,7 @@ func (r *Router) finishAgentEdit(
 	} else {
 		_, warnings, parseErr := agent.ParseCustomAgentMarkdown(string(raw), name, r.currentModels())
 		if parseErr != nil {
-			lines = append(lines, fmt.Sprintf("  [warn] validation error in %s: %s (fix with /agents edit %s)", short, ui.TermSafe(parseErr.Error()), name))
+			lines = append(lines, fmt.Sprintf("  [warn] validation error in %s: %s (fix with /agents edit %s)", short, ui.TermSafe(parseErr.Error()), name+scopeFlag(projectScope)))
 		}
 		for _, w := range warnings {
 			lines = append(lines, "  [warn] "+ui.TermSafe(w))
