@@ -1338,6 +1338,7 @@ async function noSidewaysOverflow() {
     ['mfrac', ['msub', ['mi', 'x'], ['mn', String(i + 1)]], ['msup', ['mi', 'y'], ['mn', String(i + 2)]]],
   ]).flat()]
 
+  const shortMath = ['mrow', ['msub', ['mi', 'x'], ['mi', 'i']], ['mo', '+'], ['mn', '1']]
   const makeBlocks = () => [
     {
       k: 'table',
@@ -1348,7 +1349,7 @@ async function noSidewaysOverflow() {
       ],
     },
     { k: 'math', m: wideMath, says: 'long display sum' },
-    { k: 'p', s: [{ t: 'Inline formula ' }, { t: 'sum', m: wideMath }, { t: ' and path ' }, { t: longPath, y: 'c' }, { t: ' and link ' }, { t: longUrl, a: longUrl }] },
+    { k: 'p', s: [{ t: 'Short ' }, { t: 'x_i + 1', m: shortMath }, { t: ' and wide ' }, { t: 'sum', m: wideMath }, { t: ' and path ' }, { t: longPath, y: 'c' }, { t: ' and link ' }, { t: longUrl, a: longUrl }] },
     {
       k: 'chart',
       s: [{ t: 'Heatmap ' + longPath }],
@@ -1394,6 +1395,15 @@ async function noSidewaysOverflow() {
       diff: [{ k: 'a', n: 1200, t: '    return verifyVeryLongUnbrokenDiffLine(' + 'arg, '.repeat(30) + ')' }],
     },
     { k: 'picture', picture: widePng, says: 'Wide 1200px picture ' + longPath },
+    {
+      k: 'table',
+      sides: ['', ''],
+      rows: [
+        [[{ t: 'Case' }], [{ t: 'Formula' }]],
+        [[{ t: 'Short' }], [{ t: 'inline ' }, { t: 'x_i + 1', m: shortMath }, { t: ' here' }]],
+        [[{ t: 'Wide' }], [{ t: 'sum', m: wideMath }]],
+      ],
+    },
   ]
 
   await open('a')
@@ -1444,8 +1454,19 @@ async function noSidewaysOverflow() {
     check('no wide top-level, quoted, listed, or sheet block causes sideways overflow at 360, 390, or 428px',
       failures.length === 0, failures.join('; '))
 
+    const wideSpans = [...wrap.querySelectorAll('.math-inline')].filter(s => s.querySelector('math')?.getAttribute('aria-label') === 'sum')
+    const shortSpans = [...wrap.querySelectorAll('.math-inline')].filter(s => s.querySelector('math')?.getAttribute('aria-label') === 'x_i + 1')
+    const wideOk = wideSpans.length >= 6 && wideSpans.every(s => s.classList.contains('is-wide') && s.tabIndex === 0 && s.scrollWidth > s.clientWidth && s.classList.contains('goes-right'))
+    const shortOk = shortSpans.length >= 6 && shortSpans.every(s => !s.classList.contains('is-wide') && !s.hasAttribute('tabindex') && getComputedStyle(s).display === 'inline')
+    check('wide inline math gets its own horizontal scroller in paragraphs, lists, quotes, and tables while short formulas stay inline',
+      wideOk && shortOk,
+      JSON.stringify({
+        wide: wideSpans.map(s => ({ cls: s.className, cw: s.clientWidth, sw: s.scrollWidth, tab: s.tabIndex })),
+        short: shortSpans.map(s => ({ cls: s.className, display: getComputedStyle(s).display, tab: s.hasAttribute('tabindex') })),
+      }))
+
     const scrollerOverflowX = ['#scroll', '#home-scroll', '#sheet-body', '#list', '#chat', '#team', '#app'].map(sel => [sel, getComputedStyle($(sel)).overflowX])
-    const hiddenBars = ['.wide-one', '.table-wrap', '.code-pre', '.diff-slab'].every(sel => {
+    const hiddenBars = ['.wide-one', '.table-wrap', '.code-pre', '.diff-slab', '.math-inline.is-wide'].every(sel => {
       const n = wrap.querySelector(sel)
       return n && getComputedStyle(n).scrollbarWidth === 'none'
     })

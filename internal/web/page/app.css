@@ -479,7 +479,8 @@ svg.ic-xs { width: 14px; height: 14px; }
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow-x: clip;
+  /* overflow-x: clip paired with overflow-y: auto computes to hidden; children contain their own width. */
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -999,7 +1000,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
-  overflow-x: clip;
+  overflow-x: hidden;
   max-height: 44dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1013,7 +1014,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   border-radius: var(--r-well);
   padding: 14px 16px;
   max-height: 50dvh;
-  overflow-x: clip;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1276,7 +1277,7 @@ a.row, .session-row {
 .me .foot { display: block; }
 .me .file-change { min-width: 0; max-width: 100%; }
 .me .file-change summary { min-width: 0; }
-.me .box { background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow-x: clip; overflow-y: auto; min-width: 0; max-width: 100%; }
+.me .box { background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow-x: hidden; overflow-y: auto; min-width: 0; max-width: 100%; }
 .me + .wait { align-self: flex-end; margin-top: -8px; }
 .msg-attachments { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
 .msg-file-tag {
@@ -1464,6 +1465,7 @@ details.steps[open] summary svg { transform: rotate(90deg); }
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
+.table-wrap { container-type: inline-size; }
 .wide-one::-webkit-scrollbar,
 .table-wrap::-webkit-scrollbar,
 .code-pre::-webkit-scrollbar,
@@ -1473,7 +1475,7 @@ details.steps[open] summary svg { transform: rotate(90deg); }
 .who::-webkit-scrollbar,
 .tabs::-webkit-scrollbar,
 .board::-webkit-scrollbar,
-math:not([display="block"])::-webkit-scrollbar { display: none; }
+.math-inline.is-wide::-webkit-scrollbar { display: none; }
 
 table {
   width: 100%;
@@ -1628,12 +1630,20 @@ th:last-child, td:last-child { padding-right: 0; }
 }
 pre.box { white-space: pre; tab-size: 4; }
 .it pre.box code, .it pre.code-pre code { background: none; padding: 0; border-radius: 0; }
-math:not([display="block"]) {
+.math-inline { display: inline; }
+.math-inline.is-wide {
   display: inline-block;
   max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
   vertical-align: middle;
+  padding-block: 3px;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+}
+.math-inline.is-wide > math { white-space: nowrap; }
+td .math-inline.is-wide, th .math-inline.is-wide {
+  max-width: min(100%, calc(100cqi - 24px), max(12rem, calc(100cqi - 72px)), 26rem);
 }
 math[display="block"] { font-size: 1.25rem; padding: 4px 0; width: max-content; min-width: 100%; }
 
@@ -1943,7 +1953,7 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
 /* Slash command menu */
 .commands {
   max-height: min(40vh, 19rem);
-  overflow-x: clip;
+  overflow-x: hidden;
   overflow-y: auto;
   border-radius: 16px;
   background: var(--surface);
@@ -2073,7 +2083,7 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
 .picker-scroll {
   flex: 0 1 auto;
   min-height: 0;
-  overflow-x: clip;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -2255,7 +2265,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   gap: 14px;
 }
 .sheet-body form { display: flex; flex-direction: column; gap: 14px; }
-.sheet { min-width: 0; max-width: 100%; overflow-x: clip; overflow-wrap: anywhere; }
+.sheet { min-width: 0; max-width: 100%; overflow-x: hidden; overflow-wrap: anywhere; }
 .sheet > * { min-width: 0; max-width: 100%; }
 .sheet-sub { font-size: var(--t-sub); color: var(--ink-2); line-height: 1.48; }
 .sheet-label { font-size: var(--t-meta); font-weight: 600; color: var(--ink-3); margin-bottom: -6px; }
@@ -2424,7 +2434,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   align-items: center;
   justify-content: center;
   padding: 24px 20px calc(env(safe-area-inset-bottom) + 24px);
-  overflow-x: clip;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .door-card, .in {

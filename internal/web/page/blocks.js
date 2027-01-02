@@ -17,12 +17,76 @@ function formula(tree) {
   return e
 }
 
+const inlineMathBox = (wrap, cell) => cell
+  ? (cell.closest('.table-wrap, .wide-one, .it') || cell)
+  : (wrap.closest('li, blockquote, p, figcaption, h1, h2, h3, h4, h5, h6, .it') || wrap.parentElement)
+
+const inlineMathMap = new WeakMap()
+const inlineMathRO = new ResizeObserver(entries => {
+  for (const entry of entries) {
+    const items = inlineMathMap.get(entry.target)
+    if (items) for (const item of items) syncInlineMath(item)
+  }
+})
+
+function syncInlineMath({ wrap, math, cell }) {
+  if (!wrap.isConnected) return
+  const box = inlineMathBox(wrap, cell)
+  if (!box) return
+  const cs = getComputedStyle(box)
+  let avail = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+  if (cell) {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    avail = Math.min(avail - 24, Math.max(12 * rem, avail - 72), 26 * rem)
+  }
+  if (avail <= 0) return
+  const mathW = Math.max(math.scrollWidth, math.getBoundingClientRect().width)
+  const wide = mathW > avail + 1
+  wrap.classList.toggle('is-wide', wide)
+  if (wide) {
+    wrap.tabIndex = 0
+    wrap.classList.toggle('goes-left', wrap.scrollLeft > 1)
+    wrap.classList.toggle('goes-right', wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 1)
+  } else {
+    wrap.removeAttribute('tabindex')
+    wrap.classList.remove('goes-left', 'goes-right')
+  }
+}
+
+// inlineMath wraps inline <math> so short formulas keep native inline height and baseline while
+// wide formulas get their own horizontal scroller in both WebKit and Chromium.
+function inlineMath(math) {
+  const wrap = el('span', { class: 'math-inline' }, math)
+  wrap.addEventListener('scroll', () => {
+    if (!wrap.classList.contains('is-wide')) return
+    wrap.classList.toggle('goes-left', wrap.scrollLeft > 1)
+    wrap.classList.toggle('goes-right', wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 1)
+  }, { passive: true })
+  const attach = () => {
+    const cell = wrap.closest('td, th')
+    const box = inlineMathBox(wrap, cell)
+    if (!box) return false
+    const item = { wrap, math, cell }
+    let set = inlineMathMap.get(box)
+    if (!set) {
+      set = new Set()
+      inlineMathMap.set(box, set)
+      inlineMathRO.observe(box)
+    }
+    set.add(item)
+    if (wrap.isConnected) syncInlineMath(item)
+    return true
+  }
+  queueMicrotask(() => { if (!attach()) requestAnimationFrame(attach) })
+  return wrap
+}
+
 function maths(tree, says, block) {
   const e = document.createElementNS(mathSpace, 'math')
   if (block) e.setAttribute('display', 'block')
   e.setAttribute('aria-label', says)
   e.append(formula(tree))
-  return e
+  return block ? e : inlineMath(e)
 }
 
 const styles = [['b', 'strong'], ['i', 'em'], ['x', 's'], ['c', 'code'], ['d', 'small']]
