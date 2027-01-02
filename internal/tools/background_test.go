@@ -919,6 +919,13 @@ func TestBashOutputWaits(t *testing.T) {
 			t.Errorf("it does not say what was missing:\n%s", got)
 		}
 	})
+	t.Run("of what a command has left running", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-exit & echo started")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60}); !strings.Contains(got, "has ended with it: give it without &") {
+			t.Errorf("it looks as if the server ran:\n%s", got)
+		}
+	})
 	t.Run("of a server that had no network", func(t *testing.T) {
 		t.Parallel()
 		reg, ctx := start(t, "helper-exit")

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -707,16 +708,8 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	case !snap.hadRawBytes:
 		b.WriteString("(no new output)")
 		summary += ", no new output"
-	case re != nil && snap.matchedLines == 0 && !snap.state.Running:
-		// Whoever waits for a line of a server that has failed would ask at once what it said.
-		rest, _, err := t.state.bg.await(ctx, id, nil, 0, nil)
-		if err != nil {
-			return CallOutput{}, err
-		}
-		_, _ = fmt.Fprintf(&b, "(no new line matches filter, and none will come. All that is new:)\n<untrusted_process_output id=%q>\n%s\n</untrusted_process_output>", id, rest.text)
-		summary += ", 0 matches"
 	case re != nil && snap.matchedLines == 0:
-		b.WriteString("(no new line matches filter; call without it to see what is new)")
+		b.WriteString(t.noMatch(ctx, id, snap.state))
 		summary += ", 0 matches"
 	default:
 		_, _ = fmt.Fprintf(&b, "<untrusted_process_output id=%q>\n", id)
@@ -738,18 +731,37 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	}
 
 	out := CallOutput{Content: b.String(), Summary: summary}
-	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running { // a server that could not open its port has ended
-		e.tell()
-		out = explainOffline(out, e.policy)
-		if e.policy != nil {
-			// The others are the credentials of the user, for which no rule is to blame.
-			out = t.state.explainHidden(out, slices.DeleteFunc(slices.Clone(e.policy.DenyReadPaths), func(p string) bool {
-				_, inside := t.state.fileName(p)
-				return !inside
-			}))
-		}
+	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running {
+		out = t.explainEnd(e, out)
 	}
 	return out, nil
+}
+
+// noMatch says that no new line matches. Of a process that has ended it has all that is new: whoever
+// waits for a line of a server that has failed would ask at once what it said.
+func (t *bashOutputTool) noMatch(ctx context.Context, id string, st procgroup.BackgroundState) string {
+	if st.Running {
+		return "(no new line matches filter; call without it to see what is new)"
+	}
+	rest, _, _ := t.state.bg.await(ctx, id, nil, 0, nil) // it waits for nothing, so nothing ends it
+	return fmt.Sprintf("(no new line matches filter, and none will come. All that is new:)\n<%[1]s id=%[2]q>\n%[3]s\n</%[1]s>", processTag, id, rest.text)
+}
+
+// explainEnd adds what the output of a process that has ended does not say itself, such as why a
+// server could not open its port.
+func (t *bashOutputTool) explainEnd(e *backgroundEntry, out CallOutput) CallOutput {
+	if e.tell() && agent.LeavesRunning(e.command) {
+		out.Content += endedInBackgroundNote
+	}
+	out = explainOffline(out, e.policy)
+	if e.policy == nil {
+		return out
+	}
+	// The others are the credentials of the user, for which no rule is to blame.
+	return t.state.explainHidden(out, slices.DeleteFunc(slices.Clone(e.policy.DenyReadPaths), func(p string) bool {
+		_, inside := t.state.fileName(p)
+		return !inside
+	}))
 }
 
 type bashKillArgs struct {
@@ -867,6 +879,10 @@ func lastPrinted(tail string) string {
 	return "What it printed last:\n" + tail
 }
 
+// endedInBackgroundNote is endedWithItNote for a command that was to run in the background: its
+// server is gone, and an exit code of 0 looks as if it had started well.
+const endedInBackgroundNote = "\n[what this command started with & has ended with it: give it without &, and it runs on in the background]"
+
 // endedTailBytes is how much of what a process printed last the news of its end has.
 const endedTailBytes = 2 << 10
 
@@ -901,6 +917,9 @@ func (r *Registry) TakeEndedCommands() []EndedCommand {
 		snap := e.snapshot(endedTailBytes)
 		took := snap.EndedAt.Sub(snap.StartedAt).Round(time.Second)
 		printed := lastPrinted(snap.Tail)
+		if agent.LeavesRunning(e.command) {
+			printed += endedInBackgroundNote
+		}
 		out = append(out, EndedCommand{
 			ID:     e.id,
 			Failed: st.ExitCode != 0 || st.TimedOut,
