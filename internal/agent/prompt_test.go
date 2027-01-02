@@ -444,6 +444,11 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 	if !strings.HasSuffix(a, "</environment>") {
 		t.Errorf("something follows the environment section:\n%s", a)
 	}
+	// Who starts kode below the root means that folder, and the tools start at the root.
+	below, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Base.", UserHomeDir: home, WorktreeRoot: repoA, StartedIn: "cửa hàng/giỏ"})
+	if err != nil || !strings.Contains(below.SystemMessage.Content, "\nThe user started kode below it, in \"cửa hàng/giỏ\": \"here\" is there, and so most likely is a file that they name without a path.\n") {
+		t.Errorf("started below the root:\n%s, %v", below.SystemMessage.Content, err)
+	}
 	// Outside the home directory no ~ form is given.
 	outside := t.TempDir()
 	if o := capture(outside); !strings.Contains(o, "Working directory: "+outside+"\nGit repository: none\n") {

@@ -687,6 +687,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,
+			StartedIn:        belowRoot(a.Workspace),
 			ReadRules:        a.Authorizer,
 			ProjectStateDir:  a.Workspace.ProjectStateDir,
 			Tools:            fullExec.Specs(),

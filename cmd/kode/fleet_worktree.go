@@ -131,13 +131,18 @@ func (b *bgSession) sharePlace(ctx context.Context) {
 	p.shared = rests
 }
 
+// belowRoot is where in the worktree the user is, "" for its root.
+func belowRoot(ws config.WorkspacePaths) string {
+	rel, err := filepath.Rel(ws.WorktreeRoot, ws.CWD)
+	if err != nil || rel == "." {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
 // cwdFor is the directory in wt that stands for the one the user is in.
 func (wt taskWorktree) cwdFor(ws config.WorkspacePaths) string {
-	rel, err := filepath.Rel(ws.WorktreeRoot, ws.CWD)
-	if err != nil {
-		return wt.dir
-	}
-	dir := filepath.Join(wt.dir, rel)
+	dir := filepath.Join(wt.dir, belowRoot(ws))
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return wt.dir // it holds nothing that is committed
 	}

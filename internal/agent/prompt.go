@@ -91,7 +91,10 @@ type PrefixOptions struct {
 	// WorkingDir is where the agent's tools run, named in the <environment>
 	// section; empty means WorktreeRoot. A task in its own git worktree sets
 	// it to that worktree.
-	WorkingDir      string
+	WorkingDir string
+	// StartedIn is the directory below WorktreeRoot in which the user started kode, relative to
+	// it, and empty for the root itself.
+	StartedIn       string
 	ProjectStateDir string
 	Tools           []llm.ToolSpec
 	ToolsLoader     func() []llm.ToolSpec `json:"-"`
@@ -193,7 +196,7 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 	// Last, as it names the directory: agents in worktrees of one repository have all
 	// before it in common, and so in the prompt cache.
-	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir, addedDirs); env != "" {
+	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.StartedIn, opts.UserHomeDir, addedDirs); env != "" {
 		sections = append(sections, env)
 	}
 
@@ -257,7 +260,7 @@ func everyProjectSections(homeKodeDir string) (sections []string, err error) {
 // keeping the prefix byte-identical across turns. The shell is the one that
 // runs commands, whatever the user's login shell is. That there is no repository
 // is said because models begin with git status.
-func environmentSection(workDir, home string, addedDirs []string) string {
+func environmentSection(workDir, startedIn, home string, addedDirs []string) string {
 	if workDir == "" {
 		return ""
 	}
@@ -265,6 +268,9 @@ func environmentSection(workDir, home string, addedDirs []string) string {
 	b.WriteString("<environment>\nWorking directory: " + workDir)
 	if t := tildePath(workDir, home); t != "" {
 		b.WriteString(" (" + t + ")")
+	}
+	if startedIn != "" {
+		fmt.Fprintf(&b, "\nThe user started kode below it, in %q: \"here\" is there, and so most likely is a file that they name without a path.", startedIn)
 	}
 	if _, err := os.Lstat(filepath.Join(workDir, ".git")); err != nil {
 		b.WriteString("\nGit repository: none")
