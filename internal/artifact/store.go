@@ -111,6 +111,7 @@ type Comment struct {
 	Quote     string    `json:"quote,omitempty"`
 	Body      string    `json:"body"`
 	Author    string    `json:"author"`
+	SessionID string    `json:"session_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	Resolved  bool      `json:"resolved,omitempty"`
 	// Delivered marks a comment the agent has been given.
@@ -503,6 +504,9 @@ func (s *Store) Comment(id string, c Comment) (Comment, error) {
 	if c.ID, err = randomHex(6); err != nil {
 		return Comment{}, err
 	}
+	if c.SessionID == "" {
+		c.SessionID = s.sessionID()
+	}
 	c.CreatedAt, c.Resolved, c.Delivered = s.now(), false, false
 	return c, s.writeCommentsLocked(id, append(all, c))
 }
@@ -561,6 +565,9 @@ func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) erro
 			return fmt.Errorf("a comment holds 1 to %d bytes of text", MaxCommentBytes)
 		}
 		all[i].Body, all[i].Delivered = b, false
+		if sid := s.sessionID(); sid != "" {
+			all[i].SessionID = sid
+		}
 	}
 	if resolved != nil {
 		all[i].Resolved = *resolved
@@ -608,6 +615,10 @@ func (s *Store) MarkDelivered(id string, cids []string) error {
 		return err
 	}
 	defer release()
+	return s.markDeliveredLocked(id, cids)
+}
+
+func (s *Store) markDeliveredLocked(id string, cids []string) error {
 	all, err := s.Comments(id)
 	if err != nil {
 		return err
@@ -626,9 +637,16 @@ type Pending struct {
 	Comments []Comment
 }
 
-// Undelivered returns every artifact with open comments the agent has not
-// been given yet.
+// Undelivered returns every artifact with open comments for this session that
+// the agent has not been given yet.
 func (s *Store) Undelivered(ctx context.Context) ([]Pending, error) {
+	s.mu.Lock()
+	sid := s.sessionID()
+	s.mu.Unlock()
+	return s.undeliveredLocked(ctx, sid)
+}
+
+func (s *Store) undeliveredLocked(ctx context.Context, sid string) ([]Pending, error) {
 	all, err := s.List(ctx)
 	if err != nil {
 		return nil, err
@@ -642,6 +660,12 @@ func (s *Store) Undelivered(ctx context.Context) ([]Pending, error) {
 		if err != nil {
 			return nil, err
 		}
+		if sid != "" {
+			open = slices.DeleteFunc(open, func(c Comment) bool {
+				target := cmp.Or(c.SessionID, m.SessionID)
+				return target != "" && target != sid
+			})
+		}
 		if len(open) > 0 {
 			out = append(out, Pending{Meta: m, Comments: open})
 		}
@@ -652,28 +676,61 @@ func (s *Store) Undelivered(ctx context.Context) ([]Pending, error) {
 // maxContextBlockBytes bounds the comments one message carries.
 const maxContextBlockBytes = 16 << 10
 
+type commentMark struct {
+	id   string
+	cids []string
+}
+
+func commentIDs(comments []Comment) []string {
+	ids := make([]string, len(comments))
+	for i, c := range comments {
+		ids[i] = c.ID
+	}
+	return ids
+}
+
+func (s *Store) markBatchLocked(marks []commentMark) error {
+	for _, m := range marks {
+		if err := s.markDeliveredLocked(m.id, m.cids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TakeContextBlock returns the block that gives the agent the comments it has
-// not seen, and how many it holds, and marks them delivered. It is "" when
-// there are none. Comments beyond the size of one message wait for the next.
-func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, err error) {
-	pending, err := s.Undelivered(ctx)
+// not seen, and how many it holds, and marks them delivered under the store
+// lock. When keep is given, comments are marked delivered only after keep
+// reports that the block was durably kept. It is "" when there are none.
+// Comments beyond the size of one message wait for the next.
+func (s *Store) TakeContextBlock(ctx context.Context, keep ...func(block string) bool) (block string, taken int, err error) {
+	release, err := s.hold()
+	if err != nil {
+		return "", 0, err
+	}
+	defer release()
+	pending, err := s.undeliveredLocked(ctx, s.sessionID())
 	if err != nil || len(pending) == 0 {
 		return "", 0, err
+	}
+	var save func(string) bool
+	if len(keep) > 0 {
+		save = keep[0]
 	}
 	var b strings.Builder
 	b.WriteString("The user commented on artifacts (artifact_read shows them in full):")
 	waiting := 0
+	var marks []commentMark
 	for _, p := range pending {
 		text, n := firstComments(p.Meta, p.Comments, maxContextBlockBytes-b.Len(), taken == 0)
 		waiting += len(p.Comments) - n
 		if n == 0 {
 			continue
 		}
-		ids := make([]string, n)
-		for i, c := range p.Comments[:n] {
-			ids[i] = c.ID
-		}
-		if err := s.MarkDelivered(p.Meta.ID, ids); err != nil {
+		ids := commentIDs(p.Comments[:n])
+		if save != nil {
+			marks = append(marks, commentMark{id: p.Meta.ID, cids: ids})
+		} else if err := s.markDeliveredLocked(p.Meta.ID, ids); err != nil {
 			if taken == 0 {
 				return "", 0, err
 			}
@@ -686,7 +743,14 @@ func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, 
 	if waiting > 0 {
 		fmt.Fprintf(&b, "\n(%d more comments come with the next messages)", waiting)
 	}
-	return ui.ContextBlock("artifact_comments", b.String()), taken, nil
+	block = ui.ContextBlock("artifact_comments", b.String())
+	if save != nil {
+		if !save(block) {
+			return "", 0, nil
+		}
+		return block, taken, s.markBatchLocked(marks)
+	}
+	return block, taken, nil
 }
 
 // firstComments formats as many comments as fit into maxBytes, and with atLeastOne

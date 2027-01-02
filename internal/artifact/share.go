@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +41,7 @@ func (p *sharedPlan) fit() {
 	p.Comments = p.Comments[:min(len(p.Comments), MaxComments)]
 	for i, c := range p.Comments {
 		p.Comments[i].Body, p.Comments[i].Quote = textutil.TruncateUTF8(c.Body, MaxCommentBytes), textutil.TruncateUTF8(c.Quote, MaxQuoteBytes)
+		p.Comments[i].SessionID = textutil.TruncateUTF8(c.SessionID, MaxNameBytes)
 		if p.Comments[i].ID = textutil.TruncateUTF8(c.ID, MaxNameBytes); c.Author != AuthorAgent {
 			p.Comments[i].Author = AuthorUser
 		}
@@ -128,8 +128,11 @@ func (s *Store) PutPlan(it memory.WorkItem) error {
 		return fmt.Errorf("%w: it is longer than can be kept", memory.ErrUnusableWork)
 	}
 	p.fit() // the other kode may have had other limits
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if old, err := s.Get(it.ID); err == nil && old.From == "" {
 		return nil
 	}
@@ -155,13 +158,19 @@ func (s *Store) putLocked(m Meta, text string, comments []Comment) error {
 	if err := writeAtomic(filepath.Join(dir, "revisions", strconv.Itoa(m.Revision)+".md"), []byte(text)); err != nil {
 		return err
 	}
-	return errors.Join(s.writeCommentsLocked(m.ID, comments), s.writeMetaLocked(m))
+	if err := s.writeCommentsLocked(m.ID, comments); err != nil {
+		return err
+	}
+	return s.writeMetaLocked(m)
 }
 
 // RemovePlan forgets an artifact of another machine.
 func (s *Store) RemovePlan(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if m, err := s.Get(id); err != nil || m.From == "" {
 		return nil
 	}
@@ -171,12 +180,15 @@ func (s *Store) RemovePlan(id string) error {
 // TakePlans copies the artifacts of a conversation of another machine for the session
 // here that goes on with it.
 func (s *Store) TakePlans(ctx context.Context, from, session string) error {
+	release, err := s.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	all, err := s.List(ctx)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, m := range all {
 		if m.From == "" || m.SessionID != from {
 			continue

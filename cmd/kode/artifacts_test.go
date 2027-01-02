@@ -136,6 +136,45 @@ func TestArtifactCommentsReachTheNextMessageOnce(t *testing.T) {
 	}
 }
 
+// When saving state.db fails (full disk or unwritable storage), deliverComments
+// must not mark comments delivered on disk so they are not lost on restart.
+func TestDeliverCommentsKeepsCommentsUndeliveredWhenSessionSaveFails(t *testing.T) {
+	t.Parallel()
+	inst, u := newArtifactRig(t)
+	m, err := u.store.Write(artifact.KindDoc, "report.md", "alpha\nbeta\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.store.Comment(m.ID, artifact.Comment{LineStart: 2, LineEnd: 2, Body: "do not lose me"}); err != nil {
+		t.Fatal(err)
+	}
+	// Block state.db opening/writing with a directory (works even as root).
+	if err := os.MkdirAll(inst.Workspace.StateDBPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u.deliverComments(t.Context())
+	open, err := u.store.Open(m.ID)
+	if err != nil || len(open) != 1 || open[0].Body != "do not lose me" {
+		t.Fatalf("comments after failed session save = %+v, %v; want still undelivered", open, err)
+	}
+	// Once state.db is writable again, a fresh session for the same conversation
+	// still receives the comment.
+	if err := os.RemoveAll(inst.Workspace.StateDBPath); err != nil {
+		t.Fatal(err)
+	}
+	sess2, _, err := inst.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.session = sess2
+	if n := u.deliverComments(t.Context()); n != 1 || !strings.Contains(lastUserMessage(u.session), "do not lose me") {
+		t.Fatalf("delivery after recovery = %d, msg=%q", n, lastUserMessage(u.session))
+	}
+	if open, err := u.store.Open(m.ID); err != nil || len(open) != 0 {
+		t.Fatalf("comments after successful delivery = %+v, %v; want none open", open, err)
+	}
+}
+
 func TestArtifactsApproveOutsidePlanSubmitSwitchesModeAndTellsTheAgent(t *testing.T) {
 	t.Parallel()
 	inst, u := newArtifactRig(t)

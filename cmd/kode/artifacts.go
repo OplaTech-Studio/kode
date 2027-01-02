@@ -391,18 +391,16 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 }
 
 // deliverComments puts comments the agent has not seen into the next user
-// message, and returns how many.
+// message, and returns how many. Comments are marked delivered only after the
+// session is saved so a failed save or crash does not lose them.
 func (u *artifactUI) deliverComments(ctx context.Context) int {
-	block, n, err := u.store.TakeContextBlock(ctx)
+	_, n, err := u.store.TakeContextBlock(ctx, func(block string) bool {
+		u.session.AddUserContext(block)
+		return u.active.saveBestEffort(ctx, u.app, u.session)
+	})
 	if err != nil {
 		u.app.warnOnce("artifact comments not sent: " + err.Error())
-		return 0
 	}
-	if block == "" {
-		return 0
-	}
-	u.session.AddUserContext(block)
-	u.active.saveBestEffort(ctx, u.app, u.session) // they count as sent already, so they may not be lost
 	return n
 }
 

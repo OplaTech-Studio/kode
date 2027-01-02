@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
@@ -404,5 +405,84 @@ func TestPutPlanKeepsToTheLimits(t *testing.T) {
 	}
 	if c := comments[0]; len(c.Body) != MaxCommentBytes || len(c.Quote) != MaxQuoteBytes || len(c.ID) != MaxNameBytes || c.Author != AuthorUser || comments[1].Author != AuthorAgent || comments[1].Body != "fine" {
 		t.Errorf("a comment of %d bytes, a quote of %d, an id of %d, by %.20q; and %+v", len(c.Body), len(c.Quote), len(c.ID), c.Author, comments[1])
+	}
+}
+
+// PutPlan, RemovePlan and TakePlans must take the cross-process store flock so
+// concurrent sync processes cannot interleave writes and removals.
+func TestShareOpsWaitForCrossProcessStoreLock(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	dir := filepath.Join(t.TempDir(), "artifacts")
+	s := storeAt(dir, "sess", &now)
+	id := "0000000000000000001a"
+	content := packedPlan(t, sharedPlan{
+		Meta: Meta{ID: id, Name: "shared.md", Kind: KindPlan, SessionID: "old-sess", Status: StatusDraft},
+		Text: "line one\n",
+	})
+	item := workItem(id, "laptop", content)
+
+	for _, tc := range []struct {
+		name string
+		prep func()
+		run  func() error
+	}{
+		{"PutPlan", func() {}, func() error { return s.PutPlan(item) }},
+		{"TakePlans", func() {
+			if err := s.PutPlan(item); err != nil {
+				t.Fatal(err)
+			}
+		}, func() error { return s.TakePlans(t.Context(), "old-sess", "new-sess") }},
+		{"RemovePlan", func() {
+			if err := s.PutPlan(item); err != nil {
+				t.Fatal(err)
+			}
+		}, func() error { return s.RemovePlan(id) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.prep()
+			unlock, err := config.LockFile(filepath.Join(dir, "store"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tc.run() }()
+			select {
+			case err := <-done:
+				unlock()
+				t.Fatalf("%s completed without waiting for the cross-process store lock (err=%v)", tc.name, err)
+			case <-time.After(80 * time.Millisecond):
+			}
+			unlock()
+			if err := <-done; err != nil {
+				t.Fatalf("%s after unlock: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+// If writing comments.jsonl fails during PutPlan, meta.json must not be written
+// or the artifact appears in List with missing or stale comments.
+func TestPutPlanDoesNotWriteMetaWhenCommentsWriteFails(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
+	s := storeAt(filepath.Join(t.TempDir(), "artifacts"), "sess", &now)
+	id := "0000000000000000001b"
+	if err := os.MkdirAll(filepath.Join(s.Dir(), id, "comments.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := packedPlan(t, sharedPlan{
+		Meta:     Meta{ID: id, Name: "broken.md", Kind: KindPlan, Status: StatusDraft},
+		Text:     "step 1\n",
+		Comments: []Comment{{ID: "c1", LineStart: 1, LineEnd: 1, Body: "note"}},
+	})
+	if err := s.PutPlan(workItem(id, "laptop", content)); err == nil {
+		t.Fatal("PutPlan succeeded when comments.jsonl could not be written")
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir(), id, "meta.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("meta.json was written despite comments.jsonl failure: err=%v", err)
+	}
+	if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("broken artifact is visible via Get: err=%v", err)
 	}
 }
