@@ -863,6 +863,52 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// calmListMetadata verifies the calm Sessions list keeps folder/branch, timestamp, machine name,
+// team-lead questions, and Earlier grouping for long lists.
+async function calmListMetadata() {
+  const now = Date.now()
+  const rows = [
+    { id: 'a', title: 'Top ask', state: 'asks', asksId: 'q-top', now: 'Run make?', place: 'repo-a · main', when: now },
+    { id: 'b', title: 'Working task', state: 'works', now: 'Running tests', place: 'repo-b · feat/x', when: now - 5 * 60e3 },
+    { id: 'c', title: 'Lead session', state: 'asks', asksId: 'q-lead', now: 'Edit c.go?', place: 'repo-c · fix', byTeam: false, team: { kind: 'Swarm', goal: 'Ship C', done: 1, all: 2, working: 1 }, when: now - 10 * 60e3 },
+    { id: 'd', title: 'Finished goal', state: 'done', now: 'goal reached', place: 'repo-d · main', when: now - 2 * 864e5 },
+  ]
+  await test('rows', rows)
+  const findRow = title => [...document.querySelectorAll('#rows a.row')].find(r => r.querySelector('.session-row-title')?.textContent === title)
+  const workRow = await wait('working row in list', () => findRow('Working task'))
+  const doneRow = findRow('Finished goal')
+  const leadRow = findRow('Lead session')
+  const teamEl = findRow('Ship C')
+  check('Home header shows the connected machine name even when Focus Stage is active',
+    !!$('#machine')?.textContent.trim(),
+    JSON.stringify($('#machine')?.textContent))
+  check('working session row shows folder/branch and timestamp',
+    workRow.innerText.includes('repo-b · feat/x') && workRow.innerText.includes('5m'),
+    workRow.innerText)
+  check('done session row with a summary still shows folder/branch and date',
+    doneRow.innerText.includes('goal reached') && doneRow.innerText.includes('repo-d · main') && !!doneRow.querySelector('.session-row-when')?.textContent.trim(),
+    doneRow.innerText)
+  check('a session with a team and its own question shows both the team row and its question row',
+    !!teamEl && !!leadRow && leadRow.dataset.state === 'asks' && leadRow.innerText.includes('Edit c.go?'),
+    JSON.stringify({ hasTeam: !!teamEl, hasLead: !!leadRow, leadState: leadRow?.dataset.state, leadText: leadRow?.innerText }))
+
+  // Long list (>10 sessions) shows Earlier grouping
+  const longRows = Array.from({ length: 12 }, (_, i) => ({
+    id: 's' + i, title: 'Session ' + i, state: 'done', now: '', place: 'repo-' + i,
+    when: i < 6 ? now - i * 60e3 : now - (i - 4) * 864e5,
+  }))
+  await test('rows', longRows)
+  await wait('12th session in long list', () => findRow('Session 11'))
+  check('a long session list groups older done sessions under Earlier',
+    [...document.querySelectorAll('#rows .part')].some(h => h.textContent === 'Earlier'))
+
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now },
+    { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+  ])
+  await wait('restored default rows after calmListMetadata', () => findRow('First'))
+}
+
 // homeConcurrentAnswer verifies Home Focus Stage rescues Decline drafts and announces when
 // another device answers, and confirms lost-in-flight answers via byThisPage without false alerts.
 async function homeConcurrentAnswer() {
@@ -1335,6 +1381,7 @@ try {
   await diffLayout()
   await tableGap()
   await homeConcurrentAnswer()
+  await calmListMetadata()
   await focusStage()
   await themeAndChoosers()
   await badHash()

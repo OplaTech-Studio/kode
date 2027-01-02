@@ -9,6 +9,7 @@ import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
 const waits = r => r.state === 'works' && /^((?:goes on|looks again) at \d+:\d+): (.*)/s.exec(r.now)
+const today = r => !r.when || new Date(r.when).toDateString() === new Date().toDateString() || Date.now() - r.when < 6 * 36e5
 const unmet = r => r.state === 'done' && r.now.startsWith('goal stopped')
 const canStage = r => r.state === 'asks' && !r.byTeam && !r.only
 
@@ -301,15 +302,18 @@ function row(r, open) {
   if (!e) {
     const title = el('span', { class: 'session-row-title named' })
     const dot = el('span', { class: 'pulse-dot', 'aria-hidden': 'true' })
-    const subText = el('span', { class: 'cut' })
-    const sub = el('span', { class: 'session-row-sub cut' }, dot, subText)
+    const subText = el('span', { class: 'session-row-status cut' })
+    const placeEl = el('span', { class: 'session-row-place cut' })
+    const sub = el('span', { class: 'session-row-sub' }, dot, subText, placeEl)
+    const whenEl = el('span', { class: 'session-row-when foot num' })
     const a = el('a', { class: 'row session-row', href: '#chat/' + encodeURIComponent(r.id) },
       el('span', { class: 'session-row-main' }, title, sub),
-      el('span', { class: 'session-row-chevron' }, icon('chevron', 'ic-sm')))
-    e = { a, title, dot, subText }
+      el('span', { class: 'session-row-right' }, whenEl, el('span', { class: 'session-row-chevron' }, icon('chevron', 'ic-sm'))))
+    e = { a, title, dot, subText, placeEl, whenEl }
     known.set(r.id, e)
   }
   named(e.title, r.title)
+  put(e.whenEl, r.when ? ago(r.when) : '')
   const off = unheardOf()
   const [, later, why] = waits(r) || []
   const again = asksAgain(r.now)
@@ -317,14 +321,17 @@ function row(r, open) {
 
   let dataState = r.state
   let showDot = false
+  let placeLabel = r.place ? '· ' + r.place : ''
   e.next = null
 
   if (again) {
     dataState = 'later'
+    placeLabel = ''
     e.next = () => put(e.subText, `${again} · ${r.place} · ${off ? was('asks again') : `asks again by itself ${r.next ? until(r.next) : ''}`.trim()}`)
     e.next()
   } else if (later) {
     dataState = 'later'
+    placeLabel = ''
     put(e.subText, `${why} · ${r.place} · ${off ? was(later) : later}`)
   } else if (r.state === 'works') {
     dataState = 'works'
@@ -342,10 +349,15 @@ function row(r, open) {
     put(e.subText, clean || 'Stopped before it was done')
   } else {
     dataState = 'done'
-    const summary = r.now || [r.place, ago(r.when)].filter(Boolean).join(' · ')
-    put(e.subText, summary || (r.only ? 'Open in a terminal' : 'Done'))
+    if (r.now) {
+      put(e.subText, r.now)
+    } else {
+      placeLabel = ''
+      put(e.subText, r.place || (r.only ? 'Open in a terminal' : 'Done'))
+    }
   }
 
+  put(e.placeEl, placeLabel)
   e.a.dataset.state = dataState
   e.dot.hidden = !showDot
   if (r.id === open) e.a.setAttribute('aria-current', 'true')
@@ -364,13 +376,18 @@ const release = after => {
 $('#rows')?.addEventListener('pointerdown', () => release(2000))
 for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { if (held) release(0) })
 
+const todayHead = el('h3', { class: 'part', text: 'Today' })
+const earlierHead = el('h3', { class: 'part', text: 'Earlier' })
+
 function drawRows(rows, open, team, topId) {
   const nav = $('#rows'), section = $('#sessions-section')
   if (!nav) return
   const out = []
   const seen = new Set()
+  const seenTeams = new Set()
   const pushTeam = r => {
-    seen.add(r.id)
+    seenTeams.add(r.id)
+    if (r.byTeam || r.state !== 'asks' || r.id === topId) seen.add(r.id)
     const e = teamRow(r, teams.get(r.id))
     teams.set(r.id, e)
     if (r.id === team || r.byTeam && r.id === open) e.a.setAttribute('aria-current', 'true')
@@ -384,21 +401,38 @@ function drawRows(rows, open, team, topId) {
 
   // Order matching Direction B: active working -> teams -> copy waiting -> stopped/broken -> waiting/scheduled -> next asks -> done
   const buckets = [
-    r => !r.team && r.state === 'works' && !waits(r) && !asksAgain(r.now),
-    r => !!r.team,
-    r => !r.team && r.copyFiles > 0 && r.state !== 'asks',
-    r => !r.team && (r.state === 'wrong' || unmet(r)),
-    r => !r.team && (waits(r) || asksAgain(r.now)),
-    r => !r.team && r.state === 'asks' && r.id !== topId,
-    r => !r.team && r.id !== topId,
+    { match: r => !r.team && r.state === 'works' && !waits(r) && !asksAgain(r.now) },
+    { match: r => !!r.team, asTeam: true },
+    { match: r => !r.team && r.copyFiles > 0 && r.state !== 'asks' },
+    { match: r => !r.team && (r.state === 'wrong' || unmet(r)) },
+    { match: r => !r.team && (waits(r) || asksAgain(r.now)) },
+    { match: r => r.state === 'asks' && !r.byTeam && r.id !== topId },
   ]
-  for (const match of buckets) {
+  for (const { match, asTeam } of buckets) {
     for (const r of rows) {
-      if (seen.has(r.id) || r.id === topId && !r.team) continue
+      if (asTeam ? seenTeams.has(r.id) : (seen.has(r.id) || r.id === topId)) continue
       if (!match(r)) continue
-      if (r.team) pushTeam(r)
+      if (asTeam) pushTeam(r)
       else pushRow(r)
     }
+  }
+
+  const doneRows = rows.filter(r => !seen.has(r.id) && r.id !== topId)
+  if (rows.length > 10) {
+    const doneToday = doneRows.filter(today)
+    const doneEarlier = doneRows.filter(r => !today(r))
+    if (doneEarlier.length > 0) {
+      if (doneToday.length > 0) {
+        out.push(todayHead)
+        doneToday.forEach(pushRow)
+      }
+      out.push(earlierHead)
+      doneEarlier.forEach(pushRow)
+    } else {
+      doneRows.forEach(pushRow)
+    }
+  } else {
+    doneRows.forEach(pushRow)
   }
 
   for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)

@@ -563,12 +563,25 @@ svg.ic-xs { width: 14px; height: 14px; }
 
 .topbar-home { justify-content: space-between; }
 
+.brand-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
 .brand {
   font-size: 1.0625rem;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--ink-2);
+  flex: none;
 }
+.brand-machine {
+  font-size: var(--t-meta);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.brand-machine:empty { display: none; }
 
 .topbar-actions {
   display: flex;
@@ -1151,12 +1164,29 @@ a.row, .session-row {
 .session-row-sub {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: var(--t-past);
   line-height: 1.36;
   color: var(--ink-3);
   min-width: 0;
 }
+.session-row-status { min-width: 0; flex: 0 1 auto; }
+.session-row-place {
+  color: var(--ink-3);
+  font-weight: 400;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.session-row-place:empty { display: none; }
+.session-row-when { flex: none; }
+.part {
+  font-size: var(--t-meta);
+  font-weight: 550;
+  color: var(--ink-3);
+  letter-spacing: 0.01em;
+  padding: 16px 0 4px;
+}
+.part:first-child { padding-top: 4px; }
 .session-row[data-state="works"] .session-row-sub { color: var(--mint); font-weight: 500; }
 .session-row[data-state="asks"] .session-row-sub,
 .session-row[data-state="stuck"] .session-row-sub,

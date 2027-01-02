@@ -195,6 +195,7 @@ function leave(why) {
   show(null)
   showTeam(null)
   clearList()
+  if ($('#machine')) $('#machine').textContent = ''
   forget()
   start(why)
 }
@@ -213,6 +214,7 @@ async function start(why, code = scanned()) {
     const door = await ask('door', undefined, { quietly: true, time: 8000 })
     if (mine !== starts) return
     machine = door.machine
+    if ($('#machine')) $('#machine').textContent = machine || ''
     if (door.signedIn) {
       $('#door').hidden = true
       return enter()
