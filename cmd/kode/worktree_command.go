@@ -527,6 +527,9 @@ func indentLines(s, indent string) string {
 // tell gives the agent text with the next message.
 func (u *changesUI) tell(ctx context.Context, tag, text string) {
 	u.session.AddUserContext(ui.ContextBlock(tag, text))
+	if tag == "worktree_update" && len(u.session.History()) == 1 {
+		return // no conversation has begun yet, and kode -c goes on with the one before
+	}
 	u.active.saveBestEffort(ctx, u.app, u.session)
 }
 

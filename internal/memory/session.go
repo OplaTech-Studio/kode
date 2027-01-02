@@ -756,7 +756,10 @@ func deriveSessionTitle(history []llm.Message) string {
 			return SessionName(text)
 		}
 	}
-	return "(compacted session)"
+	if len(history) > 0 && strings.HasPrefix(history[0].Content, checkpointHeader) {
+		return "(compacted session)"
+	}
+	return "(nothing said yet)"
 }
 
 // SessionName is text as the one line, of limited length, that names a session. A letter

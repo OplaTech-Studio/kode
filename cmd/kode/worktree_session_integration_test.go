@@ -278,6 +278,21 @@ func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
 	}
 }
 
+// Who starts kode only to take over what a session did has had no conversation there, and kode -c
+// goes on with the one before.
+func TestIntegrationWorktreesBeginNoConversation(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "new.txt", "new\n", 0o644)
+	r.run("apply " + name)
+	if list, err := r.app.Sessions.ListByCWD(t.Context(), r.app.Workspace.CWD, 9); err != nil || len(list) != 0 {
+		t.Errorf("saved: %+v, %v", list, err)
+	}
+	if hist := r.session.History(); len(hist) != 1 || !strings.Contains(hist[0].Content, "The user applied the changes") {
+		t.Errorf("the model hears %+v", hist)
+	}
+}
+
 // Nothing arrives that the user has not seen.
 func TestIntegrationWorktreesApplyWhatWasShown(t *testing.T) {
 	r := newChangesRig(t)
