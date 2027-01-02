@@ -19,14 +19,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
-	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -347,7 +346,7 @@ type hashedFile struct {
 	data []byte
 }
 
-// readFilesParallel reads and hashes rels with workers goroutines. Files that
+// readFilesParallel reads and hashes rels, some at the same time. Files that
 // cannot be read are left out; the result is sorted by path.
 func readFilesParallel(
 	ctx context.Context,
@@ -356,36 +355,16 @@ func readFilesParallel(
 	rels []string,
 	maxFileBytes int64,
 ) ([]hashedFile, error) {
-	workers := min(max(2, runtime.GOMAXPROCS(0)), len(rels))
-	jobs := make(chan string)
-	var mu sync.Mutex
-	out := make([]hashedFile, 0, len(rels))
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			defer crash.Recover()
-			for rel := range jobs {
-				if sf, data, ok := readAndHashFile(root, guards, rel, maxFileBytes); ok {
-					mu.Lock()
-					out = append(out, hashedFile{file: sf, data: data})
-					mu.Unlock()
-				}
-			}
-		})
-	}
-send:
-	for _, rel := range rels {
-		select {
-		case <-ctx.Done():
-			break send
-		case jobs <- rel:
+	found := make([]hashedFile, len(rels))
+	tools.InParallel(ctx, len(rels), max(2, runtime.GOMAXPROCS(0)), func(i int) {
+		if sf, data, ok := readAndHashFile(root, guards, rels[i], maxFileBytes); ok {
+			found[i] = hashedFile{file: sf, data: data}
 		}
-	}
-	close(jobs)
-	wg.Wait()
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	out := slices.DeleteFunc(found, func(f hashedFile) bool { return f.file.RelPath == "" })
 	slices.SortFunc(out, func(a, b hashedFile) int { return cmp.Compare(a.file.RelPath, b.file.RelPath) })
 	return out, nil
 }

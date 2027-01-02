@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -525,10 +526,14 @@ func (s *Store) ApplySyncBatch(ctx context.Context, worktreeRoot string, b SyncB
 	defer func() { _ = tx.Rollback() }()
 
 	nowUTC := time.Now().UTC().Format(time.RFC3339Nano)
+	var rows newRows
 	for _, rec := range b.Upserts {
-		if err := upsertOneFileTx(ctx, tx, worktreeRoot, b.EmbeddingModel, rec); err != nil {
+		if err := rows.addFile(ctx, tx, worktreeRoot, b.EmbeddingModel, rec); err != nil {
 			return err
 		}
+	}
+	if err := rows.insert(ctx, tx); err != nil {
+		return err
 	}
 	for _, f := range b.Shared {
 		if _, err := linkFileTx(ctx, tx, worktreeRoot, f); err != nil {
@@ -649,7 +654,35 @@ func linkFileTx(ctx context.Context, tx *sql.Tx, worktreeRoot string, f ScannedF
 	return n > 0, err
 }
 
-func upsertOneFileTx(
+// newRows gathers the symbols and the chunks of the files of a batch. After each statement the
+// search index writes what it has of it, so one for each row took most of the time of a first
+// index, and a minute for a generated file with very many names.
+type newRows struct{ symbols, chunks [][]any }
+
+const rowsPerInsert = 200
+
+func (r *newRows) insert(ctx context.Context, tx *sql.Tx) error {
+	for _, t := range []struct {
+		into string
+		rows [][]any
+	}{
+		{`code_symbols (content_id, symbol_index, name, kind, receiver, signature, start_line, end_line, top_level)`, r.symbols},
+		{`code_chunks (content_id, rel_path, chunk_index, symbol_name, symbol_kind, start_line, end_line, content, content_sha256,
+			embedding_model, embedding_dim, embedding)`, r.chunks},
+	} {
+		for rows := range slices.Chunk(t.rows, rowsPerInsert) {
+			row := "(" + strings.Repeat("?, ", len(rows[0])-1) + "?)"
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+t.into+` VALUES `+strings.Repeat(row+", ", len(rows)-1)+row+`;`, slices.Concat(rows...)...); err != nil {
+				return fmt.Errorf("insert the symbols and chunks of new files: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// addFile records that worktreeRoot has the file of rec, and gathers the rows of a content
+// that the index does not hold.
+func (r *newRows) addFile(
 	ctx context.Context,
 	tx *sql.Tx,
 	worktreeRoot, embeddingModel string,
@@ -681,58 +714,19 @@ func upsertOneFileTx(
 	}
 
 	for idx, sym := range rec.Parsed.Symbols {
-		topInt := 0
-		if sym.TopLevel {
-			topInt = 1
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO code_symbols (
-				content_id, symbol_index, name, kind, receiver, signature, start_line, end_line, top_level
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-			content,
-			idx,
-			sym.Name,
-			sym.Kind,
-			sym.Receiver,
-			sym.Signature,
-			sym.StartLine,
-			sym.EndLine,
-			topInt,
-		); err != nil {
-			return fmt.Errorf("insert code_symbols %s[%d]: %w", relPath, idx, err)
-		}
+		r.symbols = append(r.symbols, []any{
+			content, idx, sym.Name, sym.Kind, sym.Receiver, sym.Signature, sym.StartLine, sym.EndLine, sym.TopLevel,
+		})
 	}
-
 	for idx, ch := range rec.Parsed.Chunks {
-		var embModel string
-		var embDim int
-		var embBlob []byte
-		if cached, ok := reusableVecs[ch.ContentSHA256]; ok {
-			embModel = embeddingModel
-			embDim = cached.dim
-			embBlob = cached.blob
+		vec, model := reusableVecs[ch.ContentSHA256], ""
+		if vec.dim > 0 {
+			model = embeddingModel
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO code_chunks (
-				content_id, rel_path, chunk_index, symbol_name, symbol_kind,
-				start_line, end_line, content, content_sha256,
-				embedding_model, embedding_dim, embedding
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-			content,
-			relPath,
-			idx,
-			ch.SymbolName,
-			ch.SymbolKind,
-			ch.StartLine,
-			ch.EndLine,
-			ch.Content,
-			ch.ContentSHA256,
-			embModel,
-			embDim,
-			embBlob,
-		); err != nil {
-			return fmt.Errorf("insert code_chunks %s[%d]: %w", relPath, idx, err)
-		}
+		r.chunks = append(r.chunks, []any{
+			content, relPath, idx, ch.SymbolName, ch.SymbolKind, ch.StartLine, ch.EndLine, ch.Content, ch.ContentSHA256,
+			model, vec.dim, vec.blob,
+		})
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -45,6 +47,7 @@ const (
 	maxEmbedInputBytes  = 8 << 10
 	syncBatchFiles      = 200
 	racyMtimeWindow     = 2 * time.Second
+	parseWorkers        = 4
 )
 
 // Embedder abstracts optional vector embedding generation (1 method).
@@ -351,20 +354,22 @@ func (r *syncRun) commitChunk(ctx context.Context, chunk []string, start int) er
 	}
 	batch := SyncBatch{EmbeddingModel: r.model}
 	gotRead := make(map[string]bool, len(read))
-	for i, hf := range read {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	var fresh []hashedFile
+	for _, hf := range read {
 		gotRead[hf.file.RelPath] = true
 		if hf.file.ModTimeNs > r.racyAfter {
 			hf.file.ModTimeNs = 0
 		}
-		if err := r.idx.addToBatch(ctx, &batch, hf, r.stored[hf.file.RelPath]); err != nil {
+		held, err := r.idx.addHeld(ctx, &batch, hf.file, r.stored[hf.file.RelPath])
+		if err != nil {
 			return err
 		}
-		if r.onProgress != nil {
-			r.onProgress(start+i+1, len(r.toRead))
+		if !held {
+			fresh = append(fresh, hf)
 		}
+	}
+	if batch.Upserts, err = r.parse(ctx, fresh, start+len(read)-len(fresh)); err != nil {
+		return err
 	}
 	r.dropUnread(chunk, gotRead)
 	if err := r.idx.store.ApplySyncBatch(ctx, r.idx.ws.WorktreeRoot, batch); err != nil {
@@ -407,31 +412,48 @@ func (r *syncRun) commit(ctx context.Context) (SyncStats, error) {
 	return r.stats, nil
 }
 
-// addToBatch puts a file that was read where it belongs in batch, and parses it
-// when the index does not hold its content yet. prev is what the index has of it
-// in this worktree, if anything.
-func (idx *Indexer) addToBatch(ctx context.Context, batch *SyncBatch, hf hashedFile, prev storedFile) error {
-	if prev.sha == hf.file.SHA256 && prev.lang == hf.file.Language {
-		batch.Touched = append(batch.Touched, hf.file)
-		return nil
+// addHeld puts a file whose content the index holds where it belongs in batch, and reports
+// false for another one. prev is what the index has of it in this worktree, if anything.
+func (idx *Indexer) addHeld(ctx context.Context, batch *SyncBatch, f ScannedFile, prev storedFile) (held bool, err error) {
+	if prev.sha == f.SHA256 && prev.lang == f.Language {
+		batch.Touched = append(batch.Touched, f)
+		return true, nil
 	}
-	held, err := idx.store.holds(ctx, hf.file)
-	if err != nil {
-		return err
+	if held, err = idx.store.holds(ctx, f); held {
+		batch.Shared = append(batch.Shared, f)
 	}
-	if held {
-		batch.Shared = append(batch.Shared, hf.file)
-		return nil
+	return held, err
+}
+
+// parse parses files that are new to the index, and gives them in their order. It is what
+// takes the time of a first index, so several are parsed at once: not one for each
+// processor, as the user works on the same machine, and a parser may take maxParseMemory.
+// done counts the changed files that were looked at before.
+func (r *syncRun) parse(ctx context.Context, files []hashedFile, done int) ([]IndexedFileRecord, error) {
+	records, errs := make([]IndexedFileRecord, len(files)), make([]error, len(files))
+	progress := r.onProgress
+	if progress == nil {
+		progress = func(int, int) {}
 	}
-	parsed, err := ParseFile(ctx, idx.selfExecutable, hf.file.RelPath, hf.data)
-	if err != nil {
-		return err
+	if done > 0 {
+		progress(done, len(r.toRead))
 	}
-	if idx.onFileParsed != nil {
-		idx.onFileParsed(hf.file.RelPath)
-	}
-	batch.Upserts = append(batch.Upserts, IndexedFileRecord{File: hf.file, Parsed: parsed})
-	return nil
+	var mu sync.Mutex // the callbacks hear of one file after the other
+	tools.InParallel(ctx, len(files), min(parseWorkers, runtime.GOMAXPROCS(0)), func(i int) {
+		f := files[i]
+		records[i].File = f.file
+		if records[i].Parsed, errs[i] = ParseFile(ctx, r.idx.selfExecutable, f.file.RelPath, f.data); errs[i] != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.idx.onFileParsed != nil {
+			r.idx.onFileParsed(f.file.RelPath)
+		}
+		done++
+		progress(done, len(r.toRead))
+	})
+	return records, cmp.Or(ctx.Err(), errors.Join(errs...))
 }
 
 // embeddingModel returns the configured embedding model, or "" when embeddings
