@@ -72,6 +72,7 @@ type bgSession struct {
 	wt   taskWorktree // where it works, zero in place
 	// applied is the file that is there once the user has taken its changes over, see takenOf.
 	applied string
+	showing sync.Mutex // see showWaiting
 	// saidTaken is what it has said of that last, and appliedHere that the next time has been said
 	// already. mu is for both.
 	saidTaken   string
@@ -455,7 +456,7 @@ func (b *bgSession) Ready() <-chan struct{} { return b.ready }
 
 func (b *bgSession) look() {
 	b.wakePrompt()
-	go b.answerNow()
+	go b.hear()
 }
 
 func (b *bgSession) wakePrompt() {
@@ -533,6 +534,7 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 		if !line.resume {
 			b.somebodyIsThere(0)
 		}
+		b.showWaiting()
 		if waiting, err := b.store.Pending(b.ctx, b.id); err == nil && len(waiting) > 0 {
 			b.wakePrompt()
 		}
@@ -752,7 +754,7 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	b.away.turns++
 	b.worked, b.cutTurn = 0, cancel
 	b.mu.Unlock()
-	go b.answerNow() // what was sent while the process started, such as /goal stop, need not wait for the end of the turn
+	go b.hear() // what was sent while the process started, such as /goal stop, need not wait for the end of the turn
 
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
@@ -809,6 +811,11 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 // model to read before its next step. Like every other one they count as arrived with the
 // first save that holds them. One with pictures waits for the end of the turn.
 func (b *bgSession) sentMeanwhile(ctx context.Context) (texts []string) {
+	defer func() {
+		if len(texts) > 0 {
+			b.showWaiting()
+		}
+	}()
 	for {
 		text, ok, err := b.store.TakeText(b.ctx, b.id, b.savedRevision())
 		if err != nil {

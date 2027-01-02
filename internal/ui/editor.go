@@ -309,7 +309,8 @@ type Editor struct {
 	// resize, and lastPrompt the prompt ReadLine last showed.
 	draft, active       *editSession
 	queue               []queuedLine
-	queueSeq            int // number of the last message queued
+	elsewhere           []string // see ShowElsewhere
+	queueSeq            int      // number of the last message queued
 	lastPrompt          string
 	suggested           suggestion
 	atOnce, apart, soon func(line string) bool // see SetAtOnce, SetApart and SetSoon

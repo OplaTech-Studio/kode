@@ -137,6 +137,20 @@ func (e *Editor) Unsent() (waiting []Unsent, draft Unsent) {
 	return waiting, draft
 }
 
+// ShowElsewhere shows the messages under the box that came from another screen and that no turn has
+// read yet: who sits here would write the same once more.
+func (e *Editor) ShowElsewhere(texts []string) {
+	for i := range texts {
+		texts[i] = cmp.Or(SingleLineTermSafe(texts[i]), "pictures")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !slices.Equal(e.elsewhere, texts) {
+		e.elsewhere = texts
+		e.redrawActiveLocked()
+	}
+}
+
 // HasSendNow reports whether TakeSendNow has something to take.
 func (e *Editor) HasSendNow() bool {
 	e.mu.Lock()
@@ -463,6 +477,14 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 	s.queueHits = s.queueHits[:0]
 	if !s.background {
 		return row
+	}
+	for _, text := range s.editor.elsewhere {
+		action := sendingNowNote
+		if textutil.IsCommand(text) {
+			action = waitingNote
+		}
+		row++
+		frame.WriteString("\r\n" + s.editor.styles.Dim(shorten(ellipsize("  from another screen: "+oneLine(text), max(12, width-len(action)-3))+" · "+action, width)))
 	}
 	for i, q := range s.editor.queue {
 		if q.eof {

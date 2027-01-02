@@ -674,6 +674,30 @@ func TestAWaitingSessionIsRespawnedWithItsTurn(t *testing.T) {
 	}
 }
 
+// What the user has sent from the phone while kode works stands at the terminal, too, until kode reads it.
+func TestAWaitingMessageFromElsewhereStandsInTheTerminal(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("look steps=1")
+	r.waitAsked("look steps=1")
+	a := r.attach(id)
+	waitForPlain(t, a.seen, "esc to stop")
+	r.send(id, "and the tests")
+	waitForPlain(t, a.seen, "from another screen: and the tests · sending at the next step")
+	release()
+	waitForPlain(t, a.seen, "> and the tests")
+	r.waitState(id, fleet.Completed)
+	mark := len(a.seen.String())
+	a.typed <- "\x0c" // everything is drawn again
+	waitForPlain(t, a.seen, "for shortcuts")
+	if got := plainOutput(a.seen.String()[mark:]); strings.Contains(got, "from another screen") {
+		t.Errorf("it waits still, although it was read:\n%s", got)
+	}
+	a.typed <- pressLeft
+	a.leaves()
+}
+
 // The view cannot be switched there, and so /help took it for the classic one and left out its keys.
 func TestTheHelpInTheBackgroundHasTheKeysOfItsView(t *testing.T) {
 	t.Parallel()

@@ -763,6 +763,28 @@ func (b *bgSession) standsStill(ctx context.Context) (over func()) {
 	}
 }
 
+// hear answers what need not wait, and shows here what does.
+func (b *bgSession) hear() {
+	defer crash.Recover()
+	b.answerNow()
+	b.showWaiting()
+}
+
+// showWaiting has the terminal show what has come from other screens and is not read yet.
+func (b *bgSession) showWaiting() {
+	b.showing.Lock() // or what was looked up before the turn took it would be shown after that
+	defer b.showing.Unlock()
+	b.mu.Lock()
+	r := b.repl
+	b.mu.Unlock()
+	if r == nil || r.editor == nil {
+		return
+	}
+	if waiting, err := b.store.Pending(b.ctx, b.id); err == nil {
+		r.editor.ShowElsewhere(waiting)
+	}
+}
+
 // somebodyIsThere is for what the user has sent, of which unread is left: who writes from another
 // device is asked again, as who touches a key is.
 func (b *bgSession) somebodyIsThere(unread int) {
