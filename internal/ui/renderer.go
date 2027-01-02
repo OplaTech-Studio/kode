@@ -640,7 +640,7 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	if elapsed >= 0 && text == "" {
 		text = "Done"
 	}
-	if elapsed >= time.Second { // less says nothing
+	if elapsed >= time.Second && outcome != toolDeclined { // less says nothing, and that would be the time of the question
 		text += fmt.Sprintf(" (%.1fs)", elapsed.Seconds())
 	}
 	width := r.cols() - 1
