@@ -467,3 +467,134 @@ func TestGoalStopEndsTheGoalOfAMoveThatFailed(t *testing.T) {
 	s.send("\x04")
 	s.ends()
 }
+
+// Spend and tokens used while a background session is resumed in a terminal count when
+// it moves back, once and not twice, across several moves, and any tighter CLI limit holds.
+func TestTerminalSpendAndTighterLimitsCarryBackToBackground(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("bg turn one", func(d *dispatch) { d.limits = fleet.Limits{CostUSD: 0.008, Steps: 50} })
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	// Resume in terminal, spend two more turns ($0.006; total $0.009 > $0.008), then move back.
+	s := r.open(func(o *cliOptions) { o.ResumeSession, o.MaxSteps = row.SessionID, 12 })
+	waitForOutput(t, s.out, "resumed session")
+	s.send("term turn two\r")
+	waitForOutput(t, s.out, "Did: term turn two")
+	s.send("term turn three\r")
+	waitForOutput(t, s.out, "Did: term turn three")
+	s.send("/bg bg turn four\r")
+	s.ends()
+	now := r.waitState(id, fleet.NeedsInput)
+	if now.Waiting != fleet.WaitLimit || !strings.Contains(now.Summary, "spent of $0.008") {
+		t.Errorf("after moving back over budget: state=%s waiting=%s summary=%q", now.State, now.Waiting, now.Summary)
+	}
+	if now.Usage.Steps != 3 || now.Usage.InputTokens != 3*row.Usage.InputTokens || now.Limits.Steps != 12 {
+		t.Errorf("usage=%+v limits=%+v; want 3 steps, %d input tokens, limit 12 steps", now.Usage, now.Limits, 3*row.Usage.InputTokens)
+	}
+	if n := len(r.model.requests("")); n != 3 {
+		t.Errorf("%d requests sent, want 3 (4th turn must be blocked by budget)", n)
+	}
+}
+
+// A failed move back restores usage and limits, so retrying /bg counts terminal spend once.
+// Moving across multiple terminal/background round-trips accumulates every turn once, and
+// unrelated turns before /resume stay out of the session's spend.
+func TestTerminalSpendCountsOnceAcrossMovesAndFailedMoves(t *testing.T) {
+	t.Parallel()
+	t.Run("several moves and a failed move retry", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		id := r.start("turn 1", func(d *dispatch) { d.limits = fleet.Limits{CostUSD: 0.50, Steps: 20} })
+		row := r.waitState(id, fleet.Completed)
+		oneTurnCost := row.Usage.CostUSD
+		if _, err := r.s.stop(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		// Move 1: terminal spends 1 turn, first /bg fails (rolls back), second /bg succeeds.
+		failOnce := true
+		s := r.open(func(o *cliOptions) {
+			o.ResumeSession, o.MaxSteps, o.MaxBudgetUSD = row.SessionID, 15, 0.25
+			o.LaunchSession = func(ctx context.Context, row fleet.Session) error {
+				if failOnce {
+					failOnce = false
+					return errors.New("no more processes")
+				}
+				return r.launch(ctx, row)
+			}
+		})
+		waitForOutput(t, s.out, "resumed session")
+		s.send("turn 2\r")
+		waitForOutput(t, s.out, "Did: turn 2")
+		s.send("/bg\r")
+		waitForOutput(t, s.out, "not moved: no more processes")
+		if rolled := r.row(id); rolled.Usage.Steps != 1 || rolled.Limits.Steps != 20 || rolled.Limits.CostUSD != 0.50 {
+			t.Fatalf("after failed move: usage=%+v limits=%+v; want rollback", rolled.Usage, rolled.Limits)
+		}
+		s.send("/bg turn 3\r")
+		s.ends()
+		row = r.wait(id, "turn 3 done", func(row fleet.Session) bool { return row.Summary == "Did: turn 3" })
+		if row.Usage.Steps != 3 || row.Limits.Steps != 15 || row.Limits.CostUSD != 0.25 {
+			t.Fatalf("after move 1 + bg turn 3: usage=%+v limits=%+v", row.Usage, row.Limits)
+		}
+		if _, err := r.s.stop(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		// Move 2: terminal has looser flags (must not loosen), runs 1 turn, moves back.
+		s = r.open(func(o *cliOptions) { o.ResumeSession, o.MaxSteps, o.MaxBudgetUSD = row.SessionID, 99, 9.00 })
+		waitForOutput(t, s.out, "resumed session")
+		s.send("turn 4\r")
+		waitForOutput(t, s.out, "Did: turn 4")
+		s.send("/bg turn 5\r")
+		s.ends()
+		row = r.wait(id, "turn 5 done", func(row fleet.Session) bool { return row.Summary == "Did: turn 5" })
+		if row.Usage.Steps != 5 || row.Limits.Steps != 15 || row.Limits.CostUSD != 0.25 {
+			t.Errorf("after move 2 + bg turn 5: usage=%+v limits=%+v; want 5 steps and tighter limits 15/$0.25", row.Usage, row.Limits)
+		}
+		if wantCost := 5 * oneTurnCost; row.Usage.CostUSD < wantCost-1e-9 || row.Usage.CostUSD > wantCost+1e-9 {
+			t.Errorf("cost = %v, want %v", row.Usage.CostUSD, wantCost)
+		}
+	})
+
+	t.Run("turns in another conversation before /resume are not charged to the resumed session", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		row := r.stopped("bg one")
+		s := r.open()
+		s.send("unrelated\r")
+		waitForOutput(t, s.out, "Did: unrelated")
+		s.send("/resume " + row.SessionID + "\r")
+		waitForOutput(t, s.out, "resumed session")
+		s.send("term two\r")
+		waitForOutput(t, s.out, "Did: term two")
+		s.send("/bg\r")
+		s.ends()
+		now := r.wait(row.ID, "back in background", func(row fleet.Session) bool { return row.Alive && row.State == fleet.Completed })
+		if now.Usage.Steps != 2 {
+			t.Errorf("steps = %d, want 2 (1 bg + 1 after /resume, excluding unrelated turn)", now.Usage.Steps)
+		}
+	})
+}
+
+func TestTightenLimits(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		base      fleet.Limits
+		steps     int
+		budget    float64
+		wantSteps int
+		wantCost  float64
+	}{
+		"tightens both":         {fleet.Limits{Steps: 50, CostUSD: 2}, 10, 1, 10, 1},
+		"keeps tighter old":     {fleet.Limits{Steps: 10, CostUSD: 1}, 50, 5, 10, 1},
+		"sets on unlimited old": {fleet.Limits{}, 15, 0.5, 15, 0.5},
+		"no flags keeps old":    {fleet.Limits{Steps: 20, CostUSD: 3}, 0, 0, 20, 3},
+	} {
+		got := tightenLimits(tc.base, tc.steps, tc.budget)
+		if got.Steps != tc.wantSteps || got.CostUSD != tc.wantCost {
+			t.Errorf("%s: got %+v, want steps=%d cost=%v", name, got, tc.wantSteps, tc.wantCost)
+		}
+	}
+}

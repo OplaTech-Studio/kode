@@ -34,7 +34,7 @@ type activeSession struct {
 	// usageBase is the usage stored with a resumed session; routerBase is the
 	// router total when this session started (resume or /clear).
 	usageBase      memory.SessionUsage
-	routerBase     memory.SessionUsage
+	routerBase     llm.UsageSummary
 	router         *llm.Router
 	lastCheckpoint string
 	turnCount      int
@@ -46,16 +46,22 @@ func newActiveSession() *activeSession {
 	return &activeSession{id: memory.NewUUIDv7()}
 }
 
-func routerUsage(r *llm.Router) memory.SessionUsage {
+func routerSummary(r *llm.Router) llm.UsageSummary {
 	if r == nil {
-		return memory.SessionUsage{}
+		return llm.UsageSummary{}
 	}
-	sum := r.Summary()
-	return memory.SessionUsage{
-		InputTokens:       sum.InputTokens,
-		CachedInputTokens: sum.CachedInputTokens,
-		OutputTokens:      sum.OutputTokens,
+	return r.Summary()
+}
+
+// spentHere is what this conversation has used in this process since it was opened, resumed or cleared.
+func (s *activeSession) spentHere(r *llm.Router) llm.UsageSummary {
+	if r == nil {
+		return llm.UsageSummary{}
 	}
+	s.mu.Lock()
+	base := s.routerBase
+	s.mu.Unlock()
+	return r.Summary().Since(base)
 }
 
 // reset starts a new session after /clear.
@@ -72,7 +78,7 @@ func (s *activeSession) startNew(name string, hist []llm.Message) {
 	s.revision = 0
 	s.name = name
 	s.usageBase = memory.SessionUsage{}
-	s.routerBase = routerUsage(s.router)
+	s.routerBase = routerSummary(s.router)
 	s.lastCheckpoint = memory.CheckpointSummary(hist)
 	s.turnCount = len(extractHistoryTurns(hist))
 	s.turnSnaps = nil
@@ -126,7 +132,7 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 	s.revision = stored.Revision
 	s.name = stored.Summary.Name
 	s.usageBase = stored.Summary.Usage
-	s.routerBase = routerUsage(s.router)
+	s.routerBase = routerSummary(s.router)
 	s.lastCheckpoint = memory.CheckpointSummary(stored.History)
 	s.turnCount = max(histTurns, diskMax)
 	s.turnSnaps = nil
@@ -137,7 +143,7 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 func (s *activeSession) countsFrom(r *llm.Router) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.routerBase = routerUsage(r)
+	s.routerBase = routerSummary(r)
 }
 
 // saveBestEffort persists the session after a turn or /compact and records a
@@ -201,7 +207,7 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 	if s.router == nil {
 		s.router = a.LLMRouter
 	}
-	now := routerUsage(s.router)
+	now := routerSummary(s.router)
 	in := memory.SaveSessionInput{
 		ID:           s.id,
 		Revision:     s.revision,

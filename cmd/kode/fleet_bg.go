@@ -318,18 +318,45 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if r.opts.MaxBudgetUSD > 0 {
 		row.Limits.CostUSD = r.opts.MaxBudgetUSD
 	}
-	used := r.app.LLMRouter.Summary()
-	row.Usage = fleet.Usage{Steps: used.Turns, InputTokens: used.InputTokens, CachedInputTokens: used.CachedInputTokens,
-		OutputTokens: used.OutputTokens, CostUSD: used.TotalCostUSD, HasCost: used.HasCostUSD}
+	row.Usage = addUsage(fleet.Usage{}, r.active.spentHere(r.app.LLMRouter))
 	return row.ID, s.add(ctx, row, first)
+}
+
+func addUsage(base fleet.Usage, add llm.UsageSummary) fleet.Usage {
+	base.Steps += add.Turns
+	base.InputTokens += add.InputTokens
+	base.CachedInputTokens += add.CachedInputTokens
+	base.OutputTokens += add.OutputTokens
+	base.CostUSD += add.TotalCostUSD
+	base.HasCost = base.HasCost || add.HasCostUSD
+	return base
+}
+
+func tighterLimit[T ~int | ~float64](a, b T) T {
+	switch {
+	case a <= 0:
+		return b
+	case b <= 0:
+		return a
+	}
+	return min(a, b)
+}
+
+func tightenLimits(base fleet.Limits, maxSteps int, maxBudgetUSD float64) fleet.Limits {
+	base.Steps = tighterLimit(base.Steps, maxSteps)
+	base.CostUSD = tighterLimit(base.CostUSD, maxBudgetUSD)
+	return base
 }
 
 // again moves to old, which the session was in the background before, as row. How it stood there is
 // long over.
 func (m *mover) again(ctx context.Context, s *supervisor, old, row fleet.Session, instruction string) error {
+	usage := addUsage(old.Usage, m.repl.active.spentHere(m.repl.app.LLMRouter))
+	limits := tightenLimits(old.Limits, m.repl.opts.MaxSteps, m.repl.opts.MaxBudgetUSD)
 	if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
 		s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode),
-		s.store.Publish(ctx, old.ID, fleet.Report{State: row.State, Summary: row.Summary, Usage: old.Usage})); err != nil {
+		s.store.SetLimits(ctx, old.ID, limits),
+		s.store.Publish(ctx, old.ID, fleet.Report{State: row.State, Summary: row.Summary, Usage: usage})); err != nil {
 		return err
 	}
 	err := m.goOn(ctx, s, old, instruction)
@@ -337,6 +364,7 @@ func (m *mover) again(ctx context.Context, s *supervisor, old, row fleet.Session
 		undo := context.WithoutCancel(ctx)
 		err = errors.Join(err, s.store.SetLaunch(undo, old.ID, old.Launch, old.Unwatched),
 			s.store.SetSettings(undo, old.ID, old.Provider, old.Model, old.Effort, old.Mode),
+			s.store.SetLimits(undo, old.ID, old.Limits),
 			s.store.Publish(undo, old.ID, fleet.Report{State: old.State, Summary: old.Summary, Usage: old.Usage}))
 	}
 	return err
