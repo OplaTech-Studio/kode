@@ -220,7 +220,7 @@ func TestAQuestionTooLargeForAnotherScreen(t *testing.T) {
 		}}
 	q := d.forPage()
 	raw, err := json.Marshal(q)
-	if err != nil || len(raw) > 2000 || len(q.Options) != 1 || q.Options[0].Yes || !strings.Contains(q.Notes[0], "too long") {
+	if err != nil || len(raw) > 2000 || len(q.Options) != 1 || q.Options[0].Yes || !strings.Contains(q.Notes[0], "too long") || q.Files != 1 || q.Lines != 40000 || !q.Whole {
 		t.Errorf("%d bytes: %+v, %v", len(raw), q.Options, err)
 	}
 	if a := d.outsideAnswer(q, OutsideAnswer{}); a.choice != ChoiceNo {
@@ -240,5 +240,89 @@ func TestAnInterruptInTheTerminalStands(t *testing.T) {
 	})
 	if outside != nil || !errors.Is(err, ErrInputInterrupted) {
 		t.Errorf("answered %+v, %v", outside, err)
+	}
+}
+
+// Edits and commands that a page would fold carry Whole: true and their line and file counts, and
+// the digest covers them.
+func TestFoldedEditsAndCommandsRequireReadingTheWhole(t *testing.T) {
+	t.Parallel()
+	manyLines := func(n int) string {
+		lines := make([]string, n)
+		for i := range n {
+			lines[i] = "line"
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	multiFile := EditPrompt{Operation: "edit_file", Path: "a.go", OldContent: "x\n", NewContent: "y\n", Also: []FileDiff{{Path: "b.go", OldContent: "1\n", NewContent: "2\n"}}}
+	twoHunksOld := strings.Repeat("same\n", 40)
+	twoHunksNew := "changed-top\n" + strings.Repeat("same\n", 38) + "changed-bottom\n"
+
+	for name, tc := range map[string]struct {
+		d     *approvalDialog
+		lines int
+		files int
+		whole bool
+	}{
+		"short edit": {
+			d: &approvalDialog{title: "Edit file · a.go", question: "Do you want to make this edit to a.go?", blocks: func() []PageBlock {
+				return diffBlocks(FileDiff{Path: "a.go", OldContent: "a\nb\n", NewContent: "a\nc\n"})
+			}, options: yesNoOptions()},
+			lines: 3, files: 1, whole: false,
+		},
+		"long single-file edit": {
+			d:     &approvalDialog{title: "Edit file · a.go", question: "Do you want to make this edit to a.go?", blocks: func() []PageBlock { return diffBlocks(FileDiff{Path: "a.go", NewContent: manyLines(15)}) }, options: yesNoOptions()},
+			lines: 15, files: 1, whole: true,
+		},
+		"multi-file edit": {
+			d:     &approvalDialog{title: "Edit files · a.go and 1 more", question: "Do you want to make these edits to 2 files?", blocks: multiFile.pageBody, options: yesNoOptions()},
+			lines: 4, files: 2, whole: true,
+		},
+		"two-hunk edit excludes separator from line count": {
+			d: &approvalDialog{title: "Edit file · a.go", question: "Do you want to make this edit to a.go?", blocks: func() []PageBlock {
+				return diffBlocks(FileDiff{Path: "a.go", OldContent: twoHunksOld, NewContent: twoHunksNew})
+			}, options: yesNoOptions()},
+			lines: 10, files: 1, whole: false,
+		},
+		"short command": {
+			d:     &approvalDialog{title: "Bash", question: "Do you want to proceed?", blocks: func() []PageBlock { return commandBlocks("make\ngit push") }, options: yesNoOptions()},
+			lines: 2, files: 0, whole: false,
+		},
+		"short unheld command": {
+			d:     &approvalDialog{title: "Bash", question: "Do you want to proceed?", blocks: func() []PageBlock { return commandBlocks("rm x") }, whole: true, options: yesNoOptions()},
+			lines: 1, files: 0, whole: true,
+		},
+		"long command": {
+			d:     &approvalDialog{title: "Bash", question: "Do you want to proceed?", blocks: func() []PageBlock { return commandBlocks("a\nb\nc\nd\ne") }, options: yesNoOptions()},
+			lines: 5, files: 0, whole: true,
+		},
+		"wide one-line command": {
+			d:     &approvalDialog{title: "Bash", question: "Do you want to proceed?", blocks: func() []PageBlock { return commandBlocks("echo " + strings.Repeat("a", 160)) }, options: yesNoOptions()},
+			lines: 1, files: 0, whole: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			q := tc.d.forPage()
+			if q.Lines != tc.lines || q.Files != tc.files || q.Whole != tc.whole {
+				t.Errorf("got lines=%d files=%d whole=%v, want lines=%d files=%d whole=%v", q.Lines, q.Files, q.Whole, tc.lines, tc.files, tc.whole)
+			}
+			// Changing any of Whole, Lines or Files changes the digest.
+			other := q
+			other.Lines++
+			if other.Signed().Digest == q.Digest {
+				t.Error("changing Lines did not change Digest")
+			}
+			other = q
+			other.Files++
+			if other.Signed().Digest == q.Digest {
+				t.Error("changing Files did not change Digest")
+			}
+			other = q
+			other.Whole = !q.Whole
+			if other.Signed().Digest == q.Digest {
+				t.Error("changing Whole did not change Digest")
+			}
+		})
 	}
 }

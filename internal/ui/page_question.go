@@ -34,6 +34,10 @@ type PageQuestion struct {
 	// Options are the answers, the refusal last. Without any the question is one of Parts.
 	Options []PageOption  `json:"options,omitempty"`
 	Parts   []AskQuestion `json:"parts,omitempty"`
+	// Lines and Files are how much Body holds: diff lines and files for an edit, lines for a
+	// command or other code body.
+	Lines int `json:"lines,omitempty"`
+	Files int `json:"files,omitempty"`
 	// Digest stands for all of the above. An answer has it back, so that it counts only for
 	// what was shown.
 	Digest string `json:"digest"`
@@ -110,6 +114,52 @@ var styleCodes = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 // pageCols is wide enough that no row of a dialog wraps.
 const pageCols = 1 << 20
 
+const (
+	// A page folds an edit with more than one file or more than so many diff lines, and a command
+	// with more than so many lines (or one line long enough to wrap past them).
+	pageFoldEditLines    = 12
+	pageFoldCommandLines = 4
+	pageFoldCommandRunes = 160
+)
+
+// bodyShape counts the lines and files of blocks and reports whether a page would fold them.
+func bodyShape(blocks []PageBlock) (lines, files int, folds bool) {
+	var codeLines, diffLines int
+	longLine := false
+	for _, b := range blocks {
+		switch b.Kind {
+		case pageDiff:
+			files++
+			for _, l := range b.Diff {
+				if l.Kind != "m" {
+					diffLines++
+				}
+				if utf8.RuneCountInString(l.Text) > pageFoldCommandRunes {
+					longLine = true
+				}
+			}
+		case pageCode:
+			codeLines += len(b.Lines)
+			for _, row := range b.Lines {
+				if spanRunes(row) > pageFoldCommandRunes {
+					longLine = true
+				}
+			}
+		}
+	}
+	if files > 0 {
+		return diffLines, files, files > 1 || diffLines > pageFoldEditLines || longLine
+	}
+	return codeLines, 0, codeLines > pageFoldCommandLines || longLine
+}
+
+func spanRunes(spans []PageSpan) (n int) {
+	for _, s := range spans {
+		n += utf8.RuneCountInString(s.Text)
+	}
+	return n
+}
+
 // forPage is d as another screen shows it.
 func (d *approvalDialog) forPage() PageQuestion {
 	q := PageQuestion{Title: SingleLineTermSafe(d.title), From: d.from, Asks: d.asks, Whole: d.whole}
@@ -135,6 +185,8 @@ func (d *approvalDialog) forPage() PageQuestion {
 		}
 		q.Body = []PageBlock{code}
 	}
+	lines, files, folds := bodyShape(q.Body)
+	q.Lines, q.Files, q.Whole = lines, files, q.Whole || folds
 	for i, o := range d.options {
 		q.Options = append(q.Options, PageOption{Number: i, Label: o.label, Yes: o.choice != ChoiceNo, Note: o.feedback})
 	}
