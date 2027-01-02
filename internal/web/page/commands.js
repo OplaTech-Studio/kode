@@ -55,7 +55,7 @@ function draw() {
   e.hidden = !shown.length
   if (e.hidden) return close()
   e.replaceChildren(...shown.map((c, i) => el('div', { role: 'option', id: e.id + i, 'aria-selected': String(i === at), onpointerdown: event => event.preventDefault(), onclick: () => choose(c) },
-    el('b', { class: 'cut', text: '/' + c.name }), c.takes && el('span', { class: 'foot cut', text: c.takes }), el('span', { class: 'sub does', text: c.does || '' }))))
+    el('b', { class: 'cut', text: '/' + c.name }), c.takes && el('span', { class: 'foot', text: c.takes }), el('span', { class: 'sub does', text: c.does || '' }))))
   field.setAttribute('aria-controls', e.id)
   field.setAttribute('aria-activedescendant', e.id + at)
   e.children[at].scrollIntoView({ block: 'nearest' })

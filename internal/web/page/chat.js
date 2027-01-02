@@ -224,6 +224,9 @@ function recap(text, entry) {
 const upper = text => text[0].toUpperCase() + text.slice(1)
 const openChanges = () => showChanges(open.id).catch(problem => wrong(problem.message))
 
+// letting is what the button of letsRun sends, which nobody has typed.
+const letting = /^\/recap allow \d+$/
+
 // letsRun is the button for the refused command with number n, and a word in its place once it has run,
 // or cannot any more as it was: kode has said why.
 const letsRun = n => {
@@ -397,7 +400,7 @@ function tail(t) {
   const out = away && cut(), key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing, out])
   if (e.key === key) return
   e.key = key
-  e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
+  e.replaceChildren(...waiting.flatMap(m => [me({ ...m, text: letting.test(m.text) ? 'Let the refused command run after all' : m.text }), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : letting.test(m.text) ? 'kode asks you about it after this turn' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause || beside ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
       doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), again && !away && el('span', { id: 'again' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
@@ -412,6 +415,7 @@ export function unheard(yes) {
   const news = away !== yes
   away = yes
   if (!open) return
+  outdated(open)
   if (news) {
     beside(open.status, open.id)
     const runs = open.entries.findIndex(ongoing)
@@ -477,6 +481,7 @@ const queued = text => (row?.waiting || []).filter(one => one === text).length
 export function told(r) {
   const before = row
   row = r || null
+  outdated(open)
   named($('#title'), r?.title || '')
   $('#where').textContent = r?.place || ''
   $('#more').hidden = !r
@@ -494,6 +499,13 @@ export function told(r) {
   mayGoOn()
   tail(open)
   face()
+}
+
+// outdated corrects what the page has last heard of t itself, where the list has heard more since and
+// nobody answers any more: a goal that is reached looked as if it were at work.
+function outdated(t) {
+  if (!t || !away && navigator.onLine || row?.state !== 'done' || !t.status.inTurn && !t.status.goal) return
+  t.status = { ...t.status, inTurn: false, goal: undefined, state: 'completed', waiting: undefined, summary: row.now }
 }
 
 // keep saves what is in the field, and what has left it and is not sent yet.
