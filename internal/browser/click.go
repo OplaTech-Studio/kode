@@ -173,14 +173,12 @@ func (c *pageCall) pointAt(target elementTarget) (x, y float64, err error) {
 				return 0, 0, err
 			}
 			lastCover = err
+		} else if over, err := c.movePointer(target, x, y, sameProcess); err != nil {
+			return 0, 0, err
+		} else if over {
+			return x, y, nil
 		} else {
 			lastCover = nil
-			if err = c.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil); err != nil {
-				return 0, 0, err
-			}
-			if sameProcess || c.isUnderPointer(target) {
-				return x, y, nil
-			}
 		}
 		if err := c.pause(25 * time.Millisecond); err != nil {
 			return 0, 0, err
@@ -192,11 +190,22 @@ func (c *pageCall) pointAt(target elementTarget) (x, y float64, err error) {
 	return 0, 0, &takesNoClick{why: liesUnder}
 }
 
-// isUnderPointer also holds for an element that cannot tell.
-func (c *pageCall) isUnderPointer(target elementTarget) bool {
+func (c *pageCall) movePointer(target elementTarget, x, y float64, sameProcess bool) (bool, error) {
+	if err := c.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil); err != nil {
+		return false, err
+	}
+	if sameProcess {
+		return true, nil
+	}
+	return c.isUnderPointer(target)
+}
+
+// isUnderPointer reports whether target is under the pointer, or cannot tell.
+func (c *pageCall) isUnderPointer(target elementTarget) (bool, error) {
 	var over bool
 	// Without a name, :hover is for links only in a page of the old kind.
 	err := c.js(&target, `function() {
+	if (!this || this.isConnected === false) { return false; }
 	const el = this.nodeType === 1 ? this : this.parentElement;
 	if (!el || typeof el.matches !== "function") { return true; }
 	const hover = n => n.matches(CSS.escape(n.localName) + ":hover");
@@ -210,5 +219,8 @@ func (c *pageCall) isUnderPointer(target elementTarget) bool {
 	}
 	return false;
 }`, "", &over)
-	return over || err != nil
+	if err != nil {
+		return false, err
+	}
+	return over, nil
 }

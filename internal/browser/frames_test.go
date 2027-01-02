@@ -316,3 +316,64 @@ func TestClickIntoCoveredNestedFrameIsRefused(t *testing.T) {
 	}
 	assertNoMouseClick(t, h)
 }
+
+// If the pointer check in an out-of-process frame fails (because the element
+// vanished, the page threw, or the reply was invalid), browser_click must
+// refuse instead of clicking blindly and reporting "Clicked".
+func TestIsUnderPointerErrorDoesNotClickBlindly(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		goneAfter int32
+		hoverResp map[string]any
+		wantErr   string
+	}{
+		{
+			name:      "element gone",
+			goneAfter: 3, // inspectElementTargets, aim, then isUnderPointer
+			wantErr:   "the element is gone",
+		},
+		{
+			name:      "script exception",
+			hoverResp: map[string]any{"exceptionDetails": map[string]any{"text": "Uncaught Error: broken"}},
+			wantErr:   "the page raised an error",
+		},
+		{
+			name:      "unexpected answer",
+			hoverResp: map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{}}},
+			wantErr:   "unexpected answer",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newActHarness(t)
+			var resolves atomic.Int32
+			h.cdp.answer = func(method string, params map[string]any) map[string]any {
+				inFrame := params["session"] == "sess-frame"
+				switch {
+				case method == "Accessibility.getFullAXTree" && !inFrame:
+					return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 1, "2"), axTestNode("2", "Iframe", "Shop", 201)}}
+				case method == "Page.getFrameTree" && inFrame:
+					return map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "frame-far", "url": "https://shop.example/"}}}
+				case method == "DOM.getFrameOwner" && !inFrame && params["frameId"] == "frame-far":
+					return map[string]any{"backendNodeId": 201}
+				case tc.goneAfter > 0 && method == "DOM.resolveNode" && inFrame && resolves.Add(1) >= tc.goneAfter:
+					return map[string]any{"object": map[string]any{"objectId": ""}}
+				case tc.hoverResp != nil && method == "Runtime.callFunctionOn" && inFrame && strings.Contains(params["functionDeclaration"].(string), ":hover"):
+					return tc.hoverResp
+				}
+				return nil
+			}
+			h.cdp.emitEvent("sess-1", "Target.attachedToTarget", map[string]any{
+				"sessionId": "sess-frame", "targetInfo": map[string]any{"targetId": "frame-far", "type": "iframe"},
+			})
+			snap := h.run(t, "browser_snapshot", map[string]any{})
+			out := h.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Continue")})
+			if !out.IsError || !strings.Contains(out.Content, tc.wantErr) || strings.Contains(out.Content, "Clicked") {
+				t.Errorf("click = %+v, want error containing %q", out, tc.wantErr)
+			}
+			assertNoMouseClick(t, h)
+		})
+	}
+}
