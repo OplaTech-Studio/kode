@@ -316,3 +316,21 @@ func TestANameIsFoundHoweverItsAccentsAreWritten(t *testing.T) {
 		t.Errorf("there are %q, want %q", names, want)
 	}
 }
+
+// A dotfile often lies in a repository and, as a hard link, in the home.
+func TestTheOtherNameOfAChangedFileIsTold(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	root := env.ws.WorktreeRoot
+	writeWorktreeFile(t, root, "zshrc", "one\n")
+	if err := os.Link(filepath.Join(root, "zshrc"), filepath.Join(root, "other")); err != nil {
+		t.Fatal(err)
+	}
+	execToolOK(t, reg, "read_file", map[string]any{"path": "zshrc"})
+	if out := execToolOK(t, reg, "edit_file", map[string]any{"path": "zshrc", "old_text": "one", "new_text": "two"}); !strings.Contains(out.Content, "had a second name") {
+		t.Errorf("the first edit says %q", out.Content)
+	}
+	if out := execToolOK(t, reg, "edit_file", map[string]any{"path": "zshrc", "old_text": "two", "new_text": "three"}); strings.Contains(out.Content, "second name") {
+		t.Errorf("the second edit says %q", out.Content)
+	}
+}

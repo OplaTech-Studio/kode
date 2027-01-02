@@ -19,6 +19,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -545,6 +546,11 @@ func (s *sharedFSState) writeLocked(
 		undoCheckpoint = s.checkpoints.recordPreWrite(relPath, diskBytes, existingPerm, exists)
 	}
 
+	twin := false // another name of the same file, which would keep the old text
+	if was, err := s.lstat(relPath); err == nil {
+		twin = pathguard.HasSecondName(was)
+	}
+
 	// The record went to the disk, which takes long enough for an editor to save the file.
 	wErr := errSavedMeanwhile
 	if now, _, still, _ := s.readForWrite(relPath); still == exists && bytes.Equal(now, diskBytes) {
@@ -570,6 +576,9 @@ func (s *sharedFSState) writeLocked(
 		return lockedWriteResult{}, hookErr
 	}
 	ac.ReadTracker.record(trackerKey, []byte(contentB), false)
+	if twin {
+		hookOutcome.notices = append(hookOutcome.notices, "[kode: this file had a second name, a hard link, and under that one it still holds the old text; ln -f makes them one again]")
+	}
 	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: contentB}, nil
 }
 
