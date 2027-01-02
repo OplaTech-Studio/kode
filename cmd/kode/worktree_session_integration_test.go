@@ -258,6 +258,9 @@ func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
 	commit(dir, "one.txt")
 	commit(dir, "two.txt")
 	commit(r.repo, "mine.txt") // so that they arrive as copies
+	r.git(r.repo, "switch", "-q", "--detach")
+	r.refused("commits "+name, "the checkout is on no branch, and commits that are on none get lost; git switch -c <name> makes one")
+	r.git(r.repo, "switch", "-q", "-")
 	r.run("commits " + name)
 	r.refused("commits "+name, "has all of its commits already")
 	commit(dir, "three.txt")

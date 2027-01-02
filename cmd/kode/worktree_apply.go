@@ -506,6 +506,9 @@ func (a *app) notTaken(ctx context.Context, start, head string) (commits string,
 // them or none. It needs a checkout without changes, which going back could
 // lose.
 func (a *app) pickCommits(ctx context.Context, commits string) error {
+	if _, err := a.runGit(ctx, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+		return errors.New("the checkout is on no branch, and commits that are on none get lost; git switch -c <name> makes one, or apply the worktree instead")
+	}
 	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no", ignoreSubmoduleFiles)
 	if err != nil {
 		return err
