@@ -993,11 +993,11 @@ func TestDiffAppliedCountsOnlyUnappliedFiles(t *testing.T) {
 	patchC := "diff --git a/c.go b/c.go\n--- a/c.go\n+++ b/c.go\n@@ -1 +1 @@\n-x\n+y\n"
 
 	same := gitChanges{patch: []byte(patchA + patchB), files: []changedFile{{path: "a.go"}, {path: "b.go"}}}
-	if _, fresh := diffApplied([]byte(patchA+patchB), same); len(fresh) != 0 {
+	if _, fresh := diffApplied([]byte(patchA+patchB), same, nil); len(fresh) != 0 {
 		t.Errorf("all applied: fresh=%q", fresh)
 	}
 	more := gitChanges{patch: []byte(patchA + patchB2 + patchC), files: []changedFile{{path: "a.go"}, {path: "b.go"}, {path: "c.go"}}}
-	if _, fresh := diffApplied([]byte(patchA+patchB), more); !slices.Equal(fresh, []string{"b.go", "c.go"}) {
+	if _, fresh := diffApplied([]byte(patchA+patchB), more, nil); !slices.Equal(fresh, []string{"b.go", "c.go"}) {
 		t.Errorf("changed and added since apply: fresh=%q", fresh)
 	}
 }

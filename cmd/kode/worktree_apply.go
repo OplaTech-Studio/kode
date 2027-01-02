@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,14 +32,41 @@ func (a *app) appliedPath(name string) string {
 	return filepath.Join(a.Workspace.ProjectStateDir, "applied", name+".patch")
 }
 
-// keepApplied notes what the checkout has from a worktree, for the next time.
-func (a *app) keepApplied(name string, patch []byte) {
-	path := a.appliedPath(name)
+// therePath is the list beside that patch of the files whose change, or a part of it, was in the
+// checkout before: of the user or of another session. That is never taken back out of it.
+func (a *app) therePath(name string) string { return a.appliedPath(name) + ".there" }
+
+func (a *app) wasThere(name string) (files []string) {
+	raw, err := config.ReadRegularFileMax(a.therePath(name), procgroup.MaxOutputBytes)
+	if err == nil {
+		err = json.Unmarshal(raw, &files)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.Logger.Warn("read what was there before it was applied", zap.Error(err))
+	}
+	return files
+}
+
+func (a *app) forgetApplied(name string) {
+	_ = os.Remove(a.appliedPath(name)) // there is one only when something was applied
+	_ = os.Remove(a.therePath(name))
+}
+
+// keepApplied notes what the checkout has from a worktree, for the next time, and which files of it
+// were there before.
+func (a *app) keepApplied(name string, patch []byte, there []string) {
 	if len(patch) == 0 {
-		_ = os.Remove(path)
+		a.forgetApplied(name)
 		return
 	}
+	path := a.appliedPath(name)
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err == nil {
+		var raw []byte
+		if raw, err = json.Marshal(there); err == nil { // the first, as nothing may be taken out that it would name
+			err = config.AtomicWriteFile(a.therePath(name), raw, 0o600)
+		}
+	}
 	if err == nil {
 		err = config.AtomicWriteFile(path, patch, 0o600)
 	}
@@ -96,9 +124,11 @@ func (a *app) pathsOf(ctx context.Context, patches ...[]byte) (paths []string, e
 // same files: what goes in, what it has of them then, as keepApplied wants it, and the files that
 // somebody has to bring together. merged says that a file becomes another one than in the worktree,
 // and gone names the files that will not have all of it, as the user has taken out what was applied.
+// there is what keepApplied wants, too.
 type fitting struct {
 	gitChanges
 	note       []byte
+	there      []string
 	open, gone []string
 	merged     bool
 }
@@ -160,9 +190,14 @@ func (a *app) fit(ctx context.Context, name, start string, patch []byte, again [
 	if err != nil {
 		return f, err
 	}
-	had := patchOfEach(before)
+	had, wants, there := patchOfEach(before), patchOfEach(patch), a.wasThere(name)
 	for _, file := range again {
 		delete(had, file)
+	}
+	for _, file := range there {
+		if wants[file] == "" { // the worktree has gone back on it, which is nothing to the checkout
+			delete(had, file)
+		}
 	}
 	had, last, err := x.lastTime(ctx, start, had)
 	if err != nil {
@@ -190,13 +225,20 @@ func (a *app) fit(ctx context.Context, name, start string, patch []byte, again [
 	if f.gitChanges, err = x.changes(ctx, here, result); err != nil {
 		return f, err
 	}
-	if f.gone, err = x.gone(ctx, start, [3]string{last, now, here}, result, had, patchOfEach(patch), f.open); err != nil {
+	f.there = slices.DeleteFunc(there, func(file string) bool { return wants[file] == "" })
+	if f.gone, err = x.gone(ctx, start, [3]string{last, now, here}, result, had, wants, f.open); err != nil {
 		return f, err
 	}
-	made := patchOfEach(news)
-	for file, section := range patchOfEach(f.patch) {
+	made, written := patchOfEach(news), patchOfEach(f.patch)
+	for file, section := range written {
 		f.merged = f.merged || made[file] != section
 	}
+	for file, section := range made {
+		if !sameSize(section, written[file]) && !slices.Contains(slices.Concat(f.open, again, f.there), file) {
+			f.there = append(f.there, file)
+		}
+	}
+	slices.Sort(f.there)
 	for _, section := range splitPatch(string(patch)) {
 		if file, _, _ := readFilePatch(section); !slices.Contains(f.open, file.path) {
 			f.note = append(f.note, section...)
@@ -206,6 +248,17 @@ func (a *app) fit(ctx context.Context, name, start string, patch []byte, again [
 		f.note = append(f.note, had[file]...)
 	}
 	return f, nil
+}
+
+// sameSize reports whether two changes of a file add and remove as many lines. One that was made into
+// fewer found the others there.
+func sameSize(made, written string) bool {
+	if made == "" || written == "" {
+		return made == written
+	}
+	a, _, _ := readFilePatch(made)
+	b, _, _ := readFilePatch(written)
+	return a.added == b.added && a.deleted == b.deleted
 }
 
 // with returns the tree that from is with patch.

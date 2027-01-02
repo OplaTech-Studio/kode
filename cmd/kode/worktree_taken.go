@@ -56,7 +56,7 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 		return t
 	}
 	t.at, t.unseen = info.ModTime(), now.submodules
-	t.had, t.new = diffApplied(then, now)
+	t.had, t.new = diffApplied(then, now, a.wasThere(filepath.Base(wt.dir)))
 	after := patchOfEach(now.patch)
 	for i, name := range t.new { // or a file that applying it would delete reads like one that it brings
 		if head, _, _ := strings.Cut(after[name], "\n@@"); strings.Contains(head, "\ndeleted file mode ") {
@@ -76,13 +76,14 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 }
 
 // diffApplied compares the patch applied last (then) with what the worktree holds now. had are the
-// files that then touched, and fresh are those that differ in now (added, changed, or gone since).
-func diffApplied(then []byte, now gitChanges) (had, fresh []string) {
+// files that then touched, and fresh are those that differ in now (added, changed, or gone since). What
+// was there before it was applied is not taken out again, so that it is no news when it is gone.
+func diffApplied(then []byte, now gitChanges, there []string) (had, fresh []string) {
 	before, after := patchOfEach(then), patchOfEach(now.patch)
 	for _, f := range splitPatch(string(then)) {
 		file, _, _ := readFilePatch(f)
 		had = append(had, file.path)
-		if _, still := after[file.path]; !still {
+		if _, still := after[file.path]; !still && !slices.Contains(there, file.path) {
 			fresh = append(fresh, file.path)
 		}
 	}
@@ -110,7 +111,7 @@ func (a *app) copyWaitingFiles(ctx context.Context, wt taskWorktree) (int, error
 	if err != nil || now.checkPatch() != nil {
 		return len(now.files), nil
 	}
-	_, fresh := diffApplied(then, now)
+	_, fresh := diffApplied(then, now, a.wasThere(filepath.Base(wt.dir)))
 	return len(fresh), nil
 }
 

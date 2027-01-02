@@ -232,6 +232,50 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 	}
 }
 
+// Another session has made the same changes in the folder itself, or a part of them. kode wrote nothing
+// then, or only the rest, and took all of it out once the copy went back on it.
+func TestIntegrationWhatWasThereBeforeIsNotTakenBack(t *testing.T) {
+	r := newChangesRig(t)
+	const lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	put(t, r.repo, "both.txt", lines, 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "both")
+	name, dir := r.task()
+	half := strings.Replace(lines, "1\n", "1\nof another session\n", 1)
+	put(t, r.repo, "same.txt", "same\n", 0o644)
+	put(t, r.repo, "both.txt", half, 0o644)
+	put(t, dir, "same.txt", "same\n", 0o644)
+	put(t, dir, "both.txt", half+"10\n", 0o644)
+	put(t, dir, "own.txt", "own\n", 0o644)
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -0") {
+		t.Errorf("applied: %q", out)
+	}
+	r.git(dir, "checkout", "-q", "--", ".")
+	r.git(dir, "clean", "-fdq")
+	r.term.absent = true
+	if out := r.run(""); !regexp.MustCompile(`no changes · applied at \d\d:\d\d, new since then: own.txt`).MatchString(out) {
+		t.Errorf("the list has %q", out)
+	}
+	r.term.absent = false
+	r.term.answers, r.term.asked = []bool{true}, nil
+	if out := r.run("apply " + name); !strings.Contains(out, "what was applied: 1 file · +0 -1") {
+		t.Errorf("taken back: %q", out)
+	}
+	if got := filesOf(t, r.repo); got["own.txt"] != "" || got["same.txt"] != `false "same\n"` || !strings.Contains(got["both.txt"], "of another session") {
+		t.Errorf("files = %v", got)
+	}
+	r.refused("apply "+name, "changes nothing")
+
+	// The same when there was nothing to write at all.
+	put(t, dir, "same.txt", "same\n", 0o644)
+	r.hasAll(name)
+	r.git(dir, "clean", "-fdq")
+	r.refused("apply "+name, "changes nothing")
+	if got := filesOf(t, r.repo); got["same.txt"] == "" {
+		t.Errorf("files = %v", got)
+	}
+}
+
 // A file that the session has deleted since reads like one that it has made, unless it says so.
 func TestIntegrationADeletedFileIsNamedAsSuch(t *testing.T) {
 	r := newChangesRig(t)
@@ -265,8 +309,12 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 	}
 	r.term.absent = false
 	r.term.picks = []string{name, "Take back out of " + r.repo + " what was applied"}
-	if out := r.run(""); !strings.Contains(out, "✓ applied 2 files · +1 -2 to "+r.repo+"") {
+	r.term.answers, r.term.asked = []bool{true}, nil
+	if out := r.run(""); !strings.Contains(out, "✓ took back out of "+r.repo+" what was applied: 2 files · +1 -2") {
 		t.Errorf("taken back: %q", out)
+	}
+	if !strings.HasSuffix(r.term.asked[len(r.term.asked)-1], " (README.md, new.txt)? What you have changed there stays.") {
+		t.Errorf("asked %q", r.term.asked)
 	}
 	if status := r.git(r.repo, "status", "--porcelain"); status != "?? mine.txt\n" {
 		t.Errorf("git status:\n%s", status)

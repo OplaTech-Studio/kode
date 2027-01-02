@@ -492,6 +492,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	label := ui.PickItem{Label: "Apply it to " + wt.home, Note: "as uncommitted changes"}
 	if len(changes.files) == 0 {
 		label = ui.PickItem{Label: "Take back out of " + wt.home + " what was applied", Note: firstNames(wt.had.new)}
+		apply = func() (string, error) { return u.applyWorktree(ctx, wt) } // which asks
 	}
 	if len(changes.files)+len(wt.had.new) > 0 {
 		actions = append(actions, action{label, apply})
@@ -608,7 +609,7 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	}
 	question := fmt.Sprintf("Apply the changes of %s (%s) to %s, uncommitted?", ui.TermSafe(wt.called()), changes.summary(), wt.home)
 	if len(changes.files) == 0 {
-		question = fmt.Sprintf("Take back out of %s what was applied from %s (%s)?", wt.home, ui.TermSafe(wt.called()), firstNames(wt.had.new))
+		question = fmt.Sprintf("Take back out of %s what was applied from %s (%s)? What you have changed there stays.", wt.home, ui.TermSafe(wt.called()), firstNames(wt.had.new))
 	}
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
@@ -688,7 +689,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		said += "\nnot put in again: " + firstNames(out)
 	}
 	said = wt.leavesOut(changes) + cmp.Or(said, wt.whatNext(len(changes.submodules)+changes.unread > 0))
-	if f.merged {
+	if f.merged && len(changes.files) > 0 {
 		said = ", merged with what was there" + said
 	}
 	unlock, err := config.LockFile(filepath.Dir(home.appliedPath(wt.name))) // nobody else applies anything now
@@ -702,15 +703,18 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	if wt.own {
 		u.app.background.appliesHere()
 	}
-	home.keepApplied(wt.name, f.note)
+	home.keepApplied(wt.name, f.note, f.there)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
+	if len(changes.files) == 0 {
+		return fmt.Sprintf("✓ took back out of %s what was applied: %s%s", wt.home, f.summary(), said), nil
+	}
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
 }
 
 // hasItAll says that nothing of f was to apply. What was applied before keeps its time.
 func (u *changesUI) hasItAll(home *app, wt workedWorktree, f fitting) string {
 	if had, err := os.ReadFile(home.appliedPath(wt.name)); err != nil || !bytes.Equal(had, f.note) {
-		home.keepApplied(wt.name, f.note)
+		home.keepApplied(wt.name, f.note, f.there)
 	}
 	if wt.own {
 		u.app.background.appliesHere()
@@ -823,7 +827,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	if err := home.pickCommits(ctx, commits); err != nil {
 		return "", err
 	}
-	home.keepApplied(wt.name, changes.patch)
+	home.keepApplied(wt.name, changes.patch, nil)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of %s.", wt.name, wt.home))
 	return fmt.Sprintf("✓ applied %d %s to the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext(false)), nil
 }
