@@ -139,6 +139,10 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	switch row.State {
 	case fleet.NeedsInput:
 		out.State, out.Now, out.Asked = web.RowAsks, wants(row), row.Since.String()+row.Summary
+		out.AsksID = row.AsksFor
+		if out.AsksID == "" && row.Question != nil {
+			out.AsksID = row.Question.ID
+		}
 	case fleet.Working, fleet.Queued:
 		out.State = web.RowWorks
 	case fleet.Failed:
@@ -165,6 +169,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 // onlyInTerminal marks the row of a session that the page can only read. Whether it works there
 // is not known, so nobody is told that it is done.
 func onlyInTerminal(row *web.Row) {
+	row.AsksID = ""
 	if row.State == web.RowAsks {
 		row.Only, row.Wants = asksInTerminal, row.Wants+" Answer it on the computer."
 		return
@@ -881,6 +886,39 @@ func (w *webSessions) Answer(ctx context.Context, id, question string, a ui.Outs
 		return late
 	}
 	return web.RefusedError{Why: "The session did not take the answer, so it does not count. It may be busy: answer again in a moment."}
+}
+
+// Question implements web.Sessions: the question that a session currently asks, or
+// fleet.ErrAnswered when it asks none that can be answered from the page.
+func (w *webSessions) Question(ctx context.Context, id string) (ui.PageQuestion, error) {
+	if strings.HasPrefix(id, savedMark) {
+		if _, _, err := w.findSaved(ctx, id); err != nil {
+			return ui.PageQuestion{}, err
+		}
+		return ui.PageQuestion{}, fleet.ErrAnswered
+	}
+	row, err := w.store.Find(ctx, id)
+	if err != nil {
+		return ui.PageQuestion{}, err
+	}
+	if !row.Alive || openElsewhere(row) || row.State != fleet.NeedsInput || row.AsksFor == "" {
+		return ui.PageQuestion{}, fleet.ErrAnswered
+	}
+	raw, err := fleet.AskQuestion(ctx, row)
+	if errors.Is(err, fleet.ErrNotRunning) {
+		return ui.PageQuestion{}, fleet.ErrAnswered
+	}
+	if err := sessionAskError(row.ID, err); err != nil {
+		return ui.PageQuestion{}, err
+	}
+	var q ui.PageQuestion
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return ui.PageQuestion{}, err
+	}
+	if q.ID == "" || q.Digest == "" {
+		return ui.PageQuestion{}, fleet.ErrAnswered
+	}
+	return q, nil
 }
 
 // Changes implements web.Sessions: what git says of the folder of the session, and without that

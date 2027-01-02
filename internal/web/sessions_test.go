@@ -21,14 +21,15 @@ import (
 
 // fakeSessions has the sessions "a" and "b", whose conversations the test writes.
 type fakeSessions struct {
-	mu      sync.Mutex
-	rows    []Row
-	feeds   map[string]*fleet.Feed
-	sent    []string
-	asks    string // the id of the question that is open
-	busy    bool   // it takes no answer
-	follows int
-	looks   int // at the list
+	mu       sync.Mutex
+	rows     []Row
+	feeds    map[string]*fleet.Feed
+	sent     []string
+	asks     string // the id of the question that is open
+	question ui.PageQuestion
+	busy     bool // it takes no answer
+	follows  int
+	looks    int // at the list
 }
 
 func newFakeSessions() *fakeSessions {
@@ -109,6 +110,18 @@ func (f *fakeSessions) Answer(ctx context.Context, id, question string, a ui.Out
 	f.asks = ""
 	f.sent = append(f.sent, fmt.Sprint(id, " answers ", a.Option, " ", a.Digest, " ", a.Note))
 	return nil
+}
+
+func (f *fakeSessions) Question(_ context.Context, id string) (ui.PageQuestion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.feeds[id] == nil {
+		return ui.PageQuestion{}, fleet.ErrNotFound
+	}
+	if f.asks == "" || f.question.ID != f.asks {
+		return ui.PageQuestion{}, fleet.ErrAnswered
+	}
+	return f.question, nil
 }
 
 func (f *fakeSessions) Changes(_ context.Context, id string) (Changes, error) {
@@ -551,5 +564,43 @@ func TestTheBoardGoesToWhoShowsIt(t *testing.T) {
 		if got := hears(conversation.next); strings.Contains(got, "fix it") || tc.want != "" && !strings.Contains(got, "go on") {
 			t.Errorf("the conversation: %s", got)
 		}
+	}
+}
+
+// A page that has another session open fetches only the open question, with the same digest, and
+// stops getting it as soon as another page answers.
+func TestQuestionEndpointServesOnlyWhatIsOpenNow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	phone, tablet := r.signIn(t, local, "iPhone"), r.signIn(t, local, "iPad")
+	q := ui.PageQuestion{Title: "Bash", Asks: "Run this command?", Whole: true, Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No"}}}.Signed()
+	q.ID = "q1"
+	r.sessions.asks, r.sessions.question = q.ID, q
+	r.sessions.rows[0].State, r.sessions.rows[0].AsksID = RowAsks, q.ID
+
+	if w := r.call("GET", local, "/api/question?session=a", "", with(visitor{phone.Cookie, ""})); w.Code != http.StatusUnauthorized {
+		t.Errorf("cookie alone over HTTP: %d", w.Code)
+	}
+	for _, dev := range []visitor{phone, tablet} {
+		w := r.call("GET", local, "/api/question?session=a", "", with(dev))
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("while open: %d %q %s", w.Code, w.Header().Get("Cache-Control"), w.Body)
+		}
+		var got ui.PageQuestion
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.ID != q.ID || got.Digest != q.Digest || !got.Whole {
+			t.Errorf("got %+v, %v; want %+v", got, err, q)
+		}
+	}
+	if w := r.call("GET", local, "/api/question?session=zz", "", with(phone)); w.Code != http.StatusNotFound {
+		t.Errorf("unknown session: %d %s", w.Code, w.Body)
+	}
+	if w := r.call("GET", local, "/api/question?session=", "", with(phone)); w.Code != http.StatusNotFound {
+		t.Errorf("missing session: %d %s", w.Code, w.Body)
+	}
+	if w := r.call("POST", local, "/api/answer", fmt.Sprintf(`{"session":"a","question":%q,"digest":%q,"option":0}`, q.ID, q.Digest), with(phone)); w.Code != http.StatusOK {
+		t.Fatalf("answer: %d %s", w.Code, w.Body)
+	}
+	if w := r.call("GET", local, "/api/question?session=a", "", with(tablet)); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"answered"`) {
+		t.Errorf("after the other page answered: %d %s", w.Code, w.Body)
 	}
 }

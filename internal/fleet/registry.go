@@ -123,7 +123,9 @@ type Session struct {
 	Summary  string // one line: what it does, asks or found
 	Result   string // its last answer
 	Question *Question
-	Since    time.Time // when it came into State
+	// AsksFor is the id of the question or approval that is open, "" for none.
+	AsksFor string
+	Since   time.Time // when it came into State
 
 	Model, Provider, Effort string
 	Mode                    string
@@ -194,7 +196,7 @@ func (s Session) honest(now time.Time) Session {
 		doing := map[State]string{Queued: " before it could begin", NeedsInput: " while it waited for you"}[s.State]
 		s.Summary = "its process ended" + cmp.Or(doing, " in the middle of a turn") + opened
 	}
-	s.State, s.Waiting, s.Question = Stopped, "", nil
+	s.State, s.Waiting, s.Question, s.AsksFor = Stopped, "", nil, ""
 	return s
 }
 
@@ -302,7 +304,7 @@ func (s *Store) forgetProcess(ctx context.Context, id string) error {
 func (s *Store) held(id string) bool { return config.IsLocked(s.Dir(id)) }
 
 const columns = `id, session_id, name, prompt, origin, cwd, worktree, branch,
-	state, waiting, in_turn, summary, result, question, since,
+	state, waiting, in_turn, summary, result, question, question_id, since,
 	model, provider, effort, mode, unwatched, usage, limits, launch,
 	pinned, position, created, updated, pid, birth, started, attached_by, socket, key`
 
@@ -311,7 +313,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var question, usage, limits, launch string
 	var since, created, updated, started int64
 	err := row.Scan(&s.ID, &s.SessionID, &s.Name, &s.Prompt, &s.Origin, &s.CWD, &s.Worktree, &s.Branch,
-		&s.State, &s.Waiting, &s.InTurn, &s.Summary, &s.Result, &question, &since,
+		&s.State, &s.Waiting, &s.InTurn, &s.Summary, &s.Result, &question, &s.AsksFor, &since,
 		&s.Model, &s.Provider, &s.Effort, &s.Mode, &s.Unwatched, &usage, &limits, &launch,
 		&s.Pinned, &s.Position, &created, &updated, &s.PID, &s.Birth, &started, &s.AttachedBy, &s.socket, &s.key)
 	if err != nil {

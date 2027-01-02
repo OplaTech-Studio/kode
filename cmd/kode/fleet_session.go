@@ -1193,8 +1193,8 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.OutsideAnswer, func()) {
 		r.Question = registryQuestion(id, page.Parts)
 	}
 	page.ID = id
-	b.publish(r)
 	b.showQuestion(page)
+	b.publish(r)
 	answers := make(chan ui.OutsideAnswer, 1)
 	closed := make(chan struct{})
 	var looking sync.WaitGroup

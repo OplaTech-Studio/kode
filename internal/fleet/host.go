@@ -186,6 +186,14 @@ func (h *Host) answer(conn net.Conn) {
 	case askWatch:
 		h.watch(conn)
 		return
+	case askQuestion:
+		raw := h.Feed.Asks()
+		if len(raw) == 0 {
+			raw = wholeFrame
+		}
+		_ = writeJSONFrame(conn, frameReply, reply{Version: protocolVersion})
+		_ = writeFrame(conn, frameEvent, raw)
+		return
 	case askStop:
 		event = h.events.Stop
 	case askInterrupt:

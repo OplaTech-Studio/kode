@@ -183,6 +183,13 @@ func (f *Feed) SetStatus(v any) { f.tell(&f.status, v) }
 // SetAsks says what the session asks the user, struct{}{} that it asks nothing.
 func (f *Feed) SetAsks(v any) { f.tell(&f.asks, v) }
 
+// Asks is what SetAsks has said last, nil for nothing.
+func (f *Feed) Asks() json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asks.raw
+}
+
 // SetBoard says how the team of the session stands, struct{}{} that it has none.
 func (f *Feed) SetBoard(v any) { f.tell(&f.board, v) }
 

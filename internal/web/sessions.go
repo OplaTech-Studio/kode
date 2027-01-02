@@ -33,6 +33,9 @@ type Sessions interface {
 	// Answer gives a session the answer to a question that it asks. fleet.ErrAnswered says
 	// that it is not open any more, or is another one than was shown.
 	Answer(ctx context.Context, id, question string, a ui.OutsideAnswer) error
+	// Question returns the question that a session currently asks, or fleet.ErrAnswered when it
+	// asks none.
+	Question(ctx context.Context, id string) (ui.PageQuestion, error)
 	// Changes are what has changed in the files of a session.
 	Changes(ctx context.Context, id string) (Changes, error)
 	Rename(ctx context.Context, id, name string) error
@@ -60,6 +63,8 @@ type Row struct {
 	Model string `json:"model,omitempty"`
 	// Waiting are the messages that it has not read yet.
 	Waiting []string `json:"waiting,omitempty"`
+	// AsksID is the id of the question that is open now, when it can be answered from the page.
+	AsksID string `json:"asksId,omitempty"`
 	// Asked is the question that is open.
 	Asked string `json:"-"`
 	// Name and Wants are what a notification says, which lies on a locked phone: the short name
@@ -318,6 +323,11 @@ func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request, dev Devi
 		return "", s.opts.Sessions.Answer(ctx, in.Session, in.Question, in.OutsideAnswer)
 	})
 	s.done(w, "answer the question", err, struct{}{})
+}
+
+func (s *Server) question(w http.ResponseWriter, r *http.Request, _ Device) {
+	q, err := s.opts.Sessions.Question(r.Context(), r.URL.Query().Get("session"))
+	s.done(w, "read the question", err, q)
 }
 
 func (s *Server) changes(w http.ResponseWriter, r *http.Request, _ Device) {

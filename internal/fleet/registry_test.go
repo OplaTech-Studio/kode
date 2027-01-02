@@ -637,3 +637,38 @@ func TestAKilledTurnIsNotedAsStopped(t *testing.T) {
 		}
 	}
 }
+
+// AsksFor holds the id of the open approval or question, and clears once it closes or the process dies.
+func TestSessionAsksForFollowsTheOpenQuestion(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "a1", "one", "do it")
+	release := hold(t, s, "a1")
+	if err := s.Publish(t.Context(), "a1", Report{State: NeedsInput, Waiting: WaitPermission, InTurn: true, AsksFor: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	if row := find(t, s, "a1"); row.AsksFor != "p1" {
+		t.Errorf("for an approval: AsksFor = %q, want p1", row.AsksFor)
+	}
+	if err := s.Publish(t.Context(), "a1", Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: &Question{ID: "q2", Parts: []QuestionPart{{Text: "Which?"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if row := find(t, s, "a1"); row.AsksFor != "q2" {
+		t.Errorf("for a question: AsksFor = %q, want q2", row.AsksFor)
+	}
+	release()
+	if row := find(t, s, "a1"); row.AsksFor != "" || row.Question != nil {
+		t.Errorf("after the process died: AsksFor = %q, Question = %+v", row.AsksFor, row.Question)
+	}
+	release = hold(t, s, "a1")
+	defer release()
+	if err := s.Publish(t.Context(), "a1", Report{State: NeedsInput, Waiting: WaitPermission, InTurn: true, AsksFor: "p3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(t.Context(), "a1", Report{State: Working, InTurn: true}); err != nil {
+		t.Fatal(err)
+	}
+	if row := find(t, s, "a1"); row.AsksFor != "" {
+		t.Errorf("after it closed: AsksFor = %q", row.AsksFor)
+	}
+}

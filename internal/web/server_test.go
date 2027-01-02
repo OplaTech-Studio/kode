@@ -145,6 +145,10 @@ func TestStrangersAreRefused(t *testing.T) {
 		"no such session":                     {"POST", local, "/api/send", `{"session":"zz","key":"0123456789abcdef","text":"x"}`, []func(*http.Request){with(home)}, 404},
 		"a folder that kode refuses":          {"POST", local, "/api/start", `{"folder":"/etc","key":"0123456789abcdef","text":"x"}`, []func(*http.Request){with(home)}, 409},
 		"a sign-in without a code":            {"POST", local, "/api/sign-in", `{"code":"K4TQ-9XWM","name":"x"}`, nil, 410},
+		"a question for a stranger":           {"GET", local, "/api/question?session=a", "", nil, 401},
+		"a question for a foreign Host":       {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Host", "evil.example:7717")}, 421},
+		"a question from a foreign Origin":    {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Origin", "http://evil.example")}, 403},
+		"a question across sites":             {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Sec-Fetch-Site", "cross-site")}, 403},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if c.want == 200 && strings.HasSuffix(c.path, "/events") {

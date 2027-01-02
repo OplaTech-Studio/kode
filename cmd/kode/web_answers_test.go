@@ -396,3 +396,81 @@ func TestTheWordsForAnAnswer(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A page that follows one session can fetch the open question of another, with the same digest as
+// an open conversation, and gets nothing once it is answered or only open in a terminal.
+func TestThePageReadsTheOpenQuestionOfAnotherSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	first := r.start("WRITE a file")
+	second := r.start("ASK me")
+	s := r.follow(w, first)
+	openFirst := s.asked("out.txt")
+
+	rowFirst := r.webRow(w, first)
+	if rowFirst.AsksID != openFirst.ID || strings.Contains(rowFirst.Wants, "out.txt") {
+		t.Fatalf("first row: %+v, open %+v", rowFirst, openFirst)
+	}
+	gotFirst, err := w.Question(t.Context(), first)
+	if err != nil {
+		t.Fatalf("question of first: %v", err)
+	}
+	wantJSON, _ := json.Marshal(openFirst)
+	gotJSON, _ := json.Marshal(gotFirst)
+	if string(gotJSON) != string(wantJSON) {
+		t.Errorf("open conversation has %s\nquestion endpoint has %s", wantJSON, gotJSON)
+	}
+
+	// second is never followed, yet its full question is readable and answerable.
+	r.waitState(second, fleet.NeedsInput)
+	rowSecond := r.webRow(w, second)
+	if rowSecond.State != web.RowAsks || rowSecond.AsksID == "" {
+		t.Fatalf("second row: %+v", rowSecond)
+	}
+	gotSecond, err := w.Question(t.Context(), second)
+	if err != nil || gotSecond.ID != rowSecond.AsksID || gotSecond.Digest == "" || len(gotSecond.Parts) != 1 || gotSecond.Parts[0].Question != "Retry on 429?" {
+		t.Fatalf("question of second: %+v, %v", gotSecond, err)
+	}
+	part := ui.AskAnswer{Header: "Retry", Question: gotSecond.Parts[0].Question, Selected: []string{"Yes, retry"}}
+	if err := w.Answer(t.Context(), second, gotSecond.ID, ui.OutsideAnswer{Digest: gotSecond.Digest, Answers: []ui.AskAnswer{part}}); err != nil {
+		t.Fatalf("answer second: %v", err)
+	}
+	r.waitState(second, fleet.Completed)
+	if _, err := w.Question(t.Context(), second); !errors.Is(err, fleet.ErrAnswered) {
+		t.Errorf("after answering second: %v", err)
+	}
+	if row := r.webRow(w, second); row.AsksID != "" {
+		t.Errorf("after answering second, row still has AsksID %q", row.AsksID)
+	}
+	if _, err := w.Question(t.Context(), "zz"); !errors.Is(err, fleet.ErrNotFound) {
+		t.Errorf("unknown session: %v", err)
+	}
+
+	// A question open only in a terminal has no AsksID and cannot be fetched as a web question.
+	r.trusts()
+	term := r.open()
+	term.send("remember 7\r")
+	waitForOutput(t, term.out, "Did: remember 7")
+	term.send("WRITE a file\r")
+	var termRow web.Row
+	for deadline := time.Now().Add(20 * time.Second); termRow.State != web.RowAsks; time.Sleep(20 * time.Millisecond) {
+		rows, err := w.List(t.Context())
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("terminal row never asked: %+v, %v", rows, err)
+		}
+		for _, row := range rows {
+			if strings.HasPrefix(row.ID, savedMark) && row.State == web.RowAsks {
+				termRow = row
+			}
+		}
+	}
+	if termRow.AsksID != "" {
+		t.Errorf("terminal-only session has AsksID %q", termRow.AsksID)
+	}
+	if _, err := w.Question(t.Context(), termRow.ID); !errors.Is(err, fleet.ErrAnswered) {
+		t.Errorf("terminal-only session question: %v", err)
+	}
+	term.send("\x03\x04")
+	term.ends()
+}

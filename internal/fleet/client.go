@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +92,32 @@ func AskToSetMode(ctx context.Context, s Session, mode string) error {
 // why it does not take it, and ErrUnknownAsk that it runs in an older kode.
 func AskToSetModel(ctx context.Context, s Session, name string) error {
 	return askFor(ctx, s, hello{Ask: askModel, Name: name})
+}
+
+// AskQuestion returns what s currently asks the user as JSON, or {} when it asks nothing.
+// ErrUnknownAsk says that it runs in an older kode that cannot answer this request.
+func AskQuestion(ctx context.Context, s Session) (json.RawMessage, error) {
+	conn, err := ask(ctx, s, hello{Ask: askQuestion})
+	if err != nil {
+		return nil, err
+	}
+	unhook := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		unhook()
+		_ = conn.Close()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(helloTimeout))
+	kind, body, err := readFrame(conn)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotRunning, err)
+	}
+	if kind != frameEvent {
+		return nil, fmt.Errorf("unexpected frame %q", kind)
+	}
+	return body, nil
 }
 
 // ErrUnknownAsk is returned for a session in an older kode that does not know what it is asked.

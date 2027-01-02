@@ -203,3 +203,27 @@ func TestASessionIsWatched(t *testing.T) {
 		}
 	}
 }
+
+// AskQuestion returns only the question that is open now, without opening a watch on the session.
+func TestAskQuestionReturnsOnlyWhatIsOpenNow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	if raw, err := AskQuestion(t.Context(), r.session()); err != nil || string(raw) != "{}" {
+		t.Fatalf("before any question: %s, %v", raw, err)
+	}
+	r.host.Feed.SetAsks(map[string]string{"id": "q1", "digest": "d1"})
+	if raw, err := AskQuestion(t.Context(), r.session()); err != nil || string(raw) != `{"digest":"d1","id":"q1"}` {
+		t.Errorf("while open: %s, %v", raw, err)
+	}
+	if r.host.Watched() {
+		t.Error("asking once should not leave a watcher behind")
+	}
+	r.host.Feed.SetAsks(struct{}{})
+	if raw, err := AskQuestion(t.Context(), r.session()); err != nil || string(raw) != "{}" {
+		t.Errorf("after closing: %s, %v", raw, err)
+	}
+	r.host.Close()
+	if _, err := AskQuestion(t.Context(), r.session()); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("after closing the host: %v", err)
+	}
+}
