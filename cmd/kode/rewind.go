@@ -384,9 +384,13 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 		}
 		_, message := ui.SplitBashContext(ui.StripContextBlocks(m.Content))
 		typed := typedTurnPrompt(message)
+		prompt := cmp.Or(typed, typedTurnPrompt(m.Content)) // or the commands before it
+		if prompt == "" && strings.TrimSpace(m.Content) != "" {
+			prompt = "(kode went on by itself)"
+		}
 		out = append(out, historyTurn{
 			historyIdx: i,
-			prompt:     strings.Join(strings.Fields(cmp.Or(typed, typedTurnPrompt(m.Content))), " "), // or the commands before it
+			prompt:     strings.Join(strings.Fields(prompt), " "),
 			typed:      typed,
 			images:     m.Images,
 			begun:      len(out) == 0 && strings.Contains(hist[0].Content, agent.RunningTurnNote),

@@ -61,6 +61,17 @@ func TestFilesCanStillGoBackAfterOnlyTheConversationDid(t *testing.T) {
 	}
 }
 
+// A goal and what ends in the background begin turns in which the user has written nothing.
+func TestATurnThatNobodyTypedIsNamedSo(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	r.runTurn(t, "first")
+	r.runTurn(t, ui.ContextBlock("goal_status", "go through it once more"))
+	if out, err := r.ui().command(t.Context(), ""); err != nil || !strings.HasSuffix(out, "\n  #2  (0 files)  (kode went on by itself)\n  #1  (0 files)  first") {
+		t.Errorf("the turns are\n%s (%v)", out, err)
+	}
+}
+
 // What the user has written at the lines of a diff or an artifact is a part of their message, and
 // comes back with it. So does what waits for the next one.
 func TestCommentsComeBackWithTheMessage(t *testing.T) {
