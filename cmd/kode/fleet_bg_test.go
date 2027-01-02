@@ -358,6 +358,43 @@ func TestBgAsksForTrustInTheFolder(t *testing.T) {
 	}
 }
 
+// Who asks for their phone has one session in mind: what it does without them, what it still asks in its
+// mode, and what a no does.
+func TestTheQuestionAboutTheFolderIsAboutTheSessionThatGoesOn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	for mode, asks := range map[string]string{
+		"default": "As before, it asks before edits and commands.", "acceptEdits": "As before, it asks only before commands.",
+		"plan": "As before, it changes no files, asks before commands.", "": "Whether a session asks before edits and commands is for its permission mode to say.",
+	} {
+		a, err := newApp(cliOptions{CWD: r.repo, HomeDir: r.home, PermissionMode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = a.Close() })
+		said := ""
+		s := &supervisor{goesOn: mode != "", confirm: func(_ context.Context, title, question string, notes ...string) (bool, error) {
+			said = strings.Join(append([]string{title}, append(notes, question)...), " ")
+			return false, nil
+		}}
+		if err := s.trust(t.Context(), a); !errors.Is(err, notTrustedError{}) {
+			t.Errorf("mode %q: a no gives %v", mode, err)
+		}
+		wants := []string{"Background sessions in ", "kode works there while you are away.", "Files there can hold instructions, and kode may follow them as if they were yours.", asks}
+		if mode != "" {
+			wants = []string{"kode goes on in ", " while you are away", wants[2], asks, "No leaves the session in this terminal, as it was."}
+		}
+		for _, want := range append(wants, "Do you trust the files in this folder?") {
+			if !strings.Contains(said, want) {
+				t.Errorf("mode %q: the question lacks %q:\n%s", mode, want, said)
+			}
+		}
+	}
+	if got := notMoved(notTrustedError{refused: true}, "/remote-control").Error(); !strings.HasSuffix(got, " · /remote-control asks again") {
+		t.Errorf("after the no it says %q", got)
+	}
+}
+
 // Two questions stood in a row, one about the folder and one about auto mode, while the work waited, and
 // neither said what a no does. One has both now, and a yes counts for both.
 func TestBgInAutoModeAsksOnce(t *testing.T) {
@@ -373,7 +410,7 @@ func TestBgInAutoModeAsksOnce(t *testing.T) {
 			s := r.open()
 			s.send("/bg do it for me\r")
 			waitForPlain(t, s.out, "Do you trust the files in this folder, and let the session work in it without asking you?")
-			for _, part := range []string{"approves its own edits", "A file in the folder can hold instructions", "No leaves the session here"} {
+			for _, part := range []string{"approves its own edits", "Files there can hold instructions", "No leaves the session in this terminal, as it was; shift+tab picks another mode there."} {
 				waitForPlain(t, s.out, part)
 			}
 			s.answer(answer, want)
@@ -413,7 +450,7 @@ func TestBgAsksAboutAutoModeOnlyOnce(t *testing.T) {
 			s.send("/bg and once more\r")
 			if asks {
 				waitForPlain(t, s.out, "Let this session work without asking you?")
-				waitForPlain(t, s.out, "No leaves the session here")
+				waitForPlain(t, s.out, "No leaves the session in this terminal")
 				s.answer("1", "goes on in the background")
 			}
 			s.ends()

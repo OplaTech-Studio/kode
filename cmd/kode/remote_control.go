@@ -134,7 +134,7 @@ func (m *mover) remoteControl(ctx context.Context, arg string) (string, error) {
 	id, err := m.move(ctx, "")
 	if err != nil {
 		r.opts.Remote = false
-		return "", notMoved(err)
+		return "", notMoved(err, "/remote-control")
 	}
 	m.moved, m.id, r.opts.after.view, r.opts.after.attach = true, id, false, id
 	return "", m.sendUnsent(ctx, id)

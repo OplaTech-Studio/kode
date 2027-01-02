@@ -117,7 +117,7 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 		}
 		// The list would ask, and a no there ends kode.
 		if err := m.trust(ctx); err != nil {
-			return "", notMoved(err)
+			return "", notMoved(err, "/bg")
 		}
 		m.moved = true
 		return "", nil
@@ -127,7 +127,7 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	}
 	id, err := m.move(ctx, instruction)
 	if err != nil {
-		return "", notMoved(err)
+		return "", notMoved(err, "/bg")
 	}
 	m.moved, m.id, r.opts.after.session = true, id, id
 	if err := m.sendUnsent(ctx, id); err != nil {
@@ -182,10 +182,10 @@ func (m *mover) leavesBehind(ctx context.Context, title string) (ok bool, err er
 	return true, nil
 }
 
-// notMoved is err in the words for the person who has typed /bg.
-func notMoved(err error) error {
+// notMoved is err in the words for the person who has typed command.
+func notMoved(err error, command string) error {
 	if errors.Is(err, notTrustedError{}) {
-		return errors.New("not moved: a session in the background needs your trust in this folder; /bg asks again")
+		return errors.New("the session stays here: to go on without this terminal it needs your trust in this folder · " + command + " asks again")
 	}
 	return fmt.Errorf("not moved: %w", err)
 }
@@ -212,7 +212,7 @@ func (m *mover) agree(ctx context.Context, s *supervisor) (opts cliOptions, err 
 	if ok && mode == agent.ModeAuto && old.Unwatched && launchOf(old).Mode == mode {
 		opts.PermissionMode = string(mode)
 	}
-	s.no = []string{"No leaves the session here, and it goes on as before. shift+tab picks another mode."}
+	s.goesOn = true
 	trusted, err := config.IsWorkspaceTrusted(r.app.Workspace)
 	if err != nil {
 		return opts, err
@@ -221,7 +221,7 @@ func (m *mover) agree(ctx context.Context, s *supervisor) (opts cliOptions, err 
 		return opts, s.trust(ctx, r.app)
 	}
 	yes, err := s.confirm(ctx, "Auto mode in the background, in "+ui.ShortenPath(r.app.Workspace.ProjectRoot, r.app.Workspace.UserHomeDir, 0),
-		"Do you trust the files in this folder, and let the session work in it without asking you?", append([]string{autoUnseen, steeredByFiles}, s.no...)...)
+		"Do you trust the files in this folder, and let the session work in it without asking you?", s.withNo(autoUnseen, steeredByFiles)...)
 	if err != nil {
 		return opts, err
 	}

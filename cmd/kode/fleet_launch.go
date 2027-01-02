@@ -114,8 +114,9 @@ type supervisor struct {
 	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
 	// confirmRisk is confirm for what may do harm; nil where confirm is.
 	confirmRisk func(ctx context.Context, title, question string, notes ...string) (bool, error)
-	// no says what a no to its questions does, where that is not plain.
-	no []string
+	// goesOn says that its questions are about a session that the user has before them and that goes
+	// on without this terminal. A no leaves it there then.
+	goesOn bool
 	// launch starts the process of a session.
 	launch func(ctx context.Context, row fleet.Session) error
 	kill   func(pid int, sig syscall.Signal) error
@@ -555,7 +556,7 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 		if confirm == nil {
 			return fleet.Session{}, fmt.Errorf("%s mode runs commands without asking, and nobody watches a background session: name it with --permission-mode %s, or pick another mode", name, mode)
 		}
-		ok, err := confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", append([]string{does}, s.no...)...)
+		ok, err := confirm(ctx, strings.ToUpper(name[:1])+name[1:]+" mode in the background", "Let this session work without asking you?", s.withNo(does)...)
 		if err != nil {
 			return fleet.Session{}, err
 		}
@@ -582,7 +583,15 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 }
 
 // steeredByFiles is why it matters who wrote the files of a folder.
-const steeredByFiles = "A file in the folder can hold instructions, and kode may follow them as if they were yours."
+const steeredByFiles = "Files there can hold instructions, and kode may follow them as if they were yours."
+
+// withNo is what a question about a mode says, with what a no does where that is not plain.
+func (s *supervisor) withNo(says ...string) []string {
+	if s.goesOn {
+		says = append(says, "No leaves the session in this terminal, as it was; shift+tab picks another mode there.")
+	}
+	return says
+}
 
 // trust makes sure that the user lets background sessions work in the workspace
 // of a.
@@ -594,9 +603,13 @@ func (s *supervisor) trust(ctx context.Context, a *app) error {
 	if s.confirm == nil {
 		return notTrustedError{}
 	}
-	ok, err := s.confirm(ctx, "Background sessions in "+ui.ShortenPath(a.Workspace.ProjectRoot, a.Workspace.UserHomeDir, 0),
-		"Do you trust the files in this folder?",
-		append([]string{"Sessions work in it while nobody watches. " + steeredByFiles + " They ask before edits and commands as your permission mode says."}, s.no...)...)
+	folder := ui.ShortenPath(a.Workspace.ProjectRoot, a.Workspace.UserHomeDir, 0)
+	title, says := "Background sessions in "+folder, []string{"kode works there while you are away. " + steeredByFiles + " Whether a session asks before edits and commands is for its permission mode to say."}
+	if s.goesOn {
+		title = "kode goes on in " + folder + " while you are away"
+		says = []string{steeredByFiles + " As before, it " + modeView(a.Authorizer.Mode(), a.Authorizer).does + ".", "Yes is kept for this folder. No leaves the session in this terminal, as it was."}
+	}
+	ok, err := s.confirm(ctx, title, "Do you trust the files in this folder?", says...)
 	if err != nil {
 		return err
 	}
