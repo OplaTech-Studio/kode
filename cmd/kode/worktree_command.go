@@ -628,7 +628,7 @@ func (u *changesUI) putAgain(ctx context.Context, home *app, wt workedWorktree, 
 	if len(fits) == 0 {
 		return f, nil, nil
 	}
-	yes, err := u.prompter.Confirm(ctx, "Not all that was applied before is in "+firstNames(fits)+" now. Put it in again? What you have changed there stays.")
+	yes, err := u.prompter.Confirm(ctx, "Something that was applied before is not in "+firstNames(fits)+" any more. Put it in again? What you have changed there stays.")
 	if err != nil {
 		return f, nil, err
 	}
@@ -718,7 +718,7 @@ func (u *changesUI) hasItAll(home *app, wt workedWorktree, f fitting) string {
 	if n := len(f.gone); n > 0 {
 		return fmt.Sprintf("nothing was changed: %s %s", firstNames(f.gone), textutil.Plural(n, "stays as you have made it", "stay as you have made them"))
 	}
-	return wt.home + " has all of its changes already, so nothing had to be applied"
+	return wt.home + " has all of its changes already, so they count as applied"
 }
 
 // leavesOut says what of wt never comes with changes.

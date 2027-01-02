@@ -203,7 +203,7 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 	list(gone)
 	before := filesOf(t, r.repo)
 	apply(false, "nothing was changed: cart.txt, done.txt stay as you have made them")
-	if len(r.term.asked) != 2 || r.term.asked[1] != "Not all that was applied before is in cart.txt, done.txt now. Put it in again? What you have changed there stays." {
+	if len(r.term.asked) != 2 || r.term.asked[1] != "Something that was applied before is not in cart.txt, done.txt any more. Put it in again? What you have changed there stays." {
 		t.Errorf("asked %q", r.term.asked)
 	}
 	sameFiles(t, filesOf(t, r.repo), before)
