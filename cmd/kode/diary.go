@@ -27,6 +27,7 @@ const (
 	diaryTurn    = "turn"    // a turn is over
 	diaryRefused = "refused" // something was not allowed
 	diaryFile    = "file"    // a file was changed
+	diaryBack    = "back"    // /rewind put a file back; the lines are what is left of all changes to it
 	diaryCommit  = "commit"
 	diaryAgent   = "agent"   // a sub-agent is done
 	diaryCommand = "command" // a command in the background is done

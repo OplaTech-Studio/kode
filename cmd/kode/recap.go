@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -393,15 +394,21 @@ func named(names []string) string {
 // files is the changed files with their lines, the most changed first.
 func (s story) files() []string {
 	lines := map[string][2]int{}
-	var paths []string
-	var added, removed int
-	for _, h := range s.of(diaryFile) {
+	for _, h := range s.happened {
 		n, known := lines[h.What]
-		if !known {
-			paths = append(paths, h.What)
+		switch {
+		case h.Kind == diaryFile:
+			lines[h.What] = [2]int{n[0] + h.Added, n[1] + h.Removed}
+		case h.Kind == diaryBack && h.Added+h.Removed == 0:
+			delete(lines, h.What)
+		case h.Kind == diaryBack && known:
+			lines[h.What] = [2]int{h.Added, h.Removed}
 		}
-		lines[h.What] = [2]int{n[0] + h.Added, n[1] + h.Removed}
-		added, removed = added+h.Added, removed+h.Removed
+	}
+	paths := slices.Sorted(maps.Keys(lines))
+	var added, removed int
+	for _, n := range lines {
+		added, removed = added+n[0], removed+n[1]
 	}
 	if len(paths) == 0 {
 		return nil

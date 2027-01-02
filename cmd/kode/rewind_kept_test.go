@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -58,6 +59,34 @@ func TestFilesCanStillGoBackAfterOnlyTheConversationDid(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.repo, "b.txt")); !os.IsNotExist(err) {
 		t.Errorf("b.txt is still there: %v", err)
+	}
+}
+
+// What a rewind has taken back is not changed any more, and /recap does not count it.
+func TestTheRecapForgetsWhatWentBack(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	r.app.sessionID = r.active.currentID
+	r.app.diary = &diary{dir: t.TempDir(), session: r.app.sessionID, clean: scrubSecretsOnly, now: time.Now}
+	r.runTurn(t, "first", turnWrite{"a.txt", "one\n"})
+	r.runTurn(t, "second", turnWrite{"a.txt", "two\nlines\n"}, turnWrite{"b.txt", "new\n"})
+	back := func(mode ui.RewindMode) string {
+		t.Helper()
+		u := r.ui()
+		plan, err := u.rewindPlan(r.active.currentID(), u.turns()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := u.applyRewind(t.Context(), u.turns()[0], mode, plan); err != nil {
+			t.Fatal(err)
+		}
+		return r.app.story(t.Context(), true, time.Now()).lay(100)
+	}
+	if got := back(ui.RewindBoth); !strings.Contains(got, "1 file edited, +1 -0: a.txt +1 -0") || strings.Contains(got, "b.txt") {
+		t.Errorf("before the second turn:\n%s", got)
+	}
+	if got := back(ui.RewindCodeOnly); strings.Contains(got, "edited") {
+		t.Errorf("before the first turn:\n%s", got)
 	}
 }
 

@@ -187,6 +187,7 @@ func (u *rewindUI) applyRewind(
 	if includeCode && u.app != nil && u.app.Tools != nil {
 		var err error
 		outcome, err = u.app.Tools.ExecuteRestore(ctx, plan, includeConv)
+		u.app.noteBack(plan.SessionID, slices.Concat(outcome.Restored, outcome.Deleted))
 		if done := len(outcome.Restored) + len(outcome.Deleted); err != nil && done > 0 {
 			return "", fmt.Errorf("stopped before the end: %d %s as before turn %d already (%s), the others are not: %w", done, textutil.Plural(done, "file is", "files are"),
 				selected.turn, oneLine(strings.Join(slices.Concat(outcome.Restored, outcome.Deleted), ", ")), err)
@@ -205,6 +206,18 @@ func (u *rewindUI) applyRewind(
 	}
 
 	return formatRewindResult(selected.turn, outcome, convRewound) + left, nil
+}
+
+// noteBack tells the diary that files of a session went back, and what of the changes is left.
+func (a *app) noteBack(sessionID string, files []string) {
+	changed, _ := a.Tools.SessionFiles(sessionID) // without them nothing is left
+	for _, path := range files {
+		h := happened{Kind: diaryBack, What: path}
+		if i := slices.IndexFunc(changed, func(f tools.SessionFile) bool { return f.Path == path }); i >= 0 {
+			_, h.Added, h.Removed = ui.DiffText(changed[i].Before, changed[i].After)
+		}
+		a.diary.note(h)
+	}
 }
 
 // turnsCutWith counts the turns that leave the conversation when it goes back to
