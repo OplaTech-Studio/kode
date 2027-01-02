@@ -239,8 +239,8 @@ func (s *Syncer) Leave(ctx context.Context) {
 	if unsent, err := s.work.UnsentSessions(ctx, s.ws.WorktreeRoot); err != nil || len(unsent) == 0 {
 		return
 	}
-	if err := s.Sync(ctx); err != nil && !onlyFacts(err) && s.onError != nil {
-		s.onError(err)
+	if err := s.Sync(ctx); err != nil && !onlyFacts(err) {
+		s.reportError(err)
 	}
 }
 

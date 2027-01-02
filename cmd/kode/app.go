@@ -212,6 +212,7 @@ type app struct {
 	remoteApprover remoteRepoApprover
 	remoteCtx      context.Context
 	remoteReady    bool
+	syncNoticed    atomic.Bool
 	RepoKeys       *remotesync.KeyResolver
 	// commandRunner is cliOptions.CommandRunner.
 	commandRunner tools.CommandRunner

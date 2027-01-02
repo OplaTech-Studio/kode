@@ -481,17 +481,18 @@ type Syncer struct {
 	bgCancel context.CancelFunc
 	wg       sync.WaitGroup
 
-	runMu       sync.Mutex
-	running     bool
-	resting     bool // until nextAttempt
-	rerun       bool
-	closed      bool
-	failures    int
-	nextAttempt time.Time
-	lastRun     time.Time   // when a sync ended, however it did
-	workTimer   *time.Timer // see WorkChanged
-	workDue     time.Time
-	lastErr     error
+	runMu        sync.Mutex
+	running      bool
+	resting      bool // until nextAttempt
+	rerun        bool
+	closed       bool
+	failures     int
+	nextAttempt  time.Time
+	lastRun      time.Time   // when a sync ended, however it did
+	workTimer    *time.Timer // see WorkChanged
+	workDue      time.Time
+	lastErr      error
+	lastReported string // last error text delivered to onError; cleared on success
 }
 
 // New constructs a Syncer. When Remote.Mode != "sync", Sync is a no-op.
@@ -713,11 +714,16 @@ func (s *Syncer) run() {
 		if !again {
 			s.running = false
 		}
+		report := false
+		if s.bgCtx.Err() == nil && err != nil && err.Error() != s.lastReported {
+			s.lastReported = err.Error()
+			report = true
+		}
 		s.runMu.Unlock()
 
 		switch {
 		case s.bgCtx.Err() != nil:
-		case err != nil && s.onError != nil:
+		case report && s.onError != nil:
 			s.onError(err)
 		case err == nil && s.connected != nil:
 			s.connected()
@@ -729,13 +735,29 @@ func (s *Syncer) run() {
 	}
 }
 
+// reportError calls onError once per distinct error message until a sync succeeds.
+func (s *Syncer) reportError(err error) {
+	if err == nil || s.onError == nil {
+		return
+	}
+	s.runMu.Lock()
+	report := err.Error() != s.lastReported
+	if report {
+		s.lastReported = err.Error()
+	}
+	s.runMu.Unlock()
+	if report {
+		s.onError(err)
+	}
+}
+
 // recordLocked updates the backoff state after a run and reports whether the
 // failure is worth retrying on its own.
 func (s *Syncer) recordLocked(err error) bool {
 	s.lastRun = s.now()
 	if err == nil {
 		s.noSearch.set(time.Time{})
-		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
+		s.failures, s.nextAttempt, s.lastErr, s.lastReported = 0, time.Time{}, nil, ""
 		return false
 	}
 	if s.bgCtx != nil && s.bgCtx.Err() != nil || errors.Is(err, ErrRemoteRepoNotTrusted) || errors.Is(err, ErrNoRemoteRepoKey) {

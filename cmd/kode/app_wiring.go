@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -455,6 +454,9 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	var onSyncWarn func(string)
 	if act := a.activity; act != nil {
 		onSyncWarn = func(w string) {
+			if a.syncNoticed.Load() && !strings.HasPrefix(w, "earlier conversations") {
+				return
+			}
 			a.notices.show(act.Info, "memory: "+oneLine(w))
 		}
 	}
@@ -501,7 +503,6 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		say = func(string) { /* nobody is there to read it with -p */ }
 	}
 	ctx := a.remoteCtx
-	var failed sync.Once
 	hc := httpclient.New(
 		httpclient.WithTransport(httpclient.DefaultTransport(max(rem.SyncTimeout.Std(), remotesync.FactsTimeout))),
 	)
@@ -521,13 +522,15 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 				say(fmt.Sprintf("what you want in every project changed on another machine: %d new, %d taken back · /memory", len(came), len(gone)))
 			},
 		},
-		// The first failure is shown, the others go to the log. Memory tools
-		// surface them too.
+		// Syncer delivers each distinct failure once until a sync succeeds.
 		OnError: func(err error) {
 			if a.Logger != nil {
 				a.Logger.Warn("memory sync failed", zap.Error(err))
 			}
-			failed.Do(func() { say("memory: " + whyNotConnected(serverHost(rem.URL), err)) })
+			if a.remoteApprover != nil && a.activity != nil {
+				a.syncNoticed.Store(true)
+				a.notices.show(say, "memory: "+whyNotConnected(serverHost(rem.URL), err))
+			}
 		},
 		OnLeftOut: func(it memory.WorkItem, why error) {
 			if a.Logger != nil {
@@ -536,6 +539,7 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 			say(ui.TermSafe(fmt.Sprintf("memory: the %s %q of %s is left out here: %v", cmp.Or(it.Kind, "item"), textutil.TruncateUTF8(cmp.Or(it.Title, it.ID), 80), cmp.Or(it.Meta.Machine, "another machine"), why)))
 		},
 		OnConnected: func() {
+			a.syncNoticed.Store(false)
 			line := "memory: connected to " + serverHost(rem.URL)
 			if st, err := a.MemoryGraph.Stats(ctx); err == nil {
 				line += fmt.Sprintf(" · %d %s about this project", st.ActiveFacts, textutil.Plural(st.ActiveFacts, "fact", "facts"))
@@ -582,9 +586,9 @@ func (a *app) projectWaits(ctx context.Context) bool {
 func whyNotConnected(host string, err error) string {
 	switch {
 	case errors.Is(err, remotesync.ErrNoRemoteRepoKey):
-		return "facts stay on this machine: " + remotesync.ErrNoRemoteRepoKey.Error()
+		return "facts stay on this machine: " + remotesync.ErrNoRemoteRepoKey.Error() + " · /memory sync checks again, or /memory disconnect"
 	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted):
-		return "not connected: the repository had another address before, or you revoked it · /memory connect"
+		return "not connected: this folder had another project before, or you revoked it · /memory connect"
 	}
 	why := ui.FormatError(err.Error())
 	if !strings.Contains(why, host) {
@@ -633,6 +637,7 @@ func (a *app) reconfigureRemote(prev config.RemoteConfig) {
 	old := a.RemoteSync
 	var next *remotesync.Syncer
 	if cur.Mode == "sync" && a.MemoryGraph != nil {
+		a.syncNoticed.Store(false)
 		next = a.newRemoteSyncLocked(cur)
 	}
 	a.RemoteSync = next

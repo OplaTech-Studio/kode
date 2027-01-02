@@ -407,3 +407,58 @@ func TestASessionSendsTheCodeThatChangedSinceTheLastOne(t *testing.T) {
 	open(next)
 	wait("After")
 }
+
+func TestDisconnectedMemoryProjectShownOnceOnScreenAndLoggedOnce(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, syncConfig)
+	setOrigin(t, instance, "https://example.invalid/demo/revoked.git")
+	const key = "example.invalid/demo/revoked"
+	trustPath := filepath.Join(instance.Workspace.ProjectStateDir, "remote.yaml")
+	if err := remotesync.SaveRemoteTrust(trustPath, key, remotesync.ProjectIDForKey(key), "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := remotesync.RevokeRemoteTrust(instance.Workspace.ProjectStateDir); err != nil {
+		t.Fatal(err)
+	}
+
+	var screen lockedTestBuf
+	act := ui.NewActivity(ui.NewRenderer(&screen, ui.NewStyles(true)), false, nil)
+	ctx := t.Context()
+	// Use an approver that declines so Confirm returns ErrRemoteRepoNotTrusted.
+	ap := personAtTheServer{fakeRemoteApprover: &fakeRemoteApprover{trust: false}}
+	if err := instance.attachTools(ctx, ap, act); err != nil {
+		t.Fatal(err)
+	}
+	rs := instance.currentRemoteSync()
+	if !rs.Settle(ctx) {
+		t.Fatal("initial sync did not settle")
+	}
+	for range 4 {
+		rs.Kick()
+		if !rs.Settle(ctx) {
+			t.Fatal("kicked sync did not settle")
+		}
+	}
+	// Calling memory_search must not print a second disconnect line on screen.
+	if out, err := instance.Tools.Execute(ctx, "memory_search", []byte(`{"query":"anything"}`)); err != nil || out.IsError {
+		t.Fatalf("memory_search = (%+v, %v)", out, err)
+	}
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	shown := screen.String()
+	if got := strings.Count(shown, "memory:"); got != 1 {
+		t.Fatalf("screen showed %d memory lines, want 1:\n%s", got, shown)
+	}
+	if !strings.Contains(shown, "/memory connect") {
+		t.Fatalf("screen line does not tell what to do:\n%s", shown)
+	}
+	logRaw, err := os.ReadFile(instance.Workspace.LogFilePath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if got := strings.Count(string(logRaw), "memory sync failed"); got != 1 {
+		t.Fatalf("log recorded %d sync failures, want 1:\n%s", got, string(logRaw))
+	}
+}
