@@ -32,7 +32,7 @@ type scriptedChanges struct {
 	send      bool // the comment, instead of closing the viewer
 	asked     []string
 	shown     string
-	status    string // what stands over the diff
+	status    string // what stands over the diff, and behind the key that closes it
 }
 
 func (s *scriptedChanges) CanAnswer() bool { return !s.absent }
@@ -65,7 +65,7 @@ func (s *scriptedChanges) ViewArtifact(_ context.Context, src ui.ArtifactSource,
 	text, err := src.Content(0)
 	s.shown = text
 	if info, infoErr := src.Info(); infoErr == nil {
-		s.status = info.Status
+		s.status = info.Status + info.Closing
 	}
 	if s.commentOn != "" {
 		for i, line := range strings.Split(text, "\n") {
@@ -266,8 +266,8 @@ func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
 
 	r.term.picks = []string{name, "Apply it"}
 	out := r.run("")
-	if !strings.HasSuffix(r.term.status, " · close this to apply it or leave it") {
-		t.Errorf("over the diff stands %q", r.term.status)
+	if !strings.HasSuffix(r.term.status, ", then apply or leave") {
+		t.Errorf("with the diff stands %q", r.term.status)
 	}
 
 	if !strings.Contains(out, "✓ applied 14 files") {

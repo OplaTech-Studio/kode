@@ -24,6 +24,8 @@ type ArtifactInfo struct {
 	Reason string
 	// Approving tells what approving it does, when that is more than usual.
 	Approving string
+	// Closing tells what comes when it is closed, when something does.
+	Closing string
 	// Revision is the latest revision.
 	Revision  int
 	UpdatedAt time.Time
@@ -1022,7 +1024,7 @@ func (v *artifactView) actionBar(w int) string {
 		parts = append(parts, key("v", "revisions"))
 	}
 	if !v.review {
-		parts = append(parts, key("q", "close"))
+		parts = append(parts, key("q", "close"+TermSafe(v.info.Closing)))
 	}
 	return clipStyled(strings.ReplaceAll(fitHint(w, "", parts...), hintSep, st.Dim(hintSep)), w)
 }

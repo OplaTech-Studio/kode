@@ -112,6 +112,8 @@ type DiffSource struct {
 	name, summary, text string
 	comments            []ArtifactComment
 	made                int
+	// Closing is that of ArtifactInfo.
+	Closing string
 }
 
 // NewDiffSource shows text, a diff with a heading line for each file, under
@@ -147,7 +149,7 @@ func DiffText(before, after string) (hunks string, added, deleted int) {
 }
 
 func (d *DiffSource) Info() (ArtifactInfo, error) {
-	return ArtifactInfo{Name: d.name, Kind: ArtifactDiff, Status: d.summary}, nil
+	return ArtifactInfo{Name: d.name, Kind: ArtifactDiff, Status: d.summary, Closing: d.Closing}, nil
 }
 
 func (d *DiffSource) Content(int) (string, error) { return d.text, nil }
