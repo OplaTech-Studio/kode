@@ -40,7 +40,7 @@ func modelErrorHint(err error) string {
 		return connectionHint(err)
 	case llm.NoCredit(err):
 		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
-	case apiErr.StatusCode == http.StatusUnauthorized:
+	case llm.KeyRefused(err):
 		return "the provider refused the key — set it with /provider"
 	case slices.Contains(busyStatuses, apiErr.StatusCode):
 		return "the provider could not take the request — " + laterOrAnother

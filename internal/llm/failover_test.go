@@ -132,6 +132,50 @@ func TestFailOverAfterARefusedKeyGoesToAnotherProvider(t *testing.T) {
 	}
 }
 
+func TestKeyRefusedOn400And403(t *testing.T) {
+	t.Parallel()
+	apiErr := func(code int, body string) error {
+		return fmt.Errorf("ask: %w", llm.NewAPIError(&httpclient.StatusError{StatusCode: code, Body: body}, "a"))
+	}
+	newRouter := func() *llm.Router {
+		r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}, "other": &fakeClient{}}, config.ModelsConfig{
+			Main:    config.ModelSpec{Model: "a", Fallbacks: []string{"c", "b"}},
+			Choices: []config.ModelSpec{{Provider: "default", Model: "a"}, {Provider: "default", Model: "c"}, {Provider: "other", Model: "b"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	const invalidKey400 = `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}`
+	for name, tc := range map[string]struct {
+		err        error
+		keyRefused bool
+		over       bool
+		wantModel  string
+	}{
+		"400 invalid key":       {apiErr(400, invalidKey400), true, true, "b"},
+		"400 invalid grant":     {apiErr(400, `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`), true, true, "b"},
+		"400 ordinary bad req":  {apiErr(400, `{"error":{"message":"invalid schema"}}`), false, false, "a"},
+		"403 expired token":     {apiErr(403, `{"message":"The security token included in the request is expired"}`), true, true, "b"},
+		"403 invalid key body":  {apiErr(403, `{"error":{"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}`), true, true, "b"},
+		"403 per-model refusal": {apiErr(403, `{"error":{"message":"Project does not have access to this model"}}`), false, true, "c"},
+		"403 bare status":       {apiStatus(403), false, true, "c"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := llm.KeyRefused(tc.err); got != tc.keyRefused {
+				t.Errorf("KeyRefused = %v, want %v", got, tc.keyRefused)
+			}
+			r := newRouter()
+			if got := r.FailOver(mainModel(t, r), tc.err, false); got != tc.over || mainModel(t, r).Model != tc.wantModel {
+				t.Errorf("FailOver = %v -> %s, want %v -> %s", got, mainModel(t, r).Model, tc.over, tc.wantModel)
+			}
+		})
+	}
+}
+
 // A fallback may be misconfigured without the user knowing: the next one takes over.
 func TestFailOverPassesABrokenFallback(t *testing.T) {
 	t.Parallel()

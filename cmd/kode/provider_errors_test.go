@@ -90,6 +90,7 @@ func TestAnErrorSaysWhatToDo(t *testing.T) {
 		{llm.NewAPIError(&httpclient.StatusError{StatusCode: 429, Body: `{"type":"error","error":{"type":"rate_limit_error","message":"Spend limit reached","details":{"error_code":"enforced_spend_limit_reached"}}}`}, "m"), "API 429: Spend limit reached", []string{"no credit left", "/model"}},
 		{llm.NewAPIError(&httpclient.StatusError{StatusCode: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the API."}}`}, "m"), "API 400: Your credit balance is too low to access the API.", []string{"no credit left", "/model"}},
 		{&llm.APIError{StatusCode: 404, Model: "m", ModelUnavailable: true}, "API 404", []string{`"m" is not available`, "/model"}},
+		{llm.NewAPIError(&httpclient.StatusError{StatusCode: 400, Body: `{"error":{"code":400,"message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}}`}, "m"), "API 400: API key not valid.", []string{"refused the key", "/provider"}},
 		{&llm.APIError{StatusCode: 400}, "API 400", nil},
 		{refused("http://127.0.0.1:19999/v1/chat/completions"), "cannot reach 127.0.0.1:19999 (connection refused)", []string{"start the model server", "/provider"}},
 		{refused("https://api.example.com/v1/chat/completions"), "cannot reach api.example.com (connection refused)", []string{"check your network", "/provider"}},

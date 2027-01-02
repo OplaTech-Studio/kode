@@ -168,10 +168,66 @@ func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
 	return found && SameModel(r.models.Main, spec)
 }
 
+var (
+	// badRequestKeyRefusals are markers in HTTP 400 responses that mean the
+	// provider rejected the API key or OAuth refresh token itself rather than
+	// the request body.
+	badRequestKeyRefusals = []string{
+		"api_key_invalid",
+		"api_key_expired",
+		"api key not valid",
+		"api key expired",
+		"invalid_grant",
+	}
+	// forbiddenKeyRefusals are markers in HTTP 403 responses that point to a
+	// refused, expired, leaked or invalid credential for the whole provider,
+	// leaving per-model or region 403s free to fall back within the same provider.
+	forbiddenKeyRefusals = append(slices.Clone(badRequestKeyRefusals),
+		"api_key_service_blocked",
+		"api_key_http_referrer_blocked",
+		"api_key_ip_address_blocked",
+		"api key was reported as leaked",
+		"invalid_api_key",
+		"invalid api key",
+		"authentication_error",
+		"unrecognizedclientexception",
+		"invalidsignatureexception",
+		"expiredtokenexception",
+		"security token included in the request is expired",
+		"bearer token has expired",
+		"request signature we calculated does not match",
+	)
+)
+
+func refusedKeyBody(api *APIError, markers []string) bool {
+	text := api.Message
+	if api.Status != nil && api.Status.Body != "" {
+		text = api.Status.Body
+	}
+	lower := strings.ToLower(text)
+	return slices.ContainsFunc(markers, func(m string) bool {
+		return strings.Contains(lower, m)
+	})
+}
+
 // KeyRefused reports whether a provider does not take the key, or there is none.
 func KeyRefused(err error) bool {
+	if errors.Is(err, ErrNoAPIKey) {
+		return true
+	}
 	api, ok := errors.AsType[*APIError](err)
-	return ok && api.StatusCode == http.StatusUnauthorized || errors.Is(err, ErrNoAPIKey)
+	if !ok {
+		return false
+	}
+	switch api.StatusCode {
+	case http.StatusUnauthorized:
+		return true
+	case http.StatusBadRequest:
+		return refusedKeyBody(api, badRequestKeyRefusals)
+	case http.StatusForbidden:
+		return refusedKeyBody(api, forbiddenKeyRefusals)
+	}
+	return false
 }
 
 // unavailable reports whether another model should answer in place of the one
