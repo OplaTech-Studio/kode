@@ -563,8 +563,9 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		items, embErr := idx.embedChunks(ctx, pending)
 		if embErr != nil {
 			var failed []int64
-			items, failed = idx.retryPendingOneByOne(ctx, pending)
-			if len(items) == 0 {
+			var healthy bool
+			items, failed, healthy = idx.retryPendingOneByOne(ctx, pending)
+			if len(items) == 0 && !healthy {
 				return embeddingWarning(embErr)
 			}
 			if err := idx.store.MarkEmbeddingFailed(ctx, model, failed); err != nil {
@@ -586,21 +587,36 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 
 // retryPendingOneByOne embeds each pending chunk on its own after a batch
 // failed and reports the chunks that still failed with the vectors saved.
-func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingChunk) (items []ChunkEmbedding, failed []int64) {
-	for i, p := range pending {
+// healthy is true when the endpoint accepted at least one chunk or a tiny
+// probe, distinguishing input-specific refusals from a broken endpoint.
+func (idx *Indexer) retryPendingOneByOne(ctx context.Context, pending []PendingChunk) (items []ChunkEmbedding, failed []int64, healthy bool) {
+	var transient int
+	probed := false
+	for _, p := range pending {
 		one, oneErr := idx.embedChunks(ctx, []PendingChunk{p})
 		if oneErr != nil {
 			if refusesInput(oneErr) {
 				failed = append(failed, p.ChunkID)
+				if !healthy && len(failed) >= 3 && !probed {
+					probed = true
+					if _, vecs, _, err := idx.embedder.Embed(ctx, []string{"ok"}); err == nil && len(vecs) == 1 {
+						healthy = true
+					} else {
+						return nil, nil, false
+					}
+				}
+				continue
 			}
-			if len(items) == 0 && i >= 2 {
+			transient++
+			if !healthy && transient >= 3 {
 				break // the endpoint looks down; do not try every chunk
 			}
 			continue
 		}
+		healthy = true
 		items = append(items, one...)
 	}
-	return items, failed
+	return items, failed, healthy
 }
 
 // refusesInput reports whether err is the answer to a text that the endpoint will not take
