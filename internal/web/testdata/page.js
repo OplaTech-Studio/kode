@@ -863,6 +863,46 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// deleteGuardAndEmptyPartsDraft verifies non-file questions starting with "Delete" do not show
+// the permanent file deletion warning, and clearing all answers in a parts question deletes its draft.
+async function deleteGuardAndEmptyPartsDraft() {
+  const { question } = await import('/ask.js')
+  const host = document.createElement('div')
+  document.body.append(host)
+  localStorage.removeItem('words:n3test')
+  try {
+    const nonFileDelete = {
+      id: 'q-nondel', digest: 'd-nd', title: 'Confirm', asks: 'Delete old cache entries?',
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const delView = question('n3test', nonFileDelete, () => {}, { home: false })
+    host.append(delView)
+    check('non-file question starting with Delete does not show permanent file deletion warning',
+      !delView.innerText.includes('Trash') && !delView.querySelector('.btn-danger'),
+      delView.innerText)
+    delView.remove()
+
+    const partsQ = {
+      id: 'q-parts-clear', digest: 'd-pc', asks: 'Tell me more',
+      parts: [{ header: 'Note', question: 'Any constraints?', multi: true, options: [{ label: 'Fast' }] }],
+    }
+    const partsView = question('n3test', partsQ, () => {}, { home: false })
+    host.append(partsView)
+    const ta = partsView.querySelector('textarea')
+    type('keep it lean', ta)
+    const keptBefore = localStorage.getItem('words:n3test')
+    type('', ta)
+    const keptAfter = localStorage.getItem('words:n3test')
+    check('clearing all parts question answers removes the saved words draft from localStorage',
+      !!keptBefore && keptAfter === null,
+      JSON.stringify({ keptBefore, keptAfter }))
+    partsView.remove()
+  } finally {
+    localStorage.removeItem('words:n3test')
+    host.remove()
+  }
+}
+
 // wideRailSummaryAndAltNav verifies long diff paths in the wide rail keep the line count visible
 // and Alt+ArrowDown/Up navigates in rendered #rows order rather than raw server order.
 async function wideRailSummaryAndAltNav() {
@@ -1945,6 +1985,7 @@ try {
   await reconnectClearsGhostQuestion()
   await wideRailSingleAction()
   await wideRailSummaryAndAltNav()
+  await deleteGuardAndEmptyPartsDraft()
   await focusStage()
   await themeAndChoosers()
   await badHash()

@@ -551,6 +551,7 @@ export function question(session, q, gone, opts = {}) {
       const all = parts.map(p => p.said())
       go.disabled = unheardOf() || !all.every(a => a.selected.length || a.custom)
       if (all.some(a => a.selected.length || a.custom)) keep(all)
+      else if (load(session, q.id)) localStorage.removeItem(place(session))
     }
     syncPartsFn = syncParts
     leaveBtn = leave
