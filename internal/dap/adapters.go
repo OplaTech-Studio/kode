@@ -31,6 +31,8 @@ type AdapterSpec struct {
 	// HoldsExitBack says that the exited event may never come, so the adapter
 	// has to be asked (see Client.heldBackExit).
 	HoldsExitBack bool
+	// Builds says that the adapter compiles the program when it is asked to launch it.
+	Builds bool
 	// PlacesLate says that the adapter places a breakpoint only once the program has
 	// loaded the code of it.
 	PlacesLate bool
@@ -89,6 +91,7 @@ func delveAdapterSpec() AdapterSpec {
 		},
 		AdapterID:     "dlv",
 		HoldsExitBack: true,
+		Builds:        true,
 		Commands: func(mode, slashRel string) [][]string {
 			if mode == "test" {
 				return [][]string{{"go", "test", slashRel}}

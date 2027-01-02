@@ -32,6 +32,8 @@ const (
 	maxDAPHeaderLineLen = 4096
 	defaultCallWait     = 10 * time.Second
 	defaultLaunchWait   = 30 * time.Second
+	// defaultBuildWait is long enough for a first build without optimizations.
+	defaultBuildWait = 5 * time.Minute
 
 	maxCapturedOutputLines = 64
 	maxCapturedOutputBytes = 16 << 10

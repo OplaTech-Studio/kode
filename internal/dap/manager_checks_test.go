@@ -2,6 +2,7 @@ package dap_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -437,5 +439,29 @@ func TestALaunchWhoseCommandCannotBeQuotedIsRefused(t *testing.T) {
 	}
 	if n := env.spawned.Load(); n != 0 {
 		t.Errorf("%d debug adapters were started for an unquotable command", n)
+	}
+}
+
+// A first build without optimizations can take minutes. It gets more time than a program gets to
+// stop, and when that is over the message names the build, not a deadline of kode's own.
+func TestABuildThatTakesTooLongIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, answers := range map[string]bool{"before the target is known": false, "before the launch is answered": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+				if cmd != "launch" {
+					peer.defaultHandle(cmd)
+				} else if answers {
+					peer.event("initialized", map[string]any{})
+				}
+			}
+			mgr := env.managerWith(t, func(opts *dap.ManagerOptions) { opts.LaunchWait = 300 * time.Millisecond })
+			out, err := mgr.Start(context.Background(), dap.StartRequest{Program: "."})
+			if err != nil || !out.IsError || !strings.Contains(out.Content, "dlv did not finish launch within 300ms, which builds the program first") {
+				t.Fatalf("debug_start = (%+v, %v)", out, err)
+			}
+		})
 	}
 }

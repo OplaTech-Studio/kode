@@ -160,7 +160,13 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 	if o.adapter.Attach {
 		sess.client.attachedTo = o.adapter.Spec.Language
 	}
-	sinceSeq, err := m.configure(ctx, startCtx, sess.client, o.adapter.Spec, o.request, o.args)
+	launchCtx := startCtx
+	if o.adapter.Spec.Builds {
+		var cancelBuild context.CancelFunc
+		launchCtx, cancelBuild = context.WithTimeout(ctx, m.buildWait)
+		defer cancelBuild()
+	}
+	sinceSeq, err := m.configure(ctx, launchCtx, sess.client, o.adapter.Spec, o.request, o.args)
 	if err == nil && o.adapter.Spec.ChildSession {
 		sinceSeq, err = m.openChild(ctx, startCtx, sess, transport)
 	}
@@ -204,9 +210,9 @@ func (m *Manager) abortOpening(ctx context.Context, o opening, sess *activeSessi
 
 // configure brings a fresh adapter connection to the point where its target
 // runs: initialize, the launch or attach request, the breakpoints and
-// configurationDone. It returns the watermark for WaitStateSince. startCtx ends
-// with the time a launch may take.
-func (m *Manager) configure(ctx, startCtx context.Context, client *Client, spec AdapterSpec, request string, args map[string]any) (uint64, error) {
+// configurationDone. It returns the watermark for WaitStateSince. launchCtx ends
+// with the time the request may take.
+func (m *Manager) configure(ctx, launchCtx context.Context, client *Client, spec AdapterSpec, request string, args map[string]any) (uint64, error) {
 	initCtx, cancelInit := context.WithTimeout(ctx, m.callWait)
 	defer cancelInit()
 	if err := client.Initialize(initCtx, spec.AdapterID); err != nil {
@@ -214,12 +220,21 @@ func (m *Manager) configure(ctx, startCtx context.Context, client *Client, spec 
 	}
 
 	sinceSeq := client.MarkRunning()
-	reply, cleanup, err := client.AsyncCall(startCtx, request, args)
+	reply, cleanup, err := client.AsyncCall(launchCtx, request, args)
 	if err != nil {
 		return 0, err
 	}
 	defer cleanup()
-	early, err := client.WaitInitialized(startCtx, reply)
+	late := func() error {
+		if spec.Builds {
+			return fmt.Errorf("%s did not finish %s within %s, which builds the program first; what is built by now is kept, so the next debug_start goes on from there", spec.Name, request, m.buildWait)
+		}
+		return fmt.Errorf("%s did not finish %s within %s", spec.Name, request, m.launchWait)
+	}
+	early, err := client.WaitInitialized(launchCtx, reply)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return 0, late()
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -237,8 +252,8 @@ func (m *Manager) configure(ctx, startCtx context.Context, client *Client, spec 
 	select {
 	case rep := <-reply:
 		return sinceSeq, rep.err
-	case <-startCtx.Done():
-		return 0, fmt.Errorf("%s did not finish %s within %s", spec.Name, request, m.launchWait)
+	case <-launchCtx.Done():
+		return 0, late()
 	}
 }
 
