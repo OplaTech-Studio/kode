@@ -1,6 +1,7 @@
 package slash
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -19,6 +21,8 @@ import (
 const maxFactListLines = 50
 
 const memoryUsage = "usage: /memory, /memory graph [entity], /memory facts [query], /memory sync, /memory connect [url], /memory disconnect, /memory add <note>, or /memory clear"
+
+const folderCodeIndexNote = "the remote code index needs git; facts, conversations and plans sync as usual"
 
 // errNoMemoryGraph is returned by the graph commands when the memory graph is off.
 var errNoMemoryGraph = errors.New("the memory graph is not available in this session")
@@ -96,7 +100,11 @@ func (r *Router) memoryText(ctx context.Context) (string, error) {
 	if err != nil {
 		return out + "\nfacts: unavailable (" + ui.TermSafe(err.Error()) + ")", nil
 	}
-	return out + "\nfacts: " + factsNote(st) + " · sync: " + r.syncNote(ctx, st, time.Now()), nil
+	summary := out + "\nfacts: " + factsNote(st) + " · sync: " + r.syncNote(ctx, st, time.Now())
+	if r.config().Remote.Mode == "sync" && r.opts.MemoryKey != nil && remotesync.IsFolderKey(r.opts.MemoryKey(ctx)) {
+		summary += "\ncode index: " + folderCodeIndexNote
+	}
+	return summary, nil
 }
 
 // userLines is how much is kept about the user for every project.
@@ -466,8 +474,14 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 	if r.opts.MemoryKey != nil {
 		key = r.opts.MemoryKey(ctx)
 	}
-	if key == "" {
-		key = "unknown (no git remote)"
+	project := key
+	switch {
+	case key == "":
+		project = "unknown (no project key)"
+	case remotesync.IsFolderKey(key):
+		if name := remotesync.FolderName(cmp.Or(r.opts.Workspace.ProjectRoot, r.opts.Workspace.WorktreeRoot, r.opts.Workspace.CWD)); name != "" {
+			project = name + " (" + key + ")"
+		}
 	}
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "memory sync: Memory Zone at %s\n", ui.TermSafe(redactURL(r.config().Remote.URL)))
@@ -486,7 +500,7 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 	if st.DeadLetter > 0 {
 		_, _ = fmt.Fprintf(&b, "  refused by the server for good: %d\n", st.DeadLetter)
 	}
-	_, _ = fmt.Fprintf(&b, "  project: %s\n", ui.TermSafe(key))
+	_, _ = fmt.Fprintf(&b, "  project: %s\n", ui.TermSafe(project))
 	if r.opts.MemoryProject != nil {
 		if id := r.opts.MemoryProject(ctx); id != "" {
 			_, _ = fmt.Fprintf(&b, "  its id for other clients of the server: %s\n", ui.TermSafe(id))
@@ -499,7 +513,9 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome s
 		}
 		_, _ = fmt.Fprintf(&b, "  conversations and plans: %s\n", where)
 	}
-	if r.opts.IndexStatus != nil {
+	if remotesync.IsFolderKey(key) {
+		b.WriteString("  code index: " + folderCodeIndexNote + "\n")
+	} else if r.opts.IndexStatus != nil {
 		if ist, err := r.opts.IndexStatus(ctx); err == nil && ist.RemoteUpload != "" {
 			_, _ = fmt.Fprintf(&b, "  code index: %s\n", ui.TermSafe(ist.RemoteUpload))
 		}
@@ -554,7 +570,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 
 func shareItem(shares bool) ui.PickItem {
 	if shares {
-		return ui.PickItem{Label: "Stop sharing conversations and plans", Note: "deletes those of this repository on the server; they stay here"}
+		return ui.PickItem{Label: "Stop sharing conversations and plans", Note: "deletes those of this project on the server; they stay here"}
 	}
 	return ui.PickItem{Label: "Share conversations and plans", Note: "/resume and /artifacts show them on your other machines"}
 }
@@ -564,9 +580,9 @@ func (r *Router) shareWork(ctx context.Context, on bool) (string, error) {
 		return "", err
 	}
 	if on {
-		return "the conversations and plans of this repository go to your other machines from now on", nil
+		return "the conversations and plans of this project go to your other machines from now on", nil
 	}
-	return "the conversations and plans of this repository stay on this machine; those on the server are being deleted", nil
+	return "the conversations and plans of this project stay on this machine; those on the server are being deleted", nil
 }
 
 func remoteKeyStatus(rem config.RemoteConfig) string {

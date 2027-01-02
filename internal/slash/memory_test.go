@@ -430,6 +430,59 @@ func TestHelpListsTheMemoryGraphKeys(t *testing.T) {
 	}
 }
 
+func TestMemoryStatusForNonGitFolderSaysCodeIndexNeedsGit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cfg := config.Config{}
+	cfg.Remote = config.RemoteConfig{Mode: "sync", URL: "https://zone.example"}
+	graph := &fakeGraphReader{stats: memory.GraphStats{ActiveFacts: 2, LocalFacts: 2}}
+	pinned := memory.NewPinnedStore(t.TempDir())
+	sr := slash.NewRouter(slash.Options{
+		PinnedMemory:  pinned,
+		Workspace:     config.WorkspacePaths{CWD: "/Users/alice/notebooks", WorktreeRoot: "/Users/alice/notebooks", ProjectRoot: "/Users/alice/notebooks"},
+		Config:        cfg,
+		MemoryGraph:   graph,
+		MemoryKey:     func(context.Context) string { return "folder:0123456789abcdef0123456789abcdef" },
+		MemoryProject: func(context.Context) string { return "kode-folder1234" },
+	})
+
+	res, err := sr.Dispatch(ctx, "/memory sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"project: notebooks (folder:0123456789abcdef0123456789abcdef)",
+		"its id for other clients of the server: kode-folder1234",
+		"code index: the remote code index needs git; facts, conversations and plans sync as usual",
+	} {
+		if !strings.Contains(res.Output, want) {
+			t.Errorf("/memory sync lacks %q:\n%s", want, res.Output)
+		}
+	}
+
+	plain, err := sr.Dispatch(ctx, "/memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plain.Output, "code index: the remote code index needs git; facts, conversations and plans sync as usual") {
+		t.Errorf("/memory lacks code index note:\n%s", plain.Output)
+	}
+
+	guideRes, err := sr.Dispatch(ctx, "/help guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(guideRes.Output, "only when its folder is a git repository") {
+		t.Errorf("/help guide still has outdated git-only rule:\n%s", guideRes.Output)
+	}
+	for _, want := range []string{"Every folder reaches the server", "remote code index needs a git repository"} {
+		if !strings.Contains(guideRes.Output, want) {
+			t.Errorf("/help guide lacks %q:\n%s", want, guideRes.Output)
+		}
+	}
+}
+
 func TestMemorySyncMenuConnectReplaceAndDisconnect(t *testing.T) {
 	t.Parallel()
 

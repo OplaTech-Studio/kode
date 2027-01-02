@@ -977,7 +977,7 @@ func (r remoteConfirmerAdapter) ShareUnasked(remoteURL string) bool {
 	if !r.unasked() {
 		return false
 	}
-	r.notice("conversations and plans of this repository are shared with your machines through " + serverHost(remoteURL) + " · /memory changes that")
+	r.notice("conversations and plans of this project are shared with your machines through " + serverHost(remoteURL) + " · /memory changes that")
 	return true
 }
 

@@ -359,7 +359,7 @@ func TestMemorySyncMenuConnected(t *testing.T) {
 	sr, _ := newMemoryRouter(t, slash.Options{Picker: picker, Config: cfg})
 	res, err := sr.Dispatch(ctx, "/memory")
 	if err != nil || !strings.Contains(res.Output, "memory sync: Memory Zone at https://zone.example") ||
-		!strings.Contains(res.Output, "project: unknown (no git remote)") {
+		!strings.Contains(res.Output, "project: unknown (no project key)") {
 		t.Fatalf("connected sync status = (%+v, %v)", res, err)
 	}
 }
