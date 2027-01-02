@@ -599,6 +599,7 @@ func TestCommandAnswerThatIsLongIsShownFromItsStart(t *testing.T) {
 	_, _ = io.WriteString(s, " > /recap\n")
 	r.CommandResult(strings.Join(rows[:8], "\n"))
 	s.writeDock(box, 3, 0)
+	_, _ = io.WriteString(s, "\n")
 	s.writeDock([]byte("pet\r\npet\r\n---\r\n> box\r\n---\x1b[1A\r\x1b[5C"), 5, 2)
 	if got := frame(s, buf); got[0] != " > /recap" || got[1] != "  ⎿  row 01" {
 		t.Errorf("once the box has all its rows: %q", got)

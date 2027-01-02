@@ -1094,8 +1094,8 @@ func (s *Screen) startLocked() {
 	switch last := s.started; {
 	case s.startAt > 0:
 		s.started = started{s.startAt, end, time.Now()}
-	case s.follow && last.at > 0 && last.end == end && time.Since(last.when) < startsFor:
-		s.startAt = last.at // all of it was in view, until the box that takes the next message has more rows
+	case s.follow && last.at > 0 && end-last.end <= 1 && time.Since(last.when) < startsFor:
+		s.startAt = last.at // all of it was in view, until the box that takes the next message has more rows; a blank one comes before it
 	}
 	if s.startAt == 0 || s.dockRows == 0 || s.flipped {
 		return
