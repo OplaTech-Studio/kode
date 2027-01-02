@@ -60,3 +60,49 @@ func TestALinkInPlaceOfAnIgnoredDirectoryIsNoWork(t *testing.T) {
 		t.Errorf("the link keeps the worktree: %v", err)
 	}
 }
+
+// Git refuses files outside of a sparse checkout unless it is told otherwise. A member could
+// then hand in nothing at all, and what a task had done could not even be looked at.
+func TestNewFilesOutsideOfASparseCheckout(t *testing.T) {
+	r := newTreeRig(t)
+	put(t, r.repo, "ui/c.txt", "c\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-m", "one more")
+	r.git(r.repo, "sparse-checkout", "set", "--cone", "api")
+	work := func(dir string) {
+		t.Helper()
+		if got := r.read(dir, "ui/b.txt"); got != "(none)" {
+			t.Fatalf("the checkout is not sparse: %q", got)
+		}
+		put(t, dir, "api/a.txt", "one\n", 0o644)
+		put(t, dir, "ui/new.txt", "outside\n", 0o644)
+	}
+	var err error
+	if r.tree, err = r.app.openTeamTree(t.Context(), "run2", filepath.Join(t.TempDir(), "tree.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ann", "bo"} {
+		if r.dirs[name], err = r.tree.Place(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work(r.dirs["ann"])
+	r.submit("ann", anything, "api/a.txt", "ui/new.txt")
+	put(t, r.dirs["ann"], "ui/b.txt", "made anew\n", 0o644)
+	r.submit("ann", anything, "ui/b.txt")
+	if _, err := r.tree.Update(t.Context(), "bo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.read(r.dirs["bo"], "ui/new.txt") + r.read(r.dirs["bo"], "ui/b.txt"); got != "outside\nmade anew\n" {
+		t.Errorf("bo has %q", got)
+	}
+
+	name, dir := r.task()
+	work(dir)
+	if out := r.run("apply " + name); !strings.Contains(out, "applied 2 files") {
+		t.Errorf("of a task: %q", out)
+	}
+	if got := r.read(r.repo, "ui/new.txt"); got != "outside\n" {
+		t.Errorf("the checkout has %q", got)
+	}
+}

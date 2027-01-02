@@ -1043,6 +1043,9 @@ func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string,
 		}
 	}
 	added, err := git(nil, "add", "--all", "--verbose", "--", ".")
+	if _, whole := os.Lstat(filepath.Join(wt.gitDir, "info", "sparse-checkout")); whole == nil {
+		added, err = addOutside(wt.dir, git)
+	}
 	if err != nil {
 		return "", false, err
 	}
@@ -1059,6 +1062,24 @@ func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string,
 	}
 	res, err := git(nil, "write-tree")
 	return strings.TrimSpace(string(res.Stdout)), len(added.Stderr) == 0, err
+}
+
+// addOutside adds the files in dir that are not part of a sparse checkout. Git add passes
+// over them, and fails for new ones, after it has added the others. Those that are not there
+// are not deleted.
+func addOutside(dir string, git func(stdin []byte, args ...string) (procgroup.Result, error)) (procgroup.Result, error) {
+	listed, err := git(nil, "ls-files", "-z", "--others", "--modified", "--exclude-standard")
+	if err != nil {
+		return listed, err
+	}
+	there := slices.DeleteFunc(namesIn(listed.Stdout), func(name string) bool {
+		_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+		return err != nil
+	})
+	if len(there) == 0 {
+		return procgroup.Result{}, nil
+	}
+	return git([]byte(strings.Join(there, "\x00")), "--config-env=core.sparseCheckout="+gitFalseEnv, "--literal-pathspecs", "add", "--verbose", "--pathspec-from-file=-", "--pathspec-file-nul")
 }
 
 // treeChange is a path that differs between two trees, with the mode and the
