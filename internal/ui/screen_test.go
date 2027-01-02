@@ -592,6 +592,17 @@ func TestCommandAnswerThatIsLongIsShownFromItsStart(t *testing.T) {
 	if got := frame(s, buf); got[8] != "     row 10" {
 		t.Errorf("after ctrl+end: %q", got)
 	}
+
+	// The box between two prompts has no pet over it, and the next one has: what just fitted does not any
+	// more.
+	s.writeDock(box, 3, 0)
+	_, _ = io.WriteString(s, " > /recap\n")
+	r.CommandResult(strings.Join(rows[:8], "\n"))
+	s.writeDock(box, 3, 0)
+	s.writeDock([]byte("pet\r\npet\r\n---\r\n> box\r\n---\x1b[1A\r\x1b[5C"), 5, 2)
+	if got := frame(s, buf); got[0] != " > /recap" || got[1] != "  ⎿  row 01" {
+		t.Errorf("once the box has all its rows: %q", got)
+	}
 }
 
 func TestScreenDockSitsUnderLiveRegionAndHasTheCursor(t *testing.T) {

@@ -190,7 +190,8 @@ type Screen struct {
 	// pinned above the input box while paused at a breakpoint or step.
 	debugPause DebugPauseState
 	goal       *GoalState
-	startAt    int                 // see showFrom; the row after it, 0 for none
+	startAt    int // see showFrom; the row after it, 0 for none
+	started    started
 	blocks     map[uint32]layBlock // those of the conversation, by their numbers
 	lastBlock  uint32
 	wipe       bool    // the terminal may still show what no longer fits
@@ -1027,7 +1028,7 @@ func (s *Screen) scrollByLocked(n int) {
 	if next == top {
 		return
 	}
-	s.follow = false
+	s.follow, s.started = false, started{}
 	s.topAbs = next + s.vt.dropped
 	s.viewTopLocked(g)
 	s.scheduleLocked()
@@ -1065,6 +1066,15 @@ func (s *Screen) nextRow() int {
 	return s.vt.dropped + s.vt.row
 }
 
+// started is a row that the conversation is shown from, as for showFrom, where it ended then and when.
+type started struct {
+	at, end int
+	when    time.Time
+}
+
+// startsFor is how long the input box may take to have all its rows after a command.
+const startsFor = time.Second
+
 // showFrom shows the conversation from row on once the input box is there, which says how
 // much fits, unless its end is in view then or the user reads something else.
 func (s *Screen) showFrom(row int) {
@@ -1080,6 +1090,13 @@ func (s *Screen) showFrom(row int) {
 }
 
 func (s *Screen) startLocked() {
+	end := s.vt.dropped + s.layoutLocked().c
+	switch last := s.started; {
+	case s.startAt > 0:
+		s.started = started{s.startAt, end, time.Now()}
+	case s.follow && last.at > 0 && last.end == end && time.Since(last.when) < startsFor:
+		s.startAt = last.at // all of it was in view, until the box that takes the next message has more rows
+	}
 	if s.startAt == 0 || s.dockRows == 0 || s.flipped {
 		return
 	}
@@ -1098,6 +1115,7 @@ func (s *Screen) jumpToBottom() {
 	if !s.on || s.follow {
 		return
 	}
+	s.started = started{}
 	s.follow, s.newBlocks = true, 0
 	s.scheduleLocked()
 }
