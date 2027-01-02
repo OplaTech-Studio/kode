@@ -818,7 +818,10 @@ func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
 	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, until+": "+why))
 	c.host.Changed()
 	help := " · /swarm stop ends the team"
-	if llm.Refused(err) {
+	switch {
+	case llm.NoCredit(err):
+		help = " · no credit left at the provider" + help
+	case llm.Refused(err):
 		help = " · /provider changes a key" + help
 	}
 	c.host.Say(s.name + ": " + why + " · " + until + help)

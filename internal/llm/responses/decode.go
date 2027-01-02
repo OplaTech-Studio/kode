@@ -313,12 +313,12 @@ func statusOf(code string) int {
 		return http.StatusInternalServerError
 	case "server_is_overloaded", "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable":
 		return http.StatusServiceUnavailable
-	case "slow_down", "insufficient_quota", "credit_balance_exhausted":
+	case "slow_down":
 		return http.StatusTooManyRequests
 	case "invalid_encrypted_content", "invalid_prompt", "context_length_exceeded":
 		return http.StatusBadRequest
 	}
-	if strings.HasSuffix(code, "_limit_exceeded") {
+	if llm.BillingBlocked(code) || strings.HasSuffix(code, "_limit_exceeded") {
 		return http.StatusTooManyRequests
 	}
 	return 0

@@ -55,8 +55,11 @@ func (a *app) tellFailOver(tier string, from, to config.ModelSpec, why error) {
 	if tier == "" {
 		chosen := a.LLMRouter.Chosen().Model
 		standsIn := "for " + chosen
-		if llm.KeyRefused(why) {
+		switch {
+		case llm.KeyRefused(why):
 			standsIn = chosen + ": key refused, /provider"
+		case llm.NoCredit(why):
+			standsIn = chosen + ": no credit left"
 		}
 		a.standsIn.Store(&standsIn)
 	}

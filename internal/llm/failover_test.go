@@ -52,7 +52,8 @@ func TestFailOverOnlyForAnUnavailableProvider(t *testing.T) {
 		over bool
 	}{
 		{llm.ErrSilent, true}, {llm.ErrStreamIdleTimeout, true}, {apiStatus(429), true}, {apiStatus(500), true}, {apiStatus(503), true}, {apiStatus(529), true},
-		{apiStatus(402), true}, {llm.ErrGarbled, true}, {llm.ErrInvalidStreamContentType, true},
+		{apiStatus(402), true}, {llm.NewAPIError(&httpclient.StatusError{StatusCode: 400, Body: `{"error":{"message":"Your credit balance is too low"}}`}, "m"), true},
+		{llm.ErrGarbled, true}, {llm.ErrInvalidStreamContentType, true},
 		{apiStatus(401), true}, {apiStatus(403), true}, {apiStatus(404), true}, {fmt.Errorf("%w: set X", llm.ErrNoAPIKey), true}, {apiStatus(400), false},
 		{io.ErrUnexpectedEOF, false}, {llm.ErrSpendCap, false},
 	} {

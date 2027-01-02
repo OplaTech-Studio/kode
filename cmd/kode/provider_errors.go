@@ -38,7 +38,7 @@ func modelErrorHint(err error) string {
 	switch {
 	case !ok:
 		return connectionHint(err)
-	case apiErr.StatusCode == http.StatusPaymentRequired:
+	case llm.NoCredit(err):
 		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
 	case apiErr.StatusCode == http.StatusUnauthorized:
 		return "the provider refused the key — set it with /provider"

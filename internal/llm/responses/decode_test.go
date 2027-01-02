@@ -9,11 +9,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/responses"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
 // The files in testdata are copied from the documentation of OpenAI
@@ -329,5 +332,46 @@ func TestAnErrorOfTheReaderEndsTheStream(t *testing.T) {
 	_, err := ask(t, readFixture(t, "text.sse"), func(llm.StreamEvent) error { return stop })
 	if !errors.Is(err, stop) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestNoCreditSSEDoesNotRetryAndIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"credit_balance_exhausted",
+		"organization_spend_limit_exceeded",
+		"project_spend_limit_exceeded",
+		"api_key_spend_limit_exceeded",
+		"organization_usage_limit_exceeded",
+		"billing_hard_limit_reached",
+		"insufficient_quota",
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			client := newClient(t, responses.Options{
+				Endpoint: stream.Endpoint{QuotaPause: time.Millisecond},
+			}, func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				writeStream(w, sse(`{"type":"response.failed","response":{"error":{"code":"`+code+`","message":"Out of credit"}}}`))
+			})
+			ctx, cancel := context.WithTimeout(llm.WithQuotaWait(t.Context(), func() bool { return true }), 200*time.Millisecond)
+			defer cancel()
+			req := userSays("hi")
+			req.Patient = true
+			_, err := client.StreamChat(ctx, req, nil)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if got := calls.Load(); got != 1 {
+				t.Errorf("calls = %d, want 1", got)
+			}
+			if !llm.Refused(err) {
+				t.Errorf("llm.Refused(%v) = false, want true", err)
+			}
+			if !llm.NoCredit(err) {
+				t.Errorf("llm.NoCredit(%v) = false, want true", err)
+			}
+		})
 	}
 }

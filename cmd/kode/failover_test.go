@@ -174,3 +174,39 @@ func TestPrintHasNothingOfAnAnswerThatBrokeOff(t *testing.T) {
 		t.Errorf("as a stream: %s", got)
 	}
 }
+
+func TestBackupTakesOverImmediatelyWhenCreditIsExhausted(t *testing.T) {
+	t.Parallel()
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		asked = append(asked, body.Model)
+		if body.Model == "test-main" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"code":"credit_balance_exhausted","message":"Your credit balance is too low."}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, frame := range sseAnswerFrames("from backup") {
+			_, _ = io.WriteString(w, frame+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	home, repo := newTUITestRepo(t, srv.URL, "    fallbacks: [backup]\n  choices:\n    - {model: backup, context_window: 50000}\n")
+	var stdout, stderr bytes.Buffer
+	if err := runApp(t.Context(), cliOptions{CWD: repo, HomeDir: home, PrintPrompt: "go", OutputFormat: outputFormatText}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	if got := fmt.Sprint(asked); got != "[test-main backup]" {
+		t.Errorf("asked %s, want [test-main backup]", got)
+	}
+	if strings.TrimSpace(stdout.String()) != "from backup" {
+		t.Errorf("stdout = %q, want %q", stdout.String(), "from backup")
+	}
+	if got := stderr.String(); !strings.Contains(got, "no credit left") || !strings.Contains(got, "backup takes over") {
+		t.Errorf("stderr = %q, want credit hint and failover notice", got)
+	}
+}

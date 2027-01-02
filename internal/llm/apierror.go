@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -90,6 +91,38 @@ func IsTooLong(err error) bool {
 // OverTheRate reports whether body refuses a request that alone has more tokens than the account
 // may send in a minute, as OpenAI and Groq say it. It never goes through as it is.
 func OverTheRate(body string) bool { return strings.Contains(body, "Request too large for ") }
+
+// billingBlocks are error codes and phrases with which a provider says the
+// account has no credit left or has hit a hard spend limit, rather than a
+// transient rate limit.
+var billingBlocks = []string{
+	"credit_balance_exhausted",
+	"insufficient_quota",
+	"billing_hard_limit_reached",
+	"organization_spend_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"api_key_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"enforced_spend_limit_reached",
+	"credit balance is too low",
+}
+
+// BillingBlocked reports whether body refuses a request because the account has
+// no credit left or reached a spend limit.
+func BillingBlocked(body string) bool {
+	lower := strings.ToLower(body)
+	return slices.ContainsFunc(billingBlocks, func(code string) bool {
+		return strings.Contains(lower, code)
+	})
+}
+
+// NoCredit reports whether a provider refused a request because the account has
+// no credit left or reached its spend limit.
+func NoCredit(err error) bool {
+	api, ok := errors.AsType[*APIError](err)
+	return ok && (api.StatusCode == http.StatusPaymentRequired ||
+		api.Status != nil && BillingBlocked(api.Status.Body))
+}
 
 // NewAPIError builds an APIError from a non-2xx status and its body for a
 // request that named model.

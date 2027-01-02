@@ -154,7 +154,11 @@ func (r *Reply) EndedBy(err error) error {
 func (r *Reply) Fail(status int, raw []byte) error {
 	raw = bytes.TrimSpace(raw)
 	if status != 0 && !r.begun {
-		return &httpclient.StatusError{StatusCode: status, Body: r.redact(string(raw)), RetryAfter: namedPause(status, string(raw))}
+		se := &httpclient.StatusError{StatusCode: status, Body: r.redact(string(raw)), RetryAfter: namedPause(status, string(raw))}
+		if llm.OverTheRate(se.Body) || status == http.StatusTooManyRequests && llm.BillingBlocked(se.Body) {
+			se.ShouldRetry = new(false)
+		}
+		return se
 	}
 	r.begun = true
 	var parsed struct {

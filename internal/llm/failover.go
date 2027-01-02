@@ -178,7 +178,7 @@ func KeyRefused(err error) bool {
 // that failed with err.
 func unavailable(err error) bool {
 	_, broken := errors.AsType[*json.SyntaxError](err)
-	if broken || KeyRefused(err) || errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) || errors.Is(err, ErrInvalidStreamContentType) {
+	if broken || KeyRefused(err) || NoCredit(err) || errors.Is(err, ErrSilent) || errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrGarbled) || errors.Is(err, ErrInvalidStreamContentType) {
 		return true
 	}
 	api, ok := errors.AsType[*APIError](err)

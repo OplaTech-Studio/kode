@@ -270,7 +270,7 @@ func (p *patience) outage(err error) time.Duration {
 func (p *patience) usedUp(status *httpclient.StatusError) bool {
 	_, soon := httpclient.PauseFor(0, status)
 	return status.StatusCode == http.StatusTooManyRequests && (!soon || p.tries >= p.most()) &&
-		!p.hasFallback && !strings.Contains(status.Body, "insufficient_quota")
+		!p.hasFallback && !llm.BillingBlocked(status.Body)
 }
 
 // pause is how long to wait before the next try.
@@ -514,7 +514,7 @@ func Redact(s string, secrets ...config.Secret) string {
 func (e *Endpoint) statusError(resp *http.Response, body []byte) error {
 	status := httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
 	status.RetryAfter = cmp.Or(status.RetryAfter, namedPause(resp.StatusCode, status.Body))
-	if llm.OverTheRate(status.Body) {
+	if llm.OverTheRate(status.Body) || resp.StatusCode == http.StatusTooManyRequests && llm.BillingBlocked(status.Body) {
 		status.ShouldRetry = new(false)
 	}
 	if status.ShouldRetry == nil && resp.StatusCode == http.StatusBadRequest && strings.Contains(status.Body, `"bad_response_status_code"`) {

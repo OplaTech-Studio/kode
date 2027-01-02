@@ -374,3 +374,46 @@ func TestARetrySaysHowLongItGoesOn(t *testing.T) {
 		}
 	}
 }
+
+func TestNoCredit429DoesNotRetryOrWaitQuota(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"insufficient_quota":                `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota."}}`,
+		"credit_balance_exhausted":          `{"error":{"code":"credit_balance_exhausted","message":"Your credit balance is too low."}}`,
+		"organization_spend_limit_exceeded": `{"error":{"code":"organization_spend_limit_exceeded","message":"Spend limit reached."}}`,
+		"project_spend_limit_exceeded":      `{"error":{"code":"project_spend_limit_exceeded","message":"Project spend limit reached."}}`,
+		"api_key_spend_limit_exceeded":      `{"error":{"code":"api_key_spend_limit_exceeded","message":"Key spend limit reached."}}`,
+		"organization_usage_limit_exceeded": `{"error":{"code":"organization_usage_limit_exceeded","message":"Usage limit reached."}}`,
+		"billing_hard_limit_reached":        `{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit reached."}}`,
+		"enforced_spend_limit_reached":      `{"type":"error","error":{"type":"rate_limit_error","message":"Spend limit reached","details":{"error_code":"enforced_spend_limit_reached"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var asked atomic.Int32
+			e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, body)
+			})
+			e.QuotaPause = time.Millisecond
+			ctx, cancel := context.WithTimeout(llm.WithQuotaWait(t.Context(), func() bool { return true }), 200*time.Millisecond)
+			defer cancel()
+			_, err := e.Chat(ctx, llm.ChatRequest{Model: "m", Patient: true}, nil, build, readText)
+			if err == nil {
+				t.Fatal("expected 429 error")
+			}
+			if got := asked.Load(); got != 1 {
+				t.Errorf("asked %d times, want 1", got)
+			}
+			if !llm.Refused(err) {
+				t.Errorf("llm.Refused(%v) = false, want true", err)
+			}
+			if !llm.NoCredit(err) {
+				t.Errorf("llm.NoCredit(%v) = false, want true", err)
+			}
+			if wait := llm.NextTry(llm.LaterTries, 0, err); wait < 15*time.Minute {
+				t.Errorf("NextTry = %s, want >= 15m", wait)
+			}
+		})
+	}
+}
