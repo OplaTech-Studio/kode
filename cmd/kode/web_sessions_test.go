@@ -449,7 +449,9 @@ func TestACommandThatSendsAMessageStandsThereOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.wait(line, func(all []fleet.Entry, now sessionStatus) bool {
-			return !now.InTurn && now.Goal == nil && len(all) > before+2 && all[len(all)-1].Kind != fleet.EntryMe
+			last := all[max(0, len(all)-1)]
+			over := line == "/weekly" && last.Kind != fleet.EntryMe || strings.HasPrefix(last.Text, "goal not reached") // which comes after its last turn
+			return !now.InTurn && now.Goal == nil && len(all) > before+2 && over
 		})
 		command, _, _ := strings.Cut(line, " ")
 		for _, e := range s.all[before:] {
