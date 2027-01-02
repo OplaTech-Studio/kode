@@ -36,7 +36,8 @@ const byModel = "the second model"
 // in the directory of the session, all of which can be read and looks like what it is.
 func (a *app) refused(root string, req ui.Request, by, why string) {
 	h := happened{Kind: diaryRefused, What: req.Action, Why: why, By: by}
-	if req.Kind == ui.ShellCommandKind && req.Plain && root == a.Workspace.WorktreeRoot && len(req.Action) <= letCommandMost && a.plainToRead(req.Action) {
+	if req.Kind == ui.ShellCommandKind && req.Plain && root == a.Workspace.WorktreeRoot && len(req.Action) <= letCommandMost && a.plainToRead(req.Action) &&
+		a.scrubber().Clean(req.Reason) == req.Reason { // a hook may name a key in it, and it is written down as it is
 		asked := sameQuestion(req)
 		h.Asked, h.Sum = &asked, a.sumOf(req.Action)
 	}

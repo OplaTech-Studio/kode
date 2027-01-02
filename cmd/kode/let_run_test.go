@@ -253,6 +253,10 @@ func TestWhatRecapOffersToRun(t *testing.T) {
 		r.refuse(p)
 	}
 	r.app.refused(t.TempDir(), ui.ShellPrompt{Command: "echo of another worktree"}.Request(), byModel, "why")
+	r.app.refused(r.app.Workspace.WorktreeRoot, ui.ShellPrompt{Command: "git push", Reason: "PreToolUse hook: " + secret + " stands in the address"}.Request(), "", "nobody answered in time")
+	if raw, err := os.ReadFile(r.app.diary.file("one")); err != nil || strings.Contains(string(raw), secret) {
+		t.Errorf("the key is in the file: %v, %s", err, raw)
+	}
 	if got := r.offered(); len(got) != 0 {
 		t.Errorf("it offers %q", got)
 	}
