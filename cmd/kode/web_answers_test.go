@@ -77,6 +77,7 @@ func TestThePageAnswersAPermission(t *testing.T) {
 	if err := w.End(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	r.wait(id, "the end of the process", func(row fleet.Session) bool { return !row.Alive }) // it ends after the answer
 	r.follow(w, id).wait("what was said, once the process has ended", func(all []fleet.Entry, _ sessionStatus) bool {
 		return len(all) == 4 && all[1] == fleet.Entry{Kind: fleet.EntryNote, Text: "You said yes to the new file out.txt", State: fleet.NoteYes}
 	})
