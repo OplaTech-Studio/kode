@@ -134,12 +134,13 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext, request st
 	var lines []string
 	switch request {
 	case "":
-		if t := m.lockTab(""); t != nil {
+		m.stateMu.Lock()
+		if t := m.tabOf(ac.Name); t != nil {
 			lines = t.console.snapshot()
-			m.stateMu.Unlock()
 		}
+		m.stateMu.Unlock()
 	case "list":
-		lines = m.listRequests()
+		lines = m.listRequests(ac.Name)
 	default:
 		return m.showRequest(ctx, ac, request)
 	}

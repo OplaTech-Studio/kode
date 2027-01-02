@@ -42,7 +42,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	safeInputURL := httpclient.RedactURL(parsedURL.String())
 	log.Debug("browser_open start", zap.String("url", safeInputURL), zap.String("agent", ac.Name))
 
-	cdp, t, err := m.ensureStarted(ctx)
+	cdp, _, err := m.ensureStarted(ctx)
 	if err != nil {
 		safeErr := ui.ClipOneLine(err.Error(), 220)
 		return tools.CallOutput{
@@ -52,7 +52,13 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
-	if beside && t.currentURL != blankPage {
+	limited, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	defer cancel()
+	t := m.turnTo(limited, cdp, ac.Name)
+	if t.currentURL == blankPage {
+		return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
+	}
+	if beside || m.isOfAnother(t, ac.Name) {
 		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
 	}
 	return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
@@ -164,6 +170,7 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 		return *verifyOut, ctx.Err()
 	}
 
+	m.worksOn(ac.Name, t)
 	safeTitle := ui.ClipOneLine(title, 200)
 	if safeTitle == "" {
 		safeTitle = "(untitled)"

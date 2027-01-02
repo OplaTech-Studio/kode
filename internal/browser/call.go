@@ -59,13 +59,14 @@ func (m *Manager) onPage(ctx context.Context, ac tools.AgentContext, tool string
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	cdp, t, ok := m.activeTab()
+	cdp, ok := m.client()
 	if !ok {
 		return refusal(tool+": browser is not open; call browser_open first", "not open"), nil
 	}
 
 	ctx, work, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
+	t := m.turnTo(work, cdp, ac.Name)
 	c := &pageCall{m: m, ac: ac, tool: tool, ctx: ctx, work: work, cdp: cdp, tab: t}
 	var denied *tools.CallOutput
 	if c.title, c.url, denied = m.verifyCommittedPage(work, ac, cdp, t, tool); denied != nil {

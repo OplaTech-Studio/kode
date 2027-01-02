@@ -27,7 +27,7 @@ func (m *Manager) noteAttached(connCtx context.Context, ev cdpEvent) {
 	case "iframe":
 		m.attachFrame(connCtx, ev.SessionID, p.SessionID, p.TargetInfo.TargetID)
 	case "page":
-		cdp, _, open := m.activeTab()
+		cdp, open := m.client()
 		if tid := p.TargetInfo.TargetID; open && tid != "" && !m.wasTab(tid) {
 			go func(popupSession string) {
 				defer crash.Recover()

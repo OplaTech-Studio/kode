@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,6 +177,46 @@ func (m *Manager) showTab(ctx context.Context, cdp *cdpClient, t *tab) error {
 	return cdp.Call(ctx, t.sessionID, "Page.bringToFront", nil, nil)
 }
 
+// tabOf returns the tab that agent works on: two that use the browser at the same time would
+// otherwise click in the page of the other. One that has opened none sees the current one, as
+// that of the agent that sent it. The caller holds stateMu.
+func (m *Manager) tabOf(agent string) *tab {
+	if t := m.at[agent]; slices.Contains(m.tabs, t) {
+		return t
+	}
+	return m.tab
+}
+
+// turnTo makes the tab of agent the one that calls act on. The caller holds opMu.
+func (m *Manager) turnTo(ctx context.Context, cdp *cdpClient, agent string) *tab {
+	m.stateMu.Lock()
+	t := m.tabOf(agent)
+	moved := t != m.tab
+	m.tab = t
+	m.stateMu.Unlock()
+	if moved {
+		_ = cdp.Call(ctx, t.sessionID, "Page.bringToFront", nil, nil)
+	}
+	return t
+}
+
+// worksOn notes that agent is on t now.
+func (m *Manager) worksOn(agent string, t *tab) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if m.at == nil {
+		m.at = make(map[string]*tab)
+	}
+	m.at[agent] = t
+}
+
+// isOfAnother reports whether only other agents are on t.
+func (m *Manager) isOfAnother(t *tab, agent string) bool {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.at[agent] != t && slices.Contains(slices.Collect(maps.Values(m.at)), t)
+}
+
 // findTab returns the tab of that number, or the current one for "".
 func (m *Manager) findTab(value string) (*tab, error) {
 	m.stateMu.Lock()
@@ -214,7 +255,7 @@ func (m *Manager) useTab(ctx context.Context, ac tools.AgentContext, action, val
 	if out := m.checkModeAllowed(ac, "browser_act"); out != nil {
 		return *out, nil
 	}
-	done, err := m.changeTab(ctx, action, value)
+	done, err := m.changeTab(ctx, ac.Name, action, value)
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -229,24 +270,26 @@ func (m *Manager) useTab(ctx context.Context, ac tools.AgentContext, action, val
 	})
 }
 
-func (m *Manager) changeTab(ctx context.Context, action, value string) (done string, err error) {
+func (m *Manager) changeTab(ctx context.Context, agent, action, value string) (done string, err error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	cdp, _, ok := m.activeTab()
+	cdp, ok := m.client()
 	if !ok {
 		return "", errors.New("browser is not open; call browser_open first")
 	}
+	ctx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	defer cancel()
+	m.turnTo(ctx, cdp, agent)
 	t, err := m.findTab(value)
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
-	defer cancel()
 	switch {
 	case action == "close_tab":
 		return fmt.Sprintf("Closed tab %d", t.number), m.closeTab(ctx, cdp, t)
 	case value == "":
 		return "Listed the tabs", nil
 	}
+	m.worksOn(agent, t)
 	return fmt.Sprintf("Changed to tab %d; its elements need a new browser_snapshot", t.number), m.showTab(ctx, cdp, t)
 }

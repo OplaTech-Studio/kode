@@ -199,13 +199,14 @@ func (r *netRequest) line() string {
 	return ui.ClipOneLine(line, maxAXTextRunes) + " " + ui.ClipOneLine(scrubURL(r.URL), maxAXTextRunes)
 }
 
-// listRequests returns a line for each of the latest requests of the page.
-func (m *Manager) listRequests() []string {
-	t := m.lockTab("")
+// listRequests returns a line for each of the latest requests of the page of agent.
+func (m *Manager) listRequests(agent string) []string {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	t := m.tabOf(agent)
 	if t == nil {
 		return nil
 	}
-	defer m.stateMu.Unlock()
 	var lines []string
 	for _, r := range t.requests[max(0, len(t.requests)-maxListedRequests):] {
 		lines = append(lines, r.line())

@@ -242,6 +242,7 @@ func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, t
 	if m.checkAddress(checkCtx, ac, "browser_open", pageURL) != nil {
 		return tools.CallOutput{}, false
 	}
+	m.worksOn(ac.Name, t)
 	return tools.CallOutput{
 		Content: "Opened the page, which is navigating on to one its server has not sent yet; browser_snapshot shows it once it has." +
 			op.note() + "\n" + untrustedPageBlock(pageURL, "", ""),

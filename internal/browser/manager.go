@@ -76,7 +76,8 @@ type Manager struct {
 	closes     atomic.Int64 // calls of Close: one that comes while a browser starts ends it
 	cdp        *cdpClient
 	tabs       []*tab
-	tab        *tab // the one of tabs that calls act on, nil while the browser is closed
+	tab        *tab            // the one of tabs that calls act on, nil while the browser is closed
+	at         map[string]*tab // the one that each agent was last on, by its name
 	lastTab    int
 	opened     map[string]bool // the targets of all tabs so far
 	contextID  string          // the profile of every tab
@@ -177,7 +178,7 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 			close(t.load.signal)
 		}
 	}
-	m.tabs, m.tab, m.lastTab, m.contextID = nil, nil, 0, ""
+	m.tabs, m.tab, m.at, m.lastTab, m.contextID = nil, nil, nil, 0, ""
 	m.profileDir = ""
 	m.tmpDir = ""
 	m.stateMu.Unlock()
@@ -487,8 +488,9 @@ func (m *Manager) checkModeAllowed(ac tools.AgentContext, toolName string) *tool
 	return nil
 }
 
-func (m *Manager) activeTab() (*cdpClient, *tab, bool) {
+// client is the connection to the browser, if that is open.
+func (m *Manager) client() (*cdpClient, bool) {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
-	return m.cdp, m.tab, m.running()
+	return m.cdp, m.running()
 }
