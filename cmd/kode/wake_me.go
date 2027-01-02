@@ -168,7 +168,11 @@ func (l *laterWake) wait(ctx context.Context, w *setWake, found <-chan string) {
 		}
 		l.mu.Lock()
 		w.over, w.found = true, line
+		current := l.set == w
 		l.mu.Unlock()
+		if !current {
+			return // another one took its place in this very moment, and must not be looked for too soon
+		}
 		select {
 		case l.ready <- struct{}{}:
 		default:
