@@ -56,14 +56,17 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	limited, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
 	defer cancel()
 	m.stateMu.Lock()
-	t := m.tabOf(ac.Name)
+	t := m.tabOf(ac)
+	if t == nil {
+		t = m.unownedBlankTab()
+	}
 	blank := t != nil && t.currentURL == blankPage
 	m.stateMu.Unlock()
 	if t == nil || m.isOfAnother(t, ac.Name) {
 		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
 	}
 	m.claimTab(ac.Name, t)
-	t = m.turnTo(limited, cdp, ac.Name)
+	t = m.turnTo(limited, cdp, ac)
 	if blank {
 		return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
 	}
@@ -206,7 +209,7 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 	}
 
 	return tools.CallOutput{
-		Content: opened + m.badStatus(t) + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs(ac.Name)),
+		Content: opened + m.badStatus(t) + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs(ac)),
 		Summary: safeTitle,
 	}, nil
 }

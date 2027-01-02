@@ -143,12 +143,12 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext, request st
 	switch request {
 	case "":
 		m.stateMu.Lock()
-		if t := m.bindTab(ac.Name); t != nil {
+		if t := m.bindTab(ac); t != nil {
 			lines = latestPages(t.console.snapshot())
 		}
 		m.stateMu.Unlock()
 	case "list":
-		lines = m.listRequests(ac.Name)
+		lines = m.listRequests(ac)
 	default:
 		return m.showRequest(ctx, ac, request)
 	}

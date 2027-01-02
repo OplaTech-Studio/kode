@@ -302,6 +302,7 @@ func (t *ReadTracker) Restore(snap map[string][32]byte) {
 // AgentContext carries per-agent identity, narrowed permissions, and isolated read-hashes.
 type AgentContext struct {
 	Name        string
+	Parent      string
 	IsSubagent  bool
 	Authorizer  *agent.Authorizer
 	ReadTracker *ReadTracker
@@ -327,6 +328,9 @@ func AgentFromContext(ctx context.Context, defaultAuth *agent.Authorizer, defaul
 	if v, ok := ctx.Value(agentCtxKey{}).(AgentContext); ok {
 		if v.Name == "" {
 			v.Name = "main"
+		}
+		if v.IsSubagent && v.Parent == "" {
+			v.Parent = "main"
 		}
 		if v.Authorizer == nil {
 			v.Authorizer = defaultAuth

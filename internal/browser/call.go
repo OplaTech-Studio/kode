@@ -66,7 +66,7 @@ func (m *Manager) onPage(ctx context.Context, ac tools.AgentContext, tool string
 
 	ctx, work, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
-	t := m.turnTo(work, cdp, ac.Name)
+	t := m.turnTo(work, cdp, ac)
 	if t == nil {
 		return refusal(tool+": "+errNoOpenTab.Error(), "no tab"), nil
 	}

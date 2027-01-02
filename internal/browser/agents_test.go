@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -54,9 +55,14 @@ func TestEachAgentKeepsItsOwnPage(t *testing.T) {
 	}
 }
 
-func runAsAgent(t *testing.T, h *browserHarness, agent, tool string, args map[string]any) tools.CallOutput {
+func runAsAgent(t *testing.T, h *browserHarness, agentName, tool string, args map[string]any) tools.CallOutput {
 	t.Helper()
-	ctx := tools.WithAgentContext(t.Context(), tools.AgentContext{Name: agent, IsSubagent: agent != "main"})
+	return runWithAgent(t, h, tools.AgentContext{Name: agentName, IsSubagent: agentName != "main"}, tool, args)
+}
+
+func runWithAgent(t *testing.T, h *browserHarness, ac tools.AgentContext, tool string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	ctx := tools.WithAgentContext(t.Context(), ac)
 	out, err := h.reg.Execute(ctx, tool, mustRawJSON(t, args))
 	if err != nil {
 		t.Fatal(err)
@@ -155,9 +161,12 @@ func TestAgentCannotTakeCloseOrFallOntoAnothersTab(t *testing.T) {
 		t.Errorf("task-1 click after task-2 tab attempts = %+v", out)
 	}
 
-	// A viewer (sub) cannot close the owner's tab either.
-	runAsAgent(t, h, "sub", "browser_snapshot", map[string]any{})
-	if out := runAsAgent(t, h, "sub", "browser_act", act("close_tab", "", "")); !out.IsError {
+	// A viewer (sub sent by task-1) cannot close the owner's tab either.
+	viewer := tools.AgentContext{Name: "sub", Parent: "task-1", IsSubagent: true}
+	if out := runWithAgent(t, h, viewer, "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Fatalf("viewer snapshot = %+v, want /one", out)
+	}
+	if out := runWithAgent(t, h, viewer, "browser_act", act("close_tab", "", "")); !out.IsError || !strings.Contains(out.Content, "belongs to another agent") {
 		t.Errorf("viewer closed owner's tab: %+v", out)
 	}
 
@@ -360,4 +369,54 @@ func checkFailedFirstOpen(t *testing.T, setup func(*browserHarness) map[string]a
 	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
 		t.Errorf("task-1 lost its tab or refs: %+v", out)
 	}
+}
+
+// A sub-agent inspecting its sender's page must see the sender's tab rather
+// than whichever sister acted last, and must not land on a sister's tab when
+// its sender has none.
+func TestSubagentSeesSendersTabNotSisters(t *testing.T) {
+	t.Parallel()
+	t.Run("sender has tab while sister acts in between", func(t *testing.T) {
+		t.Parallel()
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		runAsAgent(t, h, "main", "browser_open", map[string]any{"url": "https://approved.example/main"})
+		runAsAgent(t, h, "sub-b", "browser_open", map[string]any{"url": "https://approved.example/sister"})
+		runAsAgent(t, h, "sub-b", "browser_snapshot", map[string]any{})
+
+		// sub-a was sent by main; sub-b acted last, but sub-a must get main's /main.
+		out := runAsAgent(t, h, "sub-a", "browser_snapshot", map[string]any{})
+		if out.IsError || !strings.Contains(out.Content, "/main") || strings.Contains(out.Content, "/sister") {
+			t.Fatalf("sub-a snapshot = %+v, want main's /main", out)
+		}
+		if click := runAsAgent(t, h, "sub-a", "browser_click", map[string]any{"ref": "e3"}); click.IsError || !strings.Contains(click.Content, "/main") {
+			t.Errorf("sub-a click = %+v, want /main", click)
+		}
+		if got := lastMouseSession(h); got != "sess-1" {
+			t.Errorf("sub-a clicked %s, want sess-1", got)
+		}
+	})
+
+	t.Run("sender has no tab while sister opened one", func(t *testing.T) {
+		t.Parallel()
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		runAsAgent(t, h, "sub-b", "browser_open", map[string]any{"url": "https://approved.example/sister"})
+		if out := runAsAgent(t, h, "sub-a", "browser_snapshot", map[string]any{}); !out.IsError || strings.Contains(out.Content, "/sister") {
+			t.Errorf("sub-a snapshot without sender tab = %+v, want error without /sister", out)
+		}
+	})
+
+	t.Run("sub-agent follows non-main sender via BindSubagentScope", func(t *testing.T) {
+		t.Parallel()
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		runAsAgent(t, h, "main", "browser_open", map[string]any{"url": "https://approved.example/main"})
+		runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/t1"})
+		runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/t2"})
+
+		parentCtx := tools.WithAgentContext(t.Context(), tools.AgentContext{Name: "task-1", IsSubagent: true})
+		childCtx := tools.BindSubagentScope(parentCtx, agent.SubagentScope{Name: "child-1", IsSubagent: true})
+		out, err := h.reg.Execute(childCtx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+		if err != nil || out.IsError || !strings.Contains(out.Content, "/t1") {
+			t.Fatalf("child-1 snapshot = (%+v, %v), want task-1's /t1", out, err)
+		}
+	})
 }

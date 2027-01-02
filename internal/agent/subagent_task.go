@@ -395,6 +395,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 	}
 	run.session.keeper = place.keeper // the place of a resumed task is opened anew
 
+	parent, _ := toolEventFrom(ctx)
 	var changed changedFiles
 	loop := NewLoop(LoopOptions{
 		AgentName:          run.name,
@@ -411,6 +412,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 		LifecycleHooks:    s.opts.LifecycleHooks,
 		ScopeContext: s.bindScope(SubagentScope{
 			Name:         run.name,
+			Parent:       parent.AgentName,
 			IsSubagent:   true,
 			ReadOnly:     job.readOnly,
 			Authorizer:   place.auth,

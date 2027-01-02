@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -74,6 +75,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 		return nil, err
 	}
 	m.session.setHistory(spec.History)
+	parent, _ := toolEventFrom(ctx)
 	m.loop = NewLoop(LoopOptions{
 		AgentName:          spec.Name,
 		IsSubagent:         true,
@@ -88,7 +90,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 		Executor:           setup.exec,
 		LifecycleHooks:     s.opts.LifecycleHooks,
 		ScopeContext: s.bindScope(SubagentScope{
-			Name: spec.Name, IsSubagent: true, ReadOnly: readOnly, Authorizer: place.auth,
+			Name: spec.Name, Parent: cmp.Or(parent.AgentName, "main"), IsSubagent: true, ReadOnly: readOnly, Authorizer: place.auth,
 			OnFileChange: m.changed.add, Carry: &m.carry,
 		}),
 	})

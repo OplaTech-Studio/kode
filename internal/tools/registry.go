@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -862,8 +863,17 @@ func BindSubagentScope(ctx context.Context, scope agent.SubagentScope) context.C
 		}
 		*scope.Carry = reads
 	}
+	parent := scope.Parent
+	if parent == "" && scope.IsSubagent {
+		if prev, ok := ctx.Value(agentCtxKey{}).(AgentContext); ok {
+			parent = cmp.Or(prev.Name, "main")
+		} else {
+			parent = "main"
+		}
+	}
 	return WithAgentContext(ctx, AgentContext{
 		Name:         scope.Name,
+		Parent:       parent,
 		IsSubagent:   scope.IsSubagent,
 		Authorizer:   scope.Authorizer,
 		ReadTracker:  reads,

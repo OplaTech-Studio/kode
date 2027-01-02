@@ -36,6 +36,7 @@ Read every target file before editing it, complete the assigned task accurately,
 // bound to a spawned sub-agent's execution context.
 type SubagentScope struct {
 	Name       string
+	Parent     string
 	IsSubagent bool
 	ReadOnly   bool
 	Authorizer *Authorizer
@@ -517,6 +518,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, raw json.RawMessage) 
 		childAuth = s.opts.ParentAuthorizer.NarrowChild(true, nil)
 	}
 
+	parent, _ := toolEventFrom(ctx)
 	loop := NewLoop(LoopOptions{
 		AgentName:          agentName,
 		IsSubagent:         true,
@@ -529,7 +531,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, raw json.RawMessage) 
 		Router:            s.opts.Router,
 		Executor:          roExec,
 		LifecycleHooks:    s.opts.LifecycleHooks,
-		ScopeContext:      s.bindScope(SubagentScope{Name: agentName, IsSubagent: true, ReadOnly: true, Authorizer: childAuth}),
+		ScopeContext:      s.bindScope(SubagentScope{Name: agentName, Parent: parent.AgentName, IsSubagent: true, ReadOnly: true, Authorizer: childAuth}),
 	})
 
 	prompt := query

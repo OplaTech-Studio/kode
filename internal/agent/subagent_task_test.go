@@ -388,3 +388,32 @@ func TestATaskWhoseWorktreeIsGoneIsNotOfferedToGoOn(t *testing.T) {
 		t.Errorf("to go on with it: %+v", again)
 	}
 }
+
+func TestTaskPropagatesCallerAsParentScope(t *testing.T) {
+	t.Parallel()
+	var seenParent string
+	r := newTaskRunner(t, func(o *agent.SubagentOptions) {
+		o.ScopeBinder = func(ctx context.Context, scope agent.SubagentScope) context.Context {
+			seenParent = scope.Parent
+			return tools.BindSubagentScope(ctx, scope)
+		}
+	})
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "sys", Tools: r.exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.model.steps = []scriptedStep{
+		callStep("task", `{"description":"check","prompt":"go"}`),
+		textResp("sub done"),
+		textResp("all done"),
+	}
+	loop := agent.NewLoop(agent.LoopOptions{
+		AgentName: "caller-1", Session: sess, Router: newFakeModelRouter(r.model, r.model, 128000), Executor: r.exec,
+	})
+	if _, err := loop.RunTurn(t.Context(), "start", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	if seenParent != "caller-1" {
+		t.Errorf("SubagentScope.Parent = %q, want %q", seenParent, "caller-1")
+	}
+}

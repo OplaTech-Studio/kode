@@ -188,31 +188,42 @@ func (m *Manager) closeTab(ctx context.Context, cdp *cdpClient, t *tab, agent st
 	return cmp.Or(cdp.Call(ctx, front.sessionID, "Page.bringToFront", nil, nil), err)
 }
 
-// showTab makes t the page that agent acts on. References that agent has from a
+// showTab makes t the page that ac acts on. References that ac has from a
 // snapshot of either page end: they would name elements of the other.
-func (m *Manager) showTab(ctx context.Context, cdp *cdpClient, agent string, t *tab) error {
+func (m *Manager) showTab(ctx context.Context, cdp *cdpClient, ac tools.AgentContext, t *tab) error {
 	m.stateMu.Lock()
-	if prev := m.tabOf(agent); prev != nil && prev != t {
-		delete(prev.refs, agent)
-		delete(t.refs, agent)
+	if prev := m.tabOf(ac); prev != nil && prev != t {
+		delete(prev.refs, ac.Name)
+		delete(t.refs, ac.Name)
 	}
 	if m.at == nil {
 		m.at = make(map[string]*tab)
 	}
-	m.at[agent] = t
+	m.at[ac.Name] = t
 	m.tab = t
 	m.stateMu.Unlock()
 	// A page behind another gets no frames to draw.
 	return cdp.Call(ctx, t.sessionID, "Page.bringToFront", nil, nil)
 }
 
-// tabOf returns the tab that agent works on: two that use the browser at the same time would
-// otherwise click in the page of the other. One that has never used a tab sees the current one,
-// as that of the agent that sent it. One whose tab was closed has none until it opens another.
-// The caller holds stateMu.
-func (m *Manager) tabOf(agent string) *tab {
-	if t, bound := m.at[agent]; bound {
+// tabOf returns the tab that ac works on: two that use the browser at the same time would
+// otherwise click in the page of the other. A sub-agent that has never used a tab sees the tab
+// of the agent that sent it rather than whichever sister acted last; the main agent sees the
+// current tab if it has never bound one. One whose tab was closed has none until it opens
+// another. The caller holds stateMu.
+func (m *Manager) tabOf(ac tools.AgentContext) *tab {
+	if t, bound := m.at[ac.Name]; bound {
 		if slices.Contains(m.tabs, t) {
+			return t
+		}
+		return nil
+	}
+	if ac.IsSubagent || ac.Parent != "" {
+		parent := cmp.Or(ac.Parent, "main")
+		if parent == ac.Name {
+			return nil
+		}
+		if t, bound := m.at[parent]; bound && slices.Contains(m.tabs, t) {
 			return t
 		}
 		return nil
@@ -220,23 +231,34 @@ func (m *Manager) tabOf(agent string) *tab {
 	return m.tab
 }
 
-// bindTab returns tabOf(agent) and pins agent to it when it has one, without
+// unownedBlankTab returns the initial blank page created at Chrome startup
+// before any agent claims it. The caller holds stateMu.
+func (m *Manager) unownedBlankTab() *tab {
+	for _, t := range m.tabs {
+		if t.owner == "" && t.currentURL == blankPage {
+			return t
+		}
+	}
+	return nil
+}
+
+// bindTab returns tabOf(ac) and pins ac to it when it has one, without
 // changing the tab's owner. The caller holds stateMu.
-func (m *Manager) bindTab(agent string) *tab {
-	t := m.tabOf(agent)
+func (m *Manager) bindTab(ac tools.AgentContext) *tab {
+	t := m.tabOf(ac)
 	if t != nil {
 		if m.at == nil {
 			m.at = make(map[string]*tab)
 		}
-		m.at[agent] = t
+		m.at[ac.Name] = t
 	}
 	return t
 }
 
-// turnTo makes the tab of agent the one that calls act on. The caller holds opMu.
-func (m *Manager) turnTo(ctx context.Context, cdp *cdpClient, agent string) *tab {
+// turnTo makes the tab of ac the one that calls act on. The caller holds opMu.
+func (m *Manager) turnTo(ctx context.Context, cdp *cdpClient, ac tools.AgentContext) *tab {
 	m.stateMu.Lock()
-	t := m.bindTab(agent)
+	t := m.bindTab(ac)
 	if t == nil {
 		m.stateMu.Unlock()
 		return nil
@@ -308,15 +330,15 @@ func (m *Manager) findTab(value string) (*tab, error) {
 	return m.tabs[at], nil
 }
 
-// listTabs names the open tabs that agent may use, or nothing while there is at
+// listTabs names the open tabs that ac may use, or nothing while there is at
 // most one.
-func (m *Manager) listTabs(agent string) string {
+func (m *Manager) listTabs(ac tools.AgentContext) string {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
-	cur := m.tabOf(agent)
+	cur := m.tabOf(ac)
 	var visible []*tab
 	for _, t := range m.tabs {
-		if t == cur || t.owner == "" || t.owner == agent {
+		if t == cur || t.owner == "" || t.owner == ac.Name {
 			visible = append(visible, t)
 		}
 	}
@@ -339,7 +361,7 @@ func (m *Manager) useTab(ctx context.Context, ac tools.AgentContext, action, val
 	if out := m.checkModeAllowed(ac, "browser_act"); out != nil {
 		return *out, nil
 	}
-	done, hasPage, err := m.changeTab(ctx, ac.Name, action, value)
+	done, hasPage, err := m.changeTab(ctx, ac, action, value)
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -354,13 +376,13 @@ func (m *Manager) useTab(ctx context.Context, ac tools.AgentContext, action, val
 	}
 	return m.onPage(ctx, ac, "browser_act", func(c *pageCall) (tools.CallOutput, error) {
 		return tools.CallOutput{
-			Content: done + "; the current page is:\n" + untrustedPageBlock(c.url, c.title, m.listTabs(ac.Name)),
+			Content: done + "; the current page is:\n" + untrustedPageBlock(c.url, c.title, m.listTabs(ac)),
 			Summary: action,
 		}, nil
 	})
 }
 
-func (m *Manager) changeTab(ctx context.Context, agent, action, value string) (done string, hasPage bool, err error) {
+func (m *Manager) changeTab(ctx context.Context, ac tools.AgentContext, action, value string) (done string, hasPage bool, err error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	cdp, ok := m.client()
@@ -372,7 +394,7 @@ func (m *Manager) changeTab(ctx context.Context, agent, action, value string) (d
 	var t *tab
 	if value == "" {
 		m.stateMu.Lock()
-		t = m.tabOf(agent)
+		t = m.tabOf(ac)
 		m.stateMu.Unlock()
 		if t == nil {
 			return "", false, errNoOpenTab
@@ -382,22 +404,22 @@ func (m *Manager) changeTab(ctx context.Context, agent, action, value string) (d
 	}
 	switch {
 	case action == "close_tab":
-		if m.isOfAnother(t, agent) {
+		if m.isOfAnother(t, ac.Name) {
 			return "", false, fmt.Errorf("tab %d belongs to another agent", t.number)
 		}
-		if err := m.closeTab(ctx, cdp, t, agent); err != nil {
+		if err := m.closeTab(ctx, cdp, t, ac.Name); err != nil {
 			return "", false, err
 		}
 		m.stateMu.Lock()
-		hasPage = m.tabOf(agent) != nil
+		hasPage = m.tabOf(ac) != nil
 		m.stateMu.Unlock()
 		return fmt.Sprintf("Closed tab %d", t.number), hasPage, nil
 	case value == "":
-		m.turnTo(ctx, cdp, agent)
+		m.turnTo(ctx, cdp, ac)
 		return "Listed the tabs", true, nil
 	}
-	if m.isOfAnother(t, agent) {
+	if m.isOfAnother(t, ac.Name) {
 		return "", false, fmt.Errorf("tab %d belongs to another agent", t.number)
 	}
-	return fmt.Sprintf("Changed to tab %d; its elements need a new browser_snapshot", t.number), true, m.showTab(ctx, cdp, agent, t)
+	return fmt.Sprintf("Changed to tab %d; its elements need a new browser_snapshot", t.number), true, m.showTab(ctx, cdp, ac, t)
 }
