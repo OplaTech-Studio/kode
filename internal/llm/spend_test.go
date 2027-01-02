@@ -93,7 +93,9 @@ func TestAGoalHasItsOwnSpendCap(t *testing.T) {
 		if err := r.SetSpendCap(tc.session); err != nil {
 			t.Fatal(err)
 		}
-		r.SetGoalCap(tc.goal)
+		if err := r.SetGoalCap(tc.goal); err != nil {
+			t.Fatal(err)
+		}
 		c, spec, err := r.Main()
 		if err != nil {
 			t.Fatal(err)
@@ -288,5 +290,169 @@ func TestHowFastTheModelWrites(t *testing.T) {
 		if got := r.Summary().TokensPerSecond(); got < tc.min || got > tc.max {
 			t.Errorf("%s: %.0f tokens a second", name, got)
 		}
+	}
+}
+
+func TestGoalCapNeedsPrices(t *testing.T) {
+	t.Parallel()
+
+	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
+	for name, models := range map[string]config.ModelsConfig{
+		"main":          {Main: config.ModelSpec{Model: "m"}},
+		"only an input": {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1}}},
+		"fast":          {Main: config.ModelSpec{Model: "m", Pricing: priced}, Fast: config.ModelSpec{Model: "f"}},
+		"strong":        {Main: config.ModelSpec{Model: "m", Pricing: priced}, Strong: config.ModelSpec{Model: "s"}},
+		"compact":       {Main: config.ModelSpec{Model: "m", Pricing: priced}, Compact: config.ModelSpec{Model: "c"}},
+		"fallback":      {Main: config.ModelSpec{Model: "m", Pricing: priced, Fallbacks: []string{"b"}}, Choices: []config.ModelSpec{{Model: "b"}}},
+		"not a number":  {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: math.NaN(), OutputPer1M: 1}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := &answeringClient{usage: &llm.TokenUsage{InputTokens: 10, OutputTokens: 1}, finish: "stop", text: "ok"}
+			r, err := llm.NewRouter(map[string]llm.Client{"default": client}, models)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.SetGoalCap(1); !errors.Is(err, llm.ErrSpendCap) {
+				t.Fatalf("SetGoalCap without a price: %v, want ErrSpendCap", err)
+			}
+			// A rejected goal cap must not stick and block ordinary uncapped requests.
+			c, spec, err := r.Main()
+			if err != nil {
+				t.Fatalf("Main after rejected SetGoalCap: %v", err)
+			}
+			if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+				t.Fatalf("StreamChat after rejected SetGoalCap: %v", err)
+			}
+		})
+	}
+}
+
+func TestGoalCapBlocksUnpricedSwitchAndFallback(t *testing.T) {
+	t.Parallel()
+
+	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
+	client := &answeringClient{usage: &llm.TokenUsage{InputTokens: 1000, OutputTokens: 100}, finish: "stop", text: "ok"}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+		Main: config.ModelSpec{Model: "main", Pricing: priced},
+		Choices: []config.ModelSpec{
+			{Model: "main", Pricing: priced},
+			{Model: "free"},
+			{Model: "backup", Pricing: priced},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetGoalCap(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.SelectMain("unlisted", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Main(); !errors.Is(err, llm.ErrSpendCap) {
+		t.Fatalf("unlisted model under a goal cap: %v, want ErrSpendCap", err)
+	}
+	if client.requests != 0 {
+		t.Fatalf("%d requests sent to unlisted model", client.requests)
+	}
+	if _, _, err := r.SelectMain("main", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.SetFallbacks([]string{"free", "backup"})
+	_, mainSpec, err := r.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.FailOver(mainSpec, llm.ErrSilent, false) {
+		t.Fatal("FailOver did not pick the priced backup behind an unpriced one")
+	}
+	if _, spec, err := r.Main(); err != nil || spec.Model != "backup" {
+		t.Fatalf("after FailOver: %s, %v; want backup", spec.Model, err)
+	}
+	if _, _, err := r.SelectMain("main", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.SetFallbacks([]string{"free"})
+	if r.FailOver(mainSpec, llm.ErrSilent, false) {
+		t.Error("FailOver switched to an unpriced backup under a goal cap")
+	}
+}
+
+func TestGoalCapAllowsReportedCost(t *testing.T) {
+	t.Parallel()
+
+	gw := &answeringClient{usage: &llm.TokenUsage{InputTokens: 100, OutputTokens: 10, HasReportedCost: true, ReportedCostUSD: 0.30}, finish: "stop", text: "ok"}
+	other := &answeringClient{usage: &llm.TokenUsage{InputTokens: 100, OutputTokens: 10}, finish: "stop", text: "ok"}
+	r, err := llm.NewRouter(map[string]llm.Client{"gw": gw, "other": other}, config.ModelsConfig{
+		Main:    config.ModelSpec{Provider: "gw", Model: "auto"},
+		Choices: []config.ModelSpec{{Provider: "other", Model: "unpriced-other"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetGoalCap(0.5); !errors.Is(err, llm.ErrSpendCap) {
+		t.Fatalf("before any reported cost: %v, want ErrSpendCap", err)
+	}
+	ask := func() (llm.Client, config.ModelSpec) {
+		t.Helper()
+		c, spec, err := r.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RecordUsage(spec, resp.Usage)
+		return c, spec
+	}
+	ask()
+	if err := r.SetGoalCap(0.55); err != nil {
+		t.Fatalf("SetGoalCap on cost-reporting provider: %v", err)
+	}
+	if _, _, err := r.Choice("unpriced-other"); !errors.Is(err, llm.ErrSpendCap) {
+		t.Fatalf("unpriced model on another provider: %v, want ErrSpendCap", err)
+	}
+	c, spec := ask()
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); !errors.Is(err, llm.ErrSpendCap) {
+		t.Fatalf("over goal cap with reported cost: %v, want ErrSpendCap", err)
+	}
+	if err := r.SetGoalCap(10); err != nil {
+		t.Fatal(err)
+	}
+	gw.usage = &llm.TokenUsage{InputTokens: 100, OutputTokens: 10}
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+		t.Fatalf("first unbilled answer: %v", err)
+	}
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); !errors.Is(err, llm.ErrSpendCap) {
+		t.Fatalf("after cost reporting stopped: %v, want ErrSpendCap", err)
+	}
+}
+
+func TestUncappedUnpricedTurnDoesNotBlockPricedGoal(t *testing.T) {
+	t.Parallel()
+
+	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
+	client := &answeringClient{usage: &llm.TokenUsage{InputTokens: 100, OutputTokens: 10}, finish: "stop", text: "ok"}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+		Main:    config.ModelSpec{Model: "free"},
+		Choices: []config.ModelSpec{{Model: "paid", Pricing: priced}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, spec, err := r.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.SelectMain("paid", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetGoalCap(1); err != nil {
+		t.Fatalf("SetGoalCap after switching to priced model: %v", err)
 	}
 }

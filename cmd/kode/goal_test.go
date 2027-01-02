@@ -165,7 +165,7 @@ func TestAGoalEndsAndLetsTheUserSpeakFirst(t *testing.T) {
 func TestAGoalCanGoOnLater(t *testing.T) {
 	t.Parallel()
 	url, asked := goalServer(t, "one", "two", "three GOAL REACHED", "four\nGOAL REACHED", "five", "six")
-	homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	homeDir, repoDir := newTUITestRepo(t, url, "    pricing: {input_per_1m: 1, output_per_1m: 1}\nui:\n  tui: classic\n  prompt_suggestions: off\n")
 	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 	send("/goal resume\r")
 	waitForOutput(t, out, "no goal to go on with")
@@ -214,9 +214,20 @@ func TestWhoHasReadTheCheckOfAGoal(t *testing.T) {
 	}
 }
 
+func pricedTestRouter(t *testing.T) *llm.Router {
+	t.Helper()
+	r, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{
+		Main: config.ModelSpec{Model: "test-main", Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
 	t.Parallel()
-	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	a := &app{LLMRouter: pricedTestRouter(t), Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
 	goal := func() *goalLoop {
 		return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
 	}
@@ -802,7 +813,9 @@ func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			g.begin(set, savedGoal{Args: "all is well"})
+			if err := g.begin(set, savedGoal{Args: "all is well"}); err != nil {
+				t.Fatal(err)
+			}
 			tc.does(g)
 			if got := g.stop(); !strings.HasPrefix(got, tc.want) {
 				t.Errorf("it says %q, want %q", got, tc.want)
@@ -814,11 +827,115 @@ func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
 				t.Fatal(err)
 			}
 			before.Took, before.Turns = 3*time.Minute, 2
-			g.begin(set, before)
+			if err := g.begin(set, before); err != nil {
+				t.Fatal(err)
+			}
 			g.turnBegins()
 			if got := g.stop(); !strings.HasPrefix(got, "goal stopped · 3 turns in 3m 0s") {
 				t.Errorf("once resumed it says %q", got)
 			}
 		})
 	}
+}
+
+func TestGoalUSDRefusesUnpricedModelAtOnce(t *testing.T) {
+	t.Parallel()
+	t.Run("unpriced rejected and goal without usd untouched", func(t *testing.T) {
+		t.Parallel()
+		url, asked := goalServer(t, "one", "two\nGOAL REACHED")
+		homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+		send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+		send("/goal usd=1.00 make all tests pass\r")
+		waitForOutput(t, out, "cannot limit this goal to $1.00")
+		waitForOutput(t, out, "/model")
+		waitForOutput(t, out, "without usd=")
+		if got := asked(); len(got) != 0 {
+			t.Fatalf("%d requests sent for an unpriced model: %q", len(got), got)
+		}
+		// Without usd= the same unpriced model goes on untouched.
+		send("/goal x2 make all tests pass\r")
+		waitForOutput(t, out, "goal reached, as the model has shown · 2 turns")
+		end()
+		if got := asked(); len(got) != 2 {
+			t.Errorf("%d requests, want 2", len(got))
+		}
+	})
+
+	t.Run("switching to an unpriced model mid-goal stops before overspending", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var models []string
+		asked := make(chan struct{}, 2)
+		release := make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Model string `json:"model"`
+			}
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			mu.Lock()
+			models = append(models, body.Model)
+			first := len(models) == 1
+			mu.Unlock()
+			if first {
+				asked <- struct{}{}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, frame := range sseAnswerFrames("working on it") {
+				_, _ = io.WriteString(w, frame+"\n\n")
+			}
+		}))
+		t.Cleanup(srv.Close)
+		extra := "    pricing: {input_per_1m: 1, output_per_1m: 1}\n" +
+			"  choices:\n" +
+			"    - provider: \"default\"\n" +
+			"      model: \"free-one\"\n" +
+			"      context_window: 100000\n" +
+			"ui:\n  tui: fullscreen\n  prompt_suggestions: off\n"
+		homeDir, repoDir := newTUITestRepo(t, srv.URL, extra)
+		send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+		send("/goal usd=1.00 make all tests pass\r")
+		<-asked
+		send("/model free-one\r")
+		waitForPlain(t, out, "model set to free-one")
+		releaseOnce()
+		waitForPlain(t, out, "free-one has no input and output pricing")
+		waitForPlain(t, out, "goal stopped")
+		end()
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(models, []string{"test-main"}) {
+			t.Errorf("sent requests to %q, want only [test-main]", models)
+		}
+	})
+
+	t.Run("provider that reports its own cost works without static pricing", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		srv := newFakeSSEServer(t, func(int, int) []string {
+			calls.Add(1)
+			return []string{
+				`data: {"choices":[{"delta":{"content":"still working"}}]}`,
+				`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"cost":0.40}}`,
+				`data: [DONE]`,
+			}
+		})
+		homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+		send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+		send("hello\r")
+		waitForOutput(t, out, "still working")
+		send("/goal usd=0.50 make all tests pass\r")
+		waitForOutput(t, out, "its limit of $0.50 is used up · 2 turns")
+		end()
+		if got := calls.Load(); got != 3 {
+			t.Errorf("%d requests, want 3 (1 before goal + 2 at $0.40 each)", got)
+		}
+	})
 }

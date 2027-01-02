@@ -17,12 +17,45 @@ import (
 var ErrSpendCap = errors.New("stopped by the spend cap")
 
 // SetSpendCap stops chat requests once the usage recorded so far costs usd or
-// more. It fails when a model kode is set up to use has no price to count, and the cap
-// stays set then: who goes on all the same is still held to it by the models that have one.
+// more. It fails when a model kode is set up to use has no price to count and
+// its provider does not report its cost itself, and the cap stays set then: who
+// goes on all the same is still held to it by the models that can be counted.
 func (r *Router) SetSpendCap(usd float64) error {
 	r.mu.Lock()
+	if !(usd > 0) {
+		r.spendCap = 0
+		r.mu.Unlock()
+		return nil
+	}
 	r.spendCap = usd
 	r.mu.Unlock()
+	return r.checkPriced()
+}
+
+// SetGoalCap stops chat requests, beside SetSpendCap, once the usage recorded so far
+// costs usd or more; 0 is no cap. It fails when a model that may answer has no
+// price to count and its provider does not report its cost itself, leaving the
+// previous cap untouched.
+func (r *Router) SetGoalCap(usd float64) error {
+	r.mu.Lock()
+	if !(usd > 0) {
+		r.goalCap = 0
+		r.mu.Unlock()
+		return nil
+	}
+	prev := r.goalCap
+	r.goalCap = usd
+	r.mu.Unlock()
+	if err := r.checkPriced(); err != nil {
+		r.mu.Lock()
+		r.goalCap = prev
+		r.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (r *Router) checkPriced() error {
 	for _, role := range []func() (Client, config.ModelSpec, error){r.Main, r.Strong, r.Fast, r.Compact} {
 		if _, _, err := role(); err != nil {
 			return err
@@ -36,12 +69,24 @@ func (r *Router) SetSpendCap(usd float64) error {
 	return nil
 }
 
-// SetGoalCap stops chat requests, beside SetSpendCap, once the usage recorded so far
-// costs usd or more; 0 is no cap.
-func (r *Router) SetGoalCap(usd float64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.goalCap = usd
+func hasPricing(p config.ModelPricing) bool {
+	return p.InputPer1M > 0 && p.OutputPer1M > 0 // NaN too
+}
+
+func (r *Router) cappedLocked() bool { return r.spendCap > 0 || r.goalCap > 0 }
+
+func (r *Router) canCountLocked(spec config.ModelSpec) bool {
+	return hasPricing(spec.Pricing) || r.reportsCost[providerOrDefault(spec.Provider)]
+}
+
+func (r *Router) canMeterLocked(spec config.ModelSpec) error {
+	if !r.canCountLocked(spec) {
+		return fmt.Errorf("%w: %s has no input and output pricing in ~/.kode/config.yaml, so its cost cannot be counted", ErrSpendCap, spec.Model)
+	}
+	if why := r.unmetered[providerOrDefault(spec.Provider)]; why != "" {
+		return fmt.Errorf("%w: %s", ErrSpendCap, why)
+	}
+	return nil
 }
 
 // SetTokenCaps stops chat requests once the usage recorded so far has that many
@@ -117,8 +162,10 @@ func (r *Router) countPart(ctx context.Context, spec config.ModelSpec, usage Tok
 // meteredLocked is client, counting its failed answers and checking the spend cap
 // when one is set.
 func (r *Router) meteredLocked(client Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
-	if r.spendCap > 0 && !(spec.Pricing.InputPer1M > 0 && spec.Pricing.OutputPer1M > 0) { // NaN too
-		return nil, config.ModelSpec{}, fmt.Errorf("%w: %s has no input and output pricing in ~/.kode/config.yaml, so its cost cannot be counted", ErrSpendCap, spec.Model)
+	if r.cappedLocked() {
+		if err := r.canMeterLocked(spec); err != nil {
+			return nil, config.ModelSpec{}, err
+		}
 	}
 	return &meteredClient{Client: client, router: r, spec: spec}, spec, nil
 }
@@ -145,7 +192,7 @@ func CountFailedAnswer(ctx context.Context, usage TokenUsage) error {
 }
 
 // checkCap returns an error when no request may be sent any more.
-func (r *Router) checkCap() error {
+func (r *Router) checkCap(spec config.ModelSpec) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	switch in, out := r.summary.InputTokens, r.summary.OutputTokens; {
@@ -154,16 +201,45 @@ func (r *Router) checkCap() error {
 	case r.outputCap > 0 && out >= r.outputCap:
 		return fmt.Errorf("%w: %d output tokens of %d", ErrSpendCap, out, r.outputCap)
 	}
+	if !r.cappedLocked() {
+		return nil
+	}
+	if err := r.canMeterLocked(spec); err != nil {
+		return err
+	}
 	switch spent, limit := r.summary.TotalCostUSD, r.spendCap; {
-	case limit <= 0 && r.goalCap <= 0:
-	case r.unmetered:
-		return fmt.Errorf("%w: the provider reports no token usage, so the cost cannot be counted", ErrSpendCap)
 	case limit > 0 && spent >= limit:
 		return fmt.Errorf("%w: $%.4f spent of $%s", ErrSpendCap, spent, strconv.FormatFloat(limit, 'f', -1, 64))
 	case r.goalCap > 0 && spent >= r.goalCap: // which counts what the session had cost before the goal, too
 		return fmt.Errorf("%w: the goal has cost as much as it may", ErrSpendCap)
 	}
 	return nil
+}
+
+func (r *Router) noteMetering(spec config.ModelSpec, priced, reported, hasTokens bool) {
+	prov := providerOrDefault(spec.Provider)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reported {
+		if r.reportsCost == nil {
+			r.reportsCost = map[string]bool{}
+		}
+		r.reportsCost[prov] = true
+		return
+	}
+	switch {
+	case !priced && r.cappedLocked():
+		delete(r.reportsCost, prov)
+		if r.unmetered == nil {
+			r.unmetered = map[string]string{}
+		}
+		r.unmetered[prov] = "the provider reports no cost, so the cost cannot be counted"
+	case priced && !hasTokens:
+		if r.unmetered == nil {
+			r.unmetered = map[string]string{}
+		}
+		r.unmetered[prov] = "the provider reports no token usage, so the cost cannot be counted"
+	}
 }
 
 // leastStream is how long an answer has to arrive for its speed to say something: some
@@ -196,14 +272,14 @@ func (u TokenUsage) withInputOf(req ChatRequest) TokenUsage {
 
 func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error) {
 	r := c.router
-	if err := r.checkCap(); err != nil {
+	if err := r.checkCap(c.spec); err != nil {
 		return ChatResponse{}, err
 	}
 	ctx = context.WithValue(ctx, failedUsageKey{}, func(usage TokenUsage) error {
 		usage = usage.withInputOf(req)
 		r.countUsage(c.spec, usage)
 		r.countPart(ctx, c.spec, usage)
-		return r.checkCap()
+		return r.checkCap(c.spec)
 	})
 	var began time.Time
 	if notice := RetryNoticeFromContext(ctx); notice != nil || onEvent == nil {
@@ -233,11 +309,10 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 	}
 	// An answer that is empty or was withheld has no output to count.
 	silent := resp.FinishReason == "content_filter" || resp.Message.Content == "" && resp.Message.ReasoningContent == "" && len(resp.Message.ToolCalls) == 0
-	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || silent)
-	if err == nil && !counted && resp.Usage.ReportedCostUSD <= 0 {
-		r.mu.Lock()
-		r.unmetered = true
-		r.mu.Unlock()
+	hasTokens := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || silent)
+	reported := resp.Usage.HasReportedCost && resp.Usage.ReportedCostUSD > 0
+	if err == nil {
+		r.noteMetering(c.spec, hasPricing(c.spec.Pricing), reported, hasTokens)
 	}
 	return resp, err
 }

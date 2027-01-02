@@ -69,13 +69,14 @@ type Router struct {
 	models  config.ModelsConfig
 	summary UsageSummary
 	parts   map[string]UsageSummary
-	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
-	// a response under a cap came without usage.
+	// spendCap is the most to spend in USD, 0 for no cap; unmetered names providers
+	// whose answers could not be counted, and reportsCost those that report their own cost.
 	spendCap float64
 	goalCap  float64 // the same for a goal of the session, beside spendCap
 	// inputCap and outputCap are SetTokenCaps; 0 is no cap.
 	inputCap, outputCap int
-	unmetered           bool
+	unmetered           map[string]string
+	reportsCost         map[string]bool
 	// failed are the main models FailOver replaced since the user last chose
 	// one, which is first.
 	failed map[string]bool
@@ -192,6 +193,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 	r.clients = nextClients
 	r.models = models
 	r.down, r.failed = nil, nil
+	r.unmetered, r.reportsCost = nil, nil
 	r.tellSwitchedLocked()
 	return nil
 }
@@ -422,6 +424,12 @@ func (r *Router) countUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.summary.add(spec, usage)
+	if usage.HasReportedCost && usage.ReportedCostUSD > 0 {
+		if r.reportsCost == nil {
+			r.reportsCost = map[string]bool{}
+		}
+		r.reportsCost[providerOrDefault(spec.Provider)] = true
+	}
 }
 
 // add counts an answer of a model.

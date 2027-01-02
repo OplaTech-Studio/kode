@@ -379,7 +379,7 @@ func TestAStoppedSessionThatMovesAgainWaitsOn(t *testing.T) {
 // one that waits for a time does so again.
 func TestAGoalIsTakenUpWhereItWas(t *testing.T) {
 	t.Parallel()
-	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	a := &app{LLMRouter: pricedTestRouter(t), Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
 	goal := func() *goalLoop {
 		return &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ }}
 	}

@@ -130,7 +130,9 @@ func (g *goalLoop) arrive(begins, waits bool) error {
 	if err != nil {
 		return err
 	}
-	g.begin(set, before)
+	if err := g.begin(set, before); err != nil {
+		return err
+	}
 	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
 	g.running = before.Cut
 	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network

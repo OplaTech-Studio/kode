@@ -165,7 +165,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
 	}
 	before.Args = args
-	g.begin(set, before)
+	if err := g.begin(set, before); err != nil {
+		return slash.Result{}, goalCapError(set.usd, err)
+	}
 	g.unseen = !before.Seen || g.app.modeStarted.Load() && g.app.autoMode()
 	g.turnBegins()
 	how := "you say when it holds, and go through it once more then"
@@ -190,21 +192,35 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}, nil
 }
 
+// goalCapError puts a spend-cap failure from setting /goal usd= into words for a person,
+// with what they can do instead.
+func goalCapError(usd float64, err error) error {
+	why := ui.TermSafe(strings.TrimPrefix(err.Error(), llm.ErrSpendCap.Error()+": "))
+	if strings.Contains(why, "pricing in ~/.kode/config.yaml") {
+		return fmt.Errorf("cannot limit this goal to %s: %s · add pricing there, pick a priced model with /model, or run /goal without usd= (such as x10)", ui.Dollars(usd), why)
+	}
+	return fmt.Errorf("cannot limit this goal to %s: %s · pick another model with /model, or run /goal without usd= (such as x10)", ui.Dollars(usd), why)
+}
+
 // begin takes set as the goal, with what before has used of it.
-func (g *goalLoop) begin(set goalLoop, before savedGoal) {
+func (g *goalLoop) begin(set goalLoop, before savedGoal) error {
+	spent := g.app.LLMRouter.Summary().TotalCostUSD - before.Spent
+	if set.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
+		if err := g.app.LLMRouter.SetGoalCap(max(spent+set.usd, math.SmallestNonzeroFloat64)); err != nil {
+			return err
+		}
+	}
 	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, !before.Seen
 	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
 	g.userCame()
 	g.app.goalDropped.Store(false)
 	g.app.goalEnds.Store(false)
-	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
-	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
-		g.app.LLMRouter.SetGoalCap(max(g.spent+g.usd, math.SmallestNonzeroFloat64))
-	}
+	g.sessionID, g.spent = g.active.currentID(), spent
 	g.began, g.past, g.now = time.Now().Add(-before.Took), before.Past, ""
 	if g.since = before.Since; g.since.IsZero() {
 		g.since = g.began
 	}
+	return nil
 }
 
 // Ready implements wakeSource.
@@ -679,7 +695,7 @@ func (g *goalLoop) end(how string) string {
 	}
 	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
 	g.app.goalEnds.Store(false)
-	g.app.LLMRouter.SetGoalCap(0)
+	_ = g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goesOn.Store(nil)
 	g.app.background.teamsChanged("")

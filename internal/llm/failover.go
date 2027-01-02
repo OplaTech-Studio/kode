@@ -202,7 +202,7 @@ func unreachable(err error) bool {
 func (r *Router) nextFallbackLocked(images bool) (config.ModelSpec, bool) {
 	for _, name := range r.models.Main.Fallbacks {
 		next, ok := r.models.Backup(name)
-		if ok && !r.failed[modelKey(next)] && (next.Vision || !images) {
+		if ok && !r.failed[modelKey(next)] && (next.Vision || !images) && (!r.cappedLocked() || r.canMeterLocked(next) == nil) {
 			return next, true
 		}
 	}
