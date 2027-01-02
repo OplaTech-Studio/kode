@@ -22,6 +22,18 @@ let stopped = 0 // since when it is known that the computer does not answer, 0 w
 export const clock = () => stopped || Date.now()
 export const stopClock = yes => { stopped = yes ? stopped || Date.now() : 0 }
 
+// until says how long it is to a time over there. It does not count on while nothing is heard from there.
+export const until = at => {
+  const s = Math.max(0, Math.ceil((at - clock()) / 1000))
+  return s > 60 ? `in ${Math.ceil(s / 60)} minutes` : s ? `in ${s} ${s === 1 ? 'second' : 'seconds'}` : 'now'
+}
+
+// asksAgain parts what a session says whose provider has refused: why, and that it tries again by itself.
+export const asksAgain = said => {
+  const [, why] = /^asks again(?: at [\d:]+)?: (.*)/s.exec(said) || []
+  return why && why[0].toUpperCase() + why.slice(1)
+}
+
 // sends listens for the keys that send what is written: enter where there is a keyboard, and
 // with ctrl or cmd everywhere.
 export const sends = act => e => {

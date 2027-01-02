@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -180,6 +181,7 @@ type sessionStatus struct {
 	State   fleet.State `json:"state"`
 	Waiting string      `json:"waiting,omitempty"`
 	Summary string      `json:"summary"`
+	Next    int64       `json:"next,omitempty"` // see nextTry
 	Mode    string      `json:"mode"`
 	Model   string      `json:"model,omitempty"`
 	InTurn  bool        `json:"inTurn"`
@@ -755,14 +757,40 @@ func (b *bgSession) whileJudged(judge judgeFunc) judgeFunc {
 	}
 }
 
+// worthATime is how long a try has to be away to be announced with its time.
+const worthATime = 5 * time.Second
+
+// asksAgainAt reads that time.
+var asksAgainAt = regexp.MustCompile(`^asks again at (\d\d:\d\d:\d\d): `)
+
+// nextTry is when the model is asked again, in milliseconds, of a session that says summary of itself;
+// 0 when it does not say that. now is a moment near it.
+func nextTry(summary string, now time.Time) int64 {
+	said := asksAgainAt.FindStringSubmatch(summary)
+	if said == nil {
+		return 0
+	}
+	at, err := time.ParseInLocation(time.DateTime, now.Format(time.DateOnly)+" "+said[1], now.Location())
+	if err != nil {
+		return 0
+	}
+	switch half := 12 * time.Hour; { // midnight is between the two
+	case at.Before(now.Add(-half)):
+		at = at.AddDate(0, 0, 1)
+	case at.After(now.Add(half)):
+		at = at.AddDate(0, 0, -1)
+	}
+	return at.UnixMilli()
+}
+
 // refusedFor is asksAgain with the reason in words.
 func (b *bgSession) refusedFor(why string, delay time.Duration) {
 	if b == nil {
 		return
 	}
-	again := "asks again" // in front, as a list cuts the end of a line
-	if delay >= time.Minute {
-		again += " at " + time.Now().Add(delay).Format("15:04")
+	again := "asks again"    // in front, as a list cuts the end of a line
+	if delay >= worthATime { // another number for each second would only flicker
+		again += " at " + time.Now().Add(delay).Format(time.TimeOnly)
 	}
 	b.works(fleet.Working, fleet.WaitProvider, again+": "+why)
 }
@@ -783,6 +811,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 		b.turnBegan = time.Now()
 	}
 	st := sessionStatus{State: r.State, Waiting: r.Waiting, Summary: r.Summary, InTurn: r.InTurn, Mode: string(b.repl.app.Authorizer.Mode()), Model: b.repl.app.LLMRouter.ModelsSnapshot().Main.Model}
+	st.Next = nextTry(r.Summary, time.Now())
 	if !b.turnBegan.IsZero() {
 		st.Since = b.turnBegan.UnixMilli()
 	}

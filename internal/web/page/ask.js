@@ -1,6 +1,6 @@
 // What kode asks, in the place of the message field. All of what it is about can be read here,
 // and an answer goes out with the digest of exactly that.
-import { briefly, el, sends, settle } from './ui.js'
+import { briefly, el, sends, settle, until } from './ui.js'
 import { ask } from './api.js'
 import { block, diff, changed } from './blocks.js'
 
@@ -64,8 +64,7 @@ export function question(session, q, gone) {
   const kept = load(session, q.id)?.parts, keep = parts => localStorage.setItem(place(session), JSON.stringify({ id: q.id, parts }))
   const left = el('p', { class: 'sub' })
   const count = () => {
-    const s = Math.max(0, Math.ceil((q.ends - Date.now()) / 1000)), n = s > 60 ? Math.ceil(s / 60) : s
-    const when = n ? `in ${n} ${s > 60 ? 'minutes' : n === 1 ? 'second' : 'seconds'}` : 'now'
+    const when = until(q.ends)
     left.textContent = 'Without an answer ' + (q.again ? `the second model is asked again ${when}.` : `this is refused ${when}, and kode goes on.`)
   }
   if (q.ends) {

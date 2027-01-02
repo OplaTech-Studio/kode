@@ -565,6 +565,23 @@ func TestALoopBetweenTwoRunsIsAtWork(t *testing.T) {
 	}
 }
 
+// The page counts down to the next try, also over midnight.
+func TestWhenAProviderIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 2, 23, 59, 50, 0, time.Local)
+	for summary, want := range map[string]time.Duration{"asks again at 23:59:55: x": 5 * time.Second, "asks again at 00:00:10: x": 20 * time.Second} {
+		if got := time.UnixMilli(nextTry(summary, now)).Sub(now); got != want {
+			t.Errorf("%q is in %s, want %s", summary, got, want)
+		}
+	}
+	if got := time.UnixMilli(nextTry("asks again at 23:59:55: x", now.Add(time.Minute))).Sub(now); got != 5*time.Second {
+		t.Errorf("a try that is over was %s after the first look", got)
+	}
+	if got := nextTry("asks again: at 23:59:55: x", now); got != 0 {
+		t.Errorf("one without a time is at %d", got)
+	}
+}
+
 // While kode asks a provider again that refuses, the list says so, and no longer than that.
 func TestTheListSaysThatTheProviderRefuses(t *testing.T) {
 	t.Parallel()

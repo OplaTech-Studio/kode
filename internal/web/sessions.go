@@ -51,10 +51,11 @@ type Sessions interface {
 type Row struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	Place string `json:"place"` // the folder and the branch
-	State string `json:"state"` // one of the Row constants
-	Now   string `json:"now"`   // what it wants, does or has found
-	When  int64  `json:"when"`  // of its last change, in milliseconds
+	Place string `json:"place"`          // the folder and the branch
+	State string `json:"state"`          // one of the Row constants
+	Now   string `json:"now"`            // what it wants, does or has found
+	When  int64  `json:"when"`           // of its last change, in milliseconds
+	Next  int64  `json:"next,omitempty"` // when it asks a provider again that has refused, if it is known
 	Mode  string `json:"mode"`
 	Model string `json:"model,omitempty"`
 	// Waiting are the messages that it has not read yet.

@@ -1,5 +1,5 @@
 // One conversation: what is in it, and the field below it.
-import { $, agree, axolotl, briefly, calm, clock, copies, el, icon, mouse, named, sends, settle, sheet, sure } from './ui.js'
+import { $, agree, asksAgain, axolotl, briefly, calm, clock, copies, el, icon, mouse, named, sends, settle, sheet, sure, until } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
@@ -329,7 +329,8 @@ function tail(t) {
   // Its provider refuses: it asks again at once, or the turn has broken off, for the reason that stands
   // in the conversation, and goes on by itself later.
   const later = /^(goes on|looks again) at \d+:\d+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
-  const doing = pause ? later || t.status.summary : works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now
+  const again = t.status.waiting === 'provider' && asksAgain(t.status.summary)
+  const doing = again ? `${again}. kode ${away ? 'was asking' : 'asks'} again by itself` : pause ? later || t.status.summary : works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
@@ -338,7 +339,7 @@ function tail(t) {
   e.key = key
   e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
-      doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
+      doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), again && !away && el('span', { id: 'again' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()
 }
@@ -359,6 +360,8 @@ const stale = m => m.sent && Date.now() - m.sent > 8000
 
 function tick() {
   if (open?.mine.some(stale)) tail(open)
+  const again = $('#again')
+  if (again) again.textContent = open?.status.next ? ' ' + until(open.status.next) : ''
   const e = $('#clock')
   if (!e || !open) return
   const since = open.status.since

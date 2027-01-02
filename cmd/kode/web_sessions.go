@@ -131,7 +131,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 		title = oneLine(row.Prompt)
 	}
 	name, own := ui.NameApart(row.Name)
-	out := web.Row{ID: row.ID, Name: cmp.Or(firstWords(strings.Fields(name), lockScreenRunes-utf8.RuneCountInString(own))+own, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, When: row.Updated.UnixMilli(), Mode: row.Mode, Model: row.Model}
+	out := web.Row{ID: row.ID, Name: cmp.Or(firstWords(strings.Fields(name), lockScreenRunes-utf8.RuneCountInString(own))+own, row.ID), Title: title, Place: folderName(row.Origin), Now: row.Summary, Next: nextTry(row.Summary, time.Now()), When: row.Updated.UnixMilli(), Mode: row.Mode, Model: row.Model}
 	if row.Branch != "" && !strings.HasPrefix(row.Branch, "worktree-") { // that is kode's own name for it
 		out.Place += " · " + row.Branch
 	}

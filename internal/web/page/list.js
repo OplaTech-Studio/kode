@@ -1,5 +1,5 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, agree, ago, el, icon, named, sends, sheet, wide } from './ui.js'
+import { $, agree, ago, asksAgain, el, icon, named, sends, sheet, until, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
@@ -33,14 +33,19 @@ function row(r, open) {
   named(e.title, r.title)
   put(e.when, ago(r.when))
   const [, later, why] = waits(r) || [] // in one line the reason would be cut
-  put(e.now, why || r.now || (r.only ? 'Open in a terminal' : ''))
-  put(e.place, later ? `${r.place} · ${later}` : r.place)
+  const again = asksAgain(r.now)
+  put(e.now, why || again || r.now || (r.only ? 'Open in a terminal' : ''))
+  e.next = again && (() => put(e.place, `${r.place} · asks again by itself ${r.next ? until(r.next) : ''}`.trim()))
+  if (again) e.next()
+  else put(e.place, later ? `${r.place} · ${later}` : r.place)
   e.sign.hidden = r.state !== 'works' || !!later
   e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
   if (r.id === open) e.a.setAttribute('aria-current', 'true')
   else e.a.removeAttribute('aria-current')
   return e.a
 }
+
+setInterval(() => known.forEach(e => e.next?.()), 1000)
 
 const heads = new Map(parts.map(([name]) => [name, el('h2', { class: 'part', text: name })]))
 const teams = new Map(), teamsHead = el('h2', { class: 'part', text: 'Active agent teams' })
