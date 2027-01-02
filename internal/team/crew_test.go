@@ -45,6 +45,7 @@ type crewRig struct {
 	wake     chan struct{}
 	checking func() // while a member is looked at that is to start
 	missing  string // what the worktrees of the members do not have
+	refuses  error  // why no member can be started
 }
 
 func newCrewRig(t *testing.T, limits team.Limits, play func(name string, conversation []llm.Message) (llm.Message, error)) *crewRig {
@@ -180,7 +181,7 @@ func (r *crewRig) Check(context.Context, team.MemberSpec) error {
 	if r.checking != nil {
 		r.checking()
 	}
-	return nil
+	return r.refuses
 }
 func (r *crewRig) Result(_ context.Context, command string) (string, error) {
 	return "handed in, after " + command, nil

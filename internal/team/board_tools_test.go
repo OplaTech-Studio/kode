@@ -1,6 +1,7 @@
 package team_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -135,6 +136,20 @@ func TestTheLeadHearsWhatItsMembersDoNotSee(t *testing.T) {
 	}
 	if got := spawn("bob", ""); strings.Contains(got, "new.py") {
 		t.Errorf("one who reads in the checkout sees all: %q", got)
+	}
+}
+
+// A member that could not be started was on the list of the team all the same. Its tasks were
+// taken, nobody did them, and nobody said so.
+func TestAMemberThatIsRefusedGetsNoTasks(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	r.refuses = errors.New("this folder has no git history")
+	if got, failed := r.leadCalls(t, "team_spawn", `{"members":[{"name":"ann","role":"works","owns":["app.py"]}]}`); !failed || !strings.Contains(got, "ann was not started: this folder") {
+		t.Fatalf("it is started: %q", got)
+	}
+	if got, failed := r.leadCalls(t, "task_create", `{"tasks":[{"title":"look","description":"at it","owner":"ann"}]}`); !failed || !strings.Contains(got, `no member "ann"`) {
+		t.Errorf("it gets a task: %q", got)
 	}
 }
 

@@ -222,7 +222,10 @@ func (c *Crew) Spawn(ctx context.Context, name string, spec MemberSpec) error {
 	if err != nil {
 		return err
 	}
-	if err := cmp.Or(c.host.Check(ctx, spec), c.store.PutMember(ctx, c.run.ID, name, spec)); err != nil {
+	if err := c.host.Check(ctx, spec); err != nil {
+		return err
+	}
+	if err := c.store.PutMember(ctx, c.run.ID, name, spec); err != nil {
 		return err
 	}
 	c.host.Joined(name)
