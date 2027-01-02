@@ -819,3 +819,61 @@ func TestRestartAtLimitKeepsLimitedState(t *testing.T) {
 		t.Errorf("run_paused events = %d, want 1", pauses)
 	}
 }
+
+func TestBrokeOffMemberDoesNotBlockLeadWake(t *testing.T) {
+	t.Parallel()
+	t.Run("healthy finishes while peer waits", func(t *testing.T) {
+		t.Parallel()
+		r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+			if name == "bob" {
+				return llm.Message{}, errors.New("HTTP 503: overloaded")
+			}
+			return dutiful(name, conversation)
+		})
+		addTask(t, r.store, team.NewTask{Title: "one"})
+		r.spawn("bob")
+		r.waitFor("bob waiting in brokeOff", func() bool {
+			members, err := r.store.Members(t.Context(), runID)
+			must(t, err)
+			return len(members) == 1 && strings.HasPrefix(members[0].Detail, "it tries again by itself at ")
+		})
+		if got := r.crew.Working(); got != 1 {
+			t.Fatalf("Working() = %d while bob waits in brokeOff, want 1", got)
+		}
+
+		addTask(t, r.store, team.NewTask{Title: "two"})
+		r.spawn("alice")
+		r.waitFor("alice completes task 2", func() bool {
+			return states(t, r.store) == "1:in_progress/bob 2:completed/alice"
+		})
+		mail := r.waitLead()
+		if !strings.Contains(mail, "alice worked on task 2") {
+			t.Errorf("lead did not receive alice's result while bob waited in brokeOff:\n%s", mail)
+		}
+	})
+
+	t.Run("peer enters brokeOff after healthy finishes", func(t *testing.T) {
+		t.Parallel()
+		bobProceed := make(chan struct{})
+		r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+			if name == "bob" {
+				<-bobProceed
+				return llm.Message{}, errors.New("HTTP 503: overloaded")
+			}
+			return dutiful(name, conversation)
+		})
+		addTask(t, r.store, team.NewTask{Title: "one", Owner: ""})
+		r.spawn("bob")
+		r.waitFor("bob started", func() bool { return r.asked("bob") == 1 })
+		addTask(t, r.store, team.NewTask{Title: "two"})
+		r.spawn("alice")
+		r.waitFor("alice done while bob busy", func() bool {
+			return states(t, r.store) == "1:in_progress/bob 2:completed/alice" && r.crew.Working() == 1
+		})
+		close(bobProceed)
+		mail := r.waitLead()
+		if !strings.Contains(mail, "alice worked on task 2") {
+			t.Errorf("lead did not wake when bob entered brokeOff:\n%s", mail)
+		}
+	})
+}

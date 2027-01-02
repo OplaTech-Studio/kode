@@ -103,6 +103,7 @@ type seat struct {
 	said     []string // by kode, not read yet
 	seen     int64    // the last message that its conversation has
 	resting  bool     // it waits for something to do
+	waiting  bool     // it sleeps before retrying a failed turn
 	reminded int      // the task that it was told to finish
 	leaving  bool     // it reads nothing more
 	called   bool     // there was a message for it since
@@ -517,13 +518,26 @@ func (c *Crew) rests(s *seat, resting bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.resting = resting
+	c.noteIdleLocked()
+}
+
+func (c *Crew) waits(s *seat, waiting bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.waiting = waiting
+	c.noteIdleLocked()
+}
+
+func (c *Crew) noteIdleLocked() {
 	now, working := c.store.now(), false
 	for _, other := range c.members {
-		working = working || !other.resting
+		working = working || !other.resting && !other.waiting
 	}
 	switch {
 	case !working:
-		c.idle = now
+		if c.idle.IsZero() {
+			c.idle = now
+		}
 	case !c.idle.IsZero():
 		c.clock, c.idle = c.clock.Add(now.Sub(c.idle)), time.Time{}
 	}
@@ -890,11 +904,13 @@ func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
 	if llm.Refused(err) && s.failed == 1 || s.failed == failuresTold {
 		c.toLead(ctx, s.name, MsgTask, fmt.Sprintf("The turns of %s fail: %s. It keeps its task, and tries again once an hour or more often until that works. "+
 			"When its model is refused for good, end it and give its work to a member with another model; otherwise there is nothing to do for you.", s.name, why))
-		c.wakeLead()
 	}
 	c.mu.Lock()
 	s.said = append(s.said, brokeOffNote(why))
 	c.mu.Unlock()
+	c.waits(s, true)
+	defer c.waits(s, false)
+	c.wakeLead()
 	over, stop := llm.Later(wait)
 	defer stop()
 	for written := false; !written; {
@@ -952,10 +968,23 @@ func (c *Crew) wakeLead() {
 		return
 	}
 	urgent := slices.ContainsFunc(mail, func(m Message) bool { return m.Kind == MsgQuestion || m.Kind == MsgTask })
-	if !urgent && c.Working() > 0 {
+	if !urgent && c.busy() > 0 {
 		return
 	}
 	c.host.WakeLead()
+}
+
+// busy counts members actively running a turn, excluding those sleeping between retries.
+func (c *Crew) busy() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, s := range c.members {
+		if !s.waiting && (!s.resting || len(s.wake) > 0 && !c.paused) {
+			n++
+		}
+	}
+	return n
 }
 
 // Working counts the members that do not wait for anything.
