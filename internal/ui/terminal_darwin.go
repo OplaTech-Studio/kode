@@ -27,12 +27,12 @@ const posixVDisable = 0xff
 
 // quietStatusChar turns off VSTATUS (ctrl+t) and the kernel's status line
 // (NOKERNINFO) in st and returns what puts both back.
-func quietStatusChar(st *unix.Termios) (putBack func(*unix.Termios), changed bool) {
+func quietStatusChar(st *unix.Termios) (putBack func(*unix.Termios)) {
 	oldChar, oldKernInfo := st.Cc[unix.VSTATUS], st.Lflag&unix.NOKERNINFO
 	st.Cc[unix.VSTATUS] = posixVDisable
 	st.Lflag |= unix.NOKERNINFO
 	return func(cur *unix.Termios) {
 		cur.Cc[unix.VSTATUS] = oldChar
 		cur.Lflag = cur.Lflag&^unix.NOKERNINFO | oldKernInfo
-	}, true
+	}
 }

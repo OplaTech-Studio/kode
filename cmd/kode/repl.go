@@ -366,7 +366,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 	r.turning.Store(true)
 	defer r.turning.Store(false)
 	defer r.app.Files.Invalidate()
-	defer quietStatusKey(r.tty)()
+	defer quietKeys(r.tty)()
 	r.editor.DropSuggestion()
 	r.leaveToOther(ctx)
 	if r.opts.Background == nil {
@@ -463,13 +463,12 @@ func toldOfFiles(files []string) string {
 	return "told the model: " + strings.Join(files, "; ") + more
 }
 
-// quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.
-// In classic mode the terminal stays in its normal mode during a turn, where
-// the key would make the macOS kernel print its status line into the
-// transcript.
-func quietStatusKey(tty ui.Terminal) (restore func()) {
-	if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
-		if restore, err := q.QuietStatusKey(); err == nil {
+// quietKeys keeps what is typed for the next prompt and returns what undoes that. In classic mode
+// the terminal stays in its normal mode during a turn, where it would draw each key into the answer,
+// and the macOS kernel its status line for ctrl+t.
+func quietKeys(tty ui.Terminal) (restore func()) {
+	if q, ok := tty.(interface{ QuietKeys() (func(), error) }); ok {
+		if restore, err := q.QuietKeys(); err == nil {
 			return restore
 		}
 	}

@@ -158,7 +158,7 @@ func TestCbreakKeepsAPasteWithControlBytesWhole(t *testing.T) {
 	}
 }
 
-func TestQuietStatusKeyTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
+func TestQuietKeysTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
 	t.Parallel()
 
 	_, slave := openTestPTY(t)
@@ -170,9 +170,9 @@ func TestQuietStatusKeyTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
 	if before.Cc[unix.VSTATUS] == posixVDisable {
 		t.Fatal("test pty has no status character to turn off")
 	}
-	restore, err := NewOSTerminal(slave, slave).QuietStatusKey()
+	restore, err := NewOSTerminal(slave, slave).QuietKeys()
 	if err != nil {
-		t.Fatalf("QuietStatusKey: %v", err)
+		t.Fatalf("QuietKeys: %v", err)
 	}
 	st, err := unix.IoctlGetTermios(sfd, ioctlGetTermios)
 	if err != nil {
@@ -181,8 +181,11 @@ func TestQuietStatusKeyTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
 	if st.Cc[unix.VSTATUS] != posixVDisable || st.Lflag&unix.NOKERNINFO == 0 {
 		t.Errorf("VSTATUS %#x NOKERNINFO %v: want ctrl+t off and no kernel status line", st.Cc[unix.VSTATUS], st.Lflag&unix.NOKERNINFO != 0)
 	}
+	if st.Lflag&unix.ECHO != 0 {
+		t.Error("what is typed is still drawn")
+	}
 	if st.Lflag&unix.ICANON != before.Lflag&unix.ICANON || st.Cc[unix.VINTR] != before.Cc[unix.VINTR] {
-		t.Error("QuietStatusKey changed more than the status character")
+		t.Error("QuietKeys changed more than the status character")
 	}
 	restore()
 	after, _ := unix.IoctlGetTermios(sfd, ioctlGetTermios)

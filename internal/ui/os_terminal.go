@@ -125,23 +125,20 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
 }
 
-// QuietStatusKey stops the terminal's status character (ctrl+t on macOS) from
-// making the kernel print a "load: ..." line into the output while a turn runs
-// with the terminal in its normal mode (classic renderer). The returned func
-// puts the character back. It does nothing where there is no status
-// character (Linux).
-func (t *OSTerminal) QuietStatusKey() (func(), error) {
+// QuietKeys keeps the terminal from drawing into the output while a turn runs with it in its normal
+// mode (classic renderer): what is typed ahead, which the next prompt shows, and on macOS the status
+// line of the kernel for ctrl+t. Signals and line editing stay. The returned func puts both back.
+func (t *OSTerminal) QuietKeys() (func(), error) {
 	if !t.IsTerminal() {
-		return func() { /* there is no terminal whose key to quiet */ }, nil
+		return func() { /* there is no terminal whose keys to quiet */ }, nil
 	}
 	st, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
 	if err != nil {
 		return nil, err
 	}
-	putBack, changed := quietStatusChar(st)
-	if !changed {
-		return func() { /* this terminal has no status character to quiet */ }, nil
-	}
+	echo := st.Lflag & unix.ECHO
+	st.Lflag &^= unix.ECHO
+	putBack := quietStatusChar(st)
 	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, st); err != nil {
 		return nil, err
 	}
@@ -149,6 +146,7 @@ func (t *OSTerminal) QuietStatusKey() (func(), error) {
 		// Put back only what was changed: a dialog may have changed the
 		// mode in between and restored it already.
 		if cur, gErr := unix.IoctlGetTermios(t.inFD, ioctlGetTermios); gErr == nil {
+			cur.Lflag |= echo
 			putBack(cur)
 			_ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, cur)
 		}

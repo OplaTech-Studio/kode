@@ -286,13 +286,13 @@ func TestExitPrintsTheResumeCommand(t *testing.T) {
 	}
 }
 
-// statusTTY is a classic terminal that records QuietStatusKey.
+// statusTTY is a classic terminal that records QuietKeys.
 type statusTTY struct {
 	smallTTY
 	active *atomic.Int32
 }
 
-func (s statusTTY) QuietStatusKey() (func(), error) {
+func (s statusTTY) QuietKeys() (func(), error) {
 	s.active.Add(1)
 	return func() { s.active.Add(-1) }, nil
 }

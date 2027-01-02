@@ -22,6 +22,6 @@ const (
 const posixVDisable = 0
 
 // quietStatusChar does nothing: Linux terminals have no status character.
-func quietStatusChar(*unix.Termios) (putBack func(*unix.Termios), changed bool) {
-	return nil, false
+func quietStatusChar(*unix.Termios) (putBack func(*unix.Termios)) {
+	return func(*unix.Termios) { /* there is nothing to put back */ }
 }
