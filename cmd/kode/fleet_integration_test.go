@@ -30,10 +30,10 @@ func newProcessRig(t *testing.T, extra string) *fleetRig {
 	t.Helper()
 	r := newFleetRig(t, extra)
 	// The test binary is kode for the processes that it starts.
-	t.Setenv(execMainEnv, "1")
-	t.Setenv("KODE_HOME", r.home)
-	t.Setenv("KODE_API_KEY", fleetSecret)
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	if err := os.WriteFile(filepath.Join(r.home, ".env"), []byte("KODE_API_KEY=sk-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.s.extraEnv = []string{execMainEnv + "=1", "KODE_HOME=" + r.home, "GORACE=atexit_sleep_ms=0"}
 	r.s.launch, r.s.kill = r.s.startProcess, syscall.Kill
 	r.git("init", "-q", "-b", "main")
 	r.git("add", "-A")
@@ -60,6 +60,7 @@ func (r *fleetRig) gitIn(dir string, args ...string) string {
 func acceptEdits(d *dispatch) { d.opts.PermissionMode = "acceptEdits" }
 
 func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	one, two := r.start("WRITE as one", acceptEdits), r.start("WRITE as two", acceptEdits)
 	a, b := r.waitState(one, fleet.Completed), r.waitState(two, fleet.Completed)
@@ -132,6 +133,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 }
 
 func TestIntegrationACleanWorktreeGoesAndTheConversationStays(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	sub := filepath.Join(r.repo, "deep", "er")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -168,6 +170,7 @@ func TestIntegrationACleanWorktreeGoesAndTheConversationStays(t *testing.T) {
 }
 
 func TestIntegrationARepositoryWithoutACommitStartsNothing(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	empty := filepath.Join(filepath.Dir(r.repo), "empty")
 	if err := os.Mkdir(empty, 0o755); err != nil {
@@ -194,6 +197,7 @@ func (r *fleetRig) killAt(id, task string, requests int) {
 }
 
 func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("walk steps=8")
 	other := r.start("another one steps=8")
@@ -222,6 +226,7 @@ func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
 // A process that is killed while the session waits has no last word. What it waited for is on
 // the disk, and the next one waits on, or sees that the time has passed.
 func TestIntegrationWhatWaitsOutlivesAKilledProcess(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	waits := func(id, what string) fleet.Session {
 		t.Helper()
@@ -250,6 +255,7 @@ func TestIntegrationWhatWaitsOutlivesAKilledProcess(t *testing.T) {
 // A logout or a shutdown ends every process with a signal. Nobody asked for the end
 // of the turn, so the next process goes on with it.
 func TestIntegrationASignalDoesNotEndTheTurn(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	release := r.model.holdAnswers()
 	id := r.start("walk steps=3")
@@ -275,6 +281,7 @@ func TestIntegrationASignalDoesNotEndTheTurn(t *testing.T) {
 // A session that hangs is stopped with a signal. It was the user who stopped it, so
 // nothing goes on with its turn.
 func TestIntegrationAStopEndsTheTurnOfASessionThatHangs(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	r.s.patience = 500 * time.Millisecond
 	defer r.model.holdAnswers()()
@@ -300,6 +307,7 @@ func TestIntegrationAStopEndsTheTurnOfASessionThatHangs(t *testing.T) {
 
 // A reply is taken by a process that dies before it saved, and one more waits.
 func TestIntegrationNoReplyIsLostOrRepeated(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("begin")
 	r.waitState(id, fleet.Completed)
@@ -326,6 +334,7 @@ func TestIntegrationNoReplyIsLostOrRepeated(t *testing.T) {
 }
 
 func TestIntegrationProcessesThatCompeteForASession(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	launch := r.s.launch
 	r.s.launch = func(ctx context.Context, row fleet.Session) error {
@@ -359,6 +368,10 @@ func TestIntegrationProcessesThatCompeteForASession(t *testing.T) {
 
 func TestIntegrationSecretsReachTheSessionAndNothingElse(t *testing.T) {
 	r := newProcessRig(t, "")
+	if err := os.Remove(filepath.Join(r.home, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KODE_API_KEY", fleetSecret)
 	id := r.start("walk steps=3")
 	row := r.waitState(id, fleet.Completed)
 	r.model.mu.Lock()
@@ -396,6 +409,7 @@ func TestIntegrationSecretsReachTheSessionAndNothingElse(t *testing.T) {
 // Whoever cleans up by hand deletes directories. The commits of the session are
 // on its branch then, and the next start works on from there.
 func TestIntegrationADeletedWorktreeComesBackWithItsCommits(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("WRITE as one", acceptEdits)
 	row := r.waitState(id, fleet.Completed)
@@ -423,6 +437,7 @@ func TestIntegrationADeletedWorktreeComesBackWithItsCommits(t *testing.T) {
 // A branch that is in use elsewhere, or a directory in the way, stops the session
 // and stays as it is.
 func TestIntegrationNothingThatWasThereIsRemoved(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
 	if err != nil {
@@ -457,6 +472,7 @@ func TestIntegrationNothingThatWasThereIsRemoved(t *testing.T) {
 // What stays after a session left the list is resumed as the message says, from
 // wherever the user is.
 func TestIntegrationTheConversationIsResumedAsItIsSaid(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	for name, tc := range map[string]struct {
 		prompt string
@@ -500,6 +516,7 @@ func TestIntegrationTheConversationIsResumedAsItIsSaid(t *testing.T) {
 // A session that works in a worktree is found from the folder that it was started for, and opened
 // where it runs, as its files are there.
 func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	r.trusts()
 	id := r.start("WRITE the file", acceptEdits)
@@ -539,6 +556,7 @@ func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
 // What another session has made comes into the folder of the user too, and not into the worktree of
 // the session in which it is asked for.
 func TestIntegrationASessionBringsTheChangesOfAnotherHome(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id, other := r.start("WRITE the file", acceptEdits), r.start("WRITE as another one", acceptEdits)
 	here, there := r.waitState(id, fleet.Completed), r.waitState(other, fleet.Completed)
@@ -574,6 +592,7 @@ func TestIntegrationASessionBringsTheChangesOfAnotherHome(t *testing.T) {
 // Who has the session open brings its changes into their folder right there, with a yes of their own.
 // The session goes on in its worktree.
 func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("WRITE the file", acceptEdits)
 	row := r.waitState(id, fleet.Completed)
@@ -626,6 +645,7 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 // Between two turns of a goal the work is half done. That it can be applied is said once, when the goal
 // is over.
 func TestIntegrationAGoalSaysAtItsEndWhereItsChangesAre(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("/goal x2 WRITE the file", acceptEdits)
 	r.follow(r.webOf(), id).wait("its end", func(all []fleet.Entry, now sessionStatus) bool {

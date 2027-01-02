@@ -122,6 +122,9 @@ type supervisor struct {
 	kill   func(pid int, sig syscall.Signal) error
 	// patience is how long a session gets to save and end.
 	patience time.Duration
+	// extraEnv appends variables to spawned session processes (used by tests to
+	// isolate per-test settings without mutating the process environment).
+	extraEnv []string
 }
 
 func newSupervisor(home string) *supervisor {
@@ -156,7 +159,7 @@ func (s *supervisor) startProcess(ctx context.Context, row fleet.Session) error 
 		dir = s.store.Dir(row.ID) // it says itself what is missing
 	}
 	_, err = procgroup.StartDetached(ctx, procgroup.Spec{
-		Path: exe, Args: []string{sessionCommand, row.ID}, Dir: dir, Env: env.Keep,
+		Path: exe, Args: []string{sessionCommand, row.ID}, Dir: dir, Env: append(slices.Clip(env.Keep), s.extraEnv...),
 	}, log, config.SecretsFDEnv, env.Payload)
 	if errors.Is(err, os.ErrNotExist) {
 		err = fmt.Errorf("this kode was moved or removed while it ran, start it again: %w", err)

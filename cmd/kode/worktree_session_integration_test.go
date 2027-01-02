@@ -33,6 +33,7 @@ func (r *fleetRig) openTo(row fleet.Session, read bool) {
 // What a session in the background has done is applied while the session stays, and what it does
 // after that once more.
 func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("WRITE the file", acceptEdits)
 	row := r.waitState(id, fleet.Completed)
@@ -154,6 +155,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 
 // Nothing goes that the user was not asked about.
 func TestIntegrationACopyThatHasChangedSinceTheQuestionStays(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("WRITE the file", acceptEdits)
 	row := r.waitState(id, fleet.Completed)
@@ -169,6 +171,7 @@ func TestIntegrationACopyThatHasChangedSinceTheQuestionStays(t *testing.T) {
 // What the user has taken out of the folder again may be their will or a clean-up. kode asks, and says
 // of no file that it is applied whose change is not there.
 func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "cart.txt", "1\n2\n3\n4\n5\n6\n", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -295,6 +298,7 @@ func TestIntegrationADeletedFileIsNamedAsSuch(t *testing.T) {
 // A session that goes back on what was applied from it takes it out of the folder the same way, and
 // the user's own work there stays.
 func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "README.md", "from the task\n", 0o644)
@@ -329,6 +333,7 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 // git says nothing of a file in a submodule that is not there as a repository, as in a new worktree.
 // Whoever takes over the rest has to hear of it before they remove the worktree.
 func TestIntegrationWorktreesNameTheSubmodulesTheyLeaveOut(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	r.git(r.repo, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD"))+",mô đun")
 	put(t, r.repo, ".gitmodules", "[submodule \"m\"]\n\tpath = mô đun\n\turl = ./m\n", 0o644)
@@ -352,6 +357,7 @@ func TestIntegrationWorktreesNameTheSubmodulesTheyLeaveOut(t *testing.T) {
 
 // A turn waits for somebody who just reads what the one before has left.
 func TestIntegrationATurnWaitsForWhoReadsTheWorktree(t *testing.T) {
+	t.Parallel()
 	r := newProcessRig(t, "")
 	id := r.start("WRITE the file", acceptEdits)
 	row := r.waitState(id, fleet.Completed)
@@ -371,6 +377,7 @@ func TestIntegrationATurnWaitsForWhoReadsTheWorktree(t *testing.T) {
 
 // What the user edited since keeps the changes of a session out, and nothing is lost.
 func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "README.md", "from the task\n", 0o644)
@@ -409,6 +416,7 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 // What was applied before makes room for what comes now, and the mode that the user has given a file
 // since is not a part of it.
 func TestIntegrationWorktreesApplyAgainKeepsModes(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "README.md", "from the task\n", 0o644)
@@ -425,6 +433,7 @@ func TestIntegrationWorktreesApplyAgainKeepsModes(t *testing.T) {
 
 // Commits that the checkout has are not taken twice, also when they are copies there.
 func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	commit := func(dir, file string) {
@@ -462,6 +471,7 @@ func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
 // Who starts kode only to take over what a session did has had no conversation there, and kode -c
 // goes on with the one before.
 func TestIntegrationWorktreesBeginNoConversation(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "new.txt", "new\n", 0o644)
@@ -476,6 +486,7 @@ func TestIntegrationWorktreesBeginNoConversation(t *testing.T) {
 
 // Nothing arrives that the user has not seen.
 func TestIntegrationWorktreesApplyWhatWasShown(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "new.txt", "new\n", 0o644)
@@ -502,6 +513,7 @@ func TestIntegrationWorktreesApplyWhatWasShown(t *testing.T) {
 
 // Work in the folder of the user is where they look for it, but nobody has committed it yet.
 func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	r.app.sessionID = func() string { return "one" }
 	r.app.diary = &diary{dir: t.TempDir(), session: r.app.sessionID, clean: scrubSecretsOnly, now: time.Now}
