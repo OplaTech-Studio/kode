@@ -1,50 +1,255 @@
-// The list of the sessions, and the sheet that begins a new one.
-import { $, agree, ago, asksAgain, el, icon, named, sends, sheet, unheardOf, until, was, wide } from './ui.js'
+// Home Focus Stage (one question at a time + Calm Stage), the quiet borderless Sessions list,
+// and the New Session bottom sheet.
+import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, sends, sheet, unheardOf, until, was, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
+import { answeredElsewhere, compactHomeFallback, question } from './ask.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
-// waits is when a session goes on by itself that does nothing until then, and why it waits.
 const waits = r => r.state === 'works' && /^((?:goes on|looks again) at \d+:\d+): (.*)/s.exec(r.now)
-
-const today = r => new Date(r.when).toDateString() === new Date().toDateString() || Date.now() - r.when < 6 * 36e5 // or before midnight, in the same night
-// unmet is that the goal of a session was stopped. It is not done, though nothing waits for the user.
 const unmet = r => r.state === 'done' && r.now.startsWith('goal stopped')
+const canStage = r => r.state === 'asks' && !r.byTeam && !r.only
 
-const parts = [
-  ['Needs you', r => r.state === 'asks'],
-  ['Working', r => r.state === 'works' && !waits(r)],
-  ['Goes on later', waits],
-  ['Stopped', r => unmet(r) && today(r)],
-  ['Today', today],
-  ['Earlier', () => true],
-]
+// Cache of full PageQuestion objects fetched via GET /api/question or synced from open chat.
+const qCache = new Map() // id -> { key, q }
+let qApiMissing = false
+const fetching = new Set()
+
+// Focus Stage state: pin the top card so SSE list updates never swap a question under the user's finger.
+let pinnedId = null
+let lastStageKey = ''
+let settleNote = ''
+let settleTimer = 0
+let celebrating = false
+let lastArgs = null
+
+// syncQuestion lets chat.js share a live PageQuestion with the Home Focus Stage immediately.
+export function syncQuestion(sessionId, q) {
+  if (q && q.id) qCache.set(sessionId, { key: q.id, q })
+  else qCache.delete(sessionId)
+  if (lastArgs && pinnedId === sessionId) renderStage(...lastArgs, null)
+}
+
+async function fetchQuestion(row) {
+  const key = row.asksId || row.now || 'open'
+  const cached = qCache.get(row.id)
+  if (cached && (cached.key === key || cached.q?.id === row.asksId)) return
+  if (qApiMissing || fetching.has(row.id) || unheardOf()) return
+  fetching.add(row.id)
+  try {
+    const res = await ask('question?session=' + encodeURIComponent(row.id), undefined, { quietly: true })
+    const q = res?.id ? res : res?.question?.id ? res.question : null
+    if (q) {
+      qCache.set(row.id, { key: q.id || key, q })
+      if (lastArgs) renderStage(...lastArgs, null)
+    }
+  } catch (problem) {
+    if (problem.code === 'path') qApiMissing = true
+  } finally {
+    fetching.delete(row.id)
+  }
+}
+
+function showSettle(phrase, clearedAll, approved) {
+  settleNote = phrase || ''
+  clearTimeout(settleTimer)
+  if (settleNote) {
+    settleTimer = setTimeout(() => {
+      settleNote = ''
+      if (lastArgs) renderStage(...lastArgs, null)
+    }, 3600)
+  }
+  if (clearedAll && approved) {
+    celebrating = true
+    setTimeout(() => {
+      celebrating = false
+      if (lastArgs) renderStage(...lastArgs, null)
+    }, 2200)
+  }
+}
+
+function renderStage(rows, open, team, machine, transitionOpts) {
+  const stage = $('#focus-stage')
+  if (!stage) return
+  const waiting = rows.filter(canStage)
+  if (!waiting.some(r => r.id === pinnedId)) pinnedId = waiting[0]?.id || null
+  const top = waiting.find(r => r.id === pinnedId) || null
+  const cached = top ? qCache.get(top.id)?.q : null
+  if (top && !cached) fetchQuestion(top)
+
+  const off = unheardOf()
+  const workingCount = rows.filter(r => r.state === 'works' && !waits(r) && !asksAgain(r.now)).length
+  const openOnRight = wide.matches && top && open === top.id
+  const stageKey = JSON.stringify([
+    top?.id || '', top?.asksId || '', top?.now || '', cached?.id || '', cached?.digest || '',
+    waiting.length, openOnRight, wide.matches, off, settleNote, celebrating, workingCount, rows.length === 0, machine,
+  ])
+  if (!transitionOpts && stageKey === lastStageKey) return
+  lastStageKey = stageKey
+
+  const sessionsSection = $('#sessions-section')
+  let outgoing = null, oldHeight = 0
+  if (transitionOpts && !calm.matches) {
+    oldHeight = stage.getBoundingClientRect().height
+    const existing = stage.querySelector('.stage-deck')
+    if (existing) {
+      const liveTransform = getComputedStyle(existing).transform
+      existing.getAnimations().forEach(a => a.cancel())
+      outgoing = existing
+      outgoing.classList.add('stage-outgoing')
+      outgoing.setAttribute('aria-hidden', 'true')
+      outgoing.dataset.startTransform = liveTransform === 'none' ? 'translateY(0px) scale(1)' : liveTransform
+    }
+  }
+
+  stage.replaceChildren()
+  let incoming = null
+  if (top) {
+    if (cached) {
+      incoming = question(top.id, cached, (why, meta) => {
+        qCache.delete(top.id)
+        if (why) answeredElsewhere(why)
+        const remaining = rows.filter(r => canStage(r) && r.id !== top.id)
+        if (meta?.phrase) showSettle(meta.phrase, remaining.length === 0, meta.approved)
+        const nextRows = rows.map(r => r.id === top.id ? { ...r, state: 'works', now: '' } : r)
+        pinnedId = remaining[0]?.id || null
+        lastStageKey = ''
+        if (lastArgs) {
+          lastArgs[0] = nextRows
+          renderStage(...lastArgs, { approved: meta ? meta.approved : true })
+          drawRows(nextRows, open, team, pinnedId)
+        }
+      }, { home: true, title: top.title, queueTotal: waiting.length, openOnRight })
+    } else {
+      incoming = compactHomeFallback(top, waiting.length, openOnRight)
+    }
+    stage.append(incoming)
+  } else {
+    const mood = off ? 'sleep' : celebrating ? 'happy' : workingCount > 0 ? 'typing' : 'idle'
+    const heading = rows.length === 0 ? 'No sessions yet' : 'Nothing waits for you'
+    const sub = off
+      ? 'Waiting for network on this device.'
+      : rows.length === 0
+        ? 'Start one with + above, or with kode on the computer.'
+        : workingCount > 1
+          ? `${workingCount} sessions working quietly below.`
+          : workingCount === 1
+            ? 'One session is working quietly below.'
+            : `All sessions are quiet on ${machine || 'this computer'}.`
+    incoming = el('div', { class: 'calm-stage' },
+      makeAxo(mood, 'axo-calm'),
+      el('h1', { class: 'calm-title', text: heading }),
+      el('p', { class: 'calm-sub', text: sub }))
+    stage.append(incoming)
+  }
+
+  let settleEl = null
+  if (settleNote) {
+    settleEl = el('p', { class: 'settle-line', role: 'status' },
+      el('span', { class: 'settle-check' }, icon('check', 'ic-xs')),
+      el('span', { text: settleNote }))
+    stage.append(settleEl)
+  }
+
+  if (transitionOpts && !calm.matches) {
+    const newHeight = stage.getBoundingClientRect().height
+    const deltaY = oldHeight - newHeight
+    if (outgoing) {
+      stage.append(outgoing)
+      const startT = outgoing.dataset.startTransform || 'translateY(0px) scale(1)'
+      const endT = transitionOpts.approved ? 'translateY(-20px) scale(0.975)' : 'translateY(14px) scale(0.98)'
+      const outAnim = outgoing.animate(
+        [{ opacity: 1, transform: startT }, { opacity: 0, transform: endT }],
+        { duration: 150, easing: 'cubic-bezier(0.32, 0, 0.67, 0)', fill: 'forwards' })
+      outAnim.finished.then(() => outgoing.remove(), () => outgoing.remove())
+    }
+    if (incoming) {
+      incoming.animate(
+        [{ opacity: 0, transform: 'translateY(14px) scale(0.985)' }, { opacity: 1, transform: 'translateY(0px) scale(1)' }],
+        { delay: 155, duration: 260, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1.02)', fill: 'backwards' })
+    }
+    if (settleEl) {
+      settleEl.animate(
+        [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'translateY(0px)' }],
+        { delay: 165, duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' })
+    }
+    if (sessionsSection && Math.abs(deltaY) > 2) {
+      sessionsSection.getAnimations().forEach(a => a.cancel())
+      sessionsSection.animate(
+        [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0px)' }],
+        { delay: 150, duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' })
+    }
+  }
+}
 
 // known are the rows on the screen. They change in place: a new one under the finger would
 // lose the tap.
 const known = new Map()
+const teams = new Map()
 
 const put = (e, text) => { if (e.textContent !== text) e.textContent = text }
+
+function pastTense(text) {
+  return (text || 'Working')
+    .replace(/^Running\b/, 'Was running')
+    .replace(/^Working\b/, 'Was working')
+    .replace(/^Waiting\b/, 'Was waiting')
+}
 
 function row(r, open) {
   let e = known.get(r.id)
   if (!e) {
-    const [title, when, sign, now, place] = [el('b', { class: 'named' }), el('span', { class: 'foot num' }), el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span'), el('span', { class: 'foot cut' })]
-    e = { a: el('a', { class: 'row', href: '#chat/' + r.id }, title, when, el('span', { class: 'now' }, sign, now), place), title, when, sign, now, place }
+    const title = el('span', { class: 'session-row-title named' })
+    const dot = el('span', { class: 'pulse-dot', 'aria-hidden': 'true' })
+    const subText = el('span', { class: 'cut' })
+    const sub = el('span', { class: 'session-row-sub cut' }, dot, subText)
+    const a = el('a', { class: 'row session-row', href: '#chat/' + encodeURIComponent(r.id) },
+      el('span', { class: 'session-row-main' }, title, sub),
+      el('span', { class: 'session-row-chevron' }, icon('chevron', 'ic-sm')))
+    e = { a, title, dot, subText }
     known.set(r.id, e)
   }
   named(e.title, r.title)
-  put(e.when, ago(r.when))
-  const [, later, why] = waits(r) || [] // in one line the reason would be cut
+  const off = unheardOf()
+  const [, later, why] = waits(r) || []
   const again = asksAgain(r.now)
-  put(e.now, why || again || r.now.replace(/^goal (.*?) ?[;·] \/goal resume .*$/s, 'Goal $1') || (r.only ? 'Open in a terminal' : ''))
-  e.next = again && (() => put(e.place, `${r.place} · ${unheardOf() ? was('asks again') : `asks again by itself ${r.next ? until(r.next) : ''}`.trim()}`))
-  if (again) e.next()
-  else put(e.place, later ? `${r.place} · ${unheardOf() ? was(later) : later}` : r.place)
-  e.sign.hidden = r.state !== 'works' || !!later || unheardOf()
-  e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
+  const isUnmet = unmet(r)
+
+  let dataState = r.state
+  let showDot = false
+  e.next = null
+
+  if (again) {
+    dataState = 'later'
+    e.next = () => put(e.subText, `${again} · ${r.place} · ${off ? was('asks again') : `asks again by itself ${r.next ? until(r.next) : ''}`.trim()}`)
+    e.next()
+  } else if (later) {
+    dataState = 'later'
+    put(e.subText, `${why} · ${r.place} · ${off ? was(later) : later}`)
+  } else if (r.state === 'works') {
+    dataState = 'works'
+    showDot = !off
+    put(e.subText, off ? pastTense(r.now || 'Working') : (r.now || 'Working'))
+  } else if (r.state === 'asks') {
+    dataState = 'asks'
+    put(e.subText, r.only ? r.now : `Next · ${r.now || 'Needs you'}`)
+  } else if (r.copyFiles > 0) {
+    dataState = 'recap'
+    put(e.subText, `${r.copyFiles} ${r.copyFiles === 1 ? 'file' : 'files'} waiting in a copy`)
+  } else if (r.state === 'wrong' || isUnmet) {
+    dataState = 'broken'
+    const clean = r.now.replace(/^goal (.*?) ?[;·] \/goal resume .*$/s, 'Goal $1')
+    put(e.subText, clean || 'Stopped before it was done')
+  } else {
+    dataState = 'done'
+    const summary = r.now || [r.place, ago(r.when)].filter(Boolean).join(' · ')
+    put(e.subText, summary || (r.only ? 'Open in a terminal' : 'Done'))
+  }
+
+  e.a.dataset.state = dataState
+  e.dot.hidden = !showDot
   if (r.id === open) e.a.setAttribute('aria-current', 'true')
   else e.a.removeAttribute('aria-current')
   return e.a
@@ -52,72 +257,108 @@ function row(r, open) {
 
 setInterval(() => known.forEach(e => e.next?.()), 1000)
 
-const heads = new Map(parts.map(([name]) => [name, el('h2', { class: 'part', text: name })]))
-const teams = new Map(), teamsHead = el('h2', { class: 'part', text: 'Active agent teams' })
-const none = el('p', { class: 'none', text: 'No sessions yet. Start one here, or with kode on the computer.' })
-
-// A row that moves away under a finger would lose the tap, or give it to another: while one is
-// down the list waits, and takes its new order after the tap. What is longer than that is none.
+// Freeze row order briefly while a pointer is down so taps never land on a shifted row.
 let held = 0, late = null
 const release = after => {
   clearTimeout(held)
   held = setTimeout(() => { held = 0; late?.() }, after)
 }
-$('#rows').addEventListener('pointerdown', () => release(2000))
+$('#rows')?.addEventListener('pointerdown', () => release(2000))
 for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { if (held) release(0) })
 
-// drawList shows the teams at work, and then rows in their groups. The group that needs the user
-// comes first.
-export function drawList(rows, open, team) {
-  late = held ? () => drawList(rows, open, team) : null
-  if (held) return
-  const nav = $('#rows'), left = new Set(rows), out = [], asking = []
-  for (const r of rows.filter(r => r.team)) {
+function drawRows(rows, open, team, topId) {
+  const nav = $('#rows'), section = $('#sessions-section')
+  if (!nav) return
+  const out = []
+  const seen = new Set()
+  const pushTeam = r => {
+    seen.add(r.id)
     const e = teamRow(r, teams.get(r.id))
     teams.set(r.id, e)
     if (r.id === team || r.byTeam && r.id === open) e.a.setAttribute('aria-current', 'true')
     else e.a.removeAttribute('aria-current')
-    if (r.byTeam) { // what the session wants is what the team waits for, and is answered there
-      asking.push(e.a)
-      left.delete(r)
-      continue
-    }
-    if (!out.length) out.push(teamsHead)
     out.push(e.a)
   }
-  for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)
-  for (const [name, is] of parts) {
-    const mine = rows.filter(r => left.has(r) && is(r)), first = asking.splice(0)
-    if (!mine.length && !first.length) continue
-    mine.forEach(r => left.delete(r))
-    put(heads.get(name), unheardOf() ? { Working: 'Was working', 'Goes on later': 'Was to go on later' }[name] || name : name)
-    out.push(heads.get(name), ...first, ...mine.map(r => row(r, open)))
+  const pushRow = r => {
+    seen.add(r.id)
+    out.push(row(r, open))
   }
-  if (!out.length) out.push(none)
+
+  // Order matching Direction B: active working -> teams -> copy waiting -> stopped/broken -> waiting/scheduled -> next asks -> done
+  const buckets = [
+    r => !r.team && r.state === 'works' && !waits(r) && !asksAgain(r.now),
+    r => !!r.team,
+    r => !r.team && r.copyFiles > 0 && r.state !== 'asks',
+    r => !r.team && (r.state === 'wrong' || unmet(r)),
+    r => !r.team && (waits(r) || asksAgain(r.now)),
+    r => !r.team && r.state === 'asks' && r.id !== topId,
+    r => !r.team && r.id !== topId,
+  ]
+  for (const match of buckets) {
+    for (const r of rows) {
+      if (seen.has(r.id) || r.id === topId && !r.team) continue
+      if (!match(r)) continue
+      if (r.team) pushTeam(r)
+      else pushRow(r)
+    }
+  }
+
+  for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)
+  for (const id of known.keys()) if (!rows.some(r => r.id === id)) known.delete(id)
+
+  if (section) section.hidden = out.length === 0
   if (out.length !== nav.children.length || out.some((e, i) => nav.children[i] !== e)) {
     const focused = document.activeElement
     nav.replaceChildren(...out)
     if (nav.contains(focused)) focused.focus({ preventScroll: true })
-    if (wide.matches) known.get(open)?.a.scrollIntoView({ block: 'nearest' }) // it moves to the top when it is written to
+    if (wide.matches) known.get(open)?.a.scrollIntoView({ block: 'nearest' })
   }
-  for (const id of known.keys()) if (!rows.some(r => r.id === id)) known.delete(id)
+}
+
+export function drawList(rows, open, team, machine = 'this computer') {
+  lastArgs = [rows, open, team, machine]
+  late = held ? () => drawList(rows, open, team, machine) : null
+  if (held) return
+  renderStage(rows, open, team, machine, null)
+  drawRows(rows, open, team, pinnedId)
+
   const asks = rows.filter(r => r.state === 'asks').length
   document.title = asks ? `(${asks}) kode` : 'kode'
   if (asks) navigator.setAppBadge?.(asks).catch(() => {})
   else navigator.clearAppBadge?.().catch(() => {})
 }
 
-// openNew asks what a new session should do and where.
+// openNew asks what a new session should do, in which folder, and in what permission mode.
 export async function openNew() {
-  const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
-  const mode = el('select', { class: 'line', onchange: () => localStorage.setItem('draft:new-mode', mode.value) }, modes.map(([value, text]) => el('option', { value, text })))
-  const kept = localStorage.getItem('draft:new-mode') // with the text, or a goal for the night would stop at its first question
-  if (modes.some(([value]) => value === kept)) mode.value = kept
-  const where = el('p', { class: 'foot' }), copies = new Set()
-  const say = () => { where.textContent = copies.has(folder.value) ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you apply it on the computer.' : 'kode works in the folder itself.' }
-  const places = {}, commands = () => folder.value && suggest(places[folder.value] ||= { folder: folder.value }, want)
-  const folder = el('select', { class: 'line', onchange: () => { say(); commands() } }), wrong = el('p', { class: 'err', role: 'alert' })
-  const start = el('button', { class: 'main', text: 'Start' })
+  const want = el('textarea', { class: 'sheet-field', rows: 3, id: 'want', placeholder: 'What should kode work on?', 'aria-label': 'What should kode work on?', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
+  let pickedMode = localStorage.getItem('draft:new-mode') || 'default'
+  if (!modes.some(([value]) => value === pickedMode)) pickedMode = 'default'
+  let pickedFolder = ''
+  const copies = new Set()
+  const where = el('p', { class: 'foot' })
+  const folderPills = el('div', { class: 'pill-group', role: 'group', 'aria-label': 'Folder' })
+  const modePills = el('div', { class: 'pill-group', role: 'group', 'aria-label': 'Mode' })
+  const places = {}
+  const commands = () => pickedFolder && suggest(places[pickedFolder] ||= { folder: pickedFolder }, want)
+  const sayFolder = () => {
+    where.textContent = !pickedFolder ? '' : copies.has(pickedFolder)
+      ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you apply it on the computer.'
+      : 'kode works in the folder itself.'
+  }
+  const renderModes = () => {
+    modePills.replaceChildren(...modes.map(([value, label]) => el('button', {
+      type: 'button',
+      class: 'pill-choice',
+      'data-mode': value,
+      'aria-pressed': String(pickedMode === value),
+      text: label.replace(' (default)', ''),
+      onclick: () => { pickedMode = value; localStorage.setItem('draft:new-mode', value); renderModes() },
+    })))
+  }
+  renderModes()
+
+  const wrong = el('p', { class: 'err', role: 'alert' })
+  const start = el('button', { type: 'button', class: 'btn btn-primary', text: 'Start' })
   start.onclick = async () => {
     const text = want.value.trim()
     if (!text) {
@@ -126,16 +367,15 @@ export async function openNew() {
     }
     start.disabled = true
     wrong.textContent = ''
-    // One whose answer was lost may have begun: the same text in the same folder has the same key, also
-    // when this sheet was closed meanwhile, or the page loaded anew.
-    const last = JSON.parse(localStorage.getItem('starting') || '{}'), key = last.text === text && last.folder === folder.value ? last.key : newKey()
-    localStorage.setItem('starting', JSON.stringify({ key, text, folder: folder.value }))
-    const go = agreed => ask('start', { folder: folder.value, key, text, mode: mode.value, agreed })
+    const last = JSON.parse(localStorage.getItem('starting') || '{}')
+    const key = last.text === text && last.folder === pickedFolder ? last.key : newKey()
+    localStorage.setItem('starting', JSON.stringify({ key, text, folder: pickedFolder }))
+    const go = agreed => ask('start', { folder: pickedFolder, key, text, mode: pickedMode, agreed })
     try {
       const { session } = await go('').catch(async problem => {
         if (problem.code !== 'confirm') throw problem
         if (await agree(problem.more)) return go(problem.more.title)
-        openNew() // what was typed is kept
+        openNew()
         throw problem
       })
       localStorage.removeItem('draft:new')
@@ -150,9 +390,17 @@ export async function openNew() {
   }
   want.value = localStorage.getItem('draft:new') || ''
   want.oninput = () => { localStorage.setItem('draft:new', want.value); commands() }
-  const d = sheet('New session', el('div', {}, el('label', {}, 'What should kode do?', want), ...commandMenu('Start')), el('label', {}, 'Folder', el('span', { class: 'pick' }, folder, icon('down')), where), el('label', {}, 'Mode', el('span', { class: 'pick' }, mode, icon('down'))), wrong, start)
+  const d = sheet('New session',
+    el('div', {}, want, ...commandMenu('Start')),
+    el('p', { class: 'sheet-label', text: 'Folder' }),
+    folderPills,
+    where,
+    el('p', { class: 'sheet-label', text: 'Permission mode' }),
+    modePills,
+    wrong,
+    start)
   want.focus()
-  start.disabled = true // until there is a folder to begin in
+  start.disabled = true
   let folders
   while (!folders && d.open && want.isConnected) {
     try {
@@ -161,18 +409,30 @@ export async function openNew() {
     } catch (problem) {
       wrong.textContent = problem.message
       if (problem.code !== 'lost') return
-      await new Promise(done => setTimeout(done, 2000)) // the rest of the page comes back by itself, too
+      await new Promise(done => setTimeout(done, 2000))
     }
   }
   if (folders) {
-    start.disabled = false
-    folder.replaceChildren(...folders.map(f => el('option', { value: f.path, text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name })))
-    folders.filter(f => f.copy).forEach(f => copies.add(f.path))
-    if (folders.length) say()
-    commands()
     if (!folders.length) {
       wrong.textContent = 'Start kode in a folder on the computer first, and say something to it. Then sessions can begin there from here.'
       start.disabled = true
+      return
     }
+    folders.filter(f => f.copy).forEach(f => copies.add(f.path))
+    pickedFolder = folders[0].path
+    const renderFolders = () => {
+      folderPills.replaceChildren(...folders.map(f => el('button', {
+        type: 'button',
+        class: 'pill-choice',
+        'data-folder': f.path,
+        'aria-pressed': String(pickedFolder === f.path),
+        text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name,
+        onclick: () => { pickedFolder = f.path; renderFolders(); sayFolder(); commands() },
+      })))
+    }
+    renderFolders()
+    sayFolder()
+    commands()
+    start.disabled = false
   }
 }

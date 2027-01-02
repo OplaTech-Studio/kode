@@ -194,15 +194,23 @@ const atWork = (n, who = '') => `${n}${who} ${unheardOf() ? n === 1 ? 'was ' : '
 // teamRow is a team at work in the list of the sessions.
 export function teamRow(r, e) {
   const t = r.team
-  e ||= { a: el('a', { class: 'row teamrow', href: '#team/' + r.id }), now: '' }
+  e ||= { a: el('a', { class: 'row session-row teamrow', href: '#team/' + encodeURIComponent(r.id) }), now: '' }
   const now = JSON.stringify([t, unheardOf()])
   if (e.now === now) return e
   e.now = now
-  const wants = t.blocked ? `${t.blocked} blocked, needs you` : t.notice && 'paused, needs you'
+  const wants = t.blocked ? `${t.blocked} blocked · ${soFar(t)}` : t.notice && `Paused · ${soFar(t)}`
+  const off = unheardOf()
   e.a.title = t.goal
-  e.a.replaceChildren(el('b', { class: 'cut', text: t.goal }), el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle')), t.others && el('span', { class: 'foot num', text: '+' + t.others })),
-    el('span', { class: 'now' }, ...wants ? [el('span', { class: 'wants cut', text: wants })] : [t.working && !unheardOf() ? el('span', { class: 'spin', 'aria-hidden': 'true' }) : '', el('span', { class: 'sub cut', text: atWork(t.working || 0) })]),
-    el('span', { class: 'foot cut num', text: `${t.kind} · ${soFar(t)}` }))
+  e.a.dataset.state = wants ? 'stuck' : t.working ? 'works' : 'done'
+  e.a.replaceChildren(
+    el('span', { class: 'session-row-main' },
+      el('span', { class: 'session-row-title cut', text: t.goal }),
+      el('span', { class: 'session-row-sub cut' },
+        !wants && t.working && !off && el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }),
+        el('span', { class: 'cut', text: wants || `${atWork(t.working || 0)} · ${soFar(t)}` }))),
+    el('span', { class: 'session-row-right' },
+      (t.looks?.length || t.others) && el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle')), t.others && el('span', { class: 'foot num', text: '+' + t.others })),
+      el('span', { class: 'session-row-chevron' }, icon('chevron', 'ic-sm'))))
   return e
 }
 

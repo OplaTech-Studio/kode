@@ -1,8 +1,8 @@
-// What kode asks, in the place of the message field. All of what it is about can be read here,
-// and an answer goes out with the digest of exactly that.
-import { briefly, el, sends, settle, until } from './ui.js'
+// What kode asks, on the Home Focus Stage or inline in a conversation. All of what it is about
+// can be read here, and an answer goes out with the digest of exactly that.
+import { $, announce, briefly, el, icon, makeAxo, sends, settle, sheet, unheardOf, until, wide, wireHScrollFades } from './ui.js'
 import { ask } from './api.js'
-import { block, diff, changed } from './blocks.js'
+import { block, diff } from './blocks.js'
 
 // What is written to a question is kept until that is answered: a phone throws a page away that is out
 // of sight for a while, and loads it anew.
@@ -33,16 +33,201 @@ export function byThisPage(id) {
   return given && ask('answer', given, { quietly: true }).then(() => true, () => false)
 }
 
-// question makes the view of q, a question of session. gone is called once it is not open any
-// more, with why when that was not the answer of this page.
-export function question(session, q, gone) {
-  const wrong = el('p', { class: 'err', role: 'alert' }), below = el('p', { class: 'foot', text: 'There is more below.' })
-  const title = el('h2', { id: 'ask-q', tabindex: -1, text: q.asks || (q.parts?.length > 1 ? 'kode has some questions' : 'kode has a question') })
+// isPermanentDelete is true only when kode itself says a file is being permanently deleted.
+function isPermanentDelete(q) {
+  if (q.fact) return true
+  return /^Delete file\b/i.test(q.title || '') || /^Delete /i.test(q.asks || '')
+}
+
+function diffStats(blocks) {
+  let adds = 0, dels = 0, lines = 0, files = 0
+  for (const b of blocks || []) {
+    if (b.k !== 'diff') continue
+    files++
+    for (const l of b.diff || []) {
+      lines++
+      if (l.k === 'a') adds++
+      else if (l.k === 'd') dels++
+    }
+  }
+  return { adds, dels, lines, files }
+}
+
+function commandLines(blocks) {
+  const out = []
+  for (const b of blocks || []) {
+    if (b.k !== 'code') continue
+    for (const line of b.lines || []) out.push(line.map(s => s.t).join(''))
+  }
+  return out
+}
+
+function isDiffQuestion(q) {
+  return (q.body || []).length > 0 && (q.body || []).every(b => b.k === 'diff')
+}
+
+function isCommandQuestion(q) {
+  return (q.body || []).length > 0 && (q.body || []).every(b => b.k === 'code')
+}
+
+function tokenizeLine(line) {
+  const toks = line.match(/\S+/g)
+  return toks && toks.length ? toks : [line]
+}
+
+function renderCommandRows(lines) {
+  return lines.map(line => {
+    const toks = tokenizeLine(line)
+    return el('div', { class: 'cmd-row' },
+      toks.map((tok, i) => el('span', { class: i === 0 ? 'cmd-tok cmd-tok-bin' : 'cmd-tok', text: tok })))
+  })
+}
+
+function renderNotes(notes) {
+  return (notes || []).map(n => {
+    const m = /^(Rule|Second model|Working model):\s*(.*)$/is.exec(n)
+    if (m) {
+      const isModel = /^working model$/i.test(m[1])
+      return el('p', { class: isModel ? 'model-note' : 'policy-note' },
+        el('span', { class: isModel ? 'model-note-tag' : 'policy-note-tag', text: m[1] + ':' }),
+        document.createTextNode(m[2]))
+    }
+    return el('p', { class: 'policy-note', text: n })
+  })
+}
+
+function railSummary(q) {
+  if (q.parts?.length) return `${q.parts.length} ${q.parts.length === 1 ? 'question' : 'questions'}`
+  if (isDiffQuestion(q)) {
+    const st = diffStats(q.body)
+    const first = q.body[0]?.says || q.from || 'file'
+    const files = q.files || st.files
+    const lines = q.lines || st.lines
+    return files > 1 ? `${first} + ${files - 1} more ${files - 1 === 1 ? 'file' : 'files'} · ${lines} lines` : `${first} · ${lines} ${lines === 1 ? 'line' : 'lines'}`
+  }
+  if (isCommandQuestion(q)) {
+    const lines = commandLines(q.body)
+    const total = q.lines || lines.length
+    if (total > 1) return `${total}-line command · ${lines[0] || ''}`
+    return lines[0] || q.asks || ''
+  }
+  return q.from || ''
+}
+
+function primaryYesLabel(q, opt) {
+  const clean = opt.label.replaceAll('`', '')
+  if (clean !== 'Yes') return clean
+  if (isPermanentDelete(q)) return 'Delete file'
+  if (isDiffQuestion(q)) return 'Allow edit'
+  if (isCommandQuestion(q) || /^Run\b/i.test(q.asks || '')) return 'Run command'
+  if ((q.body || []).some(b => b.k !== 'code' && b.k !== 'diff')) return 'Approve plan'
+  return 'Allow'
+}
+
+function secondaryYesLabel(opt) {
+  const clean = opt.label.replaceAll('`', '')
+  if (/^Yes,\s*allow all edits this session$/i.test(clean)) return 'Allow all edits this session'
+  return clean
+}
+
+function settlePhrase(q, answer) {
+  if (answer.answers) return 'Answered.'
+  const no = q.options?.at(-1)
+  if (no && answer.option === no.n) return 'Declined.'
+  if (isDiffQuestion(q)) return 'Edit allowed.'
+  if (isCommandQuestion(q) || /^Run\b/i.test(q.asks || '')) return 'Command allowed.'
+  return 'Allowed.'
+}
+
+function openDeclineSheet(session, q, noOpt, send, kept, keep) {
+  const isDelete = isPermanentDelete(q)
+  const wrong = el('p', { class: 'err', role: 'alert' })
+  const input = el('textarea', {
+    class: 'sheet-field',
+    rows: 3,
+    'aria-label': 'What should kode do instead',
+    placeholder: 'What should kode do instead? (optional)',
+    value: kept?.[0]?.custom || '',
+    oninput: () => keep([{ custom: input.value.trim() }]),
+    onkeydown: sends(() => submit()),
+  })
+  const opened = Date.now()
+  let busy = false
+  const submit = async () => {
+    if (busy || Date.now() - opened < settle) return
+    busy = true
+    wrong.textContent = ''
+    sendBtn.disabled = true
+    const ok = await send({ option: noOpt.n, note: input.value.trim() }, err => { wrong.textContent = err })
+    busy = false
+    sendBtn.disabled = false
+    if (ok && d.open) d.close()
+  }
+  const cancelBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-quiet',
+    text: 'Cancel',
+    autofocus: true,
+    onclick: () => { if (Date.now() - opened >= settle) d.close() },
+  })
+  const sendBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-primary',
+    text: 'Send decline',
+    onclick: submit,
+  })
+  const d = sheet(isDelete ? 'Decline command' : 'Decline',
+    el('p', { class: 'sheet-sub', text: isDelete ? 'The action will not run. Leave a short note if kode should try another way.' : 'Nothing will change. Leave a note if kode should try another way.' }),
+    input, wrong,
+    el('div', { class: 'action-pair', 'data-equal': 'true' }, cancelBtn, sendBtn))
+  const body = $('#sheet-body')
+  body.classList.add('early')
+  setTimeout(() => body.classList.remove('early'), settle)
+  requestAnimationFrame(() => input.focus({ preventScroll: true }))
+}
+
+// compactHomeFallback renders a Direction B Focus Stage card when a session is waiting but its
+// full PageQuestion has not been fetched (or GET /api/question is not yet served).
+export function compactHomeFallback(row, queueTotal, openOnRight) {
+  const off = unheardOf()
+  const deck = el('div', { class: 'stage-deck', 'data-session': row.id })
+  const perch = el('div', { class: 'stage-perch' },
+    makeAxo(off ? 'sleep' : 'idle', 'axo-perch'),
+    el('span', { class: 'stage-queue-pill num', text: queueTotal > 1 ? `1 of ${queueTotal}` : 'Needs you' }))
+  const card = el('article', { class: 'decision-card', 'aria-labelledby': 'home-decision-heading' },
+    el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(row.id) },
+      el('span', { class: 'decision-origin-text', text: row.title }),
+      icon('chevron', 'ic-xs')),
+    el('div', { class: 'decision-title-row' },
+      el('h1', { class: 'decision-title', id: 'home-decision-heading', text: row.now || 'kode has a question' })),
+    el('p', { class: 'policy-note', text: 'Open this session to read the full request before answering.' }),
+    openOnRight
+      ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
+      : el('div', { class: 'action-pair', 'data-equal': 'true' },
+          el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(row.id), text: 'Review' })))
+  deck.append(perch, card)
+  return deck
+}
+
+// question makes the Direction B view of q, either on the Home Focus Stage (opts.home = true)
+// or inline in the chat pane. gone is called once it is closed (with why when answered elsewhere,
+// or with { approved, phrase } when answered by this page).
+export function question(session, q, gone, opts = {}) {
+  const inHome = !!opts.home
+  const wideRail = inHome && wide.matches
+  const off = unheardOf()
+  const isDelete = isPermanentDelete(q)
+  const wrong = el('p', { class: 'err', role: 'alert' })
+  const headingId = inHome ? 'home-decision-heading' : 'ask-q'
+  const headingText = q.asks || (q.parts?.length > 1 ? `kode has ${q.parts.length} questions` : 'kode has a question')
+  const titleEl = el('h1', { class: 'decision-title', id: headingId, tabindex: -1, text: headingText })
+
+  let root = null
   let sending = false
-  const send = async answer => {
-    if (sending || e.classList.contains('early')) return
+  const send = async (answer, onErr) => {
+    if (sending || root.classList.contains('early') || unheardOf()) return false
     sending = true
-    e.setAttribute('aria-busy', 'true')
+    root.setAttribute('aria-busy', 'true')
     wrong.textContent = ''
     answering.add(q.id)
     const given = { session, question: q.id, digest: q.digest, ...answer }
@@ -50,106 +235,334 @@ export function question(session, q, gone) {
     try {
       await ask('answer', given)
       localStorage.removeItem(place(session))
-      gone()
+      const no = q.options?.at(-1)
+      const approved = answer.answers ? true : !(no && answer.option === no.n)
+      const phrase = settlePhrase(q, answer)
+      announce(phrase)
+      gone('', { approved, phrase })
+      return true
     } catch (problem) {
-      if (problem.code === 'answered') return gone(problem.message)
+      if (problem.code === 'answered') {
+        gone(problem.message)
+        return true
+      }
       answering.delete(q.id)
       if (problem.code === 'lost') unheard.set(q.id, given)
-      wrong.textContent = problem.code === 'lost' ? 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.' : problem.message
+      const msg = problem.code === 'lost' ? 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.' : problem.message
+      wrong.textContent = msg
+      onErr?.(msg)
+      return false
+    } finally {
+      sending = false
+      root.removeAttribute('aria-busy')
     }
-    sending = false
-    e.removeAttribute('aria-busy')
   }
-  const what = q.body && body(q)
-  const kept = load(session, q.id)?.parts, keep = parts => localStorage.setItem(place(session), JSON.stringify({ id: q.id, parts }))
-  const left = el('p', { class: 'sub' })
-  const count = () => {
-    const when = until(q.ends)
-    left.textContent = 'Without an answer ' + (q.again ? `the second model is asked again ${when}.` : `this is refused ${when}, and kode goes on.`)
-  }
-  if (q.ends) {
+
+  const kept = load(session, q.id)?.parts
+  const keep = parts => localStorage.setItem(place(session), JSON.stringify({ id: q.id, parts }))
+
+  // Countdown line
+  const left = q.ends ? el('p', { class: 'countdown-line num' }) : null
+  if (left) {
+    const count = () => {
+      const when = until(q.ends)
+      left.textContent = 'Without an answer ' + (q.again ? `the second model is asked again ${when}.` : `this is refused ${when}, and kode goes on.`)
+    }
     count()
-    const timer = setInterval(() => e.isConnected ? count() : clearInterval(timer), 1000)
+    const timer = setInterval(() => root.isConnected ? count() : clearInterval(timer), 1000)
   }
-  const parts = q.parts ? questions(q, send, kept, keep) : approval(q, send, kept, keep)
-  const e = el('div', { class: 'ask early', role: 'group', 'aria-labelledby': 'ask-q' }, q.from && el('p', { class: 'foot from', text: q.from }),
-    el('div', { class: 'count' }, title, changed((q.body || []).flatMap(b => b.diff || []))), what, what && below, (q.notes || []).map(n => el('p', { class: 'sub', text: n })), q.ends && left, parts, wrong)
-  setTimeout(() => e.classList.remove('early'), settle)
-  // Whether there is more to read is known once it is on the page.
-  const look = () => {
-    if (!what) return
-    const end = what.scrollHeight - what.scrollTop - what.clientHeight < 4
-    below.hidden = end
-    if (end && what.clientHeight) e.querySelectorAll('[data-whole]').forEach(b => { b.disabled = false })
+
+  // Title row with diff stats if diff question
+  const stats = isDiffQuestion(q) ? diffStats(q.body) : null
+  const titleRow = el('div', { class: 'decision-title-row' }, titleEl)
+  if (stats && (stats.adds || stats.dels)) {
+    titleRow.append(el('span', { class: 'diff-stat num', 'aria-label': `${stats.adds} lines added, ${stats.dels} lines removed` },
+      stats.adds ? el('span', { class: 'stat-add', text: '+' + stats.adds }) : null,
+      stats.dels ? el('span', { class: 'stat-del', text: '-' + stats.dels }) : null))
   }
-  what?.addEventListener('scroll', look)
-  // Where there is little room the text gets smaller, down to a few lines, and the answers stay in sight.
-  const text = what || parts.what
-  new ResizeObserver(() => {
-    if (text) {
-      text.style.minHeight = ''
-      text.style.minHeight = Math.min(text.scrollHeight, innerHeight < 660 ? 80 : 112) + 'px'
+
+  // Wide left rail shows compact summary + Review button (full diff opens on right 68ch pane).
+  if (wideRail) {
+    const deck = el('div', { class: 'stage-deck ask early', 'data-session': session, role: 'group', 'aria-labelledby': headingId })
+    root = deck
+    const perch = el('div', { class: 'stage-perch' },
+      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      el('span', { class: 'stage-queue-pill num', text: (opts.queueTotal || 1) > 1 ? `1 of ${opts.queueTotal}` : 'Needs you' }))
+    const summary = railSummary(q)
+    const no = q.options?.at(-1)
+    const card = el('article', { class: 'decision-card' },
+      el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
+        el('span', { class: 'decision-origin-text', text: opts.title || session }),
+        icon('chevron', 'ic-xs')),
+      titleRow,
+      summary && el('div', { class: 'rail-card-summary', text: summary }),
+      isDelete && el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }),
+      left,
+      ...renderNotes(q.notes),
+      opts.openOnRight
+        ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
+        : el('div', { class: 'action-pair', 'data-equal': 'true' },
+            no && el('button', {
+              type: 'button',
+              class: 'btn btn-quiet',
+              text: no.note ? 'Decline…' : 'Decline',
+              disabled: off,
+              onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
+            }),
+            el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(session), text: 'Review' })),
+      wrong)
+    deck.append(perch, card)
+    setTimeout(() => deck.classList.remove('early'), settle)
+    deck.arrived = () => titleEl.focus({ preventScroll: true })
+    return deck
+  }
+
+  // Full evidence + fold/scroll Whole lock (used on mobile Home Focus Stage AND Chat pane!)
+  let folded = false
+  let scrollTarget = null
+  const lockHint = el('p', { class: 'lock-hint', hidden: true })
+  const evidenceWrap = el('div', { class: 'ask-evidence' })
+  const yesButtons = []
+
+  const updateWholeLock = () => {
+    const mustRead = !!q.whole || folded
+    if (!mustRead) {
+      lockHint.hidden = true
+      yesButtons.forEach(b => { b.disabled = unheardOf() })
+      return
     }
-    look()
-  }).observe(text || e)
-  e.arrived = () => title.focus({ preventScroll: true })
-  return e
-}
-
-function body(q) {
-  const plan = q.body.some(b => b.k !== 'code' && b.k !== 'diff')
-  return el('div', { class: 'what' + (plan ? ' plan it' : ''), tabindex: 0, role: 'region', 'aria-label': 'What it is about' },
-    q.body.flatMap(b => b.k === 'diff' ? [q.body.length > 1 && el('p', { class: 'foot', text: b.says }), diff(b.diff)] : block(b)))
-}
-
-// approval has the same answers as the terminal: the refusal and the first yes side by side, and
-// what goes further than this once below them.
-function approval(q, send, kept, keep) {
-  const no = q.options.at(-1), yes = q.options.slice(0, -1)
-  const word = el('textarea', { rows: 2, 'aria-label': 'What to do instead', placeholder: 'What should kode do instead? (optional)', value: kept?.[0].custom, oninput: () => keep([{ custom: word.value.trim() }]), onkeydown: sends(() => refuseWith()) })
-  const refuseWith = () => send({ option: no.n, note: word.value.trim() })
-  const say = (o, name) => el('button', { class: name, text: o.label.replaceAll('`', ''), 'data-whole': q.whole ? '' : null, disabled: !!q.whole, onclick: () => send({ option: o.n }) })
-  const refuse = () => {
-    if (!no.note) return send({ option: no.n })
-    note.hidden = false
-    picks.hidden = true
-    opened = Date.now()
-    word.focus()
+    if (folded) {
+      lockHint.hidden = false
+      yesButtons.forEach(b => { b.disabled = true })
+      return
+    }
+    if (!scrollTarget) {
+      lockHint.hidden = true
+      yesButtons.forEach(b => { b.disabled = unheardOf() })
+      return
+    }
+    const atBottom = scrollTarget.scrollHeight - scrollTarget.scrollTop - scrollTarget.clientHeight < 6
+    const measured = scrollTarget.clientHeight > 0
+    if (atBottom && measured) {
+      lockHint.hidden = true
+      yesButtons.forEach(b => { b.disabled = unheardOf() })
+    } else {
+      lockHint.textContent = 'Scroll to the end to read all of it before allowing.'
+      lockHint.hidden = false
+      yesButtons.forEach(b => { b.disabled = true })
+    }
   }
-  const refusal = el('button', { class: 'quiet', text: 'No', onclick: refuse })
-  const short = yes.length < 3 && yes[0]?.label.length < 26
-  const picks = el('div', { class: 'picks' }, short ? el('div', { class: 'two' }, refusal, say(yes[0], 'main')) : yes[0] && say(yes[0], 'main'),
-    yes.slice(1).map(o => say(o, short ? 'also' : 'quiet')), !short && refusal)
-  let opened = 0 // a second tap in the same place was not meant for what has just come there
-  const note = el('div', { class: 'note', hidden: true }, word, el('div', { class: 'two' },
-    el('button', { class: 'quiet', text: 'Back', onclick: () => { if (Date.now() - opened < settle) return; note.hidden = true; picks.hidden = false; refusal.focus() } }),
-    el('button', { class: 'main', text: 'Send no', onclick: refuseWith })))
-  if (kept?.[0].custom) [note.hidden, picks.hidden] = [false, true]
-  return [note, picks]
-}
 
-// questions are those of the agent, each with its choices and room for other words.
-function questions(q, send, kept, keep) {
-  const parts = q.parts.map((p, n) => {
-    const kind = p.multi ? 'checkbox' : 'radio'
-    const choices = (p.options || []).map(o => el('input', { type: kind, name: 'part' + n, value: o.label, checked: !!kept?.[n]?.selected?.includes(o.label), onchange: () => { if (!p.multi) other.value = ''; look() } }))
-    const other = el('textarea', { class: 'line', rows: 1, 'aria-label': 'Something else', placeholder: choices.length ? 'Something else' : 'Your answer', value: kept?.[n]?.custom,
-      oninput: () => { if (!p.multi && other.value.trim()) choices.forEach(c => { c.checked = false }); look() } })
-    const said = () => ({ header: p.header, question: p.question, selected: choices.filter(c => c.checked).map(c => c.value), custom: other.value.trim() })
-    return { said, view: el('fieldset', {}, el('legend', { text: p.question }), choices.length > 0 && el('div', { class: 'items' }, choices.map((c, i) =>
-      el('label', {}, c, el('span', {}, p.options[i].label, p.options[i].description && el('span', { class: 'foot', text: p.options[i].description }))))), other) }
-  })
-  const go = el('button', { class: 'main', text: 'Send', disabled: true, onclick: () => send({ answers: parts.map(p => p.said()) }) })
-  // What has no answer yet is left to kode.
-  const leave = el('button', { class: 'quiet', text: 'You decide', onclick: () => send({ answers: parts.map(p => p.said()).map(a => a.selected.length || a.custom ? a : { ...a, custom: 'You decide.' }) }) })
-  const look = () => {
-    const all = parts.map(p => p.said())
-    go.disabled = !all.every(a => a.selected.length || a.custom)
-    if (all.some(a => a.selected.length || a.custom)) keep(all)
+  let expanded = false
+  const renderEvidence = () => {
+    evidenceWrap.replaceChildren()
+    scrollTarget = null
+    folded = false
+    if (!q.body?.length) return
+
+    if (isDiffQuestion(q)) {
+      const filesCount = q.files || q.body.length
+      const totalLines = q.lines || stats.lines
+      const shouldFold = !expanded && (filesCount > 1 || totalLines > 16)
+      folded = shouldFold
+      const blocksToShow = shouldFold ? [q.body[0]] : q.body
+      const slab = el('div', { class: 'diff-slab', role: 'region', 'aria-label': 'Proposed changes', tabindex: '0' })
+      let shownLines = 0
+      blocksToShow.forEach((b, bIdx) => {
+        if (q.body.length > 1 || b.says) {
+          const bst = diffStats([b])
+          slab.append(el('div', { class: 'diff-file-sep' },
+            el('span', { class: 'cut', text: b.says || `File ${bIdx + 1}` }),
+            el('span', { class: 'diff-stat num' },
+              bst.adds ? el('span', { class: 'stat-add', text: '+' + bst.adds }) : null,
+              bst.dels ? el('span', { class: 'stat-del', text: '-' + bst.dels }) : null)))
+        }
+        const lines = shouldFold ? (b.diff || []).slice(0, 10) : (b.diff || [])
+        shownLines += lines.length
+        for (const l of lines) {
+          const cls = 'diff-line' + (l.k === 'a' ? ' is-add' : l.k === 'd' ? ' is-del' : l.k === 'm' ? ' is-meta' : '')
+          const sig = l.k === 'a' ? '+' : l.k === 'd' ? '-' : ' '
+          slab.append(el('div', { class: cls },
+            el('span', { class: 'diff-ln num', text: l.n ? String(l.n) : '' }),
+            el('span', { class: 'diff-sig', text: sig }),
+            el('span', { class: 'diff-code', text: l.t })))
+        }
+      })
+      evidenceWrap.append(slab)
+      scrollTarget = slab
+      if (shouldFold) {
+        const hiddenLines = Math.max(1, totalLines - shownLines)
+        const label = filesCount > 1 ? `Show all ${filesCount} files (${hiddenLines} lines hidden)` : `Show all ${totalLines} lines (${hiddenLines} hidden)`
+        lockHint.textContent = filesCount > 1 ? `Open all ${filesCount} files before allowing this edit.` : `Open all ${totalLines} lines before allowing this edit.`
+        evidenceWrap.append(el('button', {
+          type: 'button',
+          class: 'reveal-btn',
+          onclick: () => {
+            expanded = true
+            renderEvidence()
+            announce(filesCount > 1 ? `All ${filesCount} files shown.` : `All ${totalLines} lines shown.`)
+          },
+        }, el('span', { text: label }), icon('down', 'ic-xs')))
+      } else if (expanded) {
+        evidenceWrap.append(el('p', { class: 'hidden-count num', text: filesCount > 1 ? `All ${filesCount} files shown (${totalLines} lines)` : `All ${totalLines} lines shown` }))
+      }
+    } else if (isCommandQuestion(q)) {
+      const lines = commandLines(q.body)
+      const total = q.lines || lines.length
+      const shouldFold = !expanded && total > 6
+      folded = shouldFold
+      const visible = shouldFold ? lines.slice(0, 4) : lines
+      const slab = el('div', { class: 'cmd-slab', role: 'region', 'aria-label': 'Command to run', tabindex: '0' }, ...renderCommandRows(visible))
+      evidenceWrap.append(slab)
+      scrollTarget = slab
+      if (shouldFold) {
+        const hidden = Math.max(1, total - visible.length)
+        lockHint.textContent = `Open all ${total} lines before running this command.`
+        evidenceWrap.append(el('button', {
+          type: 'button',
+          class: 'reveal-btn',
+          onclick: () => {
+            expanded = true
+            renderEvidence()
+            announce(`All ${total} lines shown.`)
+          },
+        }, el('span', { text: `Show all ${total} lines (${hidden} hidden)` }), icon('down', 'ic-xs')))
+      } else if (expanded) {
+        evidenceWrap.append(el('p', { class: 'hidden-count num', text: `All ${total} lines shown` }))
+      }
+    } else {
+      const slab = el('div', { class: 'plan-slab it', role: 'region', 'aria-label': 'What it is about', tabindex: '0' },
+        q.body.flatMap(b => b.k === 'diff' ? [q.body.length > 1 && b.says && el('p', { class: 'foot', text: b.says }), diff(b.diff)] : block(b)))
+      evidenceWrap.append(slab)
+      scrollTarget = slab
+    }
+
+    if (isDelete) {
+      evidenceWrap.append(el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }))
+    }
+
+    if (scrollTarget) {
+      scrollTarget.addEventListener('scroll', updateWholeLock, { passive: true })
+      new ResizeObserver(updateWholeLock).observe(scrollTarget)
+    }
+    wireHScrollFades(evidenceWrap)
+    updateWholeLock()
   }
-  look()
-  const what = el('div', { class: 'what parts' }, parts.map(p => p.view))
-  return Object.assign([what, el('div', { class: 'two' }, leave, go)], { what })
+
+  let controls = []
+  let partsView = null
+  if (q.parts?.length) {
+    const parts = q.parts.map((p, n) => {
+      const kind = p.multi ? 'checkbox' : 'radio'
+      const groupName = `${inHome ? 'home' : 'chat'}-q-${session}-${n}`
+      const choices = (p.options || []).map(o => el('input', {
+        type: kind,
+        class: p.multi ? 'choice-check' : 'choice-radio',
+        name: groupName,
+        value: o.label,
+        checked: !!kept?.[n]?.selected?.includes(o.label),
+        onchange: () => { if (!p.multi) other.value = ''; syncParts() },
+      }))
+      const other = el('textarea', {
+        class: 'choice-other',
+        rows: 1,
+        'aria-label': choices.length ? `Other answer for ${p.question}` : p.question,
+        placeholder: choices.length ? 'Something else…' : 'Your answer',
+        value: kept?.[n]?.custom || '',
+        oninput: () => { if (!p.multi && other.value.trim()) choices.forEach(c => { c.checked = false }); syncParts() },
+      })
+      const said = () => ({ header: p.header, question: p.question, selected: choices.filter(c => c.checked).map(c => c.value), custom: other.value.trim() })
+      const legendText = q.parts.length > 1 ? `${n + 1}. ${p.question}` : p.question
+      const view = el('fieldset', { class: 'q-part' },
+        el('legend', { class: 'q-part-legend' }, el('span', { text: legendText }), p.multi && el('span', { class: 'q-part-hint', text: 'Pick any' })),
+        choices.length > 0 && el('div', { class: 'choice-list', role: p.multi ? 'group' : 'radiogroup', 'aria-label': p.question },
+          choices.map((c, i) => el('label', { class: 'choice-row' }, c,
+            el('span', { class: 'choice-text' },
+              el('span', { class: 'choice-title', text: p.options[i].label }),
+              p.options[i].description && el('span', { class: 'choice-desc', text: p.options[i].description }))))),
+        other)
+      return { said, view }
+    })
+    const go = el('button', { type: 'button', class: 'btn btn-primary', text: 'Send', disabled: true, onclick: () => send({ answers: parts.map(p => p.said()) }) })
+    const leave = el('button', {
+      type: 'button',
+      class: 'btn btn-quiet',
+      text: 'You decide',
+      disabled: off,
+      onclick: () => send({ answers: parts.map(p => p.said()).map(a => a.selected.length || a.custom ? a : { ...a, custom: 'You decide.' }) }),
+    })
+    const syncParts = () => {
+      const all = parts.map(p => p.said())
+      go.disabled = unheardOf() || !all.every(a => a.selected.length || a.custom)
+      if (all.some(a => a.selected.length || a.custom)) keep(all)
+    }
+    syncParts()
+    partsView = el('div', { class: 'q-parts' }, parts.map(p => p.view))
+    controls = [el('div', { class: 'action-pair', 'data-equal': 'true' }, leave, go)]
+  } else {
+    const no = q.options?.at(-1), yes = (q.options || []).slice(0, -1)
+    const refusal = no && el('button', {
+      type: 'button',
+      class: 'btn btn-quiet',
+      text: no.note ? (kept?.[0]?.custom ? 'Decline… (draft)' : 'Decline…') : 'Decline',
+      disabled: off,
+      onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
+    })
+    const makeYes = (o, cls, text) => {
+      const b = el('button', {
+        type: 'button',
+        class: cls,
+        text,
+        'data-whole': q.whole || isDiffQuestion(q) || isCommandQuestion(q) ? '' : null,
+        disabled: off || !!q.whole,
+        onclick: () => send({ option: o.n }),
+      })
+      yesButtons.push(b)
+      return b
+    }
+    const primary = yes[0] && makeYes(yes[0], isDelete ? 'btn btn-danger' : 'btn btn-primary', primaryYesLabel(q, yes[0]))
+    const rest = yes.slice(1).map(o => makeYes(o, 'btn-session-link', secondaryYesLabel(o)))
+    const pair = primary && refusal
+      ? el('div', { class: 'action-pair', 'data-equal': isDelete ? 'true' : null }, refusal, primary)
+      : primary || refusal
+    controls = [lockHint, pair, ...rest].filter(Boolean)
+  }
+
+  if (inHome) {
+    root = el('div', { class: 'stage-deck ask early', 'data-session': session, role: 'group', 'aria-labelledby': headingId })
+    const perch = el('div', { class: 'stage-perch' },
+      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      el('span', { class: 'stage-queue-pill num', text: (opts.queueTotal || 1) > 1 ? `1 of ${opts.queueTotal}` : 'Needs you' }))
+    const card = el('article', { class: 'decision-card' },
+      el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
+        el('span', { class: 'decision-origin-text', text: opts.title || session }),
+        icon('chevron', 'ic-xs')),
+      titleRow,
+      q.from && !isDiffQuestion(q) && el('p', { class: 'foot from', text: q.from }),
+      evidenceWrap,
+      left,
+      partsView,
+      ...renderNotes(q.notes),
+      ...controls,
+      wrong)
+    root.append(perch, card)
+  } else {
+    root = el('section', { class: 'chat-ask-body ask early', role: 'group', 'aria-labelledby': headingId },
+      makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
+      q.from && !isDiffQuestion(q) && el('p', { class: 'foot from', text: q.from }),
+      titleRow,
+      evidenceWrap,
+      left,
+      partsView,
+      ...renderNotes(q.notes),
+      wrong,
+      el('div', { class: 'chat-ask-actions' }, ...controls))
+  }
+
+  renderEvidence()
+  setTimeout(() => root.classList.remove('early'), settle)
+  root.arrived = () => titleEl.focus({ preventScroll: true })
+  return root
 }
 
 // answeredElsewhere says so for a moment, when a question goes away that was still to be answered.

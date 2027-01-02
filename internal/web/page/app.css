@@ -889,6 +889,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 }
 
 /* Diff slab & Command slab */
+.ask-evidence { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .diff-slab {
   background: var(--well);
   border-radius: var(--r-well);
