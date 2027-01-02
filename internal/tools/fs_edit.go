@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -544,9 +545,17 @@ func (s *sharedFSState) writeLocked(
 		undoCheckpoint = s.checkpoints.recordPreWrite(relPath, diskBytes, existingPerm, exists)
 	}
 
-	if wErr := s.putFile(relPath, []byte(contentA), desiredPerm); wErr != nil {
+	// The record went to the disk, which takes long enough for an editor to save the file.
+	wErr := errSavedMeanwhile
+	if now, _, still, _ := s.readForWrite(relPath); still == exists && bytes.Equal(now, diskBytes) {
+		wErr = s.putFile(relPath, []byte(contentA), desiredPerm)
+	}
+	if wErr != nil {
 		if undoCheckpoint != nil {
 			undoCheckpoint()
+		}
+		if errors.Is(wErr, errSavedMeanwhile) {
+			return lockedWriteResult{failed: &CallOutput{Content: staleReadMessage(op, relPath, ac.ReadTracker, trackerKey), IsError: true}}, nil
 		}
 		return lockedWriteResult{failed: s.writeFailure(op, relPath, wErr)}, nil
 	}
@@ -875,6 +884,9 @@ func mkdirAllViaRoot(root *os.Root, relDir string) error {
 	return nil
 }
 
+// errSavedMeanwhile is that somebody else has written the file that kode was about to replace.
+var errSavedMeanwhile = errors.New("the file was changed by somebody else at the same moment")
+
 // atomicWriteViaRoot writes data under a name of its own first. A perm of 0 is what the umask
 // of the user makes of a new file.
 func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.FileMode) error {
@@ -909,9 +921,10 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 		return err
 	}
 
-	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+	// The sync takes long enough for an editor to save the file, which would then be lost.
+	if now, nowErr := root.Lstat(relPath); (nowErr == nil) != (lerr == nil) || nowErr == nil && (!os.SameFile(was, now) || stampOf(was) != stampOf(now)) {
 		_ = root.Remove(tmpRel)
-		return errors.New("refusing to overwrite symbolic link")
+		return errSavedMeanwhile
 	}
 	if err := root.Rename(tmpRel, relPath); err != nil {
 		_ = root.Remove(tmpRel)
