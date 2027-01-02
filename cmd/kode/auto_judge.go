@@ -95,7 +95,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		return ui.ApprovalResult{Feedback: fmt.Sprintf("the second model has refused %d times in a row, the last time because: %s", maxJudgeRefusals, j.last)}, false
 	}
 	answer, later, err := j.answer(ctx, judgeQuestion(auth.Said(), req))
-	for later && !main && httpclient.SleepUntil(ctx, time.Now().Add(j.pause)) == nil { // nobody would be asked
+	for later && !main && httpclient.SleepUntil(ctx, time.Now().Add(j.pause)) == nil && auth.Unattended() && !auth.Bypasses() { // nobody would be asked
 		answer, later, err = j.answer(ctx, judgeQuestion(auth.Said(), req))
 	}
 	if !auth.Unattended() || auth.Bypasses() { // the user has left auto mode meanwhile, and decides again

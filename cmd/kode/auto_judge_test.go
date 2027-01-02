@@ -466,3 +466,26 @@ func TestAJudgeThatSaysWhenItIsBackIsWaitedFor(t *testing.T) {
 		})
 	}
 }
+
+// Who leaves auto mode decides again, also for an agent that waits for the second model.
+func TestWhoLeavesAutoModeIsAskedWhatAnAgentWaitsFor(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	asked := 0
+	r.j.pause = time.Millisecond
+	r.j.ask = func(context.Context, string) (string, error) {
+		if asked++; asked == 2 {
+			if err := r.app.Authorizer.SetMode(agent.ModeDefault); err != nil {
+				t.Error(err)
+			}
+		}
+		if asked > 2 {
+			return `{"allow": true, "reason": "it only reads"}`, nil
+		}
+		return "", errJudgeSlow
+	}
+	req := ui.ShellPrompt{AgentName: "ann", Command: "curl https://example.com", Reason: "needs the network"}.Request()
+	if res, ok := r.j.decide(t.Context(), req); ok || asked != 2 {
+		t.Errorf("%+v, %v after %d questions to the second model", res, ok, asked)
+	}
+}
