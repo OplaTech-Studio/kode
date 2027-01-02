@@ -151,8 +151,12 @@ func (j *autoJudge) answer(ctx context.Context, question string) (answer string,
 		ask = j.askModels
 	}
 	answer, err = ask(ctx, question)
-	if why := refused.Load(); err != nil && why != nil && !llm.Refused(err) {
+	switch why := refused.Load(); {
+	case err == nil || llm.Refused(err):
+	case why != nil:
 		err, later = errors.New(*why), true
+	case httpclient.IsRetryableError(err): // it said for how long, and no request waits for that
+		err, later = errors.New(retryReason(err)), true
 	}
 	later = j.pause > 0 && (later || errors.Is(err, errJudgeSlow))
 	j.mu.Lock()

@@ -426,3 +426,43 @@ func TestAJudgeWithoutItsQuotaIsAskedAgain(t *testing.T) {
 		t.Errorf("/recap knows of %+v", waits)
 	}
 }
+
+// A provider that says itself when it is back is asked no second time by the request, so no notice of
+// that comes: the quota of a day is gone for hours. One that refuses for good is not waited for.
+func TestAJudgeThatSaysWhenItIsBackIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		status     int
+		after, why string
+		later      bool
+	}{
+		"a quota that is back in an hour": {http.StatusTooManyRequests, "3600", "the quota is used up (HTTP 429)", true},
+		"an overload for two minutes":     {http.StatusServiceUnavailable, "120", "the provider is overloaded (HTTP 503)", true},
+		"a key that is not valid":         {http.StatusUnauthorized, "", "API 401", false},
+		"a model that is not there":       {http.StatusNotFound, "", "API 404", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.after != "" {
+					w.Header().Set("Retry-After", tc.after)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error": {"message": "the quota is used up"}}`)
+			}))
+			t.Cleanup(srv.Close)
+			home, repo := newTUITestRepo(t, srv.URL, "")
+			inst, err := newApp(cliOptions{CWD: repo, HomeDir: home, PermissionMode: "auto"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close() })
+			j := newAutoJudge(inst)
+			j.pause = time.Millisecond
+			res, ok := j.decide(t.Context(), ui.ShellPrompt{Command: "curl https://example.com", Reason: "needs the network"}.Request())
+			if ok || res.Later != tc.later || !strings.Contains(res.Feedback, tc.why) {
+				t.Errorf("it says %+v, %v, want later %v, %q", res, ok, tc.later, tc.why)
+			}
+		})
+	}
+}
