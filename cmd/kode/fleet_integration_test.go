@@ -589,7 +589,12 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 		t.Errorf("it came without a yes: %v", err)
 	}
 	a.typed <- apply
-	time.Sleep(dialogQuiet + 500*time.Millisecond)
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, second, _ := strings.Cut(plainOutput(a.seen.String()), "cancelled"); strings.Contains(second, question) {
+			break
+		}
+	}
+	time.Sleep(dialogQuiet + 200*time.Millisecond)
 	a.typed <- "1"
 	waitForPlain(t, a.seen, "✓ applied 1 file")
 	if raw, err := os.ReadFile(out); string(raw) != "written\n" {
