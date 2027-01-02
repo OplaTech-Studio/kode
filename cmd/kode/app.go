@@ -320,6 +320,7 @@ func newApp(opts cliOptions) (*app, error) {
 	authorizer, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
+		OwnWorktree:         inOwnWorktree(ws),
 		AddedDirs:           ws.AddedDirs,
 		HomeKodeDir:         ws.HomeDir,
 		PackageDirs:         config.PackageDirs(ws.UserHomeDir),

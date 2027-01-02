@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
@@ -564,5 +565,22 @@ func TestIntegrationWorktreeSweepNeverRunsGitInPlantedRepositories(t *testing.T)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the worktree sweep ran git in a planted repository and executed its filter")
+	}
+}
+
+// A session in the background has a worktree beside the checkout of the user, and one stash
+// with it.
+func TestIntegrationASessionInAWorktreeKeepsOffTheStash(t *testing.T) {
+	r := newChangesRig(t)
+	if plan := r.app.Authorizer.EvaluateShell("git stash pop"); strings.Contains(plan.Reason, "one git stash") {
+		t.Errorf("in the checkout of the user: %+v", plan)
+	}
+	wt, err := r.app.sessionWorktree(t.Context(), "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inWorktree := openChangesRig(t, r.app.Workspace.HomeDir, wt.dir, r.git)
+	if plan := inWorktree.app.Authorizer.EvaluateShell("git stash pop"); plan.Decision != agent.DecisionDeny {
+		t.Errorf("in its worktree: %+v", plan)
 	}
 }

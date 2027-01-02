@@ -95,6 +95,7 @@ type ShellPlan struct {
 type AuthorizerOptions struct {
 	Config       config.PermissionsConfig
 	WorktreeRoot string
+	OwnWorktree  bool     // kode made it for this session, beside the checkout of the user
 	AddedDirs    []string // config.WorkspacePaths.AddedDirs
 	HomeKodeDir  string
 	// PackageDirs hold the downloaded source of dependencies, which auto mode lets
@@ -140,6 +141,7 @@ type Authorizer struct {
 	pinnedOff    *bool // see PinSandbox; nil follows the session
 	isSubagent   bool
 	readOnly     bool
+	ownWorktree  bool // kode made the worktree, beside the checkout of the user
 	shell        string
 	extraDeny    [][]string // a sub-agent's own deny rules
 	bounds       Bounds     // of a member of a team
@@ -309,6 +311,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 
 	return &Authorizer{
 		worktreeRoot: session.rootDir,
+		ownWorktree:  opts.OwnWorktree,
 		addedDirs:    slices.Clone(opts.AddedDirs),
 		homeKodeDir:  absOrEmpty(opts.HomeKodeDir),
 		userHome:     userHome,
@@ -450,7 +453,7 @@ func (a *Authorizer) WithWorktreeRoot(root string) *Authorizer {
 		return nil
 	}
 	c := *a
-	c.worktreeRoot = absOrEmpty(root)
+	c.worktreeRoot, c.ownWorktree = absOrEmpty(root), true
 	return &c
 }
 

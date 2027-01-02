@@ -247,22 +247,25 @@ func SignsIn(command string) bool {
 	if err != nil {
 		return false
 	}
-	found := false
-	syntax.Walk(prog, func(n syntax.Node) bool {
-		if call, ok := n.(*syntax.CallExpr); ok && !found {
-			words := make([]string, len(call.Args))
-			for i, w := range call.Args {
-				words[i], _ = safeArgvWord(w)
-			}
-			for len(words) > 0 && !found {
-				name := normCmd(words[0])
-				found = slices.Contains(clients, name) || name == "git" && gitVerb(words[1:]) == "push"
-				words, _ = unwrapLiberal(words) // none when it wraps no other command
-			}
-		}
-		return !found
+	return anyCommand(prog, func(name string, args []string) bool {
+		return slices.Contains(clients, name) || name == "git" && gitVerb(args) == "push"
 	})
-	return found
+}
+
+// anyCommand reports whether is holds for one of the calls of prog, or for a command that one
+// of them wraps. A word that kode cannot read is "".
+func anyCommand(prog *syntax.File, is func(name string, args []string) bool) bool {
+	return anyCall(prog, func(call *syntax.CallExpr) (found bool) {
+		words := make([]string, len(call.Args))
+		for i, w := range call.Args {
+			words[i], _ = safeArgvWord(w)
+		}
+		for len(words) > 0 && !found {
+			found = is(normCmd(words[0]), words[1:])
+			words, _ = unwrapLiberal(words) // none when it wraps no other command
+		}
+		return found
+	})
 }
 
 // gitVerb is what git is to do, behind any options that come before it.

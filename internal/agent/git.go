@@ -3,6 +3,8 @@ package agent
 import (
 	"slices"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // gitDanger lists long options that run another program, read files outside
@@ -81,6 +83,31 @@ var gitReadOnlySubs = map[string]cmdSpec{
 var gitSafeGlobal = []string{
 	"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs",
 	"--noglob-pathspecs", "--icase-pathspecs", "--no-replace-objects", "--no-advice",
+}
+
+// stashIsShared is why an agent in a worktree that kode made may not use git stash. Agents run
+// "git stash; test; git stash pop" to see whether a test failed before their change. Without a
+// change the first does nothing, and the last took what the user had put away, which went with
+// the worktree.
+const stashIsShared = "all worktrees of a repository have one git stash, and this could take away what the user has put there. Put your changes aside with git diff > \"$TMPDIR/mine.patch\" and git checkout -- ., and take them back with git apply \"$TMPDIR/mine.patch\""
+
+// changesStash reports whether a command of prog, or of a script that it gives to a shell, puts
+// something into the stash or takes something out.
+func changesStash(prog *syntax.File, depth int) bool {
+	found := anyCommand(prog, func(name string, args []string) bool {
+		at := slices.Index(args, "stash")
+		return name == "git" && gitVerb(args) == "stash" && (at+1 == len(args) || !slices.Contains([]string{"list", "show", "create"}, args[at+1]))
+	})
+	syntax.Walk(prog, func(n syntax.Node) bool {
+		if st, ok := n.(*syntax.Stmt); ok && !found && depth < maxShellDepth {
+			if script, _, is, readable := shellString(st); is && readable {
+				inner, err := parseShell(script)
+				found = err == nil && changesStash(inner, depth+1)
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // gitRunHere is argv without "-C ." after git, which changes nothing.

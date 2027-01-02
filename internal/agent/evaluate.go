@@ -126,6 +126,9 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	e := a.newEvaluation(prog)
 	adjust(e)
 	deniedReason, nearDeny := e.scanRules(prog)
+	if deniedReason == "" && a.ownWorktree && changesStash(prog, 0) {
+		deniedReason = stashIsShared
+	}
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}

@@ -290,12 +290,20 @@ func (a *app) userFolder() (string, error) {
 	if a.background != nil {
 		return cmp.Or(a.background.origin, a.Workspace.CWD), nil
 	}
-	if kept, err := os.Stat(a.Workspace.WorktreesDir); err == nil {
-		if _, inside := pathguard.BelowByIdentity(kept, a.Workspace.WorktreeRoot); inside {
-			return "", errors.New("kode was started in a worktree that it made itself, and nothing is applied to one: type /worktrees in your own folder")
-		}
+	if inOwnWorktree(a.Workspace) {
+		return "", errors.New("kode was started in a worktree that it made itself, and nothing is applied to one: type /worktrees in your own folder")
 	}
 	return a.Workspace.CWD, nil
+}
+
+// inOwnWorktree reports whether ws is a worktree that kode made, beside the folder of the user.
+func inOwnWorktree(ws config.WorkspacePaths) bool {
+	kept, err := os.Stat(ws.WorktreesDir)
+	if err != nil {
+		return false
+	}
+	_, inside := pathguard.BelowByIdentity(kept, ws.WorktreeRoot)
+	return inside
 }
 
 // into returns the kode that has the folder of the user: this one, or one that is opened there.
