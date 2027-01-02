@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -58,7 +59,7 @@ type story struct {
 // wrote and was away.
 func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	s := story{now: now, since: now, happened: a.diary.read(a.sessionID())}
-	edited := s.of(diaryFile)
+	whole, edited := s.happened, s.of(diaryFile)
 	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
 	if !all {
 		from := sinceWhen(s.happened)
@@ -82,8 +83,9 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.taken = []string{where}
 	case where != "":
 		s.place = []string{where}
-	default:
-		s.place = a.notCommittedHere(ctx, edited, s.since)
+	}
+	if here, _ := a.whereItIs(ctx, whole, s.since); here != "" {
+		s.place = append(s.place, here)
 	}
 	return s
 }
@@ -153,28 +155,51 @@ func (a *app) teamsSince(ctx context.Context, since time.Time) (done, spent []st
 	return done, spent
 }
 
-// notCommittedHere says which of the files that kode has edited in this folder are in no commit yet, and
-// which others have changed since then: a command may have made them, or the user.
-func (a *app) notCommittedHere(ctx context.Context, edited []happened, since time.Time) []string {
-	if a.checkGitRepository() != nil || a.background != nil && a.background.wt.dir != "" {
-		return nil
+// whereItIs says where the files are that kode has edited: those in this folder that are in no commit
+// yet, with others that have changed there since then, and those in folders that the user has added to
+// it. outside says that there are such. A session in a copy of the folder says itself what is in that,
+// and changes the others in their place.
+func (a *app) whereItIs(ctx context.Context, all []happened, since time.Time) (place string, outside bool) {
+	if a.checkGitRepository() != nil {
+		return "", false
+	}
+	inCopy, root := a.background != nil && a.background.wt.dir != "", a.Workspace.WorktreeRoot
+	if inCopy {
+		root = a.background.origin
 	}
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
-	var files []string
-	for _, h := range edited {
-		if !filepath.IsAbs(h.What) { // that is in a folder of --add-dir
-			files = append(files, h.What)
+	short := func(path string) string { return ui.ShortenPath(termSafe(path), a.Workspace.UserHomeDir, 0) }
+	var files, others, parts []string
+	for _, name := range slices.Sorted(maps.Keys(linesOf(all))) {
+		_, err := os.Lstat(name)
+		switch outside := filepath.IsAbs(name); {
+		case !outside && !inCopy:
+			files = append(files, name)
+		case outside && err == nil:
+			others = append(others, short(name))
 		}
 	}
+	if here := a.notCommittedHere(ctx, files, since); here != "" {
+		parts = append(parts, "in "+short(root)+","+notCommitted+": "+here)
+	}
+	if len(others) > 0 {
+		parts = append(parts, "outside "+short(root)+": "+firstNames(others))
+	}
+	return strings.Join(parts, " · "), len(others) > 0
+}
+
+// notCommittedHere names those of files that are in no commit yet, and which others have changed since
+// then: a command may have made them, or the user.
+func (a *app) notCommittedHere(ctx context.Context, files []string, since time.Time) string {
 	if len(files) == 0 {
-		return nil
+		return ""
 	}
 	look := []string{"--literal-pathspecs", "status", gitPorcelain, "--untracked-files=all", ignoreSubmoduleFiles}
 	status, err := a.runGit(ctx, look...)
 	if err != nil { // there may be too much of it
 		if status, err = a.runGit(ctx, append(append(look, "--"), files...)...); err != nil {
-			return nil
+			return ""
 		}
 	}
 	var mine, others []string
@@ -187,32 +212,29 @@ func (a *app) notCommittedHere(ctx context.Context, edited []happened, since tim
 		}
 	}
 	if len(mine) == 0 {
-		return nil
+		return ""
 	}
-	where := "in " + ui.ShortenPath(termSafe(a.Workspace.WorktreeRoot), a.Workspace.UserHomeDir, 0) + "," + notCommitted + ": " + firstNames(mine)
 	if len(others) > 0 {
-		where += " · changed meanwhile, by a command or by you: " + firstNames(others)
+		return firstNames(mine) + " · changed meanwhile, by a command or by you: " + firstNames(others)
 	}
-	return []string{where}
+	return firstNames(mine)
 }
 
 // leftHere says where the files are that kode has edited in a session since then, when that is the
 // folder of the user: in any other one the session says so after each turn.
 func (a *app) leftHere(session string, since time.Time) string {
-	var edited []happened
-	for _, h := range a.diary.read(session) {
-		if h.Kind == diaryFile && h.At >= since.UnixMilli() {
-			edited = append(edited, h)
-		}
-	}
-	if len(edited) == 0 {
+	all := slices.DeleteFunc(a.diary.read(session), func(h happened) bool { return h.At < since.UnixMilli() })
+	if len(linesOf(all)) == 0 {
 		return ""
 	}
-	where := a.notCommittedHere(context.WithoutCancel(a.remoteCtx), edited, since)
-	if len(where) == 0 {
+	switch where, outside := a.whereItIs(context.WithoutCancel(a.remoteCtx), all, since); {
+	case where == "":
 		return ""
+	case outside:
+		return "\nits changes are " + where + " · /diff session shows them"
+	default:
+		return "\nits changes are " + where + " · /diff shows all changes"
 	}
-	return "\nits changes are " + where[0] + " · /diff shows all changes"
 }
 
 // byCommands names the files of a worktree that are others by now and that no tool of kode has
@@ -391,10 +413,11 @@ func named(names []string) string {
 	return out
 }
 
-// files is the changed files with their lines, the most changed first.
-func (s story) files() []string {
+// linesOf is how many lines were added to each edited file and removed from it, without those
+// that a rewind has put back.
+func linesOf(all []happened) map[string][2]int {
 	lines := map[string][2]int{}
-	for _, h := range s.happened {
+	for _, h := range all {
 		n, known := lines[h.What]
 		switch {
 		case h.Kind == diaryFile:
@@ -405,6 +428,12 @@ func (s story) files() []string {
 			lines[h.What] = [2]int{h.Added, h.Removed}
 		}
 	}
+	return lines
+}
+
+// files is the changed files with their lines, the most changed first.
+func (s story) files() []string {
+	lines := linesOf(s.happened)
 	paths := slices.Sorted(maps.Keys(lines))
 	var added, removed int
 	for _, n := range lines {

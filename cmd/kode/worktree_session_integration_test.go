@@ -362,4 +362,21 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	if got := recap(); strings.Contains(got, heading) {
 		t.Errorf("once all is committed:\n%s", got)
 	}
+
+	// A folder that was added may have files of the same names.
+	added := t.TempDir()
+	put(t, added, "two.txt", "2\n", 0o644)
+	put(t, added, "three.txt", "3\n", 0o644)
+	r.app.diary.note(happened{Kind: diaryFile, What: filepath.Join(added, "two.txt"), Added: 1})
+	r.app.diary.note(happened{Kind: diaryFile, What: filepath.Join(added, "three.txt"), Added: 1})
+	r.app.diary.note(happened{Kind: diaryBack, What: filepath.Join(added, "three.txt")})
+	outside := "outside " + r.repo + ": " + filepath.Join(added, "two.txt")
+	if got := recap(); !strings.Contains(got, heading+outside) || strings.Contains(got, "three.txt") {
+		t.Errorf("with a file in another folder:\n%s", got)
+	}
+	put(t, r.repo, "two.txt", "2 again\n", 0o644)
+	goal.goal, goal.began = "both", time.Now().Add(-time.Minute)
+	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"two.txt · "+outside+" · /diff session shows them") {
+		t.Errorf("the goal with both ends with %q", got)
+	}
 }
