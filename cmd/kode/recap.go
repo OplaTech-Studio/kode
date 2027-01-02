@@ -46,6 +46,7 @@ type story struct {
 	spent      []string // and what they took
 	place      []string // where its changes are, when that is not the folder of the user
 	taken      []string // or what the user has taken over of them
+	others     []string // the changed files that no tool has edited
 	todos      []ui.TodoItem
 	happened   []happened
 	// canRun are the refused commands of the whole session that the user can let run, by their number.
@@ -72,6 +73,7 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	if a.Todos != nil {
 		s.todos = a.Todos.MainItems()
 	}
+	s.others = a.byCommands(ctx, edited)
 	s.waits = a.waitsForUser(ctx, s.happened)
 	s.teams, s.spent = a.teamsSince(ctx, s.since)
 	switch where, taken := a.background.changesAt(ctx); {
@@ -169,9 +171,47 @@ func (a *app) notCommittedHere(ctx context.Context, edited []happened) []string 
 	slices.Sort(files)
 	status, err := a.runGit(ctx, append([]string{"--literal-pathspecs", "status", gitPorcelain, "--untracked-files=all", ignoreSubmoduleFiles, "--"}, slices.Compact(files)...)...)
 	if names, _ := statusNames(status); err == nil && len(names) > 0 {
-		return []string{"in this folder," + notCommitted + ": " + firstNames(names)}
+		return []string{"in " + ui.ShortenPath(termSafe(a.Workspace.WorktreeRoot), a.Workspace.UserHomeDir, 0) + "," + notCommitted + ": " + firstNames(names)}
 	}
 	return nil
+}
+
+// leftHere says where the files are that kode has edited in a session since then, when that is the
+// folder of the user: in any other one the session says so after each turn.
+func (a *app) leftHere(session string, since time.Time) string {
+	var edited []happened
+	for _, h := range a.diary.read(session) {
+		if h.Kind == diaryFile && h.At >= since.UnixMilli() {
+			edited = append(edited, h)
+		}
+	}
+	if len(edited) == 0 {
+		return ""
+	}
+	where := a.notCommittedHere(context.WithoutCancel(a.remoteCtx), edited)
+	if len(where) == 0 {
+		return ""
+	}
+	return "\nits changes are " + where[0] + " · /diff shows all changes"
+}
+
+// byCommands names the files of a worktree that are others by now and that no tool of kode has
+// edited.
+func (a *app) byCommands(ctx context.Context, edited []happened) []string {
+	if a.background == nil || a.background.wt.dir == "" {
+		return nil // what the user has changed there is among them
+	}
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	names, _, err := a.openNamesIn(ctx, a.background.wt)
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		return slices.ContainsFunc(edited, func(h happened) bool {
+			return h.What == name || strings.HasSuffix(name, "/") && strings.HasPrefix(h.What, name) // a new folder
+		})
+	})
 }
 
 func lastIndex(all []happened, kind string) int {
@@ -354,7 +394,11 @@ func (s story) files() []string {
 	for i, p := range paths {
 		names[i] = fmt.Sprintf("%s +%d -%d", p, lines[p][0], lines[p][1])
 	}
-	return []string{fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))}
+	out := fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))
+	if len(s.others) > 0 {
+		out += " · by its commands: " + firstNames(s.others)
+	}
+	return []string{out}
 }
 
 // outsideAgain is the way for what the sandbox refused. The command as it was would end there again, and

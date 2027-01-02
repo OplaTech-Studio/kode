@@ -81,6 +81,13 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	listed(`1 file not committed · taken over at \d\d:\d\d, nothing new since`)
 	recap(`taken over at \d\d:\d\d: out.txt; nothing new since`)
 
+	// What no tool has edited was made by its commands.
+	put(t, row.Worktree, "done.txt", "", 0o644)
+	recap(`1 file edited, \+1 -0: out.txt \+1 -0 · by its commands: done.txt`)
+	if err := os.Remove(filepath.Join(row.Worktree, "done.txt")); err != nil {
+		t.Fatal(err)
+	}
+
 	// While a turn runs, nobody gets at it.
 	release := r.model.holdAnswers()
 	r.send(id, "look again")
@@ -247,6 +254,7 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	r.app.diary = &diary{dir: t.TempDir(), session: r.app.sessionID, clean: scrubSecretsOnly, now: time.Now}
 	recap := func() string { return r.app.story(t.Context(), true, time.Now()).lay(100) }
 	const heading = "where its changes are\n  "
+	here := "in " + r.repo + ", not committed: "
 	for _, name := range []string{"deep/one.txt", "two.txt", "gone.txt", ":!odd name.txt", "README.md", "/elsewhere/x.txt"} {
 		r.app.diary.note(happened{Kind: diaryFile, What: name, Added: 1})
 	}
@@ -256,8 +264,16 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	put(t, r.repo, "deep/one.txt", "1\n", 0o644)
 	put(t, r.repo, "two.txt", "2\n", 0o644)
 	put(t, r.repo, "mine.txt", "of the user\n", 0o644)
-	if got := recap(); !strings.Contains(got, heading+"in this folder, not committed: deep/one.txt, two.txt") || strings.Contains(got, "mine.txt") {
+	if got := recap(); !strings.Contains(got, heading+here+"deep/one.txt, two.txt") || strings.Contains(got, "mine.txt") {
 		t.Errorf("with two new files:\n%s", got)
+	}
+	goal := &goalLoop{pin: noPin, app: r.app, sessionID: "one", goal: "all is well", began: time.Now().Add(-time.Minute)}
+	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"deep/one.txt, two.txt · /diff shows all changes") {
+		t.Errorf("the goal ends with %q", got)
+	}
+	goal.goal, goal.began = "one that has changed nothing", time.Now().Add(time.Minute)
+	if got := goal.end("reached"); strings.Contains(got, "its changes") {
+		t.Errorf("the next goal ends with %q", got)
 	}
 	put(t, r.repo, ":!odd name.txt", "3\n", 0o644)
 	put(t, r.repo, "README.md", "changed\n", 0o644)

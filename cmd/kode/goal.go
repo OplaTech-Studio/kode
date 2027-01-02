@@ -617,8 +617,9 @@ func (g *goalLoop) end(how string) string {
 			}
 		}
 	}
-	totals := ""
+	totals, left := "", ""
 	if !g.began.IsZero() { // else it is one of an earlier session
+		left = g.app.leftHere(g.sessionID, g.began)
 		over, spent := g.state(turns, how), g.app.LLMRouter.Summary().TotalCostUSD-g.spent
 		over.Ended, over.Spent = time.Now(), func() float64 { return spent }
 		g.app.goalState.Store(over)
@@ -633,7 +634,7 @@ func (g *goalLoop) end(how string) string {
 	g.app.goesOn.Store(nil)
 	g.app.background.teamsChanged("")
 	g.pin(nil)
-	return fmt.Sprintf("goal %s · %d %s%s%s", how, turns, textutil.Plural(turns, "turn", "turns"), totals, later)
+	return fmt.Sprintf("goal %s · %d %s%s%s%s", how, turns, textutil.Plural(turns, "turn", "turns"), totals, later, left)
 }
 
 // newGoalLoop is /goal for r.
