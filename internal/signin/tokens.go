@@ -288,7 +288,11 @@ func lockFile(ctx context.Context, path string) (unlock func(), err error) {
 	}()
 	select {
 	case o := <-got:
-		return o.unlock, o.err
+		if ctx.Err() == nil || o.err != nil {
+			return o.unlock, o.err
+		}
+		o.unlock() // both came at the same moment
+		return nil, ctx.Err()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
