@@ -340,6 +340,9 @@ func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
 		"a rule against the command": {"bash", `{"command":"curl -s http://127.0.0.1:1/x","network":true}`, "command denied by policy", func(a *agent.Authorizer) error {
 			return a.EditRule(config.SourceSession, "", config.RuleDeny, "curl")
 		}},
+		"a rule to be asked before the command": {"bash", `{"command":"curl -s http://127.0.0.1:1/x","network":true}`, "no one can approve in -p mode", func(a *agent.Authorizer) error {
+			return a.EditRule(config.SourceSession, "", config.RuleAsk, "curl")
+		}},
 		"a rule against the server": {"mcp__echo__echo", `{"text":"hello"}`, "denied by policy", func(a *agent.Authorizer) error {
 			return a.EditMCPTool(config.SourceSession, "", config.RuleDeny, "mcp__echo__echo")
 		}},

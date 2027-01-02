@@ -101,6 +101,9 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	if !auth.Unattended() || auth.Bypasses() { // the user has left auto mode meanwhile, and decides again
 		return ui.ApprovalResult{}, false
 	}
+	if why := ruledMeanwhile(auth, req); why != "" {
+		return ui.ApprovalResult{Feedback: why}, false
+	}
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
 		why := "the second model gave no yes and no no"
@@ -199,6 +202,18 @@ func forPerson(req ui.Request) bool {
 // spaces keep the name of a tool, such as list_rules, from looking like one.
 func needsPerson(reason string) bool {
 	return slices.ContainsFunc([]string{" rule", " deny_", "PreToolUse hook", "OS sandbox"}, func(s string) bool { return strings.Contains(reason, s) })
+}
+
+// ruledMeanwhile is why a command is for a person now that was not when the question began: the user
+// has made a rule to be asked. A rule that forbids it is looked at once more before it runs.
+func ruledMeanwhile(auth *agent.Authorizer, req ui.Request) string {
+	if req.Kind != ui.ShellCommandKind {
+		return ""
+	}
+	if now := auth.EvaluateShell(req.Action); now.Decision == agent.DecisionAsk && needsPerson(now.Reason) {
+		return "the rules have changed: " + now.Reason
+	}
+	return ""
 }
 
 func (j *autoJudge) mayRefuse() bool {
