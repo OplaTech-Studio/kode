@@ -234,12 +234,35 @@ func CanonicalOrClean(p string) string {
 	return filepath.Clean(p)
 }
 
-func allCanonical(paths []string) (out []string) {
+// allOnTheWay are the places that decide what is read at each of paths: every link on the way, as
+// another one in its place leads elsewhere, and the end, also one that is not there yet.
+func allOnTheWay(paths []string) (out []string) {
+	parts := func(p string) []string {
+		return strings.FieldsFunc(p, func(r rune) bool { return r == filepath.Separator })
+	}
 	for _, p := range paths {
-		out = append(out, CanonicalOrClean(p))
+		at, links := string(filepath.Separator), 0
+		for rest := parts(p); len(rest) > 0; {
+			next := filepath.Join(at, rest[0])
+			rest = rest[1:]
+			target, err := os.Readlink(next)
+			if err != nil || links == maxLinks {
+				at = next
+				continue
+			}
+			links++
+			out = append(out, next)
+			if filepath.IsAbs(target) {
+				at = string(filepath.Separator)
+			}
+			rest = append(parts(target), rest...)
+		}
+		out = append(out, at)
 	}
 	return out
 }
+
+const maxLinks = 40 // on one way, as the system has it; else a link to itself would never end
 
 // seatbeltBase is the fixed part of every profile. It denies by default and
 // then grants only what ordinary dev tools (sh/zsh, go, git, rg, coreutils)
@@ -401,7 +424,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		return "", err
 	}
 	b.WriteString(seatbeltGitMetadataDeny)
-	noWrite := allCanonical(policy.NoWritePaths)
+	noWrite := allOnTheWay(policy.NoWritePaths)
 	if err := errors.Join(writeSBPLRule(&b, "deny file-write*", "subpath", noWrite), writeSBPLRule(&b, "deny file-read* file-write*", "subpath", canonDenies)); err != nil {
 		return "", err
 	}

@@ -31,6 +31,7 @@ var HomeSecrets = []string{
 var HomePrograms = []string{
 	".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases",
 	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".config/zsh", ".config/fish",
+	".cshrc", ".tcshrc", ".login", ".kshrc", ".config/plasma-workspace", ".local/share/dbus-1",
 	".gitconfig", ".config/git",
 	".xprofile", ".xsession", ".xsessionrc", ".xinitrc", ".config/autostart",
 	".config/systemd", ".local/share/systemd", ".config/environment.d", "Library/LaunchAgents",

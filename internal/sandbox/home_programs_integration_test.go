@@ -24,7 +24,7 @@ func TestACommandInTheHomeChangesNothingThatRunsByItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".zshrc", ".config/fish/config.fish", ".config/app/a", "dotfiles/gitconfig", "notes/a.md", ".kode/tmp/x"} {
+	for _, name := range []string{".zshrc", ".config/fish/config.fish", ".config/app/a", "dotfiles/gitconfig", "notes/a.md", ".kode/tmp/x", "other/real", "dirs/v1/rc"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(name)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -32,8 +32,13 @@ func TestACommandInTheHomeChangesNothingThatRunsByItself(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("dotfiles/gitconfig", filepath.Join(home, ".gitconfig")); err != nil {
-		t.Fatal(err)
+	for link, target := range map[string]string{
+		".gitconfig": "dotfiles/gitconfig", ".zlogin": "dotfiles/notyet", ".profile": "dotfiles/chain", "dotfiles/chain": "../other/real",
+		".xprofile": "dirs/cur/rc", "dirs/cur": "v1",
+	} {
+		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	policy := sandbox.DefaultPolicy(config.WorkspacePaths{
 		UserHomeDir: home, HomeDir: filepath.Join(home, ".kode"), WorktreeRoot: home, SandboxTmpDir: filepath.Join(home, ".kode", "tmp"),
@@ -53,6 +58,13 @@ func TestACommandInTheHomeChangesNothingThatRunsByItself(t *testing.T) {
 		"rm .gitconfig":                         false,
 		"ln -sf notes/a.md .gitconfig":          false,
 		"ln .zshrc notes/z && echo x > notes/z": false,
+		// A link on the way leads elsewhere when another one takes its place.
+		"rm dotfiles/chain":        false,
+		"echo x > dotfiles/chain":  false,
+		"echo x > dotfiles/notyet": false,
+		"rm dirs/cur":              false,
+		"mv dirs/cur dirs/old":     false,
+		"echo x > dirs/v1/rc":      false,
 	} {
 		spec, err := sandbox.Wrap(t.Context(), self, procgroup.Spec{
 			Path: "zsh", Args: []string{"-f", "-c", command}, Dir: home, Env: []string{"PATH=/usr/bin:/bin"},
@@ -65,7 +77,7 @@ func TestACommandInTheHomeChangesNothingThatRunsByItself(t *testing.T) {
 			t.Errorf("%s: exit %d, %v\n%s%s", command, res.ExitCode, err, res.Stdout, res.Stderr)
 		}
 	}
-	for _, name := range []string{".zshrc", ".config/fish/config.fish", "dotfiles/gitconfig", ".gitconfig"} {
+	for _, name := range []string{".zshrc", ".config/fish/config.fish", "dotfiles/gitconfig", ".gitconfig", ".profile", ".xprofile"} {
 		if raw, err := os.ReadFile(filepath.Join(home, name)); err != nil || string(raw) != "as it was\n" {
 			t.Errorf("%s has %q, %v", name, raw, err)
 		}

@@ -218,7 +218,7 @@ func writablePaths(policy Policy, canonDenies []string) (dirs, files []string, e
 	if dirs, err = canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...)); err != nil {
 		return nil, nil, err
 	}
-	noWrite := allCanonical(policy.NoWritePaths)
+	noWrite := allOnTheWay(policy.NoWritePaths)
 	if policy.OwnMounts {
 		shared := CanonicalOrClean(sharedMemory) // on some systems it is a link to /run/shm
 		ofMachine := slices.ContainsFunc(append(dirs, roots...), func(d string) bool { return underAny(d, []string{shared}) })
