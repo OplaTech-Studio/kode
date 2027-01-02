@@ -385,14 +385,38 @@ export function question(session, q, gone, opts = {}) {
   let folded = false
   let scrollTarget = null
   let seenEnd = false
+  let seenRight = new WeakSet()
   const lockHint = el('p', { class: 'lock-hint', hidden: true })
   const evidenceWrap = el('div', { class: 'ask-evidence' })
   const yesButtons = []
 
+  const collectHScrollers = () => {
+    const list = []
+    if (scrollTarget) list.push(scrollTarget)
+    for (const node of evidenceWrap.querySelectorAll('.wide-one, .table-wrap, .code-pre, .diff-slab, .math-inline.is-wide')) {
+      if (!list.includes(node)) list.push(node)
+    }
+    return list
+  }
+
+  const wireHScroller = node => {
+    if (node.dataset.wholeH) return
+    node.dataset.wholeH = '1'
+    node.addEventListener('scroll', updateWholeLock, { passive: true })
+    new ResizeObserver(updateWholeLock).observe(node)
+  }
+
   const updateWholeLock = () => {
     const measured = !!scrollTarget && scrollTarget.clientHeight > 0
+    const hScrollers = collectHScrollers()
+    hScrollers.forEach(wireHScroller)
+    const wideNodes = hScrollers.filter(n => n.clientWidth > 0 && n.scrollWidth > n.clientWidth + 4)
+    for (const n of wideNodes) {
+      if (n.scrollWidth - n.scrollLeft - n.clientWidth < 6) seenRight.add(n)
+    }
+    const needH = wideNodes.some(n => !seenRight.has(n))
     const scrollable = measured && scrollTarget.scrollHeight > scrollTarget.clientHeight + 4
-    const mustRead = !!q.whole || folded || expanded || (!!scrollTarget && (!measured || scrollable))
+    const mustRead = !!q.whole || folded || expanded || needH || (!!scrollTarget && (!measured || scrollable))
     if (!mustRead) {
       lockHint.hidden = true
       yesButtons.forEach(b => { b.disabled = unheardOf() })
@@ -410,11 +434,13 @@ export function question(session, q, gone, opts = {}) {
     }
     const atBottom = scrollTarget.scrollHeight - scrollTarget.scrollTop - scrollTarget.clientHeight < 6
     if (measured && atBottom) seenEnd = true
-    if (seenEnd) {
+    if (seenEnd && !needH) {
       lockHint.hidden = true
       yesButtons.forEach(b => { b.disabled = unheardOf() })
     } else {
-      lockHint.textContent = 'Scroll to the end to read all of it before allowing.'
+      lockHint.textContent = needH
+        ? 'Scroll across and to the end to read all of it before allowing.'
+        : 'Scroll to the end to read all of it before allowing.'
       lockHint.hidden = false
       yesButtons.forEach(b => { b.disabled = true })
     }
@@ -426,6 +452,7 @@ export function question(session, q, gone, opts = {}) {
     scrollTarget = null
     folded = false
     seenEnd = false
+    seenRight = new WeakSet()
     if (!q.body?.length) {
       if (isDelete) {
         evidenceWrap.append(el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }))

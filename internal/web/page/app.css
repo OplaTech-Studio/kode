@@ -985,6 +985,18 @@ svg.ic-xs { width: 14px; height: 14px; }
   overflow-wrap: normal;
   tab-size: 4;
 }
+.ask .diff-slab { overflow-x: hidden; }
+.ask .diff-lines { width: 100%; min-width: 0; }
+.ask .diff-code {
+  min-width: 0;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+.ask .code-pre, .ask pre.box {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
 
 .cmd-slab {
   margin: 0;
@@ -997,7 +1009,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   font-size: 0.90625rem;
   line-height: 1.58;
   color: var(--ink);
-  white-space: pre-wrap;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
   tab-size: 4;
   overflow-x: hidden;

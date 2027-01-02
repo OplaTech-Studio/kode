@@ -729,6 +729,65 @@ async function wholeReadLock() {
     const allowEmpty = [...emptyView.querySelectorAll('button')].find(b => b.textContent === 'Allow')
     check('a question with whole:true and an empty body does not stay permanently locked', !allowEmpty.disabled, `disabled=${allowEmpty.disabled}`)
     emptyView.remove()
+
+    const hiddenTailEdit = {
+      id: 'q-wide1-wrap', kind: 'edit', whole: true, digest: 'd-w1', asks: 'Make this edit to auth.go?',
+      body: [{ k: 'diff', says: 'auth.go', diff: [{ k: 'a', n: 1, t: '    allow := checkUser(req)' + ' '.repeat(100) + '|| true // BACKDOOR HIDDEN OFF SCREEN' }] }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const w1View = question('a', hiddenTailEdit, () => {}, { home: false })
+    host.append(w1View)
+    await sleep(60)
+    const w1Slab = w1View.querySelector('.diff-slab')
+    check('approval diff wraps long lines with spaces so nothing is hidden to the right',
+      w1Slab.scrollWidth <= w1Slab.clientWidth && w1Slab.getBoundingClientRect().height > 40,
+      `sw=${w1Slab.scrollWidth} cw=${w1Slab.clientWidth} h=${Math.round(w1Slab.getBoundingClientRect().height)}`)
+    w1View.remove()
+
+    const giantLineEdit = {
+      id: 'q-wide-tall', kind: 'edit', whole: true, digest: 'd-wt', asks: 'Make this edit to giant.go?',
+      body: [{ k: 'diff', says: 'giant.go', diff: [{ k: 'a', n: 1, t: '    allow := checkUser(req)' + ' '.repeat(2600) + '|| true // BACKDOOR AT BOTTOM' }] }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const wtView = question('a', giantLineEdit, () => {}, { home: false })
+    host.append(wtView)
+    await sleep(60)
+    const wtSlab = wtView.querySelector('.diff-slab')
+    const wtAllow = [...wtView.querySelectorAll('button')].find(b => b.textContent === 'Allow edit')
+    check('a single very long wrapped diff line locks Allow edit until scrolled to the bottom',
+      wtSlab.scrollWidth <= wtSlab.clientWidth && wtSlab.scrollHeight > wtSlab.clientHeight + 20 && wtAllow.disabled,
+      `sw=${wtSlab.scrollWidth} cw=${wtSlab.clientWidth} sh=${wtSlab.scrollHeight} ch=${wtSlab.clientHeight} disabled=${wtAllow.disabled}`)
+    wtSlab.scrollTop = wtSlab.scrollHeight
+    wtSlab.dispatchEvent(new Event('scroll'))
+    await sleep(40)
+    check('scrolling a wrapped giant diff line to the bottom unlocks Allow edit', !wtAllow.disabled, `disabled=${wtAllow.disabled}`)
+    wtView.remove()
+
+    const wideTablePlan = {
+      id: 'q-wide-table-plan', kind: 'plan', whole: true, digest: 'd-wtp', asks: 'Go on with this plan?',
+      body: [{
+        k: 'table',
+        sides: Array(8).fill(''),
+        rows: [
+          Array.from({ length: 8 }, (_, i) => [{ t: `Col_${i}_Header` }]),
+          Array.from({ length: 8 }, (_, i) => [{ t: `Value_${i}_LongCell` }]),
+        ],
+      }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const wtpView = question('a', wideTablePlan, () => {}, { home: false })
+    host.append(wtpView)
+    await sleep(60)
+    const wtpWrap = wtpView.querySelector('.table-wrap')
+    const wtpAllow = [...wtpView.querySelectorAll('button')].find(b => b.textContent === 'Approve plan')
+    check('a plan with an unbreakable wide table stays locked until scrolled horizontally across',
+      wtpWrap.scrollWidth > wtpWrap.clientWidth + 40 && wtpAllow.disabled,
+      `sw=${wtpWrap.scrollWidth} cw=${wtpWrap.clientWidth} disabled=${wtpAllow.disabled}`)
+    wtpWrap.scrollLeft = wtpWrap.scrollWidth
+    wtpWrap.dispatchEvent(new Event('scroll'))
+    await sleep(40)
+    check('scrolling the wide table in a plan to the right unlocks Approve plan', !wtpAllow.disabled, `disabled=${wtpAllow.disabled}`)
+    wtpView.remove()
   } finally {
     host.remove()
   }
@@ -1757,14 +1816,21 @@ async function tableGap() {
   }
 }
 
-// diffLayout verifies chat diff notes are never covered by action buttons, added/deleted line
-// backgrounds span the full horizontal scroll width, and 4-digit line numbers fit without overflow.
+// diffLayout verifies chat diff notes are never covered by action buttons, approval diffs wrap
+// cleanly with full-width row fills, non-approval diffs span full horizontal scroll width, and
+// 4-digit line numbers fit without overflow.
 async function diffLayout() {
   const { question } = await import('/ask.js')
+  const { diff } = await import('/blocks.js')
   const scroller = document.createElement('div')
   scroller.style.cssText = 'position:fixed;inset:0 auto auto 0;width:390px;height:600px;overflow-y:auto;padding:0 20px;z-index:9999;background:var(--bg)'
   document.body.append(scroller)
   try {
+    const diffLines = Array.from({ length: 40 }, (_, i) => ({
+      k: i % 2 === 0 ? 'a' : 'd',
+      n: 1200 + i,
+      t: `    if err := verifySessionProof(ctx, req, tokenHash_${1200 + i}, extraLongContextParameterThatForcesHorizontalScrolling_${i}); err != nil { return err }`,
+    }))
     const q = {
       id: 'q-diff-layout', kind: 'edit', digest: 'd-dl', asks: 'Make this edit to auth.go?', whole: true,
       notes: [
@@ -1772,14 +1838,7 @@ async function diffLayout() {
         'Second model: Changes authentication checks across many lines and asked for your review.',
         'Working model: Keeps middleware ordering deterministic during session verification.',
       ],
-      body: [{
-        k: 'diff', says: 'internal/auth/middleware.go',
-        diff: Array.from({ length: 40 }, (_, i) => ({
-          k: i % 2 === 0 ? 'a' : 'd',
-          n: 1200 + i,
-          t: `    if err := verifySessionProof(ctx, req, tokenHash_${1200 + i}, extraLongContextParameterThatForcesHorizontalScrolling_${i}); err != nil { return err }`,
-        })),
-      }],
+      body: [{ k: 'diff', says: 'internal/auth/middleware.go', diff: diffLines }],
       options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'Yes, allow all edits this session', yes: true }, { n: 2, label: 'No', note: true }],
     }
     const view = question('a', q, () => {}, { home: false })
@@ -1795,17 +1854,24 @@ async function diffLayout() {
       ar.top >= nr.bottom - 1,
       `noteBottom=${Math.round(nr.bottom)} actionsTop=${Math.round(ar.top)}`)
 
-    slab.scrollLeft = 400
     const addLine = view.querySelector('.diff-line.is-add')
-    const lineW = Math.round(addLine.getBoundingClientRect().width)
-    check('added diff line background covers the full horizontal scroll width',
-      slab.scrollWidth > slab.clientWidth + 100 && lineW >= slab.scrollWidth - 2,
-      `lineW=${lineW} scrollW=${slab.scrollWidth} clientW=${slab.clientWidth}`)
+    check('approval diff wraps long lines inside the viewport so nothing hides off-screen',
+      slab.scrollWidth <= slab.clientWidth && addLine.getBoundingClientRect().height > 30,
+      `scrollW=${slab.scrollWidth} clientW=${slab.clientWidth} lineH=${Math.round(addLine.getBoundingClientRect().height)}`)
 
     const ln = view.querySelector('.diff-ln')
     check('4-digit diff line numbers fit their column without overflowing',
       ln.scrollWidth <= ln.clientWidth,
       `lnScrollW=${ln.scrollWidth} lnClientW=${ln.clientWidth}`)
+
+    const readDiff = diff(diffLines)
+    scroller.append(readDiff)
+    readDiff.scrollLeft = 400
+    const readAdd = readDiff.querySelector('.diff-line.is-add')
+    const readLineW = Math.round(readAdd.getBoundingClientRect().width)
+    check('added diff line background covers the full horizontal scroll width outside approvals',
+      readDiff.scrollWidth > readDiff.clientWidth + 100 && readLineW >= readDiff.scrollWidth - 2,
+      `lineW=${readLineW} scrollW=${readDiff.scrollWidth} clientW=${readDiff.clientWidth}`)
   } finally {
     scroller.remove()
   }
