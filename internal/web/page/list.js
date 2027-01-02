@@ -398,6 +398,8 @@ function row(r, open) {
   }
 
   put(e.placeEl, placeLabel)
+  const wantHref = (dataState === 'recap' ? '#recap/' : '#chat/') + encodeURIComponent(r.id)
+  if (e.a.getAttribute('href') !== wantHref) e.a.setAttribute('href', wantHref)
   if (e.a.dataset.state !== dataState) e.a.dataset.state = dataState
   const dotHidden = !showDot
   if (e.dot.hidden !== dotHidden) e.dot.hidden = dotHidden

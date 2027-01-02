@@ -77,6 +77,22 @@
       <div class="team-inner" id="team-body"></div>
     </div>
   </section>
+  <section class="pane sub-pane" id="recap" aria-label="Overnight recap">
+    <header class="topbar topbar-sub bar">
+      <div class="topbar-sub-inner">
+        <button type="button" class="icon-btn back-btn" id="backrecap" aria-label="Back to sessions"></button>
+        <button type="button" class="chat-head" id="recap-head" aria-label="Open conversation">
+          <h1 class="chat-head-title cut" id="recap-title"></h1>
+          <span class="chat-head-folder cut" id="recap-folder"></span>
+        </button>
+        <button type="button" class="icon-btn" id="recap-more" aria-label="Recap options"></button>
+      </div>
+    </header>
+    <div class="lost" role="status"></div>
+    <div class="scroll scroller" id="recap-scroll">
+      <div class="recap-inner" id="recap-body"></div>
+    </div>
+  </section>
 </div>
 <main class="pane door-pane" id="door" aria-label="Sign in to kode" hidden></main>
 <div class="chooser-pop" id="pop-mode" popover="auto" aria-label="Permission mode"></div>

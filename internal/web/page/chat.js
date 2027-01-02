@@ -1088,6 +1088,7 @@ export function openMore() {
     row.place && el('p', { class: 'sheet-sub', text: row.place }),
     el('div', { class: 'sheet-list' },
       el('button', { type: 'button', class: 'sheet-option', onclick: rename }, el('span', { text: 'Rename' }), icon('chevron', 'ic-sm')),
+      el('button', { type: 'button', class: 'sheet-option', onclick: () => { d.close(); location.hash = 'recap/' + encodeURIComponent(id) } }, el('span', { text: 'Overnight recap' }), icon('chevron', 'ic-sm')),
       el('button', { type: 'button', class: 'sheet-option', onclick: changes }, el('span', { text: 'Show what changed' }), icon('chevron', 'ic-sm')),
       !saved && el('button', { type: 'button', class: 'sheet-option', onclick: does('send', { key: newKey(), text: '/compact' }) }, el('span', { text: 'Compact the conversation' }), icon('chevron', 'ic-sm')),
       goesOn() && el('button', { type: 'button', class: 'sheet-option', onclick: does('stop') }, el('span', { text: 'Stop what it does' }), icon('stop', 'ic-sm')),
@@ -1101,7 +1102,7 @@ export function openMore() {
     bad)
 }
 
-async function showChanges(id) {
+export async function showChanges(id) {
   const { summary: sum, files: changedFiles } = await ask('changes?session=' + encodeURIComponent(id))
   sheet('What changed', el('p', { class: 'sheet-sub', text: sum }),
     changedFiles.map(f => el('details', { class: 'file-change', open: changedFiles.length < 4 },

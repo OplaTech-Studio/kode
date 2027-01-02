@@ -2019,12 +2019,49 @@ async function badHash() {
   location.hash = '#team/%E0%A4%A'
   await sleep(150)
   check('a malformed team hash falls back to list without error', $('#app').dataset.view === 'list', $('#app').dataset.view)
+  location.hash = '#recap/%zz'
+  await sleep(150)
+  check('a malformed recap hash falls back to list without error', $('#app').dataset.view === 'list', $('#app').dataset.view)
   const now = Date.now()
   await test('rows', [{ id: 'a/b%c', title: 'Special', state: 'done', place: 'x', now: '', when: now }, { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now }])
   const special = await wait('row with special id', () => [...document.querySelectorAll('#rows .row')].find(r => r.innerText.includes('Special')))
   check('a row hash encodes special characters in its id', special.getAttribute('href') === '#chat/a%2Fb%25c', special.getAttribute('href'))
   await test('rows', [{ id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now }])
   await open('a')
+}
+
+// recapScreen verifies the Direction B/A overnight recap screen backed by /api/recap.
+async function recapScreen() {
+  await test('recap')
+  location.hash = 'recap/a'
+  await wait('overnight recap copy card', () => $('#recap-copy-heading')?.textContent === '2 files waiting in a copy')
+  const txt = $('#recap-body').innerText
+  check('recap shows copy files without phone Apply button and names /worktrees on the computer',
+    txt.includes('cart.py') && txt.includes('test_cart.py') && txt.includes('/worktrees') && !button('Apply to folder'), txt)
+  check('recap shows morning letter heading and figures', txt.includes('While you were away') && txt.includes('$0.42'), txt)
+  const cmdNode = $('#recap-body .cmd-slab')
+  check('refused command renders verbatim with multiple spaces and no token styling',
+    cmdNode?.tagName === 'PRE' && cmdNode.textContent === 'curl -s  http://127.0.0.1:7779/report --data-binary @cart.py' && !cmdNode.querySelector('.cmd-tok-bin') && getComputedStyle(cmdNode).whiteSpace === 'pre-wrap',
+    cmdNode?.textContent)
+
+  await click('Review diff')
+  await wait('diff sheet from recap', () => $('#sheet').open && $('#sheet-title').textContent === 'What changed')
+  $('#sheet').close()
+
+  await click('Show the whole session')
+  await wait('whole session heading', () => $('#recap-body .recap-heading')?.textContent === 'Whole session')
+
+  // Let it run after all sends /recap allow 1 and opens chat for real confirmation.
+  const allowBtn = [...$('#recap-body').querySelectorAll('button')].find(b => b.textContent.includes('Let it run after all'))
+  allowBtn.click()
+  await wait('/recap allow sent and navigated to chat', async () => location.hash === '#chat/a' && (await test('sent')).includes('a: /recap allow 1'))
+  check('Let it run after all sends /recap allow 1 and switches to chat', location.hash === '#chat/a', location.hash)
+
+  // Applied copy state renders Applied, not committed box instead of waiting card.
+  await test('recap?text=applied')
+  location.hash = 'recap/a'
+  await wait('applied status box', () => $('#recap-body .recap-applied-box')?.innerText.includes('Applied, not committed'))
+  check('recap updates to Applied, not committed when copy was applied on computer', !$('#recap-copy-heading') && $('#recap-body').innerText.includes('Applied at 08:15'), $('#recap-body').innerText)
 }
 
 // signOutClearsStorage verifies both explicit sign-out and 401 wipe kept, recent:models, draft:*, words:*, sending:*, starting.
@@ -2137,6 +2174,7 @@ try {
   await smallUiAndCleanupFixes()
   await focusStage()
   await themeAndChoosers()
+  await recapScreen()
   await badHash()
   await renewed()
 } catch (problem) {

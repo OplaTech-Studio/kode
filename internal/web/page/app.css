@@ -440,7 +440,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   transition-timing-function: var(--ease-tap), linear;
 }
 
-#team { z-index: 3; }
+#team, #recap { z-index: 3; }
 
 .app:not([data-view="list"]) #list {
   transform: translateX(-22%);
@@ -448,7 +448,8 @@ svg.ic-xs { width: 14px; height: 14px; }
 }
 
 .app[data-view="chat"] #chat,
-.app[data-view="team"] #team {
+.app[data-view="team"] #team,
+.app[data-view="recap"] #recap {
   transform: translateX(0);
   visibility: visible;
   transition: transform var(--dur-tap) var(--ease-tap-fallback), visibility 0s linear 0s;
@@ -465,7 +466,8 @@ svg.ic-xs { width: 14px; height: 14px; }
     opacity: 0;
   }
   .app[data-view="chat"] #chat,
-  .app[data-view="team"] #team {
+  .app[data-view="team"] #team,
+  .app[data-view="recap"] #recap {
     transform: none;
     opacity: 1;
     transition: opacity 140ms ease-out, visibility 0s linear 0s;
@@ -1188,6 +1190,7 @@ a.row, .session-row {
   min-width: 0;
   flex: 0 1 auto;
 }
+.teamrow .session-row-place { flex: 0 999 auto; }
 .session-row-place:empty { display: none; }
 .session-row-when { flex: none; }
 .part {
@@ -2520,7 +2523,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   padding: 10px 14px;
   border-radius: 12px;
   background: var(--well);
-  font-size: var(--t-sub);
+  font-size: max(var(--t-sub), 16px);
   color: var(--ink);
 }
 .team-reply-input::placeholder { color: var(--ink-3); }
@@ -2585,8 +2588,105 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   align-items: center;
   gap: 6px;
 }
+.flush-link-btn:disabled { color: var(--ink-3); cursor: not-allowed; }
 
 .cost-agent-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* Morning After (/recap): waiting card first (B), morning letter second (A New York), figures at end */
+.recap-inner {
+  padding: 18px 20px calc(env(safe-area-inset-bottom) + 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.recap-section { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.recap-heading { font-size: var(--t-hero); font-weight: 600; letter-spacing: -0.006em; line-height: 1.26; color: var(--ink); }
+
+.recap-prose {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-family: var(--font-prose);
+  font-size: var(--t-prose);
+  line-height: 1.62;
+  letter-spacing: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.recap-prose strong { font-weight: 600; }
+
+.recap-done-list {
+  padding-left: 1.25em;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-family: var(--font-prose);
+  font-size: var(--t-prose);
+  line-height: 1.58;
+  color: var(--ink);
+}
+.recap-done-list li::marker { color: var(--ink-3); }
+.recap-done-list.is-failed { color: var(--danger); }
+.recap-done-list.is-failed li::marker { color: var(--danger); }
+
+.recap-file-list { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+.recap-file-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+}
+.recap-file-row .diff-stat { flex: none; white-space: nowrap; }
+
+.recap-copy-where {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--t-meta);
+  color: var(--ink-2);
+  line-height: 1.44;
+}
+.recap-copy-where svg { margin-top: 2px; color: var(--ink-3); }
+
+.recap-refused {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.recap-refused-item { display: flex; flex-direction: column; gap: 10px; }
+.recap-refused .cmd-slab { background: var(--well-soft); }
+
+.recap-figures {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-ui);
+  font-size: var(--t-meta);
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+
+.recap-applied-box {
+  padding: 14px 16px;
+  border-radius: var(--r-stage);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.recap-applied-box .settle-line { margin-top: 0; padding-left: 0; color: var(--ink); font-weight: 500; }
+.recap-applied-sub { font-size: var(--t-meta); color: var(--ink-2); line-height: 1.44; }
+.recap-wait-text { font-size: var(--t-sub); color: var(--ink); line-height: 1.45; }
 
 .dots { display: flex; gap: 6px; padding: 4px 0; }
 .dots i { width: 8px; height: 8px; border-radius: 4px; border: 1.5px solid var(--ink-3); }
@@ -2603,7 +2703,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
 .file-change[open] summary svg { rotate: 90deg; }
 
 /* Bidi safety */
-.me > div, .it :is(p, li, h2, h3, h4, h5, h6, blockquote, td, th), .session-row-title, textarea {
+.me > div, .it :is(p, li, h2, h3, h4, h5, h6, blockquote, td, th), .recap-prose :is(p, li), .worker-name, .worker-task, .team-reply-input, .session-row-title, textarea {
   unicode-bidi: plaintext;
 }
 
@@ -2631,7 +2731,8 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   }
   .app[data-view="list"] .sub-pane { visibility: hidden; }
   .app[data-view="chat"] #chat,
-  .app[data-view="team"] #team {
+  .app[data-view="team"] #team,
+  .app[data-view="recap"] #recap {
     transform: none;
     visibility: visible;
     opacity: 1;
@@ -2663,7 +2764,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
     .session-row:not([aria-current="true"]):hover { background: var(--well-soft); }
   }
 
-  .chat-body, .talk, .team-inner {
+  .chat-body, .talk, .team-inner, .recap-inner {
     width: 100%;
     max-width: 68ch;
     margin-inline: auto;

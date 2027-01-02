@@ -106,33 +106,7 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.rows[0].Waiting = strings.Fields(text)
 		r.sessions.mu.Unlock()
 	case "asks":
-		q := ui.PageQuestion{Kind: ui.PageKindCommand, Asks: "Run it?", Ends: time.Now().Add(62 * time.Second).UnixMilli(), Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
-		if text == "parts" {
-			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: "Which?", Options: []ui.AskOption{{Label: "Light"}, {Label: "Dark"}}}, {Question: "What?", MultiSelect: true, Options: []ui.AskOption{{Label: "Hours"}, {Label: "Map"}}}}}
-		}
-		if text == "bigedit" {
-			lines := make([]ui.PageDiffLine, 60)
-			for i := range lines {
-				lines[i] = ui.PageDiffLine{Kind: "a", Number: i + 1, Text: fmt.Sprintf("const line_%d = %d", i+1, i+1)}
-			}
-			q = ui.PageQuestion{
-				Kind: ui.PageKindEdit, Title: "Edit file · big.go", Asks: "Make this edit to big.go?", Whole: true,
-				Body:    []ui.PageBlock{{Kind: "diff", Says: "big.go", Diff: lines}},
-				Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}},
-			}
-		}
-		if text == "too much" {
-			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: strings.Repeat("Which? ", 100<<10)}}}
-		}
-		q = q.Signed()
-		r.sessions.mu.Lock()
-		r.questions++
-		q.ID = fmt.Sprint("q", r.questions)
-		r.sessions.asks = q.ID
-		r.sessions.question = q
-		r.sessions.mu.Unlock()
-		feed.SetAsks(q)
-		answer(w, http.StatusOK, map[string]string{"id": q.ID})
+		r.setAsks(w, feed, text)
 	case "rows": // the list, as the page gets it
 		var rows []Row
 		if err := json.NewDecoder(req.Body).Decode(&rows); err != nil {
@@ -149,38 +123,12 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		r.version = "another"
 		r.mu.Unlock()
+	case "recap":
+		r.setRecap(text)
 	case "board":
-		if text == "blocked" {
-			feed.SetBoard(ui.PageBoard{
-				PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 1, All: 3, Blocked: 1, StuckBy: "ann", Working: 1},
-				Facts:    []string{"$0.84"},
-				CostUSD:  0.84,
-				Tasks: []ui.PageBoardTask{
-					{ID: "3", Title: "Three", Group: "blocked", Owner: "ann", Note: "which one?"},
-					{ID: "2", Title: "Two", Group: "working", Owner: "bo"},
-					{ID: "1", Title: "One", Group: "done", Owner: "ann"},
-				},
-				Team: []ui.PageBoardAgent{
-					{Name: "ann", Look: 0, Pose: "stuck", State: "blocked", Usage: "10k tokens · $0.24", CostUSD: 0.24},
-					{Name: "bo", Look: 1, Pose: "typing", State: "working", Usage: "12k tokens · $0.28", CostUSD: 0.28},
-				},
-				Log: []ui.PageBoardEntry{{From: "ann", Tag: "joined"}, {From: "ann", Tag: "task 3 blocked", Text: "which one?"}, {From: "ann", To: "lead", Tag: "needs help", Text: "Task 3 is blocked: which one?"}},
-			})
-			return
-		}
-		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
+		r.setBoard(feed, text)
 	case "status":
-		state, summary, inTurn := fleet.Completed, "", false
-		switch text {
-		case "works":
-			state, inTurn = fleet.Working, true
-		case "team":
-			state = fleet.Working
-		case "", "done":
-		default:
-			state, summary = fleet.Working, text
-		}
-		feed.SetStatus(map[string]any{"state": state, "summary": summary, "team": map[bool]string{true: "team: 1 of 2 working"}[text == "team"], "inTurn": inTurn, "since": time.Now().UnixMilli()})
+		r.setStatus(feed, text)
 	case "provider":
 		next := time.Now().Add(40 * time.Second).UnixMilli()
 		r.sessions.mu.Lock()
@@ -204,6 +152,104 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 	default:
 		http.NotFound(w, req)
 	}
+}
+
+func (r *pageRig) setAsks(w http.ResponseWriter, feed *fleet.Feed, text string) {
+	q := ui.PageQuestion{Kind: ui.PageKindCommand, Asks: "Run it?", Ends: time.Now().Add(62 * time.Second).UnixMilli(), Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
+	switch text {
+	case "parts":
+		q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: "Which?", Options: []ui.AskOption{{Label: "Light"}, {Label: "Dark"}}}, {Question: "What?", MultiSelect: true, Options: []ui.AskOption{{Label: "Hours"}, {Label: "Map"}}}}}
+	case "bigedit":
+		lines := make([]ui.PageDiffLine, 60)
+		for i := range lines {
+			lines[i] = ui.PageDiffLine{Kind: "a", Number: i + 1, Text: fmt.Sprintf("const line_%d = %d", i+1, i+1)}
+		}
+		q = ui.PageQuestion{
+			Kind: ui.PageKindEdit, Title: "Edit file · big.go", Asks: "Make this edit to big.go?", Whole: true,
+			Body:    []ui.PageBlock{{Kind: "diff", Says: "big.go", Diff: lines}},
+			Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}},
+		}
+	case "too much":
+		q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: strings.Repeat("Which? ", 100<<10)}}}
+	}
+	q = q.Signed()
+	r.sessions.mu.Lock()
+	r.questions++
+	q.ID = fmt.Sprint("q", r.questions)
+	r.sessions.asks = q.ID
+	r.sessions.question = q
+	r.sessions.mu.Unlock()
+	feed.SetAsks(q)
+	answer(w, http.StatusOK, map[string]string{"id": q.ID})
+}
+
+func (r *pageRig) setStatus(feed *fleet.Feed, text string) {
+	state, summary, inTurn := fleet.Completed, "", false
+	switch text {
+	case "works":
+		state, inTurn = fleet.Working, true
+	case "team":
+		state = fleet.Working
+	case "", "done":
+	default:
+		state, summary = fleet.Working, text
+	}
+	feed.SetStatus(map[string]any{"state": state, "summary": summary, "team": map[bool]string{true: "team: 1 of 2 working"}[text == "team"], "inTurn": inTurn, "since": time.Now().UnixMilli()})
+}
+
+func (r *pageRig) setRecap(text string) {
+	r.sessions.mu.Lock()
+	defer r.sessions.mu.Unlock()
+	r.sessions.recap = Recap{
+		Since:  "since you wrote \"fix cart filter\", 7h ago",
+		Before: true,
+		Folder: "cua-hang",
+		Copy: &RecapCopy{
+			Files: []RecapFile{
+				{Path: "cart.py", Added: 18, Deleted: 4},
+				{Path: "test_cart.py", Added: 27},
+			},
+		},
+		Done: []string{
+			"2 files edited, +45 -4: test_cart.py +27 -0 · cart.py +18 -4",
+			"6 boundary tests added — all 48 tests pass",
+		},
+		Refused: []RecapRefusal{
+			{
+				Command: "curl -s  http://127.0.0.1:7779/report --data-binary @cart.py",
+				By:      "a rule",
+				Why:     "Blocked overnight: outside allow list.",
+				Allow:   1,
+			},
+		},
+		Figures: []string{"$0.42 · 4 turns, 14m at work · 88k tokens in (82% cached), 4k out"},
+	}
+	if text == "applied" {
+		r.sessions.recap.Copy.Applied = true
+		r.sessions.recap.Copy.Note = "applied at 08:15: cart.py, test_cart.py; nothing new since"
+	}
+}
+
+func (r *pageRig) setBoard(feed *fleet.Feed, text string) {
+	if text != "blocked" {
+		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
+		return
+	}
+	feed.SetBoard(ui.PageBoard{
+		PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 1, All: 3, Blocked: 1, StuckBy: "ann", Working: 1},
+		Facts:    []string{"$0.84"},
+		CostUSD:  0.84,
+		Tasks: []ui.PageBoardTask{
+			{ID: "3", Title: "Three", Group: "blocked", Owner: "ann", Note: "which one?"},
+			{ID: "2", Title: "Two", Group: "working", Owner: "bo"},
+			{ID: "1", Title: "One", Group: "done", Owner: "ann"},
+		},
+		Team: []ui.PageBoardAgent{
+			{Name: "ann", Look: 0, Pose: "stuck", State: "blocked", Usage: "10k tokens · $0.24", CostUSD: 0.24},
+			{Name: "bo", Look: 1, Pose: "typing", State: "working", Usage: "12k tokens · $0.28", CostUSD: 0.28},
+		},
+		Log: []ui.PageBoardEntry{{From: "ann", Tag: "joined"}, {From: "ann", Tag: "task 3 blocked", Text: "which one?"}, {From: "ann", To: "lead", Tag: "needs help", Text: "Task 3 is blocked: which one?"}},
+	})
 }
 
 // What the user has typed on the page is not lost, whatever becomes of the connection: the script

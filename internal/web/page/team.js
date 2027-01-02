@@ -1,6 +1,6 @@
 // Direction B team board: blocked task focus card with inline reply through the lead,
 // segmented progress bar, quiet Working / Waiting / Done lists, and Team spend sheet.
-import { $, agree, announce, clock, el, icon, makeAxo, pet, sheet, unheardOf } from './ui.js'
+import { $, ago, agree, announce, clock, el, icon, makeAxo, pet, sheet, unheardOf } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 
@@ -461,21 +461,25 @@ const atWork = (n, who = '') => `${n}${who} ${unheardOf() ? n === 1 ? 'was ' : '
 export function teamRow(r, e) {
   const t = r.team
   e ||= { a: el('a', { class: 'row session-row teamrow', href: '#team/' + encodeURIComponent(r.id) }), now: '' }
-  const now = JSON.stringify([t, unheardOf()])
+  const when = r.when && !t.working ? ago(r.when) : ''
+  const meta = [r.place, when].filter(Boolean).join(' · ')
+  const off = unheardOf()
+  const now = JSON.stringify([t, meta, off])
   if (e.now === now) return e
   e.now = now
   const wants = t.blocked
     ? (t.blocked === 1 && t.stuckBy ? `${t.stuckBy} is stuck · ${soFar(t)}` : `${t.blocked} blocked · ${soFar(t)}`)
     : t.notice && `Paused · ${soFar(t)}`
-  const off = unheardOf()
+  const nextState = wants ? 'stuck' : t.working ? 'works' : 'done'
   e.a.title = t.goal
-  e.a.dataset.state = wants ? 'stuck' : t.working ? 'works' : 'done'
+  if (e.a.dataset.state !== nextState) e.a.dataset.state = nextState
   e.a.replaceChildren(
     el('span', { class: 'session-row-main' },
       el('span', { class: 'session-row-title cut', text: t.goal }),
-      el('span', { class: 'session-row-sub cut' },
+      el('span', { class: 'session-row-sub' },
         !wants && t.working && !off && el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }),
-        el('span', { class: 'cut', text: wants || `${atWork(t.working || 0)} · ${soFar(t)}` }))),
+        el('span', { class: 'session-row-status cut', text: wants || `${atWork(t.working || 0)} · ${soFar(t)}` }),
+        meta && el('span', { class: 'session-row-place cut', text: '· ' + meta }))),
     el('span', { class: 'session-row-right' },
       (t.looks?.length || t.others) && el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle')), t.others && el('span', { class: 'foot num', text: '+' + t.others })),
       el('span', { class: 'session-row-chevron' }, icon('chevron', 'ic-sm'))))
