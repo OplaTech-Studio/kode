@@ -891,12 +891,19 @@ func TestBashOutputWaits(t *testing.T) {
 	t.Run("for a line that never comes", func(t *testing.T) {
 		t.Parallel()
 		reg, ctx := start(t, "helper-linger") // it ends a while after the wait has seen what it printed
-		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "listening on"}); !strings.Contains(got, "exited (exit code 3)") || !strings.Contains(got, "call without it") {
-			t.Errorf("want the exit, and that there is something else:\n%s", got)
+		// What the filter left out says why, and nobody has to ask for it.
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "listening on"}); !strings.Contains(got, "exited (exit code 3)") || !strings.Contains(got, "ERROR connection reset") {
+			t.Errorf("want the exit, and the reason:\n%s", got)
 		}
-		// What the filter left out says why.
-		if got, _ := read(t, reg, ctx, map[string]any{}); !strings.Contains(got, "ERROR connection reset") {
-			t.Errorf("the reason is lost:\n%s", got)
+		if got, _ := read(t, reg, ctx, map[string]any{}); !strings.Contains(got, "(no new output)") {
+			t.Errorf("it is told twice:\n%s", got)
+		}
+	})
+	t.Run("of a server that failed without network, for a line", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-exit")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "ready in"}); !strings.Contains(got, `run it again with "network": true`) {
+			t.Errorf("it does not say what was missing:\n%s", got)
 		}
 	})
 	t.Run("of a server that had no network", func(t *testing.T) {

@@ -707,6 +707,14 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	case !snap.hadRawBytes:
 		b.WriteString("(no new output)")
 		summary += ", no new output"
+	case re != nil && snap.matchedLines == 0 && !snap.state.Running:
+		// Whoever waits for a line of a server that has failed would ask at once what it said.
+		rest, _, err := t.state.bg.await(ctx, id, nil, 0, nil)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		_, _ = fmt.Fprintf(&b, "(no new line matches filter, and none will come. All that is new:)\n<untrusted_process_output id=%q>\n%s\n</untrusted_process_output>", id, rest.text)
+		summary += ", 0 matches"
 	case re != nil && snap.matchedLines == 0:
 		b.WriteString("(no new line matches filter; call without it to see what is new)")
 		summary += ", 0 matches"
