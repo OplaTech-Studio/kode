@@ -265,8 +265,9 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	if exists && !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
 		return t.state.refuseUnseen(ctx, ac, target, preBytes), nil
 	}
-	if exists && string(preBytes) == *args.Content {
-		return CallOutput{Content: relPath + " is as it was: it held exactly this already, and nothing was written", Summary: "no change"}, nil
+	content, kept := likeBefore(string(preBytes), *args.Content)
+	if exists && string(preBytes) == content {
+		return CallOutput{Content: relPath + " is as it was: it held exactly this already, and nothing was written" + kept, Summary: "no change"}, nil
 	}
 	asRead := func(was, is string) (string, string) { return was, is }
 	if isNotebook(relPath) {
@@ -275,7 +276,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 
 	if target.ask {
 		req := ui.EditPrompt{Operation: "write_file", Path: relPath}
-		req.OldContent, req.NewContent = asRead(string(preBytes), *args.Content)
+		req.OldContent, req.NewContent = asRead(string(preBytes), content)
 		denyOut, err := t.state.promptEditApproval(ctx, ac, req)
 		if err != nil {
 			return CallOutput{}, err
@@ -285,7 +286,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		}
 	}
 
-	return t.state.commitLockedWrite(ctx, ac, "write_file", relPath, trackerKey, func(diskBytes []byte, perm os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
+	out, err := t.state.commitLockedWrite(ctx, ac, "write_file", relPath, trackerKey, func(diskBytes []byte, perm os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
 		if diskExists && !ac.ReadTracker.Matches(trackerKey, sha256Bytes(diskBytes)) {
 			return "", 0, &CallOutput{
 				Content: staleReadMessage("write_file", relPath, ac.ReadTracker, trackerKey),
@@ -295,8 +296,31 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		if !diskExists {
 			perm = 0o644
 		}
-		return *args.Content, perm, nil
+		return content, perm, nil
 	}, asRead)
+	if err == nil && !out.IsError {
+		out.Content += kept
+	}
+	return out, err
+}
+
+const byteOrderMark = "\ufeff"
+
+// likeBefore is content, which a model wrote for a file that holds before, with what it cannot
+// know of that file, as read_file does not show it: CRLF line ends and the byte order mark.
+// kept tells of them.
+func likeBefore(before, content string) (_, kept string) {
+	var what []string
+	if strings.HasPrefix(before, byteOrderMark) && !strings.HasPrefix(content, byteOrderMark) {
+		content, what = byteOrderMark+content, append(what, "byte order mark")
+	}
+	if 2*strings.Count(before, "\r\n") > strings.Count(before, "\n") && !strings.Contains(content, "\r") && strings.Contains(content, "\n") {
+		content, what = strings.ReplaceAll(content, "\n", "\r\n"), append(what, "CRLF line ends")
+	}
+	if len(what) == 0 {
+		return content, ""
+	}
+	return content, "\n[kode: the file keeps its " + strings.Join(what, " and its ") + "; only a command changes that]"
 }
 
 func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, trackerKey string, denied *CallOutput) {

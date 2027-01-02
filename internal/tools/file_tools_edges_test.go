@@ -3,6 +3,8 @@ package tools_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -165,5 +167,39 @@ func TestWriteFileReportsHowManyLinesItReplaced(t *testing.T) {
 	}
 	if out.Content != "updated big.txt (+1 -600 lines)" {
 		t.Errorf("write_file says %q", out.Content)
+	}
+}
+
+// read_file shows neither CRLF nor a byte order mark, so a model that writes the file anew
+// cannot know of them. Excel and the PowerShell of Windows take a file without its mark for
+// one in another encoding.
+func TestWriteFileKeepsWhatTheModelDoesNotSee(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ before, content, want, says string }{
+		"CRLF":                    {"a\r\nb\r\n", "a\nc\n", "a\r\nc\r\n", "keeps its CRLF line ends;"},
+		"mostly CRLF":             {"a\r\nb\nc\r\n", "a\nc\n", "a\r\nc\r\n", "keeps its CRLF"},
+		"mostly LF":               {"a\nb\nc\r\nd\n", "a\nc\n", "a\nc\n", ""},
+		"a mark":                  {"\ufeffa;đ\n", "a;ê\n", "\ufeffa;ê\n", "keeps its byte order mark;"},
+		"a mark that is sent":     {"\ufeffa\n", "\ufeffb\n", "\ufeffb\n", ""},
+		"both":                    {"\ufeffa\r\n", "b\n", "\ufeffb\r\n", "keeps its byte order mark and its CRLF line ends"},
+		"line ends that are sent": {"a\r\nb\r\n", "a\r\nc\n", "a\r\nc\n", ""},
+		"the same text":           {"a\r\nb\r\n", "a\nb\n", "a\r\nb\r\n", "nothing was written\n[kode: the file keeps its CRLF"},
+		"an empty file":           {"", "a\nb\n", "a\nb\n", ""},
+		"an emptied file":         {"a\r\n", "", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, reg := newEdgeRegistry(t)
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "f", tc.before)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+			out := execToolOK(t, reg, "write_file", map[string]any{"path": "f", "content": tc.content})
+			got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "f"))
+			if err != nil || string(got) != tc.want {
+				t.Errorf("the file holds %q (%v), want %q", got, err, tc.want)
+			}
+			if !strings.Contains(out.Content, tc.says) || strings.Contains(out.Content, "[kode:") != (tc.says != "") {
+				t.Errorf("write_file says %q", out.Content)
+			}
+		})
 	}
 }
