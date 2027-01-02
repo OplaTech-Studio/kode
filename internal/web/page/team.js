@@ -1,6 +1,6 @@
 // The board of an agent team: what the board of the terminal shows, in its words. It is to look at.
 // What the team should do else is said to its lead, in the conversation.
-import { $, calm, clock, el, icon, pet, sheet, wide } from './ui.js'
+import { $, calm, clock, el, icon, pet, sheet, unheardOf, wide } from './ui.js'
 
 const columns = [['waiting', 'Waiting'], ['working', 'Working'], ['blocked', 'Blocked'], ['done', 'Done']]
 const poses = { working: 'typing', blocked: 'stuck' }
@@ -188,17 +188,19 @@ function toLead(lead, about) {
   field?.setSelectionRange(field.value.length, field.value.length)
 }
 
+const atWork = (n, who = '') => `${n}${who} ${unheardOf() ? n === 1 ? 'was ' : 'were ' : ''}at work`
+
 // teamRow is a team at work in the list of the sessions.
 export function teamRow(r, e) {
   const t = r.team
   e ||= { a: el('a', { class: 'row teamrow', href: '#team/' + r.id }), now: '' }
-  const now = JSON.stringify(t)
+  const now = JSON.stringify([t, unheardOf()])
   if (e.now === now) return e
   e.now = now
   const wants = t.blocked ? `${t.blocked} blocked, needs you` : t.notice && 'paused, needs you'
   e.a.title = t.goal
   e.a.replaceChildren(el('b', { class: 'cut', text: t.goal }), el('span', { class: 'crew', 'aria-hidden': 'true' }, ...(t.looks || []).map(look => pet(look, 'idle')), t.others && el('span', { class: 'foot num', text: '+' + t.others })),
-    el('span', { class: 'now' }, ...wants ? [el('span', { class: 'wants cut', text: wants })] : [t.working ? el('span', { class: 'spin', 'aria-hidden': 'true' }) : '', el('span', { class: 'sub cut', text: `${t.working || 0} at work` })]),
+    el('span', { class: 'now' }, ...wants ? [el('span', { class: 'wants cut', text: wants })] : [t.working && !unheardOf() ? el('span', { class: 'spin', 'aria-hidden': 'true' }) : '', el('span', { class: 'sub cut', text: atWork(t.working || 0) })]),
     el('span', { class: 'foot cut num', text: `${t.kind} · ${soFar(t)}` }))
   return e
 }
@@ -206,7 +208,7 @@ export function teamRow(r, e) {
 // beside is the line over a conversation that leads to its team, or to the agents that work beside it.
 export function beside(status, id) {
   const e = $('#beside'), agents = status.agents || [], n = agents.filter(a => a.works).length
-  const text = n ? `${n} ${n === 1 ? 'agent' : 'agents'} at work` : status.team || ''
+  const text = n ? atWork(n, n === 1 ? ' agent' : ' agents') : status.team || ''
   e.hidden = !text
   if (e.textContent !== text) e.replaceChildren(el('span', { class: 'cut', text }), icon('next'))
   e.onclick = () => { if (n) openAgents(); else location.hash = 'team/' + encodeURIComponent(id) }

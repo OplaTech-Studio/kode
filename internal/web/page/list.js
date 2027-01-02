@@ -1,5 +1,5 @@
 // The list of the sessions, and the sheet that begins a new one.
-import { $, agree, ago, asksAgain, el, icon, named, sends, sheet, until, wide } from './ui.js'
+import { $, agree, ago, asksAgain, el, icon, named, sends, sheet, unheardOf, until, was, wide } from './ui.js'
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { modes } from './chat.js'
@@ -35,10 +35,10 @@ function row(r, open) {
   const [, later, why] = waits(r) || [] // in one line the reason would be cut
   const again = asksAgain(r.now)
   put(e.now, why || again || r.now || (r.only ? 'Open in a terminal' : ''))
-  e.next = again && (() => put(e.place, `${r.place} · asks again by itself ${r.next ? until(r.next) : ''}`.trim()))
+  e.next = again && (() => put(e.place, `${r.place} · ${unheardOf() ? was('asks again') : `asks again by itself ${r.next ? until(r.next) : ''}`.trim()}`))
   if (again) e.next()
-  else put(e.place, later ? `${r.place} · ${later}` : r.place)
-  e.sign.hidden = r.state !== 'works' || !!later
+  else put(e.place, later ? `${r.place} · ${unheardOf() ? was(later) : later}` : r.place)
+  e.sign.hidden = r.state !== 'works' || !!later || unheardOf()
   e.now.className = 'cut ' + ({ asks: 'wants', wrong: 'wrong' }[r.state] || 'sub')
   if (r.id === open) e.a.setAttribute('aria-current', 'true')
   else e.a.removeAttribute('aria-current')
@@ -85,6 +85,7 @@ export function drawList(rows, open, team) {
     const mine = rows.filter(r => left.has(r) && is(r)), first = asking.splice(0)
     if (!mine.length && !first.length) continue
     mine.forEach(r => left.delete(r))
+    put(heads.get(name), unheardOf() ? { Working: 'Was working', 'Goes on later': 'Was to go on later' }[name] || name : name)
     out.push(heads.get(name), ...first, ...mine.map(r => row(r, open)))
   }
   if (!out.length) out.push(none)

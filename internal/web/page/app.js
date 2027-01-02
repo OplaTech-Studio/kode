@@ -20,9 +20,12 @@ let closed = false // the page was turned off over there, and has said so
 
 // lost says on every pane that nothing is heard of the computer, and why.
 function lost(yes) {
+  const news = $('#machine').hidden !== yes
   $('#machine').hidden = yes
+  $('#app').classList.toggle('still', yes)
   stopClock(yes)
   unheard(yes)
+  if (news && rows) drawList(rows, open, team)
   const [what, more] = !navigator.onLine ? ['This device has no network', `What kode does on ${machine} goes on. This page comes back by itself, and what you type here is kept.`] : closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
     : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
   document.querySelectorAll('.lost').forEach(e => e.textContent !== (yes ? what + more : '') && e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))

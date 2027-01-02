@@ -1,5 +1,5 @@
 // One conversation: what is in it, and the field below it.
-import { $, agree, asksAgain, axolotl, briefly, calm, clock, copies, el, icon, mouse, named, sends, settle, sheet, sure, until } from './ui.js'
+import { $, agree, asksAgain, axolotl, briefly, calm, clock, copies, el, icon, mouse, named, sends, settle, sheet, sure, until, was } from './ui.js'
 import { ask } from './api.js'
 import { block, code, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
@@ -107,11 +107,13 @@ const counted = {
 const tried = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'command', 'You ran': 'command', Searched: 'search', Agent: 'agent', Fetched: 'page', Used: 'skill' }
 // doing names a step that still runs, in the words of the terminal.
 const doing = { Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Deleted: 'Deleting', Moved: 'Moving', Ran: 'Running', 'You ran': 'Running', Searched: 'Searching', Listed: 'Listing', Agent: 'Agent at work:', Fetched: 'Fetching', Waited: 'Waiting for', Stopped: 'Stopping', Typed: 'Typing', Planned: 'Planning', Asked: 'Asking you', Used: 'Using' }
+// atWork says what such a step does, or did when the page last heard of it.
+const atWork = s => away ? onIt(s).replace(/^(?=[A-Z][a-z]+ing\b)./, c => 'Was ' + c.toLowerCase()).replace(/^Agent at/, 'Agent was at') : onIt(s)
 // ongoing is a step that is not over: it runs, or kode checks whether it may.
 const ongoing = s => s.state === 'runs' || s.state === 'checked'
 // wanted names one that waits for the yes of the user.
 const wanted = { Read: 'read', Edited: 'edit', Wrote: 'write', Deleted: 'delete', Moved: 'move', Ran: 'run', Fetched: 'open', Typed: 'type into' }
-const atWork = s => s.state === 'checked' ? s.what : open.asks?.options && wanted[s.what] ? `Wants to ${wanted[s.what]}` : doing[s.what] || s.what
+const onIt = s => s.state === 'checked' ? s.what : open.asks?.options && wanted[s.what] ? `Wants to ${wanted[s.what]}` : doing[s.what] || s.what
 const bare = s => (s.how || '').replace(/ {2}[+]\d+( -\d+)?$/, '') // without what an edit counts
 
 function summary(steps) {
@@ -330,7 +332,7 @@ function tail(t) {
   // in the conversation, and goes on by itself later.
   const later = /^(goes on|looks again) at \d+:\d+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
   const again = t.status.waiting === 'provider' && asksAgain(t.status.summary)
-  const doing = again ? `${again}. kode ${away ? 'was asking' : 'asks'} again by itself` : pause ? later || t.status.summary : works ? t.status.state === 'queued' ? 'Waits for its turn' : away ? 'Was working' : 'Working' : rests && goal.now
+  const doing = again ? `${again}. kode ${away ? was('asks again') : 'asks again'} by itself` : pause ? away && later ? was(later) : later || t.status.summary : works ? away ? t.status.state === 'queued' ? 'Waited for its turn' : 'Was working' : t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && (away ? 'Was working' : goal.now)
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
@@ -349,8 +351,15 @@ let away = false
 const cut = () => !navigator.onLine ? 'there is no network' : away ? 'the computer does not answer' : ''
 export function unheard(yes) {
   if (away && !yes && broke && broke === $('#wrong')?.textContent) wrong('')
+  const news = away !== yes
   away = yes
   if (!open) return
+  if (news) {
+    beside(open.status, open.id)
+    const runs = open.entries.findIndex(ongoing)
+    if (runs >= 0) open.dirty = Math.min(open.dirty, runs)
+    if (runs >= 0) draw()
+  }
   tail(open)
   if (open.failed?.says && open.failed.says === $('#wrong')?.textContent) tellUnsent(open.failed)
 }

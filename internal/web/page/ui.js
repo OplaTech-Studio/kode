@@ -20,6 +20,10 @@ export function named(e, name) {
 let stopped = 0 // since when it is known that the computer does not answer, 0 while it does
 // clock is the time for what goes on over there, which does not go on counting in that while.
 export const clock = () => stopped || Date.now()
+// unheardOf is that nobody knows what goes on there now: what the page says of it was so when it last heard.
+export const unheardOf = () => stopped > 0
+// was tells that of what goes on, or is to go on by itself.
+export const was = text => text.replace(/^goes on/, 'was to go on').replace(/^looks again/, 'was to look again').replace(/^asks again/, 'was asking again')
 export const stopClock = yes => { stopped = yes ? stopped || Date.now() : 0 }
 
 // until says how long it is to a time over there. It does not count on while nothing is heard from there.

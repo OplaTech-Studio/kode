@@ -64,7 +64,7 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 .tip { margin: 4px 16px 0; padding: 12px 8px 4px 16px; border-radius: 16px; background: var(--surface) }
 .tip div { display: flex; gap: 20px }
 .spin { width: 14px; height: 14px; border-radius: 7px; border: 2px solid var(--separator); border-top-color: var(--accent); animation: turn 1s linear infinite; flex: none }
-@keyframes turn { to { transform: rotate(1turn) } }
+.still :is(.spin, .pet.moves svg) { animation: none } @keyframes turn { to { transform: rotate(1turn) } }
 
 /* chat */
 #chat { transition: transform var(--quick), visibility 0s; z-index: 1 }
