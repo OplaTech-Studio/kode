@@ -416,3 +416,99 @@ func TestAModelIsCompletedWhereTheUserSaysNothing(t *testing.T) {
 		t.Errorf("the config is %v\n%s", err, raw)
 	}
 }
+
+func TestCompleteModelPreservesBuiltInPricing(t *testing.T) {
+	t.Parallel()
+	const before = `providers:
+  default:
+    base_url: "https://api.deepseek.com"
+models:
+  main:
+    model: deepseek-flash
+`
+	path := writeConfig(t, before)
+	known, ok := config.DeepSeekModel("deepseek-flash")
+	if !ok {
+		t.Fatal("DeepSeekModel(deepseek-flash) not found")
+	}
+	told := config.ModelSpec{
+		Provider:      "default",
+		Model:         "deepseek-flash",
+		ContextWindow: known.ContextWindow,
+		Pricing:       known.Pricing,
+		Efforts:       known.Efforts,
+		Vision:        known.Vision,
+	}
+	for range 2 {
+		done, err := config.CompleteModel(path, told)
+		if err != nil {
+			t.Fatalf("CompleteModel: %v", err)
+		}
+		if !reflect.DeepEqual(done.Pricing, known.Pricing) {
+			t.Fatalf("CompleteModel pricing = %+v, want %+v", done.Pricing, known.Pricing)
+		}
+		if !done.Vision || !slices.Equal(done.Efforts, known.Efforts) {
+			t.Errorf("CompleteModel = %+v, want vision and built-in efforts", done)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), "pricing") {
+		t.Errorf("built-in pricing should stay out of config.yaml (%v):\n%s", err, raw)
+	}
+}
+
+func TestCompleteModelKeepsReasoningEffortOutsideCatalog(t *testing.T) {
+	t.Parallel()
+	const before = `models:
+  main:
+    model: o3
+    context_window: 200000
+    reasoning_effort: xhigh
+`
+	path := writeConfig(t, before)
+	told := config.ModelSpec{
+		Provider:      "default",
+		Model:         "o3",
+		ContextWindow: 200000,
+		Pricing:       config.ModelPricing{InputPer1M: 2, OutputPer1M: 8},
+		Efforts:       []string{"low", "medium", "high", "max"},
+		Vision:        true,
+	}
+	done, err := config.CompleteModel(path, told)
+	if err != nil {
+		t.Fatalf("CompleteModel: %v", err)
+	}
+	if done.ReasoningEffort != "xhigh" || len(done.Efforts) != 0 || done.Pricing.InputPer1M != 2 || !done.Vision {
+		t.Errorf("done = %+v, want reasoning_effort xhigh, empty efforts, pricing and vision completed", done)
+	}
+}
+
+func TestCompleteModelPrefersMainOverStrong(t *testing.T) {
+	t.Parallel()
+	const before = `models:
+  main:
+    model: m1
+    context_window: 100000
+    pricing: {input_per_1m: 9.0, output_per_1m: 9.0}
+  strong:
+    model: m1
+    context_window: 100000
+    pricing: {input_per_1m: 3.0, output_per_1m: 3.0}
+`
+	path := writeConfig(t, before)
+	told := config.ModelSpec{
+		Model:         "m1",
+		ContextWindow: 100000,
+		Pricing:       config.ModelPricing{InputPer1M: 1, OutputPer1M: 2},
+		Vision:        true,
+	}
+	for range 12 {
+		done, err := config.CompleteModel(path, told)
+		if err != nil {
+			t.Fatalf("CompleteModel: %v", err)
+		}
+		if done.Pricing.InputPer1M != 9 || !done.Vision {
+			t.Fatalf("done = %+v, want main pricing 9 and vision true", done)
+		}
+	}
+}

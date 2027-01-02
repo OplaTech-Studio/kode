@@ -62,30 +62,16 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 func CompleteModel(path string, spec ModelSpec) (ModelSpec, error) {
 	done, complete := spec, errors.New("there is nothing to add")
 	_, err := editConfigFile(path, "completing "+spec.Model, func(models *yaml.Node, old Config) error {
-		var nodes []*yaml.Node
-		for key, its := range map[string]ModelSpec{"main": old.Models.Main, "strong": old.Models.Strong} {
-			if its.Same(spec) && hasKey(models, key) {
-				nodes = append(nodes, mappingValue(models, key, yaml.MappingNode))
-			}
-		}
-		if hasKey(models, "choices") {
-			seq := mappingValue(models, "choices", yaml.SequenceNode)
-			if i := choiceIndex(seq, spec); i >= 0 {
-				nodes = append(nodes, seq.Content[i])
-			}
-		}
+		nodes := modelNodes(models, old, spec)
 		added, known := false, newModelNode(spec)
-		for _, n := range nodes {
-			for _, key := range []string{"pricing", "efforts", "vision"} {
-				if hasKey(known, key) && !hasKey(n, key) {
-					value := *mappingValue(known, key, yaml.ScalarNode)
-					*mappingValue(n, key, value.Kind) = value
-					added = true
-				}
-			}
-			done = ModelSpec{}
-			if err := n.Decode(&done); err != nil {
+		for i, n := range nodes {
+			changed, got, err := completeModelNode(n, known, spec.Efforts, old)
+			if err != nil {
 				return err
+			}
+			added = added || changed
+			if i == 0 {
+				done = got
 			}
 		}
 		if !added {
@@ -96,7 +82,54 @@ func CompleteModel(path string, spec ModelSpec) (ModelSpec, error) {
 	if errors.Is(err, complete) {
 		err = nil
 	}
-	return done, err
+	if err != nil {
+		return spec, err
+	}
+	return done, nil
+}
+
+func modelNodes(models *yaml.Node, old Config, spec ModelSpec) []*yaml.Node {
+	var nodes []*yaml.Node
+	for _, role := range []struct {
+		key  string
+		spec ModelSpec
+	}{{"main", old.Models.Main}, {"strong", old.Models.Strong}} {
+		if role.spec.Same(spec) && hasKey(models, role.key) {
+			nodes = append(nodes, mappingValue(models, role.key, yaml.MappingNode))
+		}
+	}
+	if hasKey(models, "choices") {
+		seq := mappingValue(models, "choices", yaml.SequenceNode)
+		if i := choiceIndex(seq, spec); i >= 0 {
+			nodes = append(nodes, seq.Content[i])
+		}
+	}
+	return nodes
+}
+
+func completeModelNode(n, known *yaml.Node, efforts []string, old Config) (added bool, got ModelSpec, err error) {
+	if err := n.Decode(&got); err != nil {
+		return false, ModelSpec{}, err
+	}
+	for _, key := range []string{"pricing", "efforts", "vision"} {
+		if !hasKey(known, key) || hasKey(n, key) {
+			continue
+		}
+		if key == "efforts" && got.ReasoningEffort != "" && !slices.Contains(efforts, got.ReasoningEffort) {
+			continue
+		}
+		value := *mappingValue(known, key, yaml.ScalarNode)
+		*mappingValue(n, key, value.Kind) = value
+		added = true
+	}
+	if added {
+		got = ModelSpec{}
+		if err := n.Decode(&got); err != nil {
+			return false, ModelSpec{}, err
+		}
+	}
+	old.fillKnownModel(&got)
+	return added, got, nil
 }
 
 // RemoveModelChoice drops spec from models.choices, and from the fallbacks of
