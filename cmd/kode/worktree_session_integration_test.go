@@ -220,6 +220,16 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 		t.Errorf("files = %v", got)
 	}
 	list(`applied at \d\d:\d\d, nothing new since`)
+
+	// With nothing left to apply it stays at the time when that was done.
+	then := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(r.app.appliedPath(name), then, then); err != nil {
+		t.Fatal(err)
+	}
+	r.hasAll(name)
+	if info, err := os.Stat(r.app.appliedPath(name)); err != nil || !info.ModTime().Equal(then) {
+		t.Errorf("the note of what was applied is of %v, %v; want %v", info.ModTime(), err, then)
+	}
 }
 
 // A session that goes back on what was applied from it takes it out of the folder the same way, and

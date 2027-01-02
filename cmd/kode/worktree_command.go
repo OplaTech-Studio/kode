@@ -665,11 +665,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		return "", fmt.Errorf("nothing was applied: %w", err)
 	}
 	if len(f.open) == 0 && len(f.files) == 0 {
-		home.keepApplied(wt.name, f.note)
-		if n := len(f.gone); n > 0 {
-			return fmt.Sprintf("nothing was changed: %s %s", firstNames(f.gone), textutil.Plural(n, "stays as you have made it", "stay as you have made them")), nil
-		}
-		return wt.home + " has all of its changes already, so nothing had to be applied", nil
+		return u.hasItAll(home, wt, f), nil
 	}
 	said := ""
 	if len(f.open) > 0 {
@@ -709,6 +705,20 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	home.keepApplied(wt.name, f.note)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
+}
+
+// hasItAll says that nothing of f was to apply. What was applied before keeps its time.
+func (u *changesUI) hasItAll(home *app, wt workedWorktree, f fitting) string {
+	if had, err := os.ReadFile(home.appliedPath(wt.name)); err != nil || !bytes.Equal(had, f.note) {
+		home.keepApplied(wt.name, f.note)
+	}
+	if wt.own {
+		u.app.background.appliesHere()
+	}
+	if n := len(f.gone); n > 0 {
+		return fmt.Sprintf("nothing was changed: %s %s", firstNames(f.gone), textutil.Plural(n, "stays as you have made it", "stay as you have made them"))
+	}
+	return wt.home + " has all of its changes already, so nothing had to be applied"
 }
 
 // leavesOut says what of wt never comes with changes.
