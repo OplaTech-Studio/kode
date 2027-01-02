@@ -512,3 +512,83 @@ func TestCompleteModelPrefersMainOverStrong(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEditsValidateWithEnvForUnsetFields(t *testing.T) {
+	t.Run("remote.url from sibling .env allows unrelated edits", func(t *testing.T) {
+		t.Setenv("KODE_REMOTE_URL", "")
+		_ = os.Unsetenv("KODE_REMOTE_URL")
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.yaml")
+		const before = `providers:
+  default:
+    base_url: "https://api.example.com/v1"
+models:
+  main:
+    model: "m1"
+    context_window: 128000
+remote:
+  mode: "sync"
+`
+		if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("KODE_REMOTE_URL=https://zone.example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := config.SavePlainSetting(path, "ui.bell", "false"); !saved || err != nil {
+			t.Fatalf("SavePlainSetting = %v, %v", saved, err)
+		}
+		cfg, err := config.Load(
+			config.WithGlobalConfigPath(path),
+			config.WithDotEnvPath(filepath.Join(dir, ".env")),
+			config.WithEnvLookup(noEnv),
+		)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.UI.Bell {
+			t.Error("ui.bell was not saved")
+		}
+	})
+
+	t.Run("models.main.model from process env allows edits", func(t *testing.T) {
+		t.Setenv("KODE_MAIN_MODEL", "m1")
+		const before = `providers:
+  other:
+    base_url: "https://api.example.com/v1"
+models:
+  main:
+    provider: "other"
+`
+		path := writeConfig(t, before)
+		if saved, err := config.SaveTUI(path, config.TUIClassic); !saved || err != nil {
+			t.Fatalf("SaveTUI = %v, %v", saved, err)
+		}
+		cfg, err := config.Load(config.WithGlobalConfigPath(path))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.UI.TUI != config.TUIClassic {
+			t.Errorf("ui.tui = %q, want %q", cfg.UI.TUI, config.TUIClassic)
+		}
+	})
+
+	t.Run("env never masks an invalid value written in config.yaml", func(t *testing.T) {
+		t.Setenv("KODE_REMOTE_URL", "https://zone.example")
+		const before = `providers:
+  default:
+    base_url: "https://api.example.com/v1"
+models:
+  main:
+    model: "m1"
+    context_window: 128000
+remote:
+  mode: "sync"
+  url: "http://not-https.example"
+`
+		path := writeConfig(t, before)
+		if _, err := config.SavePlainSetting(path, "ui.bell", "false"); err == nil {
+			t.Fatal("SavePlainSetting succeeded despite invalid remote.url in YAML")
+		}
+	})
+}

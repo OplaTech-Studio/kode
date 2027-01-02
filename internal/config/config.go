@@ -745,17 +745,6 @@ func whereWrong(err error) error {
 	return fmt.Errorf("the .kode.yaml of this project cannot be used:\n%s", strings.ReplaceAll("\n"+err.Error(), "\n"+project, "\n")[1:])
 }
 
-// loadConfigBytes loads raw as the user's config.yaml the way Load does,
-// without a project file or environment.
-func loadConfigBytes(raw []byte, path string) (Config, error) {
-	cfg := DefaultConfig()
-	cfg.Models.Main.ContextWindow = 0 // finishLoad fills what the user leaves out
-	if err := overlayYAML(raw, &cfg, path); err != nil {
-		return Config{}, err
-	}
-	return finishLoad(cfg, func(string) (string, bool) { return "", false })
-}
-
 func overlayYAMLFile(path string, dst *Config) error {
 	raw, err := readConfigFile(path)
 	if err != nil {

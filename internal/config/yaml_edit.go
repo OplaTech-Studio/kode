@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -208,4 +210,53 @@ func mappingValue(m *yaml.Node, key string, kind yaml.Kind) *yaml.Node {
 	v := &yaml.Node{Kind: kind}
 	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
 	return v
+}
+
+// loadConfigBytes loads raw as the user's config.yaml the way Load does,
+// without a project file. Required fields left empty in YAML fall back to the
+// environment and sibling .env so edits succeed for env-backed configs without
+// letting environment overrides mask invalid values written in YAML.
+func loadConfigBytes(raw []byte, path string) (Config, error) {
+	cfg := DefaultConfig()
+	cfg.Models.Main.ContextWindow = 0 // finishLoad fills what the user leaves out
+	if err := overlayYAML(raw, &cfg, path); err != nil {
+		return Config{}, err
+	}
+	return finishLoad(cfg, envForUnsetFields(cfg, path))
+}
+
+func envForUnsetFields(cfg Config, path string) func(string) (string, bool) {
+	allowed := map[string]bool{}
+	if strings.TrimSpace(cfg.Providers[DefaultProvider].withDefaults().BaseURL) == "" {
+		allowed["KODE_BASE_URL"] = true
+	}
+	if strings.TrimSpace(cfg.Models.Main.Model) == "" {
+		allowed["KODE_MAIN_MODEL"] = true
+	}
+	if cfg.Remote.Mode == "sync" && strings.TrimSpace(cfg.Remote.URL) == "" {
+		allowed["KODE_REMOTE_URL"] = true
+	}
+	if len(allowed) == 0 {
+		return func(string) (string, bool) { return "", false }
+	}
+	var dotEnv map[string]string
+	dotEnvLoaded := false
+	return func(key string) (string, bool) {
+		if !allowed[key] {
+			return "", false
+		}
+		if v, ok := os.LookupEnv(key); ok {
+			return v, true
+		}
+		if !dotEnvLoaded {
+			dotEnvLoaded = true
+			if path != "" {
+				if parsed, err := parseDotEnvFile(filepath.Join(filepath.Dir(path), ".env")); err == nil {
+					dotEnv = parsed
+				}
+			}
+		}
+		v, ok := dotEnv[key]
+		return v, ok
+	}
 }
