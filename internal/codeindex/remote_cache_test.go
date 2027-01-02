@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,5 +219,131 @@ func TestRemoteSearchDetectsExternalConnectionWriteViaDataVersion(t *testing.T) 
 	resp := fx.search(t, "DropMe")
 	if len(resp.Hits) != 0 {
 		t.Fatalf("remote search still returned externally deleted DropMe: %+v", resp.Hits)
+	}
+}
+
+type afterFirstSyncClient struct {
+	inner codeindex.RemoteClient
+	once  sync.Once
+	after func()
+}
+
+func (c *afterFirstSyncClient) DoJSON(ctx context.Context, method, route string, reqBody, respOut any) error {
+	err := c.inner.DoJSON(ctx, method, route, reqBody, respOut)
+	if err == nil && route == "/code/sync" {
+		c.once.Do(c.after)
+	}
+	return err
+}
+
+func TestRemoteCatchUpConvergesWhenFileChangesOrDeletesMidUpload(t *testing.T) {
+	t.Parallel()
+
+	for name, mutate := range map[string]func(t *testing.T, repo string){
+		"modified mid-upload": func(t *testing.T, repo string) {
+			writeTree(t, repo, map[string]string{
+				"z.go": "package demo\n\nfunc FreshZ() {}\n",
+			})
+		},
+		"deleted mid-upload": func(t *testing.T, repo string) {
+			if err := os.Remove(filepath.Join(repo, "z.go")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertRemoteCatchUpMidUpload(t, mutate)
+		})
+	}
+}
+
+func assertRemoteCatchUpMidUpload(t *testing.T, mutate func(t *testing.T, repo string)) {
+	t.Helper()
+
+	_, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	homeDir := repo + "-home"
+	for _, d := range []string{filepath.Join(repo, ".git"), homeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTree(t, repo, map[string]string{
+		"a.go": "package demo\n\nfunc KeepA() {}\n",
+		"z.go": "package demo\n\nfunc OldZ() {}\n",
+	})
+
+	ws, err := config.ResolveWorkspace(repo, homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+	db := sqlite.NewLazy(ws.StateDBPath, codeindex.Migrations())
+	t.Cleanup(func() { _ = db.Close() })
+
+	var idx *codeindex.Indexer
+	var logMu sync.Mutex
+	var logged []error
+	client := &afterFirstSyncClient{
+		inner: remotesync.NewClient(remotesync.ClientOptions{BaseURL: srv.URL, APIKey: config.NewSecret(testBearer)}),
+		after: func() {
+			mutate(t, repo)
+			if _, err := idx.Sync(context.Background()); err != nil {
+				t.Errorf("mid-upload Sync: %v", err)
+			}
+		},
+	}
+	remote := codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
+		Remote: config.RemoteConfig{
+			Mode:          "sync",
+			URL:           srv.URL,
+			APIKey:        config.NewSecret(testBearer),
+			SyncTimeout:   config.Duration(3 * time.Second),
+			SearchTimeout: config.Duration(3 * time.Second),
+		},
+		Client:  client,
+		RepoKey: func(context.Context, bool) (string, error) { return "kode-cccccccccccccccccccccccccccccccc", nil },
+		Scrub:   memory.ScrubCode,
+		OnError: func(err error) {
+			logMu.Lock()
+			logged = append(logged, err)
+			logMu.Unlock()
+		},
+	})
+	idx = codeindex.NewIndexer(codeindex.IndexerOptions{
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		Store:         codeindex.NewStore(db),
+		Remote:        remote,
+	})
+	codeindex.SetRemoteRetryBase(idx, time.Millisecond)
+	codeindex.SetRemoteBatchBytes(idx, 1)
+	t.Cleanup(func() { _ = idx.Close() })
+
+	if _, err := idx.Search(context.Background(), codeindex.SearchRequest{Query: "KeepA", Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	waitRemoteIdle(t, idx)
+
+	logMu.Lock()
+	errs := append([]error(nil), logged...)
+	logMu.Unlock()
+	for _, err := range errs {
+		if strings.Contains(err.Error(), "does not converge") {
+			t.Fatalf("catchUp failed with non-converging root: %v", err)
+		}
+	}
+
+	resp, err := idx.Search(context.Background(), codeindex.SearchRequest{Query: "KeepA", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remoteHits(resp)) == 0 {
+		t.Fatalf("remote index did not converge after mid-upload change: warning=%q logged=%v", resp.Warning, errs)
 	}
 }

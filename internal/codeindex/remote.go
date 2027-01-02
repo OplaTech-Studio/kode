@@ -438,11 +438,12 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 		if err != nil {
 			return "", err
 		}
-		if ok {
-			upserts = append(upserts, f)
-			size += wireSize(f)
-			chunks += len(f.Chunks)
+		if !p.trackLoaded(rel, f, ok, &deleted) {
+			continue
 		}
+		upserts = append(upserts, f)
+		size += wireSize(f)
+		chunks += len(f.Chunks)
 		// Scrubbing is slow: stop as soon as this is too much for a search.
 		if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
 			return "", errRemoteCatchingUp
@@ -453,6 +454,10 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 	}
 	if size > maxRemoteForegroundBytes {
 		return "", errRemoteCatchingUp
+	}
+	if p.rerooted {
+		p.rerooted = false
+		p.root = ComputeRootHash(p.local)
 	}
 	resp, err := p.sendBatch(ctx, upserts, deleted)
 	if err == nil {
@@ -591,30 +596,35 @@ func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqT
 	return &remotePass{r: r, repoKey: repoKey, treeID: treeID, reqTimeout: reqTimeout, local: local, root: ComputeRootHash(local)}, nil
 }
 
+// trackLoaded keeps p.local aligned with what loadUpsert actually read when
+// another sync updated or deleted rel after newPass built the manifest.
+func (p *remotePass) trackLoaded(rel string, f remoteFileWire, ok bool, deleted *[]string) bool {
+	if !ok {
+		if _, had := p.local[rel]; had {
+			delete(p.local, rel)
+			p.rerooted = true
+			*deleted = append(*deleted, rel)
+		}
+		return false
+	}
+	if f.SHA256 != p.local[rel] {
+		p.local[rel] = f.SHA256
+		p.rerooted = true
+	}
+	return true
+}
+
 // push sends changed files, then deleted paths, in batches bounded by file
 // count, chunk count and bytes, and returns the last answer.
 func (p *remotePass) push(ctx context.Context, changed, deleted []string) (remoteSyncResponse, error) {
 	limit := p.r.batchBytes
 	i, j := 0, 0
 	for {
-		batch := make([]remoteFileWire, 0, min(len(changed)-i, maxRemoteFilesPerBatch))
-		size, chunks := 0, 0
-		for i < len(changed) && len(batch) < maxRemoteFilesPerBatch {
-			f, ok, err := p.r.loadUpsert(ctx, changed[i])
-			if err != nil {
-				return remoteSyncResponse{}, err
-			}
-			if ok {
-				sz := wireSize(f)
-				if len(batch) > 0 && (size+sz > limit || chunks+len(f.Chunks) > p.r.batchChunks) {
-					break
-				}
-				batch = append(batch, f)
-				size += sz
-				chunks += len(f.Chunks)
-			}
-			i++
+		batch, size, nextI, err := p.nextUpsertBatch(ctx, changed, i, &deleted)
+		if err != nil {
+			return remoteSyncResponse{}, err
 		}
+		i = nextI
 		var dels []string
 		for i == len(changed) && j < len(deleted) {
 			sz := len(deleted[j]) + 8
@@ -625,6 +635,10 @@ func (p *remotePass) push(ctx context.Context, changed, deleted []string) (remot
 			size += sz
 			j++
 		}
+		if i == len(changed) && j == len(deleted) && p.rerooted {
+			p.rerooted = false
+			p.root = ComputeRootHash(p.local)
+		}
 		resp, err := p.sendBatch(ctx, batch, dels)
 		if err != nil {
 			return remoteSyncResponse{}, err
@@ -633,6 +647,32 @@ func (p *remotePass) push(ctx context.Context, changed, deleted []string) (remot
 			return p.finish(ctx, resp)
 		}
 	}
+}
+
+func (p *remotePass) nextUpsertBatch(ctx context.Context, changed []string, i int, deleted *[]string) ([]remoteFileWire, int, int, error) {
+	limit := p.r.batchBytes
+	batch := make([]remoteFileWire, 0, min(len(changed)-i, maxRemoteFilesPerBatch))
+	size, chunks := 0, 0
+	for i < len(changed) && len(batch) < maxRemoteFilesPerBatch {
+		rel := changed[i]
+		f, ok, err := p.r.loadUpsert(ctx, rel)
+		if err != nil {
+			return nil, 0, i, err
+		}
+		if !p.trackLoaded(rel, f, ok, deleted) {
+			i++
+			continue
+		}
+		sz := wireSize(f)
+		if len(batch) > 0 && (size+sz > limit || chunks+len(f.Chunks) > p.r.batchChunks) {
+			break
+		}
+		batch = append(batch, f)
+		size += sz
+		chunks += len(f.Chunks)
+		i++
+	}
+	return batch, size, i, nil
 }
 
 // sendBatch posts one /code/sync and records what the server now holds: the
