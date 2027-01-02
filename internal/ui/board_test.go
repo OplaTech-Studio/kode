@@ -542,6 +542,14 @@ func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
 	r.a.Finish()
 	r.a.Detail("semantic_search: indexing 9/9 files") // of a member
 	r.waitText(t, "lead · waits for mail from the team, and for you")
+	r.change(func(b *TeamBoard) { // nobody is at work any more
+		b.Team = slices.Clone(b.Team)
+		for i := range b.Team {
+			b.Team[i].State = "idle"
+		}
+	})
+	r.waitGone(t, "waits for mail")
+	r.waitText(t, "lead · waits for you")
 	r.change(func(b *TeamBoard) { b.Lead = "" })
 	r.waitGone(t, "waits for mail") // kode, that only watches a teamwork run
 }

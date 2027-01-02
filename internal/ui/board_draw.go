@@ -125,6 +125,11 @@ func (f boardFrame) head() []string {
 	return append(out, "")
 }
 
+// allDone reports whether the team has no task left.
+func (f boardFrame) allDone() bool {
+	return len(f.data.Tasks) > 0 && !slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Group != BoardDone })
+}
+
 // leadLine says what kode itself is at, which the board hides: it may wait for a
 // slow model, or its turn may have broken off, and then the team stands still.
 func (f boardFrame) leadLine(width int) string {
@@ -140,11 +145,11 @@ func (f boardFrame) leadLine(width int) string {
 		if f.took >= longWait {
 			at, tint = at+" · "+formatElapsed(f.took), f.st.Warn
 		}
-		if n := len(f.data.Tasks); n > 0 && !slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Group != BoardDone }) {
+		if f.allDone() {
 			at += " · the tasks are done, its answer comes next"
 		}
 		return tint(ellipsize(at, width))
-	case f.data.Lead != "" && f.data.Over:
+	case f.data.Lead != "" && (f.data.Over || f.allDone() && !slices.ContainsFunc(f.data.Team, func(m BoardMember) bool { return m.State == "" })):
 		return f.st.Dim(ellipsize(name+" · waits for you", width))
 	case f.data.Lead != "":
 		return f.st.Dim(ellipsize(name+" · waits for mail from the team, and for you", width))
