@@ -148,7 +148,11 @@ func NewCrew(ctx context.Context, store *Store, host Host, run Run) (*Crew, erro
 			continue
 		}
 		host.Joined(m.Name)
-		if err := c.seat(m.Name); err != nil {
+		var said []string
+		if why, ok := brokeOffWhy(m.Detail); ok {
+			said = append(said, brokeOffNote(why))
+		}
+		if err := c.seat(m.Name, said...); err != nil {
 			return nil, err
 		}
 	}
@@ -401,7 +405,11 @@ func (c *Crew) interrupted(ctx context.Context, s *seat, m Member, am *agent.Mem
 	if known {
 		c.keep(c.host.Leave(ctx, m, am, false))
 	}
-	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberIdle, ""))
+	detail := ""
+	if _, ok := brokeOffWhy(m.Detail); ok {
+		detail = m.Detail
+	}
+	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberIdle, detail))
 	c.mu.Lock()
 	delete(c.members, s.name)
 	close(s.gone)
@@ -837,6 +845,22 @@ func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOu
 // a member whose provider is away.
 const failuresTold = 5
 
+// tryAgainAt begins the detail of a member waiting to retry a broken-off turn.
+const tryAgainAt = "it tries again by itself at "
+
+func brokeOffWhy(detail string) (string, bool) {
+	rest, ok := strings.CutPrefix(detail, tryAgainAt)
+	if !ok {
+		return "", false
+	}
+	_, why, ok := strings.Cut(rest, ": ")
+	return why, ok
+}
+
+func brokeOffNote(why string) string {
+	return "This is from kode: your turn before this broke off: " + why + ". See how much of it is done, and go on with what is still yours."
+}
+
 // brokeOff has a member whose turn ended with err wait and go on with what it was at, until
 // that works: a provider that is away is away for the lead too, so that nobody would take it
 // up again in the night. A message to it ends the wait.
@@ -844,8 +868,8 @@ func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
 	wait := llm.NextTry(llm.LaterTries, s.failed, err)
 	s.failed++
 	why := ui.ClipOneLine(err.Error(), 300)
-	until := "it tries again by itself at " + c.store.now().Add(wait).Format("15:04")
-	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, until+": "+why))
+	until := tryAgainAt + c.store.now().Add(wait).Format("15:04")
+	c.keep(c.store.SetMember(context.WithoutCancel(ctx), c.run.ID, s.name, MemberWorking, until+": "+why))
 	c.host.Changed()
 	help := " · /swarm stop ends the team"
 	switch {
@@ -861,7 +885,7 @@ func (c *Crew) brokeOff(ctx context.Context, s *seat, err error) {
 		c.wakeLead()
 	}
 	c.mu.Lock()
-	s.said = append(s.said, "This is from kode: your turn before this broke off: "+why+". See how much of it is done, and go on with what is still yours.")
+	s.said = append(s.said, brokeOffNote(why))
 	c.mu.Unlock()
 	over, stop := llm.Later(wait)
 	defer stop()

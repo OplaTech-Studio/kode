@@ -677,3 +677,64 @@ func TestCrashAfterSaveBeforeMarkReadDoesNotRedeliverMail(t *testing.T) {
 		}
 	})
 }
+
+func auditOnceBack(back *atomic.Bool) func(string, []llm.Message) (llm.Message, error) {
+	return func(_ string, conversation []llm.Message) (llm.Message, error) {
+		if !back.Load() {
+			return llm.Message{}, fmt.Errorf("provider down: %w", llm.ErrNoAPIKey)
+		}
+		if slices.ContainsFunc(conversation, func(m llm.Message) bool {
+			return strings.Contains(m.Content, "audit the token check")
+		}) {
+			return say("audit done")
+		}
+		return say("missing request")
+	}
+}
+
+func TestRestartDuringBrokeOffDoesNotDropMemberMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		limitPause bool
+	}{
+		{"pause or restart", false},
+		{"limit pause during brokeOff", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var back atomic.Bool
+			var limits team.Limits
+			if tc.limitPause {
+				limits.InputTokens = 500
+			}
+			r := newCrewRig(t, limits, auditOnceBack(&back))
+			r.spawn("a")
+			r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+			if !r.crew.Tell("a", "audit the token check") {
+				t.Fatal("a was not told")
+			}
+			if mail := r.waitLead(); !strings.Contains(mail, "API key is missing") {
+				t.Fatalf("unexpected lead mail:\n%s", mail)
+			}
+			r.waitFor("a waiting in brokeOff", func() bool {
+				members, err := r.store.Members(t.Context(), runID)
+				must(t, err)
+				return len(members) == 1 && strings.HasPrefix(members[0].Detail, "it tries again by itself at ")
+			})
+			if tc.limitPause {
+				r.crew.LeadUsed(llm.TokenUsage{InputTokens: 1000}, 0)
+				r.waitFor("limit pause", func() bool { return r.crew.Limited() && r.crew.Size() == 0 })
+				_ = r.waitLead()
+				must(t, r.store.SetLimits(t.Context(), runID, team.Limits{InputTokens: 100000}))
+			}
+			r.end()
+			back.Store(true)
+			r.start()
+			r.crew.Resume()
+			if mail := r.waitLead(); !strings.Contains(mail, "a answered:\naudit done") {
+				t.Errorf("lead did not get answer after restart:\n%s", mail)
+			}
+		})
+	}
+}
