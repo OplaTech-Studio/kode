@@ -209,16 +209,21 @@ func TestAGoalThatIsStoppedIsNotDone(t *testing.T) {
 	r.send(id, "/recap all")
 	r.wait(id, "asked for nothing", func(fleet.Session) bool { n, err := r.s.store.Waiting(t.Context(), id); return err == nil && n == 0 })
 	stopped()
-	r.send(id, "leave it")
-	r.waitAsked("leave it")
-	r.waitState(id, fleet.Completed)
+	said := func(message, want string) {
+		t.Helper()
+		r.send(id, message)
+		r.wait(id, want, func(row fleet.Session) bool { return row.State == fleet.Completed && strings.HasPrefix(row.Summary, want) })
+	}
+	said("leave it", "goal not reached · Did: ") // or nobody would find it again in the lists
+	r.send(id, "/goal stop")
+	said("and now", "Did: and now")
 }
 
 func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)
 	tw.app.teamworkRef.Store(tw)
-	b := &bgSession{repl: &repl{app: tw.app}}
+	b := &bgSession{repl: &repl{app: tw.app, active: &activeSession{}}}
 	done := fleet.Report{State: fleet.Completed, Summary: "it runs"}
 	if got := b.beside(done); got != done {
 		t.Errorf("without a run: %+v", got)

@@ -1045,6 +1045,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 		r.State, r.Summary = fleet.Idle, stopped
 	case b.repl.app.goalReached(since):
 		r.Summary = b.line("goal reached · " + r.Summary)
+	case b.repl.app.hasGoal(b.repl.active.currentID()): // the user has asked for something else since, and it is still there
+		r.Summary = b.line("goal not reached · " + r.Summary)
 	}
 	return r
 }
