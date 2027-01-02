@@ -268,7 +268,7 @@ func (v *agentView) setRows(e *Editor, rows []SessionRow) {
 	}
 	title := "kode agents"
 	if waiting > 0 {
-		title = strconv.Itoa(waiting) + " awaiting input · " + title
+		title = CountStates(slices.Repeat([]string{"needs_input"}, waiting), "") + " · " + title
 	}
 	if title != v.title {
 		v.title = title

@@ -40,7 +40,7 @@ func TestResumeSaysWhichConversationRuns(t *testing.T) {
 	r.waitState(r.start("WRITE the file"), fleet.NeedsInput)
 	s := r.open()
 	s.send("/resume\r")
-	waitForPlain(t, s.out, "waits for you in the background")
+	waitForPlain(t, s.out, "WRITE the file needs you ↑/↓ to navigate") // the line at the start and the footer say it too
 	s.send("\x1b")
 	s.send("\x04")
 	s.ends()

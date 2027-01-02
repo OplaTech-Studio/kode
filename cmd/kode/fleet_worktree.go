@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -238,48 +236,17 @@ func (a *app) mentionSessions(ctx context.Context) {
 
 // inBackground says what the sessions of a folder are at, "" without one.
 func inBackground(rows []fleet.Session) string {
-	const list = " · kode agents lists them"
-	goOn, done, rest := 0, 0, 0
-	for _, row := range rows {
-		switch row.State {
-		case fleet.Working, fleet.Queued, fleet.NeedsInput:
-			goOn++
-		case fleet.Completed:
-			done++
-		default: // stopped, failed or given no task yet
-			rest++
-		}
-	}
-	if len(rows) == 1 {
-		is := "goes on here in the background"
-		switch {
-		case done == 1:
-			is = "is done, in the background"
-		case rest == 1:
-			is = "is not done, and waits in the background"
-		}
-		return rows[0].Name + " " + is + " · kode attach " + rows[0].ID + " opens it"
-	}
-	var parts []string
-	if goOn > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s on here in the background", goOn, textutil.Plural(goOn, "session goes", "sessions go")))
-	}
-	of := func(n int, is string) {
-		if n == 0 {
-			return
-		}
-		who := ""
-		if len(parts) == 0 {
-			who = textutil.Plural(n, " background session", " background sessions") + " of this folder"
-		}
-		parts = append(parts, fmt.Sprintf("%d%s %s %s", n, who, textutil.Plural(n, "is", "are"), is))
-	}
-	of(done, "done")
-	of(rest, "not done")
-	if len(parts) == 0 {
+	switch len(rows) {
+	case 0:
 		return ""
+	case 1:
+		return "background session " + rows[0].Name + " " + standsAs(rows[0].State) + " · kode attach " + rows[0].ID + " opens it"
 	}
-	return strings.Join(parts, ", ") + list
+	states := make([]fleet.State, len(rows))
+	for i, row := range rows {
+		states[i] = row.State
+	}
+	return fmt.Sprintf("%d background sessions here: %s · kode agents lists them", len(rows), countStates(states, ", "))
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript

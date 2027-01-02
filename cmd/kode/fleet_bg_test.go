@@ -465,11 +465,11 @@ func TestANewSessionNamesThoseInTheBackground(t *testing.T) {
 	}
 	first := r.start("ASK me")
 	r.waitState(first, fleet.NeedsInput)
-	says("ASK me goes on here in the background · kode attach " + first + " opens it")
+	says("background session ASK me needs you · kode attach " + first + " opens it")
 	r.waitState(r.start("say hello"), fleet.Completed)
-	says("1 session goes on here in the background, 1 is done · kode agents lists them")
+	says("2 background sessions here: 1 needs you, 1 done · kode agents lists them")
 	r.waitState(r.start("ASK me too"), fleet.NeedsInput)
-	says("2 sessions go on here in the background, 1 is done · kode agents lists them")
+	says("3 background sessions here: 2 need you, 1 done · kode agents lists them")
 }
 
 func TestANewSessionNamesOneThatIsDone(t *testing.T) {
@@ -478,7 +478,7 @@ func TestANewSessionNamesOneThatIsDone(t *testing.T) {
 	id := r.start("say hello")
 	r.waitState(id, fleet.Completed)
 	s := r.open()
-	waitForPlain(t, s.out, "say hello is done, in the background · kode attach "+id+" opens it")
+	waitForPlain(t, s.out, "background session say hello is done · kode attach "+id+" opens it")
 	s.send("\x04")
 	s.ends()
 }
@@ -493,10 +493,11 @@ func TestWhatIsSaidOfTheSessionsInTheBackground(t *testing.T) {
 	}
 	for want, rows := range map[string][]fleet.Session{
 		"": nil,
-		"bob is not done, and waits in the background · kode attach a1 opens it":                of(fleet.Idle),
-		"2 background sessions of this folder are done · kode agents lists them":                of(fleet.Completed, fleet.Completed),
-		"2 background sessions of this folder are done, 1 is not done · kode agents lists them": of(fleet.Completed, fleet.Stopped, fleet.Completed),
-		"1 session goes on here in the background, 2 are not done · kode agents lists them":     of(fleet.Failed, fleet.Working, fleet.Idle),
+		"background session bob has stopped · kode attach a1 opens it":              of(fleet.Idle),
+		"background session bob is queued · kode attach a1 opens it":                of(fleet.Queued),
+		"2 background sessions here: 2 done · kode agents lists them":               of(fleet.Completed, fleet.Completed),
+		"3 background sessions here: 1 stopped, 2 done · kode agents lists them":    of(fleet.Completed, fleet.Stopped, fleet.Completed),
+		"3 background sessions here: 1 working, 2 stopped · kode agents lists them": of(fleet.Failed, fleet.Working, fleet.Idle),
 	} {
 		if got := inBackground(rows); got != want {
 			t.Errorf("it says %q, want %q", got, want)
@@ -509,9 +510,9 @@ func TestTheFooterCountsWhoWaits(t *testing.T) {
 	r := newFleetRig(t, "")
 	r.waitState(r.start("ASK me"), fleet.NeedsInput)
 	s := r.open()
-	waitForOutput(t, s.out, "← 1 agent waits")
+	waitForOutput(t, s.out, "← 1 needs you")
 	r.waitState(r.start("ASK me too"), fleet.NeedsInput)
-	waitForOutput(t, s.out, "← 2 agents wait")
+	waitForOutput(t, s.out, "← 2 need you")
 	s.send("\x04")
 	s.ends()
 }

@@ -434,7 +434,7 @@ func (s *supervisor) printLogs(ctx context.Context, row fleet.Session, stdout io
 			out.BlankLine()
 		}
 	}
-	out.Info(fmt.Sprintf("%s · %s · %s", row.Name, strings.ReplaceAll(string(row.State), "_", " "), row.Summary))
+	out.Info(fmt.Sprintf("%s · %s · %s", row.Name, ui.StateWord(string(row.State)), row.Summary))
 	events, err := s.store.Events(ctx, row.ID)
 	if err != nil {
 		return err
@@ -527,14 +527,33 @@ func (s *supervisor) stateOf(ctx context.Context, row fleet.Session) fleet.State
 // leftBehindAs says what a session is at that the user has just left.
 func leftBehindAs(row fleet.Session, state fleet.State) string {
 	switch state {
-	case fleet.Working, fleet.Queued:
-		return row.Name + " goes on in the background"
-	case fleet.NeedsInput:
-		return row.Name + " waits for you in the background"
-	case fleet.Completed:
-		return row.Name + " is done, and stays on the list of kode agents"
+	case fleet.Working:
+		return row.Name + " goes on working in the background"
+	case fleet.Queued, fleet.NeedsInput:
+		return row.Name + " " + standsAs(state) + ", and waits in the background"
 	}
-	return row.Name + " is not done, and stays on the list of kode agents"
+	return row.Name + " " + standsAs(state) + ", and stays on the list of kode agents"
+}
+
+// standsAs says behind the name of a session what it is at, in the words of the list.
+func standsAs(state fleet.State) string {
+	word := ui.StateWord(string(state))
+	switch state {
+	case fleet.NeedsInput:
+		return word
+	case fleet.Idle, fleet.Failed, fleet.Stopped:
+		return "has " + word
+	}
+	return "is " + word
+}
+
+// countStates says how many sessions are at what, in the words of the list.
+func countStates(states []fleet.State, sep string) string {
+	words := make([]string, len(states))
+	for i, state := range states {
+		words[i] = string(state)
+	}
+	return ui.CountStates(words, sep)
 }
 
 // watchResizes tells when the terminal has another size, and nothing more once stop has returned.

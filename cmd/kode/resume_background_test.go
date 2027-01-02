@@ -11,7 +11,7 @@ import (
 // having to type another command.
 func TestResumeOpensASessionThatIsInTheBackground(t *testing.T) {
 	t.Parallel()
-	const question, down = "waits in the background", "\x1b[B"
+	const question, down = "runs in the background", "\x1b[B"
 	for name, tc := range map[string]struct {
 		task, keys string
 		state      fleet.State

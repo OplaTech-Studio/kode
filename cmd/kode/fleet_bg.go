@@ -422,5 +422,5 @@ func (a *app) waitingDetail() string {
 	if n == 0 {
 		return ""
 	}
-	return strings.TrimSpace(fmt.Sprintf("← %d %s", n, textutil.Plural(int(n), "agent waits", "agents wait")))
+	return "← " + countStates(slices.Repeat([]fleet.State{fleet.NeedsInput}, int(n)), "")
 }

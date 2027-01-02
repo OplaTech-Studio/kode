@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -47,22 +49,47 @@ func (s *Screen) pinPage(on bool) {
 	}
 }
 
+// stateGroup is what the user calls one or more states of a session, on every screen and as the
+// page on the phone does. many is the word behind more than one.
 type stateGroup struct {
-	title  string
-	states []string
+	one, many string
+	states    []string
 }
 
 // viewGroups are the groups by state, in the order in which they matter.
 var viewGroups = []stateGroup{
-	{"Needs input", []string{"needs_input"}},
-	{"Working", []string{"working"}},
-	{"Queued", []string{"queued"}},
-	{"Not done", []string{"idle", "failed", "stopped"}},
-	{"Completed", []string{"completed"}},
+	{"needs you", "need you", []string{"needs_input"}},
+	{"working", "working", []string{"working"}},
+	{"queued", "queued", []string{"queued"}},
+	{"stopped", "stopped", []string{"idle", "failed", "stopped"}},
+	{"done", "done", []string{"completed"}},
 }
+
+func (g stateGroup) title() string { return strings.ToUpper(g.one[:1]) + g.one[1:] }
 
 func stateRank(state string) int {
 	return max(0, slices.IndexFunc(viewGroups, func(g stateGroup) bool { return slices.Contains(g.states, state) }))
+}
+
+// StateWord is what the user calls state, one of those of SessionRow.
+func StateWord(state string) string { return viewGroups[stateRank(state)].one }
+
+// CountStates says how many sessions are at what, such as "1 needs you · 2 done", with sep
+// between them.
+func CountStates(states []string, sep string) string {
+	var parts []string
+	for _, g := range viewGroups {
+		n := 0
+		for _, state := range states {
+			if slices.Contains(g.states, state) {
+				n++
+			}
+		}
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, textutil.Plural(n, g.one, g.many)))
+		}
+	}
+	return strings.Join(parts, sep)
 }
 
 // viewGroup is a heading and its sessions.
@@ -89,7 +116,7 @@ func (v *agentView) groups() []viewGroup {
 		if !v.filter.matches(r) {
 			continue
 		}
-		title := viewGroups[stateRank(r.State)].title
+		title := viewGroups[stateRank(r.State)].title()
 		if v.opts.ByDir {
 			title = r.Dir
 		}
@@ -266,20 +293,11 @@ func windowTop(n, at, room int) int {
 }
 
 func (v *agentView) headLine(st Styles, width int) string {
-	count := map[string]int{}
-	for _, r := range v.rows {
-		count[r.State]++
+	states := make([]string, len(v.rows))
+	for i, r := range v.rows {
+		states[i] = r.State
 	}
-	var parts []string
-	for _, p := range []struct{ state, text string }{
-		{"needs_input", "awaiting input"}, {"working", "working"}, {"queued", "queued"}, {"completed", "completed"},
-		{"failed", "failed"}, {"stopped", "stopped"}, {"idle", "idle"},
-	} {
-		if n := count[p.state]; n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n, p.text))
-		}
-	}
-	left := strings.Join(parts, " · ")
+	left := CountStates(states, " · ")
 	if left == "" {
 		left = "no background sessions"
 	}
@@ -378,11 +396,12 @@ func (v *agentView) moreColumns(free int) int {
 	return 0
 }
 
-// summaryOf is the line of a session, which says of one that failed or was stopped that it was.
+// summaryOf is the line of a session, which says of one that failed or was stopped that what
+// follows is the reason.
 func summaryOf(r SessionRow) string {
 	summary := oneLine(r.Summary)
-	if (r.State == "failed" || r.State == "stopped") && !strings.HasPrefix(summary, r.State) {
-		return r.State + ": " + summary
+	if word := StateWord(r.State); (r.State == "failed" || r.State == "stopped") && !strings.HasPrefix(summary, word) {
+		return word + ": " + summary
 	}
 	return summary
 }
@@ -440,10 +459,7 @@ func (v *agentView) panelLines(st Styles, r SessionRow, width, room int) []strin
 		}
 		return out
 	}
-	state := strings.ReplaceAll(r.State, "_", " ") + " for " + shortAge(v.now().Sub(r.Since))
-	if age := shortAge(v.now().Sub(r.Since)); age == "now" {
-		state = strings.ReplaceAll(r.State, "_", " ") + " since just now"
-	}
+	state := StateWord(r.State) + " · " + shortAge(v.now().Sub(r.Since))
 	if !r.Running {
 		state += " · its process has ended; a reply starts it again"
 	}
@@ -510,7 +526,20 @@ type filterPart struct{ key, text string }
 // stateWords are other words for the states.
 var stateWords = map[string]string{
 	"blocked": "needs_input", "waiting": "needs_input", "input": "needs_input", "needs-input": "needs_input",
-	"done": "completed", "running": "working", "error": "failed",
+	"running": "working", "error": "failed",
+}
+
+// statesCalled are the states that text begins the name of: the word of the user, or the one in
+// the JSON.
+func statesCalled(text string) (states []string) {
+	for _, g := range viewGroups {
+		for _, state := range g.states {
+			if strings.HasPrefix(g.one, text) || strings.HasPrefix(state, text) {
+				states = append(states, state)
+			}
+		}
+	}
+	return states
 }
 
 // parseViewFilter reads a line that begins with s:, n: or o:. Every part has to
@@ -534,9 +563,7 @@ func parseViewFilter(line string) viewFilter {
 			continue
 		}
 		f.parts[i].text = cmp.Or(stateWords[p.text], p.text)
-		if known := slices.ContainsFunc(viewGroups, func(g stateGroup) bool {
-			return slices.ContainsFunc(g.states, func(s string) bool { return strings.HasPrefix(s, f.parts[i].text) })
-		}); !known {
+		if len(statesCalled(f.parts[i].text)) == 0 {
 			f.bad = p.text
 		}
 	}
@@ -547,7 +574,7 @@ func (f viewFilter) active() bool { return len(f.parts) > 0 }
 
 func (f viewFilter) hint() string {
 	if f.bad != "" {
-		return "no state " + TermSafe(f.bad) + ": needs_input, working, queued, completed, idle, failed or stopped"
+		return "no state " + TermSafe(f.bad) + ": needs you, working, queued, stopped or done"
 	}
 	return "n: name · s: state · o: answer · enter to open · esc to clear"
 }
@@ -557,7 +584,7 @@ func (f viewFilter) matches(r SessionRow) bool {
 		var ok bool
 		switch p.key {
 		case "s":
-			ok = strings.HasPrefix(r.State, p.text)
+			ok = slices.Contains(statesCalled(p.text), r.State)
 		case "n":
 			ok = strings.Contains(strings.ToLower(r.Name+"\n"+r.Prompt), p.text)
 		case "o":

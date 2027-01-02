@@ -249,7 +249,7 @@ func TestWhatKodeLogsShowsOfASession(t *testing.T) {
 	}
 	for _, want := range []string{
 		"fix the login test", "Did: fix the login test",
-		"the login bug · completed · Did: fix the login test",
+		"the login bug · done · Did: fix the login test",
 		"created", "mode default",
 		"its process said:", "LOGEND", "[redacted]",
 	} {
@@ -266,7 +266,7 @@ func TestWhatKodeLogsShowsOfASession(t *testing.T) {
 	// A session whose process said nothing has nothing to add.
 	quiet := r.add(fleet.Session{ID: "l2", Name: "a quiet one", CWD: r.repo, State: fleet.Completed, Summary: "Did: it"})
 	code, out, errOut = r.run("logs", quiet.ID)
-	if code != 0 || errOut != "" || !strings.Contains(out, "a quiet one · completed · Did: it") || strings.Contains(out, "its process said") {
+	if code != 0 || errOut != "" || !strings.Contains(out, "a quiet one · done · Did: it") || strings.Contains(out, "its process said") {
 		t.Errorf("kode logs of a quiet session: %d, %q, %q", code, out, errOut)
 	}
 
@@ -289,7 +289,7 @@ func TestTheCommandsOnASessionFromTheShell(t *testing.T) {
 		t.Errorf("kode attach without a terminal: %d, %q, %q", code, out, errOut)
 	}
 	// A session with no process is told its turn is over, and that is all.
-	if code, out, errOut := r.run("stop", bob.ID); code != 0 || errOut != "" || out != "bob does not run; it is idle\n" {
+	if code, out, errOut := r.run("stop", bob.ID); code != 0 || errOut != "" || out != "bob does not run; it has stopped\n" {
 		t.Errorf("kode stop of a session that does not run: %d, %q, %q", code, out, errOut)
 	}
 	if row := r.find(bob.ID); row.State != fleet.Idle || row.Summary != "waiting for its next message" {
@@ -335,8 +335,8 @@ func TestTheCommandsOnASessionFromTheShell(t *testing.T) {
 func TestWhatIsSaidOfASessionThatIsLeft(t *testing.T) {
 	t.Parallel()
 	for state, want := range map[fleet.State]string{
-		fleet.Working: "bob goes on in the background", fleet.Queued: "bob goes on in the background", fleet.NeedsInput: "bob waits for you in the background",
-		fleet.Completed: "bob is done, and stays on the list of kode agents", fleet.Idle: "bob is not done, and stays on the list of kode agents",
+		fleet.Working: "bob goes on working in the background", fleet.Queued: "bob is queued, and waits in the background", fleet.NeedsInput: "bob needs you, and waits in the background",
+		fleet.Completed: "bob is done, and stays on the list of kode agents", fleet.Idle: "bob has stopped, and stays on the list of kode agents",
 	} {
 		if got := leftBehindAs(fleet.Session{Name: "bob"}, state); got != want {
 			t.Errorf("%s: %q, want %q", state, got, want)

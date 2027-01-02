@@ -480,7 +480,7 @@ func TestAReplyIsKeptForTheSession(t *testing.T) {
 		r.add(fleet.Session{ID: "a11111", Name: "bob", State: fleet.Idle, CWD: r.repo})
 
 		said, err := keys.Reply(t.Context(), "a11111", "/stop")
-		if err != nil || said != "bob does not run; it is idle" {
+		if err != nil || said != "bob does not run; it has stopped" {
 			t.Errorf("/stop said %q, %v", said, err)
 		}
 		if row := r.find("a11111"); row.InTurn {
@@ -543,7 +543,7 @@ func TestTheKeysActOnTheSessionAsItIsNow(t *testing.T) {
 
 	// The view was made before the rename and still stops the session by the
 	// name it has now.
-	if said, err := keys.Stop(t.Context(), "a11111"); err != nil || said != "the name it has now does not run; it is completed" {
+	if said, err := keys.Stop(t.Context(), "a11111"); err != nil || said != "the name it has now does not run; it is done" {
 		t.Errorf("stopping it said %q, %v", said, err)
 	}
 

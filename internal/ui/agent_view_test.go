@@ -177,8 +177,8 @@ func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 		return shows("api client retries")(rows) && shows("❯ describe a task")(rows)
 	})
 	order := []string{
-		"1 awaiting input · 1 working · 1 completed · 1 failed", "Needs input", "api client retries", "Working", "dark mode toggle",
-		"Not done", "flaky test", "Completed", "cli flag docs", "❯ describe a task", "enter to open · space to reply",
+		"1 needs you · 1 working · 1 stopped · 1 done", "Needs you", "api client retries", "Working", "dark mode toggle",
+		"Stopped", "flaky test", "Done", "cli flag docs", "❯ describe a task", "enter to open · space to reply",
 	}
 	for i := 1; i < len(order); i++ {
 		if at(t, got, order[i-1]) >= at(t, got, order[i]) {
@@ -188,7 +188,7 @@ func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 	for row, want := range map[string]string{
 		"api client retries": "❯ * api client retries  Should it retry on 429?",
 		"dark mode toggle":   "  * dark mode toggle",
-		"flaky test":         "failed: HTTP 500",
+		"flaky test":         "stopped: HTTP 500",
 	} {
 		if line := got[at(t, got, row)]; !strings.Contains(line, want) {
 			t.Errorf("row %q, want %q", line, want)
@@ -338,7 +338,7 @@ func TestThePanelAnswersAQuestion(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 100, 30, nil, boardRows()...)
 	b.typeKeys(t, " ")
-	got := b.waitScreen(t, "the panel", shows("needs input for 12m"))
+	got := b.waitScreen(t, "the panel", shows("needs you · 12m"))
 	for _, want := range []string{"Should it retry on 429?", "1. Retry — with backoff", "2. Fail", "❯ a number, or an answer in your own words"} {
 		at(t, got, want)
 	}
@@ -388,7 +388,7 @@ func TestThePanelLeavesPermissionsToTheSession(t *testing.T) {
 	b := openBoard(t, 100, 24, nil, SessionRow{ID: "p1", Name: "deploy", State: "needs_input", Since: time.Now().Add(-5 * time.Minute),
 		Summary: "asks for permission: Bash command", Running: true, OnlyInside: true})
 	b.typeKeys(t, " ")
-	got := b.waitScreen(t, "the panel", shows("needs input for 5m"))
+	got := b.waitScreen(t, "the panel", shows("needs you · 5m"))
 	at(t, got, "asks for permission: Bash command")
 	at(t, got, "open the session to answer")
 }
@@ -403,6 +403,8 @@ func TestFiltersOfTheAgentView(t *testing.T) {
 		"n:dark theme": {"dark mode toggle"},
 		"o:links work": {"cli flag docs"},
 		"s:failed n:t": {"flaky test"},
+		"s:stopped":    {"flaky test"},
+		"s:needs you":  {"api client retries"},
 		"n:c s:done":   {"cli flag docs"},
 		"n:":           all,
 		"fix n:t":      all, // a task, not a filter
@@ -435,7 +437,7 @@ func TestEnterOnAFilterOpensAndNeverStarts(t *testing.T) {
 	b.waitDid(t, "open f1")
 	b.waitScreen(t, "the way back", shows("back from f1"))
 	b.typeKeys(t, "\x1b\x1b[99~s:nonsense")
-	b.waitScreen(t, "the states there are", shows("no state nonsense"))
+	b.waitScreen(t, "the states there are", shows("no state nonsense: needs you, working, queued, stopped or done"))
 	if slices.ContainsFunc(b.did, func(d string) bool { return strings.HasPrefix(d, "dispatch") }) {
 		t.Errorf("did %q", b.did)
 	}
@@ -445,7 +447,7 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 90, 24, nil, boardRows()...)
 	b.typeKeys(t, "\x1b[F\x0f")
-	got := b.waitScreen(t, "the fold", shows("Completed · 1 folded"))
+	got := b.waitScreen(t, "the fold", shows("Done · 1 folded"))
 	if !shows("enter to unfold the group")(got) {
 		t.Errorf("over a folded group the line under the box says\n%s", strings.Join(got, "\n"))
 	}
@@ -455,7 +457,7 @@ func TestAFoldedGroupOpensForAFilter(t *testing.T) {
 	b.typeKeys(t, "n:cli")
 	b.waitScreen(t, "the match", shows("cli flag docs"))
 	b.typeKeys(t, "\x1b")
-	b.waitScreen(t, "the fold again", shows("Completed · 1 folded"))
+	b.waitScreen(t, "the fold again", shows("Done · 1 folded"))
 	b.typeKeys(t, "\x1b[F\r") // a folded group is a line that enter opens, with its first session in hand
 	b.waitScreen(t, "the group", shows("cli flag docs"))
 	b.typeKeys(t, "\r")
@@ -506,7 +508,7 @@ func TestTheViewRingsOncePerChange(t *testing.T) {
 			if got := rings(); got != map[bool]int{true: 1, false: 0}[bell] {
 				t.Errorf("the bell rang %d times", got)
 			}
-			if !strings.Contains(b.buf.String(), titleANSI("2 awaiting input · kode agents")) {
+			if !strings.Contains(b.buf.String(), titleANSI("2 need you · kode agents")) {
 				t.Error("the title does not say how many wait")
 			}
 			b.typeKeys(t, "\x1b")
@@ -583,7 +585,7 @@ func TestTextOfASessionCannotDrawOnTheTerminal(t *testing.T) {
 	b := openBoard(t, 100, 24, nil, SessionRow{ID: evil, Name: evil, State: "needs_input", Summary: evil, Since: time.Now(), Dir: evil, Model: evil,
 		Usage: evil, QuestionID: "x", Questions: []AskQuestion{{Question: evil, Options: []AskOption{{Label: evil, Description: evil}}}}, Facts: []string{evil}})
 	b.typeKeys(t, " ")
-	b.waitScreen(t, "the panel", shows("needs input since"))
+	b.waitScreen(t, "the panel", shows("needs you · now"))
 	if out := b.buf.String(); strings.Contains(out, "\x1b]0;owned") || strings.Contains(out, "\u202e") {
 		t.Error("control characters of a session reached the terminal")
 	}

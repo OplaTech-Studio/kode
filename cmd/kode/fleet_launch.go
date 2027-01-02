@@ -311,7 +311,7 @@ func (s *supervisor) end(ctx context.Context, row fleet.Session, ask func(contex
 		return "", err
 	}
 	if !row.Alive {
-		return fmt.Sprintf("%s does not run; it is %s", row.Name, strings.ReplaceAll(string(row.State), "_", " ")), nil
+		return fmt.Sprintf("%s does not run; it %s", row.Name, standsAs(row.State)), nil
 	}
 	if openElsewhere(row) {
 		return "", fmt.Errorf("%s is open in another terminal", row.Name)

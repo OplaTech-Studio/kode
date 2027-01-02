@@ -27,7 +27,7 @@ func (o *opener) open(ctx context.Context, row fleet.Session) (here bool, err er
 		if launchOf(row).Remote {
 			ends += " and with remote control"
 		}
-		choice, ok, err := loopPrompter{r.prompter, r.pressed}.Pick(ctx, "This session waits in the background", []ui.PickItem{
+		choice, ok, err := loopPrompter{r.prompter, r.pressed}.Pick(ctx, "This session runs in the background", []ui.PickItem{
 			{Label: "Go on with it here", Note: ends},
 			{Label: "Open it where it runs"},
 		})
@@ -87,7 +87,7 @@ func (r *appSessionResumer) isAway(row fleet.Session) bool {
 }
 
 // doingNow is what /resume says of a session whose process runs.
-var doingNow = map[fleet.State]string{fleet.Working: "at work in the background", fleet.NeedsInput: "waits for you in the background"}
+var doingNow = map[fleet.State]string{fleet.Working: "working in the background", fleet.NeedsInput: "needs you"}
 
 // withAway adds the sessions of away to mine, the newest first, and says which are at work.
 func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionSummary) []memory.SessionSummary {
