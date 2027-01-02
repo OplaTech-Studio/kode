@@ -62,6 +62,9 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 	if model.wait(t, "lead", 3); strings.Contains(row.Summary, "swarm") {
 		t.Errorf("its team has nothing to do, and it says %q", row.Summary)
 	}
+	r.wait(id, "word that the team is done", func(row fleet.Session) bool {
+		return strings.HasPrefix(row.Summary, "the team has done its tasks, 2 of 2 · ")
+	})
 	r.wait(id, "no team in the list", func(fleet.Session) bool { return r.webRow(w, id).Team == nil })
 	r.seesBoard(w, id, `"done":2`, "Swarm · 2 of 2 done")
 	if rows, err := w.List(t.Context()); err != nil || len(rows) != 1 {

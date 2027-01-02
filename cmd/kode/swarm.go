@@ -37,6 +37,8 @@ type swarm struct {
 	mu   sync.Mutex
 	crew *team.Crew // nil without a team
 	done string     // how many of its tasks are, such as "2/3"
+	// doneAt is when the last of them was, zero while one is open.
+	doneAt time.Time
 	// stuck is a task that is blocked although the lead has answered since, so only the user can
 	// help, and what it needs; nil for none.
 	stuck *team.Task
@@ -143,7 +145,7 @@ func (s *swarm) letGo() error {
 	}
 	s.mu.Lock()
 	end := s.end
-	s.crew, s.host, s.end, s.done, s.stuck, s.seen, s.read = nil, nil, nil, "", nil, 0, 0
+	s.crew, s.host, s.end, s.done, s.doneAt, s.stuck, s.seen, s.read = nil, nil, nil, "", time.Time{}, nil, 0, 0
 	s.mu.Unlock()
 	if end == nil {
 		return nil
@@ -201,7 +203,11 @@ func (s *swarm) showBoard(ctx context.Context, crew *team.Crew) {
 		}
 		over := slices.DeleteFunc(slices.Clone(tasks), func(t team.Task) bool { return !t.State.Over() })
 		s.mu.Lock()
-		s.done = fmt.Sprintf("%d/%d", len(over), len(tasks))
+		if s.done = fmt.Sprintf("%d/%d", len(over), len(tasks)); len(over) < len(tasks) {
+			s.doneAt = time.Time{}
+		} else if s.doneAt.IsZero() {
+			s.doneAt = time.Now()
+		}
 		if s.stuck != nil && !slices.ContainsFunc(tasks, func(t team.Task) bool { return t.ID == s.stuck.ID && t.State == team.TaskBlocked }) {
 			s.stuck = nil
 		}
@@ -349,6 +355,20 @@ func (s *swarm) brief() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return strings.TrimSpace("swarm " + s.done)
+}
+
+// finished says that the team has done all its tasks since then, "" when it has not.
+func (s *swarm) finished(since time.Time) string {
+	crew := s.Crew()
+	if crew == nil || crew.Working() > 0 {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.doneAt.After(since) {
+		return ""
+	}
+	return "the team has done its tasks, " + strings.Replace(s.done, "/", " of ", 1)
 }
 
 // command is /swarm.
