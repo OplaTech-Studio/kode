@@ -1157,12 +1157,13 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 	if where == "" {
 		return
 	}
-	b.repl.activity.Info("its changes are " + where)
+	onPage := b.placeOnPage(ctx)
 	if taken {
-		b.talk.changed("its changes are " + where)
-		return
+		where = "its changes are " + where
+		onPage = where
 	}
-	b.talk.changed(b.placeOnPage(ctx))
+	b.repl.activity.Info(where)
+	b.talk.changed(onPage)
 }
 
 // changesAt says where the changes of a session are that works in a worktree of its own, "" when there
@@ -1184,20 +1185,14 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if open+commits == 0 {
 		return "", false
 	}
-	home := ui.ShortenPath(termSafe(b.origin), b.repl.app.Workspace.UserHomeDir, 0)
 	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() {
 		where = "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
 		if len(t.new) > 0 {
-			where += " · /worktrees in a terminal brings that into " + home
+			where += " · /worktrees in a terminal brings that into " + b.home()
 		}
 		return where, true
 	}
-	holds := held(open, commits, 0, 0)
-	if names, _, err := b.repl.app.openNamesIn(ctx, wt); err == nil && len(names) > 0 {
-		holds = strings.Replace(holds, notCommitted, notCommitted+": "+firstNames(names), 1)
-	}
-	return fmt.Sprintf("on branch %s in %s: %s · /diff shows them · /worktrees brings them into %s",
-		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), holds, home), false
+	return b.inCopy(ctx, open, commits) + " · /diff shows them · /worktrees brings them over", false
 }
 
 const asksForPermission = "asks for permission: "

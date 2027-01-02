@@ -10,6 +10,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -64,6 +65,27 @@ func (b *bgSession) lastTaken() (at time.Time) {
 		at = info.ModTime()
 	}
 	return at
+}
+
+// inCopy says what the session has made, and that the folder of the user does not have it yet.
+func (b *bgSession) inCopy(ctx context.Context, open, commits int) string {
+	var made []string
+	if commits > 0 {
+		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
+	}
+	if open > 0 {
+		files := fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files"))
+		if names, _, err := b.repl.app.openNamesIn(ctx, b.wt); err == nil && len(names) > 0 {
+			files += " (" + firstNames(names) + ")"
+		}
+		made = append(made, files)
+	}
+	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet", strings.Join(made, " and "), b.home())
+}
+
+// home is the folder that the user has chosen for the session, as they read it.
+func (b *bgSession) home() string {
+	return ui.ShortenPath(termSafe(b.origin), b.repl.app.Workspace.UserHomeDir, 0)
 }
 
 func patchOfEach(patch []byte) map[string]string {

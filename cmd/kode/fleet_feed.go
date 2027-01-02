@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -488,31 +486,10 @@ func (b *bgSession) placeOnPage(ctx context.Context) string {
 		return ""
 	}
 	_, open, commits, err := b.repl.app.changesIn(ctx, b.wt)
-	folder := b.folder(ctx)
-	if err != nil || folder == "" || open+commits == 0 {
+	if err != nil || open+commits == 0 {
 		return ""
 	}
-	var made []string
-	if commits > 0 {
-		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
-	}
-	if open > 0 {
-		files := fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files"))
-		if names, _, err := b.repl.app.openNamesIn(ctx, b.wt); err == nil && len(names) > 0 {
-			files += " (" + firstNames(names) + ")"
-		}
-		made = append(made, files)
-	}
-	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees.", strings.Join(made, " and "), folder)
-}
-
-// folder is the one that the user has chosen for the session, "" when that is not known.
-func (b *bgSession) folder(ctx context.Context) string {
-	row, err := b.store.Find(ctx, b.id)
-	if err != nil {
-		return ""
-	}
-	return ui.ShortenPath(termSafe(row.Origin), b.repl.app.Workspace.UserHomeDir, 0)
+	return b.inCopy(ctx, open, commits) + ". To bring that over, open kode in that folder on the computer and type /worktrees."
 }
 
 // changesAre marks the note of where the changes are, of which there is one.
@@ -632,7 +609,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 		return
 	}
 	if first := b.talk.remember(b.store.Dir(b.id), b.keepFile); first && b.wt.dir != "" {
-		b.talk.says("kode works in a copy of "+b.folder(b.ctx)+". Nothing changes in the folder itself until you take it over.", "")
+		b.talk.says("kode works in a copy of "+b.home()+". Nothing changes in the folder itself until you take it over.", "")
 	}
 	b.mu.Lock()
 	switch {
