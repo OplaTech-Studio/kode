@@ -145,9 +145,12 @@ func (s *sharedFSState) storedByGit(ctx context.Context, places []string) ([]str
 	return []string{filepath.Join(common, "objects"), filepath.Join(common, "modules")}, nil
 }
 
+// refusals are the words for it of C, of Java, of .NET and of what hides the reason.
+const refusals = `permission denied|\bEACCES\b|AccessDeniedException|access to the path [^\n]* is denied|check your permissions`
+
 // refusedAccess matches what programs print when the sandbox keeps a file from
 // them.
-var refusedAccess = regexp.MustCompile(`(?i)operation not permitted|permission denied|\bEPERM\b|\bEACCES\b`)
+var refusedAccess = regexp.MustCompile(`(?i)operation not permitted|\bEPERM\b|` + refusals)
 
 const maxNamedHidden = 5
 

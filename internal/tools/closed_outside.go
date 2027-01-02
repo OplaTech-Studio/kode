@@ -24,18 +24,24 @@ const closedOutsideNote = "[Your commands can write only in the workspace and in
 // which many do nothing at all. That no file of the user has to go there is for the model to
 // see.
 const closedHomeNote = "[Your commands can write only in the workspace and in $TMPDIR. A program that only wants to keep files of its own in the home directory can have another one: " +
-	"put HOME=$TMPDIR in front of the command. It does not find there what the user has set for it, and the user does not get what it writes there. When it has to be this place, " + runItOutside + "]"
+	"put HOME=$TMPDIR in front of the command, for Java JAVA_TOOL_OPTIONS=\"$JAVA_TOOL_OPTIONS -Duser.home=$TMPDIR\". It does not find there what the user has set for it, and the user does not get what it writes there. When it has to be this place, " + runItOutside + "]"
 
 const closedTmpNote = "[/tmp is closed to your commands: $TMPDIR is the place for their temporary files. Where a program has /tmp written in it, have it take $TMPDIR, or a folder of the workspace.]"
 
 // noSharedMemory matches what programs print that may not write in /dev/shm, where the C
 // library keeps semaphores and shared memory. Python names neither the place nor what it was for.
-var noSharedMemory = regexp.MustCompile(`(?i)(?:SemLock\(|\bsem_open\b|\bshm_open\b|/dev/shm)(?:[^\n]*\n){0,3}[^\n]*(?:permission denied|not permitted|\bEACCES\b|\bEPERM\b)|` +
+var noSharedMemory = regexp.MustCompile(`(?i)(?:SemLock\(|\bsem_open\b|\bshm_open\b|/dev/shm)(?:[^\n]*\n){0,8}[^\n]*(?:permission denied|not permitted|\bEACCES\b|\bEPERM\b)|` +
 	`(?:permission denied|not permitted)[^\n]*(?:/dev/shm|/psm_)`)
 
 const noSharedMemoryNote = "[Semaphores or shared memory with a name are closed to your commands on this system. Python's multiprocessing (Pool, Queue, ProcessPoolExecutor) needs them, " +
 	"and so does what uses it, such as flake8, n_jobs of scikit-learn or the workers of a DataLoader. Have it work in one process or with threads: flake8 -j1, n_jobs=1, num_workers=0, " +
 	"multiprocessing.dummy, ThreadPoolExecutor. Where it has to be processes, " + runItOutside + "]"
+
+// noRoot matches what sudo prints in the sandbox of Linux, where nothing gets more rights than it
+// began with. It goes on about a container, of which the user has none.
+var noRoot = regexp.MustCompile(`"no new privileges" flag is set`)
+
+const noRootNote = "[Nothing gets the rights of root in your sandbox, so sudo cannot work here, and no setting changes that. Do it without, in the workspace, or give the user the line to send, beginning with \"!\".]"
 
 // pipRefused matches what pip prints that may not write where the Python of the user has its
 // packages.
@@ -125,14 +131,24 @@ func (s *sharedFSState) runsByItself(dir string) bool {
 // their home or a disk that they have plugged in, that could not be written because the
 // sandbox keeps commands in the workspace, else "". What the sandbox hides from being read is
 // something else, and so is what the system itself refuses the user.
-func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) (note string) {
+func (s *sharedFSState) refusedOutside(output, command string, policy *sandbox.Policy) (note string) {
 	if policy == nil || s.ws.UserHomeDir == "" {
 		return ""
 	}
 	within := func(p string) func(string) bool {
 		return func(dir string) bool { _, ok := pathguard.LexicalRel(dir, p); return ok }
 	}
+	from := s.ws.WorktreeRoot
+	if dir := cdFirst.FindStringSubmatch(command); dir != nil {
+		from = filepath.Join(from, dir[1])
+	}
+	looks := 20 // of an output that is full of refusals the first tell enough
 	for line := range strings.SplitSeq(output, "\n") {
+		if refusedAccess.MatchString(line) && looks > 0 {
+			if looks--; s.leadsOut(from, line) {
+				return closedOutsideNote
+			}
+		}
 		p := filepath.Clean(namedPath.FindString(line))
 		rel, inHome := pathguard.LexicalRel(s.ws.UserHomeDir, p)
 		if !refusedAccess.MatchString(line) || !inHome && !ownedByUser(filepath.Dir(p)) || slices.ContainsFunc(policy.DenyReadPaths, within(p)) || within(p)(policy.ProjectTmpDir) {
@@ -147,6 +163,21 @@ func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) (n
 		}
 	}
 	return ""
+}
+
+// cdFirst is the directory that a command goes to first, where that is a plain relative one.
+var cdFirst = regexp.MustCompile(`^cd\s+(\w[\w./@+-]*)\s*(?:&&|;|\n)`)
+
+// leadsOut reports whether line names a file, as seen from the directory from, that is not in
+// the workspace: through a link, as to a folder with data on another disk, or through "..".
+func (s *sharedFSState) leadsOut(from, line string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" \t'\"`:,()=", r) }), func(name string) bool {
+		if filepath.IsAbs(name) || !strings.Contains(name, "/") {
+			return false
+		}
+		dir, err := filepath.EvalSymlinks(filepath.Join(from, filepath.Dir(name)))
+		return err == nil && !s.agentWrites(dir)
+	})
 }
 
 // refusedTmp reports whether output tells of a file in the temporary directory of the system,

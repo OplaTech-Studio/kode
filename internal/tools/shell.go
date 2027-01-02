@@ -315,7 +315,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	if policy != nil && folder != "" {
 		policy.ExtraWritePaths = append(policy.ExtraWritePaths, folder)
 	}
-	closedRoot := policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
+	closedRoot := t.rootClosed(ctx, policy)
 	if closedRoot {
 		t.state.makeInRoot(cmdStr)
 	}
@@ -349,7 +349,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	rules, shown := t.state.countAsRead(ctx, ac, out.Content, before)
 	out.Rules, out.Text = rules+labsAfter(textutil.TailUTF8(out.Content, 16<<10)), shown > len(out.Content)/2
 	out.Content = shorter(cmdStr, out.Content)
-	if agent.LeavesRunning(cmdStr) {
+	if takesItsServer(cmdStr) {
 		out.Content += endedWithItNote
 	}
 	rewritten()
@@ -368,7 +368,17 @@ func (t *shellTool) changedMeanwhile(ctx context.Context, call *shellCall, outsi
 
 // endedWithItNote is for a command that starts something with &. Without it a model
 // started a web server that way, and then looked in the browser for what was wrong.
-const endedWithItNote = "\n[what this command started with & has ended with it; run_in_background keeps a server running]"
+const endedWithItNote = "\n[what this command started with &, or as a daemon, has ended with it; run_in_background keeps a server running that stays in the foreground]"
+
+// takesItsServer reports whether command starts something that should go on without it, and ends with it.
+func takesItsServer(command string) bool {
+	return agent.LeavesRunning(command) || daemonStart.MatchString(command)
+}
+
+// daemonStart matches servers that go on by themselves. They say that all is well, end with the
+// command that has started them, and nobody finds them afterwards.
+var daemonStart = regexp.MustCompile(`\bpg_ctl\b[^;|&\n]*\sstart\b|\b(?:redis|valkey)-server\b[^;|&\n]*--daemonize\s+yes|\bmongod\b[^;|&\n]*\s--fork\b|\bmysqld\b[^;|&\n]*\s--daemonize\b|` +
+	`\bpm2\s+start\b|\bgunicorn\b[^;|&\n]*\s(?:-D|--daemon)\b|\bmemcached\b[^;|&\n]*\s-d\b|\bphp-fpm\b[^;|&\n]*\s-D\b|\bapachectl\s+(?:-k\s+)?start\b|(?:^|[;&\n]\s*)nginx(?:\s+-[cp]\s+\S+)*\s*(?:$|[;&\n])`)
 
 // atMost is n units, or most when that is less; a huge n must not overflow.
 func atMost(n int, unit, most time.Duration) time.Duration {
@@ -550,7 +560,7 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 // offlineFailure matches what programs print when they cannot reach the
 // network, or open a port for a test. A pipe hides the exit code, so only the
 // text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|All attempts to connect to|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|All attempts to connect to|usable wildcard IP|No plugin found for prefix|UnknownHostException|(?:Socket|Bind|Connect)Exception(?: \(\d+\))?: (?:permission denied|operation not permitted)|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
 
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
@@ -573,7 +583,7 @@ func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
 	return out
 }
 
-const moduleHomeNote = "[Your commands cannot write to the user's cache of downloaded modules. This project has a cache of its own from now on: " +
+const moduleHomeNote = "[Your commands cannot write to the user's cache of downloaded modules, nor read settings with passwords. This project has a cache of its own from now on: " +
 	"run the command again, with \"network\": true.]"
 
 // nestedSandbox matches what macOS prints for a program that starts a sandbox of
@@ -584,7 +594,7 @@ const nestedSandboxNote = "[Your commands run in a sandbox already, so this prog
 	"swift build, run and test take --disable-sandbox.]"
 
 // noTerminal matches what programs print that find no pseudo-terminal: the sandbox has none.
-var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
+var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|too many files are open|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
 
 const noTerminalNote = "[Commands of the bash tool have no pseudo-terminal, also with script, expect or tmux. " +
 	"terminal_start runs a program in one, shows you its screen, and terminal_type types into it. When you do not have it, look for it with tool_search.]"
@@ -596,9 +606,15 @@ var noViewer = regexp.MustCompile(`(?i)operation not permitted: (?:/bin/|/usr/bi
 const noViewerNote = "[ps, top, lsof and pgrep see the processes of the machine only in a command that does nothing else: " +
 	"with plain options, and behind them no more than filters such as grep, head and awk. Run the rest in another command.]"
 
+// tsxSocket matches what tsx prints that may not open the socket over which it talks to what
+// it has started.
+var tsxSocket = regexp.MustCompile(`listen (?:EACCES|EPERM)[^\n]*/tsx-\d+/`)
+
+const tsxSocketNote = "[tsx wants a socket of its own, which your commands have here only with the network. Without one this does the same: node --import tsx <file>, and for tests node --import tsx --test <files>.]"
+
 // notAllowed is what a command prints that may not create a file. On some Linux
 // systems none may in the root of the project, see sandbox.Status.Gap.
-var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
+var notAllowed = regexp.MustCompile(`(?i)` + refusals)
 
 // causedBy is where programs in Rust break the line between a place and what was wrong there.
 var causedBy = regexp.MustCompile(`\s*\n\s*(?i:caused by|cause):\s+`)
@@ -612,12 +628,17 @@ func nearEnds(output string) string {
 	return textutil.TruncateUTF8(output, offlineCheckTail) + "\n" + textutil.TailUTF8(output, offlineCheckTail)
 }
 
+// rootClosed reports whether a command with policy can create nothing in the root of the project.
+func (t *shellTool) rootClosed(ctx context.Context, policy *sandbox.Policy) bool {
+	return policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
+}
+
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
 func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string, closedRoot bool) CallOutput {
 	said := nearEnds(out.Content)
 	inOne := causedBy.ReplaceAllString(said, ": ")
-	outside := t.state.refusedOutside(inOne, policy)
+	outside := t.state.refusedOutside(inOne, command, policy)
 	switch {
 	case policy == nil:
 	case nestedSandbox.MatchString(said):
@@ -632,8 +653,12 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + t.state.explainGit(ctx, command, said)
 	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(said):
 		out.Content += "\n" + officeNote(runtime.GOOS)
+	case !policy.AllowNetwork && tsxSocket.MatchString(said):
+		out.Content += "\n" + tsxSocketNote
 	case noSharedMemory.MatchString(said):
 		out.Content += "\n" + noSharedMemoryNote
+	case noRoot.MatchString(said):
+		out.Content += "\n" + noRootNote
 	case pipRefused.MatchString(said):
 		out.Content += "\n" + pipRefusedNote
 	case t.state.refusedKeys(inOne) && !needsSignIn.MatchString(command):

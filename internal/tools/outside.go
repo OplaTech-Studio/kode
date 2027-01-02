@@ -30,7 +30,8 @@ const (
 
 	signInNote = "[The sandbox keeps your commands from the user's keys and sign-ins, such as those of git, gh, ssh, kubectl, docker and aws. " +
 		"If this command needs them, " + runItOutside + "]"
-	keysNote = "[The sandbox hides this place from your commands, as keys and settings of other programs are kept there. If the command needs it, " + runItOutside + "]"
+	keysNote = "[The sandbox hides this place from your commands, as keys and settings of other programs are kept there. " +
+		"A program that stops only because it cannot read its own settings may go on without them with HOME=$TMPDIR in front of the command; yarn does not, as it looks in every folder above the project, too. If the command needs them, " + runItOutside + "]"
 )
 
 // contained reports whether the commands of the agent that auth is for run in the sandbox.

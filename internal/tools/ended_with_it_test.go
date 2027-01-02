@@ -11,7 +11,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// A server started with & is gone when the command is over, which the model cannot see.
+// A server started with &, or that leaves the command by itself, is gone when the command is over,
+// which the model cannot see.
 func TestTheModelHearsThatAServerEndedWithItsCommand(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "default")
@@ -29,7 +30,10 @@ func TestTheModelHearsThatAServerEndedWithItsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	for command, told := range map[string]bool{"./serve & sleep 1": true, "./serve --once": false} {
+	for command, told := range map[string]bool{
+		"./serve & sleep 1": true, "./serve --once": false, "pg_ctl -D data -l log start": true, "pg_ctl -D data status": false,
+		"redis-server --port 7000 --daemonize yes": true, "redis-server --port 7000": false, "nginx -c $PWD/n.conf": true, "nginx -t": false,
+	} {
 		out := execToolOK(t, reg, "bash", map[string]any{"command": command})
 		if strings.Contains(out.Content, "run_in_background keeps a server running") != told {
 			t.Errorf("%s gives %q, want the note: %v", command, out.Content, told)

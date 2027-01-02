@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,9 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 	home := t.TempDir()
 	env.ws.UserHomeDir = home
 	disk := t.TempDir()
+	if err := os.Symlink(disk, filepath.Join(env.ws.WorktreeRoot, "data")); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		printed string
 		told    bool
@@ -30,6 +34,9 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 		"a place in the workspace": {"cp: " + filepath.Join(env.ws.WorktreeRoot, "x", "y") + ": Permission denied", false},
 		"a key that is hidden":     {"cat: " + filepath.Join(home, ".ssh", "id_rsa") + ": Operation not permitted", false},
 		"a disk of the user":       {"cp: " + filepath.Join(disk, "new", "x.pdf") + ": Operation not permitted", true},
+		"behind a link":            {"PermissionError: [Errno 13] Permission denied: 'data/out.csv'", true},
+		"beside the workspace":     {"b.sh: 1: cannot create ../x: Permission denied", true},
+		"no link":                  {"b.sh: 1: cannot create out/x: Permission denied", false},
 		"a place of the system":    {"touch: /etc/hosts: Permission denied", false},
 		"no trouble":               {filepath.Join(home, "Downloads", "x.pdf") + " written", false},
 	} {
@@ -67,7 +74,7 @@ func TestTheReasonOfARefusalIsTheRightOne(t *testing.T) {
 		root, memory, tmp = "directly in the root of the project", "shared memory with a name", "/tmp is closed"
 		pip, home         = "virtual environment", "put HOME=$TMPDIR in front"
 		network           = "no network access"
-		semaphore         = "  File \"/usr/lib/python3.12/multiprocessing/synchronize.py\", line 57, in __init__\n    sl = self._semlock = _multiprocessing.SemLock(\n                         ^^^^^^^^\nPermissionError: [Errno 13] Permission denied"
+		semaphore         = "  File \"/usr/lib/python3.12/multiprocessing/synchronize.py\", line 57, in __init__\n    sl = self._semlock = _multiprocessing.SemLock(\n         ~~~~~~~^\n      kind, value, maxvalue, self._make_name(),\n         ^^^^^^^^\n      unlink_now)\n         ^^^^^^^\nPermissionError: [Errno 13] Permission denied"
 	)
 	env := setupTestSuiteEnv(t, "default")
 	env.ws.UserHomeDir = t.TempDir()
@@ -78,9 +85,18 @@ func TestTheReasonOfARefusalIsTheRightOne(t *testing.T) {
 		"a file in /tmp":            {"PermissionError: [Errno 13] Permission denied: '/tmp/kode-none'", tmp},
 		"pip without a venv":        {"ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied: '/home/u/.local/lib'\nCheck the permissions.", pip},
 		"a program with a home":     {"Error: EACCES: permission denied, mkdir '" + filepath.Join(env.ws.UserHomeDir, ".config", "create-app") + "'", home},
+		"Java without a home":       {"java.nio.file.AccessDeniedException: " + env.ws.UserHomeDir + "/.sbt/boot/sbt.boot.lock", home},
+		".NET without a home":       {"System.UnauthorizedAccessException: Access to the path '" + env.ws.UserHomeDir + "/.aspnet/https' is denied.", home},
+		"Hatch without a home":      {"Unable to create config file located at `" + env.ws.UserHomeDir + "/.config/hatch/config.toml`. Please check your permissions.", home},
 		"cargo without a home":      {"error: failed to open: " + env.ws.UserHomeDir + "/.cargo/.crates.toml\n\nCaused by:\n  failed to create directory\n\nCaused by:\n  Permission denied (os error 13)", home},
 		"a port in Rust":            {"called `Result::unwrap()` on an `Err` value: Os { code: 13, kind: PermissionDenied, message: \"Permission denied\" }", root + network},
 		"Poetry without network":    {"All attempts to connect to pypi.org failed.", network},
+		"tsx":                       {"Error: listen EACCES: permission denied /home/u/.kode/t/2/s/tsx-1000/7178.pipe", "node --import tsx --test" + network},
+		"Gradle without network":    {"   > Could not determine a usable wildcard IP for this machine.", network},
+		"sudo in a script":          {"sudo: The \"no new privileges\" flag is set, which prevents sudo from running as root.", "rights of root"},
+		"Gradle's wrapper offline":  {"Exception in thread \"main\" java.net.UnknownHostException: services.gradle.org", network},
+		"a port in .NET":            {"Unhandled exception: System.Net.Sockets.SocketException (13): Permission denied", network},
+		"a port in Java":            {"java.net.SocketException: Permission denied", network},
 		"a port":                    {"Error: listen EACCES: permission denied 0.0.0.0:3456", network},
 		"a folder in the root":      {"npm error code EACCES\nnpm error path " + env.ws.WorktreeRoot + "/deps\nnpm error Error: EACCES: permission denied, mkdir '" + env.ws.WorktreeRoot + "/deps'", root},
 		"a file without its folder": {"touch: cannot touch 'go.sum': Permission denied", root},
@@ -103,7 +119,7 @@ func TestTheReasonOfARefusalIsTheRightOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, note := range []string{root, memory, tmp, pip, home, network} {
+			for _, note := range []string{root, memory, tmp, pip, home, network, "node --import tsx --test", "rights of root"} {
 				if told := strings.Contains(out.Content, note); told != strings.Contains(tc.want, note) {
 					t.Errorf("%q is said: %v\n%s", note, told, out.Content)
 				}

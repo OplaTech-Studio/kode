@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -748,7 +747,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 
 	out := CallOutput{Content: b.String(), Summary: summary}
 	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running {
-		out = t.explainEnd(e, out)
+		out = t.explainEnd(ctx, e, out)
 	}
 	return out, nil
 }
@@ -765,11 +764,12 @@ func (t *bashOutputTool) noMatch(ctx context.Context, id string, st procgroup.Ba
 
 // explainEnd adds what the output of a process that has ended does not say itself, such as why a
 // server could not open its port.
-func (t *bashOutputTool) explainEnd(e *backgroundEntry, out CallOutput) CallOutput {
-	if e.tell() && agent.LeavesRunning(e.command) {
+func (t *bashOutputTool) explainEnd(ctx context.Context, e *backgroundEntry, out CallOutput) CallOutput {
+	if e.tell() && takesItsServer(e.command) {
 		out.Content += endedInBackgroundNote
 	}
-	out = explainOffline(out, e.policy)
+	shell := &shellTool{state: t.state}
+	out = explainOffline(shell.explainClosed(ctx, out, e.command, e.policy, childEnv(t.state.cfg, t.state.ws), shell.rootClosed(ctx, e.policy)), e.policy)
 	if e.policy == nil {
 		return out
 	}
@@ -897,7 +897,7 @@ func lastPrinted(tail string) string {
 
 // endedInBackgroundNote is endedWithItNote for a command that was to run in the background: its
 // server is gone, and an exit code of 0 looks as if it had started well.
-const endedInBackgroundNote = "\n[what this command started with & has ended with it: give it without &, and it runs on in the background]"
+const endedInBackgroundNote = "\n[what this command started with &, or as a daemon, has ended with it: give it without & and in the foreground, and it runs on in the background]"
 
 // endedTailBytes is how much of what a process printed last the news of its end has.
 const endedTailBytes = 2 << 10
@@ -933,7 +933,7 @@ func (r *Registry) TakeEndedCommands() []EndedCommand {
 		snap := e.snapshot(endedTailBytes)
 		took := snap.EndedAt.Sub(snap.StartedAt).Round(time.Second)
 		printed := lastPrinted(snap.Tail)
-		if agent.LeavesRunning(e.command) {
+		if takesItsServer(e.command) {
 			printed += endedInBackgroundNote
 		}
 		out = append(out, EndedCommand{

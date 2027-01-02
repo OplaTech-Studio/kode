@@ -88,6 +88,10 @@ func TestToolsBackgroundHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintln(os.Stdout, "done\nError: listen EPERM: operation not permitted ::1:5173")
 		os.Exit(0)
 
+	case "no_memory":
+		_, _ = fmt.Fprintln(os.Stdout, "PermissionError: [Errno 13] Permission denied: '/psm_39cb9aa6'")
+		os.Exit(1)
+
 	case "dump_env":
 		for _, kv := range os.Environ() {
 			_, _ = fmt.Fprintln(os.Stdout, kv)
@@ -125,6 +129,8 @@ func helperBackgroundStarter(maxOutputBytes int, startedCount *atomic.Int32) too
 			helperMode = "flood_hostile"
 		case strings.Contains(cmdText, "helper-env"):
 			helperMode = "dump_env"
+		case strings.Contains(cmdText, "helper-memory"):
+			helperMode = "no_memory"
 		case strings.Contains(cmdText, "helper-exit"):
 			helperMode = "exit_now"
 		}
@@ -931,6 +937,13 @@ func TestBashOutputWaits(t *testing.T) {
 		reg, ctx := start(t, "helper-exit")
 		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60}); !strings.Contains(got, `run it again with "network": true`) {
 			t.Errorf("it does not say what was missing:\n%s", got)
+		}
+	})
+	t.Run("of what the sandbox stopped", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-memory")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60}); !strings.Contains(got, "shared memory with a name") {
+			t.Errorf("it does not say what was closed:\n%s", got)
 		}
 	})
 	t.Run("two at a time", func(t *testing.T) {
