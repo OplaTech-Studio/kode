@@ -116,6 +116,14 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.asks = q.ID
 		r.sessions.mu.Unlock()
 		feed.SetAsks(q)
+	case "rows": // the list, as the page gets it
+		var rows []Row
+		if err := json.NewDecoder(req.Body).Decode(&rows); err != nil {
+			r.t.Error(err)
+		}
+		r.sessions.mu.Lock()
+		r.sessions.rows = rows
+		r.sessions.mu.Unlock()
 	case "mode": // another device has chosen it
 		r.sessions.mu.Lock()
 		r.sessions.rows[0].Mode = text

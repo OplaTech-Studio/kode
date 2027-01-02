@@ -431,6 +431,20 @@ async function asking() {
   await test('status?text=done')
 }
 
+// listed is what stands where in the list.
+async function listed() {
+  const at = new Date().setHours(0, 1, 0, 0), now = Date.now // a minute after midnight
+  const a = { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: at }, b = { id: 'b', title: 'Second', state: 'done', place: 'x', now: 'goal reached', when: at - 120e3 }
+  Date.now = () => at
+  await test('rows', [{ ...a, state: 'asks', now: 'blocked: which?', byTeam: true, team: { kind: 'Swarm', goal: 'Mend it', done: 1, all: 2, blocked: 1 } }, b])
+  const rows = () => [...$('#rows').children].map(e => e.matches('h2') ? e.textContent : (e.querySelector('b') || e).textContent)
+  await wait('the team', () => rows().includes('Mend it'))
+  check('a team that waits for the user stands once, where that is said', rows().join() === 'Needs you,Mend it,Today,Second', rows().join())
+  Date.now = now
+  await test('rows', [{ ...a, when: now() }, { ...b, when: now() }])
+  await wait('the list as it was', () => rows().includes('First'))
+}
+
 // names are two sessions that are called the same.
 async function names() {
   const { named } = await import('/ui.js')
@@ -521,6 +535,7 @@ try {
   await provider()
   await told()
   await asking()
+  await listed()
   await names()
   await selecting()
   await long()

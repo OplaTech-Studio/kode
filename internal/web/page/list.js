@@ -61,21 +61,26 @@ for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { 
 export function drawList(rows, open, team) {
   late = held ? () => drawList(rows, open, team) : null
   if (held) return
-  const nav = $('#rows'), left = new Set(rows), out = []
+  const nav = $('#rows'), left = new Set(rows), out = [], asking = []
   for (const r of rows.filter(r => r.team)) {
     const e = teamRow(r, teams.get(r.id))
     teams.set(r.id, e)
-    if (r.id === team) e.a.setAttribute('aria-current', 'true')
+    if (r.id === team || r.byTeam && r.id === open) e.a.setAttribute('aria-current', 'true')
     else e.a.removeAttribute('aria-current')
+    if (r.byTeam) { // what the session wants is what the team waits for, and is answered there
+      asking.push(e.a)
+      left.delete(r)
+      continue
+    }
     if (!out.length) out.push(teamsHead)
     out.push(e.a)
   }
   for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)
   for (const [name, is] of parts) {
-    const mine = rows.filter(r => left.has(r) && is(r))
-    if (!mine.length) continue
+    const mine = rows.filter(r => left.has(r) && is(r)), first = asking.splice(0)
+    if (!mine.length && !first.length) continue
     mine.forEach(r => left.delete(r))
-    out.push(heads.get(name), ...mine.map(r => row(r, open)))
+    out.push(heads.get(name), ...first, ...mine.map(r => row(r, open)))
   }
   if (!out.length) out.push(none)
   if (out.length !== nav.children.length || out.some((e, i) => nav.children[i] !== e)) {

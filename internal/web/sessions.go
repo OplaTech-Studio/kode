@@ -68,6 +68,8 @@ type Row struct {
 	Wants string `json:"-"`
 	// Team is how the team stands that is at work for it, if there is one.
 	Team *ui.PageTeam `json:"team,omitempty"`
+	// ByTeam says that it waits for the user with what its team waits for, and with nothing else.
+	ByTeam bool `json:"byTeam,omitempty"`
 	// Only says that it can only be read here, and why.
 	Only string `json:"only,omitempty"`
 }

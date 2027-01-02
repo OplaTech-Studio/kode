@@ -153,6 +153,7 @@ func (w *webSessions) row(row fleet.Session) web.Row {
 	out.Wants = inGeneral(row, out.State)
 	if row.Alive {
 		out.Team = teamOf(w.store.Dir(row.ID))
+		out.ByTeam = out.Team != nil && row.State == fleet.NeedsInput && (row.Waiting == fleet.WaitBlocked || row.Waiting == fleet.WaitLimit && (out.Team.Blocked > 0 || out.Team.Notice != "") && !strings.HasPrefix(row.Summary, limitWords))
 	}
 	if openElsewhere(row) {
 		onlyInTerminal(&out)
