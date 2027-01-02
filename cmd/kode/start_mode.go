@@ -126,7 +126,7 @@ func (r *repl) startWishedMode(ctx context.Context) {
 	if !r.app.autoMode() {
 		name, goal, _ := strings.Cut(*wish, " ")
 		// As a permission, which the page shows, too.
-		yes, err := r.prompter.ConfirmStart(ctx, "Start "+name, fmt.Sprintf("Start %s for this?", name), oneLine(goal))
+		yes, err := r.prompter.ConfirmText(ctx, "Start "+name, fmt.Sprintf("Start %s for this?", name), goal) // all of it: there may be a command that kode runs as its check
 		if err != nil {
 			return
 		}

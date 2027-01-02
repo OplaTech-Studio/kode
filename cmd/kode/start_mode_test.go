@@ -39,6 +39,27 @@ func TestTheModelStartsTheModeThatTheUserAsksFor(t *testing.T) {
 	end()
 }
 
+// kode runs the check of a goal by itself from then on, so who says yes to the goal has seen all of it.
+func TestTheWholeCheckOfAGoalIsInTheQuestion(t *testing.T) {
+	t.Parallel()
+	const message, end = "make it green, please", "&& rm -rf the-end-of-it"
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who == "lead" && strings.HasSuffix(last, message) {
+			return toolCallJSON(0, "start_mode", map[string]any{"mode": "goal", "goal": "all green", "check": "test -d " + strings.Repeat("a-folder-below/", 12) + " " + end}), ""
+		}
+		return "", ""
+	})
+	send, out, done := r.open("")
+	send(message + "\r")
+	waitForPlain(t, out, "Start /goal for this?")
+	if seen := strings.Join(strings.Fields(plainOutput(out.String())), " "); !strings.Contains(seen, end) {
+		t.Errorf("the question does not show the end of the command:\n%s", seen)
+	}
+	send("\x1b[B\r")
+	waitForPlain(t, out, "Not with /goal, please.")
+	done()
+}
+
 func TestWhatStartModeMakesOfACall(t *testing.T) {
 	t.Parallel()
 	instance := newMemoryTestApp(t, "permissions:\n  deny_commands: [\"rm\"]\n")

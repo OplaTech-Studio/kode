@@ -191,6 +191,13 @@ func (p *Prompter) ConfirmStart(ctx context.Context, title, question string, not
 	return p.trust(ctx, &approvalDialog{title: title, notes: notes, question: question})
 }
 
+// ConfirmText is ConfirmStart about a text, all of which has to have been on the screen.
+func (p *Prompter) ConfirmText(ctx context.Context, title, question, text string) (bool, error) {
+	return p.trust(ctx, &approvalDialog{
+		title: title, body: indented(func(w int) []string { return proseRows(w, text) }), maxBody: maxCommandRows, whole: true, question: question,
+	})
+}
+
 // ConfirmRisk is ConfirmStart about what may do harm: enter alone says no.
 func (p *Prompter) ConfirmRisk(ctx context.Context, title, question string, notes ...string) (bool, error) {
 	return p.trust(ctx, &approvalDialog{title: title, notes: notes, question: question, start: 1})
