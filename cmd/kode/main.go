@@ -386,12 +386,12 @@ func flagError(fs *flag.FlagSet, err error) error {
 		if name == "p" || name == "print" {
 			return errNoPrintPrompt
 		}
-		return fmt.Errorf("%s needs a value; kode --help tells which", dashed(name))
+		return fmt.Errorf("%s needs a value; %s --help tells which", dashed(name), fs.Name())
 	}
 	if name, unknown := strings.CutPrefix(text, "flag provided but not defined: -"); unknown {
 		names := []string{"help"}
 		fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
-		hint := "kode --help lists them"
+		hint := fs.Name() + " --help lists them"
 		if meant := config.Nearest(name, names); len(name) > 1 && meant != "" {
 			hint = "did you mean " + dashed(meant) + "?"
 		}

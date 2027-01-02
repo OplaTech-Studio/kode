@@ -88,7 +88,7 @@ func TestFleetCommandsSayWhatIsWrong(t *testing.T) {
 			name:       "a flag the list does not have",
 			args:       []string{"agents", "--nope"},
 			wantCode:   2,
-			wantStderr: "there is no option --nope; kode --help lists them",
+			wantStderr: "there is no option --nope; kode agents --help lists them",
 		},
 		{
 			name:       "a directory that is not there",

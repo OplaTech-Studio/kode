@@ -136,6 +136,15 @@ func TestAWrongOptionIsExplained(t *testing.T) {
 			t.Errorf("%s: %v, want %s", args, err, want)
 		}
 	}
+	// What kode --help says of kode web is where the help of that is.
+	for arg, want := range map[string]string{
+		"--listen": "--listen needs a value; kode web --help tells which",
+		"--port":   "there is no option --port; kode web --help lists them",
+	} {
+		if _, _, err := parseWebCommand([]string{"web", arg}); err == nil || err.Error() != want {
+			t.Errorf("kode web %s: %v, want %s", arg, err, want)
+		}
+	}
 }
 
 func TestPrintUsageListsPermissionFlags(t *testing.T) {
