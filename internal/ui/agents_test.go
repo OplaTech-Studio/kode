@@ -317,3 +317,12 @@ func TestTheListShowsWhoWorksAndForHowLong(t *testing.T) {
 		t.Errorf("the list is %q, want %q", got, want)
 	}
 }
+
+// /rc is what the README has the user type. It had no row in the menu, as if there were no such command.
+func TestTheMenuFindsACommandByItsSecondName(t *testing.T) {
+	t.Parallel()
+	all := []SlashItem{{Name: "recap", Description: "what happened"}, {Name: "remote-control", Description: "go on from your phone (also /rc)"}}
+	if got := matchSlashItems(all, "rc"); len(got) != 1 || got[0].Name != "remote-control" {
+		t.Errorf("/rc finds %+v", got)
+	}
+}

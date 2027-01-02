@@ -1067,7 +1067,10 @@ func (s *editSession) activeMenuItems() []SlashItem {
 	return matchSlashItems(s.editor.commands(), text[1:])
 }
 
-// matchSlashItems lists the commands whose name starts with query, then those
+// alsoCalled stands before the second name of a command in its description.
+const alsoCalled = "(also /"
+
+// matchSlashItems lists the commands whose name starts with query, or whose second one does, then those
 // that contain it elsewhere, each group in the given order. Every match is
 // returned; the menu scrolls through them.
 func matchSlashItems(all []SlashItem, query string) []SlashItem {
@@ -1076,7 +1079,7 @@ func matchSlashItems(all []SlashItem, query string) []SlashItem {
 	for _, item := range all {
 		name := strings.ToLower(item.Name)
 		switch {
-		case strings.HasPrefix(name, q):
+		case strings.HasPrefix(name, q), q != "" && strings.Contains(item.Description, alsoCalled+q): // such as /rc
 			prefix = append(prefix, item)
 		case strings.Contains(name, q):
 			inner = append(inner, item)
