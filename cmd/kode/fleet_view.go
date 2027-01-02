@@ -330,6 +330,9 @@ func (v *fleetView) reply(ctx context.Context, id, text string) (string, error) 
 	if row.State == fleet.Working || row.State == fleet.Queued {
 		return "sent; " + row.Name + " reads it after this step", nil
 	}
+	if row.Waiting == fleet.WaitPermission { // which a message does not answer
+		return "sent; " + row.Name + " reads it once you have answered: enter opens it", nil
+	}
 	return "sent to " + row.Name, nil
 }
 
