@@ -402,6 +402,8 @@ async function board() {
   $('.card.blocked').click()
   await wait('all there is to know of it', () => $('#sheet').open)
   const all = $('#sheet').innerText
+  const [first, second] = $('#sheet .sheet').querySelectorAll('p')
+  check('the question to the user comes first, as plain as the text of the page', first.innerText === 'which one?' && getComputedStyle(first).color === getComputedStyle(document.body).color && second.innerText === 'Blocked, ann', all)
   check('a sheet asks its question once', all.split('which one?').length === 2 && all.includes('task 3 blocked') && all.includes('joined'), all)
   $('#sheet').close()
 }

@@ -182,7 +182,7 @@ dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 10
 dialog::backdrop { background: rgb(0 0 0 / .45) }
 dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: translateY(40px); opacity: 0 } }
 #beside:not([hidden]) ~ #scroll { border-top: 1px solid var(--separator) } #beside { min-height: 44px; margin: 8px 16px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 14px; background: var(--surface); font-size: var(--sub); font-weight: 600; text-align: start } #beside[hidden] { display: none } #beside svg { width: 1rem; height: 1rem; flex: none; color: var(--label-2) }
-.about { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--sub) } .items .when { flex: none; padding-right: 8px } .items > div > svg { color: var(--accent); width: 1rem; height: 1rem }
+.asked { overflow-wrap: anywhere; font-weight: 600 } .about { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--sub) } .items .when { flex: none; padding-right: 8px } .items > div > svg { color: var(--accent); width: 1rem; height: 1rem }
 .sheet form { display: grid; gap: 16px } .sheet { padding: 8px 16px calc(env(safe-area-inset-bottom) + 16px); display: grid; gap: 16px }
 .sheet header { display: flex; align-items: center; justify-content: space-between } .sheet h2 { font-size: 1.25rem }
 .sheet label { display: grid; gap: 6px; font-size: var(--sub); font-weight: 600 } .sheet label > * { font-weight: 400; font-size: var(--body) }
