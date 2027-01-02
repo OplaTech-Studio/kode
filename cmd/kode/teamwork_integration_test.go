@@ -215,6 +215,8 @@ func (k *kodeAt) answers(key, text string, n int) {
 	k.t.Helper()
 	early := func() int { return strings.Count(k.out.String(), "came before you could read this") }
 	said := early()
+	// A no-op sequence absorbs any typeahead drop before the dialog reader starts.
+	_, _ = io.WriteString(k.in, "\x1b[99~")
 	_, _ = io.WriteString(k.in, key)
 	k.seesWhile(text, n, func() {
 		if now := early(); now > said {
@@ -279,6 +281,8 @@ func TestATeamworkRunFromTheGoalToTheReport(t *testing.T) {
 		t.Fatal("it started before the approval")
 	}
 	k.approve()
+	k.sees("Milestone M1 passed")
+	k.sees("Milestone M2 passed")
 	k.sees("the report is /artifacts")
 	k.say("/teamwork status")
 	k.sees("[passed] the checkout is there")
@@ -538,6 +542,7 @@ func TestARunDoesNotWaitForTheUserWhoDoesSomethingElse(t *testing.T) {
 	_, _ = io.WriteString(k.in, "\x1b[Z") // to plan mode, which is not for the run
 	k.say("/fork")
 	k.sees("Fork")
+	model.waits(t, "m2-t1-worker", 2)
 	model.waits(t, "success_auditor-r0", 1)
 	_, _ = io.WriteString(k.in, "\x1b[27u")
 	k.sees("the report is /artifacts")
