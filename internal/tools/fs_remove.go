@@ -198,6 +198,10 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 	if rm.op == moveFileName {
 		undo = append(undo, s.checkpoints.recordPreWrite(rm.to.relPath, nil, 0, false))
 		err = s.putFile(rm.to.relPath, content, perm)
+		if was, statErr := s.lstat(rm.from.relPath); err == nil && statErr == nil {
+			root, moved := s.at(rm.to.relPath)
+			keepOwner(func(uid, gid int) error { return root.Lchown(moved, uid, gid) }, was)
+		}
 	}
 	if err == nil {
 		if err = s.removeFile(rm.from.relPath); err != nil && rm.op == moveFileName {

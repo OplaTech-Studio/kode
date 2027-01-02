@@ -859,7 +859,8 @@ func mkdirAllViaRoot(root *os.Root, relDir string) error {
 
 func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.FileMode) error {
 	// Reject writing over an in-workspace symlink so Rename replaces a regular path cleanly.
-	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+	was, lerr := root.Lstat(relPath)
+	if lerr == nil && was.Mode()&os.ModeSymlink != 0 {
 		return errors.New("refusing to overwrite symbolic link")
 	}
 
@@ -870,8 +871,11 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 	if err != nil {
 		return err
 	}
+	if lerr == nil {
+		keepOwner(f.Chown, was)
+	}
 	if perm != 0 {
-		_ = f.Chmod(perm)
+		_ = f.Chmod(perm) // after the owner, as a change of that takes rights away
 	}
 
 	// Synced before the rename: a power cut may else leave the new name with nothing in it.
@@ -894,6 +898,16 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 		return err
 	}
 	return nil
+}
+
+// keepOwner gives a new file the owner and the group of was, whose place it takes, as far as
+// the system lets kode. Else a server could no longer read its own configuration when root has
+// kode change it.
+func keepOwner(chown func(uid, gid int) error, was os.FileInfo) {
+	owner, ok := was.Sys().(*syscall.Stat_t)
+	if ok && chown(int(owner.Uid), int(owner.Gid)) != nil {
+		_ = chown(-1, int(owner.Gid)) // only root may give a file away
+	}
 }
 
 func acquireRepoFlock(ctx context.Context, lockPath string) (func(), error) {
