@@ -153,6 +153,11 @@ func (m *Manager) persistServerTrust(srv *managedServer, trusted bool) error {
 // this definition stays, and offered has to match that one. A revocation stays
 // too. What a pin does not cover yet is added to it.
 func (m *Manager) checkPin(srv *managedServer, offered offer) (pin string, holds bool) {
+	defer func() {
+		if holds {
+			m.rememberTools(srv, pin, offered)
+		}
+	}()
 	srv.mu.Lock()
 	pin = srv.pin
 	srv.mu.Unlock()

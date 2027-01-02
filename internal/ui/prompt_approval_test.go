@@ -535,6 +535,26 @@ func TestMCPProjectDialogShowsFolderAndSources(t *testing.T) {
 	}
 }
 
+// A server that is another now is no riddle: the question names what has changed.
+func TestMCPServerDialogNamesWhatHasChanged(t *testing.T) {
+	t.Parallel()
+	many := strings.Split(strings.Repeat("t ", 11)+"t", " ")
+	for want, changes := range map[string]ui.MCPToolChanges{
+		"gone:      t, t, t, t, t, t, t, t, t, t and 2 more": {Known: true, New: []string{"send"}, Changed: []string{"search"}, Gone: many},
+		"new:       send":                       {Known: true, New: []string{"send"}, Changed: []string{"search"}},
+		"changed:   search":                     {Known: true, Changed: []string{"search"}},
+		"its tools are as they were":            {Known: true},
+		"it does not know which are new":        {},
+		"stay approved until /mcp untrust docs": {Known: true, New: []string{"send"}},
+	} {
+		p, out := answered("2", 200)
+		choice, err := p.ApproveMCPServer(context.Background(), ui.MCPServerPrompt{Server: "docs", Command: "docs", ToolsModified: true, ToolChanges: changes})
+		if err != nil || choice != ui.ChoiceNo || !strings.Contains(out.String(), want) {
+			t.Errorf("(%v, %v), want %q in\n%s", choice, err, want, out.String())
+		}
+	}
+}
+
 // The MCP server dialog shows its definition, what it offers, and warns about
 // each kind of change and the environment variables it asks for.
 func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
@@ -548,7 +568,7 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		Sandboxed: true, DefinitionModified: true, ToolsModified: true,
 		Tools: []string{"search: Search the docs", "fetch: Fetch a page"},
 	}
-	p, out := answered("v\x1b[99~1", 200)
+	p, out := answered("v\x1b[99~v\x1b[99~1", 200)
 	choice, err := p.ApproveMCPServer(context.Background(), full)
 	if err != nil || choice != ui.ChoiceYes {
 		t.Fatalf("ApproveMCPServer = (%v, %v), want trust", choice, err)

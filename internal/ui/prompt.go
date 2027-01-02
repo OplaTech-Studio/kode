@@ -198,6 +198,7 @@ type MCPServerPrompt struct {
 	Network            bool // the user has given it the network before
 	DefinitionModified bool
 	ToolsModified      bool
+	ToolChanges        MCPToolChanges // when ToolsModified
 	Tools              []string
 }
 
@@ -1036,6 +1037,7 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (C
 	var notes []string
 	if req.ToolsModified {
 		notes = append(notes, "WARNING: the tools of this server, what they say of themselves or its prompts have changed since you trusted it. That can be an attack.")
+		notes = append(notes, "Lists of its tools that you approved earlier stay approved until /mcp untrust "+req.Server+".")
 	}
 	if req.DefinitionModified {
 		notes = append(notes, "The configuration of this server has changed since you trusted it.")

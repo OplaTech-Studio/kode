@@ -547,8 +547,12 @@ func Describe(ws config.WorkspacePaths, name string, cfg config.MCPServerConfig)
 
 func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModified bool, preview offer) ui.MCPServerPrompt {
 	srv.mu.Lock()
-	network := srv.network
+	network, pin := srv.network, srv.pin
 	srv.mu.Unlock()
+	var changes ui.MCPToolChanges
+	if toolsModified {
+		changes = preview.changesSince(m.rememberedTools(srv, pin))
+	}
 	transport := "stdio"
 	cmdLine := ""
 	rawURL := ""
@@ -565,8 +569,12 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 		cmdLine = tools.DescribeCommand(append([]string{bin}, srv.cfg.Args...)) + missing
 	}
 	var toolLines []string
-	for _, tl := range preview.tools {
-		toolLines = append(toolLines, ui.ClipOneLine(tl.RawName+": "+tl.Description, 160))
+	for _, first := range []bool{true, false} { // what is new comes first, where it is seen among hundreds
+		for _, tl := range preview.tools {
+			if changes.Names(tl.RawName) == first {
+				toolLines = append(toolLines, ui.ClipOneLine(tl.RawName+": "+tl.Description, 160))
+			}
+		}
 	}
 	for _, p := range preview.prompts {
 		toolLines = append(toolLines, ui.ClipOneLine("/"+p.Command+": "+p.Description, 160))
@@ -587,6 +595,7 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 		Network:            network,
 		DefinitionModified: defModified,
 		ToolsModified:      toolsModified,
+		ToolChanges:        changes,
 		Tools:              toolLines,
 	}
 }

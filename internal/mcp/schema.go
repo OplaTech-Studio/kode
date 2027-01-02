@@ -38,6 +38,12 @@ type toolDigestEntry struct {
 // ownName is how a rule names a tool that gives it the name of its server.
 func ownName(server, rawToolName string) string { return "mcp__" + server + "__" + rawToolName }
 
+func (e toolDigestEntry) digest() string {
+	encoded, _ := json.Marshal(e) // of two strings, and JSON that has been read
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 // readTools validates the tool list of a server and puts its tools, sanitized and
 // sorted by ExposedName, into got, with the canonical SHA-256 digest of their
 // definitions, which shows when one was changed. A tool with a name or a schema
@@ -54,6 +60,7 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 	taken := make(map[string]string, len(rawTools)) // the names in kode, and there
 	digestEntries := make([]toolDigestEntry, 0, len(rawTools))
 	infos := make([]ToolInfo, 0, len(rawTools))
+	digests := make(map[string]string, len(rawTools))
 
 	for i, rt := range rawTools {
 		if slices.ContainsFunc(rawTools[:i], rt.same) { // a server without pages sends them all for each
@@ -78,11 +85,9 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 		}
 
 		taken[exposed] = rt.Name
-		digestEntries = append(digestEntries, toolDigestEntry{
-			Name:        rt.Name,
-			Description: rt.Description,
-			InputSchema: rawCanonical,
-		})
+		entry := toolDigestEntry{Name: rt.Name, Description: rt.Description, InputSchema: rawCanonical}
+		digestEntries = append(digestEntries, entry)
+		digests[rt.Name] = entry.digest()
 
 		desc := SanitizeDescription(rt.Description)
 		if desc == "" {
@@ -112,7 +117,7 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 		return fmt.Errorf("encode canonical tool digest: %w", err)
 	}
 	sum := sha256.Sum256(encoded)
-	got.tools, got.toolsDigest = infos, hex.EncodeToString(sum[:])
+	got.tools, got.toolsDigest, got.digests = infos, hex.EncodeToString(sum[:]), digests
 	return nil
 }
 

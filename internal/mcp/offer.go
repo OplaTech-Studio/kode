@@ -31,7 +31,8 @@ type offer struct {
 	prompts       []PromptInfo
 	promptsErr    error // why they are not known
 	toolsDigest   string
-	promptsDigest string // of prompts and resources; empty when prompts are not known
+	digests       map[string]string // of each tool, by its own name
+	promptsDigest string            // of prompts and resources; empty when prompts are not known
 }
 
 // refusedOffer is the error for an offer that breaks a rule, however often the

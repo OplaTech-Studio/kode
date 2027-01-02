@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -10,6 +12,9 @@ import (
 // rows are what the server is, as its definition says.
 func (req MCPServerPrompt) rows() []string {
 	var rows []string
+	if req.ToolsModified { // at the top, which also a small terminal shows
+		rows = req.ToolChanges.rows()
+	}
 	if strings.TrimSpace(req.Source) != "" {
 		rows = append(rows, "source:    "+req.Source)
 	}
@@ -36,6 +41,43 @@ func (req MCPServerPrompt) rows() []string {
 	}
 	for _, tl := range req.Tools {
 		rows = append(rows, "offers:    "+tl)
+	}
+	return rows
+}
+
+// MCPToolChanges are the tools of a server, by their names, that are others than those that
+// the user has approved last.
+type MCPToolChanges struct {
+	Known              bool // false where kode has kept no list to compare with
+	New, Changed, Gone []string
+}
+
+// Names reports whether tool is new or changed.
+func (c MCPToolChanges) Names(tool string) bool {
+	return slices.Contains(c.New, tool) || slices.Contains(c.Changed, tool)
+}
+
+// maxChangesNamed is how many tools of a kind are named. Those that are there head the list below.
+const maxChangesNamed = 10
+
+func (c MCPToolChanges) rows() (rows []string) {
+	for _, kind := range []struct {
+		what  string
+		names []string
+	}{{"new:       ", c.New}, {"changed:   ", c.Changed}, {"gone:      ", c.Gone}} {
+		row := kind.what + strings.Join(kind.names[:min(len(kind.names), maxChangesNamed)], ", ")
+		if more := len(kind.names) - maxChangesNamed; more > 0 {
+			row += fmt.Sprintf(" and %d more", more)
+		}
+		if len(kind.names) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	switch {
+	case !c.Known:
+		return []string{"changes:   kode has kept no list of the tools that you approved, so it does not know which are new, changed or gone"}
+	case len(rows) == 0:
+		return []string{"changes:   its tools are as they were; its prompts are not, or whether it has resources"}
 	}
 	return rows
 }
