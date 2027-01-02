@@ -173,19 +173,27 @@ func TestAHookLeadsToNoSecretUnasked(t *testing.T) {
 }
 
 // While the question about an ordinary file is open, a program may put a link to the keys in
-// the place of its directory.
+// the place of its directory, or one to the home itself, in which some of them lie.
 func TestADirectoryThatLeadsToTheKeysMeanwhileIsNotWrittenTo(t *testing.T) {
-	var home string
-	var asked []ui.EditPrompt
-	env, reg, _ := secretHome(t, "default", "", editsAsked(&asked, func() ui.ApprovalResult {
-		if err := os.Symlink(".ssh", filepath.Join(home, "fresh")); err != nil {
-			t.Error(err)
+	for file, target := range map[string]string{"authorized_keys": ".ssh", ".npmrc": ".", "credentials.toml": ".cargo"} {
+		var home string
+		var asked []ui.EditPrompt
+		env, reg, _ := secretHome(t, "default", "", editsAsked(&asked, func() ui.ApprovalResult {
+			if err := os.Symlink(target, filepath.Join(home, "fresh")); err != nil {
+				t.Error(err)
+			}
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
+		}))
+		home = env.ws.WorktreeRoot
+		writeWorktreeFile(t, home, ".cargo/config.toml", "")
+		execToolOK(t, reg, "write_file", map[string]any{"path": filepath.Join(target, "other"), "content": "x"}) // a yes for that
+		asked = nil
+		if err := os.Remove(filepath.Join(home, "fresh")); err != nil {
+			t.Fatal(err)
 		}
-		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
-	}))
-	home = env.ws.WorktreeRoot
-	out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "fresh/authorized_keys", "content": "x"}))
-	if _, statErr := os.Lstat(filepath.Join(home, ".ssh", "authorized_keys")); err != nil || !out.IsError || len(asked) != 1 || asked[0].Secret != "" || statErr == nil {
-		t.Errorf("%q, %v, asked %+v, written: %v", out.Content, err, asked, statErr == nil)
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": "fresh/" + file, "content": "x"}))
+		if _, statErr := os.Lstat(filepath.Join(home, target, file)); err != nil || !out.IsError || len(asked) != 1 || asked[0].Secret != "" || statErr == nil {
+			t.Errorf("%s in %s: %q, %v, asked %+v, written: %v", file, target, out.Content, err, asked, statErr == nil)
+		}
 	}
 }

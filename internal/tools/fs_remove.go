@@ -245,7 +245,7 @@ func (s *sharedFSState) commitRemoval(ctx context.Context, ac AgentContext, rm r
 }
 
 func (s *sharedFSState) removeFile(relPath string) error {
-	dir, err := s.openWritableDir(filepath.Dir(relPath))
+	dir, err := s.openWritableDir(relPath)
 	if err != nil {
 		return err
 	}

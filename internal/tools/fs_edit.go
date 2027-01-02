@@ -434,7 +434,7 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 		_ = ac.Authorizer.EnableAcceptEdits()
 	}
 	for _, p := range secrets {
-		s.agreedDirs.Store(filepath.Dir(p), true)
+		s.agreedSecrets.Store(p, true)
 	}
 	return nil, nil
 }
@@ -653,7 +653,7 @@ func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) e
 	if err := mkdirAllViaRoot(s.at(dir)); err != nil {
 		return fmt.Errorf("create parent directory: %w", err)
 	}
-	parent, err := s.openWritableDir(dir)
+	parent, err := s.openWritableDir(relPath)
 	if err != nil {
 		return err
 	}

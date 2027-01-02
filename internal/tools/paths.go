@@ -300,21 +300,20 @@ func (s *sharedFSState) leadsTo(relPath string) string {
 	return loc.Abs
 }
 
-// openWritableDir opens a workspace directory to change a file in it. The path
-// was checked before, but a command left running can put a symlink in its place
+// openWritableDir opens the directory of the workspace file relPath, to change that file. The
+// path was checked before, but a command left running can put a symlink in its place
 // while a dialog is open: what counts is that the directory now open is the one
-// a check allows, and that it is none with home secrets unless that was asked about.
-func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
+// a check allows, and that the file in it is no home secret unless that was asked about.
+func (s *sharedFSState) openWritableDir(relPath string) (*os.Root, error) {
+	relDir := filepath.Dir(relPath)
 	root, below := s.at(relDir)
 	dir, err := root.OpenRoot(below)
 	if err != nil {
 		return nil, err
 	}
 	loc, err := s.locateWritable(relDir)
-	if _, agreed := s.agreedDirs.Load(loc.Abs); err == nil && !agreed {
-		if ask, refusal := s.defaultAuth.CheckSecretEdit(loc.Abs); ask || refusal != "" {
-			err = fmt.Errorf("directory %s leads to private data of the user now", relDir)
-		}
+	if err == nil && !s.isAgreed(s.leadsTo(filepath.Join(loc.Abs, filepath.Base(relPath)))) {
+		err = fmt.Errorf("%s leads to private data of the user now", relPath)
 	}
 	if err == nil {
 		opened, openedErr := dir.Stat(".")
@@ -328,6 +327,16 @@ func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
 		return nil, err
 	}
 	return dir, nil
+}
+
+// isAgreed reports whether file, an absolute path without links, is no home secret, or one that
+// somebody let kode change.
+func (s *sharedFSState) isAgreed(file string) bool {
+	if _, agreed := s.agreedSecrets.Load(file); agreed {
+		return true
+	}
+	ask, refusal := s.defaultAuth.CheckSecretEdit(file)
+	return !ask && refusal == ""
 }
 
 // hasGitComponent reports a ".git" component in any letter case. Identity
