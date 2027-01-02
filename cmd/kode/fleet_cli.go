@@ -203,6 +203,7 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 	case "attach":
 		t := newAttacher(stdin, stdout)
 		said, err = t.attach(ctx, s, row.ID)
+		said = t.inRows(said)
 	case "logs":
 		return s.printLogs(ctx, row, stdout)
 	case "stop":
@@ -469,6 +470,12 @@ const leftKode = "the session goes on in the background"
 func newAttacher(stdin io.Reader, stdout io.Writer) *attacher {
 	tty := ui.NewOSTerminal(stdin, stdout)
 	return &attacher{editor: ui.NewEditor(ui.EditorOptions{In: stdin, Out: stdout, Terminal: tty}), tty: tty, out: stdout}
+}
+
+// inRows breaks what is said after attach between words, where the terminal would break within one.
+func (t *attacher) inRows(said string) string {
+	cols, _, _ := t.tty.Size()
+	return ui.WrapPlainWords(said, cols-1)
 }
 
 // attach opens a session until the user leaves it or it ends, and returns what to

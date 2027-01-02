@@ -135,9 +135,10 @@ func attachAfterwards(ctx context.Context, id string, stdin io.Reader, stdout io
 	}
 	s := newSupervisor(home)
 	defer s.Close()
-	said, err := newAttacher(stdin, stdout).attach(ctx, s, id)
+	t := newAttacher(stdin, stdout)
+	said, err := t.attach(ctx, s, id)
 	if err == nil {
-		_, err = io.WriteString(stdout, termSafe(said)+"\n")
+		_, err = io.WriteString(stdout, t.inRows(termSafe(said))+"\n")
 	}
 	return err
 }
