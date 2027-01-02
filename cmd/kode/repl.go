@@ -453,14 +453,17 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 
 // tellOfFiles puts into the next message which files somebody else has changed.
 func (r *repl) tellOfFiles(ctx context.Context, said string) {
-	if news := r.app.fileNews(ctx, said); news != "" {
+	if news := r.app.fileNews(ctx, r.session, said); news != "" {
 		r.session.AddUserContext(news)
 	}
 }
 
-// fileNews is what the model hears of changed files with the message said, which the user
-// sees in one line.
-func (a *app) fileNews(ctx context.Context, said string) string {
+// fileNews is what the model of session hears of changed files with the message said, which
+// the user sees in one line.
+func (a *app) fileNews(ctx context.Context, session *agent.Session, said string) string {
+	if rules, ok := session.RulesInPrompt(); ok {
+		a.Tools.KnowRules(ctx, rules)
+	}
 	news, files := a.Tools.FileNews(ctx, said)
 	if len(files) > 0 && a.activity != nil {
 		a.activity.Info(toldOfFiles(files))
@@ -773,7 +776,7 @@ func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
 			r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
 		}
 	}
-	return strings.TrimSpace(r.app.fileNews(turnCtx, m.Text) + "\n\n" + exp.Prompt)
+	return strings.TrimSpace(r.app.fileNews(turnCtx, r.session, m.Text) + "\n\n" + exp.Prompt)
 }
 
 // turnStreams holds the streaming answer of one turn, so that hooks and the

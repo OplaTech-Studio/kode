@@ -92,6 +92,30 @@ func TestTheModelHearsWhatSomebodyElseChanged(t *testing.T) {
 	}
 }
 
+// A rule that the user writes beside kode counts from their next message on.
+func TestARuleWrittenBesideKodeIsHeard(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "fullscreen", func(_, _ string) (calls, text string) { return "", "fine" })
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(r.dir, "AGENTS.md"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("- short answers\n")
+	send, out, end := r.open("")
+	defer end()
+	send("hello\r")
+	r.model.wait(t, "lead", 1)
+	write("- short answers\n- in Vietnamese\n")
+	send("go on\r")
+	got := r.model.wait(t, "lead", 2)
+	if got[0].last != "hello" || !strings.Contains(got[1].last, "\nAGENTS.md: new lines from line 2 on. It has the rules of the user") {
+		t.Errorf("the model got %q, then %q", got[0].last, got[1].last)
+	}
+	waitForPlain(t, out, "told the model: AGENTS.md, new lines from line 2 on")
+}
+
 func TestTheUserReadsWhichFilesTheModelWasToldOf(t *testing.T) {
 	t.Parallel()
 	for want, files := range map[string][]string{

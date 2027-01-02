@@ -25,6 +25,8 @@ type SubdirTrackerOptions struct {
 	WorkspaceRoot *os.Root
 	// Authorizer holds the read rules of a caller that ctx names no agent for.
 	Authorizer *agent.Authorizer
+	// OnLoaded, when set, is told each rule file that the agent of ctx gets.
+	OnLoaded func(ctx context.Context, slashRel string)
 }
 
 // SubdirTracker attaches <subdir>/AGENTS.md (or CLAUDE.md) to read_file and
@@ -35,6 +37,7 @@ type SubdirTrackerOptions struct {
 type SubdirTracker struct {
 	rules      *agent.WorkspaceRules
 	authorizer *agent.Authorizer
+	onLoaded   func(ctx context.Context, slashRel string)
 }
 
 // NewSubdirTracker creates a SubdirTracker confined to opts.WorkspaceRoot.
@@ -47,7 +50,7 @@ func NewSubdirTracker(opts SubdirTrackerOptions) (*SubdirTracker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: %w", err)
 	}
-	return &SubdirTracker{rules: rules, authorizer: opts.Authorizer}, nil
+	return &SubdirTracker{rules: rules, authorizer: opts.Authorizer, onLoaded: opts.OnLoaded}, nil
 }
 
 // LoadOnce inspects the ancestor directories of relDir, from outermost to
@@ -64,6 +67,9 @@ func (t *SubdirTracker) LoadOnce(ctx context.Context, relDir string) string {
 		if text, sourceRel := t.rules.Read(slashDir, agent.MaxSubdirRulesBytes, auth); text != "" {
 			safe := subdirFenceCloseRe.ReplaceAllString(text, "&lt;/subdir_rules&gt;")
 			sections = append(sections, "["+sourceRel+"]\n"+safe)
+			if t.onLoaded != nil {
+				t.onLoaded(ctx, sourceRel)
+			}
 		}
 	}
 	return strings.Join(sections, "\n\n")

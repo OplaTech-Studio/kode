@@ -36,7 +36,8 @@ type newsRig struct {
 	// asked are the questions before a file is written, each of which is answered with yes.
 	asked []ui.EditPrompt
 	// onPath are the programs that are installed.
-	onPath []string
+	onPath  []string
+	options func(*tools.CoreOptions)
 }
 
 func newNewsRig(t *testing.T, mut func(*testSuiteEnv)) *newsRig {
@@ -78,6 +79,9 @@ func (r *newsRig) start() {
 				return "", fs.ErrNotExist
 			}
 			return "/usr/bin/" + program, nil
+		}
+		if r.options != nil {
+			r.options(opts)
 		}
 	})
 }

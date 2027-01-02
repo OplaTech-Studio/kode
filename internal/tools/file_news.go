@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -680,6 +681,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 	s.defaultTracker.newTurn()
 	type fileNews struct {
 		name, text string
+		rules      bool
 		modified   int64
 	}
 	var news []fileNews
@@ -691,7 +693,10 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		told := *k.next
 		told.times = k.times + 1
 		s.defaultTracker.replaceKnown(key, k, &told)
-		text := k.news
+		text, rules := s.rulesNews(key, k, k.news)
+		if text == "" {
+			continue
+		}
 		if told.times == mostTold {
 			text += lastNews
 		}
@@ -699,7 +704,7 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		if !ok {
 			name = key
 		}
-		news = append(news, fileNews{ui.SingleLineTermSafe(filepath.ToSlash(name)), text, k.seen.modified})
+		news = append(news, fileNews{ui.SingleLineTermSafe(filepath.ToSlash(name)), text, rules, k.seen.modified})
 	}
 	for _, name := range s.namedFiles(said, s.ws.CWD, s.ws.WorktreeRoot) {
 		s.know(ctx, name)
@@ -709,11 +714,15 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		return "", nil
 	}
 	slices.SortFunc(news, func(a, b fileNews) int { // what was saved last is what the message is about
+		if a.rules != b.rules {
+			return map[bool]int{true: -1, false: 1}[a.rules] // none of them is only counted
+		}
 		return cmp.Or(cmp.Compare(b.modified, a.modified), cmp.Compare(a.name, b.name))
 	})
 	lines := []string{fileNewsHead}
 	for i, n := range news {
-		files = append(files, n.name+", "+cellID.Get().ReplaceAllString(strings.TrimSuffix(n.text, lastNews), ""))
+		short, _, _ := strings.Cut(n.text, ". ") // the user knows what rules are
+		files = append(files, n.name+", "+cellID.Get().ReplaceAllString(strings.TrimSuffix(short, lastNews), ""))
 		if i < maxFilesTold {
 			lines = append(lines, n.name+": "+n.text)
 		}
@@ -722,6 +731,85 @@ func (r *Registry) FileNews(ctx context.Context, said string) (block string, fil
 		lines = append(lines, "and "+countLabel(more, "more file", "more files"))
 	}
 	return ui.ContextBlock("files_changed", strings.Join(lines, "\n")), files
+}
+
+// KnowRules has FileNews tell the main agent when the rule files change that are in its prompt.
+func (r *Registry) KnowRules(ctx context.Context, rules agent.PromptRules) {
+	if r == nil || r.fsState == nil {
+		return
+	}
+	s := r.fsState
+	s.recallKnown()
+	for _, name := range ruleFileNames {
+		text := ""
+		if name == rules.Source {
+			text = rules.Text
+		}
+		s.knowRuleFile(ctx, name, text, rules.Same)
+		if name == rules.Source {
+			break // it goes before the other one
+		}
+	}
+}
+
+// KnowRuleFile does so for a rule file that the agent of ctx got with a file of its folder.
+func (r *Registry) KnowRuleFile(ctx context.Context, slashRel string) {
+	if r == nil || r.fsState == nil || AgentFromContext(ctx, nil, nil).IsSubagent {
+		return
+	}
+	r.fsState.knowRuleFile(ctx, filepath.FromSlash(slashRel), "", true)
+}
+
+// ruleFileNames are the files with the rules of a folder, the one that counts first.
+var ruleFileNames = []string{"AGENTS.md", "CLAUDE.md"}
+
+// knowRuleFile takes the file name for known as it is now, or else, when it is not as the
+// agent has it, with text, "" for a file that was not there.
+func (s *sharedFSState) knowRuleFile(ctx context.Context, name, text string, same bool) {
+	key := s.trackerKeyForRel(name)
+	s.ruleFiles.Store(key, true)
+	known := &knownFile{gone: true, seen: fileStamp{size: -1}}
+	if text != "" {
+		known = knownAs(key, []byte(text))
+	}
+	if target, ok := s.knownTarget(ctx, key); ok && same {
+		if data, failed := readRegularFileViaRoot(target, key); failed == nil {
+			known = knownAs(key, data)
+		}
+	}
+	t := s.defaultTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	changed := t.changedKnown
+	t.setKnown(spelled(t, t.known, key), known)
+	t.changedKnown = changed // a conversation that is resumed has its prompt for this
+}
+
+// rulesNews is news, about the file key that was as in k, with what it means when that holds
+// the rules of its folder: the agent still has the old ones, which nobody takes out of its
+// prompt. ok is false for any other file, and text "" for one that is no news.
+func (s *sharedFSState) rulesNews(key string, k *knownFile, news string) (text string, ok bool) {
+	if _, ok = s.ruleFiles.Load(key); !ok {
+		return news, false
+	}
+	holds := func(name string) bool {
+		info, err := os.Stat(filepath.Join(filepath.Dir(key), name))
+		return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	}
+	first, second := ruleFileNames[0], ruleFileNames[1]
+	switch {
+	case filepath.Base(key) == second && holds(first) && k.gone:
+		return "", false // the agent never had it, and it does not count beside the other
+	case filepath.Base(key) == second && holds(first):
+		return news, false
+	case holds(filepath.Base(key)) && k.gone:
+		return "new. It has the rules of the user for this folder and what is below: read it before you go on, they count from now on", true
+	case holds(filepath.Base(key)):
+		return news + ". It has the rules of the user for this folder and what is below, and you have them as they were: read it again before you go on, they count as they are now", true
+	case filepath.Base(key) == first && holds(second):
+		return news + ". The rules of the user that it had no longer count, but those in the " + second + " beside it: read that before you go on", true
+	}
+	return news + ". The rules of the user that it had no longer count", true
 }
 
 // cellID is the id of a cell in the news, which no notebook program shows to a person.

@@ -431,6 +431,7 @@ type sharedFSState struct {
 
 	pathLocks pathLockTable
 	denied    deniedFiles
+	ruleFiles sync.Map // by tracker key, see knowRuleFile
 	gitCopies gitCopies
 	hooks     *hookExecutor
 	bg        *backgroundManager

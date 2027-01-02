@@ -160,7 +160,7 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 			return PrefixSnapshot{}, readErr
 		}
 		if rootRules != "" {
-			sections = append(sections, fmt.Sprintf("<workspace_rules source=%q>\n%s\n</workspace_rules>", sourceName, rootRules))
+			sections = append(sections, workspaceRulesOpen+sourceName+"\">\n"+rootRules+workspaceRulesClose)
 		}
 	}
 

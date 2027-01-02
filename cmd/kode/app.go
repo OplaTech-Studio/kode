@@ -340,10 +340,12 @@ func newApp(opts cliOptions) (*app, error) {
 	}
 	cfg.Notices = append(cfg.Notices, authorizer.RuleWarnings()...)
 
+	var a *app
 	subdirRules, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
 		Workspace:     ws,
 		WorkspaceRoot: wsRoot,
 		Authorizer:    authorizer,
+		OnLoaded:      func(ctx context.Context, slashRel string) { a.Tools.KnowRuleFile(ctx, slashRel) },
 	})
 	if err != nil {
 		_ = logCloser.Close()
@@ -354,7 +356,7 @@ func newApp(opts cliOptions) (*app, error) {
 	if strings.TrimSpace(opts.PrintPrompt) != "" {
 		disallowed = append(slices.Clone(disallowed), "ask_user") // nobody is there to answer
 	}
-	a := &app{
+	a = &app{
 		saveEvery: cmp.Or(opts.SaveEvery, sessionSaves),
 
 		Config:            cfg,
