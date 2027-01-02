@@ -18,6 +18,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -232,6 +233,7 @@ type talkNote struct {
 	At    int         `json:"at"`
 	Entry fleet.Entry `json:"entry"`
 	waits bool        // for the message that it stands below
+	Sum   string      `json:"sum,omitempty"` // of the files that it is about
 }
 
 const (
@@ -525,15 +527,24 @@ func (l *liveTalk) answers(model string) {
 	l.note(at, fleet.Entry{Kind: fleet.EntryNote, What: modelIs, Text: l.clean.Clean(termSafe(model)) + " goes on from here"})
 }
 
-// changed says where the changes of the session are, in the place of what it has said of them before.
-func (l *liveTalk) changed(where string) {
+// changed says where the changes of the session are, in the place of what it has said of them before, and
+// reports whether that is news. The same words about the same files, for which sum stands, stay where
+// they were said: a line that stands below every answer is soon read no more.
+func (l *liveTalk) changed(where, sum string) (news bool) {
 	if l == nil || where == "" {
-		return
+		return true
 	}
+	where = l.clean.Clean(stripANSI(where))
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if slices.ContainsFunc(l.notes, func(n talkNote) bool { return n.Entry.What == changesAre && n.Entry.Text == where && n.Sum == sum }) {
+		return false
+	}
 	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.Entry.What == changesAre })
-	l.note(len(l.base), fleet.Entry{Kind: fleet.EntryNote, What: changesAre, Text: l.clean.Clean(stripANSI(where))})
+	l.notes = append(l.notes, talkNote{At: len(l.base), Entry: fleet.Entry{Kind: fleet.EntryNote, What: changesAre, Text: where}, Sum: sum})
+	l.keepNotes()
+	l.tell()
+	return true
 }
 
 // placeOnPage says where the changes of the session are to somebody who has no terminal there, and how
@@ -546,7 +557,14 @@ func (b *bgSession) placeOnPage(ctx context.Context) string {
 	if err != nil || open+commits == 0 {
 		return ""
 	}
-	return b.inCopy(ctx, open, commits) + ". To bring that over, open kode in that folder on the computer and type /worktrees."
+	var made []string
+	if commits > 0 {
+		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
+	}
+	if names, _, err := b.repl.app.openNamesIn(ctx, b.wt); err == nil && len(names) > 0 {
+		made = append(made, firstNames(names)+" changed")
+	}
+	return fmt.Sprintf("%s, in the copy only. To apply %s, type /worktrees in kode on the computer.", strings.Join(made, ", and "), textutil.Plural(open+commits, "it", "them"))
 }
 
 // changesAre marks the note of where the changes are, of which there is one.
@@ -801,7 +819,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 		return
 	}
 	if first := b.talk.remember(b.store.Dir(b.id), b.keepFile); first && b.wt.dir != "" {
-		b.talk.says("kode works in a copy of "+b.home()+". Nothing changes in the folder itself until you take it over.", "")
+		b.talk.says("kode works in a copy of "+b.home()+". Nothing changes in the folder itself until you apply it.", "")
 	}
 	b.mu.Lock()
 	switch {

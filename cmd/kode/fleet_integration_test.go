@@ -74,12 +74,13 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	if status := r.git("status", "--porcelain"); status != "" {
 		t.Errorf("the checkout changed: %s", status)
 	}
+	const inCopyOnly = "out.txt changed, in the copy only. To apply it, type /worktrees in kode on the computer."
 	r.follow(r.webOf(), one).wait("where its changes are", func(all []fleet.Entry, _ sessionStatus) bool {
 		if len(all) == 0 {
 			return false
 		}
 		last := all[len(all)-1]
-		return last.Kind == fleet.EntryNote && strings.HasPrefix(last.Text, "1 changed file (out.txt) in a copy of "+r.repo+", and not in the folder itself yet.")
+		return last.Kind == fleet.EntryNote && last.Text == inCopyOnly
 	})
 	if folders, err := r.webOf().Folders(t.Context()); err != nil || len(folders) != 1 || !folders[0].Copy {
 		t.Errorf("the page is told of %+v, %v", folders, err)
@@ -91,9 +92,8 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 		if len(all) == 0 || all[len(all)-1].What != "/recap all" {
 			return false
 		}
-		const takes = ", and not in the folder itself yet. To bring that over, open kode in that folder on the computer and type /worktrees."
-		return all[0].Text == "kode works in a copy of "+r.repo+". Nothing changes in the folder itself until you take it over." &&
-			strings.Contains(all[len(all)-1].Text, recapPlace+"\n  1 changed file (out.txt) in a copy of "+r.repo+takes)
+		return all[0].Text == "kode works in a copy of "+r.repo+". Nothing changes in the folder itself until you apply it." &&
+			strings.Contains(all[len(all)-1].Text, recapPlace+"\n  "+inCopyOnly)
 	})
 	terminal := r.attach(one)
 	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of ") // and the folder, which may be longer than a line

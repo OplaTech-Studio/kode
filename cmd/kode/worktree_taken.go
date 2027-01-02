@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,7 +92,7 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 	if where == "" {
 		return
 	}
-	onPage := b.placeOnPage(ctx)
+	onPage, sum := b.placeOnPage(ctx), b.copyStands(ctx)
 	if taken {
 		where = "its changes are " + where
 		onPage = where
@@ -102,10 +104,28 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 		b.saidTaken = where
 	}
 	b.mu.Unlock()
-	if !known {
+	if news := b.talk.changed(onPage, sum); news && !taken || taken && !known {
 		b.repl.activity.Info(where)
 	}
-	b.talk.changed(onPage)
+}
+
+// copyStands stands for what the copy holds that the folder of the user does not have: its commit, and
+// the files that are in none, by their sizes and times. Of a new folder only the names in it count.
+func (b *bgSession) copyStands(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	sum := sha256.New()
+	head, _ := b.repl.app.runGitIn(ctx, b.wt, "rev-parse", "HEAD")
+	_, _ = fmt.Fprintln(sum, head)
+	names, _, _ := b.repl.app.openNamesIn(ctx, b.wt)
+	for _, name := range names {
+		size, at := int64(-1), time.Time{} // of one that was deleted
+		if info, err := os.Lstat(filepath.Join(b.wt.dir, filepath.FromSlash(name))); err == nil {
+			size, at = info.Size(), info.ModTime()
+		}
+		_, _ = fmt.Fprintln(sum, name, size, at.UnixNano())
+	}
+	return hex.EncodeToString(sum.Sum(nil)[:8])
 }
 
 // appliesHere says that the user takes the changes over in the terminal of the session itself, which

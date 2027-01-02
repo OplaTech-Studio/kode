@@ -107,7 +107,7 @@ export async function openNew() {
   const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
   const mode = el('select', { class: 'line' }, modes.map(([value, text]) => el('option', { value, text })))
   const where = el('p', { class: 'foot' }), copies = new Set()
-  const say = () => { where.textContent = copies.has(folder.value) ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you take it over on the computer.' : 'kode works in the folder itself.' }
+  const say = () => { where.textContent = copies.has(folder.value) ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you apply it on the computer.' : 'kode works in the folder itself.' }
   const places = {}, commands = () => folder.value && suggest(places[folder.value] ||= { folder: folder.value }, want)
   const folder = el('select', { class: 'line', onchange: () => { say(); commands() } }), wrong = el('p', { class: 'err', role: 'alert' })
   const start = el('button', { class: 'main', text: 'Start' })

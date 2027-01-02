@@ -383,6 +383,47 @@ func TestACommandThatWaitsToBeCheckedDoesNotRun(t *testing.T) {
 	})
 }
 
+// Where the changes are is said again when something else has changed, and not below each answer. The
+// next process knows what has been said.
+func TestWhereTheChangesAreIsSaidOnce(t *testing.T) {
+	t.Parallel()
+	dir, history := t.TempDir(), []llm.Message{{Role: llm.RoleUser, Content: "a"}}
+	opens := func() *liveTalk {
+		l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+		l.saved(history)
+		l.remember(dir, func(name string, content []byte) {
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		return l
+	}
+	l := opens()
+	says := func(sum string, news bool, want ...string) {
+		t.Helper()
+		if got := l.changed("x.py changed", sum); got != news {
+			t.Errorf("that %s stands there is news: %v", sum, got)
+		}
+		var got []string
+		changes, _ := l.feed.Since(0)
+		for _, c := range changes {
+			if c.Entry != nil {
+				got = append(got, c.Entry.Text)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("it shows %q, want %q", got, want)
+		}
+	}
+	says("1", true, "a", "x.py changed")
+	history = append(history, llm.Message{Role: llm.RoleUser, Content: "b"})
+	l.saved(history)
+	says("1", false, "a", "x.py changed", "b")
+	l = opens()
+	says("1", false, "a", "x.py changed", "b")
+	says("2", true, "a", "b", "x.py changed")
+}
+
 // Another model is a word in the conversation, said once however often it is changed at one place.
 func TestAnotherModelIsSaidWhereItBegins(t *testing.T) {
 	t.Parallel()
