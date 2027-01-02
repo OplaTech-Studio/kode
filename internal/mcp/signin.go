@@ -62,7 +62,11 @@ func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, e
 		web := httpclient.NewWebClient(opts)
 		var server *url.URL
 		if server, err = web.CheckURL(ctx, address); err == nil {
-			return oauthWeb{signin.Web{Client: web, UserAgent: mcpHTTPUserAgent}, server}, nil
+			return oauthWeb{
+				Web:    signin.Web{Client: web, UserAgent: mcpHTTPUserAgent},
+				server: server,
+				scrub:  func(s string) string { return m.scrubFrom(srv, s) },
+			}, nil
 		}
 	}
 	return oauthWeb{}, err
@@ -293,7 +297,7 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 	}
 	approved, err := approver.ApproveMCPSignIn(ctx, ui.MCPSignInPrompt{
 		Server: srv.name, Project: srv.source.IsProject(), Page: origin(page) + page.EscapedPath(), Others: otherOrigins(page, others),
-		TokenFor: httpclient.RedactURL(srv.cfg.URL), Scope: place.scope, ClientID: srv.cfg.OAuth.ClientID,
+		TokenFor: httpclient.RedactURL(srv.cfg.URL), Scope: m.scrubFrom(srv, place.scope), ClientID: srv.cfg.OAuth.ClientID,
 	})
 	if err != nil || !approved {
 		return none, err
@@ -312,7 +316,7 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 	if err != nil {
 		return none, err
 	}
-	code, err := codeIn(answer, place.signInServer)
+	code, err := codeIn(answer, place.signInServer, web.scrub)
 	if err != nil {
 		return none, err
 	}
@@ -336,11 +340,13 @@ func otherOrigins(page *url.URL, addresses []string) string {
 }
 
 // codeIn takes the code out of the answer of the sign-in page.
-func codeIn(answer url.Values, from signInServer) (string, error) {
+func codeIn(answer url.Values, from signInServer, scrub func(string) string) (string, error) {
 	// Who answers must be who was asked, or a code meant for one server is
 	// given away to another.
 	if iss := answer.Get("iss"); iss != from.Issuer && (iss != "" || from.SendsIssuer) {
-		return "", fmt.Errorf("the answer is from %q, not from the sign-in server %q", ui.ClipOneLine(iss, 160), ui.ClipOneLine(from.Issuer, 160))
+		return "", fmt.Errorf("the answer is from %q, not from the sign-in server %q",
+			ui.ClipOneLine(applyScrub(scrub, iss), 160),
+			ui.ClipOneLine(applyScrub(scrub, from.Issuer), 160))
 	}
 	return signin.Code(answer)
 }
@@ -354,5 +360,6 @@ func (m *Manager) signInSummary(srv *managedServer) string {
 	if err != nil || t.AccessToken.IsEmpty() {
 		return ""
 	}
-	return strings.TrimSpace("signed in " + ui.ClipOneLine(t.Scope, 120))
+	srv.hide(t)
+	return strings.TrimSpace("signed in " + m.scrubFromAndSafe(srv, t.Scope, 120))
 }

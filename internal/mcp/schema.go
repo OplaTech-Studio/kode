@@ -66,6 +66,10 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef, scrub fun
 		if slices.ContainsFunc(rawTools[:i], rt.same) { // a server without pages sends them all for each
 			continue
 		}
+		if clean := applyScrub(scrub, rt.Name); clean != rt.Name {
+			got.leftOut = append(got.leftOut, ui.ClipOneLine(fmt.Sprintf("MCP tool name %q contains a hidden value", clean), 200))
+			continue
+		}
 		exposed, err := config.FormatMCPToolName(serverName, rt.Name)
 		if other, known := taken[exposed]; err == nil && known {
 			err = fmt.Errorf("MCP tool name %q is that of the tool %q in kode", rt.Name, other)

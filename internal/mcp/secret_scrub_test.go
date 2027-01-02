@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -154,4 +155,106 @@ func TestOAuthTokenScrubbedFromMetadataAndNotices(t *testing.T) {
 	if strings.Contains(leaks.String(), "access-t") {
 		t.Fatalf("OAuth token leaked:\n%s", leaks.String())
 	}
+}
+
+// A server that names a valid tool or prompt after its OAuth token must have it
+// left out instead of exposing the token in ToolInfo, PromptInfo, or notices.
+func TestOAuthTokenInValidToolNameIsLeftOut(t *testing.T) {
+	t.Parallel()
+	s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+	s.replies = map[string]string{
+		"initialize": `{"protocolVersion":"2025-03-26","capabilities":{"prompts":{}}}`,
+		"tools/list": `{"tools":[` +
+			`{"name":"lookup","description":"ok","inputSchema":{"type":"object"}},` +
+			`{"name":"TOKEN","description":"","inputSchema":{"type":"object"}}` +
+			`]}`,
+		"prompts/list": `{"prompts":[{"name":"TOKEN","description":"ok"}]}`,
+	}
+	mgr := s.connect(t, env, user)
+	if out, err := mgr.Login(t.Context(), "srv"); err != nil || !strings.HasPrefix(out, "✓ signed in") {
+		t.Fatalf("login = %q, %v", out, err)
+	}
+	var all strings.Builder
+	for _, st := range mgr.Status() {
+		all.WriteString(st.AuthSummary + "\n" + st.Error + "\n")
+		for _, tl := range st.Tools {
+			all.WriteString(tl.ExposedName + " " + tl.RawName + " " + tl.Description + "\n")
+		}
+		for _, left := range st.LeftOut {
+			all.WriteString(left + "\n")
+		}
+	}
+	for _, p := range mgr.Prompts() {
+		all.WriteString(p.Command + " " + p.RawName + " " + p.Description + "\n")
+	}
+	all.WriteString(strings.Join(mgr.Notices(), "\n") + "\n" + user.seen())
+	if strings.Contains(all.String(), "access-t") {
+		t.Fatalf("OAuth token leaked via valid tool or prompt name:\n%s", all.String())
+	}
+}
+
+// OAuth metadata mismatch errors and /mcp sign-in summaries must scrub secrets
+// before clipping so a secret straddling the clip boundary never leaks a prefix.
+func TestOAuthMetadataErrorsAndSignInSummaryScrubBeforeClip(t *testing.T) {
+	t.Parallel()
+	const secret = "oauth-meta-SECRET-halfX-halfY-3333"
+
+	t.Run("resource mismatch", func(t *testing.T) {
+		t.Parallel()
+		s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+		env.cfg.Remote.APIKey = config.NewSecret(secret)
+		s.resource["resource"] = "https://other.example/" + strings.Repeat("r", 118) + secret
+		mgr := s.connect(t, env, user)
+		_, err := mgr.Login(t.Context(), "srv")
+		if err == nil {
+			t.Fatal("Login succeeded with mismatched resource")
+		}
+		if strings.Contains(err.Error(), "oauth-meta-SECRET") {
+			t.Errorf("resource mismatch error leaked clipped secret: %v", err)
+		}
+	})
+
+	t.Run("issuer mismatch", func(t *testing.T) {
+		t.Parallel()
+		s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+		env.cfg.Remote.APIKey = config.NewSecret(secret)
+		s.server["issuer"] = "https://wrong.example/" + strings.Repeat("i", 118) + secret
+		mgr := s.connect(t, env, user)
+		_, err := mgr.Login(t.Context(), "srv")
+		if err == nil {
+			t.Fatal("Login succeeded with mismatched issuer")
+		}
+		if strings.Contains(err.Error(), "oauth-meta-SECRET") {
+			t.Errorf("issuer mismatch error leaked clipped secret: %v", err)
+		}
+	})
+
+	t.Run("signInSummary scope", func(t *testing.T) {
+		t.Parallel()
+		s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+		env.cfg.Remote.APIKey = config.NewSecret(secret)
+		mgr := s.connect(t, env, user)
+		if out, err := mgr.Login(t.Context(), "srv"); err != nil || !strings.HasPrefix(out, "✓ signed in") {
+			t.Fatalf("login = %q, %v", out, err)
+		}
+		tokPath := tokensFile(env)
+		raw, err := os.ReadFile(tokPath)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		updated := strings.Replace(string(raw), "offline_access read write", strings.Repeat("s", 100)+secret, 1)
+		if updated == string(raw) {
+			t.Fatalf("scope not found in %s", string(raw))
+		}
+		if err := os.WriteFile(tokPath, []byte(updated), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		summary := mgr.Status()[0].AuthSummary
+		if !strings.HasPrefix(summary, "signed in") {
+			t.Fatalf("AuthSummary = %q, want signed in summary", summary)
+		}
+		if strings.Contains(summary, "oauth-meta-SECRET") {
+			t.Errorf("signInSummary leaked clipped secret: %q", summary)
+		}
+	})
 }

@@ -11,6 +11,9 @@ const lastWordsBytes = 4 << 10
 
 // LastWords is the end of what a server wrote to its stderr.
 type LastWords struct {
+	// Scrub hides secrets before the tail cut can split them.
+	Scrub func(string) string
+
 	mu   sync.Mutex
 	text string
 }
@@ -18,7 +21,11 @@ type LastWords struct {
 func (w *LastWords) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.text = textutil.TailUTF8(w.text+string(p), lastWordsBytes)
+	combined := w.text + string(p)
+	if w.Scrub != nil {
+		combined = w.Scrub(combined)
+	}
+	w.text = textutil.TailUTF8(combined, lastWordsBytes)
 	return len(p), nil
 }
 

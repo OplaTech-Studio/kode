@@ -118,6 +118,29 @@ func TestWebRedeemScrubsRefusalCodeAndBasicAuthSecrets(t *testing.T) {
 			t.Errorf("error leaked clipped client_secret: %s", err.Error())
 		}
 	})
+	t.Run("scope scrubbed of access token and client secret", func(t *testing.T) {
+		t.Parallel()
+		const accessTok = "access-tok-SECRET-5555"
+		web, tokenURL := newFakeTokenServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token": accessTok,
+				"token_type":   "Bearer",
+				"scope":        "read " + accessTok + " " + clientSecret,
+			})
+		})
+		cfg := si
+		cfg.TokenURL = tokenURL
+		got, err := web.Redeem(t.Context(), cfg, attempt, authCode)
+		if err != nil {
+			t.Fatalf("Redeem: %v", err)
+		}
+		for _, sec := range []string{accessTok, clientSecret} {
+			if strings.Contains(got.Scope, sec) {
+				t.Errorf("Scope leaked %q: %q", sec, got.Scope)
+			}
+		}
+	})
 }
 
 func TestPlainURLRedactsUserinfoCredentials(t *testing.T) {
@@ -127,6 +150,9 @@ func TestPlainURLRedactsUserinfoCredentials(t *testing.T) {
 		"https://alice:" + pw + "@auth.example/authorize",
 		"http://alice:" + pw + "@auth.example/authorize",
 		"https://" + strings.Repeat("a", 130) + ":" + pw + "@auth.example/authorize",
+		"http://auth.example/authorize?token=" + pw,
+		"https://auth.example/authorize#access_token=" + pw,
+		"http://auth.example/" + strings.Repeat("p", 125) + "?token=" + pw,
 	} {
 		_, err := signin.PlainURL(raw)
 		if err == nil {

@@ -82,6 +82,7 @@ type signInPlace struct {
 type oauthWeb struct {
 	signin.Web
 	server *url.URL
+	scrub  func(string) string
 }
 
 // checkURL is signin.PlainURL and refuses an address that kode may not send requests to
@@ -92,7 +93,7 @@ func (w oauthWeb) checkURL(ctx context.Context, raw string) (*url.URL, error) {
 		return nil, err
 	}
 	if _, err := w.Client.CheckURL(ctx, raw); err != nil {
-		return nil, fmt.Errorf("the sign-in address %s is not for this MCP server: %w", ui.ClipOneLine(raw, 160), err)
+		return nil, fmt.Errorf("the sign-in address %s is not for this MCP server: %w", ui.ClipOneLine(applyScrub(w.scrub, httpclient.RedactURL(raw)), 160), err)
 	}
 	return u, nil
 }
@@ -129,7 +130,7 @@ func (w oauthWeb) find(ctx context.Context, c challenge) (signInPlace, error) {
 	case ctx.Err() != nil:
 		return place, ctx.Err()
 	case !w.isPartOf(place.resource):
-		err = fmt.Errorf("the server describes the resource %q instead of itself", ui.ClipOneLine(res.Resource, 160))
+		err = fmt.Errorf("the server describes the resource %q instead of itself", ui.ClipOneLine(applyScrub(w.scrub, res.Resource), 160))
 	case err != nil || len(res.Servers) == 0:
 		place.signInServer, err = w.legacyServer(ctx)
 	default:
@@ -164,10 +165,10 @@ func mergeScopes(scopes ...string) string {
 
 // otherIssuer is the refusal of metadata that names another issuer than the one
 // it was asked for: with it, one server could pass for another.
-type otherIssuer struct{ claimed string }
+type otherIssuer struct{ claimed, shown string }
 
 func (e otherIssuer) Error() string {
-	return fmt.Sprintf("the sign-in server calls itself %q", ui.ClipOneLine(e.claimed, 160))
+	return fmt.Sprintf("the sign-in server calls itself %q", ui.ClipOneLine(cmp.Or(e.shown, e.claimed), 160))
 }
 
 // legacyServer reads the metadata that the MCP server has at its own origin. A
@@ -194,7 +195,7 @@ func (w oauthWeb) issuedBy(ctx context.Context, issuer string) (signInServer, er
 	case err != nil:
 		return s, err
 	case strings.TrimRight(s.Issuer, "/") != strings.TrimRight(issuer, "/"):
-		return s, otherIssuer{s.Issuer}
+		return s, otherIssuer{claimed: s.Issuer, shown: applyScrub(w.scrub, s.Issuer)}
 	case !slices.Contains(s.Challenges, "S256"):
 		return s, errors.New("the sign-in server does not support PKCE with S256")
 	}

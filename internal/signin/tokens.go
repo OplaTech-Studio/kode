@@ -37,6 +37,27 @@ const (
 	ClientAuthBasic = "client_secret_basic"
 )
 
+// redactSignInURL strips userinfo, query parameters and fragments from raw
+// before it can be clipped or shown in an error.
+func redactSignInURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" && u.Host != "" {
+		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+		return u.String()
+	}
+	if strings.ContainsRune(trimmed, '@') {
+		return "(invalid url)"
+	}
+	redacted := httpclient.RedactURL(trimmed)
+	if i := strings.IndexAny(redacted, "?#"); i >= 0 {
+		redacted = redacted[:i]
+	}
+	return redacted
+}
+
 // PlainURL refuses an address that would send a secret in the clear or whose
 // host is not what it looks like.
 func PlainURL(raw string) (*url.URL, error) {
@@ -44,9 +65,9 @@ func PlainURL(raw string) (*url.URL, error) {
 	u, parseErr := url.Parse(raw)
 	switch {
 	case err != nil || parseErr != nil:
-		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(httpclient.RedactURL(raw), 160))
+		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(redactSignInURL(raw), 160))
 	case u.User != nil || u.Fragment != "" || strings.ContainsFunc(u.Host, func(r rune) bool { return r > '~' }):
-		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(httpclient.RedactURL(raw), 160))
+		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(redactSignInURL(raw), 160))
 	}
 	return u, nil
 }
@@ -114,7 +135,7 @@ func (w Web) Ask(ctx context.Context, req httpclient.WebRequest, out any) error 
 		return nil
 	}
 	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return fmt.Errorf("%s does not answer with JSON", httpclient.RedactURL(req.URL))
+		return fmt.Errorf("%s does not answer with JSON", redactSignInURL(req.URL))
 	}
 	return nil
 }
@@ -134,7 +155,7 @@ func (w Web) post(ctx context.Context, address string, form url.Values, headers 
 	return err
 }
 
-func postSecrets(form url.Values, headers map[string]string) []string {
+func postSecrets(form url.Values, headers map[string]string, extra ...string) []string {
 	var vals []string
 	add := func(s string) {
 		if s == "" {
@@ -147,6 +168,9 @@ func postSecrets(form url.Values, headers map[string]string) []string {
 	}
 	for _, key := range []string{"code", "code_verifier", "refresh_token", "token", "client_secret"} {
 		add(form.Get(key))
+	}
+	for _, s := range extra {
+		add(s)
 	}
 	if auth := headers["Authorization"]; auth != "" {
 		vals = append(vals, auth)
@@ -211,8 +235,9 @@ func (w Web) fetchTokens(ctx context.Context, t config.SignIn, form url.Values) 
 	if err := w.post(ctx, t.TokenURL, form, headers, &got); err != nil {
 		return t, err
 	}
+	secrets := postSecrets(form, headers, got.AccessToken, got.RefreshToken)
 	if got.AccessToken == "" || !strings.EqualFold(got.TokenType, "bearer") {
-		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(scrubStrings(got.TokenType, postSecrets(form, headers)), 40))
+		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(scrubStrings(got.TokenType, secrets), 40))
 	}
 	if got.RefreshToken != "" {
 		t.RefreshToken = config.NewSecret(got.RefreshToken)
@@ -223,7 +248,7 @@ func (w Web) fetchTokens(ctx context.Context, t config.SignIn, form url.Values) 
 		t.RenewAt = time.Now().Add(life - min(renewalMargin, life/2))
 	}
 	if got.Scope != "" {
-		t.Scope = got.Scope
+		t.Scope = scrubStrings(got.Scope, secrets)
 	}
 	return t, nil
 }

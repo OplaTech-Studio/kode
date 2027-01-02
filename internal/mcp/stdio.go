@@ -362,6 +362,7 @@ func startStdioProcess(
 	selfExe string,
 	sbStatus sandbox.Status,
 	spec StdioSpec,
+	scrub func(string) string,
 ) (io.ReadWriteCloser, error) {
 	runSpec := procgroup.Spec{
 		Path: spec.Command,
@@ -386,7 +387,12 @@ func startStdioProcess(
 		cancelProc()
 		return nil, err
 	}
-	p := &stdioProcTransport{proc: proc, cancelProc: cancelProc, saidAll: make(chan struct{})}
+	p := &stdioProcTransport{
+		proc:       proc,
+		cancelProc: cancelProc,
+		said:       jsonrpc.LastWords{Scrub: scrub},
+		saidAll:    make(chan struct{}),
+	}
 	go func() {
 		defer crash.Recover()
 		defer close(p.saidAll)

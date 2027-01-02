@@ -72,7 +72,7 @@ func promptInfos(server string, prompts []wirePrompt, scrub func(string) string)
 	infos := make([]PromptInfo, 0, len(prompts))
 	taken := make(map[string]bool, len(prompts))
 	for _, p := range prompts {
-		if strings.TrimSpace(p.Name) == "" || len(p.Arguments) > maxPromptArgs {
+		if strings.TrimSpace(p.Name) == "" || len(p.Arguments) > maxPromptArgs || applyScrub(scrub, p.Name) != p.Name {
 			continue
 		}
 		info := PromptInfo{

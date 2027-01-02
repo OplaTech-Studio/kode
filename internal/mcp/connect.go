@@ -250,10 +250,11 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 		Policy:  policy,
 	}
 
+	scrub := func(s string) string { return m.scrubFrom(srv, s) }
 	starter := m.opts.StdioStarter
 	if starter == nil {
 		starter = func(startCtx context.Context, sp StdioSpec) (io.ReadWriteCloser, error) {
-			return startStdioProcess(startCtx, m.opts.SelfExecutable, m.opts.SandboxStatus, sp)
+			return startStdioProcess(startCtx, m.opts.SelfExecutable, m.opts.SandboxStatus, sp, scrub)
 		}
 	}
 	if m.opts.StdioStarter == nil {
@@ -269,7 +270,7 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 	if srv.cfg.Timeout > 0 { // the user knows how long it takes
 		patience = 0
 	}
-	return newStdioClient(transport, onChanged, m.scrubSecrets, patience), nil
+	return newStdioClient(transport, onChanged, scrub, patience), nil
 }
 
 func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
