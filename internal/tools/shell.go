@@ -242,11 +242,15 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 // HeldBySandbox is the HeldBy of what the sandbox refused.
 const HeldBySandbox = "the sandbox"
 
+// InTheWay is for a person, who reads what the command has printed and nothing of what the model is told.
+const InTheWay = " · the sandbox is in the way"
+
 // heldBySandbox is explained, which says more than what the command printed where the sandbox is why it
 // failed.
 func heldBySandbox(printed, explained CallOutput) CallOutput {
 	if explained.IsError && explained.Content != printed.Content {
 		explained.HeldBy = HeldBySandbox
+		explained.Summary += InTheWay
 	}
 	return explained
 }

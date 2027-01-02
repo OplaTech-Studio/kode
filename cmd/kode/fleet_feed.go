@@ -19,6 +19,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -159,6 +160,11 @@ func failedWhy(label, content string) string {
 	}
 	why := lines[0]
 	if strings.HasPrefix(why, "exit code ") {
+		if slices.ContainsFunc(lines, func(l string) bool {
+			return strings.HasPrefix(l, "[") && strings.Contains(l, "sandbox") && strings.HasSuffix(l, "]")
+		}) {
+			why += tools.InTheWay
+		}
 		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "[") && strings.HasSuffix(l, "]") }) // what kode adds for the model
 		for _, l := range lines[max(1, len(lines)-failedRows):] {
 			why += "\n" + ui.ClipOneLine(l, 200)

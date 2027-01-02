@@ -95,6 +95,7 @@ func TestAFailedStepSaysWhy(t *testing.T) {
 			"[it failed: upstream http status 403: {\"error\":{\"message\":\"this key has no right to the model\"}}]\n[explorer-1 did not finish; check what it did before relying on it]", "API 403: this key has no right to the model"},
 		"an agent that wrote something": {"task", `{"description":"look"}`, "I begin.\n[stopped after 50 steps]\n[explorer-1 did not finish; check what it did before relying on it]\n[while it worked, the user told explorer-1: go on]", "stopped after 50 steps"},
 		"a command":                     {"bash", `{"command":"go test"}`, "exit code 1\nok a\n\n--- FAIL: TestTotal\n    want 3\nFAIL\n[Run it with the network if it needs that.]", "exit code 1\n--- FAIL: TestTotal\nwant 3\nFAIL"},
+		"a command in the sandbox":      {"bash", `{"command":"git commit"}`, "exit code 128\nfatal: index.lock: Permission denied\n[The sandbox keeps .git closed. Ask for it.]", "exit code 128 · the sandbox is in the way\nfatal: index.lock: Permission denied"},
 		"a command that says nothing":   {"bash", `{"command":"false"}`, "exit code 1\n", "exit code 1"},
 		"nothing at all":                {"bash", `{"command":"x"}`, "", ""},
 	} {
