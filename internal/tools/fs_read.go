@@ -358,6 +358,7 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 	if !filepath.IsAbs(rawPath) {
 		cleaned := filepath.Clean(rawPath)
 		if cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+			cleaned, _ = st.fileName(cleaned)
 			return st.workspaceTarget(cleaned, rawPath), "", "", false
 		}
 		rawPath = filepath.Join(st.ws.WorktreeRoot, cleaned)

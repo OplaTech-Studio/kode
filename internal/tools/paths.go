@@ -3,9 +3,13 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -136,6 +140,38 @@ func (s *sharedFSState) outsideProject(p string) *CallOutput {
 // cleaned path counts, since that is what *os.Root opens; a check of where it
 // lands has to follow.
 func (s *sharedFSState) fileName(p string) (string, bool) {
+	name, ok := s.nameOf(p)
+	if ok && beyondASCII(name) {
+		name = s.asOnDisk(name)
+	}
+	return name, ok
+}
+
+// asOnDisk is name as the file is called that is there. Finder writes an accent as a letter of
+// its own, and a model in one with its letter: on Linux these are two names, which nobody can
+// tell apart, and a write would make a second file.
+func (s *sharedFSState) asOnDisk(name string) string {
+	if _, err := s.lstat(name); err == nil {
+		return name
+	}
+	root, rel := s.at(name)
+	outside := strings.TrimSuffix(name, rel) // the added directory that it lies in, if any
+	found := "."
+	for segment := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		next := filepath.Join(found, segment)
+		if _, err := root.Lstat(next); err != nil {
+			entries, _ := fs.ReadDir(root.FS(), filepath.ToSlash(found))
+			if i := slices.IndexFunc(entries, func(e fs.DirEntry) bool { return norm.NFC.String(e.Name()) == norm.NFC.String(segment) }); i >= 0 {
+				next = filepath.Join(found, entries[i].Name())
+			}
+		}
+		found = next
+	}
+	return outside + found
+}
+
+// nameOf is fileName for a name as it is spelled.
+func (s *sharedFSState) nameOf(p string) (string, bool) {
 	p = filepath.Clean(s.fromHome(p))
 	if filepath.IsLocal(p) {
 		return p, true

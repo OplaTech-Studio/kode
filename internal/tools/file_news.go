@@ -804,7 +804,7 @@ func (s *sharedFSState) namedFiles(text string, dirs ...string) (names []string)
 			if !filepath.IsAbs(place) && !strings.HasPrefix(place, "~") {
 				place = filepath.Join(dir, place)
 			}
-			name, ok := s.fileName(place)
+			name, ok := s.nameOf(place) // most words name nothing, and each would be looked for
 			if !ok {
 				continue
 			}

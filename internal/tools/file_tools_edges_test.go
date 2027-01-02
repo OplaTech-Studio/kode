@@ -3,8 +3,10 @@ package tools_test
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -276,5 +278,41 @@ func TestAChangeThroughALinkNamesTheFile(t *testing.T) {
 	execToolOK(t, reg, "edit_file", edit)
 	if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "CLAUDE.md")); err != nil || string(got) != "new rules\n" {
 		t.Errorf("the link leads to %q, %v", got, err)
+	}
+}
+
+// Nobody can tell the two ways apart to write an accent, so a name in the other one means the
+// same file, and a write makes no second one. On macOS they are one name already.
+func TestANameIsFoundHoweverItsAccentsAreWritten(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	root := env.ws.WorktreeRoot
+	letters := []string{"à", "a\u0300", "ậ", "a\u0323\u0302", "ờ", "o\u031b\u0300", "ả", "a\u0309", "ú", "u\u0301"}
+	apart := strings.NewReplacer(letters...).Replace
+	slices.Reverse(letters)
+	whole := strings.NewReplacer(letters...).Replace
+	writeWorktreeFile(t, root, apart("bài tập/lời giải.md"), "một\n")
+	writeWorktreeFile(t, root, "ghi chú.md", "một\n")
+	for _, name := range []string{"bài tập/lời giải.md", apart("ghi chú.md")} {
+		if out := execToolOK(t, reg, "read_file", map[string]any{"path": name}); !strings.Contains(out.Content, "một") {
+			t.Errorf("read_file: %s", out.Content)
+		}
+		execToolOK(t, reg, "edit_file", map[string]any{"path": name, "old_text": "một", "new_text": "hai"})
+		execToolOK(t, reg, "write_file", map[string]any{"path": filepath.Join(root, name), "content": "ba\n"})
+		if exp := reg.ExpandMentions(t.Context(), `see @"`+name+`"`); !strings.Contains(exp.Prompt, "\tba") {
+			t.Errorf("a mention: %+v", exp)
+		}
+	}
+	execToolOK(t, reg, "write_file", map[string]any{"path": "bài tập/đề mới/một.md", "content": "x\n"})
+	var names []string
+	_ = filepath.WalkDir(root, func(p string, _ fs.DirEntry, _ error) error {
+		rel, _ := filepath.Rel(root, p)
+		names = append(names, whole(rel))
+		return nil
+	})
+	want := []string{".", "bài tập", "bài tập/lời giải.md", "bài tập/đề mới", "bài tập/đề mới/một.md", "ghi chú.md"}
+	slices.Sort(names)
+	if slices.Sort(want); !slices.Equal(names, want) {
+		t.Errorf("there are %q, want %q", names, want)
 	}
 }
