@@ -43,8 +43,8 @@ func TestCachesOfTheProject(t *testing.T) {
 	if err := os.Chtimes(npm, old, old); err != nil {
 		t.Fatal(err)
 	}
-	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off")
-	for _, want := range []string{"npm_config_fetch_retries=0", "npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "PRE_COMMIT_HOME=" + filepath.Join(tmp, "pre-commit"), "HOME=/home/u"} {
+	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off", "JAVA_TOOL_OPTIONS=-Xmx1g")
+	for _, want := range []string{`JAVA_TOOL_OPTIONS=-Xmx1g -Djava.io.tmpdir="` + tmp + `"`, "npm_config_fetch_retries=0", "npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "PRE_COMMIT_HOME=" + filepath.Join(tmp, "pre-commit"), "HOME=/home/u"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("%s is missing in %q", want, env)
 		}
@@ -67,7 +67,7 @@ func homeWithModules(t *testing.T) string {
 	home := realTempDir(t)
 	for _, dir := range []string{".cache/ms-playwright/chromium-1", "Library/Caches/puppeteer/chrome/mac-1", ".cache/huggingface/hub/models--a--b",
 		".cache/node/corepack/v1/pnpm/9.0.0", ".cache/huggingface/hub/.locks",
-		"go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(toolchainSum)} {
+		".gradle/caches/modules-2", ".gradle/wrapper/dists/gradle-8-bin/1a/gradle-8", ".gradle/jdks/17", ".nuget/packages", "go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(toolchainSum)} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -152,6 +152,14 @@ func TestGiveModuleHome(t *testing.T) {
 			want: []string{"HF_HOME=TMP/huggingface"}, links: []string{"huggingface/hub/models--a--b"}},
 		"bundler": {output: "Errno::EACCES: Permission denied @ dir_s_mkdir - /home/u/.bundle/cache/compact_index",
 			want: []string{"BUNDLE_USER_HOME=TMP/bundle", "BUNDLE_PATH=TMP/bundle/gems", "BUNDLE_USER_CONFIG=HOME/.bundle/config"}},
+		"gradle": {output: "> Could not initialize native services.\n   > Failed to load native library 'libnative-platform.so' for Linux amd64.",
+			want: []string{"GRADLE_USER_HOME=TMP/gradle", "GRADLE_RO_DEP_CACHE=HOME/.gradle/caches"}, links: []string{"gradle/wrapper/dists/gradle-8-bin/1a/gradle-8", "gradle/jdks/17"}},
+		"the wrapper of gradle": {output: "Exception in thread \"main\" java.io.FileNotFoundException: /home/u/.gradle/wrapper/dists/gradle-8-bin/1a/gradle-8-bin.zip.lck (Permission denied)", want: []string{}},
+		"maven": {output: "[ERROR] Could not create local repository at /home/u/.m2/repository -> [Help 1]", env: []string{"MAVEN_OPTS=-Xmx1g"},
+			want: []string{"MAVEN_OPTS=-Xmx1g -Duser.home=TMP/maven -Dmaven.repo.local.tail=HOME/.m2/repository -Dmaven.repo.local.tail.ignoreAvailability=true"}},
+		"the settings of maven": {output: "[FATAL] Non-readable settings /home/u/.m2/settings.xml: /home/u/.m2/settings.xml (Permission denied)", want: []string{}},
+		".NET": {output: "System.UnauthorizedAccessException: Access to the path '/home/u/.dotnet' is denied.",
+			want: []string{"DOTNET_CLI_HOME=TMP/dotnet", "NUGET_FALLBACK_PACKAGES=HOME/.nuget/packages"}, links: []string{"dotnet/.local/share/NuGet/Migrations/1"}},
 		"corepack": {output: "Error: EACCES: permission denied, mkdir '/home/u/.cache/node/corepack/v1'",
 			want: []string{"COREPACK_HOME=TMP/node-corepack"}, links: []string{"node-corepack/v1/pnpm/9.0.0"}},
 		"poetry": {output: "All attempts to connect to pypi.org failed.\n\nProbable Causes:\n    - the server is not responding",

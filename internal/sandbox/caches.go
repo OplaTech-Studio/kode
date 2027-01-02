@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,6 +79,7 @@ type moduleHome struct {
 	refused *regexp.Regexp                                     // what the tool prints when it may not write
 	links   func(env []string) map[string][]string             // what of the user's it finds there, by the directory below name; nil for nothing
 	use     func(env []string, dir string) (settings []string) // makes the tool keep modules in dir
+	empty   string                                             // a file that has to be there, if any
 }
 
 var moduleHomes = []moduleHome{
@@ -110,12 +112,73 @@ var moduleHomes = []moduleHome{
 			return []string{"BUNDLE_USER_HOME=" + dir, "BUNDLE_USER_CONFIG=" + config, "BUNDLE_PATH=" + filepath.Join(dir, "gems")}
 		},
 	},
+	{
+		// Maven ends at once when it cannot read the settings of the user, which the sandbox hides
+		// as they hold passwords. It finds both those and its repository from user.home.
+		name:    "maven",
+		refused: regexp.MustCompile(`Non-readable settings |Could not create local repository at |/\.m2/repository/[^\n]*(?:Permission denied|Operation not permitted|AccessDenied)|AccessDeniedException: [^\n]*/\.m2/repository/`),
+		use: func(env []string, dir string) []string {
+			theirs := filepath.Join(EnvValue(env, "HOME"), ".m2", "repository")
+			return []string{"MAVEN_OPTS=" + strings.TrimSpace(EnvValue(env, "MAVEN_OPTS")+" -Duser.home="+dir+" -Dmaven.repo.local.tail="+theirs+" -Dmaven.repo.local.tail.ignoreAvailability=true")}
+		},
+	},
+	{
+		// Gradle unpacks a library into its home first, and blames that library.
+		name:    "gradle",
+		refused: regexp.MustCompile(`Could not initialize native services|/\.gradle/[^\n]*(?:Permission denied|Operation not permitted)`),
+		links:   gradleLinks,
+		use: func(env []string, dir string) []string {
+			settings := []string{"GRADLE_USER_HOME=" + dir}
+			have := filepath.Join(gradleHome(env), "caches")
+			if _, err := os.Stat(filepath.Join(have, "modules-2")); err == nil {
+				settings = append(settings, "GRADLE_RO_DEP_CACHE="+have)
+			}
+			return settings
+		},
+	},
+	{
+		name:    "dotnet",
+		refused: regexp.MustCompile(`Access to the path '[^'\n]*/(?:\.dotnet|\.nuget|\.templateengine|\.local/share/NuGet)\b[^'\n]*' is denied`),
+		links: func(env []string) map[string][]string {
+			return map[string][]string{".nuget/NuGet": {filepath.Join(EnvValue(env, "HOME"), ".nuget", "NuGet", "NuGet.Config")}}
+		},
+		use: func(env []string, dir string) []string {
+			settings := []string{"DOTNET_CLI_HOME=" + dir}
+			have := filepath.Join(EnvValue(env, "HOME"), ".nuget", "packages")
+			if _, err := os.Stat(have); err == nil {
+				settings = append(settings, "NUGET_FALLBACK_PACKAGES="+have)
+			}
+			return settings
+		},
+		// It begins with a migration of NuGet else, which locks a file in /tmp, whatever TMPDIR says.
+		empty: ".local/share/NuGet/Migrations/1",
+	},
 	// The environments that the user has made with Poetry and Pipenv, and the Pythons of uv, run
 	// from there as they are. Once something has to be installed the project gets its own; uv
 	// writes even into one that it finds over a link.
 	poetryHome(),
 	downloads("share/virtualenvs", "WORKON_HOME"),
 	downloads("share/uv/python", "UV_PYTHON_INSTALL_DIR"),
+}
+
+func gradleHome(env []string) string {
+	return cmp.Or(EnvValue(env, "GRADLE_USER_HOME"), filepath.Join(EnvValue(env, "HOME"), ".gradle"))
+}
+
+// gradleLinks are the settings of the user, and the versions of Gradle and Java that it has
+// downloaded for them. Each version has a lock beside it, which Gradle has to write.
+func gradleLinks(env []string) map[string][]string {
+	home := gradleHome(env)
+	links := map[string][]string{}
+	for _, name := range []string{"gradle.properties", "init.gradle", "init.gradle.kts", "init.d", "jdks/*", "wrapper/dists/*/*/*"} {
+		found, _ := filepath.Glob(filepath.Join(home, filepath.FromSlash(name)))
+		for _, file := range found {
+			if dir, err := filepath.Rel(home, filepath.Dir(file)); err == nil && filepath.Ext(file) != ".lck" {
+				links[dir] = append(links[dir], file)
+			}
+		}
+	}
+	return links
 }
 
 // poetryHome is the cache of Poetry, which takes one that it may not write for a network that
@@ -214,6 +277,10 @@ func GiveModuleHome(output, projectTmpDir string, env []string) bool {
 			continue // one that is there already does not help
 		}
 		given = true
+		if home.empty != "" {
+			file := filepath.Join(home.name, filepath.FromSlash(home.empty))
+			_ = errors.Join(root.MkdirAll(filepath.Dir(file), 0o700), root.WriteFile(file, nil, 0o600)) // without it the tool says what it wanted
+		}
 		if home.links == nil {
 			continue
 		}
@@ -244,6 +311,8 @@ func cacheSettings(env []string, tmpDir string) ([]string, error) {
 		settings = append(settings, c[0]+"="+filepath.Join(tmpDir, c[1]))
 	}
 	settings = append(settings, jupyterSettings(env, root, tmpDir)...)
+	// Java does not know TMPDIR: on Linux it takes /tmp, on macOS the directory of the user.
+	settings = append(settings, "JAVA_TOOL_OPTIONS="+strings.TrimSpace(EnvValue(env, "JAVA_TOOL_OPTIONS")+` -Djava.io.tmpdir="`+tmpDir+`"`))
 	for _, home := range moduleHomes {
 		if root.Chtimes(home.name, now, now) == nil {
 			settings = append(settings, home.use(env, filepath.Join(tmpDir, home.name))...)
