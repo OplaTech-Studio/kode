@@ -362,7 +362,7 @@ func (m *Manager) PostEditDiagnostics(ctx context.Context, relPath string, forma
 	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
 	defer cancel()
 	uri := m.fileURI(slashRel)
-	if err := m.syncDisk(opCtx, client, lang, uri); err != nil {
+	if _, err := m.syncDisk(opCtx, client, lang, uri); err != nil {
 		return m.pendingNote(binName), 0, nil
 	}
 	unlock, err := m.lockDoc(opCtx, uri)

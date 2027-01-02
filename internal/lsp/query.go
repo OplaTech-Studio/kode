@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
@@ -97,6 +98,7 @@ type openFile struct {
 	content string
 	ticket  docTicket
 	pos     Position // what the request points at
+	disk    map[string]codeindex.FileStamp
 }
 
 // at is the parameters of a request about the position of the file.
@@ -165,7 +167,7 @@ func (m *Manager) onFile(ctx context.Context, req QueryRequest, do func(context.
 	}
 	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
 	defer cancel()
-	if err := m.syncDisk(opCtx, f.client, lang, f.uri); err != nil {
+	if f.disk, err = m.syncDisk(opCtx, f.client, lang, f.uri); err != nil {
 		return fmt.Errorf("lsp: tell %s which files changed on disk: %w", f.server, err)
 	}
 	if err := m.sendFile(opCtx, &f, relOS, langID); err != nil {

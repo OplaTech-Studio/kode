@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -34,18 +35,18 @@ func (m *Manager) languageFiles(ctx context.Context, lang string) (map[string]co
 // syncDisk tells the server which files changed on disk since it last heard:
 // a shell command, a formatter or a checkout changes files without edit_file,
 // and a server that is not told answers from the old ones. The caller sends
-// target itself.
+// target itself. It returns a snapshot of the stamps the server now holds.
 // ponytail: walks the tree for each request, about 20 us a file; watch it with
 // FSEvents or inotify if trees of 100,000 files matter.
-func (m *Manager) syncDisk(ctx context.Context, client *Client, lang, target string) error {
+func (m *Manager) syncDisk(ctx context.Context, client *Client, lang, target string) (map[string]codeindex.FileStamp, error) {
 	unlock, err := m.lockDoc(ctx, "files on disk for "+lang)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
 	now, err := m.languageFiles(ctx, lang)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var events []map[string]any
@@ -70,26 +71,27 @@ func (m *Manager) syncDisk(ctx context.Context, client *Client, lang, target str
 		}
 	}
 	if len(events) == 0 {
-		return nil
+		return maps.Clone(now), nil
 	}
 
 	client.resendAll()
 	for _, rel := range openChanged {
 		if err := m.resyncOpen(ctx, client, rel); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for part := range slices.Chunk(events, watchedEventsPerFrame) {
 		if err := client.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": part}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	client.disk = now
-	return nil
+	return maps.Clone(now), nil
 }
 
-// sameOnDisk fails when one of the files is no longer as the server last heard
-// of it: what the server worked out would then land in the wrong places.
+// sameOnDisk fails when one of the files is no longer as it was when the server
+// was synced for this request: what the server worked out would then land in
+// the wrong places.
 func (m *Manager) sameOnDisk(ctx context.Context, f openFile, rels []string) error {
 	unlock, err := m.lockDoc(ctx, "files on disk for "+f.lang)
 	if err != nil {
@@ -105,7 +107,7 @@ func (m *Manager) sameOnDisk(ctx context.Context, f openFile, rels []string) err
 		if !watched {
 			return fmt.Errorf("the server wants to change %s, which kode does not watch: it is ignored by git or no source file of the language", rel)
 		}
-		if f.client.disk[rel] != stamp {
+		if f.disk[rel] != stamp {
 			return fmt.Errorf("%s changed meanwhile; try again", rel)
 		}
 	}

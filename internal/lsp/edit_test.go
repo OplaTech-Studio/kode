@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -265,5 +266,73 @@ func TestAFileWithALoneCarriageReturnIsNotEdited(t *testing.T) {
 		if !out.IsError || !strings.Contains(out.Content, "carriage return") || env.readFile(t, "a.go") != content {
 			t.Errorf("%s: %+v left %q", name, out, env.readFile(t, "a.go"))
 		}
+	}
+}
+
+// A concurrent query for the same language refreshes the server's shared disk
+// map; an edit computed before that change must still compare against its own
+// snapshot and refuse to apply stale coordinates to the newer file.
+func TestRenameRefusesStaleEditsAfterConcurrentDiskSync(t *testing.T) {
+	t.Parallel()
+	inRename, release := make(chan struct{}), make(chan struct{})
+	var root string
+	staleReply := answers(&root, `{"changes":{"ROOT/b.go":[`+editAt(2, 5, 2, 8, "Bar")+`]}}`)
+	env := newLSPTestEnv(t, lspEnvOptions{diagWait: 20 * time.Millisecond, fake: fakeOpts{replies: map[string]func(json.RawMessage) any{
+		"textDocument/rename": func(params json.RawMessage) any {
+			close(inRename)
+			<-release
+			return staleReply(params)
+		},
+	}}})
+	root = env.ws.WorktreeRoot
+	origA := "package a\n\nfunc use() { Foo() }\n"
+	origB := "package a\n\nfunc Foo() {}\n"
+	env.writeFile(t, "a.go", origA)
+	env.writeFile(t, "b.go", origB)
+	env.writeFile(t, "c.go", "package a\n\nfunc other() {}\n")
+
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:       config.PermissionsConfig{DefaultMode: "acceptEdits"},
+		WorktreeRoot: root, HomeKodeDir: env.ws.HomeDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{Config: config.DefaultConfig(), Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: auth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(t.Context(), lsp.NewProvider(env.mgr, auth, reg.ChangeFiles)); err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, reg, "read_file", map[string]any{"path": "a.go"})
+
+	done := make(chan tools.CallOutput, 1)
+	go func() {
+		done <- callTool(t, reg, "lsp_edit", map[string]any{
+			"action": "rename", "path": "a.go", "line": 3, "column": 14, "new_name": "Bar",
+		})
+	}()
+	<-inRename
+
+	// Change b.go on disk, then run a concurrent query on c.go so syncDisk
+	// updates client.disk["b.go"] to the newer stamp while rename is in flight.
+	changedB := "package a\n\n// extra 1\n// extra 2\nfunc Foo() {}\n"
+	env.writeFile(t, "b.go", changedB)
+	if _, err := env.mgr.Query(t.Context(), lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "c.go"}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+
+	out := <-done
+	if !out.IsError || !strings.Contains(out.Content, "b.go changed meanwhile") {
+		t.Fatalf("rename after concurrent disk sync = %+v, want refusal about b.go changing", out)
+	}
+	if got := env.readFile(t, "b.go"); got != changedB {
+		t.Fatalf("b.go was corrupted by stale rename coordinates:\n%s", got)
+	}
+	if got := env.readFile(t, "a.go"); got != origA {
+		t.Fatalf("a.go changed unexpectedly:\n%s", got)
 	}
 }
