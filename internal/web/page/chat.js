@@ -326,6 +326,15 @@ function mayGoOn() {
 const box = () => $('#scroll')
 const holdsText = () => { const s = getSelection(); return !s.isCollapsed && $('#talk').contains(s.anchorNode) }
 const atEnd = () => box().scrollHeight - box().scrollTop - box().clientHeight < 80
+function scrollToEnd() {
+  const scroller = box()
+  const askEl = $('#chat-ask')
+  if (askEl && askEl.scrollHeight > scroller.clientHeight - 40) {
+    askEl.scrollIntoView({ block: 'start', behavior: 'instant' })
+  } else {
+    scroller.scrollTop = scroller.scrollHeight
+  }
+}
 
 function draw(first) {
   const t = open, talk = $('#talk'), stay = !first && (!atEnd() || holdsText())
@@ -364,7 +373,7 @@ function draw(first) {
   tail(t)
   face()
   readAloud(t, first)
-  if (!stay) box().scrollTop = box().scrollHeight
+  if (!stay) scrollToEnd()
   $('#new')?.toggleAttribute('hidden', !stay || atEnd())
 }
 
@@ -676,7 +685,7 @@ function dock() {
     $('#dock').replaceChildren()
     $('#dock').hidden = true
     view.arrived()
-    if (end) box().scrollTop = box().scrollHeight
+    if (end) scrollToEnd()
     return
   }
   // No active question: remove inline approval and show dock
@@ -841,7 +850,7 @@ async function setModel(t, model) {
 }
 
 let stuck = true
-new ResizeObserver(() => { if (stuck) box().scrollTop = box().scrollHeight }).observe(box())
+new ResizeObserver(() => { if (stuck && !$('#chat-ask')) box().scrollTop = box().scrollHeight }).observe(box())
 
 const jump = () => {
   const e = el('button', { type: 'button', class: 'new', id: 'new', text: 'New below', hidden: true, onclick: () => {

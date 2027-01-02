@@ -58,6 +58,7 @@ async function fetchQuestion(row) {
     }
   } catch (problem) {
     if (problem.code === 'path') qApiMissing = true
+    else if (problem.code === 'answered' || problem.code === 'gone') qCache.delete(row.id)
   } finally {
     fetching.delete(row.id)
   }
@@ -89,7 +90,8 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   if (openQ && !waiting.some(r => qCache.get(r.id)?.q?.id === openQ) && !rows.some(r => r.id === open && r.state === 'asks')) $('#sheet').close()
   if (!waiting.some(r => r.id === pinnedId)) pinnedId = waiting[0]?.id || null
   const top = waiting.find(r => r.id === pinnedId) || null
-  const cached = top ? qCache.get(top.id)?.q : null
+  const entry = top ? qCache.get(top.id) : null
+  const cached = entry && (!top.asksId || entry.q?.id === top.asksId) ? entry.q : null
   if (top && !cached) fetchQuestion(top)
 
   const off = unheardOf()

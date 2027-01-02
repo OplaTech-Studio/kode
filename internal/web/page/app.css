@@ -695,6 +695,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   min-height: 50px;
   padding: 0 18px;
   border-radius: var(--r-btn);
+  text-decoration: none;
   font-size: 0.96875rem;
   font-weight: 600;
   letter-spacing: 0;
@@ -916,14 +917,14 @@ svg.ic-xs { width: 14px; height: 14px; }
 .diff-file-sep:first-child { margin-top: 0; padding-top: 2px; border-top: 0; }
 .diff-line {
   display: grid;
-  grid-template-columns: 2.6em 1.05em minmax(0, 1fr);
-  padding: 1.5px 10px 1.5px 6px;
+  grid-template-columns: 2.05em 0.95em minmax(0, 1fr);
+  padding: 1.5px 10px 1.5px 4px;
   align-items: baseline;
 }
 .diff-ln {
   color: var(--ink-3);
   text-align: right;
-  padding-right: 7px;
+  padding-right: 5px;
   user-select: none;
 }
 .diff-line.is-add .diff-ln, .diff-line.is-del .diff-ln { color: var(--ink-2); }
@@ -936,7 +937,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 .diff-code {
   color: var(--ink);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   tab-size: 4;
   padding-left: 1.5ch;
   text-indent: -1.5ch;
@@ -1301,11 +1302,14 @@ details.steps[open] summary svg { transform: rotate(90deg); }
   color: var(--ink-3);
   gap: 8px;
 }
-.said-all.is-past:not(.is-expanded).is-clamped .it {
-  max-height: 4.8em;
+.said-all.is-past:not(.is-expanded).is-clamped .it > :first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(var(--mask-solid) 62%, transparent 100%);
-  mask-image: linear-gradient(var(--mask-solid) 62%, transparent 100%);
+}
+.said-all.is-past:not(.is-expanded).is-clamped .it > :nth-child(n + 2) {
+  display: none;
 }
 .past-toggle {
   align-self: flex-start;
@@ -2434,7 +2438,7 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
   .chat-head { align-items: flex-start; padding-left: 0; }
   .chat-head-title { text-align: start; justify-content: flex-start; font-size: 1rem; }
 
-  .session-row {
+  a.row, .session-row {
     margin-inline: -10px;
     padding: 11px 10px;
     width: calc(100% + 20px);

@@ -373,7 +373,7 @@ export function question(session, q, gone, opts = {}) {
       const slab = el('div', { class: 'diff-slab', role: 'region', 'aria-label': 'Proposed changes', tabindex: '0' })
       let shownLines = 0
       blocksToShow.forEach((b, bIdx) => {
-        if (q.body.length > 1 || b.says) {
+        if (filesCount > 1 || q.body.length > 1 || (b.says && !(q.asks || q.title || '').includes(b.says))) {
           const bst = diffStats([b])
           slab.append(el('div', { class: 'diff-file-sep' },
             el('span', { class: 'cut', text: b.says || `File ${bIdx + 1}` }),
