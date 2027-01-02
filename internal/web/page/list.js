@@ -13,7 +13,7 @@ const parts = [
   ['Needs you', r => r.state === 'asks'],
   ['Working', r => r.state === 'works' && !waits(r)],
   ['Goes on later', waits],
-  ['Today', r => new Date(r.when).toDateString() === new Date().toDateString()],
+  ['Today', r => new Date(r.when).toDateString() === new Date().toDateString() || Date.now() - r.when < 6 * 36e5], // or before midnight, in the same night
   ['Earlier', () => true],
 ]
 
