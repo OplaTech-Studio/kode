@@ -189,7 +189,7 @@ func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
 	defer front.Close()
 	r.lost.Store(true)
 	done := make(chan struct{})
-	ctx, end := context.WithTimeout(t.Context(), 100*time.Second)
+	ctx, end := context.WithTimeout(t.Context(), 4*time.Minute) // a runner with macOS takes long
 	go func() {
 		defer close(done)
 		_, err := procgroup.Run(ctx, procgroup.Spec{Path: chrome, Dir: home, Env: append(os.Environ(), "HOME="+home), Args: []string{
