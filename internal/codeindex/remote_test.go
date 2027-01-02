@@ -1127,6 +1127,38 @@ func TestWithoutConsentNothingIsUploaded(t *testing.T) {
 	}
 }
 
+func TestUnsupportedRemoteStaysLocalWithoutWarningOrLogging(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "notes")
+	writeWorkers(t, repo, 3)
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{keyErr: codeindex.ErrRemoteUnsupported})
+
+	fx.idx.ResumeRemote(t.Context())
+	for range 3 {
+		resp := fx.search(t, "Worker001")
+		if len(resp.Hits) == 0 || resp.Hits[0].Remote {
+			t.Fatalf("expected local hits, got %+v", resp.Hits)
+		}
+		if resp.Warning != "" {
+			t.Fatalf("unsupported remote emitted a warning %q, want silent local fallback", resp.Warning)
+		}
+	}
+	fx.waitIdle(t)
+	if st, err := fx.idx.Status(t.Context()); err != nil || st.RemoteUpload != "" {
+		t.Fatalf("Status.RemoteUpload = (%q, %v), want empty", st.RemoteUpload, err)
+	}
+	if syncs, diffs := fake.counts(); syncs+diffs != 0 {
+		t.Fatalf("server contacted for unsupported remote: %d syncs, %d diffs", syncs, diffs)
+	}
+	fx.mu.Lock()
+	logged := len(fx.logged)
+	fx.mu.Unlock()
+	if logged != 0 {
+		t.Fatalf("OnError called %d times, want 0", logged)
+	}
+}
+
 func TestPurgeWorktreeRemovesRemoteState(t *testing.T) {
 	t.Parallel()
 	fake, srv := newStrictCodeServer(t)

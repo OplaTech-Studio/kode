@@ -691,15 +691,17 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		if ctx.Err() != nil {
 			return SearchResponse{}, ctx.Err()
 		}
-		switch problem := remote.uploadProblem(); {
-		case remoteErr == nil:
-		case !errors.Is(remoteErr, errRemoteCatchingUp):
-			remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
-		case problem != "":
-			// The upload keeps failing: say why instead of "uploading".
-			remoteWarn = problem + "; using local index"
-		default:
-			remoteWarn = "remote code index is uploading in the background; using local index"
+		if !errors.Is(remoteErr, ErrRemoteUnsupported) {
+			switch problem := remote.uploadProblem(); {
+			case remoteErr == nil:
+			case !errors.Is(remoteErr, errRemoteCatchingUp):
+				remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
+			case problem != "":
+				// The upload keeps failing: say why instead of "uploading".
+				remoteWarn = problem + "; using local index"
+			default:
+				remoteWarn = "remote code index is uploading in the background; using local index"
+			}
 		}
 		if notice != "" {
 			remoteWarn = strings.TrimPrefix(remoteWarn+"; "+notice, "; ")

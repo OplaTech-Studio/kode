@@ -916,6 +916,35 @@ func (s *Syncer) RevokeTrust() error {
 	return RevokeRemoteTrust(s.ws.ProjectStateDir)
 }
 
+// CheckTrust reports whether this workspace can sync its memory graph right
+// now, reading local files only without changing them or asking anyone.
+func (s *Syncer) CheckTrust(ctx context.Context) error {
+	if !s.Enabled() {
+		return ErrRemoteRepoNotTrusted
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return err
+	}
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	trusted, prevKey, _, err := CheckRemoteTrust(filepath.Join(s.ws.ProjectStateDir, remoteTrustFileName), key)
+	if err != nil {
+		return err
+	}
+	if trusted {
+		return nil
+	}
+	pending, err := s.store.CountOutboxForOtherKeys(ctx, key)
+	if err != nil {
+		return err
+	}
+	if prevKey == "" && pending == 0 {
+		return nil
+	}
+	return ErrRemoteRepoNotTrusted
+}
+
 // CodeRepoKey returns the server repo_key the workspace's code index is
 // synced under. The workspace key must be trusted, as for memory, and source
 // code upload consented on its own (code: true in remote.yaml, for this key

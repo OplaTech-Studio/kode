@@ -396,14 +396,22 @@ func (a *app) newCodeRemote(rem config.RemoteConfig) *codeindex.RemoteSyncer {
 			if rs == nil {
 				return "", remotesync.ErrRemoteRepoNotTrusted
 			}
-			return rs.CodeRepoKey(ctx, ask)
+			key, err := rs.CodeRepoKey(ctx, ask)
+			if errors.Is(err, remotesync.ErrCodeIndexNeedsGit) {
+				return "", codeindex.ErrRemoteUnsupported
+			}
+			return key, err
 		},
 		EnsureProject: func(ctx context.Context) error {
 			rs := a.currentRemoteSync()
 			if rs == nil {
 				return remotesync.ErrRemoteRepoNotTrusted
 			}
-			return rs.EnsureCodeProject(ctx)
+			err := rs.EnsureCodeProject(ctx)
+			if errors.Is(err, remotesync.ErrCodeIndexNeedsGit) {
+				return codeindex.ErrRemoteUnsupported
+			}
+			return err
 		},
 		Scrub: memory.ScrubCode,
 		OnError: func(err error) {
@@ -578,8 +586,7 @@ func (a *app) projectWaits(ctx context.Context) bool {
 	if !rs.Enabled() {
 		return false
 	}
-	_, err := rs.CodeRepoKey(ctx, false)
-	return errors.Is(err, remotesync.ErrRemoteRepoNotTrusted)
+	return errors.Is(rs.CheckTrust(ctx), remotesync.ErrRemoteRepoNotTrusted)
 }
 
 // whyNotConnected says first what it means for the user: a notice is one line.

@@ -172,7 +172,7 @@ func TestDoctorMemoryLineShowsDeadLettersAndSingularCounts(t *testing.T) {
 	if _, err := instance.MemoryGraph.UpsertFact(ctx, memory.FactInput{Subject: "Api", Relation: "uses", Object: "Redis"}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := instance.MemoryGraph.PendingOutbox(ctx, "", 10)
+	rows, err := instance.MemoryGraph.PendingOutbox(ctx, instance.memoryRepoKey(ctx), 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("PendingOutbox = (%+v, %v)", rows, err)
 	}
@@ -460,5 +460,106 @@ func TestDisconnectedMemoryProjectShownOnceOnScreenAndLoggedOnce(t *testing.T) {
 	}
 	if got := strings.Count(string(logRaw), "memory sync failed"); got != 1 {
 		t.Fatalf("log recorded %d sync failures, want 1:\n%s", got, string(logRaw))
+	}
+}
+
+func newNonGitFolderTestApp(t *testing.T, remoteURL string) *app {
+	t.Helper()
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	folder := filepath.Join(base, "notebooks")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "notes.go"), []byte("package notes\n\nfunc GradientDescent() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+	f, err := os.OpenFile(filepath.Join(homeDir, "config.yaml"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("remote:\n  mode: sync\n  url: " + remoteURL + "\n")
+	_ = f.Close()
+
+	instance, err := newApp(cliOptions{CWD: folder, HomeDir: homeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	return instance
+}
+
+func newFolderZoneTestServer(t *testing.T, codeHits *int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/code/") {
+			*codeHits++
+			http.Error(w, "no code index for non-git folder", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/projects":
+			_, _ = w.Write([]byte(`{"id":"kode-folder","name":"notebooks","instance":"db-1","features":["facts"]}`))
+		case strings.HasSuffix(r.URL.Path, "/facts/snapshot"):
+			_, _ = w.Write([]byte(`{"feed_after":0,"next_cursor":null,"facts":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/facts/feed"):
+			_, _ = w.Write([]byte(`{"instance":"db-1","next_after":0,"has_more":false,"changes":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestNonGitFolderSearchAndDoctorWorkWithoutCodeIndexNoise(t *testing.T) {
+	t.Parallel()
+	var codeHits int
+	srv := newFolderZoneTestServer(t, &codeHits)
+	instance := newNonGitFolderTestApp(t, srv.URL)
+
+	var screen lockedTestBuf
+	act := ui.NewActivity(ui.NewRenderer(&screen, ui.NewStyles(true)), false, nil)
+	ctx := t.Context()
+	ap := personAtTheServer{fakeRemoteApprover: &fakeRemoteApprover{trust: true}}
+	if err := instance.attachTools(ctx, ap, act); err != nil {
+		t.Fatal(err)
+	}
+	if !instance.currentRemoteSync().Settle(ctx) {
+		t.Fatal("initial sync did not settle")
+	}
+
+	resp, err := instance.Index.Search(ctx, codeindex.SearchRequest{Query: "GradientDescent"})
+	if err != nil || len(resp.Hits) == 0 || resp.Hits[0].Remote || resp.Warning != "" {
+		t.Fatalf("Index.Search = (hits=%d, warning=%q, err=%v), want local hit and empty warning", len(resp.Hits), resp.Warning, err)
+	}
+	if codeHits != 0 || len(ap.codePrompts) != 0 {
+		t.Fatalf("code index touched server (%d) or prompted (%d)", codeHits, len(ap.codePrompts))
+	}
+
+	if instance.projectWaits(ctx) || instance.syncTrouble(ctx) != nil {
+		t.Errorf("synced folder reported waiting=%v trouble=%v", instance.projectWaits(ctx), instance.syncTrouble(ctx))
+	}
+	if err := instance.shareNote(ctx, "use AdamW for fine-tuning"); err != nil {
+		t.Errorf("shareNote = %v, want nil", err)
+	}
+	facts, err := instance.MemoryGraph.Search(ctx, "AdamW", 5)
+	if err != nil || len(facts) != 1 || facts[0].Subject != "notebooks" {
+		t.Errorf("kept note fact = (%+v, %v), want subject 'notebooks'", facts, err)
+	}
+	doc, err := instance.memoryDoctorStatus(ctx)
+	if err != nil || strings.Contains(doc, "not on the server") {
+		t.Errorf("memoryDoctorStatus = (%q, %v), want connected status without error", doc, err)
+	}
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(screen.String(), "semantic_search:") || strings.Contains(screen.String(), "code index") {
+		t.Errorf("screen showed unexpected code index message:\n%s", screen.String())
+	}
+	if logRaw, err := os.ReadFile(instance.Workspace.LogFilePath); err == nil && strings.Contains(string(logRaw), "code index") {
+		t.Errorf("log recorded unexpected code index warning:\n%s", string(logRaw))
 	}
 }

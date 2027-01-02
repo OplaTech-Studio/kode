@@ -61,7 +61,13 @@ const maxFactName = 120
 // keepFact saves a text about the project as a fact, under the name that every clone
 // has: that of its git remote, or of the directory without one.
 func (a *app) keepFact(ctx context.Context, relation, text string) error {
-	project := path.Base(cmp.Or(a.memoryRepoKey(ctx), filepath.ToSlash(a.Workspace.ProjectRoot)))
+	name := ""
+	if a.RepoKeys != nil {
+		if origin := a.RepoKeys.OriginKey(); origin != "" {
+			name = path.Base(origin)
+		}
+	}
+	project := cmp.Or(name, remotesync.FolderName(a.Workspace.ProjectRoot), path.Base(filepath.ToSlash(a.Workspace.ProjectRoot)))
 	_, err := a.MemoryGraph.UpsertFact(ctx, memory.FactInput{Subject: project, Relation: relation, Object: ui.ClipOneLine(text, maxFactName), Detail: text})
 	return err
 }
@@ -87,7 +93,7 @@ func (a *app) syncTrouble(ctx context.Context) error {
 	}
 	err := rs.LastError()
 	if err == nil {
-		_, err = rs.CodeRepoKey(ctx, false)
+		err = rs.CheckTrust(ctx)
 		if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) && !errors.Is(err, remotesync.ErrRemoteRepoNotTrusted) {
 			return nil // facts go there, whether source code may or not
 		}
@@ -144,7 +150,7 @@ func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 	if a.Config.Remote.Mode == "sync" {
 		remoteDesc = fmt.Sprintf("Memory Zone at %s (%s)", httpclient.RedactURL(a.Config.Remote.URL), st.OutboxSummary())
 		if rs := a.currentRemoteSync(); rs != nil {
-			if _, err := rs.CodeRepoKey(ctx, false); err != nil {
+			if err := rs.CheckTrust(ctx); err != nil {
 				remoteDesc += "; this project is not on the server: " + whyNotConnected("the server", err)
 			}
 		}

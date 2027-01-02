@@ -399,6 +399,16 @@ func (r *KeyResolver) KeyOrEmpty(ctx context.Context) string {
 	return key
 }
 
+// OriginKey returns the normalized git origin URL when this workspace has one,
+// or "" without walking commits or creating a folder key.
+func (r *KeyResolver) OriginKey() string {
+	_, commonDir, ok := resolveGitDirs(r.projectRoot)
+	if !ok {
+		return ""
+	}
+	return NormalizeOriginURL(readOriginURL(filepath.Join(commonDir, "config")))
+}
+
 func resolveGitDirs(projectRoot string) (gitDir, commonDir string, ok bool) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return "", "", false

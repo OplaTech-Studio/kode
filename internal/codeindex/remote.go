@@ -71,6 +71,10 @@ const (
 const RemoteUploadRequestTimeout = 2 * time.Minute
 
 var (
+	// ErrRemoteUnsupported is returned by RemoteKeyProvider when the workspace
+	// has no git repository for the remote code index. Searches stay local
+	// without warning or logging.
+	ErrRemoteUnsupported    = errors.New("remote code index needs git")
 	errRemoteNoAPIKey       = errors.New("remote API key is unset")
 	errRemoteCatchingUp     = errors.New("remote code index is uploading in the background")
 	errRemoteNotConverging  = errors.New("remote code index does not converge with kode server")
