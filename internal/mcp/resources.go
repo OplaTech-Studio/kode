@@ -45,22 +45,22 @@ type wireResource struct {
 	MimeType    string `json:"mimeType"`
 }
 
-func (r wireResource) line() string {
-	line := ui.ClipOneLine(r.URI+r.URITemplate, 512)
+func (r wireResource) line(scrub func(string) string) string {
+	line := ui.ClipOneLine(applyScrub(scrub, r.URI+r.URITemplate), 512)
 	if r.Name != "" {
-		line += "  " + ui.ClipOneLine(r.Name, 80)
+		line += "  " + ui.ClipOneLine(applyScrub(scrub, r.Name), 80)
 	}
 	if r.MimeType != "" {
-		line += " (" + ui.ClipOneLine(r.MimeType, 80) + ")"
+		line += " (" + ui.ClipOneLine(applyScrub(scrub, r.MimeType), 80) + ")"
 	}
 	if r.Description != "" {
-		line += ": " + ui.ClipOneLine(r.Description, 200)
+		line += ": " + ui.ClipOneLine(applyScrub(scrub, r.Description), 200)
 	}
 	return line
 }
 
 // useResources does what the resource tool is asked for.
-func useResources(ctx context.Context, c rpcConn, args json.RawMessage) (wireCallToolResult, error) {
+func useResources(ctx context.Context, c rpcConn, args json.RawMessage, scrub func(string) string) (wireCallToolResult, error) {
 	var a struct {
 		URI string `json:"uri"`
 	}
@@ -72,10 +72,10 @@ func useResources(ctx context.Context, c rpcConn, args json.RawMessage) (wireCal
 	if uri := strings.TrimSpace(a.URI); uri != "" {
 		return readResource(ctx, c, uri)
 	}
-	return listResources(ctx, c)
+	return listResources(ctx, c, scrub)
 }
 
-func listResources(ctx context.Context, c rpcConn) (wireCallToolResult, error) {
+func listResources(ctx context.Context, c rpcConn, scrub func(string) string) (wireCallToolResult, error) {
 	found, complete, err := listAll[wireResource](ctx, c, "resources/list", "resources", maxListedResources)
 	if err != nil {
 		return wireCallToolResult{}, err
@@ -83,7 +83,7 @@ func listResources(ctx context.Context, c rpcConn) (wireCallToolResult, error) {
 	var b strings.Builder
 	write := func(list []wireResource, complete bool) {
 		for _, r := range list {
-			b.WriteString(r.line() + "\n")
+			b.WriteString(r.line(scrub) + "\n")
 		}
 		if !complete {
 			_, _ = fmt.Fprintf(&b, "[the server has more; these are the first %d]\n", len(list))

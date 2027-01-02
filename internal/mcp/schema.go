@@ -49,7 +49,7 @@ func (e toolDigestEntry) digest() string {
 // definitions, which shows when one was changed. A tool with a name or a schema
 // that cannot be used is left out, as is a second one of the same name, and got says
 // why; too many tools, or none that can be used refuse the list.
-func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
+func (got *offer) readTools(serverName string, rawTools []wireToolDef, scrub func(string) string) error {
 	if err := config.ValidateMCPServerName(serverName); err != nil {
 		return err
 	}
@@ -74,13 +74,13 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 			}
 		}
 		if err != nil {
-			got.leftOut = append(got.leftOut, ui.ClipOneLine(err.Error(), 200))
+			got.leftOut = append(got.leftOut, ui.ClipOneLine(applyScrub(scrub, err.Error()), 200))
 			continue
 		}
 
-		rawCanonical, sanitizedSchema, err := validateAndSanitizeInputSchema(rt.InputSchema)
+		rawCanonical, sanitizedSchema, err := validateAndSanitizeInputSchema(rt.InputSchema, scrub)
 		if err != nil {
-			got.leftOut = append(got.leftOut, ui.ClipOneLine(fmt.Sprintf("MCP tool name %q has an inputSchema that cannot be used: %s", rt.Name, err), 200))
+			got.leftOut = append(got.leftOut, ui.ClipOneLine(applyScrub(scrub, fmt.Sprintf("MCP tool name %q has an inputSchema that cannot be used: %s", rt.Name, err)), 200))
 			continue
 		}
 
@@ -89,7 +89,7 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 		digestEntries = append(digestEntries, entry)
 		digests[rt.Name] = entry.digest()
 
-		desc := SanitizeDescription(rt.Description)
+		desc := SanitizeDescription(applyScrub(scrub, rt.Description))
 		if desc == "" {
 			desc = fmt.Sprintf("MCP tool %s on server %s", rt.Name, serverName)
 		}
@@ -171,7 +171,7 @@ func capRunesWithoutBrokenEntity(s string, maxRunes int) string {
 	return strings.TrimRight(string(runes[:cut]), " ") + "…"
 }
 
-func validateAndSanitizeInputSchema(raw json.RawMessage) (rawCanonical json.RawMessage, sanitized json.RawMessage, err error) {
+func validateAndSanitizeInputSchema(raw json.RawMessage, scrub func(string) string) (rawCanonical json.RawMessage, sanitized json.RawMessage, err error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, nil, errors.New("missing inputSchema")
@@ -200,7 +200,7 @@ func validateAndSanitizeInputSchema(raw json.RawMessage) (rawCanonical json.RawM
 	if root["type"] != "object" {
 		return nil, nil, fmt.Errorf("root type must be \"object\", got %v", root["type"])
 	}
-	sanitizedTree := sanitizeSchemaNode(root, "", 0)
+	sanitizedTree := sanitizeSchemaNode(root, "", 0, scrub)
 	sanitizedBytes, err := json.Marshal(sanitizedTree)
 	if err != nil {
 		return nil, nil, err
@@ -256,7 +256,7 @@ func checkJSONTokenDepth(raw []byte, maxDepth int) error {
 // [], and a model API refuses every request of a session with such a schema in it.
 var schemaObjects = map[string]bool{"properties": true, "patternProperties": true, "$defs": true, "definitions": true}
 
-func sanitizeSchemaNode(v any, key string, depth int) any {
+func sanitizeSchemaNode(v any, key string, depth int, scrub func(string) string) any {
 	if depth > MaxInputSchemaDepth {
 		return nil
 	}
@@ -264,11 +264,11 @@ func sanitizeSchemaNode(v any, key string, depth int) any {
 	case map[string]any:
 		out := make(map[string]any, len(node))
 		for k, child := range node {
-			safeKey := ui.ClipOneLine(k, 128)
+			safeKey := ui.ClipOneLine(applyScrub(scrub, k), 128)
 			if safeKey == "" || child == nil && k != "default" && k != "const" { // Go writes an empty list as null
 				continue
 			}
-			out[safeKey] = sanitizeSchemaNode(child, safeKey, depth+1)
+			out[safeKey] = sanitizeSchemaNode(child, safeKey, depth+1, scrub)
 		}
 		return out
 	case []any:
@@ -277,14 +277,15 @@ func sanitizeSchemaNode(v any, key string, depth int) any {
 		}
 		out := make([]any, len(node))
 		for i, child := range node {
-			out[i] = sanitizeSchemaNode(child, key, depth+1)
+			out[i] = sanitizeSchemaNode(child, key, depth+1, scrub)
 		}
 		return out
 	case string:
+		clean := applyScrub(scrub, node)
 		if key == "description" || key == "title" {
-			return SanitizeDescription(node)
+			return SanitizeDescription(clean)
 		}
-		return ui.TermSafe(node)
+		return ui.TermSafe(clean)
 	default:
 		return v
 	}
@@ -325,9 +326,9 @@ func formatMCPResultOutput(
 		case "resource":
 			parts = append(parts, resourceText(item.Resource, scrub))
 		case "resource_link":
-			parts = append(parts, "[resource "+ui.ClipOneLine(item.URI, 512)+"] "+ui.ClipOneLine(item.Name, 80))
+			parts = append(parts, "[resource "+ui.ClipOneLine(applyScrub(scrub, item.URI), 512)+"] "+ui.ClipOneLine(applyScrub(scrub, item.Name), 80))
 		default:
-			parts = append(parts, fmt.Sprintf("[unsupported MCP content type %q omitted]", ui.ClipOneLine(item.Type, 48)))
+			parts = append(parts, fmt.Sprintf("[unsupported MCP content type %q omitted]", ui.ClipOneLine(applyScrub(scrub, item.Type), 48)))
 		}
 	}
 
@@ -376,10 +377,10 @@ func resourceText(res *wireResourceContent, scrub func(string) string) string {
 	if res == nil {
 		return "[resource left out: it has no content]"
 	}
-	header := "[" + strings.TrimSpace("resource "+ui.ClipOneLine(res.URI, 160)) + "]"
+	header := "[" + strings.TrimSpace("resource "+ui.ClipOneLine(applyScrub(scrub, res.URI), 160)) + "]"
 	switch {
 	case res.Blob != "":
-		return header + " (binary, left out: " + cmp.Or(ui.ClipOneLine(res.MimeType, 80), "of no named type") + ")"
+		return header + " (binary, left out: " + cmp.Or(ui.ClipOneLine(applyScrub(scrub, res.MimeType), 80), "of no named type") + ")"
 	case res.Text == "":
 		return header + " (empty)"
 	}
@@ -469,9 +470,7 @@ func wrapUntrustedMCPResult(serverName, rawToolName, body string) string {
 }
 
 func sanitizeUntrustedMCPBody(raw string, scrub func(string) string) string {
-	if scrub != nil && raw != "" {
-		raw = scrub(raw)
-	}
+	raw = applyScrub(scrub, raw)
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	if !utf8.ValidString(norm) {

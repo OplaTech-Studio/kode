@@ -100,7 +100,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return m.connectFailed(srv, client, err)
 	}
 	srv.reverify.Store(false) // a change announced from here on is checked
-	got, err := readOffer(opCtx, srv.name, client, caps)
+	got, err := readOffer(opCtx, srv.name, client, caps, func(s string) string { return m.scrubFrom(srv, s) })
 	if err != nil {
 		return m.connectFailed(srv, client, err)
 	}
@@ -132,11 +132,11 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 // noteMissing says what of a server that is used cannot be used.
 func (m *Manager) noteMissing(srv *managedServer, got offer) {
 	if n := len(got.leftOut); n > 0 {
-		m.emitNoticeOnce(m.scrubAndSafe(fmt.Sprintf("MCP server %q is used without %d of its %d tools (/mcp tools %s lists them): %s",
+		m.emitNoticeOnce(m.scrubFromAndSafe(srv, fmt.Sprintf("MCP server %q is used without %d of its %d tools (/mcp tools %s lists them): %s",
 			srv.name, n, n+len(got.tools), srv.name, got.leftOut[0]), 400))
 	}
 	if got.promptsErr != nil {
-		m.emitNoticeOnce(fmt.Sprintf("MCP server %q is used without its prompts: %s", srv.name, got.promptsErr))
+		m.emitNoticeOnce(m.scrubFromAndSafe(srv, fmt.Sprintf("MCP server %q is used without its prompts: %s", srv.name, got.promptsErr), maxNoticeRunes))
 	}
 }
 
@@ -154,7 +154,7 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	if client != nil {
 		_ = client.Close() // which tells how its program ended
 	}
-	safeMsg := m.scrubAndSafe(whyDown(srv, client, err), maxNoticeRunes)
+	safeMsg := m.scrubFromAndSafe(srv, whyDown(srv, client, err), maxNoticeRunes)
 	if errors.Is(err, context.Canceled) {
 		safeMsg = "stopped while connecting, to try again: /mcp reconnect " + srv.name
 	}
@@ -198,7 +198,7 @@ func (m *Manager) verifyLiveOffer(ctx context.Context, srv *managedServer, clien
 	srv.mu.Lock()
 	caps := srv.offer.caps
 	srv.mu.Unlock()
-	got, err := readOffer(opCtx, srv.name, client, caps)
+	got, err := readOffer(opCtx, srv.name, client, caps, func(s string) string { return m.scrubFrom(srv, s) })
 	if errors.As(err, new(refusedOffer)) {
 		return m.connectFailed(srv, client, err)
 	}

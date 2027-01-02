@@ -126,11 +126,15 @@ func (c *stdioClient) Close() error {
 	return err
 }
 
+func (c *stdioClient) scrubText(s string) string {
+	return applyScrub(c.scrub, s)
+}
+
 func (c *stdioClient) scrubErr(err error) error {
 	if err == nil || c.scrub == nil {
 		return err
 	}
-	clean := c.scrub(err.Error())
+	clean := c.scrubText(err.Error())
 	if clean == err.Error() {
 		return err
 	}
@@ -304,13 +308,13 @@ type stdioProcTransport struct {
 }
 
 // lastWords is how the program ended and what it said last, for after Close.
-func (p *stdioProcTransport) lastWords() string {
+func (p *stdioProcTransport) lastWords(scrub func(string) string) string {
 	out := ""
 	if p.exitCode >= 0 {
 		out = fmt.Sprintf(" (exit code %d)", p.exitCode)
 	}
 	if line := p.said.Line(); line != "" {
-		out += ": " + ui.ClipOneLine(line, maxShownWords)
+		out += ": " + ui.ClipOneLine(applyScrub(scrub, line), maxShownWords)
 	}
 	return out
 }

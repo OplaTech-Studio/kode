@@ -572,12 +572,12 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 	for _, first := range []bool{true, false} { // what is new comes first, where it is seen among hundreds
 		for _, tl := range preview.tools {
 			if changes.Names(tl.RawName) == first {
-				toolLines = append(toolLines, ui.ClipOneLine(tl.RawName+": "+tl.Description, 160))
+				toolLines = append(toolLines, m.scrubFromAndSafe(srv, tl.RawName+": "+tl.Description, 160))
 			}
 		}
 	}
 	for _, p := range preview.prompts {
-		toolLines = append(toolLines, ui.ClipOneLine("/"+p.Command+": "+p.Description, 160))
+		toolLines = append(toolLines, m.scrubFromAndSafe(srv, "/"+p.Command+": "+p.Description, 160))
 	}
 	return ui.MCPServerPrompt{
 		Server:             srv.name,
@@ -715,7 +715,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 		Enabled:     enabled,
 		Trust:       trust,
 		State:       state,
-		Error:       m.scrubAndSafe(lastErr, maxNoticeRunes),
+		Error:       m.scrubFromAndSafe(srv, lastErr, maxNoticeRunes),
 		TakesSignIn: m.takesSignIn(srv),
 		Offline:     srv.offline(),
 		Tools:       toolsCopy,
@@ -759,7 +759,7 @@ func (m *Manager) Reconnect(ctx context.Context, name string) (string, error) {
 			return "", err
 		}
 		if err := m.connectServer(ctx, srv); err != nil {
-			return "", errors.New(m.scrubAndSafe(err.Error(), 220))
+			return "", errors.New(m.scrubFromAndSafe(srv, err.Error(), 220))
 		}
 		st := m.snapshotServerStatus(srv)
 		return fmt.Sprintf("✓ reconnected MCP server %s (%d tool(s); changes to tool specs apply after /clear or next session)",
@@ -787,7 +787,7 @@ func (m *Manager) Reconnect(ctx context.Context, name string) (string, error) {
 			continue
 		}
 		if err := m.connectServer(ctx, srv); err != nil {
-			failures = append(failures, srv.name+": "+m.scrubAndSafe(err.Error(), 160))
+			failures = append(failures, srv.name+": "+m.scrubFromAndSafe(srv, err.Error(), 160))
 			continue
 		}
 		reconnected++
@@ -841,7 +841,7 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 		return fmt.Sprintf("enabled MCP server %s (still untrusted; run /mcp trust %s)", srv.name, srv.name), nil
 	}
 	if err := m.connectServer(ctx, srv); err != nil {
-		return "", fmt.Errorf("enabled MCP server %s, but connect failed: %s", srv.name, m.scrubAndSafe(err.Error(), 200))
+		return "", fmt.Errorf("enabled MCP server %s, but connect failed: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 200))
 	}
 	st := m.snapshotServerStatus(srv)
 	return fmt.Sprintf("✓ enabled and connected MCP server %s (%d tool(s); run /clear to expose new tools in this session)", st.Name, len(st.Tools)), nil
@@ -920,7 +920,7 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		return fmt.Sprintf("✓ trusted MCP server %s (currently disabled; run /mcp enable %s)", srv.name, srv.name), nil
 	}
 	if err := m.connectServer(ctx, srv); err != nil {
-		return "", fmt.Errorf("trusted MCP server %s, but connection failed: %s", srv.name, m.scrubAndSafe(err.Error(), 200))
+		return "", fmt.Errorf("trusted MCP server %s, but connection failed: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 200))
 	}
 	st := m.snapshotServerStatus(srv)
 	return fmt.Sprintf("✓ trusted and connected MCP server %s (%d tool(s); run /clear to refresh session tool specs)", st.Name, len(st.Tools)), nil
@@ -1186,6 +1186,17 @@ func (m *Manager) scrubFrom(srv *managedServer, s string) string {
 
 func (m *Manager) scrubAndSafe(s string, maxRunes int) string {
 	return ui.ClipOneLine(m.scrubSecrets(s), maxRunes)
+}
+
+func (m *Manager) scrubFromAndSafe(srv *managedServer, s string, maxRunes int) string {
+	return ui.ClipOneLine(m.scrubFrom(srv, s), maxRunes)
+}
+
+func applyScrub(scrub func(string) string, s string) string {
+	if scrub != nil && s != "" {
+		return scrub(s)
+	}
+	return s
 }
 
 func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string {

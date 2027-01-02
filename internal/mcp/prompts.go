@@ -68,7 +68,7 @@ type wirePromptResult struct {
 }
 
 // promptInfos gives every prompt a command of its own. prompts are in order.
-func promptInfos(server string, prompts []wirePrompt) []PromptInfo {
+func promptInfos(server string, prompts []wirePrompt, scrub func(string) string) []PromptInfo {
 	infos := make([]PromptInfo, 0, len(prompts))
 	taken := make(map[string]bool, len(prompts))
 	for _, p := range prompts {
@@ -76,11 +76,11 @@ func promptInfos(server string, prompts []wirePrompt) []PromptInfo {
 			continue
 		}
 		info := PromptInfo{
-			Server: server, RawName: p.Name, Command: promptCommand(server, p.Name),
-			Description: ui.ClipOneLine(p.Description, maxDescriptionRunes),
+			Server: server, RawName: p.Name, Command: promptCommand(server, applyScrub(scrub, p.Name)),
+			Description: ui.ClipOneLine(applyScrub(scrub, p.Description), maxDescriptionRunes),
 		}
 		for _, a := range p.Arguments {
-			info.Args = append(info.Args, PromptArg{Name: a.Name, Required: a.Required})
+			info.Args = append(info.Args, PromptArg{Name: applyScrub(scrub, a.Name), Required: a.Required})
 		}
 		for taken[info.Command] {
 			info.Command += "_"
@@ -139,7 +139,7 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 	srv := m.serverByName(prompt.Server)
 	conn, err := m.ensureConnected(ctx, srv)
 	if err != nil {
-		return "", fmt.Errorf("MCP server %q: %s", srv.name, m.scrubAndSafe(err.Error(), 220))
+		return "", fmt.Errorf("MCP server %q: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 220))
 	}
 	callCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
 	defer cancel()
@@ -148,7 +148,7 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 	err = conn.call(callCtx, "prompts/get", params, &res)
 	if errors.Is(err, errSessionGone) {
 		if conn, err = m.ensureConnected(ctx, srv); err != nil {
-			return "", fmt.Errorf("MCP server %q: %s", srv.name, m.scrubAndSafe(err.Error(), 220))
+			return "", fmt.Errorf("MCP server %q: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 220))
 		}
 		err = conn.call(callCtx, "prompts/get", params, &res)
 	}
@@ -210,25 +210,26 @@ func (m *Manager) askAgainForPrompts(ctx context.Context, command string) {
 }
 
 func (m *Manager) promptText(srv *managedServer, res wirePromptResult) string {
+	scrub := func(s string) string { return m.scrubFrom(srv, s) }
 	var parts []string
 	for _, msg := range res.Messages {
 		text := msg.Content.Text
 		if msg.Content.Resource != nil {
-			text = "[resource " + ui.ClipOneLine(msg.Content.Resource.URI, maxDescriptionRunes) + "]\n" + msg.Content.Resource.Text
+			text = "[resource " + ui.ClipOneLine(scrub(msg.Content.Resource.URI), maxDescriptionRunes) + "]\n" + msg.Content.Resource.Text
 		}
 		if text == "" {
-			text = fmt.Sprintf("[%s left out]", ui.ClipOneLine(msg.Content.Type, 48))
+			text = fmt.Sprintf("[%s left out]", ui.ClipOneLine(scrub(msg.Content.Type), 48))
 		}
 		if msg.Role == "assistant" {
 			text = "[as an earlier answer of yours]\n" + text
 		}
 		parts = append(parts, text)
 	}
-	text := strings.Join(parts, "\n\n")
+	text := sanitizeUntrustedMCPBody(strings.Join(parts, "\n\n"), scrub)
 	if len(text) > maxPromptBytes {
 		text = textutil.TruncateUTF8(text, maxPromptBytes) + "\n[the rest is left out]"
 	}
-	return strings.TrimSpace(sanitizeUntrustedMCPBody(text, func(s string) string { return m.scrubFrom(srv, s) }))
+	return strings.TrimSpace(text)
 }
 
 // promptArguments gives the words of typed to the arguments of p in order, where

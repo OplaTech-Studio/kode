@@ -181,7 +181,7 @@ func (m *Manager) Login(ctx context.Context, name string) (string, error) {
 		if errors.Is(err, context.Canceled) {
 			return "", err
 		}
-		return "", fmt.Errorf("sign in to MCP server %s: %s", srv.name, ui.ClipOneLine(m.scrubFrom(srv, err.Error()), 300))
+		return "", fmt.Errorf("sign in to MCP server %s: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 300))
 	}
 	if t.AccessToken.IsEmpty() {
 		return "sign-in declined for MCP server " + srv.name, nil
@@ -190,7 +190,7 @@ func (m *Manager) Login(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	if err := m.connectServer(ctx, srv); err != nil {
-		return "", fmt.Errorf("signed in to MCP server %s, but connecting failed: %s", srv.name, m.scrubAndSafe(err.Error(), 200))
+		return "", fmt.Errorf("signed in to MCP server %s, but connecting failed: %s", srv.name, m.scrubFromAndSafe(srv, err.Error(), 200))
 	}
 	return fmt.Sprintf("✓ signed in to MCP server %s (%d tool(s); run /clear to expose new tools in this session)", srv.name, len(m.snapshotServerStatus(srv).Tools)), nil
 }

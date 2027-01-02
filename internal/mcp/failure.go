@@ -50,10 +50,10 @@ func programEnded(err error) bool {
 func (c *stdioClient) whyEnded() string {
 	why := "its program ended before it answered"
 	if noise := c.noise.Load(); noise != nil && !c.heard.Load() {
-		why = "its program ended, and what it printed is no MCP message: " + ui.ClipOneLine(*noise, maxShownWords)
+		why = "its program ended, and what it printed is no MCP message: " + ui.ClipOneLine(c.scrubText(*noise), maxShownWords)
 	}
 	if p, ok := c.transport.(*stdioProcTransport); ok {
-		why += p.lastWords()
+		why += p.lastWords(c.scrub)
 	}
 	return why
 }
@@ -70,12 +70,12 @@ func whyDown(srv *managedServer, client rpcConn, err error) string {
 	case isLocal && programEnded(err):
 		why = local.whyEnded()
 	case errors.Is(err, errOnlyNoise):
-		why = "it prints text that is no MCP message: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+		why = "it prints text that is no MCP message: " + ui.ClipOneLine(local.scrubText(*local.noise.Load()), maxShownWords)
 		check += "; if it only starts slowly, give it a timeout there"
 	case errors.Is(err, context.DeadlineExceeded):
 		why = fmt.Sprintf("it did not answer within %s", srv.cfg.EffectiveTimeout())
 		if isLocal && local.noise.Load() != nil {
-			why += "; it printed other text than MCP messages: " + ui.ClipOneLine(*local.noise.Load(), maxShownWords)
+			why += "; it printed other text than MCP messages: " + ui.ClipOneLine(local.scrubText(*local.noise.Load()), maxShownWords)
 		}
 	case errors.As(err, new(addressError)):
 		check = " · check its url in " + srv.source.file()

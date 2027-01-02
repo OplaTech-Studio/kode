@@ -39,14 +39,14 @@ type offer struct {
 // server is asked.
 type refusedOffer struct{ error }
 
-func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities) (offer, error) {
+func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities, scrub func(string) string) (offer, error) {
 	raw, err := listTools(ctx, c)
 	var rpcErr *rpcError
 	if err != nil && (bool(caps.Tools) || !errors.As(err, &rpcErr) || rpcErr.Code != codeMethodNotFound) {
 		return offer{}, err
 	}
 	got := offer{caps: caps}
-	if err := got.readTools(server, raw); err != nil {
+	if err := got.readTools(server, raw, scrub); err != nil {
 		return offer{}, refusedOffer{err}
 	}
 	if caps.Resources {
@@ -57,7 +57,7 @@ func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities)
 	if got.promptsErr != nil {
 		return got, ctx.Err()
 	}
-	got.prompts = promptInfos(server, prompts)
+	got.prompts = promptInfos(server, prompts, scrub)
 	encoded, err := json.Marshal(map[string]any{"prompts": prompts, "resources": bool(caps.Resources)})
 	if err != nil {
 		return offer{}, err

@@ -57,8 +57,9 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	at := slices.IndexFunc(srv.offer.tools, func(ti ToolInfo) bool { return ti.RawName == rawToolName })
 	run := callTool
 	if at >= 0 && srv.offer.tools[at].resources {
+		scrub := func(s string) string { return m.scrubFrom(srv, s) }
 		run = func(ctx context.Context, c rpcConn, _ string, args json.RawMessage) (wireCallToolResult, error) {
-			return useResources(ctx, c, args)
+			return useResources(ctx, c, args, scrub)
 		}
 	}
 	srv.mu.Unlock()
@@ -112,7 +113,7 @@ func callTimeout(cfg config.MCPServerConfig) time.Duration {
 // unavailable is the result of a call for which there is no connection.
 func (m *Manager) unavailable(srv *managedServer, rawToolName string, err error) tools.CallOutput {
 	sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
-	return failedMCPCall(sentence, srv.name, rawToolName, m.scrubAndSafe(err.Error(), 220), "unavailable")
+	return failedMCPCall(sentence, srv.name, rawToolName, m.scrubFromAndSafe(srv, err.Error(), 220), "unavailable")
 }
 
 // callFailed says why a call brought no result, to the model and to the user.
@@ -137,7 +138,7 @@ func (m *Manager) whyFailed(srv *managedServer, client rpcConn, err error) strin
 	case !errors.As(err, new(*rpcError)): // those are the words of the server
 		why = ui.FormatError(why)
 	}
-	return m.scrubAndSafe(why, 240)
+	return m.scrubFromAndSafe(srv, why, 240)
 }
 
 // evaluateCall is what the permission rules say about a tool. A tool they deny
