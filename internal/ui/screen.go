@@ -610,7 +610,7 @@ func (s *Screen) exitLocked() {
 	var b bytes.Buffer
 	t := s.vt
 	if t.dropped > 0 {
-		b.WriteString("  " + s.styles.Dim("… "+FormatInt(t.dropped)+" earlier lines not shown (see /resume)") + "\r\n")
+		b.WriteString("  " + s.styles.Dim("… "+FormatInt(t.dropped)+" earlier lines not shown (/export writes the conversation to a file)") + "\r\n")
 	}
 	for r := 0; r <= t.row && r < len(t.lines); r++ {
 		t.renderRow(&b, r, t.lineLen(r))

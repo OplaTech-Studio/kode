@@ -948,7 +948,7 @@ func TestScreenExitSaysHowManyLinesWereDropped(t *testing.T) {
 	before := len(buf.String())
 	s.exit()
 	_, got, _ := strings.Cut(buf.String()[before:], leaveAltScreen) // a frame that was due may come first
-	if !strings.HasPrefix(got, "  … 1,235 earlier lines not shown (see /resume)\r\nl1235\r\n") {
+	if !strings.HasPrefix(got, "  … 1,235 earlier lines not shown (/export writes the conversation to a file)\r\nl1235\r\n") {
 		t.Errorf("exit starts %q", got[:min(len(got), 120)])
 	}
 }
