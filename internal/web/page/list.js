@@ -9,11 +9,16 @@ import { teamRow } from './team.js'
 // waits is when a session goes on by itself that does nothing until then, and why it waits.
 const waits = r => r.state === 'works' && /^((?:goes on|looks again) at \d+:\d+): (.*)/s.exec(r.now)
 
+const today = r => new Date(r.when).toDateString() === new Date().toDateString() || Date.now() - r.when < 6 * 36e5 // or before midnight, in the same night
+// unmet is that the goal of a session was stopped. It is not done, though nothing waits for the user.
+const unmet = r => r.state === 'done' && r.now.startsWith('goal stopped')
+
 const parts = [
   ['Needs you', r => r.state === 'asks'],
   ['Working', r => r.state === 'works' && !waits(r)],
   ['Goes on later', waits],
-  ['Today', r => new Date(r.when).toDateString() === new Date().toDateString() || Date.now() - r.when < 6 * 36e5], // or before midnight, in the same night
+  ['Stopped', r => unmet(r) && today(r)],
+  ['Today', today],
   ['Earlier', () => true],
 ]
 
@@ -34,7 +39,7 @@ function row(r, open) {
   put(e.when, ago(r.when))
   const [, later, why] = waits(r) || [] // in one line the reason would be cut
   const again = asksAgain(r.now)
-  put(e.now, why || again || r.now || (r.only ? 'Open in a terminal' : ''))
+  put(e.now, why || again || r.now.replace(/^goal (.*?) ?[;·] \/goal resume .*$/s, 'Goal $1') || (r.only ? 'Open in a terminal' : ''))
   e.next = again && (() => put(e.place, `${r.place} · ${unheardOf() ? was('asks again') : `asks again by itself ${r.next ? until(r.next) : ''}`.trim()}`))
   if (again) e.next()
   else put(e.place, later ? `${r.place} · ${unheardOf() ? was(later) : later}` : r.place)

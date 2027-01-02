@@ -523,6 +523,9 @@ async function listed() {
   const rows = () => [...$('#rows').children].map(e => e.matches('h2') ? e.textContent : (e.querySelector('b') || e).textContent)
   await wait('the team', () => rows().includes('Mend it'))
   check('a team that waits for the user stands once, where that is said', rows().join() === 'Needs you,Mend it,Today,Second', rows().join())
+  await test('rows', [{ ...a, state: 'done', now: 'goal stopped, not reached · /goal resume goes on with it' }, b])
+  await wait('the goal that was stopped', () => rows().includes('First'))
+  check('a goal that was stopped does not stand with what is done', rows().join() === 'Stopped,First,Today,Second' && $('#rows .row .now').innerText.trim() === 'Goal stopped, not reached', rows().join() + $('#rows .row .now').innerText)
   Date.now = now
   await test('rows', [{ ...a, when: now() }, { ...b, when: now() }])
   await wait('the list as it was', () => rows().includes('First'))
