@@ -296,9 +296,6 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 				IsError: true,
 			}
 		}
-		if !diskExists {
-			perm = 0o644
-		}
 		return content, perm, nil
 	}, asRead)
 	if err == nil && !out.IsError {
@@ -539,11 +536,7 @@ func (s *sharedFSState) writeLocked(
 		return lockedWriteResult{failed: computeErr}, nil
 	}
 	if desiredPerm == 0 {
-		if existingPerm != 0 {
-			desiredPerm = existingPerm
-		} else {
-			desiredPerm = 0o644
-		}
+		desiredPerm = existingPerm
 	}
 
 	var undoCheckpoint func()
@@ -615,7 +608,8 @@ func (s *sharedFSState) lockForChange(ctx context.Context, keys ...string) (unlo
 	return unlock, nil
 }
 
-// putFile writes a workspace file whole, creating its directory if needed.
+// putFile writes a workspace file whole, creating its directory if needed. A new one has the
+// perm 0, which leaves its rights to the umask of the user.
 func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(relPath)
 	if err := mkdirAllViaRoot(s.at(dir)); err != nil {
@@ -871,7 +865,7 @@ func mkdirAllViaRoot(root *os.Root, relDir string) error {
 		} else {
 			cur = cur + string(filepath.Separator) + seg
 		}
-		err := root.Mkdir(cur, 0o755)
+		err := root.Mkdir(cur, 0o777)
 		if err == nil {
 			continue
 		}
@@ -884,6 +878,8 @@ func mkdirAllViaRoot(root *os.Root, relDir string) error {
 	return nil
 }
 
+// atomicWriteViaRoot writes data under a name of its own first. A perm of 0 is what the umask
+// of the user makes of a new file.
 func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.FileMode) error {
 	// Reject writing over an in-workspace symlink so Rename replaces a regular path cleanly.
 	was, lerr := root.Lstat(relPath)
@@ -894,7 +890,7 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 	// The name is cut so that the longest file name still fits with the suffix.
 	dir, base := filepath.Split(relPath)
 	tmpRel := fmt.Sprintf("%s%s.kode-tmp-%d-%d", dir, textutil.TruncateUTF8(base, 200), os.Getpid(), atomicTmpSeq.Add(1))
-	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, cmp.Or(perm, 0o666))
 	if err != nil {
 		return err
 	}
