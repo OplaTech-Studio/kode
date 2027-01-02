@@ -406,6 +406,20 @@ func (s *Store) dataVersion(ctx context.Context) (int64, error) {
 	return ver, nil
 }
 
+// dbFile returns the on-disk file path of the main SQLite database, or "" for
+// an in-memory database.
+func (s *Store) dbFile(ctx context.Context) (string, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return "", err
+	}
+	var file string
+	if err := db.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main';`).Scan(&file); err != nil {
+		return "", fmt.Errorf("query database_list: %w", err)
+	}
+	return file, nil
+}
+
 // NewStore creates a codeindex SQLite Store backed by dbProv.
 func NewStore(dbProv DBProvider) *Store {
 	return &Store{dbProv: dbProv}

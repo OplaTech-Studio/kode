@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
@@ -132,4 +134,26 @@ func TestAFileLockHasOneOwnerAtATime(t *testing.T) {
 	if had.Load() == 0 {
 		t.Error("nobody got it")
 	}
+}
+
+func TestLockFileContextRespectsCancellationAndSerializes(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sync")
+	unlock, err := config.LockFileContext(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := config.LockFileContext(waitCtx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("LockFileContext while held = %v, want DeadlineExceeded", err)
+	}
+
+	unlock()
+	unlock2, err := config.LockFileContext(context.Background(), path)
+	if err != nil {
+		t.Fatalf("LockFileContext after release: %v", err)
+	}
+	unlock2()
 }

@@ -3,7 +3,9 @@ package codeindex
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -257,6 +259,12 @@ func (idx *Indexer) sync(ctx context.Context, onProgress func(done, total int)) 
 	idx.syncMu.Lock()
 	defer idx.syncMu.Unlock()
 
+	unlock, err := idx.lockWorktreeSync(ctx)
+	if err != nil {
+		return SyncStats{}, err
+	}
+	defer unlock()
+
 	run, err := idx.beginSync(ctx)
 	if err != nil {
 		return SyncStats{}, err
@@ -266,6 +274,19 @@ func (idx *Indexer) sync(ctx context.Context, onProgress func(done, total int)) 
 		return SyncStats{}, err
 	}
 	return run.commit(ctx)
+}
+
+// lockWorktreeSync serializes Sync across sessions and processes sharing the
+// same state.db on this worktree, while allowing different worktrees to index
+// concurrently.
+func (idx *Indexer) lockWorktreeSync(ctx context.Context) (func(), error) {
+	dbPath, err := idx.store.dbFile(ctx)
+	if err != nil || dbPath == "" {
+		return func() {}, err
+	}
+	sum := sha256.Sum256([]byte(idx.ws.WorktreeRoot))
+	lockBase := filepath.Join(filepath.Dir(dbPath), "codeindex-"+hex.EncodeToString(sum[:8]))
+	return config.LockFileContext(ctx, lockBase)
 }
 
 // syncRun is one pass of Sync: the files the scan found, what the store holds

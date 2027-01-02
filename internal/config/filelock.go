@@ -10,11 +10,7 @@ import (
 	"time"
 )
 
-// LockFile takes the lock that guards path against other kode processes and
-// other goroutines, creating its directory (0700) when missing. Hold it from
-// reading path until the edited content is written, or one of two edits made at
-// the same time is lost.
-func LockFile(path string) (unlock func(), err error) {
+func openLockFile(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create directory of %s: %w", path, err)
 	}
@@ -22,8 +18,44 @@ func LockFile(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open lock of %s: %w", path, err)
 	}
+	return f, nil
+}
+
+func lockExclusive(f *os.File, what string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()
+		return nil, fmt.Errorf("lock %s: %w", what, err)
+	}
+	return func() { Unlock(f) }, nil
+}
+
+// LockFile takes the lock that guards path against other kode processes and
+// other goroutines, creating its directory (0700) when missing. Hold it from
+// reading path until the edited content is written, or one of two edits made at
+// the same time is lost.
+func LockFile(path string) (unlock func(), err error) {
+	f, err := openLockFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return lockExclusive(f, path)
+}
+
+// LockFileContext takes the exclusive flock that guards path, waiting until it
+// is free or ctx ends.
+func LockFileContext(ctx context.Context, path string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := openLockFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := waitExclusive(ctx, f, nil); err != nil {
+		_ = f.Close()
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return func() { Unlock(f) }, nil
@@ -35,11 +67,7 @@ func lockDirBlocking(dir string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open directory %s: %w", dir, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("lock directory %s: %w", dir, err)
-	}
-	return func() { Unlock(f) }, nil
+	return lockExclusive(f, "directory "+dir)
 }
 
 // Unlock gives the flock on f back and closes f. Closing alone is not enough: a
@@ -117,12 +145,18 @@ const readerPause = 20 * time.Millisecond
 
 // Retake has the directory for the owner alone again, once those that read there are done.
 func (l *DirLock) Retake(ctx context.Context) error {
+	return waitExclusive(ctx, l.f, func() { _ = l.LetRead() })
+}
+
+func waitExclusive(ctx context.Context, f *os.File, onWait func()) error {
 	for {
-		err := syscall.Flock(int(l.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
 			return err
 		}
-		_ = l.LetRead() // the kernel may have taken that away with the attempt
+		if onWait != nil {
+			onWait() // the kernel may have taken a shared lock away with the attempt
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
