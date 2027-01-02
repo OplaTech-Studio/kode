@@ -1017,12 +1017,10 @@ func (w *webSessions) Question(ctx context.Context, id string) (ui.PageQuestion,
 		return ui.PageQuestion{}, fleet.ErrAnswered
 	}
 	raw, err := fleet.AskQuestion(ctx, row)
-	switch {
-	case errors.Is(err, fleet.ErrNotRunning):
+	if errors.Is(err, fleet.ErrNotRunning) {
 		return ui.PageQuestion{}, fleet.ErrAnswered
-	case errors.Is(err, fleet.ErrUnknownAsk):
-		return ui.PageQuestion{}, web.RefusedError{Why: "This session runs in an older kode, which cannot show its question here. Open the session instead."}
-	case err != nil:
+	}
+	if err := sessionAskError(row.ID, err); err != nil {
 		return ui.PageQuestion{}, err
 	}
 	var q ui.PageQuestion
