@@ -412,7 +412,7 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 	}
 	readable := llm.ImageMediaType(c.data) != "" || bytes.HasPrefix(c.data, pdfMagic)
 	if !readable && holdsNUL(string(c.data[:min(len(c.data), binarySniffBytes)])) {
-		return c, fmt.Sprintf("binary file (%d bytes)", max(c.size, int64(len(c.data))))
+		return c, unreadable(c.data, max(c.size, int64(len(c.data))))
 	}
 	return c, ""
 }
@@ -452,6 +452,9 @@ func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte, 
 	m.ac.ReadTracker.record(s.trackerKeyForRel(m.cleaned), data, first <= 1 && last == total)
 	if bytes.HasPrefix(data, pdfMagic) {
 		formatted = underItsPage(formatted, text, m.tok.startLine)
+	}
+	if inOtherEncoding(text) {
+		formatted += otherEncodingNote
 	}
 	dir := filepath.ToSlash(filepath.Dir(m.cleaned))
 	if dir == "." || filepath.IsAbs(dir) {

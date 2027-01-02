@@ -86,6 +86,9 @@ func applyEdits(relPath, content string, edits []textEdit) (edited, note string,
 	var notes []string
 	before := content
 	for i, e := range edits {
+		if failed = wouldMixEncodings(relPath, before, e.OldText, e.NewText); failed != nil {
+			return "", "", failed
+		}
 		if e.OldText == e.NewText { // no reason to have the others written again
 			notes = append(notes, editLabel(edits, i)+"changed nothing: old_text and new_text are identical")
 			continue

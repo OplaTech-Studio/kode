@@ -203,3 +203,56 @@ func TestWriteFileKeepsWhatTheModelDoesNotSee(t *testing.T) {
 		})
 	}
 }
+
+// What a model reads of a file in an older encoding has lost its accents, and what it writes
+// is UTF-8.
+func TestAFileInAnotherEncodingIsNotSpoilt(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	const latin = "th\xe9or\xe8me un\nligne deux\n"
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "l.txt", latin)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "damaged.txt", "ligne \xe9\nđạo hàm\n")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "u.reg", "\xff\xfea\x00\n\x00")
+	holds := func(name, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, name)); err != nil || string(got) != want {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
+		}
+	}
+	for what, text := range map[string]string{
+		"read_file": execToolOK(t, reg, "read_file", map[string]any{"path": "l.txt"}).Content,
+		"a mention": reg.ExpandMentions(t.Context(), "see @l.txt").Prompt,
+	} {
+		if !strings.Contains(text, "is not in UTF-8") {
+			t.Errorf("%s does not say what the file is:\n%s", what, text)
+		}
+	}
+	for tool, calls := range map[string][]map[string]any{
+		"edit_file": {
+			{"old_text": "th\ufffdor\ufffdme un", "new_text": "x"}, {"old_text": "théorème", "new_text": "x"}, {"old_text": "deux", "new_text": "é"},
+			{"edits": edits{{"old_text": "deux", "new_text": "2"}, {"old_text": "ligne", "new_text": "é"}}},
+		},
+		"write_file": {{"content": "th\ufffdor\ufffdme deux\n"}, {"content": "théorème deux\n"}},
+	} {
+		for _, args := range calls {
+			args["path"] = "l.txt"
+			if out, err := reg.Execute(t.Context(), tool, mustJSON(t, args)); err != nil || !out.IsError || !strings.Contains(out.Content, "l.txt is not in UTF-8") {
+				t.Errorf("%s %v: %+v, %v", tool, args, out, err)
+			}
+			holds("l.txt", latin)
+		}
+	}
+	execToolOK(t, reg, "edit_file", map[string]any{"path": "l.txt", "old_text": "ligne deux", "new_text": "ligne trois"})
+	holds("l.txt", "th\xe9or\xe8me un\nligne trois\n")
+
+	if out := execToolOK(t, reg, "read_file", map[string]any{"path": "damaged.txt"}); strings.Contains(out.Content, "is not in UTF-8") {
+		t.Errorf("a UTF-8 file with one wrong byte: %s", out.Content)
+	}
+	execToolOK(t, reg, "edit_file", map[string]any{"path": "damaged.txt", "old_text": "đạo hàm", "new_text": "tích phân"})
+	holds("damaged.txt", "ligne \xe9\ntích phân\n")
+
+	out, err := reg.Execute(t.Context(), "read_file", mustJSON(t, map[string]any{"path": "u.reg"}))
+	if exp := reg.ExpandMentions(t.Context(), "see @u.reg"); err != nil || !strings.Contains(out.Content, "text in UTF-16 (6 bytes)") || len(exp.Notices) != 1 || !strings.Contains(exp.Notices[0].Detail, "UTF-16") {
+		t.Errorf("UTF-16: %+v, %+v, %v", out, exp.Notices, err)
+	}
+}

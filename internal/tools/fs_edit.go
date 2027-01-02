@@ -265,6 +265,9 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 	if exists && !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
 		return t.state.refuseUnseen(ctx, ac, target, preBytes), nil
 	}
+	if mixed := wouldMixEncodings(relPath, string(preBytes), *args.Content); mixed != nil {
+		return *mixed, nil
+	}
 	content, kept := likeBefore(string(preBytes), *args.Content)
 	if exists && string(preBytes) == content {
 		return CallOutput{Content: relPath + " is as it was: it held exactly this already, and nothing was written" + kept, Summary: "no change"}, nil

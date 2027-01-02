@@ -61,11 +61,14 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 		}
 	}
 	if holdsNUL(content) {
-		return refuse(fmt.Sprintf("binary file (%d bytes)", len(data)))
+		return refuse(unreadable(data, int64(len(data))))
 	}
 	formatted, summary, whole := formatNumberedSlice(path, content, args.StartLine, args.EndLine)
 	if bytes.HasPrefix(data, pdfMagic) || strings.HasPrefix(filepath.Base(path), "web_fetch-") { // or a log of web_fetch
 		formatted = underItsPage(formatted, content, args.StartLine)
+	}
+	if inOtherEncoding(content) {
+		formatted += otherEncodingNote
 	}
 	return CallOutput{Content: formatted, Summary: summary}, whole
 }
