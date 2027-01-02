@@ -48,6 +48,9 @@ func (a *app) notSaved(err error) string {
 	if sqlite.IsDamaged(err) {
 		return "session not saved: the file of the saved sessions is damaged.\nLeave kode, move it away, and start kode again to begin a new one:\n  " + a.shown(a.Workspace.StateDBPath)
 	}
+	if sqlite.IsFull(err) {
+		return "session not saved: the disk is full. Make room, and the next message saves all of it."
+	}
 	return "session not saved: " + strings.ReplaceAll(err.Error(), a.Workspace.StateDBPath, a.shown(a.Workspace.StateDBPath))
 }
 

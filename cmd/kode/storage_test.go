@@ -81,3 +81,25 @@ func TestAHomeThatCannotBeWrittenIsToldOnce(t *testing.T) {
 		t.Errorf("without the right to write the user reads %q", got)
 	}
 }
+
+// SQLite has numbers for a full disk, and the one that comes first is called an I/O error.
+func TestAFullDiskIsCalledOne(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	db, err := instance.StateDB.DB(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(t.Context(), "PRAGMA max_page_count = 1;"); err != nil { // as if there were no room for more
+		t.Fatal(err)
+	}
+	_, err = conn.ExecContext(t.Context(), "CREATE TABLE more AS SELECT zeroblob(1 << 20) AS b;")
+	if got := instance.notSaved(err); err == nil || got != "session not saved: the disk is full. Make room, and the next message saves all of it." {
+		t.Errorf("the user reads %q of %v", got, err)
+	}
+}

@@ -145,6 +145,9 @@ func openAndMigrate(ctx context.Context, path string, migrations []Migration, ke
 		}
 		db, err = openFile(ctx, path, migrations)
 	}
+	if IsFull(err) { // SQLite calls it an I/O error here
+		err = fmt.Errorf("the disk is full: %w", err)
+	}
 	return db, kept, err
 }
 
@@ -172,6 +175,12 @@ func IsDamaged(err error) bool {
 		return true
 	}
 	return slices.Contains([]int{sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT}, code(err))
+}
+
+// IsFull reports whether err says that the disk has no room left.
+func IsFull(err error) bool {
+	failure, ok := errors.AsType[*driver.Error](err)
+	return ok && (failure.Code()&0xff == sqlite3.SQLITE_FULL || failure.Code() == sqlite3.SQLITE_IOERR_SHMSIZE)
 }
 
 // MayPass reports whether err says that the database cannot be written for now: a disk that is
