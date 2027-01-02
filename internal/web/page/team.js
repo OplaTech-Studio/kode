@@ -15,10 +15,10 @@ const replyDraftKey = (sessionId, taskId) => `draft:team:${sessionId}:${taskId}`
 const replySendKey = (sessionId, taskId) => `sending:team:${sessionId}:${taskId}`
 
 function costLabel(board) {
-  if (board.costUsd > 0) return `$${board.costUsd.toFixed(2)}`
+  if (typeof board.costUsd === 'number' && board.costUsd > 0) return `$${board.costUsd.toFixed(2)}`
   const first = board.facts?.[0] || ''
   if (first.startsWith('$')) return first
-  if (first || board.team?.some(m => m.usage)) return 'Spend'
+  if (board.costUsd === 'unknown' || first || board.team?.some(m => m.usage || m.costUsd !== undefined)) return 'Spend'
   return ''
 }
 
@@ -386,15 +386,16 @@ export function openTeamCostSheet() {
   if (!shown?.board) return
   const b = shown.board, lead = shown.id
   const label = costLabel(b)
-  const unknownPrice = (b.facts || []).some(f => /price unknown/i.test(f))
-  const limitFact = (b.facts || []).slice(1).join(' · ')
   const members = b.team || []
-  const memberCost = members.reduce((sum, m) => sum + (m.costUsd || 0), 0)
-  const remainder = b.costUsd > 0 && members.length > 0 ? b.costUsd - memberCost : 0
+  const unknownPrice = b.costUsd === 'unknown' || members.some(m => m.costUsd === 'unknown') || (b.facts || []).some(f => /price unknown/i.test(f))
+  const limitFact = (b.facts || []).slice(1).join(' · ')
+  const memberCost = members.reduce((sum, m) => sum + (typeof m.costUsd === 'number' ? m.costUsd : 0), 0)
+  const remainder = typeof b.costUsd === 'number' && b.costUsd > 0 && !unknownPrice && members.length > 0 ? b.costUsd - memberCost : 0
 
   const rows = members.map(m => {
-    const right = m.costUsd > 0 ? formatUSD(m.costUsd) : m.usage || (m.state !== 'ended' ? 'Working…' : '—')
-    const sub = m.costUsd > 0 && m.usage ? m.usage : m.state || ''
+    const hasNum = typeof m.costUsd === 'number' && m.costUsd > 0
+    const right = hasNum ? formatUSD(m.costUsd) : m.costUsd === 'unknown' ? 'Price unknown' : m.usage || (m.state !== 'ended' ? 'Working…' : '—')
+    const sub = (hasNum || m.costUsd === 'unknown') && m.usage ? m.usage : m.state || ''
     return el('div', { class: 'sheet-option' },
       el('span', { class: 'sheet-option-text' },
         el('span', { class: 'cost-agent-name' }, makeAxo(m.state === 'ended' ? 'idle' : m.pose === 'stuck' ? 'stuck' : 'typing', 'axo-row', m.look), el('span', { text: m.name })),

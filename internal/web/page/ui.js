@@ -175,7 +175,8 @@ const fullInk = (look = null) => {
 
 function largeFrame(name) {
   const alt = { sleep: 'sleeping', sleeping: 'sleep', error: 'alert', alert: 'error', stuck: 'alert' }[name]
-  return axolotls.welcome?.[name] || (alt && axolotls.welcome?.[alt]) ||
+  return axolotls.large?.[name] || (alt && axolotls.large?.[alt]) ||
+    axolotls.welcome?.[name] || (alt && axolotls.welcome?.[alt]) ||
     axolotls.frames?.['welcome_' + name] || (alt && axolotls.frames?.['welcome_' + alt]) ||
     largeFallback[name] || (alt && largeFallback[alt]) || largeFallback.idle
 }

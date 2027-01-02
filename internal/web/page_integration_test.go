@@ -238,15 +238,15 @@ func (r *pageRig) setBoard(feed *fleet.Feed, text string) {
 	feed.SetBoard(ui.PageBoard{
 		PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 1, All: 3, Blocked: 1, StuckBy: "ann", Working: 1},
 		Facts:    []string{"$0.84"},
-		CostUSD:  0.84,
+		CostUSD:  &ui.PageCost{USD: 0.84},
 		Tasks: []ui.PageBoardTask{
 			{ID: "3", Title: "Three", Group: "blocked", Owner: "ann", Note: "which one?"},
 			{ID: "2", Title: "Two", Group: "working", Owner: "bo"},
 			{ID: "1", Title: "One", Group: "done", Owner: "ann"},
 		},
 		Team: []ui.PageBoardAgent{
-			{Name: "ann", Look: 0, Pose: "stuck", State: "blocked", Usage: "10k tokens · $0.24", CostUSD: 0.24},
-			{Name: "bo", Look: 1, Pose: "typing", State: "working", Usage: "12k tokens · $0.28", CostUSD: 0.28},
+			{Name: "ann", Look: 0, Pose: "stuck", State: "blocked", Usage: "10k tokens · $0.24", CostUSD: &ui.PageCost{USD: 0.24}},
+			{Name: "bo", Look: 1, Pose: "typing", State: "working", Usage: "12k tokens · $0.28", CostUSD: &ui.PageCost{USD: 0.28}},
 		},
 		Log: []ui.PageBoardEntry{{From: "ann", Tag: "joined"}, {From: "ann", Tag: "task 3 blocked", Text: "which one?"}, {From: "ann", To: "lead", Tag: "needs help", Text: "Task 3 is blocked: which one?"}},
 	})
