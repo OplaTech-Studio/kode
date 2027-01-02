@@ -516,6 +516,8 @@ func TestANewSessionNamesOneThatIsDone(t *testing.T) {
 	r.waitState(id, fleet.Completed)
 	s := r.open()
 	waitForPlain(t, s.out, "background session say hello is done · kode attach "+id+" opens it")
+	s.send("/recap\r") // in the morning, in a new session
+	waitForPlain(t, s.out, "nothing has happened here since you wrote last · /recap all tells the whole session background session say hello is done · kode attach "+id+" opens it /resume opens one, and /recap tells of it there")
 	s.send("\x04")
 	s.ends()
 }

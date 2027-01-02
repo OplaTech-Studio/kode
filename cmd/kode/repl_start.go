@@ -176,6 +176,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Placeholder: func() string { return view().placeholder() },
 		Commands:    func() []ui.SlashItem { return slashMenu(r.router.Load()) },
 		OnLeave:     leave,
+		BashIn:      r.opts.Background.copyOf(instance.Workspace.UserHomeDir),
 	})
 }
 

@@ -34,7 +34,13 @@ func (r *repl) recap(ctx context.Context, args string) (slash.Result, error) {
 	}
 	story := r.app.story(ctx, args == "all", r.now())
 	if story.empty() {
-		return slash.Result{Output: "nothing has happened here since you wrote last · /recap all tells the whole session"}, nil
+		said := "nothing has happened here since you wrote last · /recap all tells the whole session"
+		if r.opts.Background == nil && !r.app.fleet.Empty() { // the night may have been in another one
+			if others := r.app.goOnHere(ctx); others != "" {
+				said += "\n" + others + "\n/resume opens one, and /recap tells of it there"
+			}
+		}
+		return slash.Result{Output: said}, nil
 	}
 	return slash.Result{Output: story.lay(80), Lay: story.lay}, nil
 }

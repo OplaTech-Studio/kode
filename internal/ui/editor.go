@@ -215,6 +215,9 @@ type EditorOptions struct {
 	// OnLeave is what ← in an empty input box does; the notice it returns is
 	// shown under the box. It must not wait for anything.
 	OnLeave func() (notice string)
+	// BashIn says where a line of bash mode runs, when that is not the folder that the user
+	// thinks of.
+	BashIn string
 }
 
 // Editor implements a minimalist raw-mode inline terminal editor supporting
@@ -279,6 +282,7 @@ type Editor struct {
 	// onWait and onLeave are those of PrompterOptions and EditorOptions.
 	onWait  func(Wait) (answers <-chan OutsideAnswer, done func())
 	onLeave func() (notice string)
+	bashIn  string
 	// leavesOpen is PrompterOptions.LeavesOpen.
 	leavesOpen bool
 
@@ -396,6 +400,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		attachPath:  opts.AttachPath,
 		screen:      opts.Screen,
 		onLeave:     opts.OnLeave,
+		bashIn:      opts.BashIn,
 	}
 	return e
 }

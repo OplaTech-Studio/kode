@@ -453,7 +453,7 @@ func (s *editSession) hintText(mode string) string {
 	case s.taken.late && len(s.clusters) > 0 && !s.menuOpen():
 		return "this message was not sent yet · enter sends it"
 	case s.bash:
-		return BashPrefix + " bash mode · esc to exit"
+		return strings.TrimSpace(BashPrefix+" bash mode "+s.editor.bashIn) + " · esc to exit"
 	case len(s.clusters) > 0 && s.editor.agents.view == "":
 		if s.background && s.editor.onInterrupt != nil && !s.menuOpen() {
 			if !s.messageLocked().sendable() {

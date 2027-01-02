@@ -115,6 +115,14 @@ func (a *app) copyWaitingFiles(ctx context.Context, wt taskWorktree) (int, error
 	return len(fresh), nil
 }
 
+// copyOf names the folder that the session works in a copy of, as "in the copy of ~/shop", or is "".
+func (b *bgSession) copyOf(userHome string) string {
+	if b == nil || b.wt.dir == "" {
+		return ""
+	}
+	return "in the copy of " + ui.ShortenPath(termSafe(b.origin), userHome, 0)
+}
+
 // lastTaken is when the user has last applied what the session has changed, zero for never.
 func (b *bgSession) lastTaken() (at time.Time) {
 	if info, err := os.Stat(b.applied); err == nil {

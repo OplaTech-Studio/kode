@@ -238,17 +238,21 @@ func (a *app) mentionSessions(ctx context.Context) {
 	}
 	go func() {
 		defer crash.Recover()
-		rows, err := a.fleet.List(ctx)
-		if err != nil {
-			return // kode agents says what is wrong
-		}
-		rows = slices.DeleteFunc(rows, func(row fleet.Session) bool {
-			return row.Origin != a.Workspace.CWD || processState(row) != "alive" || openElsewhere(row)
-		})
-		if text := inBackground(rows); text != "" {
+		if text := a.goOnHere(ctx); text != "" {
 			a.notice(text)
 		}
 	}()
+}
+
+// goOnHere says which sessions of this folder are in the background, "" for none.
+func (a *app) goOnHere(ctx context.Context) string {
+	rows, err := a.fleet.List(ctx)
+	if err != nil {
+		return "" // kode agents says what is wrong
+	}
+	return inBackground(slices.DeleteFunc(rows, func(row fleet.Session) bool {
+		return row.Origin != a.Workspace.CWD || processState(row) != "alive" || openElsewhere(row)
+	}))
 }
 
 // inBackground says what the sessions of a folder are at, "" without one.

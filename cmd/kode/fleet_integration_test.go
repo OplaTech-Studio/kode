@@ -98,6 +98,9 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	terminal := r.attach(one)
 	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of ") // and the folder, which may be longer than a line
 	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows it · /worktrees applies it")
+	terminal.typed <- "!"
+	waitForPlain(t, terminal.seen, "bash mode in the copy of ")
+	terminal.typed <- "\x7f" // esc and the next key would be one
 	if seen := terminal.seen.String(); strings.Contains(stripANSI(seen), filepath.Dir(a.Worktree)) {
 		t.Errorf("the place of kode's copy is no help:\n%s", seen)
 	}
