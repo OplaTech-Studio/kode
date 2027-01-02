@@ -284,7 +284,7 @@ func (s *swarm) stuckOn() string {
 	case s.stuck != nil:
 		return strings.TrimSuffix("blocked: "+s.stuck.Title+": "+s.stuck.Note, ": ")
 	case crew.Limited():
-		return "the team is paused at its limit; /swarm resume usd=<amount> goes on"
+		return "the team is paused at its limit; /swarm resume with a higher usd=, minutes= or tokens= goes on"
 	}
 	return ""
 }

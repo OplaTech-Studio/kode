@@ -84,7 +84,7 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 	b := swarmBoard(s)
 	switch {
 	case crew.Limited():
-		b.Notice = "the team is paused at its limit: /swarm resume usd=<amount> goes on with a higher one, /swarm stop ends it"
+		b.Notice = "the team is paused at its limit: /swarm resume with a higher usd=, minutes= or tokens= goes on, /swarm stop ends it"
 	case crew.Paused():
 		b.Notice = "the team waits: /swarm resume lets it go on"
 	case crew.Ended():
