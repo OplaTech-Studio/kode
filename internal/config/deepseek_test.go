@@ -92,3 +92,48 @@ func TestKnownPricesStayOutOfTheConfig(t *testing.T) {
 		t.Errorf("read back: %+v, %v", cfg.Models.Main, err)
 	}
 }
+
+func TestSaveMainModelKeepsBuiltInContextWindowAndCompact(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default provider keeps 1M window and efforts in choices", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "providers:\n  default:\n    base_url: https://api.deepseek.com\n  other:\n    base_url: https://api.example.com/v1\nmodels:\n  main:\n    model: deepseek-flash\n")
+		if saved, err := config.SaveMainModel(path, config.ModelSpec{Provider: "other", Model: "m2", ContextWindow: 64000}); !saved || err != nil {
+			t.Fatalf("SaveMainModel = %v, %v", saved, err)
+		}
+		got, ok := loadModels(t, path).FindChoice("deepseek-flash")
+		if !ok {
+			t.Fatal("deepseek-flash not preserved in models.choices")
+		}
+		if got.ContextWindow != 1_000_000 || !slices.Equal(got.Efforts, []string{"none", "low", "high", "max"}) || got.Pricing.Peak == nil {
+			t.Errorf("preserved choice = %+v, want 1M window, built-in efforts and peak pricing", got)
+		}
+	})
+
+	t.Run("named provider keeps 1M window in choices", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "providers:\n  default:\n    base_url: https://api.example.com/v1\n  ds:\n    base_url: https://api.deepseek.com\nmodels:\n  main:\n    provider: ds\n    model: deepseek-flash\n")
+		if saved, err := config.SaveMainModel(path, config.ModelSpec{Provider: "default", Model: "m2", ContextWindow: 64000}); !saved || err != nil {
+			t.Fatalf("SaveMainModel = %v, %v", saved, err)
+		}
+		got, ok := loadModels(t, path).FindChoice("deepseek-flash")
+		if !ok {
+			t.Fatal("deepseek-flash not preserved in models.choices")
+		}
+		if got.ContextWindow != 1_000_000 || !slices.Equal(got.Efforts, []string{"none", "low", "high", "max"}) || got.Pricing.Peak == nil {
+			t.Errorf("preserved choice = %+v, want 1M window, built-in efforts and peak pricing", got)
+		}
+	})
+
+	t.Run("models.compact receives built-in metadata", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := loadWith(t, "providers:\n  default:\n    base_url: https://api.deepseek.com\nmodels:\n  main:\n    model: deepseek-v4-pro\n  compact:\n    model: deepseek-flash\n", "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if got := cfg.Models.Compact; got.ContextWindow != 1_000_000 || !slices.Equal(got.Efforts, []string{"none", "low", "high", "max"}) || got.Pricing.Peak == nil {
+			t.Errorf("compact = %+v, want 1M window, built-in efforts and peak pricing", got)
+		}
+	})
+}

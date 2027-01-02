@@ -224,9 +224,11 @@ func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) er
 		return false, fmt.Errorf("read config %s: %w", target, err)
 	}
 	old := DefaultConfig()
+	old.Models.Main.ContextWindow = 0 // fillKnownModels fills what the file leaves out
 	if err := overlayYAML(raw, &old, path); err != nil {
 		return false, err
 	}
+	old.fillKnownModels()
 	old.Tools.deferTheRest()
 	doc, root, err := parseConfigDoc(raw, path)
 	if err != nil {

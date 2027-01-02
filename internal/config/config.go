@@ -989,13 +989,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 		}
 		cfg.Providers[name] = p
 	}
-	cfg.fillKnownModel(&cfg.Models.Main)
-	cfg.Models.Main.ContextWindow = cmp.Or(cfg.Models.Main.ContextWindow, defaultContextWindow)
-	cfg.fillKnownModel(&cfg.Models.Strong)
-	cfg.fillKnownModel(&cfg.Models.Fast)
-	for i := range cfg.Models.Choices {
-		cfg.fillKnownModel(&cfg.Models.Choices[i])
-	}
+	cfg.fillKnownModels()
 	if val, ok := getEnv(cfg.Remote.APIKeyEnv); ok {
 		cfg.Remote.APIKey = NewSecret(val)
 	}

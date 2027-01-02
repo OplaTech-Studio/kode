@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"net/url"
 	"reflect"
 	"slices"
@@ -87,7 +88,7 @@ func (c *Config) fillKnownModel(spec *ModelSpec) {
 	if provider == "" {
 		provider = DefaultProvider
 	}
-	if c.Providers[provider].Protocol != ProtocolDeepSeek {
+	if c.Providers[provider].withDefaults().Protocol != ProtocolDeepSeek {
 		return
 	}
 	m, ok := DeepSeekModel(spec.Model)
@@ -102,5 +103,18 @@ func (c *Config) fillKnownModel(spec *ModelSpec) {
 	}
 	if spec.Pricing == (ModelPricing{}) {
 		spec.Pricing = m.Pricing
+	}
+}
+
+// fillKnownModels fills what kode knows of built-in models (and the default
+// main context window) wherever the config left them out.
+func (c *Config) fillKnownModels() {
+	c.fillKnownModel(&c.Models.Main)
+	c.Models.Main.ContextWindow = cmp.Or(c.Models.Main.ContextWindow, defaultContextWindow)
+	c.fillKnownModel(&c.Models.Strong)
+	c.fillKnownModel(&c.Models.Fast)
+	c.fillKnownModel(&c.Models.Compact)
+	for i := range c.Models.Choices {
+		c.fillKnownModel(&c.Models.Choices[i])
 	}
 }
