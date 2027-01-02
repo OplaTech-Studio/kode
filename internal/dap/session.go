@@ -74,15 +74,32 @@ func (m *Manager) stopCurrent() (*activeSession, error) {
 	return sess, m.teardownSession(sess)
 }
 
+// usedByOther refuses what is about the program of another agent. All agents in a worktree
+// share one session, and the stack of somebody else's program would look like that of their own.
+func (m *Manager) usedByOther(ctx context.Context, sess *activeSession) *tools.CallOutput {
+	if sess == nil || sess.owner == m.agentContext(ctx).Name {
+		return nil
+	}
+	out := errorOutput(fmt.Sprintf("the debugger is in use: the agent %s debugs %s, and only one program can be debugged at a time; debug_stop ends that session if nobody needs it any more",
+		ui.TermSafe(sess.owner), ui.TermSafe(sess.target)))
+	return &out
+}
+
+// ended reports whether nothing of a session is left to look at.
+func (s *activeSession) ended(ctx context.Context) bool {
+	if s.client.Dead() {
+		return true
+	}
+	rt := s.client.settledState(ctx)
+	return rt.Terminated || rt.Exited
+}
+
 // runningSession is the session whose target runs at the moment, or nil.
 func (m *Manager) runningSession(ctx context.Context) *activeSession {
 	m.mu.Lock()
 	sess := m.session
 	m.mu.Unlock()
-	if sess == nil || sess.client.Dead() {
-		return nil
-	}
-	if rt := sess.client.settledState(ctx); rt.Paused || rt.Terminated || rt.Exited {
+	if sess == nil || m.usedByOther(ctx, sess) != nil || sess.ended(ctx) || sess.client.State().Paused {
 		return nil
 	}
 	return sess
@@ -92,6 +109,9 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 	m.mu.Lock()
 	sess := m.session
 	m.mu.Unlock()
+	if used := m.usedByOther(ctx, sess); used != nil {
+		return nil, 0, used
+	}
 	var rt RuntimeState
 	if sess != nil {
 		rt = sess.client.settledState(ctx)

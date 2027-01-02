@@ -125,6 +125,7 @@ type ManagerOptions struct {
 }
 
 type activeSession struct {
+	owner      string // the agent that started it
 	adapter    ResolvedAdapter
 	mode       string
 	target     string

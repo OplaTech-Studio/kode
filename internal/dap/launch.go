@@ -133,7 +133,13 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 		m.mu.Unlock()
 		return errorOutput("debugger manager is closed"), nil
 	}
-	old := m.detachSessionLocked()
+	old := m.session
+	m.mu.Unlock()
+	if used := m.usedByOther(ctx, old); used != nil && !old.ended(ctx) {
+		return *used, nil
+	}
+	m.mu.Lock()
+	old = m.detachSessionLocked()
 	m.mu.Unlock()
 	_ = m.teardownSession(old)
 	m.publishPause(ui.DebugPauseState{})
@@ -147,7 +153,7 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 		return errorOutput(o.tool + " failed to launch adapter: " + ui.TermSafe(err.Error())), nil
 	}
 	sess := &activeSession{
-		adapter: o.adapter, mode: o.mode, target: o.target, args: o.targetArgs,
+		owner: m.agentContext(ctx).Name, adapter: o.adapter, mode: o.mode, target: o.target, args: o.targetArgs,
 		client: NewClient(transport, o.adapter.Spec, nil), procCtx: procCtx, cancelProc: cancelProc,
 		binary: o.binary,
 	}
