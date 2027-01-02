@@ -245,3 +245,38 @@ func TestACommentHidesNoCode(t *testing.T) {
 		}
 	}
 }
+
+// A breakpoint on an empty line, or on one that has moved since, is at no code: the program runs
+// past it, and its end alone says nothing about why it did not stop.
+func TestBreakpointsWithoutAPlaceAreNamed(t *testing.T) {
+	t.Parallel()
+	const note = "breakpoints without a place in this program, which it does not stop at:\n  main.go:3: could not find statement at main.go:3\n"
+	for name, exits := range map[string]bool{"the program ends": true, "it stops elsewhere": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newBreakEnv(t, allCaps)
+			next := env.handler
+			env.handler = func(cmd string, args json.RawMessage, peer *fakeDAPPeer) {
+				switch {
+				case cmd == "setBreakpoints":
+					peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{"breakpoints": []map[string]any{
+						{"verified": false, "message": "could not find statement at main.go:3"}, {"id": 2, "verified": true},
+					}})
+				case cmd == "configurationDone" && exits:
+					peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
+					peer.event("exited", map[string]any{"exitCode": 0})
+				default:
+					next(cmd, args, peer)
+				}
+			}
+			env.ok(t, "debug_break", `{"file":"main.go","line":3}`, "queued")
+			env.ok(t, "debug_break", `{"file":"main.go","line":4}`, "queued")
+			env.ok(t, "debug_start", `{"program":"."}`, note)
+			if !exits {
+				if out := env.call(t, "debug_step", `{"kind":"over"}`); strings.Contains(out.Content, "without a place") {
+					t.Errorf("the next step says it again:\n%s", out.Content)
+				}
+			}
+		})
+	}
+}

@@ -18,6 +18,7 @@ import (
 const (
 	maxExceptionFilters    = 16
 	maxExceptionFilterName = 64
+	maxUnplacedShown       = 8
 )
 
 // BreakRequest specifies a debug_break call. Action is set (the default),
@@ -39,7 +40,8 @@ type BreakpointInfo struct {
 	Condition string
 	Log       string
 	Verified  bool
-	id        int // the running adapter's
+	id        int    // the running adapter's
+	note      string // what the adapter says about it
 	// outside is set when the user let its code run in a process outside the
 	// sandbox.
 	outside bool
@@ -382,7 +384,12 @@ func (m *Manager) liveClient() *Client {
 // currentBreakpoints lists the breakpoints with what the adapter says about them
 // now: some place one only when its file is loaded.
 func (m *Manager) currentBreakpoints() []BreakpointInfo {
-	client := m.liveClient()
+	return m.breakpointsOf(m.liveClient())
+}
+
+// breakpointsOf lists the breakpoints with what the adapter behind client has said about them;
+// nil is for no adapter.
+func (m *Manager) breakpointsOf(client *Client) []BreakpointInfo {
 	m.mu.Lock()
 	list := flattenBreakpoints(m.breakpoints)
 	m.mu.Unlock()
@@ -397,6 +404,31 @@ func (m *Manager) currentBreakpoints() []BreakpointInfo {
 		}
 	}
 	return list
+}
+
+// withUnplaced adds to body, once in a session, the breakpoints that are at no code of the
+// program. It runs past them, and without a word it looks as if it had never got there. An
+// adapter that places some later is believed only once the program has ended.
+func (m *Manager) withUnplaced(sess *activeSession, body string, ended bool) string {
+	if sess.saidUnplaced || sess.adapter.Spec.PlacesLate && !ended {
+		return body
+	}
+	sess.saidUnplaced = true
+	var lines []string
+	for _, bp := range m.breakpointsOf(sess.client) {
+		if !bp.Verified {
+			lines = append(lines, strings.TrimSuffix(bp.place()+": "+sanitizeInline(bp.note, 160), ": "))
+		}
+	}
+	if len(lines) == 0 {
+		return body
+	}
+	shown := lines[:min(len(lines), maxUnplacedShown)]
+	body += "\nbreakpoints without a place in this program, which it does not stop at:\n  " + strings.Join(shown, "\n  ")
+	if more := len(lines) - len(shown); more > 0 {
+		body += fmt.Sprintf("\n  ... (%d more)", more)
+	}
+	return body
 }
 
 // runsOutside reports whether the code of b may do more than read when the
@@ -467,7 +499,7 @@ func (m *Manager) sendFile(ctx context.Context, client *Client, slashRel string)
 	defer m.mu.Unlock()
 	cur := m.breakpoints[slashRel]
 	for i := range min(len(cur), len(results)) {
-		cur[i].Verified, cur[i].id = results[i].Verified, results[i].ID
+		cur[i].Verified, cur[i].id, cur[i].note = results[i].Verified, results[i].ID, strings.TrimSpace(results[i].Message)
 	}
 	return results, nil
 }

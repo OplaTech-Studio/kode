@@ -155,13 +155,14 @@ func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label stri
 		_, _ = sess.root.WaitStateSince(waitCtx, 0)
 		cancel()
 	}
+	label = m.withUnplaced(sess, label+": "+howItEnded(rt), true)
 	m.cleanupFinishedSession(sess)
 	summary := "exited"
 	if rt.Exited {
 		summary = fmt.Sprintf("exited (%d)", rt.ExitCode)
 	}
 	return tools.CallOutput{
-		Content: wrapUntrustedDebuggerOutput("exited", sess.client.withOutput(label+": "+howItEnded(rt))),
+		Content: wrapUntrustedDebuggerOutput("exited", sess.client.withOutput(label)),
 		Summary: summary,
 	}
 }

@@ -136,6 +136,8 @@ type activeSession struct {
 	pauseState ui.DebugPauseState
 	shown      int    // the frame whose variables the last result has; opMu guards it
 	binary     string // compiled for this session, "" if none was
+	// saidUnplaced says that a result has named the breakpoints without a place; opMu guards it.
+	saidUnplaced bool
 }
 
 // Manager lazily manages one workspace Debug Adapter Protocol session, queued
@@ -609,7 +611,7 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 		}
 		running := fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (debug_continue waits for its next stop, debug_stop ends it)", actionLabel, m.launchWait)
 		return tools.CallOutput{
-			Content: wrapUntrustedDebuggerOutput("running", sess.client.withOutput(running)),
+			Content: wrapUntrustedDebuggerOutput("running", sess.client.withOutput(m.withUnplaced(sess, running, false))),
 			Summary: "still running",
 		}, nil
 	}
@@ -652,7 +654,7 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 
 	m.setSessionPause(sess, snap.pause)
 	sess.shown = snap.frame
-	body := actionLabel + "\n" + snap.formattedStack
+	body := m.withUnplaced(sess, actionLabel+"\n"+snap.formattedStack, false)
 	return tools.CallOutput{
 		Content: wrapUntrustedDebuggerOutput("stopped", sess.client.withOutput(body)),
 		Summary: snap.summary,

@@ -31,6 +31,9 @@ type AdapterSpec struct {
 	// HoldsExitBack says that the exited event may never come, so the adapter
 	// has to be asked (see Client.heldBackExit).
 	HoldsExitBack bool
+	// PlacesLate says that the adapter places a breakpoint only once the program has
+	// loaded the code of it.
+	PlacesLate bool
 	// Commands are the shell commands a launch amounts to besides the adapter
 	// itself, for the permission rules. It may be nil.
 	Commands        func(mode, slashRel string) [][]string
@@ -194,6 +197,7 @@ func jsDebugAdapterSpec() AdapterSpec {
 		AdapterID:    "pwa-node",
 		EvalContext:  "watch",
 		ChildSession: true,
+		PlacesLate:   true,
 		Commands:     func(_, slashRel string) [][]string { return [][]string{{"node", slashRel}} },
 		BuildLaunchArgs: func(target LaunchTarget) (map[string]any, error) {
 			// A file of node:test tests runs them by itself, so a test starts
@@ -228,6 +232,7 @@ func lldbAdapterSpec() AdapterSpec {
 		AdapterID:  lldbDAPName,
 		// In repl context the text may be an LLDB command, "platform shell" for one.
 		EvalContext: "watch",
+		PlacesLate:  true, // of a shared library
 		Commands:    func(_, slashRel string) [][]string { return [][]string{{dotRelativeTarget(slashRel)}} },
 		BuildLaunchArgs: func(target LaunchTarget) (map[string]any, error) {
 			if !isNativeExecutable(os.Open(target.absPath())) {
