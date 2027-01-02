@@ -35,7 +35,7 @@ func TestResumeGoesOnWithTheModelOfTheSession(t *testing.T) {
 	}
 	const cheap = "cheap · high"
 	first := run(cliOptions{}, "/model cheap high\rhello\r\x04")
-	id := regexp.MustCompile(`kode --resume (\S+)\n$`).FindStringSubmatch(first)
+	id := regexp.MustCompile(`kode --cwd \S+ --resume (\S+)\n$`).FindStringSubmatch(first)
 	if id == nil {
 		t.Fatalf("no resume command in %q", first)
 	}
@@ -75,7 +75,7 @@ func TestResumeGoesOnInTheModeOfTheSession(t *testing.T) {
 		return out.String()
 	}
 	const autoHint, planHint = "auto: edits and runs commands without asking", "plan"
-	hint := regexp.MustCompile(`kode --resume (\S+)\n$`)
+	hint := regexp.MustCompile(`kode --cwd \S+ --resume (\S+)\n$`)
 	first := run(cliOptions{PermissionMode: "auto"}, "read ~/reports-2026\r\x04")
 	id := hint.FindStringSubmatch(first)
 	if id == nil {

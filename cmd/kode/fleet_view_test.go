@@ -569,7 +569,7 @@ func TestTheKeysActOnTheSessionAsItIsNow(t *testing.T) {
 	}
 
 	said, err := keys.Remove(t.Context(), "a11111")
-	if err != nil || !strings.HasPrefix(said, "took the next name off the list · kode --resume ") {
+	if err != nil || !strings.HasPrefix(said, "took the next name off the list · kode --cwd "+r.repo+" --resume ") {
 		t.Errorf("removing it said %q, %v", said, err)
 	}
 	if rows := r.rowsOf(v); len(rows) != 0 {

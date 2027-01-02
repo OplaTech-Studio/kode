@@ -57,7 +57,7 @@ func TestTodoWritePersistsAcrossResumeAndClearsOnClear(t *testing.T) {
 		}
 	}
 
-	hint := regexp.MustCompile(`Resume this session with: kode --resume (\S+)\n$`)
+	hint := regexp.MustCompile(`Resume this session with: kode --cwd \S+ --resume (\S+)\n$`)
 	m := hint.FindStringSubmatch(first)
 	if m == nil {
 		t.Fatalf("missing resume hint:\n%s", first)

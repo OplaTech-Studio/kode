@@ -231,7 +231,7 @@ func (r *repl) printResumeHint() {
 	} else if !r.active.isSaved() {
 		_, _ = io.WriteString(r.stdout, r.styles.Warn("This session is not saved: what came last cannot be resumed.")+"\n")
 	} else if id, ok := r.active.savedID(); ok {
-		hint := "Resume this session with: kode --resume " + ui.TermSafe(id)
+		hint := "Resume this session with: " + ui.TermSafe(resumeCommand(r.app.Workspace.CWD, id))
 		if r.app.kept(keptWake, id, new(savedWake)) {
 			hint += "\nkode was to look at something again. It does so once the session is open."
 		}

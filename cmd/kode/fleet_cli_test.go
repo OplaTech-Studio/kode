@@ -321,7 +321,7 @@ func TestTheCommandsOnASessionFromTheShell(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("kode rm ended with %d: %q, %q", code, out, errOut)
 	}
-	for _, want := range []string{"took bob off the list", "kode --resume " + memory.ShortSessionID(bob.SessionID), "still opens its conversation"} {
+	for _, want := range []string{"took bob off the list", "kode --cwd " + r.repo + " --resume " + memory.ShortSessionID(bob.SessionID), "still opens its conversation"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("kode rm did not say %q: %q", want, out)
 		}

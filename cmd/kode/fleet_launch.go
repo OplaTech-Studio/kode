@@ -384,7 +384,7 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 		return "", err
 	}
 	defer release()
-	said, open := "took "+row.Name+" off the list", "kode --resume "
+	said, dir := "took "+row.Name+" off the list", cmp.Or(row.Origin, row.CWD)
 	if row.Worktree != "" {
 		kept, err := s.putAway(ctx, row)
 		if err != nil {
@@ -392,13 +392,23 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 		}
 		if kept != "" {
 			said += fmt.Sprintf("; its worktree stays, with %s: %s", kept, row.Worktree)
-			open = "kode --cwd " + shellQuoted(row.CWD) + " --resume " // it belongs to that directory
+			dir = row.CWD // the conversation belongs to that one
 		}
 	}
 	if err := s.store.Remove(ctx, row.ID); err != nil {
 		return "", err
 	}
-	return said + " · " + open + memory.ShortSessionID(row.SessionID) + " still opens its conversation", nil
+	return said + " · " + resumeCommand(dir, memory.ShortSessionID(row.SessionID)) + " still opens its conversation", nil
+}
+
+// resumeCommand is what opens a conversation of dir from the shell that kode was started in: without
+// --cwd it is found only from dir.
+func resumeCommand(dir, id string) string {
+	here, err := os.Stat(".")
+	if there, statErr := os.Stat(dir); err == nil && statErr == nil && os.SameFile(here, there) {
+		return "kode --resume " + id
+	}
+	return "kode --cwd " + shellQuoted(dir) + " --resume " + id
 }
 
 // shellQuoted is a path as the user can paste it into a shell.

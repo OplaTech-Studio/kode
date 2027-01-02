@@ -463,7 +463,7 @@ func TestIntegrationTheConversationIsResumedAsItIsSaid(t *testing.T) {
 			if err := os.RemoveAll(row.Worktree); err != nil {
 				t.Fatal(err)
 			}
-		}, func(fleet.Session) string { return "" }},
+		}, func(row fleet.Session) string { return " --cwd " + row.Origin }}, // the shell is somewhere else
 	} {
 		id := r.start(tc.prompt, acceptEdits)
 		row := r.waitState(id, fleet.Completed)

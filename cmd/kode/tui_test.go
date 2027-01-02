@@ -249,7 +249,7 @@ func TestExitPrintsTheResumeCommand(t *testing.T) {
 		}
 		return out.String()
 	}
-	hint := regexp.MustCompile(`Resume this session with: kode --resume (\S+)\n$`)
+	hint := regexp.MustCompile(`Resume this session with: kode --cwd \S+ --resume (\S+)\n$`)
 
 	if got := run(cliOptions{}, "\x04"); strings.Contains(got, "Resume this session") {
 		t.Errorf("hint after a session with no messages:\n%q", got)
@@ -259,6 +259,9 @@ func TestExitPrintsTheResumeCommand(t *testing.T) {
 		t.Fatal("no resume hint as the last line after a turn")
 	}
 	id := m[1]
+	if here, err := os.Getwd(); err != nil || resumeCommand(here, id) != "kode --resume "+id {
+		t.Errorf("from the directory itself it is %q, %v", resumeCommand(here, id), err)
+	}
 	// The id is one --resume takes; resuming prints it again.
 	again := run(cliOptions{ResumeSession: id}, "\x04")
 	if !strings.Contains(again, "remember me") {
