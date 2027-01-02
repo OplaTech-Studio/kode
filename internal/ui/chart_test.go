@@ -224,6 +224,31 @@ func TestAChartExplainsItself(t *testing.T) {
 	}
 }
 
+// Models write 1,200 for a number of a thousand and more, which was two numbers: the chart of one series
+// became one of two, or none.
+func TestThousandsInAChart(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]string{
+		"2023: 1,200\n2024: 2,500,000":                  "[[1200 2.5e+06]]",
+		"May: -12\nJune: 1,200\nJuly: 300":              "[[-12 1200 300]]",
+		"series: in, out\nMon: 1,200, 3,400\nTue: 5, 6": "[[1200 5] [3400 6]]",
+		"Month, Sales\nMay: $1,200\nJune: $900":         "[[1200 900]]",
+		"series: in, out\nMon: 1,200\nTue: 3,400":       "[[1 3] [200 400]]",
+		"series: a, b, c\nMon: 1,200,300\nTue: 4,5,6":   "[[1 4] [200 5] [300 6]]",
+		"Mon: 12, 300\nTue: 18, 500":                    "[[12 18] [300 500]]",
+		"type: heatmap\na: 50,300\nb: 5,440":            "[[50 5] [300 440]]",
+	} {
+		c, err := parseChart(strings.Split(src, "\n"))
+		if err != nil {
+			t.Errorf("%q: %v", src, err)
+			continue
+		}
+		if got := fmt.Sprint(c.values); got != want {
+			t.Errorf("%q: %s, want %s", src, got, want)
+		}
+	}
+}
+
 // A label can be a sign that shows nothing by itself: it is drawn as its escape, and has the
 // room for that.
 func TestALabelThatShowsNothingHasRoom(t *testing.T) {

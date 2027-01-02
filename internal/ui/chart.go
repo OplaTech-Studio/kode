@@ -193,12 +193,15 @@ func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []st
 		c.series = columnNames(rows[0])
 		rows = rows[1:]
 	}
+	if kind != "heatmap" {
+		rows = withoutThousands(rows, len(c.series))
+	}
 	for _, row := range rows {
-		at := strings.LastIndex(row, ":")
-		if at < 0 {
+		label, value, ok := cutLast(row, ":")
+		if !ok {
 			return errChart
 		}
-		if err := c.addRow(strings.TrimSpace(row[:at]), strings.TrimSpace(row[at+1:])); err != nil {
+		if err := c.addRow(strings.TrimSpace(label), strings.TrimSpace(value)); err != nil {
 			return err
 		}
 	}
@@ -220,6 +223,48 @@ func (c *chart) table(kind string, ranges []plotRange, defs []plotDef, rows []st
 		c.scale(kind)
 	}
 	return nil
+}
+
+// cutLast is strings.Cut around the last sep.
+func cutLast(s, sep string) (before, after string, ok bool) {
+	at := strings.LastIndex(s, sep)
+	if at < 0 {
+		return s, "", false
+	}
+	return s[:at], s[at+len(sep):], true
+}
+
+var thousands = textutil.Lazily(`\b\d{1,3}(?:,\d{3})+\b`)
+
+// withoutThousands is rows with 1200 for 1,200, where that is one number: when the rows have one value
+// each then, or as many as there are names, and had not as many before.
+func withoutThousands(rows []string, names int) []string {
+	values := func(rows []string) int { // in each row, -1 when they differ
+		n := 0
+		for i, row := range rows {
+			_, value, _ := cutLast(row, ":")
+			switch has := strings.Count(strings.TrimRight(value, ", "), ",") + 1; {
+			case i == 0:
+				n = has
+			case n != has:
+				return -1
+			}
+		}
+		return n
+	}
+	joined := make([]string, len(rows))
+	for i, row := range rows {
+		label, value, ok := cutLast(row, ":")
+		if !ok {
+			return rows
+		}
+		joined[i] = label + ":" + thousands.Get().ReplaceAllStringFunc(value, func(s string) string { return strings.ReplaceAll(s, ",", "") })
+	}
+	named := func(n int) bool { return n == names || n == names-1 } // one may be that of the labels
+	if was, is := values(rows), values(joined); is < 0 || was == is || names > 1 && named(was) || is > 1 && !named(is) {
+		return rows
+	}
+	return joined
 }
 
 // columnNames are the names in a row, where a comma at its end begins no other one.
