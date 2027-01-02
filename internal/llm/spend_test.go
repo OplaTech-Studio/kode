@@ -456,3 +456,34 @@ func TestUncappedUnpricedTurnDoesNotBlockPricedGoal(t *testing.T) {
 		t.Fatalf("SetGoalCap after switching to priced model: %v", err)
 	}
 }
+
+func TestUnmeteredClearsOnceUsageResumes(t *testing.T) {
+	t.Parallel()
+
+	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
+	client := &answeringClient{finish: "stop", text: "ok"}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+		Main: config.ModelSpec{Model: "m", Pricing: priced},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, spec, err := r.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First uncapped answer drops usage, then normal usage resumes.
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+		t.Fatal(err)
+	}
+	client.usage = &llm.TokenUsage{InputTokens: 100, OutputTokens: 10}
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSpendCap(5); err != nil {
+		t.Fatalf("SetSpendCap after usage resumed: %v", err)
+	}
+	if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: spec.Model}, nil); err != nil {
+		t.Fatalf("request after usage resumed: %v", err)
+	}
+}

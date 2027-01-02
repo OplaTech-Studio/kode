@@ -94,6 +94,7 @@ func readAnswer(body io.Reader, reply *stream.Reply, restart bool) error {
 		headers, payload, err := readFrame(body)
 		if errors.Is(err, io.EOF) {
 			if a.stopped {
+				_ = reply.EndedBy(io.ErrUnexpectedEOF)
 				break
 			}
 			return io.ErrUnexpectedEOF

@@ -225,6 +225,7 @@ func (r *Router) noteMetering(spec config.ModelSpec, priced, reported, hasTokens
 			r.reportsCost = map[string]bool{}
 		}
 		r.reportsCost[prov] = true
+		delete(r.unmetered, prov)
 		return
 	}
 	switch {
@@ -239,6 +240,8 @@ func (r *Router) noteMetering(spec config.ModelSpec, priced, reported, hasTokens
 			r.unmetered = map[string]string{}
 		}
 		r.unmetered[prov] = "the provider reports no token usage, so the cost cannot be counted"
+	case priced && hasTokens:
+		delete(r.unmetered, prov)
 	}
 }
 

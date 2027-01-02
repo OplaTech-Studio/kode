@@ -240,7 +240,8 @@ func TestTheEndOfTheStream(t *testing.T) {
 	}{
 		"in order":                      {[][]byte{text, ok[0], ok[1]}, nil, true},
 		"usage first":                   {[][]byte{text, ok[1], ok[0]}, nil, true},
-		"without usage":                 {[][]byte{text, ok[0]}, nil, false},
+		"without usage":                 {[][]byte{text, ok[0]}, nil, true},
+		"metadata without usage":        {[][]byte{text, ok[0], event("metadata", `{}`)}, nil, false},
 		"unknown events":                {[][]byte{event("somethingNew", `not json`), text, ok[0], event("ping", ``), ok[1]}, nil, true},
 		"nothing after the end is read": {[][]byte{text, ok[0], ok[1], []byte("junk")}, nil, true},
 		"no messageStop":                {[][]byte{text}, io.ErrUnexpectedEOF, false},
@@ -254,6 +255,46 @@ func TestTheEndOfTheStream(t *testing.T) {
 		if err == nil && resp.Message.Content != "x" {
 			t.Errorf("%s: message = %+v", name, resp.Message)
 		}
+	}
+}
+
+func TestEOFBetweenMessageStopAndMetadataKeepsSpendCapWorking(t *testing.T) {
+	t.Parallel()
+	text := event("contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"hello world"}}`)
+	var turn atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if turn.Add(1) == 1 {
+			respond(w, text, ok[0]) // EOF before metadata
+			return
+		}
+		respond(w, text, ok[0], ok[1])
+	}, nil)
+	spec := config.ModelSpec{
+		Provider: "bedrock",
+		Model:    opus,
+		Pricing:  config.ModelPricing{InputPer1M: 3, OutputPer1M: 15},
+	}
+	router, err := llm.NewRouter(map[string]llm.Client{"bedrock": client}, config.ModelsConfig{Main: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := router.SetSpendCap(5); err != nil {
+		t.Fatal(err)
+	}
+	c, active, err := router.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := llm.ChatRequest{Model: active.Model, Messages: []llm.Message{{Role: llm.RoleUser, Content: "say hello"}}}
+	resp, err := c.StreamChat(context.Background(), req, nil)
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if !resp.HasUsage || !resp.Usage.Estimated || resp.Usage.InputTokens <= 0 || resp.Usage.OutputTokens <= 0 {
+		t.Fatalf("first turn usage = %+v (has=%v), want estimated input/output tokens", resp.Usage, resp.HasUsage)
+	}
+	if _, err := c.StreamChat(context.Background(), req, nil); err != nil {
+		t.Fatalf("second turn blocked after EOF before metadata: %v", err)
 	}
 }
 

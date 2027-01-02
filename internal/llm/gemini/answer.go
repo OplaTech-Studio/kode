@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,6 +76,9 @@ func decodeChat(body io.Reader, reply *stream.Reply) error {
 			return err
 		}
 		return io.ErrUnexpectedEOF
+	}
+	if err := events.Err(); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		_ = reply.EndedBy(err)
 	}
 	if !a.said || a.unusable {
 		return nil
