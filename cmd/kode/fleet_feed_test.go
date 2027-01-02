@@ -364,6 +364,25 @@ func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
 	}
 }
 
+// In the minute before the second model is asked again, as it was out of reach, the command has not run
+// either, and the page knows how long that is.
+func TestACommandThatWaitsToBeCheckedDoesNotRun(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.judgedBy(0, "permissions:\n  auto_wait: 50ms\n", func(last string) (calls, text string) {
+		if strings.HasSuffix(last, "send it") {
+			return online("echo one"), ""
+		}
+		return "", "over"
+	})
+	id := r.start("send it", inAuto)
+	r.wait(id, "after the question that nobody answered", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "asks again at ") })
+	s := r.watch(id)
+	s.wait("the command, which is not told as running", func(all []fleet.Entry, now sessionStatus) bool {
+		return len(all) > 0 && all[len(all)-1].State == fleet.StepChecked && now.Next > time.Now().UnixMilli()
+	})
+}
+
 // Another model is a word in the conversation, said once however often it is changed at one place.
 func TestAnotherModelIsSaidWhereItBegins(t *testing.T) {
 	t.Parallel()
