@@ -412,11 +412,18 @@ func (p *Prompter) Waits(agentName string) bool {
 	return p.asking.open[agentName] > 0
 }
 
+// withoutAnswer begins the line of how long a question waits.
+const withoutAnswer = "Without an answer "
+
 // decide shows d and turns the answer into an ApprovalResult; the refusal
 // carries what the user typed for the model, if anything.
 func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResult, error) {
 	if wait := p.patience(ctx); wait > 0 {
-		d.notes = append(d.notes, "Without an answer this is refused after "+wait.String()+", and kode goes on.")
+		d.ends, d.later = time.Now().Add(wait), d.later && p.judgeAgain != nil
+		d.notes = append(d.notes, withoutAnswer+"this is refused after "+roughly(wait)+", and kode goes on.")
+		if d.later {
+			d.notes[len(d.notes)-1] = withoutAnswer + "the second model is asked again after " + roughly(wait) + "."
+		}
 	}
 	var choice Choice
 	var feedback string
@@ -584,6 +591,7 @@ func (p *Prompter) askShell(ctx context.Context, req ShellPrompt, left ApprovalR
 		maxBody:  maxCommandRows,
 		whole:    req.Unheld,
 		notes:    askingBecause(req.Reason, left),
+		later:    left.Later,
 		question: "Do you want to proceed?",
 		asks:     req.asks(),
 		from:     strings.TrimSuffix(dialogTitle(req.AgentName, ""), " · "),
@@ -647,6 +655,7 @@ func (p *Prompter) askRead(ctx context.Context, req ExternalReadPrompt, left App
 		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
 		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
 		notes:    askingBecause("", left),
+		later:    left.Later,
 		question: "Do you want to allow this read?",
 		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
 	})
@@ -701,6 +710,7 @@ func (p *Prompter) askWeb(ctx context.Context, req WebPrompt, left ApprovalResul
 		title:    dialogTitle(req.AgentName, title),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    askingBecause(req.Reason, left),
+		later:    left.Later,
 		question: question,
 		options:  append(options, refuseOption),
 	})
@@ -1109,6 +1119,7 @@ func (p *Prompter) askMCPTool(ctx context.Context, req MCPToolPrompt, left Appro
 		title:    dialogTitle(req.AgentName, title),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    askingBecause(req.Reason, left),
+		later:    left.Later,
 		question: question,
 		options:  append(options, refuseOption),
 	})

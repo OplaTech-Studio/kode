@@ -62,9 +62,19 @@ export function question(session, q, gone) {
   }
   const what = q.body && body(q)
   const kept = load(session, q.id)?.parts, keep = parts => localStorage.setItem(place(session), JSON.stringify({ id: q.id, parts }))
+  const left = el('p', { class: 'sub' })
+  const count = () => {
+    const s = Math.max(0, Math.ceil((q.ends - Date.now()) / 1000)), n = s > 60 ? Math.ceil(s / 60) : s
+    const when = n ? `in ${n} ${s > 60 ? 'minutes' : n === 1 ? 'second' : 'seconds'}` : 'now'
+    left.textContent = 'Without an answer ' + (q.again ? `the second model is asked again ${when}.` : `this is refused ${when}, and kode goes on.`)
+  }
+  if (q.ends) {
+    count()
+    const timer = setInterval(() => e.isConnected ? count() : clearInterval(timer), 1000)
+  }
   const parts = q.parts ? questions(q, send, kept, keep) : approval(q, send, kept, keep)
   const e = el('div', { class: 'ask early', role: 'group', 'aria-labelledby': 'ask-q' }, q.from && el('p', { class: 'foot from', text: q.from }),
-    el('div', { class: 'count' }, title, changed((q.body || []).flatMap(b => b.diff || []))), what, what && below, (q.notes || []).map(n => el('p', { class: 'sub', text: n })), parts, wrong)
+    el('div', { class: 'count' }, title, changed((q.body || []).flatMap(b => b.diff || []))), what, what && below, (q.notes || []).map(n => el('p', { class: 'sub', text: n })), q.ends && left, parts, wrong)
   setTimeout(() => e.classList.remove('early'), settle)
   // Whether there is more to read is known once it is on the page.
   const look = () => {

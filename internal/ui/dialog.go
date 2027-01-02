@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -37,8 +38,12 @@ type approvalDialog struct {
 	blocks func() []PageBlock
 	// maxBody caps the body rows shown until v is pressed, which goes through them
 	// page by page. 0 leaves only the screen height.
-	maxBody  int
-	notes    []string // dim lines under the body, such as the reason for asking
+	maxBody int
+	notes   []string // dim lines under the body, such as the reason for asking
+	// ends is when it is refused without an answer, zero for never, and later that the judge is asked
+	// again then instead.
+	ends     time.Time
+	later    bool
 	question string
 	options  []dialogOption
 	start    int // the option that the cursor is on at first

@@ -152,6 +152,7 @@ async function answers() {
   await test('lose')
   await click('Send no')
   const lost = await wait('word of it', () => $('.ask .err').textContent)
+  await wait('how long it waits, counted down', () => /refused in 5\d seconds, and kode goes on/.test($('.ask').innerText))
   check('an answer that got lost may have arrived', lost === 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.', lost)
   await test('answer')
   await test('answered')

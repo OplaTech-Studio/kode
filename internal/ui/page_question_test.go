@@ -201,6 +201,16 @@ func TestAnAnswerAboutAPlanIsNoInterruption(t *testing.T) {
 	}
 }
 
+// How long a question waits is counted down on the page, and no line for the terminal.
+func TestThePageKnowsHowLongAQuestionWaits(t *testing.T) {
+	t.Parallel()
+	d := &approvalDialog{title: "Bash", question: "Do you want to proceed?", options: yesNoOptions(), ends: time.UnixMilli(5000), later: true,
+		notes: []string{"Asking because: it is new", withoutAnswer + "the second model is asked again after " + roughly(3*time.Minute) + "."}}
+	if q := d.forPage(); q.Ends != 5000 || !q.Again || len(q.Notes) != 1 {
+		t.Errorf("it waits until %d, %q, %q", q.Ends, q.Notes, d.notes)
+	}
+}
+
 // What is too large to be shown can only be refused where it is not seen.
 func TestAQuestionTooLargeForAnotherScreen(t *testing.T) {
 	t.Parallel()

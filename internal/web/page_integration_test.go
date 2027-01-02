@@ -102,7 +102,7 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.sessions.rows[0].Waiting = strings.Fields(text)
 		r.sessions.mu.Unlock()
 	case "asks":
-		q := ui.PageQuestion{Asks: "Run it?", Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
+		q := ui.PageQuestion{Asks: "Run it?", Ends: time.Now().Add(62 * time.Second).UnixMilli(), Options: []ui.PageOption{{Number: 0, Label: "Yes", Yes: true}, {Number: 1, Label: "No", Note: true}}}
 		if text == "parts" {
 			q = ui.PageQuestion{Title: "Kind", Parts: []ui.AskQuestion{{Question: "Which?", Options: []ui.AskOption{{Label: "Light"}, {Label: "Dark"}}}, {Question: "What?", MultiSelect: true, Options: []ui.AskOption{{Label: "Hours"}, {Label: "Map"}}}}}
 		}

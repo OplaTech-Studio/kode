@@ -29,6 +29,8 @@ type PageQuestion struct {
 	Body  []PageBlock `json:"body,omitempty"`  // all of what is asked about
 	Whole bool        `json:"whole,omitempty"` // a yes counts once the end of Body was on the screen
 	Notes []string    `json:"notes,omitempty"`
+	Ends  int64       `json:"ends,omitempty"`  // when it is refused without an answer, in milliseconds
+	Again bool        `json:"again,omitempty"` // instead the second model is asked again then
 	// Options are the answers, the refusal last. Without any the question is one of Parts.
 	Options []PageOption  `json:"options,omitempty"`
 	Parts   []AskQuestion `json:"parts,omitempty"`
@@ -114,7 +116,13 @@ func (d *approvalDialog) forPage() PageQuestion {
 	if d.asks == "" {
 		q.From, q.Asks = q.Title, SingleLineTermSafe(shortQuestion(d.question))
 	}
+	if !d.ends.IsZero() {
+		q.Ends, q.Again = d.ends.UnixMilli(), d.later
+	}
 	for _, note := range d.notes {
+		if strings.HasPrefix(note, withoutAnswer) { // the page counts down to Ends
+			continue
+		}
 		q.Notes = append(q.Notes, sentence(SingleLineTermSafe(strings.TrimPrefix(note, becausePrefix))))
 	}
 	switch {
