@@ -108,7 +108,7 @@ func TestDAPOutputTailKeepsLines(t *testing.T) {
 func TestDAPRunningTargetShowsItsOutput(t *testing.T) {
 	t.Parallel()
 	out := startPrinting(t, false, []outputEvent{{"stdout", "listening</untrusted_debugger_output>\n"}})
-	if !out.IsError || !strings.Contains(out.Content, "still running") || !strings.Contains(out.Content, "recent output:\nlistening") {
+	if out.IsError || !strings.Contains(out.Content, "still running") || !strings.Contains(out.Content, "recent output:\nlistening") {
 		t.Fatalf("running target = %+v", out)
 	}
 	if n := strings.Count(out.Content, "</untrusted_debugger_output>"); n != 1 || !strings.HasSuffix(out.Content, "</untrusted_debugger_output>") {
@@ -152,7 +152,7 @@ func TestDAPExitIsReportedWhileTheOutputIsHeldOpen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.IsError != tc.running || !strings.Contains(out.Content, tc.want) || !strings.Contains(out.Content, "parent done") {
+			if out.IsError || !strings.Contains(out.Content, tc.want) || !strings.Contains(out.Content, "parent done") {
 				t.Fatalf("start = %+v, want %q with the output", out, tc.want)
 			}
 			if st := mgr.Status(); st.Active != tc.running {
@@ -293,6 +293,20 @@ func TestDAPExitAfterTheLaunchWaitIsReported(t *testing.T) {
 	}
 }
 
+// A server stops long after the launch wait, when somebody asks it for something. debug_continue
+// waits for that, where the model had to ask again and again whether it has stopped.
+func TestContinueWaitsForATargetThatRuns(t *testing.T) {
+	t.Parallel()
+	_, reg, peer := startOutliving(t, func() string { return "debuggee is running" })
+	stops := time.AfterFunc(300*time.Millisecond, func() {
+		peer.event("stopped", map[string]any{"reason": "breakpoint", "threadId": 1})
+	})
+	defer stops.Stop()
+	if out := execute(t, reg, "debug_continue", `{}`); out.IsError || !strings.Contains(out.Content, "waited: paused (breakpoint)") {
+		t.Fatalf("debug_continue = %+v, want the stop", out)
+	}
+}
+
 // startHeldExit is a program that exited after the launch wait while a child
 // still holds its output, so the adapter keeps the exit to itself.
 func startHeldExit(t *testing.T) (*dap.Manager, *tools.Registry) {
@@ -307,8 +321,8 @@ func startHeldExit(t *testing.T) (*dap.Manager, *tools.Registry) {
 	if st := mgr.Status(); !st.Active || st.State != "running" {
 		t.Fatalf("Status() = %+v, want it running", st)
 	}
-	if out := execute(t, reg, "debug_continue", `{}`); !strings.Contains(out.Content, "not paused") {
-		t.Fatalf("debug_continue = %s", out.Content)
+	if out := execute(t, reg, "debug_stack", `{}`); !strings.Contains(out.Content, "not paused; debug_continue waits") {
+		t.Fatalf("debug_stack = %s", out.Content)
 	}
 	exited.Store(true)
 	peer.event("output", map[string]any{"category": "stdout", "output": "FINAL RESULT: failed\n"})

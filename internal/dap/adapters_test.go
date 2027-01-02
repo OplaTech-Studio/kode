@@ -339,7 +339,7 @@ func TestOnlyAdaptersWithChildSessionsGetOne(t *testing.T) {
 	env := newDAPEnv(t, agent.ModeAuto, true)
 	env.handler = asksForChild
 	b := &breakEnv{dapEnv: env, reg: env.newRegistry(t, env.newManager(t, ""))}
-	b.refused(t, "debug_start", `{"program":"."}`, "still running")
+	b.ok(t, "debug_start", `{"program":"."}`, "still running")
 	if n := env.spawned.Load(); n != 1 {
 		t.Errorf("%d connections", n)
 	}

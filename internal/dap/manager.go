@@ -238,7 +238,8 @@ func (m *Manager) SetOnPauseChange(fn func(ui.DebugPauseState)) {
 	m.mu.Unlock()
 }
 
-// Continue resumes execution of the paused debug session until the next stop or exit.
+// Continue resumes execution of the paused debug session until the next stop or exit. A target
+// that runs already, as it did not stop in the time of an earlier call, is waited for.
 func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
 	if denied := m.refusal(ctx, "debug_continue"); denied != nil {
 		return *denied, nil
@@ -247,6 +248,9 @@ func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
+	if sess := m.runningSession(ctx); sess != nil {
+		return m.awaitStopAndFormat(ctx, sess, 0, "waited")
+	}
 	sess, threadID, out := m.requirePausedSession(ctx)
 	if out != nil {
 		return *out, nil
@@ -603,11 +607,10 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 				Summary: "exited",
 			}, nil
 		}
-		running := fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (use debug_stop to terminate)", actionLabel, m.launchWait)
+		running := fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (debug_continue waits for its next stop, debug_stop ends it)", actionLabel, m.launchWait)
 		return tools.CallOutput{
 			Content: wrapUntrustedDebuggerOutput("running", sess.client.withOutput(running)),
-			Summary: "running (timeout)",
-			IsError: true,
+			Summary: "still running",
 		}, nil
 	}
 

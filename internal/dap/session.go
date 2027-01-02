@@ -74,6 +74,20 @@ func (m *Manager) stopCurrent() (*activeSession, error) {
 	return sess, m.teardownSession(sess)
 }
 
+// runningSession is the session whose target runs at the moment, or nil.
+func (m *Manager) runningSession(ctx context.Context) *activeSession {
+	m.mu.Lock()
+	sess := m.session
+	m.mu.Unlock()
+	if sess == nil || sess.client.Dead() {
+		return nil
+	}
+	if rt := sess.client.settledState(ctx); rt.Paused || rt.Terminated || rt.Exited {
+		return nil
+	}
+	return sess
+}
+
 func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int, *tools.CallOutput) {
 	m.mu.Lock()
 	sess := m.session
@@ -93,7 +107,7 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 		return nil, 0, &out
 	}
 	if !rt.Paused {
-		out := errorOutput("debug target is not paused at a breakpoint or step")
+		out := errorOutput("debug target is running, not paused; debug_continue waits for its next stop")
 		return nil, 0, &out
 	}
 	threadID := rt.ThreadID
