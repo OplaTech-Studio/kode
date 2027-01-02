@@ -1176,6 +1176,9 @@ func scanVectorChunks(
 			`SELECT rel_path, symbol_name, symbol_kind, start_line, end_line, content FROM code_chunks WHERE id = ?;`,
 			h.ChunkID,
 		).Scan(&h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			return nil, "vector row load failed: " + err.Error()
 		}
 		if pick.allows(h.RelPath) {
