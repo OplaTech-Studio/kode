@@ -67,6 +67,9 @@ func (m *Manager) onPage(ctx context.Context, ac tools.AgentContext, tool string
 	ctx, work, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
 	t := m.turnTo(work, cdp, ac.Name)
+	if t == nil {
+		return refusal(tool+": "+errNoOpenTab.Error(), "no tab"), nil
+	}
 	c := &pageCall{m: m, ac: ac, tool: tool, ctx: ctx, work: work, cdp: cdp, tab: t}
 	var denied *tools.CallOutput
 	if c.title, c.url, denied = m.verifyCommittedPage(work, ac, cdp, t, tool); denied != nil {
@@ -104,11 +107,11 @@ func (c *pageCall) failed(what, summary string, err error) (tools.CallOutput, er
 	return refusal(what+": "+ui.ClipOneLine(err.Error(), 220), summary), nil
 }
 
-// element finds what the latest snapshot calls ref.
+// element finds what the latest snapshot of this agent calls ref.
 func (c *pageCall) element(ref string) (elementTarget, *tools.CallOutput) {
 	c.m.stateMu.Lock()
 	defer c.m.stateMu.Unlock()
-	target, ok := c.tab.refs[ref]
+	target, ok := c.tab.refs[c.ac.Name][ref]
 	if !ok {
 		out := refusal(fmt.Sprintf("%s: unknown element ref %q; run browser_snapshot to refresh refs", c.tool, ui.ClipOneLine(ref, 32)), "unknown ref")
 		return target, &out

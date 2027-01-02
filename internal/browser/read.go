@@ -35,7 +35,10 @@ func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.Ca
 		}
 		formatted, refs, count := formatAXSnapshot(c.url, c.title, page, c.frameReader())
 		m.stateMu.Lock()
-		c.tab.refs = refs
+		if c.tab.refs == nil {
+			c.tab.refs = make(map[string]map[string]elementTarget)
+		}
+		c.tab.refs[ac.Name] = refs
 		m.stateMu.Unlock()
 		return tools.CallOutput{Content: formatted, Summary: fmt.Sprintf("%d nodes · %d refs", count, len(refs))}, nil
 	})
@@ -138,7 +141,7 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext, request st
 	switch request {
 	case "":
 		m.stateMu.Lock()
-		if t := m.tabOf(ac.Name); t != nil {
+		if t := m.bindTab(ac.Name); t != nil {
 			lines = latestPages(t.console.snapshot())
 		}
 		m.stateMu.Unlock()

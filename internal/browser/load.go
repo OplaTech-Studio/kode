@@ -53,6 +53,7 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	}
 	defer m.stateMu.Unlock()
 	t.currentURL = p.Frame.URL
+	t.refs = nil
 	if !strings.HasPrefix(p.Frame.URL, failedPage) {
 		t.console.add(pageMark + scrubURL(p.Frame.URL))
 	}
@@ -246,7 +247,7 @@ func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, t
 	if m.checkAddress(checkCtx, ac, "browser_open", pageURL) != nil {
 		return tools.CallOutput{}, false
 	}
-	m.worksOn(ac.Name, t)
+	m.claimTab(ac.Name, t)
 	return tools.CallOutput{
 		Content: "Opened the page, which is navigating on to one its server has not sent yet; browser_snapshot shows it once it has." +
 			op.note() + "\n" + untrustedPageBlock(pageURL, "", ""),

@@ -54,30 +54,39 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 
 	limited, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
 	defer cancel()
-	t := m.turnTo(limited, cdp, ac.Name)
-	if t.currentURL == blankPage {
-		return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
-	}
-	if beside || m.isOfAnother(t, ac.Name) {
+	m.stateMu.Lock()
+	t := m.tabOf(ac.Name)
+	blank := t != nil && t.currentURL == blankPage
+	m.stateMu.Unlock()
+	if t == nil || m.isOfAnother(t, ac.Name) {
 		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
 	}
-	return m.load(ctx, ac, "browser_open", cdp, m.notStuck(limited, cdp, t), parsedURL)
+	m.claimTab(ac.Name, t)
+	t = m.turnTo(limited, cdp, ac.Name)
+	if blank {
+		return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
+	}
+	if beside {
+		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
+	}
+	return m.load(ctx, ac, "browser_open", cdp, m.notStuck(limited, cdp, ac.Name, t), parsedURL)
 }
 
 // notStuck returns t, or a new tab in its place when its page answers nothing: one that hangs in
 // a loop of its own can be left in no other way.
-func (m *Manager) notStuck(ctx context.Context, cdp *cdpClient, t *tab) *tab {
+func (m *Manager) notStuck(ctx context.Context, cdp *cdpClient, agent string, t *tab) *tab {
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	err := cdp.Call(probe, t.sessionID, "Runtime.evaluate", map[string]any{"expression": "1"}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || m.hasCrashed(t) {
 		return t
 	}
-	fresh, err := m.newTab(ctx, cdp)
+	fresh, err := m.newTab(ctx, cdp, agent)
 	if err != nil {
 		return t
 	}
-	_ = m.closeTab(ctx, cdp, t)
+	m.worksOn(agent, fresh)
+	_ = m.closeTab(ctx, cdp, t, agent)
 	return fresh
 }
 
@@ -101,7 +110,7 @@ func (m *Manager) mayOpen(ctx context.Context, ac tools.AgentContext, toolName, 
 func (m *Manager) openBeside(ctx context.Context, ac tools.AgentContext, toolName string, cdp *cdpClient, address *url.URL) (tools.CallOutput, error) {
 	limited, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
 	defer cancel()
-	t, err := m.newTab(limited, cdp)
+	t, err := m.newTab(limited, cdp, ac.Name)
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -112,7 +121,7 @@ func (m *Manager) openBeside(ctx context.Context, ac tools.AgentContext, toolNam
 	if err != nil || out.IsError {
 		dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_ = m.closeTab(dropCtx, cdp, t)
+		_ = m.closeTab(dropCtx, cdp, t, ac.Name)
 	}
 	return out, err
 }
@@ -187,14 +196,14 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 		return *verifyOut, ctx.Err()
 	}
 
-	m.worksOn(ac.Name, t)
+	m.claimTab(ac.Name, t)
 	safeTitle := ui.ClipOneLine(title, 200)
 	if safeTitle == "" {
 		safeTitle = "(untitled)"
 	}
 
 	return tools.CallOutput{
-		Content: opened + m.badStatus(t) + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs()),
+		Content: opened + m.badStatus(t) + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs(ac.Name)),
 		Summary: safeTitle,
 	}, nil
 }

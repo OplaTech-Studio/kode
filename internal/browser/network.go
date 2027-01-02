@@ -203,7 +203,7 @@ func (r *netRequest) line() string {
 func (m *Manager) listRequests(agent string) []string {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
-	t := m.tabOf(agent)
+	t := m.bindTab(agent)
 	if t == nil {
 		return nil
 	}

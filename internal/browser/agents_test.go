@@ -53,3 +53,213 @@ func TestEachAgentKeepsItsOwnPage(t *testing.T) {
 		t.Errorf("the main agent sees %q, want the latest page", out.Content)
 	}
 }
+
+func runAsAgent(t *testing.T, h *browserHarness, agent, tool string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	ctx := tools.WithAgentContext(t.Context(), tools.AgentContext{Name: agent, IsSubagent: agent != "main"})
+	out, err := h.reg.Execute(ctx, tool, mustRawJSON(t, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func lastMouseSession(h *browserHarness) string {
+	h.cdp.mu.Lock()
+	defer h.cdp.mu.Unlock()
+	at := ""
+	for _, call := range h.cdp.calls {
+		if call.Method == "Input.dispatchMouseEvent" {
+			at = call.SessionID
+		}
+	}
+	return at
+}
+
+// A viewer that snapshotted a page before another agent opened a new tab must keep
+// clicking on the page it snapshotted, and never reuse refs after that page changes.
+func TestSnapshotPinsAgentAndRefsToThatPage(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	open := func(page string) map[string]any { return map[string]any{"url": "https://approved.example/" + page} }
+
+	runAsAgent(t, h, "task-1", "browser_open", open("one"))
+	// main has opened nothing yet: it looks at task-1's page.
+	if out := runAsAgent(t, h, "main", "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Fatalf("main snapshot = %+v", out)
+	}
+	// task-2 opens its own tab and snapshots it (also getting e3).
+	runAsAgent(t, h, "task-2", "browser_open", open("two"))
+	runAsAgent(t, h, "task-2", "browser_snapshot", map[string]any{})
+
+	// main's e3 must click on /one (sess-1), never on task-2's /two (sess-2).
+	if out := runAsAgent(t, h, "main", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Errorf("main click = %+v, want /one", out)
+	}
+	if got := lastMouseSession(h); got != "sess-1" {
+		t.Errorf("main click went to %s, want sess-1", got)
+	}
+
+	// Once task-1 navigates tab 1 and takes a fresh snapshot, main's old e3 must not click the new page.
+	runAsAgent(t, h, "task-1", "browser_open", open("other"))
+	runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{})
+	if out := runAsAgent(t, h, "main", "browser_click", map[string]any{"ref": "e3"}); !out.IsError || !strings.Contains(out.Content, "unknown element ref") {
+		t.Errorf("main stale ref after task-1 navigated = %+v, want unknown element ref", out)
+	}
+
+	// If main opens its own page now, it must get a new tab instead of overwriting task-1's tab 1.
+	if out := runAsAgent(t, h, "main", "browser_open", open("mine")); out.IsError || !strings.Contains(out.Content, "/mine") {
+		t.Fatalf("main open = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/other") {
+		t.Errorf("task-1 lost its page: %+v", out)
+	}
+
+	// An agent that has not taken a snapshot itself cannot click using another agent's refs.
+	if out := runAsAgent(t, h, "unseen", "browser_click", map[string]any{"ref": "e3"}); !out.IsError || !strings.Contains(out.Content, "unknown element ref") {
+		t.Errorf("agent without snapshot clicked another's ref: %+v", out)
+	}
+
+	// After a page navigates to a new document, refs from the old page are no longer valid.
+	h.cdp.clickTriggersNav[103] = fakeFetchStep{URL: "https://approved.example/next"}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/next") {
+		t.Fatalf("navigating click = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); !out.IsError || !strings.Contains(out.Content, "unknown element ref") {
+		t.Errorf("stale ref after navigation = %+v, want unknown element ref", out)
+	}
+}
+
+// Closing its own tab or naming another agent's tab number must never let an agent
+// read, switch into, wipe refs of, or close a tab owned by another agent.
+func TestAgentCannotTakeCloseOrFallOntoAnothersTab(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	open := func(page string) map[string]any { return map[string]any{"url": "https://approved.example/" + page} }
+
+	runAsAgent(t, h, "task-1", "browser_open", open("one"))
+	runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{})
+	runAsAgent(t, h, "task-2", "browser_open", open("two"))
+
+	// task-2 cannot switch to or close task-1's tab 1, nor list it.
+	if out := runAsAgent(t, h, "task-2", "browser_act", act("tab", "", "")); out.IsError || strings.Contains(out.Content, "/one") {
+		t.Errorf("task-2 tab list leaked task-1: %+v", out)
+	}
+	for _, action := range []string{"tab", "close_tab"} {
+		if out := runAsAgent(t, h, "task-2", "browser_act", act(action, "", "1")); !out.IsError {
+			t.Errorf("task-2 %s 1 succeeded: %+v", action, out)
+		}
+	}
+	// task-1's refs are still intact on tab 1.
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Errorf("task-1 click after task-2 tab attempts = %+v", out)
+	}
+
+	// A viewer (sub) cannot close the owner's tab either.
+	runAsAgent(t, h, "sub", "browser_snapshot", map[string]any{})
+	if out := runAsAgent(t, h, "sub", "browser_act", act("close_tab", "", "")); !out.IsError {
+		t.Errorf("viewer closed owner's tab: %+v", out)
+	}
+
+	// When task-2 closes its own tab 2, it must not fall onto task-1's tab 1.
+	if out := runAsAgent(t, h, "task-2", "browser_act", act("close_tab", "", "")); out.IsError || strings.Contains(out.Content, "/one") {
+		t.Fatalf("task-2 close_tab = %+v, must close cleanly without showing /one", out)
+	}
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"browser_snapshot", map[string]any{}},
+		{"browser_click", map[string]any{"ref": "e3"}},
+		{"browser_act", act("tab", "", "")},
+	} {
+		if out := runAsAgent(t, h, "task-2", call.tool, call.args); !out.IsError || strings.Contains(out.Content, "/one") {
+			t.Errorf("task-2 %s after closing its tab = %+v, want error without /one", call.tool, out)
+		}
+	}
+	// task-2 can open a fresh tab of its own afterwards, while task-1 keeps tab 1.
+	if out := runAsAgent(t, h, "task-2", "browser_open", open("again")); out.IsError || !strings.Contains(out.Content, "/again") {
+		t.Fatalf("task-2 reopen = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Errorf("task-1 click after task-2 closed and reopened = %+v", out)
+	}
+}
+
+// One agent with several tabs skips other agents' tabs when closing one of its own.
+func TestClosingOneOfSeveralTabsReturnsToOwnTab(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	open := func(page string) map[string]any { return map[string]any{"url": "https://approved.example/" + page} }
+
+	runAsAgent(t, h, "main", "browser_open", open("m1"))
+	runAsAgent(t, h, "task-1", "browser_open", open("t1"))
+	runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{})
+	runAsAgent(t, h, "main", "browser_open", openInNewTab("https://approved.example/m2"))
+
+	if out := runAsAgent(t, h, "main", "browser_act", act("close_tab", "", "")); out.IsError || !strings.Contains(out.Content, "/m1") || strings.Contains(out.Content, "/t1") {
+		t.Fatalf("main close_tab = %+v, want return to /m1 without /t1", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/t1") {
+		t.Errorf("task-1 click = %+v", out)
+	}
+}
+
+// A blank tab left behind after a blocked navigation still belongs to its agent.
+func TestBlankTabAfterBlockedNavStaysWithItsAgent(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/one"})
+	// Simulate a committed page URL that policy refuses, resetting task-1's tab to about:blank.
+	h.cdp.mu.Lock()
+	h.cdp.urls["sess-1"] = "https://unapproved.example/escaped"
+	h.cdp.mu.Unlock()
+	if out := runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{}); !out.IsError {
+		t.Fatalf("expected blocked committed URL, got %+v", out)
+	}
+	// task-2 must open a new tab rather than hijacking task-1's blank tab 1.
+	if out := runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/two"}); out.IsError || !strings.Contains(out.Content, "/two") {
+		t.Fatalf("task-2 open = %+v", out)
+	}
+	if tabs := h.cdp.countCalls("Target.createTarget"); tabs != 2 {
+		t.Errorf("%d tabs created, want 2 (task-2 must not take task-1's blank tab)", tabs)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/back"}); out.IsError || !strings.Contains(out.Content, "/back") {
+		t.Fatalf("task-1 reopen = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-2", "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/two") {
+		t.Errorf("task-2 lost its page: %+v", out)
+	}
+}
+
+// Replacing a hung tab keeps ownership even when the next load fails.
+func TestHungTabReplacedBeforeFailedLoadStaysWithItsAgent(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/one"})
+	runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/two"})
+	runAsAgent(t, h, "task-2", "browser_snapshot", map[string]any{})
+
+	h.cdp.answer = func(method string, params map[string]any) map[string]any {
+		if params["session"] == "sess-1" && params["expression"] == "1" {
+			<-t.Context().Done()
+		}
+		if method == "Page.navigate" && params["session"] == "sess-3" {
+			return map[string]any{"frameId": "frame-1", "errorText": "net::ERR_CONNECTION_REFUSED"}
+		}
+		return nil
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/fail"}); !out.IsError {
+		t.Fatalf("expected failed load on replacement tab, got %+v", out)
+	}
+	// task-2 acts next, making tab 2 the front tab; task-1 must stay on its replacement tab (sess-3), never falling onto task-2's /two.
+	if out := runAsAgent(t, h, "task-2", "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/two") {
+		t.Fatalf("task-2 snapshot = %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); !out.IsError || !strings.Contains(out.Content, "unknown element ref") {
+		t.Errorf("task-1 clicked using task-2's ref: %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{}); strings.Contains(out.Content, "/two") || !strings.Contains(out.Content, "about:blank") {
+		t.Errorf("task-1 fell onto task-2's tab: %+v", out)
+	}
+}
