@@ -507,6 +507,13 @@ func (a *app) notTaken(ctx context.Context, start, head string) (commits string,
 // lose.
 func (a *app) pickCommits(ctx context.Context, commits string) error {
 	if _, err := a.runGit(ctx, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+		for _, state := range []string{"rebase-merge", "rebase-apply"} { // in which git switches to no branch
+			if dir, err := a.runGit(ctx, gitRevParse, "--path-format=absolute", "--git-path", state); err == nil {
+				if _, err := os.Stat(dir); err == nil {
+					return errors.New("the checkout is in the middle of a rebase; finish it first, or apply the worktree instead")
+				}
+			}
+		}
 		return errors.New("the checkout is on no branch, and commits that are on none get lost; git switch -c <name> makes one, or apply the worktree instead")
 	}
 	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no", ignoreSubmoduleFiles)
