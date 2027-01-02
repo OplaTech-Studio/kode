@@ -27,6 +27,26 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+// An iPhone writes “ for " and — for --. The check was a part of the goal then, and no command ran.
+func TestTheCheckOfAGoalThatAPhoneHasTyped(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		`check=“test -f done.txt” x3 it is done`:         `test -f done.txt`,
+		`check=“grep —quiet “a b” notes.txt” it is done`: `grep --quiet "a b" notes.txt`,
+		`x3 check=“sh -c ‘exit 0’” it is done`:           `sh -c 'exit 0'`,
+		`check="printf '“'" it is done`:                  `printf '“'`,
+	} {
+		if got, err := parseGoal(in); err != nil || got.check != want || got.goal != "it is done" {
+			t.Errorf("%s: check %q, goal %q, %v", in, got.check, got.goal, err)
+		}
+	}
+	for _, in := range []string{`check=make it is done`, `check=“make it is done`, `check='make' it is done`} {
+		if got, err := parseGoal(in); err == nil || !strings.Contains(err.Error(), "has to stand in quotes") {
+			t.Errorf("%s: %+v, %v", in, got, err)
+		}
+	}
+}
+
 func TestParseGoal(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]goalLoop{

@@ -102,7 +102,7 @@ func (t startModeTool) command(ctx context.Context, raw json.RawMessage) (line, 
 		if plan := t.app.Authorizer.EvaluateShell(in.Check); plan.Decision == agent.DecisionDeny {
 			return "", "the check is denied by policy: " + plan.Reason
 		}
-		goal = `check="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(in.Check) + `" ` + goal
+		goal = `check="` + quotedCheck.Replace(in.Check) + `" ` + goal
 	case in.Mode == "loop":
 		goal = cmp.Or(in.Every, "10m") + " " + goal
 		_, _, message, err := parseLoop(goal)

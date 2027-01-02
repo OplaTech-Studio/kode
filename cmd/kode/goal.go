@@ -87,11 +87,39 @@ const goalOnline = "yes"
 
 var anyNumber = regexp.MustCompile(`\d+(\.\d+)?`)
 
+// asTyped is args with the check as it was meant: the keyboard of a phone makes curly quotes of the
+// straight ones by itself, and one dash of two hyphens.
+func asTyped(args string) string {
+	const begins, opens, closes = "check=“", '“', '”'
+	if !strings.HasPrefix(args, begins) {
+		return args
+	}
+	rest, depth := args[len(begins):], 1
+	end := strings.IndexFunc(rest, func(r rune) bool {
+		switch r {
+		case opens:
+			depth++
+		case closes:
+			depth--
+		}
+		return depth == 0
+	})
+	if end < 0 {
+		return args
+	}
+	said := strings.NewReplacer("‘", "'", "’", "'", "“", `"`, "”", `"`, "—", "--").Replace(rest[:end])
+	return `check="` + quotedCheck.Replace(said) + `"` + rest[end+len("”"):]
+}
+
+// quotedCheck writes a command as it stands between the quotes of check=.
+var quotedCheck = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 var goalOption = regexp.MustCompile(`^(?:check="((?:[^"\\]|\\.)*)"|x(\d+)|usd=(\d+(?:\.\d+)?))(?:\s+|$)`)
 
 // parseGoal reads the options in front of the goal.
 func parseGoal(args string) (g goalLoop, err error) {
 	for {
+		args = asTyped(args)
 		m := goalOption.FindStringSubmatch(args)
 		if m == nil {
 			break
@@ -115,6 +143,9 @@ func parseGoal(args string) (g goalLoop, err error) {
 	}
 	if g.goal = strings.TrimSpace(args); g.goal == "" {
 		return g, errors.New(goalUsage)
+	}
+	if strings.HasPrefix(g.goal, "check=") { // or it would be a part of the goal, which goes on without a check
+		return g, errors.New("the command of check= has to stand in quotes · " + goalUsage)
 	}
 	if g.check == "" && g.most == 1 {
 		return g, errors.New("without a check a goal needs 2 turns or more: the model goes through it once more before it counts")
