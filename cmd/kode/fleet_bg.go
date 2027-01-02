@@ -32,6 +32,7 @@ type afterwards struct {
 	view    bool
 	session string
 	attach  string // the background session to open, "" for none
+	list    bool   // the list is where the user goes back to from attach
 }
 
 // runTurn has the model answer prompt. An empty one goes on with the turn that

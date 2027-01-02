@@ -521,7 +521,7 @@ func TestIntegrationResumeFindsASessionInAWorktree(t *testing.T) {
 		s := r.open()
 		open(s)
 		s.ends()
-		if s.after != (afterwards{attach: id}) {
+		if s.after != (afterwards{attach: id, list: true}) {
 			t.Errorf("%s: afterwards %+v", name, s.after)
 		}
 	}

@@ -4,24 +4,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 )
 
-// Whoever picks a session that is in the background in /resume gets it, without
-// having to type another command.
+// Whoever picks a session that is in the background in /resume gets it where it runs, without another
+// command or a question. Taken into this kode it lost its model and its mode, what kode had said in it,
+// and the phone that was in it.
 func TestResumeOpensASessionThatIsInTheBackground(t *testing.T) {
 	t.Parallel()
-	const question, down = "runs in the background", "\x1b[B"
 	for name, tc := range map[string]struct {
-		task, keys string
-		state      fleet.State
-		here       bool
+		task  string
+		state fleet.State
 	}{
-		"where it runs":           {"say hello", down + "\r", fleet.Completed, false},
-		"here":                    {"say hello", "\r", fleet.Completed, true},
-		"at once while it works":  {"walk steps=2", "", fleet.Working, false},
-		"--resume where it runs":  {"say hello", down + "\r", fleet.Completed, false},
-		"--resume while it works": {"walk steps=2", "", fleet.Working, false},
+		"once it is done":          {"say hello", fleet.Completed},
+		"while it works":           {"walk steps=2", fleet.Working},
+		"--resume once it is done": {"say hello", fleet.Completed},
+		"--resume while it works":  {"walk steps=2", fleet.Working},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -42,30 +41,28 @@ func TestResumeOpensASessionThatIsInTheBackground(t *testing.T) {
 				waitForOutput(t, s.out, "Resume a session")
 				s.send("\r")
 			}
-			if tc.keys != "" {
-				waitForOutput(t, s.out, question)
-				s.send(tc.keys)
-			}
-			if tc.here {
-				waitForOutput(t, s.out, "resumed session")
-				if !r.row(id).Alive {
-					t.Error("this kode does not hold the session")
-				}
-				s.send("\x04")
-			}
 			s.ends()
 			release()
-			want := afterwards{attach: id}
-			if tc.here {
-				want = afterwards{}
-			}
-			if s.after != want {
+			if want := (afterwards{attach: id, list: true}); s.after != want {
 				t.Errorf("afterwards %+v, want %+v", s.after, want)
-			}
-			if got := strings.Contains(plainOutput(s.out.String()), question); got != (tc.keys != "") {
-				t.Errorf("it asked: %v", got)
 			}
 			r.waitState(id, fleet.Completed) // nothing has cut its turn short
 		})
 	}
+}
+
+// Once its process has ended it goes on here, and with what this kode has.
+func TestResumeSaysWithWhatASessionGoesOnHere(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	id := r.start("say hello", func(d *dispatch) { d.opts.PermissionMode = string(agent.ModeAcceptEdits) })
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.end(t.Context(), row, fleet.AskToYield); err != nil {
+		t.Fatal(err)
+	}
+	s := r.open(func(o *cliOptions) { o.ResumeSession = row.SessionID })
+	waitForPlain(t, s.out, "in the background this session had accept edits mode; here it goes on with default mode · shift+tab changes that")
+	s.send("\x04")
+	s.ends()
 }

@@ -206,11 +206,28 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	}
 	a.releaseTranscript()
 	a.heldTranscript, a.heldID = release, row.ID
+	a.tellWhatItHad(row)
 	a.forgetKept(keptTeams, transcriptID) // what its team does from now on the user says here
 	if row.CutOff {                       // the user is here, and says what goes on: no later process has to guess it
 		return store.Publish(ctx, row.ID, fleet.Report{State: fleet.Stopped, Summary: "its process ended, and it was opened in a terminal since; a message goes on from there", Usage: row.Usage})
 	}
 	return nil
+}
+
+// tellWhatItHad says with what the session of row went on in the background, whose process has ended, where
+// that is not what it has here.
+func (a *app) tellWhatItHad(row fleet.Session) {
+	model, mode := a.LLMRouter.ModelsSnapshot().Main.Model, modeName(string(a.Authorizer.Mode()))
+	had, has, change := row.Model, model, "/model changes"
+	switch sameModel, sameMode := row.Model == "" || row.Model == model, row.Mode == "" || modeName(row.Mode) == mode; {
+	case sameModel && sameMode:
+		return
+	case sameModel:
+		had, has, change = modeName(row.Mode)+" mode", mode+" mode", "shift+tab changes"
+	case !sameMode:
+		had, has, change = had+" in "+modeName(row.Mode)+" mode", has+" in "+mode+" mode", "/model and shift+tab change"
+	}
+	a.notice(fmt.Sprintf("in the background this session had %s; here it goes on with %s · %s that", termSafe(had), termSafe(has), change))
 }
 
 // mentionSessions tells who starts kode in a folder that sessions go on there in the background. It
