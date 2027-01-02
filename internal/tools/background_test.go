@@ -1011,3 +1011,24 @@ func TestBashOutputWaitsForMoreThanALine(t *testing.T) {
 		}
 	})
 }
+
+// After /clear the model knows no id, and a server that it asks for by a wrong one may still hold
+// its port.
+func TestAnUnknownIdNamesWhatRuns(t *testing.T) {
+	t.Parallel()
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
+	ask := func(want string) {
+		t.Helper()
+		for _, tool := range []string{"bash_output", "bash_kill", "terminal_type"} {
+			out, err := reg.Execute(ctx, tool, mustJSON(t, map[string]any{"id": "server"}))
+			if err != nil || !out.IsError || !strings.Contains(out.Content, `"server"`) || !strings.Contains(out.Content, want) {
+				t.Errorf("%s = %+v, %v, want %q", tool, out, err, want)
+			}
+		}
+	}
+	ask("nothing runs in the background")
+	if out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": "helper-sleep --port 80", "run_in_background": true})); err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	ask("there are bg_1 (running): helper-sleep --port 80")
+}

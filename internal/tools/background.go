@@ -327,6 +327,22 @@ func (m *backgroundManager) List() []BackgroundSnapshot {
 	return out
 }
 
+// whatIsThere names the processes for who has asked for one that is not: after /clear the model
+// knows none of them, and the port of a server may still be taken.
+func (m *backgroundManager) whatIsThere() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, id := range m.order {
+		e := m.entries[id]
+		out = append(out, fmt.Sprintf("%s (%s): %s", id, formatBackgroundShortStatus(e.proc.State()), ui.ClipOneLine(e.command, 80)))
+	}
+	if len(out) == 0 {
+		return "nothing runs in the background, and what an earlier kode had started has ended with it"
+	}
+	return "there are " + strings.Join(out, ", ")
+}
+
 func (m *backgroundManager) Get(id string) (BackgroundSnapshot, bool) {
 	e, ok := m.lookup(id)
 	if !ok {
@@ -687,7 +703,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	}
 	if !ok {
 		return CallOutput{
-			Content: fmt.Sprintf("bash_output: unknown background process %q (expected a session process id such as bg_1)", ui.ClipOneLine(id, 64)),
+			Content: fmt.Sprintf("bash_output: unknown background process %q; %s", ui.ClipOneLine(id, 64), t.state.bg.whatIsThere()),
 			Summary: "unknown id",
 			IsError: true,
 		}, nil
@@ -834,7 +850,7 @@ func (t *bashKillTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	info, wasRunning, ok := t.state.bg.Kill(id)
 	if !ok {
 		return CallOutput{
-			Content: fmt.Sprintf("bash_kill: unknown background process %q (expected a session process id such as bg_1)", ui.ClipOneLine(id, 64)),
+			Content: fmt.Sprintf("bash_kill: unknown background process %q; %s", ui.ClipOneLine(id, 64), t.state.bg.whatIsThere()),
 			Summary: "unknown id",
 			IsError: true,
 		}, nil

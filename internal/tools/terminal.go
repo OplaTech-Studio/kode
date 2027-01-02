@@ -431,7 +431,7 @@ func (t *terminalTypeTool) check(ctx context.Context, raw json.RawMessage) (args
 	}
 	e, ok := t.state.bg.lookup(args.ID)
 	if !ok || e.term == nil {
-		return args, nil, refuse("unknown id", "no terminal has the id %q; terminal_start gives one", ui.ClipOneLine(args.ID, 40))
+		return args, nil, refuse("unknown id", "no terminal has the id %q, terminal_start gives one; %s", ui.ClipOneLine(args.ID, 40), t.state.bg.whatIsThere())
 	}
 	if args.Text == "" && len(args.Keys) == 0 {
 		return args, e, nil
