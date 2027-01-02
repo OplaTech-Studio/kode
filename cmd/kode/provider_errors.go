@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -24,7 +25,10 @@ const statusOverloaded = 529
 var busyStatuses = []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, statusOverloaded}
 
 // laterOrAnother is what helps against a fault that is not the user's.
-const laterOrAnother = "try again in a while, or pick another model with /model, where b sets a backup that takes over by itself"
+const laterOrAnother = tryAgain + "pick another model with /model, where b sets a backup that takes over by itself"
+
+// tryAgain is left out where kode does that by itself.
+const tryAgain = "try again in a while, or "
 
 // modelErrorHint says what the user can do about an answer that did not come: the
 // provider refused, had a fault or could not be reached, or the answer broke off. It
@@ -115,8 +119,8 @@ func connectionReason(err error) string {
 
 // retryNotice shows that the model is asked again, and ends what the failed try
 // had printed.
-// goesOn says whether the work goes on by itself when this turn gives up.
-func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary, goesOn func() bool) llm.RetryNoticeFunc {
+// goesOn says whether the work goes on by itself when this turn gives up after so long.
+func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary, goesOn func(after time.Duration) bool) llm.RetryNoticeFunc {
 	return func(next llm.Retry) {
 		book.waits(next.Delay, next.Err)
 		if streams.drop() {
@@ -134,7 +138,7 @@ func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary, goesO
 		activity.Thinking(0) // the status line went when the answer began
 		activity.AskAgain(ui.AskAgain{
 			Why: retryReason(next.Err), Attempt: next.Attempt, Most: next.Most, In: next.Delay, Left: next.Left,
-			Help: ui.WaitHelp, GoesOn: goesOn(),
+			Help: ui.WaitHelp, GoesOn: goesOn(next.Left),
 		})
 	}
 }

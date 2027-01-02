@@ -48,13 +48,13 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true)), editor: ui.NewEditor(ui.EditorOptions{})}
 		r.activity = ui.NewActivity(r.renderer, false, nil)
 		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-		retryNotice(r.activity, streams, nil, func() bool { return false })(llm.Retry{Attempt: 2, Most: 10, Err: limited})
+		retryNotice(r.activity, streams, nil, func(time.Duration) bool { return false })(llm.Retry{Attempt: 2, Most: 10, Err: limited})
 		if answered {
 			if err := streams.writeDelta(llm.StreamEvent{TextDelta: "hello"}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		r.showTurnError(t.Context(), context.Canceled, streams.failure())
+		r.showTurnError(t.Context(), context.Canceled, streams.failure(), false)
 		got := strings.Join(strings.Fields(out.String()), " ")
 		const why = "✗ API 429: Rate limit reached for requests the provider could not take the request — try again in a while"
 		if strings.Contains(got, why) == answered || !strings.HasSuffix(got, "interrupted · type what kode should do instead") {
@@ -113,11 +113,11 @@ func TestTheRecapKnowsWhyAndHowLongItWaited(t *testing.T) {
 	t.Parallel()
 	d := &diary{dir: t.TempDir(), session: func() string { return "s" }, now: time.Now, clean: scrubSecretsOnly}
 	activity := ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
-	notice := retryNotice(activity, &turnStreams{activity: activity}, d, func() bool { return true })
+	notice := retryNotice(activity, &turnStreams{activity: activity}, d, func(time.Duration) bool { return true })
 	usedUp := &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: `{"error":{"message":"You have used up the quota of your plan"}}`}
 	notice(llm.Retry{Attempt: 2, Most: 10, Delay: 20 * time.Second, Err: usedUp})
 	notice(llm.Retry{Attempt: 3, Most: 10, Delay: 50 * time.Second, Err: usedUp})
-	d.turnOver(time.Minute, llm.UsageSummary{}, usedUp)
+	d.turnOver(time.Minute, llm.UsageSummary{}, usedUp, false)
 	d.waits(time.Minute, usedUp)
 	got := story{happened: d.read("s")}.used()
 	if want := "waited 2m10s for the provider: the quota is used up (HTTP 429)"; len(got) != 2 || got[1] != want {

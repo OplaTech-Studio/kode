@@ -401,8 +401,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		// Work that was under way goes on without the user, who may have left it to kode for
 		// the night. Who soon gets no answer at all sits there, but for a session in the
 		// background, and a goal or a loop goes on itself.
-		left := outcome.Steps > 1 || r.now().Sub(began) >= longWait || r.opts.Background != nil
-		r.goOn.mine = r.goOn.mine || left && r.goal.goal == "" && !r.loopCmd.isRun.Load() && r.tty.IsTerminal()
+		r.goOn.mine = r.goOn.mine || r.goal.goal == "" && !r.loopCmd.isRun.Load() && r.leftAlone(outcome.Steps, r.now().Sub(began))
 		r.loopCmd.turnFailed(err)
 		r.goal.turnFailed(err)
 		r.goOn.turnFailed(err)
@@ -616,6 +615,18 @@ func (t *turnBlocks) reset() {
 	t.mu.Unlock()
 }
 
+// leftAlone reports whether the user may have left the work of a turn to kode, which took so many steps
+// and so long: it goes on without them then when it breaks off.
+func (r *repl) leftAlone(steps int, took time.Duration) bool {
+	return r.tty.IsTerminal() && (steps > 1 || took >= longWait || r.opts.Background != nil)
+}
+
+// goesOnLater reports whether a turn that breaks off now goes on by itself, as a part of a goal or a
+// loop does too.
+func (r *repl) goesOnLater(steps int, took time.Duration) bool {
+	return r.goal.goal != "" || r.loopCmd.isRun.Load() || r.goOn.mine || r.leftAlone(steps, took)
+}
+
 // longWait is after how long without an answer a user is taken to have left. All tries of a
 // request take a minute or two, but for a network that is away.
 const longWait = 5 * time.Minute
@@ -638,7 +649,7 @@ func executeInteractiveChatTurn(
 	r.app.currentRemoteSync().Refresh()
 	r.app.turnsRunning.Add(1)
 	defer r.app.turnsRunning.Add(-1)
-	began, before := r.now(), r.app.LLMRouter.Summary()
+	began, before, had := r.now(), r.app.LLMRouter.Summary(), len(r.session.History())
 	defer func() {
 		if took := r.now().Sub(began); took >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
 			how := "Done"
@@ -649,7 +660,9 @@ func executeInteractiveChatTurn(
 		}
 	}()
 	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary, func() bool { return r.goal.goal != "" || r.goOn.mine }))
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary, func(after time.Duration) bool {
+		return r.goesOnLater(len(r.session.History())-had, r.now().Sub(began)+after)
+	}))
 
 	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
 	prompt = r.app.deliverAgentMail(r.session, prompt)
@@ -665,9 +678,9 @@ func executeInteractiveChatTurn(
 	r.app.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
-	r.app.diary.turnOver(r.now().Sub(began), r.app.LLMRouter.Summary().Since(before), err)
+	r.app.diary.turnOver(r.now().Sub(began), r.app.LLMRouter.Summary().Since(before), err, err == nil && r.mover.cut)
 	if err != nil {
-		r.showTurnError(ctx, err, streams.failure())
+		r.showTurnError(ctx, err, streams.failure(), r.goesOnLater(outcome.Steps, r.now().Sub(began)))
 		return outcome, err
 	}
 
@@ -837,7 +850,7 @@ func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
 
 // showTurnError names why the turn failed; a turn the user interrupted says so
 // itself, after what it was waiting out, if anything.
-func (r *repl) showTurnError(ctx context.Context, err, waitedOut error) {
+func (r *repl) showTurnError(ctx context.Context, err, waitedOut error, goesOn bool) {
 	if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
 		if waitedOut != nil {
 			r.renderer.ErrorWithHint(waitedOut.Error(), modelErrorHint(waitedOut))
@@ -845,7 +858,11 @@ func (r *repl) showTurnError(ctx context.Context, err, waitedOut error) {
 		r.renderer.Interrupted(r.editor.Queued(func(string) bool { return true }))
 		return
 	}
-	r.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+	hint := modelErrorHint(err)
+	if goesOn {
+		hint = strings.Replace(hint, tryAgain, "", 1) // the next line says when kode does
+	}
+	r.renderer.ErrorWithHint(err.Error(), hint)
 	r.activity.TurnFailed(err.Error())
 }
 
