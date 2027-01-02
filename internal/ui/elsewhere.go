@@ -148,6 +148,8 @@ var toolVerbs = map[string]string{
 	"read_outline": "Reading", "edit_file": "Editing", "write_file": "Writing", "notebook_edit": "Editing", "delete_file": "Deleting", "move_file": "Moving",
 	"lsp_edit": "Refactoring", "bash": "Running", "bash_output": "Waiting for", "explore_codebase": "Exploring", "task": "Delegating",
 	"web_fetch": "Fetching", "web_search": "Searching the web for", "todo_write": "Planning", "artifact_write": "Writing", "skill": "Using",
+	"team_spawn": "Starting", "team_message": "Writing to", "team_status": "Looking at the team", "team_result": "Checking what the team handed in", "team_shutdown": "Ending",
+	"task_create": "Adding", "task_list": "Reading the board", "task_get": "Reading", "task_claim": "Taking", "task_update": "Updating", "task_complete": "Completing",
 }
 
 // ToolSummary says in a few words what a tool call does, given its label.

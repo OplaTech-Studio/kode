@@ -294,7 +294,7 @@ func (d desk) use(ctx context.Context, t tool, args json.RawMessage) (agent.Tool
 		}
 		return agent.ToolResult{Content: err.Error(), Summary: ui.ClipOneLine(err.Error(), 120), IsError: true}, nil
 	}
-	return agent.ToolResult{Content: text, Summary: ui.ClipOneLine(text, 80)}, nil
+	return agent.ToolResult{Content: text, Summary: d.said(ctx, t.spec.Name, args, text)}, nil
 }
 
 // Label is a call to a tool of the team in one line, for a conversation that is
@@ -325,6 +325,9 @@ func labelOf(name string, args json.RawMessage) string {
 	}
 	if one := a.To + a.Name + a.Command; one != "" {
 		about = append(about, one)
+	}
+	if name == "team_shutdown" && len(about) == 0 {
+		about = append(about, "the team")
 	}
 	if a.ID > 0 {
 		about = append(about, fmt.Sprintf("task %d", a.ID))
@@ -572,6 +575,9 @@ func (c *Crew) anyDone(ctx context.Context) (bool, error) {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskCompleted }), err
 }
 
+// allEnded begins what the lead hears when its members are gone and the team is not.
+const allEnded = "every member has ended."
+
 func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, error) {
 	if name = strings.TrimPrefix(name, "@"); name != "" {
 		if !c.stop(name, byLead) {
@@ -584,7 +590,7 @@ func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, err
 	}
 	// Often it only wants to start them another way, and it could not start a team again.
 	if done, err := c.anyDone(ctx); err != nil || !done && c.stopAll() {
-		return "every member has ended. No task was completed yet, so the team is still there: start its members again with team_spawn. To end it for good, call this once more", err
+		return allEnded + " No task was completed yet, so the team is still there: start its members again with team_spawn. To end it for good, call this once more", err
 	}
 	result, err := c.End(ctx, byLead)
 	if err != nil {

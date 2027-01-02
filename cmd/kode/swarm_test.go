@@ -181,6 +181,9 @@ func TestATeamWorksBesideTheSessionAndWakesIt(t *testing.T) {
 	if mail := lead[3].last; strings.Count(mail, "<team_message>") != 2 || !strings.Contains(mail, "worked on task 1") || !strings.Contains(mail, "worked on task 2") {
 		t.Errorf("the lead is woken with\n%s", mail)
 	}
+	for _, says := range []string{"AddTasks(Look one, Look two)", "Added 2 tasks", "Start(one, two)", "Started 2 members: one, two · they only read", "have nothing to do"} {
+		waitForPlain(t, &out, says)
+	}
 	members := append(model.requests("one"), model.requests("two")...)
 	for _, r := range members {
 		if !slices.Contains(r.tools, "task_complete") || slices.Contains(r.tools, "team_spawn") || slices.Contains(r.tools, "task") || slices.Contains(r.tools, "write_file") {

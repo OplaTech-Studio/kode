@@ -343,3 +343,26 @@ func TestLeavingADialogKeepsWhatElseTheKeyDoes(t *testing.T) {
 	}
 	w.want(t, "waits , done")
 }
+
+// The steps of a team have names as the other steps do, and not those of functions.
+func TestTheStepsOfATeamHaveNames(t *testing.T) {
+	t.Parallel()
+	for label, want := range map[string]string{
+		"team_spawn: an, binh":         "Start(an, binh)",
+		"task_create: the cart":        "AddTasks(the cart)",
+		"task_complete: task 5":        "Complete(task 5)",
+		"task_update: task 3":          "Update(task 3)",
+		"team_message: an":             "Message(an)",
+		"team_shutdown: the team":      "End(the team)",
+		"team_status":                  "Team",
+		"task_list":                    "Board",
+		"team_result: go test ./cart/": "Result(go test ./cart/)",
+	} {
+		if got := toolHead("", label); got != want {
+			t.Errorf("%s is shown as %q, want %q", label, got, want)
+		}
+		if does := ToolSummary(label); strings.Contains(does, "_") {
+			t.Errorf("while it runs, %s is %q", label, does)
+		}
+	}
+}

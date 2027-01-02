@@ -205,7 +205,7 @@ func TestALimitPausesTheTeamUntilItIsRaised(t *testing.T) {
 	send("/swarm look at this\r")
 	waitForPlain(t, out, "the team pauses: ")
 	waitForPlain(t, out, "of 8000 input tokens; it interrupted ")
-	waitForPlain(t, out, "mail from kode (task_update)")
+	waitForPlain(t, out, "the lead says how far the team got")
 	waitForPlain(t, out, "Do not do that work yourself") // the lead has read it
 	asked := func() int { return len(r.model.requests("one")) + len(r.model.requests("two")) }
 	before := asked()
@@ -243,7 +243,7 @@ func (b *stallingBuf) Write(p []byte) (int, error) {
 func TestTheLeadReadsItsMailInOrder(t *testing.T) {
 	t.Parallel()
 	r := newSwarmRig(t, "classic", nil)
-	out := &stallingBuf{at: "mail from ", reached: make(chan struct{}), goOn: make(chan struct{})}
+	out := &stallingBuf{at: " nothing to do", reached: make(chan struct{}), goOn: make(chan struct{})}
 	in, typed := io.Pipe()
 	done := make(chan error, 1)
 	go func() {

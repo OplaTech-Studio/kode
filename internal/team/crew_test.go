@@ -626,6 +626,10 @@ func TestTheUserSeesWhatWasSaidAndNotTheEnvelope(t *testing.T) {
 	if got, want := team.Shown(mine+"\n"+other), "look at\nthe tests\nsecurity (finding): a.go:3 leaks\n\na token"; got != want {
 		t.Errorf("shown is %q, want %q", got, want)
 	}
+	told := team.Letter(team.Message{ID: 7, From: team.Lead, Kind: team.MsgText, Body: "look at b.go too"})
+	if got := team.Shown(told); got != "lead: look at b.go too" {
+		t.Errorf("shown is %q", got)
+	}
 	if got := team.Shown("an ordinary prompt"); got != "an ordinary prompt" {
 		t.Errorf("shown is %q", got)
 	}

@@ -738,7 +738,8 @@ func splitToolLabel(label string) (name, target string) {
 	return label, ""
 }
 
-// toolDisplayNames holds the names Claude Code gives the tools kode also has.
+// toolDisplayNames holds the names Claude Code gives the tools kode also has, and for its own ones
+// such names.
 var toolDisplayNames = map[string]string{
 	"bash":               "Bash",
 	"bash_output":        "BashOutput",
@@ -782,6 +783,17 @@ var toolDisplayNames = map[string]string{
 	"browser_screenshot": "BrowserScreenshot",
 	"browser_console":    "BrowserConsole",
 	"browser_close":      "BrowserClose",
+	"team_spawn":         "Start",
+	"team_message":       "Message",
+	"team_status":        "Team",
+	"team_result":        "Result",
+	"team_shutdown":      "End",
+	"task_create":        "AddTasks",
+	"task_list":          "Board",
+	"task_get":           "Read",
+	"task_claim":         "Take",
+	"task_update":        "Update",
+	"task_complete":      "Complete",
 	"desktop_open":       "OpenApp",
 	"desktop_look":       "LookAtApp",
 	"desktop_do":         "WorkInApp",

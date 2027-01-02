@@ -244,7 +244,7 @@ func (s *swarm) Take() (sentLine, bool) {
 }
 
 // takeMail returns the messages to the lead that its conversation does not have
-// yet, and shows who they are from.
+// yet, and shows what they are about.
 func (s *swarm) takeMail() []string {
 	crew := s.Crew()
 	if crew == nil {
@@ -259,15 +259,12 @@ func (s *swarm) takeMail() []string {
 	if err != nil {
 		s.app.warnOnce("the mail of the team: " + err.Error())
 	}
-	var letters, from []string
+	var letters []string
 	for _, m := range mail {
 		letters = append(letters, team.Letter(m))
-		if who := m.From + " (" + string(m.Kind) + ")"; !slices.Contains(from, who) {
-			from = append(from, who)
-		}
 	}
-	if len(from) > 0 {
-		s.app.notice("mail from " + strings.Join(from, ", "))
+	if len(mail) > 0 {
+		s.app.notice(team.News(mail))
 	}
 	return letters
 }
