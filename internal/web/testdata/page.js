@@ -863,6 +863,45 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// pastAnswerPresentation verifies short past answers hide Read in full and show Copy answer,
+// past answers do not inherit a later model name, and code/table blocks are not line-clamped as -webkit-box.
+async function pastAnswerPresentation() {
+  const now = Date.now()
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'done', place: 'x', now: '', model: 'anthropic/claude-opus-4-6', when: now },
+    { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+  ])
+  await open('a')
+  await test('holds', [
+    me('short?'),
+    { kind: 'text', text: 'Yes, done.' },
+    me('code?'),
+    { kind: 'text', text: '```go\nfunc a() {}\nfunc b() {}\nfunc c() {}\nfunc d() {}\nfunc e() {}\nfunc f() {}\n```' },
+    me('now?'),
+    { kind: 'text', text: 'Current reply.' },
+  ])
+  await wait('three answers rendered', () => document.querySelectorAll('#talk .said-all').length === 3)
+  const [shortPast, codePast, present] = [...document.querySelectorAll('#talk .said-all')]
+  const shortReadFull = shortPast.querySelector('.past-toggle')
+  const shortCopy = shortPast.querySelector('.answer-foot .copy')
+  const shortModel = shortPast.querySelector('.answer-foot-model')
+  check('short past answer hides Read in full and exposes Copy answer',
+    shortReadFull.hidden && shortCopy.offsetHeight > 0,
+    JSON.stringify({ readFullHidden: shortReadFull.hidden, copyH: shortCopy.offsetHeight }))
+  check('past answer without per-entry model does not display the current session model',
+    shortModel.textContent === '' && present.querySelector('.answer-foot-model').textContent === 'claude-opus-4-6',
+    JSON.stringify({ pastModel: shortModel.textContent, presentModel: present.querySelector('.answer-foot-model').textContent }))
+  const firstCodeBlock = codePast.querySelector('.it > :first-child')
+  check('clamped code-first past answer keeps Read in full without display:-webkit-box',
+    !codePast.querySelector('.past-toggle').hidden && getComputedStyle(firstCodeBlock).display !== '-webkit-box',
+    JSON.stringify({ readFullHidden: codePast.querySelector('.past-toggle').hidden, display: getComputedStyle(firstCodeBlock).display }))
+  await test('holds', [])
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now },
+    { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+  ])
+}
+
 // minimalDomMutations verifies streaming chat chunks and session list updates only mutate nodes
 // that actually changed instead of rebuilding triggers, #earlier, past answers, and untouched rows.
 async function minimalDomMutations() {
@@ -1448,6 +1487,7 @@ try {
   await homeConcurrentAnswer()
   await calmListMetadata()
   await minimalDomMutations()
+  await pastAnswerPresentation()
   await focusStage()
   await themeAndChoosers()
   await badHash()

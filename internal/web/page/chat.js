@@ -204,16 +204,16 @@ function text(entry, at) {
     const isExpanded = isPast && (open?.expanded.has(at) || false)
     const isAnswer = e.classList.contains('answer')
     const longPast = isPast && e.isLong
-    const modelName = shortModelName(currentModelName())
+    const modelName = e.entryModel ? shortModelName(e.entryModel) : (!isPast ? shortModelName(currentModelName()) : '')
     const key = `${isPast}|${isExpanded}|${isAnswer}|${longPast}|${modelName}`
     if (e.pastKey === key) return
     e.pastKey = key
     if (e.classList.contains('is-expanded') !== isExpanded) e.classList.toggle('is-expanded', isExpanded)
     const clamped = longPast && !isExpanded
     if (e.classList.contains('is-clamped') !== clamped) e.classList.toggle('is-clamped', clamped)
-    const hideReadFull = !(isPast && !isExpanded && isAnswer)
+    const hideReadFull = !(longPast && !isExpanded && isAnswer)
     if (readFullBtn.hidden !== hideReadFull) readFullBtn.hidden = hideReadFull
-    const hideShowLess = !(isPast && isExpanded)
+    const hideShowLess = !(longPast && isExpanded)
     if (showLessBtn.hidden !== hideShowLess) showLessBtn.hidden = hideShowLess
     if (modelEl.textContent !== modelName) modelEl.textContent = modelName
   }
@@ -228,7 +228,13 @@ function text(entry, at) {
     })
     while (inside.children.length > now.blocks.length) inside.lastElementChild.remove()
     e.made = now.blocks
-    const rawLen = (now.blocks || []).reduce((n, b) => n + (b.s ? b.s.map(s => s.t).join('').length : 120), 0)
+    e.entryModel = now.model || ''
+    const rawLen = (now.blocks || []).reduce((n, b) => {
+      if (b.s) return n + b.s.map(s => s.t).join('').length
+      if (b.k === 'code') return n + (b.lines || []).length * 40
+      if (b.k === 'table') return n + (b.rows || []).length * 50
+      return n + 120
+    }, 0)
     e.isLong = (now.blocks || []).length > 1 || rawLen > 180
     syncPastState()
   }
