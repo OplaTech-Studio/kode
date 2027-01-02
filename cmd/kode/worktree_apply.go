@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -93,12 +94,13 @@ func (a *app) pathsOf(ctx context.Context, patches ...[]byte) (paths []string, e
 
 // fitting is what of the changes of a worktree the checkout can take, which may have others in the
 // same files: what goes in, what it has of them then, as keepApplied wants it, and the files that
-// somebody has to bring together. merged says that a file becomes another one than in the worktree.
+// somebody has to bring together. merged says that a file becomes another one than in the worktree,
+// and gone names the files that will not have all of it, as the user has taken out what was applied.
 type fitting struct {
 	gitChanges
-	note   []byte
-	open   []string
-	merged bool
+	note       []byte
+	open, gone []string
+	merged     bool
 }
 
 // fitIndex runs git with an index and a store of its own, in which fit tries what the repository
@@ -132,9 +134,11 @@ func (x fitIndex) git(ctx context.Context, stdin []byte, args ...string) ([]byte
 
 // fit finds out how patch, which is all that the worktree called name has changed since the commit
 // start, can go into the checkout. What the checkout has from the last time counts as the common
-// past of both, so that only what the worktree did since is to come. git merges that with what the
-// user has changed in other places of the same file. Nothing in the checkout changes.
-func (a *app) fit(ctx context.Context, name, start string, patch []byte) (f fitting, err error) {
+// past of both, so that only what the worktree did since is to come. What the user has taken out
+// since is not in the checkout and stays out, but for the files of again: these come as if for the
+// first time. git merges all that with what the user has changed in other places of the same file.
+// Nothing in the checkout changes.
+func (a *app) fit(ctx context.Context, name, start string, patch []byte, again []string) (f fitting, err error) {
 	scratch, err := os.MkdirTemp("", "kode-fit-")
 	if err != nil {
 		return f, err
@@ -156,7 +160,11 @@ func (a *app) fit(ctx context.Context, name, start string, patch []byte) (f fitt
 	if err != nil {
 		return f, err
 	}
-	had, last, err := x.lastTime(ctx, start, here, before)
+	had := patchOfEach(before)
+	for _, file := range again {
+		delete(had, file)
+	}
+	had, last, err := x.lastTime(ctx, start, had)
 	if err != nil {
 		return f, err
 	}
@@ -178,7 +186,11 @@ func (a *app) fit(ctx context.Context, name, start string, patch []byte) (f fitt
 	if err != nil {
 		return f, err
 	}
-	if f.gitChanges, err = x.changes(ctx, here, strings.TrimSpace(string(into))); err != nil {
+	result := strings.TrimSpace(string(into))
+	if f.gitChanges, err = x.changes(ctx, here, result); err != nil {
+		return f, err
+	}
+	if f.gone, err = x.gone(ctx, start, [3]string{last, now, here}, result, had, patchOfEach(patch), f.open); err != nil {
 		return f, err
 	}
 	made := patchOfEach(news)
@@ -227,27 +239,123 @@ func (x fitIndex) checkout(ctx context.Context, patches ...[]byte) (string, erro
 	return strings.TrimSpace(string(tree)), err
 }
 
-// lastTime returns what the checkout, which is the tree here, has of the worktree from before, which
-// was applied last: the part of each file, and the tree that start is with them. A file that is as
-// at the start again has lost it: the user has thrown that away.
-func (x fitIndex) lastTime(ctx context.Context, start, here string, before []byte) (had map[string]string, tree string, err error) {
-	others, err := x.git(ctx, nil, "diff", "--name-only", "--no-renames", "-z", start, here)
-	if err != nil {
-		return nil, "", err
+// lastTime returns the tree that start is with had, which was applied last: the part of each file.
+// It is nothing when the worktree has begun anew somewhere else.
+func (x fitIndex) lastTime(ctx context.Context, start string, had map[string]string) (_ map[string]string, tree string, err error) {
+	var all strings.Builder
+	for _, file := range slices.Sorted(maps.Keys(had)) {
+		all.WriteString(had[file])
 	}
-	had = map[string]string{}
-	kept := []byte{}
-	for file, section := range patchOfEach(before) {
-		if slices.Contains(strings.Split(string(others), "\x00"), file) {
-			had[file] = section
-			kept = append(kept, section...)
+	if tree, err = x.with(ctx, start, []byte(all.String())); err == nil {
+		return had, tree, nil
+	}
+	tree, err = x.with(ctx, start, nil)
+	return nil, tree, err
+}
+
+// gone names the files that will not have all that the worktree has of them, as the user has taken out
+// what was applied last time, and those which do not fit for that reason. trees are start with what
+// was applied then, start with what the worktree has now, and the checkout; result is what it becomes.
+func (x fitIndex) gone(ctx context.Context, start string, trees [3]string, result string, had, now map[string]string, open []string) ([]string, error) {
+	misfit := map[string]string{}
+	maps.DeleteFunc(now, func(file, _ string) bool {
+		if had[file] != "" && slices.Contains(open, file) {
+			misfit[file] = had[file]
+		}
+		return had[file] == "" || misfit[file] != ""
+	})
+	lacks, err := x.missing(ctx, start, trees[1], result, now)
+	if err != nil {
+		return nil, err
+	}
+	old, err := x.missing(ctx, start, trees[0], trees[2], misfit)
+	return append(lacks, old...), err
+}
+
+// fileIn is a file in a tree, without a mode when it is not there.
+type fileIn struct {
+	mode, object string
+	text         []byte
+}
+
+func (x fitIndex) fileIn(ctx context.Context, tree, name string) (f fileIn, err error) {
+	listed, err := x.git(ctx, nil, "--literal-pathspecs", "ls-tree", "-z", tree, "--", name)
+	parts := strings.Fields(string(listed)) // mode, type and object
+	if err != nil || len(parts) < 3 {
+		return f, err
+	}
+	f.mode, f.object = parts[0], parts[2]
+	f.text, err = x.git(ctx, nil, "cat-file", "blob", f.object)
+	return f, err
+}
+
+// missing names the files of had, with which start is the tree last, whose change is not whole in
+// the tree here: the user has taken it out, or a part of it.
+func (x fitIndex) missing(ctx context.Context, start, last, here string, had map[string]string) (out []string, err error) {
+	changed, err := x.git(ctx, nil, "diff", "--name-only", "--no-renames", "-z", last, here)
+	if err != nil {
+		return nil, err
+	}
+	others := strings.Split(string(changed), "\x00")
+	for _, file := range slices.Sorted(maps.Keys(had)) {
+		if !slices.Contains(others, file) {
+			continue
+		}
+		old := file
+		if _, from, renamed := strings.Cut(had[file], "\nrename from "); renamed {
+			old, _, _ = strings.Cut(from, "\n")
+		}
+		var f [3]fileIn
+		for i, at := range [][2]string{{start, old}, {last, file}, {here, file}} {
+			if f[i], err = x.fileIn(ctx, at[0], at[1]); err != nil {
+				return nil, err
+			}
+		}
+		if !keeps(f[0], f[1], f[2]) {
+			out = append(out, file)
 		}
 	}
-	if tree, err = x.with(ctx, start, kept); err != nil { // the worktree has begun anew somewhere else
-		had = nil
-		tree, err = x.with(ctx, start, nil)
+	return out, nil
+}
+
+// keeps reports whether now has all that applied made of start.
+func keeps(start, applied, now fileIn) bool {
+	switch {
+	case applied.mode == now.mode && applied.object == now.object:
+		return true
+	case applied.mode == "" || now.mode == "", applied.mode != start.mode && start.mode != "" && now.mode != applied.mode:
+		return false
+	case applied.object == start.object:
+		return true
+	case bytes.IndexByte(slices.Concat(start.text, applied.text, now.text), 0) >= 0:
+		return applied.object == now.object
 	}
-	return had, tree, err
+	return hasAllOf(linesOfText(start.text), linesOfText(applied.text), linesOfText(now.text))
+}
+
+func linesOfText(text []byte) []string { return strings.SplitAfter(string(text), "\n") }
+
+// takenOut names the files of before, which was applied last of a worktree made at start, whose
+// change is not whole in the checkout any more.
+func (a *app) takenOut(ctx context.Context, start string, before []byte) ([]string, error) {
+	scratch, err := os.MkdirTemp("", "kode-fit-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	x, err := a.newFitIndex(ctx, scratch)
+	if err != nil {
+		return nil, err
+	}
+	here, err := x.checkout(ctx, before)
+	if err != nil {
+		return nil, err
+	}
+	had, last, err := x.lastTime(ctx, start, patchOfEach(before))
+	if err != nil {
+		return nil, err
+	}
+	return x.missing(ctx, start, last, here, had)
 }
 
 func (x fitIndex) diff(ctx context.Context, from, to string) ([]byte, error) {
@@ -320,7 +428,7 @@ func (x fitIndex) settle(ctx context.Context) error {
 		if bytes.IndexByte(text, 0) >= 0 {
 			return errors.New("it is no text")
 		}
-		stages[f[2]], name = version{f[0], f[1], strings.SplitAfter(string(text), "\n")}, path
+		stages[f[2]], name = version{f[0], f[1], linesOfText(text)}, path
 	}
 	base, ours, theirs := stages["1"], stages["2"], stages["3"]
 	mode, object := ours.mode, ours.object

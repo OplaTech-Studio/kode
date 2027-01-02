@@ -162,6 +162,14 @@ func (r *changesRig) refused(args, want string) {
 	}
 }
 
+// hasAll applies a worktree of which everything is in the folder.
+func (r *changesRig) hasAll(name string) {
+	r.t.Helper()
+	if out := r.run("apply " + name); !strings.HasSuffix(out, " has all of its changes already") {
+		r.t.Fatalf("/worktrees apply %s = %q", name, out)
+	}
+}
+
 func put(t *testing.T, dir, name, text string, mode os.FileMode) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -362,7 +370,7 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 		t.Errorf("README.md cannot be run: %v, %v", info, err)
 	}
 	has("close.txt", "1\n2 of the task\n3\n4 of the user\n")
-	r.refused("apply "+name, "has all of its changes already")
+	r.hasAll(name)
 }
 
 func TestIntegrationWorktreesTakeCommits(t *testing.T) {
@@ -424,7 +432,7 @@ func TestIntegrationWorktreesApplyARenameOnce(t *testing.T) {
 	if got, want := files["new.txt"], filesOf(t, dir)["new.txt"]; got != strings.Replace(want, `6\n`, `6 of the user\n`, 1) || files["old.txt"] != "" {
 		t.Errorf("new.txt is %q, and old.txt %q", got, files["old.txt"])
 	}
-	r.refused("apply "+name, "has all of its changes already")
+	r.hasAll(name)
 	sameFiles(t, filesOf(t, r.repo), files)
 }
 
@@ -464,7 +472,7 @@ func TestIntegrationWorktreesSeeWhatCameByHand(t *testing.T) {
 	put(t, dir, "README.md", "from the task\n", 0o644)
 	put(t, r.repo, "README.md", "the user's own edit\nfrom the task\n", 0o644)
 	before := filesOf(t, r.repo)
-	r.refused("apply "+name, "has all of its changes already")
+	r.hasAll(name)
 	sameFiles(t, filesOf(t, r.repo), before)
 	r.term.absent = true
 	if out := r.run(""); !strings.Contains(out, "nothing new since") {

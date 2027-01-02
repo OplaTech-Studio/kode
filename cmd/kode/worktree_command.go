@@ -187,7 +187,7 @@ func (wt workedWorktree) detail(now time.Time) string {
 	}
 	holds := name + held(wt.open, wt.commits, wt.aside, wt.ignored)
 	if !wt.had.at.IsZero() {
-		return holds + " · taken over at " + wt.had.when() + ", " + wt.had.news()
+		return holds + " · " + wt.had.says(false)
 	}
 	return holds + " · " + ago(wt.changed, now)
 }
@@ -307,14 +307,14 @@ func inOwnWorktree(ws config.WorkspacePaths) bool {
 	return inside
 }
 
-// into returns the kode that has the folder of the user: this one, or one that is opened there.
-func (u *changesUI) into() (a *app, done func(), err error) {
-	folder, err := u.app.userFolder()
-	if err != nil || folder == u.app.Workspace.CWD {
-		return u.app, func() { /* it goes on */ }, err
+// atHome returns the kode that has the folder of the user: this one, or one that is opened there.
+func (a *app) atHome() (home *app, done func(), err error) {
+	folder, err := a.userFolder()
+	if err != nil || folder == a.Workspace.CWD {
+		return a, func() { /* it goes on */ }, err
 	}
-	a, err = newApp(cliOptions{HomeDir: u.app.Workspace.HomeDir, CWD: folder})
-	return a, func() { _ = a.Close() }, err
+	home, err = newApp(cliOptions{HomeDir: a.Workspace.HomeDir, CWD: folder})
+	return home, func() { _ = home.Close() }, err
 }
 
 func isLocked(lock func(dir string) (func(), error), dir string) bool {
@@ -572,6 +572,32 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
 
+// putAgain asks about what was applied before and is not in the folder any more, and returns what goes in
+// then, and the files that are to stay without it. Where it would not fit there is nothing to ask: the
+// user has not taken those lines out but gone on with them.
+func (u *changesUI) putAgain(ctx context.Context, home *app, wt workedWorktree, changes gitChanges, f fitting) (_ fitting, out []string, err error) {
+	tried, err := home.fit(ctx, wt.name, wt.start, changes.patch, f.gone)
+	if err != nil {
+		return f, nil, err
+	}
+	in := func(files []string) func(string) bool {
+		return func(file string) bool { return slices.Contains(files, file) }
+	}
+	fits := slices.DeleteFunc(slices.Clone(f.gone), in(tried.open))
+	if len(fits) == 0 {
+		return f, nil, nil
+	}
+	yes, err := u.prompter.Confirm(ctx, "Not all that was applied before is in "+firstNames(fits)+" now. Put it in again? What you have changed there stays.")
+	if err != nil {
+		return f, nil, err
+	}
+	if !yes {
+		return f, slices.DeleteFunc(fits, in(f.open)), nil // of these it is said already that they do not fit
+	}
+	f, err = home.fit(ctx, wt.name, wt.start, changes.patch, fits)
+	return f, nil, err
+}
+
 func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitChanges) (string, error) {
 	if err := changes.checkPatch(); err != nil {
 		return "", err
@@ -582,21 +608,29 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	} else if !bytes.Equal(now.patch, changes.patch) {
 		return "", errWorkedOn
 	}
-	home, done, err := u.into()
+	home, done, err := u.app.atHome()
 	if err != nil {
 		return "", err
 	}
 	defer done()
-	f, err := home.fit(ctx, wt.name, wt.start, changes.patch)
+	f, err := home.fit(ctx, wt.name, wt.start, changes.patch, nil)
+	var out []string
+	if err == nil && len(f.gone) > 0 {
+		if f, out, err = u.putAgain(ctx, home, wt, changes, f); errors.Is(err, ui.ErrInputInterrupted) {
+			return "cancelled", nil
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("nothing was applied: %w", err)
 	}
 	if len(f.open) == 0 && len(f.files) == 0 {
 		home.keepApplied(wt.name, f.note)
-		return "", errors.New(wt.home + " has all of its changes already")
+		if n := len(f.gone); n > 0 {
+			return fmt.Sprintf("nothing was changed: %s %s", firstNames(f.gone), textutil.Plural(n, "stays as you have made it", "stay as you have made them")), nil
+		}
+		return wt.home + " has all of its changes already", nil
 	}
-	left := wt.leavesOut(changes)
-	said := left + wt.whatNext(len(changes.submodules)+changes.unread > 0)
+	said := ""
 	if len(f.open) > 0 {
 		misfits := firstNames(f.open) + " " + textutil.Plural(len(f.open), "does", "do") + " not fit what is in " + wt.home + " by now"
 		way := u.bringTogether(ctx, home, wt, changes, f.open)
@@ -611,8 +645,12 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		if err != nil || !yes {
 			return "nothing was applied\n" + way, ignoreInterrupt(err)
 		}
-		said = left + "\nnot applied: " + firstNames(f.open) + "\n" + way
+		said = "\nnot applied: " + firstNames(f.open) + "\n" + way
 	}
+	if len(out) > 0 {
+		said += "\nnot put in again: " + firstNames(out)
+	}
+	said = wt.leavesOut(changes) + cmp.Or(said, wt.whatNext(len(changes.submodules)+changes.unread > 0))
 	if f.merged {
 		said = ", merged with what was there" + said
 	}
@@ -723,7 +761,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	if err != nil {
 		return "", err
 	}
-	home, done, err := u.into()
+	home, done, err := u.app.atHome()
 	if err != nil {
 		return "", err
 	}

@@ -1185,7 +1185,7 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
 	})
 	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
-		where = "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
+		where = t.says(true)
 		if len(t.new) > 0 {
 			where += " · /worktrees in a terminal brings that into " + b.home()
 		}

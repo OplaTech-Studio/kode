@@ -155,7 +155,7 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 		t.Errorf("the checkout has %q", got)
 	}
 	handIn("bo", "old.txt", "by bo\n")
-	deliver("do not fit the files of the checkout, which are as they were")
+	deliver("do not fit the files of " + r.repo + ", which are as they were")
 	put(t, r.repo, "old.txt", "old\n", 0o644)
 	deliver("not committed: 1 file")
 	if said := h.Over(t.Context()); !strings.Contains(said, "is in your checkout, not committed; /worktrees remove team-res2-result") || r.app.nextCommand.Load() != nil {

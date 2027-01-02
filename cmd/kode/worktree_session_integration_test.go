@@ -49,7 +49,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(r.repo, "out.txt")); string(raw) != "written\n" {
 		t.Errorf("the checkout has %q, %v", raw, err)
 	}
-	c.refused("apply "+name, "has all of its changes already")
+	c.hasAll(name)
 
 	// It says so wherever it says where its changes are: in the conversation, in the list, and in
 	// /recap, on the page too.
@@ -120,6 +120,62 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	if _, err := os.Stat(c.app.appliedPath(name)); !os.IsNotExist(err) {
 		t.Errorf("the patch is still there: %v", err)
 	}
+}
+
+// What the user has taken out of the folder again may be their will or a clean-up. kode asks, and says
+// of no file that it is taken over whose change is not there.
+func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
+	r := newChangesRig(t)
+	put(t, r.repo, "cart.txt", "1\n2\n3\n4\n5\n6\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-qm", "more")
+	name, dir := r.task()
+	put(t, dir, "cart.txt", "1\n2\n2 of the task\n3\n4\n5\n6\n", 0o644)
+	put(t, dir, "done.txt", "", 0o644)
+	r.run("apply " + name)
+	list := func(want string) {
+		t.Helper()
+		r.term.absent = true
+		defer func() { r.term.absent = false }()
+		if out := r.run(""); !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("the list has %q, want %q", out, want)
+		}
+	}
+	apply := func(again bool, want string) {
+		t.Helper()
+		r.term.answers, r.term.asked = []bool{true, again}, nil
+		if out := r.run("apply " + name); !strings.Contains(out, want) {
+			t.Errorf("applied: %q, want %q", out, want)
+		}
+	}
+	list(`taken over at \d\d:\d\d, nothing new since`)
+
+	r.git(r.repo, "checkout", "-q", "--", "cart.txt")
+	if err := os.Remove(filepath.Join(r.repo, "done.txt")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, r.repo, "cart.txt", "1\n2\n3\n4\n5\n6\n7 of the user\n", 0o644)
+	const gone = `not committed · applied at \d\d:\d\d, and not all of it is in the folder now: cart.txt, done.txt\n`
+	list(gone)
+	before := filesOf(t, r.repo)
+	apply(false, "nothing was changed: cart.txt, done.txt stay as you have made them")
+	if len(r.term.asked) != 2 || r.term.asked[1] != "Not all that was applied before is in cart.txt, done.txt now. Put it in again? What you have changed there stays." {
+		t.Errorf("asked %q", r.term.asked)
+	}
+	sameFiles(t, filesOf(t, r.repo), before)
+	list(gone)
+
+	// What is new comes without it, and nothing is said that is not so.
+	put(t, dir, "new.txt", "new\n", 0o644)
+	apply(false, "✓ applied 1 file · +1 -0")
+	apply(false, "nothing was changed: cart.txt, done.txt stay")
+	list(`taken over at \d\d:\d\d, not all of it is in the folder now: cart.txt, done.txt\n`)
+
+	apply(true, "✓ applied 2 files · +1 -0")
+	if got := filesOf(t, r.repo); got["cart.txt"] != `false "1\n2\n2 of the task\n3\n4\n5\n6\n7 of the user\n"` || got["done.txt"] == "" {
+		t.Errorf("files = %v", got)
+	}
+	list(`taken over at \d\d:\d\d, nothing new since`)
 }
 
 // A session that goes back on what was applied from it takes it out of the folder the same way, and
@@ -214,7 +270,10 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 	put(t, r.repo, "mine.txt", "the task has one now\n", 0o644)
 	put(t, r.repo, "README.md", "from the task, and better\n", 0o644)
 	before = filesOf(t, r.repo)
-	r.refused("apply "+name, "has all of its changes already")
+	r.term.asked = nil // the line is not as it came, but would not fit there either, so there is nothing to ask about it
+	if out := r.run("apply " + name); out != "nothing was changed: README.md stays as you have made it" || len(r.term.asked) != 1 {
+		t.Errorf("with a better one: %q", out)
+	}
 	sameFiles(t, filesOf(t, r.repo), before)
 	put(t, dir, "README.md", "from the task, in another way\n", 0o644)
 	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there")

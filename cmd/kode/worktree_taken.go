@@ -1,12 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -19,6 +23,8 @@ type takenOver struct {
 	at  time.Time // the last time, zero for never
 	had []string  // the files that it was about
 	new []string  // those that are others in the worktree since
+	// gone are those whose change is not whole in the folder of the user any more; had is without them.
+	gone []string
 	// unseen are the submodules of which kode cannot say that.
 	unseen []string
 }
@@ -53,6 +59,15 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 			t.new = append(t.new, file.path)
 		}
 	}
+	home, done, err := a.atHome()
+	if err == nil {
+		t.gone, err = home.takenOut(ctx, start, then)
+		done()
+	}
+	if err != nil {
+		a.Logger.Warn("look whether what was applied is still there", zap.Error(err))
+	}
+	t.had = slices.DeleteFunc(t.had, func(file string) bool { return slices.Contains(t.gone, file) })
 	for _, f := range now.files {
 		if before[f.path] != after[f.path] {
 			t.new = append(t.new, f.path)
@@ -107,12 +122,28 @@ func (t takenOver) when() string {
 	return t.at.Local().Format("15:04")
 }
 
+// says tells when something was taken over, and what is to be had since. With names it says which
+// files that was about.
+func (t takenOver) says(names bool) string {
+	switch {
+	case len(t.had) == 0 && len(t.gone) > 0:
+		return "applied at " + t.when() + ", and " + t.news()
+	case names:
+		return "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
+	}
+	return "taken over at " + t.when() + ", " + t.news()
+}
+
 // news is what is to be had since.
 func (t takenOver) news() string {
-	news := "nothing new since"
+	var parts []string
 	if len(t.new) > 0 {
-		news = "new since then: " + firstNames(t.new)
+		parts = append(parts, "new since then: "+firstNames(t.new))
 	}
+	if len(t.gone) > 0 {
+		parts = append(parts, "not all of it is in the folder now: "+firstNames(t.gone))
+	}
+	news := cmp.Or(strings.Join(parts, "; "), "nothing new since")
 	if len(t.unseen) > 0 {
 		news += " · kode does not look into " + firstNames(t.unseen)
 	}
