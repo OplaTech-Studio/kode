@@ -150,9 +150,9 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 		return "", fmt.Errorf("not forked, because this session is not saved: %w", err)
 	}
 
-	from := "here"
+	from, left := "here", ""
 	if before != nil {
-		u.cutConversation(*before)
+		left = u.cutConversation(*before)
 		u.active.rewindToBeforeTurn(before.turn)
 		from = fmt.Sprintf("before turn %d", before.turn)
 	}
@@ -167,7 +167,7 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 		u.onConversationRewound(before.typed, before.images)
 	}
 	return fmt.Sprintf("forked from %s into a new session; files stay as they are\n/resume %s goes back to the one you left",
-		from, memory.ShortSessionID(oldID)), nil
+		from, memory.ShortSessionID(oldID)) + left, nil
 }
 
 // exportedSession is a conversation as /export writes it to a JSON file.

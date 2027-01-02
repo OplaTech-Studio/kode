@@ -975,6 +975,23 @@ func EscapeContext(text string) string {
 	return text
 }
 
+// UserComments returns the blocks of a user message with what the user wrote at the lines of a diff
+// or an artifact, "" when it has none.
+func UserComments(content string) string {
+	var out []string
+	for _, tag := range []string{"artifact_comments", "diff_comments"} {
+		for rest := content; ; {
+			_, block, found := strings.Cut(rest, "<"+tag+">\n")
+			text, after, closed := strings.Cut(block, "\n</"+tag+">")
+			if !found || !closed {
+				break
+			}
+			out, rest = append(out, "<"+tag+">\n"+text+"\n</"+tag+">"), after
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // StripContextBlocks removes those blocks from a user message.
 func StripContextBlocks(content string) string {
 	for _, tag := range contextTags {

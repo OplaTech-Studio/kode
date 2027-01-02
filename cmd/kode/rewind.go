@@ -199,12 +199,12 @@ func (u *rewindUI) applyRewind(
 		}
 	}
 
-	convRewound := false
+	convRewound, left := false, ""
 	if includeConv {
-		convRewound = u.rewindConversation(ctx, selected, !includeCode)
+		convRewound, left = u.rewindConversation(ctx, selected, !includeCode)
 	}
 
-	return formatRewindResult(selected.turn, outcome, convRewound), nil
+	return formatRewindResult(selected.turn, outcome, convRewound) + left, nil
 }
 
 // turnsCutWith counts the turns that leave the conversation when it goes back to
@@ -219,17 +219,18 @@ func turnsCutWith(turns []rewindTurnEntry, selected rewindTurnEntry) (n int) {
 	return n
 }
 
-func (u *rewindUI) rewindConversation(ctx context.Context, selected rewindTurnEntry, keepFiles bool) bool {
+// rewindConversation says, when it is done, what it has left for the next message.
+func (u *rewindUI) rewindConversation(ctx context.Context, selected rewindTurnEntry, keepFiles bool) (done bool, left string) {
 	if u.session == nil || u.active == nil {
-		return false
+		return false, ""
 	}
 	if keepFiles && u.app != nil {
 		u.app.leaveFilesOfTurnsFrom(u.active.currentID(), selected.turn)
 	}
 	if !selected.hasConversation {
-		return false
+		return false, ""
 	}
-	u.cutConversation(selected)
+	left = u.cutConversation(selected)
 	if u.app != nil {
 		u.app.study().wentBack()
 	}
@@ -238,7 +239,7 @@ func (u *rewindUI) rewindConversation(ctx context.Context, selected rewindTurnEn
 	if u.onConversationRewound != nil {
 		u.onConversationRewound(selected.typed, selected.images)
 	}
-	return true
+	return true, left
 }
 
 // leaveFilesOfTurnsFrom is for turns that leave the conversation while what they changed stays:
@@ -260,12 +261,30 @@ func (a *app) clearTodos() {
 	}
 }
 
+// commentsOf are the comments of the user in cut, which is to leave the conversation: those of its
+// first message, which the user gets back to send it once more, and those that wait for the next.
+func commentsOf(cut []llm.Message) string {
+	if len(cut) == 0 {
+		return ""
+	}
+	out := ui.UserComments(cut[0].Content)
+	if last := cut[len(cut)-1]; len(cut) > 1 && last.Role == llm.RoleUser {
+		out = strings.TrimSpace(out + "\n" + ui.UserComments(last.Content))
+	}
+	return out
+}
+
 // cutConversation takes the history, the todo list and the record of files
-// read back to what they were before the selected turn.
-func (u *rewindUI) cutConversation(selected rewindTurnEntry) {
+// read back to what they were before the selected turn. left says that comments of
+// the user wait for the next message now.
+func (u *rewindUI) cutConversation(selected rewindTurnEntry) (left string) {
 	prevHist := u.session.History()
 	keep := min(max(0, selected.historyKeep), len(prevHist))
 	u.session.TruncateHistory(keep)
+	if block := commentsOf(prevHist[keep:]); block != "" {
+		u.session.AddUserContext(block)
+		left = "\nyour comments go with your next message"
+	}
 
 	snap, hasSnap := u.active.snapshotForTurn(selected.turn)
 	if u.app != nil && u.app.Todos != nil {
@@ -292,6 +311,7 @@ func (u *rewindUI) cutConversation(selected rewindTurnEntry) {
 			u.app.ReadTracker.Reset()
 		}
 	}
+	return left
 }
 
 func (u *rewindUI) turns() []rewindTurnEntry {
