@@ -380,6 +380,15 @@ type mentionContent struct {
 // readMention reads the mentioned file under the lock of its path, or says why
 // it cannot be attached.
 func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string) {
+	for range openTries {
+		if c, reason = s.readMentionOnce(m); reason != tookItsPlace {
+			break
+		}
+	}
+	return c, reason
+}
+
+func (s *sharedFSState) readMentionOnce(m mention) (c mentionContent, reason string) {
 	trackerKey := s.trackerKeyForRel(m.cleaned)
 	defer s.pathLocks.Lock(trackerKey)()
 	root, below := s.at(m.cleaned)
@@ -405,7 +414,7 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 		return c, m.tok.rangeErr
 	}
 	if target, ok := s.unasked(m.ac, m.cleaned); !ok || !pathguard.LiesAt(target.root, target.unlinked, info) {
-		return c, "another file took its place while it was opened"
+		return c, tookItsPlace
 	}
 	c.size = info.Size()
 	limit := int64(maxReadableFileBytes + 1)

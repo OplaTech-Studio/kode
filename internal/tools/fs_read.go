@@ -520,7 +520,23 @@ func (s *sharedFSState) openAndCacheExternalRoot(canonDir string) (*os.Root, err
 	return r, nil
 }
 
-func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]byte, *CallOutput) {
+// tookItsPlace is why a file is not read that is another one than lies at its path. What saves a file
+// puts a new one there, so it happens by itself between the opening and the look: openTries is how often
+// both are done. A name that leads somewhere else by then is refused each time.
+const (
+	tookItsPlace = "another file took its place while it was opened"
+	openTries    = 5
+)
+
+func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) (data []byte, failed *CallOutput) {
+	for try, moved := 0, true; moved && try < openTries; try++ {
+		data, failed, moved = readOpenedFile(target, displayPath)
+	}
+	return data, failed
+}
+
+// readOpenedFile opens and reads the file once. moved says that another one lies at its path by then.
+func readOpenedFile(target resolvedReadTarget, displayPath string) (data []byte, failed *CallOutput, moved bool) {
 	f, err := target.root.OpenFile(target.relInRoot, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		why := cannotRead(err)
@@ -530,7 +546,7 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: %s", displayPath, why),
 			IsError: true,
-		}
+		}, false
 	}
 	defer func() { _ = f.Close() }()
 
@@ -539,50 +555,50 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("stat %s: %v", displayPath, err),
 			IsError: true,
-		}
+		}, false
 	}
 	if info.IsDir() {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: path is a directory (use glob to list files)", displayPath),
 			IsError: true,
-		}
+		}, false
 	}
 	if target.oneName && pathguard.HasSecondName(info) {
-		return nil, &CallOutput{Content: fmt.Sprintf("read_file %s: refusing to read a file with hard links from a tmp directory", displayPath), IsError: true}
+		return nil, &CallOutput{Content: fmt.Sprintf("read_file %s: refusing to read a file with hard links from a tmp directory", displayPath), IsError: true}, false
 	}
 	if !info.Mode().IsRegular() {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: refusing to read non-regular file (%s)", displayPath, info.Mode().Type()),
 			IsError: true,
-		}
+		}, false
 	}
 	if (target.name != "" || target.closeAfterRead) && !pathguard.LiesAt(target.root, target.unlinked, info) {
 		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: another file took its place while it was opened; call it again", displayPath),
+			Content: fmt.Sprintf("read_file %s: %s; call it again", displayPath, tookItsPlace),
 			IsError: true,
-		}
+		}, true
 	}
 	if info.Size() > maxReadableFileBytes {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: file size %d bytes exceeds %d MiB limit; %s", displayPath, info.Size(), maxReadableFileBytes>>20, readsHuge),
 			IsError: true,
-		}
+		}, false
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, maxReadableFileBytes+1))
+	data, err = io.ReadAll(io.LimitReader(f, maxReadableFileBytes+1))
 	if err != nil {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: %v", displayPath, err),
 			IsError: true,
-		}
+		}, false
 	}
 	if int64(len(data)) > maxReadableFileBytes {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: file exceeds %d MiB limit", displayPath, maxReadableFileBytes>>20),
 			IsError: true,
-		}
+		}, false
 	}
-	return data, nil
+	return data, nil, false
 }
 
 func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (text, summary string, whole bool) {
