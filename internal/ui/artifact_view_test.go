@@ -391,6 +391,20 @@ func TestArtifactViewPlanDecisions(t *testing.T) {
 	})
 }
 
+// kode goes by the latest revision, so an older one on the screen is not what would be approved.
+func TestAnOlderRevisionIsNotApproved(t *testing.T) {
+	t.Parallel()
+	v := newTestView(t, newFakeArtifact("plan", "old text\n", "new text\n"), false, 80, 20)
+	_, _ = keys(v, text("v"), key(keyDown), key(keyEnter), text("a"))
+	if v.rev != 1 || v.panel == panelApprove || !strings.Contains(v.notice, "this is revision 1, and kode goes by revision 2: v shows it") {
+		t.Errorf("revision %d, panel %v, notice %q", v.rev, v.panel, v.notice)
+	}
+	_, _ = keys(v, text("v"), key(keyEnter), text("a"))
+	if v.rev != 2 || v.panel != panelApprove {
+		t.Errorf("revision %d, panel %v, notice %q", v.rev, v.panel, v.notice)
+	}
+}
+
 func TestArtifactViewSwitchesRevisions(t *testing.T) {
 	t.Parallel()
 	src := newFakeArtifact("plan", "old text\n", "new text\n")

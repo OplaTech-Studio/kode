@@ -621,6 +621,8 @@ func (v *artifactView) typed(r rune) bool {
 		switch {
 		case !v.isPlan():
 			v.notice = "only plans are approved; c comments on this document"
+		case r == 'a' && v.rev < v.info.Revision:
+			v.notice = fmt.Sprintf("this is revision %d, and kode goes by revision %d: v shows it", v.rev, v.info.Revision)
 		case r == 'a':
 			v.panel, v.pick = panelApprove, v.mode
 		default:

@@ -156,6 +156,17 @@ func TestArtifactsApproveOutsidePlanSubmitSwitchesModeAndTellsTheAgent(t *testin
 	if msg := lastUserMessage(u.session); !strings.Contains(msg, `approved plan "plan.md"`) || !strings.Contains(msg, "now auto") {
 		t.Fatalf("note = %q", msg)
 	}
+
+	// The model has written another one until then.
+	if _, err := u.store.Write(artifact.KindPlan, "plan.md", "1. do something else\n"); err != nil {
+		t.Fatal(err)
+	}
+	if shown, err := u.apply(t.Context(), m, ui.ArtifactDecision{Action: ui.ArtifactApprove, Mode: "default"}); err == nil || !strings.Contains(err.Error(), "you have read revision 1 of plan.md, and there is revision 2 by now") {
+		t.Errorf("a plan that nobody has read: %q, %v", shown, err)
+	}
+	if got, _ := u.store.Get(m.ID); got.Status == artifact.StatusApproved || inst.Authorizer.Mode() != agent.ModeAuto {
+		t.Errorf("status %s, mode %s", got.Status, inst.Authorizer.Mode())
+	}
 }
 
 func TestArtifactsCtrlGRunsTheEditorAndSavesARevision(t *testing.T) {

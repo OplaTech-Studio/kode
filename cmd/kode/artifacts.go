@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -348,6 +349,10 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 	name, before := ui.TermSafe(m.Name), u.app.Authorizer.Mode()
 	switch dec.Action {
 	case ui.ArtifactApprove:
+		// The model may have gone on with it while the user read, or until its turn was over.
+		if now, err := u.store.Get(m.ID); err != nil || now.Revision != m.Revision {
+			return "", cmp.Or(err, fmt.Errorf("not approved: you have read revision %d of %s, and there is revision %d by now · /artifacts shows it", m.Revision, name, now.Revision))
+		}
 		mode := agent.Mode(dec.Mode)
 		if err := u.app.Authorizer.SetMode(mode); err != nil {
 			return "", err
