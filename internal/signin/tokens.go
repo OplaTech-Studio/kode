@@ -44,9 +44,9 @@ func PlainURL(raw string) (*url.URL, error) {
 	u, parseErr := url.Parse(raw)
 	switch {
 	case err != nil || parseErr != nil:
-		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(raw, 160))
+		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(httpclient.RedactURL(raw), 160))
 	case u.User != nil || u.Fragment != "" || strings.ContainsFunc(u.Host, func(r rune) bool { return r > '~' }):
-		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(raw, 160))
+		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(httpclient.RedactURL(raw), 160))
 	}
 	return u, nil
 }
@@ -127,13 +127,50 @@ func (w Web) post(ctx context.Context, address string, form url.Values, headers 
 	headers["Content-Type"] = formContentType
 	err := w.Ask(ctx, httpclient.WebRequest{Method: http.MethodPost, URL: address, Headers: headers, Body: []byte(form.Encode())}, out)
 	if refusal, ok := errors.AsType[*Refusal](err); ok {
-		for _, key := range []string{"code", "code_verifier", "refresh_token", "token", "client_secret"} {
-			if secret := form.Get(key); secret != "" {
-				refusal.Description = strings.ReplaceAll(refusal.Description, secret, "[REDACTED]")
+		secrets := postSecrets(form, headers)
+		refusal.Code = scrubStrings(refusal.Code, secrets)
+		refusal.Description = scrubStrings(refusal.Description, secrets)
+	}
+	return err
+}
+
+func postSecrets(form url.Values, headers map[string]string) []string {
+	var vals []string
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		vals = append(vals, s)
+		if esc := url.QueryEscape(s); esc != s {
+			vals = append(vals, esc)
+		}
+	}
+	for _, key := range []string{"code", "code_verifier", "refresh_token", "token", "client_secret"} {
+		add(form.Get(key))
+	}
+	if auth := headers["Authorization"]; auth != "" {
+		vals = append(vals, auth)
+		if b64, ok := strings.CutPrefix(auth, "Basic "); ok && b64 != "" {
+			vals = append(vals, b64)
+			if raw, err := base64.StdEncoding.DecodeString(b64); err == nil {
+				if _, pw, ok := strings.Cut(string(raw), ":"); ok && pw != "" {
+					add(pw)
+					if unesc, err := url.QueryUnescape(pw); err == nil && unesc != pw {
+						add(unesc)
+					}
+				}
 			}
 		}
 	}
-	return err
+	slices.SortFunc(vals, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
+	return slices.Compact(vals)
+}
+
+func scrubStrings(s string, secrets []string) string {
+	for _, sec := range secrets {
+		s = strings.ReplaceAll(s, sec, "[REDACTED]")
+	}
+	return s
 }
 
 // Redeem trades the code of an attempt for tokens.
@@ -175,7 +212,7 @@ func (w Web) fetchTokens(ctx context.Context, t config.SignIn, form url.Values) 
 		return t, err
 	}
 	if got.AccessToken == "" || !strings.EqualFold(got.TokenType, "bearer") {
-		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(got.TokenType, 40))
+		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(scrubStrings(got.TokenType, postSecrets(form, headers)), 40))
 	}
 	if got.RefreshToken != "" {
 		t.RefreshToken = config.NewSecret(got.RefreshToken)
