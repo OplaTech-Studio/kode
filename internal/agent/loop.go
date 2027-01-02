@@ -1336,6 +1336,9 @@ func (l *Loop) runParallelSlice(
 
 			res, runErr := l.runTool(groupCtx, tc, s.events[slot], hooks)
 			if runErr != nil {
+				if res.Content != "" { // a sub-agent says what there is of its work
+					s.results[slot] = toolMessage(tc.ID, res)
+				}
 				giveUp(runErr)
 				return
 			}

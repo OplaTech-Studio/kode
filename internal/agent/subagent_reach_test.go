@@ -114,9 +114,12 @@ func TestStoppingTheTurnIsNotStoppingASubagent(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	if res, err := exec.Execute(turn, "task", json.RawMessage(lookTask)); !errors.Is(err, context.Canceled) {
+	res, err := exec.Execute(turn, "task", json.RawMessage(lookTask))
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %+v, %v, want the turn to be canceled", res, err)
 	}
+	// Who goes on with the turn must not begin again with what the task has done.
+	mustContain(t, res.Content, `resume "task-1" to follow up`)
 }
 
 // tellAt runs a task that the user sends texts to during its tool call or

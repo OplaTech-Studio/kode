@@ -161,10 +161,12 @@ func (l *Loop) runParallelCalls(ctx context.Context, b *toolBatch, i int, risk T
 // do.
 func (l *Loop) runSequentialCall(ctx context.Context, b *toolBatch, i int) (int, error) {
 	res, err := l.runTool(ctx, b.calls[i], b.events[i], b.hooks)
+	if err == nil || res.Content != "" { // a sub-agent that is stopped says what there is of its work
+		b.results[i] = toolMessage(b.calls[i].ID, res)
+	}
 	if err != nil {
 		return i, err
 	}
-	b.results[i] = toolMessage(b.calls[i].ID, res)
 	if res.UserRejected {
 		b.endOnRejection(i+1, strings.TrimSpace(res.Feedback) == "")
 	}

@@ -360,13 +360,16 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 			res.Content = strings.Replace(res.Content, resumeHint(run.name), "; its worktree held no changes and is removed, so start a new task to follow up]", 1)
 		} else {
 			job.drop()
+			if err != nil && !job.background && run.session != nil {
+				// The turn ends here, and who goes on with it would do again what is there.
+				res = ToolResult{Content: interruptedToolResult + run.changed.taskFooter(run.name, job.readOnly), IsError: true}
+			}
 		}
-		switch {
-		case cErr == nil:
-		case err != nil:
-			err = errors.Join(err, cErr)
-		default:
+		if cErr != nil && res.Content != "" {
 			res.Content += "\n[" + cErr.Error() + "]"
+		}
+		if cErr != nil && err != nil {
+			err = errors.Join(err, cErr)
 		}
 	}()
 	if place.dir != "" && run.session == nil {

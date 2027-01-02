@@ -474,6 +474,7 @@ func namesPath(words []string, path string) bool {
 // commits since it was made, or files that git ignores among those the task
 // changed with its file tools. closeErr is reported along with the outcome.
 func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, changed []string, closeErr error) error {
+	stopped := ctx.Err() != nil
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
 	why, err := a.workLeftIn(ctx, wt, changed)
@@ -481,6 +482,9 @@ func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, changed [
 		why = err.Error()
 	}
 	if why != "" {
+		if stopped { // nobody may be there to read the answer of the agent, which says so otherwise
+			a.notice(fmt.Sprintf("a sub-agent was stopped; what it has done is kept: /worktrees %s shows it", filepath.Base(wt.dir)))
+		}
 		return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %s", wt.dir, wt.branch, why))
 	}
 	lost := a.ignoredResults(ctx, wt)
