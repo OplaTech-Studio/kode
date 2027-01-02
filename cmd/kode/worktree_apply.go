@@ -538,7 +538,7 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 	if backErr != nil {
 		return errors.Join(err, fmt.Errorf("going back failed; the branch was at %s: %w", was, backErr))
 	}
-	return fmt.Errorf("the commits do not fit the checkout's branch, which is as it was: %w", err)
+	return fmt.Errorf("git could not put the commits on the checkout's branch, which is as it was: %w", err)
 }
 
 // pickUnderWay reports a cherry-pick in the checkout that is not finished.
