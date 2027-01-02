@@ -104,7 +104,7 @@ func applyEdits(relPath, content string, edits []textEdit) (edited, note string,
 			case strings.Contains(strings.ReplaceAll(before, "\r\n", "\n"), e.OldText):
 				msg += ". It was there until an earlier edit of this call changed it: join the two edits, or write old_text as it is after that one"
 			default:
-				msg += lookedLike(before, e.OldText)
+				msg += whyNotFound(before, e)
 			}
 			return "", "", &CallOutput{Content: msg, IsError: true}
 		}
@@ -129,11 +129,8 @@ func replaceText(content string, e textEdit) (edited, note string, err error) {
 	}
 	count := strings.Count(view, e.OldText)
 	if count == 0 {
-		var ok bool
-		if e, ok = withoutCopiedTab(e); ok {
-			count = strings.Count(view, e.OldText)
-			note = "matched without the tab that read_file puts between line number and text, which old_text and new_text had at the start of each line after the first"
-		}
+		e, note = asInFile(view, e)
+		count = strings.Count(view, e.OldText)
 	}
 	if count == 0 {
 		return "", "", errNotFound
@@ -193,7 +190,7 @@ func replaceMatches(content, view string, e textEdit) string {
 // copied from behind it, so only the lines after it carry one tab too many, in
 // the new text as in the old. ok is false when one of them does not, or when
 // the new text is indented less than the old, which may be right as it is.
-func withoutCopiedTab(e textEdit) (_ textEdit, ok bool) {
+func withoutCopiedTab(_ string, e textEdit) (_ textEdit, ok bool) {
 	oldText, oldTabs := dropLineTabs(e.OldText)
 	newText, newTabs := dropLineTabs(e.NewText)
 	if oldText == e.OldText || oldTabs == 0 || newTabs < oldTabs {

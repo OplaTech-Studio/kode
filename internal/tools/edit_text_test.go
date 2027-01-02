@@ -51,6 +51,27 @@ func TestEditFileMakesSeveralReplacements(t *testing.T) {
 		{"an edit that changes nothing", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "a"}}}, "", "identical"},
 		{"a result too large to read back", strings.Repeat("a", 2000), map[string]any{"old_text": "a", "new_text": strings.Repeat("b", 6000), "replace_all": true}, "", "over the 10 MiB"},
 
+		{"the line numbers of read_file in both texts", goFile, map[string]any{"old_text": "4\t\tif x {\n5\t\t\treturn\n", "new_text": "4\t\tif y {\n5\t\t\tpanic(1)\n"},
+			"package p\n\nfunc a() {\n\tif y {\n\t\tpanic(1)\n\t}\n}\n", "without the line numbers of read_file"},
+		{"the line numbers in the old text only", goFile, map[string]any{"old_text": "if x {\n5\t\t\treturn", "new_text": "if y {\n\t\treturn"},
+			"package p\n\nfunc a() {\n\tif y {\n\t\treturn\n\t}\n}\n", "without the line numbers of read_file"},
+		{"the number of one line", goFile, map[string]any{"old_text": "5\t\t\treturn", "new_text": "\t\treturn 1"}, strings.Replace(goFile, "return", "return 1", 1), "without the line numbers"},
+		{"a number that is another line's", goFile, map[string]any{"old_text": "6\t\t\treturn", "new_text": "\t\treturn 1"}, "", "It is there without the line numbers"},
+		{"line numbers on some new lines", goFile, map[string]any{"old_text": "4\t\tif x {\n5\t\t\treturn", "new_text": "4\t\tif y {\n\t\tx()\n5\t\t\treturn"}, "", "It is there without the line numbers"},
+		{"a column of numbers is no line number", "7\ta\n8\tb\n", map[string]any{"old_text": "7\tb", "new_text": "7\tc"}, "", "old_text not found"},
+
+		{"curly quotes that stay", "He said \u201chello\u201d, it\u2019s fine.\n", map[string]any{"old_text": "He said \"hello\", it's fine.", "new_text": "He said \"bye\", it's fine."}, "He said \u201cbye\u201d, it\u2019s fine.\n", "what stays of it is as it was"},
+		{"curly quotes that would go", "say \u201ca\u201d \u201cb\u201d.\n", map[string]any{"old_text": "say \"a\" \"b\".", "new_text": "say \"c\" \"d\"."}, "", "It is there but for its quotes, dashes, blanks or accents"},
+		{"a blank that does not break", "# A\u00a0title\r\ntext\r\n", map[string]any{"old_text": "# A title\ntext", "new_text": "# A title\nwords\nmore"}, "# A\u00a0title\r\nwords\r\nmore\r\n", "what stays of it is as it was"},
+		{"text that looks the same twice", "it\u2019s\nit\u2019s\n", map[string]any{"old_text": "it's", "new_text": "is"}, "", "old_text not found"},
+		{"straight where the file has both", "it\u2019s it's\n", map[string]any{"old_text": "it's", "new_text": "is"}, "it\u2019s is\n", "updated"},
+		{"accents apart from their letter", "đạo hàm của hàm hợp\n", map[string]any{"old_text": "đạo hàm của hàm hợp", "new_text": "đạo hàm của hàm số"}, "đạo hàm của hàm số\n", "what stays of it is as it was"},
+		{"accents apart in the old text", "hàm hợp\n", map[string]any{"old_text": "hàm hợp", "new_text": "hàm số"}, "hàm số\n", "what stays of it is as it was"},
+		{"a piece of a letter", "a\u0301b\n", map[string]any{"old_text": "b", "new_text": "c"}, "a\u0301c\n", "updated"},
+
+		{"an edit that was made before", goFile, map[string]any{"old_text": "func b() {\n\tif x {", "new_text": "func a() {\n\tif x {"}, "", "new_text is there, from line 3 on"},
+		{"escaped twice", goFile, map[string]any{"old_text": `func a() {\n\tif x {`, "new_text": "x"}, "", "escaped twice"},
+
 		{"the tab of read_file in both texts", goFile, map[string]any{"old_text": "if x {\n\t\t\treturn\n\t\t}", "new_text": "if y {\n\t\t\tpanic(1)\n\t\t}"},
 			"package p\n\nfunc a() {\n\tif y {\n\t\tpanic(1)\n\t}\n}\n", "without the tab that read_file puts"},
 		{"an exact match keeps its tabs", "a\n\tb\n\t\tb\n", map[string]any{"old_text": "a\n\tb", "new_text": "a\n\tc"}, "a\n\tc\n\t\tb\n", "updated"},
