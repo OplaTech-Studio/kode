@@ -123,7 +123,7 @@ func TestATeamIsFoundAfterKodeWasKilledInTheFirstTurn(t *testing.T) {
 	end()
 
 	send, out, end := killed.open("latest")
-	waitForPlain(t, out, "the team of this session waits")
+	waitForPlain(t, out, "the team of this session has done all its tasks")
 	waitForPlain(t, out, "look at this")
 	send("/swarm status\r")
 	waitForPlain(t, out, "2. Look two [completed")
@@ -138,7 +138,7 @@ func TestASessionWithATeamKeepsItsPrefix(t *testing.T) {
 	r.model.wait(t, "lead", 3)
 	end()
 	_, out, end := r.open("latest")
-	waitForPlain(t, out, "the team of this session waits")
+	waitForPlain(t, out, "the team of this session has done all its tasks")
 	if got := plainOutput(out.String()); !strings.Contains(got, "resumed session") || strings.Contains(got, "rebuilt") {
 		t.Errorf("resumed with\n%s", got)
 	}
