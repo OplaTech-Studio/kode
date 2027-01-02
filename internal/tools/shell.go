@@ -271,7 +271,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 		if denied != nil {
 			return *denied, nil
 		}
-		if denied := t.Deny(ctx, call.raw); denied != nil { // by a rule made while the question was open
+		if denied := t.changedMeanwhile(ctx, call, question.outside); denied != nil {
 			return *denied, nil
 		}
 		folder = opened
@@ -349,6 +349,16 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 	rewritten()
 	return saysOutside(out, unasked), nil
+}
+
+// changedMeanwhile refuses a command that got its yes, as the user has made a rule against it or turned
+// the sandbox on while the question was open.
+func (t *shellTool) changedMeanwhile(ctx context.Context, call *shellCall, outside bool) *CallOutput {
+	now := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker).Authorizer
+	if call.ac.Authorizer.SandboxOff() && !now.SandboxOff() && !outside {
+		return &CallOutput{Content: "nothing ran: the user has turned the sandbox on while this was being decided. Run it again", Summary: "not run", IsError: true}
+	}
+	return t.Deny(ctx, call.raw)
 }
 
 // endedWithItNote is for a command that starts something with &. Without it a model

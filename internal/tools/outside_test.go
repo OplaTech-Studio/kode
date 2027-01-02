@@ -206,6 +206,28 @@ func TestTurningTheSandboxOffDoesNotReachACommandThatIsJudged(t *testing.T) {
 	}
 }
 
+// The same the other way round: who turns the sandbox on while a command waits for an answer, which
+// can take the night, has it for that command too.
+func TestTheSandboxThatIsTurnedOnHoldsWhatWaits(t *testing.T) {
+	t.Parallel()
+	for name, yes := range map[string]ui.ApprovalResult{
+		"the second model": {Approved: true, Choice: ui.ChoiceYes},
+		"a person":         {Approved: true, ByPerson: true, Choice: ui.ChoiceYes},
+	} {
+		env := setupTestSuiteEnv(t, "auto")
+		env.authorizer.SetSandboxOff(true)
+		r := newOutsideRun(t, env, func(o *tools.CoreOptions) {
+			o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+				env.authorizer.SetSandboxOff(false)
+				return yes, nil
+			}}
+		})
+		if out, ran, outside := r.run(t, map[string]any{"command": "make"}); ran && outside || !ran && !strings.Contains(out.Content, "Run it again") {
+			t.Errorf("%s says yes: ran %v, outside %v, %q", name, ran, outside, out.Content)
+		}
+	}
+}
+
 // The bounds of a member of a team hold whatever the user says of other commands, and also
 // with the sandbox turned off.
 func TestTheSandboxHoldsAnAgentWithBounds(t *testing.T) {
