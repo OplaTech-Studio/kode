@@ -124,8 +124,8 @@ func guardByMounts(policy Policy, roots, canonDenies []string) error {
 	if err != nil {
 		return err
 	}
-	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("keep mounts private: %w", err)
+	if err := keepPrivate(); err != nil {
+		return err
 	}
 	for _, root := range roots {
 		if err := guardGitDir(filepath.Join(root, ".git"), canonDenies); err != nil {
@@ -155,6 +155,14 @@ func guardByMounts(policy Policy, roots, canonDenies []string) error {
 	return nil
 }
 
+// keepPrivate keeps the mounts of this process from showing anywhere else.
+func keepPrivate() error {
+	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("keep mounts private: %w", err)
+	}
+	return nil
+}
+
 func coverUp(beside, denied string) error {
 	info, err := os.Lstat(denied)
 	if err != nil {
@@ -168,6 +176,24 @@ func coverUp(beside, denied string) error {
 		return fmt.Errorf("cover %s: %w", denied, err)
 	}
 	return makeReadOnly(denied)
+}
+
+// sharedMemory is where the C library keeps the semaphores and the shared memory that
+// programs make by name, whatever TMPDIR says.
+const sharedMemory = "/dev/shm"
+
+// ownSharedMemory gives the command an empty one of its own, which goes with it. That of the
+// machine stays closed: what other programs of the user keep there is not for a command. But
+// without any, Python's multiprocessing, and what stands on it, ends at the first semaphore
+// with a bare "Permission denied".
+func ownSharedMemory() error {
+	if err := keepPrivate(); err != nil {
+		return err
+	}
+	if err := syscall.Mount("kode", sharedMemory, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777"); err != nil {
+		return fmt.Errorf("mount shared memory: %w", err)
+	}
+	return nil
 }
 
 // toCover returns the denied paths below roots, without those in another one. It
@@ -273,7 +299,7 @@ func dropCapabilities() error {
 // tryMounts is what the helper does for probeMounts.
 func tryMounts() error {
 	return errors.Join(
-		syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""),
+		keepPrivate(),
 		bindSelf(os.DevNull),
 		makeReadOnly(os.DevNull),
 		dropCapabilities(),

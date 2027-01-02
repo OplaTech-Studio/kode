@@ -219,6 +219,10 @@ func writablePaths(policy Policy, canonDenies []string) (dirs, files []string, e
 		return nil, nil, err
 	}
 	if policy.OwnMounts {
+		ofMachine := slices.ContainsFunc(append(dirs, roots...), func(d string) bool { return underAny(d, []string{sharedMemory}) })
+		if !ofMachine && ownSharedMemory() == nil { // who works in there needs what is there
+			dirs = append(dirs, sharedMemory)
+		}
 		guarded := guardByMounts(policy, roots, canonDenies) == nil
 		if err := dropCapabilities(); err != nil {
 			return nil, nil, err

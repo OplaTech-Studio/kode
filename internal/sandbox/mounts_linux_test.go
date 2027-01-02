@@ -3,6 +3,8 @@
 package sandbox_test
 
 import (
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -72,6 +74,35 @@ var gitRepo = map[string]string{
 	".git/HEAD": "ref: refs/heads/main\n", ".git/config": "[core]\n", ".git/hooks/pre-commit": "#!/bin/sh\n",
 	".git/info/exclude": "", ".git/refs/heads/main": "0\n", ".git/index": "i", ".git/objects/aa/bb": "o",
 	"a.go": "package a\n", "src/b.go": "package b\n", ".env": "SECRET=1\n", "conf/deep/key.pem": "SECRET=2\n", "conf/deep/ok.txt": "fine\n",
+}
+
+// Python's multiprocessing, and with it flake8 or scikit-learn, makes semaphores in /dev/shm
+// whatever TMPDIR says. A command has one of its own, and not what others keep in that of the
+// machine.
+func TestACommandHasSharedMemoryOfItsOwn(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := sandbox.Detect(self).Gap(t.Context()) == ""
+	theirs, err := os.CreateTemp("/dev/shm", "kode-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = errors.Join(theirs.Close(), os.Remove(theirs.Name())) }()
+	box, ours := newLinuxBox(t, nil), theirs.Name()+"-of-a-command"
+	if res := box.run("echo x > " + ours + " && cat " + ours); (res.ExitCode == 0) != works {
+		t.Errorf("exit %d, want it to work: %v; %s", res.ExitCode, works, res.Stderr)
+	}
+	if res := box.run("echo x >> " + theirs.Name() + " && ls " + ours); res.ExitCode == 0 {
+		t.Error("a command reached what another one keeps there")
+	}
+	if text, err := os.ReadFile(theirs.Name()); err != nil || len(text) > 0 {
+		t.Errorf("a command has changed what another program keeps there: %q, %v", text, err)
+	}
+	if _, err := os.Lstat(ours); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("it is still there in that of the machine: %v", err)
+	}
 }
 
 // Whatever the system allows, git runs nothing that a command has chosen, and what
