@@ -2,6 +2,7 @@ package browser
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,6 +65,7 @@ func LocateChromeBinary(opts LocateOptions) (string, error) {
 		}
 	}
 
+	snap := false
 	seen := make(map[string]bool, len(candidates))
 	for _, raw := range candidates {
 		trimmed := strings.TrimSpace(raw)
@@ -71,9 +73,17 @@ func LocateChromeBinary(opts LocateOptions) (string, error) {
 			continue
 		}
 		seen[trimmed] = true
-		if safePath, ok := verifySafeExecutable(trimmed, guards); ok {
+		safePath, ok := verifySafeExecutable(trimmed, guards)
+		if ok && filepath.Base(safePath) == "snap" {
+			snap = true // what the name leads to is the starter of all snaps, which takes none of Chrome's options
+			continue
+		}
+		if ok {
 			return safePath, nil
 		}
+	}
+	if snap {
+		return "", fmt.Errorf("%w, but for a snap, which is kept out of the directory where its profile would be; install Google Chrome, or a Chromium that is no snap", ErrChromeNotFound)
 	}
 	return "", ErrChromeNotFound
 }
