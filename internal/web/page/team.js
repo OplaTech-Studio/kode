@@ -14,7 +14,7 @@ const count = group => group === 'done' ? shown.board.done || 0 : ofGroup(group)
 
 // frame makes the parts of the pane that stay while the board changes.
 function frame() {
-  const names = columns.map(([group]) => el('button', { role: 'tab', id: 'tab-' + group, 'aria-controls': 'col-' + group, onclick: () => to(group) }))
+  const names = columns.map(([group]) => el('button', { type: 'button', role: 'tab', id: 'tab-' + group, 'aria-controls': 'col-' + group, onclick: () => to(group) }))
   const lists = columns.map(([, name]) => el('div', { class: 'cards', role: 'list', 'aria-label': name }))
   const heads = columns.map(([, name]) => el('b', { text: name })), counts = columns.map(() => el('span', { class: 'num' }))
   parts = { names, lists, counts, none: columns.map(([group]) => el('p', { class: 'nothing', text: group === 'blocked' ? 'Nothing is blocked' : 'Nothing here' })), more: el('p', { class: 'nothing' }) }
@@ -148,7 +148,7 @@ function card(t) {
   const old = shown.cards.get(t.id), why = t.note || does(t), look = shown.board.team?.find(m => m.name === t.owner)?.look
   const now = JSON.stringify([t, why, look])
   if (old?.now === now) return old.e
-  const e = old?.e || el('div', { role: 'listitem' }, el('button', { class: 'card', onclick: () => open(t.id) }))
+  const e = old?.e || el('div', { role: 'listitem' }, el('button', { type: 'button', class: 'card', onclick: () => open(t.id) }))
   const pose = poses[t.group], face = e.firstChild
   face.className = 'card ' + t.group
   face.replaceChildren(el('span', { class: 'foot', text: '#' + t.id }), el('b', { text: t.title }), ...why ? [el('span', { class: 'why', text: why })] : [],
@@ -174,7 +174,7 @@ function open(id) {
     ...t.parts ? [el('div', { class: 'items' }, ...t.parts.map(p => el('div', {}, el('span', { text: `${p.id} ${p.title}` }, el('span', { class: 'foot', text: [columns.find(([group]) => group === p.group)[1], p.owner].filter(Boolean).join(', ') })))))] : [],
     ...log.length ? [el('div', { class: 'items' }, ...log.map(e => el('div', {}, el('span', { text: `${time(e.at)} ${[e.to && 'to ' + e.to, e.tag].filter(Boolean).join(', ')}` }, el('span', { class: 'foot', text: asks(e) ? '' : e.text || '' })))))] : [],
     el('p', { class: 'sub', text: asked ? `Answer in the conversation. The lead passes it on${t.owner ? ' to ' + t.owner : ''}.` : 'To change what this agent does, write to the lead in the conversation.' }),
-    el('button', { class: 'main', text: 'Write to the lead', onclick: () => { d.close(); toLead(lead, `Task #${t.id}, ${t.title}:\n`) } }))
+    el('button', { type: 'button', class: 'btn btn-primary main', text: 'Write to the lead', onclick: () => { d.close(); toLead(lead, `Task #${t.id}, ${t.title}:\n`) } }))
 }
 
 // toLead opens the conversation with the lead, where about stands in the field when that is empty.

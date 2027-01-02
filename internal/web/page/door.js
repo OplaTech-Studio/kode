@@ -1,4 +1,4 @@
-import { $, axolotl, el } from './ui.js'
+import { $, el, makeAxo } from './ui.js'
 import { ask, keep } from './api.js'
 
 const letters = /[^A-HJKMNP-Z2-9]/g
@@ -11,8 +11,8 @@ function deviceName() {
   return /Macintosh/.test(says) ? 'Mac' : /Windows/.test(says) ? 'Windows PC' : /Linux/.test(says) ? 'Linux computer' : 'Browser'
 }
 
-// openDoor shows the sign-in and calls then once this device is known. code is that of the
-// link that was scanned, "" for none.
+// openDoor shows the Direction B sign-in card and calls then once this device is known.
+// code is that of the link that was scanned, "" for none.
 export function openDoor({ machine, code, ended, why, then }) {
   let missed = '' // the code that was wrong: the same one once more would cost another try
   const door = $('#door')
@@ -20,24 +20,43 @@ export function openDoor({ machine, code, ended, why, then }) {
   door.hidden = false
   const show = (...content) => {
     door.replaceChildren(...content)
-    $('#code, .main, .quiet', door)?.focus({ preventScroll: true }) // and not the name, for which a phone opens its keyboard
+    $('#code, .btn-primary, .btn-quiet', door)?.focus({ preventScroll: true })
   }
-  const over = many => show(el('div', { class: 'in' }, axolotl('error'), el('h1', { text: many ? 'That was the last try' : 'This code has ended' }),
-    el('p', { class: 'sub' }, many ? 'A code allows five tries. ' : 'A code works once, for five minutes. ', 'Let ', el('code', { text: '/remote-control' }), ' in a session of kode, or ', el('code', { text: 'kode web' }), ', show a new one on your computer.'),
-    el('button', { class: 'quiet', text: 'Type a code instead', onclick: () => form('') })))
+  const over = many => show(el('div', { class: 'door-card in' },
+    el('div', { class: 'door-head' },
+      makeAxo('alert', 'axo-perch'),
+      el('h1', { class: 'door-title', text: many ? 'That was the last try' : 'This code has ended' }),
+      el('p', { class: 'door-sub' }, many ? 'A code allows five tries. ' : 'A code works once, for five minutes. ', 'Let ', el('code', { text: '/remote-control' }), ' in a session of kode, or ', el('code', { text: 'kode web' }), ', show a new one on your computer.')),
+    el('button', { type: 'button', class: 'btn btn-quiet door-submit', text: 'Type a code instead', onclick: () => form('') })))
 
   function form(scanned) {
-    const wrong = el('span', { class: 'err', role: 'alert', id: 'wrong' })
+    const wrong = el('p', { class: 'err', role: 'alert', id: 'wrong' })
     const typed = scanned ? null : el('input', {
-      class: 'line code', id: 'code', maxlength: 200, autocomplete: 'one-time-code', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false',
-      placeholder: 'XXXX-XXXX', 'aria-describedby': 'wrong', inputmode: 'text',
+      type: 'text',
+      class: 'door-input door-input-code line code',
+      id: 'code',
+      maxlength: 200,
+      autocomplete: 'one-time-code',
+      autocapitalize: 'characters',
+      autocorrect: 'off',
+      spellcheck: 'false',
+      placeholder: 'XXXX-XXXX',
+      'aria-describedby': 'wrong',
+      inputmode: 'text',
     })
-    const name = el('input', { class: 'line', value: deviceName(), maxlength: 40, autocomplete: 'off' })
-    const enter = el('button', { class: 'main', text: 'Sign in' })
+    const name = el('input', {
+      type: 'text',
+      id: 'door-device',
+      class: 'door-input line',
+      value: deviceName(),
+      maxlength: 40,
+      autocomplete: 'off',
+    })
+    const enter = el('button', { type: 'submit', class: 'btn btn-primary door-submit main', text: 'Sign in' })
     const say = text => { wrong.textContent = text }
     const send = async e => {
       e.preventDefault()
-      const given = scanned || typed.value.replace(/^.*#/, '').split('/')[0].toUpperCase().replace(letters, '') // or the link that has it
+      const given = scanned || typed.value.replace(/^.*#/, '').split('/')[0].toUpperCase().replace(letters, '')
       if (given.length !== 8) {
         say('Type the 8 letters and numbers that kode shows on the computer.')
         return typed.focus()
@@ -61,11 +80,22 @@ export function openDoor({ machine, code, ended, why, then }) {
         enter.disabled = false
       }
     }
-    show(el('form', { class: 'in', onsubmit: send }, axolotl(), el('h1', { text: 'Sign in to kode' }), why && el('p', { class: 'wants', role: 'status', text: why }),
-      el('p', { class: 'sub', text: `on ${machine}. This device can then read your sessions and answer for you, until you sign it out.` }),
-      typed && el('label', {}, 'Code from the computer', typed, wrong),
-      el('label', {}, 'Name of this device', name), !typed && wrong, enter,
-      scanned && el('button', { class: 'link', type: 'button', text: 'Type a code instead', onclick: () => form('') })))
+    show(el('form', { class: 'door-card in', onsubmit: send },
+      el('div', { class: 'door-head' },
+        makeAxo('idle', 'axo-perch'),
+        el('h1', { class: 'door-title', text: 'Sign in to kode' }),
+        why && el('p', { class: 'door-why', role: 'status', text: why }),
+        el('p', { class: 'door-sub', text: `on ${machine}. This device can then read your sessions and answer for you, until you sign it out.` })),
+      typed && el('div', { class: 'door-field-group' },
+        el('label', { class: 'door-label', for: 'code', text: 'Code from the computer' }),
+        typed,
+        wrong),
+      el('div', { class: 'door-field-group' },
+        el('label', { class: 'door-label', for: 'door-device', text: 'Name of this device' }),
+        name),
+      !typed && wrong,
+      enter,
+      scanned && el('button', { type: 'button', class: 'btn btn-quiet door-submit', text: 'Type a code instead', onclick: () => form('') })))
   }
   if (ended) over()
   else form(code)
