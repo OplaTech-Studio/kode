@@ -502,7 +502,7 @@ func (p *Prompter) askEdit(ctx context.Context, req EditPrompt, left ApprovalRes
 	}
 
 	base := path.Base(req.Path)
-	what, question, kind := "Edit file", "Do you want to make this edit to "+base+"?", PageKindEdit
+	what, question := "Edit file", "Do you want to make this edit to "+base+"?"
 	switch strings.TrimSpace(req.Operation) {
 	case "write_file":
 		what, question = "Write file", "Do you want to overwrite "+base+"?"
@@ -510,14 +510,11 @@ func (p *Prompter) askEdit(ctx context.Context, req EditPrompt, left ApprovalRes
 			what, question = "Create file", "Do you want to create "+base+"?"
 		}
 	case "delete_file":
-		what, question, kind = "Delete file", "Do you want to delete "+base+"?", PageKindDelete
+		what, question = "Delete file", "Do you want to delete "+base+"?"
 	case "move_file":
-		what, question, kind = "Move file", "Do you want to move "+base+"?", PageKindMove
+		what, question = "Move file", "Do you want to move "+base+"?"
 	case "pin to":
 		what, question = "Pin to memory", "Do you want to pin this line?"
-	}
-	if req.NewPath != "" {
-		kind = PageKindMove
 	}
 	if req.Does != "" {
 		what, question = strings.ToUpper(req.Does[:1])+req.Does[1:], "Do you want to "+req.Does+" in "+base+"?"
@@ -532,7 +529,7 @@ func (p *Prompter) askEdit(ctx context.Context, req EditPrompt, left ApprovalRes
 		options = append(options, dialogOption{label: "Yes, allow all edits this session", choice: ChoiceAutoEdit})
 	}
 	res, err := p.decide(ctx, &approvalDialog{
-		kind:  kind,
+		kind:  req.pageKind(),
 		title: dialogTitle(req.AgentName, what+" · "+where),
 		body: indented(func(w int) []string {
 			if req.NewPath != "" {
@@ -585,12 +582,8 @@ func (p *Prompter) askShell(ctx context.Context, req ShellPrompt, left ApprovalR
 	} else if dir := strings.TrimSpace(req.AllowReadDir); dir != "" {
 		options = appendGrant(options, "Yes, and allow reading "+dir+" for this session")
 	}
-	kind := PageKindCommand
-	if req.Into != "" {
-		kind = ""
-	}
 	res, err := p.decide(ctx, &approvalDialog{
-		kind:  kind,
+		kind:  req.pageKind(),
 		title: dialogTitle(req.AgentName, req.title()),
 		about: dialogTitle(req.AgentName, req.about()),
 		body: indented(func(w int) []string {

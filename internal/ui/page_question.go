@@ -373,5 +373,28 @@ func (req EditPrompt) pageBody() []PageBlock {
 	return diffBlocks(req.fileDiffs()...)
 }
 
+// pageKind is the kind of an edit approval for another screen.
+func (req EditPrompt) pageKind() string {
+	if req.NewPath != "" {
+		return PageKindMove
+	}
+	switch strings.TrimSpace(req.Operation) {
+	case "delete_file":
+		return PageKindDelete
+	case "move_file":
+		return PageKindMove
+	default:
+		return PageKindEdit
+	}
+}
+
+// pageKind is the kind of a shell approval for another screen.
+func (req ShellPrompt) pageKind() string {
+	if req.Into != "" {
+		return ""
+	}
+	return PageKindCommand
+}
+
 // askTitle is what a list of sessions says of questions.
 func askTitle(req AskPrompt) string { return cmp.Or(req.Questions[0].Header, "Question") }
