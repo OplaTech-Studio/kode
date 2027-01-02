@@ -693,7 +693,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 }
 
 /* Tips & banners */
-#tip-chat:not(:empty) { padding: 8px 18px 0; }
+#tip-chat:not(:empty), #tip-team:not(:empty), #tip-recap:not(:empty) { padding: 8px 18px 0; }
 .tip {
   min-width: 0;
   max-width: 100%;
@@ -1788,6 +1788,23 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
   border-color: var(--ink-3);
   box-shadow: 0 0 0 2px var(--composer-ring), var(--shadow-composer);
 }
+.composer-box.is-drop-ready {
+  border-color: var(--mint);
+  border-style: dashed;
+  box-shadow: 0 0 0 3px var(--mint-ring), var(--shadow-composer);
+}
+.drop-hint {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 6px;
+  font-size: var(--t-meta);
+  font-weight: 500;
+  color: var(--mint);
+  line-height: 1.35;
+  pointer-events: none;
+}
+.is-drop-ready > .drop-hint { display: flex; }
 .composer-box :focus-visible { outline: 0; }
 .composer-box button:focus-visible { background: var(--well); color: var(--ink); }
 
@@ -2255,6 +2272,30 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
 }
 .sheet-field { min-height: 88px; }
 .sheet-field::placeholder, .line::placeholder { color: var(--ink-3); }
+.new-drop-box {
+  background: var(--well);
+  border: 1px solid transparent;
+  border-radius: var(--r-well);
+  display: flex;
+  flex-direction: column;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.new-drop-box:focus-within {
+  box-shadow: 0 0 0 2px var(--composer-ring);
+}
+.new-drop-box.is-drop-ready {
+  border-color: var(--mint);
+  border-style: dashed;
+  box-shadow: 0 0 0 3px var(--mint-ring);
+}
+.new-drop-box .sheet-field {
+  background: transparent;
+  border-radius: 0;
+}
+.new-drop-box .sheet-field:focus-visible { outline: 0; }
+.new-drop-box .composer-files { padding: 10px 10px 0; }
+.new-drop-box .file-chip { background: var(--surface); border: 1px solid var(--line); }
+.new-drop-box .drop-hint { padding: 0 14px 10px; }
 .pick { position: relative; display: grid; }
 .pick select { appearance: none; padding-right: 40px; cursor: pointer; }
 .pick svg { position: absolute; right: 14px; top: calc(50% - 8px); width: 16px; height: 16px; color: var(--ink-2); pointer-events: none; }
@@ -2818,5 +2859,5 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
 
 @media (prefers-reduced-motion: reduce) {
   .spin, .pet.moves svg { animation: none !important; }
-  details.steps summary svg, .btn, .icon-btn, .send-cap, .switch-track, .switch-thumb { transition-duration: 0.01ms; }
+  details.steps summary svg, .btn, .icon-btn, .send-cap, .switch-track, .switch-thumb, .composer-box, .new-drop-box { transition-duration: 0.01ms; }
 }

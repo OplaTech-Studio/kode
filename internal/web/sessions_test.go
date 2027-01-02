@@ -78,7 +78,11 @@ func (f *fakeSessions) Send(_ context.Context, id string, m Message) (string, er
 	if m.Text == "ask" && m.Agreed != "The title" {
 		return "", ConfirmError{Title: "The title", Asks: "Sure?", Notes: []string{"Because."}}
 	}
-	f.sent = append(f.sent, id+": "+m.Text)
+	line := id + ": " + m.Text
+	if len(m.Images) > 0 {
+		line += fmt.Sprintf(" [%d images]", len(m.Images))
+	}
+	f.sent = append(f.sent, line)
 	return id, nil
 }
 
@@ -90,7 +94,11 @@ func (f *fakeSessions) Start(_ context.Context, folder string, m Message) (strin
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sent = append(f.sent, "new: "+m.Text)
+	line := "new: " + m.Text
+	if len(m.Images) > 0 {
+		line += fmt.Sprintf(" [%d images]", len(m.Images))
+	}
+	f.sent = append(f.sent, line)
 	return "c", nil
 }
 

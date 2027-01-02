@@ -540,11 +540,23 @@ export function endTip() {
   shown = null
 }
 
+export function renderFileChips(container, list, onRemove) {
+  container?.replaceChildren(...list.map((f, i) => el('span', { class: 'file file-chip' },
+    f.data ? el('img', { src: 'data:image/*;base64,' + f.data, alt: '' }) : icon('file', 'ic-xs'),
+    el('span', { class: 'cut', text: f.name }),
+    el('button', { type: 'button', class: 'file-chip-rm', 'aria-label': 'Take ' + f.name + ' away', onclick: () => onRemove(i) }, icon('close', 'ic-xs')))))
+}
+
 export function placeTip() {
   if (!shown) return
-  const inChat = $('#app').dataset.view === 'chat'
-  if (ofChat && !inChat) return endTip()
-  $(ofChat || inChat && !wide.matches ? '#tip-chat' : '#tip').append(shown)
+  const view = $('#app').dataset.view
+  if (ofChat && view !== 'chat') return endTip()
+  const slot = ofChat ? '#tip-chat'
+    : view === 'team' ? '#tip-team'
+    : view === 'recap' ? '#tip-recap'
+    : view === 'chat' && !wide.matches ? '#tip-chat'
+    : '#tip'
+  $(slot)?.append(shown)
 }
 
 export function briefly(text, chat = $('#app')?.dataset.view === 'chat') {

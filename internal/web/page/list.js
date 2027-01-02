@@ -1,8 +1,9 @@
 // Home Focus Stage (one question at a time + Calm Stage), the quiet borderless Sessions list,
 // and the New Session bottom sheet.
-import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, pastTense, sends, sheet, unheardOf, until, was, wide } from './ui.js'
+import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, onSheetClose, pastTense, renderFileChips, sends, sheet, unheardOf, until, was, wide } from './ui.js'
 import { ask } from './api.js'
-import { newKey } from './send.js'
+import { attached, newKey } from './send.js'
+import { setNewSessionDrop } from './drop.js'
 import { MODE_SPECS } from './choosers.js'
 import { answeredElsewhere, answering, byThisPage, compactHomeFallback, leftWords, question } from './ask.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
@@ -518,9 +519,16 @@ export function drawList(rows, open, team, machine = 'this computer') {
 // openNew asks what a new session should do, in which folder, and in what permission mode.
 export async function openNew() {
   const want = el('textarea', { class: 'sheet-field', rows: 3, id: 'want', placeholder: 'What should kode work on?', 'aria-label': 'What should kode work on?', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
+  const pics = []
+  const picsBar = el('div', { class: 'composer-files', id: 'new-files' })
+  const dropBox = el('div', { class: 'new-drop-box', id: 'new-drop-box' },
+    picsBar,
+    want,
+    el('p', { class: 'drop-hint', 'aria-hidden': 'true', text: 'Drop pictures to attach' }))
   let pickedMode = localStorage.getItem('draft:new-mode') || 'default'
   if (!MODE_SPECS.some(m => m.id === pickedMode)) pickedMode = 'default'
   let pickedFolder = ''
+  let noFolders = false
   const copies = new Set()
   const where = el('p', { class: 'foot' })
   const folderWrap = el('div')
@@ -545,19 +553,33 @@ export async function openNew() {
   renderModes()
 
   const wrong = el('p', { class: 'err', role: 'alert' })
+  const renderPics = () => renderFileChips(picsBar, pics, i => { pics.splice(i, 1); renderPics() })
+  const addPics = async (list, opts) => {
+    try {
+      pics.push(...await attached([...list], pics, opts))
+      wrong.textContent = ''
+    } catch (problem) {
+      wrong.textContent = problem.message
+    }
+    renderPics()
+  }
+  want.onpaste = e => { if (e.clipboardData?.files?.length) { e.preventDefault(); addPics(e.clipboardData.files, { picturesOnly: true }) } }
+
   const start = el('button', { type: 'button', class: 'btn btn-primary', text: 'Start' })
   start.onclick = async () => {
     const text = want.value.trim()
-    if (!text) {
-      wrong.textContent = 'Say what kode should do.'
+    if (!text && !pics.length) {
+      wrong.textContent = 'Say what kode should do, or attach a picture.'
       return want.focus()
     }
     start.disabled = true
     wrong.textContent = ''
+    const images = pics.map(f => f.data)
+    const picsSig = pics.map(f => f.name + ':' + f.data.length).join(',')
     const last = JSON.parse(localStorage.getItem('starting') || '{}')
-    const key = last.text === text && last.folder === pickedFolder ? last.key : newKey()
-    localStorage.setItem('starting', JSON.stringify({ key, text, folder: pickedFolder }))
-    const go = agreed => ask('start', { folder: pickedFolder, key, text, mode: pickedMode, agreed })
+    const key = last.text === text && last.folder === pickedFolder && (last.pics || '') === picsSig ? last.key : newKey()
+    localStorage.setItem('starting', JSON.stringify({ key, text, folder: pickedFolder, pics: picsSig }))
+    const go = agreed => ask('start', { folder: pickedFolder, key, text, mode: pickedMode, images, agreed }, { time: images.length ? 170000 : 30000, large: images.length > 0 })
     try {
       const { session } = await go('').catch(async problem => {
         if (problem.code !== 'confirm') throw problem
@@ -578,7 +600,7 @@ export async function openNew() {
   want.value = localStorage.getItem('draft:new') || ''
   want.oninput = () => { localStorage.setItem('draft:new', want.value); commands() }
   const d = sheet('New session',
-    el('div', {}, want, ...commandMenu('Start')),
+    el('div', {}, dropBox, ...commandMenu('Start')),
     el('p', { class: 'sheet-label', text: 'Folder' }),
     folderWrap,
     where,
@@ -586,6 +608,14 @@ export async function openNew() {
     modePills,
     wrong,
     start)
+  setNewSessionDrop({
+    box: dropBox,
+    canSend: () => !noFolders,
+    whyNot: () => wrong.textContent || 'No folder is ready for a new session yet.',
+    onDrop: list => addPics(list, { picturesOnly: true }),
+    onError: msg => { wrong.textContent = msg },
+  })
+  onSheetClose(() => setNewSessionDrop(null))
   want.focus()
   start.disabled = true
   let folders
@@ -601,6 +631,7 @@ export async function openNew() {
   }
   if (folders) {
     if (!folders.length) {
+      noFolders = true
       wrong.textContent = 'Start kode in a folder on the computer first, and say something to it. Then sessions can begin there from here.'
       start.disabled = true
       return

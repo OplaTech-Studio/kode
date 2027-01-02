@@ -2109,6 +2109,9 @@ async function signOutClearsStorage() {
   confirmOut.click()
   await wait('door after explicit sign-out', () => !$('#door').hidden && $('#code'))
   check('signing out this device clears localStorage auth and drafts', leftovers().length === 0, leftovers().join(','))
+  const outDrop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: makeFileDT([pngFile('out.png')]) })
+  $('#door').dispatchEvent(outDrop)
+  check('dropping a picture while signed out is prevented and says to sign in', outDrop.defaultPrevented && $('#door').innerText.includes('Sign in first to attach pictures.'), $('#door').innerText)
 
   // 2. Sign back in, then trigger a 401 response
   type(await test('code'), $('#code'))
@@ -2119,6 +2122,138 @@ async function signOutClearsStorage() {
   $('#devices').click()
   await wait('door after 401 sign-out', () => !$('#door').hidden && $('#code'))
   check('a 401 response clears localStorage auth and drafts', leftovers().length === 0, leftovers().join(','))
+}
+
+const pngBytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII='), c => c.charCodeAt(0))
+const pngFile = name => new File([pngBytes], name, { type: 'image/png' })
+function makeFileDT(files) {
+  const dt = new DataTransfer()
+  for (const f of files) dt.items.add(f)
+  return dt
+}
+function fireDrag(target, type, dt) {
+  const ev = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt })
+  target.dispatchEvent(ev)
+  return ev
+}
+
+// dragging verifies desktop picture drag-and-drop on open conversations, the New Session sheet,
+// non-picture refusal, 8-picture limit, text drag passthrough, and offline / non-chat views.
+async function dragging() {
+  await open('a')
+  type('keep draft')
+  const box = $('.composer-box')
+  const hint = $('.composer-box > .drop-hint')
+
+  // 1. Calm ready cue while dragging files, with zero flicker across child elements.
+  const oneDT = makeFileDT([pngFile('one.png')])
+  fireDrag($('#talk'), 'dragenter', oneDT)
+  check('dragging a file over the page highlights the message box with one short line',
+    box.classList.contains('is-drop-ready') && getComputedStyle(hint).display !== 'none' && hint.textContent.trim().length > 0)
+  fireDrag($('#scroll'), 'dragenter', oneDT)
+  fireDrag($('#talk'), 'dragleave', oneDT)
+  const stillAfterFirstMove = box.classList.contains('is-drop-ready')
+  fireDrag($('#text'), 'dragenter', oneDT)
+  fireDrag($('#scroll'), 'dragleave', oneDT)
+  const stillAfterSecondMove = box.classList.contains('is-drop-ready')
+  check('moving across child elements while dragging does not flicker the drop state', stillAfterFirstMove && stillAfterSecondMove)
+  fireDrag($('#text'), 'dragleave', oneDT)
+  check('leaving the page clears the drop state', !box.classList.contains('is-drop-ready'))
+
+  // 2. Dropping multiple pictures beside the box prevents navigation, keeps draft, and attaches all.
+  const twoDT = makeFileDT([pngFile('first.png'), pngFile('second.png')])
+  const overEv = fireDrag($('#talk'), 'dragover', twoDT)
+  const dropEv = fireDrag($('#talk'), 'drop', twoDT)
+  await wait('two dropped picture chips', () => document.querySelectorAll('#files .file-chip').length === 2)
+  check('dropping beside the box prevents browser navigation and preserves the draft',
+    overEv.defaultPrevented && dropEv.defaultPrevented && $('#text').value === 'keep draft', $('#text').value)
+  check('several dropped pictures attach at once',
+    [...document.querySelectorAll('#files .file-chip')].map(c => c.textContent.trim()).join(',') === 'first.png,second.png')
+
+  // 3. Non-picture is refused with a sentence saying what is accepted, keeping existing draft and chips.
+  const badDT = makeFileDT([new File(['hello'], 'notes.txt', { type: 'text/plain' })])
+  const badDrop = fireDrag($('#talk'), 'drop', badDT)
+  await wait('non-picture refusal', () => $('#wrong')?.textContent.includes('is not a picture'))
+  check('a dropped non-picture is refused with what is accepted and keeps the draft',
+    badDrop.defaultPrevented && $('#wrong').textContent.includes('PNG, JPEG, GIF, WebP or HEIC') && $('#text').value === 'keep draft' && document.querySelectorAll('#files .file-chip').length === 2,
+    $('#wrong').textContent)
+
+  // 4. Same 8-picture limit and wording as the attach button, then send with all 8 images.
+  const sevenMore = makeFileDT(Array.from({ length: 7 }, (_, i) => pngFile(`extra-${i}.png`)))
+  fireDrag($('#talk'), 'drop', sevenMore)
+  await wait('8-picture limit error', () => $('#wrong')?.textContent === 'A message has room for 8 pictures.')
+  check('dropping past 8 pictures uses the same limit and wording as the button',
+    $('#wrong').textContent === 'A message has room for 8 pictures.' && document.querySelectorAll('#files .file-chip').length === 2,
+    $('#wrong').textContent)
+  const sixMore = makeFileDT(Array.from({ length: 6 }, (_, i) => pngFile(`ok-${i}.png`)))
+  fireDrag($('#talk'), 'drop', sixMore)
+  await wait('all 8 pictures attached', () => document.querySelectorAll('#files .file-chip').length === 8)
+  $('#go').click()
+  await wait('message with 8 dropped pictures sent', async () => (await test('sent')).includes('a: keep draft [8 images]'))
+  check('dropped pictures are sent with the message', (await test('sent')).includes('a: keep draft [8 images]'))
+
+  // 5. Dragging plain text is not intercepted so native text dragging keeps working.
+  const textDT = new DataTransfer()
+  textDT.setData('text/plain', 'dragged words')
+  const tEnter = fireDrag($('#text'), 'dragenter', textDT)
+  const tOver = fireDrag($('#text'), 'dragover', textDT)
+  const tDrop = fireDrag($('#text'), 'drop', textDT)
+  check('dragging text is not intercepted and does not trigger the picture cue',
+    !tEnter.defaultPrevented && !tOver.defaultPrevented && !tDrop.defaultPrevented && !box.classList.contains('is-drop-ready'))
+
+  // 6. New Session sheet accepts multiple dropped pictures, refuses non-pictures, and starts with them.
+  $('#fresh').click()
+  await wait('new session sheet ready', () => $('#sheet').open && $('#new-drop-box') && !button('Start').disabled)
+  fireDrag($('#sheet'), 'dragenter', oneDT)
+  check('dragging a file with New session open highlights only the New session box',
+    $('#new-drop-box').classList.contains('is-drop-ready') && !$('.composer-box')?.classList.contains('is-drop-ready'))
+  fireDrag($('#sheet'), 'dragleave', oneDT)
+  fireDrag($('#sheet'), 'drop', makeFileDT([new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })]))
+  await wait('new session non-picture refusal', () => $('#sheet .err')?.textContent.includes('is not a picture'))
+  check('New session refuses a dropped non-picture with what is accepted',
+    $('#sheet .err').textContent.includes('PNG, JPEG, GIF, WebP or HEIC'), $('#sheet .err').textContent)
+  fireDrag($('#sheet'), 'drop', makeFileDT([pngFile('s1.png'), pngFile('s2.png')]))
+  await wait('two pictures attached to New session', () => document.querySelectorAll('#new-files .file-chip').length === 2)
+  button('Start').click()
+  await wait('new session started with dropped pictures', async () => (await test('sent')).includes('new:  [2 images]'))
+  check('New session sends dropped pictures on start', (await test('sent')).includes('new:  [2 images]'))
+
+  // 7. Non-chat views (list and recap) prevent navigation and show the refusal tip in place.
+  location.hash = ''
+  await wait('list view open', () => $('#app').dataset.view === 'list')
+  fireDrag($('#list'), 'dragenter', oneDT)
+  const noChatReady = !!document.querySelector('.is-drop-ready')
+  fireDrag($('#list'), 'dragleave', oneDT)
+  const listDrop = fireDrag($('#list'), 'drop', oneDT)
+  await wait('no-conversation drop refusal', () => $('#tip').innerText.includes('Open a conversation or New session first'))
+  check('dropping with no conversation open prevents navigation and says so',
+    listDrop.defaultPrevented && !noChatReady && $('#tip').innerText.includes('Open a conversation or New session first'),
+    $('#tip').innerText)
+
+  location.hash = 'recap/a'
+  await wait('recap view open for drop check', () => $('#app').dataset.view === 'recap')
+  const recapDrop = fireDrag($('#recap'), 'drop', oneDT)
+  await wait('recap drop refusal', () => $('#tip-recap').innerText.includes('Open a conversation or New session first'))
+  check('dropping on the recap view prevents navigation and shows the refusal in place',
+    recapDrop.defaultPrevented && $('#tip-recap').innerText.includes('Open a conversation or New session first'),
+    $('#tip-recap').innerText)
+
+  // 8. Offline conversation says pictures cannot be sent right now.
+  await open('a')
+  await test('lose')
+  online(false)
+  await wait('offline banner before drop', () => $('#app').classList.contains('is-offline'))
+  fireDrag($('#talk'), 'dragenter', oneDT)
+  const offlineReady = $('.composer-box').classList.contains('is-drop-ready')
+  fireDrag($('#talk'), 'dragleave', oneDT)
+  const offDrop = fireDrag($('#talk'), 'drop', oneDT)
+  await wait('offline drop refusal', () => $('#wrong')?.textContent.includes('Offline'))
+  check('dropping while offline prevents navigation, does not attach, and says so',
+    offDrop.defaultPrevented && !offlineReady && document.querySelectorAll('#files .file-chip').length === 0 && $('#wrong').textContent.includes('Offline'),
+    $('#wrong').textContent)
+  await test('answer')
+  online(true)
+  await wait('back online after drop test', () => !$('#app').classList.contains('is-offline'))
 }
 
 // renewed is a page that stays open while kode is brought up to date. The page that comes then goes on
@@ -2196,6 +2331,7 @@ try {
   await themeAndChoosers()
   await recapScreen()
   await badHash()
+  await dragging()
   await renewed()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)

@@ -35,12 +35,14 @@ async function picture(file) {
   }
 }
 
+export const isPicture = file => !!(file && (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|heic|heif)$/i.test(file.name)))
+
 // attached reads the files that the user has picked: pictures, and texts, which go into the
 // message. The error says which one does not work, and why.
-export async function attached(files, before) {
+export async function attached(files, before, { picturesOnly = false } = {}) {
   const out = []
   for (const file of files) {
-    if (file.type.startsWith('image/') || /\.(heic|heif)$/i.test(file.name)) {
+    if (isPicture(file)) {
       if (before.concat(out).filter(a => a.data).length >= maxPictures) throw new Error(`A message has room for ${maxPictures} pictures.`)
       try {
         out.push(await picture(file))
@@ -49,6 +51,7 @@ export async function attached(files, before) {
       }
       continue
     }
+    if (picturesOnly) throw new Error(`${file.name || 'That file'} is not a picture. Drop PNG, JPEG, GIF, WebP or HEIC pictures.`)
     if (file.size > maxFileText) throw new Error(`${file.name} is larger than 100 KB. Put it into the folder of the session instead.`)
     const text = await file.text()
     if (text.includes('\0')) throw new Error(`${file.name} is neither a picture nor a text.`)

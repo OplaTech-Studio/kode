@@ -8,10 +8,12 @@ import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
 import { openTeamCostSheet, showTeam, syncTeamRow, takeBoard, teamOffline } from './team.js'
 import { openRecapMore, recapOffline, showRecap, syncRecapRow } from './recap.js'
+import { initFileDrop } from './drop.js'
 import version from './version.js'
 import './keyboard.js'
 
 initSheetGestures()
+initFileDrop()
 for (const [button, name] of [['fresh', 'plus'], ['devices', 'sliders'], ['back', 'back'], ['backteam', 'back'], ['backrecap', 'back'], ['recap-more', 'more'], ['talkto', 'chat'], ['more', 'more']]) $('#' + button).append(icon(name))
 
 const page = newKey() // tells this page from others of the same device

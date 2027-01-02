@@ -1,7 +1,8 @@
 // One conversation: Direction A reading in Direction B frame, inline approvals,
 // and the composer with separate Mode and Model choosers.
-import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, copies, el, icon, makeAxo, mouse, named, onSheetClose, pastTense, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
+import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, copies, el, icon, makeAxo, mouse, named, onSheetClose, pastTense, renderFileChips, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
 import { wasKeyboardOpenFor } from './keyboard.js'
+import { setChatDrop } from './drop.js'
 import { ask } from './api.js'
 import { block, diff, markdown } from './blocks.js'
 import { answeredElsewhere, answering, byThisPage, leftWords, question } from './ask.js'
@@ -532,6 +533,7 @@ export function show(id) {
   closePopovers(false)
   if (open) keep()
   open = id ? talkOf(id) : null
+  setChatDrop(open ? { onDrop: list => add(list, { picturesOnly: true }), onError: msg => wrong(msg) } : null)
   $('#aloud').textContent = ''
   if (!open) {
     $('#talk').replaceChildren()
@@ -795,6 +797,7 @@ function dock() {
       el('form', { class: 'composer-box field', onsubmit: submit },
         el('div', { class: 'composer-files', id: 'files' }),
         textEl,
+        el('p', { class: 'drop-hint', 'aria-hidden': 'true', text: 'Drop pictures to attach' }),
         el('div', { class: 'composer-bar' },
           el('div', { class: 'composer-left' }, attachBtn, pickPhoto, pickAny, btnMode, btnModel),
           goBtn))))
@@ -949,10 +952,11 @@ const cannot = problem => {
 }
 const wrong = s => { const e = $('#wrong'); if (e && e.textContent !== s) e.textContent = s }
 
-async function add(list) {
+async function add(list, opts) {
   const t = open
+  if (!t) return
   try {
-    t.files.push(...await attached([...list], t.files))
+    t.files.push(...await attached([...list], t.files, opts))
     wrong('')
   } catch (problem) {
     wrong(problem.message)
@@ -961,10 +965,7 @@ async function add(list) {
 }
 
 function files() {
-  $('#files')?.replaceChildren(...open.files.map((f, i) => el('span', { class: 'file file-chip' },
-    f.data ? el('img', { src: 'data:image/*;base64,' + f.data, alt: '' }) : icon('file', 'ic-xs'),
-    el('span', { class: 'cut', text: f.name }),
-    el('button', { type: 'button', class: 'file-chip-rm', 'aria-label': 'Take ' + f.name + ' away', onclick: () => { open.files.splice(i, 1); files(); face() } }, icon('close', 'ic-xs')))))
+  renderFileChips($('#files'), open.files, i => { open.files.splice(i, 1); files(); face() })
 }
 
 let sentAt = 0
