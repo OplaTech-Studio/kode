@@ -709,7 +709,7 @@ func executeInteractiveChatTurn(
 	_ = streams.flush()
 	saved := r.active.saveBestEffort(ctx, r.app, r.session)
 	r.app.currentRemoteSync().WorkChanged(remotesync.AfterTurn)
-	r.app.swarm().turnEnded(ctx, saved)
+	r.app.swarm().turnEnded(ctx, saved, outcome.Steps > 0)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
 	r.app.diary.turnOver(r.now().Sub(began)-(r.activity.Waited()-waited), r.app.LLMRouter.But(agent.OfMembers).Since(before), err, err == nil && r.mover.cut)

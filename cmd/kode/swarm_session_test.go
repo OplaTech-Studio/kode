@@ -395,3 +395,45 @@ func TestTeamAtLimitStaysLimitedAfterRestart(t *testing.T) {
 	waitForPlain(t, out, "2 of 2 working")
 	end()
 }
+
+func TestLeadReadRetriesAfterDBError(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who != "lead" {
+			<-release
+		}
+		return "", ""
+	})
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	waitForPlain(t, out, "lead ends its turn")
+	change := func(stmt string) {
+		r.query(func(db *sql.DB) error {
+			_, err := db.ExecContext(t.Context(), stmt)
+			return err
+		})
+	}
+	unread := func() (n int) {
+		r.query(func(db *sql.DB) error {
+			return db.QueryRowContext(t.Context(), `SELECT count(*) FROM team_messages WHERE recipient = 'lead' AND delivered_at IS NULL`).Scan(&n)
+		})
+		return n
+	}
+	change(`CREATE TRIGGER fail_lead_read BEFORE UPDATE OF delivered_at ON team_messages WHEN OLD.recipient = 'lead' BEGIN SELECT RAISE(ABORT, 'disk error'); END`)
+	close(release)
+	r.model.wait(t, "lead", 3)
+	waitForPlain(t, out, "the mail of the team: ")
+	if n := unread(); n != 2 {
+		t.Fatalf("%d lead messages unread after failed LeadRead, want 2", n)
+	}
+	change(`DROP TRIGGER fail_lead_read`)
+	send("and now?\r")
+	r.model.wait(t, "lead", 4)
+	for deadline := time.Now().Add(10 * time.Second); unread() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("LeadRead was never retried after DB error: %d unread", unread())
+		}
+	}
+	end()
+}

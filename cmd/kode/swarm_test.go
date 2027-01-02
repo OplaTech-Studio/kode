@@ -21,6 +21,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -533,5 +534,112 @@ func TestSwarmStopWaitExitsWhenSessionEnds(t *testing.T) {
 	}
 	if err := s.letGo(); err != nil {
 		t.Fatalf("letGo after s.gone closed = %v, want nil", err)
+	}
+}
+
+type blockingPromptHooks struct {
+	block bool
+}
+
+func (h *blockingPromptHooks) UserPromptSubmit(context.Context, string) (agent.HookDecision, error) {
+	if h.block {
+		return agent.HookDecision{Blocked: true, Reason: "hold on"}, nil
+	}
+	return agent.HookDecision{}, nil
+}
+func (*blockingPromptHooks) PreToolUse(context.Context, string, string, string, json.RawMessage) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+func (*blockingPromptHooks) PostToolUse(context.Context, string, string, string, json.RawMessage, string, bool) (string, error) {
+	return "", nil
+}
+func (*blockingPromptHooks) Stop(context.Context, bool, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+func (*blockingPromptHooks) SubagentStop(context.Context, string, bool, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+func (*blockingPromptHooks) PreCompact(context.Context, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+func (*blockingPromptHooks) Notify(context.Context, string, string) error { return nil }
+
+func TestLeadMailStaysUnreadWhenTurnNeverEntersHistory(t *testing.T) {
+	t.Parallel()
+	model := &teamModel{asked: map[string][]modelRequest{}}
+	srv := httptest.NewServer(model)
+	t.Cleanup(srv.Close)
+	home, repo := newTUITestRepo(t, srv.URL, "")
+	a, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	renderer := ui.NewRenderer(io.Discard, ui.NewStyles(false))
+	a.activity = ui.NewActivity(renderer, false, nil)
+	active := &activeSession{id: "lead-blocked"}
+	a.diary = a.newDiary(active.currentID)
+	sess, err := agent.NewSession(agent.SessionOptions{
+		InitialHistory: []llm.Message{
+			{Role: llm.RoleUser, Content: "start"},
+			{Role: llm.RoleAssistant, Content: "ready"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSwarm(t.Context(), a, sess, active)
+	a.swarmRef.Store(s)
+	t.Cleanup(s.leave)
+
+	run := team.Run{ID: "lead1", SessionID: active.currentID(), Kind: "swarm", Goal: "check", State: team.RunActive}
+	if err := s.store.CreateRun(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.PutMember(t.Context(), run.ID, "a", team.MemberSpec{Role: "look"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.restore(t.Context(), active.currentID()); err != nil {
+		t.Fatal(err)
+	}
+	s.Crew().Resume()
+	if err := s.store.Send(t.Context(), run, team.Message{
+		From: "a", To: team.Lead, Kind: team.MsgQuestion, Body: "which branch?", Key: "q1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hook := &blockingPromptHooks{block: true}
+	r := &repl{
+		app:      a,
+		now:      time.Now,
+		renderer: renderer,
+		activity: a.activity,
+		blocks:   &turnBlocks{},
+		session:  sess,
+		loop:     agent.NewLoop(agent.LoopOptions{Session: sess, Router: a.LLMRouter, Executor: a.Subagents, LifecycleHooks: hook}),
+		active:   active,
+		goal:     &goalLoop{},
+		learn:    &learner{},
+		mover:    &mover{},
+	}
+
+	line, ok := s.Take()
+	if !ok || !strings.Contains(line.text, "which branch?") {
+		t.Fatalf("Take = %+v, %v", line, ok)
+	}
+	if _, err := executeInteractiveChatTurn(t.Context(), r, line.text+typedByNobody, nil, nil); err != nil {
+		t.Fatalf("blocked turn returned error: %v", err)
+	}
+	unread, err := s.store.Unread(t.Context(), run.ID, team.Lead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unread) != 1 || unread[0].Body != "which branch?" {
+		t.Errorf("unread after blocked turn = %+v, want message preserved", unread)
+	}
+	again, ok := s.Take()
+	if !ok || !strings.Contains(again.text, "which branch?") {
+		t.Errorf("Take after blocked turn = %+v, %v, want message redeliverable", again, ok)
 	}
 }

@@ -46,9 +46,9 @@ type swarm struct {
 	end   func() error
 	// gone is closed once the last team, a member of which did not stop in time, has ended.
 	gone chan struct{}
-	// seen is the last message that the conversation of the lead has, and read
-	// the last one that was saved with it.
-	seen, read int64
+	// seen is the last message taken for the lead, kept is the last one that
+	// entered its conversation, and read is the last one marked in the store.
+	seen, kept, read int64
 }
 
 func newSwarm(ctx context.Context, a *app, session *agent.Session, active *activeSession) *swarm {
@@ -177,7 +177,7 @@ func (s *swarm) letGo() error {
 	}
 	s.mu.Lock()
 	end, gone := s.end, s.gone
-	s.crew, s.host, s.end, s.done, s.doneAt, s.stuck, s.seen, s.read = nil, nil, nil, "", time.Time{}, nil, 0, 0
+	s.crew, s.host, s.end, s.done, s.doneAt, s.stuck, s.seen, s.kept, s.read = nil, nil, nil, "", time.Time{}, nil, 0, 0, 0
 	s.mu.Unlock()
 	if end != nil {
 		return end()
@@ -218,14 +218,14 @@ func (s *swarm) restore(ctx context.Context, sessionID string) error {
 // reopen leaves the running crew and opens run again while keeping what the lead has read.
 func (s *swarm) reopen(ctx context.Context, run team.Run) error {
 	s.mu.Lock()
-	seen, read := s.seen, s.read
+	seen, kept, read := s.seen, s.kept, s.read
 	s.mu.Unlock()
 	s.leave()
 	if err := s.open(ctx, run); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.seen, s.read = seen, read
+	s.seen, s.kept, s.read = seen, kept, read
 	s.mu.Unlock()
 	return nil
 }
@@ -236,8 +236,9 @@ func (s *swarm) restored(goesOn bool) {
 	if crew := s.Crew(); crew != nil {
 		s.mu.Lock()
 		s.seen = team.LastLetter(s.session.History())
+		s.kept = s.seen
 		s.mu.Unlock()
-		s.turnEnded(s.ctx, false) // what it waited for the user with, it still does
+		s.turnEnded(s.ctx, false, false) // what it waited for the user with, it still does
 		if crew.Paused() && !goesOn {
 			left := "waits: /swarm resume lets it go on"
 			if crew.Limited() {
@@ -360,7 +361,7 @@ func (s *swarm) stuckOn() string {
 
 // turnEnded records which mail the lead has read, once that is in its saved
 // conversation, and which task it could not help with.
-func (s *swarm) turnEnded(ctx context.Context, saved bool) {
+func (s *swarm) turnEnded(ctx context.Context, saved, entered bool) {
 	crew := s.Crew()
 	if crew == nil {
 		return
@@ -369,25 +370,35 @@ func (s *swarm) turnEnded(ctx context.Context, saved bool) {
 	if err != nil {
 		s.app.warnOnce("the board of the team: " + err.Error())
 	}
+	var last int64
+	if !entered && s.session != nil {
+		last = team.LastLetter(s.session.History())
+	}
 	s.mu.Lock()
 	s.stuck = nil
 	if at := slices.IndexFunc(tasks, func(t team.Task) bool { return t.State == team.TaskBlocked }); at >= 0 {
 		s.stuck = &tasks[at]
 	}
-	s.mu.Unlock()
-	if !saved {
-		return
+	if entered {
+		s.kept = max(s.kept, s.seen)
+	} else {
+		s.kept = max(s.kept, last)
+		s.seen = s.kept
 	}
-	s.mu.Lock()
-	seen, news := s.seen, s.seen != s.read
-	s.read = seen
+	toMark, news := s.kept, saved && s.kept > s.read
 	s.mu.Unlock()
 	if !news {
 		return
 	}
-	if err := crew.LeadRead(context.WithoutCancel(ctx), seen); err != nil {
+	if err := crew.LeadRead(context.WithoutCancel(ctx), toMark); err != nil {
 		s.app.warnOnce("the mail of the team: " + err.Error())
+		return
 	}
+	s.mu.Lock()
+	if s.crew == crew {
+		s.read = max(s.read, toMark)
+	}
+	s.mu.Unlock()
 }
 
 // used counts a request of the lead against the limits of the team.
@@ -445,6 +456,7 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 		if s.Crew() != nil {
 			s.mu.Lock()
 			s.seen = team.LastLetter(s.session.History())
+			s.kept = s.seen
 			s.mu.Unlock()
 		}
 	}
