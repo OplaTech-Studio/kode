@@ -4,7 +4,7 @@ import { $, agree, ago, asksAgain, calm, el, icon, makeAxo, named, sends, sheet,
 import { ask } from './api.js'
 import { newKey } from './send.js'
 import { MODE_SPECS } from './choosers.js'
-import { answeredElsewhere, compactHomeFallback, question } from './ask.js'
+import { answeredElsewhere, answering, byThisPage, compactHomeFallback, leftWords, question } from './ask.js'
 import { commandMenu, menuKey, suggest } from './commands.js'
 import { teamRow } from './team.js'
 
@@ -19,6 +19,7 @@ const fetching = new Set()
 
 // Focus Stage state: pin the top card so SSE list updates never swap a question under the user's finger.
 let pinnedId = null
+let stagedQ = null // { sessionId, id } of the live question card shown on Home
 let lastCardKey = ''
 let lastOff = false
 let settleNote = ''
@@ -38,11 +39,20 @@ export function clearList() {
   known.clear()
   teams.clear()
   pinnedId = null
+  stagedQ = null
   lastCardKey = ''
   lastOff = false
   lastArgs = null
   $('#focus-stage')?.replaceChildren()
   $('#rows')?.replaceChildren()
+}
+
+function rescueWords(sessionId, qId) {
+  const words = leftWords(sessionId, qId)
+  if (!words) return
+  const key = 'draft:' + sessionId
+  const cur = localStorage.getItem(key) || ''
+  localStorage.setItem(key, [cur, words].filter(Boolean).join('\n\n'))
 }
 
 async function fetchQuestion(row) {
@@ -111,6 +121,26 @@ function renderStage(rows, open, team, machine, transitionOpts) {
     const w = waitingById.get(id)
     if (!w || !w.asksId || item.q?.id !== w.asksId) qCache.delete(id)
   }
+  if (stagedQ && !waiting.some(r => r.id === stagedQ.sessionId && r.asksId === stagedQ.id)) {
+    const prev = stagedQ
+    stagedQ = null
+    if ($('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
+    if (prev.sessionId !== open && !answering.has(prev.id)) {
+      const mine = byThisPage(prev.id)
+      if (mine) {
+        mine.then(yes => {
+          if (yes) leftWords(prev.sessionId, prev.id)
+          else {
+            rescueWords(prev.sessionId, prev.id)
+            answeredElsewhere()
+          }
+        })
+      } else {
+        rescueWords(prev.sessionId, prev.id)
+        answeredElsewhere()
+      }
+    }
+  }
   const openQ = $('#sheet')?.open && $('#sheet').dataset.forQuestion
   if (openQ && !waiting.some(r => qCache.get(r.id)?.q?.id === openQ) && !rows.some(r => r.id === open && r.state === 'asks')) $('#sheet').close()
   if (!waiting.some(r => r.id === pinnedId)) pinnedId = waiting[0]?.id || null
@@ -167,13 +197,25 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   let incoming = null
   if (top) {
     if (cached) {
+      stagedQ = { sessionId: top.id, id: cached.id }
       incoming = question(top.id, cached, (why, meta) => {
         qCache.delete(top.id)
-        if (why) answeredElsewhere(why)
-        const [curRows, curOpen, curTeam] = lastArgs || [rows, open, team]
+        if (stagedQ?.id === cached.id) stagedQ = null
+        const [curRows, curOpen, curTeam, curMachine] = lastArgs || [rows, open, team, machine]
+        if (why) {
+          rescueWords(top.id, cached.id)
+          answeredElsewhere(why)
+          lastCardKey = ''
+          const nextRows = curRows.map(r => r.id === top.id && r.asksId === cached.id ? { ...r, asksId: '' } : r)
+          if (lastArgs) {
+            lastArgs = [nextRows, curOpen, curTeam, curMachine]
+            renderStage(...lastArgs, null)
+          }
+          return
+        }
         const remaining = curRows.filter(r => canStage(r) && r.id !== top.id)
         if (meta?.phrase) showSettle(meta.phrase, remaining.length === 0, meta.approved)
-        const nextRows = curRows.map(r => r.id === top.id ? { ...r, state: 'works', now: '' } : r)
+        const nextRows = curRows.map(r => r.id === top.id ? { ...r, state: 'works', now: '', asksId: '' } : r)
         pinnedId = remaining[0]?.id || null
         lastCardKey = ''
         if (lastArgs) {
@@ -183,10 +225,12 @@ function renderStage(rows, open, team, machine, transitionOpts) {
         }
       }, { home: true, title: top.title, queueTotal: waiting.length, openOnRight })
     } else {
+      stagedQ = null
       incoming = compactHomeFallback(top, waiting.length, openOnRight)
     }
     stage.append(incoming)
   } else {
+    stagedQ = null
     const mood = off ? 'sleep' : celebrating ? 'happy' : workingCount > 0 ? 'typing' : 'idle'
     const heading = rows.length === 0 ? 'No sessions yet' : 'Nothing waits for you'
     const sub = off

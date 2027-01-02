@@ -531,8 +531,8 @@ export function placeTip() {
   $(ofChat || inChat && !wide.matches ? '#tip-chat' : '#tip').append(shown)
 }
 
-export function briefly(text) {
-  const mine = tip([el('b', { text })], true)
+export function briefly(text, chat = $('#app')?.dataset.view === 'chat') {
+  const mine = tip([el('b', { text })], chat)
   setTimeout(() => { if (mine === shown) endTip() }, 5000)
   return mine
 }

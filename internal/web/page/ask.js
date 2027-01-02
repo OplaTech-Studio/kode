@@ -30,7 +30,8 @@ const unheard = new Map()
 // has given none. kode counts the same answer once, and says so again when it is asked again.
 export function byThisPage(id) {
   const given = unheard.get(id)
-  return given && ask('answer', given, { quietly: true }).then(() => true, () => false)
+  if (!given) return undefined
+  return ask('answer', given, { quietly: true }).then(() => { unheard.delete(id); return true }, () => { unheard.delete(id); return false })
 }
 
 // isPermanentDelete is true only when kode itself says a file is being permanently deleted.

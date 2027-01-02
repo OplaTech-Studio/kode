@@ -858,6 +858,67 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// homeConcurrentAnswer verifies Home Focus Stage rescues Decline drafts and announces when
+// another device answers, and confirms lost-in-flight answers via byThisPage without false alerts.
+async function homeConcurrentAnswer() {
+  const now = Date.now()
+  localStorage.removeItem('draft:a')
+  localStorage.removeItem('words:a')
+  // 1. Another device answers while Decline sheet is open on Home
+  await open('a')
+  const { id: q1 } = await test('asks')
+  await wait('q1 in chat', () => $('#chat-ask'))
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', asksId: q1, now: 'Run it?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  $('#back').click()
+  await wait('q1 on home focus stage', () => $('#focus-stage .decision-card') && !$('#focus-stage .stage-deck.early'))
+  await click('Decline…')
+  await wait('decline sheet open on home', () => $('#sheet').open && $('#sheet textarea'))
+  type('keep my home decline note', $('#sheet textarea'))
+  $('#tip')?.replaceChildren()
+  await test('answered')
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', now: 'Working', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await wait('sheet closes when another device answers', () => !$('#sheet').open && $('#focus-stage .calm-stage'))
+  await sleep(150)
+  check('Home announces when another device answers and moves the Decline draft to draft:<id>',
+    $('#tip').innerText.includes('answered elsewhere') && !localStorage.getItem('words:a') && (localStorage.getItem('draft:a') || '').includes('keep my home decline note'),
+    JSON.stringify({ tip: $('#tip').innerText, words: localStorage.getItem('words:a'), draft: localStorage.getItem('draft:a') }))
+  localStorage.removeItem('draft:a')
+  $('#tip')?.replaceChildren()
+
+  // 2. Answer response lost in flight on Home, then list shows session working: byThisPage confirms it was ours
+  const { id: q2 } = await test('asks')
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', asksId: q2, now: 'Run it?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await wait('q2 on home focus stage', () => $('#focus-stage .decision-card') && !$('#focus-stage .stage-deck.early'))
+  await click('Decline…')
+  await wait('decline sheet for lost answer', () => $('#sheet').open && $('#sheet textarea'))
+  type('lost home decline', $('#sheet textarea'))
+  await sleep(800)
+  await test('lose')
+  await click('Send decline')
+  await wait('lost error on home decline sheet', () => $('#sheet .err')?.textContent)
+  await test('answer')
+  await test('answered')
+  $('#tip')?.replaceChildren()
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', now: 'Working', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await wait('calm stage after lost home answer settles', () => !$('#sheet').open && $('#focus-stage .calm-stage'))
+  await sleep(300)
+  check('Home confirms a lost-in-flight answer via byThisPage without claiming answered elsewhere',
+    !$('#tip').innerText.includes('answered elsewhere') && !localStorage.getItem('words:a') && !localStorage.getItem('draft:a'),
+    JSON.stringify({ tip: $('#tip').innerText, words: localStorage.getItem('words:a'), draft: localStorage.getItem('draft:a') }))
+}
+
 // tableGap verifies a right-aligned column followed by a left-aligned column keeps a visible gap.
 async function tableGap() {
   const { block } = await import('/blocks.js')
@@ -1268,6 +1329,7 @@ try {
   await largeTextLayout()
   await diffLayout()
   await tableGap()
+  await homeConcurrentAnswer()
   await focusStage()
   await themeAndChoosers()
   await badHash()
