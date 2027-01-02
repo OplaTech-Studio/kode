@@ -250,6 +250,7 @@ export function wireHScrollFades(root = document) {
 
 // Native <dialog> bottom sheet with drag-to-dismiss on phone and Safari closedby="any" fallback.
 let afterSheetClose = null
+let earlyTimer = 0
 const sheetEl = () => $('#sheet')
 
 function runSheetClose() {
@@ -268,16 +269,33 @@ export function closeSheet() {
   runSheetClose()
 }
 
+function clearEarly() {
+  clearTimeout(earlyTimer)
+  earlyTimer = 0
+  $('#sheet-body')?.classList.remove('early')
+}
+
+export function settleSheet() {
+  clearEarly()
+  const body = $('#sheet-body')
+  if (!body) return
+  body.classList.add('early')
+  earlyTimer = setTimeout(() => {
+    earlyTimer = 0
+    body.classList.remove('early')
+  }, settle)
+}
+
 export function sheet(title, ...content) {
   const d = sheetEl(), body = $('#sheet-body')
   const titleEl = $('#sheet-title'), closeBtn = $('#sheet-close')
+  clearEarly()
   afterSheetClose = null
   if (titleEl) titleEl.textContent = title
   if (closeBtn && !closeBtn.childElementCount) {
     closeBtn.append(icon('close'))
     closeBtn.onclick = () => closeSheet()
   }
-  body.classList.remove('early')
   body.replaceChildren(...content.flat().filter(c => c !== null && c !== undefined && c !== false))
   body.scrollTop = 0
   d.returnValue = ''
@@ -443,33 +461,50 @@ export const settle = 700 // milliseconds in which a tap cannot have been meant 
 
 export function sure(title, text, yes, act) {
   const wrong = el('p', { class: 'err', role: 'alert' })
+  const opened = Date.now()
+  let busy = false
+  const yesBtn = el('button', { type: 'button', class: 'btn btn-danger', text: yes, onclick: async () => {
+    if (busy || Date.now() - opened < settle) return
+    busy = true
+    yesBtn.disabled = true
+    wrong.textContent = ''
+    try {
+      await act()
+      if (d.open) d.close()
+    } catch (problem) {
+      wrong.textContent = problem.message
+    } finally {
+      busy = false
+      yesBtn.disabled = false
+    }
+  } })
   const d = sheet(title, el('p', { class: 'sheet-sub', text }), wrong, el('div', { class: 'action-pair', 'data-equal': 'true' },
     el('button', { type: 'button', class: 'btn btn-quiet', text: 'Cancel', autofocus: true, onclick: () => d.close() }),
-    el('button', { type: 'button', class: 'btn btn-danger', text: yes, onclick: async () => {
-      try {
-        await act()
-        d.close()
-      } catch (problem) {
-        wrong.textContent = problem.message
-      }
-    } })))
-  const now = $('#sheet-body')
-  now.classList.add('early')
-  setTimeout(() => now.classList.remove('early'), settle)
+    yesBtn))
+  settleSheet()
 }
 
 export const agree = ({ title, asks, notes }) => new Promise(done => {
+  const opened = Date.now()
+  let settled = false
+  const finish = yes => {
+    if (settled) return
+    settled = true
+    done(yes)
+  }
   const d = sheet(title, el('p', {}, el('b', { text: asks })), ...(notes || []).map(text => el('p', { class: 'sheet-sub', text })),
     el('div', { class: 'action-pair', 'data-equal': 'true' },
       el('button', { type: 'button', class: 'btn btn-quiet', text: 'No', autofocus: true, onclick: () => d.close() }),
-      el('button', { type: 'button', class: 'btn btn-primary', text: 'Yes', onclick: () => { done(true); d.close() } })))
-  const now = $('#sheet-body')
-  now.classList.add('early')
-  setTimeout(() => now.classList.remove('early'), settle)
+      el('button', { type: 'button', class: 'btn btn-primary', text: 'Yes', onclick: () => {
+        if (Date.now() - opened < settle) return
+        finish(true)
+        d.close()
+      } })))
+  settleSheet()
   const over = () => {
     if (d.open) return
     d.removeEventListener('close', over)
-    done(false)
+    finish(false)
   }
   d.addEventListener('close', over)
 })

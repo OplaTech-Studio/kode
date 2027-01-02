@@ -851,6 +851,58 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// sheetSettle verifies agree() and sure() reject activation during the 700ms settle window,
+// sure() prevents double invocation while busy, and .early timers never bleed across sheets.
+async function sheetSettle() {
+  const { agree, sheet, sure } = await import('/ui.js')
+
+  // 1. agree() must ignore activation within 700ms settle (e.g. keyboard Enter/Space)
+  let resolved = null
+  const p = agree({ title: 'Trust folder', asks: 'Trust this project?', notes: [] }).then(v => { resolved = v })
+  await sleep(50)
+  button('Yes').click()
+  await sleep(50)
+  check('agree ignores Yes activation during the 700ms settle window', resolved === null && $('#sheet').open, `resolved=${resolved} open=${$('#sheet').open}`)
+  await sleep(700)
+  button('Yes').click()
+  await p
+  check('agree accepts Yes once settle has elapsed', resolved === true && !$('#sheet').open, `resolved=${resolved}`)
+
+  // 2. sure() must ignore activation during settle and ignore double clicks while busy
+  let sureCalls = 0
+  sure('Delete item', 'Are you sure?', 'Delete now', async () => {
+    sureCalls++
+    await sleep(120)
+  })
+  await sleep(50)
+  button('Delete now').click()
+  await sleep(50)
+  check('sure ignores activation during the 700ms settle window', sureCalls === 0 && $('#sheet').open, `calls=${sureCalls}`)
+  await sleep(700)
+  button('Delete now').click()
+  button('Delete now').click()
+  await wait('sure closes after async action', () => !$('#sheet').open)
+  check('sure runs its action once even on rapid double click', sureCalls === 1, `calls=${sureCalls}`)
+
+  // 3. Closing an early sheet and opening a plain sheet must not leave .early on #sheet-body
+  sure('First', 'Sub', 'Go', () => {})
+  await sleep(80)
+  $('#sheet').close()
+  sheet('Plain sheet', document.createElement('p'))
+  check('opening a normal sheet clears .early left by an earlier confirm sheet', !$('#sheet-body').classList.contains('early'))
+  $('#sheet').close()
+
+  // 4. An old settle timer from a closed sheet must not prematurely clear .early on a new agree()
+  sure('Old', 'Sub', 'Go', () => {})
+  await sleep(550)
+  $('#sheet').close()
+  const p2 = agree({ title: 'New trust', asks: 'Trust?', notes: [] })
+  await sleep(250) // 800ms after first sheet (>700ms), only 250ms into second sheet (<700ms)
+  check('a previous sheet settle timer does not clear .early on a newer confirm sheet', $('#sheet-body').classList.contains('early'))
+  $('#sheet').close()
+  await p2
+}
+
 // staleQuestionCache verifies missing asksId never reuses an earlier cached question on Home Focus
 // Stage, and leaving asks state prunes qCache.
 async function staleQuestionCache() {
@@ -1057,6 +1109,7 @@ try {
   await wholeReadLock()
   await stageStability()
   await staleQuestionCache()
+  await sheetSettle()
   await focusStage()
   await themeAndChoosers()
   await badHash()

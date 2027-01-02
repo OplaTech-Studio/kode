@@ -1,6 +1,6 @@
 // What kode asks, on the Home Focus Stage or inline in a conversation. All of what it is about
 // can be read here, and an answer goes out with the digest of exactly that.
-import { $, announce, briefly, draw, el, icon, makeAxo, sends, settle, sheet, unheardOf, until, wide, wireHScrollFades } from './ui.js'
+import { $, announce, briefly, draw, el, icon, makeAxo, sends, settle, settleSheet, sheet, unheardOf, until, wide, wireHScrollFades } from './ui.js'
 import { ask } from './api.js'
 import { block, diff } from './blocks.js'
 
@@ -177,9 +177,7 @@ function openDeclineSheet(session, q, noOpt, send, kept, keep) {
     input, wrong,
     el('div', { class: 'action-pair', 'data-equal': 'true' }, cancelBtn, sendBtn))
   d.dataset.forQuestion = q.id
-  const body = $('#sheet-body')
-  body.classList.add('early')
-  setTimeout(() => body.classList.remove('early'), settle)
+  settleSheet()
   requestAnimationFrame(() => input.focus({ preventScroll: true }))
   const reveal = () => { if (d.open) setTimeout(() => input.scrollIntoView({ block: 'center' }), 50) }
   visualViewport?.addEventListener('resize', reveal)
