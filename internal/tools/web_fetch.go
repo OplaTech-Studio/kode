@@ -165,6 +165,9 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			return out, nil
 		}
 		safeErr := ui.ClipOneLine(err.Error(), 240)
+		if u, _ := httpclient.ParseWebURL(rawURL); u != nil && errors.Is(err, httpclient.ErrDisallowedAddress) && httpclient.IsLoopbackHost(u.Hostname()) {
+			safeErr += "; browser_open can open a server on this machine, if the user agrees"
+		}
 		log.Warn("web_fetch failed", zap.String("url", safeInputURL), zap.String("error", safeErr))
 		return CallOutput{
 			Content: "web_fetch failed: " + safeErr,

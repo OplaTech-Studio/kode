@@ -735,6 +735,7 @@ func TestWhatWebFetchDoesNotReadSaysWhy(t *testing.T) {
 		"https://docs.example.com/to-login":  "credentials in URL are not allowed",
 		"https://other.example.com/":         "network access to other.example.com requires interactive approval",
 		"https://denied.example.com/":        "web_fetch denied by policy: ",
+		"http://127.0.0.1:9/":                "browser_open can open a server on this machine",
 		" ":                                  "url is required",
 	} {
 		out, err := reg.Execute(t.Context(), "web_fetch", mustJSON(t, map[string]any{"url": url}))
