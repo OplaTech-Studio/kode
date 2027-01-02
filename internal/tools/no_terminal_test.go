@@ -21,7 +21,7 @@ func TestNoTerminalIsKnownByWhatProgramsPrint(t *testing.T) {
 		"the input device is not a TTY":                                   false,
 		"openpty(3) allocates a pseudo-terminal and returns descriptors.": false,
 	} {
-		if got := noTerminal.MatchString(text); got != want {
+		if got := noTerminal().MatchString(text); got != want {
 			t.Errorf("%q: %v", text, got)
 		}
 	}
@@ -42,7 +42,7 @@ func TestOnlyTheEndsOfEndlessOutputAreLookedThrough(t *testing.T) {
 		"in the middle":    {lot + why + lot, false},
 		"of a short one":   {lot[:9000] + why + lot[:9000], true},
 	} {
-		if got := noTerminal.MatchString(nearEnds(tt.output)); got != tt.want {
+		if got := noTerminal().MatchString(nearEnds(tt.output)); got != tt.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -30,8 +31,10 @@ const closedTmpNote = "[/tmp is closed to your commands: $TMPDIR is the place fo
 
 // noSharedMemory matches what programs print that may not write in /dev/shm, where the C
 // library keeps semaphores and shared memory. Python names neither the place nor what it was for.
-var noSharedMemory = regexp.MustCompile(`(?i)(?:SemLock\(|\bsem_open\b|\bshm_open\b|/dev/shm)(?:[^\n]*\n){0,8}[^\n]*(?:permission denied|not permitted|\bEACCES\b|\bEPERM\b)|` +
-	`(?:permission denied|not permitted)[^\n]*(?:/dev/shm|/psm_)`)
+var noSharedMemory = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:SemLock\(|\bsem_open\b|\bshm_open\b|/dev/shm)(?:[^\n]*\n){0,8}[^\n]*(?:permission denied|not permitted|\bEACCES\b|\bEPERM\b)|` +
+		`(?:permission denied|not permitted)[^\n]*(?:/dev/shm|/psm_)`)
+})
 
 const noSharedMemoryNote = "[Semaphores or shared memory with a name are closed to your commands on this system. Python's multiprocessing (Pool, Queue, ProcessPoolExecutor) needs them, " +
 	"and so does what uses it, such as flake8, n_jobs of scikit-learn or the workers of a DataLoader. Have it work in one process or with threads: flake8 -j1, n_jobs=1, num_workers=0, " +
@@ -45,7 +48,9 @@ const noRootNote = "[Nothing gets the rights of root in your sandbox, so sudo ca
 
 // pipRefused matches what pip prints that may not write where the Python of the user has its
 // packages.
-var pipRefused = regexp.MustCompile(`(?i)could not install packages due to an \w+: [^\n]*(?:permission denied|not permitted)`)
+var pipRefused = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)could not install packages due to an \w+: [^\n]*(?:permission denied|not permitted)`)
+})
 
 const pipRefusedNote = "[Your commands cannot install packages for the Python of the user. Make a virtual environment in the workspace, once: python3 -m venv --system-site-packages .venv ; " +
 	"then use .venv/bin/pip and .venv/bin/python. What the user has installed is found there, too.]"

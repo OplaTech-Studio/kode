@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -374,13 +375,15 @@ const endedWithItNote = "\n[what this command started with &, or as a daemon, ha
 
 // takesItsServer reports whether command starts something that should go on without it, and ends with it.
 func takesItsServer(command string) bool {
-	return agent.LeavesRunning(command) || daemonStart.MatchString(command)
+	return agent.LeavesRunning(command) || daemonStart().MatchString(command)
 }
 
 // daemonStart matches servers that go on by themselves. They say that all is well, end with the
 // command that has started them, and nobody finds them afterwards.
-var daemonStart = regexp.MustCompile(`\bpg_ctl\b[^;|&\n]*\sstart\b|\b(?:redis|valkey)-server\b[^;|&\n]*--daemonize\s+yes|\bmongod\b[^;|&\n]*\s--fork\b|\bmysqld\b[^;|&\n]*\s--daemonize\b|` +
-	`\bpm2\s+start\b|\bgunicorn\b[^;|&\n]*\s(?:-D|--daemon)\b|\bmemcached\b[^;|&\n]*\s-d\b|\bphp-fpm\b[^;|&\n]*\s-D\b|\bapachectl\s+(?:-k\s+)?start\b|(?:^|[;&\n]\s*)nginx(?:\s+-[cp]\s+\S+)*\s*(?:$|[;&\n])`)
+var daemonStart = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`\bpg_ctl\b[^;|&\n]*\sstart\b|\b(?:redis|valkey)-server\b[^;|&\n]*--daemonize\s+yes|\bmongod\b[^;|&\n]*\s--fork\b|\bmysqld\b[^;|&\n]*\s--daemonize\b|` +
+		`\bpm2\s+start\b|\bgunicorn\b[^;|&\n]*\s(?:-D|--daemon)\b|\bmemcached\b[^;|&\n]*\s-d\b|\bphp-fpm\b[^;|&\n]*\s-D\b|\bapachectl\s+(?:-k\s+)?start\b|(?:^|[;&\n]\s*)nginx(?:\s+-[cp]\s+\S+)*\s*(?:$|[;&\n])`)
+})
 
 // atMost is n units, or most when that is less; a huge n must not overflow.
 func atMost(n int, unit, most time.Duration) time.Duration {
@@ -562,7 +565,9 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 // offlineFailure matches what programs print when they cannot reach the
 // network, or open a port for a test. A pipe hides the exit code, so only the
 // text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|All attempts to connect to|usable wildcard IP|No plugin found for prefix|UnknownHostException|(?:Socket|Bind|Connect)Exception(?: \(\d+\))?: (?:permission denied|operation not permitted)|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+var offlineFailure = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|All attempts to connect to|usable wildcard IP|No plugin found for prefix|UnknownHostException|(?:Socket|Bind|Connect)Exception(?: \(\d+\))?: (?:permission denied|operation not permitted)|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+})
 
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
@@ -579,7 +584,7 @@ const offlineNote = "[This command had no network access, which a server on this
 // An error of Rust that nobody has made readable tells only its kind, of a port as of a file.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
 	tail := textutil.TailUTF8(out.Content, offlineTail)
-	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && (offlineFailure.MatchString(tail) || strings.Contains(tail, "kind: PermissionDenied")) {
+	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && (offlineFailure().MatchString(tail) || strings.Contains(tail, "kind: PermissionDenied")) {
 		out.Content += "\n" + offlineNote
 	}
 	return out
@@ -598,7 +603,9 @@ const nestedSandboxNote = "[Your commands run in a sandbox already, so this prog
 	"swift build, run and test take --disable-sandbox.]"
 
 // noTerminal matches what programs print that find no pseudo-terminal: the sandbox has none.
-var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|you have too many files are open|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
+var noTerminal = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)out of pty devices|no more ptys|you have too many files are open|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
+})
 
 const noTerminalNote = "[Commands of the bash tool have no pseudo-terminal, also with script, expect or tmux. " +
 	"terminal_start runs a program in one, shows you its screen, and terminal_type types into it. When you do not have it, look for it with tool_search.]"
@@ -649,7 +656,7 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + nestedSandboxNote
 	case !policy.SeeProcesses && noViewer.MatchString(said):
 		out.Content += "\n" + noViewerNote
-	case noTerminal.MatchString(said):
+	case noTerminal().MatchString(said):
 		out.Content += "\n" + noTerminalNote
 	case sandbox.GiveJavaTmp(said, policy.ProjectTmpDir):
 		out.Content += "\n" + javaTmpNote
@@ -661,11 +668,11 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + officeNote(runtime.GOOS)
 	case !policy.AllowNetwork && tsxSocket.MatchString(said):
 		out.Content += "\n" + tsxSocketNote
-	case noSharedMemory.MatchString(said):
+	case noSharedMemory().MatchString(said):
 		out.Content += "\n" + noSharedMemoryNote
 	case noRoot.MatchString(said):
 		out.Content += "\n" + noRootNote
-	case pipRefused.MatchString(said):
+	case pipRefused().MatchString(said):
 		out.Content += "\n" + pipRefusedNote
 	case t.state.refusedKeys(inOne) && !needsSignIn.MatchString(command):
 		out.Content += "\n" + keysNote
@@ -781,7 +788,7 @@ type CheckCommand struct {
 // OfflineFailure is what a command printed that looks like that of one that needs the
 // network, or "". On macOS a test that opens a port on this machine prints it, too.
 func OfflineFailure(output string) string {
-	return offlineFailure.FindString(textutil.TailUTF8(output, offlineCheckTail))
+	return offlineFailure().FindString(textutil.TailUTF8(output, offlineCheckTail))
 }
 
 // RunCheck runs a command, never outside the OS sandbox. A command that fails or

@@ -103,7 +103,7 @@ var refusedPlace = regexp.MustCompile(`(?:^|[\s'"(=` + "`" + `])(/[^\n:'"` + "`"
 func refusedInRoot(output, root string, unsure bool) bool {
 	nameless, elsewhere := false, false
 	for line := range strings.SplitSeq(output, "\n") {
-		if !notAllowed.MatchString(line) || offlineFailure.MatchString(line) {
+		if !notAllowed.MatchString(line) || offlineFailure().MatchString(line) {
 			continue
 		}
 		place := refusedPlace.FindStringSubmatch(line)
