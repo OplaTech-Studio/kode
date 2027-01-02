@@ -186,7 +186,7 @@ func TestWhatIsTypedIsHeldToTheRules(t *testing.T) {
 				last = typing(args)
 			}
 			// On a busy machine the program is not yet done when the answer comes.
-			for until := time.Now().Add(20 * time.Second); strings.HasPrefix(c.said, "ran ") && !strings.Contains(last.Content, c.said) && time.Now().Before(until); {
+			for until := time.Now().Add(20 * time.Second); (c.said == "$" || strings.HasPrefix(c.said, "ran ")) && !strings.Contains(last.Content, c.said) && time.Now().Before(until); {
 				last = typing(`{"id":"bg_1"}`)
 			}
 			if len(*asked) != c.asked || !strings.Contains(last.Content, c.said) {
