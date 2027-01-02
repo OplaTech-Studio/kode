@@ -339,7 +339,7 @@ func (m *markdownStream) drawImage(im inlineImage) error {
 		return m.emitWrappedSpans([]styledSpan{{text: imageLabel(im.alt), style: style, link: target}}, "", 0, "", 0)
 	}
 	*m.imgBudget -= len(d.data)
-	lines, below := m.links.draw(d, m.termWidth()-4)
+	lines, below := m.links.draw(d, m.graphicWidth())
 	for _, line := range lines {
 		if err := m.emitPrefixed(line); err != nil {
 			return err

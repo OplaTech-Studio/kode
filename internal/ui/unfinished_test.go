@@ -107,3 +107,91 @@ func TestAnAnswerThatComesAgainStandsThereOnce(t *testing.T) {
 		t.Errorf("the screen shows\n%s", got)
 	}
 }
+
+func TestQuotedTableStreamsWordByWord(t *testing.T) {
+	t.Parallel()
+	src := strings.Join([]string{
+		"> Coding agent, window 3.000 token:",
+		"> | Mảnh | Nội dung | Token |",
+		"> |---|---|---:|",
+		"> | 1 | system prompt | 250 |",
+		"> - ghi chú đầu",
+		"> ```go",
+		"> x := 1",
+		"> ```",
+		"",
+		"Xong.",
+	}, "\n")
+	run := func(live bool) string {
+		var out lockedBuffer
+		width := func() int { return 64 }
+		r := NewRenderer(&out, NewStyles(true))
+		r.SetInteractive(width)
+		a := NewActivity(r, live, width)
+		a.now = func() time.Time { return time.Unix(1000, 0) }
+		r.OnStreamOutput(a.Streaming)
+		a.Thinking(1)
+		s := r.BeginStream()
+		for word := range strings.SplitAfterSeq(src, " ") {
+			if err := s.WriteText(word); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		a.Finish()
+		return scrollback(&out)
+	}
+	want, got := run(false), run(true)
+	if got != want {
+		t.Errorf("live quoted stream ended as:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(got, "│ ┌") || strings.Contains(got, "|---|---|") {
+		t.Errorf("quoted table not drawn:\n%s", got)
+	}
+}
+
+func TestQuotedTableReflowsOnScreenResize(t *testing.T) {
+	t.Parallel()
+
+	tty := newResizableTTY(80, 18)
+	buf := &syncBuf{}
+	scr := NewScreen(buf, tty, NewStyles(true))
+	if err := scr.enter(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(scr.exit)
+
+	r := NewRenderer(scr, NewStyles(true))
+	r.SetInteractive(func() int {
+		cols, _ := scr.size()
+		return cols
+	})
+	s := r.BeginStream()
+	src := "> Intro:\n> | Mảnh | Nội dung | Tổng token |\n> |---|---|---:|\n> | 1 | system prompt | 250 |\n"
+	if err := s.WriteText(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	wide := strings.Join(frame(scr, buf), "\n")
+	if !strings.Contains(wide, "│ ┌") || !strings.Contains(wide, "│ │ 1") {
+		t.Fatalf("wide screen frame missing quoted table:\n%s", wide)
+	}
+	// Shrink so the table switches to wrapped rows, still inside the quote bar.
+	tty.resize(22, 18)
+	scr.resized()
+	narrow := strings.Join(frame(scr, buf), "\n")
+	if !strings.Contains(narrow, "│ - Mảnh: 1") {
+		t.Fatalf("narrow reflow lost quote bar:\n%s", narrow)
+	}
+	// Widen again so the bordered table returns inside the quote bar.
+	tty.resize(80, 18)
+	scr.resized()
+	again := strings.Join(frame(scr, buf), "\n")
+	if !strings.Contains(again, "│ ┌") || !strings.Contains(again, "│ │ 1") {
+		t.Fatalf("wide reflow lost quoted table:\n%s", again)
+	}
+}

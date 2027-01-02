@@ -14,15 +14,16 @@ import (
 // in the terminal. It holds text, names of styles and numbers, never HTML: whatever a model
 // writes stays text there.
 type PageBlock struct {
-	Kind  string        `json:"k"`
-	Level int           `json:"n,omitempty"`     // of a heading
-	Spans []PageSpan    `json:"s,omitempty"`     // of a paragraph, heading or quote, and the title of a chart
-	Lines [][]PageSpan  `json:"lines,omitempty"` // of code
-	Lang  string        `json:"lang,omitempty"`  // that the code is written in, for who copies it
-	Items []PageItem    `json:"items,omitempty"`
-	Rows  [][]PageCells `json:"rows,omitempty"`  // of a table, the header first
-	Sides []string      `json:"sides,omitempty"` // of its columns: "", "middle" or "right"
-	Math  any           `json:"m,omitempty"`     // MathML: a tag, its attributes, and what is in it
+	Kind   string        `json:"k"`
+	Level  int           `json:"n,omitempty"`      // of a heading
+	Spans  []PageSpan    `json:"s,omitempty"`      // of a paragraph, heading or quote, and the title of a chart
+	Blocks []PageBlock   `json:"blocks,omitempty"` // of a quote that holds blocks of its own
+	Lines  [][]PageSpan  `json:"lines,omitempty"`  // of code
+	Lang   string        `json:"lang,omitempty"`   // that the code is written in, for who copies it
+	Items  []PageItem    `json:"items,omitempty"`
+	Rows   [][]PageCells `json:"rows,omitempty"`  // of a table, the header first
+	Sides  []string      `json:"sides,omitempty"` // of its columns: "", "middle" or "right"
+	Math   any           `json:"m,omitempty"`     // MathML: a tag, its attributes, and what is in it
 
 	Chart   *PageChart     `json:"chart,omitempty"`
 	Legend  []PageColor    `json:"legend,omitempty"`
@@ -143,6 +144,7 @@ type pageReader struct {
 	more  bool
 	lines []string
 	at    int
+	depth int
 	blank bool // an empty line came before
 	out   []PageBlock
 }
@@ -161,6 +163,10 @@ func (r *pageReader) next() {
 		return
 	}
 	if r.formula(trimmed) {
+		return
+	}
+	if d, _, _ := parseQuotePrefix(line, 1); d > 0 {
+		r.quote()
 		return
 	}
 	r.at++
@@ -183,13 +189,64 @@ func (r *pageReader) next() {
 	}
 }
 
-// textLine adds a line to the paragraph, list or quote before it, or begins one.
+// quote takes consecutive lines beginning with ">" and parses their inner
+// Markdown into child blocks. A quote holding one plain paragraph keeps the
+// compact Spans form; any other holds its child blocks.
+func (r *pageReader) quote() {
+	var inner []string
+	for r.at < len(r.lines) {
+		d, rest, _ := parseQuotePrefix(r.lines[r.at], 1)
+		if d == 0 {
+			break
+		}
+		inner = append(inner, rest)
+		r.at++
+	}
+	if r.depth >= maxQuoteDepth {
+		var spans []PageSpan
+		for _, ln := range inner {
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
+			}
+			if len(spans) > 0 {
+				spans = append(spans, PageSpan{Text: "\n"})
+			}
+			if len(ln) > maxMarkdownLineBytes {
+				spans = append(spans, PageSpan{Text: TermSafe(t)})
+			} else {
+				spans = append(spans, pageSpans(t)...)
+			}
+		}
+		if len(spans) > 0 {
+			r.add(PageBlock{Kind: pageQuote, Spans: spans})
+		}
+		return
+	}
+	sub := pageReader{
+		pages: r.pages,
+		more:  r.more && r.at == len(r.lines),
+		lines: inner,
+		depth: r.depth + 1,
+	}
+	for sub.at < len(sub.lines) {
+		sub.next()
+	}
+	if len(sub.out) == 0 {
+		return
+	}
+	if len(sub.out) == 1 && sub.out[0].Kind == pageText {
+		r.add(PageBlock{Kind: pageQuote, Spans: sub.out[0].Spans})
+		return
+	}
+	r.add(PageBlock{Kind: pageQuote, Blocks: sub.out})
+}
+
+// textLine adds a line to the paragraph or list before it, or begins one.
 func (r *pageReader) textLine(line string) {
 	kind, item := pageText, PageItem{}
 	start := leadingSpaces(line)
-	if start < len(line) && line[start] == '>' {
-		kind, start = pageQuote, start+1
-	} else if indent, at, ok := unorderedListStart(line); ok {
+	if indent, at, ok := unorderedListStart(line); ok {
 		kind, start, item.Level = pageList, at, indent/2
 	} else if indent, mark, at, ok := orderedListStart(line); ok {
 		kind, start, item.Level, item.Mark = pageList, at, indent/2, mark

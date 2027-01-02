@@ -143,12 +143,12 @@ func (m *markdownStream) emitBlock(draw func(*markdownStream) error) error {
 	if s == nil {
 		return draw(m)
 	}
-	started, lang, indent := m.started, m.codeLang, m.codeIndent
+	started, lang, indent, quoteDepth := m.started, m.codeLang, m.codeIndent, m.quoteDepth
 	lay := func(cols int) (text string, d *markdownStream, err error) {
 		var b strings.Builder
 		noImages := 0
 		d = newMarkdownStream(&b, m.styles, func() int { return cols }, m.links, &noImages)
-		d.started, d.codeLang, d.codeIndent = started, lang, indent
+		d.started, d.codeLang, d.codeIndent, d.quoteDepth = started, lang, indent, quoteDepth
 		err = draw(d)
 		return b.String(), d, err
 	}

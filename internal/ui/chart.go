@@ -442,7 +442,7 @@ func (c *chart) ticks(lo, hi float64, of func(planePoint) float64) []float64 {
 // drawChart shows c in rows of text, with a picture for its lines where the
 // terminal has them.
 func (m *markdownStream) drawChart(c *chart) error {
-	width := min(m.termWidth()-4, maxChartCols)
+	width := min(m.graphicWidth(), maxChartCols)
 	if c.title != "" {
 		if err := m.emitWrappedSpans([]styledSpan{{text: c.title, style: spanBold}}, "", 0, "", 0); err != nil {
 			return err

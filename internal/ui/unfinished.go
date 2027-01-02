@@ -35,7 +35,7 @@ func (m *markdownStream) unfinished() []string {
 	var b bytes.Buffer
 	p := *m
 	p.out, p.lineBuf, p.links, p.onImageRows, p.imgBudget = &b, strings.Builder{}, nil, nil, new(int)
-	if strings.Trim(line, " `~") == "" { // a fence, perhaps
+	if _, rest, _ := parseQuotePrefix(line, maxQuoteDepth); strings.Trim(rest, " `~") == "" { // a fence or empty quote bar, perhaps
 		line = ""
 	}
 	_ = p.showHeld(line) // a buffer takes everything
@@ -48,27 +48,24 @@ func (m *markdownStream) unfinished() []string {
 // showHeld prints what m holds back and then line, which is not over.
 func (m *markdownStream) showHeld(line string) error {
 	if m.inCode {
-		held := slices.Clone(m.drawing)
-		if line != "" {
-			held = append(held, m.codeText(line))
-		}
-		for _, ln := range held {
-			if err := m.emitCodeLine(ln); err != nil {
-				return err
-			}
-		}
-		return nil
+		return m.showHeldCode(line)
 	}
 	m.tableRaw, m.formula = slices.Clone(m.tableRaw), slices.Clone(m.formula)
-	switch {
-	case line == "":
-	case len(m.tableRaw) > 0 && strings.HasPrefix(strings.TrimSpace(line), "|"):
-		m.tableRaw = append(m.tableRaw, strings.TrimRight(line, " |")+" |")
-	case len(m.formula) > 0:
-		m.formula = append(m.formula, line)
-	default:
-		if err := m.renderLine(line); err != nil {
-			return err
+	if line != "" {
+		limit := maxQuoteDepth
+		if len(m.formula) > 0 {
+			limit = m.quoteDepth
+		}
+		depth, inner, _ := parseQuotePrefix(line, limit)
+		switch {
+		case !m.progActive && depth == m.quoteDepth && len(m.tableRaw) > 0 && strings.HasPrefix(strings.TrimSpace(inner), "|"):
+			m.tableRaw = append(m.tableRaw, strings.TrimRight(inner, " |")+" |")
+		case !m.progActive && depth == m.quoteDepth && len(m.formula) > 0:
+			m.formula = append(m.formula, inner)
+		default:
+			if err := m.processLine(line); err != nil {
+				return err
+			}
 		}
 	}
 	if err := m.flushPendingTable(); err != nil {
@@ -77,11 +74,38 @@ func (m *markdownStream) showHeld(line string) error {
 	return m.flushMath()
 }
 
+func (m *markdownStream) showHeldCode(line string) error {
+	held := slices.Clone(m.drawing)
+	if line != "" {
+		depth, inner, _ := parseQuotePrefix(line, m.quoteDepth)
+		if depth < m.quoteDepth {
+			for _, ln := range held {
+				if err := m.emitCodeLine(ln); err != nil {
+					return err
+				}
+			}
+			if err := m.setQuoteDepth(depth); err != nil {
+				return err
+			}
+			return m.processLine(line)
+		}
+		if strings.Trim(inner, " `~") != "" {
+			held = append(held, m.codeText(inner))
+		}
+	}
+	for _, ln := range held {
+		if err := m.emitCodeLine(ln); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // forget drops what m holds back, for an answer that comes again from its beginning.
 func (m *markdownStream) forget() {
 	m.lineBuf.Reset()
 	m.tableRaw, m.formula, m.drawing, m.drawingOpen = nil, nil, nil, 0
-	m.drawn = false
+	m.inCode, m.drawn, m.quoteDepth = false, false, 0
 	m.progActive, m.progLayout, m.progOff, m.progRetry = false, inlineLayout{}, 0, 0
 }
 

@@ -59,7 +59,7 @@ func (m *markdownStream) drawPlot(p *plot) error {
 	for _, of := range p.of {
 		names.points = append(names.points, planePoint{of: of})
 	}
-	if err := m.emitRows(append(rows, names.legend(m.styles, m.termWidth()-4)...)); err != nil {
+	if err := m.emitRows(append(rows, names.legend(m.styles, m.graphicWidth())...)); err != nil {
 		return err
 	}
 	return m.emitWrappedSpans([]styledSpan{{text: strings.TrimPrefix(p.caption()+hint, " · "), style: spanDim}}, "", 0, "", 0)
@@ -67,7 +67,7 @@ func (m *markdownStream) drawPlot(p *plot) error {
 
 // plotRows are the rows of the picture, and what else to say below it.
 func (m *markdownStream) plotRows(p *plot) (rows []string, hint string) {
-	width := m.termWidth() - 4
+	width := m.graphicWidth()
 	var data []byte
 	if m.links.imagesOn() {
 		data = p.png(plotFront, plotSmooth)

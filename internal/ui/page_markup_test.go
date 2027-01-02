@@ -97,5 +97,64 @@ func TestAnAnswerThatGrows(t *testing.T) {
 	if err != nil || strings.Count(string(raw), "z") < 5<<20 || !strings.Contains(string(raw), `"mark":"1."`) || !strings.Contains(string(raw), `["munderover",["mo","∑"]`) {
 		t.Errorf("%d bytes, %v: %.2000s", len(raw), err, raw)
 	}
+}
 
+func TestQuoteBlocksForThePage(t *testing.T) {
+	t.Parallel()
+
+	// Table immediately following a prose line inside a quote, with no blank line between.
+	src := strings.Join([]string{
+		"> Coding agent, window 3.000 token:",
+		"> | Mảnh | Nội dung | Tổng token |",
+		"> |---|---|---:|",
+		"> | 1 | system prompt | 250 |",
+	}, "\n")
+	want := `[{"k":"quote","blocks":[{"k":"p","s":[{"t":"Coding agent, window 3.000 token:"}]},{"k":"table","rows":[[[{"t":"Mảnh"}],[{"t":"Nội dung"}],[{"t":"Tổng token"}]],[[{"t":"1"}],[{"t":"system prompt"}],[{"t":"250"}]]],"sides":["","","right"]}]}]`
+	if got := blocksOf(t, src, false); got != want {
+		t.Errorf("quoted table:\n got %s\nwant %s", got, want)
+	}
+
+	// While streaming in, the table appears inside the quote as soon as its separator arrives.
+	p := NewPages()
+	cut := strings.Index(src, "| 1 |")
+	mid := p.Blocks(src[:cut+len("| 1 | system")], true)
+	if len(mid) != 1 || mid[0].Kind != pageQuote || len(mid[0].Blocks) != 2 || mid[0].Blocks[1].Kind != pageTable || len(mid[0].Blocks[1].Rows) != 2 {
+		t.Fatalf("streaming quoted table = %+v", mid)
+	}
+
+	for name, tc := range map[string]struct {
+		in   string
+		more bool
+		want string
+	}{
+		"list in quote": {
+			in:   "> - a\n>   - b\n> 1. c",
+			want: `[{"k":"quote","blocks":[{"k":"list","items":[{"s":[{"t":"a"}]},{"n":1,"s":[{"t":"b"}]},{"mark":"1.","s":[{"t":"c"}]}]}]}]`,
+		},
+		"code in quote": {
+			in:   "> ```sh\n> > out.txt\n> ```",
+			want: `[{"k":"quote","blocks":[{"k":"code","lines":[[{"t":"\u003e out.txt"}]],"lang":"sh"}]}]`,
+		},
+		"formula in quote": {
+			in:   "> $$\n> x^2\n> $$",
+			want: `[{"k":"quote","blocks":[{"k":"math","m":["mrow",["msup",["mi","x"],["mn","2"]]],"says":"x²"}]}]`,
+		},
+		"streaming formula in quote": {
+			in:   "> $$\n> x +",
+			more: true,
+			want: `[{"k":"quote","blocks":[{"k":"wait"}]}]`,
+		},
+		"nested quote": {
+			in:   "> outer\n> > inner",
+			want: `[{"k":"quote","blocks":[{"k":"p","s":[{"t":"outer"}]},{"k":"quote","s":[{"t":"inner"}]}]}]`,
+		},
+		"two paragraphs in quote": {
+			in:   "> one\n>\n> two",
+			want: `[{"k":"quote","blocks":[{"k":"p","s":[{"t":"one"}]},{"k":"p","s":[{"t":"two"}]}]}]`,
+		},
+	} {
+		if got := blocksOf(t, tc.in, tc.more); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, tc.want)
+		}
+	}
 }

@@ -94,7 +94,7 @@ const makers = {
   diff: b => diff(b.diff || []),
   p: b => el('p', {}, spans(b.s)),
   h: b => el('h' + Math.min(6, (b.n || 1) + 1), {}, spans(b.s)), // the title of the session is the h1
-  quote: b => el('blockquote', {}, spans(b.s)),
+  quote: b => el('blockquote', {}, b.blocks ? el('div', { class: 'it' }, b.blocks.map(block)) : spans(b.s)),
   list: b => list(b.items || []),
   rule: () => el('hr'),
   code: b => fades(el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)])))),
@@ -132,9 +132,11 @@ const written = list => (list || []).map(s => {
   return before + (s.a && s.a !== s.t ? `[${t}](${s.a})` : t) + after
 }).join('')
 
+const quoted = text => text.split('\n').map(l => l ? '> ' + l : '>').join('\n')
+
 const writers = {
   h: b => '#'.repeat(b.n || 1) + ' ' + written(b.s),
-  quote: b => written(b.s).replace(/^/gm, '> '),
+  quote: b => quoted(b.blocks ? markdown(b.blocks) : written(b.s)),
   list: b => (b.items || []).map(i => '  '.repeat(i.n || 0) + (i.mark || '-') + ' ' + written(i.s)).join('\n'),
   rule: () => '---',
   code: b => {

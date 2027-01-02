@@ -82,6 +82,11 @@ func (m *markdownStream) emitTableParagraphs(raw []string) error {
 			return err
 		}
 		spans := m.inline(strings.TrimSpace(line))
+		if m.quoteDepth > 0 {
+			for i := range spans {
+				spans[i].style |= spanItalic | spanDim
+			}
+		}
 		if err := m.emitWrappedSpans(spans, "", 0, "", 0); err != nil {
 			return err
 		}
@@ -273,4 +278,70 @@ func (td *tableDrawing) rowLine(cells [][]styledSpan, wrapped [][][]styledSpan, 
 		b.WriteString(td.m.styles.Dim("│"))
 	}
 	return b.String()
+}
+
+func isTableCandidateLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "|") && strings.Contains(trimmed[1:], "|")
+}
+
+func isTableSeparatorRow(line string) bool {
+	cells := splitTableRow(line)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		c := strings.TrimSpace(cell)
+		if c == "" {
+			return false
+		}
+		c = strings.TrimPrefix(c, ":")
+		c = strings.TrimSuffix(c, ":")
+		if len(c) < 1 {
+			return false
+		}
+		for i := 0; i < len(c); i++ {
+			if c[i] != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func splitTableRow(line string) []string {
+	trimmed := strings.TrimSpace(line)
+	trimmed = strings.TrimPrefix(trimmed, "|")
+	trimmed = strings.TrimSuffix(trimmed, "|")
+	var cells []string
+	var cur strings.Builder
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == '\\' && i+1 < len(trimmed) && trimmed[i+1] == '|' {
+			cur.WriteByte('|')
+			i++
+			continue
+		}
+		if trimmed[i] == '`' { // a pipe in a code span is text
+			ticks := len(trimmed[i:]) - len(strings.TrimLeft(trimmed[i:], "`"))
+			if end := strings.Index(trimmed[i+ticks:], trimmed[i:i+ticks]); end >= 0 {
+				ticks += end + ticks
+			}
+			cur.WriteString(strings.ReplaceAll(trimmed[i:i+ticks], `\|`, "|"))
+			i += ticks - 1
+			continue
+		}
+		if formula, n, ok := mathSpan(trimmed[i:]); ok && strings.Contains(formula, "|") { // |x| is an absolute value
+			cur.WriteString(trimmed[i : i+n])
+			i += n - 1
+			continue
+		}
+		if trimmed[i] == '|' {
+			cells = append(cells, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(trimmed[i])
+	}
+	cells = append(cells, strings.TrimSpace(cur.String()))
+	return cells
 }

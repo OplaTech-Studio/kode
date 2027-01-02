@@ -159,6 +159,8 @@ type markdownStream struct {
 
 	lastBlock    blockKind
 	pendingBlank bool
+	quoteDepth   int
+	lastDepth    int
 
 	// A long paragraph, list item or quote line prints its full rows before
 	// its newline arrives. progLayout is its layout, progOff the byte offset in
@@ -206,7 +208,7 @@ func (m *markdownStream) termWidth() int {
 }
 
 func (m *markdownStream) innerWidth() int {
-	return max(minMarkdownWidth-2, m.termWidth()-2)
+	return m.innerWidthAt(m.quoteDepth)
 }
 
 // Write consumes a sanitized chunk. Only the chunk is searched for line
@@ -263,6 +265,9 @@ func (m *markdownStream) emitPrefixed(content string) error {
 		m.started = true
 		prefix = m.styles.Accent("⏺") + " "
 	}
+	if m.quoteDepth > 0 {
+		prefix += m.quoteBars(m.quoteDepth, content != "")
+	}
 	_, err := io.WriteString(m.out, prefix+content+"\n")
 	return err
 }
@@ -275,15 +280,17 @@ func (m *markdownStream) emitPrefixed(content string) error {
 func (m *markdownStream) beginBlock(k blockKind) error {
 	prev, blank := m.lastBlock, m.pendingBlank
 	m.lastBlock, m.pendingBlank = k, false
-	if prev == blockNone {
+	if !m.wroteAnything {
+		m.lastDepth = m.quoteDepth
 		return nil
 	}
-	sameRun := k == prev && (k == blockParagraph || k == blockList || k == blockQuote)
+	sameRun := m.lastDepth == m.quoteDepth && k == prev && (k == blockParagraph || k == blockList)
+	sepDepth := min(m.lastDepth, m.quoteDepth)
+	m.lastDepth = m.quoteDepth
 	if !blank && sameRun {
 		return nil
 	}
-	_, err := io.WriteString(m.out, "\n")
-	return err
+	return m.emitBlank(sepDepth)
 }
 
 func (m *markdownStream) flushPendingTable() error {
@@ -295,15 +302,37 @@ func (m *markdownStream) flushPendingTable() error {
 
 // processLine prints one complete source line, then the local images in it.
 func (m *markdownStream) processLine(line string) error {
-	if !m.inCode && !m.progActive {
-		if done, err := m.mathLine(line); done {
+	if m.progActive {
+		if err := m.finishProgressLine(line); err != nil {
 			return err
 		}
-		if m.drawsWithBlanks(line) {
-			return m.emitDrawn(line)
+		return m.drawImages()
+	}
+	if !m.inCode && len(m.formula) == 0 && len(line) > maxMarkdownLineBytes {
+		if err := m.processLongLine(line); err != nil {
+			return err
+		}
+		return m.drawImages()
+	}
+	limit := maxQuoteDepth
+	if m.inCode || len(m.formula) > 0 {
+		limit = m.quoteDepth
+	}
+	depth, inner, _ := parseQuotePrefix(line, limit)
+	if depth != m.quoteDepth {
+		if err := m.setQuoteDepth(depth); err != nil {
+			return err
 		}
 	}
-	if err := m.renderLine(line); err != nil {
+	if !m.inCode {
+		if done, err := m.mathLine(inner); done {
+			return err
+		}
+		if m.drawsWithBlanks(inner) {
+			return m.emitDrawn(inner)
+		}
+	}
+	if err := m.renderLine(inner); err != nil {
 		return err
 	}
 	return m.drawImages()
@@ -316,30 +345,6 @@ func (m *markdownStream) renderLine(line string) error {
 			return m.closeCodeBlock()
 		}
 		return m.codeLine(line)
-	}
-	if m.progActive {
-		return m.finishProgressLine(line)
-	}
-
-	if len(line) > maxMarkdownLineBytes {
-		// A paragraph, list item or quote this long prints row by row as if it
-		// had streamed, so it looks the same however it arrived and each row
-		// costs one window. Other long lines print as plain text either way.
-		if _, ok := m.progressiveLayout(line); ok {
-			if err := m.progressLine(line); err != nil {
-				return err
-			}
-			if m.progActive {
-				return m.finishProgressLine(line)
-			}
-		}
-		if err := m.flushPendingTable(); err != nil {
-			return err
-		}
-		if err := m.beginBlock(blockParagraph); err != nil {
-			return err
-		}
-		return m.emitWrappedSpans([]styledSpan{{text: strings.TrimSpace(line)}}, "", 0, "", 0)
 	}
 
 	// Buffer candidate pipe-table rows until a non-table line arrives.
@@ -388,18 +393,22 @@ func (m *markdownStream) renderLine(line string) error {
 	return m.emitInline(lay, strings.TrimSpace(line[lay.textStart:]), true, false)
 }
 
-// layoutInline classifies a blockquote, list item or paragraph line.
+// layoutInline classifies a list item or paragraph line at the current quote depth.
 func (m *markdownStream) layoutInline(line string) inlineLayout {
-	lead := len(line) - len(strings.TrimLeftFunc(line, unicode.IsSpace))
-	if lead < len(line) && line[lead] == '>' {
-		bar := m.styles.Dim("│ ")
-		return inlineLayout{kind: blockQuote, textStart: lead + 1, first: bar, firstW: 2, cont: bar, contW: 2, style: spanItalic | spanDim}
+	return m.layoutInlineAt(line, m.quoteDepth)
+}
+
+func (m *markdownStream) layoutInlineAt(line string, quoteDepth int) inlineLayout {
+	style := spanPlain
+	if quoteDepth > 0 {
+		style = spanItalic | spanDim
 	}
 	if indent, start, ok := unorderedListStart(line); ok {
 		return inlineLayout{
 			kind: blockList, textStart: start,
 			first: strings.Repeat(" ", indent) + "• ", firstW: indent + 2,
 			cont: strings.Repeat(" ", indent+2), contW: indent + 2,
+			style: style,
 		}
 	}
 	if indent, marker, start, ok := orderedListStart(line); ok {
@@ -408,9 +417,11 @@ func (m *markdownStream) layoutInline(line string) inlineLayout {
 			kind: blockList, textStart: start,
 			first: strings.Repeat(" ", indent) + marker + " ", firstW: w,
 			cont: strings.Repeat(" ", w), contW: w,
+			style: style,
 		}
 	}
-	return inlineLayout{kind: blockParagraph, textStart: lead}
+	lead := len(line) - len(strings.TrimLeftFunc(line, unicode.IsSpace))
+	return inlineLayout{kind: blockParagraph, textStart: lead, style: style}
 }
 
 // emitInline prints text in lay. first selects the first-row prefix; a
@@ -441,7 +452,7 @@ func (m *markdownStream) emitInline(lay inlineLayout, text string, first, plain 
 // overflows it, and it leaves no emphasis, code span or link open. Printed
 // rows are never rewritten.
 func (m *markdownStream) progress() error {
-	if m.inCode {
+	if m.inCode || len(m.formula) > 0 {
 		return nil
 	}
 	return m.progressLine(m.lineBuf.String())
@@ -449,18 +460,22 @@ func (m *markdownStream) progress() error {
 
 // progressLine prints the settled full rows of line, complete or not.
 func (m *markdownStream) progressLine(line string) error {
-	avail := m.innerWidth()
-	if len(line) <= avail || len(line) < m.progRetry {
+	if len(line) < m.progRetry {
 		return nil
 	}
+	depth := m.quoteDepth
 	lay := m.progLayout
 	start := m.progOff
 	if !m.progActive {
 		var ok bool
-		if lay, ok = m.progressiveLayout(line); !ok {
+		if depth, lay, ok = m.progressiveLayout(line); !ok {
 			return nil
 		}
 		start = lay.textStart
+	}
+	avail := m.innerWidthAt(depth)
+	if len(line)-start <= avail {
+		return nil
 	}
 	for {
 		pfx, pfxW := lay.cont, lay.contW
@@ -480,7 +495,7 @@ func (m *markdownStream) progressLine(line string) error {
 			m.progRetry = len(line) + rowW
 			return nil
 		}
-		mark, err := m.beginRow(lay, avail)
+		mark, err := m.beginRow(depth, lay, avail)
 		if err != nil {
 			return err
 		}
@@ -501,12 +516,15 @@ func (m *markdownStream) progressLine(line string) error {
 
 // beginRow is called before each full row of an unfinished line, which is width columns
 // wide, and returns the mark of the row. The first one begins the block.
-func (m *markdownStream) beginRow(lay inlineLayout, width int) (mark string, err error) {
+func (m *markdownStream) beginRow(depth int, lay inlineLayout, width int) (mark string, err error) {
 	if m.progActive {
 		if m.progWidth != width {
 			m.progWidth = 0
 		}
 		return goesOn(m.progCut), nil
+	}
+	if err := m.setQuoteDepth(depth); err != nil {
+		return "", err
 	}
 	if err := m.flushPendingTable(); err != nil {
 		return "", err
@@ -516,17 +534,26 @@ func (m *markdownStream) beginRow(lay inlineLayout, width int) (mark string, err
 }
 
 // progressiveLayout reports whether an unfinished line may print rows early:
-// only paragraphs, list items and quotes, whose kind is already fixed by
-// their first characters.
-func (m *markdownStream) progressiveLayout(line string) (inlineLayout, bool) {
-	trimmed := strings.TrimSpace(line)
+// only paragraphs, list items and quoted prose/lists, whose kind is already
+// fixed by their first characters.
+func (m *markdownStream) progressiveLayout(line string) (int, inlineLayout, bool) {
+	depth, rest, off := parseQuotePrefix(line, maxQuoteDepth)
+	trimmed := strings.TrimSpace(rest)
 	if trimmed == "" || trimmed[0] == '|' || trimmed[0] == '#' || isHorizontalRule(trimmed) {
-		return inlineLayout{}, false
+		return 0, inlineLayout{}, false
 	}
-	if _, _, _, ok := parseOpeningFence(line); ok {
-		return inlineLayout{}, false
+	if strings.HasPrefix(trimmed, "$$") || strings.HasPrefix(trimmed, `\[`) {
+		return 0, inlineLayout{}, false
 	}
-	return m.layoutInline(line), true
+	if m.drawn || strings.ContainsFunc(rest, func(r rune) bool { return r >= 0x2500 && r <= 0x259f }) {
+		return 0, inlineLayout{}, false
+	}
+	if _, _, _, ok := parseOpeningFence(rest); ok {
+		return 0, inlineLayout{}, false
+	}
+	lay := m.layoutInlineAt(rest, depth)
+	lay.textStart += off
+	return depth, lay, true
 }
 
 // finishProgressLine prints what is left of a line that already printed rows:
@@ -813,8 +840,7 @@ func (m *markdownStream) emitCodeLine(expanded string) error {
 func (m *markdownStream) emitCodeRow(row string) error {
 	if row == "" && m.started {
 		m.wroteAnything = true
-		_, err := io.WriteString(m.out, "\n")
-		return err
+		return m.emitBlank(m.quoteDepth)
 	}
 	return m.emitPrefixed(row)
 }
@@ -1419,70 +1445,4 @@ func leadingSpaces(line string) int {
 		n++
 	}
 	return n
-}
-
-func isTableCandidateLine(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	return strings.HasPrefix(trimmed, "|") && strings.Contains(trimmed[1:], "|")
-}
-
-func isTableSeparatorRow(line string) bool {
-	cells := splitTableRow(line)
-	if len(cells) == 0 {
-		return false
-	}
-	for _, cell := range cells {
-		c := strings.TrimSpace(cell)
-		if c == "" {
-			return false
-		}
-		c = strings.TrimPrefix(c, ":")
-		c = strings.TrimSuffix(c, ":")
-		if len(c) < 1 {
-			return false
-		}
-		for i := 0; i < len(c); i++ {
-			if c[i] != '-' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func splitTableRow(line string) []string {
-	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimPrefix(trimmed, "|")
-	trimmed = strings.TrimSuffix(trimmed, "|")
-	var cells []string
-	var cur strings.Builder
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] == '\\' && i+1 < len(trimmed) && trimmed[i+1] == '|' {
-			cur.WriteByte('|')
-			i++
-			continue
-		}
-		if trimmed[i] == '`' { // a pipe in a code span is text
-			ticks := len(trimmed[i:]) - len(strings.TrimLeft(trimmed[i:], "`"))
-			if end := strings.Index(trimmed[i+ticks:], trimmed[i:i+ticks]); end >= 0 {
-				ticks += end + ticks
-			}
-			cur.WriteString(strings.ReplaceAll(trimmed[i:i+ticks], `\|`, "|"))
-			i += ticks - 1
-			continue
-		}
-		if formula, n, ok := mathSpan(trimmed[i:]); ok && strings.Contains(formula, "|") { // |x| is an absolute value
-			cur.WriteString(trimmed[i : i+n])
-			i += n - 1
-			continue
-		}
-		if trimmed[i] == '|' {
-			cells = append(cells, strings.TrimSpace(cur.String()))
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(trimmed[i])
-	}
-	cells = append(cells, strings.TrimSpace(cur.String()))
-	return cells
 }

@@ -474,7 +474,7 @@ func (m *markdownStream) flushDrawing() error {
 	}
 	if m.codeLang == mermaidLang {
 		return m.emitBlock(func(m *markdownStream) error {
-			if rows, err := drawMermaid(lines, m.styles, m.termWidth()-4); err == nil {
+			if rows, err := drawMermaid(lines, m.styles, m.graphicWidth()); err == nil {
 				return m.emitRows(rows)
 			}
 			return m.emitCodeLines(lines) // the source, which has no boxes to make straight

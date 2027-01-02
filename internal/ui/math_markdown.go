@@ -156,7 +156,11 @@ func (m *markdownStream) flushMath() error {
 		if err := m.beginBlock(blockParagraph); err != nil {
 			return err
 		}
-		if err := m.emitWrappedSpans([]styledSpan{{text: strings.TrimSpace(line)}}, "", 0, "", 0); err != nil {
+		spans := []styledSpan{{text: strings.TrimSpace(line)}}
+		if m.quoteDepth > 0 {
+			spans[0].style |= spanItalic | spanDim
+		}
+		if err := m.emitWrappedSpans(spans, "", 0, "", 0); err != nil {
 			return err
 		}
 	}

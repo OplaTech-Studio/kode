@@ -247,7 +247,7 @@ a.row { color: inherit; text-decoration: none }
 .it li { white-space: pre-line } .lists { display: grid; gap: 6px }
 .it :is(h2, h3, h4, td, th, blockquote) code { background: var(--surface); padding: .1em .35em; border-radius: 6px }
 .hl-key { color: light-dark(#8b3fb0, #d9a4f0) } .hl-text { color: light-dark(#1f7a37, #8fd694) } .hl-number { color: light-dark(#a04a00, #f0b87a) }
-pre.box { white-space: pre; tab-size: 4 } pre.box small { color: var(--label-2) }
+pre.box { white-space: pre; tab-size: 4 } pre.box small { color: var(--label-2) } .it pre.box code { background: none; padding: 0; border-radius: 0 }
 /* What goes on to the side fades at that edge. */
 .goes-left, .goes-right { --l: #000; --r: #000; mask-image: linear-gradient(to right, var(--l), #000 2rem calc(100% - 2rem), var(--r)) } .goes-left { --l: transparent } .goes-right { --r: transparent }
 .wide-one { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch }
