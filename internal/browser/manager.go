@@ -119,7 +119,7 @@ func (m *Manager) Running() bool {
 
 // running is Running for a caller that holds stateMu.
 func (m *Manager) running() bool {
-	return m.cdp != nil && m.tab != nil && m.proc != nil && m.proc.State().Running
+	return m.cdp != nil && m.cdp.alive() && m.tab != nil && m.proc != nil && m.proc.State().Running
 }
 
 // ProfileDir returns the active 0700 temporary user-data directory, or "" when closed.

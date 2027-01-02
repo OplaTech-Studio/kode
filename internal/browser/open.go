@@ -200,7 +200,7 @@ func (m *Manager) verifyCommittedPage(
 		} `json:"result"`
 	}
 	if err := cdp.Call(ctx, t.sessionID, "Runtime.evaluate", map[string]any{
-		"expression":    `String(document.title || "")`,
+		"expression":    `String(document.title || "").slice(0, 1000)`,
 		"returnByValue": true,
 	}, &evalResp); err == nil {
 		title = evalResp.Result.Value

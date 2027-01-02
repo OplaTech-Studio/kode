@@ -51,6 +51,12 @@ type cdpCallReply struct {
 	err    error
 }
 
+// cdpWaiter is a call that waits for its reply from the page of session.
+type cdpWaiter struct {
+	session string
+	reply   chan cdpCallReply
+}
+
 // cdpClient multiplexes Chrome DevTools Protocol JSON commands and asynchronous
 // events over Chrome's debugging pipe without blocking the reader loop.
 type cdpClient struct {
@@ -64,7 +70,7 @@ type cdpClient struct {
 	mu      sync.Mutex
 	closed  bool
 	closeEr error
-	pending map[int64]chan cdpCallReply
+	pending map[int64]cdpWaiter
 
 	onEvent func(connCtx context.Context, ev cdpEvent)
 }
@@ -76,7 +82,7 @@ func newCDPClient(baseCtx context.Context, conn *cdpPipe, onEvent func(connCtx c
 		ctx:     connCtx,
 		cancel:  cancel,
 		done:    make(chan struct{}),
-		pending: make(map[int64]chan cdpCallReply),
+		pending: make(map[int64]cdpWaiter),
 		onEvent: onEvent,
 	}
 	go c.readLoop()
@@ -88,6 +94,14 @@ func (c *cdpClient) readLoop() {
 	defer crash.Recover()
 	for {
 		payload, err := c.conn.ReadMessage()
+		if errors.Is(err, errCDPMessageTooLarge) {
+			// A page may be as large as it likes. It fails the call that asked, not the browser.
+			var id int64
+			if _, notAnAnswer := fmt.Sscanf(string(payload), `{"id":%d`, &id); notAnAnswer == nil {
+				c.answer(id, cdpCallReply{err: err})
+			}
+			continue
+		}
 		if err != nil {
 			c.failAll(err)
 			return
@@ -97,17 +111,11 @@ func (c *cdpClient) readLoop() {
 			continue
 		}
 		if msg.ID != 0 {
-			c.mu.Lock()
-			ch := c.pending[msg.ID]
-			delete(c.pending, msg.ID)
-			c.mu.Unlock()
-			if ch != nil {
-				var callErr error
-				if msg.Error != nil {
-					callErr = msg.Error
-				}
-				ch <- cdpCallReply{result: msg.Result, err: callErr}
+			var callErr error
+			if msg.Error != nil {
+				callErr = msg.Error
 			}
+			c.answer(msg.ID, cdpCallReply{result: msg.Result, err: callErr})
 			continue
 		}
 		if msg.Method != "" && c.onEvent != nil {
@@ -117,6 +125,27 @@ func (c *cdpClient) readLoop() {
 				Params:    msg.Params,
 			})
 		}
+	}
+}
+
+// answer hands reply to the call of that number, if it still waits.
+func (c *cdpClient) answer(id int64, reply cdpCallReply) {
+	c.mu.Lock()
+	waiter, ok := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if ok {
+		waiter.reply <- reply
+	}
+}
+
+// alive reports whether Chrome can still be talked to.
+func (c *cdpClient) alive() bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
 	}
 }
 
@@ -130,11 +159,11 @@ func (c *cdpClient) failAll(err error) {
 		c.closeEr = err
 	}
 	waiters := c.pending
-	c.pending = make(map[int64]chan cdpCallReply)
+	c.pending = make(map[int64]cdpWaiter)
 	c.mu.Unlock()
 
-	for _, ch := range waiters {
-		ch <- cdpCallReply{err: err}
+	for _, waiter := range waiters {
+		waiter.reply <- cdpCallReply{err: err}
 	}
 }
 
@@ -155,7 +184,7 @@ func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params a
 		}
 		return err
 	}
-	c.pending[id] = replyCh
+	c.pending[id] = cdpWaiter{session: sessionID, reply: replyCh}
 	c.mu.Unlock()
 
 	rawReq, err := json.Marshal(cdpRequest{

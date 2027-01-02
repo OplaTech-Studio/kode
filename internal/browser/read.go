@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,9 @@ import (
 func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
 	return m.onPage(ctx, ac, "browser_snapshot", func(c *pageCall) (tools.CallOutput, error) {
 		page, err := c.axTree(c.tab.sessionID, nil)
+		if errors.Is(err, errCDPMessageTooLarge) {
+			return refusal("browser_snapshot: the page has more elements than can be read at once; browser_screenshot shows the part that is on the screen", "page too large"), nil
+		}
 		if err != nil {
 			return c.failed("browser_snapshot failed", "snapshot failed", err)
 		}

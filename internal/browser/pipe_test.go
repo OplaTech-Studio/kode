@@ -60,14 +60,16 @@ func TestCDPPipeFramingAndBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("an unterminated flood is cut at the cap and closes the pipe", func(t *testing.T) {
+	t.Run("of a message beyond the cap only the beginning is kept, and the next one is read", func(t *testing.T) {
 		p, _, chromeOut := newTestPipe(t, 4096)
-		go func() { _, _ = chromeOut.Write([]byte(strings.Repeat("A", 64<<10))) }()
-		if _, err := p.ReadMessage(); !errors.Is(err, errCDPMessageTooLarge) {
-			t.Fatalf("ReadMessage error = %v, want errCDPMessageTooLarge", err)
+		go func() {
+			_, _ = chromeOut.Write([]byte(`{"id":12,"result":"` + strings.Repeat("A", 128<<10) + "\x00" + `{"id":13}` + "\x00"))
+		}()
+		if got, err := p.ReadMessage(); !errors.Is(err, errCDPMessageTooLarge) || len(got) != keptOfTooLarge || !strings.HasPrefix(string(got), `{"id":12,`) {
+			t.Fatalf("ReadMessage = (%.80q, %v), want its first %d bytes and errCDPMessageTooLarge", got, err, keptOfTooLarge)
 		}
-		if err := p.WriteMessage(t.Context(), []byte("{}")); err == nil {
-			t.Fatal("pipe still writable after an oversized message")
+		if got, err := p.ReadMessage(); err != nil || string(got) != `{"id":13}` {
+			t.Fatalf("the next ReadMessage = (%q, %v)", got, err)
 		}
 	})
 

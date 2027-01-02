@@ -7,6 +7,7 @@ package browser
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,9 +21,12 @@ const (
 	// (16 MiB fits a base64 PNG screenshot while blocking memory bombs).
 	maxCDPMessageBytes = 16 << 20
 	pipeReaderBufSize  = 32 << 10
+	// keptOfTooLarge is how much of a message beyond the cap is kept: its number, which
+	// Chrome writes first, tells which call it answers.
+	keptOfTooLarge = 64
 )
 
-// errCDPMessageTooLarge is returned before a message grows past the cap.
+// errCDPMessageTooLarge is returned for a message that is larger than the cap.
 var errCDPMessageTooLarge = errors.New("cdp message exceeds size limit")
 
 // cdpPipe carries NUL-terminated CDP JSON messages: kode writes to Chrome's
@@ -43,18 +47,24 @@ func newCDPPipe(w, r *os.File, maxBytes int) *cdpPipe {
 	return &cdpPipe{w: w, r: r, br: bufio.NewReaderSize(r, pipeReaderBufSize), maxBytes: maxBytes}
 }
 
-// ReadMessage returns the next message without its NUL terminator. Only the
-// CDP reader goroutine calls it; Close unblocks it.
+// ReadMessage returns the next message without its NUL terminator. One beyond the
+// cap is read to its end but not kept, and only its beginning comes back, with
+// errCDPMessageTooLarge: the next one can be read all the same. Only the CDP reader
+// goroutine calls it; Close unblocks it.
 func (p *cdpPipe) ReadMessage() ([]byte, error) {
 	var msg []byte
+	tooLarge := false
 	for {
 		chunk, err := p.br.ReadSlice(0)
-		if len(msg)+len(chunk) > p.maxBytes+1 {
-			_ = p.Close()
-			return nil, fmt.Errorf("%w: more than %d bytes", errCDPMessageTooLarge, p.maxBytes)
+		if !tooLarge {
+			msg = append(msg, chunk...)
 		}
-		msg = append(msg, chunk...)
+		if len(msg) > p.maxBytes+1 {
+			msg, tooLarge = bytes.Clone(msg[:min(len(msg), keptOfTooLarge)]), true
+		}
 		switch {
+		case err == nil && tooLarge:
+			return msg, fmt.Errorf("%w: more than %d bytes", errCDPMessageTooLarge, p.maxBytes)
 		case err == nil:
 			return msg[:len(msg)-1], nil
 		case errors.Is(err, bufio.ErrBufferFull):
