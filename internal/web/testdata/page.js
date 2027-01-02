@@ -553,19 +553,19 @@ async function wide() {
 // long is a conversation that gets long while it is open, or comes anew.
 async function long() {
   const some = n => Array.from({ length: n }, (_, i) => [me('question ' + i), { kind: 'text', text: 'Answer ' + i }]).flat()
-  const shown = () => document.querySelectorAll('#talk > *').length
+  const shown = () => document.querySelectorAll('#talk > *').length, most = 130 // the page lets go of the older ones once there are three times those that it begins with
   await open('a')
   await test('holds', some(3))
   await wait('its first messages', () => has('question 2'))
   await test('holds', some(200))
   await wait('its last message', () => has('question 199'))
-  check('not all of a long conversation is drawn', shown() < 60, shown())
+  check('not all of a long conversation is drawn', shown() < most, shown())
   check('and the view is at its end', $('#scroll').scrollHeight - $('#scroll').scrollTop - $('#scroll').clientHeight < 5)
   await test('holds', [])
   await wait('nothing', () => !has('question 199'))
   await test('holds', some(200))
   await wait('all of it once more', () => has('question 199'))
-  check('also when all of it has come anew', shown() < 60, shown())
+  check('also when all of it has come anew', shown() < most, shown())
 }
 
 // asking is a step that waits for the user: nothing runs then.
