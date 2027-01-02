@@ -742,6 +742,10 @@ func (a *Activity) hold(asker string) func() {
 	a.clearLocked()
 	heldAt := a.now()
 	s, beside := a.r.statusOut().(*Screen)
+	if a.afterEntry && !s.Active() { // which leaves the blank row itself, and only while the dialog stands
+		a.afterEntry = false
+		_, _ = io.WriteString(a.r.out, "\n")
+	}
 	if beside {
 		a.held = true
 		s.setDialog(true)
@@ -871,11 +875,13 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	now, cols := a.now(), a.cols()
 	line, rows = a.statusRowsLocked(now, cols)
-	if !a.afterEntry {
-		return a.blockRowsLocked(cols, rows, now), line, rows
+	blocks = a.blockRowsLocked(cols, rows, now)
+	// What goes on stands as far under the last call as the next one will. Beside the pet it does
+	// so already.
+	if a.afterEntry && (len(blocks) > 0 || strings.TrimSpace(line[:min(len(line), cols/2)]) != "") {
+		blocks = append([]string{""}, a.blockRowsLocked(cols, rows+1, now)...)
 	}
-	// What goes on stands as far under the last call as the next one will.
-	return append([]string{""}, a.blockRowsLocked(cols, rows+1, now)...), line, rows
+	return blocks, line, rows
 }
 
 // statusRowsLocked is the status line with what stands under it, laid out in cols columns,

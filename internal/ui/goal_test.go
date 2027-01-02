@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,90 @@ func TestTheGoalIsPinnedAboveTheBox(t *testing.T) {
 	r.waitScreen(t, "the time that goes on by itself", shows("1m 13s"))
 	r.scr.SetGoal(nil)
 	r.waitScreen(t, "no goal", func(rows []string) bool { return !shows("◎ goal")(rows) })
+}
+
+// blankRows counts the rows between the last one with from and the next one with to, of which none may have
+// anything at the left.
+func blankRows(t *testing.T, rows []string, from, to string) int {
+	t.Helper()
+	first := len(rows) - 1
+	for first > 0 && !strings.Contains(rows[first], from) {
+		first--
+	}
+	last := first + 1
+	for last < len(rows) && !strings.Contains(rows[last], to) {
+		if left := []rune(rows[last]); strings.TrimSpace(string(left[:min(len(left), 40)])) != "" {
+			t.Errorf("between %q and %q stands %q", from, to, rows[last])
+		}
+		last++
+	}
+	return last - first - 1
+}
+
+// One blank row stands between the last step and what goes on, and between that and the goal, whether
+// the pet is there, whose rows have room at the left, or not. A question stands as far from the steps.
+func TestOneBlankRowStandsAboveWhatIsOverTheBox(t *testing.T) {
+	t.Parallel()
+	for _, pet := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pet %t", pet), func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 80, 30)
+			r.waitScreen(t, "the box", shows("────"))
+			a := NewActivity(NewRenderer(r.scr, NewStyles(true)), true, func() int { return 80 })
+			r.p.activity = a
+			if pet {
+				a.AttachPet(NewAxolotlPet(NewStyles(true)))
+			}
+			a.Thinking(1)
+			for i := range 12 { // more than the window has room for
+				a.Start(ToolCall{Label: "Read(a.go)", Step: i + 1, Count: 1})
+				a.Done(ToolCall{Label: "Read(a.go)", Step: i + 1, Count: 1}, "6 lines", false)
+			}
+			r.scr.SetGoal(goalAt(2, "the model goes on"))
+			got := r.waitScreen(t, "the goal and the work", func(rows []string) bool { return shows("◎ goal")(rows) && shows("Thinking…")(rows) })
+			if above, under := blankRows(t, got, "⎿  6 lines", "Thinking…"), blankRows(t, got, "Thinking…", "◎ goal"); above != 1 || under != 1 {
+				t.Errorf("%d blank rows above the work and %d under it:\n%s", above, under, strings.Join(got, "\n"))
+			}
+			done := make(chan ApprovalResult, 1)
+			go func() {
+				res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+				done <- res
+			}()
+			got = r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+			if n := blankRows(t, got, "⎿  6 lines", "+--"); n != 1 {
+				t.Errorf("%d blank rows above the question:\n%s", n, strings.Join(got, "\n"))
+			}
+			refuse(t, r, done)
+		})
+	}
+}
+
+// Without a screen of its own a question leaves the same row, and the step after it no second one.
+func TestAQuestionInTheClassicViewLeavesOneBlankRow(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	a := NewActivity(NewRenderer(&out, NewStyles(true)), true, func() int { return 80 })
+	a.Thinking(1)
+	done := func(label string) {
+		a.Start(ToolCall{Label: label, Step: 1, Count: 1})
+		a.Done(ToolCall{Label: label, Step: 1, Count: 1}, "", false)
+	}
+	done("Read(a.go)")
+	a.hold("")()
+	done("Bash(make)")
+	a.Finish()
+	if got := strings.TrimSpace(scrollback(&out)); got != "⏺ Read(a.go)\n  ⎿  Done\n\n⏺ Bash(make)\n  ⎿  Done" {
+		t.Errorf("the screen holds\n%s", got)
+	}
+	a.Thinking(1)
+	done("Read(b.go)")
+	release := a.hold("")
+	_, _ = out.Write([]byte("the question"))
+	if got := scrollback(&out); !strings.HasSuffix(got, "⏺ Read(b.go)\n  ⎿  Done\n\nthe question") {
+		t.Errorf("the question stands at\n%s", got)
+	}
+	release()
+	a.Finish()
 }
 
 func TestThePinnedGoalFitsTheTerminal(t *testing.T) {
