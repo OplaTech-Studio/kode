@@ -112,6 +112,6 @@ function plane(c, picture, says) {
   return e
 }
 
-export const isPicture = url => /^data:image\/png;base64,/.test(url)
+export const isPicture = url => /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(url || '')
 
 export const chart = (c, picture, says) => ({ bars, cells, plane }[c.form] || lines)(c, picture, says)

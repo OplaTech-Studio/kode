@@ -863,6 +863,26 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// strictLinkAndPictureGuards verifies mailto: links require a plain email address without query
+// parameters and isPicture accepts only valid base64 PNG data URLs.
+async function strictLinkAndPictureGuards() {
+  const { span } = await import('/blocks.js')
+  const { isPicture } = await import('/chart.js')
+  const okMail = span({ t: 'mail', a: 'mailto:user@example.com' })
+  const emptyMail = span({ t: 'empty', a: 'mailto:' })
+  const queryMail = span({ t: 'query', a: 'mailto:user@example.com?subject=hi' })
+  const jsLink = span({ t: 'js', a: 'javascript:alert(1)' })
+  check('span accepts plain mailto addresses and rejects empty, parameterized, or unsafe links',
+    okMail.tagName === 'A' && emptyMail.nodeType === 3 && queryMail.nodeType === 3 && jsLink.nodeType === 3,
+    JSON.stringify({ ok: okMail.tagName, empty: emptyMail.tagName || 'text', query: queryMail.tagName || 'text', js: jsLink.tagName || 'text' }))
+  check('isPicture accepts valid base64 PNG data URLs and rejects empty or malformed payloads',
+    isPicture('data:image/png;base64,iVBORw0KGgo=') &&
+      !isPicture('data:image/png;base64,') &&
+      !isPicture('data:image/png;base64,abc<script>') &&
+      !isPicture('data:image/svg+xml;base64,PHN2Zz4='),
+    JSON.stringify({ empty: isPicture('data:image/png;base64,'), bad: isPicture('data:image/png;base64,abc<script>') }))
+}
+
 // deleteGuardAndEmptyPartsDraft verifies non-file questions starting with "Delete" do not show
 // the permanent file deletion warning, and clearing all answers in a parts question deletes its draft.
 async function deleteGuardAndEmptyPartsDraft() {
@@ -1986,6 +2006,7 @@ try {
   await wideRailSingleAction()
   await wideRailSummaryAndAltNav()
   await deleteGuardAndEmptyPartsDraft()
+  await strictLinkAndPictureGuards()
   await focusStage()
   await themeAndChoosers()
   await badHash()

@@ -34,7 +34,7 @@ export function span(s) {
   const colour = { k: 'hl-key', s: 'hl-text', n: 'hl-number' }[/[ksn]/.exec(style)?.[0]]
   if (colour) e = el('span', { class: colour }, e)
   for (const [letter, tag] of styles) if (style.includes(letter)) e = el(tag, {}, e)
-  if (s.a && /^(https?:\/\/|mailto:)/i.test(s.a)) e = el('a', { href: s.a, target: '_blank', rel: 'noopener noreferrer' }, e)
+  if (s.a && /^(?:https?:\/\/|mailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$)/i.test(s.a)) e = el('a', { href: s.a, target: '_blank', rel: 'noopener noreferrer' }, e)
   return e
 }
 const spans = list => (list || []).map(span)
