@@ -555,7 +555,7 @@ func (l *tabList) columns(width int) tabColumns {
 }
 
 func (l *tabList) row(styles Styles, r tabRow, c tabColumns, width int, here bool) string {
-	label := pad(withoutMiddle(oneLine(r.Label), c.label), c.label)
+	label := pad(WithoutMiddle(oneLine(r.Label), c.label), c.label)
 	rest := ""
 	if c.from > 0 {
 		rest += "  " + pad(ellipsize(oneLine(r.From), c.from), c.from)
@@ -600,9 +600,9 @@ func (l *tabList) row(styles Styles, r tabRow, c tabColumns, width int, here boo
 	return "    " + label + styles.Dim(rest)
 }
 
-// withoutMiddle shortens s to width columns. The names of models differ at their end, and begin
-// with who has made them.
-func withoutMiddle(s string, width int) string {
+// WithoutMiddle shortens s to width columns, for what differs at its end: the names of models, which begin
+// with who has made them, and commands, which begin with the same folder.
+func WithoutMiddle(s string, width int) string {
 	if uniseg.StringWidth(s) <= width {
 		return s
 	}

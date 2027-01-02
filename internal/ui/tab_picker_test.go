@@ -183,7 +183,7 @@ func TestALongNameKeepsItsEnds(t *testing.T) {
 	t.Parallel()
 	const name = "deepseek/deepseek-v4.1-flash-1214:thinking"
 	for width, want := range map[int]string{60: name, len(name): name, 28: "deepseek/…lash-1214:thinking", 3: "d…g", 1: "…"} {
-		if got := withoutMiddle(name, width); got != want || visibleWidth(got) > width {
+		if got := WithoutMiddle(name, width); got != want || visibleWidth(got) > width {
 			t.Errorf("in %d columns it is %q, want %q", width, got, want)
 		}
 	}

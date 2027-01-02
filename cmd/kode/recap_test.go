@@ -196,7 +196,7 @@ func TestTheRecapTellsLongCommandsApart(t *testing.T) {
 	}
 	d.note(happened{Kind: diaryLet, What: in + "rm one"})
 	got := (story{happened: d.read("one")}).notAllowed()
-	if len(got) != 2 || strings.Contains(got[1], "let it run") || got[0] == got[1] {
+	if len(got) != 2 || !strings.Contains(got[0], "rm one · you let it run") || !strings.Contains(got[1], "rm two · by ") {
 		t.Errorf("not allowed: %q", got)
 	}
 }

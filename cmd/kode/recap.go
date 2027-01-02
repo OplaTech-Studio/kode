@@ -471,7 +471,7 @@ func (s story) notAllowed() (out []string) {
 		if i >= 2*recapMost {
 			continue // only counted
 		}
-		row := mark + ui.ClipOneLine(r.What, recapName)
+		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), recapName)
 		if r.times > 1 {
 			row += fmt.Sprintf(" · %d times", r.times)
 		}
