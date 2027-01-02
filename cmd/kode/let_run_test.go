@@ -159,6 +159,21 @@ func TestLetItRunAfterAll(t *testing.T) {
 	r.calls("sh send.sh") // no yes is left for the agent
 }
 
+// For a sub-agent or a member of a team nobody is asked when the second model cannot answer. The user
+// reads of it with a number, as of what it refused.
+func TestWhatNobodyCouldDecideForAnAgentIsTold(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	r.j.ask = func(context.Context, string) (string, error) { return "hm", nil }
+	req := ui.ShellPrompt{AgentName: "ann", Command: "git fetch", Reason: "critical in auto mode: needs the network", Network: true}.Request()
+	if res, ok := r.j.decide(t.Context(), req); !ok || res.Approved || !strings.HasPrefix(res.Feedback, nobodyDecides) {
+		t.Fatalf("%+v, %v", res, ok)
+	}
+	if page := r.app.story(t.Context(), true, time.Now()).lay(120); !strings.Contains(page, "1. git fetch · the second model gave no yes and no no") {
+		t.Errorf("the page does not tell of it:\n%s", page)
+	}
+}
+
 // What was refused in the night may have run an hour later. The page says so, and so does the question
 // whether it shall run once more.
 func TestWhatRanAfterItsRefusalIsTold(t *testing.T) {

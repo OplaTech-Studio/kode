@@ -115,6 +115,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 		if main || ctx.Err() != nil {
 			return ui.ApprovalResult{Feedback: why, Later: later}, false
 		}
+		j.app.refused(auth.Root(), req, "", why)
 		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: nobodyDecides + ". Go on without it, or try it again later"}, true
 	}
 	if main {
