@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -333,6 +334,10 @@ func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
 	t.Parallel()
 	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", testMCPServer(t, "echo", mcpEchoServerSubcommand))
 	leaves := func(a *agent.Authorizer) error { return a.SetMode(agent.ModeDefault) }
+	outside := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(outside, []byte("private words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		tool, args, want string
 		meanwhile        func(a *agent.Authorizer) error
@@ -349,6 +354,9 @@ func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
 		"a rule against the site": {"web_fetch", `{"url":"https://site.invalid/x"}`, "deny_domains", func(a *agent.Authorizer) error {
 			return a.EditDomain(config.SourceSession, "", config.RuleDeny, "site.invalid")
 		}},
+		"a rule against the file": {"read_file", `{"path":"` + outside + `"}`, "blocked by deny rule", func(a *agent.Authorizer) error {
+			return a.EditRule(config.SourceSession, "", config.RuleDeny, "cat "+outside)
+		}},
 		"another mode, a command":   {"bash", `{"command":"curl -s http://127.0.0.1:1/x","network":true}`, "no one can approve in -p mode", leaves},
 		"another mode, a server":    {"mcp__echo__echo", `{"text":"hello"}`, "no one can approve in -p mode", leaves},
 		"nothing, and it is called": {"mcp__echo__echo", `{"text":"hello"}`, "echoed", func(*agent.Authorizer) error { return nil }},
@@ -364,6 +372,7 @@ func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = inst.Close() })
+			inst.Authorizer.UserSaid("read notes.txt")
 			judge, asked := newAutoJudge(inst), false
 			judge.ask = func(context.Context, string) (string, error) {
 				asked = true

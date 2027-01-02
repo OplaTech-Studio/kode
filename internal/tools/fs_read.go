@@ -271,6 +271,9 @@ func (t *readFileTool) resolveReadRoot(
 	if promptErr != nil {
 		return resolvedReadTarget{}, fmt.Errorf("read_file %s: approval: %w", displayAbs, promptErr)
 	}
+	if now, _, _, _ := t.resolveReadRootLocal(ctx, rawPath); now.denied != nil { // by a rule made while the question was open
+		return now, nil
+	}
 	switch scope {
 	case ui.ReadFileOnly:
 		return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
