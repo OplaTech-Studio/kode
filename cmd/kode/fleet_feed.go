@@ -107,7 +107,7 @@ func userEntries(m llm.Message, clean *eventScrubber) []fleet.Entry {
 	var out []fleet.Entry
 	runs, rest := ui.SplitBashContext(m.Content)
 	for _, run := range runs {
-		out = append(out, fleet.Entry{Kind: fleet.EntryStep, What: "You ran", How: clean.Clean(oneLine(run.Command))})
+		out = append(out, fleet.Entry{Kind: fleet.EntryStep, What: "You ran", How: oneLine(clean.Clean(run.Command))})
 	}
 	if text := strings.TrimSpace(strings.ReplaceAll(ui.TypedText(rest), "\r\n", "\n")); text != "" || len(m.Images) > 0 {
 		out = append(out, fleet.Entry{Kind: fleet.EntryMe, Text: clean.CleanModelText(text), Images: len(m.Images)})
@@ -135,7 +135,7 @@ func doneEntry(label string, clean *eventScrubber, content string, isError, brok
 	}
 	e := stepEntry(label, clean, fleet.StepRefused)
 	word, _, _ = strings.Cut(word, anotherWay[:len("Reach the goal another way")]) // which some tools put on one line with it
-	if e.Text = clean.Clean(oneLine(ui.FailureReason(word))); strings.TrimSpace(word) == ui.NobodyAnswered {
+	if e.Text = oneLine(clean.Clean(ui.FailureReason(word))); strings.TrimSpace(word) == ui.NobodyAnswered {
 		e.Text = "Nobody answered in time."
 	} else if !slices.ContainsFunc(refusesItself, func(begin string) bool { return strings.HasPrefix(word, begin) }) {
 		e.State = fleet.StepDeclined

@@ -99,7 +99,7 @@ func (w *webSessions) List(ctx context.Context) ([]web.Row, error) {
 			if listed[sum.ID] {
 				continue
 			}
-			title := w.clean.Clean(oneLine(sum.Title))
+			title := oneLine(w.clean.Clean(sum.Title))
 			row, open := atTerminal(fleet.Session{ID: savedMark + sum.ID, Name: title, Origin: sum.CWD, State: fleet.Completed, Updated: sum.UpdatedAt}, filepath.Join(filepath.Dir(db), "open", sum.ID))
 			one := w.row(row)
 			if one.Name = nameFromPrompt(title); open {

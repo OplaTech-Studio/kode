@@ -1205,7 +1205,7 @@ func (b *bgSession) onWait(w ui.Wait) (<-chan ui.OutsideAnswer, func()) {
 		// From here on nobody can answer it.
 		used := came != nil && len(answers) == 0
 		if used && (w.Ask != nil || page.Says(came.Option)) {
-			b.talk.answered(b.clean.Clean(oneLine(answeredWith(w.Title, page, *came))))
+			b.talk.answered(oneLine(b.clean.Clean(answeredWith(w.Title, page, *came))))
 		}
 		switch {
 		case used && w.Ask == nil:

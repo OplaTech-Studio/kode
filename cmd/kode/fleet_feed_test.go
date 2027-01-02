@@ -640,3 +640,15 @@ func TestATurnIsInterruptedFromOutside(t *testing.T) {
 		t.Errorf("the session: %+v", fmt.Sprint(row.State, row.Summary, row.Alive))
 	}
 }
+
+// What is hidden is the whole of a key. Cut first, the beginning of one stood on the page.
+func TestAKeyIsHiddenBeforeItsLineIsCut(t *testing.T) {
+	t.Parallel()
+	const key = "a-key-of-nobody-knows-what-shape-0123456789"
+	clean := &eventScrubber{literals: []string{key}}
+	said := ui.BashRun{Command: "echo " + strings.Repeat("x", 100) + " " + key}.ContextBlock()
+	got := userEntries(llm.Message{Role: llm.RoleUser, Content: said}, clean)
+	if len(got) != 1 || got[0].What != "You ran" || strings.Contains(got[0].How, key[:8]) {
+		t.Errorf("the page shows %+v", got)
+	}
+}

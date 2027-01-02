@@ -324,9 +324,9 @@ func saysFile(mark string) string { return mark + ".asks" }
 // terminal needs its user. It takes no answer from there.
 func (a *app) waitsHere(w ui.Wait) (answers <-chan ui.OutsideAnswer, done func()) {
 	clean := a.scrubber()
-	says := openSays{Waits: string(fleet.WaitPermission), Summary: asksForPermission + clean.Clean(oneLine(w.Title))}
+	says := openSays{Waits: string(fleet.WaitPermission), Summary: asksForPermission + oneLine(clean.Clean(w.Title))}
 	if w.Ask != nil {
-		says = openSays{Waits: string(fleet.WaitQuestion), Summary: clean.Clean(oneLine(w.Ask.Questions[0].Question))}
+		says = openSays{Waits: string(fleet.WaitQuestion), Summary: oneLine(clean.Clean(w.Ask.Questions[0].Question))}
 	}
 	says.Since = time.Now()
 	a.sayOpen(says)
