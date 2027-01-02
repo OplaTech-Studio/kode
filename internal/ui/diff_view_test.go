@@ -59,7 +59,7 @@ func TestLayoutDiffWrapsAndCutsLongLines(t *testing.T) {
 func TestDiffInTheArtifactViewer(t *testing.T) {
 	t.Parallel()
 	src := NewDiffSource("worktree a", "2 files · +2 -1", sampleDiff)
-	src.Closing = ", then apply or leave"
+	src.Applies, src.Closing = true, ", then more to choose"
 	v, err := newArtifactView(NewStyles(true), src, false)
 	if err != nil {
 		t.Fatal(err)
@@ -82,11 +82,23 @@ func TestDiffInTheArtifactViewer(t *testing.T) {
 		t.Errorf("comment = %+v", c)
 	}
 	v.resize(60, 15)
-	if rows := strings.Split(rendered(v), "\n"); !strings.Contains(rows[len(rows)-1], "s send 1 comment · q close, then apply or leave") {
+	if rows := strings.Split(rendered(v), "\n"); !strings.Contains(rows[len(rows)-1], "a apply · s send 1 comment · q close, then more to choose") {
 		t.Errorf("the last row is %q", rows[len(rows)-1])
 	}
-	if done, _ := keys(v, text("q")); !done {
-		t.Error("q does not close the viewer")
+	if done, _ := keys(v, text("q")); !done || v.decision.Action != ArtifactClosed {
+		t.Errorf("q does not close the viewer: %+v", v.decision)
+	}
+	if done, _ := keys(v, text("a")); !done || v.decision.Action != ArtifactApply {
+		t.Errorf("a does not apply the diff: %+v", v.decision)
+	}
+	// One that is in the files already has nothing to apply.
+	src.Applies = false
+	if v, err = newArtifactView(NewStyles(true), src, false); err != nil {
+		t.Fatal(err)
+	}
+	v.resize(100, 20)
+	if done, _ := keys(v, text("a")); done || strings.Contains(rendered(v), "a apply") {
+		t.Error("a applies what nobody offers to")
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// takenOver is what the user has taken over of a worktree with /worktrees.
+// takenOver is what the user has applied of a worktree with /worktrees.
 type takenOver struct {
 	at  time.Time // the last time, zero for never
 	had []string  // the files that it was about
@@ -31,7 +31,7 @@ type takenOver struct {
 	unseen []string
 }
 
-// takenOf reads what was taken over of wt. start is the commit that it was made at, or "" to find
+// takenOf reads what was applied of wt. start is the commit that it was made at, or "" to find
 // that out. For a worktree that nothing was taken of it costs a look for one file.
 func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t takenOver) {
 	path := a.appliedPath(filepath.Base(wt.dir))
@@ -78,7 +78,7 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 	return t
 }
 
-// lastTaken is when the user has last taken over what the session has changed, zero for never.
+// lastTaken is when the user has last applied what the session has changed, zero for never.
 func (b *bgSession) lastTaken() (at time.Time) {
 	if info, err := os.Stat(b.applied); err == nil {
 		at = info.ModTime()
@@ -94,7 +94,7 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 	}
 	onPage, sum := b.placeOnPage(ctx), b.copyStands(ctx)
 	if taken {
-		where = "its changes are " + where
+		where = "its changes were " + where
 		onPage = where
 	}
 	b.mu.Lock()
@@ -128,7 +128,7 @@ func (b *bgSession) copyStands(ctx context.Context) string {
 	return hex.EncodeToString(sum.Sum(nil)[:8])
 }
 
-// appliesHere says that the user takes the changes over in the terminal of the session itself, which
+// appliesHere says that the user applies the changes in the terminal of the session itself, which
 // tells them so right there.
 func (b *bgSession) appliesHere() {
 	if b != nil {
@@ -139,7 +139,7 @@ func (b *bgSession) appliesHere() {
 }
 
 // changesAt says where the changes of a session are that works in a worktree of its own, "" when there
-// are none or the folder of the user has them. taken says that the user has taken some over, which
+// are none or the folder of the user has them. taken says that the user has applied some, which
 // is what it tells of then.
 func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if b == nil || b.wt.dir == "" {
@@ -157,7 +157,7 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
 		where = t.says(true)
 		if len(t.new) > 0 {
-			where += " · /worktrees in a terminal brings that into " + b.home()
+			where += " · /worktrees in a terminal applies that to " + b.home()
 		}
 		return where, true
 	}
@@ -165,7 +165,7 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 		return "", false
 	}
 	it := textutil.Plural(open+commits, "it", "them")
-	return b.inCopy(ctx, open, commits) + " · /diff shows " + it + " · /worktrees brings " + it + " over", false
+	return b.inCopy(ctx, open, commits) + " · /diff shows " + it + " · /worktrees applies " + it, false
 }
 
 // inCopy says what the session has made, and that the folder of the user does not have it yet.
@@ -206,16 +206,16 @@ func (t takenOver) when() string {
 	return t.at.Local().Format("15:04")
 }
 
-// says tells when something was taken over, and what is to be had since. With names it says which
+// says tells when something was applied, and what is to be had since. With names it says which
 // files that was about.
 func (t takenOver) says(names bool) string {
 	switch {
 	case len(t.had) == 0 && len(t.gone) > 0:
 		return "applied at " + t.when() + ", and " + t.news()
 	case names:
-		return "taken over at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
+		return "applied at " + t.when() + ": " + firstNames(t.had) + "; " + t.news()
 	}
-	return "taken over at " + t.when() + ", " + t.news()
+	return "applied at " + t.when() + ", " + t.news()
 }
 
 // news is what is to be had since.

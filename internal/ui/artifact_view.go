@@ -24,7 +24,9 @@ type ArtifactInfo struct {
 	Reason string
 	// Approving tells what approving it does, when that is more than usual.
 	Approving string
-	// Closing tells what comes when it is closed, when something does.
+	// Applies is for a diff that a puts into the files of the user, and Closing tells what comes
+	// when it is closed, when something does.
+	Applies bool
 	Closing string
 	// Revision is the latest revision.
 	Revision  int
@@ -66,6 +68,8 @@ const (
 	ArtifactRequestChanges
 	// ArtifactSendComments has kode work on the comments at once.
 	ArtifactSendComments
+	// ArtifactApply is for what Applies.
+	ArtifactApply
 	// ArtifactUnanswered is for a review in auto mode that nobody answered in time.
 	ArtifactUnanswered
 )
@@ -619,6 +623,9 @@ func (v *artifactView) typed(r rune) bool {
 		return v.send()
 	case 'a', 'r':
 		switch {
+		case r == 'a' && v.info.Applies:
+			v.decision = ArtifactDecision{Action: ArtifactApply}
+			return true
 		case !v.isPlan():
 			v.notice = "only plans are approved; c comments on this document"
 		case r == 'a' && v.rev < v.info.Revision:
@@ -1008,6 +1015,9 @@ func (v *artifactView) actionBar(w int) string {
 	var parts []string
 	if v.isPlan() {
 		parts = append(parts, key("a", "approve"), key("r", "reject"))
+	}
+	if v.info.Applies {
+		parts = append(parts, key("a", "apply"))
 	}
 	comment := key("c", "comment")
 	n := unseen(v.comments)

@@ -112,7 +112,8 @@ type DiffSource struct {
 	name, summary, text string
 	comments            []ArtifactComment
 	made                int
-	// Closing is that of ArtifactInfo.
+	// Applies and Closing are those of ArtifactInfo.
+	Applies bool
 	Closing string
 }
 
@@ -149,7 +150,7 @@ func DiffText(before, after string) (hunks string, added, deleted int) {
 }
 
 func (d *DiffSource) Info() (ArtifactInfo, error) {
-	return ArtifactInfo{Name: d.name, Kind: ArtifactDiff, Status: d.summary, Closing: d.Closing}, nil
+	return ArtifactInfo{Name: d.name, Kind: ArtifactDiff, Status: d.summary, Applies: d.Applies, Closing: d.Closing}, nil
 }
 
 func (d *DiffSource) Content(int) (string, error) { return d.text, nil }

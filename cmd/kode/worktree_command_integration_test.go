@@ -29,7 +29,9 @@ type scriptedChanges struct {
 	yes       bool
 	answers   []bool // to the first questions, before yes
 	commentOn string
-	send      bool // the comment, instead of closing the viewer
+	send      bool   // the comment, instead of closing the viewer
+	apply     bool   // the diff, from the viewer
+	meanwhile func() // what happens while a question stands there
 	asked     []string
 	shown     string
 	status    string // what stands over the diff, and behind the key that closes it
@@ -53,6 +55,9 @@ func (s *scriptedChanges) Pick(_ context.Context, title string, items []ui.PickI
 
 func (s *scriptedChanges) Confirm(_ context.Context, question string) (bool, error) {
 	s.asked = append(s.asked, question)
+	if s.meanwhile != nil {
+		s.meanwhile()
+	}
 	if len(s.answers) > 0 {
 		yes := s.answers[0]
 		s.answers = s.answers[1:]
@@ -66,6 +71,9 @@ func (s *scriptedChanges) ViewArtifact(_ context.Context, src ui.ArtifactSource,
 	s.shown = text
 	if info, infoErr := src.Info(); infoErr == nil {
 		s.status = info.Status + info.Closing
+		if info.Applies {
+			s.status += ", a applies"
+		}
 	}
 	if s.commentOn != "" {
 		for i, line := range strings.Split(text, "\n") {
@@ -75,8 +83,11 @@ func (s *scriptedChanges) ViewArtifact(_ context.Context, src ui.ArtifactSource,
 			}
 		}
 	}
-	if s.send {
+	switch {
+	case s.send:
 		return ui.ArtifactDecision{Action: ui.ArtifactSendComments}, err
+	case s.apply:
+		return ui.ArtifactDecision{Action: ui.ArtifactApply}, err
 	}
 	return ui.ArtifactDecision{}, err
 }
@@ -277,7 +288,7 @@ func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
 
 	r.term.picks = []string{name, "Apply it"}
 	out := r.run("")
-	if !strings.HasSuffix(r.term.status, ", then apply or leave") {
+	if !strings.HasSuffix(r.term.status, ", then more to choose, a applies") {
 		t.Errorf("with the diff stands %q", r.term.status)
 	}
 
@@ -386,7 +397,7 @@ func TestIntegrationWorktreesTakeCommits(t *testing.T) {
 	put(t, dir, "two.txt", "2\n", 0o644)
 	r.refused("commits "+name, "uncommitted changes")
 	r.run(name)
-	if asked := r.term.asked[len(r.term.asked)-1]; !strings.Contains(asked, "Apply it") || strings.Contains(asked, "Take its") {
+	if asked := r.term.asked[len(r.term.asked)-1]; !strings.Contains(asked, "Apply it") || strings.Contains(asked, "Apply its") {
 		t.Errorf("with uncommitted changes in it the user is asked %q", asked)
 	}
 	r.git(dir, "add", "-A")
@@ -405,8 +416,8 @@ func TestIntegrationWorktreesTakeCommits(t *testing.T) {
 		t.Fatalf("answering no took the commits:\n%s", log)
 	}
 	r.term.yes = true
-	r.term.picks = []string{"Take its 2 commits"}
-	if out := r.run(name[:len(name)-1]); !strings.Contains(out, "✓ took 2 commits") {
+	r.term.picks = []string{"Apply its 2 commits"}
+	if out := r.run(name[:len(name)-1]); !strings.Contains(out, "✓ applied 2 commits") {
 		t.Errorf("answer = %q", out)
 	}
 	if log := r.git(r.repo, "log", "--format=%s"); log != "task commit two\ntask commit one\nuser commit\ninit\n" {
@@ -535,7 +546,7 @@ func TestIntegrationWorktreesShowOnlyTheTasksWork(t *testing.T) {
 	r.git(dir, "add", "-A")
 	r.git(dir, "commit", "-m", "task commit")
 
-	r.term.picks = []string{"Take its 1 commit"}
+	r.term.picks = []string{"Apply its 1 commit"}
 	r.run(name)
 	if strings.Contains(r.term.shown, "colleague") || !strings.Contains(r.term.shown, "task.txt") {
 		t.Errorf("diff:\n%s", r.term.shown)
@@ -598,12 +609,26 @@ func TestIntegrationWorktreesBeginWithWhatIsNew(t *testing.T) {
 	}
 	order("before", late, old, nothing)
 	r.run("apply " + late)
-	order("with the last one taken over", old, late, nothing)
+	order("with the last one applied", old, late, nothing)
 
 	kept := []workedWorktree{{open: 1}, {own: true}}
 	slices.SortStableFunc(kept, byNews)
 	if !kept[0].own {
 		t.Error("the worktree of this session is not the first")
+	}
+}
+
+// Who reads the diff applies it from there, and is not asked once more what to do with it.
+func TestIntegrationWorktreesApplyFromTheDiff(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "new.txt", "new\n", 0o644)
+	r.term.picks, r.term.apply = []string{name}, true
+	if out := r.run(""); !strings.Contains(out, "✓ applied 1 file") || len(r.term.asked) != 1 {
+		t.Errorf("%q, asked %q", out, r.term.asked)
+	}
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "new.txt")); string(raw) != "new\n" {
+		t.Errorf("the folder has %q, %v", raw, err)
 	}
 }
 
@@ -651,7 +676,7 @@ func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
 			t.Errorf("the agent reads %q, without %q", told, want)
 		}
 	}
-	if !slices.ContainsFunc(r.term.asked, func(q string) bool { return strings.Contains(q, "Apply it") && !strings.Contains(q, "Take its") }) {
+	if !slices.ContainsFunc(r.term.asked, func(q string) bool { return strings.Contains(q, "Apply it") && !strings.Contains(q, "Apply its") }) {
 		t.Errorf("asked %q", r.term.asked)
 	}
 

@@ -117,7 +117,7 @@ func TestCommentsOnADiffAreSentAtOnce(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				said, err = changes.show(t.Context(), "uncommitted changes", layout.changes(), "")
+				said, _, err = changes.show(t.Context(), "uncommitted changes", layout.changes(), false)
 			}()
 			for _, step := range [][2]string{{"1. Add a comment", "1"}, {"Lines (1-", "4\r"}, {"Comment: ", "why two?\r"}, {tc.last, tc.key}} {
 				feed.see(t, step[0])

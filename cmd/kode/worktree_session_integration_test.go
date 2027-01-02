@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -28,7 +30,7 @@ func (r *fleetRig) openTo(row fleet.Session, read bool) {
 	})
 }
 
-// What a session in the background has done is taken over while the session stays, and what it does
+// What a session in the background has done is applied while the session stays, and what it does
 // after that once more.
 func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	r := newProcessRig(t, "")
@@ -39,11 +41,18 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	c := openChangesRig(t, r.home, r.repo, r.gitIn)
 
 	// The list names the session, and nobody takes its worktree away under it.
-	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to "+r.repo+" | Leave it") {
+	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to "+r.repo+" | End the session and remove the copy | Leave it") {
 		t.Errorf("asked %q, said %q", c.term.asked, out)
 	}
-	c.refused("remove "+name, "still has it: kode stop "+id+", then /worktrees remove "+name)
-	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 1 file") || !strings.Contains(out, "can go on") {
+	c.term.yes = false
+	if out := c.run("remove " + name); out != "cancelled" || !strings.Contains(c.term.asked[len(c.term.asked)-1], "End the session "+row.Name+", and remove its copy for good, with its branch (1 file not committed · ") {
+		t.Errorf("asked %q, said %q", c.term.asked, out)
+	}
+	c.term.yes = true
+	if now := r.row(id); !now.Alive {
+		t.Errorf("a no ended the session: %+v", now)
+	}
+	if out := c.run("apply " + name); !strings.Contains(out, "✓ applied 1 file") || !strings.Contains(out, "done with it? /worktrees remove "+name+" ends it and removes the copy") {
 		t.Errorf("applied: %q", out)
 	}
 	if raw, err := os.ReadFile(filepath.Join(r.repo, "out.txt")); string(raw) != "written\n" {
@@ -53,8 +62,8 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 
 	// It says so wherever it says where its changes are: in the conversation, in the list, and in
 	// /recap, on the page too.
-	r.follow(r.webOf(), id).wait("that they are taken over", func(all []fleet.Entry, _ sessionStatus) bool {
-		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes are taken over at ") })
+	r.follow(r.webOf(), id).wait("that they are applied", func(all []fleet.Entry, _ sessionStatus) bool {
+		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes were applied at ") })
 	})
 	recap := func(want string) {
 		t.Helper()
@@ -78,8 +87,8 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 			t.Errorf("the list has %q, want %q", out, want)
 		}
 	}
-	listed(`1 file not committed · taken over at \d\d:\d\d, nothing new since`)
-	recap(`taken over at \d\d:\d\d: out.txt; nothing new since`)
+	listed(`1 file not committed · applied at \d\d:\d\d, nothing new since`)
+	recap(`applied at \d\d:\d\d: out.txt; nothing new since`)
 
 	// What no tool has edited was made by its commands.
 	put(t, row.Worktree, "done.txt", "", 0o644)
@@ -94,15 +103,15 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	r.waitAsked("look again")
 	r.openTo(row, false)
 	for _, verb := range []string{"apply", "commits", "remove"} {
-		c.refused(verb+" "+name, "the session "+row.Name+" is at work in it; it can be applied as soon as the session waits for you, and kode stop "+id+" ends it now")
+		c.refused(verb+" "+name, "the session "+row.Name+" is working in it; it can be applied as soon as its turn is over, and kode stop "+id+" ends it now")
 	}
 	put(t, row.Worktree, "out.txt", "written\nand more\n", 0o644)
 	put(t, row.Worktree, "a.txt", "short now\n", 0o644)
 	release()
 	r.waitState(id, fleet.Completed)
 	r.openTo(row, true)
-	listed(`2 files not committed · taken over at \d\d:\d\d, new since then: a.txt, out.txt`)
-	recap(`taken over at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · /worktrees in a terminal brings that into /`)
+	listed(`2 files not committed · applied at \d\d:\d\d, new since then: a.txt, out.txt`)
+	recap(`applied at \d\d:\d\d: out.txt; new since then: a.txt, out.txt · /worktrees in a terminal applies that to /`)
 
 	// What is there from the first time makes room, whether it was committed or not.
 	r.git("add", "-A")
@@ -112,18 +121,40 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	}
 	sameFiles(t, filesOf(t, r.repo), filesOf(t, row.Worktree))
 
-	// Once it has ended, its worktree goes, and with it what was noted of it.
-	if _, err := r.s.stop(t.Context(), r.row(id)); err != nil {
-		t.Fatal(err)
+	// One command ends it and takes its worktree away, and with that what was noted of it. What was said
+	// stays, and belongs to the folder now.
+	if out := c.run("remove " + id); out != "✓ ended the session "+row.Name+" and removed its copy · /resume "+memory.ShortSessionID(row.SessionID)+" opens its conversation" {
+		t.Errorf("removed: %q", out)
 	}
-	c.run("remove " + name)
-	if _, err := os.Stat(c.app.appliedPath(name)); !os.IsNotExist(err) {
-		t.Errorf("the patch is still there: %v", err)
+	for _, path := range []string{c.app.appliedPath(name), row.Worktree} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", path, err)
+		}
+	}
+	if _, err := r.s.store.Find(t.Context(), id); !errors.Is(err, fleet.ErrNotFound) {
+		t.Errorf("it is still on the list: %v", err)
+	}
+	if _, err := c.app.Sessions.Find(t.Context(), c.app.Workspace.CWD, row.SessionID); err != nil {
+		t.Errorf("its conversation: %v", err)
+	}
+}
+
+// Nothing goes that the user was not asked about.
+func TestIntegrationACopyThatHasChangedSinceTheQuestionStays(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("WRITE the file", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	r.openTo(row, true)
+	c := openChangesRig(t, r.home, r.repo, r.gitIn)
+	c.term.meanwhile = func() { put(t, row.Worktree, "out.txt", "late\n", 0o644) }
+	c.refused("remove "+sessionWorktreeName(id), "has ended, and its copy stays: it has changed since you were asked")
+	if raw, err := os.ReadFile(filepath.Join(row.Worktree, "out.txt")); string(raw) != "late\n" {
+		t.Errorf("the copy has %q, %v", raw, err)
 	}
 }
 
 // What the user has taken out of the folder again may be their will or a clean-up. kode asks, and says
-// of no file that it is taken over whose change is not there.
+// of no file that it is applied whose change is not there.
 func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 	r := newChangesRig(t)
 	put(t, r.repo, "cart.txt", "1\n2\n3\n4\n5\n6\n", 0o644)
@@ -148,7 +179,7 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 			t.Errorf("applied: %q, want %q", out, want)
 		}
 	}
-	list(`taken over at \d\d:\d\d, nothing new since`)
+	list(`applied at \d\d:\d\d, nothing new since`)
 
 	r.git(r.repo, "checkout", "-q", "--", "cart.txt")
 	if err := os.Remove(filepath.Join(r.repo, "done.txt")); err != nil {
@@ -169,13 +200,13 @@ func TestIntegrationWorktreesAskAboutWhatWasTakenOut(t *testing.T) {
 	put(t, dir, "new.txt", "new\n", 0o644)
 	apply(false, "✓ applied 1 file · +1 -0")
 	apply(false, "nothing was changed: cart.txt, done.txt stay")
-	list(`taken over at \d\d:\d\d, not all of it is in the folder now: cart.txt, done.txt\n`)
+	list(`applied at \d\d:\d\d, not all of it is in the folder now: cart.txt, done.txt\n`)
 
 	apply(true, "✓ applied 2 files · +1 -0")
 	if got := filesOf(t, r.repo); got["cart.txt"] != `false "1\n2\n2 of the task\n3\n4\n5\n6\n7 of the user\n"` || got["done.txt"] == "" {
 		t.Errorf("files = %v", got)
 	}
-	list(`taken over at \d\d:\d\d, nothing new since`)
+	list(`applied at \d\d:\d\d, nothing new since`)
 }
 
 // A session that goes back on what was applied from it takes it out of the folder the same way, and
@@ -190,7 +221,7 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 	r.git(dir, "checkout", "-q", "--", ".")
 	r.git(dir, "clean", "-fdq")
 	r.term.absent = true
-	if out := r.run(""); !regexp.MustCompile(`no changes · taken over at \d\d:\d\d, new since then: README.md, new.txt`).MatchString(out) {
+	if out := r.run(""); !regexp.MustCompile(`no changes · applied at \d\d:\d\d, new since then: README.md, new.txt`).MatchString(out) {
 		t.Errorf("the list has %q", out)
 	}
 	r.term.absent = false
@@ -203,7 +234,7 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 	}
 	r.refused("apply "+name, "changes nothing")
 	r.term.absent = true
-	if out := r.run(""); strings.Contains(out, "taken over") {
+	if out := r.run(""); strings.Contains(out, "applied at") {
 		t.Errorf("then the list has %q", out)
 	}
 }
@@ -327,7 +358,7 @@ func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
 	r.run("commits " + name)
 	r.refused("commits "+name, "has all of its commits already")
 	commit(dir, "three.txt")
-	if out := r.run("commits " + name); !strings.Contains(out, "✓ took 1 commit ") {
+	if out := r.run("commits " + name); !strings.Contains(out, "✓ applied 1 commit ") {
 		t.Errorf("then: %q", out)
 	}
 	if log := r.git(r.repo, "log", "--format=%s", "-4"); log != "three.txt\ntwo.txt\none.txt\nmine.txt\n" {

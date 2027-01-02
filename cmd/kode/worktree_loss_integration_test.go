@@ -269,7 +269,7 @@ func TestIntegrationWorktreesTakeCommitsNeedsTheBranch(t *testing.T) {
 	r.git(dir, "checkout", "-q", "--detach", "HEAD~1")
 	r.refused("commits "+name, "switch worktree-"+name)
 	r.git(dir, "switch", "-q", "worktree-"+name)
-	if out := r.run("commits " + name); !strings.Contains(out, "✓ took 2 commits") {
+	if out := r.run("commits " + name); !strings.Contains(out, "✓ applied 2 commits") {
 		t.Errorf("then: %q", out)
 	}
 }

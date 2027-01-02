@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -56,43 +57,40 @@ func (u *changesUI) worktrees(ctx context.Context, args string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	fields := strings.Fields(args)
-	if len(kept) == 0 && len(fields) < 2 {
+	verb, rest, _ := strings.Cut(strings.Join(strings.Fields(args), " "), " ")
+	act := u.worktreeAction(strings.ToLower(verb))
+	if len(kept) == 0 && (act == nil || rest == "") {
 		return "no copies of " + u.app.home() + "; a session or a task that works in a copy of its own leaves one when it has changed files there", nil
 	}
-	switch len(fields) {
-	case 0:
-		if !u.prompter.CanAnswer() {
-			return u.listWorktrees(kept), nil
-		}
+	switch {
+	case verb == "" && !u.prompter.CanAnswer():
+		return u.listWorktrees(kept), nil
+	case verb == "":
 		return u.pickWorktree(ctx, kept)
-	case 1:
-		wt, err := findWorktree(kept, fields[0])
+	case act == nil || rest == "":
+		wt, err := findWorktree(kept, strings.TrimSpace(verb+" "+rest))
+		if err != nil && rest != "" {
+			err = errors.New(worktreesUsage)
+		}
 		if err != nil {
 			return "", err
 		}
 		return u.openWorktree(ctx, wt)
-	case 2:
-		act := u.worktreeAction(strings.ToLower(fields[0]))
-		if act == nil {
-			break
-		}
-		wt, err := findWorktree(kept, fields[1])
-		if err != nil {
-			return "", err
-		}
-		if !u.prompter.CanAnswer() {
-			return "", errors.New("this changes files, which needs a terminal to confirm it")
-		}
-		if wt.busy != "" {
-			return "", fmt.Errorf("%s (/bashes kill %s stops it)", wt.detail(u.now()), wt.busy)
-		}
-		if wt.locked {
-			return "", errors.New(strings.TrimSuffix(wt.detail(u.now())+"; "+wt.whenFree(), "; "))
-		}
-		return act(ctx, wt)
 	}
-	return "", errors.New(worktreesUsage)
+	wt, err := findWorktree(kept, rest)
+	if err != nil {
+		return "", err
+	}
+	if !u.prompter.CanAnswer() {
+		return "", errors.New("this changes files, which needs a terminal to confirm it")
+	}
+	if wt.busy != "" {
+		return "", fmt.Errorf("%s (/bashes kill %s stops it)", wt.inTheWay(), wt.busy)
+	}
+	if wt.locked {
+		return "", errors.New(strings.TrimSuffix(wt.inTheWay()+"; "+wt.whenFree(), "; "))
+	}
+	return act(ctx, wt)
 }
 
 func (u *changesUI) worktreeAction(verb string) func(context.Context, workedWorktree) (string, error) {
@@ -135,6 +133,22 @@ type workedWorktree struct {
 
 func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
 
+// called is what the user knows wt by: the name of its session, or that of the worktree of a task.
+func (wt workedWorktree) called() string {
+	if wt.own {
+		return "this session"
+	}
+	return cmp.Or(wt.session.Name, wt.name)
+}
+
+// named is called with the name of the worktree behind it, where that is another one.
+func (wt workedWorktree) named() string {
+	if wt.session.ID == "" {
+		return "the copy " + wt.name
+	}
+	return wt.called() + " (" + wt.name + ")"
+}
+
 // hold runs do while no task can work in wt, and while nobody can even read there when lock is
 // config.TryLockDir.
 func (wt workedWorktree) hold(lock func(dir string) (func(), error), do func() (string, error)) (string, error) {
@@ -162,29 +176,34 @@ func (wt workedWorktree) whenFree() string {
 	case wt.asks():
 		return "kode attach " + wt.session.ID + " opens it, and once it has your answer and is done this can be applied"
 	}
-	return "it can be applied as soon as the session waits for you, and kode stop " + wt.session.ID + " ends it now"
+	return "it can be applied as soon as its turn is over, and kode stop " + wt.session.ID + " ends it now"
 }
 
-func (wt workedWorktree) detail(now time.Time) string {
-	if wt.busy != "" {
-		return wt.busy + " is still working in it"
-	}
+// inTheWay says who works in wt, "" for nobody.
+func (wt workedWorktree) inTheWay() string {
 	name := ui.TermSafe(wt.session.Name)
 	switch {
-	case wt.own:
-		name = "this session · "
-	case wt.locked && name == "":
+	case wt.busy != "":
+		return wt.busy + " is still working in it"
+	case !wt.locked:
+		return ""
+	case name == "":
 		return "a task of another kode session is still working in it"
-	case wt.locked && wt.asks():
-		return "the session " + name + " waits for your answer in the middle of its work"
-	case wt.locked:
-		return "the session " + name + " is at work in it"
-	case wt.broken != nil:
-		return "cannot be read: " + ui.TermSafe(wt.broken.Error())
-	case name != "":
-		name += " · "
+	case wt.asks():
+		return "the session " + name + " needs you in the middle of its work"
 	}
-	holds := name + held(wt.open, wt.commits, wt.aside, wt.ignored)
+	return "the session " + name + " is working in it"
+}
+
+// detail says what wt holds, or who works in it.
+func (wt workedWorktree) detail(now time.Time) string {
+	if who := wt.inTheWay(); who != "" {
+		return who
+	}
+	if wt.broken != nil {
+		return "cannot be read: " + ui.TermSafe(wt.broken.Error())
+	}
+	holds := held(wt.open, wt.commits, wt.aside, wt.ignored)
 	if !wt.had.at.IsZero() {
 		return holds + " · " + wt.had.says(false)
 	}
@@ -267,7 +286,7 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 }
 
 // byNews has the worktree of this session first, then those with something that the user has not
-// taken over yet, and of each kind the one that changed last.
+// applied yet, and of each kind the one that changed last.
 func byNews(a, b workedWorktree) int {
 	rank := func(wt workedWorktree) int {
 		switch {
@@ -375,14 +394,15 @@ func (a *app) workIn(ctx context.Context, wt keptWorktree) (w workedWorktree, er
 	return w, err
 }
 
-// findWorktree matches name exactly, or as the start of one name only.
+// findWorktree matches name exactly, or as the start of one name only. That of its session, which
+// the list begins with, and the ID of that will do as well.
 func findWorktree(kept []workedWorktree, name string) (workedWorktree, error) {
 	var hits []workedWorktree
 	for _, wt := range kept {
 		if wt.name == name {
 			return wt, nil
 		}
-		if strings.HasPrefix(wt.name, name) {
+		if strings.HasPrefix(wt.name, name) || wt.session.ID != "" && (wt.session.ID == name || strings.EqualFold(wt.session.Name, name)) {
 			hits = append(hits, wt)
 		}
 	}
@@ -396,16 +416,26 @@ func (u *changesUI) listWorktrees(kept []workedWorktree) string {
 	var b strings.Builder
 	b.WriteString("copies of " + u.app.home() + ":")
 	for _, wt := range kept {
-		fmt.Fprintf(&b, "\n  %s  %s", ui.TermSafe(wt.name), wt.detail(u.now()))
+		item := wt.item(u.now())
+		fmt.Fprintf(&b, "\n  %s  %s", ui.TermSafe(item.Label), item.Note)
 	}
 	b.WriteString("\n/worktrees <name> prints its diff")
 	return b.String()
 }
 
+// item is the row of wt in the list: first what the user knows it by, and its own name last.
+func (wt workedWorktree) item(now time.Time) ui.PickItem {
+	row := ui.PickItem{Label: wt.called(), Note: wt.detail(now)}
+	if row.Label != wt.name {
+		row.Note += " · " + wt.name
+	}
+	return row
+}
+
 func (u *changesUI) pickWorktree(ctx context.Context, kept []workedWorktree) (string, error) {
 	items := make([]ui.PickItem, len(kept))
 	for i, wt := range kept {
-		items[i] = ui.PickItem{Label: wt.name, Note: wt.detail(u.now())}
+		items[i] = wt.item(u.now())
 	}
 	idx, ok, err := u.prompter.Pick(ctx, "Copies of "+u.app.home(), items)
 	if err != nil || !ok {
@@ -434,17 +464,21 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	if len(changes.files) == 0 && !u.prompter.CanAnswer() {
 		return ui.TermSafe(wt.name) + " changes nothing", nil
 	}
+	apply := func() (string, error) {
+		return wt.hold(config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
+	}
 	said := ""
 	if wt.ignored > 0 && len(changes.files) == 0 {
 		said = "what git ignores is not shown; it is in " + ui.TermSafe(wt.dir)
 	}
 	if len(changes.files) > 0 {
-		then := ", then apply or leave"
-		if wt.inUse() {
-			then = ""
-		}
-		if said, err = u.show(ctx, "the copy "+wt.name, changes, then); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
+		var applies bool
+		if said, applies, err = u.show(ctx, wt.named(), changes, !wt.inUse()); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
 			return said, err
+		}
+		if applies {
+			did, err := apply()
+			return strings.TrimPrefix(said+"\n"+did, "\n"), err
 		}
 	}
 	if wt.inUse() {
@@ -460,30 +494,28 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		label = ui.PickItem{Label: "Take back out of " + wt.home + " what was applied", Note: firstNames(wt.had.new)}
 	}
 	if len(changes.files)+len(wt.had.new) > 0 {
-		actions = append(actions, action{
-			label,
-			func() (string, error) {
-				return wt.hold(config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
-			},
-		})
+		actions = append(actions, action{label, apply})
 	}
 	if wt.commits > 0 && wt.open == 0 && wt.aside == 0 {
 		actions = append(actions, action{
-			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the branch of " + wt.home},
+			ui.PickItem{Label: fmt.Sprintf("Apply its %d %s", wt.commits, textutil.Plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the branch of " + wt.home},
 			func() (string, error) {
 				return wt.hold(config.TryReadDir, func() (string, error) { return u.cherryPick(ctx, wt) })
 			},
 		})
 	}
-	if !wt.kept {
-		actions = append(actions, action{ui.PickItem{Label: "Remove the copy", Note: "with its branch"}, func() (string, error) { return u.removeWorktree(ctx, wt) }})
+	if remove := (ui.PickItem{Label: "Remove the copy", Note: "with its branch"}); !wt.own {
+		if wt.kept {
+			remove = ui.PickItem{Label: "End the session and remove the copy", Note: "what was said in it stays"}
+		}
+		actions = append(actions, action{remove, func() (string, error) { return u.removeWorktree(ctx, wt) }})
 	}
 	actions = append(actions, action{ui.PickItem{Label: "Leave it"}, func() (string, error) { return "", nil }})
 	items := make([]ui.PickItem, len(actions))
 	for i, a := range actions {
 		items[i] = a.item
 	}
-	idx, ok, err := u.prompter.Pick(ctx, wt.name+" · "+changes.summary(), items)
+	idx, ok, err := u.prompter.Pick(ctx, wt.named()+" · "+changes.summary(), items)
 	if err != nil || !ok {
 		return said, ignoreInterrupt(err)
 	}
@@ -491,23 +523,26 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	return strings.TrimPrefix(said+"\n"+did, "\n"), err
 }
 
-// show opens changes in the viewer, where then says what comes when it is closed; without a terminal
-// it returns them as text. The comments the user leaves go to the agent with the next message, or at
-// once when they are sent.
-func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, then string) (string, error) {
+// show opens changes in the viewer, from which the user can apply those that are not in their folder
+// yet; without a terminal it returns them as text. The comments the user leaves go to the agent with
+// the next message, or at once when they are sent.
+func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, elsewhere bool) (said string, apply bool, err error) {
 	if !u.prompter.CanAnswer() {
-		return ui.TermSafe(name+" · "+changes.summary()) + "\n\n" + ui.TermSafe(changes.text), nil
+		return ui.TermSafe(name+" · "+changes.summary()) + "\n\n" + ui.TermSafe(changes.text), false, nil
 	}
 	src := ui.NewDiffSource(name, changes.summary(), changes.text)
-	src.Closing = then
+	if src.Applies = elsewhere; elsewhere {
+		src.Closing = ", then more to choose"
+	}
 	dec, err := u.prompter.ViewArtifact(ctx, src, false)
 	if err != nil {
-		return "", ignoreInterrupt(err)
+		return "", false, ignoreInterrupt(err)
 	}
 	comments, err := src.Comments()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
+	apply = dec.Action == ui.ArtifactApply
 	var b strings.Builder
 	n := 0
 	for _, c := range comments {
@@ -518,7 +553,7 @@ func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, t
 		fmt.Fprintf(&b, "\n- %s\n%s\n  %s", changes.fileAt(c.LineStart), indentLines(c.Quote, "  > "), strings.ReplaceAll(c.Body, "\n", "\n  "))
 	}
 	if n == 0 {
-		return "", nil
+		return "", apply, nil
 	}
 	give := func(ctx context.Context) (string, error) {
 		u.tell(ctx, "diff_comments", fmt.Sprintf("The user commented on the diff of %s:%s", name, b.String()))
@@ -529,9 +564,10 @@ func (u *changesUI) show(ctx context.Context, name string, changes gitChanges, t
 		return waitingComments(n), nil
 	}
 	if slash.IsBeside(ctx) {
-		return u.app.held(give), nil
+		return u.app.held(give), apply, nil
 	}
-	return give(ctx)
+	said, err = give(ctx)
+	return said, apply, err
 }
 
 func indentLines(s, indent string) string {
@@ -570,9 +606,9 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	if err := changes.checkPatch(); err != nil {
 		return "", err
 	}
-	question := fmt.Sprintf("Apply %s (%s) to %s, uncommitted?", ui.TermSafe(wt.name), changes.summary(), wt.home)
+	question := fmt.Sprintf("Apply the changes of %s (%s) to %s, uncommitted?", ui.TermSafe(wt.called()), changes.summary(), wt.home)
 	if len(changes.files) == 0 {
-		question = fmt.Sprintf("Take back out of %s what was applied from %s (%s)?", wt.home, ui.TermSafe(wt.name), firstNames(wt.had.new))
+		question = fmt.Sprintf("Take back out of %s what was applied from %s (%s)?", wt.home, ui.TermSafe(wt.called()), firstNames(wt.had.new))
 	}
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
@@ -728,14 +764,10 @@ func (wt workedWorktree) whatNext(holdsMore bool) string {
 	case holdsMore:
 		return ""
 	case wt.kept:
-		return "\nits session can go on, and /worktrees applies what it changes later as well · done with it? " + wt.endsSession()
+		return "\nthe session stays, and /worktrees applies what it changes later as well" +
+			"\ndone with it? /worktrees remove " + ui.TermSafe(wt.name) + " ends it and removes the copy"
 	}
 	return " · /worktrees remove " + ui.TermSafe(wt.name) + " when you are done with it"
-}
-
-// endsSession is how the worktree of a session that waits is taken away.
-func (wt workedWorktree) endsSession() string {
-	return "kode stop " + wt.session.ID + ", then /worktrees remove " + ui.TermSafe(wt.name)
 }
 
 func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string, error) {
@@ -751,7 +783,7 @@ func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string,
 	if wt.open > 0 {
 		return "", fmt.Errorf("%s has uncommitted changes, which commits would leave behind; apply takes everything", ui.TermSafe(wt.name))
 	}
-	question := fmt.Sprintf("Take the %d %s of %s onto the branch of %s?", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name), wt.home)
+	question := fmt.Sprintf("Apply the %d %s of %s to the branch of %s?", wt.commits, textutil.Plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.called()), wt.home)
 	return u.confirmed(ctx, question, wt, config.TryReadDir, func() (string, error) { return u.cherryPick(ctx, wt) })
 }
 
@@ -783,19 +815,84 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	}
 	home.keepApplied(wt.name, changes.patch)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of %s.", wt.name, wt.home))
-	return fmt.Sprintf("✓ took %d %s onto the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext(false)), nil
+	return fmt.Sprintf("✓ applied %d %s to the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext(false)), nil
 }
 
 func (u *changesUI) removeWorktree(ctx context.Context, wt workedWorktree) (string, error) {
-	if wt.kept {
-		return "", fmt.Errorf("the session %s still has it: %s", ui.TermSafe(wt.session.Name), wt.endsSession())
+	switch {
+	case wt.own:
+		return "", errors.New("this session works in it: in your own folder the same command ends the session and removes the copy")
+	case wt.kept:
+		return u.endSession(ctx, wt)
 	}
-	question := fmt.Sprintf("Remove %s for good, with its branch (%s)?", ui.TermSafe(wt.name), wt.detail(u.now()))
+	question := fmt.Sprintf("Remove %s for good, with its branch (%s)?", ui.TermSafe(wt.named()), wt.detail(u.now()))
 	return u.confirmed(ctx, question, wt, config.TryLockDir, func() (string, error) {
-		if err := u.app.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
+		return "removed " + ui.TermSafe(wt.name), u.discard(ctx, wt)
+	})
+}
+
+func (u *changesUI) discard(ctx context.Context, wt workedWorktree) error {
+	if err := u.app.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
+		return err
+	}
+	u.app.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
+	return nil
+}
+
+// holdsNow stands for all that would go with wt.
+func (u *changesUI) holdsNow(ctx context.Context, wt workedWorktree) (string, error) {
+	now, err := u.app.workIn(ctx, wt.keptWorktree)
+	if err != nil {
+		return "", err
+	}
+	changes, err := u.app.changesSince(ctx, wt.taskWorktree, now.start)
+	return held(now.open, now.commits, now.aside, now.ignored) + "\n" + string(changes.patch), err
+}
+
+// endSession ends the session that rests in wt and removes both, after a yes: the process, the
+// worktree with its branch, and the row in the list of sessions. The conversation stays, and is one
+// of the folder that the session was started for.
+func (u *changesUI) endSession(ctx context.Context, wt workedWorktree) (string, error) {
+	was, err := u.holdsNow(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	name := ui.TermSafe(wt.session.Name)
+	yes, err := u.prompter.Confirm(ctx, fmt.Sprintf("End the session %s, and remove its copy for good, with its branch (%s)? What was said in it stays.", name, wt.detail(u.now())))
+	if err != nil || !yes {
+		return "cancelled", ignoreInterrupt(err)
+	}
+	s := newSupervisor(u.app.Workspace.HomeDir)
+	defer s.Close()
+	row, err := s.store.Find(ctx, wt.session.ID)
+	if err != nil {
+		return "", err
+	}
+	if row.InTurn || row.State == fleet.Working { // a message came while the question stood there
+		return "", fmt.Errorf("nothing was removed: the session %s is working again", name)
+	}
+	if _, err := s.stop(ctx, row); err != nil {
+		return "", err
+	}
+	if _, err := wt.hold(config.TryLockDir, func() (string, error) {
+		now, err := u.holdsNow(ctx, wt)
+		if err == nil && now != was {
+			err = errors.New("it has changed since you were asked; /worktrees shows it as it is now")
+		}
+		if err != nil {
 			return "", err
 		}
-		u.app.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
-		return "removed " + ui.TermSafe(wt.name), nil
-	})
+		return "", u.discard(ctx, wt)
+	}); err != nil {
+		return "", fmt.Errorf("the session %s has ended, and its copy stays: %w", name, err)
+	}
+	if _, err := s.remove(ctx, row); err != nil {
+		return "", fmt.Errorf("the session %s has ended and its copy is gone, and it is still on the list of kode agents: %w", name, err)
+	}
+	id := memory.ShortSessionID(row.SessionID)
+	opens := "/resume " + id
+	if row.Origin != u.app.Workspace.CWD {
+		opens = resumeCommand(row.Origin, id)
+	}
+	return fmt.Sprintf("✓ ended the session %s and removed its copy · %s opens its conversation", name, opens), nil
 }

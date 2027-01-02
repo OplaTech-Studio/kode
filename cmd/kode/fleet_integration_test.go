@@ -97,7 +97,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	})
 	terminal := r.attach(one)
 	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of ") // and the folder, which may be longer than a line
-	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows it · /worktrees brings it over")
+	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows it · /worktrees applies it")
 	if seen := terminal.seen.String(); strings.Contains(stripANSI(seen), filepath.Dir(a.Worktree)) {
 		t.Errorf("the place of kode's copy is no help:\n%s", seen)
 	}
@@ -545,9 +545,9 @@ func TestIntegrationASessionBringsTheChangesOfAnotherHome(t *testing.T) {
 	}
 	r.openTo(there, true)
 	a := r.attach(id)
-	waitForPlain(t, a.seen, "/worktrees brings it over")
+	waitForPlain(t, a.seen, "/worktrees applies it")
 	a.typed <- "/worktrees apply " + filepath.Base(there.Worktree) + "\r"
-	waitForPlain(t, a.seen, "Apply "+filepath.Base(there.Worktree)+" (1 file · +1 -0) to")
+	waitForPlain(t, a.seen, "Apply the changes of "+there.Name+" (1 file · +1 -0) to")
 	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
 	a.typed <- "1"
 	waitForPlain(t, a.seen, "✓ applied 1 file")
@@ -576,9 +576,9 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 	row := r.waitState(id, fleet.Completed)
 	out := filepath.Join(r.repo, "out.txt")
 	a := r.attach(id)
-	waitForPlain(t, a.seen, "/worktrees brings it over")
+	waitForPlain(t, a.seen, "/worktrees applies it")
 	apply := "/worktrees apply " + filepath.Base(row.Worktree) + "\r"
-	question := "Apply " + filepath.Base(row.Worktree) + " (1 file · +1 -0) to"
+	question := "Apply the changes of this session (1 file · +1 -0) to"
 
 	a.typed <- apply
 	waitForPlain(t, a.seen, question)
@@ -595,14 +595,14 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 	if raw, err := os.ReadFile(out); string(raw) != "written\n" {
 		t.Errorf("the folder has %q, %v", raw, err)
 	}
-	r.follow(r.webOf(), id).wait("that they are taken over", func(all []fleet.Entry, _ sessionStatus) bool {
-		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes are taken over at ") })
+	r.follow(r.webOf(), id).wait("that they are applied", func(all []fleet.Entry, _ sessionStatus) bool {
+		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes were applied at ") })
 	})
-	if seen := plainOutput(a.seen.String()); strings.Contains(seen, "its changes are taken over at ") {
-		t.Errorf("the terminal says twice that they are taken over:\n%s", seen)
+	if seen := plainOutput(a.seen.String()); strings.Contains(seen, "its changes were applied at ") {
+		t.Errorf("the terminal says twice that they are applied:\n%s", seen)
 	}
 	a.typed <- "/worktrees remove " + filepath.Base(row.Worktree) + "\r"
-	waitForPlain(t, a.seen, "still has it: kode stop "+id)
+	waitForPlain(t, a.seen, "this session works in it: in your own folder the same command ends the session")
 	a.typed <- pressLeft
 	a.leaves()
 	if status := r.gitIn(row.Worktree, "status", "--porcelain"); status != "?? out.txt" {
