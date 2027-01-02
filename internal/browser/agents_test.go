@@ -1,6 +1,7 @@
 package browser_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -417,6 +418,90 @@ func TestSubagentSeesSendersTabNotSisters(t *testing.T) {
 		out, err := h.reg.Execute(childCtx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
 		if err != nil || out.IsError || !strings.Contains(out.Content, "/t1") {
 			t.Fatalf("child-1 snapshot = (%+v, %v), want task-1's /t1", out, err)
+		}
+	})
+}
+
+// browser_close by a sub-agent closes only its own tabs while other agents
+// still hold tabs, and shuts down the browser once nobody has a tab left.
+func TestBrowserCloseScopesToSubagentTabs(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	open := func(page string) map[string]any { return map[string]any{"url": "https://approved.example/" + page} }
+
+	runAsAgent(t, h, "task-1", "browser_open", open("one"))
+	runAsAgent(t, h, "task-1", "browser_snapshot", map[string]any{})
+	runAsAgent(t, h, "task-2", "browser_open", open("two"))
+	runAsAgent(t, h, "task-2", "browser_open", openInNewTab("https://approved.example/two-b"))
+
+	// A viewer with no tabs of its own detaches without closing task-1's tab or Chrome.
+	viewer := tools.AgentContext{Name: "viewer", Parent: "task-1", IsSubagent: true}
+	if out := runWithAgent(t, h, viewer, "browser_snapshot", map[string]any{}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Fatalf("viewer snapshot = %+v", out)
+	}
+	if out := runWithAgent(t, h, viewer, "browser_close", map[string]any{}); out.IsError {
+		t.Fatalf("viewer browser_close = %+v", out)
+	}
+	if !h.mgr.Running() || len(h.cdp.closedTargets()) != 0 {
+		t.Fatalf("viewer browser_close killed browser or tabs: running=%v closed=%v", h.mgr.Running(), h.cdp.closedTargets())
+	}
+	if out := runWithAgent(t, h, viewer, "browser_snapshot", map[string]any{}); !out.IsError {
+		t.Errorf("viewer still on tab after browser_close: %+v", out)
+	}
+
+	// task-2 closes only its own two tabs; Chrome and task-1's tab stay alive.
+	if out := runAsAgent(t, h, "task-2", "browser_close", map[string]any{}); out.IsError || !strings.Contains(out.Content, "Closed 2 tabs") {
+		t.Fatalf("task-2 browser_close = %+v", out)
+	}
+	if !h.mgr.Running() {
+		t.Fatal("task-2 browser_close shut down Chrome while task-1 still holds a tab")
+	}
+	if got := h.cdp.closedTargets(); !slices.Equal(got, []string{"page-2", "page-3"}) {
+		t.Errorf("closed targets = %v, want [page-2 page-3]", got)
+	}
+	if out := runAsAgent(t, h, "task-2", "browser_snapshot", map[string]any{}); !out.IsError {
+		t.Errorf("task-2 still has a tab after browser_close: %+v", out)
+	}
+	if out := runAsAgent(t, h, "task-1", "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, "/one") {
+		t.Fatalf("task-1 lost its tab after task-2 browser_close: %+v", out)
+	}
+
+	// Once the last owner closes, the browser shuts down completely.
+	if out := runAsAgent(t, h, "task-1", "browser_close", map[string]any{}); out.IsError {
+		t.Fatalf("task-1 browser_close = %+v", out)
+	}
+	if h.mgr.Running() {
+		t.Fatal("browser stayed running after the last tab owner closed")
+	}
+}
+
+// The main agent and session teardown may shut down the whole browser even
+// when sub-agents left tabs open.
+func TestMainAndSessionEndCloseWholeBrowser(t *testing.T) {
+	t.Parallel()
+	t.Run("main browser_close ends leftover subagent tabs", func(t *testing.T) {
+		t.Parallel()
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/one"})
+		runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/two"})
+		if out := runAsAgent(t, h, "main", "browser_close", map[string]any{}); out.IsError {
+			t.Fatalf("main browser_close = %+v", out)
+		}
+		if h.mgr.Running() {
+			t.Fatal("browser still running after main browser_close")
+		}
+	})
+
+	t.Run("Manager.Close ends browser at session end", func(t *testing.T) {
+		t.Parallel()
+		h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+		runAsAgent(t, h, "task-1", "browser_open", map[string]any{"url": "https://approved.example/one"})
+		runAsAgent(t, h, "task-2", "browser_open", map[string]any{"url": "https://approved.example/two"})
+		if err := h.mgr.Close(); err != nil {
+			t.Fatalf("Manager.Close: %v", err)
+		}
+		if h.mgr.Running() {
+			t.Fatal("browser still running after Manager.Close")
 		}
 	})
 }

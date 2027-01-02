@@ -134,13 +134,17 @@ func (a *app) deliverAgentMail(session *agent.Session, prompt string) string {
 }
 
 // leaveConversation stops the background tasks of a conversation that ends, also
-// when ctx is what ended it, and lets go of its team and of what it waits for.
+// when ctx is what ended it, closes its browser, and lets go of its team and of
+// what it waits for.
 func (a *app) leaveConversation(ctx context.Context) {
 	a.later.leave()
 	a.swarm().leave()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskStopTimeout)
 	defer cancel()
 	a.Subagents.ForgetTasks(ctx)
+	if a.Browser != nil {
+		_ = a.Browser.Close()
+	}
 }
 
 func (b appBackgroundAdapter) ListBackground() []slash.BackgroundProcessInfo {

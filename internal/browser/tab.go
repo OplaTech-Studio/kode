@@ -188,6 +188,59 @@ func (m *Manager) closeTab(ctx context.Context, cdp *cdpClient, t *tab, agent st
 	return cmp.Or(cdp.Call(ctx, front.sessionID, "Page.bringToFront", nil, nil), err)
 }
 
+// closeAgentTabs closes every tab owned by agent when another agent still holds
+// a tab, keeping the browser running for the others. It returns keepOpen=false
+// when no other agent holds a tab so the caller can shut the browser down.
+// The caller holds opMu.
+func (m *Manager) closeAgentTabs(ctx context.Context, cdp *cdpClient, agent string) (closed int, keepOpen bool, err error) {
+	m.stateMu.Lock()
+	var mine, remaining []*tab
+	hasOthers := false
+	for _, t := range m.tabs {
+		if t.owner == agent {
+			mine = append(mine, t)
+			continue
+		}
+		if t.owner != "" {
+			hasOthers = true
+		}
+		remaining = append(remaining, t)
+	}
+	if !hasOthers {
+		m.stateMu.Unlock()
+		return 0, false, nil
+	}
+	m.tabs = remaining
+	for _, t := range m.tabs {
+		delete(t.refs, agent)
+	}
+	if m.at == nil {
+		m.at = make(map[string]*tab)
+	}
+	m.at[agent] = nil
+	var front *tab
+	if !slices.Contains(m.tabs, m.tab) && len(m.tabs) > 0 {
+		m.tab = m.tabs[len(m.tabs)-1]
+		front = m.tab
+	}
+	m.stateMu.Unlock()
+
+	callCtx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	defer cancel()
+	var closeErr error
+	for _, t := range mine {
+		if err := cdp.Call(callCtx, "", "Target.closeTarget", map[string]any{"targetId": t.targetID}, nil); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
+	if front != nil {
+		if err := cdp.Call(callCtx, front.sessionID, "Page.bringToFront", nil, nil); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
+	return len(mine), true, closeErr
+}
+
 // showTab makes t the page that ac acts on. References that ac has from a
 // snapshot of either page end: they would name elements of the other.
 func (m *Manager) showTab(ctx context.Context, cdp *cdpClient, ac tools.AgentContext, t *tab) error {

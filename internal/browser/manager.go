@@ -437,8 +437,10 @@ func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (*ta
 	return first, nil
 }
 
-// CloseTool handles the browser_close tool call, terminating Chrome and
-// deleting its isolated temporary profile directory.
+// CloseTool handles the browser_close tool call. For a sub-agent it closes
+// only that agent's own tabs while other agents still hold tabs, shutting down
+// Chrome once nobody has a tab left. The main agent may shut down the whole
+// browser, including tabs left behind by finished sub-agents.
 func (m *Manager) CloseTool(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -450,7 +452,12 @@ func (m *Manager) CloseTool(ctx context.Context, ac tools.AgentContext) (tools.C
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	wasRunning := m.Running()
+	cdp, wasRunning := m.client()
+	if wasRunning && ac.IsSubagent {
+		if out, kept, err := m.closeSubagentTabs(ctx, cdp, ac.Name); kept || err != nil {
+			return out, err
+		}
+	}
 	m.forgetApprovals()
 	if err := m.shutdownBrowser(true); err != nil {
 		return tools.CallOutput{
@@ -468,6 +475,36 @@ func (m *Manager) CloseTool(ctx context.Context, ac tools.AgentContext) (tools.C
 		Content: "Closed headless browser and removed temporary profile.",
 		Summary: "closed",
 	}, nil
+}
+
+func (m *Manager) closeSubagentTabs(ctx context.Context, cdp *cdpClient, agent string) (tools.CallOutput, bool, error) {
+	closed, keepOpen, err := m.closeAgentTabs(ctx, cdp, agent)
+	if !keepOpen {
+		return tools.CallOutput{}, false, nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, true, ctx.Err()
+		}
+		return tools.CallOutput{
+			Content: "browser_close warning: " + ui.ClipOneLine(err.Error(), 200),
+			Summary: "closed with warning",
+		}, true, nil
+	}
+	if closed == 0 {
+		return tools.CallOutput{
+			Content: "This agent has no tabs of its own; the browser stays open for other agents.",
+			Summary: "no own tabs",
+		}, true, nil
+	}
+	noun := "tabs"
+	if closed == 1 {
+		noun = "tab"
+	}
+	return tools.CallOutput{
+		Content: fmt.Sprintf("Closed %d %s; the browser stays open for other agents.", closed, noun),
+		Summary: fmt.Sprintf("closed %d %s", closed, noun),
+	}, true, nil
 }
 
 func (m *Manager) checkModeAllowed(ac tools.AgentContext, toolName string) *tools.CallOutput {
