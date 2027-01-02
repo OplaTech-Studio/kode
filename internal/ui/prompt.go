@@ -737,7 +737,7 @@ func (p *Prompter) choose(ctx context.Context, d *approvalDialog) (choice Choice
 		d.options = yesNoOptions()
 	}
 	if openedByUser(ctx) {
-		list, over := p.standsBack(ctx, false, true)
+		list, over := p.standsBack(ctx, d.whole, true)
 		ctx = list
 		defer over(&err)
 	}
