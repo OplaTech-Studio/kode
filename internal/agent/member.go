@@ -95,6 +95,9 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 	return m, nil
 }
 
+// OfMembers is what the requests of members are counted as.
+const OfMembers = "the members of a team"
+
 // Run has the member answer prompt. take returns what others tell it meanwhile.
 // The progress goes to the hooks of the session's sub-agents.
 func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (TurnOutcome, error) {
@@ -111,7 +114,7 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 	if len(m.session.History()) == 0 {
 		prompt += m.place.note
 	}
-	out, err := m.loop.RunTurn(llm.ForPart(unwatched(ctx), "the members of a team"), prompt, hooks)
+	out, err := m.loop.RunTurn(llm.ForPart(unwatched(ctx), OfMembers), prompt, hooks)
 	r.finish(childOutcome{TurnOutcome: out}, err, !m.spec.Once)
 	return out, err
 }

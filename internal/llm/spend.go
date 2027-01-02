@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -64,9 +63,8 @@ func (r *Router) CountFrom(used UsageSummary) {
 // Part is what some requests of a session were for, other than the turns of its conversation. The
 // Summary has them too.
 type Part struct {
-	What                  string
-	Requests, InputTokens int
-	CostUSD               float64
+	What string
+	Used UsageSummary
 }
 
 type partKey struct{}
@@ -84,9 +82,21 @@ func ForPart(ctx context.Context, what string) context.Context {
 func (r *Router) Parts() []Part {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return slices.SortedFunc(maps.Values(r.parts), func(a, b Part) int {
-		return cmp.Or(cmp.Compare(b.CostUSD, a.CostUSD), cmp.Compare(b.InputTokens, a.InputTokens), cmp.Compare(a.What, b.What))
+	out := make([]Part, 0, len(r.parts))
+	for what, used := range r.parts {
+		out = append(out, Part{what, used})
+	}
+	slices.SortFunc(out, func(a, b Part) int {
+		return cmp.Or(cmp.Compare(b.Used.TotalCostUSD, a.Used.TotalCostUSD), cmp.Compare(b.Used.InputTokens, a.Used.InputTokens), cmp.Compare(a.What, b.What))
 	})
+	return out
+}
+
+// But is the Summary without what was counted as what.
+func (r *Router) But(what string) UsageSummary {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.summary.Since(r.parts[what])
 }
 
 func (r *Router) countPart(ctx context.Context, spec config.ModelSpec, usage TokenUsage) {
@@ -96,12 +106,12 @@ func (r *Router) countPart(ctx context.Context, spec config.ModelSpec, usage Tok
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p := r.parts[what]
-	p.What, p.Requests, p.InputTokens, p.CostUSD = what, p.Requests+1, p.InputTokens+max(0, usage.InputTokens), p.CostUSD+CostUSD(spec, usage)
 	if r.parts == nil {
-		r.parts = map[string]Part{}
+		r.parts = map[string]UsageSummary{}
 	}
-	r.parts[what] = p
+	used := r.parts[what]
+	used.add(spec, usage)
+	r.parts[what] = used
 }
 
 // meteredLocked is client, counting its failed answers and checking the spend cap
@@ -160,7 +170,7 @@ func (r *Router) checkCap() error {
 // gateways hold it back and send it in one piece.
 const leastStream = 300 * time.Millisecond
 
-func (r *Router) countSpeed(tokens int, took time.Duration) {
+func (r *Router) countSpeed(ctx context.Context, tokens int, took time.Duration) {
 	if tokens <= 0 || took < leastStream {
 		return
 	}
@@ -168,6 +178,11 @@ func (r *Router) countSpeed(tokens int, took time.Duration) {
 	defer r.mu.Unlock()
 	r.summary.StreamedTokens += tokens
 	r.summary.StreamTime += took
+	what, _ := ctx.Value(partKey{}).(string)
+	if used, ok := r.parts[what]; ok {
+		used.StreamedTokens, used.StreamTime = used.StreamedTokens+tokens, used.StreamTime+took
+		r.parts[what] = used
+	}
 }
 
 // withInputOf is u with an estimate of what req has sent, when u is an estimate and nobody
@@ -214,7 +229,7 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		r.countPart(ctx, c.spec, resp.Usage)
 	}
 	if err == nil && !began.IsZero() && !resp.Usage.Estimated {
-		r.countSpeed(resp.Usage.OutputTokens, time.Since(began))
+		r.countSpeed(ctx, resp.Usage.OutputTokens, time.Since(began))
 	}
 	// An answer that is empty or was withheld has no output to count.
 	silent := resp.FinishReason == "content_filter" || resp.Message.Content == "" && resp.Message.ReasoningContent == "" && len(resp.Message.ToolCalls) == 0

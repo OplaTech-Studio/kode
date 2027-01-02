@@ -345,3 +345,26 @@ func TestASessionIsSavedInTheMiddleOfATurn(t *testing.T) {
 		end()
 	}
 }
+
+// The members work while their lead does. The line under its answer is about its own turn, and so are the
+// turns in /recap, which names what the team took beside them: they were counted twice.
+func TestTheLineOfTheLeadDoesNotCountTheMembers(t *testing.T) {
+	t.Parallel()
+	var r *swarmRig
+	started := make(chan struct{})
+	r = newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who == "lead" && strings.Contains(last, "tarted one, two") {
+			<-started
+			for end := time.Now().Add(20 * time.Second); len(r.model.requests("one"))+len(r.model.requests("two")) < 4 && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		return "", ""
+	})
+	send, out, end := r.open("")
+	close(started)
+	send("/swarm look at this\r")
+	waitForPlain(t, out, "in 2k (")
+	waitForPlain(t, out, "have nothing to do")
+	end()
+}

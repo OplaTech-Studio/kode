@@ -881,11 +881,11 @@ func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	}
 	head := "of that"
 	for _, p := range r.opts.Models.Parts() { // which no line under an answer counts, or not by name
-		cost := fmt.Sprintf("%s input tokens", ui.FormatInt(p.InputTokens))
+		cost := fmt.Sprintf("%s input tokens", ui.FormatInt(p.Used.InputTokens))
 		if sum.HasCostUSD {
-			cost = fmt.Sprintf("$%.4f", p.CostUSD)
+			cost = fmt.Sprintf("$%.4f", p.Used.TotalCostUSD)
 		}
-		row(head, fmt.Sprintf("%s for %s, in %d %s", cost, p.What, p.Requests, textutil.Plural(p.Requests, "request", "requests")))
+		row(head, fmt.Sprintf("%s for %s, in %d %s", cost, p.What, p.Used.Turns, textutil.Plural(p.Used.Turns, "request", "requests")))
 		head = ""
 	}
 	switch left, err := r.opts.Models.Balance(ctx); {

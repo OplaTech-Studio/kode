@@ -68,7 +68,7 @@ type Router struct {
 	mu      sync.RWMutex
 	models  config.ModelsConfig
 	summary UsageSummary
-	parts   map[string]Part
+	parts   map[string]UsageSummary
 	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
 	// a response under a cap came without usage.
 	spendCap float64
@@ -419,23 +419,26 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 
 // countUsage is RecordUsage for an answer that did not come to its end.
 func (r *Router) countUsage(spec config.ModelSpec, usage TokenUsage) {
-	in := max(0, usage.InputTokens)
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.summary.add(spec, usage)
+}
 
-	r.summary.Turns++
+// add counts an answer of a model.
+func (s *UsageSummary) add(spec config.ModelSpec, usage TokenUsage) {
+	in := max(0, usage.InputTokens)
+	s.Turns++
 	if in > 0 {
-		r.summary.LastPromptTokens = in
+		s.LastPromptTokens = in
 	}
-	r.summary.InputTokens += in
-	r.summary.CachedInputTokens += min(max(0, usage.CachedInputTokens), in)
-	r.summary.OutputTokens += max(0, usage.OutputTokens)
+	s.InputTokens += in
+	s.CachedInputTokens += min(max(0, usage.CachedInputTokens), in)
+	s.OutputTokens += max(0, usage.OutputTokens)
 
 	p := spec.Pricing.For(in, time.Now())
 	if usage.costIsReported(spec.Pricing) || p.InputPer1M > 0 || p.CachedPer1M > 0 || p.CacheWritePer1M > 0 || p.OutputPer1M > 0 {
-		r.summary.TotalCostUSD += CostUSD(spec, usage)
-		r.summary.HasCostUSD = true
+		s.TotalCostUSD += CostUSD(spec, usage)
+		s.HasCostUSD = true
 	}
 }
 
