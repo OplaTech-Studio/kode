@@ -567,7 +567,10 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 	if err := refuseTerminalCommand(m.Text, "in a terminal"); err != nil && model == "" {
 		return "", err
 	}
-	if err := errors.Join(w.setMode(ctx, &row, m.Mode), w.setModel(ctx, &row, cmp.Or(model, m.Model))); err != nil {
+	if err := w.setMode(ctx, &row, m.Mode); err != nil {
+		return "", err
+	}
+	if err := w.setModel(ctx, &row, cmp.Or(model, m.Model)); err != nil {
 		return "", err
 	}
 	if model != "" {
@@ -718,15 +721,32 @@ func (w *webSessions) setModel(ctx context.Context, row *fleet.Session, name str
 		if refused, ok := errors.AsType[*fleet.RefusedError](err); ok {
 			return web.RefusedError{Why: sentenceOf(refused)}
 		}
-		if errors.Is(err, fleet.ErrUnknownAsk) {
-			return web.RefusedError{Why: "This session runs in an older kode, which cannot be asked for that. End it and write to it again."}
-		}
-		if err != nil && !errors.Is(err, fleet.ErrNotRunning) {
+		if err := sessionAskError(row.ID, err); err != nil {
 			return err
 		}
 	}
 	row.Provider, row.Model, row.Effort = m.Provider, m.Model, m.ReasoningEffort
 	return w.store.SetSettings(ctx, row.ID, row.Provider, row.Model, row.Effort, row.Mode)
+}
+
+// olderSession says why the page cannot ask a session in an older kode to do something, and what to do.
+func olderSession(id string) error {
+	return web.RefusedError{Why: "This session runs in an older kode. Let it finish, or run kode respawn " + id + " on the computer."}
+}
+
+// sessionAskError turns a refusal due to another version of kode into words for the page, and
+// ignores a process that has already ended.
+func sessionAskError(id string, err error) error {
+	switch {
+	case err == nil, errors.Is(err, fleet.ErrNotRunning):
+		return nil
+	case errors.Is(err, fleet.ErrUnknownAsk):
+		return olderSession(id)
+	}
+	if other, ok := errors.AsType[*fleet.OtherVersionError](err); ok {
+		return web.RefusedError{Why: sentenceOf(other)}
+	}
+	return err
 }
 
 func sentenceOf(err error) string {
@@ -911,17 +931,16 @@ func (w *webSessions) setMode(ctx context.Context, row *fleet.Session, mode stri
 	if err != nil {
 		return err
 	}
+	if row.Alive {
+		if err := sessionAskError(row.ID, fleet.AskToSetMode(ctx, *row, mode)); err != nil {
+			return err
+		}
+	}
 	if err := errors.Join(w.store.SetLaunch(ctx, row.ID, raw, row.Unwatched || agent.Mode(mode).GoesAlone()),
 		w.store.SetSettings(ctx, row.ID, row.Provider, row.Model, row.Effort, mode)); err != nil {
 		return err
 	}
 	row.Mode = mode
-	if !row.Alive {
-		return nil
-	}
-	if err := fleet.AskToSetMode(ctx, *row, mode); err != nil && !errors.Is(err, fleet.ErrNotRunning) {
-		return err
-	}
 	return nil
 }
 
@@ -947,10 +966,7 @@ func (w *webSessions) Stop(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := fleet.AskToInterrupt(ctx, row); err != nil && !errors.Is(err, fleet.ErrNotRunning) {
-		return err
-	}
-	return nil
+	return sessionAskError(row.ID, fleet.AskToInterrupt(ctx, row))
 }
 
 // beginsIn reports why no session of the page may begin in folder.

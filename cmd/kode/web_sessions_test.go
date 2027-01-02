@@ -2,17 +2,26 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
@@ -654,4 +663,148 @@ func TestKodeWebHasSessionsGoOn(t *testing.T) {
 	}
 	r.follow(w, ids[0]) // who opens it there does not have to wait for that
 	r.wait(ids[0], "waiting again", func(row fleet.Session) bool { return row.Alive && row.State == fleet.Working })
+}
+
+// olderSessionInRig starts a fake session socket that speaks protocol version 1 of an older kode
+// (only look, stop and yield are known) and records it as alive in the registry.
+func olderSessionInRig(t *testing.T, r *fleetRig, id string, report fleet.Report) (watchCalls *atomic.Int32, release func()) {
+	t.Helper()
+	self, err := procgroup.Inspect(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "ko")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	watchCalls = &atomic.Int32{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var head [5]byte
+			if _, err := io.ReadFull(conn, head[:]); err == nil {
+				body := make([]byte, binary.BigEndian.Uint32(head[1:]))
+				if _, err := io.ReadFull(conn, body); err == nil {
+					var hi struct {
+						Ask string `json:"ask"`
+					}
+					if json.Unmarshal(body, &hi) == nil {
+						if hi.Ask == "watch" {
+							watchCalls.Add(1)
+						}
+						re := `{"version":1}`
+						if hi.Ask != "look" && hi.Ask != "stop" && hi.Ask != "yield" {
+							raw, _ := json.Marshal(map[string]any{"version": 1, "error": "unknown request " + hi.Ask})
+							re = string(raw)
+						}
+						frame := make([]byte, 5+len(re))
+						frame[0] = 'R'
+						binary.BigEndian.PutUint32(frame[1:], uint32(len(re)))
+						copy(frame[5:], re)
+						_, _ = conn.Write(frame)
+					}
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+	launch, _ := json.Marshal(launchSettings{Mode: agent.ModeDefault})
+	row := fleet.Session{
+		ID: id, SessionID: memory.NewUUIDv7(), Name: "old session", Prompt: "old work",
+		Origin: r.repo, CWD: r.repo, State: report.State, Summary: report.Summary,
+		Provider: "default", Model: "test-main", Mode: string(agent.ModeDefault), Launch: launch,
+	}
+	if err := r.s.store.Create(t.Context(), row, nil); err != nil {
+		t.Fatal(err)
+	}
+	release, err = r.s.store.Hold(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if err := r.s.store.Up(t.Context(), id, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: ln.Addr().String(), Key: "key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.store.Publish(t.Context(), id, report); err != nil {
+		t.Fatal(err)
+	}
+	return watchCalls, release
+}
+
+// While a background session still runs in an older kode, mode, model and stop are refused in
+// plain words without touching fleet.db or looking like a server fault.
+func TestTheWebRefusesModeModelAndStopOnAnOlderSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.addModel("other-model")
+	w := r.webOf()
+	const id = "old123"
+	olderSessionInRig(t, r, id, fleet.Report{State: fleet.Working, InTurn: true, Summary: "working"})
+
+	var logged []string
+	door := web.NewDoor(t.TempDir())
+	code, err := door.NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, _, err := door.SignIn(code, "iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.New(web.Options{Door: door, Listen: "127.0.0.1:7717", Machine: "test", Log: func(line string) { logged = append(logged, line) }, Sessions: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:7717"+path, strings.NewReader(body))
+		req.Header.Set("Origin", "http://127.0.0.1:7717")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Kode-Page", proof.Page)
+		req.AddCookie(&http.Cookie{Name: "kode", Value: proof.Cookie})
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for name, tc := range map[string]struct{ path, body string }{
+		"mode":  {"/api/mode", fmt.Sprintf(`{"session":%q,"text":"auto"}`, id)},
+		"model": {"/api/model", fmt.Sprintf(`{"session":%q,"text":"other-model"}`, id)},
+		"stop":  {"/api/stop", fmt.Sprintf(`{"session":%q}`, id)},
+		"send":  {"/api/send", fmt.Sprintf(`{"session":%q,"key":"0123456789abcdef","text":"hi","mode":"plan"}`, id)},
+	} {
+		rec := post(tc.path, tc.body)
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s: HTTP %d (%s), want 409", name, rec.Code, rec.Body.String())
+		}
+		var got struct{ Code, Text string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: %v (%s)", name, err, rec.Body.String())
+		}
+		for _, want := range []string{"older kode", "finish", "kode respawn " + id} {
+			if got.Code != "refused" || !strings.Contains(got.Text, want) {
+				t.Errorf("%s: got %+v, want %q", name, got, want)
+			}
+		}
+	}
+	if len(logged) > 0 {
+		t.Errorf("server logged faults: %v", logged)
+	}
+	row := r.row(id)
+	if row.Mode != string(agent.ModeDefault) || row.Unwatched || launchOf(row).Mode != agent.ModeDefault || row.Model != "test-main" {
+		t.Errorf("fleet.db changed: mode=%q unwatched=%v launch=%q model=%q", row.Mode, row.Unwatched, launchOf(row).Mode, row.Model)
+	}
+	if pending, err := r.s.store.Pending(t.Context(), id); err != nil || len(pending) != 0 {
+		t.Errorf("inbox got messages after refused send: %v, %v", pending, err)
+	}
 }
