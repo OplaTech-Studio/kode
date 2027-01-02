@@ -549,7 +549,7 @@ func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
 		}
 	})
 	r.waitGone(t, "waits for mail")
-	r.waitText(t, "lead · waits for you")
+	r.waitText(t, "lead · all is done") // and it needs nothing of the user
 	r.change(func(b *TeamBoard) { b.Lead = "" })
 	r.waitGone(t, "waits for mail") // kode, that only watches a teamwork run
 }
@@ -960,8 +960,8 @@ func TestTheBoardOfATeamThatIsOver(t *testing.T) {
 			b.Team[i].State = "ended"
 		}
 	})
-	r.waitText(t, "lead · waits for you")
 	r.waitText(t, "Team · nobody at work")
+	r.waitGone(t, "lead · ")
 	r.waitText(t, "2 ended")
 	r.waitText(t, "12k tokens")
 	r.typeKeys(t, "\t\r")

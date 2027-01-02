@@ -175,8 +175,10 @@ func (f boardFrame) leadLine(width int) string {
 			at += " · the tasks are done, its answer comes next"
 		}
 		return tint(ellipsize(at, width))
+	case f.data.Lead != "" && f.data.Over && !f.allDone():
+		return "" // that it has ended stands above
 	case f.data.Lead != "" && (f.data.Over || f.allDone() && !slices.ContainsFunc(f.data.Team, func(m BoardMember) bool { return m.State == "" })):
-		return f.st.Dim(ellipsize(name+" · waits for you", width))
+		return f.st.Dim(ellipsize(name+" · all is done", width)) // it needs nothing of the user
 	case f.data.Lead != "" && slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Asks != "" }):
 		return f.st.Warn(ellipsize(name+" · waits for your answer", width))
 	case f.data.Lead != "":
