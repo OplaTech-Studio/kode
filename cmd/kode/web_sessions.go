@@ -553,7 +553,7 @@ func (w *webSessions) Send(ctx context.Context, id string, m web.Message) (strin
 		return "", web.RefusedError{Why: openInTerminal}
 	}
 	model := wantedModel(m.Text)
-	if err := refuseTerminalCommand(m.Text); err != nil && model == "" {
+	if err := refuseTerminalCommand(m.Text, "in a terminal"); err != nil && model == "" {
 		return "", err
 	}
 	if err := errors.Join(w.setMode(ctx, &row, m.Mode), w.setModel(ctx, &row, cmp.Or(model, m.Model))); err != nil {
@@ -720,10 +720,10 @@ func sentenceOf(err error) string {
 }
 
 // refuseTerminalCommand refuses a command whose answer or menu shows only in a terminal: nobody
-// would see it, and the session would wait.
-func refuseTerminalCommand(text string) error {
+// would see it, and the session would wait. where says where it works, such as "in a terminal".
+func refuseTerminalCommand(text, where string) error {
 	if name, others := slash.OnlyAtTerminal(text); name != "" {
-		return web.RefusedError{Why: "/" + name + " works only in a terminal. Here you can use /" + strings.Join(others, ", /") + " and your skills."}
+		return web.RefusedError{Why: "/" + name + " works only " + where + ". Here you can use /" + strings.Join(others, ", /") + " and your skills."}
 	}
 	return nil
 }
@@ -947,7 +947,7 @@ func (w *webSessions) Start(ctx context.Context, folder string, m web.Message) (
 	if err := w.beginsIn(ctx, folder); err != nil {
 		return "", err
 	}
-	if err := refuseTerminalCommand(m.Text); err != nil {
+	if err := refuseTerminalCommand(m.Text, "in a terminal"); err != nil {
 		return "", err
 	}
 	mode := cmp.Or(m.Mode, string(agent.ModeDefault))

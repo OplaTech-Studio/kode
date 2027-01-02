@@ -984,7 +984,7 @@ func TestTheReplyOfTheViewTakesNoMenus(t *testing.T) {
 	r.add(fleet.Session{ID: "s1", Name: "one"})
 	v, _ := r.view("")
 	for _, text := range []string{"/model", "/permission", "/config"} {
-		if _, err := v.reply(t.Context(), "s1", text); err == nil || !strings.Contains(err.Error(), "works only in a terminal") {
+		if _, err := v.reply(t.Context(), "s1", text); err == nil || !strings.Contains(err.Error(), "works only in the open session: enter opens it. Here you can use /") {
 			t.Errorf("%q: %v", text, err)
 		}
 	}
