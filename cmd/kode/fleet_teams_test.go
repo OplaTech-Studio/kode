@@ -53,7 +53,7 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 	}
 	w := r.webOf()
 	r.wait(id, "a team in the list", func(fleet.Session) bool { return r.webRow(w, id).Team != nil })
-	if got := fmt.Sprintf("%+v", *r.webRow(w, id).Team); got != "{Kind:Swarm Goal:look at this Notice: Done:0 All:2 Blocked:0 Working:2 Looks:[0 1] Others:0}" {
+	if got := fmt.Sprintf("%+v", *r.webRow(w, id).Team); got != "{Kind:Swarm Goal:look at this Notice: Done:0 All:2 Blocked:0 StuckBy: Working:2 Looks:[0 1] Others:0}" {
 		t.Errorf("the team in the list: %s", got)
 	}
 	r.seesBoard(w, id, `"title":"Look one"`, "Swarm · 0 of 2 done")

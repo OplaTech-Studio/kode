@@ -695,7 +695,7 @@ func TestTalkReplayClearsStaleAsks(t *testing.T) {
 				t.Errorf("last asks = %s, want %s", last.Asks, tc.wantAsks)
 			}
 			// An incremental update afterwards must not synthesize asks.
-			feed.Sync(append(list, fleet.Entry{Kind: fleet.EntryMe, Text: "next"}))
+			feed.Sync(slices.Concat(list, []fleet.Entry{{Kind: fleet.EntryMe, Text: "next"}}))
 			more, _ := view.next()
 			if len(more) != 1 {
 				t.Fatalf("incremental chunks = %d, want 1", len(more))
