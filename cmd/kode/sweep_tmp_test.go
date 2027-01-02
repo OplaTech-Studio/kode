@@ -184,3 +184,24 @@ func TestTheSweepLeavesWhatIsWrittenInto(t *testing.T) {
 		}
 	}
 }
+
+// npm, Maven and Gradle keep a cache in every project, and only a kode that works there
+// clears it. In one in which nobody works any more another kode has to.
+func TestTheCachesOfAnAbandonedProjectGo(t *testing.T) {
+	t.Parallel()
+	home, now := t.TempDir(), time.Now()
+	for project, age := range map[string]time.Duration{"abandoned": 20 * 24 * time.Hour, "resting": 9 * 24 * time.Hour} {
+		dir := filepath.Join(home, "t", project, "s", "npm")
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.Chtimes(dir, now.Add(-age), now.Add(-age))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &app{Workspace: config.WorkspacePaths{
+		HomeDir: home, ProjectStateDir: filepath.Join(home, "projects", "busy"), TmpDir: filepath.Join(home, "projects", "busy", "tmp", "logs"),
+		SandboxTmpDir: filepath.Join(home, "t", "busy", "s"),
+	}}
+	a.sweep(now)
+	if gone, rests := names(t, filepath.Join(home, "t", "abandoned", "s")), names(t, filepath.Join(home, "t", "resting", "s")); len(gone) != 0 || !slices.Equal(rests, []string{"npm"}) {
+		t.Errorf("abandoned: %q, resting: %q", gone, rests)
+	}
+}

@@ -23,10 +23,8 @@ const (
 	tmpAge        = 7 * 24 * time.Hour
 	logAge        = 30 * 24 * time.Hour // as long as sessions, which name the logs, are kept
 
-	// maxGoCache is what the cache of the go command may take in one project, and
-	// goCacheAge how long that of a project stays in which nobody works.
-	maxGoCache = 4 << 30
-	goCacheAge = 14 * 24 * time.Hour
+	maxGoCache = 4 << 30             // what the cache of the go command may take in one project
+	restingAge = 14 * 24 * time.Hour // how long the caches of a project stay in which nobody works
 	sweepEvery = time.Hour
 
 	goCacheName = "go-build"
@@ -58,12 +56,15 @@ func (a *app) sweep(now time.Time) {
 	before := filepath.Join(a.Workspace.ProjectStateDir, "tmp", "sandbox")
 	sweepTmp(before, goLeftoverAge, now)
 	trimGoCache(filepath.Join(before, goCacheName), 0, now)
-	// Where nobody works any more no go command clears its cache.
-	caches, _ := filepath.Glob(filepath.Join(a.Workspace.HomeDir, config.SandboxTmpRoot, "*", filepath.Base(a.Workspace.SandboxTmpDir), goCacheName))
-	old, _ := filepath.Glob(filepath.Join(filepath.Dir(a.Workspace.ProjectStateDir), "*", "tmp", "sandbox", goCacheName))
-	for _, dir := range slices.Concat(caches, old) {
-		if used, err := os.Stat(filepath.Join(dir, "trim.txt")); err == nil && now.Sub(used.ModTime()) > goCacheAge {
-			trimGoCache(dir, 0, now)
+	// Where nobody works any more nobody clears the caches: npm, Maven and Gradle leave a
+	// gigabyte each.
+	tmpDirs, _ := filepath.Glob(filepath.Join(a.Workspace.HomeDir, config.SandboxTmpRoot, "*", filepath.Base(a.Workspace.SandboxTmpDir)))
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(a.Workspace.ProjectStateDir), "*", "tmp", "sandbox"))
+	for _, dir := range slices.Concat(tmpDirs, old) {
+		sweepTmp(dir, restingAge, now)
+		goCache := filepath.Join(dir, goCacheName)
+		if used, err := os.Stat(filepath.Join(goCache, "trim.txt")); err == nil && now.Sub(used.ModTime()) > restingAge {
+			trimGoCache(goCache, 0, now)
 		}
 	}
 }
