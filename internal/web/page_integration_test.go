@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -36,11 +37,13 @@ type pageRig struct {
 	lost atomic.Bool                   // answers get lost, though kode has done what was asked; a browser asks again by itself
 	said chan []byte                   // what the script found
 	then atomic.Pointer[[]fleet.Entry] // the conversation once an answer was lost, if it is another one
+	last atomic.Value                  // what the browser has asked for, to tell where it stood still
 
 	questions int // so far
 }
 
 func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.last.Store(req.Method + " " + req.URL.Path)
 	switch path := req.URL.Path; {
 	case path == "/":
 		html, err := pageFiles.ReadFile("page/index.html")
@@ -198,12 +201,17 @@ func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
 	ctx, end := context.WithTimeout(t.Context(), 4*time.Minute) // a runner with macOS takes long
 	go func() {
 		defer close(done)
-		_, err := procgroup.Run(ctx, procgroup.Spec{Path: chrome, Dir: home, Env: append(os.Environ(), "HOME="+home), Args: []string{
+		out, err := procgroup.Run(ctx, procgroup.Spec{Path: chrome, Dir: home, Env: append(os.Environ(), "HOME="+home), Args: []string{
 			"--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
+			// A computer with macOS may ask its user for the keychain before a cookie is kept, and copies all of Chrome at each start.
+			"--use-mock-keychain", "--password-store=basic", "--disable-features=MacAppCodeSignClone",
 			"--disable-background-networking", "--user-data-dir=" + filepath.Join(home, "profile"), front.URL,
 		}})
 		if err != nil && ctx.Err() == nil {
 			t.Errorf("the browser: %v", err)
+		}
+		if t.Failed() {
+			t.Logf("the browser said: %s", textutil.TailUTF8(string(out.Stderr), 4000))
 		}
 	}()
 	defer func() {
@@ -225,6 +233,6 @@ func TestIntegrationThePageKeepsWhatIsTyped(t *testing.T) {
 			}
 		}
 	case <-ctx.Done():
-		t.Error("the script has not come to its end")
+		t.Errorf("the script has not come to its end; the last that the browser asked for is %v", r.last.Load())
 	}
 }
