@@ -184,6 +184,21 @@ func TestBrokenStateIsReplacedByTheMessage(t *testing.T) {
 			t.Errorf("state %s: sent %s", data, body)
 		}
 	}
+	// A state kept by an older version with a made-up tool name must be rebuilt too.
+	for _, protocol := range []string{config.ProtocolGemini, config.ProtocolVertex} {
+		body := sent(t, protocol, llm.ChatRequest{Model: model, Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: "hi"},
+			{
+				Role:      llm.RoleAssistant,
+				ToolCalls: []llm.ToolCall{{ID: "c1", Name: "list dir", Arguments: "{}"}},
+				State:     state(protocol, `[{"functionCall":{"name":"list dir","args":{}},"thoughtSignature":"QUJD"}]`),
+			},
+			{Role: llm.RoleTool, ToolCallID: "c1", Content: "no such tool", IsError: true},
+		}})
+		if strings.Contains(body, "list dir") || !strings.Contains(body, `"name":"list_dir"`) || !strings.Contains(body, "skip_thought_signature_validator") {
+			t.Errorf("%s: saved state with made-up name sent %s", protocol, body)
+		}
+	}
 }
 
 // Vertex AI refuses GIF images, and would refuse every later request of the

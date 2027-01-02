@@ -46,9 +46,10 @@ func (u usage) tokens() llm.TokenUsage {
 // answer collects what the reply does not: the parts as they came.
 type answer struct {
 	*stream.Reply
-	parts []json.RawMessage
-	calls int
-	said  bool // there is more than thoughts
+	parts    []json.RawMessage
+	calls    int
+	said     bool // there is more than thoughts
+	unusable bool // a part cannot go back as it came
 }
 
 func decodeChat(body io.Reader, reply *stream.Reply) error {
@@ -75,7 +76,7 @@ func decodeChat(body io.Reader, reply *stream.Reply) error {
 		}
 		return io.ErrUnexpectedEOF
 	}
-	if !a.said {
+	if !a.said || a.unusable {
 		return nil
 	}
 	var err error
@@ -131,6 +132,9 @@ func (a *answer) addPart(raw json.RawMessage) error {
 		args := string(call.Args)
 		if args == "null" {
 			args = ""
+		}
+		if call.Name != llm.ToolName(call.Name) || (args != "" && !llm.ValidToolArguments(args)) {
+			a.unusable = true
 		}
 		a.calls++
 		return a.AddToolCall(stream.ToolCallDelta{Index: a.calls - 1, ID: call.ID, Name: call.Name, Arguments: args})

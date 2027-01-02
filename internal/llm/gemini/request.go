@@ -257,6 +257,10 @@ func savedParts(state *llm.ProviderState) (parts []any, ids []string) {
 			return nil, nil
 		}
 		if p.FunctionCall != nil {
+			args := string(p.FunctionCall.Args)
+			if p.FunctionCall.Name != llm.ToolName(p.FunctionCall.Name) || (args != "" && args != "null" && !llm.ValidToolArguments(args)) {
+				return nil, nil
+			}
 			ids = append(ids, p.FunctionCall.ID)
 		}
 		parts = append(parts, r)

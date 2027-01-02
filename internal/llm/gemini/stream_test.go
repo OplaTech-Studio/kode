@@ -172,6 +172,54 @@ func TestThoughtsAloneAreNoState(t *testing.T) {
 	}
 }
 
+// A made-up tool name cannot go back in the raw provider state: Google would
+// refuse every later turn of the session with the same model.
+func TestMadeUpToolNameDropsState(t *testing.T) {
+	t.Parallel()
+	for made, want := range map[string]string{
+		"list dir":                "list_dir",
+		"đọc tệp":                 "__c_t_p",
+		"multi_tool_use.parallel": "multi_tool_use_parallel",
+	} {
+		t.Run(made, func(t *testing.T) {
+			t.Parallel()
+			var bodies []string
+			client := newClient(t, config.ProtocolGemini, "", func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				bodies = append(bodies, string(body))
+				if len(bodies) == 1 {
+					answer(w, chunk(`{"functionCall":{"name":`+strconv.Quote(made)+`,"args":{}},"thoughtSignature":"QUJD"}`, stop))
+					return
+				}
+				answer(w, okBody)
+			})
+			user := llm.Message{Role: llm.RoleUser, Content: "hi"}
+			resp, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: model, Messages: []llm.Message{user}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Message.State != nil {
+				t.Errorf("state = %s, want nil for made-up tool name %q", resp.Message.State.Data, made)
+			}
+			if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Name != made {
+				t.Fatalf("calls = %+v", resp.Message.ToolCalls)
+			}
+			if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: model, Messages: []llm.Message{
+				user, resp.Message,
+				{Role: llm.RoleTool, ToolCallID: resp.Message.ToolCalls[0].ID, Content: "no such tool", IsError: true},
+			}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			sent := bodies[1]
+			if strings.Contains(sent, made) || !strings.Contains(sent, `"functionCall":{"id":`) ||
+				!strings.Contains(sent, `"name":"`+want+`"`) || !strings.Contains(sent, `"functionResponse":{"id":`) ||
+				!strings.Contains(sent, `"thoughtSignature":"skip_thought_signature_validator"`) {
+				t.Errorf("second request sent %s, want sanitized %q without %q", sent, want, made)
+			}
+		})
+	}
+}
+
 func TestUsage(t *testing.T) {
 	t.Parallel()
 	usage := func(fields string) string { return `data: {"usageMetadata":{` + fields + `}}` + "\n\n" }
