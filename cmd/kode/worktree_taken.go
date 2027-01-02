@@ -19,6 +19,8 @@ type takenOver struct {
 	at  time.Time // the last time, zero for never
 	had []string  // the files that it was about
 	new []string  // those that are others in the worktree since
+	// unseen are the submodules of which kode cannot say that.
+	unseen []string
 }
 
 // takenOf reads what was taken over of wt. start is the commit that it was made at, or "" to find
@@ -42,7 +44,7 @@ func (a *app) takenOf(ctx context.Context, wt taskWorktree, start string) (t tak
 	if err != nil || now.checkPatch() != nil {
 		return t
 	}
-	t.at = info.ModTime()
+	t.at, t.unseen = info.ModTime(), now.submodules
 	before, after := patchOfEach(then), patchOfEach(now.patch)
 	for _, f := range splitPatch(string(then)) {
 		file, _, _ := readFilePatch(f)
@@ -107,10 +109,14 @@ func (t takenOver) when() string {
 
 // news is what is to be had since.
 func (t takenOver) news() string {
-	if len(t.new) == 0 {
-		return "nothing new since"
+	news := "nothing new since"
+	if len(t.new) > 0 {
+		news = "new since then: " + firstNames(t.new)
 	}
-	return "new since then: " + firstNames(t.new)
+	if len(t.unseen) > 0 {
+		news += " · kode does not look into " + firstNames(t.unseen)
+	}
+	return news
 }
 
 // firstNames are the first three of names, and how many more there are.

@@ -42,7 +42,7 @@ type gitChanges struct {
 	// unshown counts the files that text only names, and unread the new files
 	// that it leaves out because kode may not read them.
 	unshown, unread int
-	submodules      int // with files, where kode does not let git look
+	submodules      []string // with files, where kode does not let git look
 }
 
 // changedFile is a file of a patch and the line of the shown text that is its
@@ -77,8 +77,8 @@ func (c gitChanges) leftOut() string {
 	if c.unread > 0 {
 		note = fmt.Sprintf(" · %d %s that cannot be read", c.unread, textutil.Plural(c.unread, "file", "files"))
 	}
-	if c.submodules > 0 {
-		note += fmt.Sprintf(" · kode does not look into %d %s", c.submodules, textutil.Plural(c.submodules, "submodule", "submodules"))
+	if n := len(c.submodules); n > 0 {
+		note += fmt.Sprintf(" · kode does not look into %d %s", n, textutil.Plural(n, "submodule", "submodules"))
 	}
 	return note
 }
@@ -118,6 +118,15 @@ func (c gitChanges) blocks() (out []ui.PageBlock) {
 
 // changesSince reads what wt holds beyond the commit base.
 func (a *app) changesSince(ctx context.Context, wt taskWorktree, base string) (gitChanges, error) {
+	c, err := a.patchSince(ctx, wt, base)
+	if err != nil {
+		return c, err
+	}
+	c.submodules, err = a.filledSubmodules(ctx, wt)
+	return c, err
+}
+
+func (a *app) patchSince(ctx context.Context, wt taskWorktree, base string) (gitChanges, error) {
 	copied, err := a.copyIndex(ctx, wt)
 	if err != nil {
 		return gitChanges{}, err

@@ -583,7 +583,8 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		home.keepApplied(wt.name, f.note)
 		return "", errors.New(wt.home + " has all of its changes already")
 	}
-	said := wt.leavesIgnored() + wt.whatNext()
+	left := wt.leavesOut(changes)
+	said := left + wt.whatNext(len(changes.submodules)+changes.unread > 0)
 	if len(f.open) > 0 {
 		misfits := firstNames(f.open) + " " + textutil.Plural(len(f.open), "does", "do") + " not fit what is in " + wt.home + " by now"
 		way := u.bringTogether(ctx, home, wt, changes, f.open)
@@ -598,7 +599,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		if err != nil || !yes {
 			return "nothing was applied\n" + way, ignoreInterrupt(err)
 		}
-		said = wt.leavesIgnored() + "\nnot applied: " + firstNames(f.open) + "\n" + way
+		said = left + "\nnot applied: " + firstNames(f.open) + "\n" + way
 	}
 	if f.merged {
 		said = ", merged with what was there" + said
@@ -616,11 +617,19 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
 }
 
-func (wt workedWorktree) leavesIgnored() string {
-	if wt.ignored == 0 {
-		return ""
+// leavesOut says what of wt never comes with changes.
+func (wt workedWorktree) leavesOut(changes gitChanges) (out string) {
+	dir := ui.TermSafe(wt.dir)
+	if wt.ignored > 0 {
+		out = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), dir)
 	}
-	return fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, textutil.Plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
+	if n := changes.unread; n > 0 {
+		out += fmt.Sprintf("\nnot applied: %d %s that cannot be read, in %s", n, textutil.Plural(n, "file", "files"), dir)
+	}
+	if n := len(changes.submodules); n > 0 {
+		out += fmt.Sprintf("\nnot applied: the files in %s, %s, which kode does not look into; they are in %s", firstNames(changes.submodules), textutil.Plural(n, "a submodule", "submodules"), dir)
+	}
+	return out
 }
 
 // mostMisfit is how much of the changes that do not fit the model gets to read.
@@ -653,11 +662,13 @@ func (u *changesUI) bringTogether(ctx context.Context, home *app, wt workedWorkt
 // errWorkedOn keeps what nobody has looked at out of the checkout.
 var errWorkedOn = errors.New("it has changed since you looked at it, and nothing was applied; /worktrees shows it as it is now")
 
-// whatNext says what the user can do with wt once they have its changes.
-func (wt workedWorktree) whatNext() string {
+// whatNext says what the user can do with wt once they have its changes, or all but what only it has.
+func (wt workedWorktree) whatNext(holdsMore bool) string {
 	switch {
 	case wt.own:
 		return "\nthis session can go on, and /worktrees applies what it changes later as well"
+	case holdsMore:
+		return ""
 	case wt.kept:
 		return "\nits session can go on, and /worktrees applies what it changes later as well · done with it? " + wt.endsSession()
 	}
@@ -714,7 +725,7 @@ func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, 
 	}
 	home.keepApplied(wt.name, changes.patch)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of %s.", wt.name, wt.home))
-	return fmt.Sprintf("✓ took %d %s onto the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext()), nil
+	return fmt.Sprintf("✓ took %d %s onto the branch of %s%s", n, textutil.Plural(n, "commit", "commits"), wt.home, wt.whatNext(false)), nil
 }
 
 func (u *changesUI) removeWorktree(ctx context.Context, wt workedWorktree) (string, error) {

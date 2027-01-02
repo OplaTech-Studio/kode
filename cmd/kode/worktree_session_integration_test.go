@@ -152,6 +152,30 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 	}
 }
 
+// git says nothing of a file in a submodule that is not there as a repository, as in a new worktree.
+// Whoever takes over the rest has to hear of it before they remove the worktree.
+func TestIntegrationWorktreesNameTheSubmodulesTheyLeaveOut(t *testing.T) {
+	r := newChangesRig(t)
+	r.git(r.repo, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD"))+",mô đun")
+	put(t, r.repo, ".gitmodules", "[submodule \"m\"]\n\tpath = mô đun\n\turl = ./m\n", 0o644)
+	r.git(r.repo, "add", ".gitmodules")
+	r.git(r.repo, "commit", "-qm", "with a submodule")
+	name, dir := r.task()
+	put(t, dir, "mô đun/in.txt", "in it\n", 0o644)
+	put(t, dir, "out.txt", "out of it\n", 0o644)
+	out := r.run("apply " + name)
+	if asked := r.term.asked[0]; !strings.Contains(asked, "(1 file · +1 -0 · kode does not look into 1 submodule)") {
+		t.Errorf("asked %q", asked)
+	}
+	if !strings.Contains(out, "not applied: the files in mô đun, a submodule, which kode does not look into; they are in "+dir) || strings.Contains(out, "remove") {
+		t.Errorf("applied: %q", out)
+	}
+	r.term.absent = true
+	if out := r.run(""); !strings.Contains(out, "2 files not committed") || !strings.Contains(out, "nothing new since · kode does not look into mô đun") {
+		t.Errorf("the list has %q", out)
+	}
+}
+
 // A turn waits for somebody who just reads what the one before has left.
 func TestIntegrationATurnWaitsForWhoReadsTheWorktree(t *testing.T) {
 	r := newProcessRig(t, "")

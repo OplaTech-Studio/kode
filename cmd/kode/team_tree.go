@@ -800,7 +800,7 @@ func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlac
 	if ignored != "" {
 		return fmt.Errorf("git ignores files that %s wrote, so they are not in the result: %s; its worktree is kept at %s", agentName, ignored, p.Dir)
 	}
-	if filled, err := t.app.filledSubmodules(ctx, wt); err != nil || filled > 0 {
+	if filled, err := t.app.filledSubmodules(ctx, wt); err != nil || len(filled) > 0 {
 		return errors.Join(err, fmt.Errorf("%s worked with submodules; its worktree is kept at %s", agentName, p.Dir))
 	}
 	return nil

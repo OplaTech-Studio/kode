@@ -551,21 +551,21 @@ func (a *app) ignoredAmong(ctx context.Context, wt taskWorktree, files []string)
 // settings hide, and the paths that git ignores.
 func (a *app) openFilesIn(ctx context.Context, wt taskWorktree) (open, ignored int, err error) {
 	names, ignored, err := a.openNamesIn(ctx, wt)
-	if err != nil {
-		return 0, 0, err
-	}
-	filled, err := a.filledSubmodules(ctx, wt)
-	return len(names) + filled, ignored, err
+	return len(names), ignored, err
 }
 
-// openNamesIn names the files that openFilesIn counts, but for those of submodules.
+// openNamesIn names what openFilesIn counts: the files, and the submodules that have some.
 func (a *app) openNamesIn(ctx context.Context, wt taskWorktree) (names []string, ignored int, err error) {
 	status, err := a.runGitIn(ctx, wt, "status", gitPorcelain, "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
 	if err != nil {
 		return nil, 0, err
 	}
 	names, ignored = statusNames(status)
-	return names, ignored, nil
+	filled, err := a.filledSubmodules(ctx, wt)
+	for _, name := range filled {
+		names = append(names, name+"/")
+	}
+	return names, ignored, err
 }
 
 // statusNames reads what git status --porcelain prints.

@@ -59,12 +59,7 @@ func (a *app) uncommittedChanges(ctx context.Context) (gitChanges, error) {
 		}
 	}
 	wt := taskWorktree{dir: a.Workspace.WorktreeRoot, gitDir: gitDir}
-	c, err := a.changesSince(ctx, wt, base)
-	if err != nil {
-		return c, err
-	}
-	c.submodules, err = a.filledSubmodules(ctx, wt)
-	return c, err
+	return a.changesSince(ctx, wt, base)
 }
 
 func (a *app) sessionChanges(sessionID string) (gitChanges, error) {

@@ -124,24 +124,23 @@ func (a *app) rawGit(ctx context.Context, dir string, args []string, stdin []byt
 	return res, nil
 }
 
-// filledSubmodules counts the submodules of wt that have files. Kode does not
+// filledSubmodules names the submodules of wt that have files. Kode does not
 // let git look for changes in them, so any may hold work.
-func (a *app) filledSubmodules(ctx context.Context, wt taskWorktree) (int, error) {
+func (a *app) filledSubmodules(ctx context.Context, wt taskWorktree) (filled []string, err error) {
 	if _, err := os.Lstat(filepath.Join(wt.dir, ".gitmodules")); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil, nil
 	}
 	list, err := a.runGitIn(ctx, wt, "config", "--file", ".gitmodules", "-z", "--list")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	filled := 0
 	for entry := range strings.SplitSeq(list, "\x00") {
 		key, path, _ := strings.Cut(entry, "\n")
 		if !strings.HasPrefix(key, "submodule.") || !strings.HasSuffix(key, ".path") || !filepath.IsLocal(path) {
 			continue
 		}
 		if files, err := os.ReadDir(filepath.Join(wt.dir, path)); err == nil && len(files) > 0 {
-			filled++
+			filled = append(filled, path)
 		}
 	}
 	return filled, nil
