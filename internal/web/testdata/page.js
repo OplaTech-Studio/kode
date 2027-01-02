@@ -1241,18 +1241,26 @@ async function asyncSyncResilience() {
   const slab = askEl.querySelector('.diff-slab')
   slab.scrollTop = 120
   const scrollBefore = slab.scrollTop
+  const declineTrigger = [...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))
+  declineTrigger.click()
+  await wait('decline sheet open before offline blip', () => $('#sheet').open && $('#sheet').dataset.forQuestion === qBig)
+  const sendDeclineBtn = [...$('#sheet-body').querySelectorAll('button')].find(b => b.textContent === 'Send decline')
   stopClock(true)
   unheard(true)
   const sameNodeOff = $('#chat-ask') === askEl
-  const declinedDisabledOff = [...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))?.disabled
+  const declinedDisabledOff = declineTrigger.disabled
+  const sheetSendOff = sendDeclineBtn?.disabled
   stopClock(false)
   unheard(false)
   const sameNodeOn = $('#chat-ask') === askEl
-  const declinedEnabledOn = ![...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))?.disabled
+  const declinedEnabledOn = !declineTrigger.disabled
+  const sheetSendOn = !sendDeclineBtn?.disabled
+  const sheetStillForAsk = $('#sheet').open && $('#sheet').dataset.forQuestion === qBig && askEl.isConnected
   const scrollAfter = askEl.querySelector('.diff-slab')?.scrollTop
-  check('offline/online transitions update #chat-ask in place without destroying expanded diff or scroll position',
-    sameNodeOff && sameNodeOn && declinedDisabledOff === true && declinedEnabledOn === true && scrollBefore > 0 && scrollAfter === scrollBefore,
-    JSON.stringify({ sameNodeOff, sameNodeOn, declinedDisabledOff, declinedEnabledOn, scrollBefore, scrollAfter }))
+  check('offline/online transitions update #chat-ask and open Decline sheet in place without destroying expanded diff or scroll position',
+    sameNodeOff && sameNodeOn && declinedDisabledOff === true && declinedEnabledOn === true && sheetSendOff === true && sheetSendOn === true && sheetStillForAsk && scrollBefore > 0 && scrollAfter === scrollBefore,
+    JSON.stringify({ sameNodeOff, sameNodeOn, declinedDisabledOff, declinedEnabledOn, sheetSendOff, sheetSendOn, sheetStillForAsk, scrollBefore, scrollAfter }))
+  if ($('#sheet').open) $('#sheet').close()
   await test('answered')
   await wait('composer back after offline chat-ask test', () => $('#text'))
 

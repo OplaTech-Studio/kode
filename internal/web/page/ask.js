@@ -213,6 +213,7 @@ function openDeclineSheet(session, q, noOpt, send, keep, onClose) {
     type: 'button',
     class: 'btn btn-primary',
     text: 'Send decline',
+    disabled: unheardOf(),
     onclick: submit,
   })
   const d = sheet(isDelete ? 'Decline command' : 'Decline',
@@ -220,11 +221,15 @@ function openDeclineSheet(session, q, noOpt, send, keep, onClose) {
     input, wrong,
     el('div', { class: 'action-pair', 'data-equal': 'true' }, cancelBtn, sendBtn))
   d.dataset.forQuestion = q.id
+  d.syncOffline = isOff => {
+    sendBtn.disabled = busy || isOff
+    if (!isOff && wrong.textContent) wrong.textContent = ''
+  }
   settleSheet()
   requestAnimationFrame(() => input.focus({ preventScroll: true }))
   const reveal = () => { if (d.open) setTimeout(() => input.scrollIntoView({ block: 'center' }), 50) }
   visualViewport?.addEventListener('resize', reveal)
-  d.addEventListener('close', () => { delete d.dataset.forQuestion; visualViewport?.removeEventListener('resize', reveal); onClose?.() }, { once: true })
+  d.addEventListener('close', () => { delete d.dataset.forQuestion; delete d.syncOffline; visualViewport?.removeEventListener('resize', reveal); onClose?.() }, { once: true })
 }
 
 function setAxoMood(axo, mood) {
@@ -277,7 +282,13 @@ export function question(session, q, gone, opts = {}) {
   let root = null
   let sending = false
   const send = async (answer, onErr) => {
-    if (sending || answering.has(q.id) || root.classList.contains('early') || unheardOf()) return false
+    if (sending || answering.has(q.id) || root.classList.contains('early')) return false
+    if (unheardOf()) {
+      const msg = 'The computer is not answering right now. Try again once it reconnects.'
+      wrong.textContent = msg
+      onErr?.(msg)
+      return false
+    }
     sending = true
     root.setAttribute('aria-busy', 'true')
     wrong.textContent = ''
@@ -377,6 +388,7 @@ export function question(session, q, gone, opts = {}) {
       const isOff = unheardOf()
       setAxoMood(axo, isOff ? 'sleep' : isDelete ? 'alert' : 'idle')
       if (declineBtn) declineBtn.disabled = isOff
+      if ($('#sheet')?.dataset.forQuestion === q.id) $('#sheet').syncOffline?.(isOff)
     }
     return deck
   }
@@ -689,6 +701,7 @@ export function question(session, q, gone, opts = {}) {
       if (refusalBtn) refusalBtn.disabled = isOff
       updateWholeLock()
     }
+    if ($('#sheet')?.dataset.forQuestion === q.id) $('#sheet').syncOffline?.(isOff)
   }
   return root
 }
