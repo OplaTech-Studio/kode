@@ -219,7 +219,6 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 		guards:  guards,
 		dir:     slashDir,
 		matched: matched,
-		shown:   matched[:min(len(matched), maxDirOutlineFiles)],
 		note:    note,
 	}
 	if err := d.write(ctx); err != nil {
@@ -274,51 +273,67 @@ type dirOutline struct {
 	guards    []*pathguard.Guard
 	dir       string
 	matched   []string
-	shown     []string
+	shown     int
 	note      string // what the walk left out
 	totalSyms int
 	b         strings.Builder
 }
 
 // write writes the header, one line per shown file and the note of the files
-// past the cap.
+// past the cap, skipping binary or unreadable entries before applying the cap.
 func (d *dirOutline) write(ctx context.Context) error {
-	fileUnit := "files"
-	if len(d.matched) == 1 {
-		fileUnit = "file"
-	}
-	_, _ = fmt.Fprintf(&d.b, "directory outline: %s (%d %s)", quotePath(d.t.idx.name(d.dir)), len(d.matched), fileUnit)
-	for _, rel := range d.shown {
+	var body strings.Builder
+	omitted := 0
+	for i, rel := range d.matched {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if d.shown == maxDirOutlineFiles {
+			omitted = len(d.matched) - i
+			break
 		}
 		if pathguard.CheckAll(d.guards, filepath.FromSlash(rel)) != nil {
 			continue
 		}
-		if err := d.writeFile(ctx, rel); err != nil {
+		ok, err := d.writeFile(ctx, &body, rel)
+		if err != nil {
 			return err
 		}
+		if ok {
+			d.shown++
+		}
 	}
-	if len(d.matched) > len(d.shown) {
-		_, _ = fmt.Fprintf(&d.b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(d.matched)-len(d.shown))
+	if d.shown == 0 {
+		d.b.WriteString("no indexable source files in " + d.t.idx.name(d.dir) + d.note)
+		return nil
+	}
+	total := d.shown + omitted
+	fileUnit := "files"
+	if total == 1 {
+		fileUnit = "file"
+	}
+	_, _ = fmt.Fprintf(&d.b, "directory outline: %s (%d %s)", quotePath(d.t.idx.name(d.dir)), total, fileUnit)
+	d.b.WriteString(body.String())
+	if omitted > 0 {
+		_, _ = fmt.Fprintf(&d.b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", omitted)
 	}
 	d.b.WriteString(d.note)
 	return nil
 }
 
-// writeFile adds one file's line, unless it is not a readable regular file.
-func (d *dirOutline) writeFile(ctx context.Context, rel string) error {
+// writeFile adds one file's line, returning false when it is not a readable text file.
+func (d *dirOutline) writeFile(ctx context.Context, dst *strings.Builder, rel string) (bool, error) {
 	raw, ok := readRegularViaRoot(d.t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	parsed, err := d.t.outline(ctx, rel, raw)
 	if err != nil {
-		return err
+		return false, err
 	}
 	d.totalSyms += len(parsed.Symbols)
-	_, _ = fmt.Fprintf(&d.b, "\n  %s (%d lines, %d symbols%s)", quotePath(d.t.idx.name(rel)), parsed.LineCount, len(parsed.Symbols), symbolPreview(parsed.Symbols))
-	return nil
+	_, _ = fmt.Fprintf(dst, "\n  %s (%d lines, %d symbols%s)", quotePath(d.t.idx.name(rel)), parsed.LineCount, len(parsed.Symbols), symbolPreview(parsed.Symbols))
+	return true, nil
 }
 
 // symbolPreview names the first symbols of a file for its outline line: up to
@@ -346,8 +361,11 @@ func symbolPreview(syms []SymbolOutline) string {
 
 // output is the tool result for the directory outline.
 func (d *dirOutline) output() tools.CallOutput {
+	if d.shown == 0 {
+		return tools.CallOutput{Content: d.b.String(), Summary: "0 files"}
+	}
 	shownUnit := "files"
-	if len(d.shown) == 1 {
+	if d.shown == 1 {
 		shownUnit = "file"
 	}
 	symUnit := "symbols"
@@ -356,7 +374,7 @@ func (d *dirOutline) output() tools.CallOutput {
 	}
 	return tools.CallOutput{
 		Content: capOutput(d.b.String()),
-		Summary: fmt.Sprintf("%d %s, %d %s", len(d.shown), shownUnit, d.totalSyms, symUnit),
+		Summary: fmt.Sprintf("%d %s, %d %s", d.shown, shownUnit, d.totalSyms, symUnit),
 	}
 }
 

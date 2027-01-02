@@ -127,6 +127,9 @@ func TestRootReadHelpersRefuseMissingBinaryAndOversizedFiles(t *testing.T) {
 	if data, ok := readRegularViaRoot(root, "ok.go", 64); !ok || string(data) != "package ok" {
 		t.Errorf("readRegularViaRoot(ok.go) = %q, %v", data, ok)
 	}
+	if _, ok := readRegularViaRoot(root, "bin.go", 64); ok {
+		t.Error("readRegularViaRoot(bin.go) accepted a binary file")
+	}
 	for _, rel := range []string{"missing.go", "sub", "ok.go"} {
 		if _, ok := readRegularViaRoot(root, rel, 4); ok {
 			t.Errorf("readRegularViaRoot(%s, max 4) succeeded", rel)

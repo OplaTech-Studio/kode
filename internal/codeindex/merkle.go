@@ -118,15 +118,48 @@ func unprintablePath(p string) bool {
 	return strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
+// binaryFileExts are extensions whose contents are always binary, skipped
+// before files are counted against maxFiles or opened during sync.
+var binaryFileExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+	".bmp": true, ".ico": true, ".tif": true, ".tiff": true, ".avif": true,
+	".heic": true, ".heif": true, ".icns": true, ".psd": true,
+	".mp3": true, ".wav": true, ".ogg": true, ".flac": true, ".aac": true,
+	".m4a": true, ".opus": true, ".wma": true,
+	".mp4": true, ".m4v": true, ".mov": true, ".avi": true, ".mkv": true,
+	".webm": true, ".wmv": true, ".flv": true,
+	".zip": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true,
+	".xz": true, ".zst": true, ".lz4": true, ".lzma": true, ".7z": true,
+	".rar": true, ".cab": true, ".jar": true, ".war": true, ".ear": true,
+	".whl": true, ".egg": true, ".nupkg": true, ".deb": true, ".rpm": true,
+	".apk": true, ".ipa": true, ".dmg": true, ".iso": true, ".msi": true,
+	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+	".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true,
+	".ppt": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true,
+	".pyc": true, ".pyo": true, ".class": true, ".o": true, ".obj": true,
+	".a": true, ".lib": true, ".so": true, ".dylib": true, ".dll": true,
+	".exe": true, ".wasm": true, ".bin": true, ".rlib": true, ".rmeta": true,
+	".pdb": true, ".ilk": true, ".exp": true, ".node": true,
+	".parquet": true, ".arrow": true, ".feather": true, ".orc": true, ".avro": true,
+	".npy": true, ".npz": true, ".pt": true, ".pth": true, ".ckpt": true,
+	".onnx": true, ".safetensors": true, ".gguf": true, ".h5": true, ".hdf5": true,
+	".pkl": true, ".pickle": true, ".sqlite": true, ".sqlite3": true, ".db": true,
+	".mdb": true, ".ldb": true,
+}
+
+func isBinaryFileName(name string) bool {
+	return name == ".DS_Store" || binaryFileExts[strings.ToLower(path.Ext(name))]
+}
+
 // neverIndexed reports entries the walk leaves out whatever the ignore rules
 // say: git metadata, sub-agent worktrees, unprintable names, secret files,
-// paths the read rules deny and symlinks. A link is never followed: a target
-// worth indexing is walked under its own name, where the secret, deny and
-// ignore rules see what it is.
+// known binary files, paths the read rules deny and symlinks. A link is never
+// followed: a target worth indexing is walked under its own name, where the
+// secret, deny and ignore rules see what it is.
 func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) bool) bool {
 	name := d.Name()
 	return isSymlinkEntry(d) || isGitMetadata(slashPath, name) ||
-		unprintablePath(name) || (!d.IsDir() && isSecretFile(name)) || denied(slashPath)
+		unprintablePath(name) || (!d.IsDir() && (isSecretFile(name) || isBinaryFileName(name))) || denied(slashPath)
 }
 
 // walkCandidates walks root for the files to index, sorted by path. When more than
@@ -142,6 +175,7 @@ func walkCandidates(
 ) (*candidateWalk, error) {
 	w := &candidateWalk{
 		ctx:          ctx,
+		root:         root,
 		guards:       guards,
 		rules:        rules,
 		denied:       denied,
@@ -156,15 +190,17 @@ func walkCandidates(
 }
 
 type candidateWalk struct {
-	ctx          context.Context
-	guards       []*pathguard.Guard
-	rules        *gitignore.Stack
-	denied       func(slashRel string) bool
-	maxFiles     int
-	maxFileBytes int64
-	files        []candidateFile
-	truncatedAt  int
-	unseen       []unseenPath
+	ctx             context.Context
+	root            *os.Root
+	guards          []*pathguard.Guard
+	rules           *gitignore.Stack
+	denied          func(slashRel string) bool
+	maxFiles        int
+	maxFileBytes    int64
+	files           []candidateFile
+	truncatedAt     int
+	unseen          []unseenPath
+	trimmedBinaries bool
 }
 
 // unseenPath is a source file, a note or a directory that somebody would look for and that the
@@ -242,12 +278,48 @@ func (w *candidateWalk) visit(slashPath string, d fs.DirEntry, walkErr error) er
 		}
 		return nil
 	}
+	if w.trimmedBinaries && w.isUnknownBinary(slashPath) {
+		return nil
+	}
 	if len(w.files) >= w.maxFiles {
-		w.truncatedAt = w.maxFiles
-		return fs.SkipAll
+		if !w.trimmedBinaries {
+			w.trimmedBinaries = true
+			w.files = slices.DeleteFunc(w.files, func(f candidateFile) bool { return w.isUnknownBinary(f.rel) })
+			if w.isUnknownBinary(slashPath) {
+				return nil
+			}
+		}
+		if len(w.files) >= w.maxFiles {
+			w.truncatedAt = w.maxFiles
+			return fs.SkipAll
+		}
 	}
 	w.files = append(w.files, candidateFile{rel: slashPath, stat: statOf(info)})
 	return nil
+}
+
+// isUnknownBinary sniffs a file with an unrecognized extension for NUL bytes
+// (or a blocked hardlink) so extensionless binaries cannot consume maxFiles.
+func (w *candidateWalk) isUnknownBinary(slashRel string) bool {
+	if DetectLanguage(slashRel) != "text" {
+		return false
+	}
+	relOS := filepath.FromSlash(slashRel)
+	if pathguard.CheckAll(w.guards, relOS) != nil {
+		return true
+	}
+	f, err := w.root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !pathguard.LiesAt(w.root, relOS, info) {
+		return true
+	}
+	var buf [binaryCheckBytes]byte
+	n, _ := io.ReadFull(f, buf[:])
+	return bytes.IndexByte(buf[:n], 0) >= 0
 }
 
 // FileStamp is the stat of a file: equal stamps mean it was not written in

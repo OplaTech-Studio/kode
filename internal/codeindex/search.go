@@ -1,6 +1,7 @@
 package codeindex
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -1290,7 +1291,7 @@ func readRegularViaRoot(root *os.Root, slashRel string, maxBytes int64) ([]byte,
 		return nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes {
+	if err != nil || int64(len(data)) > maxBytes || bytes.IndexByte(data[:min(len(data), binaryCheckBytes)], 0) >= 0 {
 		return nil, false
 	}
 	return data, true
