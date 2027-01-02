@@ -851,6 +851,38 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// largeTextLayout verifies the root stylesheet does not hardcode 16px on html/body and that the
+// code-band Copy button never breaks mid-word at large text sizes.
+async function largeTextLayout() {
+  const htmlFontRule = [...document.styleSheets].flatMap(s => {
+    try { return [...s.cssRules] } catch { return [] }
+  }).find(r => r.selectorText && /\bhtml\b/.test(r.selectorText) && r.style?.fontSize === '16px')
+  check('root stylesheet does not lock html font-size to 16px', !htmlFontRule, htmlFontRule?.cssText || '')
+
+  const { codeBand } = await import('/blocks.js')
+  const host = document.createElement('div')
+  host.style.width = '360px'
+  host.style.padding = '0 20px'
+  document.body.append(host)
+  const prevSize = document.documentElement.style.fontSize
+  try {
+    document.documentElement.style.fontSize = '24px'
+    const band = codeBand({ k: 'code', says: 'internal/worker/batch_dispatcher_long_filename.go', lines: [[{ t: 'func Flush() {}' }]] })
+    host.append(band)
+    const btn = band.querySelector('.copy-btn')
+    const label = btn.querySelector('span')
+    const range = document.createRange()
+    range.selectNodeContents(label)
+    const lineCount = range.getClientRects().length
+    check('code band Copy button stays on one line at large text sizes',
+      lineCount === 1 && getComputedStyle(btn).whiteSpace === 'nowrap',
+      `lines=${lineCount} ws=${getComputedStyle(btn).whiteSpace} w=${Math.round(btn.getBoundingClientRect().width)}`)
+  } finally {
+    document.documentElement.style.fontSize = prevSize
+    host.remove()
+  }
+}
+
 // questionWhileScrolledUp verifies a question arriving while reading earlier chat history shows a
 // visible jump button that scrolls directly to the question.
 async function questionWhileScrolledUp() {
@@ -1145,6 +1177,7 @@ try {
   await staleQuestionCache()
   await sheetSettle()
   await questionWhileScrolledUp()
+  await largeTextLayout()
   await focusStage()
   await themeAndChoosers()
   await badHash()
