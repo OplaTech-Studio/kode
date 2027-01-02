@@ -287,14 +287,19 @@ func wrapMarks(text string, rows []string) []string {
 	return marks
 }
 
-// styledRow styles a wrapped row behind its blanks and its mark, which a style would show
-// as text.
-func styledRow(row string, style func(string) string) string {
-	text := row[leadingSpaces(row):]
+// behindMark cuts a wrapped row behind its blanks and its mark, which only a Screen wants to see.
+func behindMark(row string) (lead, text string) {
+	text = row[leadingSpaces(row):]
 	if strings.HasPrefix(text, markOpen) {
 		_, text, _ = strings.Cut(text, markEnd)
 	}
-	return row[:len(row)-len(text)] + style(text)
+	return row[:len(row)-len(text)], text
+}
+
+// styledRow styles the text of a wrapped row, and not its mark, which a style would show as text.
+func styledRow(row string, style func(string) string) string {
+	lead, text := behindMark(row)
+	return lead + style(text)
 }
 
 // wrapPlain is WrapPlainWords for text that goes to the conversation: a Screen can wrap it

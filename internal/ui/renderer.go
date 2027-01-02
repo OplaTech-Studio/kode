@@ -320,22 +320,34 @@ func CommandResultWidth(cols int) int {
 // CommandResultWidth print as laid out; longer ones wrap with their spacing
 // kept and continuation rows under their text.
 func (r *Renderer) CommandResult(text string) {
-	r.CommandPage(func(int) string { return text })
+	r.commandPage(func(cols int) string { return r.at(cols).commandResult(text, false) })
 }
 
 // CommandPage is CommandResult of what lay lays out for CommandResultWidth columns, and
-// again when the window gets another width. One that is longer than the window is shown
-// from its command line on.
+// again when the window gets another width. The headings of its parts stand out.
 func (r *Renderer) CommandPage(lay func(width int) string) {
+	r.commandPage(func(cols int) string { return r.at(cols).commandResult(lay(CommandResultWidth(cols)), true) })
+}
+
+// commandPage prints what draw makes for cols columns. What is longer than the window is shown from
+// its command line on.
+func (r *Renderer) commandPage(draw func(cols int) string) {
 	markBlock(r.rows.w, false)
 	s := r.screen()
 	from := s.nextRow()
-	r.block(func(cols, _ int) string { return r.at(cols).commandResult(lay(CommandResultWidth(cols))) })
+	r.block(func(cols, _ int) string { return draw(cols) })
 	s.showFrom(from - 1)
 }
 
-func (r *Renderer) commandResult(text string) string {
+func (r *Renderer) commandResult(text string, parts bool) string {
 	lines := r.layoutPlain(TermSafe(strings.TrimRight(text, "\n")), CommandResultWidth(r.cols()))
+	if parts {
+		for i := 1; i+1 < len(lines); i++ { // a heading is not set in, and its rows are
+			if _, above := behindMark(lines[i-1]); above == "" && leadingSpaces(lines[i]) == 0 && leadingSpaces(lines[i+1]) > 1 {
+				lines[i] = styledRow(lines[i], r.styles.Bold)
+			}
+		}
+	}
 	var b strings.Builder
 	for i, ln := range lines {
 		switch {

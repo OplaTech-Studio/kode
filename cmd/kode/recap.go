@@ -354,7 +354,7 @@ func (s story) lay(width int) string {
 		}
 	}
 	done, failed := s.ended()
-	part("waits for you", s.waits)
+	part("needs you", s.waits)
 	part("failed", failed)
 	part("done", done)
 	part("where its changes are", s.place)
@@ -449,7 +449,10 @@ func (s story) files() []string {
 	for i, p := range paths {
 		names[i] = fmt.Sprintf("%s +%d -%d", ui.ShortenPath(ui.SingleLineTermSafe(p), "", 2*recapName), lines[p][0], lines[p][1])
 	}
-	out := fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))
+	out := "1 file edited: " + names[0]
+	if len(paths) > 1 {
+		out = fmt.Sprintf("%d files edited, +%d -%d: %s", len(paths), added, removed, named(names))
+	}
 	if len(s.others) > 0 {
 		out += " · by its commands: " + firstNames(s.others)
 	}

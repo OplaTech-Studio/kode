@@ -200,7 +200,7 @@ function recap(text) {
     const line = row.trim(), n = /^ {2}(\d+)\. /.exec(row)?.[1], says = line.replace(/^\d+\. /, n ? '' : '$&').replace(/ · \/goal resume [^·]*$/, '')
     if (!line || line.startsWith('/recap allow ')) continue
     if (line.startsWith('/recap all ')) does('Show the whole session', () => sendOnce('/recap all'))
-    else if (!row.startsWith(' ')) out.push(el('h2', { text: (part = line) === 'waits for you' ? 'Needs you' : upper(line) }))
+    else if (!row.startsWith(' ')) out.push(el('h2', { text: upper(part = line) }))
     else out.push(el('p', { text: part !== 'refused' && /^[a-z]+[ ,]/.test(says) ? upper(says) : says }))
     if (n) out.push(letsRun(n))
     if (/ · \/goal resume [^·]*$/.test(line)) does('Go on with the goal', () => sendOnce('/goal resume'))

@@ -3,6 +3,8 @@ package ui
 import (
 	"io"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Beside prints text as Info does, once the reply that is being printed is whole.
@@ -31,7 +33,8 @@ func (a *Activity) besideRows(line, answer string, markdown bool) string {
 		b.WriteString("\n")
 		a.r.markdown(&b, answer, nil)
 	} else {
-		b.WriteString(a.r.commandResult(answer))
+		name, _, _ := textutil.SplitCommand(line)
+		b.WriteString(a.r.commandResult(answer, name == "recap" || name == "help")) // as CommandPage does
 	}
 	b.WriteString("\n")
 	return b.String()

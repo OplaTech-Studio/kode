@@ -443,7 +443,7 @@ async function told() {
   const gaps = lines.slice(1).map((l, i) => l.top - lines[i].bottom)
   check('and the gaps are even', Math.max(...gaps) - Math.min(...gaps) < 2, gaps)
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
-  await test('holds', [me('go'), { kind: 'shown', what: '/recap', text: ['since you wrote "go", 10m ago', '/recap all tells what was before', '', 'waits for you', '  the goal is not reached, stopped: it · /goal resume goes on with it', '', 'done', '  a.go edited, +2 -0',
+  await test('holds', [me('go'), { kind: 'shown', what: '/recap', text: ['since you wrote "go", 10m ago', '/recap all tells what was before', '', 'needs you', '  the goal is not reached, stopped: it · /goal resume goes on with it', '', 'done', '  a.go edited, +2 -0',
     '', 'where its changes are', '  in ~/notes, not committed: a.go', '', 'refused', '  2. curl x · no', '     rm y · by you', '  /recap allow <number> lets one with a number run, once'].join('\n') }])
   const recap = await wait('the recap', () => $('.recap')), rows = [...recap.children]
   check('a recap has headings, and buttons for what the page can do', rows.map(e => (e.matches('h2') ? '# ' : e.matches('button') ? '> ' : '') + e.innerText).join(' | ') === 'Since you wrote "go", 10m ago | > Show the whole session | # Needs you | The goal is not reached, stopped: it | > Go on with the goal | # Done | a.go edited, +2 -0 | # Where its changes are | In ~/notes, not committed: a.go | > Show what changed | # Refused | curl x · no | > Let it run after all | rm y · by you', rows.map(e => e.innerText).join(' | '))

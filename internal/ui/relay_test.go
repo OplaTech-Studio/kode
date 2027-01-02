@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
@@ -129,6 +130,38 @@ func TestACopyOfAStreamThatPrintsElsewhereMarksNothing(t *testing.T) {
 	}
 	if got := b.String(); strings.Contains(got, markOpen) || !strings.Contains(got, "Một đoạn") {
 		t.Errorf("it printed %q", got)
+	}
+}
+
+// The headings of a page stand out from its rows in both views, and nothing else does: not its first
+// line, a line that no row belongs to, or what another command has printed.
+func TestTheHeadingsOfAPageStandOut(t *testing.T) {
+	t.Parallel()
+	const page = "since you wrote \"go\", 10m ago\n\nneeds you\n  the goal\n\ndone\n  1 file edited: a.go +1 -0\n\na last word"
+	st := NewStyles(false)
+	for name, out := range map[string]io.Writer{"classic": &bytes.Buffer{}, "fullscreen": newFullscreenRig(t, 80, 24).scr} {
+		r := NewRenderer(out, st)
+		r.SetInteractive(func() int { return 80 })
+		a := NewActivity(r, false, nil)
+		prompt := strings.Count(a.besideRows("/x", page, false), sgrBold)
+		for how, rows := range map[string]struct {
+			text string
+			bold int
+		}{"alone": {r.commandResult(page, true), 2}, "beside the work": {a.besideRows("/recap all", page, false), 2 + prompt}, "of another command": {r.commandResult(page, false), 0}} {
+			for _, heading := range []string{"needs you", "done"} {
+				if strings.Contains(rows.text, st.Bold(heading)+"\n") != (rows.bold > 0) {
+					t.Errorf("%s, %s: %q in\n%q", name, how, heading, rows.text)
+				}
+			}
+			if got := strings.Count(rows.text, sgrBold); got != rows.bold {
+				t.Errorf("%s, %s: %d texts stand out, want %d:\n%q", name, how, got, rows.bold, rows.text)
+			}
+		}
+	}
+	var printed bytes.Buffer
+	NewRenderer(&printed, st).CommandPage(func(int) string { return page })
+	if !strings.Contains(printed.String(), st.Bold("done")) {
+		t.Errorf("the page of a command: %q", printed.String())
 	}
 }
 

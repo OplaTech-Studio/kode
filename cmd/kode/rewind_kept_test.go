@@ -82,7 +82,7 @@ func TestTheRecapForgetsWhatWentBack(t *testing.T) {
 		}
 		return r.app.story(t.Context(), true, time.Now()).lay(100)
 	}
-	if got := back(ui.RewindBoth); !strings.Contains(got, "1 file edited, +1 -0: a.txt +1 -0") || strings.Contains(got, "b.txt") {
+	if got := back(ui.RewindBoth); !strings.Contains(got, "1 file edited: a.txt +1 -0") || strings.Contains(got, "b.txt") {
 		t.Errorf("before the second turn:\n%s", got)
 	}
 	if got := back(ui.RewindCodeOnly); strings.Contains(got, "edited") {
