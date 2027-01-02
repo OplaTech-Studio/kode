@@ -362,7 +362,13 @@ export function question(session, q, gone, opts = {}) {
     scrollTarget = null
     folded = false
     seenEnd = false
-    if (!q.body?.length) return
+    if (!q.body?.length) {
+      if (isDelete) {
+        evidenceWrap.append(el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }))
+      }
+      updateWholeLock()
+      return
+    }
 
     if (isDiffBody(q)) {
       const filesCount = q.files || q.body.length

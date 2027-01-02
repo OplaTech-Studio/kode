@@ -671,6 +671,16 @@ async function wholeReadLock() {
     await sleep(40)
     check('scrolling the tall plan to the bottom unlocks Approve plan', !allowPlan.disabled, `disabled=${allowPlan.disabled}`)
     planView.remove()
+
+    const emptyWhole = {
+      id: 'q-empty-whole', digest: 'd-empty', asks: 'Proceed?', whole: true, body: [],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const emptyView = question('a', emptyWhole, () => {}, { home: false })
+    host.append(emptyView)
+    const allowEmpty = [...emptyView.querySelectorAll('button')].find(b => b.textContent === 'Allow')
+    check('a question with whole:true and an empty body does not stay permanently locked', !allowEmpty.disabled, `disabled=${allowEmpty.disabled}`)
+    emptyView.remove()
   } finally {
     host.remove()
   }
