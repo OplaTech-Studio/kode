@@ -519,6 +519,25 @@ func restingSession(t *testing.T) *bgSession {
 	return &bgSession{store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true, here: true, ready: make(chan struct{}, 1), repl: &repl{app: &app{}, active: newActiveSession()}}
 }
 
+// The last member of a team stops, and the session has rested for long by then. Its process ended before
+// the registry had heard that nothing is at work any more, and kode web started it again.
+func TestASessionDoesNotRestBeforeItTellsThatItsTeamIsDone(t *testing.T) {
+	t.Parallel()
+	b := restingSession(t)
+	b.repl.app = newTeamworkForTest(t).app
+	b.ended = fleet.Report{State: fleet.Completed, Summary: "asked the two"}
+	b.publish(fleet.Report{State: fleet.Working, Summary: "swarm 1/2"}) // and who was at work has just stopped
+	if b.hasRested(t.Context(), 0) {
+		t.Error("it rests while the lists say that it works")
+	}
+	if !b.hasRested(t.Context(), 0) {
+		t.Error("it does not rest once it has told")
+	}
+	if row, err := b.store.Find(t.Context(), "aa11"); err != nil || row.State != fleet.Completed || row.Summary != "asked the two" {
+		t.Errorf("the registry has %+v, %v", row, err)
+	}
+}
+
 // A command that is answered beside a turn is out of the inbox before its answer is there. A process
 // that ended in between, as it had nothing to do, took the answer with it.
 func TestASessionDoesNotRestBeforeItHasAnswered(t *testing.T) {

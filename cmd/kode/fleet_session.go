@@ -1078,17 +1078,27 @@ func (b *bgSession) teamsChanged(summary string) {
 	if summary != "" {
 		b.ended.Summary = b.line(summary)
 	}
-	now, r, waits := b.now, b.ended, b.open && !b.now.InTurn && !b.asking
+	waits := b.open && !b.now.InTurn && !b.asking
 	b.restedAt = time.Now()
 	b.mu.Unlock()
-	if !waits { // or else the end of the turn publishes it
-		return
+	if waits { // or else the end of the turn publishes it
+		b.tellBeside()
 	}
+}
+
+// tellBeside publishes how the work beside the conversation stands between two turns, and reports
+// whether that was news. The caller holds telling.
+func (b *bgSession) tellBeside() (news bool) {
 	b.keepTeams() // a team that the user has just paused must not go on with the next process
+	b.mu.Lock()
+	now, r := b.now, b.ended
+	b.mu.Unlock()
 	r.Usage = b.usage()
-	if r = b.beside(r); r != now {
-		b.publish(r)
+	if r = b.beside(r); r == now {
+		return false
 	}
+	b.publish(r)
+	return true
 }
 
 // stopWork ends work beside the conversation, as atWork lists it. A team waits for the user then.
@@ -1414,9 +1424,13 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
+	works := b.now.AtWork()
 	rests := b.open && !b.remote.on() && !b.taking && b.answering == 0 && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
-	if !rests || !b.told() || len(b.repl.app.staysHere(false)) > 0 {
+	if !rests || len(b.repl.app.staysHere(false)) > 0 {
+		return false
+	}
+	if works && b.tellBeside() || !b.told() { // what was at work has ended just now, and teamsChanged is on its way
 		return false
 	}
 	ok, err := b.store.Rest(ctx, b.id)
