@@ -397,6 +397,33 @@ func TestAMessageTypedWhileAQuestionIsOpenStaysInTheBox(t *testing.T) {
 	}
 }
 
+// Who has gone to "No, and tell kode what to do differently" and begins to type says just that. It was
+// taken for a message, and enter did nothing any more then.
+func TestWordsOnTheAnswerWithANoteAreTheNote(t *testing.T) {
+	t.Parallel()
+	r, pass := quietRig(t)
+	r.waitScreen(t, "the box", shows("────"))
+	done := make(chan ApprovalResult, 1)
+	go func() {
+		res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+		done <- res
+	}()
+	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	r.settle(t)
+	pass(time.Minute)
+	r.typeKeys(t, "\x1b[A") // from the first answer to the last
+	r.waitScreen(t, "the cursor on it", shows("> 2. No"))
+	r.typeKeys(t, "dùng ")
+	r.waitScreen(t, "the note", shows("dùng"))
+	r.typeKeys(t, "3 xu\r")
+	if res := <-done; res.Approved || res.Feedback != "dùng 3 xu" {
+		t.Errorf("the answer is %+v", res)
+	}
+	if left := r.ed.draftText(); left != "" {
+		t.Errorf("the box has %q", left)
+	}
+}
+
 // In the smallest window all the answers stay in view while a message waits below them.
 func TestAMessageThatWaitsHidesNoAnswer(t *testing.T) {
 	t.Parallel()

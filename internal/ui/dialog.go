@@ -65,6 +65,7 @@ type dialogState struct {
 	viewed  bool // v was pressed: the rows of the body are what matters now
 	ended   bool // the end of the body has been on the screen
 	typing  bool // the feedback input is open
+	moved   bool // the user has moved the cursor
 	note    textField
 	full    bool     // the end of what was typed or pasted last did not fit in it
 	early   int      // how many keys came too soon since one counted
@@ -422,12 +423,15 @@ func (s *dialogSession) leftIsFree() bool { return s.st.note.empty() }
 
 func (s *dialogSession) ownField() bool { return s.st.typing }
 
+// onNote reports whether the user has gone to the answer with a note, so that words are that note.
+func (s *dialogSession) onNote() bool { return s.st.moved && s.d.options[s.st.cursor].feedback }
+
 // takes is for the numbers, and v when there is more to view. What follows the
 // number of the answer with a note, in one go, is the note.
 func (s *dialogSession) takes(text string) bool {
 	r, n := utf8.DecodeRuneInString(text)
 	pick := s.d.keyOption(r, s.hidden > 0)
-	return onlyDigits(text) || (pick == viewKey || pick >= 0 && s.d.yesNo) && n == len(text) || pick >= 0 && s.d.options[pick].feedback && unicode.IsDigit(r)
+	return pick < 0 && s.onNote() || onlyDigits(text) || (pick == viewKey || pick >= 0 && s.d.yesNo) && n == len(text) || pick >= 0 && s.d.options[pick].feedback && unicode.IsDigit(r)
 }
 
 // says takes a message that is nothing but yes or no for the answer, also in Vietnamese
@@ -496,6 +500,11 @@ func (s *dialogSession) noteKey(ev inputEvent) (dialogAnswer, bool) {
 // typedKeys answers keys typed quickly, which arrive as one event: each
 // answers in turn, and what follows the opening of the note goes into it.
 func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
+	if r, n := utf8.DecodeRuneInString(ev.text); n > 0 && s.onNote() && s.d.keyOption(r, s.hidden > 0) < 0 {
+		s.st.typing = true
+		s.st.note.set(ev.text)
+		return dialogAnswer{}, false
+	}
 	for i, r := range ev.text {
 		pick := s.d.keyOption(r, s.hidden > 0)
 		if pick == viewKey {
@@ -519,7 +528,8 @@ func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
 // navKey moves the cursor for a key that is not text, and picks the option it
 // names.
 func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
-	pick := -1
+	pick, was := -1, s.st.cursor
+	defer func() { s.st.moved = s.st.moved || s.st.cursor != was }()
 	switch ev.kind {
 	case keyUp, keyShiftTab:
 		s.st.cursor = (s.st.cursor + len(s.d.options) - 1) % len(s.d.options)

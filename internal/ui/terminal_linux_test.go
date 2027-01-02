@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -35,8 +36,13 @@ func TestNothingTypedDuringATurnIsDrawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := master.WriteString("ahead"); err != nil {
+	if _, err := master.WriteString("ahead\n"); err != nil {
 		t.Fatal(err)
+	}
+	for n := 0; n == 0; time.Sleep(time.Millisecond) { // the kernel takes it in its own time
+		if n, err = unix.IoctlGetInt(int(slave.Fd()), unix.TIOCINQ); err != nil {
+			t.Fatal(err)
+		}
 	}
 	restore()
 	if _, err := master.WriteString("!"); err != nil {
