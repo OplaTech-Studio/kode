@@ -423,29 +423,32 @@ func (h *teamHost) Over(ctx context.Context) string {
 	if !h.hasTree() {
 		return ""
 	}
-	dir, delivered := "", false
+	dir, delivered, left := "", false, ""
 	tree, err := h.openTree(ctx) // this process may not have needed it yet
 	if err == nil {
 		delivered = tree.Delivered() == tree.ResultTree()
 		dir, err = tree.Close(ctx)
 		err = errors.Join(err, tree.Discard(ctx, checksPlace))
+		left = tree.leftWith()
 	}
 	h.mu.Lock()
 	h.tree = nil
 	h.mu.Unlock()
 	switch {
 	case err != nil:
-		return "the worktree with the team's result: " + err.Error()
+		return "the worktree with the team's result: " + err.Error() + left
+	case dir == "" && left != "":
+		return "the team handed in no files" + left
 	case dir == "":
 		return "the team changed no files"
 	}
 	name := filepath.Base(dir)
 	if delivered {
-		return fmt.Sprintf("what the team changed is in your checkout, not committed; /worktrees remove %s removes the worktree it was made in", name)
+		return fmt.Sprintf("what the team changed is in your checkout, not committed; /worktrees remove %s removes the worktree it was made in", name) + left
 	}
 	apply := "/worktrees apply " + name
 	h.app.nextCommand.Store(&apply)
-	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, %s puts it into your checkout", name, name, apply)
+	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, %s puts it into your checkout", name, name, apply) + left
 }
 
 // suspend lets go of the worktrees for the next process, and takes the members

@@ -79,7 +79,7 @@ func TestTheLeadTestsWhatItsTeamHandedIn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if said := h.Over(t.Context()); !strings.Contains(said, "/worktrees apply") {
+	if said := h.Over(t.Context()); !strings.Contains(said, "/worktrees apply") || strings.Contains(said, "not handed in") {
 		t.Errorf("at the end the user is told %q", said)
 	}
 	if left := r.git(r.repo, "worktree", "list"); strings.Count(left, "\n") > 2 || strings.Contains(left, checksPlace) {
@@ -209,6 +209,40 @@ func TestWhatCameAfterADeliveryCanStillBeApplied(t *testing.T) {
 		}
 		if asked := strings.Join(r.term.asked, "\n"); strings.Contains(out, "not applied") || strings.Contains(asked, "not fit") {
 			t.Errorf("what the checkout has got already is taken for a conflict: asked %q, said %q", asked, out)
+		}
+	}
+}
+
+// /swarm stop ends members in the middle of their work. That stays in their worktrees, and
+// nothing said so but the list of /worktrees.
+func TestTheUserHearsOfWorkThatWasNotHandedIn(t *testing.T) {
+	for _, handsIn := range []bool{false, true} {
+		r := newTreeRig(t)
+		r.notices()
+		h := &teamHost{app: r.app, run: team.Run{ID: "res4"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+		tree, err := h.openTree(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ann", "bo"} {
+			dir, err := tree.Place(t.Context(), name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, dir, name+".txt", "by "+name+"\n", 0o644)
+		}
+		want := "the team handed in no files. Work that was not handed in is kept too: that of ann (/worktrees team-res4-ann shows it), that of bo"
+		if handsIn {
+			if _, err := tree.Submit(t.Context(), "bo", anything); err != nil {
+				t.Fatal(err)
+			}
+			want = "into your checkout. Work that was not handed in is kept too: that of ann (/worktrees team-res4-ann shows it)"
+		}
+		for _, name := range []string{"ann", "bo"} {
+			_ = h.Leave(t.Context(), team.Member{Name: name, Spec: team.MemberSpec{Worktree: true}}, nil, true)
+		}
+		if said := h.Over(t.Context()); !strings.Contains(said, want) || handsIn && strings.Contains(said, "that of bo") {
+			t.Errorf("at the end: %q", said)
 		}
 	}
 }

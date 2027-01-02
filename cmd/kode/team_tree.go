@@ -756,6 +756,21 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 	return t.removeLocked(ctx, agentName)
 }
 
+// leftWith says which worktrees stayed when their agents ended, in the middle of something
+// or with work that could not be handed in, or returns "".
+func (t *teamTree) leftWith() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var work []string
+	for _, agentName := range slices.Sorted(maps.Keys(t.record.Places)) {
+		work = append(work, fmt.Sprintf("that of %s (/worktrees %s shows it)", agentName, filepath.Base(t.record.Places[agentName].Dir)))
+	}
+	if len(work) == 0 {
+		return ""
+	}
+	return ". Work that was not handed in is kept too: " + strings.Join(work, ", ")
+}
+
 // DropAll is Drop for every agent that still has a worktree.
 func (t *teamTree) DropAll(ctx context.Context) (err error) {
 	t.mu.Lock()
