@@ -958,7 +958,7 @@ func FirstLine(s string) string {
 
 // contextTags name the blocks kode itself puts into user messages to tell the
 // model something the user did not type.
-var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message", "goal_status", "memory_note", "user_memory_news", "files_changed", "study", "from_kode"}
+var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message", "goal_status", "memory_note", "user_memory_news", "files_changed", "study", "moved_here", "from_kode"}
 
 // ContextBlock is a block with something for the model that the user did not
 // type. The text may quote files and other people, so it cannot end the block or
