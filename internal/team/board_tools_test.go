@@ -103,7 +103,7 @@ func TestBlankFieldsOfACallChangeNothing(t *testing.T) {
 	}
 
 	r := newCrewRig(t, team.Limits{}, func(string, []llm.Message) (llm.Message, error) { return say("done") })
-	if got, failed := r.leadCalls(t, "team_spawn", `{"members":[{"name":"ann","role":"reads","agent":"","model":"","owns":[""],"runs_commands":false}]}`); failed || !strings.Contains(got, "ann can change no file") {
+	if got, failed := r.leadCalls(t, "team_spawn", `{"members":[{"name":"ann","role":"reads","agent":"","model":"","owns":[""],"runs_commands":false}]}`); failed || !strings.Contains(got, "They own nothing and can change no file") {
 		t.Errorf("a member that owns nothing: %q", got)
 	}
 	if got, failed := r.leadCalls(t, "team_message", `{"to":"ann","message":"go on","owns":[""]}`); failed || got != "sent" {

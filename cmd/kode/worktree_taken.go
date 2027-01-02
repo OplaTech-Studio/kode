@@ -144,7 +144,8 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if open+commits == 0 {
 		return "", false
 	}
-	return b.inCopy(ctx, open, commits) + " · /diff shows them · /worktrees brings them over", false
+	it := textutil.Plural(open+commits, "it", "them")
+	return b.inCopy(ctx, open, commits) + " · /diff shows " + it + " · /worktrees brings " + it + " over", false
 }
 
 // inCopy says what the session has made, and that the folder of the user does not have it yet.

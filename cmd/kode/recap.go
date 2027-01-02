@@ -510,7 +510,11 @@ func brokeOff(n int) string {
 func (s story) used() []string {
 	var total happened
 	turns, cut := s.of(diaryTurn), 0
+	whole := 0
 	for _, h := range turns {
+		if !h.More {
+			whole++
+		}
 		if h.Bad {
 			cut++
 		}
@@ -523,7 +527,7 @@ func (s story) used() []string {
 	}
 	var out []string
 	if len(turns) > 0 {
-		row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+		row := fmt.Sprintf("%d %s%s, %s at work", max(1, whole), textutil.Plural(max(1, whole), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
 		if total.Cost > 0 {
 			row = fmt.Sprintf("$%.2f · ", total.Cost) + row
 		}

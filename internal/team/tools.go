@@ -503,7 +503,11 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 		return "", errors.New("name at least one member")
 	}
 	if len(readers) > 0 {
-		note = " " + strings.Join(readers, ", ") + " can change no file, as they own nothing. If one has to, end it by its name and start it again with owns." + note
+		said := " They own nothing and can change no file."
+		if len(readers) < len(started) {
+			said = " These own nothing and can change no file: " + strings.Join(readers, ", ") + "."
+		}
+		note = said + " If one has to, end it by its name and start it again with owns." + note
 	}
 	how := " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you."
 	if c.Paused() {

@@ -141,6 +141,7 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 	if h.Asked.Online {
 		how += ", with the network"
 	}
+	how += ". What came of it goes to the model, which goes on with that"
 	yes, err := r.prompter.ConfirmCommand(ui.OpenedByUser(ctx), "Let it run after all", "Shall kode run exactly this?", h.Asked.Action, append(notes, how+".")...)
 	if errors.Is(err, ui.ErrStoodBack) {
 		return slash.Result{Output: fmt.Sprintf("it stays refused for now: nobody had chosen after three minutes, and kode had to go on · /recap allow %d asks again", n)}, nil

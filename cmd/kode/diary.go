@@ -45,6 +45,8 @@ type happened struct {
 	Why  string `json:"why,omitempty"`
 	By   string `json:"by,omitempty"` // who refused it, or which agent did it
 	Bad  bool   `json:"bad,omitempty"`
+	// More is of a turn that was cut to move the session: the rest of it has an entry of its own.
+	More bool `json:"more,omitempty"`
 	// Took is the milliseconds of a turn or a wait, and the others are what a turn used.
 	Took   int64   `json:"took,omitempty"`
 	Cost   float64 `json:"cost,omitempty"`
@@ -261,9 +263,9 @@ func (d *diary) ranAfterAll(args json.RawMessage, by string) {
 	}
 }
 
-// turnOver notes what a turn has used, and why it broke off.
-func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error) {
-	h := happened{Kind: diaryTurn, Took: took.Milliseconds(), Cost: used.TotalCostUSD, In: used.InputTokens, Cached: used.CachedInputTokens, Out: used.OutputTokens}
+// turnOver notes what a turn has used, and why it broke off, or that more of it comes elsewhere.
+func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error, more bool) {
+	h := happened{Kind: diaryTurn, More: more, Took: took.Milliseconds(), Cost: used.TotalCostUSD, In: used.InputTokens, Cached: used.CachedInputTokens, Out: used.OutputTokens}
 	if err != nil {
 		h.Why, h.Bad = err.Error(), true
 	}

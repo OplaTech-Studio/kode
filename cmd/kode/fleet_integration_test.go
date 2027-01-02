@@ -97,7 +97,7 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 	})
 	terminal := r.attach(one)
 	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of ") // and the folder, which may be longer than a line
-	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows them · /worktrees brings them over")
+	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows it · /worktrees brings it over")
 	if seen := terminal.seen.String(); strings.Contains(stripANSI(seen), filepath.Dir(a.Worktree)) {
 		t.Errorf("the place of kode's copy is no help:\n%s", seen)
 	}
@@ -545,7 +545,7 @@ func TestIntegrationASessionBringsTheChangesOfAnotherHome(t *testing.T) {
 	}
 	r.openTo(there, true)
 	a := r.attach(id)
-	waitForPlain(t, a.seen, "/worktrees brings them over")
+	waitForPlain(t, a.seen, "/worktrees brings it over")
 	a.typed <- "/worktrees apply " + filepath.Base(there.Worktree) + "\r"
 	waitForPlain(t, a.seen, "Apply "+filepath.Base(there.Worktree)+" (1 file · +1 -0) to")
 	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
@@ -576,7 +576,7 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 	row := r.waitState(id, fleet.Completed)
 	out := filepath.Join(r.repo, "out.txt")
 	a := r.attach(id)
-	waitForPlain(t, a.seen, "/worktrees brings them over")
+	waitForPlain(t, a.seen, "/worktrees brings it over")
 	apply := "/worktrees apply " + filepath.Base(row.Worktree) + "\r"
 	question := "Apply " + filepath.Base(row.Worktree) + " (1 file · +1 -0) to"
 

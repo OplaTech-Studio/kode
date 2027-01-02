@@ -110,6 +110,9 @@ func (a *Activity) PageBoard(b TeamBoard) PageBoard {
 	f.putTeam(&out)
 	each := map[string]int{}
 	for _, e := range slices.Backward(b.Log) {
+		if e.Good && strings.HasPrefix(e.Tag, "task ") {
+			e.Tag += " done" // the terminal has a mark for that
+		}
 		if each[e.From]++; each[e.From] <= pageEntriesEach && len(out.Log) < pageBoardAgents*pageEntriesEach {
 			out.Log = append(out.Log, PageBoardEntry{At: e.At.UnixMilli(), From: boardText(e.From, pageBoardTitle), To: boardText(e.To, pageBoardTitle), Tag: boardText(e.Tag, pageBoardTitle), Text: boardText(cmp.Or(e.Brief, e.Text), pageBoardTitle), Bad: e.Bad})
 		}

@@ -481,7 +481,7 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, true); !strings.Contains(said, "owns of ann is missing") {
 		t.Errorf("a member without a word on what it changes: %q", said)
 	}
-	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":[]}]}`, false); !strings.Contains(said, "ann can change no file") {
+	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":[]}]}`, false); !strings.Contains(said, "They own nothing and can change no file") {
 		t.Errorf("a member that only reads is started with %q", said)
 	}
 	if said := do("team_shutdown", `{}`, true); !strings.Contains(said, "has had no task yet") || !strings.Contains(said, "end it by its name") {

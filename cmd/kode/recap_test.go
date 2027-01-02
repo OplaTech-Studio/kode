@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -154,5 +155,16 @@ func TestTheRecapCountsNoWaitAsWork(t *testing.T) {
 	}}
 	if got, want := s.used(), []string{"1 turn, 7m at work", "waited 5m for the provider: the quota is used up"}; !slices.Equal(got, want) {
 		t.Errorf("used: %q, want %q", got, want)
+	}
+}
+
+// A turn that was cut to move the session is one with its rest.
+func TestTheRecapCountsATurnThatMovedOnce(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, now: time.Now, clean: scrubSecretsOnly}
+	d.turnOver(time.Minute, llm.UsageSummary{TotalCostUSD: 1}, nil, true)
+	d.turnOver(2*time.Minute, llm.UsageSummary{TotalCostUSD: 1}, nil, false)
+	if got := (story{happened: d.read("one")}).used(); len(got) != 1 || got[0] != "$2.00 · 1 turn, 3m at work" {
+		t.Errorf("used: %q", got)
 	}
 }
