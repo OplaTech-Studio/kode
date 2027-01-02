@@ -913,11 +913,15 @@ func validateStartTargetFields(req StartRequest) (mode, rawTarget string, err er
 }
 
 // evaluateStartPolicy judges a launch by the rules for shell commands: as the
-// debugger's own, and as the commands it amounts to. The strictest answer counts.
-func evaluateStartPolicy(tool string, auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
-	commands := [][]string{{spec.Name, mode, slashRel}}
-	if spec.Commands != nil {
-		commands = append(commands, spec.Commands(mode, slashRel)...)
+// debugger's own, and as the commands it amounts to, for each name that the target has. The
+// strictest answer counts.
+func evaluateStartPolicy(tool string, auth *agent.Authorizer, spec AdapterSpec, mode string, targets, args []string) (agent.ShellPlan, *tools.CallOutput) {
+	var commands [][]string
+	for _, target := range targets {
+		commands = append(commands, []string{spec.Name, mode, target})
+		if spec.Commands != nil {
+			commands = append(commands, spec.Commands(mode, target)...)
+		}
 	}
 	var strictest agent.ShellPlan
 	for i, command := range commands {

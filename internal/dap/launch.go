@@ -113,15 +113,17 @@ func (m *Manager) planStart(ctx context.Context, req StartRequest) (plan startPl
 	if err != nil {
 		return plan, nil, err
 	}
+	names := []string{slashRel}
 	if mode == "test" && strings.HasSuffix(slashRel, "_test.go") {
 		// Go tests a package. Of a file alone it says that the code under test is undefined.
 		relOS, slashRel = filepath.Dir(relOS), path.Dir(slashRel)
+		names = append(names, slashRel) // a rule may name the file
 	}
 	plan.target = slashRel
 	if plan.adapters, err = m.adaptersFor(relOS, slashRel); err != nil {
 		return plan, nil, err
 	}
-	plan.shell, denied = evaluateStartPolicy("debug_start", auth, plan.adapters[0], mode, slashRel, req.Args)
+	plan.shell, denied = evaluateStartPolicy("debug_start", auth, plan.adapters[0], mode, names, req.Args)
 	return plan, denied, nil
 }
 

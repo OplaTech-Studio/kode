@@ -127,6 +127,7 @@ func TestRulesForTheCommandHoldForTheDebugger(t *testing.T) {
 		{"node", `{"program":"app.js"}`},
 		{"./tool", `{"program":"tool","args":["--now"]}`},
 		{"debugpy", `{"program":"app.py"}`},
+		{"go test calc/calc_test.go", `{"test":"calc/calc_test.go"}`}, // the package is tested, and the rule names the file
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			t.Parallel()
@@ -134,6 +135,7 @@ func TestRulesForTheCommandHoldForTheDebugger(t *testing.T) {
 			env.write(t, "app.py", "x = 1\n", 0o600)
 			env.write(t, "app.js", "let x\n", 0o600)
 			env.write(t, "tool", elf, 0o700)
+			env.write(t, "calc/calc_test.go", "package calc\n", 0o600)
 			env.install(t, "debugpy-adapter", "js-debug-adapter", "lldb-dap")
 			perms := config.DefaultConfig().Permissions
 			perms.DefaultMode, perms.DenyCommands = string(agent.ModeAuto), []string{tc.rule}
@@ -407,7 +409,9 @@ func TestAGoTestIsStartedAsGoTestWould(t *testing.T) {
 	}
 	for args, want := range map[string]string{
 		`{"test":"calc/calc_test.go","args":["-run","TestA/b","--v","-count=1","-update","-test.short","-args","-run","x"]}`: "./calc -test.run TestA/b -test.v -test.count=1 -update -test.short -run x",
-		`{"program":"main.go","args":["-run","-v"]}`: "./main.go -run -v",
+		`{"program":"main.go","args":["-run","-v"]}`:                                       "./main.go -run -v",
+		`{"test":"calc","args":["-run","-v","-mode","fast","-v","--","-v","-timeout=5s"]}`: "./calc -test.run -v -mode fast -test.v -- -v -timeout=5s",
+		`{"test":"calc","args":["-short","x","-v"]}`:                                       "./calc -test.short x -v",
 	} {
 		env.ok(t, "debug_start", args, "paused")
 		l := <-starts

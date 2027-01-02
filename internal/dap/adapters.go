@@ -132,6 +132,9 @@ func delveAdapterSpec() AdapterSpec {
 var goTestFlags = strings.Fields("bench benchmem benchtime blockprofile count cpu cpuprofile failfast fullpath fuzz fuzztime list " +
 	"memprofile mutexprofile parallel run short shuffle skip timeout trace v")
 
+// goTestSwitches are those of them that take no value from the next word.
+var goTestSwitches = strings.Fields("benchmem failfast fullpath short v")
+
 // goArgs are the arguments of a Go program, or of a test with the flags of go test by the names
 // that they have there: -run is unknown to the test binary, which prints all that it knows then.
 func (t LaunchTarget) goArgs() []string {
@@ -139,13 +142,23 @@ func (t LaunchTarget) goArgs() []string {
 	if t.Mode != "test" {
 		return args
 	}
-	for i, arg := range args {
-		name, _, _ := strings.Cut(arg, "=")
+	valued := false // whether the flag before, which kode does not know, may have taken this word
+	for i := 0; i < len(args); i++ {
+		name, _, given := strings.Cut(args[i], "=")
 		flag := strings.TrimLeft(name, "-")
-		if dashes := len(name) - len(flag); flag == "args" && dashes > 0 {
+		switch dashes := len(name) - len(flag); {
+		case flag == "args" && dashes > 0:
 			return slices.Delete(args, i, i+1) // what follows is for the test itself
-		} else if (dashes == 1 || dashes == 2) && slices.Contains(goTestFlags, flag) {
-			args[i] = "-test." + flag + strings.TrimPrefix(arg, name)
+		case args[i] == "--", dashes == 0 && !valued:
+			return args // the test takes nothing behind that for a flag
+		case (dashes == 1 || dashes == 2) && slices.Contains(goTestFlags, flag):
+			args[i] = "-test." + flag + strings.TrimPrefix(args[i], name)
+			if !given && !slices.Contains(goTestSwitches, flag) {
+				i++ // its value
+			}
+			valued = false
+		default:
+			valued = dashes > 0 && !given
 		}
 	}
 	return args

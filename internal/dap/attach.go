@@ -41,7 +41,7 @@ func (m *Manager) Attach(ctx context.Context, pid int) (tools.CallOutput, error)
 	ac := m.agentContext(ctx)
 	attaches := specs[0]
 	attaches.Commands = nil
-	if _, denied := evaluateStartPolicy("debug_attach", ac.Authorizer, attaches, "attach", strconv.Itoa(pid), nil); denied != nil {
+	if _, denied := evaluateStartPolicy("debug_attach", ac.Authorizer, attaches, "attach", []string{strconv.Itoa(pid)}, nil); denied != nil {
 		return *denied, nil
 	}
 	resolved, err := m.installedAdapter(specs)
