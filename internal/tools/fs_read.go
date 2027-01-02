@@ -189,6 +189,9 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	}
 	if target.trackerKey != "" {
 		ac.ReadTracker.record(target.trackerKey, data, whole)
+		if target.name != "" && target.resolved.Abs != target.trackerKey { // a link, and the file is changed by its own name
+			ac.ReadTracker.record(target.resolved.Abs, data, whole)
+		}
 	}
 	out.Content += t.state.besideFile(ctx, target.workspaceRelDir, target.name)
 	return out, nil

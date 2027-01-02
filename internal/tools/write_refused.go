@@ -31,6 +31,18 @@ func writeProtected(relPath string, mode fs.FileMode) *CallOutput {
 	}
 }
 
+// refuseLink refuses to change a file through a link to it, as what is asked about, recorded and
+// put back by /rewind is the file itself. It names that one.
+func (s *sharedFSState) refuseLink(relPath string) *CallOutput {
+	why := relPath + " is a symbolic link, and no file is changed through one"
+	if loc, err := s.locate(relPath); err == nil {
+		if name, ok := s.fileName(loc.Abs); ok {
+			why = fmt.Sprintf("%s is a symbolic link to %s. To change the file, name that one; what is to be done with the link itself, such as rm, is for a command", relPath, filepath.ToSlash(name))
+		}
+	}
+	return &CallOutput{Content: why, IsError: true}
+}
+
 // writeFailure says why a file could not be written, in words for whoever has to change
 // that: the file that the error itself names is a temporary one.
 func (s *sharedFSState) writeFailure(op, relPath string, err error) *CallOutput {

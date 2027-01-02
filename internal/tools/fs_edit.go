@@ -743,10 +743,7 @@ func runDiagnosticsNotice(
 func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
 	root, below := s.at(relPath)
 	if linfo, lerr := root.Lstat(below); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, false, &CallOutput{
-			Content: fmt.Sprintf("%s: refusing to overwrite symbolic link", relPath),
-			IsError: true,
-		}
+		return nil, 0, false, s.refuseLink(relPath)
 	}
 	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {

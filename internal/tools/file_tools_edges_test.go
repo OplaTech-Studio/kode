@@ -256,3 +256,25 @@ func TestAFileInAnotherEncodingIsNotSpoilt(t *testing.T) {
 		t.Errorf("UTF-16: %+v, %+v, %v", out, exp.Notices, err)
 	}
 }
+
+// CLAUDE.md is often a link to AGENTS.md. Who read the one may change the other at once.
+func TestAChangeThroughALinkNamesTheFile(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "docs/AGENTS.md", "rules\n")
+	if err := os.Symlink("docs/AGENTS.md", filepath.Join(env.ws.WorktreeRoot, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	execToolOK(t, reg, "read_file", map[string]any{"path": "CLAUDE.md"})
+	edit := map[string]any{"path": "CLAUDE.md", "old_text": "rules", "new_text": "new rules"}
+	for tool, args := range map[string]map[string]any{"edit_file": edit, "write_file": {"path": "CLAUDE.md", "content": "x"}, "delete_file": {"path": "CLAUDE.md"}} {
+		if out, err := reg.Execute(t.Context(), tool, mustJSON(t, args)); err != nil || !out.IsError || !strings.Contains(out.Content, "CLAUDE.md is a symbolic link to docs/AGENTS.md. To change the file, name that one") {
+			t.Errorf("%s: %+v, %v", tool, out, err)
+		}
+	}
+	edit["path"] = "docs/AGENTS.md"
+	execToolOK(t, reg, "edit_file", edit)
+	if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "CLAUDE.md")); err != nil || string(got) != "new rules\n" {
+		t.Errorf("the link leads to %q, %v", got, err)
+	}
+}
