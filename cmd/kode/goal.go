@@ -555,7 +555,7 @@ func (g *goalLoop) showStatus(now string) {
 
 // show shows how the goal stands at turn.
 func (g *goalLoop) show(turn int, now string) {
-	status := strings.TrimSuffix(fmt.Sprintf("goal %d/%d", turn, g.most), "/0")
+	status := "goal, " + ui.TurnOf(turn, g.most)
 	g.app.loopStatus.Store(&status)
 	before, router := g.spent, g.app.LLMRouter
 	st := g.state(turn, now)

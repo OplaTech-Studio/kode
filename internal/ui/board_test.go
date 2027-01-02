@@ -972,3 +972,19 @@ func TestTheBoardOfATeamThatIsOver(t *testing.T) {
 	r.waitText(t, "enter to send to the lead")
 	r.waitText(t, "> one more line")
 }
+
+// A narrow footer says how the team stands in fewer words before it leaves that out.
+func TestTheFooterSaysHowTheTeamStandsAsLongAsItCan(t *testing.T) {
+	t.Parallel()
+	s := &editSession{editor: NewEditor(EditorOptions{In: strings.NewReader(""), Out: io.Discard})}
+	s.editor.footer = func() (string, Tone, string) { return "default", ToneNormal, "goal, turn 2 · team: 1 of 4 working" }
+	for cols, want := range map[int]string{
+		80: "default · goal, turn 2 · team: 1 of 4 working",
+		60: "default · goal, turn 2 · team 1 of 4",
+		44: "default",
+	} {
+		if got := promptSGR.ReplaceAllString(s.footerLine("? for shortcuts", cols), ""); !strings.HasPrefix(got, "? for shortcuts  ") || !strings.HasSuffix(got, "  "+want) {
+			t.Errorf("at %d columns the footer is %q", cols, got)
+		}
+	}
+}

@@ -26,6 +26,9 @@ const (
 // terseKeys says what a key does as a list with keys of its own does.
 var terseKeys = strings.NewReplacer("enter to ", "enter ", "esc to ", "esc ", "space to ", "space ", "tab to ", "tab ", "←/→ to ", "←/→ ")
 
+// terseDetail says how a team stands in the least room.
+var terseDetail = strings.NewReplacer("team: ", "team ", " working", "")
+
 // leavingKey reports whether part of a hint names the key that closes what is open.
 func leavingKey(part string) bool {
 	part = promptSGR.ReplaceAllString(part, "")
@@ -134,6 +137,11 @@ func (s *editSession) footerLine(left string, width int) string {
 		return hint == "" || uniseg.StringWidth(hint)+uniseg.StringWidth(right)+2 <= width
 	}
 	left = s.withScrollKey(left, fits)
+	if !fits(left) { // fewer words before none of them
+		detail = terseDetail.Replace(detail)
+		right = strings.TrimSuffix(mode+hintSep+detail, hintSep)
+		left = s.withScrollKey(left, fits)
+	}
 	if !fits(left) && detail != "" {
 		detail, right = "", mode
 		left = s.withScrollKey(left, fits)

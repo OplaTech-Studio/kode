@@ -287,7 +287,7 @@ func TestAGoalHasAsManyTurnsAsItTakes(t *testing.T) {
 	for range manyTurns - 1 {
 		g.turnEnded(t.Context(), works)
 	}
-	if g.goal == "" || !g.due.IsZero() || *a.loopStatus.Load() != "goal 50" {
+	if g.goal == "" || !g.due.IsZero() || *a.loopStatus.Load() != "goal, turn 50" {
 		t.Fatalf("after %d turns: goes on at %s, %s", g.turns, g.due, *a.loopStatus.Load())
 	}
 	if g.turnEnded(t.Context(), works); time.Until(g.due) < slowly-time.Minute || !strings.Contains(said[len(said)-1], "50 turns without a word of yours, so the goal goes on slowly: in 10m") || strings.Contains(g.next, "does not help") {
@@ -521,7 +521,7 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 		pin: func(st *ui.GoalState) { pinned = st }, say: func(string) { /* nobody listens */ }}
 	at := func(turn int, now string) {
 		t.Helper()
-		if status := *a.loopStatus.Load(); pinned.Turn != turn || !strings.Contains(pinned.Now, now) || status != fmt.Sprintf("goal %d/9", turn) || a.goalState.Load() != pinned {
+		if status := *a.loopStatus.Load(); pinned.Turn != turn || !strings.Contains(pinned.Now, now) || status != fmt.Sprintf("goal, turn %d of 9", turn) || a.goalState.Load() != pinned {
 			t.Errorf("turn %d, %q, %s; want turn %d, %q", pinned.Turn, pinned.Now, status, turn, now)
 		}
 	}

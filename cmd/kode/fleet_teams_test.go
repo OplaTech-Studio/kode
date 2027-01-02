@@ -83,7 +83,7 @@ func TestBgTakesTheTeamAlong(t *testing.T) {
 	s := r.open()
 	s.send("/swarm look at this\r")
 	model.wait(t, "lead", 2)
-	waitForPlain(t, s.out, "team 2/2")
+	waitForPlain(t, s.out, "team: 2 of 2 working")
 	s.send("/bg\r")
 	s.ends()
 	id := s.onlyRow().ID

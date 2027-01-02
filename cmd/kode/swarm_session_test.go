@@ -219,7 +219,7 @@ func TestALimitPausesTheTeamUntilItIsRaised(t *testing.T) {
 	finish.Store(true)
 	send("/swarm resume tokens=900000\r")
 	waitForPlain(t, out, "the team goes on; it pauses at 900k input tokens")
-	waitForPlain(t, out, "2/2")
+	waitForPlain(t, out, "2 of 2 working")
 	end()
 }
 

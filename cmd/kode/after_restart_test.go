@@ -394,7 +394,7 @@ func TestAGoalIsTakenUpWhereItWas(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.turnBegins()
-	if g.turns != 7 || g.spent != -1.5 || !g.asked || g.same != 2 || g.turnCost != -0.5 || time.Since(g.turnBegan) < time.Minute || time.Since(g.began) < time.Hour || g.next != "" || *a.loopStatus.Load() != "goal 8/9" {
+	if g.turns != 7 || g.spent != -1.5 || !g.asked || g.same != 2 || g.turnCost != -0.5 || time.Since(g.turnBegan) < time.Minute || time.Since(g.began) < time.Hour || g.next != "" || *a.loopStatus.Load() != "goal, turn 8 of 9" {
 		t.Errorf("it goes on as %+v, %s", g, *a.loopStatus.Load())
 	}
 	a.sessionID, a.pace = func() string { return "one" }, &pace{now: time.Now}

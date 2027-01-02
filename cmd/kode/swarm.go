@@ -332,7 +332,7 @@ func (s *swarm) footer() string {
 		return ""
 	}
 	if at, all := crew.Working(), crew.Size(); all > 0 {
-		return fmt.Sprintf("team %d/%d", at, all)
+		return fmt.Sprintf("team: %d of %d working", at, all)
 	}
 	return ""
 }
