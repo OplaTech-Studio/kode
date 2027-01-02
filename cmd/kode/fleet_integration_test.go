@@ -595,7 +595,12 @@ func TestIntegrationASessionBringsItsChangesHome(t *testing.T) {
 	if raw, err := os.ReadFile(out); string(raw) != "written\n" {
 		t.Errorf("the folder has %q, %v", raw, err)
 	}
-	waitForPlain(t, a.seen, "its changes are taken over at ")
+	r.follow(r.webOf(), id).wait("that they are taken over", func(all []fleet.Entry, _ sessionStatus) bool {
+		return slices.ContainsFunc(all, func(e fleet.Entry) bool { return strings.HasPrefix(e.Text, "its changes are taken over at ") })
+	})
+	if seen := plainOutput(a.seen.String()); strings.Contains(seen, "its changes are taken over at ") {
+		t.Errorf("the terminal says twice that they are taken over:\n%s", seen)
+	}
 	a.typed <- "/worktrees remove " + filepath.Base(row.Worktree) + "\r"
 	waitForPlain(t, a.seen, "still has it: kode stop "+id)
 	a.typed <- pressLeft

@@ -84,6 +84,69 @@ func (b *bgSession) lastTaken() (at time.Time) {
 	return at
 }
 
+// tellPlace says after a turn where the changes of the session are.
+func (b *bgSession) tellPlace(ctx context.Context) {
+	where, taken := b.changesAt(ctx)
+	if where == "" {
+		return
+	}
+	onPage := b.placeOnPage(ctx)
+	if taken {
+		where = "its changes are " + where
+		onPage = where
+	}
+	b.mu.Lock()
+	known := taken && (b.saidTaken == where || b.appliedHere)
+	b.appliedHere = false
+	if b.saidTaken = ""; taken {
+		b.saidTaken = where
+	}
+	b.mu.Unlock()
+	if !known {
+		b.repl.activity.Info(where)
+	}
+	b.talk.changed(onPage)
+}
+
+// appliesHere says that the user takes the changes over in the terminal of the session itself, which
+// tells them so right there.
+func (b *bgSession) appliesHere() {
+	if b != nil {
+		b.mu.Lock()
+		b.appliedHere = true
+		b.mu.Unlock()
+	}
+}
+
+// changesAt says where the changes of a session are that works in a worktree of its own, "" when there
+// are none or the folder of the user has them. taken says that the user has taken some over, which
+// is what it tells of then.
+func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
+	if b == nil || b.wt.dir == "" {
+		return "", false
+	}
+	wt := b.wt
+	branch, open, commits, err := b.repl.app.changesIn(ctx, wt)
+	if err != nil {
+		b.log("look at the worktree", err)
+		return "", false
+	}
+	b.write("note the branch", func(ctx context.Context, id string) error {
+		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
+	})
+	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
+		where = t.says(true)
+		if len(t.new) > 0 {
+			where += " · /worktrees in a terminal brings that into " + b.home()
+		}
+		return where, true
+	}
+	if open+commits == 0 {
+		return "", false
+	}
+	return b.inCopy(ctx, open, commits) + " · /diff shows them · /worktrees brings them over", false
+}
+
 // inCopy says what the session has made, and that the folder of the user does not have it yet.
 func (b *bgSession) inCopy(ctx context.Context, open, commits int) string {
 	var made []string

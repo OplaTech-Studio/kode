@@ -667,6 +667,9 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
 }
 
+	if wt.own {
+		u.app.background.appliesHere()
+	}
 // leavesOut says what of wt never comes with changes.
 func (wt workedWorktree) leavesOut(changes gitChanges) (out string) {
 	dir := ui.TermSafe(wt.dir)
