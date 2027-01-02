@@ -334,3 +334,24 @@ func TestTheOtherNameOfAChangedFileIsTold(t *testing.T) {
 		t.Errorf("the second edit says %q", out.Content)
 	}
 }
+
+// A task in a worktree of its own hears of files by their place in the main checkout. It was
+// told to make them in the project and to have the user copy them there.
+func TestAPathOfTheMainCheckoutIsTranslated(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.ws.ProjectRoot = filepath.Join(filepath.Dir(env.ws.WorktreeRoot), "main")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "src/a.go", "package a\n")
+	for path, want := range map[string]string{
+		env.ws.ProjectRoot + "/src/a.go":   "the path there is src/a.go",
+		env.ws.ProjectRoot + "/src/new.go": "the path there is src/new.go",
+		env.ws.ProjectRoot + "/gone/a.go":  "is outside the project",
+		env.ws.ProjectRoot + "2/src/a.go":  "is outside the project",
+	} {
+		out, err := reg.Execute(t.Context(), "write_file", mustJSON(t, map[string]any{"path": path, "content": "x"}))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, want) {
+			t.Errorf("%s: %+v, %v", path, out, err)
+		}
+	}
+}

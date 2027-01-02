@@ -128,6 +128,12 @@ func (s *sharedFSState) fromHome(p string) string {
 
 // outsideProject refuses to change p, and tells the way that is left.
 func (s *sharedFSState) outsideProject(p string) *CallOutput {
+	if rel, ok := pathguard.LexicalRel(s.ws.ProjectRoot, s.fromHome(p)); ok {
+		// An agent in a worktree of its own got the path from one that works in the main checkout.
+		if dir, err := s.lstat(filepath.Dir(rel)); err == nil && dir.IsDir() {
+			return &CallOutput{Content: fmt.Sprintf("%s is in another checkout of this repository. You work in the worktree %s; the path there is %s", p, s.ws.WorktreeRoot, filepath.ToSlash(rel)), IsError: true}
+		}
+	}
 	return &CallOutput{
 		Content: fmt.Sprintf("%s is outside the project, and files are changed only there (%s). Make the file in the project and end your answer, in the language of the user, "+
 			"with the line that puts it in its place, for them to send, such as: ! cp report.pdf ~/Documents/ , and that kode --add-dir ~/Documents lets you do it from the next start on.", p, s.ws.WorktreeRoot),
