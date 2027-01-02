@@ -201,6 +201,38 @@ func TestWhatIsInTheWayOfOthersIsNotLost(t *testing.T) {
 	}
 }
 
+// A script that one makes executable and another edits has to stay executable.
+func TestAModeSurvivesTheEditOfAnother(t *testing.T) {
+	for _, mode := range []os.FileMode{0o755, 0o644} {
+		r := newTreeRig(t)
+		put(t, r.repo, "api/a.txt", "one\ntwo\nthree\n", 0o755^0o644^mode)
+		r.git(r.repo, "add", "-A")
+		r.git(r.repo, "commit", "-m", "the other mode")
+		var err error
+		if r.tree, err = r.app.openTeamTree(t.Context(), "run2", filepath.Join(t.TempDir(), "tree.json")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ann", "bo"} {
+			if r.dirs[name], err = r.tree.Place(t.Context(), name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(filepath.Join(r.dirs["ann"], "api/a.txt"), mode); err != nil {
+			t.Fatal(err)
+		}
+		r.submit("ann", anything, "api/a.txt")
+		put(t, r.dirs["bo"], "api/a.txt", "one\nTWO\nthree\n", 0o755^0o644^mode)
+		r.submit("bo", anything, "api/a.txt")
+		info, err := os.Stat(filepath.Join(r.tree.ResultDir(), "api/a.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.read(r.tree.ResultDir(), "api/a.txt"); got != "one\nTWO\nthree\n" || info.Mode().Perm()&0o111 != mode&0o111 {
+			t.Errorf("the result has %q with mode %v, want that of ann, %v", got, info.Mode(), mode)
+		}
+	}
+}
+
 // One moves a file while another edits it at its old place. Who is only told that it was
 // removed brings the old one back beside the new one, or gives its edit up.
 func TestWhoEditsAFileThatMovedHearsWhereItIs(t *testing.T) {

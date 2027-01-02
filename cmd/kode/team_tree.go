@@ -1185,5 +1185,13 @@ func (t *teamTree) merge(ctx context.Context, wt taskWorktree, base string, mine
 		return false, false, err
 	}
 	defer func() { _ = root.Close() }()
-	return res.ExitCode == 0, true, root.WriteFile(filepath.FromSlash(mine.path), res.Stdout, 0o600)
+	file := filepath.FromSlash(mine.path)
+	if err := root.WriteFile(file, res.Stdout, 0o600); err != nil || theirs.mode == theirs.was || mine.mode != mine.was {
+		return res.ExitCode == 0, true, err
+	}
+	mode := fs.FileMode(0o644) // the others made a script of it that can be run, or took that back
+	if theirs.mode == "100755" {
+		mode = 0o755
+	}
+	return res.ExitCode == 0, true, root.Chmod(file, mode)
 }
