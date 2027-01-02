@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -137,6 +138,82 @@ func TestSourceStampsFiltersMatchesAndReportsBadRoots(t *testing.T) {
 	missing.WorktreeRoot = filepath.Join(base, "absent")
 	if _, err := SourceStamps(context.Background(), missing, root, func(string) bool { return true }); err == nil {
 		t.Error("SourceStamps with a missing worktree succeeded")
+	}
+}
+
+func TestSourceStampsDetectsSameSizeSameMtimeEditWithinRacyWindow(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	wt := filepath.Join(base, "repo")
+	home := filepath.Join(base, "home")
+	for _, dir := range []string{wt, filepath.Join(home, ".kode")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filePath := filepath.Join(wt, "a.go")
+	if err := os.WriteFile(filePath, []byte("package a\n\nconst V = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt := info.ModTime()
+
+	root, err := os.OpenRoot(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	ws := config.WorkspacePaths{WorktreeRoot: wt, HomeDir: filepath.Join(home, ".kode"), UserHomeDir: home}
+	onlyGo := func(rel string) bool { return strings.HasSuffix(rel, ".go") }
+
+	stamps1, err := SourceStamps(context.Background(), ws, root, onlyGo)
+	if err != nil {
+		t.Fatalf("SourceStamps 1: %v", err)
+	}
+	// Unmodified file within the racy window produces an equal stamp.
+	stamps1Again, err := SourceStamps(context.Background(), ws, root, onlyGo)
+	if err != nil {
+		t.Fatalf("SourceStamps 1 again: %v", err)
+	}
+	if stamps1["a.go"] != stamps1Again["a.go"] {
+		t.Fatalf("unmodified recent file changed stamp: %+v != %+v", stamps1["a.go"], stamps1Again["a.go"])
+	}
+
+	// Overwrite in-place with the exact same byte length, inode and mtime.
+	if err := os.WriteFile(filePath, []byte("package a\n\nconst V = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filePath, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+	stamps2, err := SourceStamps(context.Background(), ws, root, onlyGo)
+	if err != nil {
+		t.Fatalf("SourceStamps 2: %v", err)
+	}
+	if stamps1["a.go"] == stamps2["a.go"] {
+		t.Fatalf("SourceStamps missed same-size same-mtime edit within racy window: %+v", stamps2["a.go"])
+	}
+
+	// Once the mtime ages past racyMtimeWindow, it still differs from the racy stamp
+	// and then stabilizes across subsequent checks.
+	oldTime := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(filePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	stampsOld1, err := SourceStamps(context.Background(), ws, root, onlyGo)
+	if err != nil {
+		t.Fatalf("SourceStamps old 1: %v", err)
+	}
+	stampsOld2, err := SourceStamps(context.Background(), ws, root, onlyGo)
+	if err != nil {
+		t.Fatalf("SourceStamps old 2: %v", err)
+	}
+	if stampsOld1["a.go"] != stampsOld2["a.go"] {
+		t.Fatalf("aged file stamp did not stabilize: %+v != %+v", stampsOld1["a.go"], stampsOld2["a.go"])
 	}
 }
 

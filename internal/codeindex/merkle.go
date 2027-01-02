@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -322,9 +323,14 @@ func (w *candidateWalk) isUnknownBinary(slashRel string) bool {
 	return bytes.IndexByte(buf[:n], 0) >= 0
 }
 
-// FileStamp is the stat of a file: equal stamps mean it was not written in
-// between.
-type FileStamp = fileStat
+// FileStamp identifies a version of a file on disk: equal stamps mean it was
+// not written in between. Files modified within racyMtimeWindow also carry
+// their SHA-256 so same-tick same-size overwrites produce distinct stamps.
+type FileStamp struct {
+	stat   fileStat
+	hashed bool
+	sha256 [32]byte
+}
 
 func newIgnoreStack(root *os.Root, ws config.WorkspacePaths) *gitignore.Stack {
 	global, repo := config.GitExcludeRules(ws)
@@ -339,17 +345,50 @@ func SourceStamps(ctx context.Context, ws config.WorkspacePaths, root *os.Root, 
 	if err != nil {
 		return nil, err
 	}
+	racyAfter := time.Now().Add(-racyMtimeWindow).UnixNano()
 	walked, err := walkCandidates(ctx, root, guards, newIgnoreStack(root, ws), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
 	stamps := make(map[string]FileStamp)
 	for _, f := range walked.files {
-		if match(f.rel) {
-			stamps[f.rel] = f.stat
+		if !match(f.rel) {
+			continue
 		}
+		stamp := FileStamp{stat: f.stat}
+		if f.stat.modTimeNs > racyAfter {
+			st, sum, ok := hashStampFile(root, guards, f.rel)
+			if !ok {
+				continue
+			}
+			stamp = FileStamp{stat: st, hashed: true, sha256: sum}
+		}
+		stamps[f.rel] = stamp
 	}
 	return stamps, nil
+}
+
+func hashStampFile(root *os.Root, guards []*pathguard.Guard, slashRel string) (fileStat, [32]byte, bool) {
+	relOS := filepath.FromSlash(slashRel)
+	if pathguard.CheckAll(guards, relOS) != nil {
+		return fileStat{}, [32]byte{}, false
+	}
+	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fileStat{}, [32]byte{}, false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !pathguard.LiesAt(root, relOS, info) {
+		return fileStat{}, [32]byte{}, false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fileStat{}, [32]byte{}, false
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return statOf(info), sum, true
 }
 
 // regularFileInfo stats a walked entry and reports whether it is a regular
