@@ -674,6 +674,25 @@ func TestAWaitingSessionIsRespawnedWithItsTurn(t *testing.T) {
 	}
 }
 
+// The view cannot be switched there, and so /help took it for the classic one and left out its keys.
+func TestTheHelpInTheBackgroundHasTheKeysOfItsView(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("a short one")
+	r.waitState(id, fleet.Completed)
+	a := r.attach(id)
+	a.typed <- "/help\r"
+	waitForPlain(t, a.seen, "⎿ commands:")
+	a.typed <- "\x1b[1;5F" // ctrl+end, as the page shows its beginning
+	waitForPlain(t, a.seen, "jump to the top or the bottom")
+	a.typed <- "/tui\r"
+	waitForPlain(t, a.seen, "screen: fullscreen")
+	a.typed <- "/tui classic\r"
+	waitForPlain(t, a.seen, "keeps its screen")
+	a.typed <- pressLeft
+	a.leaves()
+}
+
 func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "agents:\n  idle_exit: 400ms\n")

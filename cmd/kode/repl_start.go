@@ -309,6 +309,7 @@ func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 		cfgPath:  filepath.Join(r.app.Workspace.HomeDir, "config.yaml"),
 		homeDir:  r.app.Workspace.UserHomeDir,
 		envVar:   r.app.Config.UI.TUIEnv,
+		fixed:    r.opts.Background != nil,
 	}
 	if startFullscreen(r.app.Config.UI, true) {
 		if err := r.tui.set(true); err != nil {
@@ -533,7 +534,7 @@ func (r *repl) newRouter() *slash.Router {
 		background, stop, limits, remote = b.background, b.stopCommand, b.limitsCommand, b.remoteCommand
 	}
 	var tui slash.TUIController // stays a nil interface without a screen
-	if r.tui != nil && r.opts.Background == nil {
+	if r.tui != nil {
 		tui = r.tui
 	}
 	return slash.NewRouter(slash.Options{

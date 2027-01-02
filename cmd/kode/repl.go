@@ -528,6 +528,7 @@ type tuiSwitch struct {
 	cfgPath  string
 	homeDir  string
 	envVar   string
+	fixed    bool // in the background, where nobody may look while it is switched
 	// history and label reprint the conversation when fullscreen starts
 	// mid-session; nil before the session exists.
 	history func() []llm.Message
@@ -574,6 +575,9 @@ func (t *tuiSwitch) askBackground() {
 }
 
 func (t *tuiSwitch) SetRenderer(_ context.Context, name string) (string, error) {
+	if t.fixed {
+		return "", errors.New("a session in the background keeps its screen · /tui in any other kode sets it for the next ones")
+	}
 	if name != t.Renderer() {
 		if err := t.set(name == config.TUIFullscreen); err != nil {
 			return "", err
