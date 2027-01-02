@@ -147,7 +147,7 @@ func runWeb(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, _ io.
 	defer release()
 	web.EndLeft(tailscaleNote(home))
 	way := opts.Web.way
-	if way == (webWay{}) {
+	if w.byFlags = way != (webWay{}); !w.byFlags {
 		way = wayOf(cfg.Web)
 	}
 	if w.alone {
@@ -168,7 +168,7 @@ func (w *webTerminal) openAnyWay(ctx context.Context, way webWay) error {
 			if err != nil || !ok {
 				return err
 			}
-			way = next
+			way, w.byFlags = next, false
 			if _, err := w.ways.save(way); err != nil {
 				w.warn("not saved: " + err.Error())
 			}
@@ -212,7 +212,11 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
 	if errors.Is(err, syscall.EADDRINUSE) {
 		host, _, _ := net.SplitHostPort(listen)
-		return fmt.Errorf("another program uses %s already: end it, or give kode another port in ~/.kode/config.yaml, as web.listen: %s", listen, net.JoinHostPort(host, "7718"))
+		where := "in ~/.kode/config.yaml, as web.listen:"
+		if w.byFlags {
+			where = "with --listen"
+		}
+		return fmt.Errorf("another program uses %s already: end it, or give kode another port %s %s", listen, where, net.JoinHostPort(host, "7718"))
 	}
 	if err != nil {
 		return fmt.Errorf("%w; this computer may have another address now", err)
@@ -380,6 +384,7 @@ type webTerminal struct {
 	alone    bool // nobody sees it or types: it runs as a service
 	address  string
 	guest    bool // another kode web serves the page
+	byFlags  bool // the way is from the command line, where the config does not count
 
 	mu sync.Mutex // guards out
 }

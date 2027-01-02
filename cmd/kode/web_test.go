@@ -94,7 +94,7 @@ func TestKodeWebAsAService(t *testing.T) {
 	}
 }
 
-// What a repository or a server says is shown as text, and moves nothing in the terminal.
+// The flags stand in for the whole way of the config, so a port that is set there helps only without them.
 func TestKodeWebNamesTheWayOutOfATakenPort(t *testing.T) {
 	t.Parallel()
 	other, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -102,17 +102,26 @@ func TestKodeWebNamesTheWayOutOfATakenPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Close() }()
-	opts, _, err := parseWebCommand([]string{"web", "--listen", other.Addr().String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.HomeDir = t.TempDir()
-	err = runWeb(t.Context(), opts, strings.NewReader(""), io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "another port in ~/.kode/config.yaml, as web.listen: 127.0.0.1:7718") {
-		t.Errorf("it says %v", err)
+	for want, args := range map[string][]string{
+		"another port in ~/.kode/config.yaml, as web.listen: 127.0.0.1:7718": {"web"},
+		"another port with --listen 127.0.0.1:7718":                          {"web", "--listen", other.Addr().String()},
+	} {
+		opts, _, err := parseWebCommand(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.HomeDir = t.TempDir()
+		config := "web: {listen: \"" + other.Addr().String() + "\"}\n"
+		if err := os.WriteFile(filepath.Join(opts.HomeDir, "config.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runWeb(t.Context(), opts, strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: it says %v, want %q", args, err, want)
+		}
 	}
 }
 
+// What a repository or a server says is shown as text, and moves nothing in the terminal.
 func TestWhatIsLoggedIsText(t *testing.T) {
 	t.Parallel()
 	var out lockedTestBuf
