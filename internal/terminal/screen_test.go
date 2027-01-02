@@ -20,6 +20,8 @@ func TestWhatAProgramWritesStandsOnTheScreen(t *testing.T) {
 		"clear to the end":             {"aaaaa\r\nbbbbb\x1b[1;3H\x1b[J", "aa|||"},
 		"clear before":                 {"aaaaa\r\nbbbbb\x1b[2;3H\x1b[1J", "|   bb||"},
 		"clear parts of a line":        {"abcdef\x1b[3G\x1b[1K\r\nabcdef\x1b[3G\x1b[K\r\nabcdef\x1b[2K", "   def|ab||"},
+		"clear behind a full line":     {"0123456789\x1b[m\x1b[K\r\n0123456789\x1b[J", "0123456789|0123456789||"},
+		"lines down and up in a part":  {"\x1b[2;3r\x1b[2;4Ha\x1b[9Eb\x1b[9Fc", "|c  a|b|"},
 		"take out and put in":          {"abcdef\x1b[2G\x1b[2P\x1b[@_", "a_def|||"},
 		"blank out":                    {"abcdef\x1b[2G\x1b[3X", "a   ef|||"},
 		"rows out and in":              {"1\r\n2\r\n3\r\n4\x1b[2;1H\x1b[M\x1b[1;1H\x1b[L", "|1|3|4"},

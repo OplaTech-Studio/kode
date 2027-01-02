@@ -242,19 +242,20 @@ func (s *Screen) arguments(seq string) []int {
 // runMove moves the pen, and reports whether final is such a sequence.
 func (s *Screen) runMove(final byte, at func(i, def int) int) bool {
 	row, col := s.pen.row, s.pen.col
+	up, down := max(row-at(0, 1), s.edge(row >= s.top, s.top, 0)), min(row+at(0, 1), s.edge(row <= s.bottom, s.bottom, s.rows-1))
 	switch final {
 	case 'A':
-		row = max(row-at(0, 1), s.edge(row >= s.top, s.top, 0))
+		row = up
 	case 'B', 'e':
-		row = min(row+at(0, 1), s.edge(row <= s.bottom, s.bottom, s.rows-1))
+		row = down
 	case 'C', 'a':
 		col += at(0, 1)
 	case 'D':
 		col -= at(0, 1)
 	case 'E':
-		row, col = row+at(0, 1), 0
+		row, col = down, 0
 	case 'F':
-		row, col = row-at(0, 1), 0
+		row, col = up, 0
 	case 'G', '`':
 		col = at(0, 1) - 1
 	case 'd':
@@ -288,7 +289,7 @@ func (s *Screen) runEdit(final byte, at func(i, def int) int) bool {
 	case 'K':
 		switch at(0, 0) {
 		case 0:
-			s.clear(row, col, s.cols)
+			s.clearRest()
 		case 1:
 			s.clear(row, 0, col+1)
 		case 2:
@@ -331,11 +332,19 @@ func (s *Screen) scrollBelow(row, n int) {
 	}
 }
 
+// clearRest blanks the row from the pen on. Behind a full row there is nothing: compilers and
+// grep clear after each color, and would take the last character of a long line with it.
+func (s *Screen) clearRest() {
+	if !s.pen.wrap {
+		s.clear(s.pen.row, s.pen.col, s.cols)
+	}
+}
+
 func (s *Screen) clearScreen(what int) {
 	from, to := 0, s.rows
 	switch what {
 	case 0:
-		s.clear(s.pen.row, s.pen.col, s.cols)
+		s.clearRest()
 		from = s.pen.row + 1
 	case 1:
 		s.clear(s.pen.row, 0, s.pen.col+1)
