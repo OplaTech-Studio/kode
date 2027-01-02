@@ -89,3 +89,30 @@ func TestAPromptOutlivesTheRestartOfItsServer(t *testing.T) {
 		t.Errorf("prompt = %q, %v", text, err)
 	}
 }
+
+// A server that comes back with news about its tools, and then does not tell them, costs the
+// user a call and not the whole session.
+func TestAServerThatHangsAfterItsRestart(t *testing.T) {
+	t.Parallel()
+	var opened, listed atomic.Int32
+	mgr := startHTTPLookup(t, func(w http.ResponseWriter, r *http.Request, msg httpMessage) bool {
+		switch {
+		case msg.Method == "initialize":
+			w.Header().Set("Mcp-Session-Id", fmt.Sprintf("session-%d", opened.Add(1)))
+		case msg.Method == "tools/call" && opened.Load() == 1:
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		case msg.Method == "tools/list" && opened.Load() == 2:
+			if listed.Add(1) == 1 {
+				sendEvents(w, toolsMoved, rpcResult(msg.ID, lookupList))
+			} else {
+				<-r.Context().Done()
+			}
+			return true
+		}
+		return false
+	})
+	if content, isError := callLookup(t, mgr); !isError || !strings.Contains(content, `"srv" is unavailable`) || listed.Load() != 2 {
+		t.Errorf("call = %s after %d lists", content, listed.Load())
+	}
+}

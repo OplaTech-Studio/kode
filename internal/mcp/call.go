@@ -50,8 +50,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		client, connErr = m.ensureConnected(ctx, srv)
 	}
 	if connErr != nil {
-		sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
-		return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "unavailable"), nil
+		return m.unavailable(srv, rawToolName, connErr), nil
 	}
 
 	srv.mu.Lock()
@@ -76,9 +75,10 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 
 	wireRes, callErr := run(callCtx, client, rawToolName, args)
 	if errors.Is(callErr, errSessionGone) {
-		if client, callErr = m.ensureConnected(ctx, srv); callErr == nil {
-			wireRes, callErr = run(callCtx, client, rawToolName, args)
+		if client, connErr = m.ensureConnected(ctx, srv); connErr != nil {
+			return m.unavailable(srv, rawToolName, connErr), nil
 		}
+		wireRes, callErr = run(callCtx, client, rawToolName, args)
 	}
 	if callErr != nil {
 		if ctx.Err() != nil && (errors.Is(callErr, context.Canceled) || errors.Is(callErr, ui.ErrInputInterrupted)) {
@@ -107,6 +107,12 @@ func callTimeout(cfg config.MCPServerConfig) time.Duration {
 		return cfg.Timeout.Std()
 	}
 	return defaultCallTimeout
+}
+
+// unavailable is the result of a call for which there is no connection.
+func (m *Manager) unavailable(srv *managedServer, rawToolName string, err error) tools.CallOutput {
+	sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
+	return failedMCPCall(sentence, srv.name, rawToolName, m.scrubAndSafe(err.Error(), 220), "unavailable")
 }
 
 // callFailed says why a call brought no result, to the model and to the user.
