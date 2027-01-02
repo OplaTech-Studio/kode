@@ -41,6 +41,8 @@ type tab struct {
 	// status is the HTTP status of the page, and answered that of the latest answer to a
 	// navigation, which the page may yet become.
 	status, answered int
+	// crashed is set while the process that drew the page is gone.
+	crashed bool
 	// dialogs counts those opened since the latest call or new document.
 	dialogs int
 	// op is the call at work on the page. What the page does without one may
@@ -88,7 +90,7 @@ func (m *Manager) createTab(ctx context.Context, cdp *cdpClient) (*tab, error) {
 
 // watchDocument has Chrome report what happens in the documents of session.
 func watchDocument(ctx context.Context, cdp *cdpClient, session string) error {
-	for _, method := range []string{"Page.enable", "Runtime.enable", "Log.enable", "DOM.enable", "Accessibility.enable"} {
+	for _, method := range []string{"Inspector.enable", "Page.enable", "Runtime.enable", "Log.enable", "DOM.enable", "Accessibility.enable"} {
 		if err := cdp.Call(ctx, session, method, nil, nil); err != nil {
 			return err
 		}

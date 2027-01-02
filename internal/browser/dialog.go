@@ -97,6 +97,26 @@ func (m *Manager) noteRefused(ev cdpEvent) {
 	}
 }
 
+// noteCrash records that the process of a page is gone, as when it has used up its memory. Nothing
+// sent to it is answered any more.
+func (m *Manager) noteCrash(sessionID string) {
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	t.crashed, t.leaving = true, false
+	t.console.add("[crash] the process of the page ended, as when it uses up its memory")
+	t.load.settle()
+	m.cdp.failSession(sessionID, errCrashed)
+}
+
+func (m *Manager) hasCrashed(t *tab) bool {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return t.crashed
+}
+
 // wasTab reports whether kode opened targetID, also when that tab is closed by now:
 // Chrome may tell of a tab later than it is used.
 func (m *Manager) wasTab(targetID string) bool {

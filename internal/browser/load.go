@@ -56,6 +56,7 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	t.leaving = false
 	t.posted = t.posting
 	t.status, t.answered = t.answered, 0
+	t.crashed = false
 	t.dialogs = 0
 	if t.load != nil {
 		t.load.committed = append(t.load.committed, p.Frame.LoaderID)

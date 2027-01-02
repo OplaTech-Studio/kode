@@ -50,6 +50,8 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		m.noteWindow(ev.SessionID, ev.Params)
 	case "Page.downloadWillBegin", "Page.fileChooserOpened":
 		m.noteRefused(ev)
+	case "Inspector.targetCrashed":
+		m.noteCrash(ev.SessionID)
 	case "Target.attachedToTarget":
 		m.noteAttached(connCtx, ev)
 	case "Target.detachedFromTarget":

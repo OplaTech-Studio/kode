@@ -61,7 +61,24 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	if beside || m.isOfAnother(t, ac.Name) {
 		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
 	}
-	return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
+	return m.load(ctx, ac, "browser_open", cdp, m.notStuck(limited, cdp, t), parsedURL)
+}
+
+// notStuck returns t, or a new tab in its place when its page answers nothing: one that hangs in
+// a loop of its own can be left in no other way.
+func (m *Manager) notStuck(ctx context.Context, cdp *cdpClient, t *tab) *tab {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := cdp.Call(probe, t.sessionID, "Runtime.evaluate", map[string]any{"expression": "1"}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || m.hasCrashed(t) {
+		return t
+	}
+	fresh, err := m.newTab(ctx, cdp)
+	if err != nil {
+		return t
+	}
+	_ = m.closeTab(ctx, cdp, t)
+	return fresh
 }
 
 // mayOpen checks an address and asks for its domain if that takes asking.
@@ -198,6 +215,10 @@ func (m *Manager) verifyCommittedPage(
 	t *tab,
 	toolName string,
 ) (title, pageURL string, denied *tools.CallOutput) {
+	if m.hasCrashed(t) {
+		out := refusal(toolName+": "+errCrashed.Error(), "page crashed")
+		return "", "", &out
+	}
 	var treeResp struct {
 		FrameTree struct {
 			Frame struct {

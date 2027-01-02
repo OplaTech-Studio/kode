@@ -3,6 +3,7 @@ package browser_test
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // What a person sees of a page that is in trouble, the model is told in the result of the call:
@@ -72,5 +73,52 @@ func TestTheResultTellsWhatWentWrongWithThePage(t *testing.T) {
 				t.Errorf("no %q in\n%s", tc.logs, logs)
 			}
 		})
+	}
+}
+
+// Nothing that is sent to a page whose process has ended is ever answered: each call waited for
+// its whole time and then said that the page is slow.
+func TestACrashedPageIsSaidToHaveCrashed(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	crash := true
+	h.cdp.answer = func(method string, _ map[string]any) map[string]any {
+		if method == "Accessibility.getFullAXTree" && crash {
+			h.cdp.emitEvent("sess-1", "Inspector.targetCrashed", map[string]any{})
+			<-t.Context().Done()
+		}
+		return nil
+	}
+	began := time.Now()
+	for _, tool := range []string{"browser_snapshot", "browser_screenshot"} {
+		if out := h.run(t, tool, map[string]any{}); !out.IsError || !strings.Contains(out.Content, "has crashed") || !strings.Contains(out.Content, "browser_open opens it again") {
+			t.Errorf("%s = %+v", tool, out)
+		}
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("that took %s", took)
+	}
+	crash = false
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	if out := h.run(t, "browser_snapshot", map[string]any{}); out.IsError {
+		t.Errorf("the page opened again: %+v", out)
+	}
+}
+
+// A page in an endless loop holds its tab, and the next page would never appear in it.
+func TestAPageThatHangsIsLeftForANewTab(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(_ string, params map[string]any) map[string]any {
+		if params["session"] == "sess-1" && params["expression"] == "1" {
+			<-t.Context().Done()
+		}
+		return nil
+	}
+	if out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/next"}); out.IsError || !strings.Contains(out.Content, "/next") || strings.Contains(out.Content, "tab 1") {
+		t.Errorf("the next page = %+v, want it alone in a tab", out)
+	}
+	if closed := h.cdp.closedTargets(); len(closed) != 1 || closed[0] != "page-1" {
+		t.Errorf("closed %v, want the page that hangs", closed)
 	}
 }

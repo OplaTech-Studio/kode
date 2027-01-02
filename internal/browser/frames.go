@@ -26,6 +26,7 @@ type frameSession struct {
 
 var (
 	errGone    = errors.New("the element is gone; run browser_snapshot to refresh refs")
+	errCrashed = errors.New("the page has crashed, as when it uses up its memory; browser_open opens it again")
 	errNoPlace = errors.New("the element is hidden or gone; run browser_snapshot to refresh refs")
 )
 

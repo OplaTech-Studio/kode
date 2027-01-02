@@ -204,8 +204,8 @@ func (c *pageCall) waitFor(_ *elementTarget, text string) (string, error) {
 		case <-c.work.Done():
 			return "", errors.New("the text did not appear in time")
 		}
-		if c.op.takeBlocked() != nil {
-			return "Stopped waiting", nil // report says what was refused
+		if c.op.takeBlocked() != nil || c.m.hasCrashed(c.tab) {
+			return "Stopped waiting", nil // report says what was refused, or that the page crashed
 		}
 	}
 }

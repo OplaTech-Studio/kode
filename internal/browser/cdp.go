@@ -139,6 +139,18 @@ func (c *cdpClient) answer(id int64, reply cdpCallReply) {
 	}
 }
 
+// failSession ends the calls to a page that will answer none of them any more.
+func (c *cdpClient) failSession(session string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, waiter := range c.pending {
+		if waiter.session == session {
+			delete(c.pending, id)
+			waiter.reply <- cdpCallReply{err: err}
+		}
+	}
+}
+
 // alive reports whether Chrome can still be talked to.
 func (c *cdpClient) alive() bool {
 	select {
