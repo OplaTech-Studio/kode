@@ -318,11 +318,13 @@ func deniedGitRegistry(t *testing.T, env *testSuiteEnv, mode agent.Mode, asked *
 		rules = []string{"secrets/**"}
 	}
 	_ = denyingRegistry(t, env, mode, &none, rules...)
-	return newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.SandboxStatus, o.SelfExecutable = status, self
 		o.Approver = &fakeApprover{interactive: true, onShell: func(p ui.ShellPrompt) (ui.ApprovalResult, error) {
 			*asked = append(*asked, p.Reason)
 			return ui.ApprovalResult{}, nil
 		}}
 	})
+	reg.WaitForHistory(time.Minute)
+	return reg
 }

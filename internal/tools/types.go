@@ -407,6 +407,7 @@ type sharedFSState struct {
 	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
 	wakes         atomic.Bool        // see Registry.WakesOnEnd
 	userWrote     func() bool        // see Registry.EndWaitsWhen
+	historyWait   time.Duration      // in place of the constant, 0 for that
 	recall        atomic.Bool        // see recallKnown
 
 	defaultAuth    *agent.Authorizer

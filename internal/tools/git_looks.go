@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,7 +81,7 @@ func (s *sharedFSState) gitFile(ctx context.Context, auth *agent.Authorizer, loo
 	if look.Stored == agent.GitAnywhere {
 		return "", errors.New("kode cannot tell which files git has there by then")
 	}
-	ctx, cancel := context.WithTimeout(ctx, historyWait)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.historyWait, historyWait))
 	defer cancel()
 	g, err := s.openGit(ctx, dir, look.Globals)
 	if err != nil || g == nil || s.contained(auth) && g.isHidden(ctx) {
