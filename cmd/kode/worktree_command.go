@@ -669,7 +669,7 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 		if n := len(f.gone); n > 0 {
 			return fmt.Sprintf("nothing was changed: %s %s", firstNames(f.gone), textutil.Plural(n, "stays as you have made it", "stay as you have made them")), nil
 		}
-		return wt.home + " has all of its changes already", nil
+		return wt.home + " has all of its changes already, so nothing had to be applied", nil
 	}
 	said := ""
 	if len(f.open) > 0 {

@@ -179,7 +179,7 @@ func (r *changesRig) refused(args, want string) {
 // hasAll applies a worktree of which everything is in the folder.
 func (r *changesRig) hasAll(name string) {
 	r.t.Helper()
-	if out := r.run("apply " + name); !strings.HasSuffix(out, " has all of its changes already") {
+	if out := r.run("apply " + name); !strings.HasSuffix(out, " has all of its changes already, so nothing had to be applied") {
 		r.t.Fatalf("/worktrees apply %s = %q", name, out)
 	}
 }
