@@ -139,7 +139,7 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext, request st
 	case "":
 		m.stateMu.Lock()
 		if t := m.tabOf(ac.Name); t != nil {
-			lines = t.console.snapshot()
+			lines = latestPages(t.console.snapshot())
 		}
 		m.stateMu.Unlock()
 	case "list":

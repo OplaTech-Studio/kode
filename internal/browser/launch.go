@@ -44,8 +44,9 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 		// the active one, and an ongoing navigation moves the DevTools session
 		// to the next document while the old one can still raise a dialog.
 		// On macOS the third copies all of Chrome into a temporary directory at each
-		// start, over a thousand files, which stay there when Chrome is killed.
-		"--disable-features=BackForwardCache,RenderDocument,MacAppCodeSignClone",
+		// start, over a thousand files, which stay there when Chrome is killed. The last
+		// two ask Google about the fields of each form and the pages that are open.
+		"--disable-features=BackForwardCache,RenderDocument,MacAppCodeSignClone,AutofillServerCommunication,OptimizationHints",
 		// A frame from another origin can share the process the page is about
 		// to move into, and a dialog it raises then cannot be answered either.
 		// Such a frame gets no dialog at all, the same answer kode would give.

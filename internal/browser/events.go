@@ -135,7 +135,8 @@ func consoleLine(ev cdpEvent) string {
 		}
 		return line
 	case "Log.entryAdded":
-		if strings.TrimSpace(p.Entry.Text) == "" {
+		// kode tells of failed requests itself, and the warning is about its own sandbox.
+		if text := strings.TrimSpace(p.Entry.Text); text == "" || strings.HasPrefix(text, "Failed to load resource:") || strings.HasPrefix(text, "An iframe which has both allow-scripts and allow-same-origin") {
 			return ""
 		}
 		line := fmt.Sprintf("[log.%s] %s", cmp.Or(p.Entry.Level, "info"), p.Entry.Text)

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -357,10 +358,29 @@ func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth in
 	return b.String()
 }
 
+// pageMark begins the line of the console for each page that is opened. What stands above the
+// line is of the page before, whose errors may have been repaired since.
+const pageMark = "[page] "
+
+// latestPages returns the lines of the page and of the one before it, which may have led here.
+func latestPages(lines []string) []string {
+	marks := 0
+	for i, line := range slices.Backward(lines) {
+		if strings.HasPrefix(line, pageMark) {
+			if marks++; marks == 2 {
+				return lines[i:]
+			}
+		}
+	}
+	return lines
+}
+
 type consoleRing struct {
 	entries []string
 	start   int
 	full    bool
+	last    string // the latest line, which came times times in a row
+	times   int
 }
 
 func (r *consoleRing) add(line string) {
@@ -368,6 +388,17 @@ func (r *consoleRing) add(line string) {
 	if safe == "" {
 		return
 	}
+	// An error in a loop would push out what came before it, which often is its cause.
+	if safe == r.last {
+		r.times++
+		latest := len(r.entries) - 1
+		if r.full {
+			latest = (r.start + latest) % maxConsoleEntries
+		}
+		r.entries[latest] = fmt.Sprintf("%s (%d times)", safe, r.times)
+		return
+	}
+	r.last, r.times = safe, 1
 	if len(r.entries) < maxConsoleEntries {
 		r.entries = append(r.entries, safe)
 		if len(r.entries) == maxConsoleEntries {

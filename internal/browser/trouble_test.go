@@ -122,3 +122,30 @@ func TestAPageThatHangsIsLeftForANewTab(t *testing.T) {
 		t.Errorf("closed %v, want the page that hangs", closed)
 	}
 }
+
+// Two hundred times the same error pushed out the one that had caused it, and after a reload the
+// errors of before looked as if the repair had not helped.
+func TestTheConsoleKeepsWhatMatters(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/broken"})
+	logged := func(text string) {
+		h.cdp.emitEvent("sess-1", "Runtime.consoleAPICalled", map[string]any{"type": "error", "args": []any{map[string]any{"value": text}}})
+	}
+	logged("the cause")
+	for range 500 {
+		logged("again")
+	}
+	logged("the end")
+	for _, text := range []string{"Failed to load resource: the server responded with a status of 404 (Not Found)", "An iframe which has both allow-scripts and allow-same-origin for its sandbox attribute can escape its sandboxing."} {
+		h.cdp.emitEvent("sess-1", "Log.entryAdded", map[string]any{"entry": map[string]any{"level": "warning", "text": text}})
+	}
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/mended"})
+	logs := h.run(t, "browser_console", map[string]any{}).Content
+	if want := "[console.error] the cause\n[console.error] again (500 times)\n[console.error] the end\n[page] https://approved.example/mended\n"; !strings.Contains(logs, want) {
+		t.Errorf("no %q in\n%s", want, logs)
+	}
+	if first := "[page] https://approved.example/\n"; strings.Contains(logs, first) {
+		t.Errorf("a page that was left long ago is still there:\n%s", logs)
+	}
+}

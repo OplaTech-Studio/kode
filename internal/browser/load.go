@@ -53,6 +53,9 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	}
 	defer m.stateMu.Unlock()
 	t.currentURL = p.Frame.URL
+	if !strings.HasPrefix(p.Frame.URL, failedPage) {
+		t.console.add(pageMark + scrubURL(p.Frame.URL))
+	}
 	t.leaving = false
 	t.posted = t.posting
 	t.status, t.answered = t.answered, 0

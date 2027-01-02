@@ -299,6 +299,10 @@ func (m *Manager) sessionApproved(domain string) bool {
 }
 
 func (m *Manager) proxyBlocked(host string, err error) {
+	// Chrome asks these by itself, which says nothing of the page.
+	if host == "accounts.google.com" || host == "update.googleapis.com" {
+		return
+	}
 	t := m.lockTab("")
 	if t == nil {
 		return
