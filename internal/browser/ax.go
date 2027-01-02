@@ -14,7 +14,7 @@ import (
 
 const (
 	maxAXTreeDepth     = 48
-	maxAXRenderedNodes = 400 // of the page without its frames
+	maxAXRenderedNodes = 400 // of the page without its frames; of a longer one a part is shown
 	maxInlineNodes     = 280 // that a tool result shows without a file
 	maxFrameNodes      = 200 // of one frame
 	maxAXTextRunes     = 200
@@ -79,11 +79,13 @@ type axTree struct {
 	session string
 	url     string // of a frame
 	nodes   []axNode
+	from    int64 // the node with which the screen begins, 0 at the top of the page
 }
 
 // axDocument is the text view of one document, a line for each element.
 type axDocument struct {
 	lines  []string
+	at     int // the line with which the screen begins
 	frames []*axFrame
 }
 
@@ -100,6 +102,7 @@ type axFrame struct {
 type axWriter struct {
 	refs      map[string]elementTarget
 	doc       *axDocument
+	from      int64
 	limit     int
 	truncated bool
 }
@@ -108,7 +111,8 @@ type axWriter struct {
 // of its frames, which inside reads, below the elements that hold them.
 func formatAXSnapshot(rawURL, rawTitle string, page axTree, inside func(elementTarget) (axTree, bool)) (formatted string, refs map[string]elementTarget, nodeCount int) {
 	w := &axWriter{refs: make(map[string]elementTarget)}
-	doc := w.write(page, 0, maxAXRenderedNodes)
+	doc := w.write(page, 0, len(page.nodes)+1)
+	doc.onScreen()
 	// The frames may not push the page out of a result that would hold it. When
 	// little room is left, it goes to a file, which holds all.
 	left := maxInlineNodes - len(doc.lines)
@@ -127,7 +131,7 @@ func formatAXSnapshot(rawURL, rawTitle string, page axTree, inside func(elementT
 	lines := doc.appendTo(nil)
 	body := strings.Join(lines, "\n")
 	if strings.TrimSpace(body) == "" {
-		body = "(empty accessibility tree)"
+		body = "(no text; browser_screenshot shows how it looks)"
 	}
 	return untrustedPageBlock(rawURL, rawTitle, body), w.refs, len(lines)
 }
@@ -174,7 +178,7 @@ func (w *axWriter) write(tree axTree, depth, limit int) *axDocument {
 	if len(roots) == 0 && len(tree.nodes) > 0 && tree.nodes[0].NodeID != "" {
 		roots = []string{tree.nodes[0].NodeID}
 	}
-	w.doc, w.limit, w.truncated = &axDocument{}, limit, false
+	w.doc, w.from, w.limit, w.truncated = &axDocument{}, tree.from, limit, false
 	for _, id := range roots {
 		w.node(tree.session, byID, id, depth, "")
 	}
@@ -195,6 +199,9 @@ func (w *axWriter) node(session string, byID map[string]axNode, id string, depth
 		return
 	}
 	delete(byID, id)
+	if w.from != 0 && node.BackendDOMNodeID == w.from {
+		w.doc.at = max(0, len(w.doc.lines)-1) // with what it is in
+	}
 
 	role := strings.TrimSpace(node.Role.String())
 	lowerRole := strings.ToLower(role)

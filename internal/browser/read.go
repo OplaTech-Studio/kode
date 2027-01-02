@@ -30,6 +30,9 @@ func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.Ca
 		if err != nil {
 			return c.failed("browser_snapshot failed", "snapshot failed", err)
 		}
+		if len(page.nodes) > maxAXRenderedNodes {
+			page.from = c.screenStart()
+		}
 		formatted, refs, count := formatAXSnapshot(c.url, c.title, page, c.frameReader())
 		m.stateMu.Lock()
 		c.tab.refs = refs

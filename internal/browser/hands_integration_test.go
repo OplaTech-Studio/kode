@@ -3,6 +3,7 @@
 package browser_test
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -33,6 +34,38 @@ func servePages(t *testing.T, pages map[string]string) string {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// What is at the end of a long page can be read and used once it was scrolled to, where the page
+// scrolls and where a part of it does.
+func TestIntegrationBrowserGetsToTheEndOfALongPage(t *testing.T) {
+	var text strings.Builder
+	for i := range 900 {
+		fmt.Fprintf(&text, "<p>Entry %d</p>", i)
+	}
+	menu := `<nav style="position:sticky;top:0;background:#fff"><a href="/menu">Menu</a></nav>`
+	end := `<button onclick="document.title='sent'">Send at the end</button>`
+	address := servePages(t, map[string]string{
+		"/page": "<title>Page</title>" + menu + text.String() + end,
+		"/part": `<title>Part</title><style>body{margin:0}#part{height:300px;overflow:auto}</style><a href="/menu">Menu</a><div id="part">` + text.String() + end + "</div>",
+	})
+	ib := newIntegrationBrowser(t)
+	for _, path := range []string{"/page", "/part"} {
+		ib.run(t, "browser_open", map[string]any{"url": address + path})
+		first := ib.run(t, "browser_snapshot", map[string]any{}).Content
+		if !strings.Contains(first, `"Entry 0"`) || strings.Contains(first, "Send at the end") || !strings.Contains(first, "further down are not shown") {
+			t.Fatalf("%s, from the top:\n%.400s", path, first)
+		}
+		ib.run(t, "browser_act", map[string]any{"action": "hover", "ref": findRefForLabel(t, first, "StaticText", "Entry 100")})
+		if middle := ib.run(t, "browser_snapshot", map[string]any{}).Content; !strings.Contains(middle, `"Entry 100"`) || strings.Contains(middle, `"Entry 20"`) {
+			t.Errorf("%s, in the middle:\n%.700s", path, middle)
+		}
+		ib.run(t, "browser_act", map[string]any{"action": "scroll", "value": "bottom", "ref": findRefForLabel(t, first, "StaticText", "Entry 100")})
+		last := ib.run(t, "browser_snapshot", map[string]any{}).Content
+		if out := ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, last, "button", "Send at the end")}); !strings.Contains(out.Content, `title="sent"`) {
+			t.Errorf("%s: the button at the end: %s", path, out.Content)
+		}
+	}
 }
 
 // Trouble that a person sees at once is told in the result, and none of it ends the browser.
