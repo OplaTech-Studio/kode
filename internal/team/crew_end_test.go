@@ -599,3 +599,81 @@ func TestTheLeadIsToldThatNobodyWorksYet(t *testing.T) {
 		}
 	}
 }
+
+func TestCrashAfterSaveBeforeMarkReadDoesNotRedeliverMail(t *testing.T) {
+	t.Parallel()
+	t.Run("after finished turn", func(t *testing.T) {
+		t.Parallel()
+		r := newCrewRig(t, team.Limits{}, dutiful)
+		r.spawn("a")
+		r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+
+		change := r.changer()
+		change(`CREATE TRIGGER fail_mark_read BEFORE UPDATE OF delivered_at ON team_messages BEGIN SELECT RAISE(ABORT, 'disk error'); END`)
+		if !r.crew.Tell("a", "run the migration once") {
+			t.Fatal("a was not told")
+		}
+		r.atRest("a", 1)
+		r.end()
+		change(`DROP TRIGGER fail_mark_read`)
+
+		r.start()
+		r.crew.Resume()
+		if !r.crew.Tell("a", "second check") {
+			t.Fatal("a was not told after restart")
+		}
+		r.waitFor("second check answered", func() bool {
+			return strings.Contains(r.read("a"), "second check") && r.crew.Working() == 0
+		})
+		if got := strings.Count(r.read("a"), "run the migration once"); got != 1 {
+			t.Errorf("a received the first message %d times after restart, want 1:\n%s", got, r.read("a"))
+		}
+		if got := r.asked("a"); got != 2 {
+			t.Errorf("a made %d model requests, want 2", got)
+		}
+	})
+
+	t.Run("mid-turn save without mark read", func(t *testing.T) {
+		t.Parallel()
+		r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+			return say("finished step 2")
+		})
+		r.spawn("a")
+		r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+		r.end()
+
+		// Simulate SIGKILL right after an OnStep Save: the unread message is already
+		// in the saved conversation ending with a tool result, and delivered_at is NULL.
+		must(t, r.store.Send(t.Context(), team.Run{ID: runID}, team.Message{
+			From: team.User, To: "a", Kind: team.MsgText, Body: "run the migration once", Key: "k1",
+		}))
+		unread, err := r.store.Unread(t.Context(), runID, "a")
+		must(t, err)
+		if len(unread) != 1 {
+			t.Fatalf("unread = %d, want 1", len(unread))
+		}
+		r.mu.Lock()
+		r.saved["a"] = []llm.Message{
+			{Role: llm.RoleUser, Content: team.Letter(unread[0])},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "task_list", Arguments: "{}"}}},
+			{Role: llm.RoleTool, ToolCallID: "c1", Content: "no tasks"},
+		}
+		r.mu.Unlock()
+
+		r.start()
+		r.crew.Resume()
+		mail := r.waitLead()
+		if !strings.Contains(mail, "finished step 2") {
+			t.Errorf("lead mail:\n%s", mail)
+		}
+		r.atRest("a", 1)
+		if got := strings.Count(r.read("a"), "run the migration once"); got != 1 {
+			t.Errorf("a received the message %d times, want 1:\n%s", got, r.read("a"))
+		}
+		left, err := r.store.Unread(t.Context(), runID, "a")
+		must(t, err)
+		if len(left) != 0 {
+			t.Errorf("unread after recovery = %+v", left)
+		}
+	})
+}

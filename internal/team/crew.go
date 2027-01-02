@@ -467,7 +467,7 @@ func (c *Crew) answerAll(ctx context.Context, s *seat, am **agent.Member) error 
 		switch {
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
-		case work.prompt == "":
+		case work.empty():
 			c.rest(ctx, s)
 			continue
 		}
@@ -515,9 +515,12 @@ func (c *Crew) rests(s *seat, resting bool) {
 
 // work is what a member is asked next.
 type work struct {
-	prompt string
-	task   Task // the one that is given to it; ID 0 for none
+	said []string  // kode's own notes, before mail
+	mail []Message // unread mail, filtered against LastLetter when the member opens
+	task Task      // the one that is given to it; ID 0 for none
 }
+
+func (w work) empty() bool { return len(w.said) == 0 && len(w.mail) == 0 && w.task.ID == 0 }
 
 // nextWork collects the mail, and a task when there is nothing else.
 func (c *Crew) nextWork(ctx context.Context, s *seat) (w work, err error) {
@@ -530,24 +533,22 @@ func (c *Crew) nextWork(ctx context.Context, s *seat) (w work, err error) {
 		}
 		return w, c.pause(over)
 	}
-	texts, err := c.mailFor(ctx, s)
+	w.said, w.mail, err = c.unreadFor(ctx, s)
 	if err != nil {
 		return w, err
 	}
-	if len(texts) == 0 {
+	if len(w.said) == 0 && len(w.mail) == 0 {
 		task, ok, err := c.store.NextTask(ctx, c.run.ID, s.name)
 		if err != nil || !ok {
 			return w, err
 		}
-		if w.task = task; task.State != TaskInProgress {
-			err = c.store.UpdateTask(ctx, c.run.ID, task.ID, s.name, TaskChange{State: TaskInProgress})
+		if task.State != TaskInProgress {
+			if err = c.store.UpdateTask(ctx, c.run.ID, task.ID, s.name, TaskChange{State: TaskInProgress}); err != nil {
+				return w, err
+			}
 		}
-		if err != nil {
-			return w, err
-		}
-		texts = append(texts, taskPrompt(task))
+		w.task = task
 	}
-	w.prompt = strings.Join(texts, "\n\n")
 	return w, nil
 }
 
@@ -634,21 +635,29 @@ func (c *Crew) warn(ctx context.Context, near string) {
 	c.wakeLead()
 }
 
-// mailFor takes what is there for the member to read. A message counts as read
+// unreadFor takes what is there for the member to read. A message counts as read
 // in the store only once the conversation with it is saved, so seen keeps it
 // from being taken twice until then.
-func (c *Crew) mailFor(ctx context.Context, s *seat) (texts []string, err error) {
+func (c *Crew) unreadFor(ctx context.Context, s *seat) (said []string, fresh []Message, err error) {
 	mail, err := c.store.Unread(ctx, c.run.ID, s.name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	texts, s.said = s.said, nil
+	said, s.said = s.said, nil
 	for _, m := range mail {
 		if m.ID > s.seen {
-			texts = append(texts, Letter(m))
+			fresh = append(fresh, m)
 			s.seen = m.ID
 		}
 	}
-	return texts, err
+	return said, fresh, err
+}
+
+func (c *Crew) mailFor(ctx context.Context, s *seat) ([]string, error) {
+	said, fresh, err := c.unreadFor(ctx, s)
+	for _, m := range fresh {
+		said = append(said, Letter(m))
+	}
+	return said, err
 }
 
 func (c *Crew) seen(s *seat) int64 {
@@ -703,6 +712,9 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 	if err != nil {
 		return err
 	}
+	var had int64
+	var inTurn bool
+	var extra []string
 	if *am == nil {
 		*am, err = c.host.Open(ctx, m, func(base agent.ToolExecutor) agent.ToolExecutor {
 			return &memberTools{ToolExecutor: base, desk: desk{c, s.name}}
@@ -710,21 +722,39 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 		if *am == nil {
 			return fmt.Errorf("start %s: %w", s.name, err)
 		}
-		had := LastLetter((*am).History())
+		history := (*am).History()
+		had = LastLetter(history)
+		inTurn = len(history) > 0 && history[len(history)-1].Role != llm.RoleAssistant
 		c.mu.Lock()
 		s.seen = max(s.seen, had)
 		c.mu.Unlock()
+		if had > 0 {
+			c.keep(c.store.MarkRead(context.WithoutCancel(ctx), c.run.ID, s.name, had))
+		}
 	} else if note := c.catchUp(ctx, m); note != "" {
-		w.prompt += "\n\n" + note
+		extra = append(extra, note)
+	}
+	texts := slices.Clone(w.said)
+	for _, msg := range w.mail {
+		if msg.ID > had {
+			texts = append(texts, Letter(msg))
+		}
+	}
+	if w.task.ID > 0 {
+		texts = append(texts, taskPrompt(w.task))
 	}
 	if err != nil {
-		w.prompt += "\n\n[" + err.Error() + "]"
+		extra = append(extra, "["+err.Error()+"]")
 	}
+	if len(texts) == 0 && len(extra) == 0 && !inTurn {
+		return nil
+	}
+	prompt := strings.Join(append(texts, extra...), "\n\n")
 	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, ""))
 	c.host.Changed()
 	before := len((*am).History())
 	told := ""
-	out, runErr := (*am).Run(ctx, w.prompt, func() []string {
+	out, runErr := (*am).Run(ctx, prompt, func() []string {
 		texts, err := c.mailFor(ctx, s)
 		c.keep(err)
 		if note := c.catchUp(ctx, m); note != "" && note != told {
