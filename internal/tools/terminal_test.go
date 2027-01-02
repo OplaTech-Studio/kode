@@ -224,7 +224,6 @@ func TestALookShowsWhatIsNew(t *testing.T) {
 	<-proc.Done() // it has nothing to read
 	e := &backgroundEntry{id: "bg_1", command: "x", proc: proc, term: session}
 	session.took([]byte("1\r\n2\r\n3\r\n4\r\n5\x1b[2;1H\x1b[7mpick\x1b[m"))
-	// An ended program is always shown whole, so the rows are looked at by themselves.
 	first := e.look(false)
 	if !strings.Contains(first.Content, " 2| pick\n 3| 3\n") || !strings.Contains(first.Content, `row 2 "pick"`) {
 		t.Errorf("first look:\n%s", first.Content)
@@ -237,6 +236,43 @@ func TestALookShowsWhatIsNew(t *testing.T) {
 	session.took([]byte("\x1b[2J\x1b[Hall\r\nnew\r\nhere"))
 	if rows, changed = session.rows(session.screen.View(0), false); changed || len(rows) != 3 {
 		t.Errorf("a new screen: changed %v: %q", changed, rows)
+	}
+}
+
+// Each answer of a prompt at the bottom of the screen moves all rows. The agent has seen them, and
+// would get the whole screen again for every line that it types.
+func TestWhatOnlyMovesUpIsNotShownAgain(t *testing.T) {
+	t.Parallel()
+	session, err := newTerminalSession(terminalSize{40, 8}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.device.Close()
+	proc, err := startHelper(context.Background(), procgroup.BackgroundOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-proc.Done()
+	e := &backgroundEntry{id: "bg_1", command: "x", proc: proc, term: session}
+	look := func() string {
+		t.Helper()
+		e.told = false
+		_, shown, _ := strings.Cut(e.look(false).Content, "\n<"+processTag+" id=\"bg_1\">\n")
+		return strings.TrimSuffix(shown, "</"+processTag+">")
+	}
+	session.took([]byte("one\r\ntwo\r\n3\r\n4\r\n5\r\n6\r\n7\r\n>>>"))
+	look()
+	session.took([]byte(" 1+1\r\n2\r\n>>>"))
+	if got := look(); got != "[the screen has moved up by 2 row(s); what is new on it, the others are as before]\n 6| >>> 1+1\n 7| 2\n 8| >>>\n" {
+		t.Errorf("after an answer:\n%s", got)
+	}
+	// What went by since counts, also where a line that was there has changed before it left.
+	session.took([]byte("\x1b[1;1Hthree\x1b[8;4H" + strings.Repeat("\r\nx", 9)))
+	if got := look(); !strings.HasPrefix(got, "[lines that left the screen at its top: 2, here the last 2]\nthree\nx\n[the screen, without its empty rows]\n 1| x\n") {
+		t.Errorf("after more than a screen:\n%s", got)
+	}
+	if got := look(); got != "[nothing has changed on the screen]\n" {
+		t.Errorf("after nothing:\n%s", got)
 	}
 }
 

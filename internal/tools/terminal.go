@@ -218,11 +218,11 @@ func (t *shellTool) startInTerminal(ctx context.Context, call *shellCall, spec p
 }
 
 // look is what a tool shows of the terminal: all of its screen, or what is new on it when
-// that is little.
+// that is little. Who looks again at a program that has ended gets all.
 func (e *backgroundEntry) look(whole bool) CallOutput {
 	st := e.proc.State()
-	if !st.Running {
-		e.tell()
+	if !st.Running && !e.tell() {
+		whole = true
 	}
 	s := e.term
 	s.mu.Lock()
@@ -235,15 +235,19 @@ func (e *backgroundEntry) look(whole bool) CallOutput {
 	}
 	b.WriteString("\n")
 	var shown strings.Builder
-	if n := len(v.Scrolled); n > 0 {
-		last := v.Scrolled[max(0, n-maxScrolledShown):]
+	left := s.seen.news(v)
+	if n := len(left); n > 0 {
+		last := left[max(0, n-maxScrolledShown):]
 		fmt.Fprintf(&shown, "[lines that left the screen at its top: %d, here the last %d]\n", n, len(last))
 		for _, line := range last {
 			shown.WriteString(ui.TermSafe(line) + "\n")
 		}
 	}
-	rows, changed := s.rows(v, whole || !st.Running)
+	rows, changed := s.rows(v, whole)
+	up := sightOf(v).line - s.seen.line
 	switch {
+	case changed && up > 0:
+		fmt.Fprintf(&shown, "[the screen has moved up by %d row(s); what is new on it, the others are as before]\n", up)
 	case changed && len(rows) == 0:
 		shown.WriteString("[nothing has changed on the screen]\n")
 	case changed:

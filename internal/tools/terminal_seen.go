@@ -27,16 +27,28 @@ func (s sight) at(line int) string {
 	return ""
 }
 
+// news are the lines that have left the screen since s, without those that stood on it then.
+func (s sight) news(v terminal.View) []string {
+	var out []string
+	for i, line := range v.Scrolled {
+		if at := v.From + i - s.line; at >= len(s.rows) || s.rows[at] != line {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
 // rows are the rows of the screen with their numbers. changed says that they are only those
-// that differ from what the agent saw last, which it gets when they are fewer than the rest.
+// that the agent has not seen where they come from, which it gets when they are fewer than the rest.
 func (s *terminalSession) rows(v terminal.View, whole bool) (rows []string, changed bool) {
 	var all, news []string
+	top := sightOf(v).line
 	for i, line := range v.Lines {
 		row := fmt.Sprintf("%2d| %s", i+1, ui.TermSafe(line))
 		if line != "" {
 			all = append(all, row)
 		}
-		if i < len(s.seen.rows) && s.seen.rows[i] != line {
+		if s.seen.at(top+i) != line {
 			news = append(news, strings.TrimRight(row, " "))
 		}
 	}
