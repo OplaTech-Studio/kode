@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -307,27 +308,69 @@ func TestAGoalThatGetsNowhereGoesOnSlowly(t *testing.T) {
 	}
 }
 
-// A goal without a limit of the user has no last turn. Many without a word of theirs come
-// slowly, as their money may be running out unseen.
+// A goal without a limit of the user runs at full speed as long as it gets on,
+// even past 50 turns without a word of theirs, and slows down only when it treads water.
 func TestAGoalHasAsManyTurnsAsItTakes(t *testing.T) {
 	t.Parallel()
 	var said []string
-	a := &app{LLMRouter: &llm.Router{}, pace: &pace{now: time.Now}}
-	g := &goalLoop{pin: noPin, app: a, active: &activeSession{}, goal: "g", ready: make(chan struct{}, 1), say: func(line string) { said = append(said, line) }}
+	var pinned *ui.GoalState
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	var hist []llm.Message
+	a := &app{LLMRouter: &llm.Router{}, pace: &pace{now: time.Now}, Workspace: config.WorkspacePaths{WorktreeRoot: dir}, WorkspaceRoot: root}
+	g := &goalLoop{
+		pin: func(st *ui.GoalState) { pinned = st }, app: a, active: &activeSession{}, goal: "g",
+		began: time.Now(), ready: make(chan struct{}, 1), say: func(line string) { said = append(said, line) },
+		history: func() []llm.Message { return hist },
+	}
 	works := agent.TurnOutcome{Steps: 2}
-	for range manyTurns - 1 {
+	for i := range manyTurns + 5 {
+		name := fmt.Sprintf("f%03d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hist = []llm.Message{
+			{Role: llm.RoleUser, Content: "go"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "write_file", Arguments: fmt.Sprintf(`{"path":%q}`, name)}}},
+			{Role: llm.RoleTool, ToolCallID: "1", Content: "wrote " + name},
+		}
 		g.turnEnded(t.Context(), works)
+		if g.goal == "" || !g.due.IsZero() {
+			t.Fatalf("turn %d while getting on: goal %q, due %s", i+1, g.goal, g.due)
+		}
 	}
-	if g.goal == "" || !g.due.IsZero() || *a.loopStatus.Load() != "goal, turn 50" {
-		t.Fatalf("after %d turns: goes on at %s, %s", g.turns, g.due, *a.loopStatus.Load())
+	if status := *a.loopStatus.Load(); status != fmt.Sprintf("goal, turn %d", manyTurns+6) {
+		t.Fatalf("after %d turns: status %q", manyTurns+5, status)
 	}
-	if g.turnEnded(t.Context(), works); time.Until(g.due) < slowly-time.Minute || !strings.Contains(said[len(said)-1], "50 turns without a word of yours, so the goal goes on slowly: in 10m") || strings.Contains(g.next, "does not help") {
-		t.Errorf("turn 51 begins at %s: %q", g.due, said[len(said)-1])
+	// Once it stops getting on, it slows down and says why in the goal line and /goal.
+	for range goalPatience {
+		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 1})
 	}
-	if got := a.goesOnBeside("", a.comesBack(), "the last answer"); got != "goes on at "+g.due.Format("15:04")+": it has had 50 turns without a word of yours" {
+	if time.Until(g.due) < time.Minute || !strings.Contains(said[len(said)-1], "the model only answered and did nothing in 3 turns in a row") || !strings.Contains(g.next, "does not help") {
+		t.Errorf("after treading water: due %s, said %q, next %q", g.due, said[len(said)-1], g.next)
+	}
+	if pinned == nil || !strings.Contains(pinned.Now, "the model only answered and did nothing in 3 turns in a row") || !strings.Contains(pinned.Now, "it goes on at ") {
+		t.Errorf("goal line does not say why it waits: %+v", pinned)
+	}
+	if page := a.goalPage(); !strings.Contains(page, "the model only answered and did nothing in 3 turns in a row") || !strings.Contains(page, "it goes on at ") {
+		t.Errorf("/goal does not say why it waits:\n%s", page)
+	}
+	if got := a.goesOnBeside("", a.comesBack(), "the last answer"); got != "goes on at "+g.due.Format("15:04")+": the model only answered and did nothing in 3 turns in a row" {
 		t.Errorf("elsewhere it waits because %q", got)
 	}
 	g.userCame()
+	if err := os.WriteFile(filepath.Join(dir, "fresh.txt"), []byte("fresh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hist = []llm.Message{
+		{Role: llm.RoleUser, Content: "go"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "write_file", Arguments: `{"path":"fresh.txt"}`}}},
+		{Role: llm.RoleTool, ToolCallID: "1", Content: "wrote fresh.txt"},
+	}
 	if g.turnEnded(t.Context(), works); !g.due.IsZero() {
 		t.Errorf("with the user there it waits until %s", g.due)
 	}
@@ -343,11 +386,17 @@ func TestTheCheckOfAGoalGetsOn(t *testing.T) {
 		"fewer are left":        {[]string{"218 pieces are left", "205 pieces are left", "205 pieces are left", "204 pieces are left"}, "++-+"},
 		"more of it is covered": {[]string{"coverage 41.5%, want 80%", "coverage 47.0%, want 80%"}, "++"},
 		"it goes up and down":   {[]string{"21 left", "18 left", "20 left", "19 left", "21 left", "18 left", "17 left"}, "++----+"},
-		"how long it took":      {[]string{"FAIL pkg 0.1s", "FAIL pkg 12.35s", "FAIL pkg 1m2.5s", "FAIL pkg 840ms", "FAIL pkg 3 seconds"}, "+----"},
-		"when it was":           {[]string{"2026-12-31T23:59:59Z FAIL at 23:59:59.120", "2027-01-01T00:00:01Z FAIL at 00:00:01.001"}, "+-"},
-		"names that are random": {[]string{"0xc000123 /tmp/Test2183746512/001 1f0c2c5e-8d52-4b57-9d3c-0d5f7c2f6a11", "0xc0ffe12 /tmp/Test993746512/001 9a0c2c5e-1d52-4b57-9d3c-aa5f7c2f6a12"}, "+-"},
+		"how long it took":      {[]string{"FAIL pkg 0.1s", "FAIL pkg 12.35s", "FAIL pkg 1m2.5s", "FAIL pkg 840ms", "FAIL pkg 3 seconds", "FAIL pkg 00:01.234", "FAIL pkg 00:02.987"}, "+------"},
+		"when it was":           {[]string{"2026-12-31T23:59:59Z FAIL at 23:59:59.120", "2027-01-01T00:00:01Z FAIL at 00:00:01.001", "2027/01/02 18:24:01 FAIL at 18:24:05.002"}, "+--"},
+		"clock without seconds": {[]string{"18:24 FAIL", "18:25 FAIL", "18:26 FAIL"}, "+--"},
+		"file line and column":  {[]string{"file.go:12:34: err", "file.go:12:35: err", "file.go:12:34: err"}, "++-"},
+		"unix float timestamps": {[]string{"FAIL 1798889096.123", "FAIL 1798889097.456", "FAIL 1798889098.789"}, "+--"},
+		"pids and ports":        {[]string{"FAIL pid=10042 listen 127.0.0.1:51001", "FAIL pid=10043 listen 127.0.0.1:51002", "FAIL pid 10044 listen 127.0.0.1:51003"}, "+--"},
+		"run and elapsed":       {[]string{"FAIL run #1 elapsed 1.23", "FAIL run #2 elapsed 1.98", "FAIL run #3 elapsed 2.45"}, "+--"},
+		"names that are random": {[]string{"0xc000123 /tmp/Test2183746512/001 1f0c2c5e-8d52-4b57-9d3c-0d5f7c2f6a11", "0xC0FFE12 /tmp/Test993746512/001 9A0C2C5E-1D52-4B57-9D3C-AA5F7C2F6A12"}, "+-"},
 		"two that take turns":   {[]string{"FAIL TestA", "FAIL TestB", "FAIL TestA", "FAIL TestB"}, "++--"},
 		"in any order":          {[]string{"FAIL TestA\nFAIL TestB\n", "FAIL TestB\nFAIL TestA\n"}, "+-"},
+		"numbered in any order": {[]string{"FAIL subtest 1\nFAIL subtest 2\n", "FAIL subtest 2\nFAIL subtest 1\n"}, "+-"},
 		"one test less":         {[]string{"FAIL TestA\nFAIL TestB\n", "FAIL TestB\n"}, "++"},
 	} {
 		var p checkProgress
@@ -361,6 +410,227 @@ func TestTheCheckOfAGoalGetsOn(t *testing.T) {
 	}
 }
 
+type goalProgressRig struct {
+	t      *testing.T
+	g      *goalLoop
+	dir    string
+	hist   []llm.Message
+	pinned *ui.GoalState
+}
+
+func newGoalProgressRig(t *testing.T, check string) *goalProgressRig {
+	t.Helper()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	r := &goalProgressRig{t: t, dir: dir}
+	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{WorktreeRoot: dir}, WorkspaceRoot: root}
+	r.g = &goalLoop{
+		pin: func(st *ui.GoalState) { r.pinned = st }, app: a, active: &activeSession{},
+		goal: "g", check: check, began: time.Now(), ready: make(chan struct{}, 1),
+		say: func(string) {}, history: func() []llm.Message { return r.hist },
+	}
+	return r
+}
+
+func (r *goalProgressRig) writeTurn(name, content string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.hist = []llm.Message{
+		{Role: llm.RoleUser, Content: "go"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "write_file", Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, name, content)}}},
+		{Role: llm.RoleTool, ToolCallID: "1", Content: "wrote " + name},
+	}
+}
+
+func (r *goalProgressRig) progressManyTurns() {
+	r.t.Helper()
+	for i := range manyTurns + 5 {
+		r.writeTurn(fmt.Sprintf("p%03d.txt", i), fmt.Sprintf("v%d", i))
+		if r.g.check != "" {
+			r.g.failure = fmt.Sprintf("exit code 1: %d pieces are left", 100-i)
+		}
+		if wait, why := r.g.stuck(r.t.Context(), agent.TurnOutcome{Steps: 2}); wait > 0 {
+			r.t.Fatalf("turn %d slowed during real progress: %s (%s)", i+1, wait, why)
+		}
+	}
+}
+
+// A checked goal that seems to get on — two failures taking turns, the same file changed
+// there and back, or a check with a changing time or number — still slows down after 50 turns.
+func TestAGoalWithCheckSlowsWhenItTreadsWaterAfterManyTurns(t *testing.T) {
+	t.Parallel()
+	t.Run("two failures take turns", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "go test ./...")
+		r.progressManyTurns()
+		var waits []time.Duration
+		var why string
+		for i := range 6 {
+			r.writeTurn("work.go", fmt.Sprintf("try-%d", i))
+			r.g.failure = []string{"exit code 1: FAIL TestAlpha", "exit code 1: FAIL TestBeta"}[i%2]
+			var w time.Duration
+			w, why = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 0, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v (why %q)", waits, want, why)
+		}
+		if !strings.Contains(why, "repeated earlier failures") {
+			t.Errorf("why = %q", why)
+		}
+	})
+
+	t.Run("same file changed back and forth", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "go test ./...")
+		r.progressManyTurns()
+		var waits []time.Duration
+		var why string
+		for i := range 6 {
+			r.writeTurn("flip.go", []string{"A", "B"}[i%2])
+			r.g.failure = fmt.Sprintf("exit code 1: flaky error %s", strings.Repeat("x", i+1))
+			var w time.Duration
+			w, why = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 0, 0, 2 * time.Minute, 4 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v (why %q)", waits, want, why)
+		}
+		if !strings.Contains(why, "back and forth") {
+			t.Errorf("why = %q", why)
+		}
+	})
+
+	t.Run("changing number without file changes", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "go test ./...")
+		r.progressManyTurns()
+		r.hist = []llm.Message{
+			{Role: llm.RoleUser, Content: "go"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "read_file", Arguments: `{"path":"p000.txt"}`}}},
+			{Role: llm.RoleTool, ToolCallID: "1", Content: "v0"},
+		}
+		var waits []time.Duration
+		var why string
+		for i := range 5 {
+			r.g.failure = fmt.Sprintf("exit code 1: score %d", 100+i)
+			var w time.Duration
+			w, why = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v (why %q)", waits, want, why)
+		}
+		if why == "" {
+			t.Error("empty why")
+		}
+	})
+}
+
+// Without a check, a goal that treads water after 50 turns slows down the same way,
+// and the goal line and /goal say why.
+func TestAGoalWithoutCheckSlowsWhenItTreadsWaterAfterManyTurns(t *testing.T) {
+	t.Parallel()
+	t.Run("two failures take turns", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "")
+		r.progressManyTurns()
+		var waits []time.Duration
+		var why string
+		for i := range 6 {
+			out := []string{"FAIL TestAlpha 0.1s", "FAIL TestBeta 0.2s"}[i%2]
+			r.hist = []llm.Message{
+				{Role: llm.RoleUser, Content: "go"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "bash", Arguments: `{"command":"go test"}`}}},
+				{Role: llm.RoleTool, ToolCallID: "1", Content: out},
+			}
+			var w time.Duration
+			w, why = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 0, 0, 2 * time.Minute, 4 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v (why %q)", waits, want, why)
+		}
+		if why == "" {
+			t.Error("empty why")
+		}
+	})
+
+	t.Run("same file changed back and forth despite different reads", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "")
+		r.progressManyTurns()
+		var waits []time.Duration
+		var why string
+		for i := range 6 {
+			content := []string{"A", "B"}[i%2]
+			if err := os.WriteFile(filepath.Join(r.dir, "flip.go"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.hist = []llm.Message{
+				{Role: llm.RoleUser, Content: "go"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "1", Name: "read_file", Arguments: fmt.Sprintf(`{"path":"p%03d.txt"}`, i)},
+					{ID: "2", Name: "write_file", Arguments: fmt.Sprintf(`{"path":"flip.go","content":%q}`, content)},
+				}},
+				{Role: llm.RoleTool, ToolCallID: "1", Content: "ok"},
+				{Role: llm.RoleTool, ToolCallID: "2", Content: "wrote flip.go"},
+			}
+			var w time.Duration
+			w, why = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 3})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 0, 0, 2 * time.Minute, 4 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v (why %q)", waits, want, why)
+		}
+		if !strings.Contains(why, "back and forth") {
+			t.Errorf("why = %q", why)
+		}
+	})
+
+	t.Run("changing numbers in tool output", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "")
+		r.progressManyTurns()
+		var waits []time.Duration
+		for i := range 5 {
+			r.hist = []llm.Message{
+				{Role: llm.RoleUser, Content: "go"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "bash", Arguments: `{"command":"go test"}`}}},
+				{Role: llm.RoleTool, ToolCallID: "1", Content: fmt.Sprintf("FAIL run #%d at 18:24:0%d pid=%d", i+1, i, 1000+i)},
+			}
+			w, _ := r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+			waits = append(waits, w)
+		}
+		if want := []time.Duration{0, 0, 0, 2 * time.Minute, 4 * time.Minute}; !slices.Equal(waits, want) {
+			t.Errorf("waits = %v, want %v", waits, want)
+		}
+	})
+
+	t.Run("mixed treading water cannot escape slowing", func(t *testing.T) {
+		t.Parallel()
+		r := newGoalProgressRig(t, "")
+		r.writeTurn("flip.go", "A")
+		_, _ = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+		r.writeTurn("flip.go", "B")
+		_, _ = r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+		r.writeTurn("flip.go", "A")
+		w1, _ := r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+		w2, _ := r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 1})
+		r.writeTurn("flip.go", "B")
+		w3, why := r.g.stuck(t.Context(), agent.TurnOutcome{Steps: 2})
+		if w1 != 0 || w2 != 0 || w3 != 2*time.Minute || why == "" {
+			t.Errorf("mixed waits = (%s, %s, %s) why %q", w1, w2, w3, why)
+		}
+	})
+}
+
 // A check that fails in the same way, but for the time it took, is no progress.
 func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	t.Parallel()
@@ -368,7 +638,7 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	g := &goalLoop{pin: noPin, app: instance, goal: "g", check: "make", most: 100}
 	stuck := func(g *goalLoop, failure string) (time.Duration, string) {
 		g.failure = failure
-		return g.stuck(agent.TurnOutcome{Steps: 9})
+		return g.stuck(t.Context(), agent.TurnOutcome{Steps: 9})
 	}
 	var waits []time.Duration
 	why := ""
@@ -507,7 +777,7 @@ func TestAGoalEndsWhenItsCheckCannotPass(t *testing.T) {
 		if over, _ := g.look(t.Context(), outcome); over != "" {
 			t.Fatalf("over after %q: %s", answer, over)
 		}
-		_, why = g.stuck(outcome)
+		_, why = g.stuck(t.Context(), outcome)
 	}
 	if !strings.Contains(why, "failed in the same way") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
@@ -556,7 +826,7 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 			t.Errorf("turn %d, %q, %s; want turn %d, %q", pinned.Turn, pinned.Now, status, turn, now)
 		}
 	}
-	g.turnBegins()
+	g.turnBegins(t.Context())
 	at(1, "the model works on it")
 	g.providerAway(true) // nobody works on it then
 	at(1, "waits until the provider answers again")
@@ -569,11 +839,11 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	if g.due != g.due.Round(0) {
 		t.Error("it goes by the clock that stands still while the computer sleeps")
 	}
-	g.turnBegins() // the user has written something
+	g.turnBegins(t.Context()) // the user has written something
 	at(1, "the model goes on after an error")
 	g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
 	at(2, "the model goes through it once more")
-	g.turnBegins()
+	g.turnBegins(t.Context())
 	g.turnFailed(errors.New("HTTP 500"))
 	var numbers []int
 	for _, turn := range pinned.Past {
@@ -791,7 +1061,7 @@ func TestAGoalThatIsStoppedAsItsTurnEndsDoesNotGoOn(t *testing.T) {
 				g := &goalLoop{app: a, active: &activeSession{}, goal: "g", began: time.Now(), ready: make(chan struct{}, 1), retries: llm.LaterTries,
 					pin: func(*ui.GoalState) { /* nobody looks */ }, say: func(line string) { said = line }}
 				r := &repl{app: a, goal: g, opts: cliOptions{Interrupt: func() { /* there is no turn to end */ }}, mover: &mover{}}
-				g.turnBegins()
+				g.turnBegins(t.Context())
 				if late {
 					ends(g)
 				}
@@ -820,10 +1090,10 @@ func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
 		does func(g *goalLoop)
 		want string
 	}{
-		"in its first turn":          {func(g *goalLoop) { g.turnBegins() }, "goal stopped · 1 turn in "},
-		"in its second turn":         {func(g *goalLoop) { g.turns = 1; g.turnBegins() }, "goal stopped · 2 turns in "},
-		"after a turn broke off":     {func(g *goalLoop) { g.turnBegins(); g.turnFailed(errors.New("no answer")) }, "goal stopped · 1 turn in "},
-		"while the second one waits": {func(g *goalLoop) { g.turnBegins(); g.turns = 1; g.turnOver(1); g.next = "go on" }, "goal stopped · 1 turn in "},
+		"in its first turn":          {func(g *goalLoop) { g.turnBegins(t.Context()) }, "goal stopped · 1 turn in "},
+		"in its second turn":         {func(g *goalLoop) { g.turns = 1; g.turnBegins(t.Context()) }, "goal stopped · 2 turns in "},
+		"after a turn broke off":     {func(g *goalLoop) { g.turnBegins(t.Context()); g.turnFailed(errors.New("no answer")) }, "goal stopped · 1 turn in "},
+		"while the second one waits": {func(g *goalLoop) { g.turnBegins(t.Context()); g.turns = 1; g.turnOver(1); g.next = "go on" }, "goal stopped · 1 turn in "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -850,7 +1120,7 @@ func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
 			if err := g.begin(set, before); err != nil {
 				t.Fatal(err)
 			}
-			g.turnBegins()
+			g.turnBegins(t.Context())
 			if got := g.stop(); !strings.HasPrefix(got, "goal stopped · 3 turns in 3m 0s") {
 				t.Errorf("once resumed it says %q", got)
 			}

@@ -96,17 +96,30 @@ func wakeAfter(wait time.Duration, wake func()) (due time.Time, stop func()) {
 // numbers of what came back are left out: a time or a percentage that has moved on is nothing new
 // by itself. Those of a call stay, as one for the next piece of a list does something else.
 func whatTurnSaw(woken string, history []llm.Message) string {
+	text, _ := turnActivity(woken, history, func(s string) string {
+		return anyNumber.ReplaceAllString(s, "0")
+	})
+	return text
+}
+
+// turnActivity returns what woke the last turn of history (if non-empty), its non-wake tool
+// calls and its tool results passed through clean, and reports whether the turn made any tool call.
+func turnActivity(woken string, history []llm.Message, clean func(string) string) (string, bool) {
 	var b strings.Builder
-	came := func(text string) { b.WriteString("\n" + anyNumber.ReplaceAllString(text, "0")) }
-	came(woken)
+	came := func(text string) { b.WriteString("\n" + clean(text)) }
+	if woken != "" {
+		came(woken)
+	}
 	at := len(history)
 	for at > 0 && history[at-1].Role != llm.RoleUser {
 		at--
 	}
 	wakes := map[string]bool{} // its reason is worded anew each time
+	hasCalls := false
 	for _, m := range history[at:] {
 		for _, c := range m.ToolCalls {
 			if wakes[c.ID] = setsWake(c); !wakes[c.ID] {
+				hasCalls = true
 				b.WriteString("\n" + c.Name + c.Arguments)
 			}
 		}
@@ -114,7 +127,7 @@ func whatTurnSaw(woken string, history []llm.Message) string {
 			came(m.Content)
 		}
 	}
-	return b.String()
+	return b.String(), hasCalls
 }
 
 func setsWake(c llm.ToolCall) bool {

@@ -35,13 +35,14 @@ type savedGoal struct {
 	Since time.Time `json:"since,omitzero"`
 	// The rest is for the next process of a session that was in the middle of it: what the next turn
 	// begins with, when it was to begin, and how far the model and the check are.
-	Next    string `json:"next,omitempty"`
-	Asked   bool   `json:"asked,omitempty"`
-	Same    int    `json:"same,omitempty"`
-	Idle    int    `json:"idle,omitempty"`
-	Alone   int    `json:"alone,omitempty"`
-	Last    string `json:"last,omitempty"`
-	Network string `json:"network,omitempty"` // goalOnline once the user has allowed it
+	Next      string `json:"next,omitempty"`
+	Asked     bool   `json:"asked,omitempty"`
+	Same      int    `json:"same,omitempty"`
+	Idle      int    `json:"idle,omitempty"`
+	Stalled   int    `json:"stalled,omitempty"`
+	StallKind string `json:"stall_kind,omitempty"`
+	Last      string `json:"last,omitempty"`
+	Network   string `json:"network,omitempty"` // goalOnline once the user has allowed it
 	// Cut says that its turn goes on there, with what it has used.
 	Cut      bool          `json:"cut,omitempty"`
 	TurnTook time.Duration `json:"turn_took,omitempty"`
@@ -107,7 +108,7 @@ func (g *goalLoop) save(how string) {
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
 		Seen: !g.unseen, How: how, Took: time.Since(g.began), Since: g.since, Past: g.past,
-		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Alone: g.alone, Last: g.failure,
+		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Stalled: g.stalled, StallKind: g.stallKind, Last: g.failure,
 		Cut: g.cut, Checking: g.checking, TurnSteps: g.checkSteps, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
 	}
 	if g.app.background != nil {
@@ -197,7 +198,7 @@ func (g *goalLoop) arrive(begins, waits, ended bool, history []llm.Message) erro
 	}
 	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), cost-before.TurnCost, before.Cut
 	g.running, g.checking, g.checkSteps = before.Cut, before.Checking && !begins, before.TurnSteps
-	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network
+	g.asked, g.same, g.idle, g.stalled, g.stallKind, g.network = before.Asked, before.Same, before.Idle, before.Stalled, before.StallKind, before.Network
 	g.progress.gotOn(before.Last) // the next failure is measured by it
 	if g.checking {
 		now := "the model goes through it once more"

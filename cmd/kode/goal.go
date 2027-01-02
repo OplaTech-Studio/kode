@@ -50,6 +50,7 @@ type goalLoop struct {
 	say       func(line string)
 	tell      func(line, state string) // to who watches the session elsewhere, nil for nobody
 	pin       func(*ui.GoalState)      // shows it above the input box, or no more
+	history   func() []llm.Message     // of the conversation that is open
 	ready     chan struct{}
 	terminal  bool // whether the session stays open after a turn
 
@@ -62,8 +63,11 @@ type goalLoop struct {
 	unseen      bool    // the model has chosen the check in auto mode, where nobody read it
 	network     string  // whether the check has it: "" as long as it was not asked for, else goalOnline or why not
 	same, idle  int     // turns in a row with the same failure of the check, and with one answer only
-	alone       int     // turns since the user has typed something
+	stalled     int     // turns in a row that made no progress (reverted files, repeated work, idle, or stuck check)
+	stallKind   string  // why stalled turns made no progress, or "mixed"
 	progress    checkProgress
+	files       fileProgress
+	turnSeen    turnProgress
 	failure     string    // what the check says now
 	next        string    // what the next turn begins with
 	due         time.Time // when the next turn may begin, after one that broke off
@@ -154,7 +158,7 @@ func parseGoal(args string) (g goalLoop, err error) {
 }
 
 // command is /goal.
-func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error) {
+func (g *goalLoop) command(ctx context.Context, args string) (slash.Result, error) {
 	args = strings.TrimSpace(args)
 	if args == "stop" && g.goal == "" && g.app.dropGoOn != nil && g.app.dropGoOn() {
 		return slash.Result{Output: goOnDropped}, nil
@@ -202,7 +206,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 		return slash.Result{}, goalCapError(set.usd, err)
 	}
 	g.unseen = !before.Seen || g.app.modeStarted.Load() && g.app.autoMode()
-	g.turnBegins()
+	g.turnBegins(ctx)
 	how := "you say when it holds, and go through it once more then"
 	line := "kode goes on until the model has shown that it holds"
 	if g.check != "" {
@@ -245,6 +249,8 @@ func (g *goalLoop) begin(set goalLoop, before savedGoal) error {
 	}
 	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, !before.Seen
 	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
+	g.files.reset()
+	g.turnSeen.reset()
 	g.checking, g.checkSteps = false, 0
 	g.userCame()
 	g.app.goalDropped.Store(false)
@@ -384,7 +390,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 	if g.goal == "" || g.movedOn() || g.stopped() {
 		return
 	}
-	g.turns, g.alone = g.turns+1, g.alone+1
+	g.turns++
 	g.next, g.failed, g.due, g.beside = "", 0, time.Time{}, false // what broke off before is over
 	g.app.goesOn.Store(nil)
 	tasks, commands := g.app.atWork()
@@ -442,12 +448,9 @@ func (g *goalLoop) checkAndGoOn(ctx context.Context, outcome agent.TurnOutcome, 
 		return
 	}
 	g.next = next
-	slow, why := g.stuck(outcome)
-	switch {
-	case slow > 0:
+	slow, why := g.stuck(ctx, outcome)
+	if slow > 0 {
 		g.next += "\n\nkode waited before this turn, as " + why + ". What you have tried does not help: look for the cause somewhere else, or go another way."
-	case g.most == 0 && g.alone >= manyTurns:
-		slow, why = slowly, fmt.Sprintf("it has had %d turns without a word of yours", g.alone)
 	}
 	if g.check == "" {
 		g.says("goal · " + ui.TurnOf(g.turns+1, g.most) + ": " + g.now)
@@ -455,7 +458,8 @@ func (g *goalLoop) checkAndGoOn(ctx context.Context, outcome agent.TurnOutcome, 
 	g.showStatus(g.now)
 	if len(commands) > 0 {
 		// The turn may wait for its end, or it is a server, which has none.
-		wait := g.retries[min(max(g.same, g.idle), len(g.retries))-1]
+		stuck := max(1, g.same, g.idle, g.stalled)
+		wait := g.retries[min(stuck, len(g.retries))-1]
 		g.wait(wait)
 		g.showStatus("it goes on at " + g.due.Format("15:04") + ", or once a command in the background ends")
 		g.says(fmt.Sprintf("the goal goes on in %s, or once a command in the background ends: %s", plainDuration(wait), ui.TermSafe(commands[0])))
@@ -482,28 +486,111 @@ func (g *goalLoop) enough() string {
 func (g *goalLoop) another() bool { return g.most == 0 || g.turns < g.most }
 
 // userCame begins anew what slows the goal down: they may say what helps.
-func (g *goalLoop) userCame() { g.same, g.idle, g.alone = 0, 0, 0 }
+func (g *goalLoop) userCame() {
+	g.same, g.idle, g.stalled, g.stallKind = 0, 0, 0, ""
+	g.files.seen, g.files.has = nil, false
+	g.turnSeen.reset()
+}
 
 // stuck says how long the next turn has to wait, and why: the last ones brought nothing.
 // Nobody may be there to help, so the goal goes on, but it must not pay for one useless turn
 // after the other all night.
-func (g *goalLoop) stuck(outcome agent.TurnOutcome) (wait time.Duration, why string) {
-	if g.check == "" || g.progress.gotOn(g.failure) {
+func (g *goalLoop) stuck(ctx context.Context, outcome agent.TurnOutcome) (wait time.Duration, why string) {
+	var history []llm.Message
+	if g.history != nil {
+		history = g.history()
+	}
+	idle := outcome.Steps <= 1
+	if g.idle++; !idle {
+		g.idle = 0
+	}
+	files := g.measureFiles(ctx, history)
+	turnKnown, turnNew := g.turnSeen.observe(history)
+	if g.check != "" {
+		return g.stuckWithCheck(idle, files, turnKnown, turnNew)
+	}
+	return g.stuckWithoutCheck(idle, files, turnKnown, turnNew)
+}
+
+func (g *goalLoop) noteStall(kind string) {
+	if kind == "" {
+		g.stalled, g.stallKind = 0, ""
+		return
+	}
+	if g.stalled == 0 {
+		g.stallKind = kind
+	} else if g.stallKind != kind {
+		g.stallKind = "mixed"
+	}
+	g.stalled++
+}
+
+func checkStallKind(kind checkKind, sameLast bool, files fileState, turnKnown, turnNew bool) string {
+	switch {
+	case kind == checkSame && !sameLast:
+		return "repeat"
+	case kind == checkNewNumber && files == filesUnchanged:
+		return "unchanged"
+	case kind == checkNewWords && turnKnown && !turnNew:
+		return "work"
+	default:
+		return "same"
+	}
+}
+
+func (g *goalLoop) stuckWithCheck(idle bool, files fileState, turnKnown, turnNew bool) (time.Duration, string) {
+	kind, sameLast := g.progress.judge(g.failure)
+	silent := strings.HasSuffix(g.failure, goalSilent)
+	checkGotOn := (kind == checkNewWords && (files != filesUnchanged || !turnKnown || turnNew)) ||
+		(kind == checkNewNumber && files != filesUnchanged)
+	if checkGotOn {
 		g.same = 0
 	}
 	g.same++
-	if g.idle++; outcome.Steps > 1 {
-		g.idle = 0
+
+	checkKindName := checkStallKind(kind, sameLast, files, turnKnown, turnNew)
+	var stall string
+	switch {
+	case idle:
+		stall = "idle"
+	case files == filesReverted:
+		stall = "reverted"
+	case !checkGotOn && (!silent || files == filesUnchanged):
+		stall = checkKindName
 	}
+	g.noteStall(stall)
+
 	patience := goalPatience
-	if g.idle == 0 && strings.HasSuffix(g.failure, goalSilent) {
+	if g.idle == 0 && silent {
 		patience *= 3
 	}
 	switch {
 	case g.same >= patience:
-		return slower(g.same - patience), fmt.Sprintf("the check failed in the same way after %d turns in a row", g.same)
-	case g.idle >= patience:
-		return slower(g.idle - patience), fmt.Sprintf("the model only answered and did nothing in %d turns in a row", g.idle)
+		return slower(g.same - patience), stallReason(checkKindName, g.same)
+	case g.idle >= goalPatience:
+		return slower(g.idle - goalPatience), stallReason("idle", g.idle)
+	case g.stalled >= goalPatience:
+		return slower(g.stalled - goalPatience), stallReason(g.stallKind, g.stalled)
+	}
+	return 0, ""
+}
+
+func (g *goalLoop) stuckWithoutCheck(idle bool, files fileState, turnKnown, turnNew bool) (time.Duration, string) {
+	var stall string
+	switch {
+	case idle:
+		stall = "idle"
+	case files == filesReverted:
+		stall = "reverted"
+	case files != filesNew && turnKnown && !turnNew:
+		stall = "work"
+	}
+	g.noteStall(stall)
+	switch {
+	case g.idle >= goalPatience:
+		return slower(g.idle - goalPatience), stallReason("idle", g.idle)
+	case g.stalled >= goalPatience:
+		return slower(g.stalled - goalPatience), stallReason(g.stallKind, g.stalled)
 	}
 	return 0, ""
 }
@@ -675,9 +762,12 @@ func (g *goalLoop) state(turn int, now string) *ui.GoalState {
 
 // turnBegins is for every turn while there is a goal, also one that the user or the end
 // of a sub-agent begins.
-func (g *goalLoop) turnBegins() {
+func (g *goalLoop) turnBegins(ctx context.Context) {
 	if g.goal == "" {
 		return
+	}
+	if !g.files.has {
+		g.seedFiles(ctx)
 	}
 	if g.checking {
 		g.came = "the user wrote before the check ran"
@@ -775,7 +865,7 @@ func (g *goalLoop) end(how string) string {
 // newGoalLoop is /goal for r.
 func newGoalLoop(r *repl) *goalLoop {
 	return &goalLoop{
-		app: r.app, active: r.active, ready: make(chan struct{}, 1), retries: llm.LaterTries, terminal: r.tty.IsTerminal(),
+		app: r.app, active: r.active, history: r.session.History, ready: make(chan struct{}, 1), retries: llm.LaterTries, terminal: r.tty.IsTerminal(),
 		interrupt: func(ctx context.Context) (context.Context, func()) {
 			return withInterruptCancel(ctx, r.opts.InterruptCh)
 		},

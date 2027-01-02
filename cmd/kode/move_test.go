@@ -87,7 +87,7 @@ func TestAGoalArrivesAsItLeft(t *testing.T) {
 		"its turn was cut": {
 			func(g *goalLoop) { g.cut, g.turnCost = true, 0.5 },
 			func(g *goalLoop) bool {
-				g.turnBegins()
+				g.turnBegins(t.Context())
 				g.turnOver(1)
 				return g.past[0].Cost == 0.5
 			},

@@ -389,7 +389,7 @@ func (r *repl) turn(ctx context.Context, prompt string, line sentLine) {
 		r.app.markOpen(r.active.currentID()) // before the first save shows a new one to other terminals
 	}
 	r.blocks.reset()
-	r.goal.turnBegins()
+	r.goal.turnBegins(ctx)
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, textutil.Plural(n, "comment", "comments")))
 	}
