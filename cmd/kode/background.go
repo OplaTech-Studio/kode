@@ -264,7 +264,7 @@ func (a *app) goalStands(since time.Time) (does, givenUp, stopped string) {
 	case goal == nil:
 		return "", "", ""
 	case goal.Ended.IsZero():
-		return fmt.Sprintf("goal %d/%d · %s", goal.Turn, goal.Most, goal.Now), "", ""
+		return "goal, " + ui.TurnOf(goal.Turn, goal.Most) + " · " + goal.Now, "", ""
 	case !goal.Ended.After(since), strings.HasPrefix(goal.Now, "reached"), !a.hasGoal(a.sessionID()): // or dropped by now
 		return "", "", ""
 	case goal.Now == goalStopped:
