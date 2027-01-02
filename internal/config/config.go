@@ -70,8 +70,8 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	}
 	parsed, err := time.ParseDuration(raw)
-	if err != nil {
-		return fmt.Errorf("parse duration %q: %w", raw, err)
+	if err != nil { // in the words of the decoder, which yaml_errors.go puts into those of the file
+		return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: cannot unmarshal %s `%s` into config.Duration", value.Line, value.ShortTag(), raw)}}
 	}
 	*d = Duration(parsed)
 	return nil

@@ -46,19 +46,20 @@ func HeaderError(padded string, err error) error {
 const maxMisfits = 10
 
 func plainYAMLErrors(raw []byte, err error) (said []string) {
-	var misfits *yaml.TypeError
-	if errors.As(err, &misfits) {
-		var doc yaml.Node
-		_ = yaml.Unmarshal(raw, &doc) // it has been read once, so it is YAML
-		all := settingsOf(&doc, "")
-		for _, e := range misfits.Errors[:min(len(misfits.Errors), maxMisfits)] {
-			said = append(said, plainMisfit(all, e))
-		}
-		if more := len(misfits.Errors) - len(said); more > 0 {
-			said = append(said, fmt.Sprintf("and %d more", more))
-		}
-	} else {
-		said = append(said, plainSyntax(raw, err.Error()))
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil {
+		return []string{plainSyntax(raw, err.Error())}
+	}
+	found := []string{err.Error()}
+	if misfits, ok := errors.AsType[*yaml.TypeError](err); ok {
+		found = misfits.Errors
+	}
+	all := settingsOf(&doc, "")
+	for _, e := range found[:min(len(found), maxMisfits)] {
+		said = append(said, plainMisfit(all, e))
+	}
+	if more := len(found) - len(said); more > 0 {
+		said = append(said, fmt.Sprintf("and %d more", more))
 	}
 	return said
 }
@@ -139,6 +140,8 @@ func plainType(name string) string {
 		return "true or false"
 	case name == "string":
 		return "a text"
+	case name == "config.Duration":
+		return "a time such as 30s, 10m or 2h"
 	}
 	return `a group of settings, each as "name: value"`
 }
