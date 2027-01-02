@@ -455,6 +455,18 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	if got := goal.end("reached"); strings.Contains(got, "its changes") {
 		t.Errorf("the next goal ends with %q", got)
 	}
+	r.app.diary.note(happened{Kind: diaryFile, What: "two.txt", Added: 1, Sum: fileSum([]byte("2\n"))})
+	if got := recap(); strings.Contains(got, "changed again") {
+		t.Errorf("with a file as kode has left it:\n%s", got)
+	}
+	put(t, r.repo, "two.txt", "of another session\n", 0o644)
+	if got := recap(); !strings.Contains(got, here+"deep/one.txt, two.txt (changed again since its edit)"+others) {
+		t.Errorf("with a file that is another now:\n%s", got)
+	}
+	r.app.diary.note(happened{Kind: diaryBack, What: "two.txt", Added: 1}) // put back to a state between two edits
+	if got := recap(); strings.Contains(got, "changed again") {
+		t.Errorf("after a rewind:\n%s", got)
+	}
 	put(t, r.repo, ":!odd name.txt", "3\n", 0o644)
 	put(t, r.repo, "README.md", "changed\n", 0o644)
 	if got := recap(); !strings.Contains(got, "not committed: README.md, :!odd name.txt, deep/one.txt and 1 more") {

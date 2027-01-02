@@ -51,7 +51,7 @@ func TestTheRecapOfANight(t *testing.T) {
 	}
 	a := &app{diary: d, sessionID: d.session}
 	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
-	const want = `since you wrote "/goal check=\"make test\" the shop works", 10h19m ago
+	const want = `since you wrote "/goal check=\"make test\" the shop works", 10h19m ago, and 2 more messages after that
 /recap all tells what was before
 
 done

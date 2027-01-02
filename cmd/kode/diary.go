@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -55,7 +57,7 @@ type happened struct {
 	Cached int     `json:"cached,omitempty"`
 	Out    int     `json:"out,omitempty"`
 	// Asked is the question about a command that the second model refused, where the user can let it run
-	// after all: see app.refused. Sum is where it would have run and what.
+	// after all: see app.refused. Sum is where it would have run and what, or what an edit made of a file.
 	Asked *ui.Request `json:"asked,omitempty"`
 	Sum   string      `json:"sum,omitempty"`
 	// Added and Removed are the lines of a file.
@@ -226,6 +228,12 @@ func keptFrom(out tools.CallOutput) string {
 	return out.HeldBy
 }
 
+// fileSum tells one content of a file from another.
+func fileSum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
+}
+
 // called notes what is worth telling of a call of a tool, by any agent.
 func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.CallOutput) {
 	if d == nil {
@@ -251,7 +259,11 @@ func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.C
 	}
 	for _, change := range out.Changes {
 		_, added, removed := ui.DiffText(change.OldContent, change.NewContent)
-		d.note(happened{Kind: diaryFile, What: change.Path, By: by, Added: added, Removed: removed})
+		sum := ""
+		if !strings.HasSuffix(change.Path, ".ipynb") { // of which the change has only what a person reads
+			sum = fileSum([]byte(change.NewContent))
+		}
+		d.note(happened{Kind: diaryFile, What: change.Path, By: by, Added: added, Removed: removed, Sum: sum})
 	}
 	if tool == "bash" && !out.IsError {
 		for _, m := range commitLine.FindAllStringSubmatch(out.Content, -1) {

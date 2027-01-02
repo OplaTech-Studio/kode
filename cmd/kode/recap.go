@@ -42,6 +42,7 @@ func (r *repl) recap(ctx context.Context, args string) (slash.Result, error) {
 type story struct {
 	now, since time.Time
 	began      string // what the user wrote then, "" for the whole session
+	later      int    // how many messages came after that
 	before     bool   // something happened before that, too
 	waits      []string
 	dropped    string   // the goal that the user gave up, which waits for nobody
@@ -79,6 +80,7 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.since = time.UnixMilli(s.happened[0].At)
 		if h := s.happened[0]; h.Kind == diaryTyped && !all {
 			s.began = h.What
+			s.later = len(s.of(diaryTyped)) - 1
 		}
 	}
 	if a.Todos != nil {
@@ -192,7 +194,7 @@ func (a *app) whereItIs(ctx context.Context, all []happened, since time.Time) (p
 			others = append(others, short(name))
 		}
 	}
-	if here := a.notCommittedHere(ctx, files, since); here != "" {
+	if here := a.notCommittedHere(ctx, files, all, since); here != "" {
 		parts = append(parts, "in "+short(root)+","+notCommitted+": "+here)
 	}
 	if len(others) > 0 {
@@ -203,7 +205,7 @@ func (a *app) whereItIs(ctx context.Context, all []happened, since time.Time) (p
 
 // notCommittedHere names those of files that are in no commit yet, and which others have changed since
 // then: a command may have made them, or the user.
-func (a *app) notCommittedHere(ctx context.Context, files []string, since time.Time) string {
+func (a *app) notCommittedHere(ctx context.Context, files []string, all []happened, since time.Time) string {
 	if len(files) == 0 {
 		return ""
 	}
@@ -215,9 +217,12 @@ func (a *app) notCommittedHere(ctx context.Context, files []string, since time.T
 		}
 	}
 	var mine, others []string
-	all, _ := statusNames(status)
-	for _, name := range all {
+	names, _ := statusNames(status)
+	for _, name := range names {
 		if slices.Contains(files, name) {
+			if a.changedAgain(name, all) { // its edit may be gone, and what is there that of another session
+				name += " (changed again since its edit)"
+			}
 			mine = append(mine, name)
 		} else if info, err := a.WorkspaceRoot.Lstat(filepath.FromSlash(name)); err == nil && !info.ModTime().Before(since) {
 			others = append(others, name)
@@ -230,6 +235,26 @@ func (a *app) notCommittedHere(ctx context.Context, files []string, since time.T
 		return firstNames(mine) + " · changed meanwhile, by a command or by you: " + firstNames(others)
 	}
 	return firstNames(mine)
+}
+
+// changedAgain reports whether a file is not as the last edit of kode has left it.
+func (a *app) changedAgain(name string, all []happened) bool {
+	const most = 10 << 20
+	for _, h := range slices.Backward(all) {
+		switch {
+		case h.What != name || h.Kind != diaryFile && h.Kind != diaryBack:
+			continue
+		case h.Sum == "": // as after a rewind
+			return false
+		}
+		path := filepath.FromSlash(name)
+		if info, err := a.WorkspaceRoot.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > most {
+			return false
+		}
+		data, err := a.WorkspaceRoot.ReadFile(path)
+		return err == nil && fileSum(data) != h.Sum
+	}
+	return false
 }
 
 // leftHere says where the files are that kode has edited in a session since then, when that is the
@@ -357,7 +382,11 @@ func (s story) lay(width int) string {
 	if past := s.now.Sub(s.since).Round(time.Minute); past > 0 {
 		ago = plainDuration(past)
 	}
-	fmt.Fprintf(&b, "%s %s ago\n", head, ago)
+	fmt.Fprintf(&b, "%s %s ago", head, ago)
+	if s.later > 0 { // or who remembers the last one wonders why this is the first
+		fmt.Fprintf(&b, ", and %d more %s after that", s.later, textutil.Plural(s.later, "message", "messages"))
+	}
+	b.WriteString("\n")
 	if s.before {
 		b.WriteString("/recap all tells what was before\n")
 	}
