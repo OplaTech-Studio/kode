@@ -145,7 +145,7 @@ func (s *sharedFSState) refusedOutside(output, command string, policy *sandbox.P
 	looks := 20 // of an output that is full of refusals the first tell enough
 	for line := range strings.SplitSeq(output, "\n") {
 		if refusedAccess.MatchString(line) && looks > 0 {
-			if looks--; s.leadsOut(from, line) {
+			if looks--; s.leadsOut(from, line, policy.DenyReadPaths) {
 				return closedOutsideNote
 			}
 		}
@@ -169,14 +169,16 @@ func (s *sharedFSState) refusedOutside(output, command string, policy *sandbox.P
 var cdFirst = regexp.MustCompile(`^cd\s+(\w[\w./@+-]*)\s*(?:&&|;|\n)`)
 
 // leadsOut reports whether line names a file, as seen from the directory from, that is not in
-// the workspace: through a link, as to a folder with data on another disk, or through "..".
-func (s *sharedFSState) leadsOut(from, line string) bool {
+// the workspace: through a link, as to a folder with data on another disk, or through "..". What
+// is hidden has another reason.
+func (s *sharedFSState) leadsOut(from, line string, hidden []string) bool {
 	return slices.ContainsFunc(strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" \t'\"`:,()=", r) }), func(name string) bool {
 		if filepath.IsAbs(name) || !strings.Contains(name, "/") {
 			return false
 		}
 		dir, err := filepath.EvalSymlinks(filepath.Join(from, filepath.Dir(name)))
-		return err == nil && !s.agentWrites(dir)
+		return err == nil && !s.agentWrites(dir) &&
+			!slices.ContainsFunc(hidden, func(h string) bool { return pathguard.LexicallyWithin(h, filepath.Join(dir, filepath.Base(name))) })
 	})
 }
 
@@ -184,7 +186,11 @@ func (s *sharedFSState) leadsOut(from, line string) bool {
 // which the sandbox closes, that could not be written.
 func (s *sharedFSState) refusedTmp(output string) bool {
 	for line := range strings.SplitSeq(output, "\n") {
-		p := filepath.Clean(namedPath.FindString(line))
+		place := refusedPlace.FindStringSubmatch(line)
+		if place == nil {
+			continue
+		}
+		p := filepath.Clean(place[1])
 		if !refusedAccess.MatchString(line) || !slices.ContainsFunc([]string{"/tmp", "/var/tmp", "/private/tmp"}, func(dir string) bool { return pathguard.LexicallyWithin(dir, p) }) {
 			continue
 		}

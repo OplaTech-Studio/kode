@@ -598,7 +598,7 @@ const nestedSandboxNote = "[Your commands run in a sandbox already, so this prog
 	"swift build, run and test take --disable-sandbox.]"
 
 // noTerminal matches what programs print that find no pseudo-terminal: the sandbox has none.
-var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|too many files are open|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
+var noTerminal = regexp.MustCompile(`(?i)out of pty devices|no more ptys|you have too many files are open|(?:failed to|cannot|can't|could not) (?:create|allocate|open) (?:a )?pseudo-?terminal|\b(?:openpty|forkpty|posix_openpt)\b.{0,40}(?:denied|not permitted|failed|error)|/dev/ptmx.{0,40}(?:denied|not permitted)|(?:denied|not permitted).{0,40}/dev/ptmx`)
 
 const noTerminalNote = "[Commands of the bash tool have no pseudo-terminal, also with script, expect or tmux. " +
 	"terminal_start runs a program in one, shows you its screen, and terminal_type types into it. When you do not have it, look for it with tool_search.]"

@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,7 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 		"a disk of the user":       {"cp: " + filepath.Join(disk, "new", "x.pdf") + ": Operation not permitted", true},
 		"behind a link":            {"PermissionError: [Errno 13] Permission denied: 'data/out.csv'", true},
 		"beside the workspace":     {"b.sh: 1: cannot create ../x: Permission denied", true},
+		"a key from beside it":     {"cat: " + upTo(t, env.ws.WorktreeRoot, filepath.Join(home, ".ssh", "id_rsa")) + ": Permission denied", false},
 		"no link":                  {"b.sh: 1: cannot create out/x: Permission denied", false},
 		"a place of the system":    {"touch: /etc/hosts: Permission denied", false},
 		"no trouble":               {filepath.Join(home, "Downloads", "x.pdf") + " written", false},
@@ -65,6 +67,16 @@ func TestACommandThatMayNotWriteOutsideIsToldWhatHelps(t *testing.T) {
 	}
 }
 
+// upTo is the way from dir to file, whose directory it makes, through "..".
+func upTo(t *testing.T, dir, file string) string {
+	t.Helper()
+	rel, err := filepath.Rel(dir, file)
+	if err := errors.Join(err, os.MkdirAll(filepath.Dir(file), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	return rel
+}
+
 // What a program prints that the sandbox stopped seldom says why, and a wrong reason is worse
 // than none: on a system where nobody may create files in the root of the project, every refusal
 // was explained with that.
@@ -83,6 +95,9 @@ func TestTheReasonOfARefusalIsTheRightOne(t *testing.T) {
 		"shared memory":             {"PermissionError: [Errno 13] Permission denied: '/psm_39cb9aa6'", memory},
 		"shared memory by its path": {"bash: /dev/shm/x: Permission denied", memory},
 		"a file in /tmp":            {"PermissionError: [Errno 13] Permission denied: '/tmp/kode-none'", tmp},
+		"a folder called tmp":       {"b.sh: 1: cannot create data/tmp/out: Permission denied", root},
+		"expect":                    {"- You have too many files are open.  Close some files or increase your per-process descriptor limit.", "terminal_start"},
+		"no file left to open":      {"OSError: [Errno 24] Too many open files: 'x'", ""},
 		"pip without a venv":        {"ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied: '/home/u/.local/lib'\nCheck the permissions.", pip},
 		"a program with a home":     {"Error: EACCES: permission denied, mkdir '" + filepath.Join(env.ws.UserHomeDir, ".config", "create-app") + "'", home},
 		"Java without a home":       {"java.nio.file.AccessDeniedException: " + env.ws.UserHomeDir + "/.sbt/boot/sbt.boot.lock", home},
@@ -119,11 +134,35 @@ func TestTheReasonOfARefusalIsTheRightOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, note := range []string{root, memory, tmp, pip, home, network, "node --import tsx --test", "rights of root"} {
+			for _, note := range []string{root, memory, tmp, pip, home, network, "node --import tsx --test", "rights of root", "terminal_start"} {
 				if told := strings.Contains(out.Content, note); told != strings.Contains(tc.want, note) {
 					t.Errorf("%q is said: %v\n%s", note, told, out.Content)
 				}
 			}
 		})
+	}
+}
+
+// Java is the only program that has to be told where the temporary directory is, and it is told from
+// the first refusal on.
+func TestJavaThatMayNotWriteInTmpIsToldToRunAgain(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	if err := os.MkdirAll(env.ws.SandboxTmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock"}
+		o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{Approved: true}, nil
+		}}
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{ExitCode: 1, Stderr: []byte("java.nio.file.AccessDeniedException: /tmp/junit123\n")}, nil
+		}
+	})
+	for _, want := range []string{"it is told of $TMPDIR", "/tmp is closed"} {
+		if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "make check"})); err != nil || !strings.Contains(out.Content, want) {
+			t.Errorf("%q, %v, want %q", out.Content, err, want)
+		}
 	}
 }
