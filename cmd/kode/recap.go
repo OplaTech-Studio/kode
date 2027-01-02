@@ -578,7 +578,9 @@ func (s story) used() []string {
 	var waited int64
 	why := ""
 	for _, h := range s.of(diaryWait) {
-		waited, why = waited+h.Took, h.Why
+		if waited, why = waited+h.Took, h.Why; !h.More {
+			why = strings.Replace(why, " is ", " was ", 1)
+		}
 	}
 	if waited >= noteworthyWait.Milliseconds() {
 		out = append(out, "waited "+plainDuration((time.Duration(waited)*time.Millisecond).Round(time.Second))+" for the provider: "+why)

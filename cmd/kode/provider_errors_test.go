@@ -125,7 +125,7 @@ func TestTheRecapKnowsWhyAndHowLongItWaited(t *testing.T) {
 	d.turnOver(time.Minute, llm.UsageSummary{}, usedUp, false)
 	d.waits(time.Minute, usedUp)
 	got := story{happened: d.read("s")}.used()
-	if want := "waited 2m10s for the provider: the quota is used up (HTTP 429)"; len(got) != 2 || got[1] != want {
+	if want := "waited 2m10s for the provider: the quota was used up (HTTP 429)"; len(got) != 2 || got[1] != want {
 		t.Errorf("it tells %q, want %q", got, want)
 	}
 }

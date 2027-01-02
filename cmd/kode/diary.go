@@ -45,7 +45,8 @@ type happened struct {
 	Why  string `json:"why,omitempty"`
 	By   string `json:"by,omitempty"` // who refused it, or which agent did it
 	Bad  bool   `json:"bad,omitempty"`
-	// More is of a turn that was cut to move the session: the rest of it has an entry of its own.
+	// More is of a turn that was cut to move the session: the rest of it has an entry of its own. It is
+	// also of a wait that is not over.
 	More bool `json:"more,omitempty"`
 	// Took is the milliseconds of a turn or a wait, and the others are what a turn used.
 	Took   int64   `json:"took,omitempty"`
@@ -317,7 +318,7 @@ func (d *diary) standsStill(why string) (over func()) {
 // standingLocked is the wait as long as it is now.
 func (d *diary) standingLocked() happened {
 	now := d.now()
-	return happened{At: now.UnixMilli(), Kind: diaryWait, Why: d.text(d.still.why), Took: now.Round(0).Sub(d.still.since.Round(0)).Milliseconds()}
+	return happened{At: now.UnixMilli(), Kind: diaryWait, More: d.still.agents > 0, Why: d.text(d.still.why), Took: now.Round(0).Sub(d.still.since.Round(0)).Milliseconds()}
 }
 
 // userSaid notes the words of the user, which a judge reads and /recap begins at.

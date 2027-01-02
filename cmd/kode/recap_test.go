@@ -75,7 +75,7 @@ refused
 
 used
   $3.50 · 1 turn and 1 that broke off, 2h at work · 2M tokens in (90% cached), 40k out
-  waited 30m for the provider: the quota is used up`
+  waited 30m for the provider: the quota was used up`
 	reached := slices.IndexFunc(d.read("one"), func(h happened) bool { return h.Kind == diaryGoal })
 	if want := strings.Replace(want, "CLOCK", clockOf(d.read("one")[reached]), 1); got != want {
 		t.Errorf("it tells\n%s\nwant\n%s", got, want)
@@ -154,7 +154,7 @@ func TestTheRecapCountsNoWaitAsWork(t *testing.T) {
 		{At: 12 * minute, Kind: diaryWait, Took: 3 * minute, Why: "the quota is used up"},
 		{At: 20 * minute, Kind: diaryTurn, Took: 10 * minute},
 	}}
-	if got, want := s.used(), []string{"1 turn, 7m at work", "waited 5m for the provider: the quota is used up"}; !slices.Equal(got, want) {
+	if got, want := s.used(), []string{"1 turn, 7m at work", "waited 5m for the provider: the quota was used up"}; !slices.Equal(got, want) {
 		t.Errorf("used: %q, want %q", got, want)
 	}
 }
