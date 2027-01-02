@@ -34,6 +34,9 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
+	if _, refused := m.usableServer(serverName); refused != nil {
+		return *refused, nil
+	}
 	if refused, err := m.askForCall(ctx, fullToolName, serverName, rawToolName, args); refused != nil || err != nil {
 		if refused == nil {
 			refused = &tools.CallOutput{}

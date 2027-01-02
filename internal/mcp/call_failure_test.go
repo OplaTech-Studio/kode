@@ -9,11 +9,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func lookupResult(t *testing.T, mgr *mcp.Manager) tools.CallOutput {
@@ -147,5 +149,79 @@ func TestAServerCannotHideACallFromTheHooks(t *testing.T) {
 		if err != nil || !out.IsError || heard != 1 || out.Summary != "srv: "+said {
 			t.Errorf("%q: the hook heard %d calls, shown %q, %v", said, heard, out.Summary, err)
 		}
+	}
+}
+
+// A tool belonging to a server disabled or untrusted mid-session must be
+// refused in Deny (before PreToolUse hooks) and before CallTool prompts the
+// user or persists an always-allow rule.
+func TestDisabledOrUntrustedServerSkipsHooksAndApproval(t *testing.T) {
+	t.Parallel()
+	for name, turnOff := range map[string]func(*mcp.Manager) error{
+		"disabled": func(m *mcp.Manager) error {
+			_, err := m.SetEnabled(t.Context(), "srv", false)
+			return err
+		},
+		"untrusted": func(m *mcp.Manager) error {
+			_, err := m.UntrustServer("srv")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: "fake"}}
+			prompts := 0
+			approver := &fakeMCPApprover{
+				canAnswer: true,
+				approveToolFn: func(ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+					prompts++
+					return ui.ApprovalResult{Approved: true, Choice: ui.ChoicePersist}, nil
+				},
+			}
+			mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t), Approver: approver})
+			if err := mgr.DiscoverStartup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := turnOff(mgr); err != nil {
+				t.Fatal(err)
+			}
+			cfg := env.cfg
+			cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "pre", Command: []string{"pre"}}}
+			preHooks := 0
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config: cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.auth, Approver: &hookConfirmApprover{},
+				Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					preHooks++
+					return procgroup.Result{}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+			if err := reg.RegisterProvider(t.Context(), mgr.NewProvider()); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := reg.Execute(t.Context(), "mcp__srv__lookup", json.RawMessage(`{}`))
+			if err != nil || !out.IsError {
+				t.Fatalf("Execute = %+v, %v; want refusal", out, err)
+			}
+			if preHooks != 0 {
+				t.Errorf("PreToolUse hook ran %d time(s) for %s server", preHooks, name)
+			}
+			// Direct CallTool must also refuse before prompting or persisting.
+			out2, err := mgr.CallTool(t.Context(), "srv", "lookup", json.RawMessage(`{}`))
+			if err != nil || !out2.IsError {
+				t.Fatalf("CallTool = %+v, %v; want refusal", out2, err)
+			}
+			if prompts != 0 {
+				t.Errorf("user was prompted %d time(s) for %s server", prompts, name)
+			}
+			if dec, _ := env.auth.EvaluateMCPTool("mcp__srv__lookup", "mcp__srv__lookup"); dec != agent.DecisionAsk {
+				t.Errorf("permission decision became %v, want DecisionAsk (must not persist allow)", dec)
+			}
+		})
 	}
 }

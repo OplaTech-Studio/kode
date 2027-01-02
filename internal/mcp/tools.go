@@ -57,6 +57,9 @@ func (t *mcpTool) OwnName() string { return ownName(t.server, t.info.RawName) }
 
 // Deny implements tools.Denier.
 func (t *mcpTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	if _, refused := t.mgr.usableServer(t.server); refused != nil {
+		return refused
+	}
 	_, _, denied := t.mgr.evaluateCall(ctx, t.info.ExposedName, t.OwnName())
 	return denied
 }
