@@ -28,6 +28,8 @@ type savedGoal struct {
 	How  string        `json:"how,omitempty"`
 	Took time.Duration `json:"took,omitempty"`
 	Past []ui.GoalTurn `json:"past,omitempty"`
+	// Since is when it was given, which may be long ago: it can have stood still for a night.
+	Since time.Time `json:"since,omitzero"`
 	// The rest is for the next process of a session that was in the middle of it: what the next turn
 	// begins with, when it was to begin, and how far the model and the check are.
 	Next    string `json:"next,omitempty"`
@@ -94,7 +96,7 @@ func (g *goalLoop) save(how string) {
 	cost := g.app.LLMRouter.Summary().TotalCostUSD
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
-		Seen: !g.unseen, How: how, Took: time.Since(g.began), Past: g.past,
+		Seen: !g.unseen, How: how, Took: time.Since(g.began), Since: g.since, Past: g.past,
 		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Alone: g.alone, Last: g.failure, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
 	}
 	if g.network == goalOnline {
@@ -129,7 +131,6 @@ func (g *goalLoop) arrive(begins, waits bool) error {
 		return err
 	}
 	g.begin(set, before)
-	g.began, g.past = time.Now().Add(-before.Took), before.Past
 	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
 	g.running = before.Cut
 	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network

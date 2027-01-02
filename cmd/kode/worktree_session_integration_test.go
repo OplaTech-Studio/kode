@@ -434,11 +434,11 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	if got := recap(); !strings.Contains(got, heading+here+"deep/one.txt, two.txt"+others) {
 		t.Errorf("with two new files:\n%s", got)
 	}
-	goal := &goalLoop{pin: noPin, app: r.app, sessionID: "one", goal: "all is well", began: time.Now().Add(-time.Minute)}
+	goal := &goalLoop{pin: noPin, app: r.app, sessionID: "one", goal: "all is well", began: time.Now().Add(-time.Minute), since: time.Now().Add(-time.Minute)}
 	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"deep/one.txt, two.txt"+others+" · /diff shows all changes") {
 		t.Errorf("the goal ends with %q", got)
 	}
-	goal.goal, goal.began = "one that has changed nothing", time.Now().Add(time.Minute)
+	goal.goal, goal.began, goal.since = "one that has changed nothing", time.Now(), time.Now().Add(time.Minute)
 	if got := goal.end("reached"); strings.Contains(got, "its changes") {
 		t.Errorf("the next goal ends with %q", got)
 	}
@@ -465,7 +465,7 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 		t.Errorf("with a file in another folder:\n%s", got)
 	}
 	put(t, r.repo, "two.txt", "2 again\n", 0o644)
-	goal.goal, goal.began = "both", time.Now().Add(-time.Minute)
+	goal.goal, goal.began, goal.since = "both", time.Now(), time.Now().Add(-time.Minute)
 	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"two.txt · "+outside+" · /diff session shows them") {
 		t.Errorf("the goal with both ends with %q", got)
 	}

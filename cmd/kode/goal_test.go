@@ -807,6 +807,18 @@ func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
 			if got := g.stop(); !strings.HasPrefix(got, tc.want) {
 				t.Errorf("it says %q, want %q", got, tc.want)
 			}
+
+			// Later it goes on with all that it has used, and not with its turns alone.
+			before, err := a.loadGoal("one")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before.Took, before.Turns = 3*time.Minute, 2
+			g.begin(set, before)
+			g.turnBegins()
+			if got := g.stop(); !strings.HasPrefix(got, "goal stopped · 3 turns in 3m 0s") {
+				t.Errorf("once resumed it says %q", got)
+			}
 		})
 	}
 }

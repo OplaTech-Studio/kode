@@ -73,7 +73,8 @@ type goalLoop struct {
 	running     bool      // a turn has begun and is not over
 	retries     []time.Duration
 
-	began, turnBegan time.Time
+	began, turnBegan time.Time // began leaves out how long it stood still, and since does not
+	since            time.Time
 	turnCost         float64 // what the session had cost before the turn
 	came             string  // what came of the turn that is over
 	now              string  // what the next one is for
@@ -152,7 +153,7 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	}
 	// Who goes on with a goal that had used up a limit gives it that one once more.
 	if set.most > 0 && before.Turns >= set.most {
-		before.Turns = 0
+		before.Turns, before.Took, before.Past = 0, 0, nil
 	}
 	if set.usd > 0 && before.Spent >= set.usd {
 		before.Spent = 0
@@ -200,7 +201,10 @@ func (g *goalLoop) begin(set goalLoop, before savedGoal) {
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send; 0 would be no limit
 		g.app.LLMRouter.SetGoalCap(max(g.spent+g.usd, math.SmallestNonzeroFloat64))
 	}
-	g.began, g.past, g.now = time.Now(), nil, ""
+	g.began, g.past, g.now = time.Now().Add(-before.Took), before.Past, ""
+	if g.since = before.Since; g.since.IsZero() {
+		g.since = g.began
+	}
 }
 
 // Ready implements wakeSource.
@@ -658,7 +662,7 @@ func (g *goalLoop) end(how string) string {
 	}
 	totals, left := "", ""
 	if !g.began.IsZero() { // else it is one of an earlier session
-		left = g.app.leftHere(g.sessionID, g.began)
+		left = g.app.leftHere(g.sessionID, g.since)
 		over, spent := g.state(turns, how), g.app.LLMRouter.Summary().TotalCostUSD-g.spent
 		over.Ended, over.Spent = time.Now(), func() float64 { return spent }
 		g.app.goalState.Store(over)
