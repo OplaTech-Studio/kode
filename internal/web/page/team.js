@@ -163,14 +163,15 @@ function card(t) {
 function open(id) {
   const t = shown.board.tasks?.find(t => t.id === id), lead = shown.id
   if (!t) return
-  const mine = new Set([t.owner, ...(t.parts || []).map(p => p.owner)].filter(Boolean)), log = (shown.board.log || []).filter(e => mine.has(e.from)).slice(-6)
+  const mine = new Set([t.owner, ...(t.parts || []).map(p => p.owner)].filter(Boolean)), asks = e => t.note && e.text?.includes(t.note) // which stands above
+  const log = (shown.board.log || []).filter(e => mine.has(e.from) && !(e.to && asks(e))).slice(-6)
   const state = [columns.find(([group]) => group === t.group)[1], t.owner, t.note || does(t)].filter(Boolean).join(', ')
   const said = ['owner: ' + t.owner, 'note: ' + t.note, t.note?.replace('after', 'after:'), t.title] // the line above has them
   const about = (t.detail || '').split('\n').filter(line => !said.includes(line)).join('\n')
   const d = sheet(`#${t.id} ${t.title}`, el('p', { class: 'sub', text: state }), ...about ? [el('p', { class: 'about', text: about })] : [],
     ...t.stages ? [el('div', { class: 'items stages' }, ...t.stages.map(s => el('div', {}, el('span', { class: 'dots', 'aria-hidden': 'true' }, el('i', { class: s.state })), el('span', { text: s.says }))))] : [],
     ...t.parts ? [el('div', { class: 'items' }, ...t.parts.map(p => el('div', {}, el('span', { text: `${p.id} ${p.title}` }, el('span', { class: 'foot', text: [columns.find(([group]) => group === p.group)[1], p.owner].filter(Boolean).join(', ') })))))] : [],
-    ...log.length ? [el('div', { class: 'items' }, ...log.map(e => el('div', {}, el('span', { text: `${time(e.at)} ${[e.to && 'to ' + e.to, e.tag].filter(Boolean).join(', ')}` }, el('span', { class: 'foot', text: e.text || '' })))))] : [],
+    ...log.length ? [el('div', { class: 'items' }, ...log.map(e => el('div', {}, el('span', { text: `${time(e.at)} ${[e.to && 'to ' + e.to, e.tag].filter(Boolean).join(', ')}` }, el('span', { class: 'foot', text: asks(e) ? '' : e.text || '' })))))] : [],
     el('p', { class: 'sub', text: 'To change what this agent does, write to the lead in the conversation.' }),
     el('button', { class: 'main', text: 'Write to the lead', onclick: () => { d.close(); toLead(lead, `Task #${t.id}, ${t.title}:\n`) } }))
 }

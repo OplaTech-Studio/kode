@@ -133,6 +133,11 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		r.version = "another"
 		r.mu.Unlock()
 	case "board":
+		if text == "blocked" {
+			feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", All: 1, Blocked: 1}, Tasks: []ui.PageBoardTask{{ID: "3", Title: "Three", Group: "blocked", Owner: "ann", Note: "which one?"}},
+				Log: []ui.PageBoardEntry{{From: "ann", Tag: "joined"}, {From: "ann", Tag: "task 3 blocked", Text: "which one?"}, {From: "ann", To: "lead", Tag: "needs help", Text: "Task 3 is blocked: which one?"}}})
+			return
+		}
 		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
 	case "status":
 		state := fleet.Completed

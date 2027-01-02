@@ -382,6 +382,13 @@ async function board() {
   const at = () => $('#tabs [aria-selected=true]')?.textContent
   await wait('the board', () => $('#board .card') && at())
   check('the board of a team that has finished opens on what is done', at() === 'Done 2', at())
+  await test('board?text=blocked')
+  await wait('the card', () => $('.card.blocked'))
+  $('.card.blocked').click()
+  await wait('all there is to know of it', () => $('#sheet').open)
+  const all = $('#sheet').innerText
+  check('a sheet asks its question once', all.split('which one?').length === 2 && all.includes('task 3 blocked') && all.includes('joined'), all)
+  $('#sheet').close()
 }
 
 // told is what the line over the steps says of those that are done, failed or still run.
