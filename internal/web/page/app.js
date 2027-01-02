@@ -186,11 +186,13 @@ function enter() {
   route()
 }
 
-// welcome says to somebody who has just signed in how they hear from kode.
+// welcome says to somebody who has just signed in how they hear from kode. It stands in the list until
+// they have read it, and never over a conversation: there a question may wait for them.
 function welcome() {
   const how = invite()
-  if (how) tip([el('b', { text: 'Hear from kode when it needs you' }), el('p', { class: 'sub', text: how.says }),
-    el('div', {}, how.devices && el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'Got it', onclick: endTip }))])
+  $('#welcome')?.remove()
+  if (how) $('#tip').before(el('div', { class: 'tip', id: 'welcome' }, el('b', { text: 'Hear from kode when it needs you' }), el('p', { class: 'sub', text: how.says }),
+    el('div', {}, how.devices && el('button', { class: 'link', text: 'Devices', onclick: () => openDevices(leave) }), el('button', { class: 'link', text: 'Got it', onclick: () => $('#welcome').remove() }))))
 }
 
 function leave(why) {

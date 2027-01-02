@@ -111,7 +111,9 @@ async function arriving() {
 
 async function answers() {
   await open('a')
-  button('Got it')?.click()
+  check('nothing about notifications stands over a conversation', !$('#chat').innerText.includes('Hear from kode') && $('#list #welcome'))
+  button('Got it').click()
+  check('and it goes once it was read', !$('#welcome'))
   // A phone throws a page away that is out of sight, and loads it anew. To the question that is the same.
   const again = async () => {
     const was = $('.ask')

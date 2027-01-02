@@ -26,8 +26,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// quickDoor has the page try again sooner as long as it is not signed in, which the test waits for.
-const quickDoor = `<script>const later = setTimeout; window.setTimeout = (f, ms, ...more) => later(f, ms === 5000 && !document.querySelector('#rows .row') ? 300 : ms, ...more)</script>`
+// quickDoor has the page try again sooner as long as it is not signed in, which the test waits for, and
+// a browser that can have notifications, which one without a window refuses.
+const quickDoor = `<script>const later = setTimeout; window.setTimeout = (f, ms, ...more) => later(f, ms === 5000 && !document.querySelector('#rows .row') ? 300 : ms, ...more); Object.defineProperty(Notification, 'permission', { get: () => 'default' })</script>`
 
 // pageRig is the page with the server behind it, in a browser, and what the script of the test asks
 // of them: an answer that gets lost, a message that arrives.
