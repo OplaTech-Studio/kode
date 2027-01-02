@@ -298,12 +298,13 @@ func detailCell(s string) string {
 }
 
 // filterPickItems returns the indexes of items whose detail or label contains
-// query, ignoring case; an empty query keeps every item.
+// query, ignoring case and accents, which people leave out when they search; an empty
+// query keeps every item.
 func filterPickItems(items []PickItem, query string) []int {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := FoldName(strings.TrimSpace(query))
 	view := make([]int, 0, len(items))
 	for i, it := range items {
-		if q == "" || strings.Contains(strings.ToLower(it.Detail+" "+it.Label), q) {
+		if q == "" || strings.Contains(FoldName(it.Detail+" "+it.Label), q) {
 			view = append(view, i)
 		}
 	}

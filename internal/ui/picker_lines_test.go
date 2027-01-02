@@ -46,3 +46,12 @@ func TestAPasteIntoAListWithKeysOfItsOwnFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestAListIsFilteredWithoutAccents(t *testing.T) {
+	items := []PickItem{{Label: "sửa lỗi đăng nhập"}, {Label: "phiên về kim cương", Detail: "hôm qua"}, {Label: "sua loi khac"}}
+	for query, want := range map[string][]int{"": {0, 1, 2}, "dang nhap": {0}, "SUA": {0, 2}, "Kim Cương": {1}, "hom qua": {1}, "sửa": {0, 2}, "zebra": {}} {
+		if got := filterPickItems(items, query); !slices.Equal(got, want) {
+			t.Errorf("%q: %v, want %v", query, got, want)
+		}
+	}
+}
