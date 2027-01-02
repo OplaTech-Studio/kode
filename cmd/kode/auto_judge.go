@@ -77,7 +77,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	}
 	auth := j.auth(ctx)
 	main := req.Agent == "" || req.Agent == "main"
-	if !auth.Unattended() || auth.Bypasses() || req.Person || needsPerson(req.Reason) || req.Kind == ui.ShellCommandKind && desktop.ByCommand(req.Action) {
+	if !auth.Unattended() || auth.Bypasses() || forPerson(req) {
 		return ui.ApprovalResult{}, false
 	}
 	if main && !j.mayRefuse() {
@@ -130,6 +130,11 @@ const (
 // anotherWay goes to the model with a refusal. It stands on a line of its own, as the user is shown
 // the first one.
 const anotherWay = "Reach the goal another way, not the same thing in disguise. If the task needs it, say so in your final answer"
+
+// forPerson reports whether only a person may answer req, in auto mode as well.
+func forPerson(req ui.Request) bool {
+	return req.Person || needsPerson(req.Reason) || req.Kind == ui.ShellCommandKind && desktop.ByCommand(req.Action)
+}
 
 // needsPerson reports whether the user has kept a decision for themselves with
 // a rule or a hook, or the sandbox that a judge counts on is not there. The

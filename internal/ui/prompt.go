@@ -54,6 +54,8 @@ type EditPrompt struct {
 	// NoAutoEdit hides "Yes, allow all edits this session": the write must be approved every
 	// time, as a MEMORY.md pin is (it becomes the system prompt of every later session).
 	NoAutoEdit bool
+	// EveryMode says that no permission mode allows the write: a hook asks about it, or /init.
+	EveryMode  bool
 	Operation  string
 	Path       string
 	OldContent string

@@ -31,6 +31,9 @@ func TestAskBeforeReplacingProtectsTheFileByIdentityUntilReleased(t *testing.T) 
 		if req.Recheck != nil && req.Recheck() {
 			t.Errorf("Recheck would approve the protected write to %s silently", req.Path)
 		}
+		if !req.EveryMode { // so that -p names no mode which would let it through
+			t.Errorf("the question about %s does not say that every mode asks it", req.Path)
+		}
 		prompts = append(prompts, req.Path)
 		return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
 	}}

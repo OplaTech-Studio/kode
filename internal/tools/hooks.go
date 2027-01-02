@@ -357,7 +357,7 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 		warn := ""
 		if !h.nonTTYWarnedOnce {
 			h.nonTTYWarnedOnce = true
-			warn = "project .kode.yaml hooks skipped (untrusted workspace in non-interactive mode)"
+			warn = "project .kode.yaml hooks skipped (untrusted workspace in non-interactive mode; trust them once in an interactive session)"
 		}
 		h.mu.Unlock()
 		return false, warn, nil

@@ -363,6 +363,7 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 		paths = append(paths, other.Path)
 	}
 	// A forced ask holds even when the policy allows the edit.
+	req.EveryMode = slices.ContainsFunc(paths, func(p string) bool { return s.forcedEditAsk(ctx, p) })
 	req.Recheck = func() bool {
 		return !slices.ContainsFunc(paths, func(p string) bool {
 			return s.forcedEditAsk(ctx, p) || ac.Authorizer == nil || ac.Authorizer.CheckEdit(p) != agent.DecisionAllow

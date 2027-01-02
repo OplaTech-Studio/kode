@@ -530,6 +530,46 @@ func TestHeadlessApproverDeniesWithOneLineNotice(t *testing.T) {
 	}
 }
 
+// What a denial of -p names has to let the same thing through the next time: no --allow does for a
+// command that asks for its form or its network, and /permissions takes no web domain.
+func TestADenialInPrintModeNamesAWayThatWorks(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+	refused := false
+	h := &headlessApprover{w: &stderr, judge: func(context.Context, ui.Request) (ui.ApprovalResult, bool) {
+		if refused {
+			return ui.ApprovalResult{Feedback: "the second model has refused 3 times in a row"}, false
+		}
+		return ui.ApprovalResult{}, false
+	}}
+	shell := func(req ui.ShellPrompt) { _, _ = h.ApproveShell(t.Context(), req) }
+	edit := func(req ui.EditPrompt) { _, _ = h.ApproveEdit(t.Context(), req) }
+	for name, tc := range map[string]struct {
+		ask        func()
+		want, none string
+	}{
+		"every prefix":    {func() { shell(ui.ShellPrompt{Command: "a x && b y", PersistPrefixes: []string{"a x", "b y"}}) }, `rerun with --allow "a x" --allow "b y")`, "auto"},
+		"no prefix":       {func() { shell(ui.ShellPrompt{Command: "echo hi > a", Reason: "redirection"}) }, "--permission-mode auto, or run kode without -p", "--allow"},
+		"a rule asks":     {func() { shell(ui.ShellPrompt{Command: "git push", Reason: `"git push" matches ask rule`}) }, "; run kode without -p", "--"},
+		"auto mode, left": {func() { refused = true; shell(ui.ShellPrompt{Command: "curl x"}); refused = false }, "; run kode without -p", "--"},
+		"an edit":         {func() { edit(ui.EditPrompt{Path: "a"}) }, "--permission-mode acceptEdits", "without -p"},
+		"an edit, always": {func() { edit(ui.EditPrompt{Path: "AGENTS.md", EveryMode: true}) }, "; run kode without -p", "--"},
+		"a file outside": {func() {
+			_, _ = h.ApproveExternalRead(t.Context(), ui.ExternalReadPrompt{TargetPath: "/opt/my docs/a.md", Directory: "/opt/my docs"})
+		}, "--add-dir '/opt/my docs' lets kode work there", "--permission-mode"},
+		"a web page":  {func() { _, _ = h.ApproveWeb(t.Context(), ui.WebPrompt{Domain: "example.com"}) }, "permissions.allow_domains in ~/.kode/config.yaml", "/permissions"},
+		"an MCP tool": {func() { _, _ = h.ApproveMCPTool(t.Context(), ui.MCPToolPrompt{Tool: "mcp__a__b"}) }, "permissions.allow_mcp_tools in ~/.kode/config.yaml", "once"},
+	} {
+		stderr.Reset()
+		tc.ask()
+		_, way, _ := strings.Cut(stderr.String(), "in -p mode")
+		if !strings.Contains(way, tc.want) || strings.Contains(way, tc.none) {
+			t.Errorf("%s: %q, want %q and no %q", name, stderr.String(), tc.want, tc.none)
+		}
+	}
+}
+
 func TestRunREPLAndPrintExecuteMultiStepReActToolLoopAndCompact(t *testing.T) {
 	t.Parallel()
 

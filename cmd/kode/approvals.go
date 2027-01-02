@@ -104,6 +104,9 @@ func (h *headlessApprover) judged(ctx context.Context, req ui.Request) (ui.Appro
 	return h.judge(ctx, req)
 }
 
+// withoutPrint is the way on for what only a person can allow.
+const withoutPrint = "run kode without -p"
+
 const headlessFeedback = "denied automatically: no one can approve in -p mode; the user can rerun with --allow or --permission-mode"
 
 func (h *headlessApprover) CanAnswer() bool { return true }
@@ -114,25 +117,35 @@ func (h *headlessApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui
 		op = "edit_file"
 	}
 	hint := "rerun with --permission-mode acceptEdits"
-	if req.NoAutoEdit {
+	switch {
+	case req.NoAutoEdit:
 		// A MEMORY.md pin asks in every mode but auto; only an interactive
 		// session or auto mode can pin.
 		hint = "pin it from an interactive session or rerun with --permission-mode auto"
+	case req.EveryMode:
+		hint = withoutPrint
 	}
 	h.notice("denied %s %s (no one can approve in -p mode; %s)", op, oneLine(req.Path), hint)
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
 func (h *headlessApprover) ApproveShell(ctx context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error) {
-	if res, ok := h.judged(ctx, req.Request()); ok {
+	res, ok := h.judged(ctx, req.Request())
+	if ok {
 		return res, nil
 	}
-	hint := "rerun with --allow <command prefix>"
-	if len(req.PersistPrefixes) > 0 {
-		hint = fmt.Sprintf("rerun with --allow %q", req.PersistPrefixes[0])
+	hint := "rerun with --permission-mode auto, or " + withoutPrint // a command without a prefix is none that a rule can allow
+	switch {
+	case len(req.PersistPrefixes) > 0:
+		hint = "rerun with"
+		for _, prefix := range req.PersistPrefixes {
+			hint += fmt.Sprintf(" --allow %q", prefix)
+		}
+	case res.Feedback != "" || forPerson(req.Request()): // auto mode leaves it to a person too
+		hint = withoutPrint
 	}
 	if req.Outside {
-		h.notice("denied bash: %s (it needs your yes to run outside the sandbox, and -p asks nobody; run kode without -p)", oneLine(req.Command))
+		h.notice("denied bash: %s (it needs your yes to run outside the sandbox, and -p asks nobody; "+withoutPrint+")", oneLine(req.Command))
 		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "only a person can let a command out of the sandbox, and in -p mode nobody is asked. Go on without it, and name the command in your answer"}, nil
 	}
 	h.notice("denied bash: %s (no one can approve in -p mode; %s)", oneLine(req.Command), oneLine(hint))
@@ -145,13 +158,13 @@ func (h *headlessApprover) ApproveExternalRead(ctx context.Context, req ui.Exter
 	} else if ok {
 		return ui.ReadDenied, ui.ReadRefusal(res.Feedback)
 	}
-	h.notice("denied reading %s outside the workspace (no one can approve in -p mode)", oneLine(req.TargetPath))
-	// Reads outside ask in every permission mode, so it names no flag to rerun with.
+	// Reads outside ask in every permission mode; only a directory of the workspace is open to them.
+	h.notice("denied reading %s outside the workspace (no one can approve in -p mode; --add-dir %s lets kode work there)", oneLine(req.TargetPath), oneLine(shellQuoted(req.Directory)))
 	return ui.ReadDenied, ui.ReadRefusal("denied automatically: no one can approve in -p mode")
 }
 
 func (h *headlessApprover) ApproveProjectHooks(_ context.Context, req ui.ProjectHooksPrompt) (bool, error) {
-	h.notice("skipped untrusted project hooks in %s (no one can approve in -p mode)", oneLine(req.WorktreeRoot))
+	h.notice("skipped untrusted project hooks in %s (no one can approve in -p mode; trust them once in an interactive session)", oneLine(req.WorktreeRoot))
 	return false, nil
 }
 
@@ -173,7 +186,7 @@ func (h *headlessApprover) ApproveWeb(ctx context.Context, req ui.WebPrompt) (ui
 	if tool == "" {
 		tool = "web_fetch"
 	}
-	h.notice("denied %s to %s (no one can approve in -p mode; allow %q in /permissions or permissions.allow_domains)", tool, oneLine(req.Domain), oneLine(req.Domain))
+	h.notice("denied %s to %s (no one can approve in -p mode; %s)", tool, oneLine(req.Domain), allowForGood("allow_domains"))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
@@ -209,8 +222,13 @@ func (h *headlessApprover) ApproveMCPTool(ctx context.Context, req ui.MCPToolPro
 	if res, ok := h.judged(ctx, req.Request()); ok {
 		return res, nil
 	}
-	h.notice("denied MCP tool %s (no one can approve in -p mode; add it to permissions.allow_mcp_tools or allow it once from an interactive session)", oneLine(req.Tool))
+	h.notice("denied MCP tool %s (no one can approve in -p mode; %s)", oneLine(req.Tool), allowForGood("allow_mcp_tools"))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
+}
+
+// allowForGood says how the user lets every later run do what this one could not.
+func allowForGood(list string) string {
+	return "add it to permissions." + list + " in ~/.kode/config.yaml, or answer \"don't ask again\" in an interactive session"
 }
 
 func (h *headlessApprover) notice(format string, args ...any) {
