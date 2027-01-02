@@ -38,6 +38,10 @@ func (a *app) sessionWorktree(ctx context.Context, sessionID string) (taskWorktr
 		wt, err := a.addWorktree(ctx, name, "HEAD")
 		return wt, err
 	}
+	if a.halfMade(ctx, dir) { // the session has not begun in it
+		a.bestEffortRemoveWorktree(ctx, dir, "worktree-"+name)
+		return a.addWorktree(ctx, name, "HEAD")
+	}
 	wt, err := a.openTaskWorktree(ctx, dir)
 	wt.branch = "worktree-" + name
 	return wt, err

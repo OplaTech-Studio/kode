@@ -211,14 +211,14 @@ func (t *teamTree) release(dir string) {
 
 // add makes a worktree at the last commit of the checkout. One that is there was
 // made right before kode ended, and nobody has worked in it. That of an agent is
-// made anew, as git may not have been done with it; a result with something in
-// it is that of a team that is over.
+// made anew, as git may not have been done with it, and so is a result that git was
+// killed at; any other with something in it is that of a team that is over.
 func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error) {
 	name := t.name + "-" + agentName
 	dir := filepath.Join(t.app.Workspace.WorktreesDir, name)
 	_, lErr := os.Lstat(dir)
 	found := lErr == nil
-	if found && agentName != resultPlace {
+	if found && (agentName != resultPlace || t.app.halfMade(ctx, dir)) {
 		if err := t.clear(ctx, treePlace{Dir: dir, Branch: "worktree-" + name}); err != nil {
 			return treePlace{}, err
 		}
@@ -886,7 +886,7 @@ func (t *teamTree) clear(ctx context.Context, p treePlace) error {
 		return fmt.Errorf("remove worktree %s: %w", p.Dir, errors.Join(err, mErr))
 	}
 	_ = os.Remove(t.ownIndex(p.Dir))
-	if _, err := t.app.runGit(ctx, "worktree", "remove", gitForce, p.Dir); err != nil {
+	if _, err := t.app.runGit(ctx, "worktree", "remove", gitForce, gitForce, p.Dir); err != nil {
 		list, lErr := t.app.runGit(ctx, "worktree", "list", gitPorcelain)
 		if lErr != nil || slices.ContainsFunc(parseWorktreeList(list), func(l listedWorktree) bool { return filepath.Base(l.path) == filepath.Base(p.Dir) }) {
 			return err

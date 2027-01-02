@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -603,4 +604,79 @@ func TestTheIndexOfAnAgentIsNotBelieved(t *testing.T) {
 	if got := r.read(r.tree.record.Result.Dir, "api/named.txt"); got != "(none)" {
 		t.Errorf("the result has a file that is only in the index: %q", got)
 	}
+}
+
+// halfWorktree leaves a worktree as git does when it is killed while it makes it: locked,
+// without an index and without most files.
+func halfWorktree(t *testing.T, r *treeRig, name string) (dir string) {
+	t.Helper()
+	dir = filepath.Join(r.app.Workspace.WorktreesDir, name)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.repo, "worktree", "add", "-b", "worktree-"+name, dir, "HEAD")
+	wt, err := r.app.openTaskWorktree(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.WriteFile(filepath.Join(wt.gitDir, "locked"), []byte("initializing"), 0o600),
+		os.Remove(filepath.Join(wt.gitDir, "index")), os.RemoveAll(filepath.Join(dir, "api"))); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The computer goes off while git makes a worktree, which takes long in a large repository.
+// The team could never go on after that, and a session took the files that were missing for
+// deleted ones.
+func TestAWorktreeThatGitWasKilledAtIsMadeAnew(t *testing.T) {
+	whole := func(t *testing.T, r *treeRig, dir string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.read(dir, "api/a.txt"); !strings.HasPrefix(got, "one\n") {
+			t.Errorf("api/a.txt in %s is %q", dir, got)
+		}
+	}
+	t.Run("result", func(t *testing.T) {
+		r := newTreeRig(t)
+		dir := halfWorktree(t, r, "run2-result")
+		tree, err := r.app.openTeamTree(t.Context(), "run2", filepath.Join(t.TempDir(), "tree.json"))
+		whole(t, r, dir, err)
+		if left, err := tree.Close(t.Context()); left != "" || err != nil {
+			t.Errorf("a result without changes: %q, %v", left, err)
+		}
+	})
+	t.Run("member", func(t *testing.T) {
+		r := newTreeRig(t)
+		halfWorktree(t, r, "run1-ann")
+		dir, err := r.tree.Place(t.Context(), "ann")
+		whole(t, r, dir, err)
+	})
+	t.Run("session", func(t *testing.T) {
+		r := newTreeRig(t)
+		halfWorktree(t, r, sessionWorktreeName("abc"))
+		wt, err := r.app.sessionWorktree(t.Context(), "abc")
+		whole(t, r, wt.dir, err)
+	})
+	t.Run("nobody", func(t *testing.T) {
+		r := newTreeRig(t)
+		dir := halfWorktree(t, r, "general-1")
+		if kept, err := r.app.worktreesWithWork(t.Context()); err != nil || slices.ContainsFunc(kept, func(wt workedWorktree) bool { return wt.name == "general-1" }) {
+			t.Errorf("/worktrees offers %v, %v", kept, err)
+		}
+		r.app.sweepWorktrees(t.Context(), r.app.Workspace.WorktreesDir)
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("git may still be at it: %v", err)
+		}
+		old := time.Now().Add(-2 * halfMadeAge)
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+		r.app.sweepWorktrees(t.Context(), r.app.Workspace.WorktreesDir)
+		if list := r.git(r.repo, "worktree", "list") + r.git(r.repo, "branch"); strings.Contains(list, "general-1") {
+			t.Errorf("it is still there:\n%s", list)
+		}
+	})
 }

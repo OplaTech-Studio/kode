@@ -34,6 +34,8 @@ const (
 	// worktreeSweepAge is how old a leftover worktree must be before the sweep
 	// considers it (Claude Code's cleanupPeriodDays default).
 	worktreeSweepAge = 30 * 24 * time.Hour
+	// halfMadeAge is after how long nobody makes a worktree any more that is not done.
+	halfMadeAge = time.Hour
 )
 
 // The git arguments that the worktree and team tree commands pass, each of
@@ -641,6 +643,20 @@ func (a *app) openTaskWorktree(ctx context.Context, dir string) (taskWorktree, e
 	return taskWorktree{dir: resolved, gitDir: gitDir, common: common}, nil
 }
 
+// halfMade reports whether git was killed while it made wt. It keeps a worktree locked until all
+// files are there, and writes the index after them. Whoever took the files that are missing for
+// deleted ones would delete them for the user.
+func (wt taskWorktree) halfMade() bool {
+	_, locked := os.Lstat(filepath.Join(wt.gitDir, "locked"))
+	_, index := os.Lstat(filepath.Join(wt.gitDir, "index"))
+	return locked == nil && errors.Is(index, os.ErrNotExist)
+}
+
+func (a *app) halfMade(ctx context.Context, dir string) bool {
+	wt, err := a.openTaskWorktree(ctx, dir)
+	return err == nil && wt.halfMade()
+}
+
 // gitAccess is what a command in the worktree may write of git: what a commit
 // needs, or for an agent of a teamTree only the index in the directory index. It
 // hands in its files and commits nothing, and with the shared refs its commands
@@ -714,6 +730,10 @@ func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
 		return
 	}
 	for _, wt := range kept {
+		if wt.halfMade() && time.Since(wt.changed) > halfMadeAge {
+			a.bestEffortRemoveWorktree(ctx, wt.dir, wt.branch)
+			continue
+		}
 		if !wt.onBranch || time.Since(wt.changed) < worktreeSweepAge || needed[wt.dir] {
 			continue
 		}
@@ -849,8 +869,8 @@ func (a *app) execGit(ctx context.Context, dir string, args []string) (string, e
 func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
-	if wtDir != "" {
-		_, _ = a.runGit(cctx, "worktree", "remove", gitForce, wtDir)
+	if wtDir != "" { // one that git was stopped at is still locked, which takes the word twice
+		_, _ = a.runGit(cctx, "worktree", "remove", gitForce, gitForce, wtDir)
 	}
 	if branch != "" {
 		_, _ = a.runGit(cctx, "branch", "-D", branch)

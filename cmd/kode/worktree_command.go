@@ -229,6 +229,7 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	if err != nil {
 		return nil, err
 	}
+	kept = slices.DeleteFunc(kept, func(wt keptWorktree) bool { return wt.halfMade() }) // nobody has worked in those
 	var sessions []fleet.Session
 	if !a.fleet.Empty() {
 		sessions, _ = a.fleet.List(ctx) // they only give the names
