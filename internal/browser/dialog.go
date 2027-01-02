@@ -71,6 +71,32 @@ func (m *Manager) noteWindow(sessionID string, params json.RawMessage) {
 	}
 }
 
+// noteRefused records that a page began to save a file, or asked for one of the user. It gets
+// neither, and without a word the model took the button of an export for broken.
+func (m *Manager) noteRefused(ev cdpEvent) {
+	var p struct {
+		Name string `json:"suggestedFilename"`
+		URL  string `json:"url"`
+	}
+	_ = json.Unmarshal(ev.Params, &p) // it is refused without a name as well
+	t := m.lockSession(ev.SessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	saves := ev.Method == "Page.downloadWillBegin"
+	if saves {
+		t.console.add(fmt.Sprintf("[download] %q not saved: %s", ui.ClipOneLine(p.Name, 120), scrubURL(p.URL)))
+	}
+	switch {
+	case t.op == nil:
+	case saves:
+		t.op.download.Store(true)
+	default:
+		t.op.file.Store(true)
+	}
+}
+
 // wasTab reports whether kode opened targetID, also when that tab is closed by now:
 // Chrome may tell of a tab later than it is used.
 func (m *Manager) wasTab(targetID string) bool {
@@ -155,6 +181,12 @@ func (o *activeBrowserOp) note() string {
 	var note string
 	if o.dialogs.Load() > 0 {
 		note = " (the page opened a JavaScript dialog and kode answered it; see browser_console)"
+	}
+	if o.download.Load() {
+		note += " (the page offered a file to download, which kode's browser does not save; browser_console names it)"
+	}
+	if o.file.Load() {
+		note += " (the page asked for a file of this computer to upload, which kode's browser cannot give it)"
 	}
 	o.errMu.Lock()
 	refused := o.frameErr

@@ -118,9 +118,10 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 
 	watch := m.watchLoad(t)
 	var navResp struct {
-		FrameID   string `json:"frameId"`
-		LoaderID  string `json:"loaderId"`
-		ErrorText string `json:"errorText"`
+		FrameID    string `json:"frameId"`
+		LoaderID   string `json:"loaderId"`
+		ErrorText  string `json:"errorText"`
+		IsDownload bool   `json:"isDownload"`
 	}
 	err := cdp.Call(navCtx, t.sessionID, "Page.navigate", map[string]any{
 		"url": address.String(),
@@ -139,6 +140,9 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 			why = fmt.Sprintf("the server has not answered within %s", m.opts.LoadTimeout)
 		}
 		return refusal(toolName+" failed: "+ui.ClipOneLine(why, 220), "navigate failed"), nil
+	}
+	if navResp.IsDownload { // the event for it may come later
+		op.download.Store(true)
 	}
 	if failed := strings.TrimSpace(navResp.ErrorText); failed != "" {
 		return refusal(toolName+" failed: "+ui.ClipOneLine(m.notOpened(t, op, address, failed), 220), "navigate failed"), nil

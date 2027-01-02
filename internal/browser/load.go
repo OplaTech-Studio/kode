@@ -205,6 +205,8 @@ func (m *Manager) notOpened(t *tab, op *activeBrowserOp, address *url.URL, faile
 	op.errMu.Lock()
 	defer op.errMu.Unlock()
 	switch {
+	case op.download.Load():
+		return "the address is a file to download, not a page; web_fetch reads one that is text"
 	case errors.Is(op.unreached, syscall.ECONNREFUSED):
 		return "no server listens at " + net.JoinHostPort(address.Hostname(), portOf(address)) + "; start it first"
 	case op.unreached != nil:

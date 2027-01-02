@@ -32,6 +32,28 @@ func TestTheResultTellsWhatWentWrongWithThePage(t *testing.T) {
 			reply: map[string]any{"frameId": "page-1", "loaderId": "l", "errorText": "net::ERR_HTTP_RESPONSE_CODE_FAILURE"},
 			tool:  "browser_open", args: open, want: "the server answered HTTP 500 without a page",
 		},
+		{
+			name: "an address that is a download", on: "Page.navigate",
+			happens: func(h *browserHarness) {
+				h.cdp.emitEvent("sess-1", "Page.downloadWillBegin", map[string]any{"url": "https://approved.example/a?token=abc", "suggestedFilename": "a.zip"})
+			},
+			reply: map[string]any{"frameId": "page-1", "loaderId": "l", "errorText": "net::ERR_ABORTED"},
+			tool:  "browser_open", args: open, want: "a file to download, not a page", logs: `[download] "a.zip" not saved: https://approved.example/a?token=[redacted]`,
+		},
+		{
+			name: "a click that downloads", on: "Input.dispatchMouseEvent",
+			happens: func(h *browserHarness) {
+				h.cdp.emitEvent("sess-1", "Page.downloadWillBegin", map[string]any{"url": "https://approved.example/x", "suggestedFilename": "x.csv"})
+			},
+			tool: "browser_click", args: map[string]any{"ref": "e3"}, want: "offered a file to download", logs: `"x.csv"`,
+		},
+		{
+			name: "a click that asks for a file", on: "Input.dispatchMouseEvent",
+			happens: func(h *browserHarness) {
+				h.cdp.emitEvent("sess-1", "Page.fileChooserOpened", map[string]any{"mode": "selectSingle"})
+			},
+			tool: "browser_click", args: map[string]any{"ref": "e3"}, want: "asked for a file of this computer",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
