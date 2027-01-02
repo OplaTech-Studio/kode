@@ -31,20 +31,26 @@ func TestTheRecapOfANight(t *testing.T) {
 		{Kind: diaryLet, What: "curl https://example.com"},
 		{Kind: diaryRefused, What: "npm publish", Why: "nobody asked for that", By: "the second model", Asked: &ui.Request{Action: "npm publish"}, Sum: "s2"},
 		{Kind: diaryRefused, What: "git commit -m cart", Why: "index.lock: Permission denied", By: tools.HeldBySandbox},
+		{Kind: diaryRefused, What: "npm test", Why: "nobody answered in time", Asked: &ui.Request{Action: "npm test"}, Sum: "s3"},
 		{Kind: diaryCommit, What: "feat: a cart", Why: "abc1234"},
 		{Kind: diaryAgent, What: "scout"},
 		{Kind: diaryAgent, What: "tester", Why: "Error: the key has no right", Bad: true},
 		{Kind: diaryWait, Why: "the quota is used up", Took: 30 * 60 * 1000},
 		{Kind: diaryTurn, Took: 60 * 60 * 1000, Bad: true},
+		{Kind: diaryTyped, What: "keep the names"}, // in the middle of it, so the night began before
 		{Kind: diaryTurn, Took: 60 * 60 * 1000, Cost: 3.5, In: 2_000_000, Cached: 1_800_000, Out: 40_000},
 		{Kind: diaryGoal, What: "the shop works", Why: "reached"},
 		{Kind: diaryTyped, What: "good morning"},
 	} {
+		if h.Kind == diaryTurn {
+			clock = clock.Add(time.Duration(h.Took) * time.Millisecond)
+		}
 		d.note(h)
 	}
 	a := &app{diary: d, sessionID: d.session}
 	got := a.story(t.Context(), false, clock.Add(8*time.Hour)).lay(100)
-	const want = `since you wrote "/goal check=\"make test\" the shop works", 8h17m ago
+	const want = `since you wrote "/goal check=\"make test\" the shop works", 10h19m ago
+/recap all tells what was before
 
 failed
   agent tester: Error: the key has no right
@@ -61,6 +67,7 @@ refused
   rm -rf data · by a rule: deny_commands has rm
   2. npm publish · by the second model: nobody asked for that
   git commit -m cart · by the sandbox: index.lock: Permission denied
+  3. npm test · nobody answered in time
   /recap allow <number> lets one with a number run, once
   what the sandbox refused: tell kode to run it outside of it, and it asks you first
 
@@ -89,5 +96,32 @@ func TestTheDiaryNamesWhatKeptACall(t *testing.T) {
 	d.called("main", "write_file", args, tools.CallOutput{Summary: "+1"})
 	if len(d.early) != 2 || d.early[0].By != "a hook" || !strings.HasSuffix(d.early[0].Why, "no files today") || d.early[1].By != "a rule" || d.early[1].Why != "deny_paths has a.txt" {
 		t.Errorf("noted %+v", d.early)
+	}
+}
+
+// Words that come while the work goes on are a part of it: /recap began at them, and hid what had been
+// refused an hour before.
+func TestTheRecapBeginsWithTheWork(t *testing.T) {
+	t.Parallel()
+	minute := time.Minute.Milliseconds()
+	typed := func(at int64, what string) happened { return happened{At: at * minute, Kind: diaryTyped, What: what} }
+	turn := func(at, took int64) happened { return happened{At: at * minute, Kind: diaryTurn, Took: took * minute} }
+	for name, tc := range map[string]struct {
+		all  []happened
+		want int
+	}{
+		"nothing yet":                       {nil, 0},
+		"one turn":                          {[]happened{typed(1, "a"), turn(9, 8)}, 0},
+		"two, one after the other":          {[]happened{typed(1, "a"), turn(9, 8), typed(10, "b"), turn(15, 5)}, 2},
+		"words in the middle of a turn":     {[]happened{typed(1, "a"), typed(5, "b"), turn(9, 8)}, 0},
+		"between two turns of a goal":       {[]happened{typed(1, "/goal x"), turn(9, 8), typed(10, "b"), turn(15, 5)}, 0},
+		"after a goal":                      {[]happened{typed(1, "/goal x"), turn(9, 8), {At: 9 * minute, Kind: diaryGoal}, typed(10, "b"), turn(15, 5)}, 3},
+		"another goal":                      {[]happened{typed(1, "/goal x"), turn(9, 8), typed(10, "/goal y"), turn(15, 5)}, 2},
+		"good morning behind the night":     {[]happened{typed(1, "a"), turn(90, 89), typed(100, "morning")}, 0},
+		"in the middle, and a new one then": {[]happened{typed(1, "a"), typed(2, "b"), turn(9, 8), typed(10, "c"), turn(20, 9)}, 3},
+	} {
+		if got := sinceWhen(tc.all); got != tc.want {
+			t.Errorf("%s: it begins at entry %d, want %d", name, got, tc.want)
+		}
 	}
 }

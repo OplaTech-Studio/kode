@@ -40,7 +40,10 @@ func (r *repl) recap(ctx context.Context, args string) (slash.Result, error) {
 type story struct {
 	now, since time.Time
 	began      string // what the user wrote then, "" for the whole session
+	before     bool   // something happened before that, too
 	waits      []string
+	teams      []string // what the agents beside the conversation have done
+	spent      []string // and what they took
 	place      []string // where its changes are, when that is not the folder of the user
 	taken      []string // or what the user has taken over of them
 	todos      []ui.TodoItem
@@ -56,18 +59,9 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	edited := s.of(diaryFile)
 	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
 	if !all {
-		// The words behind which something happened: who types /recap has just come back, and may have
-		// said good morning first.
-		from := -1
-		for i, h := range s.happened {
-			if h.Kind == diaryTyped && slices.ContainsFunc(s.happened[i:], func(h happened) bool { return h.Kind == diaryTurn && h.Took >= longTurn.Milliseconds() }) {
-				from = i
-			}
-		}
-		if from < 0 {
-			from = max(0, lastIndex(s.happened, diaryTyped))
-		}
-		s.happened = s.happened[min(from, len(s.happened)):]
+		from := sinceWhen(s.happened)
+		s.before = slices.ContainsFunc(s.happened[:from], func(h happened) bool { return h.Kind != diaryTyped })
+		s.happened = s.happened[from:]
 	}
 	if len(s.happened) > 0 {
 		s.since = time.UnixMilli(s.happened[0].At)
@@ -79,6 +73,7 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.todos = a.Todos.MainItems()
 	}
 	s.waits = a.waitsForUser(ctx, s.happened)
+	s.teams, s.spent = a.teamsSince(ctx, s.since)
 	switch where, taken := a.background.changesAt(ctx); {
 	case taken:
 		s.taken = []string{where}
@@ -88,6 +83,71 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 		s.place = a.notCommittedHere(ctx, edited)
 	}
 	return s
+}
+
+// sinceWhen is the entry that /recap begins at: the words behind which something happened. Who types
+// /recap has just come back, and may have said good morning first. Words in the middle of the work do
+// not count either, as what had happened by then is a part of it.
+func sinceWhen(all []happened) int {
+	from := -1
+	for i, h := range all {
+		if h.Kind == diaryTyped && slices.ContainsFunc(all[i:], func(h happened) bool { return h.Kind == diaryTurn && h.Took >= longTurn.Milliseconds() }) {
+			from = i
+		}
+	}
+	if from < 0 {
+		from = lastIndex(all, diaryTyped)
+	}
+	for from > 0 && amidWork(all, from) {
+		earlier := lastIndex(all[:from], diaryTyped)
+		if earlier < 0 {
+			break
+		}
+		from = earlier
+	}
+	return max(0, from)
+}
+
+// amidWork reports whether the words at i were written while a turn or a goal from before was under way.
+func amidWork(all []happened, i int) bool {
+	if slices.ContainsFunc(all[i:], func(h happened) bool { return h.Kind == diaryTurn && h.At-h.Took < all[i].At }) {
+		return true
+	}
+	for _, h := range slices.Backward(all[:i]) {
+		switch {
+		case h.Kind == diaryGoal:
+			return false
+		case h.Kind == diaryTyped && strings.HasPrefix(h.What, "/goal ") && !strings.HasPrefix(all[i].What, "/goal "):
+			return true
+		}
+	}
+	return false
+}
+
+// teamsSince says how far the teams of the session are that have worked since then, and what they have
+// taken, this conversation as their lead included.
+func (a *app) teamsSince(ctx context.Context, since time.Time) (done, spent []string) {
+	for _, kind := range []string{swarmBoardKind, teamworkBoardKind} {
+		b, err := a.teamBoard(ctx, kind)
+		if err != nil || !slices.ContainsFunc(b.Tasks, func(t ui.BoardTask) bool { return !t.At.Before(since) }) &&
+			!slices.ContainsFunc(b.Log, func(l ui.BoardEntry) bool { return !l.At.Before(since) }) {
+			continue
+		}
+		all, names := 0, []string(nil)
+		for _, t := range b.Tasks {
+			if t.Under {
+				continue
+			}
+			if all++; t.Group == ui.BoardDone {
+				names = append(names, t.Title)
+			}
+		}
+		done = append(done, strings.TrimSuffix(fmt.Sprintf("the team did %d of %d tasks: %s", len(names), all, named(names)), ": "))
+		if len(b.Brief) > 0 {
+			spent = append(spent, "the whole team, with this conversation: "+b.Brief[0])
+		}
+	}
+	return done, spent
 }
 
 // notCommittedHere says which of the files that kode has edited in this folder are in no commit yet.
@@ -199,6 +259,9 @@ func (s story) lay(width int) string {
 		ago = plainDuration(past)
 	}
 	fmt.Fprintf(&b, "%s %s ago\n", head, ago)
+	if s.before {
+		b.WriteString("/recap all tells what was before\n")
+	}
 	part := func(title string, rows []string) {
 		if len(rows) == 0 {
 			return
@@ -215,7 +278,7 @@ func (s story) lay(width int) string {
 	part("where its changes are", s.place)
 	part("its changes", s.taken)
 	part("refused", s.notAllowed())
-	part("used", s.used())
+	part("used", append(s.used(), s.spent...))
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -248,7 +311,7 @@ func (s story) ended() (out, failed []string) {
 	if len(finished) > 0 {
 		out = append(out, fmt.Sprintf("%d of %d steps: %s", len(finished), len(s.todos), named(finished)))
 	}
-	out = append(out, s.files()...)
+	out = append(append(out, s.teams...), s.files()...)
 	if commits := s.of(diaryCommit); len(commits) > 0 {
 		names := make([]string, len(commits))
 		for i, h := range commits {
@@ -316,7 +379,12 @@ func (s story) notAllowed() (out []string) {
 		if ran {
 			row += " · you let it run"
 		}
-		out = append(out, row+" · by "+r.By+": "+r.Why)
+		if r.By != "" {
+			row += " · by " + r.By + ":"
+		} else {
+			row += " ·"
+		}
+		out = append(out, row+" "+r.Why)
 	}
 	if more := len(all) - 2*recapMost; more > 0 {
 		out = append(out, fmt.Sprintf("   and %d more", more))
