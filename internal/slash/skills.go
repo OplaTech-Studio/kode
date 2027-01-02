@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -438,7 +439,7 @@ func (c *Catalog) open(names ...string) {
 }
 
 // loadedSkill is how a skill that was called begins in a conversation.
-var loadedSkill = regexp.MustCompile(`<skill name="([a-z0-9_-]+)">`)
+var loadedSkill = regexp.MustCompile(`<skill name="([a-z0-9_-]+)"(?: arguments="|>)`)
 
 // Resumed opens the folders of the skills that were called in a conversation that goes on.
 func (c *Catalog) Resumed(history []llm.Message) {
@@ -589,7 +590,11 @@ func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (st
 		return "", errManualOnlySkill
 	}
 	safeBody := textutil.EscapeClosingTag(entry.aboutFiles(expandSkillArguments(body, args)), "skill")
-	return fmt.Sprintf("<skill name=%q>\n%s\n</skill>", entry.name, safeBody), nil
+	typed := ""
+	if args = strings.TrimSpace(args); args != "" { // for the screens: in the body nothing tells them from the rest
+		typed = " arguments=" + strconv.Quote(textutil.Cut(args, maxTypedArguments, "…"))
+	}
+	return fmt.Sprintf("<skill name=%q%s>\n%s\n</skill>", entry.name, typed, safeBody), nil
 }
 
 func (c *Catalog) readSkillFile(entry skillEntry) (string, error) {
@@ -879,6 +884,9 @@ func parseSkillMarkdown(raw string) (skillFrontmatter, string, error) {
 	}
 	return fm, strings.TrimSpace(body), nil
 }
+
+// maxTypedArguments is how much of what was typed behind a skill its tag has.
+const maxTypedArguments = 1000
 
 // expandSkillArguments substitutes only $ARGUMENTS (never ${CLAUDE_PLUGIN_ROOT} or OS env vars).
 func expandSkillArguments(body, args string) string {

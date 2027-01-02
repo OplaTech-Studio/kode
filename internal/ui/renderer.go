@@ -1080,11 +1080,22 @@ func TypedText(content string) string {
 		return "! " + strings.TrimSpace(cmd)
 	}
 	if rest, ok := strings.CutPrefix(content, `<skill name="`); ok {
-		if name, _, found := strings.Cut(rest, `"`); found && name != "" {
-			return "/" + name
+		if name, rest, found := strings.Cut(rest, `"`); found && name != "" {
+			return strings.TrimSpace("/" + name + " " + skillArguments(rest))
 		}
 	}
 	return typedTeam(content)
+}
+
+// skillArguments is what the user typed behind a skill, out of its tag.
+func skillArguments(rest string) string {
+	quoted, _ := strings.CutPrefix(rest, " arguments=")
+	quoted, err := strconv.QuotedPrefix(quoted)
+	if err != nil { // there is none, or this is a title, which is cut anywhere
+		return ""
+	}
+	typed, _ := strconv.Unquote(quoted)
+	return typed
 }
 
 // How the messages begin that /swarm, /teamwork and /teamwork revise send to the

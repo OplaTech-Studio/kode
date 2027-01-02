@@ -27,7 +27,7 @@ func TestBuiltinSkillsAreForTheUserOnly(t *testing.T) {
 			t.Errorf("/%s = %+v, %v", name, spec, ok)
 		}
 		prompt, matched, err := cat.InvokeSlash(t.Context(), name, "only the parser")
-		if err != nil || !matched || !strings.HasPrefix(prompt, `<skill name="`+name+`">`) ||
+		if err != nil || !matched || !strings.HasPrefix(prompt, `<skill name="`+name+`" arguments="only the parser">`) ||
 			!strings.Contains(prompt, "typed after the command: only the parser\n") || strings.Contains(prompt, "disable-model") {
 			t.Errorf("/%s = %q, %v, %v", name, prompt, matched, err)
 		}

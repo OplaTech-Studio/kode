@@ -135,13 +135,14 @@ func TestTranscriptShowsSkillTurnsAsTheTypedCommand(t *testing.T) {
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "<skill name=\"greet-user\">\nGreet bob warmly.\n</skill>"},
 		{Role: llm.RoleAssistant, Content: "Hi bob."},
+		{Role: llm.RoleUser, Content: "<skill name=\"greet-user\" arguments=\"an, \\\"tối nay\\\"\">\nGreet an warmly.\n</skill>"},
 	}
 	var out bytes.Buffer
 	r := ui.NewRenderer(&out, ui.NewStyles(true))
 	r.SetInteractive(func() int { return 60 })
 	r.Transcript(history, nil)
 	got := out.String()
-	if !strings.Contains(got, "> /greet-user\n") || strings.Contains(got, "<skill") || strings.Contains(got, "Greet bob") {
+	if !strings.Contains(got, "> /greet-user\n") || !strings.Contains(got, "> /greet-user an, \"tối nay\"\n") || strings.Contains(got, "<skill") || strings.Contains(got, "Greet bob") {
 		t.Fatalf("skill turn should read as the typed command, got:\n%s", got)
 	}
 }
