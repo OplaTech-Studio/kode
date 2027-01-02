@@ -48,7 +48,7 @@ export function take(event, place) {
     const blocks = s.from ? (t.entries[s.i]?.blocks || []).slice(0, s.from).concat(s.blocks || []) : s.blocks || []
     t.entries[s.i] = { ...s, blocks }
     t.dirty = Math.min(t.dirty, s.i)
-    if (s.kind === 'shown' && s.what.startsWith('/recap allow ')) t.dirty = 0
+    if (s.kind === 'shown' && s.what.startsWith('/recap allow ') || s.what === 'changes') t.dirty = 0
     if (s.kind === 'me' || s.kind === 'shown') arrived(t, { i: s.i, text: s.kind === 'me' ? s.text : s.what }, s.kind === 'me' && event.cut === undefined)
   }
   if (event.status) {
@@ -245,13 +245,20 @@ function me(e) {
 
 const recapOpens = /^(since you wrote "|the whole session, )/
 
-function recap(bodyText) {
+function recap(bodyText, entry) {
+  const since = open.entries.slice(open.entries.indexOf(entry) + 1).findLast(e => e.what === 'changes' && e.text.startsWith('its changes '))
   const [head, ...rows] = bodyText.split('\n'), out = [el('p', { class: 'foot', text: upper(head) })]
   const does = (name, act) => out.push(el('button', { type: 'button', class: 'link', text: name, onclick: act }))
   let part = ''
   for (const r of rows) {
     const line = r.trim(), n = /^ {2}(\d+)\. /.exec(r)?.[1], says = line.replace(/^\d+\. /, n ? '' : '$&').replace(/ · \/goal resume [^·]*$/, '')
     if (!line || line.startsWith('/recap allow ')) continue
+    if (since && r.startsWith(' ') && part === 'where its changes are') {
+      out.push(el('p', { text: upper(since.text) }))
+      part = ''
+      continue
+    }
+    if (!part && r.startsWith(' ')) continue
     if (line.startsWith('/recap all ')) does('Show the whole session', () => sendOnce('/recap all'))
     else if (!r.startsWith(' ')) out.push(el('h2', { text: upper(part = line) }))
     else out.push(el('p', { text: part !== 'refused' && /^[a-z]+[ ,]/.test(says) ? upper(says) : says }))
@@ -292,7 +299,7 @@ function make(kind, entries, at) {
   if (kind === 'refused') return el('p', { class: 'said no' }, icon('no', 'ic-xs'), el('span', {}, e.state === 'declined' ? 'You said no to ' + (deeds[e.what] || '') : 'Not allowed: ', el('code', { text: bare(e) || e.what }), e.text && el('span', { class: 'foot', text: e.text })))
   if (kind === 'text') return text(e, at)
   if (kind === 'me') return me(e)
-  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
+  if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text, e) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') {
     return el('div', { class: 'broken-block', role: 'status' },
       el('div', { class: 'broken-head' }, makeAxo('alert', 'axo-inline'), el('span', { class: 'broken-title', text: 'Answer stopped early' })),

@@ -493,6 +493,11 @@ async function told() {
   await test('holds', [me('go'), old, { kind: 'note', what: 'changes', text: 'its changes were applied at 08:35: a.go' }])
   await wait('an old recap that knows of it', () => $('.recap')?.innerText.includes('Its changes were applied at 08:35'))
   check('and sends nobody to apply them again', !$('.recap').innerText.includes('/worktrees') && $('.recap').innerText.includes('1 turn'), $('.recap').innerText)
+  await test('holds', [me('go'), { kind: 'shown', what: '/recap', text: ['since you wrote "go", 10m ago', '', 'where its changes are', '  in ~/notes, not committed: a.go'].join('\n') }, { kind: 'note', what: 'changes', text: 'its changes were applied to ~/notes' }])
+  await wait('applied changes note after recap', () => $('#talk').innerText.includes('its changes were applied to ~/notes'))
+  check('a recap replaces its old copy-changes section once changes are applied',
+    $('.recap').innerText.includes('Its changes were applied to ~/notes') && !$('.recap button'),
+    $('.recap').innerText)
   await offer('cart.py has changed since: tell kode to do it again · if that is refused too, you can let it run')
   await wait('that it cannot run any more', () => $('#talk').innerText.includes('It cannot run as it was any more.') && !button('Let it run after all'))
   await test('holds', [me('go'), { kind: 'note', what: 'changes', text: 'a.go changed, in the copy only. To apply it, type /worktrees in kode on the computer.' }])
