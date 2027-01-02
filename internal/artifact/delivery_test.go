@@ -211,3 +211,42 @@ func TestBrokenCommentsFileDoesNotBlockOtherArtifacts(t *testing.T) {
 		t.Fatalf("TakeContextBlock = n=%d, err=%v:\n%s", n, err, block)
 	}
 }
+
+// Adding comments near maxCommentsFileBytes must reserve room for flipping
+// delivered and resolved from false (omitted) to true so existing comments can
+// always be marked delivered and resolved.
+func TestMarkDeliveredAndResolveSucceedNearCommentsFileLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t, "sess")
+	m := mustWrite(t, s, KindDoc, "full.md", "line\n")
+	heavy := strings.Repeat(`"`, MaxCommentBytes) // escapes 2x to 8192 bytes per comment
+	seed := make([]Comment, 330)
+	ids := make([]string, 0, len(seed))
+	for i := range seed {
+		id := strings.Repeat("a", 8) + string([]byte{'0' + byte(i/100), '0' + byte((i/10)%10), '0' + byte(i%10), '0'})
+		seed[i] = Comment{ID: id, Revision: 1, LineStart: 1, LineEnd: 1, Body: heavy, Author: AuthorUser}
+		ids = append(ids, id)
+	}
+	if err := s.writeCheckedCommentsLocked(m.ID, seed); err != nil {
+		t.Fatalf("seed writeCheckedCommentsLocked: %v", err)
+	}
+	// Pack right up against the limit via Store.Comment.
+	for size := MaxCommentBytes; size >= 64; size /= 2 {
+		for {
+			c, err := s.Comment(m.ID, Comment{LineStart: 1, LineEnd: 1, Body: strings.Repeat(`"`, size)})
+			if err != nil {
+				break
+			}
+			ids = append(ids, c.ID)
+		}
+	}
+	if err := s.MarkDelivered(m.ID, ids); err != nil {
+		t.Fatalf("MarkDelivered failed near file limit (%d comments): %v", len(ids), err)
+	}
+	yes := true
+	for _, cid := range ids[len(ids)-3:] {
+		if err := s.UpdateComment(m.ID, cid, nil, &yes); err != nil {
+			t.Fatalf("UpdateComment(resolved=true) failed near file limit: %v", err)
+		}
+	}
+}

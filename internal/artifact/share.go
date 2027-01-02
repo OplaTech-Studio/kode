@@ -158,14 +158,18 @@ func (s *Store) putLocked(m Meta, text string, comments []Comment) error {
 	for i := range comments {
 		comments[i].Revision, comments[i].Delivered = 1, true
 	}
+	commentsData, err := encodeComments(comments, true)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Join(s.dir, m.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "revisions"), 0o700); err != nil {
 		return fmt.Errorf("create artifact: %w", err)
 	}
-	if err := writeAtomic(filepath.Join(dir, "revisions", strconv.Itoa(m.Revision)+".md"), []byte(text)); err != nil {
+	if err := writeAtomic(filepath.Join(dir, "comments.jsonl"), commentsData); err != nil {
 		return err
 	}
-	if err := s.writeCommentsLocked(m.ID, comments); err != nil {
+	if err := writeAtomic(filepath.Join(dir, "revisions", strconv.Itoa(m.Revision)+".md"), []byte(text)); err != nil {
 		return err
 	}
 	return s.writeMetaLocked(m)

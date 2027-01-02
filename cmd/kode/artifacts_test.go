@@ -152,22 +152,22 @@ func TestDeliverCommentsKeepsCommentsUndeliveredWhenSessionSaveFails(t *testing.
 	if err := os.MkdirAll(inst.Workspace.StateDBPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	u.deliverComments(t.Context())
+	if n := u.deliverComments(t.Context()); n != 0 {
+		t.Fatalf("deliverComments on failed save returned %d, want 0", n)
+	}
+	if msg := lastUserMessage(u.session); strings.Contains(msg, "do not lose me") {
+		t.Fatalf("in-memory session kept unsaved comment block: %q", msg)
+	}
 	open, err := u.store.Open(m.ID)
 	if err != nil || len(open) != 1 || open[0].Body != "do not lose me" {
 		t.Fatalf("comments after failed session save = %+v, %v; want still undelivered", open, err)
 	}
-	// Once state.db is writable again, a fresh session for the same conversation
-	// still receives the comment.
+	// Once state.db is writable again, reusing the SAME live session delivers
+	// the comment exactly once with no duplicate.
 	if err := os.RemoveAll(inst.Workspace.StateDBPath); err != nil {
 		t.Fatal(err)
 	}
-	sess2, _, err := inst.newAgentLoop(nil, agent.TurnHooks{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.session = sess2
-	if n := u.deliverComments(t.Context()); n != 1 || !strings.Contains(lastUserMessage(u.session), "do not lose me") {
+	if n := u.deliverComments(t.Context()); n != 1 || strings.Count(lastUserMessage(u.session), "do not lose me") != 1 {
 		t.Fatalf("delivery after recovery = %d, msg=%q", n, lastUserMessage(u.session))
 	}
 	if open, err := u.store.Open(m.ID); err != nil || len(open) != 0 {

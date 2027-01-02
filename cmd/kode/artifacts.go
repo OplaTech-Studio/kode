@@ -395,11 +395,20 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 // session is saved so a failed save or crash does not lose them.
 func (u *artifactUI) deliverComments(ctx context.Context) int {
 	_, n, err := u.store.TakeContextBlock(ctx, func(block string) bool {
+		before := u.session.History()
 		u.session.AddUserContext(block)
-		return u.active.saveBestEffort(ctx, u.app, u.session)
+		if u.active.saveBestEffort(ctx, u.app, u.session) {
+			return true
+		}
+		u.session.Restore(u.session.Prefix(), before)
+		return false
 	})
 	if err != nil {
-		u.app.warnOnce("artifact comments not sent: " + err.Error())
+		msg := "artifact comments not sent: " + err.Error()
+		if n > 0 {
+			msg = "some artifact comments could not be updated: " + err.Error()
+		}
+		u.app.warnOnce(msg)
 	}
 	return n
 }

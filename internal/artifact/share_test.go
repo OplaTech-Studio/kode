@@ -486,3 +486,35 @@ func TestPutPlanDoesNotWriteMetaWhenCommentsWriteFails(t *testing.T) {
 		t.Fatalf("broken artifact is visible via Get: err=%v", err)
 	}
 }
+
+// Updating an existing foreign artifact via PutPlan with oversized comments
+// must fail before overwriting revisions/1.md so the old revision stays intact.
+func TestPutPlanUpdateWithOversizedCommentsKeepsOldRevision(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC)
+	s := storeAt(filepath.Join(t.TempDir(), "artifacts"), "sess", &now)
+	id := "0000000000000000001c"
+	initial := packedPlan(t, sharedPlan{
+		Meta: Meta{ID: id, Name: "plan.md", Kind: KindPlan, Status: StatusDraft},
+		Text: "old plan\n",
+	})
+	if err := s.PutPlan(workItem(id, "laptop", initial)); err != nil {
+		t.Fatal(err)
+	}
+	heavy := strings.Repeat(`"`, MaxCommentBytes)
+	tooBig := make([]Comment, 400)
+	for i := range tooBig {
+		tooBig[i] = Comment{ID: "c", Revision: 1, LineStart: 1, LineEnd: 1, Body: heavy, Author: AuthorUser}
+	}
+	update := packedPlan(t, sharedPlan{
+		Meta:     Meta{ID: id, Name: "plan.md", Kind: KindPlan, Status: StatusDraft},
+		Text:     "new text that must not land\n",
+		Comments: tooBig,
+	})
+	if err := s.PutPlan(workItem(id, "laptop", update)); !errors.Is(err, memory.ErrUnusableWork) {
+		t.Fatalf("PutPlan update = %v, want ErrUnusableWork", err)
+	}
+	if text, err := s.Content(id); err != nil || text != "old plan\n" {
+		t.Fatalf("Content after failed update = %q, %v; want %q", text, err, "old plan\n")
+	}
+}

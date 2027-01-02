@@ -510,7 +510,7 @@ func (s *Store) Comment(id string, c Comment) (Comment, error) {
 		c.SessionID = s.sessionID()
 	}
 	c.CreatedAt, c.Resolved, c.Delivered = s.now(), false, false
-	return c, s.writeCommentsLocked(id, append(all, c))
+	return c, s.writeCheckedCommentsLocked(id, append(all, c))
 }
 
 // Comments returns the comments of artifact id, oldest first.
@@ -573,6 +573,9 @@ func (s *Store) UpdateComment(id, cid string, body *string, resolved *bool) erro
 	}
 	if resolved != nil {
 		all[i].Resolved = *resolved
+	}
+	if body != nil {
+		return s.writeCheckedCommentsLocked(id, all)
 	}
 	return s.writeCommentsLocked(id, all)
 }
@@ -694,12 +697,13 @@ func commentIDs(comments []Comment) []string {
 }
 
 func (s *Store) markBatchLocked(marks []commentMark) error {
+	var errs []error
 	for _, m := range marks {
 		if err := s.markDeliveredLocked(m.id, m.cids); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // TakeContextBlock returns the block that gives the agent the comments it has
@@ -837,19 +841,44 @@ func (s *Store) writeMetaLocked(m Meta) error {
 	return writeAtomic(filepath.Join(s.dir, m.ID, "meta.json"), append(b, '\n'))
 }
 
-func (s *Store) writeCommentsLocked(id string, all []Comment) error {
+func encodeComments(all []Comment, reserveFlags bool) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
+	extra := 0
 	for _, c := range all {
 		if err := enc.Encode(c); err != nil {
-			return err
+			return nil, err
+		}
+		if reserveFlags {
+			if !c.Resolved {
+				extra += len(`,"resolved":true`)
+			}
+			if !c.Delivered {
+				extra += len(`,"delivered":true`)
+			}
 		}
 	}
-	if b.Len() > maxCommentsFileBytes {
-		return fmt.Errorf("%w (%d bytes; limit %d)", errCommentsTooLarge, b.Len(), maxCommentsFileBytes)
+	if b.Len()+extra > maxCommentsFileBytes {
+		return nil, fmt.Errorf("%w (%d bytes; limit %d)", errCommentsTooLarge, b.Len()+extra, maxCommentsFileBytes)
 	}
-	return writeAtomic(filepath.Join(s.dir, id, "comments.jsonl"), b.Bytes())
+	return b.Bytes(), nil
+}
+
+func (s *Store) writeCheckedCommentsLocked(id string, all []Comment) error {
+	data, err := encodeComments(all, true)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(s.dir, id, "comments.jsonl"), data)
+}
+
+func (s *Store) writeCommentsLocked(id string, all []Comment) error {
+	data, err := encodeComments(all, false)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(s.dir, id, "comments.jsonl"), data)
 }
 
 // checkName trims name and refuses what cannot be one: empty, too long, or
