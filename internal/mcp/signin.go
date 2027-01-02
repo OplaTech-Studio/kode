@@ -114,6 +114,12 @@ func (s tokenSource) token(ctx context.Context, refused string) (string, error) 
 	}
 }
 
+// atHand is what token returns when nothing has to be renewed for it, and otherwise not ok.
+func (s tokenSource) atHand() (token string, ok bool) {
+	token, ok, err := s.m.signInOf(s.srv).Token("")
+	return token, ok && err == nil
+}
+
 // hide keeps the secrets of t, as they are and as they are sent, out of what srv
 // says from now on.
 func (srv *managedServer) hide(t config.SignIn) {

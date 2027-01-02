@@ -254,7 +254,14 @@ func (c *httpClient) cancel(ctx context.Context, id int64) {
 		defer crash.Recover()
 		ctx, done := context.WithTimeout(context.WithoutCancel(ctx), cancelPatience)
 		defer done()
-		_, _ = c.sendSignedIn(ctx, body, sid, func(http.Header, io.Reader) error { return nil })
+		token, ok := c.apiKey.Value(), true
+		if c.signIn != nil { // no token is renewed for this: a server that refused the old one has nothing to stop
+			token, ok = c.signIn.atHand()
+		}
+		if !ok {
+			return
+		}
+		_, _ = c.send(ctx, body, sid, token, func(http.Header, io.Reader) error { return nil })
 	}()
 }
 
