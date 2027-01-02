@@ -1195,7 +1195,7 @@ func TestFindClonesMatchesBruteForce(t *testing.T) {
 		{key: "e:ten-match", where: "e.go:1", shingles: append(makeShingles(101, 9), 200)}, // 9/11 = 0.818
 		{key: "f:ten-miss", where: "f.go:1", shingles: append(makeShingles(102, 8), 200, 201)},
 		{key: "g:same", where: "g.go:1", shingles: makeShingles(500, 40)},
-		{key: "g:same", where: "g_linux.go:1", shingles: makeShingles(500, 40)}, // same key ignored
+		{key: "g:same", where: "g_linux.go:1", shingles: makeShingles(500, 40)},   // same key ignored
 		{key: "h:tail-overlap", where: "h.go:1", shingles: makeShingles(508, 32)}, // 32/40 = 0.80
 	}
 	gotSyn := mergeQualityFindings(findClones(slices.Clone(synthetic)))
