@@ -863,6 +863,47 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// darkDisabledButtons verifies disabled primary buttons in dark mode drop the bright white fill
+// in favor of a recessed muted surface quieter than an enabled quiet button, and disabled session
+// links remain legible.
+async function darkDisabledButtons() {
+  const prevTheme = document.documentElement.dataset.theme
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;width:390px;padding:16px;background:var(--surface);z-index:9999'
+  document.body.append(host)
+  try {
+    document.documentElement.dataset.theme = 'dark'
+    const quiet = document.createElement('button')
+    quiet.className = 'btn btn-quiet'
+    quiet.textContent = 'Decline…'
+    const primary = document.createElement('button')
+    primary.className = 'btn btn-primary'
+    primary.disabled = true
+    primary.textContent = 'Allow edit'
+    const sessionLink = document.createElement('button')
+    sessionLink.className = 'btn-session-link'
+    sessionLink.disabled = true
+    sessionLink.textContent = 'Allow all edits this session'
+    host.append(quiet, primary, sessionLink)
+    await sleep(30)
+    const rgb = s => (s.match(/\d+/g) || [0, 0, 0]).slice(0, 3).map(Number)
+    const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const ps = getComputedStyle(primary), qs = getComputedStyle(quiet), ss = getComputedStyle(sessionLink)
+    const pLum = lum(rgb(ps.backgroundColor)), qLum = lum(rgb(qs.backgroundColor))
+    const linkOp = parseFloat(ss.opacity)
+    check('dark mode disabled primary button uses a quieter recessed fill than an enabled quiet button',
+      pLum <= qLum && parseFloat(ps.opacity) === 1,
+      JSON.stringify({ primaryBg: ps.backgroundColor, primaryOp: ps.opacity, quietBg: qs.backgroundColor, pLum: Math.round(pLum), qLum: Math.round(qLum) }))
+    check('disabled session-wide link button keeps readable contrast',
+      linkOp >= 0.65,
+      `opacity=${ss.opacity}`)
+  } finally {
+    if (prevTheme === undefined) delete document.documentElement.dataset.theme
+    else document.documentElement.dataset.theme = prevTheme
+    host.remove()
+  }
+}
+
 // noSidewaysOverflow verifies no block (nor any nested inside a quote or list, nor any sheet)
 // causes horizontal overflow or sideways scrollbars on document, #scroll, #sheet-body, or any pane
 // across phone widths 360, 390, and 428.
@@ -1664,6 +1705,7 @@ try {
   await pastAnswerPresentation()
   await foldedHomeDiff()
   await noSidewaysOverflow()
+  await darkDisabledButtons()
   await focusStage()
   await themeAndChoosers()
   await badHash()

@@ -728,6 +728,12 @@ svg.ic-xs { width: 14px; height: 14px; }
 .btn:not(:disabled):active, .main:not(:disabled):active, .quiet:not(:disabled):active { transform: scale(0.97); }
 .btn:disabled, .main:disabled, .quiet:disabled { opacity: 0.38; cursor: not-allowed; }
 .btn-primary, .main { background: var(--primary-bg); color: var(--primary-ink); }
+.btn-primary:disabled, .main:disabled {
+  background: var(--well-soft);
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+  opacity: 1;
+}
 .btn-quiet, .quiet { background: var(--well); color: var(--ink); }
 @media (hover: hover) {
   .btn-quiet:not(:disabled):hover, .quiet:not(:disabled):hover { background: var(--well-hover); }
@@ -768,7 +774,7 @@ svg.ic-xs { width: 14px; height: 14px; }
     color: var(--ink-2);
   }
 }
-.btn-session-link:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn-session-link:disabled { opacity: 0.68; cursor: not-allowed; }
 
 .action-pair, .two {
   display: grid;
