@@ -54,6 +54,20 @@ func TestABrokenConfigurationIsExplained(t *testing.T) {
 	}
 }
 
+// The .kode.yaml of a repository is read before anybody is asked about it. 11 KiB of mistakes
+// held up the start for seconds, and ten times as many for ten minutes.
+func TestAThousandMistakesDoNotHoldUpTheStart(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), ".kode.yaml")
+	if err := os.WriteFile(path, []byte("permissions: {ask_commands: ["+strings.Repeat("[],", 100_000)+"]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := config.Load(config.WithProjectConfigPath(path))
+	if err == nil || !strings.Contains(err.Error(), "\n  and 99990 more\n") || len(err.Error()) > 2000 {
+		t.Errorf("error = %.2000v", err)
+	}
+}
+
 func TestABrokenHeaderNamesTheLineOfTheFile(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{

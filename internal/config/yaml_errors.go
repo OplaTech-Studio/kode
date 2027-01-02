@@ -41,13 +41,21 @@ func HeaderError(padded string, err error) error {
 	return errors.New("frontmatter: " + strings.Join(plainYAMLErrors([]byte(padded), err), "; "))
 }
 
+// maxMisfits is how many mistakes of one file are told: each takes a look through all of its
+// settings, and a file from a repository may hold a hundred thousand.
+const maxMisfits = 10
+
 func plainYAMLErrors(raw []byte, err error) (said []string) {
 	var misfits *yaml.TypeError
 	if errors.As(err, &misfits) {
 		var doc yaml.Node
 		_ = yaml.Unmarshal(raw, &doc) // it has been read once, so it is YAML
-		for _, e := range misfits.Errors {
-			said = append(said, plainMisfit(settingsOf(&doc, ""), e))
+		all := settingsOf(&doc, "")
+		for _, e := range misfits.Errors[:min(len(misfits.Errors), maxMisfits)] {
+			said = append(said, plainMisfit(all, e))
+		}
+		if more := len(misfits.Errors) - len(said); more > 0 {
+			said = append(said, fmt.Sprintf("and %d more", more))
 		}
 	} else {
 		said = append(said, plainSyntax(raw, err.Error()))
