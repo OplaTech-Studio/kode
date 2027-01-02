@@ -112,13 +112,6 @@ func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redirectUserCacheDir(t, base)
-	for k, v := range map[string]string{
-		"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
-		"GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com",
-	} {
-		t.Setenv(k, v)
-	}
 	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
 	git := initWorktreeTestRepo(t, repoDir)
 	writeTestProviderConfig(t, homeDir, modelURL)
@@ -251,6 +244,7 @@ func sameFiles(t *testing.T, got, want map[string]string) {
 // Everything a task did to files, in whatever state it left them, is in the
 // diff and arrives in the checkout; what git ignores is in neither.
 func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, ".gitignore", "*.log\n", 0o644)
 	put(t, r.repo, "old name.txt", strings.Repeat("a line that stays\n", 20), 0o644)
@@ -328,6 +322,7 @@ func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
 // What the user has changed in the same places stays as it is. They hear which files that is about
 // and how they come together, and can have the others.
 func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "close.txt", "1\n2\n3\n4\n", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -388,6 +383,7 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 }
 
 func TestIntegrationWorktreesTakeCommits(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	r.refused("commits "+name, "no commits of its own")
@@ -431,6 +427,7 @@ func TestIntegrationWorktreesTakeCommits(t *testing.T) {
 // A file that the worktree has renamed takes along what the user changed in it, and is known by its
 // new name from then on.
 func TestIntegrationWorktreesApplyARenameOnce(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "old.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -453,6 +450,7 @@ func TestIntegrationWorktreesApplyARenameOnce(t *testing.T) {
 // git takes the last line of a file without a newline for the same one in the middle of a longer
 // file, and would put what the user wrote behind it on that line.
 func TestIntegrationWorktreesKeepLinesApart(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "open.txt", "1\n2\n3\n4\n5\n6", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -481,6 +479,7 @@ func TestIntegrationWorktreesKeepLinesApart(t *testing.T) {
 
 // What kode has worked into the folder by hand is there, in whatever words.
 func TestIntegrationWorktreesSeeWhatCameByHand(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "README.md", "from the task\n", 0o644)
@@ -497,6 +496,7 @@ func TestIntegrationWorktreesSeeWhatCameByHand(t *testing.T) {
 // A conflict puts the branch back as it was, and never touches a cherry-pick
 // the user has under way.
 func TestIntegrationWorktreesTakeCommitsGoesBackOnConflict(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "fits.txt", "fits\n", 0o644)
@@ -532,6 +532,7 @@ func TestIntegrationWorktreesTakeCommitsGoesBackOnConflict(t *testing.T) {
 // A task starts from the default branch of the remote, which can be ahead of
 // the branch the user is on. What others did there is not the task's work.
 func TestIntegrationWorktreesShowOnlyTheTasksWork(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	main := strings.TrimSpace(r.git(r.repo, "branch", "--show-current"))
 	r.git(r.repo, "branch", "feature")
@@ -557,6 +558,7 @@ func TestIntegrationWorktreesShowOnlyTheTasksWork(t *testing.T) {
 }
 
 func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "work.txt", "work\n", 0o644)
@@ -584,6 +586,7 @@ func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
 // Without a terminal the command prints and changes nothing.
 // Enter takes the first row, so that is the one that the user most likely means.
 func TestIntegrationWorktreesBeginWithWhatIsNew(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	old, oldDir := r.task()
 	nothing, _ := r.task()
@@ -620,6 +623,7 @@ func TestIntegrationWorktreesBeginWithWhatIsNew(t *testing.T) {
 
 // Who reads the diff applies it from there, and is not asked once more what to do with it.
 func TestIntegrationWorktreesApplyFromTheDiff(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "new.txt", "new\n", 0o644)
@@ -633,6 +637,7 @@ func TestIntegrationWorktreesApplyFromTheDiff(t *testing.T) {
 }
 
 func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	r.term.absent = true
 	first, dir := r.task()
@@ -662,6 +667,7 @@ func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
 }
 
 func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "README.md", "base\nadded line\n", 0o644)
@@ -690,6 +696,7 @@ func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
 // The programs a diff can start are set in git's config; reading a diff for
 // the user starts none of them.
 func TestIntegrationWorktreesRunNoDiffPrograms(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	scripts := t.TempDir()
 	mark := filepath.Join(scripts, "ran")
@@ -709,6 +716,7 @@ func TestIntegrationWorktreesRunNoDiffPrograms(t *testing.T) {
 }
 
 func TestIntegrationWorktreesReadLargeAndNestedRepositories(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	put(t, dir, "a.txt", "small\n", 0o644)
@@ -737,6 +745,7 @@ func TestIntegrationWorktreesReadLargeAndNestedRepositories(t *testing.T) {
 }
 
 func TestIntegrationWorktreeOfARunningTaskIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	srv := newTaskServer(t)
 	r := newChangesRigWith(t, srv.URL, "agent:\n  background_tasks: true\n")
 	res, err := r.app.Subagents.Execute(t.Context(), "task", json.RawMessage(`{"description":"d","prompt":"p","worktree":true,"background":true}`))

@@ -16,6 +16,7 @@ import (
 // An agent links the installed packages of the checkout to run the tests. The rule deps/ does
 // not mean a link, so the link was part of the work, and nothing of that fitted the checkout.
 func TestALinkInPlaceOfAnIgnoredDirectoryIsNoWork(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	put(t, r.repo, ".gitignore", "deps/\n", 0o644)
 	r.git(r.repo, "commit", "-am", "ignore the packages")
@@ -67,6 +68,7 @@ func TestALinkInPlaceOfAnIgnoredDirectoryIsNoWork(t *testing.T) {
 // Git refuses files outside of a sparse checkout unless it is told otherwise. A member could
 // then hand in nothing at all, and what a task had done could not even be looked at.
 func TestNewFilesOutsideOfASparseCheckout(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	put(t, r.repo, "ui/c.txt", "c\n", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -113,6 +115,7 @@ func TestNewFilesOutsideOfASparseCheckout(t *testing.T) {
 // With core.safecrlf git refuses a file whose line ends it would change, such as one that kode
 // has merged, or that a tool has written. The member could not hand in any more.
 func TestLineEndsKeepNobodyFromHandingIn(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	r.git(r.repo, "config", "core.autocrlf", "true")
 	r.git(r.repo, "config", "core.safecrlf", "true")
@@ -140,6 +143,7 @@ func TestLineEndsKeepNobodyFromHandingIn(t *testing.T) {
 // check of a lead failed, and its members installed them anew or gave up. And who works at an older
 // commit, without what the user has changed since, has to know of it.
 func TestAnAgentHearsWhatItsWorktreeDoesNotHave(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	start := strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD"))
 	if got := r.app.notInWorktree(t.Context(), start); got != "" {
@@ -171,6 +175,7 @@ func TestAnAgentHearsWhatItsWorktreeDoesNotHave(t *testing.T) {
 // With diff.context at 0 a patch has no lines around a change, and git apply takes one in the
 // middle of a file for none that fits.
 func TestChangesFitWhateverContextTheUserWantsToSee(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	r.notices()
 	r.git(r.repo, "config", "diff.context", "0")

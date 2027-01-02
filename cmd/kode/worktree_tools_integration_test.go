@@ -17,8 +17,8 @@ import (
 // A task in its own worktree gets new tools, and must not get back what the
 // command line took away.
 func TestIntegrationWorktreeSubagentKeepsTheToolFlags(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
 	initWorktreeTestRepo(t, repoDir)
 

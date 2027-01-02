@@ -80,6 +80,7 @@ func randomHex(t *testing.T) string {
 // /proc/<pid>/environ of the same user is readable. kode itself must still
 // authenticate with the key.
 func TestSandboxedCommandCannotReadExportedAPIKeysFromKodesEnvironment(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

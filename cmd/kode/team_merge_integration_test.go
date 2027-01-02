@@ -32,6 +32,7 @@ func (r *treeRig) refused(agent, part string) {
 func (r *treeRig) result(name string) string { return r.read(r.tree.record.Result.Dir, name) }
 
 func TestAnAgentThatIsStoppedHandsInAllOrNothing(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	r.remove("a", "old.txt")
 	put(t, r.dirs["a"], "new.txt", "moved from old\n", 0o644)
@@ -58,6 +59,7 @@ func TestAnAgentThatIsStoppedHandsInAllOrNothing(t *testing.T) {
 }
 
 func TestOneRemovesWhatAnotherChanges(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b", "c")
 	put(t, r.dirs["a"], "api/a.txt", "fixed\n", 0o644)
 	r.remove("a", "old.txt")
@@ -84,6 +86,7 @@ func TestOneRemovesWhatAnotherChanges(t *testing.T) {
 }
 
 func TestFilesWithoutLinesAreNotMerged(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.repo, "later", "x\n", 0o644)
 	put(t, r.dirs["a"], "logo.bin", "\x00A", 0o644)
@@ -115,6 +118,7 @@ func TestFilesWithoutLinesAreNotMerged(t *testing.T) {
 }
 
 func TestWorkThatGitDoesNotSeeIsKept(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b", "c")
 	put(t, r.dirs["a"], "api/report.log", "hours of work\n", 0o644)
 	put(t, r.dirs["a"], "api/new.txt", "x\n", 0o644)
@@ -151,6 +155,7 @@ func TestWorkThatGitDoesNotSeeIsKept(t *testing.T) {
 }
 
 func TestAWorktreeNeedsACommit(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	empty := t.TempDir()
 	r.git(empty, "init")
@@ -171,6 +176,7 @@ func TestAWorktreeNeedsACommit(t *testing.T) {
 // One makes a directory where another has a file. Git takes away what is in the way, and
 // the work of hours was gone without a word.
 func TestWhatIsInTheWayOfOthersIsNotLost(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, theirs, mine string }{
 		{"a directory where others changed a file", "old.txt", "old.txt/part.txt"},
 		{"a file where others made a directory", "conf/x.txt", "conf"},
@@ -203,6 +209,7 @@ func TestWhatIsInTheWayOfOthersIsNotLost(t *testing.T) {
 
 // A script that one makes executable and another edits has to stay executable.
 func TestAModeSurvivesTheEditOfAnother(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []os.FileMode{0o755, 0o644} {
 		r := newTreeRig(t)
 		put(t, r.repo, "api/a.txt", "one\ntwo\nthree\n", 0o755^0o644^mode)
@@ -236,6 +243,7 @@ func TestAModeSurvivesTheEditOfAnother(t *testing.T) {
 // One moves a file while another edits it at its old place. Who is only told that it was
 // removed brings the old one back beside the new one, or gives its edit up.
 func TestWhoEditsAFileThatMovedHearsWhereItIs(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "ann", "bo")
 	if err := os.Rename(filepath.Join(r.dirs["ann"], "api/a.txt"), filepath.Join(r.dirs["ann"], "api/orders.txt")); err != nil {
 		t.Fatal(err)

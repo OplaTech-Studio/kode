@@ -15,8 +15,8 @@ import (
 )
 
 func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainCheckout(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	mainHead := strings.TrimSpace(runGit(repoDir, "rev-parse", "HEAD"))

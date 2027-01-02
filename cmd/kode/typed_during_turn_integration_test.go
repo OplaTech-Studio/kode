@@ -62,6 +62,7 @@ func (m *busyModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // that it names. /btw, and every command that only shows something, is answered at
 // once and beside the work.
 func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
+	t.Parallel()
 	model := &busyModel{asked: make(chan struct{}), release: make(chan struct{})}
 	srv := httptest.NewServer(model)
 	t.Cleanup(srv.Close)

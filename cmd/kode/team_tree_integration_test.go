@@ -73,6 +73,7 @@ func below(dir string) func(string) string { return agent.OwnedOnly([]string{dir
 func anything(string) string { return "" }
 
 func TestWhatOneAgentHandsInReachesTheOthers(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "api", "ui")
 	before := filesOf(t, r.repo)
 	head := r.git(r.repo, "rev-parse", "HEAD")
@@ -114,6 +115,7 @@ func TestWhatOneAgentHandsInReachesTheOthers(t *testing.T) {
 }
 
 func TestAnAgentHandsInOnlyItsOwnFiles(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "api", "tests")
 	put(t, r.dirs["api"], "api/a.txt", "mine\n", 0o644)
 	put(t, r.dirs["api"], "ui/b.txt", "not mine\n", 0o644) // as a command could
@@ -140,6 +142,7 @@ func TestAnAgentHandsInOnlyItsOwnFiles(t *testing.T) {
 }
 
 func TestTwoAgentsChangeOneFile(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b", "c")
 	put(t, r.dirs["a"], "api/a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -163,6 +166,7 @@ func TestTwoAgentsChangeOneFile(t *testing.T) {
 }
 
 func TestATeamGoesOnAfterARestart(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "api", "ui")
 	put(t, r.dirs["api"], "api/a.txt", "first\n", 0o644)
 	r.submit("api", below("api"), "api/a.txt")
@@ -196,6 +200,7 @@ func TestATeamGoesOnAfterARestart(t *testing.T) {
 
 // kode can end right after git made a worktree and before that was written down.
 func TestAWorktreeThatWasNotWrittenDownIsFound(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "api")
 	delete(r.tree.record.Places, "api")
 	put(t, r.repo, "later.txt", "x\n", 0o644)
@@ -210,6 +215,7 @@ func TestAWorktreeThatWasNotWrittenDownIsFound(t *testing.T) {
 }
 
 func TestARunTakesBackWhatAWorkerMayNotChange(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker")
 	dir := r.dirs["worker"]
 	put(t, dir, "api/a.txt", "done\n", 0o644)
@@ -233,6 +239,7 @@ func TestARunTakesBackWhatAWorkerMayNotChange(t *testing.T) {
 }
 
 func TestAStoppedWorkerFindsItsFilesAgain(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker", "other")
 	files := &teamworkFiles{app: r.app, tree: r.tree}
 	put(t, r.dirs["worker"], "api/a.txt", "half\n", 0o644)
@@ -265,6 +272,7 @@ func TestAStoppedWorkerFindsItsFilesAgain(t *testing.T) {
 }
 
 func TestAFreshPlaceHoldsTheResultAndNothingElse(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker", "checks")
 	put(t, r.dirs["worker"], "api/a.txt", "done\n", 0o644)
 	r.submit("worker", below("api"), "api/a.txt")
@@ -287,6 +295,7 @@ func TestAFreshPlaceHoldsTheResultAndNothingElse(t *testing.T) {
 }
 
 func TestATeamThatChangesNothingLeavesNothing(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "tests")
 	r.submit("tests", nil)
 	if err := r.tree.Drop(t.Context(), "tests"); err != nil {

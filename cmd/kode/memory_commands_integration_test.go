@@ -27,6 +27,7 @@ func (k *kodeAt) presses(keys ...string) {
 // already, and a fact that is not true any more is taken back from the list. A rule
 // is made and moved in the same way.
 func TestTheUserKeepsTheMemoryAndTheRules(t *testing.T) {
+	t.Parallel()
 	asked := make(chan []string, 9)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

@@ -24,10 +24,10 @@ import (
 // A task in its own worktree sees what the compiler says about its edits, and
 // can debug them once the project was trusted for the debugger.
 func TestIntegrationWorktreeSubagentHasLanguageServersAndDebugger(t *testing.T) {
+	t.Parallel()
 	dlv := needWorktreeTool(t, "dlv")
 	needWorktreeTool(t, "gopls")
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module x\n\ngo 1.24\n"), 0o600); err != nil {

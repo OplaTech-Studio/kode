@@ -67,8 +67,8 @@ func toolCallDelta(calls ...[3]string) string {
 }
 
 func TestIntegrationWorktreeSubagentKeepsReadRules(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	for name, content := range map[string]string{

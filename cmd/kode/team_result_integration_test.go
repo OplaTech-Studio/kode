@@ -15,6 +15,7 @@ import (
 // The lead has a checkout without the work of its team. It has to see and test
 // that work before it says that all is done.
 func TestTheLeadTestsWhatItsTeamHandedIn(t *testing.T) {
+	t.Parallel()
 	r := newChangesRigWith(t, "http://127.0.0.1:1/v1", "permissions:\n  deny_commands: [\"cal\"]\n")
 	put(t, r.repo, "api/a.txt", "a\n", 0o644)
 	put(t, r.repo, "ui/b.txt", "b\n", 0o644)
@@ -92,6 +93,7 @@ func TestTheLeadTestsWhatItsTeamHandedIn(t *testing.T) {
 // Leads copied the work of their team into the checkout through temporary files, as
 // that is where the user had asked for it.
 func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	dir := t.TempDir()
 	host := func() *teamHost {
@@ -169,6 +171,7 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 // limit, when more was handed in. The command that kode offers then brings what came later, also
 // when the user has gone on with the first part.
 func TestWhatCameAfterADeliveryCanStillBeApplied(t *testing.T) {
+	t.Parallel()
 	for _, edited := range []bool{false, true} {
 		r := newTreeRig(t)
 		r.notices()
@@ -218,6 +221,7 @@ func TestWhatCameAfterADeliveryCanStillBeApplied(t *testing.T) {
 // /swarm stop ends members in the middle of their work. That stays in their worktrees, and
 // nothing said so but the list of /worktrees.
 func TestTheUserHearsOfWorkThatWasNotHandedIn(t *testing.T) {
+	t.Parallel()
 	for _, handsIn := range []bool{false, true} {
 		r := newTreeRig(t)
 		r.notices()
@@ -252,6 +256,7 @@ func TestTheUserHearsOfWorkThatWasNotHandedIn(t *testing.T) {
 // A team begins at the last commit. Before its members work on files that the user has changed
 // since, the lead and the user hear which those are.
 func TestWhatTheUserHasNotCommittedIsNamed(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	said := r.notices()
 	h := &teamHost{app: r.app, run: team.Run{ID: "res6"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}

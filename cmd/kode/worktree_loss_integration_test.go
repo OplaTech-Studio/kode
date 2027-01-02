@@ -14,6 +14,7 @@ import (
 // git checks a whole patch first, but then writes file after file and stops at
 // one it cannot write.
 func TestIntegrationWorktreesApplyGoesBackWhenAFileCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	tail := strings.Repeat("line\n", 20)
 	for name, text := range map[string]string{
@@ -71,6 +72,7 @@ func TestIntegrationWorktreesApplyGoesBackWhenAFileCannotBeWritten(t *testing.T)
 }
 
 func TestIntegrationWorktreesTakeAllCommitsOrNone(t *testing.T) {
+	t.Parallel()
 	commit := func(r *changesRig, dir, name string) {
 		put(t, dir, name, "from the task\n", 0o644)
 		r.git(dir, "add", "-f", name)
@@ -135,6 +137,7 @@ func TestIntegrationWorktreesTakeAllCommitsOrNone(t *testing.T) {
 
 // Whatever stops git half way, the branch goes back.
 func TestIntegrationWorktreesPickGoesBackWithoutAPickToAbort(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "locked/b.txt", "b\n", 0o644)
 	r.git(r.repo, "add", "-A")
@@ -259,6 +262,7 @@ func taskWorktreeOf(t *testing.T, r *changesRig, dir string) taskWorktree {
 
 // A commit on a branch whose files are at another one is not silently left out.
 func TestIntegrationWorktreesTakeCommitsNeedsTheBranch(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	name, dir := r.task()
 	for _, file := range []string{"one.txt", "two.txt"} {
@@ -276,6 +280,7 @@ func TestIntegrationWorktreesTakeCommitsNeedsTheBranch(t *testing.T) {
 
 // Another process has only the lock to tell that a task is at work.
 func TestIntegrationWorktreeOfAnotherSessionIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	factory := r.app.newGitWorktreeFactory(nil)
 	_, dir, cleanup, err := factory(t.Context(), "task-1", nil, "")

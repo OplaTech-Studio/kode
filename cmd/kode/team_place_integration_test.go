@@ -90,6 +90,7 @@ func (r *treeRig) gitFiles(skip ...string) map[string]string {
 }
 
 func TestAnAgentOfATeamChangesNothingInTheRepository(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	r.git(r.repo, "tag", "v1")
 	r.git(r.repo, "pack-refs", "--all")
@@ -167,6 +168,7 @@ func TestAnAgentOfATeamChangesNothingInTheRepository(t *testing.T) {
 // What git shows and takes back in the worktree of an agent is measured by what
 // the agent was given, which has the work of others in it.
 func TestAnAgentTakesBackItsOwnMistakesOnly(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.dirs["b"], "ui/b.txt", "by b\n", 0o644)
 	put(t, r.dirs["b"], "ui/new.txt", "by b too\n", 0o644)
@@ -195,6 +197,7 @@ func TestAnAgentTakesBackItsOwnMistakesOnly(t *testing.T) {
 // The index is the one file of the repository that an agent can replace. Git
 // writes through a link when it brings the index up to date.
 func TestAnIndexThatIsALinkIsNotWrittenThrough(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	wt, err := r.tree.worktree(r.dirs["a"])
 	if err != nil {
@@ -227,6 +230,7 @@ func TestAnIndexThatIsALinkIsNotWrittenThrough(t *testing.T) {
 }
 
 func TestFilesThatNobodyHandedInAreTakenBack(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "api/a.txt", "good\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -315,6 +319,7 @@ var brokenPlaces = []struct {
 }
 
 func TestABrokenPlaceIsMadeAnew(t *testing.T) {
+	t.Parallel()
 	for _, tc := range brokenPlaces {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newTreeRig(t, "a", "b")
@@ -349,6 +354,7 @@ func TestABrokenPlaceIsMadeAnew(t *testing.T) {
 
 // A directory that its command made read-only or closed keeps no worktree.
 func TestNothingOfAnAgentIsLeftBehind(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	dir := r.dirs["a"]
 	outside := t.TempDir()
@@ -384,6 +390,7 @@ func TestNothingOfAnAgentIsLeftBehind(t *testing.T) {
 }
 
 func TestAPlaceInUseIsNotTakenAway(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "ui/b.txt", "mine\n", 0o644)
 	r.tree.Suspend()
@@ -402,6 +409,7 @@ func TestAPlaceInUseIsNotTakenAway(t *testing.T) {
 }
 
 func TestOldWorktreesOfAnUnfinishedTeamStay(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	old := func(dirs ...string) {
 		long := time.Now().Add(-2 * worktreeSweepAge)
@@ -467,6 +475,7 @@ func TestOldWorktreesOfAnUnfinishedTeamStay(t *testing.T) {
 }
 
 func TestPruningKeepsWhatATeamHas(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b", "c")
 	seen := func() string {
 		return r.git(r.repo, "branch", "--all") + r.git(r.repo, "tag") + r.git(r.repo, "log", "--all", "--oneline", "--decorate")
@@ -528,6 +537,7 @@ func (r *treeRig) host() *teamHost {
 }
 
 func TestATeamGoesOnInTheNextProcess(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	out := r.notices()
 	owner := func(name string) team.Member {
@@ -592,6 +602,7 @@ func TestATeamGoesOnInTheNextProcess(t *testing.T) {
 // What the index of an agent's worktree says is no reason for kode to take
 // something into the result: only the files count.
 func TestTheIndexOfAnAgentIsNotBelieved(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "api")
 	dir := r.dirs["api"]
 	object := r.git(dir, "rev-parse", "HEAD:ui/b.txt")
@@ -630,6 +641,7 @@ func halfWorktree(t *testing.T, r *treeRig, name string) (dir string) {
 // The team could never go on after that, and a session took the files that were missing for
 // deleted ones.
 func TestAWorktreeThatGitWasKilledAtIsMadeAnew(t *testing.T) {
+	t.Parallel()
 	whole := func(t *testing.T, r *treeRig, dir string, err error) {
 		t.Helper()
 		if err != nil {

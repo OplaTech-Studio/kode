@@ -29,6 +29,7 @@ func shopThatMoves(t *testing.T) (model *projectModel, r *fleetRig, k *kodeAt) {
 // could change nothing there, and it was given up after all its rounds of repair. Nor is the user told to
 // resume what goes on by itself.
 func TestATeamworkRunKeepsItsModeWhenItMoves(t *testing.T) {
+	t.Parallel()
 	model, r, k := shopThatMoves(t)
 	_, _ = k.in.Write([]byte("\x1b[Z"))
 	k.sees("plan:")
@@ -65,6 +66,7 @@ func waitForReport(t *testing.T, seen *lockedTestBuf) {
 // A run that ends while the question of the move stands open ends here, with its report, or where the
 // session goes on when the move came before that it had ended was written down.
 func TestTheReportOfARunIsNotLostBehindTheQuestion(t *testing.T) {
+	t.Parallel()
 	model, r, k := shopThatMoves(t)
 	k.say("/bg")
 	k.sees("is done again")

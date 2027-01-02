@@ -271,6 +271,7 @@ func newShop(t *testing.T) (model *projectModel, home, repo string, git func(dir
 }
 
 func TestATeamworkRunFromTheGoalToTheReport(t *testing.T) {
+	t.Parallel()
 	model, home, repo, git := newShop(t)
 	k := startKode(t, home, repo)
 	k.submitShop()
@@ -330,6 +331,7 @@ func TestATeamworkRunFromTheGoalToTheReport(t *testing.T) {
 }
 
 func TestATeamworkRunGoesOnInTheNextSession(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	model.block = make(chan struct{})
 	k := startKode(t, home, repo)
@@ -360,6 +362,7 @@ func TestATeamworkRunGoesOnInTheNextSession(t *testing.T) {
 // A run goes along when its session moves into the background: kode asks, as what its agents have not
 // handed in is done again, and nobody has to resume it there.
 func TestATeamworkRunMovesWithItsSession(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	model.block = make(chan struct{})
 	r := &fleetRig{t: t, home: home, repo: repo}
@@ -394,6 +397,7 @@ func TestATeamworkRunMovesWithItsSession(t *testing.T) {
 // In the background nobody is there to type /teamwork resume. After a restart the run goes on by
 // itself, in the mode that the user has given it and not in that of the session.
 func TestATeamworkRunGoesOnWithItsSessionInTheBackground(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	model.block = make(chan struct{})
 	k := startKode(t, home, repo)
@@ -453,6 +457,7 @@ func savedConversations(t *testing.T, home string) (n int) {
 
 // The user stops a run, changes what it is to build, and lets it go on.
 func TestATeamworkRunIsPausedAndRevised(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	model.block = make(chan struct{})
 	k := startKode(t, home, repo)
@@ -484,6 +489,7 @@ func TestATeamworkRunIsPausedAndRevised(t *testing.T) {
 }
 
 func TestATeamworkRunThatIsCancelledKeepsWhatWasHandedIn(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	model.block = make(chan struct{})
 	k := startKode(t, home, repo)
@@ -509,6 +515,7 @@ func TestATeamworkRunThatIsCancelledKeepsWhatWasHandedIn(t *testing.T) {
 }
 
 func TestTheChecksOfARunChangeNothingElse(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker")
 	put(t, r.dirs["worker"], "api/a.txt", "done\n", 0o644)
 	r.submit("worker", below("api"), "api/a.txt")
@@ -535,6 +542,7 @@ func TestTheChecksOfARunChangeNothingElse(t *testing.T) {
 }
 
 func TestARunDoesNotWaitForTheUserWhoDoesSomethingElse(t *testing.T) {
+	t.Parallel()
 	model, home, repo, _ := newShop(t)
 	k := startKode(t, home, repo)
 	k.submitShop()
@@ -551,6 +559,7 @@ func TestARunDoesNotWaitForTheUserWhoDoesSomethingElse(t *testing.T) {
 
 // What is forbidden cannot be read in any way that a command has.
 func TestForbiddenFilesAreHiddenFromCommands(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker")
 	for _, dir := range []string{r.repo, r.dirs["worker"]} {
 		put(t, dir, "secret.txt", "TOP\n", 0o644)
@@ -599,6 +608,7 @@ func TestForbiddenFilesAreHiddenFromCommands(t *testing.T) {
 
 // Every checkout of the repository has the same files.
 func TestForbiddenPathsAreFoundInAllCheckouts(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker")
 	other := filepath.Join(filepath.Dir(r.repo), "other")
 	r.git(r.repo, "worktree", "add", other)

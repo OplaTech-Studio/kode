@@ -12,6 +12,7 @@ import (
 // With a real shell in the real sandbox: the agent is refused, the user lets the same command run, and
 // it can do there what every other command can, and no more.
 func TestWhatIsLetRunStaysInTheSandbox(t *testing.T) {
+	t.Parallel()
 	r := newRefusingRig(t, true)
 	outside := filepath.Join(r.app.Workspace.HomeDir, "outside")
 	r.write("send.sh", "echo it is sent; echo no > "+outside+" || echo closed\n")

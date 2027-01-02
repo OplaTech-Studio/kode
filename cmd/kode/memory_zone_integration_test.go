@@ -90,6 +90,7 @@ func (z *zone) has(t *testing.T, what string, ok func() bool) {
 // with the first message, what is learned here goes there, and code is found on the
 // server once the user has said that it may go there.
 func TestASessionWithMemoryZone(t *testing.T) {
+	t.Parallel()
 	z := &zone{
 		facts: []map[string]any{{"uuid": "0b7e4a52-0000-4000-8000-000000000001", "name": "uses", "fact": "checkout uses Stripe", "source": "checkout", "target": "Stripe",
 			"created_at": "2026-12-01T08:00:00Z", "valid_at": "2026-12-01T08:00:00Z"}},

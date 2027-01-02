@@ -39,6 +39,7 @@ func (l programLog) ran() string {
 // The config of a repository that came as an archive or on a shared drive can
 // name programs. Kode runs git outside the sandbox and without asking.
 func TestIntegrationGitRunsNoProgramOfTheRepository(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	log := programLog{t, t.TempDir()}
 	put(t, r.repo, ".gitattributes", "*.txt filter=a=b merge=own\n*.bin filter=daemon\n", 0o644)
@@ -81,6 +82,7 @@ func TestIntegrationGitRunsNoProgramOfTheRepository(t *testing.T) {
 // What git would do with a merge driver is a conflict without it, not a merge
 // that leaves one side out.
 func TestIntegrationCommitsAreNotMergedByAProgramOfTheRepository(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	log := programLog{t, t.TempDir()}
 	put(t, r.repo, ".gitattributes", "*.txt merge=own\n", 0o644)
@@ -103,6 +105,7 @@ func TestIntegrationCommitsAreNotMergedByAProgramOfTheRepository(t *testing.T) {
 }
 
 func TestIntegrationCommitsAreNotSignedByAProgramOfTheRepository(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	log := programLog{t, t.TempDir()}
 	name, dir := r.task()
@@ -138,6 +141,7 @@ func TestIntegrationGitRunsTheFiltersOfTheUser(t *testing.T) {
 // Git looks for changes in a submodule by running itself there, where the
 // submodule's own config counts.
 func TestIntegrationGitRunsNothingInSubmodules(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	log := programLog{t, t.TempDir()}
 	clean := log.program("clean", "cat")
@@ -189,6 +193,7 @@ func TestIntegrationGitRunsNothingInSubmodules(t *testing.T) {
 // Git fetches an object it misses from the remote, with a program that the
 // config of the repository names.
 func TestIntegrationGitFetchesNothing(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	log := programLog{t, t.TempDir()}
 	blob := strings.TrimSpace(r.git(r.repo, "rev-parse", "HEAD:README.md"))

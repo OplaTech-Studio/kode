@@ -15,6 +15,7 @@ import (
 // The command of the user says when a goal is reached, and not the model. A turn
 // that the provider breaks off does not end it.
 func TestAGoalGoesOnUntilItsCheckPasses(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

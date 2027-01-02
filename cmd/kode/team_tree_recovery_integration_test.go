@@ -50,6 +50,7 @@ func (r *treeRig) reopened(edit func(*treeRecord)) (*teamTree, error) {
 // TestARecordThatCannotBeUsedIsRefused holds a record that names what is not
 // there, or no JSON, against the refusal of the next process.
 func TestARecordThatCannotBeUsedIsRefused(t *testing.T) {
+	t.Parallel()
 	zero := strings.Repeat("0", 40)
 	inTemp := func(r *treeRig, name string) string {
 		dir := filepath.Join(r.t.TempDir(), name)
@@ -138,6 +139,7 @@ func (r *treeRig) orphanedResult() string {
 }
 
 func TestTheResultWorktreeOfATeam(t *testing.T) {
+	t.Parallel()
 	t.Run("one left by a kode that ended is used again", func(t *testing.T) {
 		r := newTreeRig(t)
 		left := r.orphanedResult()
@@ -199,6 +201,7 @@ func TestTheResultWorktreeOfATeam(t *testing.T) {
 // A run that could not be written down, as its database was locked, is taken up again by the same
 // kode, which holds its worktrees from the first time.
 func TestIntegrationARunIsTakenUpAgainByItsOwnKode(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	tw := newTeamworkUI(t.Context(), r.app, nil)
 	tw.run = &teamworkRun{id: "run9", mode: agent.NewOwnMode(agent.ModeAuto), changed: make(chan struct{}, 1)}
@@ -211,6 +214,7 @@ func TestIntegrationARunIsTakenUpAgainByItsOwnKode(t *testing.T) {
 }
 
 func TestAResultWorktreeThatCannotBeMade(t *testing.T) {
+	t.Parallel()
 	t.Run("a repository git cannot make one from", func(t *testing.T) {
 		r := newTreeRig(t)
 		r.git(r.repo, "symbolic-ref", "HEAD", "refs/heads/missing")
@@ -238,6 +242,7 @@ func TestAResultWorktreeThatCannotBeMade(t *testing.T) {
 // TestAProjectWhoseTeamsCannotBeReadKeepsWorktrees holds the sweep: what it
 // cannot tell from the worktrees of a team, it does not remove.
 func TestAProjectWhoseTeamsCannotBeReadKeepsWorktrees(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	_, task := r.task()
 	long := time.Now().Add(-2 * worktreeSweepAge)
@@ -267,6 +272,7 @@ func TestAProjectWhoseTeamsCannotBeReadKeepsWorktrees(t *testing.T) {
 // TestAPlaceNamedThroughALinkIsNotGuessed holds the worktree of a member that a
 // record names by a path other than the one git gave it.
 func TestAPlaceNamedThroughALinkIsNotGuessed(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	link := filepath.Join(t.TempDir(), "link-a")
 	if err := os.Symlink(r.dirs["a"], link); err != nil {
@@ -293,6 +299,7 @@ func TestAPlaceNamedThroughALinkIsNotGuessed(t *testing.T) {
 }
 
 func TestAMemberWithoutAWorktreeIsTold(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	ctx := t.Context()
 	calls := []struct {
@@ -319,6 +326,7 @@ func TestAMemberWithoutAWorktreeIsTold(t *testing.T) {
 }
 
 func TestAPlaceWhoseStateIsNotInGitIsMadeAnew(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "api/a.txt", "not handed in\n", 0o644)
 	out := r.notices()
@@ -348,6 +356,7 @@ func TestAPlaceWhoseStateIsNotInGitIsMadeAnew(t *testing.T) {
 }
 
 func TestARecordThatNamesTheUsersBranchIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	dir := r.dirs["a"]
 	if err := os.RemoveAll(dir); err != nil {
@@ -377,6 +386,7 @@ func TestARecordThatNamesTheUsersBranchIsRefused(t *testing.T) {
 }
 
 func TestAPlaceThatIsGoneAlreadyIsForgotten(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	if err := os.RemoveAll(r.dirs["a"]); err != nil {
 		t.Fatal(err)
@@ -395,6 +405,7 @@ func TestAPlaceThatIsGoneAlreadyIsForgotten(t *testing.T) {
 // TestATeamEndsWithoutTheDirectoryOfItsWorktrees: a user who cleared the
 // directory with all worktrees can still end the team.
 func TestATeamEndsWithoutTheDirectoryOfItsWorktrees(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	if err := os.RemoveAll(filepath.Dir(r.dirs["a"])); err != nil {
 		t.Fatal(err)
@@ -408,6 +419,7 @@ func TestATeamEndsWithoutTheDirectoryOfItsWorktrees(t *testing.T) {
 }
 
 func TestADropThatIsStoppedHalfWayLeavesThePlace(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	if err := os.RemoveAll(r.dirs["a"]); err != nil {
 		t.Fatal(err)
@@ -430,6 +442,7 @@ func TestADropThatIsStoppedHalfWayLeavesThePlace(t *testing.T) {
 }
 
 func TestATeamWhoseStateDirectoryIsGone(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.dirs["a"], "api/a.txt", "by a\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -462,6 +475,7 @@ func TestATeamWhoseStateDirectoryIsGone(t *testing.T) {
 }
 
 func TestACheckOnTheResult(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
@@ -484,6 +498,7 @@ func TestACheckOnTheResult(t *testing.T) {
 }
 
 func TestAWorkerThatHandsInNothingIsToldWhatGitIgnores(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "worker")
 	files := &teamworkFiles{app: r.app, tree: r.tree}
 	place := teamwork.Place{Name: "worker"}
@@ -506,6 +521,7 @@ func TestAWorkerThatHandsInNothingIsToldWhatGitIgnores(t *testing.T) {
 }
 
 func TestAPlaceAndAnUpdateThatCannotBeRecorded(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.dirs["a"], "api/a.txt", "by a\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -548,6 +564,7 @@ func TestAnUpdateThatCannotWriteTheWorktree(t *testing.T) {
 }
 
 func TestAnUpdateThatCannotReplaceTheIndex(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.dirs["a"], "api/a.txt", "by a\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -578,6 +595,7 @@ func TestAnUpdateThatCannotReplaceTheIndex(t *testing.T) {
 }
 
 func TestAHandInThatCannotBeHeldIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "api/a.txt", "work\n", 0o644)
 	refs := filepath.Join(r.repo, ".git", "refs")
@@ -605,6 +623,7 @@ func TestAHandInThatCannotBeHeldIsNotRecorded(t *testing.T) {
 }
 
 func TestAHandInToATeamWithoutItsResultWorktree(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	result := r.tree.record.Result.Dir
 	put(t, r.dirs["a"], "api/a.txt", "work\n", 0o644)
@@ -624,6 +643,7 @@ func TestAHandInToATeamWithoutItsResultWorktree(t *testing.T) {
 }
 
 func TestTheResultIsOpenedOnlyIfItsStatesCanBeHeld(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	result := r.tree.record.Result.Dir
 	put(t, result, "api/a.txt", "nobody looked at it\n", 0o644)
@@ -698,6 +718,7 @@ func TestAResultWhoseStrayChangeCannotBeWrittenBack(t *testing.T) {
 }
 
 func TestARecordWhoseStateGitForgotIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	r.nextProcess()
 	if _, err := os.Lstat(filepath.Join(filepath.Dir(r.file), "run1-result.index")); err != nil {
@@ -710,6 +731,7 @@ func TestARecordWhoseStateGitForgotIsRefused(t *testing.T) {
 }
 
 func TestACloseThatCannotBeReadLeavesTheRecord(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "api/a.txt", "work\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -732,6 +754,7 @@ func TestACloseThatCannotBeReadLeavesTheRecord(t *testing.T) {
 }
 
 func TestDropKeepsAWorktreeThatHoldsWhatGitCannotSee(t *testing.T) {
+	t.Parallel()
 	t.Run("a directory that is no worktree any more", func(t *testing.T) {
 		r := newTreeRig(t, "a")
 		dir := r.dirs["a"]
@@ -802,6 +825,7 @@ func TestDropKeepsAWorktreeThatHoldsWhatGitCannotSee(t *testing.T) {
 }
 
 func TestAFreshPlaceRemovesARepositoryTheAgentMade(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	dir := r.dirs["a"]
 	sub := filepath.Join(dir, "sub")
@@ -848,6 +872,7 @@ func TestAMergeWithoutATempDirectoryIsNotHalfDone(t *testing.T) {
 }
 
 func TestAConflictWithAnObjectGitNoLongerHas(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a", "b")
 	put(t, r.dirs["a"], "api/a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
@@ -867,6 +892,7 @@ func TestAConflictWithAnObjectGitNoLongerHas(t *testing.T) {
 }
 
 func TestAFileTooBigToMergeIsNotMergedByLines(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	big := strings.Repeat("line\n", procgroup.MaxOutputBytes/5+1)
 	put(t, r.repo, "big.txt", big, 0o644)
@@ -904,6 +930,7 @@ func TestAFileTooBigToMergeIsNotMergedByLines(t *testing.T) {
 }
 
 func TestALeftoverDirectoryDoesNotTakeABranchAnotherCheckoutIsOn(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t)
 	held := filepath.Join(t.TempDir(), "held")
 	r.git(r.repo, "worktree", "add", "-b", "worktree-run1-a", held, "HEAD")
@@ -924,6 +951,7 @@ func TestALeftoverDirectoryDoesNotTakeABranchAnotherCheckoutIsOn(t *testing.T) {
 }
 
 func TestADiscardDoesNotRemoveWhatIsOutsideTheWorktrees(t *testing.T) {
+	t.Parallel()
 	r := newTreeRig(t, "a")
 	parent := filepath.Dir(r.app.Workspace.WorktreesDir)
 	tree, err := r.reopened(func(rec *treeRecord) {

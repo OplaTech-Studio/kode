@@ -25,21 +25,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
-// redirectUserCacheDir points HOME and os.UserCacheDir into a temp dir so
-// nothing the test does touches the real home. Tests calling it cannot run in
-// parallel.
-func redirectUserCacheDir(t *testing.T, base string) string {
-	t.Helper()
-	userHome := filepath.Join(base, "userhome")
-	t.Setenv("HOME", userHome)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(userHome, ".cache"))
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cacheDir
-}
-
 func mustEvalSymlinks(t *testing.T, p string) string {
 	t.Helper()
 	r, err := filepath.EvalSymlinks(p)
@@ -79,14 +64,17 @@ func initWorktreeTestRepo(t *testing.T, repoDir string) func(dir string, args ..
 		return string(out)
 	}
 	runGit(repoDir, "init", "-b", "main")
+	runGit(repoDir, "config", "user.name", "test")
+	runGit(repoDir, "config", "user.email", "test@example.com")
+	runGit(repoDir, "config", "commit.gpgsign", "false")
 	runGit(repoDir, "add", "README.md")
 	runGit(repoDir, "commit", "-m", "init")
 	return runGit
 }
 
 func TestIntegrationTaskSubagentGitWorktreeIsolation(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	homeDir := filepath.Join(base, "home")
 	repoDir := filepath.Join(base, "repo")
 	initWorktreeTestRepo(t, repoDir)
@@ -180,8 +168,8 @@ func TestIntegrationTaskSubagentGitWorktreeIsolation(t *testing.T) {
 }
 
 func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	homeDir := filepath.Join(base, "home")
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
@@ -268,8 +256,8 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 
 // Who works on a page has to see it.
 func TestIntegrationAnAgentInAWorktreeHasABrowser(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	initWorktreeTestRepo(t, repoDir)
 	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
@@ -289,8 +277,8 @@ func TestIntegrationAnAgentInAWorktreeHasABrowser(t *testing.T) {
 }
 
 func TestIntegrationResumedTaskGetsItsWorktreeBack(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
@@ -371,8 +359,8 @@ func TestIntegrationResumedTaskGetsItsWorktreeBack(t *testing.T) {
 
 // Work kept from an earlier turn outlives a follow-up that cannot start.
 func TestIntegrationFailedResumeKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	initWorktreeTestRepo(t, repoDir)
 	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
@@ -402,8 +390,8 @@ func TestIntegrationFailedResumeKeepsTheWorktree(t *testing.T) {
 }
 
 func TestIntegrationWorktreeBranchesFromTheDefaultBranchUnlessConfiguredForHead(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	first := strings.TrimSpace(runGit(repoDir, "rev-parse", "HEAD"))
@@ -434,8 +422,8 @@ func TestIntegrationWorktreeBranchesFromTheDefaultBranchUnlessConfiguredForHead(
 }
 
 func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
@@ -530,8 +518,8 @@ func plantFilterRepo(t *testing.T, dir, marker string, runGit func(string, ...st
 // A tarball that keeps mtimes can ship an old directory where kode keeps task
 // worktrees. The sweep must never run git inside one it did not create.
 func TestIntegrationWorktreeSweepNeverRunsGitInPlantedRepositories(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
-	redirectUserCacheDir(t, base)
 	repoDir := filepath.Join(base, "repo")
 	runGit := initWorktreeTestRepo(t, repoDir)
 	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
@@ -571,6 +559,7 @@ func TestIntegrationWorktreeSweepNeverRunsGitInPlantedRepositories(t *testing.T)
 // A session in the background has a worktree beside the checkout of the user, and one stash
 // with it.
 func TestIntegrationASessionInAWorktreeKeepsOffTheStash(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	if plan := r.app.Authorizer.EvaluateShell("git stash pop"); strings.Contains(plan.Reason, "one git stash") {
 		t.Errorf("in the checkout of the user: %+v", plan)

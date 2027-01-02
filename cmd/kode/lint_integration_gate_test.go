@@ -46,6 +46,7 @@ func reported(report, file, text string) bool {
 // An effect with an owning package is rejected everywhere else, under every
 // name it goes by, cmd/kode included.
 func TestLinterConfigRejectsEffectsOutsideTheirOwner(t *testing.T) {
+	t.Parallel()
 	report := lintModule(t, map[string]string{
 		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
 			"require golang.org/x/sys v0.0.0\n\nreplace golang.org/x/sys => ./fakesys\n" +
@@ -161,6 +162,7 @@ func init() {
 // Tests use the standard library and hand-written fakes: an assertion or mock
 // library is one import away, already in the module's requirements.
 func TestLinterConfigRejectsTestLibraries(t *testing.T) {
+	t.Parallel()
 	report := lintModule(t, map[string]string{
 		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
 			"require github.com/stretchr/testify v0.0.0\n\nreplace github.com/stretchr/testify => ./faketestify\n",
@@ -179,6 +181,7 @@ func TestLinterConfigRejectsTestLibraries(t *testing.T) {
 // What the product ships, a test may import: the rule is about testing
 // libraries.
 func TestLinterConfigAcceptsShippedLibrariesInTests(t *testing.T) {
+	t.Parallel()
 	report := lintModule(t, map[string]string{
 		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
 			"require modernc.org/sqlite v0.0.0\n\nreplace modernc.org/sqlite => ./fakesqlite\n" +
@@ -200,6 +203,7 @@ func TestLinterConfigAcceptsShippedLibrariesInTests(t *testing.T) {
 // result that interfaces force to be there, an error that is always nil, stays
 // quiet on exported names only.
 func TestLinterConfigChecksExportedParameters(t *testing.T) {
+	t.Parallel()
 	report := lintModule(t, map[string]string{
 		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n",
 		"internal/textutil/p.go": `package textutil

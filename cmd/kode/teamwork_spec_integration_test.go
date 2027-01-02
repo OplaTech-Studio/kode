@@ -14,6 +14,7 @@ import (
 // A specification whose commands cannot start in a worktree would fail each of
 // its requirements after all the work is done.
 func TestACommandThatWorktreesDoNotHaveIsNamed(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, ".gitignore", ".venv/\n", 0o644)
 	put(t, r.repo, ".venv/bin/python", "#!/bin/sh\n", 0o755)

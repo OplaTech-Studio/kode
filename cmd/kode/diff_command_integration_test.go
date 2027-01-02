@@ -24,6 +24,7 @@ func (r *changesRig) showDiff(args string) string {
 }
 
 func TestIntegrationDiffShowsEverythingUncommitted(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "staged.txt", "s\n", 0o644)
 	put(t, r.repo, ".gitignore", "ignored.txt\n", 0o644)
@@ -54,6 +55,7 @@ func TestIntegrationDiffShowsEverythingUncommitted(t *testing.T) {
 // A file can change within the second it was committed in, and keep its size.
 // Git finds such a change only by the time of its index.
 func TestIntegrationDiffSeesAChangeRightAfterTheCommit(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	for i := range 9 {
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
@@ -75,6 +77,7 @@ func TestIntegrationDiffSeesAChangeRightAfterTheCommit(t *testing.T) {
 
 // Data that nobody can read must not push out what comes after it.
 func TestIntegrationDiffNamesEveryFile(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	read := func() string {
 		c, err := r.app.uncommittedChanges(t.Context())
@@ -114,6 +117,7 @@ func TestIntegrationDiffNamesEveryFile(t *testing.T) {
 }
 
 func TestIntegrationDiffSaysWhichFilesItCannotRead(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "closed.txt", "c\n", 0o000)
 	if out, err := r.diff(t.Context(), ""); err != nil || out != "no uncommitted changes · 1 file that cannot be read" {
@@ -127,6 +131,7 @@ func TestIntegrationDiffSaysWhichFilesItCannotRead(t *testing.T) {
 }
 
 func TestIntegrationDiffLeavesNothingInTheGitDirectory(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	r.git(r.repo, "update-index", "--split-index")
 	put(t, r.repo, "new.txt", "n\n", 0o644)
@@ -148,6 +153,7 @@ func TestIntegrationDiffLeavesNothingInTheGitDirectory(t *testing.T) {
 }
 
 func TestIntegrationDiffWithoutChangesOrCommits(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	if out, err := r.diff(t.Context(), ""); err != nil || out != "no uncommitted changes" {
 		t.Errorf("/diff = %q, %v", out, err)
@@ -162,6 +168,7 @@ func TestIntegrationDiffWithoutChangesOrCommits(t *testing.T) {
 }
 
 func TestIntegrationDiffOfALinkedWorktree(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "README.md", "changed in the first checkout\n", 0o644)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -179,6 +186,7 @@ func TestIntegrationDiffOfALinkedWorktree(t *testing.T) {
 }
 
 func TestIntegrationDiffOfTheSession(t *testing.T) {
+	t.Parallel()
 	r := newChangesRig(t)
 	put(t, r.repo, "by-hand.txt", "h\n", 0o644)
 	if out, err := r.diff(t.Context(), "session"); err != nil || !strings.Contains(out, "changed nothing in this session") {

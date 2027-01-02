@@ -41,6 +41,7 @@ func writeTree(t *testing.T, files map[string]string) string {
 // A package that is built but not matched by ./... is linted, tested and
 // scanned by nothing, so make packages must name it.
 func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
+	t.Parallel()
 	const (
 		goMod = "module example.test/m\n\ngo 1.25\n"
 		lib   = "package warm\n\nconst Name = \"warm\"\n"
@@ -77,6 +78,7 @@ func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
 		}, "_warm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, err := makeIn(t, writeTree(t, tc.files), "packages")
 			if tc.want == "" {
 				if err != nil {
@@ -94,6 +96,7 @@ func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
 // deadcode fails when it finds no command to start from; a pipe would drop that
 // failure and leave nothing dead.
 func TestMakeDeadcodeFailsWithoutACommand(t *testing.T) {
+	t.Parallel()
 	const baseline = "cmd/kode/testdata/deadcode_baseline.txt"
 	dir := writeTree(t, map[string]string{
 		"go.mod":                readRepoFile(t, "go.mod") + "\nignore ./cmd/kode\n",
@@ -111,6 +114,7 @@ func TestMakeDeadcodeFailsWithoutACommand(t *testing.T) {
 // A file that only cgo, or only one platform, compiles is judged by the builds
 // that do compile it; a function another build reaches is not dead.
 func TestMakeDeadcodeSeesFilesOneBuildCompiles(t *testing.T) {
+	t.Parallel()
 	const baseline = "cmd/kode/testdata/deadcode_baseline.txt"
 	dir := writeTree(t, map[string]string{
 		"go.mod": readRepoFile(t, "go.mod"),
@@ -145,6 +149,7 @@ func TestMakeDeadcodeSeesFilesOneBuildCompiles(t *testing.T) {
 // darwin without cgo is a build README documents: a file that only it compiles
 // must pass through a lint pass like any other.
 func TestMakeLintReadsDarwinFilesBuiltWithoutCgo(t *testing.T) {
+	t.Parallel()
 	dir := writeTree(t, map[string]string{
 		"go.mod":                 readRepoFile(t, "go.mod"),
 		"go.sum":                 readRepoFile(t, "go.sum"),
@@ -197,6 +202,7 @@ func gitCommit(t *testing.T, dir string) {
 
 // A ratchet that gives no verdict judged nothing, however it exits.
 func TestMakeRatchetNeedsItsVerdict(t *testing.T) {
+	t.Parallel()
 	const silent = "package main\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(*testing.M) { os.Exit(0) }\n"
 	dir := writeTree(t, map[string]string{"go.mod": "module example.test/m\n\ngo 1.25\n", "cmd/kode/m_test.go": silent})
 	gitCommit(t, dir)
@@ -209,6 +215,7 @@ func TestMakeRatchetNeedsItsVerdict(t *testing.T) {
 // In CI a ratchet whose base is HEAD compares a commit with itself and passes
 // whatever it holds.
 func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
+	t.Parallel()
 	dir := writeTree(t, map[string]string{"a": "a\n"})
 	gitCommit(t, dir)
 	out, err := makeIn(t, dir, "ratchet", "BASE=HEAD", "CI=true")
@@ -221,6 +228,7 @@ func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
 // gate runs, and go test reports such a package as ok. make test counts the
 // passing gates from outside that binary.
 func TestMakeTestNeedsBothRepositoryGatesToRun(t *testing.T) {
+	t.Parallel()
 	const (
 		goMod = "module example.test/m\n\ngo 1.25\n"
 		gates = "package main\n\nimport \"testing\"\n\nfunc TestArchitectureGatesOnRepository(*testing.T) {}\n\n" +
@@ -237,6 +245,7 @@ func TestMakeTestNeedsBothRepositoryGatesToRun(t *testing.T) {
 		{"one gate is gone", map[string]string{"cmd/kode/gates_test.go": strings.Split(gates, "func TestQuality")[0]}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tc.files["go.mod"] = goMod
 			out, err := makeIn(t, writeTree(t, tc.files), "test")
 			if (err != nil) != tc.fails {
