@@ -9,38 +9,12 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"syscall"
 
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const (
-	lastWordsBytes = 4 << 10
-	maxShownWords  = 120
-)
-
-// lastWords is the end of what a server wrote to its stderr.
-type lastWords struct {
-	mu   sync.Mutex
-	text string
-}
-
-func (w *lastWords) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.text = textutil.TailUTF8(w.text+string(p), lastWordsBytes)
-	return len(p), nil
-}
-
-// line is the last line with something in it.
-func (w *lastWords) line() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	text := strings.TrimSpace(w.text)
-	return text[strings.LastIndexByte(text, '\n')+1:]
-}
+const maxShownWords = 120
 
 // file is where the servers of s are written down.
 func (s ServerSource) file() string {

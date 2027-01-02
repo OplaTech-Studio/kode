@@ -299,7 +299,7 @@ type stdioProcTransport struct {
 	closeErr   error
 	ending     atomic.Bool // nothing more comes from it
 	exitCode   int
-	said       lastWords
+	said       jsonrpc.LastWords
 	saidAll    chan struct{} // closed at the end of its stderr
 }
 
@@ -309,7 +309,7 @@ func (p *stdioProcTransport) lastWords() string {
 	if p.exitCode >= 0 {
 		out = fmt.Sprintf(" (exit code %d)", p.exitCode)
 	}
-	if line := p.said.line(); line != "" {
+	if line := p.said.Line(); line != "" {
 		out += ": " + ui.ClipOneLine(line, maxShownWords)
 	}
 	return out

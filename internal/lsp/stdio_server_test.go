@@ -22,6 +22,10 @@ func TestLSPStdioHelperProcess(t *testing.T) {
 	if os.Getenv("KODE_LSP_STDIO_HELPER") == "" {
 		return
 	}
+	if why := os.Getenv("KODE_LSP_STDIO_FAILS"); why != "" {
+		_, _ = os.Stderr.WriteString("info: looking\n" + why + "\n")
+		os.Exit(1)
+	}
 	_, _ = os.Stderr.WriteString("lsp helper up\n")
 	in := bufio.NewReader(os.Stdin)
 	out := bufio.NewWriter(os.Stdout)
@@ -171,48 +175,56 @@ func TestDefaultManagerRunsItsLanguageServerProcess(t *testing.T) {
 	}
 }
 
-// A server program that cannot be executed reports a failed start instead of
-// hanging the query.
-func TestDefaultStarterReportsAProgramItCannotRun(t *testing.T) {
-	ws := newLSPWorkspace(t)
-	root, err := os.OpenRoot(ws.WorktreeRoot)
+// A server that does not start is a failed start, which the query does not wait for, and says why:
+// "EOF" is no reason, and another start does not help where a part is not installed.
+func TestDefaultStarterReportsAServerThatDoesNotStart(t *testing.T) {
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = root.Close() })
 	notExec := filepath.Join(t.TempDir(), "kode-test-lsp")
 	if err := os.WriteFile(notExec, []byte("plain file, not a program"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws.WorktreeRoot, "main.go"), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var hints []string
-	mgr, err := lsp.NewManager(lsp.ManagerOptions{
-		Config:        testLSPConfig(),
-		Workspace:     ws,
-		WorkspaceRoot: root,
-		LookPath:      func(string) (string, error) { return notExec, nil },
-		Approver:      &fakeLSPApprover{canAnswer: true, answer: true},
-		CallWait:      5 * time.Second,
-		OnHint:        func(h string) { hints = append(hints, h) },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mgr.Close() })
-	_, err = mgr.Query(t.Context(), lsp.QueryRequest{Action: lsp.QueryDefinition, Path: "main.go", Line: 1, Column: 1})
-	if err == nil || !strings.Contains(err.Error(), "failed to start") {
-		t.Errorf("Query with an unexecutable server = %v, want a failed start", err)
-	}
-	found := false
-	for _, h := range hints {
-		if strings.Contains(h, "failed to start") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("hints = %q, want the failed start told", hints)
+	const missing = "error: 'rust-analyzer' is not installed for the toolchain 'stable'"
+	t.Setenv("KODE_LSP_STDIO_HELPER", "1")
+	t.Setenv("KODE_LSP_STDIO_FAILS", missing)
+	for name, c := range map[string]struct{ program, want string }{
+		"no program":          {notExec, "failed to start: "},
+		"a program that ends": {exe, "failed to start: it ended at once: " + missing + ";"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws := newLSPWorkspace(t)
+			root, err := os.OpenRoot(ws.WorktreeRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			if err := os.WriteFile(filepath.Join(ws.WorktreeRoot, "main.go"), []byte("package main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var hints []string
+			mgr, err := lsp.NewManager(lsp.ManagerOptions{
+				Config:        testLSPConfig(),
+				Workspace:     ws,
+				WorkspaceRoot: root,
+				LookPath:      func(string) (string, error) { return c.program, nil },
+				Approver:      &fakeLSPApprover{canAnswer: true, answer: true},
+				CallWait:      5 * time.Second,
+				OnHint:        func(h string) { hints = append(hints, h) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			_, err = mgr.Query(t.Context(), lsp.QueryRequest{Action: lsp.QueryDefinition, Path: "main.go", Line: 1, Column: 1})
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Query = %v, want %q", err, c.want)
+			}
+			if !strings.Contains(strings.Join(hints, "\n"), c.want) {
+				t.Errorf("hints = %q, want %q", hints, c.want)
+			}
+		})
 	}
 }
 

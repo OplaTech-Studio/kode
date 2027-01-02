@@ -21,6 +21,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/jsonrpc"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -649,6 +650,9 @@ func (m *Manager) runStart(lang string, srv *managedServer) {
 		err = client.Initialize(initCtx, FileURI(m.ws.WorktreeRoot), filepath.Base(m.ws.WorktreeRoot), srv.spec.InitOptions)
 		cancelInit()
 	}
+	if err != nil {
+		err = withLastWords(err, transport)
+	}
 
 	m.mu.Lock()
 	current := !m.closed && m.servers[lang] == srv
@@ -990,8 +994,39 @@ func printable(s string) string {
 }
 
 type procTransport struct {
-	proc *procgroup.Process
-	kill context.CancelFunc
+	proc    *procgroup.Process
+	kill    context.CancelFunc
+	said    jsonrpc.LastWords
+	saidAll chan struct{} // closed at the end of its stderr
+}
+
+// maxLastWords is how much is shown of what a server said last.
+const maxLastWords = 200
+
+// withLastWords says of a server that did not start what it has said itself. The one that rustup
+// puts in the place of a missing rust-analyzer, for one, names the command that installs it.
+func withLastWords(err error, transport io.ReadWriteCloser) error {
+	p, ok := transport.(*procTransport)
+	if !ok {
+		return err
+	}
+	ended := errors.Is(err, io.EOF)
+	if ended {
+		select {
+		case <-p.saidAll:
+		case <-time.After(time.Second): // what it left running may hold it open
+		}
+	}
+	line := ui.ClipOneLine(p.said.Line(), maxLastWords)
+	switch {
+	case ended && line == "":
+		return errors.New("it ended at once, without a word")
+	case ended:
+		return fmt.Errorf("it ended at once: %s", line)
+	case line == "":
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, line)
 }
 
 func (p *procTransport) Read(b []byte) (int, error)  { return p.proc.Stdout().Read(b) }
@@ -1019,10 +1054,12 @@ func startProcgroupServer(ctx context.Context, spec ServerSpec, dir string, env 
 		kill()
 		return nil, err
 	}
-	// Drain stderr in background so a chatty language server never blocks on a full pipe.
+	p := &procTransport{proc: proc, kill: kill, saidAll: make(chan struct{})}
+	// Read stderr in background so a chatty language server never blocks on a full pipe.
 	go func() {
 		defer crash.Recover()
-		_, _ = io.Copy(io.Discard, proc.Stderr())
+		defer close(p.saidAll)
+		_, _ = io.Copy(&p.said, proc.Stderr())
 	}()
-	return &procTransport{proc: proc, kill: kill}, nil
+	return p, nil
 }
