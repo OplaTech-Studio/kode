@@ -118,7 +118,7 @@ func delveAdapterSpec() AdapterSpec {
 				"output":     target.Binary,
 			}
 			if len(target.Args) > 0 {
-				launch["args"] = slices.Clone(target.Args)
+				launch["args"] = target.goArgs()
 			}
 			return launch, nil
 		},
@@ -126,6 +126,29 @@ func delveAdapterSpec() AdapterSpec {
 			return map[string]any{"mode": "local", "processId": pid, "stopOnEntry": true}
 		},
 	}
+}
+
+// goTestFlags are the flags of go test that a test binary has with "test." before the name.
+var goTestFlags = strings.Fields("bench benchmem benchtime blockprofile count cpu cpuprofile failfast fullpath fuzz fuzztime list " +
+	"memprofile mutexprofile parallel run short shuffle skip timeout trace v")
+
+// goArgs are the arguments of a Go program, or of a test with the flags of go test by the names
+// that they have there: -run is unknown to the test binary, which prints all that it knows then.
+func (t LaunchTarget) goArgs() []string {
+	args := slices.Clone(t.Args)
+	if t.Mode != "test" {
+		return args
+	}
+	for i, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		flag := strings.TrimLeft(name, "-")
+		if dashes := len(name) - len(flag); flag == "args" && dashes > 0 {
+			return slices.Delete(args, i, i+1) // what follows is for the test itself
+		} else if (dashes == 1 || dashes == 2) && slices.Contains(goTestFlags, flag) {
+			args[i] = "-test." + flag + strings.TrimPrefix(arg, name)
+		}
+	}
+	return args
 }
 
 func dotRelativeTarget(slashRel string) string {

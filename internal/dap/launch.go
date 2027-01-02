@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -111,6 +112,10 @@ func (m *Manager) planStart(ctx context.Context, req StartRequest) (plan startPl
 	relOS, slashRel, err := m.resolveTargetPath(ctx, rawTarget)
 	if err != nil {
 		return plan, nil, err
+	}
+	if mode == "test" && strings.HasSuffix(slashRel, "_test.go") {
+		// Go tests a package. Of a file alone it says that the code under test is undefined.
+		relOS, slashRel = filepath.Dir(relOS), path.Dir(slashRel)
 	}
 	plan.target = slashRel
 	if plan.adapters, err = m.adaptersFor(relOS, slashRel); err != nil {

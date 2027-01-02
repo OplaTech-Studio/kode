@@ -385,6 +385,38 @@ func TestEveryGoLaunchCompilesToItsOwnFile(t *testing.T) {
 	}
 }
 
+// A test is named as for go test: by its file, and with -run. Delve would build the file alone,
+// without the code under test, and the test binary knows its flags by other names.
+func TestAGoTestIsStartedAsGoTestWould(t *testing.T) {
+	t.Parallel()
+	env := newBreakEnv(t, allCaps)
+	env.write(t, "calc/calc_test.go", "package calc\n", 0o600)
+	next := env.handler
+	type launched struct {
+		Program string
+		Args    []string
+	}
+	starts := make(chan launched, 1)
+	env.handler = func(cmd string, args json.RawMessage, peer *fakeDAPPeer) {
+		if cmd == "launch" {
+			var l launched
+			_ = json.Unmarshal(args, &l)
+			starts <- l
+		}
+		next(cmd, args, peer)
+	}
+	for args, want := range map[string]string{
+		`{"test":"calc/calc_test.go","args":["-run","TestA/b","--v","-count=1","-update","-test.short","-args","-run","x"]}`: "./calc -test.run TestA/b -test.v -test.count=1 -update -test.short -run x",
+		`{"program":"main.go","args":["-run","-v"]}`: "./main.go -run -v",
+	} {
+		env.ok(t, "debug_start", args, "paused")
+		l := <-starts
+		if got := strings.Join(append([]string{l.Program}, l.Args...), " "); got != want {
+			t.Errorf("%s started %q, want %q", args, got, want)
+		}
+	}
+}
+
 // Agents write to added directories, and the repository to the checkout that a
 // task worktree belongs to, so no adapter is taken from either.
 func TestNoAdapterIsTakenFromTheOtherDirectoriesOfAProject(t *testing.T) {
