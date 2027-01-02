@@ -835,10 +835,15 @@ func (t *bashKillTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		TimedOut: info.TimedOut,
 	}
 	if !wasRunning {
-		return CallOutput{
+		out := CallOutput{
 			Content: fmt.Sprintf("background process %s had already finished (%s)", info.ID, formatBackgroundStatus(st)),
 			Summary: "already " + formatBackgroundShortStatus(st),
-		}, nil
+		}
+		// That is the news of its end, which nobody brings a second time.
+		if e, ok := t.state.bg.lookup(id); ok && e.tell() {
+			out.Content += fmt.Sprintf("\n<%[1]s id=%[2]q>\n%[3]s\n</%[1]s>", processTag, info.ID, lastPrinted(textutil.EscapeTag(textutil.TailUTF8(info.Tail, endedTailBytes), processTag)))
+		}
+		return out, nil
 	}
 	return CallOutput{
 		Content: fmt.Sprintf("killed background process %s (%s)", info.ID, formatBackgroundStatus(st)),
@@ -853,6 +858,13 @@ func (r *Registry) SetOnBackgroundChange(fn func()) {
 		return
 	}
 	r.fsState.bg.SetOnChange(fn)
+}
+
+func lastPrinted(tail string) string {
+	if tail = strings.TrimSpace(tail); tail == "" {
+		return "It printed nothing."
+	}
+	return "What it printed last:\n" + tail
 }
 
 // endedTailBytes is how much of what a process printed last the news of its end has.
@@ -888,10 +900,7 @@ func (r *Registry) TakeEndedCommands() []EndedCommand {
 		}
 		snap := e.snapshot(endedTailBytes)
 		took := snap.EndedAt.Sub(snap.StartedAt).Round(time.Second)
-		printed := "It printed nothing."
-		if tail := strings.TrimSpace(snap.Tail); tail != "" {
-			printed = "What it printed last:\n" + tail
-		}
+		printed := lastPrinted(snap.Tail)
 		out = append(out, EndedCommand{
 			ID:     e.id,
 			Failed: st.ExitCode != 0 || st.TimedOut,

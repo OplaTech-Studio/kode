@@ -864,6 +864,19 @@ func TestTheEndOfABackgroundProcessIsNewsOnce(t *testing.T) {
 	if got := news(t, "sleep 600", "bash_kill", map[string]any{"id": "bg_1"}); len(got) != 0 {
 		t.Errorf("the model stopped it: %+v", got)
 	}
+
+	// One that has ended before it could be stopped: the answer is the news.
+	reg, ctx := startInBackground(t, 0, "go test ./...")
+	for end := time.Now().Add(30 * time.Second); reg.RunningBackgroundCount() > 0 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	out, err := reg.Execute(ctx, "bash_kill", mustJSON(t, map[string]any{"id": "bg_1"}))
+	if err != nil || !strings.Contains(out.Content, "had already finished (exited (exit code 3))") || !strings.Contains(out.Content, "ERROR connection reset") {
+		t.Errorf("bash_kill after the end = %+v, %v", out, err)
+	}
+	if got := reg.TakeEndedCommands(); len(got) != 0 {
+		t.Errorf("the model has heard of the end: %+v", got)
+	}
 }
 
 // One call that waits takes the place of many that ask again.
