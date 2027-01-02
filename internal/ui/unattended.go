@@ -111,6 +111,9 @@ func (a *attention) typed() {
 	}
 }
 
+// SomebodyIsThere is for a sign of the user that is no key here, such as a message from another device.
+func (e *Editor) SomebodyIsThere() { e.quiet.attention.typed() }
+
 // waitPoked waits for a new key and reports whether a poke came first.
 func (e *Editor) waitPoked() bool {
 	if e.paste.marker > 0 {

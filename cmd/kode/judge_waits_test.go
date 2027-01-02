@@ -85,3 +85,23 @@ func TestASessionThatWaitsForTheSecondModelLetsOthersWork(t *testing.T) {
 		t.Errorf("the first one is at %+v", row)
 	}
 }
+
+// Who was away for one question is asked the next once they have written, also from another device.
+func TestWhoWritesFromElsewhereIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.judgedBy(100, "permissions:\n  auto_wait: 1s\n", func(last string) (calls, text string) {
+		if strings.HasSuffix(last, "send it") {
+			return online("echo one"), ""
+		}
+		return "", "over: " + last
+	})
+	id := r.start("send it", inAuto)
+	if row := r.waitState(id, fleet.Completed); !strings.Contains(row.Result, "nobody answered") {
+		t.Fatalf("it ends with %q", row.Result)
+	}
+	r.send(id, "please send it")
+	if row := r.waitState(id, fleet.NeedsInput); row.Waiting != fleet.WaitPermission {
+		t.Errorf("it waits for %+v", row)
+	}
+}

@@ -90,6 +90,7 @@ type bgSession struct {
 	cutTurn context.CancelCauseFunc // ends the one that runs
 
 	slot     bool // the session may ask the model
+	unread   int  // the messages that waited when it last looked whether the user is there
 	yields   bool // the turn ends before its next step
 	attached bool
 	away     awayWork
@@ -483,6 +484,7 @@ func (b *bgSession) answerNow() {
 		if err != nil || !ok {
 			return
 		}
+		b.somebodyIsThere(0)
 		run()
 	}
 }
@@ -520,6 +522,9 @@ func (b *bgSession) Take() (line sentLine, ok bool) {
 	defer func() {
 		if !ok {
 			return // and no word of more: the prompt would go round for what it does not get
+		}
+		if !line.resume {
+			b.somebodyIsThere(0)
 		}
 		if waiting, err := b.store.Pending(b.ctx, b.id); err == nil && len(waiting) > 0 {
 			b.wakePrompt()
@@ -797,6 +802,7 @@ func (b *bgSession) sentMeanwhile(ctx context.Context) (texts []string) {
 		if err != nil || !ok {
 			return texts
 		}
+		b.somebodyIsThere(0)
 		texts = append(texts, b.repl.showSentMessage(ctx, ui.SentNow{Shown: text, Text: text}))
 		b.repl.app.unanswered.Store(true)
 	}

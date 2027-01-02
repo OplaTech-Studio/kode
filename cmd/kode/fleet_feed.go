@@ -681,11 +681,33 @@ func (b *bgSession) checks(ctx context.Context) (over func()) {
 }
 
 // standsStill is for a wait for the second model, which can take the night: the call of ctx is checked
-// until it has said something, and others may work meanwhile.
-func (b *bgSession) standsStill(ctx context.Context) {
-	if b != nil {
-		b.checks(ctx)
-		b.giveSlot()
+// until it has said something, and others may work meanwhile. over looks whether the user has written:
+// the turn reads that only with its next step, but they can be asked now.
+func (b *bgSession) standsStill(ctx context.Context) (over func()) {
+	if b == nil {
+		return func() { /* who is here is seen by their keys */ }
+	}
+	b.checks(ctx)
+	b.giveSlot()
+	return func() {
+		waiting, err := b.store.Pending(ctx, b.id)
+		b.mu.Lock()
+		news := err == nil && len(waiting) > b.unread
+		b.mu.Unlock()
+		if news {
+			b.somebodyIsThere(len(waiting))
+		}
+	}
+}
+
+// somebodyIsThere is for what the user has sent, of which unread is left: who writes from another
+// device is asked again, as who touches a key is.
+func (b *bgSession) somebodyIsThere(unread int) {
+	b.mu.Lock()
+	b.unread = unread
+	b.mu.Unlock()
+	if b.repl.editor != nil {
+		b.repl.editor.SomebodyIsThere()
 	}
 }
 
