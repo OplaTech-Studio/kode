@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,8 @@ const (
 	shownChangedLines = 20
 	// shownNewLines is how many of a file that is new.
 	shownNewLines = 10
+	// shownLineBytes is how much of one line: a minified file is a single one of a megabyte.
+	shownLineBytes = 600
 )
 
 // changedLine is a line of a change as the user reads it. num is its number in the file,
@@ -117,12 +120,65 @@ func changedRows(lines []changedLine, width int, styles Styles) []string {
 type shownChange struct {
 	files []changedFile
 	more  int
+	cut   bool // a line is not there as a whole, which ctrl+o shows too
 	link  string
 }
 
 type changedFile struct {
 	path  string // "" when the call names the only file
 	lines []changedLine
+}
+
+// cutLongLines leaves of each very long line the part where it differs from the one that it
+// was, or became.
+func cutLongLines(lines []changedLine) (shown []changedLine, cut bool) {
+	shown = slices.Clone(lines)
+	for start := 0; start < len(lines); {
+		removed := start
+		for removed < len(lines) && lines[removed].kind == diffDelete {
+			removed++
+		}
+		end := removed
+		for end < len(lines) && lines[end].kind == diffInsert {
+			end++
+		}
+		end = max(end, start+1)
+		for i := start; i < end; i++ {
+			other := i + removed - start
+			if i >= removed {
+				other = i - (removed - start)
+			}
+			if len(lines[i].text) <= shownLineBytes {
+				continue
+			}
+			from := 0
+			if other >= start && other < end && lines[other].kind != lines[i].kind {
+				from = differsFrom(lines[i].text, lines[other].text)
+			}
+			shown[i].text, cut = partOf(lines[i].text, from), true
+		}
+		start = end
+	}
+	return shown, cut
+}
+
+// differsFrom is where a and b begin to be different.
+func differsFrom(a, b string) int {
+	n := 0
+	for n < min(len(a), len(b)) && a[n] == b[n] {
+		n++
+	}
+	return n
+}
+
+// partOf is text around the byte at, with a mark for what is left out.
+func partOf(text string, at int) string {
+	rest := textutil.TailUTF8(text, len(text)-max(0, at-shownLineBytes/4))
+	part := textutil.Cut(rest, shownLineBytes, " …")
+	if len(rest) < len(text) {
+		part = "… " + part
+	}
+	return part
 }
 
 // changeOf lays out what c changed.
@@ -142,9 +198,12 @@ func (a *Activity) changeOf(c ToolCall) (out shownChange) {
 		if more := len(file.lines) - most; more > 1 { // the note takes a row, too
 			file.lines, out.more = file.lines[:most], out.more+more
 		}
+		var cut bool
+		file.lines, cut = cutLongLines(file.lines)
+		out.cut = out.cut || cut
 		out.files = append(out.files, file)
 	}
-	if out.more > 0 {
+	if out.more > 0 || out.cut {
 		out.link = a.keepThought(passage{toolHead(c.Agent, c.Label), all.String()})
 	}
 	return out
@@ -160,8 +219,15 @@ func (r *Renderer) changeRows(ch shownChange) []string {
 		}
 		out = append(out, changedRows(f.lines, width, r.styles)...)
 	}
-	if ch.more > 0 {
-		out = append(out, r.folded(r.styles.Dim(ellipsize("… "+strconv.Itoa(ch.more)+" more lines (ctrl+o to show)", width)), ch.link))
+	note := ""
+	switch {
+	case ch.more > 0:
+		note = "… " + strconv.Itoa(ch.more) + " more lines (ctrl+o to show)"
+	case ch.cut:
+		note = "… the rest of the long lines (ctrl+o to show)"
+	}
+	if note != "" {
+		out = append(out, r.folded(r.styles.Dim(ellipsize(note, width)), ch.link))
 	}
 	return out
 }

@@ -52,6 +52,50 @@ func TestAnEditShowsWhatItChanged(t *testing.T) {
 	}
 }
 
+// A minified file is one line of a megabyte: the conversation has the place that is another,
+// and not 2000 rows of it.
+func TestAnEditInAVeryLongLineShowsThePlace(t *testing.T) {
+	t.Parallel()
+	line := func(middle string) string {
+		return strings.Repeat("ế", 100_000) + middle + strings.Repeat("y", 100_000)
+	}
+	for name, c := range map[string]struct {
+		was, is    string
+		has, hasNo []string
+	}{
+		"one line":                   {line("var b=2;"), line("var b=3;"), []string{"- … ế", "var b=2;y", "+ … ế", "var b=3;y", "the rest of the long lines (ctrl+o to show)"}, []string{"\ufffd"}},
+		"two lines":                  {line("one") + "\n" + line("two"), line("1st") + "\n" + line("2nd"), []string{"one", "two", "1st", "2nd"}, nil},
+		"a neighbour that is long":   {"a\n" + line("same"), "b\n" + line("same"), []string{"1 - a", "1 + b", "2   ế"}, []string{"same"}},
+		"a long line that is new":    {"a\n", "a\n" + line("zwei"), []string{"2 + ế"}, []string{"zwei"}},
+		"a short line that got long": {"y\n", line(""), []string{"1 - y", "1 + ế"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			a := NewActivity(NewRenderer(&out, NewStyles(true)), false, nil)
+			a.Done(ToolCall{Agent: "main", Label: "edit_file min.js", Step: 1, Count: 1, Changes: []FileDiff{{Path: "min.js", OldContent: c.was, NewContent: c.is}}}, "+1 -1", false)
+			got := screenText(out.String())
+			if rows := strings.Count(got, "\n"); rows > 60 {
+				t.Errorf("%d rows", rows)
+			}
+			joined := strings.ReplaceAll(strings.ReplaceAll(got, "\n", ""), strings.Repeat(" ", 9)+lineGoesOn, "")
+			for _, want := range c.has {
+				if !strings.Contains(joined, want) {
+					t.Errorf("no %q in\n%s", want, got)
+				}
+			}
+			for _, bad := range c.hasNo {
+				if strings.Contains(joined, bad) {
+					t.Errorf("%q in\n%s", bad, got)
+				}
+			}
+			if len(a.thoughts) != 1 || len(a.thoughts[0].text) < 400_000 {
+				t.Errorf("ctrl+o does not have all of it")
+			}
+		})
+	}
+}
+
 // ctrl+o has the lines that the conversation leaves out.
 func TestCtrlOHasTheWholeChange(t *testing.T) {
 	t.Parallel()
