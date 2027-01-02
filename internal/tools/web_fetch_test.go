@@ -797,3 +797,39 @@ func TestWebFetchReadsTheMainPartOfAPage(t *testing.T) {
 		})
 	}
 }
+
+// What the error page of most sites begins with are its styles, and the reason comes after them. A
+// page that its scripts fill was an empty document, without a word why.
+func TestWebFetchTellsWhatAPageWithoutTextIs(t *testing.T) {
+	t.Parallel()
+	head := `<!doctype html><html><head><title>Shop</title><meta charset="utf-8"><link rel="stylesheet" href="/assets/app.css"><style>` +
+		strings.Repeat("body{margin:0}", 40) + `</style><script>window.data={}</script></head><body>`
+	pages := map[string]struct {
+		status     int
+		body       string
+		want, lack string
+	}{
+		"/members": {403, head + "<div><h1>Members only</h1><p>Sign in to read this.</p></div></body></html>", "# Members only Sign in to read this.\n", "margin"},
+		"/api":     {400, `{"trace":"` + strings.Repeat("at handler; ", 20) + `","message":"limit must be below 100"}`, "limit must be below 100", ""},
+		"/app":     {200, head + `<noscript>Turn on JavaScript.</noscript><div id="root"></div></body></html>`, "does not run the scripts", ""},
+		"/short":   {200, "<p>All is well.</p>", "All is well.", "scripts"},
+		"/article": {200, head + "<p>" + strings.Repeat("A long text. ", 30) + "</p>", "A long text.", "does not run"},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := pages[r.URL.Path]
+		w.Header().Set("Content-Type", "text/html")
+		if strings.HasPrefix(page.body, "{") {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(page.status)
+		_, _ = io.WriteString(w, page.body)
+	}))
+	t.Cleanup(srv.Close)
+	reg := docsRegistry(t, srv, func(*tools.CoreOptions) {})
+	for path, page := range pages {
+		out, err := reg.Execute(t.Context(), "web_fetch", mustJSON(t, map[string]any{"url": "https://docs.example.com" + path}))
+		if err != nil || out.IsError != (page.status != 200) || !strings.Contains(out.Content, page.want) || page.lack != "" && strings.Contains(out.Content, page.lack) {
+			t.Errorf("%s: %v, want %q and not %q in\n%s", path, err, page.want, page.lack, out.Content)
+		}
+	}
+}
