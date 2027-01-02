@@ -335,6 +335,9 @@ func (a *app) goalWaits() string {
 	if _, or, ok := strings.Cut(when, ", or once "); why == "" && ok {
 		return "it waits until " + or
 	}
+	if _, broke, ok := strings.Cut(when, " · "); why == "" && ok {
+		return broke
+	}
 	return strings.TrimSuffix(why, " · ")
 }
 

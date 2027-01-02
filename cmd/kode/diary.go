@@ -63,6 +63,8 @@ type happened struct {
 	// after all: see app.refused. Sum is where it would have run and what, or what an edit made of a file.
 	Asked *ui.Request `json:"asked,omitempty"`
 	Sum   string      `json:"sum,omitempty"`
+	// Until is when a wait was to be over that began with this entry.
+	Until int64 `json:"until,omitempty"`
 	// Added and Removed are the lines of a file.
 	Added   int `json:"added,omitempty"`
 	Removed int `json:"removed,omitempty"`
@@ -313,6 +315,14 @@ func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error, m
 // waits notes that the work stands still for a time, as the provider did not answer.
 func (d *diary) waits(long time.Duration, err error) {
 	d.note(happened{Kind: diaryWait, Why: retryReason(err), Took: long.Milliseconds()})
+}
+
+// pauses notes that the work begins again by itself after such a time, or sooner, with the next words of
+// the user.
+func (d *diary) pauses(long time.Duration, err error) {
+	if d != nil {
+		d.note(happened{Kind: diaryWait, Why: retryReason(err), Until: d.now().Add(long).UnixMilli()})
+	}
 }
 
 // standsStill begins the wait of one agent for a provider, and over ends it. Those of several at the same

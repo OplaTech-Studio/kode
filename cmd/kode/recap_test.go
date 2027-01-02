@@ -93,6 +93,35 @@ used
 	}
 }
 
+// A pause was to last until a time, and the user or the end of a command went on with the work sooner:
+// it is as long as it was. One that stands open counts until now.
+func TestAPauseIsAsLongAsItWas(t *testing.T) {
+	t.Parallel()
+	const minute = 60_000
+	pause := happened{At: 10 * minute, Kind: diaryWait, Until: 18 * minute}
+	for name, tc := range map[string]struct {
+		then []happened
+		now  int64
+		want int64
+	}{
+		"nobody came":                 {nil, 30, 8},
+		"it stands open":              {nil, 13, 3},
+		"the user wrote":              {[]happened{{At: 12 * minute, Kind: diaryTyped}, {At: 15 * minute, Kind: diaryTurn, Took: 3 * minute}}, 30, 2},
+		"something else went on":      {[]happened{{At: 15 * minute, Kind: diaryTurn, Took: minute}}, 30, 4},
+		"the user wrote later":        {[]happened{{At: 25 * minute, Kind: diaryTyped}}, 30, 8},
+		"a turn that began before it": {[]happened{{At: 11 * minute, Kind: diaryTurn, Took: 5 * minute}}, 30, 8},
+	} {
+		s := story{now: time.UnixMilli(tc.now * minute), happened: append([]happened{pause}, tc.then...)}
+		if got := s.waited(); len(got) != 1 || got[0].Took != tc.want*minute {
+			t.Errorf("%s: %+v, want %d minutes", name, got, tc.want)
+		}
+	}
+	in := story{now: time.UnixMilli(9 * minute), happened: []happened{{At: minute, Kind: diaryWait, Took: minute}, {At: minute + 1, Kind: diaryTyped}}}
+	if got := in.waited(); got[0].Took != minute {
+		t.Errorf("one within a turn: %+v", got)
+	}
+}
+
 // What a hook refused stands there with its reason, and not with what the model is told first.
 func TestTheDiaryNamesWhatKeptACall(t *testing.T) {
 	t.Parallel()

@@ -835,12 +835,18 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	g.providerAway(true)
 	g.turnFailed(errors.New("HTTP 500"))
 	g.providerAway(false) // what was shown since stays
-	at(1, "broke off: HTTP 500 · it goes on at ")
+	at(1, " · broke off: HTTP 500")
+	if !strings.HasPrefix(pinned.Now, "it goes on at ") || a.goalWaits() != "broke off: HTTP 500" || a.goesOn.Load() == nil {
+		t.Errorf("it waits with %q, %q", pinned.Now, a.goalWaits())
+	}
 	if g.due != g.due.Round(0) {
 		t.Error("it goes by the clock that stands still while the computer sleeps")
 	}
 	g.turnBegins(t.Context()) // the user has written something
 	at(1, "the model goes on after an error")
+	if said := a.goesOn.Load(); said != nil {
+		t.Errorf("it works, and says that it %s", *said)
+	}
 	g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
 	at(2, "the model goes through it once more")
 	g.turnBegins(t.Context())
@@ -852,7 +858,7 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	if want := []int{1, 1, 2}; !slices.Equal(numbers, want) {
 		t.Errorf("the turns have the numbers %v, want %v", numbers, want)
 	}
-	if waits := (story{happened: a.diary.read("s")}).of(diaryWait); len(waits) != 2 || waits[0].Took != time.Hour.Milliseconds() {
+	if waits := (story{happened: a.diary.read("s")}).of(diaryWait); len(waits) != 2 || waits[0].Until-waits[0].At != time.Hour.Milliseconds() {
 		t.Errorf("/recap hears of the waits %+v", waits)
 	}
 	g.show(g.turns, "kode checks it")

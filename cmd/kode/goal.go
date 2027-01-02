@@ -366,9 +366,9 @@ func (g *goalLoop) turnFailed(err error) {
 	}
 	g.next = "This is from kode, not a message from the user. The last turn broke off: " + oneLine(scrubSecretsOnly(err.Error())) +
 		". See how much of it is done, and go on with the goal."
-	g.showStatus(g.came + help + " · it goes on at " + time.Now().Add(wait).Format("15:04"))
+	g.showStatus("it goes on at " + time.Now().Add(wait).Format("15:04") + " · " + g.came + help) // the time first, as the line is cut
 	g.wait(wait)
-	g.app.diary.waits(wait, err)
+	g.app.diary.pauses(wait, err)
 	g.goesOnAt("the goal", err, g.due)
 }
 
@@ -769,6 +769,7 @@ func (g *goalLoop) turnBegins(ctx context.Context) {
 	if !g.files.has {
 		g.seedFiles(ctx)
 	}
+	g.app.goesOn.Store(nil) // also when the user has not waited for that time
 	if g.checking {
 		g.came = "the user wrote before the check ran"
 		g.turnOver(g.turns)

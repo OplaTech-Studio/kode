@@ -52,6 +52,7 @@ type story struct {
 	later      int    // how many messages came after that
 	before     bool   // something happened before that, too
 	waits      []string
+	going      string   // the goal that is at work
 	dropped    string   // the goal that the user gave up, which waits for nobody
 	teams      []string // what the agents beside the conversation have done
 	spent      []string // and what they took
@@ -105,6 +106,9 @@ func (a *app) storyFor(ctx context.Context, wt taskWorktree, origin string, all 
 	}
 	s.others = a.byCommandsIn(ctx, wt, edited)
 	s.waits = a.waitsForUser(ctx, s.happened)
+	if at, goal := a.loopStatus.Load(), a.goalState.Load(); at != nil && goal != nil && a.goalAtWork() {
+		s.going = *at + ": " + goal.Goal + " · " + goal.Now
+	}
 	if i := lastIndex(s.happened, diaryGoal); i >= 0 && s.happened[i].Bad && !a.hasGoal(a.sessionID()) {
 		s.dropped = "goal " + s.happened[i].Why + ", and dropped: " + s.happened[i].What
 	}
@@ -438,10 +442,13 @@ func (s story) lay(width int) string {
 		}
 	}
 	done, failed := s.ended()
-	if len(s.waits) == 0 && s.began != "" { // what one wants to know first
+	if len(s.waits) == 0 && s.going == "" && s.began != "" { // what one wants to know first
 		s.waits = []string{"no question is open"}
 	}
 	part("needs you", s.waits)
+	if s.going != "" {
+		part("at work", []string{s.going})
+	}
 	part("done", done)
 	part("where its changes are", s.place) // before what failed, or they look like those of that
 	part("its changes", s.taken)
@@ -703,6 +710,28 @@ func turnsOf(all, broke int) string {
 // clockOf is when h was, by the clock on the wall.
 func clockOf(h happened) string { return time.UnixMilli(h.At).Format("15:04") }
 
+// waited are the waits for the provider, each as long as it really was: the words of the user, or a turn
+// that something else began, end one that was to last until a time.
+func (s story) waited() (out []happened) {
+	for i, h := range s.happened {
+		if h.Kind != diaryWait {
+			continue
+		}
+		if h.Until > 0 {
+			over := min(h.Until, s.now.UnixMilli())
+			for _, next := range s.happened[i+1:] {
+				began := next.At - next.Took
+				if (next.Kind == diaryTyped || next.Kind == diaryTurn) && began >= h.At {
+					over = min(over, began)
+				}
+			}
+			h.Took = over - h.At
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
 // inThePast is why the provider had to be asked again, now that it is over.
 func inThePast(why string) string {
 	return strings.Replace(strings.Replace(why, " is ", " was ", 1), " has ", " had ", 1)
@@ -710,7 +739,7 @@ func inThePast(why string) string {
 
 func (s story) used() []string {
 	var total happened
-	turns, cut, broke := s.of(diaryTurn), 0, ""
+	turns, waits, cut, broke := s.of(diaryTurn), s.waited(), 0, ""
 	whole := 0
 	for _, h := range turns {
 		if !h.More {
@@ -723,7 +752,7 @@ func (s story) used() []string {
 				broke = ""
 			}
 		}
-		for _, w := range s.of(diaryWait) { // that is told apart
+		for _, w := range waits { // that is told apart
 			if w.At < h.At && w.At >= h.At-h.Took {
 				total.Took -= w.Took
 			}
@@ -747,7 +776,7 @@ func (s story) used() []string {
 	}
 	var waited int64
 	why := ""
-	for _, h := range s.of(diaryWait) {
+	for _, h := range waits {
 		if waited, why = waited+h.Took, h.Why; !h.More {
 			why = inThePast(why)
 		}
