@@ -40,7 +40,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		c.scrollTo(target)
 		sent, err := c.sendClick(target, objID)
 		if !sent {
-			return c.failed("browser_click failed", "click failed", cmp.Or(err, errors.New("element is not clickable")))
+			return c.notClicked(ref, cmp.Or(err, errors.New("element is not clickable")))
 		}
 		return c.report("Clicked ["+ref+"]", "clicked "+ref)
 	})

@@ -36,6 +36,40 @@ func servePages(t *testing.T, pages map[string]string) string {
 	return srv.URL
 }
 
+// A click is given where the element takes it, or not at all.
+func TestIntegrationBrowserClicksWhatWasMeant(t *testing.T) {
+	address := servePages(t, map[string]string{"/": `<title>start</title>
+<style>body{font:16px/20px sans-serif;margin:0}body>*{position:absolute;left:8px}#banner{position:fixed;left:0;top:200px;width:100%;height:60px;background:#ccc}</style>
+<button style="top:215px" onclick="done('under')">Under</button><div id="banner" onclick="done('banner')">Accept all cookies</div>
+<div style="top:40px;width:170px" onclick="done('text')">word word word word word <a href="#x" onclick="done('link');event.stopPropagation()">a link that goes on</a> word word word</div>
+<button style="left:-700px;top:0" onclick="done('away')">Away</button>
+<button style="top:300px" disabled>Grey</button><button style="top:330px;pointer-events:none" onclick="done('dead')">Dead</button>
+<label style="top:360px"><input type="checkbox" style="position:absolute;opacity:0;width:1px;height:1px" onchange="done('box '+this.checked)"><span style="display:block;width:40px;height:20px;background:green"></span>Switch</label>
+<select aria-label="City" style="top:400px" onchange="done('city '+this.value)"><option>Hanoi</option><option>Hue</option></select>
+<button style="top:3000px" onclick="done('far')">Far</button>
+<script>function done(what) { document.title = what }</script>`})
+	ib := newIntegrationBrowser(t)
+	ib.run(t, "browser_open", map[string]any{"url": address + "/"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	for _, tc := range []struct{ role, label, want string }{
+		{"button", "Under", `div "Accept all cookies"`},
+		{"link", "a link that goes on", `title="link"`},
+		{"button", "Away", `title="away"`},
+		{"button", "Grey", "is disabled"},
+		{"button", "Dead", "takes no clicks"},
+		{"checkbox", "Switch", `title="box true"`},
+		{"option", "Hue", "browser_act select"},
+		{"button", "Far", `title="far"`},
+	} {
+		if out := ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, tc.role, tc.label)}); !strings.Contains(out.Content, tc.want) {
+			t.Errorf("%s: want %q in\n%s", tc.label, tc.want, out.Content)
+		}
+	}
+	if out := ib.run(t, "browser_snapshot", map[string]any{}); strings.Contains(out.Content, `title="banner"`) {
+		t.Error("the banner took a click that was meant for what lies under it")
+	}
+}
+
 // What is at the end of a long page can be read and used once it was scrolled to, where the page
 // scrolls and where a part of it does.
 func TestIntegrationBrowserGetsToTheEndOfALongPage(t *testing.T) {

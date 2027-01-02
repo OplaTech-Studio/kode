@@ -46,7 +46,8 @@ func blockedResult(ctx context.Context, toolName, what string, blocked error) (t
 // Chrome acknowledged the click, which the page may have got by then.
 func (c *pageCall) sendClick(target elementTarget, objID string) (sent bool, err error) {
 	sent, err = c.dispatchMouseClick(target)
-	if sent || objID == "" || c.work.Err() != nil {
+	_, refused := errors.AsType[*takesNoClick](err)
+	if sent || refused || objID == "" || c.work.Err() != nil {
 		return sent, err
 	}
 	err = c.callOn(target, "Runtime.callFunctionOn", map[string]any{
@@ -127,14 +128,18 @@ func (c *pageCall) dispatchMouseClick(target elementTarget) (bool, error) {
 	return true, nil
 }
 
-// pointAt moves the pointer over the middle of target and returns where that
+// pointAt moves the pointer over target, where a click reaches it, and returns where that
 // is. After a scroll it takes a moment until the pointer reaches an element in
 // the process of a frame: the frames around it scroll one after another, and
-// Chrome sends the pointer to what was there when it last drew. An element that
-// something else covers is never reached.
+// Chrome sends the pointer to what was there when it last drew.
 func (c *pageCall) pointAt(target elementTarget) (x, y float64, err error) {
+	dx, dy, err := c.aim(target)
+	if err != nil {
+		return 0, 0, err
+	}
 	for range 20 {
 		if x, y, err = c.centerOf(target); err == nil {
+			x, y = x+dx, y+dy
 			err = c.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
 		}
 		if err != nil || target.session == c.tab.sessionID || c.isUnderPointer(target) {
