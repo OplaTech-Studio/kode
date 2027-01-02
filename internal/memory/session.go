@@ -548,12 +548,15 @@ func (s *SessionStore) Load(ctx context.Context, cwd, id string) (StoredSession,
 	return stored, err
 }
 
-// unknownSession says that the session asked for is not there, others may be. It is an
-// ErrSessionNotFound.
-type unknownSession string
+// unknownSession says that the session asked for is not there, others may be. elsewhere is the
+// folder of the same worktree that has it, if one does. It is an ErrSessionNotFound.
+type unknownSession struct{ selector, elsewhere string }
 
 func (u unknownSession) Error() string {
-	return fmt.Sprintf("no session of this directory is called %q; /resume lists them", string(u))
+	if u.elsewhere != "" {
+		return fmt.Sprintf("%q is a session of %s: open kode there", u.selector, u.elsewhere)
+	}
+	return fmt.Sprintf("no session of this directory is called %q; /resume lists them", u.selector)
 }
 
 func (unknownSession) Is(target error) bool { return target == ErrSessionNotFound }
@@ -619,7 +622,7 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		case err != nil:
 			return "", err
 		case len(alike) == 0:
-			return "", unknownSession(sel)
+			return "", unknown(ctx, db, cwd, sel, name)
 		case len(alike) == 1:
 			return alike[0], nil
 		}
@@ -629,6 +632,22 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		return matches[0], nil
 	}
 	return "", fmt.Errorf("%w: %q", ErrAmbiguousSessionPrefix, sel)
+}
+
+// unknown looks whether another folder of the worktree that cwd is in has the session.
+func unknown(ctx context.Context, db *sql.DB, cwd, sel, name string) error {
+	var elsewhere string
+	err := db.QueryRowContext(ctx, `
+		SELECT cwd FROM sessions
+		WHERE worktree_root <> '' AND substr(? || '/', 1, length(worktree_root) + 1) = worktree_root || '/'
+		  AND (id LIKE ? ESCAPE '\' OR name = ? COLLATE NOCASE)
+		ORDER BY updated_at DESC LIMIT 1;`,
+		cwd, EscapeLike(sel)+"%", name,
+	).Scan(&elsewhere)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return unknownSession{sel, elsewhere}
 }
 
 // loadStoredSession also returns the hash of each stored message row.

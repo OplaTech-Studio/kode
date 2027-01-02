@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -19,7 +20,7 @@ import (
 
 func saveMessages(t *testing.T, s *SessionStore, in SaveSessionInput, history ...llm.Message) SaveResult {
 	t.Helper()
-	in.CWD, in.WorktreeRoot, in.History = "/w", "/w", history
+	in.CWD, in.WorktreeRoot, in.History = cmp.Or(in.CWD, "/w"), cmp.Or(in.WorktreeRoot, "/w"), history
 	res, err := s.Save(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +306,22 @@ func TestSessionNamesThatResumeCannotFindAreRefused(t *testing.T) {
 		}
 		if got, err := s.Find(ctx, "/w", name); err != nil || got.ID != "a" {
 			t.Errorf("resume %q found %+v, %v", name, got, err)
+		}
+	}
+}
+
+// A conversation that was begun in another folder of the repository is not gone.
+func TestASessionOfAnotherFolderIsNamedWithIt(t *testing.T) {
+	s := newInternalSessionStore(t)
+	hello := llm.Message{Role: llm.RoleUser, Content: "hello"}
+	saveMessages(t, s, SaveSessionInput{ID: "abc-1", Name: "Giỏ hàng", CWD: "/w/thư mục", WorktreeRoot: "/w"}, hello)
+	saveMessages(t, s, SaveSessionInput{ID: "def-2", Name: "in a copy", CWD: "/copies/one", WorktreeRoot: "/copies/one"}, hello)
+	for selector, want := range map[string]string{
+		"Giỏ hàng": `"Giỏ hàng" is a session of /w/thư mục: open kode there`, "giỏ hàng": "is a session of /w/thư mục", "abc": "is a session of /w/thư mục",
+		"in a copy": `no session of this directory is called "in a copy"`, "abd": "no session of this directory",
+	} {
+		if _, err := s.Find(t.Context(), "/w/khác", selector); !errors.Is(err, ErrSessionNotFound) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", selector, err, want)
 		}
 	}
 }

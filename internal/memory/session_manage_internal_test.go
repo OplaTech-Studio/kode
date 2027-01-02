@@ -86,7 +86,7 @@ func TestNewSessionNameRefusesSelectors(t *testing.T) {
 
 // Whoever mistypes a name must not read that nothing is saved.
 func TestAnUnknownSessionIsNamed(t *testing.T) {
-	err := error(unknownSession("banana"))
+	err := error(unknownSession{selector: "banana"})
 	if !errors.Is(err, ErrSessionNotFound) || err.Error() != `no session of this directory is called "banana"; /resume lists them` {
 		t.Errorf("the person reads %v", err)
 	}
