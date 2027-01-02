@@ -1029,8 +1029,8 @@ func (t *teamTree) ownIndex(dir string) string {
 func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string, all bool, err error) {
 	index := t.ownIndex(wt.dir)
 	_ = os.Remove(index + ".lock") // of a git that was killed, as nobody else uses it
-	git := func(args ...string) (procgroup.Result, error) {
-		return t.app.rawGit(ctx, wt.dir, wt.gitArgs(args...), nil, "GIT_INDEX_FILE="+index)
+	git := func(stdin []byte, args ...string) (procgroup.Result, error) {
+		return t.app.rawGit(ctx, wt.dir, wt.gitArgs(args...), stdin, "GIT_INDEX_FILE="+index)
 	}
 	defer func() {
 		if err != nil {
@@ -1038,15 +1038,26 @@ func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string,
 		}
 	}()
 	if _, err := os.Lstat(index); errors.Is(err, os.ErrNotExist) {
-		if _, err := git(gitReadTree, t.stateAt(wt.dir)); err != nil {
+		if _, err := git(nil, gitReadTree, t.stateAt(wt.dir)); err != nil {
 			return "", false, err
 		}
 	}
-	added, err := git("add", "--all", "--", ".")
+	added, err := git(nil, "add", "--all", "--verbose", "--", ".")
 	if err != nil {
 		return "", false, err
 	}
-	res, err := git("write-tree")
+	var names []string
+	for line := range strings.Lines(string(added.Stdout)) {
+		if name, ok := strings.CutPrefix(strings.TrimSuffix(line, "'\n"), "add '"); ok {
+			names = append(names, name)
+		}
+	}
+	if links := t.app.standIns(ctx, wt, names); len(links) > 0 {
+		if _, err := git(nil, append([]string{"update-index", "--force-remove", "--"}, links...)...); err != nil {
+			return "", false, err
+		}
+	}
+	res, err := git(nil, "write-tree")
 	return strings.TrimSpace(string(res.Stdout)), len(added.Stderr) == 0, err
 }
 

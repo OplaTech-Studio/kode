@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -563,11 +564,50 @@ func (a *app) openNamesIn(ctx context.Context, wt taskWorktree) (names []string,
 		return nil, 0, err
 	}
 	names, ignored = statusNames(status)
+	names = without(names, a.standIns(ctx, wt, names))
 	filled, err := a.filledSubmodules(ctx, wt)
 	for _, name := range filled {
 		names = append(names, name+"/")
 	}
 	return names, ignored, err
+}
+
+// standIns are those of names, which are new in wt, that are links in the place of a directory
+// that git ignores in the checkout, such as that of the installed packages: an agent links it to
+// run the tests, and a rule for a directory does not mean a link. In a patch it would keep the
+// whole patch out of the checkout, where that directory is.
+func (a *app) standIns(ctx context.Context, wt taskWorktree, names []string) []string {
+	var links []byte
+	for _, name := range names {
+		if info, err := os.Lstat(filepath.Join(wt.dir, filepath.FromSlash(name))); err == nil && info.Mode().Type() == fs.ModeSymlink {
+			links = append(append(links, name...), 0)
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	checkout := a.Workspace.WorktreeRoot
+	if inOwnWorktree(a.Workspace) { // a session that has one of kode's itself
+		list, _ := a.runGit(ctx, "worktree", "list", gitPorcelain)
+		if all := parseWorktreeList(list); len(all) > 0 {
+			checkout = all[0].path
+		}
+	}
+	res, err := a.spawnGit(ctx, checkout, []string{"check-ignore", "-z", "--stdin"}, links) // it runs no programs
+	if err != nil {
+		return nil
+	}
+	return namesIn(res.Stdout)
+}
+
+// namesIn are the names in what git prints with -z.
+func namesIn(list []byte) []string {
+	return strings.FieldsFunc(string(list), func(r rune) bool { return r == 0 })
+}
+
+// without is names but for those of left, in the same slice.
+func without(names, left []string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(left, name) })
 }
 
 // statusNames reads what git status --porcelain prints.

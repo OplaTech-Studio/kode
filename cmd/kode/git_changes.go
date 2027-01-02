@@ -223,12 +223,13 @@ func (a *app) copyIndex(ctx context.Context, wt taskWorktree) (c copiedIndex, er
 		c.unread++
 		return true
 	})
-	if len(added) == 0 {
+	names := namesIn(bytes.Join(added, nil))
+	if names = without(names, a.standIns(ctx, wt, names)); len(names) == 0 {
 		return c, nil
 	}
 	// A split index would leave a part of the copy in the user's git directory.
 	args := wt.gitArgs("--config-env=core.splitIndex="+gitFalseEnv, "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul")
-	_, err = a.rawGit(ctx, wt.dir, args, bytes.Join(added, nil), c.env)
+	_, err = a.rawGit(ctx, wt.dir, args, []byte(strings.Join(names, "\x00")+"\x00"), c.env)
 	return c, err
 }
 
