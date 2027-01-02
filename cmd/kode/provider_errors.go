@@ -52,8 +52,11 @@ func modelErrorHint(err error) string {
 	return name + " is not available — pick another with /model"
 }
 
-// withoutInputBox words a hint for a run that has no input box to type a command into.
+// withoutInputBox words an error or a hint for a run that has no input box to type a command into.
 var withoutInputBox = strings.NewReplacer(
+	"/compact it, /clear it, or switch to a model with a larger context window", "send less, or name a model with a larger context window with --model",
+	"; /provider signs you in", "; /provider, in kode without -p, signs you in",
+	"/resume lists them", "kode --resume lists them",
 	"send your message again (↑ brings it back)", "run it again",
 	"with /model, where b sets a backup that takes over by itself", "with --model",
 	"with /model", "with --model",

@@ -387,10 +387,14 @@ func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) 
 	r.keepsMode, r.keepsModel = opts.PermissionMode == "", strings.TrimSpace(opts.ModelOverride) == ""
 	_, err := r.Resume(ctx, opts.ResumeSession)
 	r.keepsMode, r.keepsModel = false, false
-	if errors.Is(err, memory.ErrSessionNotFound) {
-		return fmt.Errorf("%w; kode without --resume or --continue starts a new one", err)
+	if err == nil {
+		return nil
 	}
-	return err
+	said := withoutInputBox.Replace(err.Error()) // it goes to the shell
+	if errors.Is(err, memory.ErrSessionNotFound) {
+		said += "; kode without --resume or --continue starts a new one"
+	}
+	return scrubbedError{msg: said, inner: err}
 }
 
 // List is the saved sessions of this directory but the one that is open: as many as

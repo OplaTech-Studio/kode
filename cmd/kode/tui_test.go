@@ -259,6 +259,11 @@ func TestExitPrintsTheResumeCommand(t *testing.T) {
 		t.Fatal("no resume hint as the last line after a turn")
 	}
 	id := m[1]
+	// The shell, which gets this answer, has no /resume.
+	err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, ResumeSession: "banana"}, strings.NewReader(""), io.Discard, io.Discard)
+	if want := `no session of this directory is called "banana"; kode --resume lists them; kode without --resume or --continue starts a new one`; err == nil || err.Error() != want {
+		t.Errorf("--resume banana: %v, want %s", err, want)
+	}
 	if here, err := os.Getwd(); err != nil || resumeCommand(here, id) != "kode --resume "+id {
 		t.Errorf("from the directory itself it is %q, %v", resumeCommand(here, id), err)
 	}

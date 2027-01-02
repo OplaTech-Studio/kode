@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,5 +54,22 @@ func TestPrintModeProviderTimeoutIsNotAnInterrupt(t *testing.T) {
 	evs, _ := decodeNDJSONLines(t, out.String())
 	if code != 1 || evs[0].Subtype == "error_interrupted" {
 		t.Fatalf("nobody interrupted anything; exit=%d stdout=%s", code, out.String())
+	}
+}
+
+// What a session says to do about a conversation that is too long are commands of a session.
+func TestPrintModeSaysWhatToDoAboutAPromptThatIsTooLong(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"This model's maximum context length is 8192 tokens","code":"context_length_exceeded"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	homeDir := filepath.Join(t.TempDir(), "home")
+	writeTestProviderConfig(t, homeDir, srv.URL)
+	t.Setenv("KODE_HOME", homeDir)
+	var out, errBuf bytes.Buffer
+	code := runCLI([]string{"--cwd", t.TempDir(), "-p", "hi"}, nil, strings.NewReader(""), &out, &errBuf)
+	if said := errBuf.String(); code != 1 || !strings.Contains(said, "send less, or name a model with a larger context window with --model") || strings.Contains(said, "/compact") {
+		t.Errorf("exit %d, it says %q", code, said)
 	}
 }
