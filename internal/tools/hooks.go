@@ -888,7 +888,8 @@ func (h *hookExecutor) executeLifecycleHook(
 		return agent.HookDecision{}, nil
 	}
 
-	if trimmedOut[0] != '{' {
+	below := trimmedOut[0] != '{'
+	if below {
 		answer, found := answerBelowText(trimmedOut)
 		if !found {
 			return h.plainHookAnswer(ev, label, trimmedOut), nil
@@ -913,7 +914,16 @@ func (h *hookExecutor) executeLifecycleHook(
 		return agent.HookDecision{}, nil
 	}
 
+	// What stands below other text may be the call that the guard has repeated there before it
+	// let it pass. That may hold a call back, and never put another in its place.
+	if below && ev == config.HookPreToolUse && parsed.rewrites() {
+		return h.failClosedPreToolUse(label, "it prints text before an answer that changes the call; such an answer has to stand alone"), nil
+	}
 	return h.interpretHookJSON(ev, label, parsed, canBlock), nil
+}
+
+func (a hookStdoutJSON) rewrites() bool {
+	return len(a.UpdatedInput) > 0 || a.HookSpecific != nil && len(a.HookSpecific.UpdatedInput) > 0
 }
 
 // answerBelowText finds the JSON answer of a hook that printed something else before it. All

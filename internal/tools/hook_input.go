@@ -145,7 +145,9 @@ func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, call
 // built-in tool's name that is not lower-case ASCII, as every built-in argument
 // name is: encoding/json also accepts upper case and letters such as the long
 // s, the last one winning. MCP servers get the raw arguments and name them as
-// they like, so only a repeat is refused for their tools.
+// they like, so only a repeat is refused for their tools. And what an answer of a
+// hook begins a new input with is refused for all: a guard that prints the input it
+// looks at, and nothing else, would answer with it.
 func ambiguousArgument(toolName string, input json.RawMessage) string {
 	dec := json.NewDecoder(bytes.NewReader(input))
 	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
@@ -163,6 +165,9 @@ func ambiguousArgument(toolName string, input json.RawMessage) string {
 			return fmt.Sprintf("%s: argument %q is given twice", toolName, ui.ClipOneLine(name, 64))
 		}
 		seen[name] = true
+		if strings.EqualFold(name, "updated_input") || strings.EqualFold(name, "hookSpecificOutput") {
+			return fmt.Sprintf("%s: argument %q is what a hook answers with, and no argument of a call", toolName, name)
+		}
 		if builtIn && strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf || unicode.IsUpper(r) }) {
 			return fmt.Sprintf("%s: unknown argument %q; argument names are lower case", toolName, ui.ClipOneLine(name, 64))
 		}
