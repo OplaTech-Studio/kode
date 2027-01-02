@@ -304,7 +304,8 @@ func (c *remoteControl) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w := &webTerminal{door: c.door, out: c.b.errs, styles: ui.NewStyles(true), alone: true, ways: newWebWays(nil, home, cfg)}
+	w := &webTerminal{door: c.door, out: c.b.errs, styles: ui.NewStyles(true), alone: true, ways: newWebWays(nil, home, cfg),
+		more: "On the computer, kode logs " + c.b.id + " says more."}
 	if w.sessions, err = newWebSessions(home, w.say); err != nil {
 		return err
 	}

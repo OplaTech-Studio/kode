@@ -205,7 +205,7 @@ func (w *webTerminal) open(ctx context.Context, way webWay) error {
 		}
 		urls = []string{address}
 	}
-	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, Client: httpclient.New(), Push: web.NewPushClient(), Sessions: w.sessions})
+	server, err := web.New(web.Options{Door: w.door, Listen: listen, URLs: urls, Machine: machineName(), Log: w.say, More: w.more, Client: httpclient.New(), Push: web.NewPushClient(), Sessions: w.sessions})
 	if err != nil {
 		return err
 	}
@@ -383,8 +383,9 @@ type webTerminal struct {
 	styles   ui.Styles
 	alone    bool // nobody sees it or types: it runs as a service
 	address  string
-	guest    bool // another kode web serves the page
-	byFlags  bool // the way is from the command line, where the config does not count
+	guest    bool   // another kode web serves the page
+	more     string // see web.Options
+	byFlags  bool   // the way is from the command line, where the config does not count
 
 	mu sync.Mutex // guards out
 }

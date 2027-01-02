@@ -5,6 +5,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -53,6 +54,9 @@ type Options struct {
 	URLs    []string // others that people open, with HTTPS in front
 	Machine string   // the name of this computer, for the page
 	Log     func(string)
+	// More is the sentence that says where the user reads what Log is given, "" for the terminal
+	// of kode web.
+	More string
 	// Client asks the address that people open whether it leads here.
 	Client *httpclient.Client
 	// Push goes to the push services of the browsers.
@@ -220,7 +224,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	here, ok := s.origins[strings.ToLower(r.Host)]
 	if !ok {
 		// A foreign name that leads here is how a page of somebody else would talk to kode.
-		refuse(w, http.StatusMisdirectedRequest, "host", "kode web is not open under this address. Open one that kode web names, or set web.url in ~/.kode/config.yaml; a proxy in front has to pass the Host header on.")
+		refuse(w, http.StatusMisdirectedRequest, "host", "kode web is not open under this address. Open one that kode web names, or set web.url in ~/.kode/config.yaml and start kode web again; a proxy in front has to pass the Host header on.")
 		return
 	}
 	api := strings.HasPrefix(r.URL.Path, "/api/")
@@ -358,11 +362,11 @@ func answer(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v) // the other end is gone when that fails
 }
 
-// failed answers for something that went wrong on this machine. What it was is for the
-// terminal of kode web, as it may name files.
+// failed answers for something that went wrong on this machine. What it was is told only there,
+// as it may name files.
 func (s *Server) failed(w http.ResponseWriter, what string, err error) {
 	s.opts.Log(what + ": " + err.Error())
-	refuse(w, http.StatusInternalServerError, "failed", "That did not work: "+what+". kode web says more in its terminal.")
+	refuse(w, http.StatusInternalServerError, "failed", "That did not work: "+what+". "+cmp.Or(s.opts.More, "kode web says more in its terminal."))
 }
 
 // read decodes the body of a request into v. Only a script can send JSON, and a browser asks
