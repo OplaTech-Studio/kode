@@ -83,7 +83,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 
 	// What no tool has edited was made by its commands.
 	put(t, row.Worktree, "done.txt", "", 0o644)
-	recap(`1 file edited, \+1 -0: out.txt \+1 -0 · by its commands: done.txt`)
+	recap(`out.txt edited, \+1 -0 · by its commands: done.txt`)
 	if err := os.Remove(filepath.Join(row.Worktree, "done.txt")); err != nil {
 		t.Fatal(err)
 	}

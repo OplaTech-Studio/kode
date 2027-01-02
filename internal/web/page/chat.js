@@ -190,13 +190,27 @@ function me(e) {
 // printed in it.
 const recapOpens = /^(since you wrote "|the whole session, )/
 
-// recap is that page in rows that wrap. Behind each command with a number, which may run after all,
-// it has a button, in the place of the line that says what to type.
-const recap = text => el('div', { class: 'box recap' }, text.split('\n').filter(line => line && !line.startsWith('  /recap allow ')).map((line, i) => {
-  const n = /^ {2}(\d+)\. /.exec(line)?.[1]
-  return el(line.startsWith('  ') ? 'p' : i ? 'h2' : 'div', {}, line.trim(),
-    n && ' ', n && letsRun(n))
-}))
+// recap is that page for a small screen: its parts have headings, and where it says what to type for
+// something that the page can do there is a button.
+function recap(text) {
+  const [head, ...rows] = text.split('\n'), out = [el('p', { class: 'foot', text: upper(head) })]
+  const does = (name, act) => out.push(el('button', { class: 'link', text: name, onclick: act }))
+  let part = ''
+  for (const row of rows) {
+    const line = row.trim(), n = /^ {2}(\d+)\. /.exec(row)?.[1], says = line.replace(/^\d+\. /, n ? '' : '$&').replace(/ · \/goal resume [^·]*$/, '')
+    if (!line || line.startsWith('/recap allow ')) continue
+    if (line.startsWith('/recap all ')) does('Show the whole session', () => sendOnce('/recap all'))
+    else if (!row.startsWith(' ')) out.push(el('h2', { text: (part = line) === 'waits for you' ? 'Needs you' : upper(line) }))
+    else out.push(el('p', { text: part !== 'refused' && /^[a-z]+[ ,]/.test(says) ? upper(says) : says }))
+    if (n) out.push(letsRun(n))
+    if (/ · \/goal resume [^·]*$/.test(line)) does('Go on with the goal', () => sendOnce('/goal resume'))
+    if (row.startsWith(' ') && /^(where )?its changes/.test(part)) does('Show what changed', openChanges)
+  }
+  return el('div', { class: 'box recap' }, out)
+}
+
+const upper = text => text[0].toUpperCase() + text.slice(1)
+const openChanges = () => showChanges(open.id).catch(problem => wrong(problem.message))
 
 // letsRun is the button for the refused command with number n, and a word in its place once it has run.
 const letsRun = n => open.entries.some(e => e.kind === 'shown' && e.what === '/recap allow ' + n && e.text.startsWith('it ran once')) ? el('span', { class: 'foot', text: 'You have let it run.' })
@@ -234,14 +248,13 @@ const goalEnds = /^goal (reached|stopped|not reached)((?:[,:] [^\n]*?)?) · (\d+
 // goalEnd is that for somebody who wants to know first whether it is reached. What the page can do is
 // a button, and what it took stands small below the rest.
 function goalEnd(state, how, why, took, resume, changes) {
-  const upper = text => text[0].toUpperCase() + text.slice(1)
   const is = why.startsWith(',') ? how + why : how === 'stopped' ? 'stopped, not reached' : how
   return el('div', { class: 'goal-end' }, el('p', { class: how === 'not reached' ? 'said no' : 'said' }, icon(state || 'stop'), el('b', { text: 'Goal ' + is })),
     why.startsWith(':') && el('p', { text: upper(why.slice(2)) }),
     changes && el('p', { text: upper(changes.replace(/^in ([^\n]*?), not committed: /, 'changed in $1, not committed: ')) }),
     resume?.startsWith('gives it ') && el('p', { class: 'resume', text: 'Going on ' + resume }),
     el('p', { class: 'foot num', text: took }),
-    changes && el('button', { class: 'quiet', text: 'Show what changed', onclick: () => showChanges(open.id).catch(problem => wrong(problem.message)) }),
+    changes && el('button', { class: 'quiet', text: 'Show what changed', onclick: openChanges }),
     resume && el('button', { class: 'quiet resume', text: 'Go on with the goal', onclick: () => sendOnce('/goal resume') }))
 }
 

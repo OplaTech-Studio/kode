@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -586,8 +587,12 @@ const (
 	recapPlace = "where its changes are"
 )
 
+// ranAs is what stands before a command in a row of /recap.
+var ranAs = regexp.MustCompile(`(?m)^( +(?:\d+\. )?)bash: `)
+
 // recapOnPage is the page of /recap without what it says for a terminal alone.
 func (b *bgSession) recapOnPage(text string) string {
+	text = ranAs.ReplaceAllString(text, "$1")
 	rows := strings.Split(strings.NewReplacer(" · /swarm board", "", " · /teamwork board", "").Replace(text), "\n")
 	if i := slices.Index(rows, recapPlace); i >= 0 && i+1 < len(rows) {
 		if where := b.placeOnPage(b.ctx); where != "" {

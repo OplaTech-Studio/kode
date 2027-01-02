@@ -465,6 +465,15 @@ func TestACommandThatSendsAMessageStandsThereOnce(t *testing.T) {
 	}
 }
 
+// A row of /recap says nothing twice on the page, and has a command as it was typed.
+func TestTheRecapOnThePage(t *testing.T) {
+	t.Parallel()
+	got := (&bgSession{}).recapOnPage("done\n  2 files edited, +3 -1: a.go +2 -1 · b.go +1 -0\n\nrefused\n  1. bash: make · no\n     bash: rm bash: · by you")
+	if want := "done\n  2 files edited, +3 -1: a.go +2 -1 · b.go +1 -0\n\nrefused\n  1. make · no\n     rm bash: · by you"; got != want {
+		t.Errorf("it shows:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // What is written for a new session may be a command as well, but for the model it has a field.
 func TestThePageKnowsTheCommandsOfANewSession(t *testing.T) {
 	t.Parallel()

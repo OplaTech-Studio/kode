@@ -429,6 +429,12 @@ async function told() {
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
   await test('holds', [me('go'), { kind: 'note', text: 'goal reached · 4 turns\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }])
+  await test('holds', [me('go'), { kind: 'shown', what: '/recap', text: ['since you wrote "go", 10m ago', '/recap all tells what was before', '', 'waits for you', '  the goal is not reached, stopped: it · /goal resume goes on with it', '', 'done', '  a.go edited, +2 -0',
+    '', 'where its changes are', '  in ~/notes, not committed: a.go', '', 'refused', '  2. curl x · no', '     rm y · by you', '  /recap allow <number> lets one with a number run, once'].join('\n') }])
+  const recap = await wait('the recap', () => $('.recap')), rows = [...recap.children]
+  check('a recap has headings, and buttons for what the page can do', rows.map(e => (e.matches('h2') ? '# ' : e.matches('button') ? '> ' : '') + e.innerText).join(' | ') === 'Since you wrote "go", 10m ago | > Show the whole session | # Needs you | The goal is not reached, stopped: it | > Go on with the goal | # Done | a.go edited, +2 -0 | # Where its changes are | In ~/notes, not committed: a.go | > Show what changed | # Refused | curl x · no | > Let it run after all | rm y · by you', rows.map(e => e.innerText).join(' | '))
+  check('in the letters of the page, at one edge', getComputedStyle(rows[3]).fontFamily === getComputedStyle(document.body).fontFamily && new Set(rows.map(e => Math.round(e.getBoundingClientRect().left))).size === 1, getComputedStyle(rows[3]).fontFamily)
+  await test('holds', [me('go'), { kind: 'note', text: 'goal reached · 4 turns\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }])
   const ends = () => document.querySelectorAll('#talk .goal-end')
   const [end] = await wait('the end of the goal', () => ends().length && ends())
   const words = e => [...e.querySelectorAll('p, button')].filter(e => e.offsetWidth).map(e => e.innerText.trim())
