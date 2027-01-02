@@ -97,6 +97,8 @@ type View struct {
 	Lines []string // each row without the blanks at its end
 	// Row and Col are where the cursor stands, from 1; Row is 0 while it is hidden.
 	Row, Col int
+	// Other says that this is the second screen, which editors and viewers draw on.
+	Other bool
 	// Marked are the rows, from 1, that have something in reverse, and what that is.
 	Marked map[int]string
 	// Scrolled are lines that left the screen at its top, and From is the number of the first.
@@ -108,7 +110,7 @@ type View struct {
 func (s *Screen) View(since int) View {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := View{Lines: make([]string, s.rows), Marked: map[int]string{}}
+	v := View{Lines: make([]string, s.rows), Other: s.now == &s.other, Marked: map[int]string{}}
 	for i, line := range s.now.lines {
 		v.Lines[i] = lineText(line, func(cell) bool { return true })
 		// A whole row in reverse is a bar and no choice, but for that the reader has the text.

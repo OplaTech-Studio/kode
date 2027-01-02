@@ -63,12 +63,12 @@ type terminalSession struct {
 	outside bool          // a person let the program out of the sandbox
 	owner   *ReadTracker  // of the agent that started it; each has one of its own, and no other types into it
 
-	mu       sync.Mutex
-	cols     int
-	seen     []string // the rows as the agent saw them last
-	scrolled int      // the lines that it saw leave the screen
-	typed    typedText
-	trusted  trust
+	mu      sync.Mutex
+	cols    int
+	seen    sight // as the agent saw it last
+	told    sight // that, or what it has heard of since, by a wake
+	typed   typedText
+	trusted trust
 }
 
 func newTerminalSession(size terminalSize, owner *ReadTracker, outside bool) (*terminalSession, error) {
@@ -104,38 +104,6 @@ func (s *terminalSession) answer(ended <-chan struct{}) {
 			_, _ = s.device.Write(p)
 		case <-ended:
 			return
-		}
-	}
-}
-
-// settle waits until the program has drawn what it draws now, or until text stands on the
-// screen, and reports whether that came.
-func (s *terminalSession) settle(ctx context.Context, ended <-chan struct{}, text string, silent, most time.Duration) bool {
-	// Who is silent for longer than usual before the first sign is so before the next, too.
-	pause := terminalStill
-	if silent == terminalEsc {
-		pause = silent
-	}
-	timeUp, still := time.NewTimer(most), time.NewTimer(silent)
-	defer timeUp.Stop()
-	defer still.Stop()
-	for {
-		if text != "" && strings.Contains(s.text(), text) {
-			return true
-		}
-		select {
-		case <-s.drew:
-			still.Reset(pause)
-		case <-still.C:
-			if text == "" {
-				return true
-			}
-		case <-ended:
-			return text == "" || strings.Contains(s.text(), text)
-		case <-timeUp.C:
-			return text == ""
-		case <-ctx.Done():
-			return false
 		}
 	}
 }
@@ -238,7 +206,7 @@ func (t *shellTool) startInTerminal(ctx context.Context, call *shellCall, spec p
 		defer crash.Recover()
 		session.answer(e.proc.Done())
 	}()
-	session.settle(ctx, e.proc.Done(), "", terminalSlow, terminalWait)
+	session.settle(ctx, e.proc.Done(), awaited{}, terminalSlow, terminalWait)
 	out := e.look(true)
 	out.Content = fmt.Sprintf("started %s in a terminal of %d columns and %d rows; terminal_type types into it and shows the screen, bash_kill ends it\n", id, call.size.cols, call.size.rows) + out.Content
 	if !e.proc.State().Running {
@@ -259,7 +227,7 @@ func (e *backgroundEntry) look(whole bool) CallOutput {
 	s := e.term
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := s.screen.View(s.scrolled)
+	v := s.screen.View(s.seen.line)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s", e.id, formatBackgroundStatus(st))
 	if v.Row > 0 && st.Running {
@@ -290,7 +258,8 @@ func (e *backgroundEntry) look(whole bool) CallOutput {
 	}
 	shown.WriteString(markedRows(v))
 	fmt.Fprintf(&b, "<%[1]s id=%[2]q>\n%[3]s</%[1]s>", processTag, e.id, textutil.EscapeTag(shown.String(), processTag))
-	s.seen, s.scrolled = v.Lines, v.From+len(v.Scrolled)
+	s.seen = sightOf(v)
+	s.told = s.seen
 	return CallOutput{Content: b.String(), Summary: formatBackgroundShortStatus(st), Printed: shownScreen(rows), Screen: true, Text: true}
 }
 
@@ -304,25 +273,6 @@ func shownScreen(rows []string) string {
 		}
 	}
 	return strings.Join(out, "\n")
-}
-
-// rows are the rows of the screen with their numbers. changed says that they are only those
-// that differ from what the agent saw last, which it gets when they are fewer than the rest.
-func (s *terminalSession) rows(v terminal.View, whole bool) (rows []string, changed bool) {
-	var all, news []string
-	for i, line := range v.Lines {
-		row := fmt.Sprintf("%2d| %s", i+1, ui.TermSafe(line))
-		if line != "" {
-			all = append(all, row)
-		}
-		if i < len(s.seen) && s.seen[i] != line {
-			news = append(news, cmp.Or(strings.TrimRight(row, " "), row))
-		}
-	}
-	if whole || len(s.seen) != len(v.Lines) || 2*len(news) > len(all) {
-		return all, false
-	}
-	return news, true
 }
 
 // markedRows says what is drawn in reverse, which is how programs show what is chosen.
@@ -519,6 +469,7 @@ func (t *terminalTypeTool) Execute(ctx context.Context, raw json.RawMessage) (Ca
 	if denied != nil {
 		return *denied, nil
 	}
+	waits := e.term.awaits(args)
 	if args.Text != "" || len(args.Keys) > 0 {
 		if !e.proc.State().Running {
 			const ended = "nothing was typed, as the program has ended"
@@ -536,6 +487,7 @@ func (t *terminalTypeTool) Execute(ctx context.Context, raw json.RawMessage) (Ca
 		if denied != nil {
 			return *denied, nil
 		}
+		waits = e.term.awaits(args) // the question may have taken its time
 		if err := e.term.send(ctx, args.Text, args.Keys); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return CallOutput{}, ctxErr
@@ -556,13 +508,13 @@ func (t *terminalTypeTool) Execute(ctx context.Context, raw json.RawMessage) (Ca
 	if n := len(args.Keys); n > 0 && isEsc(args.Keys[n-1]) {
 		silent = terminalEsc
 	}
-	came := e.term.settle(ctx, e.proc.Done(), args.WaitFor, silent, most)
+	came := e.term.settle(ctx, e.proc.Done(), waits, silent, most)
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
 	out := e.look(false)
 	if !came {
-		out.Content = fmt.Sprintf("[%q did not come within %s]\n", ui.ClipOneLine(args.WaitFor, 80), most) + out.Content
+		out.Content = e.missed(waits, most) + out.Content
 	}
 	return out, nil
 }

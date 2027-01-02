@@ -4,12 +4,9 @@ import (
 	"context"
 	"math"
 	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/textutil"
-	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // maxWatchedBytes bounds the lines that AwaitLine returns.
@@ -33,15 +30,25 @@ func (r *Registry) AwaitLine(ctx context.Context, id string, line *regexp.Regexp
 	return textutil.TailUTF8(read.text, maxWatchedBytes)
 }
 
-// awaitRow is AwaitLine for a program in a terminal: a row that was not there at first.
+// awaitRow is AwaitLine for a program in a terminal: a line that the agent has not seen, which may
+// have come while it was thinking.
 func (e *backgroundEntry) awaitRow(ctx context.Context, line *regexp.Regexp) string {
-	matching := func() []string {
-		return slices.DeleteFunc(strings.Split(e.term.text(), "\n"), func(row string) bool { return !line.MatchString(row) })
-	}
-	before := matching()
+	s := e.term
+	s.mu.Lock()
+	before := s.told
+	s.mu.Unlock()
 	look := time.NewTicker(time.Second)
 	defer look.Stop()
-	for running := true; running; {
+	for running := true; ; {
+		if row, ok := s.comes(before, line.MatchString); ok {
+			s.mu.Lock()
+			s.told = sightOf(s.screen.View(0))
+			s.mu.Unlock()
+			return textutil.EscapeTag(row, processTag)
+		}
+		if !running {
+			return ""
+		}
 		select {
 		case <-ctx.Done():
 			return ""
@@ -49,11 +56,5 @@ func (e *backgroundEntry) awaitRow(ctx context.Context, line *regexp.Regexp) str
 			running = false
 		case <-look.C:
 		}
-		for _, row := range matching() {
-			if !slices.Contains(before, row) {
-				return textutil.EscapeTag(ui.TermSafe(row), processTag)
-			}
-		}
 	}
-	return ""
 }

@@ -240,6 +240,81 @@ func TestALookShowsWhatIsNew(t *testing.T) {
 	}
 }
 
+// What a call waits for has to come: a prompt that stood there before, and the command that was
+// typed behind it, are no answer. Otherwise the wait for the end of a command ends at once, and
+// again with every further call.
+func TestAWaitIsForWhatComes(t *testing.T) {
+	t.Parallel()
+	const began = "Python\r\n>>> import time\r\n>>> "
+	for name, c := range map[string]struct {
+		args, draws, then string
+		came              bool
+	}{
+		"the next prompt":                     {`"text":"work()\n","wait_for":">>>"`, "work()\r\n", "done\r\n>>> ", true},
+		"with the blank behind it":            {`"text":"work()\n","wait_for":">>> "`, "work()\r\n", "done\r\n>>> ", true},
+		"no prompt yet":                       {`"text":"work()\n","wait_for":">>>"`, "work()\r\n", "", false},
+		"a question, not the line that asks":  {`"text":"input('name? ')\n","wait_for":"name?"`, "input('name? ')\r\n", "name? ", true},
+		"and only the line that asks":         {`"text":"input('name? ')\n","wait_for":"name?"`, "input('name? ')\r\n", "", false},
+		"a prompt on a screen that was wiped": {`"keys":["ctrl+l"],"wait_for":">>>"`, "\x1b[2J\x1b[H>>> ", "", true},
+		"the head of a menu":                  {`"keys":["down"],"wait_for":"import"`, "\x1b[?25l\x1b[3;1Hx", "", true},
+		"the prompt that is there":            {`"wait_for":">>>"`, "", "", true},
+		"what has come since the last look":   {`"wait_for":"done"`, "work()\r\ndone\r\n", "", true},
+		"what had been seen before":           {`"wait_for":"Python"`, "", "", false},
+		"the first screen of a program":       {"", "\x1b[2J\x1b[H", "top", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			session, err := newTerminalSession(terminalSize{40, 12}, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.device.Close()
+			session.took([]byte(began))
+			session.seen = sightOf(session.screen.View(0))
+			var args terminalTypeArgs
+			if err := json.Unmarshal([]byte("{"+c.args+"}"), &args); err != nil {
+				t.Fatal(err)
+			}
+			waits := session.awaits(args)
+			session.took([]byte(c.draws))
+			later := time.AfterFunc(300*time.Millisecond, func() { session.took([]byte(c.then)) })
+			defer later.Stop()
+			silent, most := 200*time.Millisecond, time.Second
+			if c.args == "" {
+				silent, most = terminalSlow, terminalWait
+			}
+			if came := session.settle(t.Context(), nil, waits, silent, most); came != c.came || c.args == "" && session.text() != c.then {
+				t.Errorf("came %v, want %v:\n%s", came, c.came, session.text())
+			}
+		})
+	}
+}
+
+// A line that a command printed while the model was still thinking wakes at once, and once.
+func TestALineThatCameBeforeTheWaitWakes(t *testing.T) {
+	t.Parallel()
+	session, err := newTerminalSession(terminalSize{40, 8}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.device.Close()
+	proc, err := startHelper(context.Background(), procgroup.BackgroundOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &backgroundEntry{id: "bg_1", command: "x", proc: proc, term: session}
+	session.took([]byte("$ make test\r\n"))
+	e.look(false)
+	session.took([]byte("PASS all\r\n"))
+	pass := regexp.MustCompile("^PASS")
+	if got := e.awaitRow(t.Context(), pass); got != "PASS all" {
+		t.Errorf("the line that came: %q", got)
+	}
+	if got := e.awaitRow(t.Context(), pass); got != "" {
+		t.Errorf("the same line again: %q", got)
+	}
+}
+
 // What a person is asked about is the whole line, however long, and what a file that is
 // shown has made the terminal type is not taken for what the agent typed.
 func TestALineThatNobodyTypedIsShownAndAskedAbout(t *testing.T) {
