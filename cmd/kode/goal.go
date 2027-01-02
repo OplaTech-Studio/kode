@@ -564,6 +564,29 @@ func (g *goalLoop) show(turn int, now string) {
 	g.pin(st)
 }
 
+// goalAway is what a goal shows while the provider of its model does not answer, and what it showed
+// before.
+type goalAway struct{ shown, before *ui.GoalState }
+
+// providerAway has the goal say that nothing is done while the provider of the model does not answer,
+// and then again what it said before. Any goroutine may call it.
+func (g *goalLoop) providerAway(away bool) {
+	st := g.app.goalState.Load()
+	switch was := g.app.providerAway.Swap(nil); {
+	case away && st != nil && st.Ended.IsZero():
+		waits := *st
+		waits.Now = "waits until the provider answers again"
+		g.app.providerAway.Store(&goalAway{shown: &waits, before: st})
+		st = &waits
+	case was != nil && was.shown == st: // and nothing else since
+		st = was.before
+	default:
+		return
+	}
+	g.app.goalState.Store(st)
+	g.pin(st)
+}
+
 func (g *goalLoop) state(turn int, now string) *ui.GoalState {
 	return &ui.GoalState{Goal: g.goal, Check: g.check, Turn: turn, Most: g.most, Began: g.began, Limit: g.usd, Now: now, Past: slices.Clone(g.past)}
 }

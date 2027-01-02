@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,12 +48,16 @@ func TestEscInAWaitKeepsTheReason(t *testing.T) {
 		var out bytes.Buffer
 		r := &repl{renderer: ui.NewRenderer(&out, ui.NewStyles(true)), editor: ui.NewEditor(ui.EditorOptions{})}
 		r.activity = ui.NewActivity(r.renderer, false, nil)
-		streams := &turnStreams{renderer: r.renderer, activity: r.activity}
+		var waits []bool // what a goal is told
+		streams := &turnStreams{renderer: r.renderer, activity: r.activity, waits: func(yes bool) { waits = append(waits, yes) }}
 		retryNotice(r.activity, streams, nil, func(time.Duration) bool { return false })(llm.Retry{Attempt: 2, Most: 10, Err: limited})
 		if answered {
-			if err := streams.writeDelta(llm.StreamEvent{TextDelta: "hello"}); err != nil {
+			if err := errors.Join(streams.writeDelta(llm.StreamEvent{TextDelta: "hel"}), streams.writeDelta(llm.StreamEvent{TextDelta: "lo"})); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if want := []bool{true, false}[:map[bool]int{false: 1, true: 2}[answered]]; !slices.Equal(waits, want) {
+			t.Errorf("with an answer: %t, the goal hears %v", answered, waits)
 		}
 		r.showTurnError(t.Context(), context.Canceled, streams.failure(), false)
 		got := strings.Join(strings.Fields(out.String()), " ")

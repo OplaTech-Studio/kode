@@ -17,8 +17,8 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 		a.now = func() time.Time { return now }
 		a.Thinking(1)
 		a.AskAgain(AskAgain{
-			Why: "the provider has a fault (HTTP 500)", Attempt: 9, Most: 10,
-			In: 27*time.Second + 100*time.Millisecond, Left: 124 * time.Second, Help: WaitHelp,
+			Why: "the provider has a fault (HTTP 500)",
+			In:  27*time.Second + 100*time.Millisecond, Left: 124 * time.Second, Help: WaitHelp,
 		})
 		shown := func() string {
 			_, line, rows := a.zoneLocked()
@@ -31,16 +31,16 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 					t.Errorf("at %d columns the row %q is too wide", cols, ln)
 				}
 			}
-			return strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+			return strings.ReplaceAll(strings.Join(strings.Fields(strings.Join(lines, " ")), " "), " · ", " ")
 		}
 		for _, step := range []struct {
 			later time.Duration
 			want  []string
 		}{
-			{0, []string{"the provider has a fault (HTTP 500) · try 9 of 10 in 28s", "gives up in about 2 minutes", "esc to stop", "/model to choose another model"}},
-			{20 * time.Second, []string{"try 9 of 10 in 8s", "gives up in about 2 minutes"}},
-			{10 * time.Second, []string{"try 9 of 10 now", "gives up in about 2 minutes"}},
-			{20 * time.Second, []string{"gives up in about 1 minute ·"}},
+			{0, []string{"the provider has a fault (HTTP 500)", "kode tries again in 28s", "gives up in about 2 minutes", "esc to stop", "/model for another model"}},
+			{20 * time.Second, []string{"kode tries again in 8s", "gives up in about 2 minutes"}},
+			{10 * time.Second, []string{"kode tries again now", "gives up in about 2 minutes"}},
+			{20 * time.Second, []string{"gives up in about 1 minute esc to stop"}},
 			{30 * time.Second, []string{"gives up in less than a minute"}},
 		} {
 			now = now.Add(step.later)
@@ -52,12 +52,52 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 			}
 		}
 		a.AskAgain(AskAgain{Why: "the quota is used up", Left: 124 * time.Second, GoesOn: true})
-		if got := shown(); !strings.Contains(got, "pauses in about 2 minutes and goes on later by itself") {
+		if got := shown(); !strings.Contains(got, "pauses in about 2 minutes, then goes on by itself") {
 			t.Errorf("at %d columns a goal seems to end: %q", cols, got)
 		}
 		a.Thinking(2)
 		if got := shown(); !strings.Contains(got, "Thinking…") || strings.Contains(got, "gives up") {
 			t.Errorf("at %d columns the next step shows %q", cols, got)
+		}
+	}
+}
+
+// Nothing goes on then, so the line has the color of a warning. The keys stand on one row, behind what
+// comes where there is room, and the pet takes none of it apart.
+func TestAWaitForTheProviderIsAWarning(t *testing.T) {
+	t.Parallel()
+	st := NewStyles(false)
+	for _, tc := range []struct {
+		cols int
+		pet  bool
+		want string
+	}{
+		{100, false, "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself · " + WaitHelp},
+		{80, false, "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + WaitHelp},
+		{44, false, "the quota is used up|kode tries again in 4s|pauses in about 2 minutes, then goes on|by itself|" + WaitHelp},
+		{100, true, "|the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + WaitHelp},
+	} {
+		now := time.Unix(1_700_000_000, 0)
+		a := NewActivity(NewRenderer(&bytes.Buffer{}, st), false, func() int { return tc.cols })
+		a.now = func() time.Time { return now }
+		if tc.pet {
+			a.AttachPet(NewAxolotlPet(st))
+		}
+		a.Thinking(1)
+		a.AskAgain(AskAgain{Why: "the quota is used up", In: 4 * time.Second, Left: 124 * time.Second, Help: WaitHelp, GoesOn: true})
+		_, text, _ := a.zoneLocked()
+		head, _, _ := strings.Cut(strings.TrimPrefix(tc.want, "|"), "|")
+		if !strings.Contains(text, st.Warn(string([]rune(spinnerFrames)[0])+" "+head)) {
+			t.Errorf("%+v: the line is not in the color of a warning: %q", tc, text)
+		}
+		var rows []string
+		for _, row := range strings.Split(text, "\r\n") {
+			row = strings.TrimLeft(stripSGR(row), " "+spinnerFrames)
+			row, _, _ = strings.Cut(row, "  ") // the time, or the pet
+			rows = append(rows, strings.TrimRight(row, " ▀▄█"))
+		}
+		if got := strings.Join(rows, "|"); got != tc.want {
+			t.Errorf("%+v: the rows are %q, want %q", tc, got, tc.want)
 		}
 	}
 }
@@ -77,7 +117,7 @@ func TestTheWaitOfAToolHasTheLineOfIt(t *testing.T) {
 	}
 	for range 2 {
 		a.AskAgain(AskAgain{Why: "waits for the second model: the quota is used up", In: 42 * time.Second, Help: WaitHelp})
-		if got := line(); !strings.Contains(got, "waits for the second model: the quota is used up · the next try in 42s") ||
+		if got := line(); !strings.Contains(got, "waits for the second model: the quota is used up · kode tries again in 42s") ||
 			!strings.HasSuffix(got, "\r\n  "+WaitHelp) || strings.Contains(got, "git push") {
 			t.Errorf("while it waits: %q", got)
 		}

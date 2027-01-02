@@ -527,7 +527,13 @@ func TestAGoalSaysWhereItIs(t *testing.T) {
 	}
 	g.turnBegins()
 	at(1, "the model works on it")
+	g.providerAway(true) // nobody works on it then
+	at(1, "waits until the provider answers again")
+	g.providerAway(false)
+	at(1, "the model works on it")
+	g.providerAway(true)
 	g.turnFailed(errors.New("HTTP 500"))
+	g.providerAway(false) // what was shown since stays
 	at(1, "broke off: HTTP 500 · it goes on at ")
 	if g.due != g.due.Round(0) {
 		t.Error("it goes by the clock that stands still while the computer sleeps")

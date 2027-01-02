@@ -9,16 +9,15 @@ import (
 )
 
 // WaitHelp is what the user can do while the provider does not answer.
-const WaitHelp = "esc to stop · /model to choose another model"
+const WaitHelp = "esc to stop · /model for another model"
 
 // AskAgain is a request to the model that failed and is sent again.
 type AskAgain struct {
-	Why           string // what went wrong, in words
-	Attempt, Most int    // of the coming try; both 0 where they are not counted
-	In            time.Duration
-	Left          time.Duration // about how long it goes on if no try works, 0 for as long as it takes
-	Help          string        // what the user can do now
-	GoesOn        bool          // the work does so later by itself when no try works
+	Why    string        // what went wrong, in words
+	In     time.Duration // until the next try
+	Left   time.Duration // about how long it goes on if no try works, 0 for as long as it takes
+	Help   string        // what the user can do now
+	GoesOn bool          // the work does so later by itself when no try works
 }
 
 // askAgain is an AskAgain on the status line, which counts down to its times.
@@ -65,33 +64,43 @@ func (a *Activity) againLocked() *askAgain {
 	return a.again
 }
 
-// line is what went wrong and when the next try comes.
-func (w *askAgain) line(now time.Time) string {
-	try := "the next try"
-	if w.Most > 0 {
-		try = fmt.Sprintf("try %d of %d", w.Attempt, w.Most)
-	}
+// line is what went wrong and when the next try comes, in cols columns. Where there is no room for
+// both, later is the second.
+func (w *askAgain) line(now time.Time, cols int) (line, later string) {
+	again := "kode tries again now"
 	if left := w.next.Sub(now); left > 0 {
-		return fmt.Sprintf("%s · %s in %s", w.Why, try, formatElapsed(left+time.Second-1))
+		again = "kode tries again in " + formatElapsed(left+time.Second-1)
 	}
-	return w.Why + " · " + try + " now"
+	if line = w.Why + " · " + again; visibleWidth(line) > cols {
+		return w.Why, again
+	}
+	return line, ""
 }
 
 // rows are when kode gives up, or pauses, and what helps, on as many rows of cols columns as it takes.
-func (w *askAgain) rows(now time.Time, cols int, dim func(string) string) []string {
-	then := "gives up in " + roughly(w.end.Sub(now)) + " · "
+// later comes before that.
+func (w *askAgain) rows(now time.Time, later string, cols int, dim func(string) string) []string {
+	then := "gives up in " + roughly(w.end.Sub(now))
 	switch {
 	case w.Left == 0:
 		then = ""
 	case w.GoesOn:
-		then = "pauses in " + roughly(w.end.Sub(now)) + " and goes on later by itself · "
+		then = "pauses in " + roughly(w.end.Sub(now)) + ", then goes on by itself"
 	}
-	return waitRows(then+w.Help, cols, dim)
+	if later != "" {
+		then = strings.TrimSuffix(later+" · "+then, " · ")
+	}
+	return waitRows(then, w.Help, cols, dim)
 }
 
-// waitRows are the rows under a status line about a wait.
-func waitRows(text string, cols int, dim func(string) string) []string {
-	rows := wrapParts(text, max(8, cols-3))
+// waitRows are the rows under a status line about a wait: what comes, and behind it, or on a row of
+// their own where there is no room, all the keys that help.
+func waitRows(then, help string, cols int, dim func(string) string) []string {
+	width := max(8, cols-3)
+	rows := wrapParts(strings.TrimPrefix(then+" · "+help, " · "), width)
+	if then != "" && len(rows) > 1 {
+		rows = append(wrapParts(then, width), wrapParts(help, width)...)
+	}
 	for i, row := range rows {
 		rows[i] = "  " + dim(row)
 	}

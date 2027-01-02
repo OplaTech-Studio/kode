@@ -562,7 +562,7 @@ func TestTheWaitForTheSecondModelIsNotThatOfTheTurn(t *testing.T) {
 	r.app.activity.Thinking(1)
 	defer r.app.activity.Finish()
 	ctx := llm.WithRetryNotice(t.Context(), func(next llm.Retry) { t.Errorf("the turn is told of %+v", next) })
-	const line = "waits for the second model: the quota is used up (HTTP 429) · the next try in 30s"
+	const line = "waits for the second model: the quota is used up (HTTP 429) · kode tries again in 30s"
 	for _, who := range []string{"ann", "main"} {
 		r.j.ask = func(ctx context.Context, _ string) (string, error) {
 			llm.RetryNoticeFromContext(ctx)(llm.Retry{Attempt: 8, Most: 10, Delay: 30 * time.Second, Left: time.Minute, Err: &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: "quota"}})

@@ -778,7 +778,7 @@ func TestActivityTellsASilentProvider(t *testing.T) {
 		time.Sleep(19 * time.Second)
 		shows("Thinking…")
 		time.Sleep(23 * time.Second)
-		shows("no word from the provider for 42s\r\n  esc to stop · /model to choose another model")
+		shows("no word from the provider for 42s\r\n  esc to stop · /model for another model")
 		a.Heard()
 		shows("Thinking…")
 		time.Sleep(30 * time.Second)

@@ -658,7 +658,7 @@ func executeInteractiveChatTurn(
 			r.editor.Ring(how + " after " + took.Round(time.Second).String() + ": " + prompt)
 		}
 	}()
-	streams := &turnStreams{renderer: r.renderer, activity: r.activity}
+	streams := &turnStreams{renderer: r.renderer, activity: r.activity, waits: r.goal.providerAway}
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams, r.app.diary, func(after time.Duration) bool {
 		return r.goesOnLater(len(r.session.History())-had, r.now().Sub(began)+after)
 	}))
@@ -767,14 +767,19 @@ type turnStreams struct {
 	activity *ui.Activity
 	mu       sync.Mutex
 	active   *ui.StreamSession
-	failed   error // why the model is asked again, nil once it answers
+	failed   error          // why the model is asked again, nil once it answers
+	waits    func(yes bool) // hears when it begins to be asked again, and when it answers; nil for nobody
 }
 
 // asksAgain notes why the model is asked again.
 func (s *turnStreams) asksAgain(why error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	other := (why != nil) != (s.failed != nil)
 	s.failed = why
+	s.mu.Unlock()
+	if other && s.waits != nil {
+		s.waits(why != nil)
+	}
 }
 
 // failure is what the turn waited out last, nil when an answer has come since.

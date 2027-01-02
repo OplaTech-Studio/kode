@@ -177,6 +177,7 @@ type app struct {
 	studyRef     atomic.Pointer[study]        // nil without a session
 	loopStatus   atomic.Pointer[string]       // the running /loop; nil without one
 	goalState    atomic.Pointer[ui.GoalState] // how the goal stands, or how the last one ended; nil without one
+	providerAway atomic.Pointer[goalAway]     // set while the provider of its model does not answer
 	goalDropped  atomic.Bool                  // the user has a goal forgotten that was stopped
 	unanswered   atomic.Bool                  // the user has said something into the turn, and the model nothing since
 	looksAgain   atomic.Pointer[string]       // when the model wakes by itself, see laterWake

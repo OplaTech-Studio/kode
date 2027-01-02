@@ -137,7 +137,7 @@ func retryNotice(activity *ui.Activity, streams *turnStreams, book *diary, goesO
 		streams.asksAgain(why)
 		activity.Thinking(0) // the status line went when the answer began
 		activity.AskAgain(ui.AskAgain{
-			Why: retryReason(next.Err), Attempt: next.Attempt, Most: next.Most, In: next.Delay, Left: next.Left,
+			Why: retryReason(next.Err), In: next.Delay, Left: next.Left,
 			Help: ui.WaitHelp, GoesOn: goesOn(next.Left),
 		})
 	}
