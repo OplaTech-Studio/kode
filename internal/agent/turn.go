@@ -185,7 +185,11 @@ func (r *turnRun) endAnswer(step int, resp llm.ChatResponse) (finished bool, err
 			return false, nil
 		}
 		if stopDec.Blocked {
-			notice = "[ended although a Stop hook objects: " + cmp.Or(stopDec.Summary, stopDec.Reason) + "]"
+			objection := cmp.Or(stopDec.Summary, stopDec.Reason)
+			if r.l.isSubagent { // the agent that started it reads the notice, and who says so has to stand there
+				objection = stopDec.Reason
+			}
+			notice = "[ended although a Stop hook objects: " + objection + "]"
 		}
 	}
 	if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {

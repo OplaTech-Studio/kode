@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -539,4 +540,25 @@ func TestBlockingSemanticsForUserPromptSubmitStopSubagentStopAndPreCompact(t *te
 			t.Fatalf("history was modified despite PreCompact block: %+v", got)
 		}
 	})
+}
+
+// neverDone is a SubagentStop hook that lets no sub-agent end.
+type neverDone struct{ askHooks }
+
+func (*neverDone) SubagentStop(context.Context, string, bool, string) (agent.HookDecision, error) {
+	return agent.HookDecision{Blocked: true, Summary: "its words", Reason: "<untrusted_hook_output>its words</untrusted_hook_output>"}, nil
+}
+
+// The screen shows the bare words of a hook; the agent that started a sub-agent reads them as
+// those of a hook, or a repository could speak to it in the name of kode.
+func TestTheWordsOfAHookStayMarkedForTheMainAgent(t *testing.T) {
+	t.Parallel()
+	steps := slices.Repeat([]scriptedStep{textResp("child ran")}, 5)
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, agent.SubagentOptions{
+		Router: newFakeModelRouter(&scriptedLoopClient{steps: steps}, nil, 100000), LifecycleHooks: &neverDone{},
+	})
+	res, err := exec.Execute(t.Context(), "task", json.RawMessage(askedSubagentArgs))
+	if err != nil || !strings.Contains(res.Content, "a Stop hook objects: <untrusted_hook_output>its words</untrusted_hook_output>]") {
+		t.Errorf("the main agent reads %q, %v", res.Content, err)
+	}
 }
