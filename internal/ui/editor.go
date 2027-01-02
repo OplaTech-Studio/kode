@@ -971,9 +971,10 @@ type editSession struct {
 	draftPastes map[string]string
 	// images are the images attached in this edit, in placeholder order.
 	images             []attachedImage
-	notice             string // drawn dim in the footer until the next key
-	menuIndex, menuTop int    // the highlighted row, and the first one shown when the menu scrolls
-	menuMoved          bool   // the highlight was moved with ↑/↓ since the last edit
+	notice             string      // drawn dim in the footer until the next key
+	again              *time.Timer // takes it away, see hintAgainLocked
+	menuIndex, menuTop int         // the highlighted row, and the first one shown when the menu scrolls
+	menuMoved          bool        // the highlight was moved with ↑/↓ since the last edit
 	menuDismissed      bool
 	showKeys           bool // the "?" shortcut list is open
 	search             *historySearch

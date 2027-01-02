@@ -39,7 +39,12 @@ func TestASecondEscCountsForAsLongAsTheHintStands(t *testing.T) {
 		if done {
 			t.Fatalf("an Esc without the hint ended ReadLine: %v", got)
 		}
-		time.Sleep(time.Minute)
+		time.Sleep(time.Minute) // the hint has gone by itself, so that one Esc is the first again
+		press("\x1b")
+		if done {
+			t.Fatalf("one Esc long after the hint ended ReadLine: %v", got)
+		}
+		time.Sleep(5 * time.Second)
 		press("\x1b")
 		if !done || !errors.Is(got, ui.ErrRewindRequested) {
 			t.Fatalf("Esc under the hint: ended %v, err = %v; want ErrRewindRequested", done, got)

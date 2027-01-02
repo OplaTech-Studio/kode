@@ -1,14 +1,45 @@
 package ui
 
-import "slices"
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
 
 // Hints of a key that does something when it is pressed once more. It does so for as
-// long as the hint stands; every other key takes it away.
+// long as the hint stands; every other key takes it away, and againFor does.
 const (
 	rewindHint = "press esc again to rewind (or type /rewind)"
 	clearHint  = "press esc again to clear the text"
 	strayHint  = "that had closed already; press esc again to stop the work"
 )
+
+// againFor is how long the hint of a key to press again stands. One that stood until the next key
+// had a single Esc after minutes open the rewind.
+const againFor = 8 * time.Second
+
+// hintAgainLocked shows such a hint for a while. Any other notice stays until the next key.
+func (s *editSession) hintAgainLocked() {
+	hint := s.notice
+	if s.again != nil {
+		s.again.Stop()
+	}
+	if !strings.HasPrefix(hint, "press ") {
+		return
+	}
+	e := s.editor
+	s.again = time.AfterFunc(againFor, func() {
+		defer crash.Recover()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.active == s && s.notice == hint {
+			s.notice = ""
+			e.redrawActiveLocked()
+		}
+	})
+}
 
 // Repeats reports whether the last key came while hint stood under the box.
 func (e *Editor) Repeats(hint string) bool {
@@ -24,6 +55,7 @@ func (s *editSession) takeNoticeLocked() {
 		s.notice = s.editor.pendingNotice
 	}
 	s.editor.pendingNotice = ""
+	s.hintAgainLocked()
 }
 
 // escapeLocked leaves what is open, from the inside out: bash mode, then the
@@ -61,6 +93,7 @@ func (s *editSession) escapeLocked() (done bool, line string, err error) {
 	switch {
 	case s.editor.lastNotice != hint:
 		s.notice = hint
+		s.hintAgainLocked()
 		s.redrawLocked(true)
 		return false, "", nil
 	case hint == clearHint:
