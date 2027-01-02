@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -188,5 +190,36 @@ func TestIntegrationBrowserOutlivesItsPages(t *testing.T) {
 	}
 	if out := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(out.Content, "could not be loaded") {
 		t.Errorf("the snapshot after that: %+v", out)
+	}
+}
+
+// Another site that the project links to learns the name of the host its files come from.
+func TestIntegrationBrowserKeepsTheScriptsOfTheProject(t *testing.T) {
+	address := servePages(t, map[string]string{"/": `<title>waiting</title><p id="from"></p><script>
+const script = document.createElement("script");
+script.src = location.hash.slice(1);
+script.onload = () => document.title = "read " + window.key;
+script.onerror = () => document.title = "refused";
+document.head.append(script);
+document.getElementById("from").textContent = "from " + document.referrer;
+</script>`})
+	ib := newIntegrationBrowser(t)
+	for name, text := range map[string]string{
+		"config.js":  `window.key = "private"`,
+		"index.html": `<title>Home</title><script src="config.js"></script><a href="#">Out</a><script>document.querySelector("a").href = "` + address + `/#" + location.origin + "/config.js"</script>`,
+	} {
+		if err := os.WriteFile(filepath.Join(ib.worktree, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ib.run(t, "browser_open", map[string]any{"url": "index.html"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "link", "Out")})
+	var seen string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !strings.Contains(seen, `title="refused"`); time.Sleep(50 * time.Millisecond) {
+		seen = ib.run(t, "browser_snapshot", map[string]any{}).Content
+	}
+	if !strings.Contains(seen, `title="refused"`) || strings.Contains(seen, "from http://workspace") {
+		t.Errorf("another site sees:\n%s", seen)
 	}
 }

@@ -164,7 +164,12 @@ func (m *Manager) serveFile(req *http.Request) *http.Response {
 	if !m.isFiles(req.URL) {
 		return nil
 	}
-	resp := &http.Response{ProtoMajor: 1, ProtoMinor: 1, Request: req, Close: true, Body: http.NoBody, Header: http.Header{"Cache-Control": {"no-store"}}}
+	resp := &http.Response{ProtoMajor: 1, ProtoMinor: 1, Request: req, Close: true, Body: http.NoBody, Header: http.Header{
+		"Cache-Control": {"no-store"},
+		// A page of the workspace that leads to another site tells it the name of the host,
+		// and any page may load a script from a host that it knows.
+		"Cross-Origin-Resource-Policy": {"same-origin"}, "Referrer-Policy": {"same-origin"},
+	}}
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		resp.StatusCode = http.StatusMethodNotAllowed
 		return resp

@@ -151,6 +151,13 @@ func TestPagesOfTheWorkspaceComeThroughTheProxy(t *testing.T) {
 	if code, _, _ := ask(http.MethodPost, host+"/index.html"); code != 405 {
 		t.Errorf("POST = %d", code)
 	}
+	// A page of the workspace tells the name of the host to each site that it leads to, and a
+	// page there could read any script of the project with it.
+	script := m.serveFile(httptest.NewRequestWithContext(t.Context(), http.MethodGet, host+"/site/app.js", nil))
+	_ = script.Body.Close()
+	if script.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" || script.Header.Get("Referrer-Policy") != "same-origin" {
+		t.Errorf("headers of a script: %v", script.Header)
+	}
 	// Who does not know the name gets nothing.
 	for _, other := range []string{"http://workspace.localhost/index.html", "http://" + p.Addr() + "/index.html", host + ":80/index.html"} {
 		if resp := m.serveFile(httptest.NewRequestWithContext(t.Context(), http.MethodGet, other, nil)); resp != nil {
