@@ -93,6 +93,8 @@ func TestKeys(t *testing.T) {
 	for key, want := range map[string]string{
 		"Enter": "\r", "esc": "\x1b", "shift+tab": "\x1b[Z", "ctrl+c": "\x03", "Ctrl+W": "\x17", "alt+b": "\x1bb", "alt+B": "\x1bB",
 		"up": "\x1b[A", "f5": "\x1b[15~", "x": "x", "G": "G", "đ": "đ", "space": " ",
+		"ctrl-c": "\x03", "C-c": "\x03", "^C": "\x03", "<C-c>": "\x03", "Control+C": "\x03", "Alt+B": "\x1bB", "M-b": "\x1bb", "return": "\r", "<CR>": "\r", "shift+g": "G",
+		"ArrowDown": "\x1b[B", "arrow_up": "\x1b[A", "Page Down": "\x1b[6~", "page-up": "\x1b[5~", "S-Tab": "\x1b[Z", "-": "-", "+": "+", "^": "^", "<": "<", "Del": "\x1b[3~",
 	} {
 		if got, err := s.Key(key); err != nil || got != want {
 			t.Errorf("%s: %q, %v, want %q", key, got, err, want)
@@ -105,7 +107,7 @@ func TestKeys(t *testing.T) {
 	if _, err := s.Key("super+q"); err == nil || !strings.Contains(err.Error(), "shift+tab") {
 		t.Errorf("an unknown key: %v", err)
 	}
-	if !Moves("PgDn") || Moves("enter") || Moves("d") {
+	if !Moves("PgDn") || !Moves("^C") || Moves("enter") || Moves("d") {
 		t.Error("which keys only move")
 	}
 }

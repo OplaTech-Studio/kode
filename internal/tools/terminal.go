@@ -448,10 +448,11 @@ func (t *terminalTypeTool) check(ctx context.Context, raw json.RawMessage) (args
 	case strings.ContainsFunc(args.Text, func(r rune) bool { return r < ' ' && r != '\n' && r != '\t' || r == 0x7f }):
 		return args, nil, refuse("invalid text", "the text has a control character; name it in keys, such as esc or ctrl+c")
 	}
-	for _, k := range args.Keys {
+	for i, k := range args.Keys {
 		if _, err := e.term.screen.Key(k); err != nil {
 			return args, nil, refuse("unknown key", "%v", err)
 		}
+		args.Keys[i] = terminal.KeyName(k) // the rules below know a key by one name
 	}
 	if plan := t.rules(ctx, auth, e, args); plan.Decision == agent.DecisionDeny {
 		return args, nil, refuse("denied", "denied by policy: %s", plan.Reason)

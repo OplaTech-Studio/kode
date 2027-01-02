@@ -19,10 +19,61 @@ var named = map[string]string{
 	"ctrl+space": "\x00", "ctrl+@": "\x00", "ctrl+[": "\x1b", `ctrl+\`: "\x1c", "ctrl+]": "\x1d", "ctrl+^": "\x1e", "ctrl+_": "\x1f", "ctrl+/": "\x1f",
 }
 
+// modifiers and others are the names that tmux, Emacs, vim and browsers have for keys.
+var (
+	modifiers = map[string]string{"ctrl": "ctrl", "control": "ctrl", "c": "ctrl", "alt": "alt", "meta": "alt", "option": "alt", "m": "alt", "shift": "shift", "s": "shift"}
+	others    = map[string]string{
+		"return": "enter", "cr": "enter", "spacebar": "space", "bs": "backspace", "bspace": "backspace", "del": "delete", "ins": "insert",
+		"arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right", "uparrow": "up", "downarrow": "down", "leftarrow": "left", "rightarrow": "right",
+		"backtab": "shift+tab", "btab": "shift+tab",
+	}
+)
+
+// KeyName is the name that a key has here, for one that is called as elsewhere, such as "C-c",
+// "^C", "<CR>", "Return", "ArrowDown" or "shift+g". What it does not know stays as it is.
+func KeyName(name string) string {
+	key := strings.TrimSpace(name)
+	if utf8.RuneCountInString(key) < 2 {
+		return key
+	}
+	if strings.HasPrefix(key, "<") && strings.HasSuffix(key, ">") && len(key) > 3 {
+		key = key[1 : len(key)-1]
+	}
+	if len(key) == 2 && key[0] == '^' {
+		key = "ctrl+" + key[1:]
+	}
+	with := ""
+	for {
+		i := strings.IndexAny(key, "+-")
+		if i < 1 || i == len(key)-1 || modifiers[strings.ToLower(key[:i])] == "" {
+			break
+		}
+		with += modifiers[strings.ToLower(key[:i])] + "+"
+		key = key[i+1:]
+	}
+	if utf8.RuneCountInString(key) == 1 {
+		switch {
+		case with == "shift+":
+			return strings.ToUpper(key)
+		case strings.HasPrefix(with, "ctrl+"):
+			key = strings.ToLower(key)
+		}
+		return with + key
+	}
+	key = strings.ToLower(key)
+	if joined := strings.NewReplacer("_", "", "-", "", " ", "").Replace(key); others[joined] != "" {
+		key = others[joined]
+	} else if named[joined] != "" || arrows[joined] != "" {
+		key = joined
+	}
+	return with + key
+}
+
 // Key returns what a terminal sends for a key such as "enter", "ctrl+c", "alt+b" or "x".
 func (s *Screen) Key(name string) (string, error) {
-	key := strings.ToLower(strings.TrimSpace(name))
-	if r, n := utf8.DecodeRuneInString(strings.TrimSpace(name)); n > 0 && n == len(strings.TrimSpace(name)) && unicode.IsPrint(r) {
+	name = KeyName(name)
+	key := strings.ToLower(name)
+	if r, n := utf8.DecodeRuneInString(name); n > 0 && n == len(name) && unicode.IsPrint(r) {
 		return string(r), nil
 	}
 	if final, ok := arrows[key]; ok {
@@ -39,7 +90,7 @@ func (s *Screen) Key(name string) (string, error) {
 	if letter, ok := strings.CutPrefix(key, "ctrl+"); ok && len(letter) == 1 && letter[0] >= 'a' && letter[0] <= 'z' {
 		return string(rune(letter[0] - 'a' + 1)), nil
 	}
-	if rest, ok := strings.CutPrefix(strings.TrimSpace(name), "alt+"); ok && rest != "" {
+	if rest, ok := strings.CutPrefix(name, "alt+"); ok && rest != "" {
 		sent, err := s.Key(rest)
 		return "\x1b" + sent, err
 	}
@@ -61,4 +112,4 @@ func keyNames() []string {
 var moves = []string{"up", "down", "left", "right", "home", "end", "pgup", "pageup", "pgdn", "pagedown", "esc", "escape", "ctrl+c", "ctrl+l"}
 
 // Moves reports whether a key only moves about or breaks something off.
-func Moves(name string) bool { return slices.Contains(moves, strings.ToLower(strings.TrimSpace(name))) }
+func Moves(name string) bool { return slices.Contains(moves, KeyName(name)) }
