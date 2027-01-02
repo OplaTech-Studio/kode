@@ -2,6 +2,7 @@
 // found. See page_integration_test.go.
 const found = []
 const check = (what, ok, more = '') => found.push({ what, ok: !!ok, more: String(more) })
+addEventListener('error', e => check('nothing breaks in the page', /ResizeObserver/.test(e.message), `${e.message} at ${e.filename}:${e.lineno}`))
 const $ = (what, on = document) => on.querySelector(what)
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const wait = async (what, is, time = 15000) => {
@@ -428,8 +429,21 @@ async function told() {
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
   await test('holds', [me('go'), { kind: 'note', text: 'goal reached · 4 turns\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }])
-  const end = await wait('the end of the goal', () => [...document.querySelectorAll('.said')].find(e => e.innerText.includes('4 turns')))
-  check('a command for a terminal is a button here', !end.innerText.includes('/diff') && end.querySelector('button')?.innerText === 'Show what changed', end.innerText)
+  const ends = () => document.querySelectorAll('#talk .goal-end')
+  const [end] = await wait('the end of the goal', () => ends().length && ends())
+  const words = e => [...e.querySelectorAll('p, button')].filter(e => e.offsetWidth).map(e => e.innerText.trim())
+  check('a goal says how it ended and then the rest, with buttons for commands', words(end).join(' | ') === 'Goal reached | Changed in ~/notes, not committed: a.go | 4 turns | Show what changed', words(end).join(' | '))
+  const over = { kind: 'note', text: 'goal stopped · 1 turn · 8m 30s · $0.0255 · /goal resume goes on with it\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }
+  await test('status?text=done')
+  await test('holds', [me('go'), { kind: 'note', state: 'no', text: 'goal not reached: no key · 2 turns · /goal resume gives it $4 more' }, over])
+  await wait('two ends', () => ends().length === 2)
+  const [first, last] = ends(), all = last.getBoundingClientRect()
+  check('why it was not reached stands below that', words(first).join(' | ') === 'Goal not reached | No key | 2 turns', words(first).join(' | '))
+  check('only the last goal can go on', words(last).join(' | ') === 'Goal stopped, not reached | Changed in ~/notes, not committed: a.go | 1 turn · 8m 30s · $0.0255 | Show what changed | Go on with the goal', words(last).join(' | '))
+  const boxes = [...last.children].map(e => e.getBoundingClientRect())
+  check('nothing stands beside the text', boxes.every((b, i) => !i || b.top >= boxes[i - 1].bottom) && boxes.at(-1).width > Math.min(380, all.width * .9), JSON.stringify(boxes))
+  await click('Go on with the goal')
+  await wait('that it goes on', async () => (await test('sent')).includes('a: /goal resume'))
 }
 
 // long is a conversation that gets long while it is open, or comes anew.

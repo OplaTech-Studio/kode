@@ -200,14 +200,14 @@ const recap = text => el('div', { class: 'box recap' }, text.split('\n').filter(
 
 // letsRun is the button for the refused command with number n, and a word in its place once it has run.
 const letsRun = n => open.entries.some(e => e.kind === 'shown' && e.what === '/recap allow ' + n && e.text.startsWith('it ran once')) ? el('span', { class: 'foot', text: 'You have let it run.' })
-  : el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => letRun('/recap allow ' + n) })
+  : el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => sendOnce('/recap allow ' + n) })
 
-// letRun has kode ask whether a refused command may run. By this tap nothing runs, and a second one
-// before the question is there brings no second question. Without the field nothing can be sent.
-let letAt = 0
-function letRun(say) {
-  if (!$('#text') || Date.now() - letAt < 3000 || row?.waiting?.includes(say)) return
-  letAt = Date.now()
+// sendOnce gives a command for a button. A second tap before anything has come of the first brings no
+// second one. By /recap allow nothing runs yet, kode asks first. Without the field nothing can be sent.
+let once = { say: '', at: 0 }
+function sendOnce(say) {
+  if (!$('#text') || once.say === say && Date.now() - once.at < 3000 || row?.waiting?.includes(say)) return
+  once = { say, at: Date.now() }
   send(say)
 }
 
@@ -223,8 +223,32 @@ function make(kind, entries) {
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   if (e.what === 'allow') return el('p', { class: 'after' }, letsRun(/\d+$/.exec(e.text)?.[0]))
-  const [, said] = /^(.*) · \/diff (?:session )?shows [^·]*$/s.exec(e.text) || [0, e.text] // which only a terminal does
-  return el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: said }), e.text !== said && [' ', el('button', { class: 'link', text: 'Show what changed', onclick: () => showChanges(open.id).catch(problem => wrong(problem.message)) })])
+  const end = goalEnds.exec(e.text)
+  return end ? goalEnd(e.state, ...end.slice(1)) : el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: e.text }))
+}
+
+// goalEnds takes the line apart with which a goal ends: how, why, what it took, what /goal resume does,
+// and where its changes are, with the command that shows them in a terminal.
+const goalEnds = /^goal (reached|stopped|not reached)((?:[,:] [^\n]*?)?) · (\d+ turns?[^\n]*?)(?: · \/goal resume ([^\n]*))?(?:\nits changes are ([^]*?)(?: · \/diff (?:session )?shows [^·]*)?)?$/
+
+// goalEnd is that for somebody who wants to know first whether it is reached. What the page can do is
+// a button, and what it took stands small below the rest.
+function goalEnd(state, how, why, took, resume, changes) {
+  const upper = text => text[0].toUpperCase() + text.slice(1)
+  const is = why.startsWith(',') ? how + why : how === 'stopped' ? 'stopped, not reached' : how
+  return el('div', { class: 'goal-end' }, el('p', { class: how === 'not reached' ? 'said no' : 'said' }, icon(state || 'stop'), el('b', { text: 'Goal ' + is })),
+    why.startsWith(':') && el('p', { text: upper(why.slice(2)) }),
+    changes && el('p', { text: upper(changes.replace(/^in ([^\n]*?), not committed: /, 'changed in $1, not committed: ')) }),
+    resume?.startsWith('gives it ') && el('p', { class: 'resume', text: 'Going on ' + resume }),
+    el('p', { class: 'foot num', text: took }),
+    changes && el('button', { class: 'quiet', text: 'Show what changed', onclick: () => showChanges(open.id).catch(problem => wrong(problem.message)) }),
+    resume && el('button', { class: 'quiet resume', text: 'Go on with the goal', onclick: () => sendOnce('/goal resume') }))
+}
+
+// mayGoOn leaves the button that goes on with a goal at the last one, as long as none is at work.
+function mayGoOn() {
+  const all = document.querySelectorAll('#talk .goal-end')
+  all.forEach((e, i) => e.querySelectorAll('.resume').forEach(r => { r.hidden = i < all.length - 1 || !!open.status.goal || !!row?.only }))
 }
 
 const box = () => $('#scroll')
@@ -266,6 +290,7 @@ function draw(first) {
   beside(open.status, open.id)
   $('#earlier')?.remove()
   if (earlier) talk.prepend(el('button', { class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
+  mayGoOn()
   tail(t)
   face()
   readAloud(t, first)
@@ -432,6 +457,7 @@ export function told(r) {
     dock()
   }
   if (before?.only !== row?.only || before?.mode !== row?.mode) dock()
+  mayGoOn()
   tail(open)
   face()
 }
