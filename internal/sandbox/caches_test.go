@@ -44,7 +44,7 @@ func TestCachesOfTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off")
-	for _, want := range []string{"npm_config_fetch_retries=0", "npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "HOME=/home/u"} {
+	for _, want := range []string{"npm_config_fetch_retries=0", "npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "BREAKPAD_DUMP_LOCATION=" + filepath.Join(tmp, "chrome-crashes"), "PRE_COMMIT_HOME=" + filepath.Join(tmp, "pre-commit"), "HOME=/home/u"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("%s is missing in %q", want, env)
 		}
@@ -65,7 +65,9 @@ const toolchainSum = "go/pkg/mod/cache/download/golang.org/toolchain/@v/v0.0.1-g
 func homeWithModules(t *testing.T) string {
 	t.Helper()
 	home := realTempDir(t)
-	for _, dir := range []string{".cache/ms-playwright/chromium-1", "Library/Caches/puppeteer/chrome/mac-1", ".cache/huggingface/hub/models--a--b", "go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(toolchainSum)} {
+	for _, dir := range []string{".cache/ms-playwright/chromium-1", "Library/Caches/puppeteer/chrome/mac-1", ".cache/huggingface/hub/models--a--b",
+		".cache/node/corepack/v1/pnpm/9.0.0", ".cache/huggingface/hub/.locks",
+		"go/bin", ".cargo", "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.99", filepath.Dir(toolchainSum)} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -148,6 +150,16 @@ func TestGiveModuleHome(t *testing.T) {
 			want: []string{"PUPPETEER_CACHE_DIR=TMP/puppeteer"}, links: []string{"puppeteer/chrome/mac-1"}},
 		"hugging face": {output: "OSError: PermissionError at /home/u/.cache/huggingface/hub when downloading a/b",
 			want: []string{"HF_HOME=TMP/huggingface"}, links: []string{"huggingface/hub/models--a--b"}},
+		"bundler": {output: "Errno::EACCES: Permission denied @ dir_s_mkdir - /home/u/.bundle/cache/compact_index",
+			want: []string{"BUNDLE_USER_HOME=TMP/bundle", "BUNDLE_PATH=TMP/bundle/gems", "BUNDLE_USER_CONFIG=HOME/.bundle/config"}},
+		"corepack": {output: "Error: EACCES: permission denied, mkdir '/home/u/.cache/node/corepack/v1'",
+			want: []string{"COREPACK_HOME=TMP/node-corepack"}, links: []string{"node-corepack/v1/pnpm/9.0.0"}},
+		"poetry": {output: "All attempts to connect to pypi.org failed.\n\nProbable Causes:\n    - the server is not responding",
+			want: []string{"POETRY_CACHE_DIR=TMP/pypoetry"}},
+		"pipenv": {output: "PermissionError: [Errno 13] Permission denied: '/home/u/.local/share/virtualenvs'",
+			want: []string{"WORKON_HOME=TMP/share-virtualenvs"}},
+		"a Python of uv": {output: "error: failed to create directory `/home/u/.local/share/uv/python`: Permission denied (os error 13)",
+			want: []string{"UV_PYTHON_INSTALL_DIR=TMP/share-uv-python"}},
 		"torch":              {output: "PermissionError: [Errno 13] Permission denied: '/home/u/.cache/torch'", want: []string{"TORCH_HOME=TMP/torch"}},
 		"a warning of go":    {output: "go: writing stat cache: open /home/u/go/pkg/mod/cache/download/x/@v/v0.info1.tmp: operation not permitted"},
 		"a failing test":     {output: "open /home/u/go/pkg/mod/x: no such file or directory\nFAIL"},
@@ -168,6 +180,9 @@ func TestGiveModuleHome(t *testing.T) {
 				if want = strings.NewReplacer("TMP", tmp, "HOME/", home+"/").Replace(want); !slices.Contains(got, want) {
 					t.Errorf("%s is missing in %q", want, got)
 				}
+			}
+			if locks, _ := filepath.Glob(filepath.Join(tmp, "huggingface", "hub", ".locks")); len(locks) > 0 {
+				t.Errorf("%q cannot be written", locks)
 			}
 			for _, link := range tc.links {
 				if _, err := os.Stat(filepath.Join(tmp, link)); err != nil {

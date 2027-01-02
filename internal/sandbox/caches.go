@@ -20,13 +20,29 @@ import (
 var ownCaches = [][2]string{
 	{"GOCACHE", "go-build"},
 	{"GOLANGCI_LINT_CACHE", "golangci-lint"},
+	// A compiler that is called through ccache compiles nothing when that may not write.
+	{"CCACHE_DIR", "ccache"},
 	{"npm_config_cache", "npm"},
 	{"YARN_GLOBAL_FOLDER", "yarn"},
 	{"DENO_DIR", "deno"},
 	{"UV_CACHE_DIR", "uv"},
 	{"UV_TOOL_DIR", "uv-tools"},
+	{"UV_TOOL_BIN_DIR", "uv-bin"},
+	{"UV_PYTHON_BIN_DIR", "uv-bin"},
 	{"PIP_CACHE_DIR", "pip"},
+	{"PIPENV_CACHE_DIR", "pipenv"},
+	{"PDM_CACHE_DIR", "pdm"},
+	{"PDM_LOG_DIR", "pdm-log"},
+	// Poetry, Pipenv, tox and pre-commit make their environments with virtualenv. It asks the
+	// system whether it may write to its own place, which does not know of the sandbox.
+	{"VIRTUALENV_OVERRIDE_APP_DATA", "virtualenv"},
+	// pipx does nothing at all without its log, and pre-commit without its database.
+	{"PIPX_HOME", "pipx"},
+	{"PIPX_BIN_DIR", "pipx-bin"},
+	{"PIPX_MAN_DIR", "pipx-man"},
+	{"PRE_COMMIT_HOME", "pre-commit"},
 	{"MPLCONFIGDIR", "matplotlib"},
+	{"TEXMFVAR", "texmf-var"}, // without it LuaLaTeX loads no font
 	// IPython, and jupyter when it looks for what to take over from there, end at once when
 	// they cannot write; a kernel keeps its connection in the last one.
 	{"IPYTHONDIR", "ipython"},
@@ -60,7 +76,7 @@ func jupyterSettings(env []string, root *os.Root, tmpDir string) []string {
 type moduleHome struct {
 	name    string                                             // in the temporary directory of the project
 	refused *regexp.Regexp                                     // what the tool prints when it may not write
-	links   func(env []string) map[string][]string             // what of the user's it finds there, by the directory below name
+	links   func(env []string) map[string][]string             // what of the user's it finds there, by the directory below name; nil for nothing
 	use     func(env []string, dir string) (settings []string) // makes the tool keep modules in dir
 }
 
@@ -84,18 +100,46 @@ var moduleHomes = []moduleHome{
 	downloads("puppeteer", "PUPPETEER_CACHE_DIR", ".", "chrome", "chrome-headless-shell"),
 	downloads("huggingface", "HF_HOME", "hub"), // its other files hold the user's token
 	downloads("torch", "TORCH_HOME", "hub", "hub/checkpoints"),
+	downloads("node/corepack", "COREPACK_HOME", "v1", "v1/pnpm", "v1/yarn"),
+	{
+		// Bundler writes into its home directory before all else, and then where the gems of the user are.
+		name:    "bundle",
+		refused: regexp.MustCompile(`Bundler::PermissionError|(?:Permission denied|Operation not permitted) @ [^\n]*/\.bundle\b`),
+		use: func(env []string, dir string) []string {
+			config := cmp.Or(EnvValue(env, "BUNDLE_USER_CONFIG"), filepath.Join(cmp.Or(EnvValue(env, "BUNDLE_USER_HOME"), filepath.Join(EnvValue(env, "HOME"), ".bundle")), "config"))
+			return []string{"BUNDLE_USER_HOME=" + dir, "BUNDLE_USER_CONFIG=" + config, "BUNDLE_PATH=" + filepath.Join(dir, "gems")}
+		},
+	},
+	// The environments that the user has made with Poetry and Pipenv, and the Pythons of uv, run
+	// from there as they are. Once something has to be installed the project gets its own; uv
+	// writes even into one that it finds over a link.
+	poetryHome(),
+	downloads("share/virtualenvs", "WORKON_HOME"),
+	downloads("share/uv/python", "UV_PYTHON_INSTALL_DIR"),
+}
+
+// poetryHome is the cache of Poetry, which takes one that it may not write for a network that
+// is down, and says only that.
+func poetryHome() moduleHome {
+	home := downloads("pypoetry", "POETRY_CACHE_DIR")
+	home.refused = regexp.MustCompile(home.refused.String() + `|All attempts to connect to \S+ failed`)
+	return home
 }
 
 // downloads is the cache of a tool that fetches browsers or models. The variable names
 // its directory, called name by default; what the user has in the directories in is found
 // in the new one too.
 func downloads(name, variable string, in ...string) moduleHome {
+	const no = `(?:permission ?(?:denied|error)|operation not permitted)`
 	return moduleHome{
-		name:    name,
-		refused: regexp.MustCompile(`(?i)(?:permission ?(?:denied|error)|operation not permitted)[^\n]*/` + name + `\b`),
+		name:    strings.ReplaceAll(name, "/", "-"),
+		refused: regexp.MustCompile(`(?i)` + no + `[^\n]*/` + name + `\b|/` + name + `\b[^\n]*` + no),
 		links: func(env []string) map[string][]string {
 			home, found := EnvValue(env, "HOME"), map[string][]string{}
-			places := []string{EnvValue(env, variable), filepath.Join(home, ".cache", name), filepath.Join(home, "Library", "Caches", name)}
+			places := []string{EnvValue(env, variable)}
+			for _, dir := range []string{".cache", ".local", "Library/Caches"} {
+				places = append(places, filepath.Join(home, filepath.FromSlash(dir), filepath.FromSlash(name)))
+			}
 			for _, dir := range in {
 				for _, place := range places {
 					if place == "" {
@@ -104,7 +148,8 @@ func downloads(name, variable string, in ...string) moduleHome {
 					entries, _ := filepath.Glob(filepath.Join(place, dir, "*"))
 					found[dir] = append(found[dir], slices.DeleteFunc(entries, func(e string) bool {
 						rel, _ := filepath.Rel(place, e)
-						return slices.Contains(in, rel) // a directory of its own there
+						// A directory of its own there, and what is hidden: locks, which it has to write.
+						return slices.Contains(in, rel) || strings.HasPrefix(filepath.Base(e), ".")
 					})...)
 				}
 			}
@@ -169,6 +214,9 @@ func GiveModuleHome(output, projectTmpDir string, env []string) bool {
 			continue // one that is there already does not help
 		}
 		given = true
+		if home.links == nil {
+			continue
+		}
 		for dir, links := range home.links(env) {
 			dir = filepath.Join(home.name, filepath.FromSlash(dir))
 			for _, link := range links {
