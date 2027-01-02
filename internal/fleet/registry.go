@@ -164,7 +164,7 @@ const startGrace = 20 * time.Second
 // Starting reports whether a process was started that is not up yet, whether or
 // not it has the lease already. Nobody knows until then which process it is.
 func (s Session) Starting(now time.Time) bool {
-	return (!s.Alive || s.PID == 0) && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
+	return (!s.Alive || s.PID == 0 || s.socket == "") && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
 }
 
 // AtWork reports whether there is something to go on with for who comes after the process that wrote r:

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -705,5 +708,93 @@ func TestStoppingARestartedCheckingGoalCountsTurnOnce(t *testing.T) {
 	}
 	if got := g.stop(); !strings.HasPrefix(got, "goal stopped · 1 turn in ") {
 		t.Errorf("stop said %q, want 1 turn", got)
+	}
+}
+
+// Stopping a restarting session while its new process has the lease but has not
+// yet published its socket must wait for Up instead of failing with ErrNotRunning
+// and falling back to signals.
+func TestStopWaitsForRestartingSessionSocketBeforeAsking(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(t.TempDir(), "home")
+	s := newSupervisor(home)
+	s.patience = 200 * time.Millisecond
+	s.kill = func(pid int, sig syscall.Signal) error {
+		t.Errorf("unexpected signal %v to process %d", sig, pid)
+		return nil
+	}
+	t.Cleanup(s.Close)
+
+	ctx := t.Context()
+	if err := s.store.Create(ctx, fleet.Session{
+		ID: "a1", SessionID: "tr-a1", Name: "restarting", Prompt: "work",
+		State: fleet.Working, Mode: "default", Launch: json.RawMessage(`{}`),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	self, err := procgroup.Inspect(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.store.Hold(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Up(ctx, "a1", fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: "old", Key: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Down(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	first()
+
+	if err := s.store.Launched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := config.TryLockDir(s.store.Dir("a1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	var releaseOnce = make(chan struct{}, 1)
+	releaseLease := func() {
+		select {
+		case releaseOnce <- struct{}{}:
+			unlock()
+		default:
+		}
+	}
+	t.Cleanup(releaseLease)
+
+	term := fleet.NewTerminal()
+	t.Cleanup(term.Close)
+	host, err := fleet.Listen(ctx, s.store.Dir("a1"), term, fleet.HostEvents{
+		Stop: func() {
+			close(stopped)
+			releaseLease()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(host.Close)
+	go host.Serve()
+
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = s.store.Up(ctx, "a1", fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: host.Path, Key: host.Key})
+	}()
+
+	row, err := s.store.Find(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.stop(ctx, row); err != nil {
+		t.Fatalf("stop failed while restarting session had no socket yet: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("host did not receive AskToStop")
 	}
 }

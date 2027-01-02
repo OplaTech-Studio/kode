@@ -253,6 +253,52 @@ func TestWhoTakesTheLeaseIsStartingUntilItIsUp(t *testing.T) {
 	}
 }
 
+// Between acquiring the lease and forgetting the previous process after Down,
+// the row still carries the old PID while its socket is empty; it is still starting.
+func TestRestartingSessionIsStartingBeforeHoldClearsOldProcess(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	ctx := t.Context()
+	addSession(t, s, "a1", "one", "do it")
+
+	first := hold(t, s, "a1")
+	if err := s.Up(ctx, "a1", Process{PID: 42, Birth: "then", Socket: "old", Key: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Down(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	first()
+
+	if err := s.Launched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := config.TryLockDir(s.Dir("a1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
+
+	if n := find(t, s, "a1"); !n.Alive || n.PID != 42 || n.socket != "" || !n.Starting(time.Now()) {
+		t.Fatalf("between TryLockDir and forgetProcess: alive=%v pid=%d socket=%q starting=%v, want starting=true",
+			n.Alive, n.PID, n.socket, n.Starting(time.Now()))
+	}
+	if err := s.Up(ctx, "a1", Process{PID: 43, Birth: "now", Socket: "new", Key: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, s, "a1"); n.Starting(time.Now()) {
+		t.Errorf("after Up: starting=%v, want false", n.Starting(time.Now()))
+	}
+	// A duplicate Launched racing with an already-up session with a live socket
+	// must not mark it as starting again.
+	if err := s.Launched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, s, "a1"); n.Starting(time.Now()) {
+		t.Errorf("after duplicate Launched with live socket: starting=%v, want false", n.Starting(time.Now()))
+	}
+}
+
 func TestFindTakesAnIdANameOrTheStartOfAnId(t *testing.T) {
 	t.Parallel()
 	s := openStores(t, 1)[0]

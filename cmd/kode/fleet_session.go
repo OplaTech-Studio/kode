@@ -172,13 +172,13 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	b.showQuestion(struct{}{})
 	self, _ := procgroup.Inspect(os.Getpid()) // without it nobody sends this process a signal
 	b.changeLaunch(func(l *launchSettings) { l.Program = programHere() })
-	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
-		return err
-	}
 	go func() {
 		defer crash.Recover()
 		b.host.Serve()
 	}()
+	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
+		return err
+	}
 
 	opts, err := b.prepare(ctx, home, row)
 	if err == nil {
