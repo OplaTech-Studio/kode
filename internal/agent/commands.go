@@ -415,6 +415,9 @@ func (e *evaluation) editOK(cmd string, argv []string) (int, bool) {
 	if !ok || len(operands) < spec.minOps {
 		return 0, false
 	}
+	if _, secrets := e.paths.movesSecrets(argv); secrets {
+		return 0, false
+	}
 	words := append(operands, paths...)
 	for i, w := range words {
 		goes := spec.noRoot || cmd == "mv" && i < len(operands)-1 // from where it is

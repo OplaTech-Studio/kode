@@ -32,8 +32,7 @@ type pathChecker struct {
 	packageDirs   []string
 	tmp           []*pathguard.Guard // the two tmp dirs of the project, once they exist
 	tmpDir        string             // what $TMPDIR is for a command
-	secrets       []*pathguard.Guard // what homeSecrets found, nil before it looked
-	secretPlaces  []string           // their paths
+	secrets       []secretPlace      // what homeSecrets found, nil before it looked
 	tmpGuard      *pathguard.Guard   // its place in tmp, which a command may also write to; nil until it exists
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
@@ -947,7 +946,7 @@ func (c *pathChecker) readable(p string) bool { return c.everywhere(p, c.inside)
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
 	if !c.everywhere(p, func(q string) bool {
-		return c.passes(q, (*pathguard.Guard).CheckWrite) && !c.homeSecret(q) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
+		return c.passes(q, (*pathguard.Guard).CheckWrite) && !c.amongSecrets(q) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
 	}) {
 		return false
 	}

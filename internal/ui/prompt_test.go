@@ -169,6 +169,21 @@ func TestApproveDialogsOfChangesToFiles(t *testing.T) {
 	}
 }
 
+// Nobody lets kode change the keys of a home for the rest of the session.
+func TestAChangeOfKeysIsApprovedEveryTime(t *testing.T) {
+	t.Parallel()
+	p, out := answered("2\r", 80)
+	res, err := p.ApproveEdit(context.Background(), ui.EditPrompt{
+		Operation: "write_file", Path: ".npmrc", NewContent: "x\n", Secret: "your home has credentials there", Recheck: func() bool { return true },
+	})
+	if err != nil || res.Approved {
+		t.Fatalf("2 is the refusal without the session-wide answer: (%+v, %v)", res, err)
+	}
+	if strings.Contains(out.String(), "allow all edits") || !strings.Contains(out.String(), "your home has credentials there") {
+		t.Errorf("dialog:\n%s", out.String())
+	}
+}
+
 func TestApproveEditDialogOptions(t *testing.T) {
 	t.Parallel()
 	edit := ui.EditPrompt{AgentName: "main", Operation: "edit_file", Path: "retry.go", OldContent: "a\n", NewContent: "b\n"}

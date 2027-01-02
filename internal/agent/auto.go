@@ -138,12 +138,21 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 	if paths.homeSecret(path) {
 		where = homeSecretSuffix
 	}
+	return false, a.unlessNamed(path, where)
+}
+
+// unlessNamed is why a mode that goes alone does not ask about path, which lies where says:
+// the user has not named it.
+func (a *Authorizer) unlessNamed(path, where string) (refusal string) {
+	if !a.Unattended() {
+		return ""
+	}
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
 	if userNamed(a.session.said, path, a.userHome) {
-		return false, ""
+		return ""
 	}
-	return false, path + where + notNamed(paths.worktree)
+	return path + where + notNamed(a.worktreeRoot)
 }
 
 // userNamed reports whether said, in lower case, names path or a directory on

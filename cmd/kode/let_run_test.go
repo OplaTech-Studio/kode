@@ -343,6 +343,26 @@ func TestWhatRecapOffersToRun(t *testing.T) {
 	}
 }
 
+// The second model reads what would stand in a file with keys. What it refuses is told by the name
+// of the file, as no pattern knows each password.
+func TestTheDiaryHasNoneOfAChangeOfKeys(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	asked := ""
+	r.j.ask = func(_ context.Context, question string) (string, error) {
+		asked = question
+		return `{"allow": false, "reason": "nobody asked for it"}`, nil
+	}
+	h := &headlessApprover{w: &lockedTestBuf{}, judge: r.j.decide}
+	res, err := h.ApproveEdit(t.Context(), ui.EditPrompt{Operation: "write_file", Path: ".netrc", NewContent: "login me password mother-tongue\n", Secret: "keys are there"})
+	if err != nil || res.Approved || !strings.Contains(asked, "write_file .netrc\nnew in .netrc:\nlogin me password mother-tongue") {
+		t.Errorf("%+v, %v, asked %q", res, err, asked)
+	}
+	if raw, err := os.ReadFile(r.app.diary.file("one")); err != nil || !strings.Contains(string(raw), "write_file .netrc") || strings.Contains(string(raw), "mother-tongue") {
+		t.Errorf("the diary has %s, %v", raw, err)
+	}
+}
+
 // The diary keeps what came before the session had a name, and neither a file nor their number grows for
 // ever.
 func TestTheDiaryStaysSmall(t *testing.T) {

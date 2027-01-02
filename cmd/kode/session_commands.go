@@ -217,7 +217,7 @@ func (r *appSessionResumer) mayExport(ctx context.Context, file string) slash.Ru
 	if denied := rules.Deny(ctx, args); denied != nil {
 		return slash.Ruling{Grant: slash.OnlyUser, Why: denied.Content}
 	}
-	if file != "" && r.app.Authorizer.CheckEdit(rel) != agent.DecisionAllow {
+	if secret, _ := r.app.Authorizer.CheckSecretEdit(rel); secret || file != "" && r.app.Authorizer.CheckEdit(rel) != agent.DecisionAllow {
 		return slash.Ruling{Grant: slash.WithYes, Why: "It writes this conversation to that file."}
 	}
 	return slash.Ruling{Grant: slash.Free}

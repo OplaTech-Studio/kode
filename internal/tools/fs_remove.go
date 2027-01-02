@@ -133,16 +133,6 @@ func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	if denied != nil {
 		return *denied, nil
 	}
-	// Moved, it would be a file like any other, which nobody is asked about.
-	if rm.op == moveFileName && ac.Authorizer.HomeSecret(rm.from.relPath) {
-		denied, err := s.agreesToRead(ctx, ac, rm.from.relPath)
-		if err != nil {
-			return CallOutput{}, err
-		}
-		if denied != nil {
-			return *denied, nil
-		}
-	}
 	if rm.from.ask || rm.to.ask {
 		denied, err := s.promptEditApproval(ctx, ac, ui.EditPrompt{
 			Operation: rm.op, Path: rm.from.relPath, OldContent: string(content), NewPath: filepath.ToSlash(rm.to.relPath),
@@ -155,19 +145,6 @@ func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		}
 	}
 	return s.commitRemoval(ctx, ac, rm, content)
-}
-
-// agreesToRead asks about the home secret relPath as read_file does.
-func (s *sharedFSState) agreesToRead(ctx context.Context, ac AgentContext, relPath string) (denied *CallOutput, err error) {
-	loc, err := s.locate(relPath)
-	if err != nil {
-		return nil, err
-	}
-	if !ui.CanAsk(ctx, s.approver) {
-		return &CallOutput{Content: fmt.Sprintf("moving %s, which holds private data of the user, requires interactive approval", relPath), IsError: true}, nil
-	}
-	_, denied, err = s.askToRead(ctx, ac, loc.Abs, loc.Abs)
-	return denied, err
 }
 
 // readForRemoval returns the content of the file that goes away, or why it may

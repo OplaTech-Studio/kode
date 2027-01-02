@@ -67,6 +67,10 @@ type EditPrompt struct {
 	Does string
 	// NewPath is where move_file puts the file; its content stays the same.
 	NewPath string
+	// Secret says which file of it lies where the home of the user, which the worktree
+	// holds, keeps credentials or private data. Each such change is asked about, whatever
+	// the user said of others, and the second model answers in auto mode.
+	Secret string
 	// Also are the other files the same change touches, as a rename does.
 	Also []FileDiff
 	// Recheck, when set, asks the permission policy again once the dialog's
@@ -484,6 +488,14 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
+	if req.Secret == "" {
+		return p.askEdit(ctx, req, ApprovalResult{})
+	}
+	req.NoAutoEdit, req.Recheck = true, nil
+	return p.settled(ctx, req.Request(), func(left ApprovalResult) (ApprovalResult, error) { return p.askEdit(ctx, req, left) })
+}
+
+func (p *Prompter) askEdit(ctx context.Context, req EditPrompt, left ApprovalResult) (ApprovalResult, error) {
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
@@ -530,6 +542,8 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 			return rows
 		}),
 		blocks:   req.pageBody,
+		notes:    askingBecause(req.Secret, left),
+		later:    left.Later,
 		question: question,
 		asks:     shortQuestion(question), // the title says the same
 		from:     strings.TrimSuffix(dialogTitle(req.AgentName, ""), " · "),

@@ -17,7 +17,7 @@ func homePolicy(t *testing.T, mode string, sandboxOff bool) (auth *agent.Authori
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	for _, name := range []string{".ssh/config", ".config/gh/hosts.yml", ".config/app.yml", "notes/a.md"} {
+	for _, name := range []string{".ssh/config", ".config/gh/hosts.yml", ".config/app.yml", "notes/a.md", "notes/.netrc", "notes/home/.config/gh/x"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, name)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -47,10 +47,15 @@ func TestCommandsInTheHomeAskForItsSecrets(t *testing.T) {
 			asks := []string{
 				"cat .ssh/config", "cat ~/.ssh/config", "cat " + home + "/.ssh/config", "cat notes/../.ssh/config", "cat notes/link", "cat .s*/config",
 				"cd .ssh && cat config", "ls .ssh", "head -1 .config/gh/hosts.yml", "cat < .ssh/config", "cp .ssh/config notes/c", "mv .ssh/config notes/c",
-				"rm .ssh/config", "echo x > .ssh/config",
+				"rm .ssh/config", "echo x > .ssh/config", "echo x >> .ssh/authorized_keys", "touch .ssh/authorized_keys", "cp notes/a.md .ssh", "mv notes/a.md .ssh/",
+				// Nothing is there yet.
+				"touch .npmrc", "touch ~/.NetRC", "mkdir .gnupg", "mkdir -p .config/op/x", "cp notes/a.md .netrc", "mv notes/a.md " + home + "/.netrc", "echo x > .npmrc",
+				"cd notes && mv a.md ../.netrc",
+				// They name no key.
+				"mv notes/.netrc .", "cp notes/.netrc ~", "mv notes/.net* .", "cd notes && mv .netrc ..", "mv notes/home/.config .", "mv .config c", "mv .conf* c", "rm -r .config", "timeout 5 mv .config c",
 			}
 			if off { // else the sandbox hides them
-				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "mv .config c", "mv .conf* c", "cp -r .config c")
+				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "cp -r .config c")
 			}
 			for _, cmd := range asks {
 				if plan := auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
@@ -59,7 +64,7 @@ func TestCommandsInTheHomeAskForItsSecrets(t *testing.T) {
 			}
 			runs := []string{"cat notes/a.md", "cat .config/app.yml", "ls", "ls .config", "grep x notes/a.md", "grep -r a.md notes"}
 			if mode == "acceptEdits" {
-				runs = append(runs, "mkdir notes/new", "mv notes/a.md notes/b.md", "touch x")
+				runs = append(runs, "mkdir notes/new", "mv notes/a.md notes/b.md", "touch x", "cp notes/a.md .", "mv notes/a.md .config", "rm -r notes", "mkdir .config/new")
 			}
 			for _, cmd := range runs {
 				if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
@@ -80,5 +85,33 @@ func TestNobodyIsAskedSoASecretIsRefused(t *testing.T) {
 		if got, why := auth.CheckReadThroughLinks(home, name); got != want {
 			t.Errorf("%s = %v (%s), want %v", name, got, why, want)
 		}
+	}
+}
+
+// A change is judged by where it lies, in the modes that let kode edit alone too.
+func TestAChangeOfASecretIsJudgedByItsPlace(t *testing.T) {
+	type verdict struct{ ask, refused bool }
+	for mode, want := range map[string]verdict{
+		"default": {ask: true}, "acceptEdits": {ask: true}, "auto": {refused: true}, "bypassPermissions": {},
+	} {
+		auth, home := homePolicy(t, mode, false)
+		auth.SetSkillDirs(func() []string { return []string{filepath.Join(home, ".claude", "skills", "x")} })
+		for name, want := range map[string]verdict{
+			".ssh/config": want, home + "/.ssh/new": want, "notes/link": want, ".npmrc": want, ".gnupg/a/b": want, ".claude/skills/x/a.md": want,
+			"notes/a.md": {}, ".config/app.yml": {}, ".config/new": {}, ".bashrc": {}, ".npmrc2": {},
+		} {
+			ask, refusal := auth.CheckSecretEdit(name)
+			if got := (verdict{ask, refusal != ""}); got != want {
+				t.Errorf("%s: %s = %+v (%s), want %+v", mode, name, got, refusal, want)
+			}
+		}
+		auth.UserSaid("add my key to ~/.ssh")
+		if ask, refusal := auth.CheckSecretEdit(".ssh/new"); ask != (mode != "bypassPermissions") || refusal != "" {
+			t.Errorf("%s, named: %v, %q", mode, ask, refusal)
+		}
+	}
+	var none *agent.Authorizer
+	if ask, refusal := none.CheckSecretEdit(".ssh/config"); ask || refusal != "" {
+		t.Errorf("%v, %q", ask, refusal)
 	}
 }

@@ -369,7 +369,12 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 	if decision == agent.DecisionDeny {
 		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode" + PlanModeEnds, IsError: true}
 	}
-	return changeTarget{relPath, trackerKey, decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)}, nil
+	ask := decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)
+	secret, refusal := ac.Authorizer.CheckSecretEdit(relPath)
+	if refusal != "" {
+		return changeTarget{}, &CallOutput{Content: refusal, Summary: "denied", IsError: true}
+	}
+	return changeTarget{relPath, trackerKey, ask || secret}, nil
 }
 
 // promptEditApproval asks about the change in req, whose paths are as resolved.
@@ -385,8 +390,20 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	s.hooks.NotifyApprovalNeeded(ctx, op+" requires approval: "+filepath.ToSlash(relPath))
 	req.AgentName, req.IsSubagent, req.Path = ac.Name, ac.IsSubagent, filepath.ToSlash(relPath)
 	paths := []string{relPath}
+	if req.NewPath != "" {
+		paths = append(paths, filepath.FromSlash(req.NewPath))
+	}
 	for _, other := range req.Also {
 		paths = append(paths, other.Path)
+	}
+	var secrets []string // where they lie, which the name of a link does not say
+	for _, p := range paths {
+		if ask, _ := ac.Authorizer.CheckSecretEdit(p); ask {
+			secrets = append(secrets, s.leadsTo(p))
+		}
+	}
+	if len(secrets) > 0 {
+		req.Secret = "your home has credentials or private data in " + strings.Join(secrets, ", ")
 	}
 	// A forced ask holds even when the policy allows the edit.
 	req.EveryMode = slices.ContainsFunc(paths, func(p string) bool { return s.forcedEditAsk(ctx, p) })
@@ -415,6 +432,9 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	}
 	if res.Choice == ui.ChoiceAutoEdit && ac.Authorizer != nil {
 		_ = ac.Authorizer.EnableAcceptEdits()
+	}
+	for _, p := range secrets {
+		s.agreedDirs.Store(filepath.Dir(p), true)
 	}
 	return nil, nil
 }

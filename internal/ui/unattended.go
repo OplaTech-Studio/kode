@@ -40,6 +40,7 @@ type Request struct {
 	How    string // what a command does not say itself: whether it runs in a terminal, or beside the agent
 	Plain  bool   // a command that runs in front of the agent, without a terminal and not outside the sandbox
 	Online bool   // the command gets the network
+	Writes string // what goes into a file: for the judge alone, and never written down, as it may be a key
 }
 
 // Request is what a judge reads of the prompt.
@@ -54,6 +55,27 @@ func (r ExternalReadPrompt) Request() Request {
 		why = "the file lies where the home of the user has credentials or private data"
 	}
 	return Request{Agent: r.AgentName, Kind: "read of a file", Action: r.TargetPath, Reason: "critical in auto mode: " + why}
+}
+
+// Request is what a judge reads of the prompt: of the content only what is new, as the rest
+// may be a key, and a judge another provider.
+func (r EditPrompt) Request() Request {
+	req := Request{Agent: r.AgentName, Kind: "change of a file", Action: r.Operation + " " + r.Path, Reason: "critical in auto mode: " + r.Secret, Person: r.EveryMode}
+	if r.NewPath != "" { // the content stays the same
+		req.Action += " to " + r.NewPath
+		return req
+	}
+	var b strings.Builder
+	for _, f := range r.fileDiffs() {
+		b.WriteString("new in " + f.Path + ":\n")
+		for _, l := range changedLines(f.OldContent, f.NewContent) {
+			if l.kind == diffInsert {
+				b.WriteString(l.text + "\n")
+			}
+		}
+	}
+	req.Writes = b.String()
+	return req
 }
 
 // Request is what a judge reads of the prompt.

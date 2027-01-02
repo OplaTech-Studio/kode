@@ -354,6 +354,38 @@ func (h *teamHost) Result(ctx context.Context, command string) (string, error) {
 
 const maxNamedFiles = 12 // in the question about them
 
+var errTheyDeliver = errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
+
+// secretsIn returns the files that differ between two states of the result, since the team
+// began for "", and lie where a home that is the checkout has credentials or private data.
+func (h *teamHost) secretsIn(ctx context.Context, tree *teamTree, from, to string) ([]string, error) {
+	changed, err := tree.changed(ctx, cmp.Or(from, tree.record.Result.StartHead), to)
+	return slices.DeleteFunc(pathsOf(changed), func(p string) bool {
+		ask, refusal := h.app.Authorizer.CheckSecretEdit(filepath.FromSlash(p))
+		return !ask && refusal == ""
+	}), err
+}
+
+func (h *teamHost) askToDeliver(ctx context.Context, changes gitChanges, secrets []string) error {
+	var names []string
+	for _, p := range secrets {
+		names = append(names, ui.TermSafe(p)+" (your home has credentials or private data there)")
+	}
+	for _, f := range changes.files {
+		if !slices.Contains(secrets, f.path) {
+			names = append(names, ui.TermSafe(f.path))
+		}
+	}
+	if more := len(names) - maxNamedFiles; more > 0 {
+		names = append(names[:maxNamedFiles], fmt.Sprintf("and %d more", more))
+	}
+	yes, err := h.app.confirmHere(ctx, "The team has finished", "Put its work into this folder?", names, changes.summary()+", not committed")
+	if err == nil && !yes {
+		err = errors.New("the user does not want it in the checkout now: ask what is wrong with it")
+	}
+	return err
+}
+
 // Deliver implements team.Host. A mode that asks before it changes a file asks once for
 // all of them. In plan mode, and where nobody can answer, the user gets the command for
 // it when the team has ended.
@@ -361,7 +393,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	mode := h.app.Authorizer.Mode()
 	asks := !mode.GoesAlone() && mode != agent.ModeAcceptEdits
 	if mode == agent.ModePlan || asks && h.app.confirmHere == nil {
-		return "", errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
+		return "", errTheyDeliver
 	}
 	if !h.hasTree() {
 		return "", errors.New("nobody has changed a file: no member owns any")
@@ -386,20 +418,15 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	if err := h.app.patchFits(ctx, changes.patch); err != nil {
 		return "", err
 	}
-	if asks {
-		names := make([]string, 0, maxNamedFiles+1)
-		for _, f := range changes.files[:min(len(changes.files), maxNamedFiles)] {
-			names = append(names, ui.TermSafe(f.path))
-		}
-		if more := len(changes.files) - maxNamedFiles; more > 0 {
-			names = append(names, fmt.Sprintf("and %d more", more))
-		}
-		yes, err := h.app.confirmHere(ctx, "The team has finished", "Put its work into this folder?", names, changes.summary()+", not committed")
-		if err != nil {
+	secrets, err := h.secretsIn(ctx, tree, since, state)
+	switch {
+	case err != nil:
+		return "", err
+	case len(secrets) > 0 && (mode.GoesAlone() || h.app.confirmHere == nil):
+		return "", fmt.Errorf("%s: the home of the user has credentials or private data there; %w", strings.Join(secrets, ", "), errTheyDeliver)
+	case asks || len(secrets) > 0:
+		if err := h.askToDeliver(ctx, changes, secrets); err != nil {
 			return "", err
-		}
-		if !yes {
-			return "", errors.New("the user does not want it in the checkout now: ask what is wrong with it")
 		}
 	}
 	if err := h.app.applyPatch(ctx, changes.patch); err != nil {

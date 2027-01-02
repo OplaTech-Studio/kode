@@ -147,6 +147,12 @@ func TestAJudgeAnswersShellWebAndMCPToolDialogs(t *testing.T) {
 				RawTool: "search", Arguments: `{"q":"x"}`, Reason: "not on the allow list",
 			})
 		}, ui.Request{Agent: "task-3", Kind: "tool of the MCP server docs", Action: `search {"q":"x"}`, Reason: "not on the allow list"}},
+		{"change of a key", func(ctx context.Context, p *ui.Prompter) (ui.ApprovalResult, error) {
+			return p.ApproveEdit(ctx, ui.EditPrompt{Operation: "edit_file", Path: ".ssh/config", OldContent: "Host old\n  Port 1\n", NewContent: "Host new\n  Port 1\n", Secret: "keys are there"})
+		}, ui.Request{Kind: "change of a file", Action: "edit_file .ssh/config", Reason: "critical in auto mode: keys are there", Writes: "new in .ssh/config:\nHost new\n"}},
+		{"move of a key", func(ctx context.Context, p *ui.Prompter) (ui.ApprovalResult, error) {
+			return p.ApproveEdit(ctx, ui.EditPrompt{Operation: "move_file", Path: ".ssh/id", NewPath: "notes/id", OldContent: "KEY\n", Secret: "keys are there"})
+		}, ui.Request{Kind: "change of a file", Action: "move_file .ssh/id to notes/id", Reason: "critical in auto mode: keys are there"}},
 	}
 	for _, tc := range dialogs {
 		t.Run(tc.name, func(t *testing.T) {

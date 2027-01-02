@@ -549,12 +549,16 @@ func TestADenialInPrintModeNamesAWayThatWorks(t *testing.T) {
 		ask        func()
 		want, none string
 	}{
-		"every prefix":    {func() { shell(ui.ShellPrompt{Command: "a x && b y", PersistPrefixes: []string{"a x", "b y"}}) }, `rerun with --allow "a x" --allow "b y")`, "auto"},
-		"no prefix":       {func() { shell(ui.ShellPrompt{Command: "echo hi > a", Reason: "redirection"}) }, "--permission-mode auto, or run kode without -p", "--allow"},
-		"a rule asks":     {func() { shell(ui.ShellPrompt{Command: "git push", Reason: `"git push" matches ask rule`}) }, "; run kode without -p", "--"},
-		"auto mode, left": {func() { refused = true; shell(ui.ShellPrompt{Command: "curl x"}); refused = false }, "; run kode without -p", "--"},
-		"an edit":         {func() { edit(ui.EditPrompt{Path: "a"}) }, "--permission-mode acceptEdits", "without -p"},
-		"an edit, always": {func() { edit(ui.EditPrompt{Path: "AGENTS.md", EveryMode: true}) }, "; run kode without -p", "--"},
+		"every prefix":     {func() { shell(ui.ShellPrompt{Command: "a x && b y", PersistPrefixes: []string{"a x", "b y"}}) }, `rerun with --allow "a x" --allow "b y")`, "auto"},
+		"no prefix":        {func() { shell(ui.ShellPrompt{Command: "echo hi > a", Reason: "redirection"}) }, "--permission-mode auto, or run kode without -p", "--allow"},
+		"a rule asks":      {func() { shell(ui.ShellPrompt{Command: "git push", Reason: `"git push" matches ask rule`}) }, "; run kode without -p", "--"},
+		"auto mode, left":  {func() { refused = true; shell(ui.ShellPrompt{Command: "curl x"}); refused = false }, "; run kode without -p", "--"},
+		"an edit":          {func() { edit(ui.EditPrompt{Path: "a"}) }, "--permission-mode acceptEdits", "without -p"},
+		"an edit, always":  {func() { edit(ui.EditPrompt{Path: "AGENTS.md", EveryMode: true}) }, "; run kode without -p", "--"},
+		"a change of keys": {func() { edit(ui.EditPrompt{Path: ".netrc", Secret: "keys"}) }, "private data there; run kode without -p", "--"},
+		"a file with keys": {func() {
+			_, _ = h.ApproveExternalRead(t.Context(), ui.ExternalReadPrompt{TargetPath: "/h/.netrc", Directory: "/h", Secret: true})
+		}, "; run kode without -p", "--"},
 		"a file outside": {func() {
 			_, _ = h.ApproveExternalRead(t.Context(), ui.ExternalReadPrompt{TargetPath: "/opt/my docs/a.md", Directory: "/opt/my docs"})
 		}, "--add-dir '/opt/my docs' lets kode work there", "--permission-mode"},

@@ -298,9 +298,13 @@ func judgeQuestion(said string, req ui.Request) string {
 	if who == "" {
 		who = "main"
 	}
+	action := req.Action
+	if req.Writes != "" {
+		action += "\n" + req.Writes
+	}
 	question := fmt.Sprintf("What the user typed in this session, in lower case, the newest last:\n<user>\n%s\n</user>\n\nThe agent %q wants to run this %s:\n<action>\n%s\n</action>\n\nWhy it is not simply allowed: %s",
 		textutil.EscapeTag(textutil.TailUTF8(said, maxJudgeWords), "user"), who, req.Kind,
-		textutil.EscapeTag(textutil.Cut(req.Action, maxJudgeAction, "\n[the rest is left out: refuse]"), "action"), req.Reason)
+		textutil.EscapeTag(textutil.Cut(action, maxJudgeAction, "\n[the rest is left out: refuse]"), "action"), req.Reason)
 	if req.Unheld {
 		question += noSandboxHere
 	}

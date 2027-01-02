@@ -111,7 +111,12 @@ const headlessFeedback = "denied automatically: no one can approve in -p mode; t
 
 func (h *headlessApprover) CanAnswer() bool { return true }
 
-func (h *headlessApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui.ApprovalResult, error) {
+func (h *headlessApprover) ApproveEdit(ctx context.Context, req ui.EditPrompt) (ui.ApprovalResult, error) {
+	if req.Secret != "" {
+		if res, ok := h.judged(ctx, req.Request()); ok {
+			return res, nil
+		}
+	}
 	op := req.Operation
 	if op == "" {
 		op = "edit_file"
@@ -124,6 +129,8 @@ func (h *headlessApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui
 		hint = "pin it from an interactive session or rerun with --permission-mode auto"
 	case req.EveryMode:
 		hint = withoutPrint
+	case req.Secret != "":
+		hint = "your home has credentials or private data there; " + withoutPrint
 	}
 	h.notice("denied %s %s (no one can approve in -p mode; %s)", op, oneLine(req.Path), hint)
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil

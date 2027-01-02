@@ -291,10 +291,19 @@ func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 	return loc, nil
 }
 
+// leadsTo is the absolute path of relPath with its links followed.
+func (s *sharedFSState) leadsTo(relPath string) string {
+	loc, err := s.locate(relPath)
+	if err != nil {
+		return s.trackerKeyForRel(relPath)
+	}
+	return loc.Abs
+}
+
 // openWritableDir opens a workspace directory to change a file in it. The path
 // was checked before, but a command left running can put a symlink in its place
 // while a dialog is open: what counts is that the directory now open is the one
-// a check allows.
+// a check allows, and that it is none with home secrets unless that was asked about.
 func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
 	root, below := s.at(relDir)
 	dir, err := root.OpenRoot(below)
@@ -302,6 +311,11 @@ func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
 		return nil, err
 	}
 	loc, err := s.locateWritable(relDir)
+	if _, agreed := s.agreedDirs.Load(loc.Abs); err == nil && !agreed {
+		if ask, refusal := s.defaultAuth.CheckSecretEdit(loc.Abs); ask || refusal != "" {
+			err = fmt.Errorf("directory %s leads to private data of the user now", relDir)
+		}
+	}
 	if err == nil {
 		opened, openedErr := dir.Stat(".")
 		checked, checkedErr := os.Lstat(loc.Abs)

@@ -65,7 +65,7 @@ func secretHome(t *testing.T, mode, root string, mut func(*tools.CoreOptions)) (
 		o.Approver = &fakeApprover{interactive: true, onExtReadScope: func(req ui.ExternalReadPrompt) (ui.ReadScope, error) {
 			*asked = append(*asked, req)
 			return ui.ReadDenied, nil
-		}}
+		}, onEdit: func(ui.EditPrompt) (ui.ApprovalResult, error) { return sayNo(), nil }}
 		if mut != nil {
 			mut(o)
 		}
@@ -137,13 +137,16 @@ func TestAMentionAttachesNoSecretOfTheHome(t *testing.T) {
 	}
 }
 
-// A yes is for one file and one read. The file can then be edited, as any that was read.
+// A yes is for one file and one read, or one change.
 func TestAYesShowsTheSecretOnce(t *testing.T) {
-	asked := 0
+	asked, edits := 0, 0
 	env, reg, _ := secretHome(t, "acceptEdits", "", func(o *tools.CoreOptions) {
 		o.Approver = &fakeApprover{interactive: true, onExtReadScope: func(ui.ExternalReadPrompt) (ui.ReadScope, error) {
 			asked++
 			return ui.ReadDirectory, nil
+		}, onEdit: func(ui.EditPrompt) (ui.ApprovalResult, error) {
+			edits++
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
 		}}
 	})
 	for want := 1; want <= 2; want++ {
@@ -153,8 +156,8 @@ func TestAYesShowsTheSecretOnce(t *testing.T) {
 	}
 	execToolOK(t, reg, "edit_file", map[string]any{"path": ".ssh/config", "old_text": homeSecret, "new_text": "Host new"})
 	execToolOK(t, reg, "move_file", map[string]any{"path": ".ssh/config", "new_path": "notes/c"})
-	if raw, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "notes", "c")); err != nil || string(raw) != "Host new\n" || asked != 3 {
-		t.Errorf("%q, %v, asked %d times", raw, err, asked)
+	if raw, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "notes", "c")); err != nil || string(raw) != "Host new\n" || asked != 2 || edits != 2 {
+		t.Errorf("%q, %v, asked %d times to read and %d to change", raw, err, asked, edits)
 	}
 }
 

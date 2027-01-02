@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -266,5 +267,60 @@ func TestWhatTheUserHasNotCommittedIsNamed(t *testing.T) {
 	}
 	if got := h.Missing(t.Context()); got != "" {
 		t.Errorf("once the team has begun: %q", got)
+	}
+}
+
+// Who has their home under git, and a team at work in it, is asked before a file is put where
+// their keys are, also in the modes that ask about no other.
+func TestTheWorkOfATeamChangesNoSecretUnasked(t *testing.T) {
+	r := newTreeRig(t)
+	t.Setenv("HOME", r.repo)
+	r.changesRig = openChangesRig(t, r.app.Workspace.HomeDir, r.repo, r.git)
+	h := &teamHost{app: r.app, run: team.Run{ID: "res7"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	tree, err := h.openTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range map[string]string{"ann": "api/new.txt", "bo": ".ssh/authorized_keys"} {
+		dir, err := tree.Place(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, dir, file, "x\n", 0o600)
+		if _, err := tree.Submit(t.Context(), name, agent.OwnedOnly([]string{file})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asked []string
+	says := func(yes bool) func(context.Context, string, string, []string, string) (bool, error) {
+		return func(_ context.Context, _, _ string, items []string, _ string) (bool, error) {
+			asked = items
+			return yes, nil
+		}
+	}
+	for _, tc := range []struct {
+		mode      agent.Mode
+		answer    func(context.Context, string, string, []string, string) (bool, error)
+		want, key string
+	}{
+		{agent.ModeAuto, says(true), "credentials or private data there; here the user puts it into the checkout", "(none)"},
+		{agent.ModeAcceptEdits, nil, "credentials or private data there; here the user puts it into the checkout", "(none)"},
+		{agent.ModeAcceptEdits, says(false), "the user does not want it", "(none)"},
+		{agent.ModeAcceptEdits, says(true), "not committed: 2 files", "x\n"},
+	} {
+		if err := r.app.Authorizer.SetMode(tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		r.app.confirmHere = tc.answer
+		out, err := h.Deliver(t.Context())
+		if err != nil {
+			out = err.Error()
+		}
+		if got := r.read(r.repo, ".ssh/authorized_keys"); !strings.Contains(out, tc.want) || got != tc.key {
+			t.Errorf("%s: %q, and the checkout has %q", tc.mode, out, got)
+		}
+	}
+	if len(asked) != 2 || !strings.HasPrefix(asked[0], ".ssh/authorized_keys (") || asked[1] != "api/new.txt" {
+		t.Errorf("the user is asked about %q", asked)
 	}
 }

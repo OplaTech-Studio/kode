@@ -653,6 +653,12 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 			return why, false
 		}
 	}
+	for _, view := range ruleViews(readCall(call.Args).known) {
+		if named, secrets := e.paths.movesSecrets(view); secrets {
+			e.refuse = !e.userNamed(named)
+			return writesPrefix + named + homeSecretSuffix, false
+		}
+	}
 	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
 	if !found {
@@ -921,7 +927,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 		for _, p := range pathCandidates(e.paths.named(text)) {
 			through := ""
 			if !slices.ContainsFunc(e.paths.seenBy(w, p), func(q string) bool {
-				if e.paths.outside(q) {
+				if e.paths.outsideFor(q, use) {
 					return !e.paths.systemReadOK(q, use, partial)
 				}
 				if !pattern {
