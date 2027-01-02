@@ -110,7 +110,7 @@ func TestARuleWrittenBesideKodeIsHeard(t *testing.T) {
 	write("- short answers\n- in Vietnamese\n")
 	send("go on\r")
 	got := r.model.wait(t, "lead", 2)
-	if got[0].last != "hello" || !strings.Contains(got[1].last, "\nAGENTS.md: new lines from line 2 on. It has the rules of the user") {
+	if got[0].last != "hello" || !strings.Contains(got[1].last, "\nAGENTS.md: new lines from line 2 on. It has the rules for this folder") {
 		t.Errorf("the model got %q, then %q", got[0].last, got[1].last)
 	}
 	waitForPlain(t, out, "told the model: AGENTS.md, new lines from line 2 on")

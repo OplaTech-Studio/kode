@@ -52,7 +52,7 @@ func (r *rulesRig) hears(when, what, how string) {
 	}
 }
 
-const readAgain = "you have them as they were: read it again"
+const readAgain = "you have them as they were: read it again before you go on, they count as they are now, unless a command of yours"
 
 // Who writes a rule while kode works waits for kode to follow it. The prompt stays as it is,
 // so the model hears that the file has another one now.
@@ -62,7 +62,7 @@ func TestTheModelHearsThatTheUserChangedTheRules(t *testing.T) {
 	r.hears("at the beginning", "", "")
 	prompt := r.sess.Prefix().SystemMessage.Content
 	r.save("AGENTS.md", "- one\n- answer in Vietnamese\n")
-	r.hears("after a change", "AGENTS.md: changed line 2. It has the rules of the user", readAgain)
+	r.hears("after a change", "AGENTS.md: changed line 2. It has the rules for this folder", readAgain)
 	r.hears("once", "", "")
 	if r.sess.Prefix().SystemMessage.Content != prompt {
 		t.Error("the prompt is another one")
@@ -76,7 +76,7 @@ func TestTheModelHearsThatTheUserChangedTheRules(t *testing.T) {
 	r.hears("for a folder whose rules the model does not have", "", "")
 	r.read("sub/x.txt")
 	r.save("sub/AGENTS.md", "- new below\n")
-	r.hears("for one whose rules it got with a file", "sub/AGENTS.md: changed line 1. It has the rules of the user", readAgain)
+	r.hears("for one whose rules it got with a file", "sub/AGENTS.md: changed line 1. It has the rules for this folder", readAgain)
 
 	r.sess.TruncateHistory(0) // as after a compaction, only the prompt is sure to be left
 	r.hears("when the conversation has lost what it heard", "AGENTS.md: changed", readAgain)
@@ -95,11 +95,11 @@ func TestTheModelHearsOfTheRulesThatCount(t *testing.T) {
 	r := newRulesRig(t, map[string]string{"a.txt": "x\n"})
 	r.hears("without rules", "", "")
 	r.save("CLAUDE.md", "- from before\n")
-	r.hears("with the first ones", "CLAUDE.md: new. ", "read it before you go on")
+	r.hears("with the first ones", "CLAUDE.md: new. ", "read it before you go on, they count from now on, unless a command of yours")
 	r.save("AGENTS.md", "- now\n")
 	r.hears("with those that go before them", "AGENTS.md: new. ", "read it before you go on")
 	r.save("CLAUDE.md", "- nobody reads this\n")
-	if got := r.news("go on"); strings.Contains(got, "rules of the user") {
+	if got := r.news("go on"); strings.Contains(got, "count") {
 		t.Errorf("for a file that does not count: %q", got)
 	}
 	if err := os.Remove(r.path("AGENTS.md")); err != nil {
