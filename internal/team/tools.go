@@ -234,7 +234,7 @@ var (
 			}
 			d.crew.boardChanged()
 			t, err := d.crew.task(ctx, a.ID)
-			return fmt.Sprintf("task %d is %s now; its owner is %s", t.ID, t.State, orNobody(t.Owner)), err
+			return fmt.Sprintf("task %d is %s now; its owner is %s", t.ID, t.State, orNobody(t.Owner)) + d.crew.neverBegin(ctx, t), err
 		})
 	toolStatus = newTool("team_status", "The members with what they do and what they used, and the board. You need not ask while they work: their mail comes to you by itself.", ``, ``,
 		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Status(ctx) })
@@ -408,6 +408,26 @@ func (c *Crew) task(ctx context.Context, id int) (Task, error) {
 		}
 	}
 	return Task{}, fmt.Errorf("no task %d: %w", id, ErrNotFound)
+}
+
+// neverBegin says which tasks wait for t, which is cancelled or failed, or returns "". Nobody
+// would take them up, and the team stood still without a word.
+func (c *Crew) neverBegin(ctx context.Context, t Task) string {
+	if t.State != TaskCancelled && t.State != TaskFailed {
+		return ""
+	}
+	tasks, err := c.store.Tasks(ctx, c.run.ID)
+	c.keep(err)
+	var wait []string
+	for _, other := range tasks {
+		if other.State == TaskPending && slices.Contains(other.DependsOn, t.ID) {
+			wait = append(wait, fmt.Sprint(other.ID))
+		}
+	}
+	if len(wait) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". Nobody can begin %s, which waits for it: cancel that too, and create it anew without depends_on %d if it is still to be done", strings.Join(wait, ", "), t.ID)
 }
 
 func (c *Crew) boardChanged() {

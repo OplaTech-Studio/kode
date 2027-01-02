@@ -138,6 +138,21 @@ func TestTheLeadHearsWhatItsMembersDoNotSee(t *testing.T) {
 	}
 }
 
+// Nobody takes up a task that waits for one which is cancelled, and nobody said so.
+func TestATaskThatCanNeverBeginIsNamed(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	addTask(t, r.store, team.NewTask{Title: "schema"})
+	addTask(t, r.store, team.NewTask{Title: "handler", DependsOn: []int{1}})
+	addTask(t, r.store, team.NewTask{Title: "page"})
+	if got, failed := r.leadCalls(t, "task_update", `{"id":3,"state":"cancelled"}`); failed || strings.Contains(got, "begin") {
+		t.Errorf("one that nobody waits for: %q", got)
+	}
+	if got, failed := r.leadCalls(t, "task_update", `{"id":1,"state":"cancelled"}`); failed || !strings.Contains(got, "Nobody can begin 2, which waits for it") {
+		t.Errorf("the lead hears %q", got)
+	}
+}
+
 // leadCalls runs a tool as the model of the lead calls it.
 func (r *crewRig) leadCalls(t *testing.T, tool, args string) (says string, failed bool) {
 	t.Helper()
