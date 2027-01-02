@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
@@ -193,6 +194,20 @@ func TestTheResultWorktreeOfATeam(t *testing.T) {
 			t.Fatalf("opened %v, %v; want it at %s", tree, err, left)
 		}
 	})
+}
+
+// A run that could not be written down, as its database was locked, is taken up again by the same
+// kode, which holds its worktrees from the first time.
+func TestIntegrationARunIsTakenUpAgainByItsOwnKode(t *testing.T) {
+	r := newTreeRig(t)
+	tw := newTeamworkUI(t.Context(), r.app, nil)
+	tw.run = &teamworkRun{id: "run9", mode: agent.NewOwnMode(agent.ModeAuto), changed: make(chan struct{}, 1)}
+	for try := range 3 {
+		if _, _, err := tw.open(t.Context(), "run9"); err != nil {
+			t.Fatalf("try %d: %v", try+1, err)
+		}
+	}
+	tw.run.tree.Suspend()
 }
 
 func TestAResultWorktreeThatCannotBeMade(t *testing.T) {

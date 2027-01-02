@@ -93,6 +93,12 @@ func (t *teamworkUI) open(ctx context.Context, id string) (teamwork.Crew, teamwo
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return nil, nil, err
 	}
+	t.mu.Lock()
+	before := t.run.tree
+	t.mu.Unlock()
+	if before != nil { // the run is taken up again, such as after a full disk, and this kode holds them still
+		before.Suspend()
+	}
 	tree, err := t.app.openTeamTree(ctx, id, file)
 	if err != nil {
 		return nil, nil, err
