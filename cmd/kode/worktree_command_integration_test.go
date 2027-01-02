@@ -97,7 +97,10 @@ func newChangesRig(t *testing.T) *changesRig {
 
 func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
 	t.Helper()
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir()) // on macOS it is named by a link, and kode shows where that leads
+	if err != nil {
+		t.Fatal(err)
+	}
 	redirectUserCacheDir(t, base)
 	for k, v := range map[string]string{
 		"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",

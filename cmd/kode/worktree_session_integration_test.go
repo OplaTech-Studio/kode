@@ -423,7 +423,7 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	}
 
 	// A folder that was added may have files of the same names.
-	added := t.TempDir()
+	added := filepath.Join(filepath.Dir(r.repo), "added")
 	put(t, added, "two.txt", "2\n", 0o644)
 	put(t, added, "three.txt", "3\n", 0o644)
 	r.app.diary.note(happened{Kind: diaryFile, What: filepath.Join(added, "two.txt"), Added: 1})
