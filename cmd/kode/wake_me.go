@@ -156,7 +156,7 @@ func (l *laterWake) wait(ctx context.Context, w *setWake, found <-chan string) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	line := ""
-	for {
+	for ctx.Err() == nil { // one that was replaced wakes nobody
 		if now := l.pace.now().Round(0); now.Before(w.due) && (line == "" || now.Before(w.soonest)) {
 			select {
 			case <-ctx.Done():
