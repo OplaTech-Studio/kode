@@ -633,11 +633,31 @@ async function selecting() {
 
 // copied is what the page puts on the clipboard for an answer.
 async function copied() {
-  const { markdown, code } = await import('/blocks.js')
+  const { block, markdown, code } = await import('/blocks.js')
   const text = ['Look:', '```go\nfunc a() {\n\treturn\n}\n```', '| Flag | Does |\n| --- | --- |\n| `a\\|b` | one \\| two |', '````\n```\ninside\n```\n````'].join('\n\n')
   const blocks = await test('blocks?text=' + encodeURIComponent(text))
   check('an answer is copied as it was written', markdown(blocks) === text, markdown(blocks))
   check('and its code with the tabs', code(blocks[1]) === 'func a() {\n\treturn\n}', JSON.stringify(code(blocks[1])))
+  const quotedMd = '> Summary:\n> | Key | Value |\n> | --- | --- |\n> | a | `1` |\n>\n> ```go\n> x := 1\n> ```'
+  const qBlocks = await test('blocks?text=' + encodeURIComponent(quotedMd))
+  const qHost = document.createElement('div')
+  qHost.className = 'it'
+  qHost.style.width = '350px'
+  document.body.append(qHost)
+  try {
+    qHost.append(...qBlocks.map(block))
+    const bq = qHost.querySelector('blockquote')
+    const tbl = bq?.querySelector('.it table')
+    const codeEl = bq?.querySelector('.it .code-band pre code')
+    const codeBg = codeEl ? getComputedStyle(codeEl).backgroundColor : ''
+    check('a block quote with a table and code renders nested blocks and copies cleanly',
+      !!tbl && tbl.querySelectorAll('th').length === 2 && tbl.querySelectorAll('td').length === 2 &&
+      !!codeEl && (codeBg === 'rgba(0, 0, 0, 0)' || codeBg === 'transparent') &&
+      bq.scrollWidth <= bq.clientWidth && markdown(qBlocks).includes('> | Key | Value |'),
+      JSON.stringify({ hasTbl: !!tbl, codeBg, sw: bq?.scrollWidth, cw: bq?.clientWidth, md: markdown(qBlocks) }))
+  } finally {
+    qHost.remove()
+  }
   const all = []
   for (let i = 0; i < 60; i++) all.push(me('question ' + i), { kind: 'text', text: 'Answer ' + i })
   await test('holds', all)

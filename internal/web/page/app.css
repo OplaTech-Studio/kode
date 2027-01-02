@@ -1365,19 +1365,20 @@ details.steps[open] summary svg { transform: rotate(90deg); }
   color: var(--ink-3);
   gap: 8px;
 }
-.said-all.is-past:not(.is-expanded).is-clamped .it > :first-child:is(p, blockquote) {
+.said-all.is-past:not(.is-expanded).is-clamped > .it > :first-child:is(p, blockquote:not(:has(> .it))) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.said-all.is-past:not(.is-expanded).is-clamped .it > :first-child:not(p):not(blockquote) {
+.said-all.is-past:not(.is-expanded).is-clamped > .it > :first-child:not(p):not(blockquote),
+.said-all.is-past:not(.is-expanded).is-clamped > .it > :first-child:is(blockquote:has(> .it)) {
   max-height: 7.5rem;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, var(--mask-solid) 55%, transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--mask-solid) 55%, transparent 100%);
 }
-.said-all.is-past:not(.is-expanded).is-clamped .it > :nth-child(n + 2) {
+.said-all.is-past:not(.is-expanded).is-clamped > .it > :nth-child(n + 2) {
   display: none;
 }
 .past-toggle {
@@ -1403,6 +1404,19 @@ details.steps[open] summary svg { transform: rotate(90deg); }
   padding-left: 14px;
   color: var(--ink-2);
 }
+.it blockquote > .it {
+  white-space: normal;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  gap: 10px;
+}
+.it blockquote .code-band {
+  border-radius: var(--r-well);
+  border: 0.5px solid var(--line);
+}
+.it blockquote .code-head { padding-inline: 14px 6px; }
+.it blockquote .code-pre { padding-inline: 14px; }
 .it :is(blockquote, li) > * { min-width: 0; max-width: 100%; }
 .it :is(h2, h3, h4, h5, h6) {
   font-family: var(--font-ui);
@@ -1613,6 +1627,7 @@ th:last-child, td:last-child { padding-right: 0; }
   line-height: 1.5;
 }
 pre.box { white-space: pre; tab-size: 4; }
+.it pre.box code, .it pre.code-pre code { background: none; padding: 0; border-radius: 0; }
 math:not([display="block"]) {
   display: inline-block;
   max-width: 100%;
