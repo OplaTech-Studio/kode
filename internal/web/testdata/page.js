@@ -851,6 +851,60 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// diffLayout verifies chat diff notes are never covered by action buttons, added/deleted line
+// backgrounds span the full horizontal scroll width, and 4-digit line numbers fit without overflow.
+async function diffLayout() {
+  const { question } = await import('/ask.js')
+  const scroller = document.createElement('div')
+  scroller.style.cssText = 'position:fixed;inset:0 auto auto 0;width:390px;height:600px;overflow-y:auto;padding:0 20px;z-index:9999;background:var(--bg)'
+  document.body.append(scroller)
+  try {
+    const q = {
+      id: 'q-diff-layout', kind: 'edit', digest: 'd-dl', asks: 'Make this edit to auth.go?', whole: true,
+      notes: [
+        'Rule: Ask first mode asks before editing files.',
+        'Second model: Changes authentication checks across many lines and asked for your review.',
+        'Working model: Keeps middleware ordering deterministic during session verification.',
+      ],
+      body: [{
+        k: 'diff', says: 'internal/auth/middleware.go',
+        diff: Array.from({ length: 40 }, (_, i) => ({
+          k: i % 2 === 0 ? 'a' : 'd',
+          n: 1200 + i,
+          t: `    if err := verifySessionProof(ctx, req, tokenHash_${1200 + i}, extraLongContextParameterThatForcesHorizontalScrolling_${i}); err != nil { return err }`,
+        })),
+      }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'Yes, allow all edits this session', yes: true }, { n: 2, label: 'No', note: true }],
+    }
+    const view = question('a', q, () => {}, { home: false })
+    scroller.append(view)
+    view.querySelector('.reveal-btn').click()
+    await sleep(60)
+    const slab = view.querySelector('.diff-slab')
+    const notes = [...view.querySelectorAll('.policy-note, .model-note')]
+    const lastNote = notes.at(-1)
+    const actions = view.querySelector('.chat-ask-actions')
+    const nr = lastNote.getBoundingClientRect(), ar = actions.getBoundingClientRect()
+    check('chat approval actions never cover the notes above them',
+      ar.top >= nr.bottom - 1,
+      `noteBottom=${Math.round(nr.bottom)} actionsTop=${Math.round(ar.top)}`)
+
+    slab.scrollLeft = 400
+    const addLine = view.querySelector('.diff-line.is-add')
+    const lineW = Math.round(addLine.getBoundingClientRect().width)
+    check('added diff line background covers the full horizontal scroll width',
+      slab.scrollWidth > slab.clientWidth + 100 && lineW >= slab.scrollWidth - 2,
+      `lineW=${lineW} scrollW=${slab.scrollWidth} clientW=${slab.clientWidth}`)
+
+    const ln = view.querySelector('.diff-ln')
+    check('4-digit diff line numbers fit their column without overflowing',
+      ln.scrollWidth <= ln.clientWidth,
+      `lnScrollW=${ln.scrollWidth} lnClientW=${ln.clientWidth}`)
+  } finally {
+    scroller.remove()
+  }
+}
+
 // largeTextLayout verifies the root stylesheet does not hardcode 16px on html/body and that the
 // code-band Copy button never breaks mid-word at large text sizes.
 async function largeTextLayout() {
@@ -1178,6 +1232,7 @@ try {
   await sheetSettle()
   await questionWhileScrolledUp()
   await largeTextLayout()
+  await diffLayout()
   await focusStage()
   await themeAndChoosers()
   await badHash()

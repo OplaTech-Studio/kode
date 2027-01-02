@@ -903,6 +903,8 @@ svg.ic-xs { width: 14px; height: 14px; }
   overscroll-behavior: contain;
 }
 .diff-file-sep {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -913,17 +915,19 @@ svg.ic-xs { width: 14px; height: 14px; }
   font-size: 0.75rem;
   color: var(--ink-2);
 }
+.diff-slab.goes-right .diff-file-sep { padding-right: 38px; }
 .diff-file-sep:first-child { margin-top: 0; padding-top: 2px; border-top: 0; }
+.diff-lines { width: 100%; }
 .diff-line {
   display: grid;
-  grid-template-columns: 2.05em 0.95em minmax(0, 1fr);
-  padding: 1.5px 10px 1.5px 4px;
+  grid-template-columns: calc(var(--ln-ch, 4) * 1ch + 12px) 1.35ch minmax(0, 1fr);
+  padding: 1.5px 12px 1.5px 6px;
   align-items: baseline;
 }
 .diff-ln {
   color: var(--ink-3);
   text-align: right;
-  padding-right: 5px;
+  padding-right: 8px;
   user-select: none;
 }
 .diff-line.is-add .diff-ln, .diff-line.is-del .diff-ln { color: var(--ink-2); }
@@ -941,11 +945,21 @@ svg.ic-xs { width: 14px; height: 14px; }
   padding-left: 1.5ch;
   text-indent: -1.5ch;
 }
-.chat-ask-body .diff-slab {
+.chat-ask-body .diff-slab,
+.it .diff-slab,
+.file-change .diff-slab {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
-.chat-ask-body .diff-code {
+.chat-ask-body .diff-lines,
+.it .diff-lines,
+.file-change .diff-lines {
+  min-width: 100%;
+  width: max-content;
+}
+.chat-ask-body .diff-code,
+.it .diff-code,
+.file-change .diff-code {
   white-space: pre;
   overflow-wrap: normal;
   padding-left: 0;
@@ -1610,15 +1624,12 @@ figcaption { font-family: var(--font-ui); font-size: var(--t-sub); color: var(--
 .chat-ask-body .diff-slab { background: var(--surface); box-shadow: var(--shadow-stage); font-size: 0.8125rem; }
 .chat-ask-body .cmd-slab { background: var(--surface); box-shadow: var(--shadow-stage); font-size: 0.96875rem; padding: 16px 18px; }
 .chat-ask-actions {
-  position: sticky;
-  bottom: 0;
-  margin: 4px -20px 0;
-  padding: 14px 20px calc(env(safe-area-inset-bottom) + 12px);
-  background: linear-gradient(to bottom, transparent, var(--bg) 16%);
+  margin: 4px 0 0;
+  padding: 12px 0 calc(env(safe-area-inset-bottom) + 12px);
+  border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  z-index: 3;
 }
 
 /* Composer dock — ONE focus ring, separate Mode & Model triggers */

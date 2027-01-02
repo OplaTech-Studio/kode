@@ -83,11 +83,17 @@ function fades(e) {
 }
 
 // diff is a change line by line, with the numbers that the lines have in the file.
-export const diff = lines => fades(el('div', { class: 'diff-slab', tabindex: 0 },
-  lines.map(l => el('div', { class: 'diff-line' + (l.k === 'a' ? ' is-add' : l.k === 'd' ? ' is-del' : l.k === 'm' ? ' is-meta' : '') },
-    el('span', { class: 'diff-ln num', text: l.n ? String(l.n) : '' }),
-    el('span', { class: 'diff-sig', text: l.k === 'a' ? '+' : l.k === 'd' ? '-' : ' ' }),
-    el('span', { class: 'diff-code', text: l.t })))))
+export const diff = lines => {
+  const maxLn = lines.reduce((m, l) => l.n > m ? l.n : m, 0)
+  const slab = el('div', { class: 'diff-slab', tabindex: 0 },
+    el('div', { class: 'diff-lines' },
+      lines.map(l => el('div', { class: 'diff-line' + (l.k === 'a' ? ' is-add' : l.k === 'd' ? ' is-del' : l.k === 'm' ? ' is-meta' : '') },
+        el('span', { class: 'diff-ln num', text: l.n ? String(l.n) : '' }),
+        el('span', { class: 'diff-sig', text: l.k === 'a' ? '+' : l.k === 'd' ? '-' : ' ' }),
+        el('span', { class: 'diff-code', text: l.t })))))
+  slab.style.setProperty('--ln-ch', String(Math.max(3, String(maxLn || 1).length)))
+  return fades(slab)
+}
 
 // changed counts the lines of a change.
 export const changed = lines => lines.length > 0 && el('span', { class: 'diff-stat num' },

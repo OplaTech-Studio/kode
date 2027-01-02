@@ -395,6 +395,7 @@ export function question(session, q, gone, opts = {}) {
       const blocksToShow = shouldFold ? [q.body[0]] : q.body
       const slab = el('div', { class: 'diff-slab', role: 'region', 'aria-label': 'Proposed changes', tabindex: '0' })
       let shownLines = 0
+      let maxLn = 0
       blocksToShow.forEach((b, bIdx) => {
         if (filesCount > 1 || q.body.length > 1 || (b.says && !(q.asks || q.title || '').includes(b.says))) {
           const bst = diffStats([b])
@@ -406,15 +407,19 @@ export function question(session, q, gone, opts = {}) {
         }
         const lines = shouldFold ? (b.diff || []).slice(0, 10) : (b.diff || [])
         shownLines += lines.length
+        const rows = []
         for (const l of lines) {
+          if (l.n > maxLn) maxLn = l.n
           const cls = 'diff-line' + (l.k === 'a' ? ' is-add' : l.k === 'd' ? ' is-del' : l.k === 'm' ? ' is-meta' : '')
           const sig = l.k === 'a' ? '+' : l.k === 'd' ? '-' : ' '
-          slab.append(el('div', { class: cls },
+          rows.push(el('div', { class: cls },
             el('span', { class: 'diff-ln num', text: l.n ? String(l.n) : '' }),
             el('span', { class: 'diff-sig', text: sig }),
             el('span', { class: 'diff-code', text: l.t })))
         }
+        slab.append(el('div', { class: 'diff-lines' }, rows))
       })
+      slab.style.setProperty('--ln-ch', String(Math.max(3, String(maxLn || 1).length)))
       evidenceWrap.append(slab)
       scrollTarget = slab
       if (shouldFold) {
