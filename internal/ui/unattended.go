@@ -62,6 +62,8 @@ func (r MCPToolPrompt) Request() Request {
 // user asleep, the judge is asked again until it does: the work would stand still for its next step
 // anyway, and who reads in the morning that it was refused for that has lost a night.
 func (p *Prompter) settled(ctx context.Context, req Request, ask func(left ApprovalResult) (ApprovalResult, error)) (ApprovalResult, error) {
+	over := func() { /* nothing is waited for yet */ }
+	defer func() { over() }()
 	for {
 		var left ApprovalResult
 		if p.judge != nil {
@@ -81,7 +83,9 @@ func (p *Prompter) settled(ctx context.Context, req Request, ask func(left Appro
 			}
 			return res, nil
 		}
-		if err := p.judgeAgain(ctx); err != nil {
+		next, err := p.judgeAgain(ctx)
+		over() // not before the next has begun, as it is one wait
+		if over = next; err != nil {
 			return ApprovalResult{Choice: ChoiceNo}, err
 		}
 	}

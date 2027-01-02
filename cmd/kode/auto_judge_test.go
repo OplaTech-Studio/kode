@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -412,7 +413,8 @@ func TestAJudgeWithoutItsQuotaIsAskedAgain(t *testing.T) {
 	if ok || !res.Later {
 		t.Errorf("for the main agent: %+v, %v", res, ok)
 	}
-	if err := r.j.again(t.Context()); err != nil {
+	over, err := r.j.again(t.Context())
+	if over(); err != nil {
 		t.Error(err)
 	}
 	if res, ok := r.j.decide(t.Context(), req); !ok || !res.Approved {
@@ -422,7 +424,7 @@ func TestAJudgeWithoutItsQuotaIsAskedAgain(t *testing.T) {
 	if res, ok := r.j.decide(t.Context(), req); !ok || !res.Approved || asked != 2 {
 		t.Errorf("for another agent: %+v, %v after %d questions", res, ok, asked)
 	}
-	if waits := r.app.story(t.Context(), true, time.Now()).of(diaryWait); len(waits) != 1 || waits[0].Why != "the quota is used up (HTTP 429)" {
+	if waits := r.app.story(t.Context(), true, time.Now()).of(diaryWait); len(waits) != 2 || waits[0].Why != "the quota is used up (HTTP 429)" || waits[1].Why != waits[0].Why { // of the main agent, and then of ann
 		t.Errorf("/recap knows of %+v", waits)
 	}
 }
@@ -451,13 +453,7 @@ func TestAJudgeThatSaysWhenItIsBackIsWaitedFor(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error": {"message": "the quota is used up"}}`)
 			}))
 			t.Cleanup(srv.Close)
-			home, repo := newTUITestRepo(t, srv.URL, "")
-			inst, err := newApp(cliOptions{CWD: repo, HomeDir: home, PermissionMode: "auto"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = inst.Close() })
-			j := newAutoJudge(inst)
+			j := newAutoJudge(newJudgedApp(t, srv.URL))
 			j.pause = time.Millisecond
 			res, ok := j.decide(t.Context(), ui.ShellPrompt{Command: "curl https://example.com", Reason: "needs the network"}.Request())
 			if ok || res.Later != tc.later || !strings.Contains(res.Feedback, tc.why) {
@@ -553,4 +549,83 @@ func TestAJudgeThatIsAlwaysSlowIsNotWaitedFor(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	close(together)
 	all.Wait()
+}
+
+// The notices of a turn are about its own model: they say when that gives up, drop what it has printed
+// and count its waits. What the second model waits for has a line of its own, and only for the agent
+// that the line is about.
+func TestTheWaitForTheSecondModelIsNotThatOfTheTurn(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	var shown lockedTestBuf
+	r.app.activity = ui.NewActivity(ui.NewRenderer(&shown, ui.NewStyles(true)), true, func() int { return 150 })
+	r.app.activity.Thinking(1)
+	defer r.app.activity.Finish()
+	ctx := llm.WithRetryNotice(t.Context(), func(next llm.Retry) { t.Errorf("the turn is told of %+v", next) })
+	const line = "waits for the second model: the quota is used up (HTTP 429) · the next try in 30s"
+	for _, who := range []string{"ann", "main"} {
+		r.j.ask = func(ctx context.Context, _ string) (string, error) {
+			llm.RetryNoticeFromContext(ctx)(llm.Retry{Attempt: 8, Most: 10, Delay: 30 * time.Second, Left: time.Minute, Err: &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: "quota"}})
+			for end := time.Now().Add(20 * time.Second); who == "main" && !strings.Contains(shown.String(), line) && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(300 * time.Millisecond) // for a line that should not be there
+			return `{"allow": true, "reason": "asked for"}`, nil
+		}
+		if res, ok := r.j.decide(ctx, ui.ShellPrompt{AgentName: who, Command: "git push", Reason: "needs the network"}.Request()); !ok || !res.Approved {
+			t.Errorf("%s: %+v, %v", who, res, ok)
+		}
+		if got := shown.String(); strings.Contains(got, line) != (who == "main") || strings.Contains(got, "of 10") || strings.Contains(got, "gives up") {
+			t.Errorf("for %s the line says %q", who, got)
+		}
+	}
+	if waits := r.app.diary.read("one"); len(waits) != 0 {
+		t.Errorf("tries of one question are noted: %+v", waits)
+	}
+}
+
+// A provider that is away for a night keeps all agents of a team waiting, each asks again every minute,
+// and /recap tells it once, also while it lasts.
+func TestAWaitOfManyAgentsIsToldOnce(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	d := &diary{dir: t.TempDir(), session: func() string { return "s" }, now: func() time.Time { return now }, clean: strings.TrimSpace}
+	pass := func(long time.Duration) { now = now.Add(long) }
+	told := func(want ...time.Duration) {
+		t.Helper()
+		var got []time.Duration
+		for _, h := range d.read("s") {
+			got = append(got, time.Duration(h.Took)*time.Millisecond)
+			if h.Kind != diaryWait || h.Why != "the quota is used up" {
+				t.Errorf("it notes %+v", h)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("it tells of %v, want %v", got, want)
+		}
+	}
+	ann := d.standsStill("the quota is used up")
+	pass(time.Hour)
+	ben, main := d.standsStill("the quota is used up"), d.standsStill("the quota is used up")
+	pass(time.Hour)
+	ann()
+	ann() // one that ends twice ends no other
+	told(2 * time.Hour)
+	if got := (story{happened: d.read("s")}).used(); !slices.Equal(got, []string{"waited 2h for the provider: the quota is used up"}) {
+		t.Errorf("in the first turn /recap tells %q", got)
+	}
+	for range 60 { // the main agent begins a new one before the last is over
+		next := d.standsStill("the quota is used up")
+		main()
+		main = next
+		pass(time.Minute)
+	}
+	ben()
+	told(3 * time.Hour)
+	main()
+	pass(time.Hour)
+	told(3 * time.Hour)
+	d.standsStill("the quota is used up")()
+	told(3*time.Hour, 0)
+	(*diary)(nil).standsStill("x")()
 }

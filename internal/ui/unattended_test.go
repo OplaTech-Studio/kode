@@ -139,7 +139,13 @@ func TestAJudgeOutOfReachIsAskedAgain(t *testing.T) {
 		}
 		return ApprovalResult{Approved: true}, true
 	}
-	r.p.judgeAgain = func(context.Context) error { pauses++; return nil }
+	waiting, most := 0, 0
+	waits := func() func() {
+		waiting++
+		most = max(most, waiting)
+		return func() { waiting-- }
+	}
+	r.p.judgeAgain = func(context.Context) (func(), error) { pauses++; return waits(), nil }
 	ask := func(command string) (ApprovalResult, error) {
 		return r.p.ApproveShell(r.ctx, ShellPrompt{Command: command, Reason: "it needs the network"})
 	}
@@ -147,9 +153,12 @@ func TestAJudgeOutOfReachIsAskedAgain(t *testing.T) {
 		t.Errorf("%+v, %v after %d questions to the judge and %d pauses, told %q", res, err, asked, pauses, told)
 	}
 	stop := errors.New("the turn was stopped")
-	r.p.judgeAgain = func(context.Context) error { return stop }
+	r.p.judgeAgain = func(context.Context) (func(), error) { return waits(), stop }
 	if asked = 0; !errors.Is(second(ask("curl https://b.example")), stop) || told != nil {
 		t.Errorf("a turn that is stopped meanwhile goes on, told %q", told)
+	}
+	if waiting != 0 || most != 2 {
+		t.Errorf("%d waits are not over, and a pause begins with %d, not before the last one is over", waiting, most)
 	}
 	away.Later = false
 	asked = 0

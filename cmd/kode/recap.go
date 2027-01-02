@@ -485,17 +485,17 @@ func (s story) used() []string {
 		}
 		total.Took, total.Cost, total.In, total.Cached, total.Out = total.Took+h.Took, total.Cost+h.Cost, total.In+h.In, total.Cached+h.Cached, total.Out+h.Out
 	}
-	if len(turns) == 0 {
-		return nil
+	var out []string
+	if len(turns) > 0 {
+		row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+		if total.Cost > 0 {
+			row = fmt.Sprintf("$%.2f · ", total.Cost) + row
+		}
+		if total.In > 0 {
+			row += fmt.Sprintf(" · %s tokens in (%d%% cached), %s out", ui.FormatTokens(total.In), total.Cached*100/total.In, ui.FormatTokens(total.Out))
+		}
+		out = append(out, row)
 	}
-	row := fmt.Sprintf("%d %s%s, %s at work", len(turns), textutil.Plural(len(turns), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
-	if total.Cost > 0 {
-		row = fmt.Sprintf("$%.2f · ", total.Cost) + row
-	}
-	if total.In > 0 {
-		row += fmt.Sprintf(" · %s tokens in (%d%% cached), %s out", ui.FormatTokens(total.In), total.Cached*100/total.In, ui.FormatTokens(total.Out))
-	}
-	out := []string{row}
 	var waited int64
 	why := ""
 	for _, h := range s.of(diaryWait) {

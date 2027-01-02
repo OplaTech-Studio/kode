@@ -61,3 +61,36 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 		}
 	}
 }
+
+// A wait of a tool that runs, as for the second model, has the line while it lasts. Nobody gives up
+// there, so the row below has the keys alone, and then the line is that of the tool again.
+func TestTheWaitOfAToolHasTheLineOfIt(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0)
+	a := NewActivity(NewRenderer(&bytes.Buffer{}, NewStyles(true)), false, func() int { return 100 })
+	a.now = func() time.Time { return now }
+	a.Thinking(1)
+	a.Start(ToolCall{Label: "bash(git push)", Step: 1, Count: 1})
+	line := func() string {
+		_, line, _ := a.zoneLocked()
+		return line
+	}
+	for range 2 {
+		a.AskAgain(AskAgain{Why: "waits for the second model: the quota is used up", In: 42 * time.Second, Help: WaitHelp})
+		if got := line(); !strings.Contains(got, "waits for the second model: the quota is used up · the next try in 42s") ||
+			!strings.HasSuffix(got, "\r\n  "+WaitHelp) || strings.Contains(got, "git push") {
+			t.Errorf("while it waits: %q", got)
+		}
+		a.AnsweredAgain()
+		if got := line(); !strings.Contains(got, "bash(git push)") || strings.Contains(got, "second model") || strings.Contains(got, WaitHelp) {
+			t.Errorf("behind the wait: %q", got)
+		}
+		if does, _, _ := a.turnNow(); does != "bash(git push)" {
+			t.Errorf("the board says %q", does)
+		}
+	}
+	a.Detail("indexes")
+	if a.AnsweredAgain(); !strings.Contains(line(), "indexes") {
+		t.Errorf("it took away what another tool says: %q", line())
+	}
+}

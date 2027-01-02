@@ -850,13 +850,7 @@ func (b *bgSession) giveSlot() {
 func (b *bgSession) working(state fleet.State, doing string) { b.works(state, "", doing) }
 
 // asksAgain publishes that the provider has refused a request, which is made once more.
-func (b *bgSession) asksAgain(next llm.Retry) {
-	again := "asks again" // in front, as a list cuts the end of a line
-	if next.Delay >= time.Minute {
-		again += " at " + time.Now().Add(next.Delay).Format("15:04")
-	}
-	b.works(fleet.Working, fleet.WaitProvider, again+": "+retryReason(next.Err))
-}
+func (b *bgSession) asksAgain(next llm.Retry) { b.refusedFor(retryReason(next.Err), next.Delay) }
 
 // notRefused publishes that the provider has taken the request.
 func (b *bgSession) notRefused() {

@@ -272,7 +272,7 @@ func (r *repl) openPrompts() {
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
 		Judge:        r.opts.Background.whileJudged(judge.decide),
-		JudgeAgain: func(ctx context.Context) error {
+		JudgeAgain: func(ctx context.Context) (func(), error) {
 			r.opts.Background.checks(ctx) // until it has said something
 			return judge.again(ctx)
 		},

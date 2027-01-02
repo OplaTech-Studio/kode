@@ -932,6 +932,9 @@ func (a *Activity) spinnerLineLocked(now time.Time, textCols int) (line string, 
 func (a *Activity) zoneTextLocked(now time.Time) string {
 	// A call running a sub-agent has a block of its own above the line.
 	tools := len(a.running) - len(a.byParent)
+	if w := a.againLocked(); w != nil {
+		return w.line(now)
+	}
 	if a.phase == phaseTools {
 		if tools > 0 {
 			return a.runningTextLocked(tools, now)
@@ -939,9 +942,6 @@ func (a *Activity) zoneTextLocked(now time.Time) string {
 		if len(a.live) > 0 {
 			return fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
 		}
-	}
-	if w := a.againLocked(); w != nil {
-		return w.line(now)
 	}
 	if quiet := a.silentLocked(now); quiet > 0 {
 		return "no word from the provider for " + formatElapsed(quiet)

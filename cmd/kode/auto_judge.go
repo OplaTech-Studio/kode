@@ -98,10 +98,7 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	if main && !j.mayRefuse() {
 		return ui.ApprovalResult{Feedback: fmt.Sprintf("the second model has refused %d times in a row, the last time because: %s", maxJudgeRefusals, j.last)}, false
 	}
-	answer, later, err := j.answer(ctx, judgeQuestion(auth.Said(), req))
-	for later && !main && httpclient.SleepUntil(ctx, time.Now().Add(j.pause)) == nil && auth.Unattended() && !auth.Bypasses() { // nobody would be asked
-		answer, later, err = j.answer(ctx, judgeQuestion(auth.Said(), req))
-	}
+	answer, later, err := j.asked(ctx, auth, req, main)
 	if !auth.Unattended() || auth.Bypasses() { // the user has left auto mode meanwhile, and decides again
 		return ui.ApprovalResult{}, false
 	}
@@ -138,16 +135,45 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: autoRefuses + reason + ".\n" + anotherWay}, true
 }
 
+// asked has the second model read req. For another agent than the main one it is asked until it is no
+// longer out of reach: nobody would be asked in its place.
+func (j *autoJudge) asked(ctx context.Context, auth *agent.Authorizer, req ui.Request, main bool) (answer string, later bool, err error) {
+	ask := func() { answer, later, err = j.answer(ctx, judgeQuestion(auth.Said(), req), main) }
+	ask()
+	if main {
+		j.app.activity.AnsweredAgain()
+		return answer, later, err
+	}
+	if !later {
+		return answer, later, err
+	}
+	j.app.activity.SubagentSaid(req.Agent, waitsForJudge+err.Error())
+	defer j.app.diary.standsStill(err.Error())()
+	for later && httpclient.SleepUntil(ctx, time.Now().Add(j.pause)) == nil && auth.Unattended() && !auth.Bypasses() {
+		ask()
+	}
+	return answer, later, err
+}
+
+// waitsForJudge begins the line of a wait, with the reason behind it.
+const waitsForJudge = "waits for the second model: "
+
+// shows says on the screens that the main agent waits for the second model, and when that is asked next.
+func (j *autoJudge) shows(why string, in time.Duration) {
+	j.app.activity.AskAgain(ui.AskAgain{Why: waitsForJudge + why, In: in, Help: ui.WaitHelp})
+	j.app.background.refusedFor(why, in)
+}
+
 // answer asks once. later says that the provider is away or the quota used up, so that the model may
-// answer another time, and err then why in words.
-func (j *autoJudge) answer(ctx context.Context, question string) (answer string, later bool, err error) {
+// answer another time, and err then why in words. The notices of the turn are about its own model: what
+// they tell, drop and count is not true of this one.
+func (j *autoJudge) answer(ctx context.Context, question string, main bool) (answer string, later bool, err error) {
 	var refused atomic.Pointer[string]
-	told := llm.RetryNoticeFromContext(ctx)
 	ctx = llm.WithRetryNotice(ctx, func(next llm.Retry) {
 		why := retryReason(next.Err)
 		refused.Store(&why)
-		if told != nil {
-			told(next)
+		if main {
+			j.shows(why, next.Delay)
 		}
 	})
 	ask := j.ask
@@ -191,20 +217,20 @@ func (j *autoJudge) mayBeQuicker(began time.Time, err error) bool {
 }
 
 // again waits before the second model is asked once more for the main agent, when nobody is there to
-// decide instead.
-func (j *autoJudge) again(ctx context.Context) error {
+// decide instead. over ends what the diary counts as one wait, and is called once the next has begun.
+func (j *autoJudge) again(ctx context.Context) (over func(), err error) {
 	j.mu.Lock()
 	why, told := j.away, j.told
 	j.told = true
 	j.mu.Unlock()
 	if why == nil {
-		return nil
+		return func() { /* another agent has its answer by now */ }, nil
 	}
 	if !told {
 		j.app.activity.Info("nobody answered, so the second model is asked every minute until it does: " + why.Error())
 	}
-	j.app.diary.note(happened{Kind: diaryWait, Why: why.Error(), Took: j.pause.Milliseconds()})
-	return httpclient.SleepUntil(ctx, time.Now().Add(j.pause))
+	j.shows(why.Error(), j.pause)
+	return j.app.diary.standsStill(why.Error()), httpclient.SleepUntil(ctx, time.Now().Add(j.pause))
 }
 
 // How a refusal begins that no person has given.

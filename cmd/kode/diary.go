@@ -81,6 +81,11 @@ type diary struct {
 	mu    sync.Mutex
 	early []happened // from before the session had a name
 	swept bool
+	still struct { // the wait of agents that stand still, all of them together
+		agents int
+		since  time.Time
+		why    string
+	}
 }
 
 func (a *app) newDiary(session func() string) *diary {
@@ -170,10 +175,7 @@ func (d *diary) read(session string) (out []happened) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	raw, err := os.ReadFile(d.file(session))
-	if err != nil {
-		return nil
-	}
+	raw, _ := os.ReadFile(d.file(session)) // there is none before the first entry
 	lines := bufio.NewScanner(bytes.NewReader(raw))
 	lines.Buffer(nil, diaryMost)
 	for lines.Scan() {
@@ -181,6 +183,9 @@ func (d *diary) read(session string) (out []happened) {
 		if json.Unmarshal(lines.Bytes(), &h) == nil && h.Kind != "" {
 			out = append(out, h)
 		}
+	}
+	if d.still.agents > 0 {
+		out = append(out, d.standingLocked())
 	}
 	return out
 }
@@ -267,6 +272,35 @@ func (d *diary) turnOver(took time.Duration, used llm.UsageSummary, err error) {
 // waits notes that the work stands still for a time, as the provider did not answer.
 func (d *diary) waits(long time.Duration, err error) {
 	d.note(happened{Kind: diaryWait, Why: retryReason(err), Took: long.Milliseconds()})
+}
+
+// standsStill begins the wait of one agent for a provider, and over ends it. Those of several at the same
+// time are one entry, written once the last has ended: it may take all night, and a team has many.
+func (d *diary) standsStill(why string) (over func()) {
+	if d == nil {
+		return func() { /* nobody reads of it */ }
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.still.agents++; d.still.agents == 1 {
+		d.still.since = d.now()
+	}
+	d.still.why = why
+	return sync.OnceFunc(func() {
+		d.mu.Lock()
+		d.still.agents--
+		h, last := d.standingLocked(), d.still.agents == 0
+		d.mu.Unlock()
+		if last {
+			d.note(h)
+		}
+	})
+}
+
+// standingLocked is the wait as long as it is now.
+func (d *diary) standingLocked() happened {
+	now := d.now()
+	return happened{At: now.UnixMilli(), Kind: diaryWait, Why: d.text(d.still.why), Took: now.Round(0).Sub(d.still.since.Round(0)).Milliseconds()}
 }
 
 // userSaid notes the words of the user, which a judge reads and /recap begins at.

@@ -693,6 +693,18 @@ func (b *bgSession) whileJudged(judge judgeFunc) judgeFunc {
 	}
 }
 
+// refusedFor is asksAgain with the reason in words.
+func (b *bgSession) refusedFor(why string, delay time.Duration) {
+	if b == nil {
+		return
+	}
+	again := "asks again" // in front, as a list cuts the end of a line
+	if delay >= time.Minute {
+		again += " at " + time.Now().Add(delay).Format("15:04")
+	}
+	b.works(fleet.Working, fleet.WaitProvider, again+": "+why)
+}
+
 // showStatus tells the feed how the session stands. b.mu is not held.
 func (b *bgSession) showStatus(r fleet.Report) {
 	if b.host == nil || b.repl == nil {

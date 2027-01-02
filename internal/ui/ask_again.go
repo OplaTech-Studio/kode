@@ -16,7 +16,7 @@ type AskAgain struct {
 	Why           string // what went wrong, in words
 	Attempt, Most int    // of the coming try; both 0 where they are not counted
 	In            time.Duration
-	Left          time.Duration // about how long it goes on if no try works
+	Left          time.Duration // about how long it goes on if no try works, 0 for as long as it takes
 	Help          string        // what the user can do now
 	GoesOn        bool          // the work does so later by itself when no try works
 }
@@ -40,10 +40,26 @@ func (a *Activity) AskAgain(w AskAgain) {
 	a.noteTurn(w.Why, false)
 }
 
+// AnsweredAgain takes the line of AskAgain away, where nothing else has done so: the work goes on with
+// what it did before.
+func (a *Activity) AnsweredAgain() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.againLocked() == nil {
+		return
+	}
+	a.detail, a.again = "", nil
+	does := "thinking"
+	for _, call := range a.running {
+		does = call.label
+	}
+	a.noteTurn(does, false)
+}
+
 // againLocked is the wait that the status line is about, nil when it has gone on to
 // something else.
 func (a *Activity) againLocked() *askAgain {
-	if a.again == nil || a.detail != a.again.Why || a.phase != phaseThinking {
+	if a.again == nil || a.detail != a.again.Why || a.phase != phaseThinking && a.phase != phaseTools {
 		return nil
 	}
 	return a.again
@@ -63,11 +79,14 @@ func (w *askAgain) line(now time.Time) string {
 
 // rows are when kode gives up, or pauses, and what helps, on as many rows of cols columns as it takes.
 func (w *askAgain) rows(now time.Time, cols int, dim func(string) string) []string {
-	then := "gives up in " + roughly(w.end.Sub(now))
-	if w.GoesOn {
-		then = "pauses in " + roughly(w.end.Sub(now)) + " and goes on later by itself"
+	then := "gives up in " + roughly(w.end.Sub(now)) + " · "
+	switch {
+	case w.Left == 0:
+		then = ""
+	case w.GoesOn:
+		then = "pauses in " + roughly(w.end.Sub(now)) + " and goes on later by itself · "
 	}
-	return waitRows(then+" · "+w.Help, cols, dim)
+	return waitRows(then+w.Help, cols, dim)
 }
 
 // waitRows are the rows under a status line about a wait.

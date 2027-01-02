@@ -259,7 +259,8 @@ type PrompterOptions struct {
 	// Judge decides in place of the user, where ok is true.
 	Judge func(ctx context.Context, req Request) (res ApprovalResult, ok bool)
 	// JudgeAgain waits before a judge that was out of reach is asked again, see ApprovalResult.Later.
-	JudgeAgain func(ctx context.Context) error
+	// over is called once that wait is no longer a part of a longer one.
+	JudgeAgain func(ctx context.Context) (over func(), err error)
 	// Unanswered hears what was refused because nobody answered.
 	Unanswered func(ctx context.Context, req Request)
 	// Wait is how long a question of the agent of ctx waits for an answer before
@@ -297,7 +298,7 @@ type Prompter struct {
 	onWebGrant     func(ctx context.Context, req WebPrompt) string
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt) string
 	unanswered     func(ctx context.Context, req Request)
-	judgeAgain     func(ctx context.Context) error
+	judgeAgain     func(ctx context.Context) (over func(), err error)
 	workWaits      func() (time.Duration, bool)
 	queueMu        sync.Mutex
 	queued         atomic.Int32 // who waits for queueMu
