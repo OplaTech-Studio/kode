@@ -313,6 +313,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	if question.outside {
 		policy = nil
 	}
+	t.openPrograms(policy, ac.Authorizer, plan)
 	if policy != nil && folder != "" {
 		policy.ExtraWritePaths = append(policy.ExtraWritePaths, folder)
 	}
@@ -357,6 +358,19 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 	rewritten()
 	return saysOutside(out, unasked), nil
+}
+
+// openPrograms lets a command of plan, which may run, change those of config.HomePrograms that
+// the yes to it was about. A person has read it, but not what will be typed into it. In auto mode
+// it has to change one by its name, and only what the user has named is opened.
+func (t *shellTool) openPrograms(policy *sandbox.Policy, auth *agent.Authorizer, plan agent.ShellPlan) {
+	if policy == nil || plan.Decision != agent.DecisionAsk || !plan.ChangesPrograms && (auth.Unattended() || t.inTerminal) {
+		return
+	}
+	policy.NoWritePaths = slices.DeleteFunc(policy.NoWritePaths, func(p string) bool {
+		_, refusal := auth.CheckHomeEdit(p)
+		return refusal == ""
+	})
 }
 
 // changedMeanwhile refuses a command that got its yes, as the user has made a rule against it or turned
@@ -658,6 +672,8 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + noViewerNote
 	case noTerminal().MatchString(said):
 		out.Content += "\n" + noTerminalNote
+	case t.state.refusedProgram(said, policy):
+		out.Content += "\n" + homeProgramNote
 	case sandbox.GiveJavaTmp(said, policy.ProjectTmpDir):
 		out.Content += "\n" + javaTmpNote
 	case sandbox.GiveModuleHome(said, policy, env):

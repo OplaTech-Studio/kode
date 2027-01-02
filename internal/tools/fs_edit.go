@@ -370,11 +370,11 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode" + PlanModeEnds, IsError: true}
 	}
 	ask := decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)
-	secret, refusal := ac.Authorizer.CheckSecretEdit(relPath)
+	why, refusal := ac.Authorizer.CheckHomeEdit(relPath)
 	if refusal != "" {
 		return changeTarget{}, &CallOutput{Content: refusal, Summary: "denied", IsError: true}
 	}
-	return changeTarget{relPath, trackerKey, ask || secret}, nil
+	return changeTarget{relPath, trackerKey, ask || why != ""}, nil
 }
 
 // promptEditApproval asks about the change in req, whose paths are as resolved.
@@ -396,15 +396,13 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	for _, other := range req.Also {
 		paths = append(paths, other.Path)
 	}
-	var secrets []string // where they lie, which the name of a link does not say
+	var guarded, reasons []string
 	for _, p := range paths {
-		if ask, _ := ac.Authorizer.CheckSecretEdit(p); ask {
-			secrets = append(secrets, s.leadsTo(p))
+		if why, _ := ac.Authorizer.CheckHomeEdit(p); why != "" {
+			guarded, reasons = append(guarded, s.leadsTo(p)), append(reasons, why)
 		}
 	}
-	if len(secrets) > 0 {
-		req.Secret = "your home has credentials or private data in " + strings.Join(secrets, ", ")
-	}
+	req.Secret = strings.Join(reasons, "; ")
 	// A forced ask holds even when the policy allows the edit.
 	req.EveryMode = slices.ContainsFunc(paths, func(p string) bool { return s.forcedEditAsk(ctx, p) })
 	req.Recheck = func() bool {
@@ -433,7 +431,7 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 	if res.Choice == ui.ChoiceAutoEdit && ac.Authorizer != nil {
 		_ = ac.Authorizer.EnableAcceptEdits()
 	}
-	for _, p := range secrets {
+	for _, p := range guarded {
 		s.agreedSecrets.Store(p, true)
 	}
 	return nil, nil

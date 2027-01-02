@@ -218,22 +218,24 @@ func writablePaths(policy Policy, canonDenies []string) (dirs, files []string, e
 	if dirs, err = canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...)); err != nil {
 		return nil, nil, err
 	}
+	noWrite := allCanonical(policy.NoWritePaths)
 	if policy.OwnMounts {
 		shared := CanonicalOrClean(sharedMemory) // on some systems it is a link to /run/shm
 		ofMachine := slices.ContainsFunc(append(dirs, roots...), func(d string) bool { return underAny(d, []string{shared}) })
 		if !ofMachine && ownSharedMemory() == nil { // who works in there needs what is there
 			dirs = append(dirs, shared)
 		}
-		guarded := guardByMounts(policy, roots, canonDenies) == nil
+		guarded := errors.Join(guardByMounts(policy, roots, canonDenies), coverSockets(policy)) == nil
 		if err := dropCapabilities(); err != nil {
 			return nil, nil, err
 		}
-		if guarded {
+		// Nothing mounted keeps a command from making one of noWrite that is not there yet.
+		if guarded && len(noWrite) == 0 {
 			return append(dirs, roots...), nil, nil
 		}
 	}
 	for _, root := range roots {
-		d, f := landlockWritablePaths(root, canonDenies)
+		d, f := landlockWritablePaths(root, slices.Concat(canonDenies, noWrite))
 		dirs, files = append(dirs, d...), append(files, f...)
 	}
 	return dirs, files, nil

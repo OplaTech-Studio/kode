@@ -555,7 +555,7 @@ func TestADenialInPrintModeNamesAWayThatWorks(t *testing.T) {
 		"auto mode, left":  {func() { refused = true; shell(ui.ShellPrompt{Command: "curl x"}); refused = false }, "; run kode without -p", "--"},
 		"an edit":          {func() { edit(ui.EditPrompt{Path: "a"}) }, "--permission-mode acceptEdits", "without -p"},
 		"an edit, always":  {func() { edit(ui.EditPrompt{Path: "AGENTS.md", EveryMode: true}) }, "; run kode without -p", "--"},
-		"a change of keys": {func() { edit(ui.EditPrompt{Path: ".netrc", Secret: "keys"}) }, "private data there; run kode without -p", "--"},
+		"a change of keys": {func() { edit(ui.EditPrompt{Path: ".netrc", Secret: "keys are there"}) }, "keys are there; run kode without -p", "--"},
 		"a file with keys": {func() {
 			_, _ = h.ApproveExternalRead(t.Context(), ui.ExternalReadPrompt{TargetPath: "/h/.netrc", Directory: "/h", Secret: true})
 		}, "; run kode without -p", "--"},

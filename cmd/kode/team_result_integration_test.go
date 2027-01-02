@@ -303,8 +303,8 @@ func TestTheWorkOfATeamChangesNoSecretUnasked(t *testing.T) {
 		answer    func(context.Context, string, string, []string, string) (bool, error)
 		want, key string
 	}{
-		{agent.ModeAuto, says(true), "credentials or private data there; here the user puts it into the checkout", "(none)"},
-		{agent.ModeAcceptEdits, nil, "credentials or private data there; here the user puts it into the checkout", "(none)"},
+		{agent.ModeAuto, says(true), "credentials or what runs by itself there; here the user puts it into the checkout", "(none)"},
+		{agent.ModeAcceptEdits, nil, "credentials or what runs by itself there; here the user puts it into the checkout", "(none)"},
 		{agent.ModeAcceptEdits, says(false), "the user does not want it", "(none)"},
 		{agent.ModeAcceptEdits, says(true), "not committed: 2 files", "x\n"},
 	} {

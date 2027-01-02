@@ -140,13 +140,6 @@ func guardByMounts(policy Policy, roots, canonDenies []string) error {
 		}
 	}
 	beside := filepath.Dir(keep[0])
-	if policy.AllowNetwork {
-		for _, p := range policy.ClosedSockets {
-			if p, err := filepath.EvalSymlinks(p); err == nil && !slices.Contains(covered, p) && !underAny(p, covered) {
-				covered = append(covered, p)
-			}
-		}
-	}
 	for _, denied := range covered {
 		if err := coverUp(beside, denied); err != nil {
 			return err
@@ -161,6 +154,26 @@ func keepPrivate() error {
 		return fmt.Errorf("keep mounts private: %w", err)
 	}
 	return nil
+}
+
+// coverSockets closes the sockets of container daemons to a command with network. It does not
+// depend on guardByMounts, which cannot do its part where the home is the worktree: toCover.
+func coverSockets(policy Policy) error {
+	if !policy.AllowNetwork {
+		return nil
+	}
+	if err := keepPrivate(); err != nil {
+		return err
+	}
+	beside := filepath.Dir(CanonicalOrClean(policy.ProjectTmpDir))
+	var covered []string
+	var failed error
+	for _, p := range policy.ClosedSockets {
+		if p, err := filepath.EvalSymlinks(p); err == nil && !underAny(p, covered) { // else none is there, or it is covered
+			covered, failed = append(covered, p), errors.Join(failed, coverUp(beside, p))
+		}
+	}
+	return failed
 }
 
 func coverUp(beside, denied string) error {

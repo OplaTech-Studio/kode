@@ -357,19 +357,20 @@ const maxNamedFiles = 12 // in the question about them
 var errTheyDeliver = errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
 
 // secretsIn returns the files that differ between two states of the result, since the team
-// began for "", and lie where a home that is the checkout has credentials or private data.
+// began for "", and that nobody changes unasked, as the home of the user is the checkout.
 func (h *teamHost) secretsIn(ctx context.Context, tree *teamTree, from, to string) ([]string, error) {
 	changed, err := tree.changed(ctx, cmp.Or(from, tree.record.Result.StartHead), to)
 	return slices.DeleteFunc(pathsOf(changed), func(p string) bool {
-		ask, refusal := h.app.Authorizer.CheckSecretEdit(filepath.FromSlash(p))
-		return !ask && refusal == ""
+		why, refusal := h.app.Authorizer.CheckHomeEdit(filepath.FromSlash(p))
+		return why == "" && refusal == ""
 	}), err
 }
 
 func (h *teamHost) askToDeliver(ctx context.Context, changes gitChanges, secrets []string) error {
 	var names []string
 	for _, p := range secrets {
-		names = append(names, ui.TermSafe(p)+" (your home has credentials or private data there)")
+		why, _ := h.app.Authorizer.CheckHomeEdit(filepath.FromSlash(p))
+		names = append(names, ui.TermSafe(p+" ("+why+")"))
 	}
 	for _, f := range changes.files {
 		if !slices.Contains(secrets, f.path) {
@@ -423,7 +424,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	case err != nil:
 		return "", err
 	case len(secrets) > 0 && (mode.GoesAlone() || h.app.confirmHere == nil):
-		return "", fmt.Errorf("%s: the home of the user has credentials or private data there; %w", strings.Join(secrets, ", "), errTheyDeliver)
+		return "", fmt.Errorf("%s: the home of the user has credentials or what runs by itself there; %w", strings.Join(secrets, ", "), errTheyDeliver)
 	case asks || len(secrets) > 0:
 		if err := h.askToDeliver(ctx, changes, secrets); err != nil {
 			return "", err

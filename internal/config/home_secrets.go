@@ -21,3 +21,18 @@ var HomeSecrets = []string{
 	".node_repl_history", ".psql_history", ".mysql_history", ".lesshst",
 	"Library/Application Support", "Library/Cookies", "Library/Keychains", "Library/Mail", "Library/Messages",
 }
+
+// HomePrograms are the files and directories under the user's home whose text runs by itself,
+// with all the rights of the user and outside of any sandbox: with the next shell, login or git
+// command, or as the orders of another agent. They hold no secrets and may be read, but who
+// starts kode in the home has to see a change of them as one of HomeSecrets, which has more
+// such places (.claude). What the user starts by its name, such as an editor or what is in
+// .local/bin, is not among them: of that there is no end.
+var HomePrograms = []string{
+	".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases",
+	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".config/zsh", ".config/fish",
+	".gitconfig", ".config/git",
+	".xprofile", ".xsession", ".xsessionrc", ".xinitrc", ".config/autostart",
+	".config/systemd", ".local/share/systemd", ".config/environment.d", "Library/LaunchAgents",
+	".agents/skills",
+}

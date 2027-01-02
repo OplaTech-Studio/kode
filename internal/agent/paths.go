@@ -32,7 +32,7 @@ type pathChecker struct {
 	packageDirs   []string
 	tmp           []*pathguard.Guard // the two tmp dirs of the project, once they exist
 	tmpDir        string             // what $TMPDIR is for a command
-	secrets       []secretPlace      // what homeSecrets found, nil before it looked
+	places        []homePlace        // what homePlaces found, nil before it looked
 	tmpGuard      *pathguard.Guard   // its place in tmp, which a command may also write to; nil until it exists
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
@@ -945,8 +945,16 @@ func (c *pathChecker) readable(p string) bool { return c.everywhere(p, c.inside)
 // any component spelled ".git" in any case counts, which covers a .git that
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
+	return c.writableBut(p, func(q string) bool { return c.placeOf(q) != nil })
+}
+
+// copyable is writable for what stays as it is, such as the source of a copy: config.HomePrograms
+// and the files of skills may be read.
+func (c *pathChecker) copyable(p string) bool { return c.writableBut(p, c.homeSecret) }
+
+func (c *pathChecker) writableBut(p string, closed func(string) bool) bool {
 	if !c.everywhere(p, func(q string) bool {
-		return c.passes(q, (*pathguard.Guard).CheckWrite) && !c.amongSecrets(q) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
+		return c.passes(q, (*pathguard.Guard).CheckWrite) && !closed(q) || c.tmpGuard != nil && c.lands(q, c.tmpGuard)
 	}) {
 		return false
 	}

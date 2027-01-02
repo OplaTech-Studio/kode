@@ -44,7 +44,10 @@ type Policy struct {
 	// kode's own logs in the project state dir, Go's `go env -w` file, and the
 	// directories of skills. What is denied inside one of them stays denied.
 	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
-	AllowNetwork  bool     `json:"allow_network"`
+	// NoWritePaths may be read and not changed, though they lie in the worktree: what runs by
+	// itself in a home that the worktree holds (config.HomePrograms).
+	NoWritePaths []string `json:"no_write_paths,omitempty"`
+	AllowNetwork bool     `json:"allow_network"`
 	// ClosedSockets are the sockets of container daemons, or directories that hold them. A
 	// daemon starts whatever it is told outside the sandbox, so not even a command with
 	// network reaches one. Linux covers those that are there, where it has mounts.
@@ -117,7 +120,7 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 	for _, p := range ws.HiddenPaths {
 		addUnique(p)
 	}
-	var readOnly []string
+	var readOnly, noWrite []string
 	if strings.TrimSpace(ws.TmpDir) != "" {
 		readOnly = append(readOnly, ws.TmpDir)
 	}
@@ -128,6 +131,12 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 		for _, rel := range homeReadOnly {
 			readOnly = append(readOnly, filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel)))
 		}
+		root := []string{CanonicalOrClean(ws.WorktreeRoot)}
+		for _, rel := range config.HomePrograms {
+			if p := filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel)); underAny(CanonicalOrClean(filepath.Dir(p)), root) {
+				noWrite = append(noWrite, p)
+			}
+		}
 	}
 
 	return Policy{
@@ -137,6 +146,7 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 		GitIndexDir:   ws.GitIndexDir,
 		DenyReadPaths: deny,
 		ReadOnlyPaths: readOnly,
+		NoWritePaths:  noWrite,
 		AllowNetwork:  allowNetwork,
 		ClosedSockets: containerSockets(ws.UserHomeDir),
 	}
@@ -222,6 +232,13 @@ func CanonicalOrClean(p string) string {
 		return filepath.Clean(abs)
 	}
 	return filepath.Clean(p)
+}
+
+func allCanonical(paths []string) (out []string) {
+	for _, p := range paths {
+		out = append(out, CanonicalOrClean(p))
+	}
+	return out
 }
 
 // seatbeltBase is the fixed part of every profile. It denies by default and
@@ -384,7 +401,8 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		return "", err
 	}
 	b.WriteString(seatbeltGitMetadataDeny)
-	if err := writeSBPLRule(&b, "deny file-read* file-write*", "subpath", canonDenies); err != nil {
+	noWrite := allCanonical(policy.NoWritePaths)
+	if err := errors.Join(writeSBPLRule(&b, "deny file-write*", "subpath", noWrite), writeSBPLRule(&b, "deny file-read* file-write*", "subpath", canonDenies)); err != nil {
 		return "", err
 	}
 
@@ -432,7 +450,9 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", tmpDirs); err != nil {
 		return "", err
 	}
-	if err := writeSeatbeltEntries(&b, slices.Concat(writable, tmpDirs, above(canonDenies, writable)), policy.GitIndexDir); err != nil {
+	closed := slices.Concat(canonDenies, noWrite)
+	links := linksTo(slices.Concat(policy.DenyReadPaths, policy.NoWritePaths), writable)
+	if err := writeSeatbeltEntries(&b, slices.Concat(writable, tmpDirs, above(closed, writable), links), policy.GitIndexDir); err != nil {
 		return "", err
 	}
 
@@ -451,6 +471,20 @@ func above(denies, writable []string) (dirs []string) {
 		}
 	}
 	return dirs
+}
+
+// linksTo are the links in the writable roots on the way to one of paths. The rules name what
+// they lead to, and a command could put a file of its own in the place of the link.
+func linksTo(paths, writable []string) (links []string) {
+	for _, p := range paths {
+		for ; underAny(p, writable) && !slices.Contains(writable, p); p = filepath.Dir(p) {
+			info, err := os.Lstat(p)
+			if err == nil && info.Mode()&os.ModeSymlink != 0 && !slices.Contains(links, p) {
+				links = append(links, p)
+			}
+		}
+	}
+	return links
 }
 
 // writeSeatbeltEntries says which entries themselves a command may replace: none

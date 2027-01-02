@@ -67,9 +67,9 @@ type EditPrompt struct {
 	Does string
 	// NewPath is where move_file puts the file; its content stays the same.
 	NewPath string
-	// Secret says which file of it lies where the home of the user, which the worktree
-	// holds, keeps credentials or private data. Each such change is asked about, whatever
-	// the user said of others, and the second model answers in auto mode.
+	// Secret says why a file of it is guarded: it lies where the home of the user, which the
+	// worktree holds, keeps credentials or private data, or runs by itself. Each such change is
+	// asked about, whatever the user said of others, and the second model answers in auto mode.
 	Secret string
 	// Also are the other files the same change touches, as a rename does.
 	Also []FileDiff

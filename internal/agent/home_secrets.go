@@ -18,23 +18,33 @@ func (a *Authorizer) HomeSecret(p string) bool {
 	return a != nil && newPathChecker(a).homeSecret(p)
 }
 
-// CheckSecretEdit judges a change of the file p by where it lies: where the home has secrets,
-// those of skills too, the mode that lets kode edit alone does not count. ask is set when
-// somebody has to agree, and refusal when auto mode does not even ask.
-func (a *Authorizer) CheckSecretEdit(p string) (ask bool, refusal string) {
+// CheckHomeEdit judges a change of the file p by where it lies in a home that the workspace
+// holds: where that has secrets, those of skills too, or what runs by itself, the mode that lets
+// kode edit alone does not count. why is set, for the person, when somebody has to agree, and
+// refusal when auto mode does not even ask.
+func (a *Authorizer) CheckHomeEdit(p string) (why, refusal string) {
 	if a == nil || a.Bypasses() {
-		return false, ""
+		return "", ""
 	}
 	paths := newPathChecker(a)
-	if !paths.amongSecrets(p) {
-		return false, ""
+	place := paths.placeOf(p)
+	if place == nil {
+		return "", ""
 	}
-	refusal = a.unlessNamed(paths.landsAt(p), homeSecretSuffix)
-	return refusal == "", refusal
+	file := paths.landsAt(p)
+	switch refusal = a.unlessNamed(file, place.suffix()); {
+	case refusal != "":
+		return "", refusal
+	case place.runs:
+		return "your shell, login, git or another agent runs what is in " + file + " by itself, outside of the sandbox", ""
+	}
+	return "your home has credentials or private data in " + file, ""
 }
 
-// secretPlace is one of config.HomeSecrets that the workspace holds.
-type secretPlace struct {
+// homePlace is one of config.HomeSecrets or, with runs, of config.HomePrograms that the
+// workspace holds.
+type homePlace struct {
+	runs  bool
 	path  string           // with its links followed
 	guard *pathguard.Guard // nil while nothing is there
 	// above is the nearest directory over it that is there, and below the way from that to
@@ -43,86 +53,121 @@ type secretPlace struct {
 	below string
 }
 
-func (s secretPlace) holds(abs string) bool {
-	if s.guard != nil {
-		loc, err := s.guard.Locate(abs)
+func (h homePlace) holds(abs string) bool {
+	if h.guard != nil {
+		loc, err := h.guard.Locate(abs)
 		return err != nil || loc.InWorktree
 	}
-	rel, ok := pathguard.BelowByIdentity(s.above, abs)
-	return ok && pathguard.LexicallyWithin(s.below, strings.ToLower(rel))
+	rel, ok := pathguard.BelowByIdentity(h.above, abs)
+	return ok && pathguard.LexicallyWithin(h.below, strings.ToLower(rel))
 }
 
+// What follows a path that lands in one of homePlaces.
+const (
+	homeSecretSuffix  = ", where the home of the user has credentials or private data"
+	homeProgramSuffix = ", where the home of the user has what a shell, a login, git or an agent runs by itself"
+)
+
+func (h homePlace) suffix() string {
+	if h.runs {
+		return homeProgramSuffix
+	}
+	return homeSecretSuffix
+}
+
+// homeSecret is for reading, which the files of skills are open to.
 func (c *pathChecker) homeSecret(p string) bool {
-	return c.amongSecrets(p) && c.skillDirOf(c.landsAt(p)) == ""
+	place := c.placeOf(p)
+	return place != nil && !place.runs && c.skillDirOf(c.landsAt(p)) == ""
 }
 
-// amongSecrets is homeSecret for a change, which the files of skills are not open to.
-func (c *pathChecker) amongSecrets(p string) bool {
-	if len(c.homeSecrets()) == 0 {
-		return false
+// placeOf is the one of homePlaces that p lands in, nil for any other path. Nobody changes
+// anything there unasked.
+func (c *pathChecker) placeOf(p string) *homePlace {
+	if len(c.homePlaces()) == 0 {
+		return nil
 	}
 	at, err := c.guard.Locate(p)
 	if err != nil || !at.InWorktree {
-		return false // the other checks refuse it, or ask
+		return nil // the other checks refuse it, or ask
 	}
-	return slices.ContainsFunc(c.homeSecrets(), func(s secretPlace) bool { return s.holds(at.Abs) })
+	return c.placeWhere(func(h homePlace) bool { return h.holds(at.Abs) })
 }
 
-// outsideFor is outside, and for a command that writes also the secrets that are not there yet,
-// whose plain names could mean anything else, and the files of skills.
-func (c *pathChecker) outsideFor(s string, use wordUse) bool {
-	return use == useWrite && c.amongSecrets(s) || c.outside(s)
+func (c *pathChecker) placeWhere(is func(homePlace) bool) *homePlace {
+	if i := slices.IndexFunc(c.homePlaces(), is); i >= 0 {
+		return &c.places[i]
+	}
+	return nil
 }
 
-// homeSecrets are the places of config.HomeSecrets that the workspace holds. A project in one
-// of them, such as a skill in ~/.claude, does not hold it.
-func (c *pathChecker) homeSecrets() []secretPlace {
+// outsideFor is outside, and for a command that writes also homePlaces, whose plain names could
+// mean anything else while nothing is there. copied says that it only reads s.
+func (c *pathChecker) outsideFor(s string, use wordUse, copied bool) bool {
+	if use == useWrite {
+		if place := c.placeOf(s); place != nil && (!copied || !place.runs) {
+			return true
+		}
+	}
+	return c.outside(s)
+}
+
+// homePlaces are the places of config.HomeSecrets and config.HomePrograms that the workspace
+// holds. A project in one of them, such as a skill in ~/.claude, does not hold it.
+func (c *pathChecker) homePlaces() []homePlace {
 	switch {
 	case c == nil || c.home == "":
 		return nil
-	case c.secrets != nil:
-		return c.secrets
+	case c.places != nil:
+		return c.places
 	}
-	c.secrets = []secretPlace{}
+	c.places = []homePlace{}
 	holds := map[string]bool{} // by the directory above, of which there are few
-	for _, rel := range config.HomeSecrets {
-		place := filepath.Join(c.home, filepath.FromSlash(rel))
-		dir := filepath.Dir(place)
+	for i, rel := range slices.Concat(config.HomeSecrets, config.HomePrograms) {
+		at := filepath.Join(c.home, filepath.FromSlash(rel))
+		dir := filepath.Dir(at)
 		if _, known := holds[dir]; !known {
-			at, err := c.guard.Locate(dir)
-			holds[dir] = err == nil && at.InWorktree
+			loc, err := c.guard.Locate(dir)
+			holds[dir] = err == nil && loc.InWorktree
 		}
 		if !holds[dir] || rel == ".kode" {
 			continue
 		}
-		if real, err := pathguard.Resolve(place); err == nil {
-			place = real
+		if real, err := pathguard.Resolve(at); err == nil {
+			at = real
 		}
-		secret := secretPlace{path: place}
+		place := homePlace{path: at, runs: i >= len(config.HomeSecrets)}
 		var err error
-		if secret.guard, err = pathguard.New(place, ""); err != nil {
-			secret.guard = nil
-			at, info := nearest(place)
-			below, _ := pathguard.LexicalRel(at, place)
-			secret.above, secret.below = info, strings.ToLower(below)
+		if place.guard, err = pathguard.New(at, ""); err != nil {
+			place.guard = nil
+			top, info := nearest(at)
+			below, _ := pathguard.LexicalRel(top, at)
+			place.above, place.below = info, strings.ToLower(below)
 		}
-		c.secrets = append(c.secrets, secret)
+		c.places = append(c.places, place)
 	}
-	return c.secrets
+	return c.places
 }
 
 // hasSecrets reports whether p is a directory with home secrets in it that are there.
-func (c *pathChecker) hasSecrets(p string) bool {
-	if len(c.homeSecrets()) == 0 {
-		return false
+func (c *pathChecker) hasSecrets(p string) bool { return c.placeBelow(p, true) != nil }
+
+// placeBelow is one of homePlaces, or of those with secrets, that is there and lies in the
+// directory p, if any.
+func (c *pathChecker) placeBelow(p string, secret bool) *homePlace {
+	if len(c.homePlaces()) == 0 {
+		return nil
 	}
 	g, err := pathguard.New(c.landsAt(p), "")
 	if err != nil {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(c.homeSecrets(), func(s secretPlace) bool {
-		loc, err := g.Locate(s.path)
-		return s.guard != nil && (err != nil || loc.InWorktree)
+	return c.placeWhere(func(h homePlace) bool {
+		if h.guard == nil || secret && h.runs {
+			return false
+		}
+		loc, err := g.Locate(h.path)
+		return err != nil || loc.InWorktree
 	})
 }
 
@@ -131,7 +176,7 @@ func (c *pathChecker) hasSecrets(p string) bool {
 // git grep --untracked reads the files that it does not have.
 func (c *pathChecker) readsSecrets(cmd string, args []string) bool {
 	given := cmd == "git" && !(gitVerb(args) == "grep" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--u") }))
-	if given || !readsUnseen(cmd, args) || len(c.homeSecrets()) == 0 {
+	if given || !readsUnseen(cmd, args) || len(c.homePlaces()) == 0 {
 		return false
 	}
 	named := false
@@ -164,74 +209,94 @@ func (c *pathChecker) operand(arg string) (places []string, all bool) {
 	return places, true
 }
 
-// movesSecrets returns what a command does to home secrets that none of its operands is: it
-// takes a directory away that has some, or puts something among them by its own name, as
-// "mv x/.netrc ." does.
-func (c *pathChecker) movesSecrets(argv []string) (named string, found bool) {
+// leavesAlone reports whether the command of view leaves its word i as it is: what cp copies, and
+// what tar packs.
+func leavesAlone(view []string, i int) bool {
+	plain := func(a, options string) bool { return strings.Trim(strings.TrimPrefix(a, "-"), options) == "" }
+	switch cmd := normCmd(view[0]); {
+	case cmd == "cp" && i < len(view)-1:
+		return !slices.ContainsFunc(view[1:], func(a string) bool { return len(a) > 1 && a[0] == '-' && !plain(a, "finpvPrRaLH") })
+	case cmd == "tar" && len(view) > 1:
+		return strings.Contains(view[1], "c") && plain(view[1], "cfvzjJph") && !slices.ContainsFunc(view[2:], func(a string) bool { return strings.HasPrefix(a, "-") })
+	}
+	return false
+}
+
+// movesPlaces returns what a command does to homePlaces that none of its operands is: it takes
+// a directory away that has some, or puts something there by its own name, as "mv x/.netrc ."
+// does.
+func (c *pathChecker) movesPlaces(argv []string) (named string, place *homePlace) {
 	cmd := normCmd(argv[0])
 	spec, edits := editCmds[cmd]
-	if !edits || len(c.homeSecrets()) == 0 {
-		return "", false
+	if !edits || len(c.homePlaces()) == 0 {
+		return "", nil
 	}
 	operands, _, ok := spec.opts.parse(argv[1:])
 	if !ok || len(operands) < spec.minOps {
-		return "", false // it is asked about, or is no such command
+		return "", nil // it is asked about, or is no such command
 	}
 	from, to := operands, ""
 	if spec.minOps == 2 { // mv and cp
 		from, to = operands[:len(operands)-1], operands[len(operands)-1]
 	}
 	for _, arg := range from {
-		places, all := c.operand(arg)
+		names, all := c.operand(arg)
 		if !all {
-			return arg, true
+			return arg, &c.places[0]
 		}
-		for _, p := range places {
-			if slices.Contains([]string{"mv", "rm", "rmdir"}, cmd) && c.hasSecrets(p) {
-				return arg, true
+		for _, p := range names {
+			if slices.Contains([]string{"mv", "rm", "rmdir"}, cmd) {
+				place = c.placeBelow(p, false)
 			}
-			if at, found := c.putsAmongSecrets(p, to); found {
-				return at, true
+			if place != nil {
+				return arg, place
+			}
+			if named, place = c.putsAt(p, to); place != nil {
+				return named, place
 			}
 		}
 	}
-	return "", false
+	return "", nil
 }
 
-// putsAmongSecrets returns where in to a file or a directory p lands that is, or has in it,
-// what would be a home secret there.
-func (c *pathChecker) putsAmongSecrets(p, to string) (at string, found bool) {
+// putsAt returns where in to a file or a directory p lands that is, or has in it, what would be
+// one of homePlaces there.
+func (c *pathChecker) putsAt(p, to string) (at string, place *homePlace) {
 	if to == "" {
-		return "", false
+		return "", nil
 	}
 	for _, dir := range c.from(to) {
 		at, landed := to, c.landsAt(dir)
 		if isDir(landed) {
 			at, landed = filepath.Join(to, filepath.Base(p)), filepath.Join(landed, filepath.Base(p))
 		}
-		if c.amongSecrets(landed) || slices.ContainsFunc(c.homeSecrets(), func(s secretPlace) bool {
-			below, ok := pathguard.LexicalRel(landed, s.path)
+		if place := c.placeOf(landed); place != nil {
+			return at, place
+		}
+		if place := c.placeWhere(func(h homePlace) bool {
+			below, ok := pathguard.LexicalRel(landed, h.path)
 			return ok && below != "." && pathExists(filepath.Join(c.landsAt(p), below))
-		}) {
-			return at, true
+		}); place != nil {
+			return at, place
 		}
 	}
-	return "", false
+	return "", nil
 }
-
-// homeSecretSuffix follows a path that lands in one of homeSecrets.
-const homeSecretSuffix = ", where the home of the user has credentials or private data"
 
 // sayWhere follows p in the reason for asking about it. through says by which link or cd a
 // path may lead out.
 func (c *pathChecker) sayWhere(p, through string) string {
-	if c != nil && slices.ContainsFunc(c.from(p), c.amongSecrets) {
-		return homeSecretSuffix
+	if c != nil {
+		for _, q := range c.from(p) {
+			if place := c.placeOf(q); place != nil {
+				return place.suffix()
+			}
+		}
 	}
 	return outsideWorkspaceSuffix + through
 }
 
 // saysWhere reports whether why names a place that is asked about.
 func saysWhere(why string) bool {
-	return strings.HasSuffix(why, outsideWorkspaceSuffix) || strings.HasSuffix(why, homeSecretSuffix)
+	return slices.ContainsFunc([]string{outsideWorkspaceSuffix, homeSecretSuffix, homeProgramSuffix}, func(suffix string) bool { return strings.HasSuffix(why, suffix) })
 }

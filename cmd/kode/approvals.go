@@ -130,7 +130,7 @@ func (h *headlessApprover) ApproveEdit(ctx context.Context, req ui.EditPrompt) (
 	case req.EveryMode:
 		hint = withoutPrint
 	case req.Secret != "":
-		hint = "your home has credentials or private data there; " + withoutPrint
+		hint = oneLine(req.Secret) + "; " + withoutPrint
 	}
 	h.notice("denied %s %s (no one can approve in -p mode; %s)", op, oneLine(req.Path), hint)
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil

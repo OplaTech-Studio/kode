@@ -98,20 +98,20 @@ func TestAChangeOfASecretIsJudgedByItsPlace(t *testing.T) {
 		auth.SetSkillDirs(func() []string { return []string{filepath.Join(home, ".claude", "skills", "x")} })
 		for name, want := range map[string]verdict{
 			".ssh/config": want, home + "/.ssh/new": want, "notes/link": want, ".npmrc": want, ".gnupg/a/b": want, ".claude/skills/x/a.md": want,
-			"notes/a.md": {}, ".config/app.yml": {}, ".config/new": {}, ".bashrc": {}, ".npmrc2": {},
+			"notes/a.md": {}, ".config/app.yml": {}, ".config/new": {}, ".bashrc": want, ".config/fish/a": want, ".npmrc2": {},
 		} {
-			ask, refusal := auth.CheckSecretEdit(name)
-			if got := (verdict{ask, refusal != ""}); got != want {
+			why, refusal := auth.CheckHomeEdit(name)
+			if got := (verdict{why != "", refusal != ""}); got != want {
 				t.Errorf("%s: %s = %+v (%s), want %+v", mode, name, got, refusal, want)
 			}
 		}
 		auth.UserSaid("add my key to ~/.ssh")
-		if ask, refusal := auth.CheckSecretEdit(".ssh/new"); ask != (mode != "bypassPermissions") || refusal != "" {
-			t.Errorf("%s, named: %v, %q", mode, ask, refusal)
+		if why, refusal := auth.CheckHomeEdit(".ssh/new"); (why != "") != (mode != "bypassPermissions") || refusal != "" {
+			t.Errorf("%s, named: %q, %q", mode, why, refusal)
 		}
 	}
 	var none *agent.Authorizer
-	if ask, refusal := none.CheckSecretEdit(".ssh/config"); ask || refusal != "" {
-		t.Errorf("%v, %q", ask, refusal)
+	if why, refusal := none.CheckHomeEdit(".ssh/config"); why != "" || refusal != "" {
+		t.Errorf("%q, %q", why, refusal)
 	}
 }

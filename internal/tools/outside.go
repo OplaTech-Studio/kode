@@ -300,6 +300,26 @@ func (s *sharedFSState) refusedKeys(output string) bool {
 	return false
 }
 
+const homeProgramNote = "[The user's shell, login, git or another agent runs this file of their home by itself, so your commands find it read-only. " +
+	"Change it with edit_file or write_file, which ask the user.]"
+
+// refusedProgram reports whether output tells of one of config.HomePrograms that the sandbox
+// did not let the command change.
+func (s *sharedFSState) refusedProgram(output string, policy *sandbox.Policy) bool {
+	if len(policy.NoWritePaths) == 0 {
+		return false
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if refusedAccess.MatchString(line) && slices.ContainsFunc(policy.NoWritePaths, func(p string) bool {
+			rel, ok := pathguard.LexicalRel(s.ws.UserHomeDir, p)
+			return ok && strings.Contains(line, rel)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // saysOutside tells the user of a command that left the sandbox without a question.
 func saysOutside(out CallOutput, unasked bool) CallOutput {
 	if unasked {

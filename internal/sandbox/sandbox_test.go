@@ -451,6 +451,40 @@ func TestSeatbeltProfileKeepsDirectoriesOfDeniedPathsInPlace(t *testing.T) {
 	}
 }
 
+// What runs by itself in a home that is the worktree stays readable. Another project has no rule
+// for it.
+func TestSeatbeltProfileKeepsWhatRunsByItselfInTheHome(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "dotfiles", "zshrc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dotfiles/zshrc", filepath.Join(home, ".zshrc")); err != nil {
+		t.Fatal(err)
+	}
+	ws := config.WorkspacePaths{UserHomeDir: home, HomeDir: filepath.Join(home, ".kode"), WorktreeRoot: home}
+	profile, err := sandbox.BuildSeatbeltProfile(sandbox.DefaultPolicy(ws, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rule, _ := strings.Cut(profile, "(deny file-write* (subpath")
+	rule, _, _ = strings.Cut(rule, "\n")
+	entries := profile[strings.LastIndex(profile, "(deny file-write-create file-write-unlink"):]
+	if !strings.Contains(rule, `"`+home+`/.config/fish"`) || !strings.Contains(rule, `"`+home+`/dotfiles/zshrc"`) || !strings.Contains(entries, `"`+home+`/.zshrc"`) || !strings.Contains(entries, `"`+home+`/.config"`) {
+		t.Errorf("not kept:\n%s\n%s", rule, entries)
+	}
+	if strings.Contains(strings.ReplaceAll(profile, "(deny file-write* (subpath"+rule, ""), ".config/fish\")") {
+		t.Errorf("it cannot be read:\n%s", profile)
+	}
+	ws.WorktreeRoot = filepath.Join(home, "dotfiles")
+	if policy := sandbox.DefaultPolicy(ws, false); len(policy.NoWritePaths) != 0 {
+		t.Errorf("in another project: %q", policy.NoWritePaths)
+	}
+}
+
 // The seatbelt reaper ends every command with kill(-1, SIGKILL) from inside
 // the sandbox. That is only safe while the profile limits signals to the
 // command's own sandbox instance; a broader signal grant would make it kill

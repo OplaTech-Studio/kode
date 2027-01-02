@@ -335,8 +335,8 @@ func (s *sharedFSState) isAgreed(file string) bool {
 	if _, agreed := s.agreedSecrets.Load(file); agreed {
 		return true
 	}
-	ask, refusal := s.defaultAuth.CheckSecretEdit(file)
-	return !ask && refusal == ""
+	why, refusal := s.defaultAuth.CheckHomeEdit(file)
+	return why == "" && refusal == ""
 }
 
 // hasGitComponent reports a ".git" component in any letter case. Identity

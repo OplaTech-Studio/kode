@@ -63,6 +63,8 @@ type evaluation struct {
 	// is set while the script of such a one is reviewed.
 	shown map[*syntax.Stmt]bool
 	shows bool
+	// copied are the words of writing commands that they only read, see leavesAlone.
+	copied map[*syntax.Word]bool
 	// asked is why the command asks when an ask rule matches one of its calls,
 	// wherever it stands.
 	asked string
@@ -157,6 +159,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	plan.HideDenied = alone && e.held && e.guardsReads()
 	plan.Unseen = plan.HideDenied && e.unseen
 	plan.GitLooks, plan.GitAlone = looks, gitAlone
+	plan.ChangesPrograms = strings.Contains(plan.Reason, homeProgramSuffix)
 	return plan
 }
 
@@ -166,7 +169,7 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	off := a.SandboxOff()
 	a.session.mu.RLock()
-	e := &evaluation{shown: map[*syntax.Stmt]bool{}, mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
+	e := &evaluation{shown: map[*syntax.Stmt]bool{}, copied: map[*syntax.Word]bool{}, mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
 	said := a.session.said
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
@@ -503,7 +506,7 @@ func (e *evaluation) riskyUse(cmd string, argv []string) string {
 // and "~" forms do not qualify.
 func (e *evaluation) cdOK(argv []string) bool {
 	target, ok := cdTarget(argv)
-	return ok && !strings.HasPrefix(target, "~") && e.paths.writable(target)
+	return ok && !strings.HasPrefix(target, "~") && e.paths.copyable(target)
 }
 
 // review walks the whole command for what auto mode asks about although the
@@ -653,11 +656,8 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 			return why, false
 		}
 	}
-	for _, view := range ruleViews(readCall(call.Args).known) {
-		if named, secrets := e.paths.movesSecrets(view); secrets {
-			e.refuse = !e.userNamed(named)
-			return writesPrefix + named + homeSecretSuffix, false
-		}
+	if why := e.reviewPlaces(call); why != "" {
+		return why, false
 	}
 	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
@@ -686,6 +686,24 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return why, network
 	}
 	return e.reviewCall(call, !namesShell(st))
+}
+
+// reviewPlaces returns why call changes homePlaces that none of its operands is, and notes which
+// of them it only reads.
+func (e *evaluation) reviewPlaces(call *syntax.CallExpr) (reason string) {
+	known := readCall(call.Args).known
+	for _, view := range ruleViews(known) {
+		if named, place := e.paths.movesPlaces(view); place != nil {
+			e.refuse = !e.userNamed(named)
+			return writesPrefix + named + place.suffix()
+		}
+		for i := range view {
+			if len(known) == len(call.Args) && leavesAlone(view, i) { // else a word is none that kode can read
+				e.copied[call.Args[len(known)-len(view)+i]] = true
+			}
+		}
+	}
+	return ""
 }
 
 // unclear marks reason as one that the model can avoid by writing the command
@@ -927,7 +945,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 		for _, p := range pathCandidates(e.paths.named(text)) {
 			through := ""
 			if !slices.ContainsFunc(e.paths.seenBy(w, p), func(q string) bool {
-				if e.paths.outsideFor(q, use) {
+				if e.paths.outsideFor(q, use, e.copied[w]) {
 					return !e.paths.systemReadOK(q, use, partial)
 				}
 				if !pattern {
