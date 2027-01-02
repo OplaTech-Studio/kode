@@ -528,7 +528,7 @@ export async function openNew() {
   let pickedFolder = ''
   const copies = new Set()
   const where = el('p', { class: 'foot' })
-  const folderPills = el('div', { class: 'pill-group', role: 'group', 'aria-label': 'Folder' })
+  const folderWrap = el('div')
   const modePills = el('div', { class: 'pill-group', role: 'group', 'aria-label': 'Mode' })
   const places = {}
   const commands = () => pickedFolder && suggest(places[pickedFolder] ||= { folder: pickedFolder }, want)
@@ -585,7 +585,7 @@ export async function openNew() {
   const d = sheet('New session',
     el('div', {}, want, ...commandMenu('Start')),
     el('p', { class: 'sheet-label', text: 'Folder' }),
-    folderPills,
+    folderWrap,
     where,
     el('p', { class: 'sheet-label', text: 'Permission mode' }),
     modePills,
@@ -612,17 +612,30 @@ export async function openNew() {
     }
     folders.filter(f => f.copy).forEach(f => copies.add(f.path))
     pickedFolder = folders[0].path
-    const renderFolders = () => {
-      folderPills.replaceChildren(...folders.map(f => el('button', {
-        type: 'button',
-        class: 'pill-choice',
-        'data-folder': f.path,
-        'aria-pressed': String(pickedFolder === f.path),
-        text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name,
-        onclick: () => { pickedFolder = f.path; renderFolders(); sayFolder(); commands() },
-      })))
+    const labelOf = f => folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name
+    if (folders.length > 5) {
+      const select = el('select', {
+        class: 'line',
+        'aria-label': 'Folder',
+        onchange: () => { pickedFolder = select.value; sayFolder(); commands() },
+      }, folders.map(f => el('option', { value: f.path, text: labelOf(f) })))
+      select.value = pickedFolder
+      folderWrap.replaceChildren(el('div', { class: 'pick' }, select, icon('down', 'ic-xs')))
+    } else {
+      const folderPills = el('div', { class: 'pill-group', role: 'group', 'aria-label': 'Folder' })
+      const renderFolders = () => {
+        folderPills.replaceChildren(...folders.map(f => el('button', {
+          type: 'button',
+          class: 'pill-choice',
+          'data-folder': f.path,
+          'aria-pressed': String(pickedFolder === f.path),
+          text: labelOf(f),
+          onclick: () => { pickedFolder = f.path; renderFolders(); sayFolder(); commands() },
+        })))
+      }
+      renderFolders()
+      folderWrap.replaceChildren(folderPills)
     }
-    renderFolders()
     sayFolder()
     commands()
     start.disabled = false

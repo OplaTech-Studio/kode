@@ -863,6 +863,96 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// smallUiAndCleanupFixes verifies folder select when >5 folders, reveal-btn vertical padding,
+// image pill alongside attached text files, natural "signed in on" device dates, and answering Set cleanup.
+async function smallUiAndCleanupFixes() {
+  const { answering, question } = await import('/ask.js')
+  const origFetch = window.fetch
+  try {
+    // 1. >5 folders in New session renders a <select> inside .pick instead of a tall pill wall
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/folders')) {
+        const folders = Array.from({ length: 7 }, (_, i) => ({ name: 'repo-' + i, path: '/work/repo-' + i, copy: i % 2 === 0 }))
+        return Promise.resolve(new Response(JSON.stringify({ folders }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    $('#back').click()
+    await wait('home before openNew', () => $('#app').dataset.view === 'list')
+    $('#fresh').click()
+    await wait('folder control populated', () => $('#sheet').open && ($('#sheet select') || $('#sheet [data-folder]')))
+    const sel = $('#sheet select')
+    const folderPills = $('#sheet').querySelectorAll('[data-folder]').length
+    check('New session uses a compact select dropdown when more than 5 folders are available',
+      !!sel && sel.options.length === 7 && folderPills === 0,
+      JSON.stringify({ hasSelect: !!sel, optCount: sel?.options.length || 0, folderPills }))
+    $('#sheet').close()
+
+    // 2. Devices sheet uses "signed in on <date>" for older dates
+    const tenDaysAgo = Date.now() - 10 * 864e5
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/devices')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          devices: [{ id: 'd1', name: 'Phone', this: true, seen: Date.now(), created: tenDaysAgo }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    $('#devices').click()
+    await wait('device row rendered', () => $('#sheet .device-row'))
+    const devText = $('#sheet .device-row').innerText
+    check('devices sheet includes "on" before older sign-in dates',
+      /signed in on \S+/.test(devText),
+      devText)
+    $('#sheet').close()
+
+    // 3. .reveal-btn has vertical padding so wrapped text never touches borders
+    const probe = document.createElement('button')
+    probe.className = 'reveal-btn'
+    probe.textContent = 'Show all 400 lines'
+    document.body.append(probe)
+    const prs = getComputedStyle(probe)
+    const padY = parseFloat(prs.paddingTop) + parseFloat(prs.paddingBottom)
+    probe.remove()
+    check('reveal-btn keeps vertical padding for multi-line wrapped labels', padY >= 16, `padY=${padY}`)
+
+    // 4. User message with both attached text file and pictures keeps the image pill in .msg-attachments
+    window.fetch = origFetch
+    await open('a')
+    await test('holds', [{ kind: 'me', text: 'Look at this\n\nnotes.txt:\n```\nhello\n```', images: 2 }])
+    await wait('mixed attachment message rendered', () => $('#talk .me .file-change'))
+    const imgPill = $('#talk .me .msg-attachments .msg-file-tag')
+    check('message with both attached text file and images still shows the image pill in .msg-attachments',
+      !!imgPill && imgPill.innerText.includes('2 pictures'),
+      $('#talk .me')?.innerHTML || '')
+    await test('holds', [])
+
+    // 5. answering Set cleans up completed question IDs instead of growing indefinitely
+    window.fetch = (url, opts) => {
+      if (String(url).includes('/api/answer')) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return origFetch(url, opts)
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const q = {
+      id: 'q-cleanup-1', digest: 'd-c1', asks: 'Proceed?',
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No' }],
+    }
+    const view = question('a', q, () => {}, { home: false })
+    host.append(view)
+    await sleep(750)
+    ;[...view.querySelectorAll('button')].find(b => b.textContent === 'Allow').click()
+    await wait('q-cleanup-1 removed from answering Set after settlement', () => !answering.has('q-cleanup-1'), 4500)
+    check('answering Set cleans up question IDs after settlement', !answering.has('q-cleanup-1'))
+    host.remove()
+  } finally {
+    window.fetch = origFetch
+    if ($('#sheet').open) $('#sheet').close()
+  }
+}
+
 // strictLinkAndPictureGuards verifies mailto: links require a plain email address without query
 // parameters and isPicture accepts only valid base64 PNG data URLs.
 async function strictLinkAndPictureGuards() {
@@ -2007,6 +2097,7 @@ try {
   await wideRailSummaryAndAltNav()
   await deleteGuardAndEmptyPartsDraft()
   await strictLinkAndPictureGuards()
+  await smallUiAndCleanupFixes()
   await focusStage()
   await themeAndChoosers()
   await badHash()

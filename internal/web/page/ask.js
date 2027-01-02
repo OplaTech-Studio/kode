@@ -266,9 +266,11 @@ export function question(session, q, gone, opts = {}) {
       const phrase = settlePhrase(q, answer)
       announce(phrase)
       gone('', { approved, phrase })
+      setTimeout(() => answering.delete(q.id), 3000)
       return true
     } catch (problem) {
       if (problem.code === 'answered') {
+        answering.delete(q.id)
         gone(problem.message)
         return true
       }

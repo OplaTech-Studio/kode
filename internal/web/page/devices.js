@@ -2,7 +2,7 @@ import { ago, applyTheme, el, getTheme, sheet, sure } from './ui.js'
 import { ask } from './api.js'
 import { notifySwitch } from './notify.js'
 
-const past = when => /m$/.test(when) ? when + ' ago' : when
+const past = when => when === 'now' ? 'now' : /^\d+m$/.test(when) ? when + ' ago' : /^\d{1,2}:\d{2}/.test(when) ? 'at ' + when : 'on ' + when
 const seen = d => {
   const when = ago(d.seen), now = d.this ? 'This device' : when === 'now' ? 'Here now' : 'Last seen ' + past(when)
   return now + ', signed in ' + past(ago(d.created))

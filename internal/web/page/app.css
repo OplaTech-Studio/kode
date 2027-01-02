@@ -1020,7 +1020,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 .reveal-btn {
   width: 100%;
   min-height: 46px;
-  padding: 0 14px;
+  padding: 10px 14px;
   border-radius: 12px;
   background: var(--well);
   font-size: var(--t-past);

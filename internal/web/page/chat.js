@@ -251,14 +251,12 @@ function me(e) {
     attachedFiles.push({ name, inside })
     return ''
   })
-  const tags = []
-  for (const f of attachedFiles) tags.push(el('span', { class: 'msg-file-tag' }, icon('file', 'ic-xs'), el('span', { class: 'cut', text: f.name })))
-  if (e.images) tags.push(el('span', { class: 'msg-file-tag' }, icon('image', 'ic-xs'), el('span', { text: e.images === 1 ? '1 picture' : `${e.images} pictures` })))
+  const imageTag = e.images ? el('span', { class: 'msg-file-tag' }, icon('image', 'ic-xs'), el('span', { text: e.images === 1 ? '1 picture' : `${e.images} pictures` })) : null
   const fileDetails = attachedFiles.map(f => el('details', { class: 'file-change' }, el('summary', {}, icon('chevron', 'ic-xs'), el('span', { class: 'cut', text: f.name })), el('pre', { class: 'box', text: f.inside })))
   const said = el('div', { text: cleaned }), long = cleaned.length > 1500 || cleaned.split('\n').length > 18
   const all = long && el('button', { type: 'button', class: 'link', text: 'Show all of it', onclick: () => { said.classList.toggle('long'); all.textContent = said.classList.contains('long') ? 'Show all of it' : 'Show less' } })
   if (long) said.className = 'long'
-  return el('div', { class: 'me' }, tags.length > 0 && !fileDetails.length && el('div', { class: 'msg-attachments' }, tags), cleaned && said, all, fileDetails, e.images && fileDetails.length > 0 && el('span', { class: 'foot', text: e.images === 1 ? '1 picture' : `${e.images} pictures` }))
+  return el('div', { class: 'me' }, imageTag && el('div', { class: 'msg-attachments' }, imageTag), cleaned && said, all, fileDetails)
 }
 
 const recapOpens = /^(since you wrote "|the whole session, )/
