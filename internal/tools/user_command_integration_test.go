@@ -24,6 +24,9 @@ func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {
 		t.Fatalf("zsh is required for integration test: %v", err)
 	}
 	env := setupTestSuiteEnv(t, "default")
+	// The user has started kode below the root.
+	env.ws.CWD = filepath.Join(env.ws.WorktreeRoot, "below it")
+	mkdirAll(t, env.ws.CWD)
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
 		Config:        env.cfg,
 		Workspace:     env.ws,
@@ -39,9 +42,9 @@ func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reg.Close() })
 
-	// A real command first: it runs in the worktree with stdin from /dev/null.
+	// A real command first: it runs where the user is, with stdin from /dev/null.
 	res, err := reg.RunUserCommand(context.Background(), "pwd -P; cat; echo err >&2; exit 4")
-	wantDir, _ := filepath.EvalSymlinks(env.ws.WorktreeRoot)
+	wantDir, _ := filepath.EvalSymlinks(env.ws.CWD)
 	if err != nil || res.Stdout != wantDir || res.Stderr != "err" || res.ExitCode != 4 {
 		t.Fatalf("RunUserCommand = %+v, %v; want stdout %q, stderr \"err\", exit 4", res, err, wantDir)
 	}
@@ -61,7 +64,7 @@ func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {
 		_, runErr := reg.RunUserCommand(ctx, "sleep 60 & echo $! > bash-mode.pid; wait")
 		done <- runErr
 	}()
-	pidFile := filepath.Join(env.ws.WorktreeRoot, "bash-mode.pid")
+	pidFile := filepath.Join(env.ws.CWD, "bash-mode.pid")
 	var pid int
 	for deadline := time.Now().Add(30 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if raw, rErr := os.ReadFile(pidFile); rErr == nil {

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -796,7 +797,7 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	res, err := t.state.usersRunner(runCtx, procgroup.Spec{
 		Path:     procgroup.DefaultShell().Name,
 		Args:     []string{"-c", cmdStr},
-		Dir:      t.state.ws.WorktreeRoot,
+		Dir:      cmp.Or(t.state.ws.CWD, t.state.ws.WorktreeRoot),
 		Env:      config.UserShellEnv(t.state.cfg),
 		KeepEnds: true,
 	}, nil)
