@@ -161,7 +161,7 @@ const waitsForJudge = "waits for the second model: "
 
 // shows says on the screens that the main agent waits for the second model, and when that is asked next.
 func (j *autoJudge) shows(why string, in time.Duration) {
-	j.app.activity.AskAgain(ui.AskAgain{Why: waitsForJudge + why, In: in, Help: ui.WaitHelp})
+	j.app.activity.AskAgain(ui.AskAgain{Why: waitsForJudge + why, In: in})
 	j.app.background.refusedFor(why, in)
 }
 

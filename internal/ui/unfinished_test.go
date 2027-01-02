@@ -70,7 +70,7 @@ func TestAnAnswerThatStandsStillSaysSo(t *testing.T) {
 		_ = s.WriteText("The answer is\n\nfor")
 		time.Sleep(25 * time.Second)
 		synctest.Wait()
-		if got := scrollback(&out); !strings.Contains(got, "for") || !strings.Contains(got, "no more from the provider for 25s · esc to stop") {
+		if got := scrollback(&out); !strings.Contains(got, "for") || !strings.Contains(got, "no more from the provider for 25s · ctrl+c to stop") {
 			t.Errorf("after 25 seconds the screen shows\n%s", got)
 		}
 		_ = s.WriteText("ty-two")

@@ -134,7 +134,7 @@ func (a *Activity) unfinishedSeqLocked() ([]byte, int) {
 	rows := slices.Clone(a.unfinished[max(0, len(a.unfinished)-most):])
 	quiet := a.quietLocked(a.now())
 	if a.stands = quiet > 0 && a.animate; a.stands {
-		rows = append(rows, "  "+a.r.styles.Dim("no more from the provider for "+formatElapsed(quiet)+" · esc to stop"))
+		rows = append(rows, "  "+a.r.styles.Dim("no more from the provider for "+formatElapsed(quiet)+" · "+a.StopHelp()))
 	}
 	if len(rows) == 0 {
 		return nil, 0

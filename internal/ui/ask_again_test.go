@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -11,14 +12,15 @@ import (
 // kode gives up and which keys help are on the screen whole, at every usual width.
 func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 	t.Parallel()
+	scr := newFullscreenRig(t, 120, 30).scr
 	for _, cols := range []int{120, 80, 76, 60} {
 		now := time.Unix(1_700_000_000, 0)
-		a := NewActivity(NewRenderer(&bytes.Buffer{}, NewStyles(true)), false, func() int { return cols })
+		a := NewActivity(NewRenderer(scr, NewStyles(true)), false, func() int { return cols })
 		a.now = func() time.Time { return now }
 		a.Thinking(1)
 		a.AskAgain(AskAgain{
 			Why: "the provider has a fault (HTTP 500)",
-			In:  27*time.Second + 100*time.Millisecond, Left: 124 * time.Second, Help: WaitHelp,
+			In:  27*time.Second + 100*time.Millisecond, Left: 124 * time.Second,
 		})
 		shown := func() string {
 			_, line, rows := a.zoneLocked()
@@ -67,24 +69,32 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 func TestAWaitForTheProviderIsAWarning(t *testing.T) {
 	t.Parallel()
 	st := NewStyles(false)
+	const keys = "esc to stop · /model for another model"
+	scr := newFullscreenRig(t, 100, 30).scr
 	for _, tc := range []struct {
-		cols int
-		pet  bool
-		want string
+		cols    int
+		pet     bool
+		want    string
+		classic bool
 	}{
-		{100, false, "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself · " + WaitHelp},
-		{80, false, "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + WaitHelp},
-		{44, false, "the quota is used up|kode tries again in 4s|pauses in about 2 minutes, then goes on|by itself|" + WaitHelp},
-		{100, true, "|the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + WaitHelp},
+		{cols: 100, want: "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself · " + keys},
+		{cols: 80, want: "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + keys},
+		{cols: 80, want: "the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself · ctrl+c to stop", classic: true},
+		{cols: 44, want: "the quota is used up|kode tries again in 4s|pauses in about 2 minutes, then goes on|by itself|" + keys},
+		{cols: 100, pet: true, want: "|the quota is used up · kode tries again in 4s|pauses in about 2 minutes, then goes on by itself|" + keys},
 	} {
 		now := time.Unix(1_700_000_000, 0)
-		a := NewActivity(NewRenderer(&bytes.Buffer{}, st), false, func() int { return tc.cols })
+		out := io.Writer(scr)
+		if tc.classic {
+			out = &bytes.Buffer{}
+		}
+		a := NewActivity(NewRenderer(out, st), false, func() int { return tc.cols })
 		a.now = func() time.Time { return now }
 		if tc.pet {
 			a.AttachPet(NewAxolotlPet(st))
 		}
 		a.Thinking(1)
-		a.AskAgain(AskAgain{Why: "the quota is used up", In: 4 * time.Second, Left: 124 * time.Second, Help: WaitHelp, GoesOn: true})
+		a.AskAgain(AskAgain{Why: "the quota is used up", In: 4 * time.Second, Left: 124 * time.Second, GoesOn: true})
 		_, text, _ := a.zoneLocked()
 		head, _, _ := strings.Cut(strings.TrimPrefix(tc.want, "|"), "|")
 		if !strings.Contains(text, st.Warn(string([]rune(spinnerFrames)[0])+" "+head)) {
@@ -102,6 +112,45 @@ func TestAWaitForTheProviderIsAWarning(t *testing.T) {
 	}
 }
 
+// In the classic view kode reads no key during a turn: esc does nothing there, and /model waits for its end.
+func TestHowToStopIsSaidForTheViewThatTheUserHas(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		out        io.Writer
+		stop, wait string
+	}{
+		{&lockedBuffer{}, "ctrl+c to stop", "ctrl+c to stop"},
+		{newFullscreenRig(t, 100, 30).scr, "esc to stop", "esc to stop · /model for another model"},
+	} {
+		a := NewActivity(NewRenderer(tc.out, NewStyles(true)), true, func() int { return 100 })
+		began := time.Unix(1_700_000_000, 0)
+		at := func(later time.Duration, rows func() string) string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			was := a.now
+			a.now = func() time.Time { return began.Add(later) }
+			defer func() { a.now = was }()
+			return rows()
+		}
+		a.now = func() time.Time { return began }
+		a.Thinking(1)
+		if got := a.StopHelp(); got != tc.stop {
+			t.Errorf("it says %q, want %q", got, tc.stop)
+		}
+		silent := at(42*time.Second, func() string { _, text, _ := a.zoneLocked(); return text })
+		if !strings.HasSuffix(silent, "no word from the provider for 42s\r\n  "+tc.wait) {
+			t.Errorf("want %q while the provider is silent: %q", tc.wait, silent)
+		}
+		a.Streaming()
+		a.unfinishedLine([]string{"  for"})
+		still := at(25*time.Second, func() string { seq, _ := a.unfinishedSeqLocked(); return string(seq) })
+		if !strings.HasSuffix(still, "for 25s · "+tc.stop) {
+			t.Errorf("want %q where the answer stands still: %q", tc.stop, still)
+		}
+		a.Finish()
+	}
+}
+
 // A wait of a tool that runs, as for the second model, has the line while it lasts. Nobody gives up
 // there, so the row below has the keys alone, and then the line is that of the tool again.
 func TestTheWaitOfAToolHasTheLineOfIt(t *testing.T) {
@@ -116,13 +165,13 @@ func TestTheWaitOfAToolHasTheLineOfIt(t *testing.T) {
 		return line
 	}
 	for range 2 {
-		a.AskAgain(AskAgain{Why: "waits for the second model: the quota is used up", In: 42 * time.Second, Help: WaitHelp})
+		a.AskAgain(AskAgain{Why: "waits for the second model: the quota is used up", In: 42 * time.Second})
 		if got := line(); !strings.Contains(got, "waits for the second model: the quota is used up · kode tries again in 42s") ||
-			!strings.HasSuffix(got, "\r\n  "+WaitHelp) || strings.Contains(got, "git push") {
+			!strings.HasSuffix(got, "\r\n  ctrl+c to stop") || strings.Contains(got, "git push") {
 			t.Errorf("while it waits: %q", got)
 		}
 		a.AnsweredAgain()
-		if got := line(); !strings.Contains(got, "bash(git push)") || strings.Contains(got, "second model") || strings.Contains(got, WaitHelp) {
+		if got := line(); !strings.Contains(got, "bash(git push)") || strings.Contains(got, "second model") || strings.Contains(got, "to stop") {
 			t.Errorf("behind the wait: %q", got)
 		}
 		if does, _, _ := a.turnNow(); does != "bash(git push)" {

@@ -8,15 +8,29 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
-// WaitHelp is what the user can do while the provider does not answer.
-const WaitHelp = "esc to stop · /model for another model"
+// StopHelp says how the user stops what runs. In the classic view nothing reads the keys during a turn, so
+// only the one that the terminal knows itself does it.
+func (a *Activity) StopHelp() string {
+	if a.r.screen() == nil {
+		return "ctrl+c to stop"
+	}
+	return "esc to stop"
+}
+
+// waitHelp is all that the user can do while the provider does not answer. In the classic view a command
+// waits for the end of the turn, so it is no help there.
+func (a *Activity) waitHelp() string {
+	if a.r.screen() == nil {
+		return a.StopHelp()
+	}
+	return a.StopHelp() + " · /model for another model"
+}
 
 // AskAgain is a request to the model that failed and is sent again.
 type AskAgain struct {
 	Why    string        // what went wrong, in words
 	In     time.Duration // until the next try
 	Left   time.Duration // about how long it goes on if no try works, 0 for as long as it takes
-	Help   string        // what the user can do now
 	GoesOn bool          // the work does so later by itself when no try works
 }
 
@@ -79,7 +93,7 @@ func (w *askAgain) line(now time.Time, cols int) (line, later string) {
 
 // rows are when kode gives up, or pauses, and what helps, on as many rows of cols columns as it takes.
 // later comes before that.
-func (w *askAgain) rows(now time.Time, later string, cols int, dim func(string) string) []string {
+func (w *askAgain) rows(now time.Time, later, help string, cols int, dim func(string) string) []string {
 	then := "gives up in " + roughly(w.end.Sub(now))
 	switch {
 	case w.Left == 0:
@@ -90,7 +104,7 @@ func (w *askAgain) rows(now time.Time, later string, cols int, dim func(string) 
 	if later != "" {
 		then = strings.TrimSuffix(later+" · "+then, " · ")
 	}
-	return waitRows(then, w.Help, cols, dim)
+	return waitRows(then, help, cols, dim)
 }
 
 // waitRows are the rows under a status line about a wait: what comes, and behind it, or on a row of

@@ -26,5 +26,5 @@ func TestTheScreenSaysWhyATurnWaits(t *testing.T) {
 	activity := ui.NewActivity(ui.NewRenderer(&screen, ui.NewStyles(false)), true, func() int { return 100 })
 	defer activity.Finish()
 	activityHooks(activity, nil).OnPause(32*time.Second, 17)
-	waitForOutput(t, &screen, "17 steps brought nothing new; the next one comes in 32s")
+	waitForOutput(t, &screen, "17 steps brought nothing new; the next one comes in 32s · ctrl+c to stop")
 }

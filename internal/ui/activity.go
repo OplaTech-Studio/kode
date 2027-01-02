@@ -898,9 +898,9 @@ func (a *Activity) statusRowsLocked(now time.Time, cols int) (text string, n int
 	rows := []string{a.spinnerLineLocked(now, textCols)}
 	if w := a.againLocked(); w != nil {
 		_, later := w.line(now, textCols-spinnerCols)
-		rows = append(rows, w.rows(now, later, textCols+1, a.r.styles.Dim)...)
+		rows = append(rows, w.rows(now, later, a.waitHelp(), textCols+1, a.r.styles.Dim)...)
 	} else if a.silentLocked(now) > 0 {
-		rows = append(rows, waitRows("", WaitHelp, textCols+1, a.r.styles.Dim)...)
+		rows = append(rows, waitRows("", a.waitHelp(), textCols+1, a.r.styles.Dim)...)
 	}
 	if len(petRows) > 0 {
 		rows = a.besidePet(petRows, rows, cols)
