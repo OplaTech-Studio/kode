@@ -425,3 +425,61 @@ func TestASessionThatEndsDoesNotSayThatItIsThere(t *testing.T) {
 		t.Errorf("it ends, and says to a message: %v", err)
 	}
 }
+
+// A session of an older kode speaks the same protocol version, and does not know
+// requests that came later. Every one of them reports ErrUnknownAsk, while a
+// refusal of the session itself stays a RefusedError.
+func TestAnOlderSessionRefusesNewRequests(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp("", "ko")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var hi hello
+			if readFirst(conn, frameHello, &hi) == nil {
+				var re reply
+				re.Version = protocolVersion
+				switch {
+				case hi.Key != "key":
+					re.Error = "wrong key"
+				case hi.Ask == askLook:
+				case hi.Ask == askModel && hi.Name == "bad":
+					re.Error = "no model named bad"
+				default:
+					re.Error = unknownAsk + hi.Ask
+				}
+				_ = writeJSONFrame(conn, frameReply, re)
+			}
+			_ = conn.Close()
+		}
+	}()
+	s := Session{ID: "a1", socket: ln.Addr().String(), key: "key"}
+	if err := AskToLook(t.Context(), s); err != nil {
+		t.Errorf("look: %v", err)
+	}
+	for name, err := range map[string]error{
+		"interrupt": AskToInterrupt(t.Context(), s),
+		"mode":      AskToSetMode(t.Context(), s, "plan"),
+		"model":     AskToSetModel(t.Context(), s, "other"),
+		"watch":     Watch(t.Context(), s, NewFeed(), func() {}),
+	} {
+		if !errors.Is(err, ErrUnknownAsk) {
+			t.Errorf("%s: got %v, want ErrUnknownAsk", name, err)
+		}
+	}
+	if refused, ok := errors.AsType[*RefusedError](AskToSetModel(t.Context(), s, "bad")); !ok || refused.Why != "no model named bad" {
+		t.Errorf("a model refusal: %v", refused)
+	}
+}

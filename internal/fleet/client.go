@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +58,9 @@ func ask(ctx context.Context, s Session, hi hello) (net.Conn, error) {
 	}
 	if re.Error != "" {
 		_ = conn.Close()
+		if re.Error == unknownAsk+hi.Ask {
+			return nil, ErrUnknownAsk
+		}
 		return nil, &RefusedError{Why: re.Error}
 	}
 	_ = conn.SetDeadline(time.Time{})
@@ -75,22 +77,20 @@ func AskToLook(ctx context.Context, s Session) error { return askOnce(ctx, s, as
 // another process then goes on with.
 func AskToYield(ctx context.Context, s Session) error { return askOnce(ctx, s, askYield) }
 
-// AskToInterrupt asks the process of s to end the turn that it is in.
+// AskToInterrupt asks the process of s to end the turn that it is in. ErrUnknownAsk says that it
+// runs in an older kode.
 func AskToInterrupt(ctx context.Context, s Session) error { return askOnce(ctx, s, askInterrupt) }
 
-// AskToSetMode gives s the permission mode that the user has chosen for it elsewhere.
+// AskToSetMode gives s the permission mode that the user has chosen for it elsewhere. ErrUnknownAsk
+// says that it runs in an older kode.
 func AskToSetMode(ctx context.Context, s Session, mode string) error {
 	return askFor(ctx, s, hello{Ask: askMode, Name: mode})
 }
 
 // AskToSetModel gives s the model that the user has chosen for it elsewhere. A RefusedError says
-// why it does not take it, and ErrUnknownAsk that it runs in a kode that cannot be asked.
+// why it does not take it, and ErrUnknownAsk that it runs in an older kode.
 func AskToSetModel(ctx context.Context, s Session, name string) error {
-	err := askFor(ctx, s, hello{Ask: askModel, Name: name})
-	if refused, ok := errors.AsType[*RefusedError](err); ok && strings.HasPrefix(refused.Why, unknownAsk) {
-		return ErrUnknownAsk
-	}
-	return err
+	return askFor(ctx, s, hello{Ask: askModel, Name: name})
 }
 
 // ErrUnknownAsk is returned for a session in an older kode that does not know what it is asked.
