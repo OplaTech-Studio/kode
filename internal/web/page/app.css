@@ -1405,13 +1405,13 @@ th {
   font-size: var(--t-meta);
   font-weight: 600;
   color: var(--ink-2);
-  padding: 9px 10px 8px 0;
+  padding: 9px 14px 8px 0;
   border-bottom: 0.5px solid var(--line-strong);
   vertical-align: top;
   min-width: 3rem;
 }
 td {
-  padding: 10px 10px 10px 0;
+  padding: 10px 14px 10px 0;
   border-bottom: 0.5px solid var(--line);
   color: var(--ink);
   text-align: start;
@@ -1420,7 +1420,9 @@ td {
 }
 tr:last-child td { border-bottom: 0; }
 .to-middle { text-align: center; }
-.to-right { text-align: end; font-variant-numeric: tabular-nums; padding-right: 0; padding-left: 14px; }
+.to-right { text-align: end; font-variant-numeric: tabular-nums; padding-left: 14px; }
+th:first-child, td:first-child { padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
 .cells { border: 0; }
 .cells td {
   --part: 0%;

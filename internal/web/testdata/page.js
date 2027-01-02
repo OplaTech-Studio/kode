@@ -851,6 +851,33 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// tableGap verifies a right-aligned column followed by a left-aligned column keeps a visible gap.
+async function tableGap() {
+  const { block } = await import('/blocks.js')
+  const host = document.createElement('div')
+  host.style.width = '390px'
+  document.body.append(host)
+  try {
+    const wrap = block({
+      k: 'table',
+      sides: ['', 'right', ''],
+      rows: [
+        [[{ t: 'Service' }], [{ t: 'RAM MB' }], [{ t: 'Status' }]],
+        [[{ t: 'billing-core' }], [{ t: '4,890' }], [{ t: 'Warning' }]],
+      ],
+    })
+    host.append(wrap)
+    const cells = wrap.querySelectorAll('tbody tr td')
+    const rightRange = document.createRange(), leftRange = document.createRange()
+    rightRange.selectNodeContents(cells[1])
+    leftRange.selectNodeContents(cells[2])
+    const gap = Math.round(leftRange.getBoundingClientRect().left - rightRange.getBoundingClientRect().right)
+    check('a right-aligned table column leaves spacing before a following left-aligned column', gap >= 12, `gap=${gap}px`)
+  } finally {
+    host.remove()
+  }
+}
+
 // diffLayout verifies chat diff notes are never covered by action buttons, added/deleted line
 // backgrounds span the full horizontal scroll width, and 4-digit line numbers fit without overflow.
 async function diffLayout() {
@@ -1233,6 +1260,7 @@ try {
   await questionWhileScrolledUp()
   await largeTextLayout()
   await diffLayout()
+  await tableGap()
   await focusStage()
   await themeAndChoosers()
   await badHash()
