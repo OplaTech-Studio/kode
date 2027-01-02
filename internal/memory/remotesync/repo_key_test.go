@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 )
 
@@ -123,7 +124,7 @@ func TestOriginURLFromGitConfigHonoursQuotesCommentsAndSections(t *testing.T) {
 			t.Parallel()
 			repoDir := t.TempDir()
 			writeRepoFile(t, filepath.Join(repoDir, ".git", "config"), tc.config)
-			key, err := remotesync.NewKeyResolver(repoDir).Key(context.Background())
+			key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir}).Key(context.Background())
 			if tc.want == "" {
 				if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 					t.Fatalf("Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
@@ -263,7 +264,7 @@ func TestRootCommitKeyWalkRefusesBrokenOrHostileHistory(t *testing.T) {
 			repoDir := t.TempDir()
 			gitDir := filepath.Join(repoDir, ".git")
 			wantKey, wantErr := tc.build(t, gitDir)
-			key, err := remotesync.NewKeyResolver(repoDir).Key(context.Background())
+			key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir}).Key(context.Background())
 			if wantErr {
 				if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 					t.Fatalf("Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
@@ -365,7 +366,7 @@ func TestKeyResolutionRefusesGitDirectoriesItCannotTrust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := tc.setup(t)
-			key, err := remotesync.NewKeyResolver(root).Key(context.Background())
+			key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: root}).Key(context.Background())
 			if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 				t.Fatalf("Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
 			}
@@ -417,7 +418,7 @@ func TestLinkedWorktreeResolvesThroughTheMainRepository(t *testing.T) {
 	t.Parallel()
 
 	l := newLinkedWorktree(t)
-	key, err := remotesync.NewKeyResolver(l.root).Key(context.Background())
+	key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: l.root}).Key(context.Background())
 	if err != nil || key != "github.com/org/repo" {
 		t.Fatalf("Key = (%q, %v), want github.com/org/repo through the main repository config", key, err)
 	}
@@ -460,7 +461,7 @@ func TestLinkedWorktreeWithBrokenBackPointersIsRefused(t *testing.T) {
 			t.Parallel()
 			l := newLinkedWorktree(t)
 			tc.breaks(t, l)
-			key, err := remotesync.NewKeyResolver(l.root).Key(context.Background())
+			key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: l.root}).Key(context.Background())
 			if !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 				t.Fatalf("Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
 			}
@@ -667,7 +668,7 @@ func TestKeyResolverSeesFirstCommitWithoutGitConfigChange(t *testing.T) {
 		writeRepoFile(t, filepath.Join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n")
 		writeRepoFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/main\n")
 
-		keys := remotesync.NewKeyResolver(repoDir)
+		keys := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir})
 		if key, err := keys.Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || key != "" {
 			t.Fatalf("before first commit: Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
 		}
@@ -684,7 +685,7 @@ func TestKeyResolverSeesFirstCommitWithoutGitConfigChange(t *testing.T) {
 	t.Run("plain folder initializes git and commits", func(t *testing.T) {
 		t.Parallel()
 		repoDir := t.TempDir()
-		keys := remotesync.NewKeyResolver(repoDir)
+		keys := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir})
 		if key, err := keys.Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) || key != "" {
 			t.Fatalf("before git init: Key = (%q, %v), want ErrNoRemoteRepoKey", key, err)
 		}

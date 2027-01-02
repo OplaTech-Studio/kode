@@ -908,6 +908,9 @@ func (s *Syncer) CodeRepoKey(ctx context.Context, ask bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if IsFolderKey(key) {
+		return "", ErrCodeIndexNeedsGit
+	}
 	newlyTrusted, err := s.trust(ctx, key, ask)
 	if err != nil {
 		return "", err
@@ -1021,15 +1024,26 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	return cmp.Or(s.syncWorkLocked(ctx, projectID), s.syncNotesLocked(ctx), s.settleLocked(ctx, key, projectID, taken))
 }
 
+// projectName is how this project is labelled on the memory server: git
+// repositories use their key, while folders without git use the folder name.
+func (s *Syncer) projectName(key string) string {
+	if IsFolderKey(key) {
+		if name := FolderName(cmp.Or(s.ws.ProjectRoot, s.ws.WorktreeRoot)); name != "" {
+			return name
+		}
+	}
+	return key
+}
+
 // ensureProjectLocked provisions the project row for key on kode server
-// (id ProjectIDForKey(key), named after key) once per key per session. The
-// server keeps an existing row and its name; 409 also means it exists, and leaves
-// what is known of the server as it was. s.mu is held.
+// (id ProjectIDForKey(key), named after s.projectName(key)) once per key per
+// session. The server keeps an existing row and its name; 409 also means it
+// exists, and leaves what is known of the server as it was. s.mu is held.
 func (s *Syncer) ensureProjectLocked(ctx context.Context, key string) error {
 	if s.ensuredProjectKey == key {
 		return nil
 	}
-	info, err := s.client.EnsureProject(ctx, ProjectIDForKey(key), key)
+	info, err := s.client.EnsureProject(ctx, ProjectIDForKey(key), s.projectName(key))
 	switch {
 	case err == nil:
 		s.server, s.asksServer = info, false
@@ -1054,6 +1068,9 @@ func (s *Syncer) EnsureCodeProject(ctx context.Context) error {
 	key, err := s.keys.Key(ctx)
 	if err != nil {
 		return err
+	}
+	if IsFolderKey(key) {
+		return ErrCodeIndexNeedsGit
 	}
 	if err := s.codeConsent(ctx, key, false); err != nil {
 		return err

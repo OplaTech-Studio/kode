@@ -5,8 +5,10 @@ package remotesync
 
 import (
 	"bytes"
+	"cmp"
 	"compress/zlib"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -21,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -36,6 +39,8 @@ const (
 	maxCommitWalkDepth  = 1000
 	maxLooseObjectBytes = 64 << 10
 	remoteTrustFileName = "remote.yaml"
+	folderKeyFileName   = "folder-key.yaml"
+	folderKeyPrefix     = "folder:"
 )
 
 // caseInsensitiveHosts serve repository paths case-insensitively, so the path
@@ -51,7 +56,29 @@ var (
 	ErrNoRemoteRepoKey = errors.New("this folder has no git origin or commit")
 	// ErrRemoteRepoNotTrusted is returned when the user declines (or cannot answer) remote_repo_key confirmation.
 	ErrRemoteRepoNotTrusted = errors.New("remote_repo_key is not confirmed for this workspace")
+	// ErrCodeIndexNeedsGit is returned when remote code indexing is requested for
+	// a folder without a git origin or commit.
+	ErrCodeIndexNeedsGit = errors.New("remote code index needs git")
 )
+
+// IsFolderKey reports whether key identifies a folder without a git origin or commit.
+func IsFolderKey(key string) bool {
+	return strings.HasPrefix(key, folderKeyPrefix)
+}
+
+// FolderName returns the display name of projectRoot on the memory server
+// (its base name collapsed to one line), or "" when projectRoot has none.
+func FolderName(projectRoot string) string {
+	trimmed := strings.TrimSpace(projectRoot)
+	if trimmed == "" {
+		return ""
+	}
+	base := filepath.Base(trimmed)
+	if base == "" || base == "." {
+		return ""
+	}
+	return strings.Join(strings.Fields(base), " ")
+}
 
 type remoteTrustRecord struct {
 	Trusted       bool   `yaml:"trusted"`
@@ -173,9 +200,12 @@ func resolveKeyFromDirs(ctx context.Context, gitDir, commonDir string) (string, 
 // key (origin or root commit) is resolved it stays cached until the git dirs or
 // git config file (size or mtime) change, so a memory tool call never repeats
 // the root-commit walk. While no git key exists yet, HEAD is also checked so a
-// first commit in a running session is seen without .git/config changing.
+// first commit in a running session is seen without .git/config changing, and
+// workspaces with a state directory fall back to a per-folder random key kept
+// outside the folder itself.
 type KeyResolver struct {
 	projectRoot string
+	stateDir    string
 
 	mu        sync.Mutex
 	cached    bool
@@ -192,28 +222,27 @@ type keyStamp struct {
 	head              string
 }
 
-// NewKeyResolver returns a resolver for the repository at projectRoot.
-func NewKeyResolver(projectRoot string) *KeyResolver {
-	return &KeyResolver{projectRoot: projectRoot}
-}
-
-// NewWorkspaceKeyResolver returns a resolver for the workspace's project root.
+// NewWorkspaceKeyResolver returns a resolver for the workspace's project root
+// and state directory, allowing non-git folders to receive a folder key.
 func NewWorkspaceKeyResolver(ws config.WorkspacePaths) *KeyResolver {
-	if ws.ProjectRoot != "" {
-		return NewKeyResolver(ws.ProjectRoot)
+	return &KeyResolver{
+		projectRoot: cmp.Or(ws.ProjectRoot, ws.WorktreeRoot),
+		stateDir:    ws.ProjectStateDir,
 	}
-	return NewKeyResolver(ws.WorktreeRoot)
 }
 
 // Key returns the cached or freshly resolved remote_repo_key.
 func (r *KeyResolver) Key(ctx context.Context) (string, error) {
-	gitDir, commonDir, ok := resolveGitDirs(r.projectRoot)
-	if !ok {
+	gitDir, commonDir, gitOK := resolveGitDirs(r.projectRoot)
+	if !gitOK && r.stateDir == "" {
 		return "", ErrNoRemoteRepoKey
 	}
-	stamp := keyStamp{gitDir: gitDir, commonDir: commonDir}
-	if info, err := os.Stat(filepath.Join(commonDir, "config")); err == nil {
-		stamp.cfgSize, stamp.cfgMod = info.Size(), info.ModTime()
+	var stamp keyStamp
+	if gitOK {
+		stamp.gitDir, stamp.commonDir = gitDir, commonDir
+		if info, err := os.Stat(filepath.Join(commonDir, "config")); err == nil {
+			stamp.cfgSize, stamp.cfgMod = info.Size(), info.ModTime()
+		}
 	}
 
 	r.mu.Lock()
@@ -221,22 +250,144 @@ func (r *KeyResolver) Key(ctx context.Context) (string, error) {
 	if r.cached && r.hasGitKey && r.stamp == stamp {
 		return r.key, r.resultErr
 	}
-	stamp.head = headCommit(gitDir, commonDir)
+	if gitOK {
+		stamp.head = headCommit(gitDir, commonDir)
+	}
 	if r.cached && !r.hasGitKey && r.stamp == stamp {
 		return r.key, r.resultErr
 	}
-	key, err := resolveKeyFromDirs(ctx, gitDir, commonDir)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+
+	key, err := "", ErrNoRemoteRepoKey
+	if gitOK {
+		key, err = resolveKeyFromDirs(ctx, gitDir, commonDir)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 	}
-	hasGitKey := err == nil
-	if hasGitKey {
+	if err == nil {
 		// Subsequent commits keep the same root commit, so do not tie the
 		// cached git key to HEAD.
 		stamp.head = ""
+		r.cached, r.hasGitKey, r.stamp, r.key, r.resultErr = true, true, stamp, key, nil
+		return key, nil
 	}
-	r.cached, r.hasGitKey, r.stamp, r.key, r.resultErr = true, hasGitKey, stamp, key, err
+	if errors.Is(err, ErrNoRemoteRepoKey) && r.stateDir != "" {
+		key, err = resolveFolderKey(r.projectRoot, r.stateDir)
+		if err != nil && !errors.Is(err, ErrNoRemoteRepoKey) {
+			return "", err
+		}
+	}
+	r.cached, r.hasGitKey, r.stamp, r.key, r.resultErr = true, false, stamp, key, err
 	return key, err
+}
+
+type folderKeyRecord struct {
+	Key   string `yaml:"key"`
+	Root  string `yaml:"root"`
+	Inode string `yaml:"inode,omitempty"`
+}
+
+// resolveFolderKey returns the random folder:<id> key stored in stateDir for
+// projectRoot. The record pins the canonical folder path and directory inode so
+// a folder copied with its state (or replaced at the same path) mints a fresh
+// key instead of writing into the original folder's memory.
+func resolveFolderKey(projectRoot, stateDir string) (string, error) {
+	if strings.TrimSpace(projectRoot) == "" || strings.TrimSpace(stateDir) == "" {
+		return "", ErrNoRemoteRepoKey
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(projectRoot)
+	if err != nil {
+		return "", ErrNoRemoteRepoKey
+	}
+	info, err := os.Stat(resolvedRoot)
+	if err != nil || !info.IsDir() {
+		return "", ErrNoRemoteRepoKey
+	}
+	inode := dirInode(info)
+	keyPath := filepath.Join(stateDir, folderKeyFileName)
+
+	rec, exists, err := loadFolderKey(keyPath)
+	if err != nil {
+		return "", err
+	}
+	if exists && folderKeyMatches(rec, resolvedRoot, inode) {
+		return rec.Key, nil
+	}
+
+	unlock, err := config.LockFile(keyPath)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	rec, exists, err = loadFolderKey(keyPath)
+	if err != nil {
+		return "", err
+	}
+	if exists && folderKeyMatches(rec, resolvedRoot, inode) {
+		return rec.Key, nil
+	}
+
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate folder key: %w", err)
+	}
+	key := folderKeyPrefix + hex.EncodeToString(raw[:])
+	if err := writeFolderKey(keyPath, folderKeyRecord{Key: key, Root: resolvedRoot, Inode: inode}); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func dirInode(info fs.FileInfo) string {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Ino == 0 {
+		return ""
+	}
+	return fmt.Sprint(st.Ino)
+}
+
+func folderKeyMatches(rec folderKeyRecord, resolvedRoot, inode string) bool {
+	if !isValidFolderKey(rec.Key) || rec.Root != resolvedRoot {
+		return false
+	}
+	return rec.Inode == "" || inode == "" || rec.Inode == inode
+}
+
+func isValidFolderKey(key string) bool {
+	id, ok := strings.CutPrefix(key, folderKeyPrefix)
+	return ok && len(id) == 32 && isHex(id)
+}
+
+func loadFolderKey(keyPath string) (folderKeyRecord, bool, error) {
+	raw, err := config.ReadRegularFile(keyPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return folderKeyRecord{}, false, nil
+		}
+		return folderKeyRecord{}, false, fmt.Errorf("read folder key %s: %w", keyPath, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return folderKeyRecord{}, false, nil
+	}
+	var rec folderKeyRecord
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&rec); err != nil {
+		return folderKeyRecord{}, false, fmt.Errorf("decode folder key %s: %w", keyPath, err)
+	}
+	return rec, true, nil
+}
+
+func writeFolderKey(keyPath string, rec folderKeyRecord) error {
+	encoded, err := yaml.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", folderKeyFileName, err)
+	}
+	if err := config.AtomicWriteFile(keyPath, encoded, 0o600); err != nil {
+		return fmt.Errorf("save %s: %w", folderKeyFileName, err)
+	}
+	return nil
 }
 
 // KeyOrEmpty is Key without the error, for binding outbox rows ("" = unknown).
@@ -489,16 +640,17 @@ func readFirstCommitParent(commonDir, sha string) (parent string, ok bool) {
 }
 
 func isHexSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
+	return (len(s) == 40 || len(s) == 64) && isHex(s)
+}
+
+func isHex(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return false
 		}
 	}
-	return true
+	return len(s) > 0
 }
 
 // CheckRemoteTrust loads ~/.kode/projects/<repo-id>/remote.yaml and reports

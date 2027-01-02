@@ -480,7 +480,12 @@ func newSyncFixture(t *testing.T, serverURL, originURL string, timeout time.Dura
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &syncFixture{repoDir: repoDir, ws: ws, keys: remotesync.NewKeyResolver(ws.ProjectRoot), confirmer: &fakeConfirmer{canAns: true, approve: true}}
+	f := &syncFixture{
+		repoDir:   repoDir,
+		ws:        ws,
+		keys:      remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: ws.ProjectRoot}),
+		confirmer: &fakeConfirmer{canAns: true, approve: true},
+	}
 	f.lazyDB = sqlite.NewLazy(ws.StateDBPath, append(slices.Clone(codeindex.Migrations()), memory.Migrations()...))
 	t.Cleanup(func() { _ = f.lazyDB.Close() })
 	f.graph = sqlitegraph.New(sqlitegraph.Options{DB: f.lazyDB, EnableOutbox: true, OutboxKey: f.keys.KeyOrEmpty})
@@ -543,7 +548,7 @@ func TestNormalizeOriginURLAndLooseRootCommitKey(t *testing.T) {
 	writeHeadRef(t, gitDir, childSHA)
 
 	ctx := context.Background()
-	key, err := remotesync.NewKeyResolver(repoDir).Key(ctx)
+	key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir}).Key(ctx)
 	if err != nil {
 		t.Fatalf("Key fallback to root commit: %v", err)
 	}
@@ -553,7 +558,7 @@ func TestNormalizeOriginURLAndLooseRootCommitKey(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := remotesync.NewKeyResolver(repoDir).Key(cancelled); !errors.Is(err, context.Canceled) {
+	if _, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir}).Key(cancelled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("root-commit walk ignored a cancelled ctx: err=%v", err)
 	}
 
@@ -562,7 +567,7 @@ func TestNormalizeOriginURLAndLooseRootCommitKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(forgedDir, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remotesync.NewKeyResolver(forgedDir).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: forgedDir}).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("expected forged external .git file rejected, got err=%v", err)
 	}
 }
@@ -573,7 +578,7 @@ func TestRootCommitInflateIsCapped(t *testing.T) {
 	gitDir := filepath.Join(repoDir, ".git")
 	huge := writeLooseGitCommit(t, gitDir, "", strings.Repeat("x", 80<<10))
 	writeHeadRef(t, gitDir, huge)
-	if _, err := remotesync.NewKeyResolver(repoDir).Key(context.Background()); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir}).Key(context.Background()); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("commit object inflating past 64 KiB must be refused, got err=%v", err)
 	}
 }
@@ -586,7 +591,7 @@ func TestKeyResolverCachesUntilGitConfigChanges(t *testing.T) {
 	writeHeadRef(t, gitDir, rootSHA)
 
 	ctx := context.Background()
-	keys := remotesync.NewKeyResolver(repoDir)
+	keys := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: repoDir})
 	if key, err := keys.Key(ctx); err != nil || key != "commit:"+rootSHA {
 		t.Fatalf("Key = (%q, %v)", key, err)
 	}
@@ -621,7 +626,7 @@ func TestSubmoduleRootResolvesThroughTheSuperprojectModulesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if key, err := remotesync.NewKeyResolver(subDir).Key(ctx); err != nil || key != "github.com/org/sublib" {
+	if key, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: subDir}).Key(ctx); err != nil || key != "github.com/org/sublib" {
 		t.Fatalf("submodule key = (%q, %v), want github.com/org/sublib", key, err)
 	}
 
@@ -633,7 +638,7 @@ func TestSubmoduleRootResolvesThroughTheSuperprojectModulesDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(forged, ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remotesync.NewKeyResolver(forged).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewWorkspaceKeyResolver(config.WorkspacePaths{ProjectRoot: forged}).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("forged submodule pointer must be rejected, got %v", err)
 	}
 }
