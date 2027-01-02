@@ -863,6 +863,144 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// noSidewaysOverflow verifies no block (nor any nested inside a quote or list, nor any sheet)
+// causes horizontal overflow or sideways scrollbars on document, #scroll, #sheet-body, or any pane
+// across phone widths 360, 390, and 428.
+async function noSidewaysOverflow() {
+  const { block } = await import('/blocks.js')
+  const { sheet } = await import('/ui.js')
+  const widePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABLAAAAAECAAAAAC7XpljAAAAKUlEQVR4nO3OQQ0AMBADoEo/6bPQX7MEFJAD+ETWAYBW1gGAVtYBgNYD+nlgiA8yeKoAAAAASUVORK5CYII='
+  const longPath = '/Users/example/workspace/very/deeply/nested/unbroken/repository/path/with/many/segments/authentication_middleware_handler_impl.go'
+  const longUrl = 'https://example.com/documentation/very/long/unbroken/endpoint/path/with/query?token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  const wideMath = ['mrow', ...Array.from({ length: 30 }, (_, i) => [
+    ...(i ? [['mo', '+']] : []),
+    ['mfrac', ['msub', ['mi', 'x'], ['mn', String(i + 1)]], ['msup', ['mi', 'y'], ['mn', String(i + 2)]]],
+  ]).flat()]
+
+  const makeBlocks = () => [
+    {
+      k: 'table',
+      sides: Array(10).fill(''),
+      rows: [
+        Array.from({ length: 10 }, (_, i) => [{ t: `Column_${i}_Header_Long` }]),
+        Array.from({ length: 10 }, (_, i) => [{ t: `Value_${i}_1234567890` }]),
+      ],
+    },
+    { k: 'math', m: wideMath, says: 'long display sum' },
+    { k: 'p', s: [{ t: 'Inline formula ' }, { t: 'sum', m: wideMath }, { t: ' and path ' }, { t: longPath, y: 'c' }, { t: ' and link ' }, { t: longUrl, a: longUrl }] },
+    {
+      k: 'chart',
+      s: [{ t: 'Heatmap ' + longPath }],
+      chart: {
+        form: 'cells',
+        x: 'Col',
+        y: 'Row',
+        series: Array.from({ length: 14 }, (_, i) => `Metric_${i}_Long`),
+        labels: ['alpha_service_long', 'beta_service_long'],
+        values: Array.from({ length: 14 }, (_, i) => [i * 10, i * 20 + 5]),
+      },
+    },
+    {
+      k: 'chart',
+      s: [{ t: 'Line chart' }],
+      chart: { form: 'lines', x: 'Time', y: 'Latency', low: 0, high: 100, up: [0, 50, 100], labels: ['t0', 't1', 't2'], values: [[10, 60, 90]] },
+    },
+    {
+      k: 'chart',
+      s: [{ t: 'Bar chart' }],
+      chart: { form: 'bars', x: 'Service', y: 'Count', low: 0, high: 100, up: [0, 50, 100], labels: ['alpha_service_very_long_name', 'beta_service_very_long_name'], values: [[40, 85]] },
+    },
+    {
+      k: 'chart',
+      s: [{ t: 'Plane chart' }],
+      picture: widePng,
+      chart: { form: 'plane', x: 'x', y: 'y', low: 0, high: 1, ends: [0, 1], across: [0, 0.5, 1], up: [0, 0.5, 1] },
+    },
+    {
+      k: 'drawing',
+      says: 'Wide architecture diagram',
+      drawing: { w: 160, h: 6, lines: [[0, 2, 318, 2]], arrows: [[158, 1, 1]], texts: [{ x: 2, y: 0, t: 'A'.repeat(140) }] },
+    },
+    {
+      k: 'code',
+      lang: 'go',
+      says: longPath,
+      lines: [[{ t: 'func VerifyVeryLongUnbrokenSignature(' + 'param string, '.repeat(12) + ') error { return nil }' }]],
+    },
+    {
+      k: 'diff',
+      says: longPath,
+      diff: [{ k: 'a', n: 1200, t: '    return verifyVeryLongUnbrokenDiffLine(' + 'arg, '.repeat(30) + ')' }],
+    },
+    { k: 'picture', picture: widePng, says: 'Wide 1200px picture ' + longPath },
+  ]
+
+  await open('a')
+  const it = document.createElement('div')
+  it.className = 'it'
+  const wrap = document.createElement('div')
+  wrap.className = 'said-all answer'
+  wrap.append(it)
+
+  const appendAll = parent => { for (const b of makeBlocks()) parent.append(block(b)) }
+  appendAll(it)
+  const quote = document.createElement('blockquote')
+  appendAll(quote)
+  it.append(quote)
+  const ul = document.createElement('ul')
+  const li = document.createElement('li')
+  appendAll(li)
+  ul.append(li)
+  it.append(ul)
+  $('#talk').append(wrap)
+
+  const html = document.documentElement, body = document.body, app = $('#app')
+  const prev = {
+    hw: html.style.width, bw: body.style.width, br: body.style.right,
+    aw: app.style.width, ar: app.style.right,
+  }
+  try {
+    // Wait for 1200px data-URI PNGs to decode so their natural width is active in layout
+    await Promise.all([...wrap.querySelectorAll('img')].map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r })))
+
+    const failures = []
+    for (const w of [360, 390, 428]) {
+      html.style.width = w + 'px'
+      body.style.width = w + 'px'
+      body.style.right = 'auto'
+      app.style.width = w + 'px'
+      app.style.right = 'auto'
+      await sleep(40)
+      for (const [name, node] of [['document', html], ['body', body], ['list', $('#list')], ['home-scroll', $('#home-scroll')], ['chat', $('#chat')], ['scroll', $('#scroll')], ['team', $('#team')]]) {
+        if (node.scrollWidth > node.clientWidth) failures.push(`${w}px ${name}: sw=${node.scrollWidth} cw=${node.clientWidth}`)
+      }
+      const d = sheet('Overflow check ' + longPath, block(makeBlocks()[0]), block(makeBlocks()[6]), block(makeBlocks()[7]), document.createTextNode(longUrl))
+      await sleep(30)
+      const sb = $('#sheet-body')
+      if (sb.scrollWidth > sb.clientWidth) failures.push(`${w}px sheet-body: sw=${sb.scrollWidth} cw=${sb.clientWidth}`)
+      d.close()
+    }
+    check('no wide top-level, quoted, listed, or sheet block causes sideways overflow at 360, 390, or 428px',
+      failures.length === 0, failures.join('; '))
+
+    const scrollerOverflowX = ['#scroll', '#home-scroll', '#sheet-body', '#list', '#chat', '#team', '#app'].map(sel => [sel, getComputedStyle($(sel)).overflowX])
+    const hiddenBars = ['.wide-one', '.table-wrap', '.code-pre', '.diff-slab'].every(sel => {
+      const n = wrap.querySelector(sel)
+      return n && getComputedStyle(n).scrollbarWidth === 'none'
+    })
+    check('main scrollers and panes clip horizontal overflow and inner horizontal scrollers hide system scrollbars',
+      scrollerOverflowX.every(([, ox]) => ox === 'clip' || ox === 'hidden') && hiddenBars,
+      JSON.stringify({ scrollerOverflowX, hiddenBars }))
+  } finally {
+    html.style.width = prev.hw
+    body.style.width = prev.bw
+    body.style.right = prev.br
+    app.style.width = prev.aw
+    app.style.right = prev.ar
+    wrap.remove()
+  }
+}
+
 // foldedHomeDiff verifies a folded single-file diff on mobile Home Focus Stage keeps buttons above
 // the fold, uses no negative text-indent, and does not duplicate +add/-del in the file separator.
 async function foldedHomeDiff() {
@@ -1525,6 +1663,7 @@ try {
   await minimalDomMutations()
   await pastAnswerPresentation()
   await foldedHomeDiff()
+  await noSidewaysOverflow()
   await focusStage()
   await themeAndChoosers()
   await badHash()
