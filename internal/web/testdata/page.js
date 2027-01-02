@@ -851,6 +851,37 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// staleQuestionCache verifies missing asksId never reuses an earlier cached question on Home Focus
+// Stage, and leaving asks state prunes qCache.
+async function staleQuestionCache() {
+  const now = Date.now()
+  await open('a')
+  const { id: q1 } = await test('asks?text=bigedit')
+  await wait('q1 synced in chat', () => $('#chat-ask'))
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', asksId: q1, now: 'Edit big.go?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  $('#back').click()
+  await wait('q1 shown on home', () => $('#focus-stage').innerText.includes('Make this edit to big.go?'))
+  // Server sends a new question row WITHOUT asksId (older session): Home must NOT stay stuck on q1.
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'asks', now: 'Run rm -rf /tmp/x?', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await sleep(1000)
+  const text = $('#focus-stage').innerText
+  check('a row without asksId never stays stuck on a stale cached question',
+    text.includes('Run rm -rf /tmp/x?') && !text.includes('Make this edit to big.go?'),
+    text)
+  await test('answered')
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', now: '', place: 'notes', when: now },
+    { id: 'b', title: 'Second', state: 'done', now: '', place: 'notes', when: now },
+  ])
+  await wait('calm stage after staleQuestionCache', () => $('#focus-stage .calm-stage'))
+}
+
 // focusStage verifies answering directly from Home Focus Stage, 700ms settle lock, and Whole fold/reveal lock.
 async function focusStage() {
   const { question } = await import('/ask.js')
@@ -879,10 +910,10 @@ async function focusStage() {
 
   // Live Home Focus Stage with session a asking
   await open('a')
-  await test('asks')
+  const { id: qid } = await test('asks')
   await wait('the live question in chat', () => $('#chat-ask'))
   const now = Date.now()
-  await test('rows', [{ id: 'a', title: 'First', state: 'asks', now: 'Run it?', place: 'notes', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'notes', when: now }])
+  await test('rows', [{ id: 'a', title: 'First', state: 'asks', asksId: qid, now: 'Run it?', place: 'notes', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'notes', when: now }])
   $('#back').click()
   await wait('the focus stage card on home', () => $('#focus-stage .decision-card') && $('#focus-stage').innerText.includes('Run it?'))
   check('home focus stage starts with settle lock or wide review card', !!$('#focus-stage .decision-card'))
@@ -1025,6 +1056,7 @@ try {
   await edgeSwipe()
   await wholeReadLock()
   await stageStability()
+  await staleQuestionCache()
   await focusStage()
   await themeAndChoosers()
   await badHash()

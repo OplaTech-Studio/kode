@@ -46,16 +46,16 @@ export function clearList() {
 }
 
 async function fetchQuestion(row) {
-  const key = row.asksId || row.now || 'open'
+  if (!row.asksId) return
   const cached = qCache.get(row.id)
-  if (cached && (cached.key === key || cached.q?.id === row.asksId)) return
+  if (cached && cached.q?.id === row.asksId) return
   if (qApiMissing || fetching.has(row.id) || unheardOf()) return
   fetching.add(row.id)
   try {
     const res = await ask('question?session=' + encodeURIComponent(row.id), undefined, { quietly: true })
     const q = res?.id ? res : res?.question?.id ? res.question : null
     if (q) {
-      qCache.set(row.id, { key: q.id || key, q })
+      qCache.set(row.id, { key: q.id, q })
       if (lastArgs) renderStage(...lastArgs, null)
     }
   } catch (problem) {
@@ -106,13 +106,18 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   const stage = $('#focus-stage')
   if (!stage) return
   const waiting = rows.filter(canStage)
+  const waitingById = new Map(waiting.map(r => [r.id, r]))
+  for (const [id, item] of qCache) {
+    const w = waitingById.get(id)
+    if (!w || !w.asksId || item.q?.id !== w.asksId) qCache.delete(id)
+  }
   const openQ = $('#sheet')?.open && $('#sheet').dataset.forQuestion
   if (openQ && !waiting.some(r => qCache.get(r.id)?.q?.id === openQ) && !rows.some(r => r.id === open && r.state === 'asks')) $('#sheet').close()
   if (!waiting.some(r => r.id === pinnedId)) pinnedId = waiting[0]?.id || null
   const top = waiting.find(r => r.id === pinnedId) || null
-  const entry = top ? qCache.get(top.id) : null
-  const cached = entry && (!top.asksId || entry.q?.id === top.asksId) ? entry.q : null
-  if (top && !cached) fetchQuestion(top)
+  const entry = top && top.asksId ? qCache.get(top.id) : null
+  const cached = entry && entry.q?.id === top.asksId ? entry.q : null
+  if (top && top.asksId && !cached) fetchQuestion(top)
 
   const off = unheardOf()
   const workingCount = rows.filter(r => r.state === 'works' && !waits(r) && !asksAgain(r.now)).length
