@@ -116,6 +116,28 @@ func TestBlankFieldsOfACallChangeNothing(t *testing.T) {
 	}
 }
 
+// A team began at the last commit, and the lead did not hear that its members worked on files
+// that the user had changed since. What they made then did not fit.
+func TestTheLeadHearsWhatItsMembersDoNotSee(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, func(string, []llm.Message) (llm.Message, error) { return say("done") })
+	r.missing = "app.py, new.py and 2 more"
+	spawn := func(name, owns string) string {
+		t.Helper()
+		got, failed := r.leadCalls(t, "team_spawn", `{"members":[{"name":"`+name+`","role":"works","owns":[`+owns+`]}]}`)
+		if failed {
+			t.Fatal(got)
+		}
+		return got
+	}
+	if got := spawn("ann", `"app.py"`); !strings.Contains(got, "without what is not committed in the checkout: app.py, new.py and 2 more. They do not see that") {
+		t.Errorf("the lead hears %q", got)
+	}
+	if got := spawn("bob", ""); strings.Contains(got, "new.py") {
+		t.Errorf("one who reads in the checkout sees all: %q", got)
+	}
+}
+
 // leadCalls runs a tool as the model of the lead calls it.
 func (r *crewRig) leadCalls(t *testing.T, tool, args string) (says string, failed bool) {
 	t.Helper()

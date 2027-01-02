@@ -246,3 +246,25 @@ func TestTheUserHearsOfWorkThatWasNotHandedIn(t *testing.T) {
 		}
 	}
 }
+
+// A team begins at the last commit. Before its members work on files that the user has changed
+// since, the lead and the user hear which those are.
+func TestWhatTheUserHasNotCommittedIsNamed(t *testing.T) {
+	r := newTreeRig(t)
+	said := r.notices()
+	h := &teamHost{app: r.app, run: team.Run{ID: "res6"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	if got := h.Missing(t.Context()); got != "" {
+		t.Errorf("with nothing changed: %q", got)
+	}
+	put(t, r.repo, "old.txt", "the user is at it\n", 0o644)
+	put(t, r.repo, "một tệp mới.txt", "new\n", 0o644)
+	if got := h.Missing(t.Context()); got != "old.txt, một tệp mới.txt" || !strings.Contains(said.String(), "without what you have not committed: old.txt, một tệp mới.txt") {
+		t.Errorf("the members do not see %q; the user hears %q", got, said.String())
+	}
+	if _, err := h.openTree(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.Missing(t.Context()); got != "" {
+		t.Errorf("once the team has begun: %q", got)
+	}
+}

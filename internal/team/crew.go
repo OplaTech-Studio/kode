@@ -48,6 +48,9 @@ type Host interface {
 	Over(ctx context.Context) string
 	// Check says why a member cannot be started like that.
 	Check(ctx context.Context, spec MemberSpec) error
+	// Missing names what of the user's checkout the worktrees of the first members do not
+	// have, or is "".
+	Missing(ctx context.Context) string
 	// Joined is told each member, in the order they join.
 	Joined(name string)
 	// Owns is told the paths of a member that may change more from now on.

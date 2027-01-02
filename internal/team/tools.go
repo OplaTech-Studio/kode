@@ -116,14 +116,16 @@ type createArgs struct {
 }
 
 type spawnArgs struct {
-	Members []struct {
-		Name  string    `json:"name"`
-		Role  string    `json:"role"`
-		Agent string    `json:"agent"`
-		Model string    `json:"model"`
-		Owns  *[]string `json:"owns"`
-		Runs  bool      `json:"runs_commands"`
-	} `json:"members"`
+	Members []spawnMember `json:"members"`
+}
+
+type spawnMember struct {
+	Name  string    `json:"name"`
+	Role  string    `json:"role"`
+	Agent string    `json:"agent"`
+	Model string    `json:"model"`
+	Owns  *[]string `json:"owns"`
+	Runs  bool      `json:"runs_commands"`
 }
 
 type resultArgs struct {
@@ -457,6 +459,10 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 			return "", fmt.Errorf("nobody was started, as owns of %s is missing: say which files or directories it changes, or [] when it only reads", m.Name)
 		}
 	}
+	note, missing := "", ""
+	if slices.ContainsFunc(a.Members, func(m spawnMember) bool { return m.Runs || len(given(*m.Owns)) > 0 }) {
+		missing = c.host.Missing(ctx) // once one has started it is too late to ask
+	}
 	for _, m := range a.Members {
 		spec := MemberSpec{Role: m.Role, Agent: m.Agent, Model: m.Model, Transcript: c.run.ID + "-" + m.Name}
 		if owns := given(*m.Owns); len(owns) > 0 || m.Runs {
@@ -468,14 +474,16 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 		}
 		if started = append(started, name); !spec.Worktree {
 			readers = append(readers, name)
+		} else if missing != "" {
+			note, missing = " Their worktrees begin at the last commit, without what is not committed in the checkout: "+missing+
+				". They do not see that, and what they change in those files will not fit the checkout. If their work needs it, end them and tell the user to commit it first.", ""
 		}
 	}
 	if len(started) == 0 {
 		return "", errors.New("name at least one member")
 	}
-	note := ""
 	if len(readers) > 0 {
-		note = " " + strings.Join(readers, ", ") + " can change no file, as they own nothing. If one has to, end it by its name and start it again with owns."
+		note = " " + strings.Join(readers, ", ") + " can change no file, as they own nothing. If one has to, end it by its name and start it again with owns." + note
 	}
 	how := " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you."
 	if c.Paused() {

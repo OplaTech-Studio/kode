@@ -183,16 +183,29 @@ func (h *teamHost) openTree(ctx context.Context) (*teamTree, error) {
 	if h.tree != nil {
 		return h.tree, nil
 	}
-	begins := !h.hasTree()
 	tree, err := h.app.openTeamTree(ctx, "team-"+h.run.ID, h.treeFile())
 	if err != nil {
 		return nil, err
 	}
 	h.tree = tree
-	if st, ok, err := h.app.gitStatus(ctx); begins && ok && err == nil && st.Changed > 0 {
-		h.Say(fmt.Sprintf("the team starts from the last commit; %d changed %s of your checkout %s not in it", st.Changed, textutil.Plural(st.Changed, "file", "files"), textutil.Plural(st.Changed, "is", "are")))
-	}
 	return tree, nil
+}
+
+// Missing implements team.Host. The user hears of it too, as only they know whether it matters.
+func (h *teamHost) Missing(ctx context.Context) string {
+	if h.hasTree() || !h.app.hasHistory(ctx) { // the first commit will have all
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	status, err := h.app.runGit(ctx, "status", gitPorcelain, "--untracked-files=normal", ignoreSubmoduleFiles)
+	names, _ := statusNames(status)
+	if err != nil || len(names) == 0 {
+		return ""
+	}
+	files := firstNames(names)
+	h.Say("the team starts from the last commit, without what you have not committed: " + files)
+	return files
 }
 
 func (h *teamHost) treeFile() string { return filepath.Join(h.dir, treeRecordName) }
