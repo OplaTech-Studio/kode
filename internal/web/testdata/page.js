@@ -863,6 +863,71 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// minimalDomMutations verifies streaming chat chunks and session list updates only mutate nodes
+// that actually changed instead of rebuilding triggers, #earlier, past answers, and untouched rows.
+async function minimalDomMutations() {
+  const now = Date.now()
+  await open('a')
+  const base = Array.from({ length: 25 }, (_, i) => [me('m' + i), { kind: 'text', text: 'Answer ' + i }]).flat()
+  await test('holds', [...base, me('stream'), { kind: 'text', text: 'start' }])
+  await wait('earlier button and stream message', () => $('#earlier') && $('#talk').innerText.includes('start'))
+  await sleep(100)
+
+  let triggerMuts = 0, earlierRemoved = 0, totalChatMuts = 0
+  const chatObs = new MutationObserver(records => {
+    for (const r of records) {
+      totalChatMuts++
+      if (r.target === $('#btn-mode') || r.target === $('#btn-model')) triggerMuts++
+      for (const n of r.removedNodes) if (n.id === 'earlier') earlierRemoved++
+    }
+  })
+  chatObs.observe($('#chat'), { childList: true, attributes: true, subtree: true })
+  for (let c = 1; c <= 5; c++) {
+    const chunkText = 'start' + ' word'.repeat(c)
+    await test('holds', [...base, me('stream'), { kind: 'text', text: chunkText }])
+    await wait('chunk ' + c, () => $('#talk').innerText.includes(chunkText))
+  }
+  chatObs.disconnect()
+  check('streaming chunks do not rebuild triggers, #earlier, or untouched past answers',
+    triggerMuts === 0 && earlierRemoved === 0 && totalChatMuts < 40,
+    JSON.stringify({ triggerMuts, earlierRemoved, totalChatMuts }))
+
+  // List update on 20 sessions
+  const twenty = Array.from({ length: 20 }, (_, i) => ({
+    id: 's' + i, title: 'Session ' + i, state: i === 0 ? 'works' : 'done',
+    now: i === 0 ? 'Step 1' : '', place: 'repo', when: now - i * 60e3,
+  }))
+  await test('rows', twenty)
+  await wait('20 sessions rendered', () => document.querySelectorAll('#rows a.row').length === 20)
+  let attrMuts = 0, childMuts = 0
+  const listObs = new MutationObserver(records => {
+    for (const r of records) {
+      if (r.type === 'attributes') attrMuts++
+      if (r.type === 'childList' && r.target === $('#rows')) childMuts++
+    }
+  })
+  listObs.observe($('#rows'), { childList: true, attributes: true, subtree: true })
+  await test('rows', twenty.map((r, i) => i === 0 ? { ...r, now: 'Step 2' } : r))
+  await wait('row 0 text updated', () => $('#rows').innerText.includes('Step 2'))
+  check('updating one session text causes zero attribute/childList churn on untouched rows',
+    attrMuts === 0 && childMuts === 0,
+    JSON.stringify({ attrMuts, childMuts }))
+
+  childMuts = 0
+  await test('rows', twenty.map((r, i) => i === 15 ? { ...r, state: 'works', now: 'Started' } : r))
+  await wait('row 15 moved to active', () => $('#rows').innerText.includes('Started'))
+  listObs.disconnect()
+  check('reordering one session moves only that row instead of replacing all 20 rows',
+    childMuts <= 4,
+    `childMuts=${childMuts}`)
+
+  await test('holds', [])
+  await test('rows', [
+    { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now },
+    { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now },
+  ])
+}
+
 // calmListMetadata verifies the calm Sessions list keeps folder/branch, timestamp, machine name,
 // team-lead questions, and Earlier grouping for long lists.
 async function calmListMetadata() {
@@ -1382,6 +1447,7 @@ try {
   await tableGap()
   await homeConcurrentAnswer()
   await calmListMetadata()
+  await minimalDomMutations()
   await focusStage()
   await themeAndChoosers()
   await badHash()

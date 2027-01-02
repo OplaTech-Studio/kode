@@ -358,10 +358,14 @@ function row(r, open) {
   }
 
   put(e.placeEl, placeLabel)
-  e.a.dataset.state = dataState
-  e.dot.hidden = !showDot
-  if (r.id === open) e.a.setAttribute('aria-current', 'true')
-  else e.a.removeAttribute('aria-current')
+  if (e.a.dataset.state !== dataState) e.a.dataset.state = dataState
+  const dotHidden = !showDot
+  if (e.dot.hidden !== dotHidden) e.dot.hidden = dotHidden
+  const isCurrent = r.id === open
+  if (e.a.hasAttribute('aria-current') !== isCurrent) {
+    if (isCurrent) e.a.setAttribute('aria-current', 'true')
+    else e.a.removeAttribute('aria-current')
+  }
   return e.a
 }
 
@@ -390,8 +394,11 @@ function drawRows(rows, open, team, topId) {
     if (r.byTeam || r.state !== 'asks' || r.id === topId) seen.add(r.id)
     const e = teamRow(r, teams.get(r.id))
     teams.set(r.id, e)
-    if (r.id === team || r.byTeam && r.id === open) e.a.setAttribute('aria-current', 'true')
-    else e.a.removeAttribute('aria-current')
+    const isCurrent = r.id === team || (r.byTeam && r.id === open)
+    if (e.a.hasAttribute('aria-current') !== isCurrent) {
+      if (isCurrent) e.a.setAttribute('aria-current', 'true')
+      else e.a.removeAttribute('aria-current')
+    }
     out.push(e.a)
   }
   const pushRow = r => {
@@ -438,10 +445,16 @@ function drawRows(rows, open, team, topId) {
   for (const id of teams.keys()) if (!rows.some(r => r.id === id && r.team)) teams.delete(id)
   for (const id of known.keys()) if (!rows.some(r => r.id === id)) known.delete(id)
 
-  if (section) section.hidden = out.length === 0
+  const empty = out.length === 0
+  if (section && section.hidden !== empty) section.hidden = empty
   if (out.length !== nav.children.length || out.some((e, i) => nav.children[i] !== e)) {
     const focused = document.activeElement
-    nav.replaceChildren(...out)
+    const keepSet = new Set(out)
+    for (const child of [...nav.children]) if (!keepSet.has(child)) child.remove()
+    out.forEach((node, i) => {
+      const cur = nav.children[i]
+      if (cur !== node) nav.insertBefore(node, cur || null)
+    })
     if (nav.contains(focused)) focused.focus({ preventScroll: true })
     if (wide.matches) known.get(open)?.a.scrollIntoView({ block: 'nearest' })
   }

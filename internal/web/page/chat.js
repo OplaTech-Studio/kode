@@ -202,13 +202,20 @@ function text(entry, at) {
   const syncPastState = () => {
     const isPast = e.classList.contains('is-past')
     const isExpanded = isPast && (open?.expanded.has(at) || false)
-    e.classList.toggle('is-expanded', isExpanded)
-    const rawLen = (e.made || []).reduce((n, b) => n + (b.s ? b.s.map(s => s.t).join('').length : 120), 0)
-    const longPast = isPast && ((e.made || []).length > 1 || rawLen > 180)
-    e.classList.toggle('is-clamped', longPast && !isExpanded)
-    readFullBtn.hidden = !(isPast && !isExpanded && e.classList.contains('answer'))
-    showLessBtn.hidden = !(isPast && isExpanded)
-    modelEl.textContent = shortModelName(currentModelName())
+    const isAnswer = e.classList.contains('answer')
+    const longPast = isPast && e.isLong
+    const modelName = shortModelName(currentModelName())
+    const key = `${isPast}|${isExpanded}|${isAnswer}|${longPast}|${modelName}`
+    if (e.pastKey === key) return
+    e.pastKey = key
+    if (e.classList.contains('is-expanded') !== isExpanded) e.classList.toggle('is-expanded', isExpanded)
+    const clamped = longPast && !isExpanded
+    if (e.classList.contains('is-clamped') !== clamped) e.classList.toggle('is-clamped', clamped)
+    const hideReadFull = !(isPast && !isExpanded && isAnswer)
+    if (readFullBtn.hidden !== hideReadFull) readFullBtn.hidden = hideReadFull
+    const hideShowLess = !(isPast && isExpanded)
+    if (showLessBtn.hidden !== hideShowLess) showLessBtn.hidden = hideShowLess
+    if (modelEl.textContent !== modelName) modelEl.textContent = modelName
   }
   e.syncPast = syncPastState
 
@@ -221,6 +228,8 @@ function text(entry, at) {
     })
     while (inside.children.length > now.blocks.length) inside.lastElementChild.remove()
     e.made = now.blocks
+    const rawLen = (now.blocks || []).reduce((n, b) => n + (b.s ? b.s.map(s => s.t).join('').length : 120), 0)
+    e.isLong = (now.blocks || []).length > 1 || rawLen > 180
     syncPastState()
   }
   e.update(entry)
@@ -381,8 +390,9 @@ function draw(first) {
   t.dirty = t.entries.length
   dock()
   beside(open.status, open.id)
-  $('#earlier')?.remove()
-  if (earlier) talk.prepend(el('button', { type: 'button', class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
+  const prevEarlier = $('#earlier')
+  if (earlier && !prevEarlier) talk.prepend(el('button', { type: 'button', class: 'link', id: 'earlier', text: 'Show what came before', onclick: more }))
+  else if (!earlier && prevEarlier) prevEarlier.remove()
   mayGoOn()
   tail(t)
   face()
@@ -399,16 +409,18 @@ function readAloud(t, first) {
   if (news.length) $('#aloud').textContent = news.join('\n').slice(0, 4000)
 }
 
+const setClass = (node, cls, on) => { if (node.classList.contains(cls) !== on) node.classList.toggle(cls, on) }
+
 function markAnswers() {
   const shown = [...$('#talk').children].filter(c => c.at !== undefined)
   let lastMe = -1
   shown.forEach((c, i) => { if (c.kind === 'me') lastMe = i })
   shown.forEach((c, i) => {
     const isAnswer = c.kind === 'text' && shown[i + 1]?.kind !== 'step' && (!!shown[i + 1] || !open.status.inTurn)
-    c.classList.toggle('answer', isAnswer)
+    setClass(c, 'answer', isAnswer)
     const isPast = lastMe > 0 && i < lastMe
-    c.classList.toggle('is-past', isPast)
-    c.classList.toggle('turn-sep', lastMe > 0 && i === lastMe - 1)
+    setClass(c, 'is-past', isPast)
+    setClass(c, 'turn-sep', lastMe > 0 && i === lastMe - 1)
     c.syncPast?.()
   })
 }
@@ -522,6 +534,8 @@ export function show(id) {
   $('#dock').replaceChildren()
   $('#dock').classList.remove('ask-jump')
   $('#dock').hidden = false
+  const t = open
+  offersOf(t, ({ models }) => { t.models = models || [] })
   draw(true)
 }
 
@@ -630,23 +644,30 @@ function renderTriggers() {
   const mode = currentMode(), btnMode = $('#btn-mode'), btnModel = $('#btn-model')
   if (btnMode && !isChooserOpen()) {
     const isAuto = mode === 'auto'
-    btnMode.dataset.mode = mode
-    btnMode.dataset.auto = String(isAuto)
-    btnMode.disabled = !modes.some(([m]) => m === mode)
-    btnMode.replaceChildren(...[isAuto && el('span', { class: 'mode-dot', 'aria-hidden': 'true' }), el('span', { text: modeLabel(mode) }), icon('down', 'ic-xs')].filter(Boolean))
-    btnMode.setAttribute('aria-label', `Permission mode: ${modeLabel(mode)}`)
+    const disabled = !modes.some(([m]) => m === mode)
+    const key = `${mode}|${disabled}`
+    if (btnMode.dataset.key !== key) {
+      btnMode.dataset.key = key
+      btnMode.dataset.mode = mode
+      btnMode.dataset.auto = String(isAuto)
+      btnMode.disabled = disabled
+      btnMode.replaceChildren(...[isAuto && el('span', { class: 'mode-dot', 'aria-hidden': 'true' }), el('span', { text: modeLabel(mode) }), icon('down', 'ic-xs')].filter(Boolean))
+      btnMode.setAttribute('aria-label', `Permission mode: ${modeLabel(mode)}`)
+    }
   }
   const nowModel = currentModelName()
   if (btnModel && !isChooserOpen()) {
-    btnModel.hidden = !nowModel
-    if (nowModel) {
-      const short = shortModelName(nowModel)
-      btnModel.dataset.model = nowModel
-      btnModel.replaceChildren(el('span', { class: 'cut', text: short }), icon('down', 'ic-xs'))
-      btnModel.setAttribute('aria-label', `Model: ${short}`)
+    if (btnModel.dataset.key !== nowModel) {
+      btnModel.dataset.key = nowModel
+      btnModel.hidden = !nowModel
+      if (nowModel) {
+        const short = shortModelName(nowModel)
+        btnModel.dataset.model = nowModel
+        btnModel.replaceChildren(el('span', { class: 'cut', text: short }), icon('down', 'ic-xs'))
+        btnModel.setAttribute('aria-label', `Model: ${short}`)
+      }
     }
   }
-  if (open) offersOf(open, ({ models }) => { if (open) open.models = models || [] })
 }
 
 function openAttachSheet(pickPhoto, pickAny) {
