@@ -118,6 +118,9 @@ func TestPlanContentScrubsCredentialsFromTheSharedCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SetStatus(m.ID, StatusRejected, "rejected with Authorization: Bearer FAKEreason789secret"); err != nil {
+		t.Fatal(err)
+	}
 	content, err := s.PlanContent(m.ID)
 	if err != nil {
 		t.Fatalf("PlanContent: %v", err)
@@ -129,10 +132,16 @@ func TestPlanContentScrubsCredentialsFromTheSharedCopy(t *testing.T) {
 	if got.Meta.ID != m.ID || got.Meta.Kind != KindDoc || got.Meta.Revision != m.Revision {
 		t.Errorf("meta = %+v", got.Meta)
 	}
-	for _, secret := range []string{"fakevalue123", "FAKEtext456", "abc.def-ghi", "ghp_FAKE0123456789abcdefFAKE"} {
-		if strings.Contains(content, secret) || strings.Contains(got.Meta.Name+got.Text+" "+got.Comments[0].Body+got.Comments[0].Quote, secret) {
+	for _, secret := range []string{"fakevalue123", "FAKEtext456", "abc.def-ghi", "ghp_FAKE0123456789abcdefFAKE", "FAKEreason789secret"} {
+		if strings.Contains(content, secret) || strings.Contains(got.Meta.Name+" "+got.Meta.Reason+" "+got.Text+" "+got.Comments[0].Body+got.Comments[0].Quote, secret) {
 			t.Errorf("shared plan still holds %q", secret)
 		}
+	}
+	if !strings.Contains(got.Meta.Reason, "[redacted]") {
+		t.Errorf("reason was not scrubbed: %q", got.Meta.Reason)
+	}
+	if stored, err := s.Get(m.ID); err != nil || !strings.Contains(stored.Reason, "FAKEreason789secret") {
+		t.Errorf("stored reason was changed: %+v, %v", stored, err)
 	}
 	if len(got.Comments) != 1 || !strings.Contains(got.Comments[0].Body, "[redacted]") || !strings.Contains(got.Comments[0].Quote, "[redacted]") {
 		t.Errorf("comments = %+v", got.Comments)

@@ -103,7 +103,7 @@ func (s *Store) PlanContent(id string) (string, error) {
 	for i, c := range comments {
 		comments[i].Body, comments[i].Quote = memory.ScrubSecrets(c.Body), memory.ScrubSecrets(c.Quote)
 	}
-	m.Name = memory.ScrubSecrets(m.Name)
+	m.Name, m.Reason = memory.ScrubSecrets(m.Name), memory.ScrubSecrets(m.Reason)
 	p := sharedPlan{Meta: m, Text: memory.ScrubSecrets(text), Comments: comments}
 	p.fit()
 	return memory.PackWork(p)
