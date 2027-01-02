@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
@@ -337,7 +338,8 @@ func (b *bgSession) remoteCommand(ctx context.Context, arg string) (string, erro
 func (c *remoteControl) command(ctx context.Context, arg string) (string, error) {
 	switch {
 	case arg == "off" && !c.on():
-		return "remote control is not on", nil
+		open, _ := c.stillOpen()
+		return "remote control was not turned on in this session" + open, nil
 	case arg == "off":
 		return c.turnOff(), nil
 	case arg != "":
@@ -357,30 +359,35 @@ func (c *remoteControl) command(ctx context.Context, arg string) (string, error)
 func (c *remoteControl) turnOff() string {
 	c.end()
 	c.b.changeLaunch(func(l *launchSettings) { l.Remote = false })
-	const off = "remote control is off; the session goes on here"
-	if open := c.stillOpen(); open != "" {
-		return off + "\n" + open + " keeps the page open, where a device that is signed in reaches this session too. Turn it off there, or sign the device out"
+	open, others := c.stillOpen()
+	if open == "" && others > 0 {
+		return fmt.Sprintf("remote control is off, also for the %d other %s in the background, as this one kept the page open; the session goes on here", others, textutil.Plural(others, "session", "sessions"))
 	}
-	return off
+	return "remote control is off; the session goes on here" + open
 }
 
-// stillOpen names who else keeps the page open, "" for nobody.
-func (c *remoteControl) stillOpen() string {
+// stillOpen says who else keeps the page open, on which this session is, too: "" for nobody. others
+// is how many sessions there are beside this one.
+func (c *remoteControl) stillOpen() (open string, others int) {
+	const keeps = " keeps the page open, where a device that is signed in reaches this session too. Turn it off there, or sign the device out"
 	store := fleet.Open(c.app.Workspace.HomeDir)
 	defer func() { _ = store.Close() }()
 	rows, err := store.List(c.b.life)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	for _, row := range rows {
-		if row.Alive && row.ID != c.b.id && launchOf(row).Remote {
-			return "the session " + cmp.Or(row.Name, row.ID)
+		if !row.Alive || row.ID == c.b.id {
+			continue
+		}
+		if others++; launchOf(row).Remote {
+			return "\nthe session " + cmp.Or(row.Name, row.ID) + keeps, others
 		}
 	}
 	if c.door.At() != "" {
-		return "kode web"
+		return "\nkode web" + keeps, others
 	}
-	return ""
+	return "", others
 }
 
 // launchOf is how the next process of row starts.

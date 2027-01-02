@@ -187,12 +187,14 @@ func TestTurningOffSaysWhatStaysOpen(t *testing.T) {
 	waitForPlain(t, a.seen, "Did: one")
 	a.typed <- "/rc off\r"
 	waitForPlain(t, a.seen, "the session two keeps the page open")
+	a.typed <- "/rc off\r" // as in a session that the phone has begun
+	waitForPlain(t, a.seen, "remote control was not turned on in this session the session two keeps the page open")
 	a.goes()
 	a.leaves()
 	b := r.attach(second)
 	waitForPlain(t, b.seen, "Did: two")
 	b.typed <- "/rc off\r"
-	waitForPlain(t, b.seen, "remote control is off; the session goes on here")
+	waitForPlain(t, b.seen, "remote control is off, also for the 1 other session in the background")
 	serves(t, address, false)
 	if strings.Contains(plainOutput(b.seen.String()), "keeps the page open") {
 		t.Error("nobody keeps it open any more")
