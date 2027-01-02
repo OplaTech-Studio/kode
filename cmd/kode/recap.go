@@ -447,7 +447,7 @@ func (s story) files() []string {
 	})
 	names := make([]string, len(paths))
 	for i, p := range paths {
-		names[i] = fmt.Sprintf("%s +%d -%d", p, lines[p][0], lines[p][1])
+		names[i] = fmt.Sprintf("%s +%d -%d", ui.ShortenPath(ui.SingleLineTermSafe(p), "", 2*recapName), lines[p][0], lines[p][1])
 	}
 	out := fmt.Sprintf("%d %s edited, +%d -%d: %s", len(paths), textutil.Plural(len(paths), "file", "files"), added, removed, named(names))
 	if len(s.others) > 0 {

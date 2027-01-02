@@ -168,3 +168,19 @@ func TestTheRecapCountsATurnThatMovedOnce(t *testing.T) {
 		t.Errorf("used: %q", got)
 	}
 }
+
+// A path is kept whole: cut, two files deep below the same folder were one, and none was found again.
+func TestTheRecapTellsDeepFilesApart(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, now: time.Now, clean: scrubSecretsOnly}
+	deep := strings.Repeat("a-folder-below/", 12)
+	d.note(happened{Kind: diaryFile, What: deep + "one.go", Added: 1})
+	d.note(happened{Kind: diaryFile, What: deep + "two.go", Added: 2})
+	d.note(happened{Kind: diaryBack, What: deep + "one.go"})
+	if got := linesOf(d.read("one")); len(got) != 1 || got[deep+"two.go"] != [2]int{2, 0} {
+		t.Errorf("files: %v", got)
+	}
+	if got := (story{happened: d.read("one")}).files(); len(got) != 1 || !strings.HasSuffix(got[0], "/two.go +2 -0") || len(got[0]) > 200 {
+		t.Errorf("shown: %q", got)
+	}
+}

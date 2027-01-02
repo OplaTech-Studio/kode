@@ -67,7 +67,7 @@ const (
 	// diaryMost is how large the file of a session gets before its older half goes.
 	diaryMost = 1 << 20
 	diaryKept = 30 * 24 * time.Hour
-	// diaryLine is the longest text of an entry.
+	// diaryLine is the longest text of an entry, but for the path of a file.
 	diaryLine = 600
 )
 
@@ -103,7 +103,11 @@ func (d *diary) note(h happened) {
 		return
 	}
 	h.At = cmp.Or(h.At, d.now().UnixMilli())
-	h.What, h.Why = d.text(h.What), d.text(h.Why)
+	if h.Why = d.text(h.Why); h.Kind == diaryFile || h.Kind == diaryBack {
+		h.What = d.clean(h.What) // cut, two files deep below the same folder would be one, and nowhere on the disk
+	} else {
+		h.What = d.text(h.What)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.early = append(d.early, h)
