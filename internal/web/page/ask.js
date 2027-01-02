@@ -219,8 +219,7 @@ export function compactHomeFallback(row, queueTotal, openOnRight) {
     el('p', { class: 'policy-note', text: 'Open this session to read the full request before answering.' }),
     openOnRight
       ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
-      : el('div', { class: 'action-pair', 'data-equal': 'true' },
-          el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(row.id), text: 'Review' })))
+      : el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(row.id), text: 'Review' }))
   deck.append(perch, card)
   deck.syncOffline = () => setAxoMood(axo, unheardOf() ? 'sleep' : 'idle')
   return deck
@@ -316,6 +315,12 @@ export function question(session, q, gone, opts = {}) {
       disabled: off,
       onclick: () => no.note ? openDeclineSheet(session, q, no, send, keep, () => { declineBtn.textContent = declineLabel() }) : send({ option: no.n }),
     })
+    const reviewBtn = el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(session), text: 'Review' })
+    const railActions = opts.openOnRight
+      ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
+      : declineBtn
+        ? el('div', { class: 'action-pair', 'data-equal': 'true' }, declineBtn, reviewBtn)
+        : reviewBtn
     const card = el('article', { class: 'decision-card' },
       el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
         el('span', { class: 'decision-origin-text', text: opts.title || session }),
@@ -325,11 +330,7 @@ export function question(session, q, gone, opts = {}) {
       isDelete && el('p', { class: 'certain-fact', text: q.fact || 'It deletes the file. It does not go to the Trash.' }),
       left,
       ...renderNotes(q.notes),
-      opts.openOnRight
-        ? el('div', { class: 'rail-open-badge' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: 'Open on the right for full review' }))
-        : el('div', { class: 'action-pair', 'data-equal': 'true' },
-            declineBtn,
-            el('a', { class: 'btn btn-primary', href: '#chat/' + encodeURIComponent(session), text: 'Review' })),
+      railActions,
       wrong)
     deck.append(perch, card)
     setTimeout(() => deck.classList.remove('early'), settle)

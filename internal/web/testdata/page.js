@@ -863,6 +863,49 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// wideRailSingleAction verifies a single Review button in the wide rail or fallback card spans the
+// full card width instead of sitting in one half of a two-column .action-pair.
+async function wideRailSingleAction() {
+  const { question, compactHomeFallback } = await import('/ask.js')
+  const { wide } = await import('/ui.js')
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;width:340px;padding:16px;z-index:9999;background:var(--bg)'
+  document.body.append(host)
+  Object.defineProperty(wide, 'matches', { value: true, configurable: true })
+  try {
+    const partsQ = {
+      id: 'q-wide-parts', digest: 'd-wp', asks: 'Choose an option',
+      parts: [{ header: 'Approach', question: 'Which way?', options: [{ label: 'Option A' }, { label: 'Option B' }] }],
+    }
+    const deck = question('a', partsQ, () => {}, { home: true, title: 'First', queueTotal: 1, openOnRight: false })
+    host.append(deck)
+    const card = deck.querySelector('.decision-card')
+    const cs = getComputedStyle(card)
+    const innerW = card.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+    const reviewBtn = deck.querySelector('a.btn-primary')
+    const btnW = Math.round(reviewBtn.getBoundingClientRect().width)
+    check('wide rail Review button spans full card width when no Decline button is present',
+      !reviewBtn.closest('.action-pair') && btnW >= innerW - 4,
+      JSON.stringify({ inPair: !!reviewBtn.closest('.action-pair'), btnW, innerW: Math.round(innerW) }))
+    deck.remove()
+
+    const fb = compactHomeFallback({ id: 'a', title: 'First', now: 'Run it?' }, 1, false)
+    host.append(fb)
+    const fbCard = fb.querySelector('.decision-card')
+    const fbCs = getComputedStyle(fbCard)
+    const fbInner = fbCard.clientWidth - parseFloat(fbCs.paddingLeft) - parseFloat(fbCs.paddingRight)
+    const fbBtn = fb.querySelector('a.btn-primary')
+    const fbW = Math.round(fbBtn.getBoundingClientRect().width)
+    check('fallback Home card Review button spans full card width',
+      !fbBtn.closest('.action-pair') && fbW >= fbInner - 4,
+      JSON.stringify({ inPair: !!fbBtn.closest('.action-pair'), fbW, fbInner: Math.round(fbInner) }))
+    fb.remove()
+  } finally {
+    delete wide.matches
+    host.remove()
+  }
+}
+
 // reconnectClearsGhostQuestion verifies a full replay (cut: 0) without an asks field clears any
 // stale open question left from before a long disconnect, including across chunked more:true batches.
 async function reconnectClearsGhostQuestion() {
@@ -1844,6 +1887,7 @@ try {
   await darkDisabledButtons()
   await asyncSyncResilience()
   await reconnectClearsGhostQuestion()
+  await wideRailSingleAction()
   await focusStage()
   await themeAndChoosers()
   await badHash()
