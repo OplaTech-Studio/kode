@@ -266,6 +266,7 @@ func (t *unixAdapterTransport) dial(ctx context.Context) (net.Conn, error) {
 type adapterOutput struct {
 	mu    sync.Mutex
 	text  strings.Builder
+	line  int           // the bytes of the line at hand
 	ended chan struct{} // closed once the streams have ended: the adapter is gone
 }
 
@@ -291,11 +292,22 @@ func drainAdapter(streams []io.Reader) *adapterOutput {
 	return o
 }
 
-// Write keeps the first 4 KiB, which say why an adapter did not start.
+// maxAdapterLine is how much of a line is kept. Node prints the line of its program that has
+// failed, before the error, and an adapter that is packed into one file has very long ones.
+const maxAdapterLine = 300
+
+// Write keeps the first 4 KiB, without the rest of long lines: they say why an adapter did not start.
 func (o *adapterOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, _ = o.text.Write(p[:min(len(p), 4096-o.text.Len())])
+	for _, b := range p {
+		if o.line++; b == '\n' {
+			o.line = 0
+		}
+		if o.line <= maxAdapterLine && o.text.Len() < 4096 {
+			_ = o.text.WriteByte(b)
+		}
+	}
 	return len(p), nil
 }
 

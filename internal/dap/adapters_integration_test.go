@@ -216,6 +216,22 @@ func TestIntegrationDelveProgramFindsItsInputEmpty(t *testing.T) {
 	env.ok(t, "debug_start", `{"program":"."}`, "input: EOF")
 }
 
+// Node prints the line that has failed before it says why, and an adapter in one file has lines
+// of a hundred thousand characters.
+func TestIntegrationWhyAnAdapterDidNotStartIsNotLostBehindALongLine(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf 'server.js:98\\n%0100000d\\n  ^\\n\\nReferenceError: File is not defined\\n' 0 >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "js-debug-adapter"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	env := newRealEnv(t, map[string]string{"app.js": "1\n"})
+	out := env.call(t, "debug_start", `{"program":"app.js"}`)
+	if !strings.Contains(out.Content, "ReferenceError: File is not defined") || len(out.Content) > 1000 {
+		t.Errorf("debug_start = %d bytes: %.1200s", len(out.Content), out.Content)
+	}
+}
+
 // attachTarget is a program that runs outside the sandbox.
 func attachTarget(t *testing.T, env *breakEnv, files map[string]string, build ...string) (pid int, progress func() int64) {
 	t.Helper()
