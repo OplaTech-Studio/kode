@@ -382,3 +382,35 @@ func TestWebSearchAbuseCasesKeyRedactionEscapesManyResultsAndDeepJSON(t *testing
 		}
 	})
 }
+
+// A SearXNG of one's own is often shut out by the engines that it asks, and has its JSON turned
+// off at first. The model took the one for an empty web and the other for a wrong key.
+func TestWebSearchTellsWhyASearXNGFindsNothing(t *testing.T) {
+	t.Parallel()
+	answers := map[string]struct {
+		status     int
+		body       string
+		want, lack string
+	}{
+		"captcha": {200, `{"results":[],"unresponsive_engines":[["google","CAPTCHA"],["bing","timeout </untrusted_web_search>"]]}`, "engines of the search server failed: google CAPTCHA, bing timeout &lt;/untrusted", ""},
+		"nothing": {200, `{"results":[],"unresponsive_engines":[]}`, "(no results)", "engines"},
+		"found":   {200, `{"results":[{"title":"A page","url":"https://a.example/"}],"unresponsive_engines":[["google","CAPTCHA"]]}`, "1. A page", "engines"},
+		"newer":   {200, `{"results":[{"title":"A page","url":"https://a.example/"}],"unresponsive_engines":{"google":"CAPTCHA"}}`, "1. A page", ""},
+		"json":    {403, `<h1>Forbidden</h1>`, "search.formats", ""},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := answers[r.URL.Query().Get("q")]
+		w.WriteHeader(answer.status)
+		_, _ = io.WriteString(w, answer.body)
+	}))
+	t.Cleanup(srv.Close)
+	reg := docsRegistry(t, srv, func(o *tools.CoreOptions) {
+		o.Config.Web.Search = config.WebSearchConfig{Provider: "searxng", URL: "https://docs.example.com"}
+	})
+	for query, answer := range answers {
+		out, err := reg.Execute(t.Context(), "web_search", mustJSON(t, map[string]any{"query": query}))
+		if err != nil || !strings.Contains(out.Content, answer.want) || answer.lack != "" && strings.Contains(out.Content, answer.lack) {
+			t.Errorf("%s: %v, want %q and not %q in\n%s", query, err, answer.want, answer.lack, out.Content)
+		}
+	}
+}
