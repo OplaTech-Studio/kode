@@ -38,6 +38,8 @@ func TestOddOffersAreUsed(t *testing.T) {
 		"a hundred tools":        {caps: `{}`, tools: toolList(hundred...), count: 100},
 		"names with dots": {caps: `{}`, tools: toolList(plainTool("files.read"), plainTool("files_read"), plainTool("aws___search"), plainTool("_own")),
 			want: []string{"mcp__srv__aws_search", "mcp__srv__files_read", "mcp__srv__own"}, leftOut: `"files_read"`},
+		"a name of a thousand dots": {caps: `{}`, tools: toolList(plainTool("a"), plainTool("b"+strings.Repeat(".", 1000)+"c")),
+			want: []string{"mcp__srv__a"}, leftOut: `"b.....`},
 		"a schema without a type": {caps: `{}`, tools: toolList(`{"name":"a","inputSchema":{}}`), want: []string{"mcp__srv__a"}},
 	} {
 		t.Run(name, func(t *testing.T) {

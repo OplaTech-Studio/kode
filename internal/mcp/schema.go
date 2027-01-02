@@ -40,10 +40,16 @@ type toolDigestEntry struct {
 // where kode puts mcp__<server>__ before it, and no dot, which model APIs refuse.
 var dotsAndUnderscores = regexp.MustCompile(`[._]+`)
 
+// maxRawToolName is how long the name of a tool may be at its server, as the specification has it.
+const maxRawToolName = 128
+
 // exposedName is the name that a tool has in kode, for the model and for the rules.
 func exposedName(server, rawToolName string) (string, error) {
 	slug := strings.Trim(dotsAndUnderscores.ReplaceAllString(rawToolName, "_"), "_")
-	return config.FormatMCPToolName(server, cmp.Or(slug, rawToolName))
+	if slug == "" || len(rawToolName) > maxRawToolName { // a megabyte of dots would be one underscore
+		slug = rawToolName // which is refused
+	}
+	return config.FormatMCPToolName(server, slug)
 }
 
 // readTools validates the tool list of a server and puts its tools, sanitized and
