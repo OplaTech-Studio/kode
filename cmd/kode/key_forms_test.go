@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -202,6 +204,102 @@ func TestGoalBetweenTurnsStoppedByCtrlCInAllForms(t *testing.T) {
 			// A second ctrl+c now shows the exit hint instead of immediately exiting.
 			send(form.ctrlC)
 			waitForOutput(t, out, exitHint)
+		})
+	}
+}
+
+func startFullscreenCtrlCSession(t *testing.T, serverURL string) (inW *io.PipeWriter, out *lockedTestBuf, done <-chan error) {
+	t.Helper()
+	homeDir, repoDir := newTUITestRepo(t, serverURL, "ui:\n  tui: fullscreen\n  prompt_suggestions: off\n")
+	inR, inW := io.Pipe()
+	t.Cleanup(func() { _ = inW.Close(); _ = inR.Close() })
+	out = &lockedTestBuf{}
+	interrupt := make(chan os.Signal, 1)
+	ch := make(chan error, 1)
+	go func() {
+		ch <- runApp(context.Background(), cliOptions{
+			CWD: repoDir, HomeDir: homeDir,
+			Terminal: smallTTY{100, 30}, OutputTerminal: true,
+			InterruptCh: interrupt,
+			Interrupt: func() {
+				select {
+				case interrupt <- os.Interrupt:
+				default:
+				}
+			},
+		}, inR, out, &bytes.Buffer{})
+	}()
+	return inW, out, ch
+}
+
+func waitPromptAfter(t *testing.T, out *lockedTestBuf, marker string) {
+	t.Helper()
+	waitForOutput(t, out, marker)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		s := out.String()
+		if i := strings.Index(s, marker); i >= 0 && strings.Contains(s[i:], "? for shortcuts") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for prompt after %q", marker)
+}
+
+func expectCtrlCExit(t *testing.T, name string, done <-chan error, out *lockedTestBuf) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runApp: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s ctrl+c did not exit kode; output:\n%s", name, plainOutput(out.String()))
+	}
+	if got := out.String(); strings.Contains(got, "available commands:") {
+		t.Errorf("trailing /help ran instead of exiting on %s ctrl+c:\n%s", name, plainOutput(got))
+	}
+}
+
+// Back-to-back ctrl+c presses at the prompt in fullscreen mode must not be
+// swallowed by the background input pump between two ReadLine calls, whether
+// stopping a waiting /goal first or double-pressing ctrl+c to exit.
+func TestFullscreenBackToBackCtrlCNotSwallowed(t *testing.T) {
+	t.Parallel()
+	const enableKeys = "\x1b[>1u"
+	for _, form := range allWireKeyForms {
+		t.Run("after_goal/"+form.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"error":{"message":"The model is overloaded"}}`+"\n\n")
+			}))
+			t.Cleanup(srv.Close)
+			inW, out, done := startFullscreenCtrlCSession(t, srv.URL)
+
+			if _, err := io.WriteString(inW, "/goal finish it\r"); err != nil {
+				t.Fatal(err)
+			}
+			waitPromptAfter(t, out, "the goal goes on at ")
+			if _, err := io.WriteString(inW, form.ctrlC+form.ctrlC); err != nil {
+				t.Fatal(err)
+			}
+			waitForOutput(t, out, "goal stopped · ")
+			waitForOutput(t, out, exitHint)
+			if _, err := io.WriteString(inW, form.ctrlC+"/help\r"); err != nil {
+				t.Fatal(err)
+			}
+			expectCtrlCExit(t, form.name, done, out)
+		})
+
+		t.Run("idle/"+form.name, func(t *testing.T) {
+			t.Parallel()
+			inW, out, done := startFullscreenCtrlCSession(t, "http://127.0.0.1:1")
+			waitForOutput(t, out, enableKeys)
+			if _, err := io.WriteString(inW, form.ctrlC+form.ctrlC+"/help\r"); err != nil {
+				t.Fatal(err)
+			}
+			expectCtrlCExit(t, form.name, done, out)
 		})
 	}
 }

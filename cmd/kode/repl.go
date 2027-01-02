@@ -89,6 +89,7 @@ var typedByNobody = "\n\n" + ui.ContextBlock("from_kode", nobodyTyped)
 
 // betweenLines is what is due once a line was dealt with and before the next one.
 func (r *repl) betweenLines(ctx context.Context) {
+	r.editor.PausePump()
 	switch pressed, late := r.loopCmd.lineDone(); {
 	case late:
 		r.stopsWaiting()
@@ -142,11 +143,13 @@ func (r *repl) run(ctx context.Context) error {
 			return err
 		}
 		if line.resume {
+			r.editor.ResumePump()
 			r.goOn.mine = r.goal.goal == ""
 			r.turn(ctx, "", sentLine{})
 			continue
 		}
 		if line.checkGoal {
+			r.editor.ResumePump()
 			r.turning.Store(true)
 			r.goal.checkAfterRestart(ctx, r.session.History())
 			r.turning.Store(false)
@@ -156,6 +159,7 @@ func (r *repl) run(ctx context.Context) error {
 		if !ok || trimmed == "" {
 			continue
 		}
+		r.editor.ResumePump()
 		r.app.userSpoke.Store(false)
 
 		// A line sent from bash mode runs as a shell command; its output

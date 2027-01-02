@@ -157,6 +157,9 @@ func (e *Editor) readTyped() (inputEvent, error) {
 	if e.waitPoked() {
 		return inputEvent{kind: keyText}, nil
 	}
+	if err := e.src.canceled(); err != nil {
+		return inputEvent{}, err
+	}
 	for {
 		ev, err := e.readKey()
 		if err == nil && ev.kind == keyMouse && ev.mouse.move {

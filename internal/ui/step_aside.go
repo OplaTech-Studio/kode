@@ -66,3 +66,28 @@ func (e *Editor) giveInput() {
 	e.inputMu.Unlock()
 	e.startPump()
 }
+
+// PausePump stops the fullscreen background input reader and keeps it paused
+// until ResumePump is called, so keys pressed between two ReadLine calls wait
+// for the next prompt instead of being treated as background-turn input.
+func (e *Editor) PausePump() {
+	if e == nil {
+		return
+	}
+	e.pumpMu.Lock()
+	e.pumpPaused = true
+	e.stopPumpLocked()
+	e.pumpMu.Unlock()
+}
+
+// ResumePump allows the fullscreen background input reader to run again
+// whenever no prompt or dialog holds the input.
+func (e *Editor) ResumePump() {
+	if e == nil {
+		return
+	}
+	e.pumpMu.Lock()
+	e.pumpPaused = false
+	e.pumpMu.Unlock()
+	e.startPump()
+}

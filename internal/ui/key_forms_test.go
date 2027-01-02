@@ -347,3 +347,53 @@ func TestSetupCheckStoppedByCtrlCInAllForms(t *testing.T) {
 		})
 	}
 }
+
+// While the fullscreen pump is paused between two ReadLine calls, back-to-back
+// ctrl+c presses wait for the next ReadLine instead of invoking onInterrupt.
+func TestPausePumpKeepsCtrlCForNextReadLine(t *testing.T) {
+	t.Parallel()
+	for _, form := range ctrlCFormList {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 80, 16)
+			var stops atomic.Int32
+			r.ed.mu.Lock()
+			r.ed.onInterrupt = func() { stops.Add(1) }
+			r.ed.mu.Unlock()
+
+			r.ed.PausePump()
+			done := make(chan error, 2)
+			go func() {
+				_, err1 := r.ed.ReadLine(r.ctx, "> ")
+				done <- err1
+				_, err2 := r.ed.ReadLine(r.ctx, "> ")
+				done <- err2
+			}()
+			r.waitPrompt(t)
+			r.send(t, form.seq+form.seq)
+			for i := range 2 {
+				select {
+				case err := <-done:
+					if !errors.Is(err, ErrInputInterrupted) {
+						t.Fatalf("ReadLine #%d err = %v, want ErrInputInterrupted", i+1, err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("ReadLine #%d timed out", i+1)
+				}
+			}
+			if got := stops.Load(); got != 0 {
+				t.Fatalf("paused pump invoked onInterrupt %d times, want 0", got)
+			}
+
+			r.ed.ResumePump()
+			r.typeKeys(t, form.seq)
+			deadline := time.Now().Add(5 * time.Second)
+			for stops.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := stops.Load(); got != 1 {
+				t.Fatalf("resumed pump invoked onInterrupt %d times, want 1", got)
+			}
+		})
+	}
+}

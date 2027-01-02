@@ -297,10 +297,11 @@ type Editor struct {
 	// on and no prompt reads input, a pump goroutine reads the input: the
 	// mouse and scroll keys, and the keys that edit the input box, which
 	// stays on screen during a turn; pumpCtx is nil while it is off.
-	screen   *Screen
-	pumpMu   sync.Mutex
-	pumpCtx  context.Context
-	pumpStop func()
+	screen     *Screen
+	pumpMu     sync.Mutex
+	pumpCtx    context.Context
+	pumpStop   func()
+	pumpPaused bool
 
 	// Guarded by mu. draft is the input box the pump edits between
 	// prompts, which the next ReadLine continues; queue holds the messages
@@ -442,7 +443,7 @@ func (e *Editor) stopPumpLocked() {
 func (e *Editor) startPump() {
 	e.pumpMu.Lock()
 	defer e.pumpMu.Unlock()
-	if e.pumpCtx == nil || e.pumpStop != nil || e.pumpCtx.Err() != nil {
+	if e.pumpCtx == nil || e.pumpStop != nil || e.pumpPaused || e.pumpCtx.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(e.pumpCtx)
