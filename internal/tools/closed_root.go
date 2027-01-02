@@ -57,19 +57,24 @@ func (s *sharedFSState) neededInRoot(command string) (dir, file string) {
 }
 
 // makeInRoot makes the directories and the files that command, which has been allowed,
-// is about to make directly in the root of the project. What an install has left empty is
+// is about to make directly in the root of the project, but for what the rules keep from auth:
+// the command could write to that as soon as it is there. What an install has left empty is
 // for tidy to take away again.
-func (s *sharedFSState) makeInRoot(command string) (tidy func()) {
+func (s *sharedFSState) makeInRoot(auth *agent.Authorizer, command string) (tidy func()) {
 	dirs, files := agent.NamesInRoot(command, s.ws.WorktreeRoot)
 	dir, file := s.neededInRoot(command)
+	closed := func(name string) bool {
+		decision, _ := auth.CheckRead(name)
+		return name == "" || strings.EqualFold(name, ".git") || decision == agent.DecisionDeny || auth.DeniesBelow(name)
+	}
 	var mine []string
 	for _, name := range append(dirs, dir) {
-		if name != "" && s.wsRoot.Mkdir(name, 0o755) == nil && name == dir { // when it fails, the command does too and says why
+		if !closed(name) && s.wsRoot.Mkdir(name, 0o755) == nil && name == dir { // when it fails, the command does too and says why
 			mine = append(mine, name)
 		}
 	}
 	for _, name := range append(files, file) {
-		if name == "" {
+		if closed(name) {
 			continue
 		}
 		f, err := s.wsRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

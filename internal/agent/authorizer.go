@@ -512,6 +512,23 @@ func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]
 	return matchReadDenyCommandRules(rel, denyRules, covers)
 }
 
+// DeniesBelow reports whether a read rule names something in dir, a directory of the workspace's
+// root that is not there yet: CheckRead has nothing against dir itself then. A rule for a name
+// that may be anywhere, as **/.env, does not count.
+func (a *Authorizer) DeniesBelow(dir string) bool {
+	if a == nil {
+		return false
+	}
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	names := func(pat string) bool {
+		pat = filepath.ToSlash(strings.Trim(strings.TrimSpace(pat), `"'`))
+		first, _, deeper := strings.Cut(strings.TrimPrefix(pat, "./"), "/")
+		return deeper && strings.EqualFold(first, dir)
+	}
+	return slices.ContainsFunc(a.session.denyPaths, names) || matchReadDenyCommandRules(dir, a.session.denyRules, names) != ""
+}
+
 // Walking returns a copy for a look at many files, which works out only once what the read
 // rules lead to. It is not for longer: a link may come to lead somewhere else.
 func (a *Authorizer) Walking() *Authorizer {

@@ -318,7 +318,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	closedRoot := t.rootClosed(ctx, policy)
 	tidy := func() {} // a command in the background goes on, and its folders with it
 	if closedRoot {
-		tidy = t.state.makeInRoot(cmdStr)
+		tidy = t.state.makeInRoot(ac.Authorizer, cmdStr)
 	}
 
 	unasked := question.outside && plan.Decision == agent.DecisionAllow

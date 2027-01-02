@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -138,6 +139,51 @@ func TestAnInstallFindsItsPlaceInAClosedRoot(t *testing.T) {
 				if got := present(root, names...); during != tc.during || got != after {
 					t.Errorf("it found %q and left %q (it worked: %v), want %q and %q", during, got, works, tc.during, after)
 				}
+			}
+		})
+	}
+}
+
+// The command may write to what kode makes for it, so nothing is made that the rules keep from it.
+func TestNothingThatIsDeniedIsMadeInAClosedRoot(t *testing.T) {
+	t.Parallel()
+	names := []string{"node_modules", "package-lock.json", "go.sum", "out", ".git"}
+	for name, tc := range map[string]struct{ rule, command, during string }{
+		"a file":                {"Read(go.sum)", "go mod tidy", ""},
+		"a file by its pattern": {"Read(*.sum)", "go get example.com/a", ""},
+		"a folder":              {"Read(node_modules/**)", "npm install left-pad", "package-lock.json"},
+		"the data of git":       {"Read(x)", "python3 -m venv .git", ""},
+		"the same in capitals":  {"Read(x)", "python3 -m venv .GIT", ""},
+		"what is in a folder":   {"Read(node_modules/*)", "npm install left-pad", "package-lock.json"},
+		"a file in a folder":    {"Read(out/secret.env)", "mkdir -p out && touch out/x", ""},
+		"a file anywhere":       {"Read(**/.env)", "mkdir -p out && touch out/x", "out"},
+		"what is not denied":    {"Read(x)", "go mod tidy", "go.sum"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "auto")
+			if err := env.authorizer.EditRule(config.SourceSession, "", config.RuleDeny, tc.rule); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"go.mod", "package.json"} {
+				writeWorktreeFile(t, env.ws.WorktreeRoot, file, "{}")
+			}
+			during := "not run"
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock", Gap: func(context.Context) string { return "closed" }}
+				o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+					return ui.ApprovalResult{Approved: true}, nil
+				}}
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					during = strings.ToLower(present(env.ws.WorktreeRoot, names...))
+					if entries, _ := filepath.Glob(filepath.Join(env.ws.WorktreeRoot, ".[gG][iI][tT]")); len(entries) > 0 {
+						during += " git"
+					}
+					return procgroup.Result{}, nil
+				}
+			})
+			if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command})); err != nil || during != tc.during {
+				t.Errorf("made for it: %q, want %q (%q, %v)", during, tc.during, out.Content, err)
 			}
 		})
 	}
