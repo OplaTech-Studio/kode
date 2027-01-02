@@ -572,11 +572,13 @@ func TestTheListSaysThatTheProviderRefuses(t *testing.T) {
 	r.refuses("walk", func(w http.ResponseWriter) {
 		http.Error(w, `{"error":{"message":"slow down"}}`, http.StatusTooManyRequests)
 	})
+	release := r.model.holdAnswers() // to the second try, or that is over before anybody has looked
 	id := r.start("walk")
 	row := r.wait(id, "asking again", func(row fleet.Session) bool { return row.Waiting != "" || row.State == fleet.Completed })
 	if row.State != fleet.Working || row.Waiting != fleet.WaitProvider || !row.InTurn || row.Summary != "asks again: the provider had too many requests (HTTP 429)" {
 		t.Errorf("it is %s, waits for %q: %q", row.State, row.Waiting, row.Summary)
 	}
+	release()
 	if row = r.waitState(id, fleet.Completed); row.Waiting != "" || row.Summary != "Did: walk" {
 		t.Errorf("after the answer it waits for %q: %q", row.Waiting, row.Summary)
 	}

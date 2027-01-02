@@ -182,6 +182,9 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 		err = runApp(ctx, opts, b.term, b.term, log)
 	}
 	b.over(ctx, err)
+	if b.remote != nil {
+		b.remote.end() // the page is closed before the next process may serve it
+	}
 	return err
 }
 
