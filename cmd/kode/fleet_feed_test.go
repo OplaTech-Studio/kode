@@ -364,6 +364,29 @@ func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
 	}
 }
 
+// Another model is a word in the conversation, said once however often it is changed at one place.
+func TestAnotherModelIsSaidWhereItBegins(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	l.answers("one")
+	l.saved([]llm.Message{{Role: llm.RoleUser, Content: "hello"}})
+	for _, model := range []string{"one", "two", "three", "three"} {
+		l.answers(model)
+	}
+	l.saved([]llm.Message{{Role: llm.RoleUser, Content: "hello"}, {Role: llm.RoleUser, Content: "and now"}})
+	l.answers("one")
+	var got []string
+	changes, _ := l.feed.Since(0)
+	for _, c := range changes {
+		if c.Entry != nil {
+			got = append(got, c.Entry.Text)
+		}
+	}
+	if want := []string{"hello", "three goes on from here", "and now", "one goes on from here"}; !slices.Equal(got, want) {
+		t.Errorf("it shows %q, want %q", got, want)
+	}
+}
+
 // A goal that was set in a terminal says on the page, too, what it goes on until, once and below the
 // message that began it.
 func TestAGoalThatCameAlongSaysItsCheck(t *testing.T) {

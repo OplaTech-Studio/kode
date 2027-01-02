@@ -206,6 +206,7 @@ type liveTalk struct {
 	mu      sync.Mutex
 	base    []fleet.Entry
 	summary string          // that the conversation begins with now
+	model   string          // that answers
 	kept    []fleet.Entry   // from before it
 	text    strings.Builder // that the model has written in this step
 	calls   []liveCall
@@ -500,6 +501,26 @@ func (l *liveTalk) aims(check string) {
 	l.tell()
 }
 
+// modelIs marks the note of which model goes on.
+const modelIs = "model"
+
+// answers says that another model goes on with the conversation than before, by whatever way the user
+// has chosen it. One that is changed again before anything happens is said once.
+func (l *liveTalk) answers(model string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	was := l.model
+	if l.model = model; was == "" || was == model || len(l.base) == 0 {
+		return
+	}
+	at := l.here()
+	l.notes = slices.DeleteFunc(l.notes, func(n talkNote) bool { return n.Entry.What == modelIs && n.At == at })
+	l.note(at, fleet.Entry{Kind: fleet.EntryNote, What: modelIs, Text: l.clean.Clean(termSafe(model)) + " goes on from here"})
+}
+
 // changed says where the changes of the session are, in the place of what it has said of them before.
 func (l *liveTalk) changed(where string) {
 	if l == nil || where == "" {
@@ -696,6 +717,7 @@ func (b *bgSession) showStatus(r fleet.Report) {
 	if r.Waiting == fleet.WaitBlocked { // the page shows who works beside it
 		r.Waiting, st.Waiting = fleet.WaitLimit, fleet.WaitLimit
 	}
+	b.talk.answers(b.repl.app.LLMRouter.Chosen().Model) // one that stands in for it has a line of its own
 	if why := b.line(b.repl.app.stuckOn()); why == "" || r.Waiting == fleet.WaitLimit && r.Summary == why {
 		b.talk.stuck(why)
 	}

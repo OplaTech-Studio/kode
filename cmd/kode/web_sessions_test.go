@@ -521,7 +521,7 @@ func TestThePageChoosesAModelAndUsesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wait("the next answer, below it", func(all []fleet.Entry, now sessionStatus) bool {
-		return answered("and then")(all, now) && len(all) == 5 && all[2].Kind == fleet.EntryShown
+		return answered("and then")(all, now) && len(all) == 6 && all[3].Kind == fleet.EntryShown
 	})
 	if last := r.model.requests("and then"); len(last) != 1 || last[0].model != "other-model" {
 		t.Errorf("the model was asked %+v", last)
