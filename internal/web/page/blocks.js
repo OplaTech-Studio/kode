@@ -73,6 +73,17 @@ function drawing(d, says) {
 
 const signs = { a: '+ ', d: '- ', m: '  ' }
 
+// fades has an edge of e fade behind which it goes on to the side.
+function fades(e) {
+  const look = () => {
+    e.classList.toggle('goes-left', e.scrollLeft > 1)
+    e.classList.toggle('goes-right', e.scrollWidth - e.clientWidth - e.scrollLeft > 1)
+  }
+  e.addEventListener('scroll', look, { passive: true })
+  new ResizeObserver(look).observe(e)
+  return e
+}
+
 // diff is a change line by line, with the numbers that the lines have in the file.
 export const diff = lines => el('div', { class: 'box diff' }, el('div', {}, lines.map(l => el('span', { class: l.k || null }, el('i', { text: l.n || '' }), el('span', { text: (signs[l.k] || '  ') + l.t })))))
 
@@ -86,17 +97,20 @@ const makers = {
   quote: b => el('blockquote', {}, spans(b.s)),
   list: b => list(b.items || []),
   rule: () => el('hr'),
-  code: b => el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)]))),
-  math: b => el('div', { class: 'wide-one', tabindex: 0 }, maths(b.m, b.says, true)),
+  code: b => fades(el('pre', { class: 'box', tabindex: 0 }, el('code', {}, (b.lines || []).flatMap((line, i) => [i ? '\n' : null, ...spans(line)])))),
+  math: b => fades(el('div', { class: 'wide-one', tabindex: 0 }, maths(b.m, b.says, true))),
   table: b => {
     const [head = [], ...rows] = b.rows, side = i => b.sides?.[i] ? { class: 'to-' + b.sides[i] } : {}
     const heads = head.map((c, i) => {
-      const e = el('th', side(i), spans(c)), most = Math.max(...b.rows.map(row => (row[i] || []).reduce((n, s) => n + s.t.length, 0)))
-      e.style.minWidth = `calc(${Math.min(most, 12)}ch + 24px)` // or a table that scrolls anyway has a word on each line
+      // A few columns share the width, each with room for its longest word. Of many, which scroll anyway,
+      // each has room for more than a word on a line.
+      const e = el('th', side(i), spans(c)), texts = b.rows.map(row => (row[i] || []).map(s => s.t).join(''))
+      const most = Math.max(...texts.flatMap(t => head.length > 4 ? t.length : t.split(/\s+/).map(word => word.length)))
+      e.style.minWidth = `calc(${Math.min(most, 12)}ch + 24px)`
       return e
     })
-    return el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, heads)),
-      el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c))))))))
+    return fades(el('div', { class: 'wide-one', tabindex: 0 }, el('table', {}, el('thead', {}, el('tr', {}, heads)),
+      el('tbody', {}, rows.map(row => el('tr', {}, row.map((c, i) => el('td', side(i), spans(c)))))))))
   },
   chart: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), chart(b.chart, b.picture, b.says), legend(b.legend), b.chart.scale && el('p', { class: 'foot', text: b.chart.scale })),
   picture: b => el('figure', {}, b.s && el('figcaption', {}, spans(b.s)), isPicture(b.picture) && el('img', { src: b.picture, alt: b.says || 'A picture' }), legend(b.legend), b.says && el('p', { class: 'foot', text: b.says })),

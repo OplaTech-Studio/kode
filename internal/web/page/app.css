@@ -77,7 +77,7 @@ h2.part { font-size: var(--foot); font-weight: 600; color: var(--label-2); paddi
 .me + .wait { align-self: flex-end; margin-top: -10px }
 .it { overflow-wrap: anywhere; display: grid; gap: 12px; min-width: 0 }
 .it > * { min-width: 0 }
-.snippet { position: relative } .snippet .copy { position: absolute; top: 0; right: 0; background: var(--surface) } .snippet pre { padding-right: 52px }
+.snippet { position: relative; background: var(--surface); border-radius: 14px } .snippet pre { background: none } .snippet .copy { position: absolute; top: 0; right: 0; background: var(--surface) } .snippet pre { padding-right: 52px }
 .copy { color: var(--label-2) } .copy svg { width: 1.125rem; height: 1.125rem } .said-all { min-width: 0 } .said-all > .copy { display: none; margin-left: -12px } .answer > .copy { display: grid }
 #aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: pre-line }
 .unseen { position: fixed; top: 0; opacity: 0; font-size: 16px }
@@ -231,6 +231,8 @@ a.row { color: inherit; text-decoration: none }
 .it :is(h2, h3, h4, td, th, blockquote) code { background: var(--surface); padding: .1em .35em; border-radius: 6px }
 .hl-key { color: light-dark(#8b3fb0, #d9a4f0) } .hl-text { color: light-dark(#1f7a37, #8fd694) } .hl-number { color: light-dark(#a04a00, #f0b87a) }
 pre.box { white-space: pre; tab-size: 4 } pre.box small { color: var(--label-2) }
+/* What goes on to the side fades at that edge. */
+.goes-left, .goes-right { --l: #000; --r: #000; mask-image: linear-gradient(to right, var(--l), #000 2rem calc(100% - 2rem), var(--r)) } .goes-left { --l: transparent } .goes-right { --r: transparent }
 .wide-one { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch }
 table { border-collapse: collapse; font-size: var(--sub); overflow-wrap: normal } th, td { padding: 8px 12px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--separator); min-width: 3rem } th { font-weight: 600 }
 .to-middle { text-align: center } .to-right { text-align: end; font-variant-numeric: tabular-nums }

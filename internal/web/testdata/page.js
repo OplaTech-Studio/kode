@@ -452,6 +452,20 @@ async function told() {
   await wait('that it goes on', async () => (await test('sent')).includes('a: /goal resume'))
 }
 
+// wide is what may be wider than the screen.
+async function wide() {
+  const text = '| Hàm | Làm gì | Đáng lo |\n|---|---|---|\n| `add` | thêm một món | số lượng âm vẫn nhận |\n| `total` | cộng tiền | làm tròn ở đâu? |\n\n```python\ndef total(items):\n    return sum(price * count for _, price, count in items if price and count)\n```'
+  $('#talk').style.width = '350px'
+  await test('holds', [me('go'), { kind: 'text', text }])
+  const [table, code] = [await wait('the table', () => $('#talk table')?.parentElement), $('#talk pre')]
+  check('three short columns fit', table.scrollWidth <= table.clientWidth && !table.matches('.goes-right') && table.querySelector('th').offsetHeight < 50, `${table.scrollWidth} in ${table.clientWidth}`)
+  const mask = () => getComputedStyle(code).maskImage
+  check('code that goes on to the side fades there', await wait('that', () => code.matches('.goes-right')) && !code.matches('.goes-left') && mask() !== 'none', mask())
+  code.scrollLeft = 1e4
+  await wait('the other edge at its end', () => code.matches('.goes-left:not(.goes-right)'))
+  $('#talk').style.width = ''
+}
+
 // long is a conversation that gets long while it is open, or comes anew.
 async function long() {
   const some = n => Array.from({ length: n }, (_, i) => [me('question ' + i), { kind: 'text', text: 'Answer ' + i }]).flat()
@@ -591,6 +605,7 @@ try {
   await told()
   await asking()
   await listed()
+  await wide()
   await names()
   await selecting()
   await long()
