@@ -71,6 +71,8 @@ type goalLoop struct {
 	beside      bool      // it waits for agents beside the conversation
 	cut         bool      // its turn was cut to move the session, and goes on
 	running     bool      // a turn has begun and is not over
+	checking    bool      // its turn ended and its check still has to run
+	checkSteps  int       // steps of the turn whose check is running
 	retries     []time.Duration
 
 	began, turnBegan time.Time // began leaves out how long it stood still, and since does not
@@ -212,6 +214,7 @@ func (g *goalLoop) begin(set goalLoop, before savedGoal) error {
 	}
 	g.goal, g.check, g.most, g.usd, g.args, g.unseen = set.goal, set.check, set.most, set.usd, before.Args, !before.Seen
 	g.turns, g.progress, g.failure, g.next, g.asked, g.network = before.Turns, checkProgress{}, "", "", false, ""
+	g.checking, g.checkSteps = false, 0
 	g.userCame()
 	g.app.goalDropped.Store(false)
 	g.app.goalEnds.Store(false)
@@ -230,6 +233,9 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 func (g *goalLoop) Take() (sentLine, bool) {
 	if g.goal == "" || g.movedOn() || g.stopped() {
 		return sentLine{}, false
+	}
+	if g.checking {
+		return sentLine{checkGoal: true}, true
 	}
 	if tasks, _ := g.app.atWork(); g.next == "" && g.beside && len(tasks) == 0 && g.app.later.describe() == "" {
 		g.next = "This is from kode, not a message from the user. What you left at work is over. Look at what came of it, and go on with the goal."
@@ -367,10 +373,32 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		g.showStatus("it " + waits)
 		return
 	}
+	g.running, g.checking, g.checkSteps = false, true, outcome.Steps
+	g.save("") // keep the turn and its money on disk before a long check starts
+	g.checkAndGoOn(ctx, outcome, commands)
+}
+
+// checkAfterRestart runs the check of a turn that had finished before the process before
+// was ended, so the session does not pay for another turn first.
+func (g *goalLoop) checkAfterRestart(ctx context.Context, history []llm.Message) {
+	if g.goal == "" || !g.checking || g.movedOn() || g.stopped() {
+		return
+	}
+	var last llm.Message
+	if n := len(history); n > 0 && history[n-1].Role == llm.RoleAssistant {
+		last = history[n-1]
+	}
+	g.checkAndGoOn(ctx, agent.TurnOutcome{FinalMessage: last, Steps: g.checkSteps}, nil)
+}
+
+// checkAndGoOn looks whether the goal is reached after a turn, ends it when reached or out
+// of turns or money, and schedules the next turn otherwise.
+func (g *goalLoop) checkAndGoOn(ctx context.Context, outcome agent.TurnOutcome, commands []string) {
 	why, next := g.look(ctx, outcome)
 	if ctx.Err() != nil {
 		return // kode ends, and the goal does not
 	}
+	g.checking, g.checkSteps = false, 0
 	if why == "" {
 		why = g.enough()
 	}
@@ -620,6 +648,11 @@ func (g *goalLoop) turnBegins() {
 	if g.goal == "" {
 		return
 	}
+	if g.checking {
+		g.came = "the user wrote before the check ran"
+		g.turnOver(g.turns)
+		g.checking, g.checkSteps = false, 0
+	}
 	if !g.cut {
 		g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
 	}
@@ -657,7 +690,12 @@ func (a *app) goalPage() string {
 // countBegun counts a turn that has begun and did not come to its end: the line above the box names
 // it all the while, and it costs what the others do.
 func (g *goalLoop) countBegun(how string) {
-	if g.running {
+	switch {
+	case g.checking:
+		g.came = how
+		g.turnOver(g.turns)
+		g.checking, g.checkSteps = false, 0
+	case g.running:
 		g.came = how
 		g.turnOver(g.turns + 1)
 	}
@@ -693,7 +731,7 @@ func (g *goalLoop) end(how string) string {
 		_, totals, _ = strings.Cut(over.Totals(over.Ended), " · ")
 		totals = " in " + totals // from its beginning, and /recap says how long it was at work
 	}
-	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
+	g.goal, g.next, g.failed, g.due, g.beside, g.checking, g.checkSteps, g.began = "", "", 0, time.Time{}, false, false, 0, time.Time{}
 	g.app.goalEnds.Store(false)
 	_ = g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)

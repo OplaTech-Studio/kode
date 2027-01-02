@@ -794,6 +794,7 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	if err != nil && errors.Is(context.Cause(ctx), errTimeLimit) {
 		err = errTimeLimit
 	}
+	b.repl.goal.inTurn()
 	b.giveSlot()
 	b.mu.Lock()
 	if b.outcome, b.err = out, err; err != nil {

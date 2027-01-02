@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -390,7 +391,7 @@ func TestAGoalIsTakenUpWhereItWas(t *testing.T) {
 		t.Error("the turn of this process counts as cut")
 	}
 	g = goal()
-	if err := g.arrive(true, false); err != nil {
+	if err := g.arrive(true, false, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	g.turnBegins()
@@ -402,7 +403,7 @@ func TestAGoalIsTakenUpWhereItWas(t *testing.T) {
 	a.keep(keptWake, "one", savedWake{Why: "the build", Due: time.Now().Add(time.Hour)})
 	a.later.takeUp(t.Context(), "one")
 	g = goal()
-	if err := g.arrive(false, true); err != nil {
+	if err := g.arrive(false, true, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if line, ok := g.Take(); ok {
@@ -581,5 +582,128 @@ func TestAGoalThatIsStoppedOnItsWayDoesNotArrive(t *testing.T) {
 	r.waitState(row.ID, fleet.Completed)
 	if how := r.goalOf(row).How; how != goalStopped {
 		t.Errorf("the goal is %q", how)
+	}
+}
+
+// A background goal killed while its check runs keeps the turn and its spend on disk,
+// does not widen its usd= limit on restart, and runs the check before paying for another turn.
+func TestAGoalEndedDuringItsCheckRunsTheCheckAndKeepsItsLimit(t *testing.T) {
+	t.Parallel()
+	const checkCmd = `test -f ok && exit 0; test -f fail && exit 1; sleep 30`
+	for name, tc := range map[string]struct {
+		args    string
+		marker  string
+		state   fleet.State
+		summary string
+		asks    int
+	}{
+		"check passes on restart": {
+			args: `x2 usd=0.005 check="` + checkCmd + `" name every flag`, marker: "ok",
+			state: fleet.Completed, summary: "goal reached", asks: 1,
+		},
+		"check fails and usd already spent": {
+			args: `x2 usd=0.002 check="` + checkCmd + `" name every flag`, marker: "fail",
+			state: fleet.NeedsInput, summary: "limit of $0.002 is used up", asks: 1,
+		},
+		"check fails and limit is not widened": {
+			args: `x3 usd=0.005 check="` + checkCmd + `" name every flag`, marker: "fail",
+			state: fleet.NeedsInput, summary: "limit of $0.005 is used up", asks: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("/goal " + tc.args)
+			row := r.wait(id, "checking", func(row fleet.Session) bool { return strings.Contains(row.Summary, "kode checks it:") })
+			r.gone(id)
+			if goal := r.goalOf(row); goal.Turns != 1 || goal.Spent <= 0 || !goal.Checking {
+				t.Fatalf("saved during check: %+v; want turn 1, positive spend and Checking", goal)
+			}
+			if err := os.WriteFile(filepath.Join(row.CWD, tc.marker), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r.opens(id)
+			row = r.wait(id, tc.summary, func(row fleet.Session) bool {
+				return row.State == tc.state && strings.Contains(row.Summary, tc.summary)
+			})
+			if n := len(r.model.requests("")); n != tc.asks {
+				t.Errorf("%d model requests, want %d (summary: %q)", n, tc.asks, row.Summary)
+			}
+		})
+	}
+}
+
+// A process killed after saving the turn's answer and before turnEnded saves Checking —
+// or a goal saved by an older kode while its check ran — counts the turn, keeps the
+// spend limit from widening, and runs the check instead of paying for another turn.
+func TestAGoalKilledBeforeCheckSaveOrFromOlderKode(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		raw     string // JSON of goal-<id>.json on disk
+		cost    float64
+		state   fleet.State
+		summary string
+	}{
+		"killed before turnEnded with session_cost delta": {
+			raw:   `{"args":"x2 usd=0.002 check=\"false\" name every flag","turns":0,"spent":0,"seen":true,"cut":true,"session_cost":0.003}`,
+			cost:  0.006, // $0.003 pre-goal + $0.003 spent in turn 1
+			state: fleet.NeedsInput, summary: "limit of $0.002 is used up",
+		},
+		"killed before turnEnded and check passes": {
+			raw:   `{"args":"x2 usd=0.002 check=\"true\" name every flag","turns":0,"spent":0,"seen":true,"cut":true,"session_cost":0.003}`,
+			cost:  0.006,
+			state: fleet.Completed, summary: "goal reached",
+		},
+		"saved by an older kode during check and over budget": {
+			raw:   `{"args":"x2 usd=0.002 check=\"false\" name every flag","turns":0,"spent":0,"seen":true,"cut":true}`,
+			cost:  0.003,
+			state: fleet.NeedsInput, summary: "limit of $0.002 is used up",
+		},
+		"saved by an older kode during check and check passes": {
+			raw:   `{"args":"x2 usd=0.002 check=\"true\" name every flag","turns":0,"spent":0,"seen":true,"cut":true}`,
+			cost:  0.003,
+			state: fleet.Completed, summary: "goal reached",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("begin")
+			row := r.waitState(id, fleet.Completed)
+			r.gone(id)
+			used := row.Usage
+			used.CostUSD, used.HasCost = tc.cost, true
+			if err := r.s.store.Publish(t.Context(), id, fleet.Report{State: fleet.Working, Summary: "goal, turn 1 of 2", Usage: used}); err != nil {
+				t.Fatal(err)
+			}
+			a := r.keeper()
+			if err := os.WriteFile(a.keptFile(keptGoal, row.SessionID), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.opens(id)
+			row = r.wait(id, tc.summary, func(row fleet.Session) bool {
+				return row.State == tc.state && strings.Contains(row.Summary, tc.summary)
+			})
+			if n := len(r.model.requests("")); n != 1 {
+				t.Errorf("%d model requests, want 1 (only the initial turn)", n)
+			}
+		})
+	}
+}
+
+// Stopping a restarted goal while its check is queued counts the finished turn once.
+func TestStoppingARestartedCheckingGoalCountsTurnOnce(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: pricedTestRouter(t), Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	g := &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", ready: make(chan struct{}, 1), say: func(string) { /* nobody listens */ }}
+	a.keep(keptGoal, "one", savedGoal{Args: `x3 check="true" work`, Turns: 1, Spent: 0.2, Checking: true, Seen: true})
+	if err := g.arrive(false, false, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !g.checking {
+		t.Fatal("expected goal to arrive in checking state")
+	}
+	if got := g.stop(); !strings.HasPrefix(got, "goal stopped · 1 turn in ") {
+		t.Errorf("stop said %q, want 1 turn", got)
 	}
 }

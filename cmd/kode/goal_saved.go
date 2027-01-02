@@ -5,10 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -43,6 +46,13 @@ type savedGoal struct {
 	Cut      bool          `json:"cut,omitempty"`
 	TurnTook time.Duration `json:"turn_took,omitempty"`
 	TurnCost float64       `json:"turn_cost,omitempty"`
+	// Checking says that the turn ended and its check still has to run: a restart runs
+	// the check instead of paying for another turn. TurnSteps is how many steps it took.
+	Checking  bool `json:"checking,omitempty"`
+	TurnSteps int  `json:"turn_steps,omitempty"`
+	// SessionCost is what the background session had cost in all when this file was written,
+	// so a kill before the next save does not widen usd= by what fleet.db already counted.
+	SessionCost *float64 `json:"session_cost,omitempty"`
 	// Process is the one that is at it, 0 once it has ended.
 	Process int `json:"process,omitempty"`
 }
@@ -97,7 +107,11 @@ func (g *goalLoop) save(how string) {
 	now := savedGoal{
 		Args: g.args, Turns: g.turns, Spent: cost - g.spent,
 		Seen: !g.unseen, How: how, Took: time.Since(g.began), Since: g.since, Past: g.past,
-		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Alone: g.alone, Last: g.failure, Cut: g.cut, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
+		Next: g.next, Asked: g.asked, Same: g.same, Idle: g.idle, Alone: g.alone, Last: g.failure,
+		Cut: g.cut, Checking: g.checking, TurnSteps: g.checkSteps, TurnTook: time.Since(g.turnBegan), TurnCost: cost - g.turnCost,
+	}
+	if g.app.background != nil {
+		now.SessionCost = &cost
 	}
 	if g.network == goalOnline {
 		now.Network = g.network
@@ -118,10 +132,38 @@ func (g *goalLoop) inTurn() {
 	}
 }
 
+// completedTurn reports whether history ends with a normal final assistant reply.
+func completedTurn(history []llm.Message) bool {
+	if len(history) == 0 {
+		return false
+	}
+	last := history[len(history)-1]
+	if last.Role != llm.RoleAssistant || len(last.ToolCalls) > 0 {
+		return false
+	}
+	text := strings.TrimSpace(last.Content)
+	return text != agent.InterruptedNote && !strings.HasSuffix(text, "\n\n"+agent.InterruptedNote) &&
+		text != agent.DeclinedNote && text != agent.OldDeclinedNote
+}
+
+func lastTurnSteps(history []llm.Message) int {
+	steps := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == llm.RoleAssistant {
+			steps++
+		}
+		if agent.OpensTurn(history, i) {
+			break
+		}
+	}
+	return steps
+}
+
 // arrive goes on with the goal of a session that another process had before this one, which has let it
-// move or was ended. begins says that a message begins a turn or goes on with one, and waits that agents
-// work on the goal beside it, or that the model has set a time.
-func (g *goalLoop) arrive(begins, waits bool) error {
+// move or was ended. begins says that a message begins a turn or goes on with one, waits that agents
+// work on the goal beside it or that the model has set a time, and ended that the process before ended
+// rather than moving the session cleanly.
+func (g *goalLoop) arrive(begins, waits, ended bool, history []llm.Message) error {
 	before, err := g.app.loadGoal(g.active.currentID())
 	if err != nil || before.How != "" { // it has ended since, in a process between the two
 		return err
@@ -130,13 +172,43 @@ func (g *goalLoop) arrive(begins, waits bool) error {
 	if err != nil {
 		return err
 	}
+	cost := g.app.LLMRouter.Summary().TotalCostUSD
+	if ended && before.SessionCost != nil {
+		if extra := cost - *before.SessionCost; extra > 0 {
+			before.Spent += extra
+			before.TurnCost += extra
+		}
+	}
+	// A process killed after the transcript saved the turn's answer and before turnEnded saved
+	// Checking (or a goal saved by an older kode while its check ran) leaves Cut set on a
+	// finished turn. Count it and run the check instead of paying for another turn.
+	if ended && before.Cut && !begins && !before.Checking && completedTurn(history) {
+		if before.SessionCost == nil && cost > before.Spent {
+			before.Spent = cost
+		}
+		before.Turns++
+		before.Cut, before.Checking = false, true
+		if before.TurnSteps == 0 {
+			before.TurnSteps = lastTurnSteps(history)
+		}
+	}
 	if err := g.begin(set, before); err != nil {
 		return err
 	}
-	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
-	g.running = before.Cut
+	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), cost-before.TurnCost, before.Cut
+	g.running, g.checking, g.checkSteps = before.Cut, before.Checking && !begins, before.TurnSteps
 	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network
 	g.progress.gotOn(before.Last) // the next failure is measured by it
+	if g.checking {
+		now := "the model goes through it once more"
+		if g.check != "" {
+			now = "kode checks it: " + g.check
+		}
+		g.show(g.turns, now)
+		g.save("")
+		g.wake()
+		return nil
+	}
 	if !begins {
 		if g.next, g.beside = before.Next, waits; g.next == "" && !waits {
 			g.next = "This is from kode, not a message from the user. Another process of kode has this session now, and what ran beside the conversation has ended. Go on with the goal."

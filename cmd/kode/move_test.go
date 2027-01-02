@@ -101,7 +101,7 @@ func TestAGoalArrivesAsItLeft(t *testing.T) {
 			g.args, g.goal = "usd=4 all is well", "all is well"
 			tc.leaves(g)
 			g.save("")
-			if err := there.arrive(false, false); err != nil || !tc.arrived(there) {
+			if err := there.arrive(false, false, false, nil); err != nil || !tc.arrived(there) {
 				t.Errorf("it arrives as %+v, %v", there, err)
 			}
 		})
@@ -115,7 +115,7 @@ func TestAGoalThatHasEndedSinceDoesNotArrive(t *testing.T) {
 	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
 	g := &goalLoop{pin: noPin, app: a, active: &activeSession{id: "one"}, sessionID: "one", args: "all is well", ready: make(chan struct{}, 1)}
 	g.save(goalStopped)
-	if err := g.arrive(false, false); err != nil || g.goal != "" {
+	if err := g.arrive(false, false, false, nil); err != nil || g.goal != "" {
 		t.Errorf("it is at work again: %q, %v", g.goal, err)
 	}
 }

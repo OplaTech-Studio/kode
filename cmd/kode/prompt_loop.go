@@ -292,7 +292,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, err
 			return l.send(sentLine{text: text, images: l.editor.TakeImages(), bash: l.editor.TakeBash()}), err
 		case l.woken:
 			if line, ok := l.takeWoken(); ok {
-				if !line.fromTeam && !line.resume {
+				if !line.fromTeam && !line.resume && !line.checkGoal {
 					l.editor.Submit(prompt, line.text)
 				}
 				return l.send(line), nil

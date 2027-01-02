@@ -146,6 +146,12 @@ func (r *repl) run(ctx context.Context) error {
 			r.turn(ctx, "", sentLine{})
 			continue
 		}
+		if line.checkGoal {
+			r.turning.Store(true)
+			r.goal.checkAfterRestart(ctx, r.session.History())
+			r.turning.Store(false)
+			continue
+		}
 		trimmed := strings.TrimSpace(line.text)
 		if !ok || trimmed == "" {
 			continue
@@ -223,6 +229,8 @@ type sentLine struct {
 	pending  bool // nobody typed it now, see repl.pending
 	// resume stands for no line: the turn that the conversation ends in goes on.
 	resume bool
+	// checkGoal runs the goal check of a turn that finished before a restart.
+	checkGoal bool
 }
 
 // next waits for a line. ok is false when a key did something else than send one,
