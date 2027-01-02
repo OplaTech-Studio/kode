@@ -513,7 +513,7 @@ func plainToolLabel(name, args string) string {
 	_ = json.Unmarshal([]byte(args), &in)     // one that was cut off has no words
 	if to, _ := in["to"].(string); to != "" { // what an agent writes to another
 		said, _ := in["message"].(string)
-		return name + ": " + oneLine(to+": "+said)
+		return name + ": " + oneLineMax(to+": "+said, 400) // its own words, which nobody finds elsewhere
 	}
 	path, _ := in["path"].(string)
 	if counts := editCounts(name, []byte(args)); counts != "" && path != "" {

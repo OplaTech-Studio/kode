@@ -13,7 +13,7 @@ export async function openDevices(left) {
   const list = el('div', { class: 'items', 'aria-busy': 'true' })
   const wrong = el('p', { class: 'err', role: 'alert' })
   sheet('Devices', list, wrong,
-    el('p', { class: 'sub' }, 'Lost a device? Sign it out here or with ', el('code', { text: 'kode web' }), ' on the computer. It ends at once.'), notifySwitch(text => { wrong.textContent = text }))
+    el('p', { class: 'sub' }, 'Lost a device? Sign it out here or with ', el('code', { text: 'kode web' }), ' on the computer. From then on it opens nothing here.'), notifySwitch(text => { wrong.textContent = text }))
   const out = d => async e => {
     if (d.this) return sure('Sign out this device?', 'To come back you need a new code from the computer.', 'Sign out', async () => {
       await ask('devices/sign-out', { id: d.id })

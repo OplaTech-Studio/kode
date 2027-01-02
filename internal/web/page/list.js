@@ -110,7 +110,9 @@ export function drawList(rows, open, team) {
 // openNew asks what a new session should do and where.
 export async function openNew() {
   const want = el('textarea', { class: 'line', rows: 4, id: 'want', onkeydown: e => menuKey(e) || sends(() => start.click())(e) })
-  const mode = el('select', { class: 'line' }, modes.map(([value, text]) => el('option', { value, text })))
+  const mode = el('select', { class: 'line', onchange: () => localStorage.setItem('draft:new-mode', mode.value) }, modes.map(([value, text]) => el('option', { value, text })))
+  const kept = localStorage.getItem('draft:new-mode') // with the text, or a goal for the night would stop at its first question
+  if (modes.some(([value]) => value === kept)) mode.value = kept
   const where = el('p', { class: 'foot' }), copies = new Set()
   const say = () => { where.textContent = copies.has(folder.value) ? 'kode works in a copy of the last commit, without what is not committed yet. Nothing changes in the folder itself until you apply it on the computer.' : 'kode works in the folder itself.' }
   const places = {}, commands = () => folder.value && suggest(places[folder.value] ||= { folder: folder.value }, want)
@@ -137,6 +139,7 @@ export async function openNew() {
         throw problem
       })
       localStorage.removeItem('draft:new')
+      localStorage.removeItem('draft:new-mode')
       localStorage.removeItem('starting')
       if (d.open) d.close()
       location.hash = 'chat/' + session
@@ -149,8 +152,20 @@ export async function openNew() {
   want.oninput = () => { localStorage.setItem('draft:new', want.value); commands() }
   const d = sheet('New session', el('div', {}, el('label', {}, 'What should kode do?', want), ...commandMenu('Start')), el('label', {}, 'Folder', el('span', { class: 'pick' }, folder, icon('down')), where), el('label', {}, 'Mode', el('span', { class: 'pick' }, mode, icon('down'))), wrong, start)
   want.focus()
-  try {
-    const { folders } = await ask('folders')
+  start.disabled = true // until there is a folder to begin in
+  let folders
+  while (!folders && d.open && want.isConnected) {
+    try {
+      folders = (await ask('folders')).folders
+      wrong.textContent = ''
+    } catch (problem) {
+      wrong.textContent = problem.message
+      if (problem.code !== 'lost') return
+      await new Promise(done => setTimeout(done, 2000)) // the rest of the page comes back by itself, too
+    }
+  }
+  if (folders) {
+    start.disabled = false
     folder.replaceChildren(...folders.map(f => el('option', { value: f.path, text: folders.filter(o => o.name === f.name).length > 1 ? f.path : f.name })))
     folders.filter(f => f.copy).forEach(f => copies.add(f.path))
     if (folders.length) say()
@@ -159,7 +174,5 @@ export async function openNew() {
       wrong.textContent = 'Start kode in a folder on the computer first, and say something to it. Then sessions can begin there from here.'
       start.disabled = true
     }
-  } catch (problem) {
-    wrong.textContent = problem.message
   }
 }

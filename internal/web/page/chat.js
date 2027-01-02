@@ -128,11 +128,12 @@ function summary(steps) {
       failed.set(what, (failed.get(what) || 0) + 1)
       continue
     }
-    const what = counted[s.what] ? s.what : ''
+    const what = counted[s.what] || s.what.includes(' ') ? s.what : ''
     by.set(what, (by.get(what) || []).concat(bare(s)))
   }
   const files = new Set(['Read', 'Edited', 'Wrote']) // one that is read twice is one file
-  const words = [...by].map(([what, on]) => what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
+  // What the lead of a team does has a name that says it all.
+  const words = [...by].map(([what, on]) => what === 'Wrote to' ? `wrote to ${[...new Set(on.map(how => how.split(':')[0]))].join(' and ')}` : what && !counted[what] ? what[0].toLowerCase() + what.slice(1) : what ? counted[what](files.has(what) ? new Set(on).size : on.length) : `${on.length} other ${on.length === 1 ? 'step' : 'steps'}`)
   for (const [what, n] of failed) words.push(`${n} ${what}${n === 1 ? '' : what.endsWith('ch') ? 'es' : 's'} failed`)
   if (runs.length > 1) words.push(`${runs.length} steps at work`)
   else for (const s of runs) words.push(`${atWork(s).replace(/^./, c => c.toLowerCase())} ${bare(s)}`.trim())
@@ -143,7 +144,7 @@ function summary(steps) {
 const step = s => {
   const bad = s.state === 'failed', name = tried[s.what] || 'step'
   return el('li', { class: bad ? 'bad' : null }, bad ? `${name[0].toUpperCase()}${name.slice(1)} failed` : ongoing(s) ? atWork(s) : s.what, ongoing(s) && !atWork(s).startsWith('Wants') && el('span', { class: 'spin', role: 'img', 'aria-label': s.state }),
-    el('code', { class: 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
+    el('code', { class: s.what === 'Wrote to' ? null : 'cut', text: bad ? bare(s) : s.how }), bad && s.text && el('span', { class: 'foot', text: s.text }))
 }
 
 function steps(list) {
@@ -380,7 +381,8 @@ function tail(t) {
   // in the conversation, and goes on by itself later.
   const later = /^(goes on|looks again) at \d+:\d+/.exec(t.status.summary || '')?.[0], pause = t.status.waiting === 'provider' || !t.status.inTurn && t.status.state === 'working' && later
   const again = t.status.waiting === 'provider' && asksAgain(t.status.summary)
-  const doing = again ? `${again}. kode ${away ? was('asks again') : 'asks again'} by itself` : pause ? away && later ? was(later) : later || t.status.summary : works ? away ? t.status.state === 'queued' ? 'Waited for its turn' : 'Was working' : t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && (away ? 'Was working' : goal.now)
+  const beside = !works && !goal && !pause && t.status.state === 'working' // the lead is done, and hears from the others
+  const doing = beside ? `${t.status.team ? 'the team' : 'what it has started'} ${away ? 'was' : 'is'} at work` : again ? `${again}. kode ${away ? was('asks again') : 'asks again'} by itself` : pause ? away && later ? was(later) : later || t.status.summary : works ? away ? t.status.state === 'queued' ? 'Waited for its turn' : 'Was working' : t.status.state === 'queued' ? 'Waits for its turn' : 'Working' : rests && (away ? 'Was working' : goal.now)
   // Why a turn ended early or a goal was given up, or what a team waits for, stands in the conversation.
   const said = t.entries.some(e => e.kind === 'note' && e.state === 'no' && e.text.startsWith(t.status.summary))
   const limit = t.status.waiting === 'limit' && !t.status.summary.startsWith('goal ') && !said
@@ -388,7 +390,7 @@ function tail(t) {
   if (e.key === key) return
   e.key = key
   e.replaceChildren(...waiting.flatMap(m => [me(m), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
-    ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
+    ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause || beside ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
       doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), again && !away && el('span', { id: 'again' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()

@@ -57,7 +57,7 @@ func (r *pageRig) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req) // it would keep the page for the next test
 	case strings.HasPrefix(path, "/test/"):
 		r.asked(w, req)
-	case path == "/api/door" || path == "/api/send" || path == "/api/answer" || path == "/api/start" || path == "/api/stop":
+	case path == "/api/door" || path == "/api/send" || path == "/api/answer" || path == "/api/start" || path == "/api/stop" || path == "/api/folders":
 		if !r.lost.Load() {
 			r.Server.ServeHTTP(w, req)
 			return
@@ -145,10 +145,10 @@ func (r *pageRig) asked(w http.ResponseWriter, req *http.Request) {
 		feed.SetBoard(ui.PageBoard{PageTeam: ui.PageTeam{Kind: "Swarm", Goal: "look at it", Done: 2, All: 2}, Over: true, Tasks: []ui.PageBoardTask{{ID: "1", Title: "One", Group: "done"}, {ID: "2", Title: "Two", Group: "done"}}})
 	case "status":
 		state := fleet.Completed
-		if text == "works" {
+		if text == "works" || text == "team" {
 			state = fleet.Working
 		}
-		feed.SetStatus(map[string]any{"state": state, "summary": "", "inTurn": text == "works", "since": time.Now().UnixMilli()})
+		feed.SetStatus(map[string]any{"state": state, "summary": "", "team": map[bool]string{true: "team: 1 of 2 working"}[text == "team"], "inTurn": text == "works", "since": time.Now().UnixMilli()})
 	case "provider":
 		next := time.Now().Add(40 * time.Second).UnixMilli()
 		r.sessions.mu.Lock()
