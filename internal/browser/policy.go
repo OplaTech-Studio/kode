@@ -299,9 +299,20 @@ func (m *Manager) sessionApproved(domain string) bool {
 }
 
 func (m *Manager) proxyBlocked(host string, err error) {
-	if t := m.lockTab(""); t != nil {
-		t.console.add(fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
-		m.stateMu.Unlock()
+	t := m.lockTab("")
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	what := "blocked"
+	if _, tried := errors.AsType[*net.OpError](err); tried {
+		what = "failed"
+	}
+	t.console.add(fmt.Sprintf("[network %s] %s: %s", what, host, err.Error()))
+	if domain, _ := config.NormalizeDomain(host); t.op != nil && domain == t.op.initialDomain {
+		t.op.errMu.Lock()
+		t.op.unreached = err
+		t.op.errMu.Unlock()
 	}
 }
 

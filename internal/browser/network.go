@@ -99,6 +99,8 @@ func (m *Manager) noteRequest(sessionID string, params json.RawMessage) {
 func (m *Manager) noteResponse(sessionID string, params json.RawMessage) {
 	var p struct {
 		netEvent
+		Type     string    `json:"type"`
+		FrameID  string    `json:"frameId"`
 		Response netAnswer `json:"response"`
 	}
 	if json.Unmarshal(params, &p) != nil {
@@ -111,6 +113,9 @@ func (m *Manager) noteResponse(sessionID string, params json.RawMessage) {
 	defer m.stateMu.Unlock()
 	if r := t.request(p.RequestID); r != nil {
 		r.answer = p.Response
+	}
+	if p.Type == "Document" && p.FrameID == t.targetID {
+		t.answered = p.Response.Status
 	}
 	if p.Response.Status >= 400 {
 		t.console.add(fmt.Sprintf("[network HTTP %d] %s", p.Response.Status, scrubURL(p.Response.URL)))

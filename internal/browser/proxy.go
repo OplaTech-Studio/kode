@@ -308,36 +308,39 @@ func (p *egressProxy) forward(client net.Conn, req *http.Request) {
 	host := u.Hostname()
 	if !httpclient.IsLoopbackHost(host) {
 		p.blocked(host, httpclient.ErrDisallowedScheme)
-		writeProxyStatus(client, http.StatusForbidden)
 		return
 	}
 	addr := u.Host
 	if u.Port() == "" {
 		addr = net.JoinHostPort(host, "80")
 	}
+	// Where no server answers, neither does the proxy: a page is to see the failed
+	// connection that it would see without kode, not an answer that no server gave.
 	upstream, err := p.dial(host, addr)
 	if err != nil {
-		writeProxyStatus(client, http.StatusForbidden)
 		return
 	}
 	defer p.closeUpstream(upstream)
 
+	// A server at work may take minutes, to compile a page or to ask a model. Chrome
+	// knows how long it waits, and hangs up.
+	_ = client.SetDeadline(time.Time{})
 	req.Header.Del("Proxy-Connection")
 	req.Header.Del("Proxy-Authorization")
 	req.Close = true
 	if err := req.Write(upstream); err != nil {
-		writeProxyStatus(client, http.StatusBadGateway)
 		return
 	}
-	_ = upstream.SetReadDeadline(time.Now().Add(proxyHeaderTimeout))
+	go func() {
+		defer crash.Recover()
+		_, _ = io.Copy(io.Discard, client)
+		_ = upstream.Close()
+	}()
 	resp, err := http.ReadResponse(bufio.NewReader(upstream), req)
 	if err != nil {
-		writeProxyStatus(client, http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_ = upstream.SetReadDeadline(time.Time{})
-	_ = client.SetDeadline(time.Time{})
 	resp.Close = true
 	_ = resp.Write(client)
 }

@@ -23,6 +23,7 @@ type activeBrowserOp struct {
 	errMu      sync.Mutex
 	blockedErr error // why the page the call asked for was refused
 	frameErr   error // why a frame inside it was refused
+	unreached  error // why the server of initialDomain could not be reached
 
 	fetches fetchCount
 	dialogs atomic.Int32

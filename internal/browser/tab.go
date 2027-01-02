@@ -18,6 +18,8 @@ import (
 
 const (
 	blankPage = "about:blank"
+	// failedPage begins the address of what Chrome shows in place of a page that it did not get.
+	failedPage = "chrome-error:"
 	// maxTabs bounds the memory of the pages: each has a renderer of its own.
 	maxTabs = 8
 )
@@ -35,6 +37,9 @@ type tab struct {
 	leaving bool
 	// posted is set while the page is the answer to a form that was sent.
 	posted, posting bool
+	// status is the HTTP status of the page, and answered that of the latest answer to a
+	// navigation, which the page may yet become.
+	status, answered int
 	// dialogs counts those opened since the latest call or new document.
 	dialogs int
 	// op is the call at work on the page. What the page does without one may

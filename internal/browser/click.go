@@ -17,6 +17,9 @@ import (
 // checked because it did not answer.
 const pageNotResponding = "page not responding"
 
+// pageNotLoaded marks a result for a page that Chrome did not get.
+const pageNotLoaded = "page not loaded"
+
 func notResponding(toolName string, err error) *tools.CallOutput {
 	return &tools.CallOutput{
 		Content: toolName + " failed: the page does not answer, so its address could not be checked (" + ui.ClipOneLine(err.Error(), 180) + "). " +

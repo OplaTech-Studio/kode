@@ -159,6 +159,9 @@ func (c *pageCall) report(done, summary string) (tools.CallOutput, error) {
 		if denied.Summary == pageNotResponding {
 			return unanswered(done+c.op.note()+", but the page does not answer, so its address and title are unknown", summary+" · "+pageNotResponding), c.ctx.Err()
 		}
+		if denied.Summary == pageNotLoaded {
+			denied.Content = done + c.op.note() + ", but the page that this led to could not be loaded; browser_console says why"
+		}
 		return *denied, c.ctx.Err()
 	}
 	if out, opened, err := c.openWindow(done, summary); opened || err != nil {
@@ -169,7 +172,7 @@ func (c *pageCall) report(done, summary string) (tools.CallOutput, error) {
 		still = " (still loading)"
 	}
 	return tools.CallOutput{
-		Content: done + c.op.note() + "; the page is now" + still + ":\n" + untrustedPageBlock(address, title, c.focused()),
+		Content: done + c.op.note() + "; the page is now" + still + c.m.badStatus(c.tab) + ":\n" + untrustedPageBlock(address, title, c.focused()),
 		Summary: summary,
 	}, nil
 }

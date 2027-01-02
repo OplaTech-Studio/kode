@@ -2,6 +2,8 @@ package browser
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -132,10 +134,14 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tools.CallOutput{}, ctxErr
 		}
-		return refusal(toolName+" failed: "+ui.ClipOneLine(err.Error(), 220), "navigate failed"), nil
+		why := err.Error()
+		if errors.Is(err, context.DeadlineExceeded) {
+			why = fmt.Sprintf("the server has not answered within %s", m.opts.LoadTimeout)
+		}
+		return refusal(toolName+" failed: "+ui.ClipOneLine(why, 220), "navigate failed"), nil
 	}
-	if strings.TrimSpace(navResp.ErrorText) != "" {
-		return refusal(toolName+" failed: "+ui.ClipOneLine(navResp.ErrorText, 220), "navigate failed"), nil
+	if failed := strings.TrimSpace(navResp.ErrorText); failed != "" {
+		return refusal(toolName+" failed: "+ui.ClipOneLine(m.notOpened(t, op, address, failed), 220), "navigate failed"), nil
 	}
 
 	opened := m.awaitOpened(navCtx, t, watch, navResp.LoaderID)
@@ -160,7 +166,7 @@ func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName stri
 	}
 
 	return tools.CallOutput{
-		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs()),
+		Content: opened + m.badStatus(t) + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs()),
 		Summary: safeTitle,
 	}, nil
 }
@@ -208,6 +214,10 @@ func (m *Manager) verifyCommittedPage(
 
 	if pageURL == "" || pageURL == blankPage {
 		return title, pageURL, nil
+	}
+	if strings.HasPrefix(pageURL, failedPage) {
+		out := refusal(toolName+": the page could not be loaded, and there is none to work on; browser_console says why", pageNotLoaded)
+		return "", "", &out
 	}
 
 	// Verify the active committed frame URL never escaped scheme/IP/domain policy.

@@ -56,6 +56,9 @@ func proxyRoundTrip(t *testing.T, proxyAddr, rawRequest string) (int, net.Conn, 
 	// A 2xx answer to CONNECT has no body: the tunnel starts right after it.
 	method, _, _ := strings.Cut(rawRequest, " ")
 	resp, err := http.ReadResponse(br, &http.Request{Method: method})
+	if errors.Is(err, io.ErrUnexpectedEOF) { // hung up, as where no server is
+		return 0, c, br
+	}
 	if err != nil {
 		t.Fatalf("read proxy response: %v", err)
 	}

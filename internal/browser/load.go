@@ -3,8 +3,14 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -49,6 +55,7 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	t.currentURL = p.Frame.URL
 	t.leaving = false
 	t.posted = t.posting
+	t.status, t.answered = t.answered, 0
 	t.dialogs = 0
 	if t.load != nil {
 		t.load.committed = append(t.load.committed, p.Frame.LoaderID)
@@ -177,6 +184,35 @@ func (m *Manager) awaitOpened(ctx context.Context, t *tab, w *loadWatch, loaderI
 		return "Opened the page, which is still loading"
 	}
 	return "Opened the page"
+}
+
+// badStatus names the status of a page that says it is none, as of an address that does not
+// exist: the page may look like any other.
+func (m *Manager) badStatus(t *tab) string {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if t.status < http.StatusBadRequest {
+		return ""
+	}
+	return fmt.Sprintf(" (the server answered HTTP %d)", t.status)
+}
+
+// notOpened says why browser_open got no page, where Chrome only gives the name of an error.
+func (m *Manager) notOpened(t *tab, op *activeBrowserOp, address *url.URL, failed string) string {
+	m.stateMu.Lock()
+	status := t.answered
+	m.stateMu.Unlock()
+	op.errMu.Lock()
+	defer op.errMu.Unlock()
+	switch {
+	case errors.Is(op.unreached, syscall.ECONNREFUSED):
+		return "no server listens at " + net.JoinHostPort(address.Hostname(), portOf(address)) + "; start it first"
+	case op.unreached != nil:
+		return failed + ": " + op.unreached.Error()
+	case strings.Contains(failed, "HTTP_RESPONSE_CODE"):
+		return fmt.Sprintf("the server answered HTTP %d without a page", status)
+	}
+	return failed
 }
 
 // letThrough notes that a navigation of the page, not of a frame, goes ahead
