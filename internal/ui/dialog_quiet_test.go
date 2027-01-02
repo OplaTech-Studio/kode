@@ -424,6 +424,34 @@ func TestWordsOnTheAnswerWithANoteAreTheNote(t *testing.T) {
 	}
 }
 
+// Enter ends a message, and what is typed after it is another one, also over the next question. The two
+// became one word.
+func TestASecondMessageOverAQuestionStandsApart(t *testing.T) {
+	t.Parallel()
+	r, pass := quietRig(t)
+	r.waitScreen(t, "the box", shows("────"))
+	for _, said := range []string{"/rc", "/cost"} {
+		done := make(chan struct{})
+		go func() { defer close(done); _, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make " + said[1:]}) }()
+		r.waitScreen(t, "the question", shows("make "+said[1:]))
+		r.settle(t)
+		for _, key := range []string{said[:2], said[2:], "\r"} {
+			pass(time.Minute)
+			r.typeKeys(t, key)
+			r.settle(t)
+		}
+		r.waitScreen(t, "where the message is", shows("your message waits in the input box"))
+		pass(time.Minute)
+		r.typeKeys(t, "2")
+		r.settle(t)
+		r.typeKeys(t, "\r")
+		<-done
+	}
+	if got := r.draftText(); got != "/rc\n/cost" {
+		t.Errorf("the box has %q", got)
+	}
+}
+
 // In the smallest window all the answers stay in view while a message waits below them.
 func TestAMessageThatWaitsHidesNoAnswer(t *testing.T) {
 	t.Parallel()

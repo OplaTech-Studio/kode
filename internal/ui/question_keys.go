@@ -79,6 +79,7 @@ type quietTime struct {
 	closed    time.Time // when something closed by itself last, zero once an esc was taken for it
 	attention attention
 	message   messageKeys
+	over      string     // the message in the box that enter has ended
 	answer    inputEvent // the last key that a question took
 	answered  time.Time
 }
@@ -273,6 +274,7 @@ func (e *Editor) forMessage(ev inputEvent, q question, early bool) bool {
 		}
 		if !m.ahead || !e.unread() {
 			m.keys, m.typed, m.sent = boxNone, true, true
+			e.quiet.over = e.draftText()
 			return true
 		}
 		ev.kind = keyNewline // of several lines at once, as at the prompt
@@ -288,6 +290,9 @@ func (e *Editor) forMessage(ev inputEvent, q question, early bool) bool {
 	}
 	if m.keys != boxAll {
 		m.fresh = !early && e.draftText() == ""
+	}
+	if text := e.draftText(); (ev.kind == keyText || ev.kind == keyPaste) && text != "" && text == e.quiet.over {
+		e.editDraft(inputEvent{kind: keyNewline}) // this is another message, and no more of that one
 	}
 	if !e.editDraft(ev) {
 		return false
