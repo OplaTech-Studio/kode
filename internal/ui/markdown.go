@@ -542,7 +542,7 @@ func (m *markdownStream) progressiveLayout(line string) (int, inlineLayout, bool
 	if trimmed == "" || trimmed[0] == '|' || trimmed[0] == '#' || isHorizontalRule(trimmed) {
 		return 0, inlineLayout{}, false
 	}
-	if strings.HasPrefix(trimmed, "$$") || strings.HasPrefix(trimmed, `\[`) {
+	if opensFormula(trimmed) { // which is drawn as a whole
 		return 0, inlineLayout{}, false
 	}
 	if m.drawn || strings.ContainsFunc(rest, func(r rune) bool { return r >= 0x2500 && r <= 0x259f }) {
@@ -698,6 +698,9 @@ func cellPrefixLen(s string, cols int) int {
 // later closing marker could still turn into emphasis, code or a link; only
 // then does printing s early match printing the whole line.
 func inlineSettled(s string, lk *linker) bool {
+	if formulaMayClose(s) { // the parsed text has only a bracket of it
+		return false
+	}
 	spans := parseInline(s, lk, nil)
 	for n, sp := range spans {
 		if sp.style&spanCode != 0 || sp.link != "" {

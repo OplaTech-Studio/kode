@@ -277,11 +277,7 @@ func (r *pageReader) textLine(line string) {
 
 // formula takes one that has lines of its own.
 func (r *pageReader) formula(trimmed string) bool {
-	open, shut := "$$", "$$"
-	if strings.HasPrefix(trimmed, `\[`) {
-		open, shut = `\[`, `\]`
-	}
-	if !strings.HasPrefix(trimmed, open) {
+	if !opensFormula(trimmed) {
 		return false
 	}
 	var all strings.Builder
@@ -290,7 +286,7 @@ func (r *pageReader) formula(trimmed string) bool {
 			return false
 		}
 		all.WriteString(r.lines[i] + "\n")
-		formula, rest, closed := strings.Cut(strings.TrimSpace(all.String())[2:], shut)
+		formula, rest, closed := cutFormula(strings.TrimSpace(all.String()))
 		if !closed {
 			continue
 		}

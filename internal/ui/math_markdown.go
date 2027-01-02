@@ -33,6 +33,8 @@ var (
 	mathBare = textutil.Lazily(`^\(.*\)$|^[\pL\d]+'?\s*[-*/]\s*[\pL\d]+'?$`)
 	// mathInBlanks tells a formula written as $ x^2 $ from two prices or two commands.
 	mathInBlanks = textutil.Lazily(`\\[A-Za-z]|\^`)
+	// mathBegins are the environments that are a formula without a dollar sign, too.
+	mathBegins = textutil.Lazily(`^\\begin\{((?:equation|align|alignat|flalign|gather|multline|eqnarray)\*?)\}`)
 )
 
 // mathSpan finds a formula that begins s: $…$, $$…$$, \(…\) or \[…\]. A dollar sign is
@@ -92,6 +94,18 @@ func mathMayOpen(s string) bool {
 		(s[1] < '0' || s[1] > '9' || !plainWord.Get().MatchString(s[1:]))
 }
 
+// formulaMayClose reports whether s has the beginning of a formula in \(…\) or \[…\] whose end is still
+// to come.
+func formulaMayClose(s string) bool {
+	for _, d := range [][2]string{{`\(`, `\)`}, {`\[`, `\]`}} {
+		rest := s[strings.LastIndex(s, d[1])+1:]
+		if at := strings.Index(rest, d[0]); at >= 0 && len(rest)-at < maxInlineMath {
+			return true
+		}
+	}
+	return false
+}
+
 // math shows the formula at i in one row.
 func (p *inlineParser) math(i int) (int, bool) {
 	formula, n, ok := mathSpan(p.s[i:])
@@ -110,12 +124,32 @@ func (p *inlineParser) math(i int) (int, bool) {
 	return i + n, true
 }
 
+// opensFormula reports whether a line begins a formula that stands by itself.
+func opensFormula(text string) bool {
+	return strings.HasPrefix(text, "$$") || strings.HasPrefix(text, `\[`) || mathBegins.Get().MatchString(text)
+}
+
+// cutFormula takes the formula off the front of s, which opensFormula. closed is false before its end
+// has come.
+func cutFormula(s string) (formula, rest string, closed bool) {
+	if begins := mathBegins.Get().FindStringSubmatch(s); begins != nil {
+		end := `\end{` + begins[1] + "}"
+		formula, rest, closed = strings.Cut(s, end)
+		return formula + end, rest, closed
+	}
+	shut := "$$"
+	if strings.HasPrefix(s, `\[`) {
+		shut = `\]`
+	}
+	return strings.Cut(s[2:], shut)
+}
+
 // mathLine takes a line of a formula that stands by itself, and reports false for any other
 // line.
 func (m *markdownStream) mathLine(line string) (bool, error) {
 	text := strings.TrimSpace(line)
 	if len(m.formula) == 0 {
-		if !strings.HasPrefix(text, "$$") && !strings.HasPrefix(text, `\[`) {
+		if !opensFormula(text) {
 			return false, nil
 		}
 		if err := m.flushPendingTable(); err != nil {
@@ -124,11 +158,7 @@ func (m *markdownStream) mathLine(line string) (bool, error) {
 	}
 	m.formula = append(m.formula, line)
 	all := strings.TrimSpace(strings.Join(m.formula, "\n"))
-	shut := "$$"
-	if strings.HasPrefix(all, `\[`) {
-		shut = `\]`
-	}
-	formula, rest, closed := strings.Cut(all[2:], shut)
+	formula, rest, closed := cutFormula(all)
 	switch {
 	case closed && len(m.formula) == 1 && strings.Trim(rest, " .,;:") != "": // the text goes on behind it
 		m.formula = nil

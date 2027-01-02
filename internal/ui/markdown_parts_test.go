@@ -33,6 +33,11 @@ func TestStreamedMarkdownReadsLikeTheWhole(t *testing.T) {
 		"**This whole sentence is bold and it is longer than one row of the terminal it is drawn on** today.\n",
 		"https://e.example/x_y|a.go:12word[x](https://e.example/a) and more words after it\n",
 		"https://e.example/x_y<b><details>![i](p.png) and more words after it\n",
+		"$$\nA = \\begin{bmatrix} 1 & 0 \\\\ 2 & 1 \\end{bmatrix} \\begin{bmatrix} 1 & 2 \\\\ 0 & 1 \\end{bmatrix} = \\begin{bmatrix} 1 & 2 \\\\ 2 & 5 \\end{bmatrix}\n$$\n",
+		"$$p_i = \\frac{e^{z_i}}{\\sum_{j=1}^{n} e^{z_j}}, \\qquad p = \\left(\\frac{1}{1+e}, \\frac{e}{1+e}\\right) \\approx (0.269, 0.731)$$\n",
+		"\\[\nJ(w, b) = \\frac{1}{2n} \\sum_{i=1}^{n} (\\hat{y}_i - y_i)^2 + \\lambda \\lVert w \\rVert^2 + \\text{a longer name}\n\\]\n",
+		"\\begin{align}\n\\frac{\\partial L}{\\partial z_i} &= \\sum_k \\frac{\\partial L}{\\partial p_k}\\frac{\\partial p_k}{\\partial z_i} \\\\\n&= p_i - y_i\n\\end{align}\n",
+		"with the loss \\( J(w, b) = \\frac{1}{2n} \\sum_{i=1}^{n} (\\hat{y}_i - y_i)^2 \\) we step to \\( w \\leftarrow w - \\alpha \\frac{\\partial J}{\\partial w} \\) until it holds\n",
 	} {
 		for _, cols := range []int{40, 60, 80} {
 			for part := 1; part < 6; part++ {
@@ -45,6 +50,7 @@ func TestStreamedMarkdownReadsLikeTheWhole(t *testing.T) {
 		"# ", "## ", "- ", "* ", "1. ", "> ", "```", "```go", "~~~", "|", "|---|", "| a | b |", "\n", "\n", "\n\n", "\r\n", "    ", "\t",
 		"`", "**", "*", "_", "~~", "[x](https://e.example/a)", "![i](p.png)", "<b>", "</b>", "<details>", "</details>", "<br>", "&amp;",
 		"word", "tiếng Việt", "e\u0301", "漢字", "\U0001f469\u200d\U0001f4bb", "---", "===", "\\", "$x$", "a.go:12", "https://e.example/x_y",
+		"$$", "\\[", "\\]", "\\(", "\\)", "\\begin{align}", "\\end{align}", "\\frac{1}{n}", "x^2",
 	}
 	rng := rand.New(rand.NewSource(1))
 	for range 3000 {
