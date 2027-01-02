@@ -122,8 +122,13 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 			return nil, 0, &out
 		}
 	}
-	if sess == nil || sess.client.Dead() {
+	if sess == nil {
 		out := errorOutput("no active debug session (call debug_start first)")
+		return nil, 0, &out
+	}
+	if sess.client.Dead() {
+		m.cleanupFinishedSession(sess)
+		out := errorOutput(wrapUntrustedDebuggerOutput("session_ended", sess.client.withOutput("the debugger itself has ended in the middle, and the program with it; debug_start begins anew")))
 		return nil, 0, &out
 	}
 	if !rt.Paused {

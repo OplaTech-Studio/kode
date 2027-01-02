@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 )
@@ -42,5 +43,30 @@ func TestDAPAdapterLostWhileRunningEndsTheSession(t *testing.T) {
 	}
 	if mgr.Status().Active {
 		t.Fatalf("status = %+v, want no session left", mgr.Status())
+	}
+}
+
+// An adapter that is killed while the program is paused is told of once, by the next call: "no
+// session, start one first" would be wrong about the one that the model has started.
+func TestDAPAdapterLostWhilePausedIsTold(t *testing.T) {
+	t.Parallel()
+	peers := make(chan *fakeDAPPeer, 1)
+	mgr, env := pausedTarget(t, agent.ModeAuto, func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+		peer.defaultHandle(cmd)
+		if cmd == "configurationDone" {
+			peers <- peer
+		}
+	})
+	_ = (<-peers).conn.Close()
+	for deadline := time.Now().Add(30 * time.Second); mgr.Status().Active; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the end of the adapter was not noticed")
+		}
+	}
+	reg := env.newRegistry(t, mgr)
+	for _, want := range []string{"the debugger itself has ended", "no active debug session"} {
+		if out := execute(t, reg, "debug_stack", `{}`); !out.IsError || !strings.Contains(out.Content, want) {
+			t.Fatalf("debug_stack = %+v, want %q", out, want)
+		}
 	}
 }
