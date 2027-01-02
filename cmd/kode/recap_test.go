@@ -184,3 +184,19 @@ func TestTheRecapTellsDeepFilesApart(t *testing.T) {
 		t.Errorf("shown: %q", got)
 	}
 }
+
+// Commands often begin with the same long folder. Two of them are two, and the one that ran says nothing
+// of the other.
+func TestTheRecapTellsLongCommandsApart(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, now: time.Now, clean: scrubSecretsOnly}
+	in := "cd " + strings.Repeat("a-folder-below/", 12) + " && "
+	for _, what := range []string{"rm one", "rm two"} {
+		d.note(happened{Kind: diaryRefused, What: in + what, Why: "it deletes", By: byModel})
+	}
+	d.note(happened{Kind: diaryLet, What: in + "rm one"})
+	got := (story{happened: d.read("one")}).notAllowed()
+	if len(got) != 2 || strings.Contains(got[1], "let it run") || got[0] == got[1] {
+		t.Errorf("not allowed: %q", got)
+	}
+}

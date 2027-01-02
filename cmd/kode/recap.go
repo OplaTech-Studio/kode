@@ -377,7 +377,7 @@ func (s story) ended() (out, failed []string) {
 		for _, h := range all {
 			if ended++; h.Bad {
 				ended--
-				failed = append(failed, strings.TrimSuffix(kind.one+" "+h.What+": "+h.Why, ": "))
+				failed = append(failed, strings.TrimSuffix(kind.one+" "+oneLine(h.What)+": "+h.Why, ": "))
 			}
 		}
 		if ended > 0 {

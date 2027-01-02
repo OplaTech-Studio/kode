@@ -103,9 +103,13 @@ func (d *diary) note(h happened) {
 		return
 	}
 	h.At = cmp.Or(h.At, d.now().UnixMilli())
-	if h.Why = d.text(h.Why); h.Kind == diaryFile || h.Kind == diaryBack {
+	h.Why = d.text(h.Why)
+	switch h.Kind {
+	case diaryFile, diaryBack:
 		h.What = d.clean(h.What) // cut, two files deep below the same folder would be one, and nowhere on the disk
-	} else {
+	case diaryRefused, diaryLet, diaryRan:
+		h.What = d.command(h.What)
+	default:
 		h.What = d.text(h.What)
 	}
 	d.mu.Lock()
@@ -173,6 +177,12 @@ func (d *diary) dropOld() {
 // text is text as it may stand in the diary: without secrets, in one line, and short.
 func (d *diary) text(text string) string {
 	return textutil.Cut(oneLine(d.clean(text)), diaryLine, "…")
+}
+
+// command is text for what was refused, by which one is told from another: many begin with the same
+// long folder. It is cut where it is shown.
+func (d *diary) command(text string) string {
+	return textutil.Cut(oneLineMax(d.clean(text), diaryLine), diaryLine, "…")
 }
 
 // read returns what is written down of a session, the oldest first.
@@ -261,7 +271,7 @@ func (d *diary) ranAfterAll(args json.RawMessage, by string) {
 		case h.Kind == diaryRefused && h.Asked != nil && h.Asked.Action == command:
 			d.note(happened{Kind: diaryRan, What: command, By: by})
 			return
-		case (h.Kind == diaryLet || h.Kind == diaryRan) && h.What == d.text(command):
+		case (h.Kind == diaryLet || h.Kind == diaryRan) && h.What == d.command(command):
 			return
 		}
 	}
