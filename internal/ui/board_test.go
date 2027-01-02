@@ -319,7 +319,7 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 	r.typeKeys(t, "\x13")
 	r.waitText(t, "space to read · esc to go back") // and no word of columns, for which there is no room
 	r.typeKeys(t, "\x13")
-	r.waitText(t, "the columns need a wider terminal")
+	r.waitText(t, "the columns need a terminal that is 6 wider")
 	r.typeKeys(t, esc)
 	r.waitText(t, "what kode said")
 	r.tty.resize(110, 40)
@@ -987,4 +987,20 @@ func TestTheFooterSaysHowTheTeamStandsAsLongAsItCan(t *testing.T) {
 			t.Errorf("at %d columns the footer is %q", cols, got)
 		}
 	}
+}
+
+// A terminal of 100 columns is wide enough for the tasks in columns, as is said of them: 96 are left
+// between its margins.
+func TestTheColumnsFitInAHundred(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	full := func() (int, int, error) { return 100, 32, nil }
+	m := NewMargin(full)
+	m.setIndent(true)
+	cols, rows, _ := m.Size()
+	r.tty.resize(cols, rows)
+	r.scr.resized()
+	r.open(t)
+	r.typeKeys(t, "\x13")
+	r.waitText(t, "Waiting · 1")
 }

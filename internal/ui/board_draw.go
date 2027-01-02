@@ -17,11 +17,13 @@ const (
 	boardAvatarRows = 30
 	boardMascotRows = 36
 
-	avatarCols   = 10
-	avatarRows   = 3
-	minCardCols  = 28
-	maxCardCols  = 90
-	minBoardCols = 100 // of the terminal, for the tasks in columns
+	avatarCols  = 10
+	avatarRows  = 3
+	minCardCols = 28
+	maxCardCols = 90
+	// minBoardCols is what a terminal of 100 columns leaves between its margins: from there on the
+	// tasks may stand in columns.
+	minBoardCols = 100 - 2*indentCols
 	minLogRows   = 4
 	underCols    = 4 // that a task stands in from its milestone
 	// maxMiddleCols is up to where the texts of the activity stand below each

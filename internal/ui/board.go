@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -508,7 +509,11 @@ func (s *editSession) switchBoardLocked(b *teamBoard) {
 	boards := &s.editor.agents.boards
 	boards.Kanban = b.kanban
 	if b.kanban && !b.showsColumns(s.lastCols) {
-		s.notice = "the columns need a wider terminal; the list stays until then"
+		missing := minBoardCols - s.lastCols
+		if s.lastCols < indentFrom-2*indentCols { // where the margins come, too, as it gets wider
+			missing += 2 * indentCols
+		}
+		s.notice = fmt.Sprintf("the columns need a terminal that is %d wider; the list stays until then", missing)
 	}
 	if save, on := boards.SaveKanban, b.kanban; save != nil {
 		go func() {
