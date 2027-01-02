@@ -36,27 +36,39 @@ func TestWhatAnEditorSavesDuringAnEditStays(t *testing.T) {
 		t.Parallel()
 		env, reg := newEdgeRegistry(t)
 		root := env.ws.WorktreeRoot
-		writeWorktreeFile(t, root, "f", big)
-		execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
-		saved := make(chan error, 1)
-		go func() {
-			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
-				if tmp, _ := filepath.Glob(filepath.Join(root, "f.kode-tmp-*")); len(tmp) > 0 {
-					saved <- os.WriteFile(filepath.Join(root, "f"), []byte("of the user\n"), 0o600)
-					return
-				}
+		// The moment is short, and other tests may have the processors in it: it is tried until it is met.
+		met := false
+		for deadline := time.Now().Add(time.Minute); !met && time.Now().Before(deadline); {
+			writeWorktreeFile(t, root, "f", big)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+			over, saved := make(chan struct{}), make(chan bool, 1)
+			go func() { saved <- saveWhileItIsWritten(t, filepath.Join(root, "f"), over) }()
+			_, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": "one", "new_text": "1"}))
+			close(over)
+			if met = <-saved; err != nil {
+				t.Fatal(err)
 			}
-			saved <- os.ErrDeadlineExceeded
-		}()
-		_, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": "one", "new_text": "1"}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := <-saved; err != nil {
-			t.Fatal(err)
 		}
 		if got, _ := os.ReadFile(filepath.Join(root, "f")); string(got) != "of the user\n" {
 			t.Errorf("the file holds %d bytes, beginning with %.20q", len(got), got)
 		}
 	})
+}
+
+// saveWhileItIsWritten saves path as an editor does, as soon as the new file of kode stands beside it. It
+// reports whether that came before the edit was over.
+func saveWhileItIsWritten(t *testing.T, path string, over <-chan struct{}) bool {
+	for {
+		if tmp, _ := filepath.Glob(path + ".kode-tmp-*"); len(tmp) > 0 {
+			if err := os.WriteFile(path, []byte("of the user\n"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return true
+		}
+		select {
+		case <-over:
+			return false
+		default:
+		}
+	}
 }
