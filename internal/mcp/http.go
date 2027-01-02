@@ -255,11 +255,13 @@ func (c *httpClient) cancel(ctx context.Context, id int64) {
 
 // forgotSession reports whether a server answers that it does not know the session of a
 // request, as after it was started again. The specification has it say 404; servers made
-// with the official SDKs say 400, in words.
+// with the official SDKs say 400, in words. A request is sent again for that, so a tool that
+// answers 400 about a session of its own, such as one of a shop, must not be taken for it.
 func forgotSession(resp httpclient.WebResponse) bool {
-	return resp.StatusCode == http.StatusNotFound ||
-		resp.StatusCode == http.StatusBadRequest && bytes.Contains(bytes.ToLower(resp.Body), []byte("session"))
+	return resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest && unknownSession.Match(resp.Body)
 }
+
+var unknownSession = regexp.MustCompile(`(?i)\bsession[ -]id\b|\bsession not found\b`)
 
 // sendSignedIn sends body with the API key or, for a server that the user signs
 // in to, with the token of that. A token that the server does not take is

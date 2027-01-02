@@ -23,6 +23,7 @@ func TestACallOutlivesTheRestartOfItsServer(t *testing.T) {
 	}{
 		"404":                     {http.StatusNotFound, "", 2, "found it"},
 		"400 about the session":   {http.StatusBadRequest, sdk, 2, "found it"},
+		"400 of a shop":           {http.StatusBadRequest, `{"error":"the card was charged, and the checkout session has expired"}`, 1, "the card was charged"},
 		"400 for another reason":  {http.StatusBadRequest, `{"error":"text is missing"}`, 1, "text is missing"},
 		"500 that names sessions": {http.StatusInternalServerError, "session store down", 1, "session store down"},
 	} {
