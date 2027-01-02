@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,5 +55,31 @@ func TestWhatIsWrongWithAnAddress(t *testing.T) {
 				t.Errorf("error = %q\nwant %q at its end", got, want)
 			}
 		})
+	}
+}
+
+// Where a server sends kode may hold the key of the user, in another spelling than theirs.
+func TestAMovedServerShowsNoKey(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path+"/?"+r.URL.Query().Encode(), http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	env := newRedTeamEnv(t, "default")
+	path := filepath.Join(env.homeDir, "config.yaml")
+	if err := os.WriteFile(path, []byte(`mcp: {servers: {srv: {url: "`+srv.URL+`/mcp?key=${DOCS_API_KEY}"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(name string) (string, bool) { return "live/0123456789==", name == "DOCS_API_KEY" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.cfg.MCP = cfg.MCP
+	mgr := newManager(t, env, mcp.ManagerOptions{})
+	if err := mgr.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Status()[0].Error; strings.Contains(got, "0123456789") || !strings.Contains(got, "is at another address: "+srv.URL+"/mcp/") {
+		t.Errorf("error = %q", got)
 	}
 }

@@ -222,10 +222,15 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 type addressError struct{ error }
 
 // movedTo names where a redirect leads, which kode does not follow: the user has to have
-// written the address that gets their key.
+// written the address that gets their key. What follows a question mark stays out: it may hold
+// a key, encoded in another way than the one that kode would know again.
 func (c *httpClient) movedTo(resp httpclient.WebResponse) error {
 	if base, err := url.Parse(c.endpointURL); err == nil {
-		if target, err := base.Parse(resp.Header.Get("Location")); err == nil && target.String() != base.String() {
+		target, err := base.Parse(resp.Header.Get("Location"))
+		if err == nil {
+			base.RawQuery, target.RawQuery = "", ""
+		}
+		if err == nil && target.String() != base.String() {
 			return fmt.Errorf("the server is at another address: %s", c.scrubText(httpclient.RedactURL(target.String())))
 		}
 	}
