@@ -1074,6 +1074,30 @@ async function smallUiAndCleanupFixes() {
         Math.abs(tipW - talkW) <= 4,
         JSON.stringify({ tipW, talkW }))
     }
+
+    // 8. Choosing Photo/File in Attach sheet does not refocus #text before opening file picker
+    await open('a')
+    await wait('composer ready for attach focus check', () => $('#text') && $('#attach'))
+    const field = $('#text'), photoInput = $('#photo')
+    field.focus()
+    let focusedFieldBeforePick = false
+    let pickClicked = false
+    const origFocus = field.focus.bind(field)
+    const origPhotoClick = photoInput.click.bind(photoInput)
+    field.focus = (...args) => { if (!pickClicked) focusedFieldBeforePick = true; return origFocus(...args) }
+    photoInput.click = () => { pickClicked = true }
+    try {
+      $('#attach').click()
+      await wait('attach sheet open', () => $('#sheet').open && $('#sheet-title').textContent === 'Add to message')
+      ;[...$('#sheet-body').querySelectorAll('button')].find(b => b.textContent.includes('Photo or screenshot')).click()
+      await sleep(20)
+      check('choosing a file picker from Attach sheet does not refocus #text first',
+        pickClicked && !focusedFieldBeforePick,
+        JSON.stringify({ pickClicked, focusedFieldBeforePick }))
+    } finally {
+      field.focus = origFocus
+      photoInput.click = origPhotoClick
+    }
   } finally {
     window.fetch = origFetch
     if ($('#sheet').open) $('#sheet').close()

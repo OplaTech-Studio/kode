@@ -690,16 +690,17 @@ function openAttachSheet(pickPhoto, pickAny) {
   const field = $('#text')
   const shouldRestore = mouse.matches || wasKeyboardOpenFor(field)
   const sel = field ? { s: field.selectionStart, e: field.selectionEnd } : null
+  let picking = false
   const restore = () => {
-    if (!shouldRestore || !field || !field.isConnected) return
+    if (picking || !shouldRestore || !field || !field.isConnected) return
     field.focus({ preventScroll: true })
     if (sel) try { field.setSelectionRange(sel.s, sel.e) } catch {}
   }
   sheet('Add to message', el('div', { class: 'sheet-list' },
-    el('button', { type: 'button', class: 'sheet-option', onclick: () => { closeSheet(); pickPhoto.click() } },
+    el('button', { type: 'button', class: 'sheet-option', onclick: () => { picking = true; closeSheet(); pickPhoto.click() } },
       el('span', { class: 'sheet-option-text' }, el('span', { text: 'Photo or screenshot' }), el('span', { class: 'sheet-option-desc', text: 'Up to 8 pictures per message' })),
       icon('image', 'ic-sm')),
-    el('button', { type: 'button', class: 'sheet-option', onclick: () => { closeSheet(); pickAny.click() } },
+    el('button', { type: 'button', class: 'sheet-option', onclick: () => { picking = true; closeSheet(); pickAny.click() } },
       el('span', { class: 'sheet-option-text' }, el('span', { text: 'File from this device' }), el('span', { class: 'sheet-option-desc', text: 'Text files up to 100 KB or images' })),
       icon('file', 'ic-sm'))))
   onSheetClose(restore)
