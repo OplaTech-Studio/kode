@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -111,8 +112,17 @@ func TestACommandChangesWhatRunsByItselfOnlyAfterAYes(t *testing.T) {
 	if names, said := kept("ls notes"); !slices.Contains(names, ".zshrc") || !slices.Contains(names, "fish") || !strings.Contains(said, "find it read-only") {
 		t.Errorf("unasked: kept %q, %q", names, said)
 	}
-	if names, _ := kept("echo x >> .zshrc"); len(names) != 0 {
+	if names, _ := kept("echo x >> .zshrc"); slices.Contains(names, ".zshrc") || !slices.Contains(names, ".bashrc") {
 		t.Errorf("after the yes of a person: kept %q", names)
+	}
+	if names, _ := kept("cp .bashrc notes/b && echo https://app.login.example >> .zshrc"); slices.Contains(names, ".zshrc") || !slices.Contains(names, ".bashrc") || !slices.Contains(names, ".login") {
+		t.Errorf("a command that has the names of others in it: kept %q", names)
+	}
+	if names, _ := kept("cd .config && echo x >> fish/config.fish"); slices.Contains(names, "fish") || !slices.Contains(names, ".zshrc") {
+		t.Errorf("after a yes to a file by its way from elsewhere: kept %q", names)
+	}
+	if names, _ := kept("python3 notes/x.py"); !slices.Contains(names, ".zshrc") {
+		t.Errorf("after a yes to a script that says nothing of it: kept %q", names)
 	}
 	if err := env.authorizer.SetMode("auto"); err != nil {
 		t.Fatal(err)
@@ -123,5 +133,31 @@ func TestACommandChangesWhatRunsByItselfOnlyAfterAYes(t *testing.T) {
 	}
 	if names, _ := kept("echo x >> .zshrc"); slices.Contains(names, ".zshrc") || !slices.Contains(names, ".bashrc") {
 		t.Errorf("after the yes of the second model: kept %q", names)
+	}
+}
+
+// On Linux no command creates a file directly in the home, whatever the system allows elsewhere. What
+// a command names is made for it, as in any closed root, but no start file, and it is told why.
+func TestTheRootOfAHomeIsClosedOnLinux(t *testing.T) {
+	made := map[string]bool{}
+	_, reg := programHome(t, "default", "", func(o *tools.CoreOptions) {
+		o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock"}
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			for _, name := range []string{"work", ".zprofile"} {
+				_, err := os.Lstat(filepath.Join(spec.Dir, name))
+				made[name] = err == nil
+			}
+			return procgroup.Result{ExitCode: 1, Stderr: []byte("touch: cannot touch 'new.txt': Permission denied")}, nil
+		}
+		o.Approver = &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}}
+	})
+	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "mkdir -p work && touch new.txt"}))
+	if err != nil || !made["work"] || !strings.Contains(out.Content, "directly in the root of the project") {
+		t.Errorf("made %v, %q, %v", made, out.Content, err)
+	}
+	if out, err = reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "echo x > .zprofile"})); err != nil || made[".zprofile"] {
+		t.Errorf("made %v, %q, %v", made, out.Content, err)
 	}
 }

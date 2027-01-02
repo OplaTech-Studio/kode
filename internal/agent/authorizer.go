@@ -86,8 +86,8 @@ type ShellPlan struct {
 	// GitAlone says that git runs in it, and beside it nothing that may read files which it does
 	// not name: git then gets its own files, also those that deny_paths forbids.
 	GitAlone bool
-	// ChangesPrograms says that it is asked about as it changes one of config.HomePrograms.
-	ChangesPrograms bool
+	// Programs are those of config.HomePrograms that it is asked about, as it changes them.
+	Programs []string
 	// Unsure says that a person is asked only because kode cannot tell whether a rule is
 	// meant, so that they can say so for all that comes (EvaluateTyped).
 	Unsure bool

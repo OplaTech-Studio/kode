@@ -23,6 +23,7 @@ import (
 type pathChecker struct {
 	guard         *pathguard.Guard
 	added         []*pathguard.Guard // of the directories added to the worktree
+	changes       []string           // the homePlaces that the command was found to write to, by name
 	roots         []os.FileInfo      // the worktree and the added directories
 	worktree      string
 	home          string

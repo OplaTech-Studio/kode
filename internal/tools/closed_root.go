@@ -65,7 +65,8 @@ func (s *sharedFSState) makeInRoot(auth *agent.Authorizer, command string) (tidy
 	dir, file := s.neededInRoot(command)
 	closed := func(name string) bool {
 		decision, _ := auth.CheckRead(name)
-		return name == "" || strings.EqualFold(name, ".git") || decision == agent.DecisionDeny || auth.DeniesBelow(name)
+		why, refusal := auth.CheckHomeEdit(name)
+		return name == "" || strings.EqualFold(name, ".git") || decision == agent.DecisionDeny || auth.DeniesBelow(name) || why+refusal != ""
 	}
 	var mine []string
 	for _, name := range append(dirs, dir) {

@@ -44,6 +44,7 @@ func (a *Authorizer) CheckHomeEdit(p string) (why, refusal string) {
 // homePlace is one of config.HomeSecrets or, with runs, of config.HomePrograms that the
 // workspace holds.
 type homePlace struct {
+	name  string // on its list
 	runs  bool
 	path  string           // with its links followed
 	guard *pathguard.Guard // nil while nothing is there
@@ -106,6 +107,7 @@ func (c *pathChecker) placeWhere(is func(homePlace) bool) *homePlace {
 func (c *pathChecker) outsideFor(s string, use wordUse, copied bool) bool {
 	if use == useWrite {
 		if place := c.placeOf(s); place != nil && (!copied || !place.runs) {
+			c.changes = append(c.changes, place.name)
 			return true
 		}
 	}
@@ -136,7 +138,7 @@ func (c *pathChecker) homePlaces() []homePlace {
 		if real, err := pathguard.Resolve(at); err == nil {
 			at = real
 		}
-		place := homePlace{path: at, runs: i >= len(config.HomeSecrets)}
+		place := homePlace{name: rel, path: at, runs: i >= len(config.HomeSecrets)}
 		var err error
 		if place.guard, err = pathguard.New(at, ""); err != nil {
 			place.guard = nil

@@ -159,7 +159,9 @@ func (a *Authorizer) evaluate(cmd string, adjust func(*evaluation)) ShellPlan {
 	plan.HideDenied = alone && e.held && e.guardsReads()
 	plan.Unseen = plan.HideDenied && e.unseen
 	plan.GitLooks, plan.GitAlone = looks, gitAlone
-	plan.ChangesPrograms = strings.Contains(plan.Reason, homeProgramSuffix)
+	if strings.Contains(plan.Reason, homeProgramSuffix) {
+		plan.Programs = e.paths.changes
+	}
 	return plan
 }
 
@@ -695,6 +697,7 @@ func (e *evaluation) reviewPlaces(call *syntax.CallExpr) (reason string) {
 	for _, view := range ruleViews(known) {
 		if named, place := e.paths.movesPlaces(view); place != nil {
 			e.refuse = !e.userNamed(named)
+			e.paths.changes = append(e.paths.changes, place.name)
 			return writesPrefix + named + place.suffix()
 		}
 		for i := range view {

@@ -21,6 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -361,15 +362,16 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 }
 
 // openPrograms lets a command of plan, which may run, change those of config.HomePrograms that
-// the yes to it was about. A person has read it, but not what will be typed into it. In auto mode
-// it has to change one by its name, and only what the user has named is opened.
+// the yes to it was about. A script that changes one says so to nobody, and nobody has read what
+// will be typed into a terminal. In auto mode the user has to have named it, too.
 func (t *shellTool) openPrograms(policy *sandbox.Policy, auth *agent.Authorizer, plan agent.ShellPlan) {
-	if policy == nil || plan.Decision != agent.DecisionAsk || !plan.ChangesPrograms && (auth.Unattended() || t.inTerminal) {
+	if policy == nil || plan.Decision != agent.DecisionAsk || t.inTerminal {
 		return
 	}
 	policy.NoWritePaths = slices.DeleteFunc(policy.NoWritePaths, func(p string) bool {
+		name, _ := pathguard.LexicalRel(t.state.ws.UserHomeDir, p)
 		_, refusal := auth.CheckHomeEdit(p)
-		return refusal == ""
+		return refusal == "" && slices.Contains(plan.Programs, filepath.ToSlash(name))
 	})
 }
 
@@ -654,8 +656,10 @@ func nearEnds(output string) string {
 }
 
 // rootClosed reports whether a command with policy can create nothing in the root of the project.
+// On Linux that is so in the home of the user, as no mount can keep a file from being made there.
 func (t *shellTool) rootClosed(ctx context.Context, policy *sandbox.Policy) bool {
-	return policy != nil && t.state.sandboxStatus.Gap != nil && t.state.sandboxStatus.Gap(ctx) != ""
+	status := t.state.sandboxStatus
+	return policy != nil && (status.Gap != nil && status.Gap(ctx) != "" || status.Backend == "landlock" && len(HomeSecretsBelow(t.state.ws)) > 0)
 }
 
 // explainClosed tells what to do about the places that the sandbox closes to a
