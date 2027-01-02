@@ -398,7 +398,7 @@ export function initSheetGestures() {
 
 // 1:1 left-edge swipe back on phone sub-panes.
 export function setupEdgeSwipe(panes, onBack) {
-  const skipTarget = 'button, a, input, textarea, select, label, summary, .code-pre, .table-wrap, .wide-one, .diff-slab, .cmd-slab'
+  const skipTarget = 'button, a, input, textarea, select, label, summary, .code-pre, .table-wrap, .wide-one, .diff-slab, .cmd-slab, .math-inline.is-wide, .board'
   panes.forEach(pane => {
     let armed = false, swiping = false, pointerId = -1, startX = 0, startY = 0, baseDx = 0, lastX = 0, lastT = 0, vx = 0, dx = 0, swipeAnim = null
     pane.addEventListener('pointerdown', e => {

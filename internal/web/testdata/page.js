@@ -844,6 +844,10 @@ async function edgeSwipe() {
     const capOnMove = captures
     fire(pane, 'pointercancel', { pointerType: 'touch', clientX: rect.left + 32, clientY: rect.top + 122 })
     check('horizontal touch edge swipe captures only after horizontal threshold', capOnDown === 0 && capOnMove === 1, `down=${capOnDown} move=${capOnMove}`)
+    const scrollTA = getComputedStyle($('#scroll')).touchAction
+    check('main vertical scroller sets pan-y touch-action so browsers do not cancel left-edge back swipes',
+      scrollTA.includes('pan-y') && !scrollTA.includes('pan-x'),
+      `touchAction=${scrollTA}`)
   } finally {
     pane.setPointerCapture = origCapture
     pane.getAnimations().forEach(a => a.cancel())

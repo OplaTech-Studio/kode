@@ -436,6 +436,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   transform: translateX(100%);
   visibility: hidden;
   box-shadow: var(--shadow-pane);
+  touch-action: pan-y pinch-zoom;
   transition: transform var(--dur-tap) var(--ease-tap-fallback), visibility 0s linear var(--dur-tap);
   transition-timing-function: var(--ease-tap), linear;
 }
@@ -484,6 +485,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y pinch-zoom;
 }
 
 /* Offline calm bar */
@@ -1488,6 +1490,10 @@ details.steps[open] summary svg { transform: rotate(90deg); }
 .tabs::-webkit-scrollbar,
 .board::-webkit-scrollbar,
 .math-inline.is-wide::-webkit-scrollbar { display: none; }
+.wide-one, .table-wrap, .code-pre, .diff-slab, .box, .board, .who, .tabs, .math-inline.is-wide {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.ask .diff-slab, .ask .code-pre, .ask pre.box { touch-action: pan-y pinch-zoom; }
 
 table {
   width: 100%;
