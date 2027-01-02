@@ -611,6 +611,11 @@ func TestAGoalWhoseModelNeverAnswersCanBeStopped(t *testing.T) {
 	waitForOutput(t, out, "goal dropped, so /goal resume does not go on with it")
 	send("/goal resume\r")
 	waitForOutput(t, out, "no goal to go on with")
+	send("/recap all\r")
+	waitForOutput(t, out, "goal stopped, and dropped: it is done")
+	if said := out.String(); strings.Contains(said[strings.LastIndex(said, "/recap all"):], "needs you") {
+		t.Error("the goal that was dropped is said to need the user")
+	}
 	end()
 }
 

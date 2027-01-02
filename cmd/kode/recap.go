@@ -44,6 +44,7 @@ type story struct {
 	began      string // what the user wrote then, "" for the whole session
 	before     bool   // something happened before that, too
 	waits      []string
+	dropped    string   // the goal that the user gave up, which waits for nobody
 	teams      []string // what the agents beside the conversation have done
 	spent      []string // and what they took
 	place      []string // where its changes are, when that is not the folder of the user
@@ -77,6 +78,9 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	}
 	s.others = a.byCommands(ctx, edited)
 	s.waits = a.waitsForUser(ctx, s.happened)
+	if i := lastIndex(s.happened, diaryGoal); i >= 0 && s.happened[i].Bad && !a.hasGoal(a.sessionID()) {
+		s.dropped = "goal " + s.happened[i].Why + ", and dropped: " + s.happened[i].What
+	}
 	s.teams, s.spent = a.teamsSince(ctx, s.since)
 	switch where, taken := a.background.changesAt(ctx); {
 	case taken:
@@ -267,7 +271,7 @@ func lastIndex(all []happened, kind string) int {
 
 // waitsForUser is what goes on only once the user has done something.
 func (a *app) waitsForUser(ctx context.Context, all []happened) (out []string) {
-	if i := lastIndex(all, diaryGoal); i >= 0 && all[i].Bad {
+	if i := lastIndex(all, diaryGoal); i >= 0 && all[i].Bad && a.hasGoal(a.sessionID()) { // else the user has dropped it
 		out = append(out, "the goal is not reached, "+all[i].Why+": "+all[i].What+" · /goal resume goes on with it")
 	}
 	for _, kind := range []string{"swarm", "teamwork"} {
@@ -370,6 +374,9 @@ func (s story) ended() (out, failed []string) {
 		if !h.Bad {
 			out = append(out, "✓ goal "+h.Why+": "+h.What)
 		}
+	}
+	if s.dropped != "" {
+		out = append(out, s.dropped)
 	}
 	for _, kind := range []struct{ kind, one, many string }{{diaryAgent, "agent", "agents"}, {diaryCommand, "command in the background", "commands in the background"}, {diaryLet, "refused command that you let run", "refused commands that you let run"}} {
 		all := s.of(kind.kind)
