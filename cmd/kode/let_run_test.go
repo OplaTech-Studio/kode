@@ -247,12 +247,12 @@ func TestWhatRecapOffersToRun(t *testing.T) {
 		{Command: "ls", Into: "sh"},
 	} {
 		if p.Outside {
-			r.app.refusedByModel(r.app.Workspace.WorktreeRoot, p.Request(), "why")
+			r.app.refused(r.app.Workspace.WorktreeRoot, p.Request(), byModel, "why")
 			continue
 		}
 		r.refuse(p)
 	}
-	r.app.refusedByModel(t.TempDir(), ui.ShellPrompt{Command: "echo of another worktree"}.Request(), "why")
+	r.app.refused(t.TempDir(), ui.ShellPrompt{Command: "echo of another worktree"}.Request(), byModel, "why")
 	if got := r.offered(); len(got) != 0 {
 		t.Errorf("it offers %q", got)
 	}
@@ -270,7 +270,7 @@ func TestWhatRecapOffersToRun(t *testing.T) {
 	if page := r.app.story(t.Context(), false, time.Now()).lay(100); !strings.Contains(page, "2. git fetch") || strings.Contains(page, "1. ") {
 		t.Errorf("another number than /recap allow takes:\n%s", page)
 	}
-	r.app.refusedByModel(t.TempDir(), ui.ShellPrompt{Command: "git commit -m 'sửa giỏ hàng'"}.Request(), "why") // by one in another worktree
+	r.app.refused(t.TempDir(), ui.ShellPrompt{Command: "git commit -m 'sửa giỏ hàng'"}.Request(), byModel, "why") // by one in another worktree
 	if got := r.offered(); len(got) != 2 || got[1] != "git fetch" {
 		t.Errorf("the numbers have moved: %q", got)
 	}

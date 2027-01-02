@@ -28,11 +28,14 @@ const (
 	letShown       = 1 << 10 // of the end of what it printed, for the user
 )
 
-// refusedByModel notes what the second model refused. The question itself is kept only where a yes of
-// the user can be one to what they see: it is about a plain command in the directory of the session,
-// all of which can be read and looks like what it is.
-func (a *app) refusedByModel(root string, req ui.Request, why string) {
-	h := happened{Kind: diaryRefused, What: req.Action, Why: why, By: "the second model"}
+// byModel is who refused what the second model did not allow. What nobody answered has no such name.
+const byModel = "the second model"
+
+// refused notes what was not allowed as the second model said no, or as nobody answered. The question
+// itself is kept only where a yes of the user can be one to what they see: it is about a plain command
+// in the directory of the session, all of which can be read and looks like what it is.
+func (a *app) refused(root string, req ui.Request, by, why string) {
+	h := happened{Kind: diaryRefused, What: req.Action, Why: why, By: by}
 	if req.Kind == ui.ShellCommandKind && req.Plain && root == a.Workspace.WorktreeRoot && len(req.Action) <= letCommandMost && a.plainToRead(req.Action) {
 		asked := sameQuestion(req)
 		h.Asked, h.Sum = &asked, a.sumOf(req.Action)
@@ -120,6 +123,9 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 		return slash.Result{}, err
 	}
 	notes := []string{"The second model refused it: " + h.Why, "It was asked because: " + h.Asked.Reason}
+	if h.By == "" {
+		notes[0] = "It was refused, as " + h.Why + "."
+	}
 	for _, ran := range slices.Backward(r.app.story(ctx, true, r.now()).of(diaryLet)) {
 		if ran.What == h.What {
 			notes = append(notes, "You have let it run before, at "+time.UnixMilli(ran.At).Format("15:04")+".")

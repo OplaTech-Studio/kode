@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,3 +122,40 @@ func TestEveryKeyGivesTheQuestionItsTimeAgain(t *testing.T) {
 		t.Errorf("the yes gave %+v", res)
 	}
 }
+
+// A judge that is out of reach while the user sleeps is asked until it answers: the question was refused
+// for that, and the quota was back a minute later. What nobody has decided in the end is told.
+func TestAJudgeOutOfReachIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 90, 24)
+	r.p.wait = func(context.Context) time.Duration { return 30 * time.Millisecond }
+	var told []string
+	r.p.unanswered = func(_ context.Context, req Request) { told = append(told, req.Action) }
+	asked, pauses := 0, 0
+	away := ApprovalResult{Feedback: "the second model did not answer", Later: true}
+	r.p.judge = func(context.Context, Request) (ApprovalResult, bool) {
+		if asked++; asked < 3 {
+			return away, false
+		}
+		return ApprovalResult{Approved: true}, true
+	}
+	r.p.judgeAgain = func(context.Context) error { pauses++; return nil }
+	ask := func(command string) (ApprovalResult, error) {
+		return r.p.ApproveShell(r.ctx, ShellPrompt{Command: command, Reason: "it needs the network"})
+	}
+	if res, err := ask("curl https://a.example"); err != nil || !res.Approved || asked != 3 || pauses != 2 || told != nil {
+		t.Errorf("%+v, %v after %d questions to the judge and %d pauses, told %q", res, err, asked, pauses, told)
+	}
+	stop := errors.New("the turn was stopped")
+	r.p.judgeAgain = func(context.Context) error { return stop }
+	if asked = 0; !errors.Is(second(ask("curl https://b.example")), stop) || told != nil {
+		t.Errorf("a turn that is stopped meanwhile goes on, told %q", told)
+	}
+	away.Later = false
+	asked = 0
+	if res, err := ask("curl https://c.example"); err != nil || res.Feedback != NobodyAnswered || !slices.Equal(told, []string{"curl https://c.example"}) {
+		t.Errorf("without a judge: %+v, %v, told %q", res, err, told)
+	}
+}
+
+func second(_ ApprovalResult, err error) error { return err }

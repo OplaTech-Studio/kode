@@ -261,6 +261,8 @@ func (r *repl) openPrompts() {
 	if r.opts.Background != nil {
 		onWait = r.opts.Background.onWait
 	}
+	judge := newAutoJudge(r.app)
+	judge.pause = judgeAgain
 	r.prompter = ui.NewPrompter(ui.PrompterOptions{
 		OnWait:       onWait,
 		LeavesOpen:   r.opts.Background != nil,
@@ -269,9 +271,13 @@ func (r *repl) openPrompts() {
 		Styles:       r.styles,
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
-		Judge:        newAutoJudge(r.app).decide,
-		WorkWaits:    r.workWaits,
-		Mode:         func() string { return string(r.app.Authorizer.Mode()) },
+		Judge:        judge.decide,
+		JudgeAgain:   judge.again,
+		Unanswered: func(ctx context.Context, req ui.Request) {
+			r.app.refused(grants.authorizer(ctx).Root(), req, "", "nobody answered in time")
+		},
+		WorkWaits: r.workWaits,
+		Mode:      func() string { return string(r.app.Authorizer.Mode()) },
 		Wait: func(ctx context.Context) time.Duration {
 			if !grants.authorizer(ctx).Unattended() {
 				return 0

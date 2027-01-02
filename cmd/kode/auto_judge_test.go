@@ -13,9 +13,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -372,5 +375,42 @@ func TestWhatTheUserDecidesWhileTheJudgeThinksHolds(t *testing.T) {
 				t.Errorf("judged: %v, the call gives %+v, %v, want %q", asked, out, err, tc.want)
 			}
 		})
+	}
+}
+
+// The quota is used up, or the provider away: that is no reason to refuse. The main agent leaves it to
+// the user for as long as they may be there, and for the others the model is asked again.
+func TestAJudgeWithoutItsQuotaIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	asked := 0
+	r.j.ask = func(ctx context.Context, _ string) (string, error) {
+		if asked++; asked%2 == 1 {
+			llm.RetryNoticeFromContext(ctx)(llm.Retry{Err: &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, Body: `{"error": "the quota is used up"}`}})
+			return "", errJudgeSlow
+		}
+		return `{"allow": true, "reason": "it only reads"}`, nil
+	}
+	req := ui.ShellPrompt{AgentName: "main", Command: "curl https://example.com", Reason: "needs the network"}.Request()
+	if res, ok := r.j.decide(t.Context(), req); ok || res.Later || !strings.HasSuffix(res.Feedback, "the quota is used up (HTTP 429)") {
+		t.Errorf("with -p, where somebody waits for the end: %+v, %v", res, ok)
+	}
+	asked, r.j.pause = 0, time.Millisecond
+	res, ok := r.j.decide(t.Context(), req)
+	if ok || !res.Later {
+		t.Errorf("for the main agent: %+v, %v", res, ok)
+	}
+	if err := r.j.again(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if res, ok := r.j.decide(t.Context(), req); !ok || !res.Approved {
+		t.Errorf("once it is back: %+v, %v", res, ok)
+	}
+	req.Agent, asked = "ann", 0
+	if res, ok := r.j.decide(t.Context(), req); !ok || !res.Approved || asked != 2 {
+		t.Errorf("for another agent: %+v, %v after %d questions", res, ok, asked)
+	}
+	if waits := r.app.story(t.Context(), true, time.Now()).of(diaryWait); len(waits) != 1 || waits[0].Why != "the quota is used up (HTTP 429)" {
+		t.Errorf("/recap knows of %+v", waits)
 	}
 }

@@ -49,7 +49,7 @@ type happened struct {
 	Cached int     `json:"cached,omitempty"`
 	Out    int     `json:"out,omitempty"`
 	// Asked is the question about a command that the second model refused, where the user can let it run
-	// after all: see refusedByModel. Sum is where it would have run and what.
+	// after all: see app.refused. Sum is where it would have run and what.
 	Asked *ui.Request `json:"asked,omitempty"`
 	Sum   string      `json:"sum,omitempty"`
 	// Added and Removed are the lines of a file.

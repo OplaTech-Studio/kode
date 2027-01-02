@@ -57,13 +57,34 @@ func (r MCPToolPrompt) Request() Request {
 	return Request{Agent: r.AgentName, Kind: "tool of the MCP server " + r.Server, Action: r.RawTool + " " + r.Arguments, Reason: r.Reason}
 }
 
-// judged asks the judge, if there is one, instead of the user. ok is false when a
-// person has to decide, and Feedback then why the judge did not, if it should have.
-func (p *Prompter) judged(ctx context.Context, req Request) (res ApprovalResult, ok bool) {
-	if p.judge == nil {
-		return ApprovalResult{}, false
+// settled has the judge decide about req, if there is one, and otherwise the user, whom ask asks. left
+// says why the judge did not, if it should have. When neither answers, as the provider is away and the
+// user asleep, the judge is asked again until it does: the work would stand still for its next step
+// anyway, and who reads in the morning that it was refused for that has lost a night.
+func (p *Prompter) settled(ctx context.Context, req Request, ask func(left ApprovalResult) (ApprovalResult, error)) (ApprovalResult, error) {
+	for {
+		var left ApprovalResult
+		if p.judge != nil {
+			res, ok := p.judge(ctx, req)
+			if ok {
+				return res, nil
+			}
+			left = res
+		}
+		res, err := ask(left)
+		switch {
+		case err != nil || res.Feedback != NobodyAnswered:
+			return res, err
+		case !left.Later || p.judgeAgain == nil:
+			if p.unanswered != nil {
+				p.unanswered(ctx, req)
+			}
+			return res, nil
+		}
+		if err := p.judgeAgain(ctx); err != nil {
+			return ApprovalResult{Choice: ChoiceNo}, err
+		}
 	}
-	return p.judge(ctx, req)
 }
 
 // attention knows whether somebody is at the keyboard.
