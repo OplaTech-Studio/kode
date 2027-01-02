@@ -1,6 +1,7 @@
 package tools_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -40,6 +41,31 @@ func TestHTMLToMarkdownKeepsBlockStructure(t *testing.T) {
 			name: "table cells on one row stay apart",
 			html: `<table><tr><th>Name</th><th>Notes</th></tr><tr><td>alpha</td><td>one</td></tr></table>`,
 			want: "Name | Notes\nalpha | one",
+		},
+		{
+			name: "blocks in a cell stay in its row",
+			html: `<table><tr><td><p>Apple</p></td><td><p>10</p></td></tr><tr><td><div>Pear<br>green</div></td><td><ul><li>20<li>30</ul></td></tr></table>`,
+			want: "Apple | 10\nPear green | - 20 - 30",
+		},
+		{
+			name: "a page laid out in a table keeps its lines",
+			html: `<table><tr><td><h1>News</h1><p>one</p><p>two</p><pre>x</pre><table><tr><td>a<td>b</table></td></tr></table>`,
+			want: "# News\n\none\n\ntwo\n\n```\nx\n```\n\na | b",
+		},
+		{
+			name: "so does one whose cell is long",
+			html: `<table><tr><td><p>` + strings.Repeat("word ", 70) + `</p><p>next</p></td></tr></table>`,
+			want: strings.TrimSpace(strings.Repeat("word ", 70)) + "\n\nnext",
+		},
+		{
+			name: "a paragraph in an item goes beside its bullet",
+			html: `<ul><li><p>one</p></li><li><div>two</div><ul><li>deep</li></ul></li></ul><ol><li><p>first</p><p>more</p></li></ol>`,
+			want: "- one\n\n- two\n\n  - deep\n\n1. first\n\nmore",
+		},
+		{
+			name: "options and buttons stay apart",
+			html: `<p>City <select><option>Hanoi</option><option>Hue</option></select><button>Send</button><button>Stop</button></p>`,
+			want: "City Hanoi Hue Send Stop",
 		},
 		{
 			name: "definition term and description on their own lines",

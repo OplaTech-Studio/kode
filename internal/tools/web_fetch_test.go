@@ -770,6 +770,25 @@ func TestWebFetchDecodesSingleByteCharsets(t *testing.T) {
 	}
 }
 
+// Documentation made by a generator often has one, and its links led nowhere.
+func TestThePageBaseCountsForItsLinks(t *testing.T) {
+	t.Parallel()
+	for head, want := range map[string]string{
+		"":                                      "https://x.example/docs/a/next.html",
+		`<base href="/">`:                       "https://x.example/next.html",
+		`<base target="_blank"><base href="/">`: "https://x.example/next.html",
+		`<base href="https://cdn.example/v2/">`: "https://cdn.example/v2/next.html",
+		`<base href="javascript:alert(1)">`:     "https://x.example/docs/a/next.html",
+	} {
+		for _, body := range []string{`<a href="next.html">next</a>`, `<main><a href="next.html">next</a>` + strings.Repeat(" text", 50) + `</main>`} {
+			got, err := tools.PageToMarkdown(t.Context(), "<html><head>"+head+"</head><body>"+body+"</body></html>", "https://x.example/docs/a/")
+			if err != nil || !strings.Contains(got, "[next]("+want+")") {
+				t.Errorf("%s: %v\n%s\nwant %s", head, err, got, want)
+			}
+		}
+	}
+}
+
 // A page's menus come first and would take the room of its text.
 func TestWebFetchReadsTheMainPartOfAPage(t *testing.T) {
 	t.Parallel()

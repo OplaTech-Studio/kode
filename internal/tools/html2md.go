@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"html"
@@ -44,6 +45,9 @@ const (
 	maxHTMLMarkdownBytes = 2 << 20
 	// htmlCtxCheckEvery is how many tokens are converted between checks of ctx.
 	htmlCtxCheckEvery = 4096
+	// maxHTMLCellBytes is up to where a table cell stays on the line of its row. Old pages lay all
+	// of their text out in one.
+	maxHTMLCellBytes = 300
 )
 
 // htmlTruncationNote is appended when the converted document hits maxHTMLMarkdownBytes.
@@ -57,7 +61,7 @@ const htmlTruncationNote = "[web_fetch: converted document truncated at 2 MiB]"
 // Nesting depth and output size are bounded, and ctx cancellation stops the
 // conversion with ctx's error.
 func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, error) {
-	c := &htmlConverter{baseURL: parseHTMLBaseURL(rawBaseURL)}
+	c := &htmlConverter{baseURL: parseHTMLBaseURL(rawBaseURL), cell: -1}
 	truncated, err := c.convert(ctx, rawHTML)
 	if err != nil {
 		return "", err
@@ -110,6 +114,8 @@ type htmlConverter struct {
 	quotes     []quoteMark
 	blockquote int
 	rowHasCell bool
+	cell       int // where the open table cell begins in out, -1 outside of one
+	item       int // where the text of the latest list item begins in out
 }
 
 // convert walks rawHTML token by token into the output. It reports whether the
@@ -230,23 +236,34 @@ func (c *htmlConverter) openTag(tok htmlToken) {
 		return
 	}
 	if level := headingLevel(tok.tag); level > 0 {
+		c.cell = -1
 		c.openHeading(level)
 		return
 	}
 	switch tok.tag {
-	case "p", "div", "section", "article", "main", "header", "footer", "nav", "aside", "title", "dl", "figure", "figcaption", "table":
+	case "p", "div", "section", "article", "main", "header", "footer", "nav", "aside", "title", "dl", "figure", "figcaption":
+		if c.out.Len() != c.item { // the text of an item goes beside its bullet
+			c.ensureBlankLine()
+		}
+	case "table":
+		c.cell = -1
 		c.ensureBlankLine()
+	case "option", "button":
+		writeCollapsedText(c.target(), " ")
 	case "dt", "dd":
 		c.ensureNewline()
 	case "blockquote":
+		c.cell = -1
 		c.openBlockquote(tok)
 	case "br":
 		c.breakLine()
 	case "hr":
+		c.cell = -1
 		c.closeLink()
 		c.ensureBlankLine()
 		c.out.WriteString("---\n\n")
 	case "pre":
+		c.cell = -1
 		c.openPre(tok)
 	case "code":
 		if !tok.selfClosing {
@@ -259,6 +276,7 @@ func (c *htmlConverter) openTag(tok htmlToken) {
 	case "li":
 		c.openListItem()
 	case "tr":
+		c.cell = -1
 		c.ensureNewline()
 		c.rowHasCell = false
 	case "td", "th":
@@ -351,17 +369,25 @@ func (c *htmlConverter) openListItem() {
 	if n := len(c.lists); n > 0 && c.lists[n-1].ordered {
 		c.lists[n-1].index++
 		_, _ = fmt.Fprintf(&c.out, "%s%d. ", indent, c.lists[n-1].index)
-		return
+	} else {
+		c.out.WriteString(indent + "- ")
 	}
-	c.out.WriteString(indent + "- ")
+	c.item = c.out.Len()
 }
 
 // openTableCell writes the separator before a cell that follows another one.
 func (c *htmlConverter) openTableCell() {
 	if c.rowHasCell {
-		c.target().WriteString(" | ")
+		writeCollapsedText(c.target(), " ")
+		c.target().WriteString("| ")
 	}
 	c.rowHasCell = true
+	c.cell = c.out.Len()
+}
+
+// inCell reports whether the output is in a table cell that stays on one line.
+func (c *htmlConverter) inCell() bool {
+	return c.cell >= 0 && c.out.Len()-c.cell < maxHTMLCellBytes
 }
 
 // writeImage writes an image's alt text, when it has one, as its own text.
@@ -380,6 +406,8 @@ func (c *htmlConverter) breakLine() {
 		c.codeBuf.WriteByte(' ')
 	case c.inLink:
 		c.linkBuf.WriteByte(' ')
+	case c.inCell():
+		c.out.WriteByte(' ')
 	default:
 		c.out.WriteByte('\n')
 	}
@@ -405,6 +433,8 @@ func (c *htmlConverter) closeTag(tok htmlToken) {
 		c.closeBlockquote()
 	case "ul", "ol":
 		c.closeList()
+	case "td", "th":
+		c.cell = -1
 	case "li", "tr", "dt", "dd":
 		c.ensureNewline()
 	}
@@ -494,11 +524,14 @@ func (c *htmlConverter) target() *strings.Builder {
 	return &c.out
 }
 
-// mayBreak reports whether a block may break the line; a link's label stays on
-// one line, a space keeping its blocks apart.
+// mayBreak reports whether a block may break the line; a link's label and a table
+// cell stay on one line, a space keeping their blocks apart.
 func (c *htmlConverter) mayBreak() bool {
 	if c.inLink {
 		c.linkBuf.WriteByte(' ')
+	} else if c.inPre == 0 && c.inCell() {
+		writeCollapsedText(&c.out, " ")
+		return false
 	}
 	return c.inPre == 0 && !c.inLink
 }
@@ -647,7 +680,8 @@ const minMainText = 200
 // PageToMarkdown converts the part a page marks as its main content, and all of
 // a page that marks none. Menus and footers would come first, and take the room
 // of the text.
-func PageToMarkdown(ctx context.Context, page, baseURL string) (string, error) {
+func PageToMarkdown(ctx context.Context, page, address string) (string, error) {
+	baseURL := pageBase(page, address)
 	if part := mainPart(page); part != "" {
 		md, err := HTMLToMarkdown(ctx, part, baseURL)
 		if err != nil || len(md) >= minMainText {
@@ -655,6 +689,23 @@ func PageToMarkdown(ctx context.Context, page, baseURL string) (string, error) {
 		}
 	}
 	return HTMLToMarkdown(ctx, page, baseURL)
+}
+
+// pageBase returns the address that the relative links of a page begin at: that of
+// its <base>, or its own.
+func pageBase(page, address string) string {
+	for pos := 0; pos < len(page); {
+		tok, next := nextHTMLToken(page, pos)
+		switch {
+		case tok.kind != htmlTokOpen:
+		case tok.tag == "body":
+			return address
+		case tok.tag == "base" && tok.attrs["href"] != "":
+			return cmp.Or(resolveSafeHref(html.UnescapeString(tok.attrs["href"]), parseHTMLBaseURL(address)), address)
+		}
+		pos = next
+	}
+	return address
 }
 
 // mainPart returns what is inside the first <main> of a page or its first
