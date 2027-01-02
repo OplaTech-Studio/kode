@@ -133,7 +133,7 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	if err := m.sendUnsent(ctx, id); err != nil {
 		return "", fmt.Errorf("%s goes on in the background, without the messages that waited: %w", id, err)
 	}
-	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
+	return "goes on in the background as " + id + " · kode agents lists every one", nil // printResumeHint says how to open it
 }
 
 // sendUnsent gives the session what the user has sent during the turn and the turn has not taken.

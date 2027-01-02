@@ -475,7 +475,7 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	}
 	note := ""
 	if len(readers) > 0 {
-		note = " As they own nothing, these can change no file: " + strings.Join(readers, ", ") + ". If one has to, end it by its name and start it again with owns."
+		note = " " + strings.Join(readers, ", ") + " can change no file, as they own nothing. If one has to, end it by its name and start it again with owns."
 	}
 	how := " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you."
 	if c.Paused() {
