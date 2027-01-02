@@ -112,6 +112,8 @@ func (b *bgSession) goOnWith(r *repl, was arrival) {
 		if err := r.goal.arrive(was.Begins || cut, waits); err != nil {
 			r.renderer.Warn("the goal does not go on by itself: " + err.Error())
 			b.says("the goal does not go on by itself: "+err.Error(), fleet.NoteNo)
+		} else if r.goal.goal != "" {
+			b.talk.aims(r.goal.check)
 		}
 	}
 	if was.Loop && !was.Goal && r.loopCmd.takeUp() {

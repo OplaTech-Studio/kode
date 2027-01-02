@@ -469,6 +469,37 @@ func (l *liveTalk) stuck(why string) {
 	}
 }
 
+// aims says below the message that began a goal what kode goes on until. A goal that has come here from
+// another process has said so in a terminal only. check is its command, "" without one.
+func (l *liveTalk) aims(check string) {
+	if l == nil {
+		return
+	}
+	text := "kode goes on until the model has shown that it holds"
+	if check != "" {
+		text = "kode goes on until this passes: " + l.clean.Clean(ui.TermSafe(check))
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if slices.ContainsFunc(l.notes, func(n talkNote) bool { return strings.HasPrefix(n.Entry.Text, text) }) {
+		return
+	}
+	at := len(l.base)
+	for i, e := range slices.Backward(l.base) {
+		if e.Kind == fleet.EntryMe && strings.HasPrefix(e.Text, "/goal ") {
+			at = i + 1
+			break
+		}
+	}
+	i := slices.IndexFunc(l.notes, func(n talkNote) bool { return n.At >= at }) // they are in the order of their places
+	if i < 0 {
+		i = len(l.notes)
+	}
+	l.notes = slices.Insert(l.notes, i, talkNote{At: at, Entry: fleet.Entry{Kind: fleet.EntryNote, Text: text + " · /goal stop ends it"}})
+	l.keepNotes()
+	l.tell()
+}
+
 // changed says where the changes of the session are, in the place of what it has said of them before.
 func (l *liveTalk) changed(where string) {
 	if l == nil || where == "" {

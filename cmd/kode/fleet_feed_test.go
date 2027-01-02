@@ -364,6 +364,27 @@ func TestWhoIsAwayHearsWhatHappensByItself(t *testing.T) {
 	}
 }
 
+// A goal that was set in a terminal says on the page, too, what it goes on until, once and below the
+// message that began it.
+func TestAGoalThatCameAlongSaysItsCheck(t *testing.T) {
+	t.Parallel()
+	l := &liveTalk{feed: fleet.NewFeed(), label: plainToolLabel}
+	l.saved([]llm.Message{{Role: llm.RoleUser, Content: "hello"}, {Role: llm.RoleUser, Content: "/goal mend the cart"}, {Role: llm.RoleAssistant, Content: "mended"}})
+	l.says("not yet: exit code 1 · turn 1", "")
+	l.aims("make test")
+	l.aims("make test") // the process after this one
+	var got []string
+	changes, _ := l.feed.Since(0)
+	for _, c := range changes {
+		if c.Entry != nil {
+			got = append(got, c.Entry.Text)
+		}
+	}
+	if want := []string{"hello", "/goal mend the cart", "kode goes on until this passes: make test · /goal stop ends it", "mended", "not yet: exit code 1 · turn 1"}; !slices.Equal(got, want) {
+		t.Errorf("it shows %q, want %q", got, want)
+	}
+}
+
 // A command that the second model still thinks about has not run, and is not told as one that does.
 func TestACommandThatIsCheckedDoesNotRunYet(t *testing.T) {
 	t.Parallel()
