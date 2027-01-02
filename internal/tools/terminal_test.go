@@ -63,12 +63,16 @@ type fakeAnswer struct {
 	Approver
 	result ui.ApprovalResult
 	asked  []ui.ShellPrompt
+	while  func() // the question is open
 }
 
 func (f *fakeAnswer) CanAnswer() bool { return true }
 
 func (f *fakeAnswer) ApproveShell(_ context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error) {
 	f.asked = append(f.asked, req)
+	if f.while != nil {
+		f.while()
+	}
 	return f.result, nil
 }
 
@@ -96,20 +100,27 @@ func startHelper(ctx context.Context, opts procgroup.BackgroundOptions) (*procgr
 // typeInto returns a function that types into a program of its own in mode, and what was asked.
 func typeInto(t *testing.T, mode string, perms config.PermissionsConfig, held bool, answer ui.ApprovalResult) (typing func(args string, as ...context.Context) CallOutput, asked *[]ui.ShellPrompt) {
 	t.Helper()
-	perms.DefaultMode = mode
-	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: perms, WorktreeRoot: t.TempDir(), HomeKodeDir: t.TempDir(), SandboxAvailable: held})
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := newTerminalSession(terminalSize{80, 10}, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var policy *sandbox.Policy
 	if held {
 		policy = &sandbox.Policy{}
 	}
 	person := &fakeAnswer{result: answer}
+	typing, _ = typeAs(t, mode, perms, policy, person)
+	return typing, &person.asked
+}
+
+func typeAs(t *testing.T, mode string, perms config.PermissionsConfig, policy *sandbox.Policy, person *fakeAnswer) (typing func(args string, as ...context.Context) CallOutput, session *terminalSession) {
+	t.Helper()
+	held := policy != nil
+	perms.DefaultMode = mode
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: perms, WorktreeRoot: t.TempDir(), HomeKodeDir: t.TempDir(), SandboxAvailable: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err = newTerminalSession(terminalSize{80, 10}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bg := newBackgroundManager(func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
 		return startHelper(ctx, opts)
 	}, nil)
@@ -125,7 +136,7 @@ func typeInto(t *testing.T, mode string, perms config.PermissionsConfig, held bo
 			t.Fatal(err)
 		}
 		return out
-	}, &person.asked
+	}, session
 }
 
 // What is typed is asked about where a command would be, and a rule holds in every mode.
@@ -187,12 +198,13 @@ func TestWhatIsTypedIsHeldToTheRules(t *testing.T) {
 func TestAQuestionAboutTypingSaysIntoWhat(t *testing.T) {
 	t.Parallel()
 	typing, asked := typeInto(t, "default", config.PermissionsConfig{}, true, ui.ApprovalResult{Approved: true, ByPerson: true, Choice: ui.ChoiceYes})
+	typing(`{"id":"bg_1","wait_for":"$","wait_ms":5000}`)
 	typing(`{"id":"bg_1","text":"cp a b","keys":["enter"]}`)
 	if len(*asked) != 1 {
 		t.Fatalf("asked %d times", len(*asked))
 	}
 	q := (*asked)[0]
-	if q.Command != "cp a b [enter]" || q.Into != "sh" || !strings.Contains(q.Reason, "`sh`") || !q.CanPersistPrefix || q.Outside || q.Unheld {
+	if q.Command != "cp a b [enter]\n# the line on the screen before that:\n$" || q.Into != "sh" || !strings.Contains(q.Reason, "`sh`") || !q.CanPersistPrefix || q.Outside || q.Unheld {
 		t.Errorf("%+v", q)
 	}
 }
@@ -248,6 +260,50 @@ func TestALineThatNobodyTypedIsShownAndAskedAbout(t *testing.T) {
 	session.took([]byte("\x1b]11;?\x07"))
 	if session.mixed(); !session.typing("pwd\n", nil).Unsure {
 		t.Error("an answer of the terminal is not seen")
+	}
+}
+
+// A yes that took its time, as of a user who slept, answers what was asked and nothing that the
+// program has gone on to ask. What it draws elsewhere on the screen does not matter.
+func TestAYesDoesNotAnswerAnotherQuestion(t *testing.T) {
+	t.Parallel()
+	const question = "Delete the preview? [y/N] "
+	for name, tc := range map[string]struct {
+		draws string
+		typed bool
+	}{
+		"nothing":                        {"", true},
+		"a clock in the corner":          {"\x1b7\x1b[1;60H12:03\x1b8", true},
+		"a spinner that is being drawn":  {"\x1b7\x1b[1;60H|", true},
+		"another question":               {"\r\nTimed out. Delete production? [y/N] ", false},
+		"another in the same place":      {"\r\x1b[KDelete production? [y/N] ", false},
+		"the same words further down":    {"\r\nand now production\r\n" + question, false},
+		"the same after it has scrolled": {strings.Repeat("\r\nproduction", 30) + "\r\n" + question, false},
+		"no question any more":           {"\r\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			person := &fakeAnswer{result: ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}}
+			typing, session := typeAs(t, "auto", config.PermissionsConfig{}, &sandbox.Policy{AllowNetwork: true}, person)
+			typing(`{"id":"bg_1","wait_for":"$","wait_ms":5000}`)
+			session.took([]byte("\r\n" + question))
+			person.while = func() {
+				session.took([]byte(tc.draws))
+				if strings.HasSuffix(tc.draws, "|") {
+					time.AfterFunc(30*time.Millisecond, func() { session.took([]byte("\x1b8")) })
+				}
+			}
+			out := typing(`{"id":"bg_1","text":"y\n","wait_for":"ran y","wait_ms":500}`)
+			if len(person.asked) != 1 || !strings.Contains(person.asked[0].Command, strings.TrimSpace(question)) {
+				t.Fatalf("asked %+v, which does not say what it answers", person.asked)
+			}
+			if typed := strings.Contains(out.Content, "ran y"); typed != tc.typed || typed == strings.HasPrefix(out.Content, "nothing was typed: the program asks something else by now") {
+				t.Errorf("typed %v, and the model reads %q", typed, out.Content)
+			}
+			if lines := strings.Split(strings.TrimSpace(tc.draws), "\n"); !tc.typed && !strings.Contains(out.Content, strings.TrimSpace(plainOutput(lines[len(lines)-1]))) {
+				t.Errorf("the model does not see what it asks now: %q", out.Content)
+			}
+		})
 	}
 }
 

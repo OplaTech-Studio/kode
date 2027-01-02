@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -86,13 +87,6 @@ func (s *terminalSession) remember(text string, keys []string) {
 	_, s.typed = s.typed.next(text, keys)
 }
 
-// pending reports whether something may stand on the line already.
-func (s *terminalSession) pending() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.typed.unsure || s.typed.cut || !endsLine(s.typed.text)
-}
-
 // mixed says that something else than the agent has typed.
 func (s *terminalSession) mixed() {
 	s.mu.Lock()
@@ -114,9 +108,8 @@ func (s *terminalSession) trusts(what trust) bool {
 	return s.trusted >= what
 }
 
-// atCursor is the line that the cursor is in, with all rows that it takes.
-func (s *terminalSession) atCursor() string {
-	v := s.screen.View(0)
+// atCursor is the line of v that the cursor is in, with all rows that it takes.
+func (s *terminalSession) atCursor(v terminal.View) string {
 	if v.Row == 0 {
 		return ""
 	}
@@ -129,6 +122,40 @@ func (s *terminalSession) atCursor() string {
 		last++
 	}
 	return strings.Join(v.Lines[first:last+1], "")
+}
+
+// asked is what a program waits for an answer to: the line that the cursor is in, where that stands among
+// all that the program has written, and what was typed into it.
+type asked struct {
+	row   string
+	line  int
+	typed typedText
+}
+
+func (s *terminalSession) asks() asked {
+	v := s.screen.View(0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return asked{row: strings.TrimSpace(s.atCursor(v)), line: v.From + len(v.Scrolled) + v.Row, typed: s.typed}
+}
+
+// drawsElsewhere is how often stillAsks looks at the screen.
+const drawsElsewhere = 10
+
+// stillAsks reports whether the program waits for an answer to was: a yes that took its time is none to
+// what it has gone on to ask. One that draws elsewhere on the screen has the cursor there for a moment.
+func (s *terminalSession) stillAsks(ctx context.Context, was asked) bool {
+	for range drawsElsewhere {
+		if s.asks() == was {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(terminalStill / 10):
+		}
+	}
+	return false
 }
 
 // onlyMoves reports whether a call only moves about on the screen or breaks something off.
@@ -166,14 +193,15 @@ func (t *terminalTypeTool) hides(ctx context.Context, auth *agent.Authorizer, po
 // mayType asks about what is typed. denied is what the model reads when it may not.
 func (t *terminalTypeTool) mayType(ctx context.Context, e *backgroundEntry, args terminalTypeArgs) (denied *CallOutput, err error) {
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	asks := e.term.asks()
 	reason, always := "", trustTyping
 	plan := t.rules(ctx, ac.Authorizer, e, args)
 	copied, err := t.state.gitTells(ctx, ac.Authorizer, plan.GitLooks)
 	if err != nil {
 		return nil, err
 	}
-	if asks := hookForceAskFromContext(ctx); asks != "" {
-		reason, always = HookAskReason(asks, ""), 0
+	if hook := hookForceAskFromContext(ctx); hook != "" {
+		reason, always = HookAskReason(hook, ""), 0
 	} else if copied != "" && plan.Decision != agent.DecisionDeny {
 		reason, always = copied, 0
 	} else if plan.Unsure && e.term.trusts(trustUnsure) {
@@ -195,9 +223,9 @@ func (t *terminalTypeTool) mayType(ctx context.Context, e *backgroundEntry, args
 		AgentName: ac.Name, IsSubagent: ac.IsSubagent, Command: typedLabel(args.Text, args.Keys), Into: program,
 		Outside: e.term.outside, Unheld: e.policy == nil, Reason: reason,
 	}
-	// All of it: what enter runs may have been typed before, or have come from a history.
-	if row := strings.TrimSpace(e.term.atCursor()); row != "" && e.term.pending() {
-		prompt.Command += "\n# the line on the screen before that:\n" + row
+	// What it answers, and all that enter runs: that may have been typed before, or have come from a history.
+	if asks.row != "" {
+		prompt.Command += "\n# the line on the screen before that:\n" + asks.row
 	}
 	if reason == "" {
 		prompt.Reason = "it goes to the program `" + program + "` in a terminal"
@@ -230,6 +258,11 @@ func (t *terminalTypeTool) mayType(ctx context.Context, e *backgroundEntry, args
 			msg += "; feedback: " + res.Feedback
 		}
 		return &CallOutput{Content: msg, Summary: "rejected", IsError: true, UserRejected: true, Feedback: res.Feedback}, nil
+	}
+	if !e.term.stillAsks(ctx, asks) {
+		out := e.look(true)
+		out.Content, out.Summary, out.IsError = "nothing was typed: the program asks something else by now. Look what it is, and decide again\n"+out.Content, "not typed", true
+		return &out, nil
 	}
 	if res.Choice == ui.ChoicePersist && res.ByPerson && prompt.CanPersistPrefix {
 		e.term.mu.Lock()
