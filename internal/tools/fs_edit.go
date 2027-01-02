@@ -788,7 +788,7 @@ func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool,
 	}
 	if info.Size() > maxReadableFileBytes {
 		return nil, 0, false, &CallOutput{
-			Content: fmt.Sprintf("%s exceeds %d MiB size limit", relPath, maxReadableFileBytes>>20),
+			Content: fmt.Sprintf("%s exceeds %d MiB size limit; a command such as sed -i can change it", relPath, maxReadableFileBytes>>20),
 			IsError: true,
 		}
 	}

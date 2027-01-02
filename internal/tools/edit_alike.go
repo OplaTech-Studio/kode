@@ -166,6 +166,9 @@ func inItsCharacters(view string, e textEdit) (_ textEdit, ok bool) {
 // whyNotFound says what is wrong with an old text that is not in content, as far as that can
 // be told, and shows the lines that look most like it.
 func whyNotFound(content string, e textEdit) string {
+	if content == "" {
+		return ": it is empty, and write_file fills it"
+	}
 	view := strings.ReplaceAll(content, "\r\n", "\n")
 	if found, ok := onlyAlike(view, e.OldText); ok {
 		return ". It is there but for its quotes, dashes, blanks or accents, which are other characters in the file: write them as they are there, or leave them out of old_text" + lookedLike(content, found)

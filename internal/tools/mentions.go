@@ -436,8 +436,8 @@ func attachPreview(m mention, c mentionContent) (block string, notice MentionNot
 		shown = "too big to show these lines"
 		formatted = fmt.Sprintf("file: %s (the lines asked for are not in its first %d KiB, all that a mention of so big a file shows; sed -n reads them)", m.rel, len(c.data)>>10)
 	}
-	formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — sed -n and grep in a command read all of it]",
-		c.size, maxReadableFileBytes>>20)
+	formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — %s]",
+		c.size, maxReadableFileBytes>>20, readsHuge)
 	name := m.rel
 	if m.tok.hasRange {
 		name = m.tok.rawDisplay

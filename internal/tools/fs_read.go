@@ -32,6 +32,8 @@ const (
 	maxReadLineBytes     = 2000
 	maxReadableFileBytes = 10 << 20 // 10 MiB
 	binarySniffBytes     = 8192
+	// readsHuge is the way to read a file over maxReadableFileBytes.
+	readsHuge = "sed -n and grep in a command read all of it"
 
 	// readFileErrorPrefix names the tool at the start of what a read_file
 	// call is refused with.
@@ -517,7 +519,7 @@ func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]by
 	}
 	if info.Size() > maxReadableFileBytes {
 		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: file size %d bytes exceeds %d MiB limit", displayPath, info.Size(), maxReadableFileBytes>>20),
+			Content: fmt.Sprintf("read_file %s: file size %d bytes exceeds %d MiB limit; %s", displayPath, info.Size(), maxReadableFileBytes>>20, readsHuge),
 			IsError: true,
 		}
 	}

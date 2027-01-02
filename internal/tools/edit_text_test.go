@@ -70,6 +70,7 @@ func TestEditFileMakesSeveralReplacements(t *testing.T) {
 		{"a piece of a letter", "a\u0301b\n", map[string]any{"old_text": "b", "new_text": "c"}, "a\u0301c\n", "updated"},
 
 		{"an edit that was made before", goFile, map[string]any{"old_text": "func b() {\n\tif x {", "new_text": "func a() {\n\tif x {"}, "", "new_text is there, from line 3 on"},
+		{"an empty file", "", map[string]any{"old_text": "a", "new_text": "b"}, "", "it is empty, and write_file fills it"},
 		{"escaped twice", goFile, map[string]any{"old_text": `func a() {\n\tif x {`, "new_text": "x"}, "", "escaped twice"},
 
 		{"the tab of read_file in both texts", goFile, map[string]any{"old_text": "if x {\n\t\t\treturn\n\t\t}", "new_text": "if y {\n\t\t\tpanic(1)\n\t\t}"},

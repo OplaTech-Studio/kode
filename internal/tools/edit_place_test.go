@@ -76,13 +76,11 @@ func TestARefusedEditShowsNothingItCannotPlace(t *testing.T) {
 		"more than is shown":  {"f", strings.Join(strings.Split(numbered(), "\n")[5:95], "\n")},
 		"a piece of too many": {"f", "line"},
 		"one line of seven":   {"f", "completely\nunrelated word\nline 50\nmore nonsense\nand more\nyet more\nlast bit"},
-		"a binary file":       {"db", "line 80\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env, reg := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "acceptEdits", DenyPaths: []string{"secret.txt"}})
 			writeWorktreeFile(t, env.ws.WorktreeRoot, tc.path, numbered())
-			writeWorktreeFile(t, env.ws.WorktreeRoot, "db", "SQLite\x00\n"+numbered())
 			for range 2 {
 				out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": tc.path, "old_text": tc.old, "new_text": "x"}))
 				if err != nil || !out.IsError || strings.Contains(out.Content, "\t") || !strings.Contains(out.Content, "has to be read first") {
@@ -90,6 +88,19 @@ func TestARefusedEditShowsNothingItCannotPlace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What read_file refuses is not asked for before a change: a model went back and forth.
+func TestABinaryFileIsNotSentForReading(t *testing.T) {
+	t.Parallel()
+	env, reg := newEdgeRegistry(t)
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "db", "SQLite\x00\n"+numbered())
+	for tool, args := range map[string]map[string]any{"edit_file": {"path": "db", "old_text": "line 80\n", "new_text": "x"}, "write_file": {"path": "db", "content": "x"}} {
+		out, err := reg.Execute(t.Context(), tool, mustJSON(t, args))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, "db: not done, binary file (") || strings.Contains(out.Content, "read first") {
+			t.Errorf("%s: %+v, %v", tool, out, err)
+		}
 	}
 }
 
@@ -148,7 +159,11 @@ func TestARefusedWriteShowsASmallFile(t *testing.T) {
 			writeWorktreeFile(t, env.ws.WorktreeRoot, "app.js", tc.content)
 			call := mustJSON(t, map[string]any{"path": "app.js", "content": "export default 2\n"})
 			out, err := reg.Execute(t.Context(), "write_file", call)
-			if err != nil || !out.IsError || !strings.Contains(out.Content, "has to be read first") || strings.Contains(out.Content, "1\texport default 1") != tc.shown {
+			says := "has to be read first"
+			if name == "binary" {
+				says = "binary file"
+			}
+			if err != nil || !out.IsError || !strings.Contains(out.Content, says) || strings.Contains(out.Content, "1\texport default 1") != tc.shown {
 				t.Fatalf("the first write: %+v, %v", out, err)
 			}
 			if got, _ := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "app.js")); string(got) != tc.content {

@@ -28,8 +28,11 @@ type lineSpan struct{ first, last int }
 // need not read all of the file to send the edit again.
 func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, target changeTarget, disk []byte, edits []textEdit) CallOutput {
 	out := CallOutput{Content: staleReadMessage("edit_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
-	if s.hiddenFrom(ac, target.relPath) != "" || holdsNUL(string(disk)) {
+	if s.hiddenFrom(ac, target.relPath) != "" {
 		return out
+	}
+	if holdsNUL(string(disk)) {
+		return refuseBinary("edit_file", target.relPath, disk)
 	}
 	lines := textutil.SplitNormalizedLines(string(disk))
 	var spans []lineSpan
@@ -50,11 +53,22 @@ func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, targe
 	return out
 }
 
+// refuseBinary is for a file that read_file refuses too: to ask for it first leads nowhere.
+func refuseBinary(op, relPath string, disk []byte) CallOutput {
+	return CallOutput{Content: fmt.Sprintf("%s %s: not done, %s. Only a command changes such a file", op, relPath, unreadable(disk, int64(len(disk)))), IsError: true}
+}
+
 // refuseUnseen answers a write over a file that the agent has not read as it is now. It
 // shows a small file, so that the agent need not read it to write it again.
 func (s *sharedFSState) refuseUnseen(ctx context.Context, ac AgentContext, target changeTarget, disk []byte) CallOutput {
 	out := CallOutput{Content: staleReadMessage("write_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
-	if len(disk) == 0 || len(disk) > smallOutputBytes || s.hiddenFrom(ac, target.relPath) != "" || holdsNUL(string(disk)) {
+	if s.hiddenFrom(ac, target.relPath) != "" {
+		return out
+	}
+	if holdsNUL(string(disk)) {
+		return refuseBinary("write_file", target.relPath, disk)
+	}
+	if len(disk) == 0 || len(disk) > smallOutputBytes {
 		return out
 	}
 	lines := textutil.SplitNormalizedLines(string(disk))
