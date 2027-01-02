@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
@@ -386,6 +387,25 @@ type Store struct {
 	purgeOnce sync.Once
 }
 
+// localDBWrites counts committed mutations to code_files inside this process
+// (across all Store instances), pairing with SQLite's PRAGMA data_version
+// (which detects writes from other connections) to invalidate cached roots.
+var localDBWrites atomic.Int64
+
+// dataVersion returns SQLite's per-connection PRAGMA data_version, which
+// increments whenever another database connection commits a write.
+func (s *Store) dataVersion(ctx context.Context) (int64, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var ver int64
+	if err := db.QueryRowContext(ctx, `PRAGMA data_version;`).Scan(&ver); err != nil {
+		return 0, fmt.Errorf("query data_version: %w", err)
+	}
+	return ver, nil
+}
+
 // NewStore creates a codeindex SQLite Store backed by dbProv.
 func NewStore(dbProv DBProvider) *Store {
 	return &Store{dbProv: dbProv}
@@ -571,6 +591,9 @@ func (s *Store) ApplySyncBatch(ctx context.Context, worktreeRoot string, b SyncB
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit codeindex sync tx: %w", err)
 	}
+	if len(b.Upserts) > 0 || len(b.Shared) > 0 || len(b.Deleted) > 0 {
+		localDBWrites.Add(1)
+	}
 	return nil
 }
 
@@ -638,6 +661,7 @@ func (s *Store) PurgeWorktree(ctx context.Context, worktreeRoot string) error {
 	if _, err := db.ExecContext(ctx, dropUnusedContentsSQL); err != nil {
 		return fmt.Errorf("purge the contents of worktree %s: %w", worktreeRoot, err)
 	}
+	localDBWrites.Add(1)
 	return nil
 }
 

@@ -279,7 +279,6 @@ type syncRun struct {
 	racyAfter int64
 	model     string
 	stats     SyncStats
-	changed   bool
 
 	onProgress func(done, total int)
 }
@@ -377,7 +376,6 @@ func (r *syncRun) commitChunk(ctx context.Context, chunk []string, start int) er
 		return err
 	}
 	r.stats.ParsedFiles += len(batch.Upserts)
-	r.changed = r.changed || len(batch.Upserts)+len(batch.Shared) > 0
 	return nil
 }
 
@@ -404,9 +402,6 @@ func (r *syncRun) commit(ctx context.Context) (SyncStats, error) {
 	}
 	r.stats.DeletedFiles = len(r.deleted)
 	r.idx.hasSynced.Store(true)
-	if remote := r.idx.remote.Load(); remote != nil && (r.changed || len(r.deleted) > 0) {
-		remote.localChanged()
-	}
 
 	r.idx.kickEmbeddings(ctx)
 	r.stats.EmbedWarning = r.idx.lastEmbedWarning()

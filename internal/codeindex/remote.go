@@ -140,9 +140,6 @@ type RemoteSyncer struct {
 	authorizer   *agent.Authorizer
 	private      tools.HomePlaces // what of the worktree is private in the home of the user
 
-	// localGen counts local index changes; a cached client root holds only
-	// for the generation it was computed at.
-	localGen atomic.Int64
 	// rejectedSeen is set once the server rejects a path; rejectNoticed
 	// makes the user notice about it appear once per session.
 	rejectedSeen  atomic.Bool
@@ -150,11 +147,12 @@ type RemoteSyncer struct {
 
 	// mu serializes every push and guards the fields below. A search only
 	// tries it: while the background upload holds it, the search goes local.
-	mu          sync.Mutex
-	cachedKey   string
-	cachedRoot  string
-	cachedGen   int64
-	diffedPairs map[string]bool
+	mu             sync.Mutex
+	cachedKey      string
+	cachedRoot     string
+	cachedWriteGen int64
+	cachedDataVer  int64
+	diffedPairs    map[string]bool
 	// needDiff is set when a background pass failed after it may have sent
 	// a request: the server can have committed a batch kode gave up on, so
 	// the next pass asks /code/diff what it holds before sending anything.
@@ -192,22 +190,22 @@ func NewRemoteSyncer(opts RemoteOptions) *RemoteSyncer {
 		searchTimeout = defaultRemoteSearchTimeout
 	}
 	return &RemoteSyncer{
-		baseURL:       strings.TrimRight(strings.TrimSpace(opts.Remote.URL), "/"),
-		apiKey:        opts.Remote.APIKey,
-		apiKeyEnv:     opts.Remote.APIKeyEnv,
-		syncTimeout:   timeout,
-		searchTimeout: searchTimeout,
-		client:        opts.Client,
-		repoKeyFn:     opts.RepoKey,
-		scrub:         opts.Scrub,
-		onError:       opts.OnError,
-		ensureProject: opts.EnsureProject,
-		retryBase:     remoteRetryBase,
-		batchBytes:    maxRemoteBatchBytes,
-		batchChunks:   maxRemoteChunksPerBatch,
-		uploadTimeout: RemoteUploadRequestTimeout,
-		cachedGen:     -1,
-		diffedPairs:   make(map[string]bool),
+		baseURL:        strings.TrimRight(strings.TrimSpace(opts.Remote.URL), "/"),
+		apiKey:         opts.Remote.APIKey,
+		apiKeyEnv:      opts.Remote.APIKeyEnv,
+		syncTimeout:    timeout,
+		searchTimeout:  searchTimeout,
+		client:         opts.Client,
+		repoKeyFn:      opts.RepoKey,
+		scrub:          opts.Scrub,
+		onError:        opts.OnError,
+		ensureProject:  opts.EnsureProject,
+		retryBase:      remoteRetryBase,
+		batchBytes:     maxRemoteBatchBytes,
+		batchChunks:    maxRemoteChunksPerBatch,
+		uploadTimeout:  RemoteUploadRequestTimeout,
+		cachedWriteGen: -1,
+		diffedPairs:    make(map[string]bool),
 	}
 }
 
@@ -398,10 +396,6 @@ func (r *RemoteSyncer) takeNotice() string {
 	return ""
 }
 
-// localChanged records that the local index changed, so the next search
-// computes the delta again.
-func (r *RemoteSyncer) localChanged() { r.localGen.Add(1) }
-
 // syncForSearch sends the local delta when the tree is in sync and the delta
 // is small, and reports errRemoteCatchingUp when the background upload must
 // run first. r.mu is held.
@@ -413,11 +407,15 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 	if !tree.inSync {
 		return "", errRemoteCatchingUp
 	}
-	gen := r.localGen.Load()
+	writeGen := localDBWrites.Load()
+	dataVer, err := r.store.dataVersion(ctx)
+	if err != nil {
+		return "", err
+	}
 	p := &remotePass{r: r, repoKey: repoKey, treeID: tree.id}
 	var changed, deleted []string
-	if r.cachedKey == repoKey && r.cachedGen == gen {
-		// Nothing changed locally since the server last confirmed this root:
+	if r.cachedKey == repoKey && r.cachedWriteGen == writeGen && r.cachedDataVer == dataVer {
+		// Nothing changed in state.db since the server last confirmed this root:
 		// confirm it again without reading every local hash.
 		p.root = r.cachedRoot
 	} else {
@@ -464,10 +462,10 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 		return "", err
 	}
 	if !resp.InSync {
-		r.cachedGen = -1
+		r.cachedWriteGen = -1
 		return "", errors.Join(errRemoteCatchingUp, r.store.setRemoteInSync(ctx, r.worktreeRoot, r.baseURL, repoKey, false))
 	}
-	r.cachedKey, r.cachedRoot, r.cachedGen = repoKey, p.root, gen
+	r.cachedKey, r.cachedRoot, r.cachedWriteGen, r.cachedDataVer = repoKey, p.root, writeGen, dataVer
 	return tree.id, nil
 }
 
@@ -495,7 +493,11 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gen := r.localGen.Load()
+	writeGen := localDBWrites.Load()
+	dataVer, err := r.store.dataVersion(ctx)
+	if err != nil {
+		return err
+	}
 	p, err := r.newPass(ctx, repoKey, tree.id, r.uploadTimeout)
 	if err != nil {
 		return err
@@ -516,7 +518,7 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 		return fmt.Errorf("%w (client root %.12s, server root %.12s, %d files waiting for embeddings)",
 			errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
 	}
-	r.cachedKey, r.cachedRoot, r.cachedGen = repoKey, p.root, gen
+	r.cachedKey, r.cachedRoot, r.cachedWriteGen, r.cachedDataVer = repoKey, p.root, writeGen, dataVer
 	if err := r.store.setRemoteInSync(ctx, r.worktreeRoot, r.baseURL, repoKey, true); err != nil {
 		return err
 	}
