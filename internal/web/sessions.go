@@ -36,6 +36,8 @@ type Sessions interface {
 	// Question returns the question that a session currently asks, or fleet.ErrAnswered when it
 	// asks none.
 	Question(ctx context.Context, id string) (ui.PageQuestion, error)
+	// Recap returns what happened in a session since the user last wrote, or in all of it.
+	Recap(ctx context.Context, id string, all bool) (Recap, error)
 	// Changes are what has changed in the files of a session.
 	Changes(ctx context.Context, id string) (Changes, error)
 	Rename(ctx context.Context, id, name string) error
@@ -121,6 +123,56 @@ type Message struct {
 type Changes struct {
 	Summary string         `json:"summary"`
 	Files   []ui.PageBlock `json:"files"`
+}
+
+// Recap is what happened in a session while the user was away, or in the whole session,
+// built from the same story as /recap.
+type Recap struct {
+	Since   string         `json:"since"`
+	All     bool           `json:"all,omitempty"`
+	Before  bool           `json:"before,omitempty"`
+	Empty   bool           `json:"empty,omitempty"`
+	Folder  string         `json:"folder,omitempty"`
+	Copy    *RecapCopy     `json:"copy,omitempty"`
+	Waits   []RecapWait    `json:"waits,omitempty"`
+	Done    []string       `json:"done,omitempty"`
+	Failed  []string       `json:"failed,omitempty"`
+	Place   []string       `json:"place,omitempty"`
+	Refused []RecapRefusal `json:"refused,omitempty"`
+	Sandbox bool           `json:"sandbox,omitempty"`
+	Figures []string       `json:"figures,omitempty"`
+}
+
+// RecapCopy is the state of a session's separate copy relative to the user's folder.
+type RecapCopy struct {
+	Files   []RecapFile `json:"files,omitempty"`
+	Commits int         `json:"commits,omitempty"`
+	Applied bool        `json:"applied,omitempty"`
+	Note    string      `json:"note,omitempty"`
+	More    int         `json:"more,omitempty"`
+}
+
+// RecapFile is one changed file with its line counts.
+type RecapFile struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added,omitempty"`
+	Deleted int    `json:"deleted,omitempty"`
+}
+
+// RecapWait is something that waits for the user before it can go on.
+type RecapWait struct {
+	Text   string `json:"text"`
+	Action string `json:"action,omitempty"` // "goal" or "team"
+}
+
+// RecapRefusal is a command or call that was refused, kept whole for the user to read.
+type RecapRefusal struct {
+	Command string `json:"command"`
+	By      string `json:"by,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Times   int    `json:"times,omitempty"`
+	Allow   int    `json:"allow,omitempty"`
+	Status  string `json:"status,omitempty"`
 }
 
 // ConfirmError is a question that the user has to say yes to first, such as whether they trust a
@@ -328,6 +380,12 @@ func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request, dev Devi
 func (s *Server) question(w http.ResponseWriter, r *http.Request, _ Device) {
 	q, err := s.opts.Sessions.Question(r.Context(), r.URL.Query().Get("session"))
 	s.done(w, "read the question", err, q)
+}
+
+func (s *Server) recap(w http.ResponseWriter, r *http.Request, _ Device) {
+	q := r.URL.Query()
+	recap, err := s.opts.Sessions.Recap(r.Context(), q.Get("session"), q.Get("all") == "1")
+	s.done(w, "read the recap", err, recap)
 }
 
 func (s *Server) changes(w http.ResponseWriter, r *http.Request, _ Device) {

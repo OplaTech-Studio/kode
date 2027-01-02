@@ -17,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
 const recapUsage = "usage: /recap [all] · /recap allow <number>"
@@ -60,6 +61,16 @@ type story struct {
 // story tells what the diary has of the open session: all of it, or what came since the user last
 // wrote and was away.
 func (a *app) story(ctx context.Context, all bool, now time.Time) story {
+	var wt taskWorktree
+	origin := ""
+	if a.background != nil {
+		wt, origin = a.background.wt, a.background.origin
+	}
+	return a.storyFor(ctx, wt, origin, all, now)
+}
+
+// storyFor is story using wt and origin for copy-worktree inspection, shared by /recap and /api/recap.
+func (a *app) storyFor(ctx context.Context, wt taskWorktree, origin string, all bool, now time.Time) story {
 	s := story{now: now, since: now, happened: a.diary.read(a.sessionID())}
 	whole, edited := s.happened, s.of(diaryFile)
 	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
@@ -86,19 +97,27 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	if a.Todos != nil {
 		s.todos = a.Todos.MainItems()
 	}
-	s.others = a.byCommands(ctx, edited)
+	s.others = a.byCommandsIn(ctx, wt, edited)
 	s.waits = a.waitsForUser(ctx, s.happened)
 	if i := lastIndex(s.happened, diaryGoal); i >= 0 && s.happened[i].Bad && !a.hasGoal(a.sessionID()) {
 		s.dropped = "goal " + s.happened[i].Why + ", and dropped: " + s.happened[i].What
 	}
 	s.teams, s.spent = a.teamsSince(ctx, s.since)
-	switch where, taken := a.background.changesAt(ctx); {
+	where, taken := "", false
+	if a.background != nil {
+		where, taken = a.background.changesAt(ctx)
+	} else if wt.dir != "" {
+		if rep, err := a.copySummary(ctx, wt, origin); err == nil {
+			where, taken = rep.where, rep.taken
+		}
+	}
+	switch {
 	case taken:
 		s.taken = []string{where}
 	case where != "":
 		s.place = []string{where}
 	}
-	if here, _ := a.whereItIs(ctx, whole, s.since); here != "" {
+	if here, _ := a.whereItIsIn(ctx, wt, origin, whole, s.since); here != "" {
 		s.place = append(s.place, here)
 	}
 	return s
@@ -174,12 +193,21 @@ func (a *app) teamsSince(ctx context.Context, since time.Time) (done, spent []st
 // it. outside says that there are such. A session in a copy of the folder says itself what is in that,
 // and changes the others in their place.
 func (a *app) whereItIs(ctx context.Context, all []happened, since time.Time) (place string, outside bool) {
+	var wt taskWorktree
+	origin := ""
+	if a.background != nil {
+		wt, origin = a.background.wt, a.background.origin
+	}
+	return a.whereItIsIn(ctx, wt, origin, all, since)
+}
+
+func (a *app) whereItIsIn(ctx context.Context, wt taskWorktree, origin string, all []happened, since time.Time) (place string, outside bool) {
 	if a.checkGitRepository() != nil {
 		return "", false
 	}
-	inCopy, root := a.background != nil && a.background.wt.dir != "", a.Workspace.WorktreeRoot
-	if inCopy {
-		root = a.background.origin
+	inCopy, root := wt.dir != "", a.Workspace.WorktreeRoot
+	if inCopy && origin != "" {
+		root = origin
 	}
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
@@ -274,15 +302,15 @@ func (a *app) leftHere(session string, since time.Time) string {
 	}
 }
 
-// byCommands names the files of a worktree that are others by now and that no tool of kode has
+// byCommandsIn names the files of a worktree that are others by now and that no tool of kode has
 // edited.
-func (a *app) byCommands(ctx context.Context, edited []happened) []string {
-	if a.background == nil || a.background.wt.dir == "" {
+func (a *app) byCommandsIn(ctx context.Context, wt taskWorktree, edited []happened) []string {
+	if wt.dir == "" {
 		return nil // what the user has changed there is among them
 	}
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
-	names, _, err := a.openNamesIn(ctx, a.background.wt)
+	names, _, err := a.openNamesIn(ctx, wt)
 	if err != nil {
 		return nil
 	}
@@ -371,9 +399,7 @@ const (
 	noteworthyWait = 10 * time.Second
 )
 
-// lay is the page at a width.
-func (s story) lay(width int) string {
-	var b strings.Builder
+func (s story) heading() string {
 	head := "the whole session, begun"
 	if s.began != "" {
 		head = "since you wrote " + strconv.Quote(ui.ClipOneLine(s.began, recapName)) + ","
@@ -382,11 +408,17 @@ func (s story) lay(width int) string {
 	if past := s.now.Sub(s.since).Round(time.Minute); past > 0 {
 		ago = plainDuration(past)
 	}
-	fmt.Fprintf(&b, "%s %s ago", head, ago)
+	out := fmt.Sprintf("%s %s ago", head, ago)
 	if s.later > 0 { // or who remembers the last one wonders why this is the first
-		fmt.Fprintf(&b, ", and %d more %s after that", s.later, textutil.Plural(s.later, "message", "messages"))
+		out += fmt.Sprintf(", and %d more %s after that", s.later, textutil.Plural(s.later, "message", "messages"))
 	}
-	b.WriteString("\n")
+	return out
+}
+
+// lay is the page at a width.
+func (s story) lay(width int) string {
+	var b strings.Builder
+	b.WriteString(s.heading() + "\n")
 	if s.before {
 		b.WriteString("/recap all tells what was before\n")
 	}
@@ -515,46 +547,133 @@ func (s story) files() []string {
 // whether it may leave the sandbox is asked right before it does.
 const outsideAgain = "what the sandbox refused: tell kode to run it outside of it, and it asks you first"
 
-func (s story) notAllowed() (out []string) {
-	offered, all := false, eachOnce(s.of(diaryRefused))
+type storyRefusal struct {
+	rawWhat string
+	by      string
+	why     string
+	times   int
+	allow   int
+	status  string
+}
+
+func (s story) collectRefusals() (items []storyRefusal, more int, sandbox bool) {
+	all := eachOnce(s.of(diaryRefused))
 	for i, r := range all {
-		mark, stale := "   ", ""
+		allow, status := 0, ""
 		ran := slices.ContainsFunc(s.of(diaryLet), func(h happened) bool { return h.What == r.What && h.At >= r.At })
+		stale := ""
 		if n := 1 + slices.IndexFunc(s.canRun, func(c refusal) bool { return c.same(r.happened) }); n > 0 && !ran {
 			if stale = s.canRun[n-1].stale; stale == "" {
-				offered, mark = true, fmt.Sprintf("%d. ", n)
+				allow = n
 			}
 		}
 		if i >= 2*recapMost {
 			continue // only counted
 		}
-		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), 3*recapName)
+		switch {
+		case ran:
+			status = "you let it run"
+		case slices.ContainsFunc(s.of(diaryRan), func(h happened) bool { return h.What == r.What && h.At >= r.At }):
+			status = "it ran later"
+		case stale != "":
+			status = stale
+		}
+		items = append(items, storyRefusal{rawWhat: r.What, by: r.By, why: r.Why, times: r.times, allow: allow, status: status})
+	}
+	return items, max(0, len(all)-2*recapMost), slices.ContainsFunc(all, func(r refusal) bool { return r.By == tools.HeldBySandbox })
+}
+
+func (s story) notAllowed() (out []string) {
+	items, more, sandbox := s.collectRefusals()
+	offered := false
+	for _, r := range items {
+		mark := "   "
+		if r.allow > 0 {
+			offered, mark = true, fmt.Sprintf("%d. ", r.allow)
+		}
+		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.rawWhat, 0), 3*recapName)
 		if r.times > 1 {
 			row += fmt.Sprintf(" · %d times", r.times)
 		}
-		after := "" // what came of it stands behind why it was refused, or the one reads as if it were the other
-		if ran {
-			after = " · you let it run"
-		} else if slices.ContainsFunc(s.of(diaryRan), func(h happened) bool { return h.What == r.What && h.At >= r.At }) {
-			after = " · it ran later"
-		} else if stale != "" {
-			after = " · " + stale
-		}
-		if r.By != "" {
-			row += " · by " + r.By + ":"
+		if r.by != "" {
+			row += " · by " + r.by + ":"
 		} else {
 			row += " ·"
 		}
-		out = append(out, strings.TrimRight(row+" "+r.Why, ": ·")+after) // the user need not say why
+		after := ""
+		if r.status != "" {
+			after = " · " + r.status
+		}
+		out = append(out, strings.TrimRight(row+" "+r.why, ": ·")+after) // the user need not say why
 	}
-	if more := len(all) - 2*recapMost; more > 0 {
+	if more > 0 {
 		out = append(out, fmt.Sprintf("   and %d more", more))
 	}
 	if offered {
 		out = append(out, "/recap allow <number> lets one with a number run, once")
 	}
-	if slices.ContainsFunc(all, func(r refusal) bool { return r.By == tools.HeldBySandbox }) {
+	if sandbox {
 		out = append(out, outsideAgain)
+	}
+	return out
+}
+
+// forPage returns the structured recap for kode web from the exact same story as /recap,
+// keeping refused commands whole without middle-truncation.
+func (s story) forPage(folder string, copy *web.RecapCopy, all bool) web.Recap {
+	done, failed := s.ended()
+	items, _, sandbox := s.collectRefusals()
+	out := web.Recap{
+		Since:   ui.SingleLineTermSafe(s.heading()),
+		All:     all,
+		Before:  s.before,
+		Empty:   s.empty() && copy == nil,
+		Folder:  ui.SingleLineTermSafe(folder),
+		Copy:    copy,
+		Sandbox: sandbox,
+	}
+	for _, w := range s.waits {
+		wait := web.RecapWait{Text: ui.SingleLineTermSafe(w)}
+		switch {
+		case strings.Contains(w, " · /goal resume "):
+			text, _, _ := strings.Cut(w, " · /goal resume ")
+			wait = web.RecapWait{Text: ui.SingleLineTermSafe(text), Action: "goal"}
+		case strings.HasSuffix(w, " · /swarm board"), strings.HasSuffix(w, " · /teamwork board"):
+			text := strings.TrimSuffix(strings.TrimSuffix(w, " · /swarm board"), " · /teamwork board")
+			wait = web.RecapWait{Text: ui.SingleLineTermSafe(text), Action: "team"}
+		}
+		out.Waits = append(out.Waits, wait)
+	}
+	for _, d := range done {
+		out.Done = append(out.Done, ui.SingleLineTermSafe(d))
+	}
+	for _, f := range failed {
+		out.Failed = append(out.Failed, ui.SingleLineTermSafe(f))
+	}
+	for _, p := range s.place {
+		if copy != nil && !strings.HasPrefix(p, "outside ") {
+			continue // copy card already displays what is in the worktree copy
+		}
+		out.Place = append(out.Place, ui.SingleLineTermSafe(p))
+	}
+	if copy == nil {
+		for _, t := range s.taken {
+			out.Place = append(out.Place, ui.SingleLineTermSafe(t))
+		}
+	}
+	for _, r := range items {
+		cmd := strings.TrimPrefix(r.rawWhat, "bash: ")
+		out.Refused = append(out.Refused, web.RecapRefusal{
+			Command: ui.TermSafe(cmd),
+			By:      ui.SingleLineTermSafe(r.by),
+			Why:     ui.SingleLineTermSafe(r.why),
+			Times:   r.times,
+			Allow:   r.allow,
+			Status:  ui.SingleLineTermSafe(r.status),
+		})
+	}
+	for _, fig := range append(s.used(), s.spent...) {
+		out.Figures = append(out.Figures, ui.SingleLineTermSafe(fig))
 	}
 	return out
 }

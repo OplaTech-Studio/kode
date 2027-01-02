@@ -149,6 +149,10 @@ func TestStrangersAreRefused(t *testing.T) {
 		"a question for a foreign Host":       {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Host", "evil.example:7717")}, 421},
 		"a question from a foreign Origin":    {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Origin", "http://evil.example")}, 403},
 		"a question across sites":             {"GET", local, "/api/question?session=a", "", []func(*http.Request){with(home), header("Sec-Fetch-Site", "cross-site")}, 403},
+		"a recap for a stranger":              {"GET", local, "/api/recap?session=a", "", nil, 401},
+		"a recap for a foreign Host":          {"GET", local, "/api/recap?session=a", "", []func(*http.Request){with(home), header("Host", "evil.example:7717")}, 421},
+		"a recap from a foreign Origin":       {"GET", local, "/api/recap?session=a", "", []func(*http.Request){with(home), header("Origin", "http://evil.example")}, 403},
+		"a recap across sites":                {"GET", local, "/api/recap?session=a", "", []func(*http.Request){with(home), header("Sec-Fetch-Site", "cross-site")}, 403},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if c.want == 200 && strings.HasSuffix(c.path, "/events") {

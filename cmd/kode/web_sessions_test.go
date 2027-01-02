@@ -1001,3 +1001,40 @@ func TestDiffAppliedCountsOnlyUnappliedFiles(t *testing.T) {
 		t.Errorf("changed and added since apply: fresh=%q", fresh)
 	}
 }
+
+// The web recap reads the same diary story as /recap and requires folder trust.
+func TestTheWebReadsARecap(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	w := r.webOf()
+	if _, err := w.Recap(t.Context(), "zzzzzz", false); !errors.Is(err, fleet.ErrNotFound) {
+		t.Fatalf("unknown session: %v", err)
+	}
+	id := r.start("write a note")
+	row := r.waitState(id, fleet.Completed)
+	trust, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "workspace-trust.yaml"))
+	if err != nil || len(trust) != 1 {
+		t.Fatal(trust, err)
+	}
+	if err := os.Remove(trust[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Recap(t.Context(), id, false); !errors.As(err, new(web.RefusedError)) {
+		t.Fatalf("untrusted folder: %v", err)
+	}
+	r.trusts()
+	a := r.keeper()
+	d := a.newDiary(func() string { return row.SessionID })
+	startAt := time.Now().Add(time.Minute)
+	d.note(happened{At: startAt.UnixMilli(), Kind: diaryTyped, What: "fix the shop overnight"})
+	d.note(happened{At: startAt.Add(time.Second).UnixMilli(), Kind: diaryFile, What: "cart.py", Added: 18, Removed: 4})
+	d.note(happened{At: startAt.Add(3 * time.Minute).UnixMilli(), Kind: diaryTurn, Took: 120_000, Cost: 0.25, In: 10_000, Cached: 5_000, Out: 500})
+
+	got, err := w.Recap(t.Context(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Empty || got.Folder != "notes" || !strings.Contains(got.Since, "fix the shop overnight") || !slices.ContainsFunc(got.Done, func(s string) bool { return strings.Contains(s, "cart.py +18 -4") }) || len(got.Figures) == 0 {
+		t.Errorf("recap: %+v", got)
+	}
+}

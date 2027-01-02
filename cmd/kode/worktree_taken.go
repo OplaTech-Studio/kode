@@ -18,7 +18,10 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/web"
 )
+
+const maxRecapCopyFiles = 30
 
 // takenOver is what the user has applied of a worktree with /worktrees.
 type takenOver struct {
@@ -175,6 +178,77 @@ func (b *bgSession) appliesHere() {
 	}
 }
 
+type copyReport struct {
+	where  string
+	taken  bool
+	branch string
+}
+
+// copySummary inspects a session's worktree copy without mutating the registry.
+func (a *app) copySummary(ctx context.Context, wt taskWorktree, origin string) (copyReport, error) {
+	if wt.dir == "" {
+		return copyReport{}, nil
+	}
+	branch, open, commits, err := a.changesIn(ctx, wt)
+	if err != nil {
+		return copyReport{}, err
+	}
+	rep := copyReport{branch: branch}
+	home := ui.ShortenPath(termSafe(origin), a.Workspace.UserHomeDir, 0)
+	if t := a.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
+		rep.where, rep.taken = t.says(true), true
+		if len(t.new) > 0 {
+			rep.where += " · /worktrees in a terminal applies that to " + home
+		}
+		return rep, nil
+	}
+	if open+commits == 0 {
+		return rep, nil
+	}
+	it := textutil.Plural(open+commits, "it", "them")
+	rep.where = a.inCopyFor(ctx, wt, home, open, commits) + " · /diff shows " + it + " · /worktrees applies " + it
+	return rep, nil
+}
+
+// recapCopy returns the structured copy-worktree state for the web recap screen, or nil when
+// the session has no worktree copy with pending or applied changes.
+func (a *app) recapCopy(ctx context.Context, wt taskWorktree) *web.RecapCopy {
+	if wt.dir == "" {
+		return nil
+	}
+	_, open, commits, err := a.changesIn(ctx, wt)
+	if err != nil {
+		return nil
+	}
+	t := a.takenOf(ctx, wt, "")
+	if open+commits == 0 && t.at.IsZero() {
+		return nil
+	}
+	start, err := a.startOf(ctx, wt)
+	var files []web.RecapFile
+	more := 0
+	if err == nil {
+		if changes, err := a.changesSince(ctx, wt, start); err == nil {
+			for i, f := range changes.files {
+				if i >= maxRecapCopyFiles {
+					more = len(changes.files) - maxRecapCopyFiles
+					break
+				}
+				files = append(files, web.RecapFile{Path: ui.SingleLineTermSafe(f.path), Added: f.added, Deleted: f.deleted})
+			}
+		}
+	}
+	applied := !t.at.IsZero() && len(t.new) == 0
+	note := ""
+	if !t.at.IsZero() {
+		note = ui.SingleLineTermSafe(t.says(true))
+	}
+	if !applied && len(files) == 0 && commits == 0 {
+		return nil
+	}
+	return &web.RecapCopy{Files: files, Commits: commits, Applied: applied, Note: note, More: more}
+}
+
 // changesAt says where the changes of a session are that works in a worktree of its own, "" when there
 // are none or the folder of the user has them. taken says that the user has applied some, which
 // is what it tells of then.
@@ -182,43 +256,31 @@ func (b *bgSession) changesAt(ctx context.Context) (where string, taken bool) {
 	if b == nil || b.wt.dir == "" {
 		return "", false
 	}
-	wt := b.wt
-	branch, open, commits, err := b.repl.app.changesIn(ctx, wt)
+	rep, err := b.repl.app.copySummary(ctx, b.wt, b.origin)
 	if err != nil {
 		b.log("look at the worktree", err)
 		return "", false
 	}
 	b.write("note the branch", func(ctx context.Context, id string) error {
-		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
+		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, b.wt.dir, rep.branch)
 	})
-	if t := b.repl.app.takenOf(ctx, wt, ""); !t.at.IsZero() && (open+commits > 0 || len(t.new) > 0) {
-		where = t.says(true)
-		if len(t.new) > 0 {
-			where += " · /worktrees in a terminal applies that to " + b.home()
-		}
-		return where, true
-	}
-	if open+commits == 0 {
-		return "", false
-	}
-	it := textutil.Plural(open+commits, "it", "them")
-	return b.inCopy(ctx, open, commits) + " · /diff shows " + it + " · /worktrees applies " + it, false
+	return rep.where, rep.taken
 }
 
-// inCopy says what the session has made, and that the folder of the user does not have it yet.
-func (b *bgSession) inCopy(ctx context.Context, open, commits int) string {
+// inCopyFor says what the session has made, and that the folder of the user does not have it yet.
+func (a *app) inCopyFor(ctx context.Context, wt taskWorktree, home string, open, commits int) string {
 	var made []string
 	if commits > 0 {
 		made = append(made, fmt.Sprintf("%d %s", commits, textutil.Plural(commits, "commit", "commits")))
 	}
 	if open > 0 {
 		files := fmt.Sprintf("%d changed %s", open, textutil.Plural(open, "file", "files"))
-		if names, _, err := b.repl.app.openNamesIn(ctx, b.wt); err == nil && len(names) > 0 {
+		if names, _, err := a.openNamesIn(ctx, wt); err == nil && len(names) > 0 {
 			files += " (" + firstNames(names) + ")"
 		}
 		made = append(made, files)
 	}
-	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet", strings.Join(made, " and "), b.home())
+	return fmt.Sprintf("%s in a copy of %s, and not in the folder itself yet", strings.Join(made, " and "), home)
 }
 
 // home is the folder that the user has chosen for the session, as they read it.

@@ -1035,6 +1035,62 @@ func (w *webSessions) Question(ctx context.Context, id string) (ui.PageQuestion,
 	return q, nil
 }
 
+// Recap implements web.Sessions: the morning-after summary from the same diary story as /recap.
+func (w *webSessions) Recap(ctx context.Context, id string, all bool) (web.Recap, error) {
+	var dir, origin, wtDir, transcript string
+	saved := strings.HasPrefix(id, savedMark)
+	if saved {
+		sum, _, err := w.findSaved(ctx, id)
+		if err != nil {
+			return web.Recap{}, err
+		}
+		dir, origin, transcript = sum.CWD, sum.CWD, sum.ID
+	} else {
+		row, err := w.store.Find(ctx, id)
+		if err != nil {
+			return web.Recap{}, err
+		}
+		dir, origin, wtDir, transcript = cmp.Or(row.CWD, row.Origin), cmp.Or(row.Origin, row.CWD), row.Worktree, row.SessionID
+	}
+	a, err := newApp(cliOptions{HomeDir: w.home, CWD: dir, PermissionMode: string(agent.ModeDefault)})
+	if err != nil {
+		return web.Recap{}, err
+	}
+	defer func() { _ = a.Close() }()
+	if err := w.trust(ctx, a); err != nil {
+		if errors.Is(err, notTrustedError{}) {
+			err = web.RefusedError{Why: "kode does not know yet whether you trust this folder. It asks once you send a message."}
+		}
+		return web.Recap{}, err
+	}
+	if err := a.attachTools(ctx, nil, nil); err != nil {
+		return web.Recap{}, err
+	}
+	a.sessionID = func() string { return transcript }
+	a.diary = a.newDiary(a.sessionID)
+	var wt taskWorktree
+	if wtDir != "" {
+		if opened, err := a.openTaskWorktree(ctx, wtDir); err == nil {
+			opened.branch = "worktree-" + sessionWorktreeName(id)
+			wt = opened
+		}
+	}
+	s := a.storyFor(ctx, wt, origin, all, time.Now())
+	copyState := a.recapCopy(ctx, wt)
+	out := s.forPage(folderName(origin), copyState, all)
+	if !saved {
+		if team := teamOf(w.store.Dir(id)); team != nil && team.Blocked > 0 && !slices.ContainsFunc(out.Waits, func(w web.RecapWait) bool { return w.Action == "team" }) {
+			who := fmt.Sprintf("the team has %d blocked %s", team.Blocked, textutil.Plural(team.Blocked, "task", "tasks"))
+			if team.Blocked == 1 && team.StuckBy != "" {
+				who = team.StuckBy + " is stuck on a task"
+			}
+			out.Waits = append(out.Waits, web.RecapWait{Text: ui.SingleLineTermSafe(who), Action: "team"})
+			out.Empty = false
+		}
+	}
+	return out, nil
+}
+
 // Changes implements web.Sessions: what git says of the folder of the session, and without that
 // what kode has done to files.
 func (w *webSessions) Changes(ctx context.Context, id string) (web.Changes, error) {

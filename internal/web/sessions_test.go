@@ -27,6 +27,7 @@ type fakeSessions struct {
 	sent     []string
 	asks     string // the id of the question that is open
 	question ui.PageQuestion
+	recap    Recap
 	busy     bool // it takes no answer
 	follows  int
 	looks    int // at the list
@@ -122,6 +123,20 @@ func (f *fakeSessions) Question(_ context.Context, id string) (ui.PageQuestion, 
 		return ui.PageQuestion{}, fleet.ErrAnswered
 	}
 	return f.question, nil
+}
+
+func (f *fakeSessions) Recap(_ context.Context, id string, all bool) (Recap, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.feeds[id] == nil {
+		return Recap{}, fleet.ErrNotFound
+	}
+	out := f.recap
+	if out.Since == "" {
+		out.Since = "Since you wrote \"hi\", 10m ago"
+	}
+	out.All = all
+	return out, nil
 }
 
 func (f *fakeSessions) Changes(_ context.Context, id string) (Changes, error) {
@@ -602,5 +617,31 @@ func TestQuestionEndpointServesOnlyWhatIsOpenNow(t *testing.T) {
 	}
 	if w := r.call("GET", local, "/api/question?session=a", "", with(tablet)); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"answered"`) {
 		t.Errorf("after the other page answered: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRecapEndpoint(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	phone := r.signIn(t, local, "iPhone")
+	r.sessions.recap = Recap{
+		Since:  "Since you wrote \"fix cart\", 2h ago",
+		Folder: "shop",
+		Copy:   &RecapCopy{Files: []RecapFile{{Path: "cart.py", Added: 18, Deleted: 4}}},
+		Done:   []string{"1 file edited: cart.py +18 -4"},
+	}
+	if w := r.call("GET", local, "/api/recap?session=a", "", with(visitor{phone.Cookie, ""})); w.Code != http.StatusUnauthorized {
+		t.Errorf("cookie alone over HTTP: %d", w.Code)
+	}
+	w := r.call("GET", local, "/api/recap?session=a&all=1", "", with(phone))
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("recap: %d %q %s", w.Code, w.Header().Get("Cache-Control"), w.Body)
+	}
+	var got Recap
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.All || got.Folder != "shop" || got.Copy == nil || len(got.Copy.Files) != 1 || got.Copy.Files[0].Added != 18 {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if w := r.call("GET", local, "/api/recap?session=zz", "", with(phone)); w.Code != http.StatusNotFound {
+		t.Errorf("unknown session: %d %s", w.Code, w.Body)
 	}
 }
