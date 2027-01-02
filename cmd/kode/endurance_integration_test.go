@@ -633,11 +633,12 @@ func (e *endurance) judge(id string, pieces int, cut bool) {
 			e.t.Errorf("%s: the last request has %s %d times. The user has written:\n%.6000s", id, mark, n, all)
 		}
 	}
-	e.steady(id)
+	e.steady(id, cut)
 }
 
-// steady compares the first third of the longest life of a process of the session with the last.
-func (e *endurance) steady(id string) {
+// steady compares the first third of the longest life of a process of the session with the last. long
+// says that the run was to last: a short one may be over before there is enough to compare.
+func (e *endurance) steady(id string, long bool) {
 	e.t.Helper()
 	files, _ := filepath.Glob(filepath.Join(e.stats, id+"-*"))
 	var rows [][3]float64
@@ -655,7 +656,11 @@ func (e *endurance) steady(id string) {
 		}
 	}
 	if len(rows) < 30 {
-		e.t.Errorf("%s: no process of it lived long enough to say what it takes: %d notes in %d files", id, len(rows), len(files))
+		say := e.t.Logf
+		if long {
+			say = e.t.Errorf
+		}
+		say("%s: no process of it lived long enough to say what it takes: %d notes in %d files", id, len(rows), len(files))
 		return
 	}
 	middle := func(part [][3]float64, of int) float64 {

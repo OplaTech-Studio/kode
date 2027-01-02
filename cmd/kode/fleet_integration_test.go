@@ -96,7 +96,8 @@ func TestIntegrationSessionsWorkInWorktreesOfTheirOwn(t *testing.T) {
 			strings.Contains(all[len(all)-1].Text, recapPlace+"\n  1 changed file (out.txt) in a copy of "+r.repo+takes)
 	})
 	terminal := r.attach(one)
-	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of "+r.repo+", and not in the folder itself yet · /diff shows them · /worktrees brings them over")
+	waitForPlain(t, terminal.seen, "1 changed file (out.txt) in a copy of ") // and the folder, which may be longer than a line
+	waitForPlain(t, terminal.seen, "and not in the folder itself yet · /diff shows them · /worktrees brings them over")
 	if seen := terminal.seen.String(); strings.Contains(stripANSI(seen), filepath.Dir(a.Worktree)) {
 		t.Errorf("the place of kode's copy is no help:\n%s", seen)
 	}
