@@ -624,6 +624,58 @@ async function copied() {
   check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
 }
 
+// wholeReadLock verifies that expanded diffs and scrollable plans stay locked until scrolled to the
+// bottom even when an older session omits whole: true.
+async function wholeReadLock() {
+  const { question } = await import('/ask.js')
+  const host = document.createElement('div')
+  host.style.width = '390px'
+  document.body.append(host)
+  try {
+    const longEdit = {
+      id: 'q-long-legacy', kind: 'edit', digest: 'd-long', asks: 'Make this edit to big.go?',
+      body: [{ k: 'diff', says: 'big.go', diff: Array.from({ length: 120 }, (_, i) => ({ k: 'a', n: i + 1, t: `const line_${i} = ${i}` })) }],
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const editView = question('a', longEdit, () => {}, { home: false })
+    host.append(editView)
+    const allowEdit = [...editView.querySelectorAll('button')].find(b => b.textContent === 'Allow edit')
+    check('folded diff without whole starts locked', allowEdit.disabled)
+    editView.querySelector('.reveal-btn').click()
+    await sleep(60)
+    const slab = editView.querySelector('.diff-slab')
+    check('expanding a tall diff without whole keeps Allow locked at top',
+      slab.scrollHeight > slab.clientHeight + 20 && allowEdit.disabled && !editView.querySelector('.lock-hint').hidden,
+      `sh=${slab.scrollHeight} ch=${slab.clientHeight} disabled=${allowEdit.disabled}`)
+    slab.scrollTop = slab.scrollHeight
+    slab.dispatchEvent(new Event('scroll'))
+    await sleep(40)
+    check('scrolling the expanded diff to the bottom unlocks Allow', !allowEdit.disabled, `disabled=${allowEdit.disabled}`)
+    editView.remove()
+
+    const longPlan = {
+      id: 'q-plan-legacy', kind: 'plan', digest: 'd-plan', asks: 'Go on with this plan?',
+      body: Array.from({ length: 40 }, (_, i) => ({ k: 'p', s: [{ t: `Step ${i + 1}: verify every step carefully before approving this plan.` }] })),
+      options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+    }
+    const planView = question('a', longPlan, () => {}, { home: false })
+    host.append(planView)
+    await sleep(60)
+    const planSlab = planView.querySelector('.plan-slab')
+    const allowPlan = [...planView.querySelectorAll('button')].find(b => b.textContent === 'Approve plan')
+    check('a tall plan without whole stays locked until scrolled to the bottom',
+      planSlab.scrollHeight > planSlab.clientHeight + 20 && allowPlan.disabled,
+      `sh=${planSlab.scrollHeight} ch=${planSlab.clientHeight} disabled=${allowPlan.disabled}`)
+    planSlab.scrollTop = planSlab.scrollHeight
+    planSlab.dispatchEvent(new Event('scroll'))
+    await sleep(40)
+    check('scrolling the tall plan to the bottom unlocks Approve plan', !allowPlan.disabled, `disabled=${allowPlan.disabled}`)
+    planView.remove()
+  } finally {
+    host.remove()
+  }
+}
+
 // edgeSwipe verifies left-edge swipe back never steals taps on Back, radio controls, mouse clicks,
 // or vertical scrolls, and only captures a touch gesture once it moves clearly horizontally.
 async function edgeSwipe() {
@@ -900,6 +952,7 @@ try {
   await copied()
   await exactCommand()
   await edgeSwipe()
+  await wholeReadLock()
   await focusStage()
   await themeAndChoosers()
   await badHash()

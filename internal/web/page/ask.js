@@ -320,12 +320,15 @@ export function question(session, q, gone, opts = {}) {
   // Full evidence + fold/scroll Whole lock (used on mobile Home Focus Stage AND Chat pane!)
   let folded = false
   let scrollTarget = null
+  let seenEnd = false
   const lockHint = el('p', { class: 'lock-hint', hidden: true })
   const evidenceWrap = el('div', { class: 'ask-evidence' })
   const yesButtons = []
 
   const updateWholeLock = () => {
-    const mustRead = !!q.whole || folded
+    const measured = !!scrollTarget && scrollTarget.clientHeight > 0
+    const scrollable = measured && scrollTarget.scrollHeight > scrollTarget.clientHeight + 4
+    const mustRead = !!q.whole || folded || expanded || (!!scrollTarget && (!measured || scrollable))
     if (!mustRead) {
       lockHint.hidden = true
       yesButtons.forEach(b => { b.disabled = unheardOf() })
@@ -342,8 +345,8 @@ export function question(session, q, gone, opts = {}) {
       return
     }
     const atBottom = scrollTarget.scrollHeight - scrollTarget.scrollTop - scrollTarget.clientHeight < 6
-    const measured = scrollTarget.clientHeight > 0
-    if (atBottom && measured) {
+    if (measured && atBottom) seenEnd = true
+    if (seenEnd) {
       lockHint.hidden = true
       yesButtons.forEach(b => { b.disabled = unheardOf() })
     } else {
@@ -358,6 +361,7 @@ export function question(session, q, gone, opts = {}) {
     evidenceWrap.replaceChildren()
     scrollTarget = null
     folded = false
+    seenEnd = false
     if (!q.body?.length) return
 
     if (isDiffBody(q)) {
@@ -514,7 +518,7 @@ export function question(session, q, gone, opts = {}) {
         class: cls,
         text,
         'data-whole': q.whole || isDiffBody(q) || isCodeBody(q) ? '' : null,
-        disabled: off || !!q.whole,
+        disabled: off || !!q.whole || !!q.body?.length,
         onclick: () => send({ option: o.n }),
       })
       yesButtons.push(b)

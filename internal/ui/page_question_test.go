@@ -396,3 +396,50 @@ func TestCommandBlocksPreserveExactTextAndQuestionKinds(t *testing.T) {
 		t.Errorf("plan Kind = %q, want %q", plan.Kind, PageKindPlan)
 	}
 }
+
+func TestPageQuestionRequiresWholeReadForBody(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		open func(r *fullscreenRig) (any, error)
+		want bool
+	}{
+		{"edit", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "edit_file", Path: "a.go", OldContent: "a\n", NewContent: strings.Repeat("b\n", 40)})
+		}, true},
+		{"multi-file edit", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "edit_file", Path: "a.go", OldContent: "a\n", NewContent: "b\n", Also: []FileDiff{{Path: "b.go", OldContent: "x\n", NewContent: "y\n"}}})
+		}, true},
+		{"sandboxed long shell", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "echo 1\necho 2\necho 3\necho 4\necho 5"})
+		}, true},
+		{"sandboxed short shell", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "echo one\necho two"})
+		}, false},
+		{"unheld short shell", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "rm x", Unheld: true})
+		}, true},
+		{"bodyless confirm", func(r *fullscreenRig) (any, error) {
+			return r.p.ConfirmStart(r.ctx, "Start", "Begin?", "note")
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 100, 24), &waits{answers: make(chan OutsideAnswer, 1)}
+			r.ed.onWait = w.onWait
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = tc.open(r) }()
+			w.told(t)
+			if w.page.Whole != tc.want {
+				t.Errorf("Whole = %v, want %v", w.page.Whole, tc.want)
+			}
+			w.answers <- OutsideAnswer{Option: len(w.page.Options) - 1}
+			waitDone(t, done)
+		})
+	}
+	plan := planQuestion(newFakeArtifact("plan", samplePlan), []PlanModeChoice{{Mode: "default", Label: "Yes"}})
+	if !plan.Whole {
+		t.Errorf("plan Whole = false, want true")
+	}
+}

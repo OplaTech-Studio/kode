@@ -317,6 +317,9 @@ func planQuestion(src ArtifactSource, modes []PlanModeChoice) PageQuestion {
 		return q.Signed()
 	}
 	q.From, q.Body = SingleLineTermSafe(info.Name), NewPages().Blocks(text, false)
+	if len(q.Body) > 0 {
+		q.Whole = true
+	}
 	if info.Approving != "" {
 		q.Notes = []string{SingleLineTermSafe(info.Approving)}
 	}
