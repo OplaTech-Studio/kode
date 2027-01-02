@@ -20,6 +20,30 @@ var namedPath = regexp.MustCompile(`/[^\n:'"` + "`" + `]+`)
 const closedOutsideNote = "[Your commands can write only in the workspace and in $TMPDIR. To write anywhere else, " + runItOutside + " " +
 	"When the user does not allow it, or nobody is there, leave the file in the workspace, and end your answer, in the language of the user, with the one line that they can send to put it there, such as: ! cp report.pdf ~/Downloads/ , and that kode --add-dir ~/Downloads lets you do it from the next start on.]"
 
+// closedHomeNote is for what programs keep in hidden places of the home directory, without
+// which many do nothing at all. That no file of the user has to go there is for the model to
+// see.
+const closedHomeNote = "[Your commands can write only in the workspace and in $TMPDIR. A program that only wants to keep files of its own in the home directory can have another one: " +
+	"put HOME=$TMPDIR in front of the command. It does not find there what the user has set for it, and the user does not get what it writes there. When it has to be this place, " + runItOutside + "]"
+
+const closedTmpNote = "[/tmp is closed to your commands: $TMPDIR is the place for their temporary files. Where a program has /tmp written in it, have it take $TMPDIR, or a folder of the workspace.]"
+
+// noSharedMemory matches what programs print that may not write in /dev/shm, where the C
+// library keeps semaphores and shared memory. Python names neither the place nor what it was for.
+var noSharedMemory = regexp.MustCompile(`(?i)(?:SemLock\(|\bsem_open\b|\bshm_open\b|/dev/shm)(?:[^\n]*\n){0,3}[^\n]*(?:permission denied|not permitted|\bEACCES\b|\bEPERM\b)|` +
+	`(?:permission denied|not permitted)[^\n]*(?:/dev/shm|/psm_)`)
+
+const noSharedMemoryNote = "[Semaphores or shared memory with a name are closed to your commands on this system. Python's multiprocessing (Pool, Queue, ProcessPoolExecutor) needs them, " +
+	"and so does what uses it, such as flake8, n_jobs of scikit-learn or the workers of a DataLoader. Have it work in one process or with threads: flake8 -j1, n_jobs=1, num_workers=0, " +
+	"multiprocessing.dummy, ThreadPoolExecutor. Where it has to be processes, " + runItOutside + "]"
+
+// pipRefused matches what pip prints that may not write where the Python of the user has its
+// packages.
+var pipRefused = regexp.MustCompile(`(?i)could not install packages due to an \w+: [^\n]*(?:permission denied|not permitted)`)
+
+const pipRefusedNote = "[Your commands cannot install packages for the Python of the user. Make a virtual environment in the workspace, once: python3 -m venv --system-site-packages .venv ; " +
+	"then use .venv/bin/pip and .venv/bin/python. What the user has installed is found there, too.]"
+
 // What the user reads under a command that the sandbox stopped. The model has the longer
 // note, but it may keep silent, and then only the words of the shell stood there.
 const (
@@ -97,23 +121,43 @@ func (s *sharedFSState) runsByItself(dir string) bool {
 	})
 }
 
-// refusedOutside reports whether output tells of a file in a place of the user, such as
+// refusedOutside is what helps when output tells of a file in a place of the user, such as
 // their home or a disk that they have plugged in, that could not be written because the
-// sandbox keeps commands in the workspace. What the sandbox hides from being read is
+// sandbox keeps commands in the workspace, else "". What the sandbox hides from being read is
 // something else, and so is what the system itself refuses the user.
-func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) bool {
-	if s.ws.UserHomeDir == "" {
-		return false
+func (s *sharedFSState) refusedOutside(output string, policy *sandbox.Policy) (note string) {
+	if policy == nil || s.ws.UserHomeDir == "" {
+		return ""
 	}
 	within := func(p string) func(string) bool {
 		return func(dir string) bool { _, ok := pathguard.LexicalRel(dir, p); return ok }
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		p := filepath.Clean(namedPath.FindString(line))
-		if !refusedAccess.MatchString(line) || !within(p)(s.ws.UserHomeDir) && !ownedByUser(filepath.Dir(p)) || slices.ContainsFunc(policy.DenyReadPaths, within(p)) || within(p)(policy.ProjectTmpDir) {
+		rel, inHome := pathguard.LexicalRel(s.ws.UserHomeDir, p)
+		if !refusedAccess.MatchString(line) || !inHome && !ownedByUser(filepath.Dir(p)) || slices.ContainsFunc(policy.DenyReadPaths, within(p)) || within(p)(policy.ProjectTmpDir) {
 			continue
 		}
-		if _, ours := s.fileName(p); !ours {
+		switch _, ours := s.fileName(p); {
+		case ours:
+		case inHome && (strings.HasPrefix(rel, ".") || strings.HasPrefix(rel, "Library/")):
+			return closedHomeNote
+		default:
+			return closedOutsideNote
+		}
+	}
+	return ""
+}
+
+// refusedTmp reports whether output tells of a file in the temporary directory of the system,
+// which the sandbox closes, that could not be written.
+func (s *sharedFSState) refusedTmp(output string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		p := filepath.Clean(namedPath.FindString(line))
+		if !refusedAccess.MatchString(line) || !slices.ContainsFunc([]string{"/tmp", "/var/tmp", "/private/tmp"}, func(dir string) bool { return pathguard.LexicallyWithin(dir, p) }) {
+			continue
+		}
+		if _, ours := s.fileName(p); !ours && !pathguard.LexicallyWithin(s.ws.UserHomeDir, p) {
 			return true
 		}
 	}

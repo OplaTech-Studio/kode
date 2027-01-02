@@ -550,7 +550,7 @@ func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec pr
 // offlineFailure matches what programs print when they cannot reach the
 // network, or open a port for a test. A pipe hides the exit code, so only the
 // text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|(?:127\.0\.0\.1|localhost|\[::1\])\S*[^\n]*connection refused|command timed out after|All attempts to connect to|\b(?:bind|listen|connect|socket)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
 
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
@@ -563,8 +563,11 @@ const offlineNote = "[This command had no network access, which a server on this
 
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
+//
+// An error of Rust that nobody has made readable tells only its kind, of a port as of a file.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
-	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
+	tail := textutil.TailUTF8(out.Content, offlineTail)
+	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && (offlineFailure.MatchString(tail) || strings.Contains(tail, "kind: PermissionDenied")) {
 		out.Content += "\n" + offlineNote
 	}
 	return out
@@ -597,6 +600,9 @@ const noViewerNote = "[ps, top, lsof and pgrep see the processes of the machine 
 // systems none may in the root of the project, see sandbox.Status.Gap.
 var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
 
+// causedBy is where programs in Rust break the line between a place and what was wrong there.
+var causedBy = regexp.MustCompile(`\s*\n\s*(?i:caused by|cause):\s+`)
+
 // nearEnds is what is looked through of an output: of a command that wrote without end a look
 // at all of it takes longer than the command did.
 func nearEnds(output string) string {
@@ -610,6 +616,8 @@ func nearEnds(output string) string {
 // tool: nothing that the tool prints says that.
 func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command string, policy *sandbox.Policy, env []string, closedRoot bool) CallOutput {
 	said := nearEnds(out.Content)
+	inOne := causedBy.ReplaceAllString(said, ": ")
+	outside := t.state.refusedOutside(inOne, policy)
 	switch {
 	case policy == nil:
 	case nestedSandbox.MatchString(said):
@@ -624,13 +632,19 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + t.state.explainGit(ctx, command, said)
 	case out.IsError && officeCommand.MatchString(command) && !officeSaidWhy.MatchString(said):
 		out.Content += "\n" + officeNote(runtime.GOOS)
-	case t.state.refusedKeys(said) && !needsSignIn.MatchString(command):
+	case noSharedMemory.MatchString(said):
+		out.Content += "\n" + noSharedMemoryNote
+	case pipRefused.MatchString(said):
+		out.Content += "\n" + pipRefusedNote
+	case t.state.refusedKeys(inOne) && !needsSignIn.MatchString(command):
 		out.Content += "\n" + keysNote
 		out.Printed += "\n" + hiddenSignInShown
-	case t.state.refusedOutside(said, policy):
-		out.Content += "\n" + closedOutsideNote
+	case outside != "":
+		out.Content += "\n" + outside
 		out.Printed += "\n" + closedOutsideShown
-	case closedRoot && (out.IsError && notAllowed.MatchString(said) || refusedInRoot(said, policy.WorktreeRoot) || firstTime(ctx, closedRootKey)):
+	case t.state.refusedTmp(inOne):
+		out.Content += "\n" + closedTmpNote
+	case closedRoot && (refusedInRoot(inOne, policy.WorktreeRoot, out.IsError) || firstTime(ctx, closedRootKey)):
 		out.Content += "\n" + closedRootNote
 	}
 	return out

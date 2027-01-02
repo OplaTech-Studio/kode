@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -39,13 +41,27 @@ func (s *sharedFSState) makeInRoot(command string) {
 	}
 }
 
-// refusedInRoot reports whether output names a file directly in root that could not be
-// made. The exit code does not tell it when the command ends in "| tail".
-func refusedInRoot(output, root string) bool {
+// place of what was refused, in a line that says so; a relative path is none.
+var refusedPlace = regexp.MustCompile(`(?:^|[\s'"(=` + "`" + `])(/[^\n:'"` + "`" + `]+)`)
+
+// refusedInRoot reports whether output tells of a file directly in root that could not be
+// made. The exit code does not tell it when the command ends in "| tail". With unsure, what
+// was refused without a word about where counts too, unless something else was named.
+func refusedInRoot(output, root string, unsure bool) bool {
+	nameless, elsewhere := false, false
 	for line := range strings.SplitSeq(output, "\n") {
-		if _, name, ok := strings.Cut(line, root+"/"); ok && notAllowed.MatchString(line) && !strings.Contains(name, "/") {
+		if !notAllowed.MatchString(line) || offlineFailure.MatchString(line) {
+			continue
+		}
+		place := refusedPlace.FindStringSubmatch(line)
+		switch {
+		case place == nil:
+			nameless = true
+		case filepath.Dir(filepath.Clean(place[1])) == root:
 			return true
+		default:
+			elsewhere = true
 		}
 	}
-	return false
+	return unsure && nameless && !elsewhere
 }
