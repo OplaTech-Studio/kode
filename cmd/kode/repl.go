@@ -870,9 +870,17 @@ func (r *repl) showTurnError(ctx context.Context, err, waitedOut error, goesOn b
 	r.activity.TurnFailed(err.Error())
 }
 
+// afterANo is the DeclinedNote of the conversation for somebody who sees the step right above it, where it
+// says already that it was declined.
+const afterANo = "Stopped, as you said no. What came before is done; /rewind undoes it."
+
 // showTurnOutcome prints how the turn ended and what the model used.
 func (r *repl) showTurnOutcome(outcome agent.TurnOutcome, used llm.UsageSummary, took time.Duration) {
-	if outcome.Notice != "" {
+	switch outcome.Notice {
+	case "":
+	case agent.DeclinedNote:
+		r.renderer.Info(afterANo)
+	default:
 		r.renderer.Info(outcome.Notice)
 	}
 	// A declined action already explains the stop in its notice.

@@ -52,7 +52,7 @@ func TestTranscriptRendersLikeTheLiveConversation(t *testing.T) {
 		"  ⎿  Error: exit code 1",
 		"",
 		"⏺ Bash(rm -rf x)",
-		"  ⎿  Declined: not done",
+		"  ⎿  Declined",
 		"",
 		"⏺ Read(b.go)",
 		"",

@@ -18,7 +18,7 @@ const NobodyAnswered = "nobody answered, so this is refused: the user is away. D
 func Declined(note string) string {
 	switch note = strings.TrimSpace(note); note {
 	case "":
-		return "Declined: not done"
+		return "Declined"
 	case NobodyAnswered:
 		return "Declined: nobody answered in time"
 	}

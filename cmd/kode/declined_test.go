@@ -17,7 +17,7 @@ func TestWhatIsSaidOfACallThatTheUserDeclined(t *testing.T) {
 		{"ask_user", "closed without an answer", "Not answered"},
 		{"plan_submit", "", "Not answered"},
 		{"plan_submit", "smaller steps\nplease", "Declined: smaller steps"},
-		{"bash", " ", "Declined: not done"},
+		{"bash", " ", "Declined"},
 		{"bash", "use make", "Declined: use make"},
 		{"bash", ui.NobodyAnswered, "Declined: nobody answered in time"},
 	} {

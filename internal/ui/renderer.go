@@ -620,6 +620,15 @@ const (
 	toolDeclined // the user said no to its approval, or stopped it
 )
 
+// of is the color of what is said about a call with this outcome. A no of the user is their
+// decision and no error.
+func (o toolOutcome) of(st Styles) func(string) string {
+	if o == toolFailed {
+		return st.DiffDel
+	}
+	return st.Dim
+}
+
 // toolEntry formats a finished tool call, newline included: the call, and its
 // result under it when there is one. elapsed, when not negative, follows the
 // result. Line breaks inside the label or result show as ⏎ and every row is
@@ -646,21 +655,21 @@ func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome
 	width := r.cols() - 1
 	mark := r.styles.DiffAdd("⏺")
 	if outcome != toolOK {
-		mark = r.styles.DiffDel("⏺")
+		mark = outcome.of(r.styles)("⏺")
 	}
 	var b strings.Builder
 	b.WriteString(mark + " " + r.styledHead(ellipsize(head, max(4, width-2))) + "\n")
 	if text != "" {
-		rows, style := []string{shorten(text, max(4, width-toolResultCols))}, r.styles.Dim
+		rows := []string{shorten(text, max(4, width-toolResultCols))}
 		if outcome != toolOK {
-			rows, style = wrapPlainLine(text, max(4, width-toolResultCols), 0), r.styles.DiffDel
+			rows = wrapPlainLine(text, max(4, width-toolResultCols), 0)
 		}
 		for i, row := range rows {
 			lead := toolResultPad
 			if i == 0 {
 				lead = r.styles.Dim(toolResultIndent)
 			}
-			b.WriteString(lead + style(row) + "\n")
+			b.WriteString(lead + outcome.of(r.styles)(row) + "\n")
 		}
 	}
 	return b.String()

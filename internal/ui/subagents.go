@@ -82,7 +82,7 @@ func (a *Activity) blockLocked(run *subRun, k, cols int, now time.Time) []string
 		}
 		text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
 		if c.outcome != toolOK {
-			text = a.r.styles.DiffDel(text)
+			text = c.outcome.of(a.r.styles)(text)
 		} else {
 			text = a.r.styles.Plain(text)
 		}
@@ -175,7 +175,7 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 		for _, c := range run.calls {
 			text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
 			if c.outcome != toolOK {
-				row(styles.DiffDel(text))
+				row(c.outcome.of(styles)(text))
 				continue
 			}
 			row(styles.Plain(text))

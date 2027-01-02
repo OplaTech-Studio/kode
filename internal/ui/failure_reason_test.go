@@ -27,6 +27,20 @@ func TestTheWholeReasonOfAFailureIsShown(t *testing.T) {
 	}
 }
 
+// What the user said no to is their decision. Red is for what went wrong.
+func TestANoOfTheUserIsNotRed(t *testing.T) {
+	t.Parallel()
+	st := NewStyles(false)
+	r := NewRenderer(&bytes.Buffer{}, st).at(80)
+	red, _, _ := strings.Cut(st.DiffDel("x"), "x")
+	if got := r.toolEntry("", "Bash(make)", Declined(""), toolDeclined, 0); strings.Contains(got, red) || !strings.Contains(got, st.Dim("Declined")) {
+		t.Errorf("a no: %q", got)
+	}
+	if got := r.toolEntry("", "Bash(make)", "Error: exit code 1", toolFailed, 0); strings.Count(got, red) != 2 {
+		t.Errorf("a failure: %q", got)
+	}
+}
+
 func TestAReasonEndsWithASentence(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("này ", 80)
