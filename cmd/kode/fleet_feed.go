@@ -680,6 +680,15 @@ func (b *bgSession) checks(ctx context.Context) (over func()) {
 	}
 }
 
+// standsStill is for a wait for the second model, which can take the night: the call of ctx is checked
+// until it has said something, and others may work meanwhile.
+func (b *bgSession) standsStill(ctx context.Context) {
+	if b != nil {
+		b.checks(ctx)
+		b.giveSlot()
+	}
+}
+
 // whileJudged is judge with a word of it on the other screens, see checks. What it leaves to the user
 // is theirs to say.
 func (b *bgSession) whileJudged(judge judgeFunc) judgeFunc {

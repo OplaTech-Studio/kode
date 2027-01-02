@@ -273,7 +273,7 @@ func (r *repl) openPrompts() {
 		OnShellGrant: grants.grantShell,
 		Judge:        r.opts.Background.whileJudged(judge.decide),
 		JudgeAgain: func(ctx context.Context) (func(), error) {
-			r.opts.Background.checks(ctx) // until it has said something
+			r.opts.Background.standsStill(ctx)
 			return judge.again(ctx)
 		},
 		Unanswered: func(ctx context.Context, req ui.Request) {
