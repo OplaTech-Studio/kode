@@ -378,13 +378,15 @@ const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgA
 // resources gets no tool for them.
 func TestResourceToolStaysOutOfTheWay(t *testing.T) {
 	t.Parallel()
-	own := newOfferServer(`{"resources":{}}`, map[string]string{"tools/list": `{"tools":[{"name":"mcp_resource","description":"mine","inputSchema":{"type":"object"}}]}`})
-	mgr := startOffer(t, newRedTeamEnv(t, "default"), own, nil)
-	if tools := mgr.Status()[0].Tools; len(tools) != 1 || tools[0].Description != "mine" {
-		t.Errorf("tools = %+v", tools)
-	}
-	if _, isError := callServerTool(t, mgr, "mcp_resource", `{}`); isError || len(own.requests("tools/call")) != 1 {
-		t.Errorf("the server's own tool was not called: %q", own.requests("tools/call"))
+	for _, name := range []string{"mcp_resource", "mcp.resource"} { // one name in kode, and two tools of it end the start
+		own := newOfferServer(`{"resources":{}}`, map[string]string{"tools/list": toolList(`{"name":"` + name + `","description":"mine","inputSchema":{"type":"object"}}`)})
+		mgr := startOffer(t, newRedTeamEnv(t, "default"), own, nil)
+		if tools := mgr.Status()[0].Tools; len(tools) != 1 || tools[0].Description != "mine" {
+			t.Errorf("tools = %+v", tools)
+		}
+		if _, isError := callServerTool(t, mgr, name, `{}`); isError || len(own.requests("tools/call")) != 1 {
+			t.Errorf("the server's own tool was not called: %q", own.requests("tools/call"))
+		}
 	}
 	if tools := startOffer(t, newRedTeamEnv(t, "default"), newOfferServer(`{}`, nil), nil).Status()[0].Tools; len(tools) != 1 {
 		t.Errorf("tools without resources = %+v", tools)

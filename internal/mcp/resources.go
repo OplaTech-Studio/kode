@@ -29,7 +29,7 @@ var resourceSchema = json.RawMessage(`{"type":"object","properties":{"uri":{"typ
 // server has a tool of that name or its own name leaves no room for one.
 func withResourceTool(server string, infos []ToolInfo) []ToolInfo {
 	name, err := config.FormatMCPToolName(server, resourceTool)
-	if err != nil || slices.ContainsFunc(infos, func(ti ToolInfo) bool { return ti.RawName == resourceTool }) {
+	if err != nil || slices.ContainsFunc(infos, func(ti ToolInfo) bool { return ti.ExposedName == name }) {
 		return infos
 	}
 	return append(infos, ToolInfo{
