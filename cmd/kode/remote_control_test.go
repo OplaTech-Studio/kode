@@ -188,6 +188,8 @@ func TestTurningOffSaysWhatStaysOpen(t *testing.T) {
 	a.typed <- "/rc off\r"
 	waitForPlain(t, a.seen, "the session two keeps the page open")
 	a.typed <- "/rc off\r" // as in a session that the phone has begun
+	waitForPlain(t, a.seen, "remote control was not turned on in this session")
+	a.typed <- "\x0c" // rows that stood there before are not drawn again by themselves
 	waitForPlain(t, a.seen, "remote control was not turned on in this session the session two keeps the page open")
 	a.goes()
 	a.leaves()

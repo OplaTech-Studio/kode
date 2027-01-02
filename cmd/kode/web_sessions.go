@@ -947,7 +947,7 @@ func sentenceOf(err error) string {
 // would see it, and the session would wait. where says where it works, such as "in a terminal".
 func refuseTerminalCommand(text, where string) error {
 	if name, others := slash.OnlyAtTerminal(text); name != "" {
-		return web.RefusedError{Why: "/" + name + " works only " + where + ". Here you can use /" + strings.Join(others, ", /") + " and your skills."}
+		return web.RefusedError{Why: "/" + name + " works only " + where + ". Here you can use /" + strings.Join(others, ", /") + ", and the skills in the menu behind the slash."}
 	}
 	return nil
 }

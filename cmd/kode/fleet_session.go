@@ -1341,7 +1341,7 @@ func (b *bgSession) onAttached(by string) {
 	b.term.EndPaste()
 	b.term.Nudge()
 	if work.turns > 0 {
-		recap := fmt.Sprintf("while you were away, for %s: %s, %d tool %s · /recap tells more · ← goes back", time.Since(work.since.Round(0)).Round(time.Second), // also while the computer slept
+		recap := fmt.Sprintf("while no terminal had this open, for %s: %s, %d tool %s · /recap tells more · ← goes back", time.Since(work.since.Round(0)).Round(time.Second), // also while the computer slept
 			turnsOf(work.turns, work.broke), work.calls, textutil.Plural(work.calls, "call", "calls"))
 		go func() {
 			defer crash.Recover()
