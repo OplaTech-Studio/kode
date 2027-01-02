@@ -17,7 +17,7 @@ func homePolicy(t *testing.T, mode string, sandboxOff bool) (auth *agent.Authori
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	for _, name := range []string{".ssh/config", ".config/gh/hosts.yml", ".config/app.yml", "notes/a.md", "notes/.netrc", "notes/home/.config/gh/x"} {
+	for _, name := range []string{".ssh/config", ".config/gh/hosts.yml", ".config/app.yml", "notes/a.md", "notes/.netrc", "notes/home/.config/gh/x", ".git/HEAD"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, name)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -55,14 +55,14 @@ func TestCommandsInTheHomeAskForItsSecrets(t *testing.T) {
 				"mv notes/.netrc .", "cp notes/.netrc ~", "mv notes/.net* .", "cd notes && mv .netrc ..", "mv notes/home/.config .", "mv .config c", "mv .conf* c", "rm -r .config", "timeout 5 mv .config c",
 			}
 			if off { // else the sandbox hides them
-				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "cp -r .config c")
+				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "cp -r .config c", "git grep --untracked x", "git grep --untr -e x -- .")
 			}
 			for _, cmd := range asks {
 				if plan := auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
 					t.Errorf("%s, sandbox off %v: %q runs unasked", mode, off, cmd)
 				}
 			}
-			runs := []string{"cat notes/a.md", "cat .config/app.yml", "ls", "ls .config", "grep x notes/a.md", "grep -r a.md notes"}
+			runs := []string{"cat notes/a.md", "cat .config/app.yml", "ls", "ls .config", "grep x notes/a.md", "grep -r a.md notes", "git grep x", "git grep --untracked x notes", "git diff --unified=1"}
 			if mode == "acceptEdits" {
 				runs = append(runs, "mkdir notes/new", "mv notes/a.md notes/b.md", "touch x", "cp notes/a.md .", "mv notes/a.md .config", "rm -r notes", "mkdir .config/new")
 			}

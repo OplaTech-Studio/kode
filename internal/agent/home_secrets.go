@@ -127,9 +127,11 @@ func (c *pathChecker) hasSecrets(p string) bool {
 }
 
 // readsSecrets reports whether cmd, which the sandbox does not hold, reads home secrets that
-// it does not name, as a grep of a whole directory does. What git has the user gave it.
+// it does not name, as a grep of a whole directory does. What git has the user gave it, but
+// git grep --untracked reads the files that it does not have.
 func (c *pathChecker) readsSecrets(cmd string, args []string) bool {
-	if cmd == "git" || !readsUnseen(cmd, args) || len(c.homeSecrets()) == 0 {
+	given := cmd == "git" && !(gitVerb(args) == "grep" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--u") }))
+	if given || !readsUnseen(cmd, args) || len(c.homeSecrets()) == 0 {
 		return false
 	}
 	named := false
