@@ -359,7 +359,8 @@ func formatMCPResultOutput(
 	summary := "ok"
 	switch {
 	case res.IsError:
-		summary = ui.ClipOneLine(body, 200)
+		// Named as the server's: kode goes by some of its own summaries, such as "denied".
+		summary = serverName + ": " + ui.ClipOneLine(body, 200)
 	case imageCount == 1:
 		summary = "1 image"
 	case imageCount > 1:

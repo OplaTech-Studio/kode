@@ -603,7 +603,7 @@ func (r *Registry) executeWithHooks(ctx context.Context, t Tool, name string, ar
 	if err != nil {
 		return out, err
 	}
-	if out.UserRejected || out.Summary == "denied" || out.Summary == "approval required" {
+	if out.UserRejected || out.IsError && (out.Summary == "denied" || out.Summary == "approval required") {
 		return markRewrittenCall(out, args, preDec.UpdatedInput), nil
 	}
 
