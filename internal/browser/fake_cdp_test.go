@@ -585,7 +585,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 		reply(map[string]any{
-			"result": map[string]any{"type": "undefined"},
+			"result": map[string]any{"type": "object", "value": map[string]any{}},
 		})
 
 	case "DOM.getBoxModel":

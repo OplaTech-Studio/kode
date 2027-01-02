@@ -44,3 +44,31 @@ func TestAClickThatCannotReachItsElementIsNotSent(t *testing.T) {
 		})
 	}
 }
+
+// Text for what is no field went to the field that had the cursor before.
+func TestTypingGoesOnlyIntoAField(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	why, note := "", ""
+	h.cdp.answer = func(_ string, params map[string]any) map[string]any {
+		switch decl, _ := params["functionDeclaration"].(string); {
+		case strings.Contains(decl, "selectAllChildren"):
+			return map[string]any{"result": map[string]any{"value": map[string]any{"why": why}}}
+		case strings.Contains(decl, "holds"):
+			return map[string]any{"result": map[string]any{"value": note}}
+		}
+		return nil
+	}
+	typed := map[string]any{"ref": "e2", "text": "alice", "submit": true}
+	why = "is disabled"
+	if out := h.run(t, "browser_type", typed); !out.IsError || !strings.Contains(out.Content, "is disabled") {
+		t.Errorf("typing into a disabled field: %q", out.Content)
+	}
+	if sent := h.cdp.countCalls("Input.insertText") + h.cdp.countCalls("Input.dispatchKeyEvent"); sent != 0 {
+		t.Errorf("%d inputs went out for a field that takes none", sent)
+	}
+	why, note = "", "; the field is empty all the same"
+	if out := h.run(t, "browser_type", typed); out.IsError || !strings.Contains(out.Content, "Typed 5 characters into [e2] and pressed Enter; the field is empty all the same") {
+		t.Errorf("typing what the field does not take: %q", out.Content)
+	}
+}

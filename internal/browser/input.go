@@ -107,66 +107,87 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 
 		c.begin()
 		c.scrollTo(target)
-		if err := c.focus(target); err != nil {
-			return c.failed("browser_type failed to focus element", "focus failed", err)
-		}
-		if err := c.enter(target, text); err != nil {
+		note, err := c.enter(target, text)
+		if err != nil {
 			return c.failed("browser_type failed", "type failed", err)
 		}
 		done := fmt.Sprintf("Typed %d characters into [%s]", runes, ref)
 		summary := fmt.Sprintf("typed %d chars into %s", runes, ref)
 		if !submit {
-			return tools.CallOutput{Content: done + c.op.note(), Summary: summary}, nil
+			return tools.CallOutput{Content: done + note + c.op.note(), Summary: summary}, nil
 		}
 		if enter, err := keyEvent("Enter"); err == nil {
 			_ = c.press(enter)
 		}
-		return c.report(done+" and pressed Enter", summary+" + Enter")
+		return c.report(done+" and pressed Enter"+note, summary+" + Enter")
 	})
 }
 
-// enter gives target, which has the focus, its text. A field with a picker takes
-// typed text into the part under its cursor only, as the day of a date, so it gets
-// its value as from the picker.
-func (c *pageCall) enter(target elementTarget, text string) error {
-	var picker struct {
-		Type  string `json:"type"`
-		Taken bool   `json:"taken"`
+// theField is the field that an element is, or the one its label belongs to.
+const theField = `
+	const self = this.nodeType === 1 ? this : this.parentElement, label = self.closest("label");
+	const field = [self, label && label.control].find(el => el && (el.isContentEditable || el.tagName === "TEXTAREA" ||
+		el.tagName === "INPUT" && !/^(button|submit|reset|image|file|checkbox|radio|hidden)$/.test(el.type)));
+`
+
+// takeField puts the cursor into the field that an element is and selects what it holds. A field
+// with a picker takes typed text into the part under its cursor only, as the day of a date, so it
+// gets its value as from the picker.
+const takeField = `function(text) {` + theField + `
+	if (!field) { return {why: "takes no text"}; }
+	if (field.disabled || field.readOnly) { return {why: field.disabled ? "is disabled" : "is read-only"}; }
+	if (field.tagName === "INPUT" && /^(date|month|week|time|datetime-local|color|range)$/.test(field.type)) {
+		const before = field.value, value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value");
+		value.set.call(field, text);
+		if (text !== "" && !field.value.startsWith(text.toLowerCase()) && !field.value.startsWith(text)) {
+			value.set.call(field, before);
+			return {picker: field.type};
+		}
+		field.dispatchEvent(new Event("input", {bubbles: true}));
+		field.dispatchEvent(new Event("change", {bubbles: true}));
+		return {picker: field.type, taken: true};
 	}
-	if err := c.js(&target, setPicker, text, &picker); err != nil || picker.Type == "" {
-		return c.call("Input.insertText", map[string]any{"text": text}, nil)
+	let holder = field;
+	while (field.isContentEditable && holder.parentElement && holder.parentElement.isContentEditable) { holder = holder.parentElement; }
+	holder.focus();
+	if (holder.getRootNode().activeElement !== holder) { return {why: "does not take the cursor, as it is hidden or something keeps it"}; }
+	if (field.isContentEditable) { getSelection().selectAllChildren(field); } else { field.select(); }
+	return {};
+}`
+
+// compareField tells whether a field holds what was typed into it.
+const compareField = `function(text) {` + theField + `
+	const plain = s => (s || "").replace(/\s+/g, " ").trim(), holds = plain(field.isContentEditable ? field.innerText : field.value);
+	return holds === plain(text) ? "" : holds === "" ? "; the field is empty all the same: it does not take such text" : "; the field holds something else now, which browser_snapshot shows";
+}`
+
+// enter puts text into the field that target is, in place of what it holds. note says that the
+// field made something else of it.
+func (c *pageCall) enter(target elementTarget, text string) (note string, err error) {
+	var field struct {
+		Why, Picker string
+		Taken       bool
 	}
-	if !picker.Taken {
-		return fmt.Errorf("a %s field takes text like %s", picker.Type, cmp.Or(pickerText[picker.Type], "50"))
+	switch err := c.js(&target, takeField, text, &field); {
+	case err != nil:
+		return "", err
+	case field.Why != "": // typed all the same, the text went to another field
+		return "", errors.New("the element " + field.Why)
+	case field.Taken:
+		return "", nil
+	case field.Picker != "":
+		return "", fmt.Errorf("a %s field takes text like %s", field.Picker, cmp.Or(pickerText[field.Picker], "50"))
 	}
-	return nil
+	if err := c.call("Input.insertText", map[string]any{"text": text}, nil); err != nil {
+		return "", err
+	}
+	_ = c.js(&target, compareField, text, &note)
+	return note, nil
 }
 
 // pickerText is an example of what a field with a picker takes.
 var pickerText = map[string]string{
 	"date": "2026-12-31", "month": "2026-12", "week": "2026-W52", "time": "09:30", "datetime-local": "2026-12-31T09:30", "color": "#336699",
-}
-
-const setPicker = `function(text) {
-	if (this.tagName !== "INPUT" || !/^(date|month|week|time|datetime-local|color|range)$/.test(this.type)) { return {}; }
-	const before = this.value, value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this), "value");
-	value.set.call(this, text);
-	if (this.disabled || this.readOnly || (text !== "" && !this.value.startsWith(text.toLowerCase()) && !this.value.startsWith(text))) {
-		value.set.call(this, before);
-		return {type: this.type, taken: false};
-	}
-	this.dispatchEvent(new Event("input", {bubbles: true}));
-	this.dispatchEvent(new Event("change", {bubbles: true}));
-	return {type: this.type, taken: true};
-}`
-
-// focus puts the cursor into target and selects what it holds.
-func (c *pageCall) focus(target elementTarget) error {
-	focusErr := c.callOn(target, "DOM.focus", map[string]any{"backendNodeId": target.backendNodeID}, nil)
-	if c.js(&target, `function() { if (typeof this.focus === "function") { this.focus(); } if ("value" in this && typeof this.select === "function") { this.select(); } }`, "", nil) == nil {
-		return nil
-	}
-	return focusErr
 }
 
 // resolve returns the JavaScript object of target, or "".

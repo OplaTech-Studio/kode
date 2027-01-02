@@ -688,7 +688,7 @@ func TestIntegrationBrowserTypesIntoFieldsWithAPicker(t *testing.T) {
 		want              string
 	}{
 		{"Date", "Day", "26/12/2026", false, "a date field takes text like 2026-12-31"},
-		{"Date", "Fixed", "2026-12-26", false, "a date field takes"},
+		{"Date", "Fixed", "2026-12-26", false, "is read-only"},
 		{"Date", "Day", "2026-12-26", false, "Typed 10"},
 		{"Date", "Day", "2026-11-15", false, "Typed 10"},
 		{"DateTime", "Month", "2026-12", false, "Typed 7"},

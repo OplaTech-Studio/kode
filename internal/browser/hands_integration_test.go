@@ -70,6 +70,40 @@ func TestIntegrationBrowserClicksWhatWasMeant(t *testing.T) {
 	}
 }
 
+// What is typed arrives in the field that was named, or the result says why not.
+func TestIntegrationBrowserTypesWhereItWasMeant(t *testing.T) {
+	address := servePages(t, map[string]string{"/": `<title>Form</title>
+<label>Name <input maxlength="5"></label><label>Count <input type="number"></label><label>Old <input value="kept" disabled></label>
+<label>Fixed <input value="kept" readonly></label><div contenteditable role="textbox" aria-label="Letter"><p>Dear old text</p></div><h1>Heading</h1><button>Send</button>`})
+	ib := newIntegrationBrowser(t)
+	ib.run(t, "browser_open", map[string]any{"url": address + "/"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	for _, tc := range []struct{ role, label, text, want string }{
+		{"textbox", "Name", "Alexander", "the field holds something else now"},
+		{"textbox", "Letter", "new text", "Typed 8 characters"},
+		{"spinbutton", "Count", "many", "the field is empty all the same"},
+		{"textbox", "Old", "lost", "is disabled"},
+		{"textbox", "Fixed", "lost", "is read-only"},
+		{"heading", "Heading", "lost", "takes no text"},
+		{"button", "Send", "lost", "takes no text"},
+		{"StaticText", "Name", "Ann", "Typed 3 characters"}, // of the label
+	} {
+		out := ib.run(t, "browser_type", map[string]any{"ref": findRefForLabel(t, snap, tc.role, tc.label), "text": tc.text})
+		if !strings.Contains(out.Content, tc.want) {
+			t.Errorf("%s %s: %+v, want %q", tc.role, tc.label, out, tc.want)
+		}
+	}
+	after := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	for _, want := range []string{`textbox "Name" value="Ann"`, `textbox "Letter" value="new text"`, `textbox "Old" value="kept"`, `textbox "Fixed" value="kept"`} {
+		if !strings.Contains(after, want) {
+			t.Errorf("no %q in\n%s", want, after)
+		}
+	}
+	if strings.Contains(after, "lost") {
+		t.Errorf("text went to another field:\n%s", after)
+	}
+}
+
 // What is at the end of a long page can be read and used once it was scrolled to, where the page
 // scrolls and where a part of it does.
 func TestIntegrationBrowserGetsToTheEndOfALongPage(t *testing.T) {
