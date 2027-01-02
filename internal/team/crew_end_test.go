@@ -877,3 +877,52 @@ func TestBrokeOffMemberDoesNotBlockLeadWake(t *testing.T) {
 		}
 	})
 }
+
+func TestAwaitLeavingExitsWhenCrewContextEnds(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var closeRelease atomic.Bool
+	unblock := func() {
+		if closeRelease.CompareAndSwap(false, true) {
+			close(release)
+		}
+	}
+	t.Cleanup(unblock)
+
+	r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		close(entered)
+		<-release
+		return dutiful(name, conversation)
+	})
+	r.spawn("a")
+	if !r.crew.Tell("a", "work") {
+		t.Fatal("a was not told")
+	}
+	<-entered
+
+	if !r.crew.Stop("a") {
+		t.Fatal("Stop returned false")
+	}
+	spawnErr := make(chan error, 1)
+	go func() {
+		spawnErr <- r.crew.Spawn(context.Background(), "a", team.MemberSpec{Role: "again"})
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	// End the crew while "a" is leaving, then let its turn unwind via c.ctx.Err() != nil.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		unblock()
+	}()
+	r.end()
+
+	select {
+	case err := <-spawnErr:
+		if err == nil {
+			t.Fatal("Spawn succeeded after crew ended")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Spawn hung in awaitLeaving after crew context ended")
+	}
+}

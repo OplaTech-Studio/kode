@@ -78,6 +78,7 @@ type Crew struct {
 	members map[string]*seat
 	paused  bool // nobody starts anything new
 	ended   bool // for good
+	closing bool // Wait has begun after end or cancel; no new goroutines
 	limited bool // paused by a limit, until another crew goes on with a higher one
 	warned  bool // the lead knows that a limit is near
 	// clock is up to when the time that the run took is counted. While it is
@@ -282,6 +283,8 @@ func (c *Crew) awaitLeaving(ctx context.Context, name string) error {
 	select {
 	case <-s.gone:
 		return nil
+	case <-c.ctx.Done():
+		return c.ctx.Err()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -291,6 +294,9 @@ func (c *Crew) awaitLeaving(ctx context.Context, name string) error {
 func (c *Crew) fullLocked() error {
 	if c.ended {
 		return errEnded
+	}
+	if c.closing || c.ctx.Err() != nil {
+		return cmp.Or(c.ctx.Err(), context.Canceled)
 	}
 	if c.limited {
 		return errPaused
@@ -365,6 +371,10 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 		if err == nil {
 			_ = c.host.Leave(done, m, am, false)
 		}
+		c.mu.Lock()
+		delete(c.members, s.name)
+		close(s.gone)
+		c.mu.Unlock()
 		return
 	case why != nil:
 		state, detail = MemberFailed, why.Error()
@@ -640,11 +650,15 @@ func (c *Crew) pause(why string) error {
 		return c.write(done, "kode", MsgTask, teamPaused+why+". Nobody works until the user raises the limit, which only they can. Tell them what is done and proven, and what was interrupted. Do not do that work yourself.")
 	}
 	if tell() != nil { // it is the last that the team says, and a turn of the lead may wait here
-		c.wg.Go(func() {
-			defer crash.Recover()
-			c.insist(c.ctx, tell)
-			c.wakeLead()
-		})
+		c.mu.Lock()
+		if !c.ended && !c.closing && c.ctx.Err() == nil {
+			c.wg.Go(func() {
+				defer crash.Recover()
+				c.insist(c.ctx, tell)
+				c.wakeLead()
+			})
+		}
+		c.mu.Unlock()
 	}
 	c.wakeLead()
 	return err
@@ -1144,6 +1158,11 @@ func (c *Crew) finish(ctx context.Context) {
 
 // Wait returns when every member has ended, or ctx has.
 func (c *Crew) Wait(ctx context.Context) error {
+	c.mu.Lock()
+	if c.ended || c.ctx.Err() != nil {
+		c.closing = true
+	}
+	c.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
