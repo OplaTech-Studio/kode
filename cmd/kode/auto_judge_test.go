@@ -489,3 +489,68 @@ func TestWhoLeavesAutoModeIsAskedWhatAnAgentWaitsFor(t *testing.T) {
 		t.Errorf("%+v, %v after %d questions to the second model", res, ok, asked)
 	}
 }
+
+// A model that is slow every time is no provider that will be back: a night of questions would end at
+// the first. One that is only slow now and then is waited for, and agents that ask at once count once.
+func TestAJudgeThatIsAlwaysSlowIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	r.j.pause = time.Millisecond
+	refuses := func(ctx context.Context) (string, error) {
+		llm.RetryNoticeFromContext(ctx)(llm.Retry{Err: &httpclient.StatusError{StatusCode: http.StatusTooManyRequests}})
+		return "", errJudgeSlow
+	}
+	slow := func(context.Context) (string, error) { return "", errJudgeSlow }
+	says := func(context.Context) (string, error) { return `{"allow": true, "reason": "it only reads"}`, nil }
+	var next []func(context.Context) (string, error)
+	asked := 0
+	r.j.ask = func(ctx context.Context, _ string) (string, error) {
+		asked++
+		if len(next) == 0 {
+			return slow(ctx)
+		}
+		now := next[0]
+		next = next[1:]
+		return now(ctx)
+	}
+	req := ui.ShellPrompt{Command: "curl https://example.com", Reason: "needs the network"}.Request()
+	later := func(want ...bool) {
+		t.Helper()
+		for i, want := range want {
+			if res, ok := r.j.decide(t.Context(), req); ok || res.Later != want || !want && res.Feedback != "the second model did not answer: "+errJudgeSlow.Error() {
+				t.Errorf("question %d: %+v, %v, want later %v", i+1, res, ok, want)
+			}
+		}
+	}
+	later(true, true, false, false) // and the next question does not begin to count anew
+	next = append(next, says)
+	if res, ok := r.j.decide(t.Context(), req); !ok || !res.Approved {
+		t.Errorf("its yes is not taken: %+v, %v", res, ok)
+	}
+	next = append(next, slow, slow, refuses)
+	later(true, true, true, true, true, false)
+	r.j.slow = 0
+	req.Agent, asked = "ann", 0
+	if res, ok := r.j.decide(t.Context(), req); !ok || res.Approved || asked != maxJudgeSlow || !strings.HasPrefix(res.Feedback, nobodyDecides) {
+		t.Errorf("for another agent: %+v, %v after %d questions", res, ok, asked)
+	}
+
+	r.j.slow = 0
+	together := make(chan struct{})
+	r.j.ask = func(context.Context, string) (string, error) {
+		<-together
+		return "", errJudgeSlow
+	}
+	req.Agent = ""
+	var all sync.WaitGroup
+	for range 2 * maxJudgeSlow {
+		all.Go(func() {
+			if res, _ := r.j.decide(t.Context(), req); !res.Later {
+				t.Errorf("one that was asked at the same time as others: %+v", res)
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(together)
+	all.Wait()
+}

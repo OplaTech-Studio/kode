@@ -34,9 +34,11 @@ const (
 	// does not find another way, or the judge is wrong. Other agents tell theirs,
 	// and there are too many of them for a user to answer.
 	maxJudgeRefusals = 3
-	maxJudgeWords    = 6 << 10
-	maxJudgeAction   = 12 << 10
-	maxJudgeReason   = 300
+	// maxJudgeSlow in a row, and it is no longer waited for: it thinks for too long and does not come back.
+	maxJudgeSlow   = 3
+	maxJudgeWords  = 6 << 10
+	maxJudgeAction = 12 << 10
+	maxJudgeReason = 300
 )
 
 const judgePrompt = `You decide in place of the user, who is not there, whether one action of a coding agent may run. An OS sandbox already keeps shell commands from writing outside the project and from reading credentials; you are asked about what it cannot judge, mostly network access.
@@ -74,6 +76,8 @@ type autoJudge struct {
 	told     bool   // the user has read that
 	refusals int    // in a row
 	last     string // why it refused last
+	slow     int    // how often in a row no answer came in time, for no reason that the provider gave
+	slowAt   time.Time
 }
 
 func newAutoJudge(a *app) *autoJudge {
@@ -150,6 +154,7 @@ func (j *autoJudge) answer(ctx context.Context, question string) (answer string,
 	if ask == nil {
 		ask = j.askModels
 	}
+	began := time.Now()
 	answer, err = ask(ctx, question)
 	switch why := refused.Load(); {
 	case err == nil || llm.Refused(err):
@@ -158,15 +163,31 @@ func (j *autoJudge) answer(ctx context.Context, question string) (answer string,
 	case httpclient.IsRetryableError(err): // it said for how long, and no request waits for that
 		err, later = errors.New(retryReason(err)), true
 	}
-	later = j.pause > 0 && (later || errors.Is(err, errJudgeSlow))
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	quicker := j.mayBeQuicker(began, err) // counts it
+	later = j.pause > 0 && (later || quicker)
 	if j.away = nil; later {
 		j.away = err
 	} else {
 		j.told = false
 	}
 	return answer, later, err
+}
+
+// mayBeQuicker reports whether err is that no answer came in time to the question that began then, and
+// that this is not how the model always is. What is asked at the same time counts once. j.mu is held.
+func (j *autoJudge) mayBeQuicker(began time.Time, err error) bool {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return false
+	case !errors.Is(err, errJudgeSlow):
+		j.slow = 0
+		return false
+	case !began.Before(j.slowAt):
+		j.slow, j.slowAt = j.slow+1, time.Now()
+	}
+	return j.slow < maxJudgeSlow
 }
 
 // again waits before the second model is asked once more for the main agent, when nobody is there to
