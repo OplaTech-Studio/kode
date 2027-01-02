@@ -350,3 +350,33 @@ func TestDAPExitHeldBackAfterTheLaunchWaitIsFound(t *testing.T) {
 		wantExitReport(t, reg, execute(t, reg, "debug_continue", `{}`))
 	})
 }
+
+// On Linux a debugged program may open no port, and neither may the debuggers of Python and
+// JavaScript. What they print about it looks like a fault of the machine.
+func TestAProgramWithoutNetworkIsExplained(t *testing.T) {
+	t.Parallel()
+	for printed, explained := range map[string]bool{
+		"listen tcp 127.0.0.1:8099: bind: permission denied\n":                           true,
+		"    server.bind((host, port))\nPermissionError: [Errno 13] Permission denied\n": true,
+		"Starting inspector on 127.0.0.1:0 failed: permission denied\n":                  true,
+		"open out.txt: permission denied\n":                                              false,
+	} {
+		for _, sandboxed := range []bool{true, false} {
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+				if cmd != "configurationDone" {
+					peer.defaultHandle(cmd)
+					return
+				}
+				peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
+				peer.event("output", map[string]any{"category": "stderr", "output": printed})
+				peer.event("exited", map[string]any{"exitCode": 1})
+			}
+			reg := env.newRegistry(t, env.managerWith(t, func(opts *dap.ManagerOptions) { opts.SandboxStatus.Available = sandboxed }))
+			out := execute(t, reg, "debug_start", `{"program":"."}`)
+			if got := strings.Contains(out.Content, "have no network"); got != (explained && sandboxed) {
+				t.Errorf("sandboxed %v, %q: explained %v\n%s", sandboxed, printed, got, out.Content)
+			}
+		}
+	}
+}

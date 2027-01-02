@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -296,4 +297,19 @@ func (c *Client) awaitChild(ctx context.Context) (childSession, error) {
 			return childSession{}, fmt.Errorf("the target did not start: %w", ctx.Err())
 		}
 	}
+}
+
+// noInspector is what Node prints that may not open the port a debugger talks to it through.
+var noInspector = regexp.MustCompile(`inspector on \S+ failed`)
+
+const offlineNote = "\n[The debugger and the program that it runs have no network, on Linux not even a port of this machine. " +
+	"What needs one cannot be debugged here: look at it with bash, which can ask for the network.]"
+
+// explainOffline tells the model of the sandbox what it would otherwise look for in the program,
+// or try again and again.
+func (m *Manager) explainOffline(out tools.CallOutput) tools.CallOutput {
+	if m != nil && m.sandboxed && (tools.OfflineFailure(out.Content) != "" || noInspector.MatchString(out.Content)) {
+		out.Content += offlineNote
+	}
+	return out
 }

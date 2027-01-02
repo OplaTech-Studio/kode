@@ -164,6 +164,7 @@ type Manager struct {
 	callWait      time.Duration
 	launchWait    time.Duration
 	buildWait     time.Duration // instead of launchWait for an adapter that compiles
+	sandboxed     bool
 	onPause       func(ui.DebugPauseState)
 	onApproval    func(ctx context.Context, message string)
 
@@ -227,6 +228,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		callWait:      cmp.Or(opts.CallWait, defaultCallWait),
 		launchWait:    cmp.Or(opts.LaunchWait, defaultLaunchWait),
 		buildWait:     cmp.Or(opts.LaunchWait, defaultBuildWait),
+		sandboxed:     opts.SandboxStatus.Available,
 		onPause:       opts.OnPauseChange,
 		onApproval:    opts.OnApprovalNeeded,
 		breakpoints:   make(map[string][]BreakpointInfo),

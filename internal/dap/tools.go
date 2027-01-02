@@ -189,7 +189,8 @@ func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	if bad != nil {
 		return *bad, nil
 	}
-	return t.mgr.Start(ctx, StartRequest(args))
+	out, err := t.mgr.Start(ctx, StartRequest(args))
+	return t.mgr.explainOffline(out), err
 }
 
 type debugAttachTool struct{ gate }
@@ -326,7 +327,8 @@ func (t *debugContinueTool) Execute(ctx context.Context, raw json.RawMessage) (t
 	if _, bad := decodeStrictArgs[debugContinueArgs](raw, "debug_continue"); bad != nil {
 		return *bad, nil
 	}
-	return t.mgr.Continue(ctx)
+	out, err := t.mgr.Continue(ctx)
+	return t.mgr.explainOffline(out), err
 }
 
 type debugStepTool struct{ gate }
